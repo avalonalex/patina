@@ -2946,8 +2946,9 @@ Since #790 the table holds every spelling a program's text holds, since the
 reader interns each (§9.1): a spelling stays interned until 5c's weak table,
 where it used to go with its identifiers. That is bounded by the program text
 (M2); a REPL or stdin session keeps each new name it types, as it keeps a
-quoted symbol. After libload's 25 imports and `(patina debug)` `symbols`
-reads 4,304 on both backends, where it read 620. A relinked identifier's
+quoted symbol. Measured at #790 (2026-11-21), after libload's 25 imports
+and `(patina debug)` `symbols` read 4,304 on both backends, where it read
+620. A relinked identifier's
 name is not in the table (§9.1). Once the table is weak, an identifier's
 trace (§4.3) is what keeps its name's symbol alive.
 

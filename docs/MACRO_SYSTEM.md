@@ -828,7 +828,8 @@ what a pattern variable holds as having come from the input, node by node
 // {macro_scope} (Cx::alloc_identifier_adding_scope).
 // A list: its elements marked in turn, by a loop over a stack of the lists
 // it is inside, not a recursion (#617); a quote form or a macro definition
-// is left as it is, and a circular list is answered unmarked.
+// is left as it is. A cycle anywhere in the value, or a list reached
+// twice, leaves the whole value unmarked.
 // Anything else (vectors included) passes through unchanged.
 ```
 
