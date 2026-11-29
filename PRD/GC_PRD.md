@@ -2262,8 +2262,10 @@ kLOC for stage 8 [I]; most of the effort is the common core every candidate desi
 **Stage 4's plan** (decisions 13, 20 and 22 on [#782], 2026-11-01). The stage is planned against its itemized 37.5–53
 weeks [I]: 4a 5–6.5, 4b 6–9, 4c 5–7.5, 4d 6.5–8.5 (8–10 with work its items do not carry yet; its range is chosen when
 4d starts), 4e 7–10 (8–11 with work its items do not carry yet), 4f 3–4, 4g 3–5, and 2–2.5 for the stage-start PRs no
-sub-stage counts. About 4–6 weeks of the excess over the rows is limits work that the 5–7 above already count, and
-1.6–2.5 is scope added since the rows were written (4b's raw layer, [#613]'s index). Re-estimated on 2026-11-26 at
+sub-stage counts. About 4–6 weeks of the excess over the rows is limits work that the 5–7 above also count, so the
+Totals, which add both in full, may count up to that much twice (about 124–177 netted [I]); the overlap is not
+itemized, and 5g alone is 3–4 of the 5–7. Another 1.6–2.5 is scope added since the rows were written (4b's raw layer,
+[#613]'s index). Re-estimated on 2026-11-26 at
 about 52–76 weeks, the figure the Totals count since 2026-11-28 (ruling 9 on [#782]). It runs in five tracks:
 - **A, ports (4a):** landed.
 - **B, the VM core:** 4b → 4d → 4e, the critical path, about 19.5–27.5 weeks [I]. 4d's preparatory items (one `depth()`
