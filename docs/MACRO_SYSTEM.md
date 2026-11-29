@@ -816,18 +816,20 @@ impl Expander {
 
 **1. Variable Substitution with Scope Marking**
 
+`mark_substituted_tagged` (`macro_expander/expander/hygiene.rs`) marks
+what a pattern variable holds as having come from the input, node by node
+(`mark_node`):
+
 ```rust
-fn mark_substituted_value(&self, value: Value) -> Value {
-    // Symbols from pattern variables get macro_scope added
-    // This marks them as "came from input via substitution"
-    match value {
-        Value::Symbol(name) => {
-            let scopes = ScopeSet::new().with_scope(self.macro_scope);
-            Value::Identifier(Box::new(IdentifierData { name, scopes }))
-        }
-        // Recurse for pairs, vectors (but NOT into syntax-rules forms)
-    }
-}
+// An identifier: a copy with macro_scope added to its set, kept at its
+// location (Cx::add_scope_copying); one ScopeAddition memo for the walk
+// interns each distinct result set once (#788).
+// A symbol: a new identifier carrying that symbol (#790), its set
+// {macro_scope} (Cx::alloc_identifier_adding_scope).
+// A list: its elements marked in turn, by a loop over a stack of the lists
+// it is inside, not a recursion (#617); a quote form or a macro definition
+// is left as it is, and a circular list is answered unmarked.
+// Anything else (vectors included) passes through unchanged.
 ```
 
 **2. Ellipsis Iteration**
@@ -1097,7 +1099,7 @@ The trace explains a row; the matrix says which rows exist.
 
 `syntax-case` is the procedural macro system that underlies `syntax-rules`. While `syntax-rules` is pattern-based and declarative, `syntax-case` provides full programmatic control.
 
-**For detailed design and implementation plan, see [`PRD/phase2/SYNTAX_CASE_DESIGN.md`](../PRD/phase2/SYNTAX_CASE_DESIGN.md).**
+**For detailed design and implementation plan, see [`PRD/macro/SYNTAX_CASE_DESIGN.md`](../PRD/macro/SYNTAX_CASE_DESIGN.md).**
 
 ### Why syntax-case?
 
