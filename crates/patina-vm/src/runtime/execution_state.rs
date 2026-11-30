@@ -777,6 +777,10 @@ impl ExecutionState {
     /// [`Self::dispatch_frame`]'s switch: the cache refreshed from the top
     /// frame's code word, which `running` then roots. In line, as the
     /// `Rc` clone it replaces was.
+    // tune-8: `#[cold]` as well, so the call is laid out after the hot
+    // path: without it the common, unswitched case branched around the
+    // call, a taken branch on every instruction.
+    #[cold]
     #[inline(never)]
     fn switch_code(&self, cur: &mut CurCode, heap: &SharedHeap) {
         // The compared word itself: with no frame it is `#f`, which
