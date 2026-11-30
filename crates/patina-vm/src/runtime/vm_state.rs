@@ -2712,7 +2712,11 @@ fn dispatch_one_instruction(
             // Non-closure callees (control primitives, continuations,
             // parameters, deopt'd primitives) take the generic probing path
             // with a plain collected Vec, exactly as before the fast path.
-            let callee = CodeRef::of_closure(&state.heap.borrow(), func_val);
+            let callee = {
+                let heap = state.heap.borrow();
+                heap.get_vm_closure_code(func_val)
+                    .and_then(|w| CodeRef::of_closure_word(&heap, w, cur.desc, cur.body))
+            };
             if let Some(callee) = callee {
                 call_closure_from_regs(state, func_val, callee, base, args, dst)?;
             } else {
@@ -2730,7 +2734,11 @@ fn dispatch_one_instruction(
             // Closure fast path, tail shape: the frame window is reused in
             // place, so the args are staged through a stack buffer before
             // the overwrite — still no heap allocation.
-            let callee = CodeRef::of_closure(&state.heap.borrow(), func_val);
+            let callee = {
+                let heap = state.heap.borrow();
+                heap.get_vm_closure_code(func_val)
+                    .and_then(|w| CodeRef::of_closure_word(&heap, w, cur.desc, cur.body))
+            };
             if let Some(callee) = callee {
                 const INLINE_ARGS: usize = 16;
                 if args.len() <= INLINE_ARGS {

@@ -243,6 +243,36 @@ impl CodeRef {
         Self::of(heap, heap.get_vm_closure_code(closure)?)
     }
 
+    /// The code a VM closure's code word `word` names (tune-5): the body
+    /// `cur_body` without a heap read where the word is `cur_desc`, the
+    /// running code's; otherwise read unchecked, since a closure's code word
+    /// is a live descriptor or, retired, `#f`.
+    #[inline(always)]
+    pub(crate) fn of_closure_word(
+        heap: &patina_core::Heap,
+        word: TaggedValue,
+        cur_desc: TaggedValue,
+        cur_body: *const CodeObject,
+    ) -> Option<CodeRef> {
+        if word.raw() == cur_desc.raw() {
+            // SAFETY: the running code's body, which `running` roots.
+            return Some(CodeRef {
+                desc: word,
+                body: unsafe { std::ptr::NonNull::new_unchecked(cur_body.cast_mut()) },
+            });
+        }
+        if !word.is_object() {
+            return None;
+        }
+        // SAFETY: a closure's code word that is an object is a descriptor,
+        // which the closure keeps alive.
+        let parts = unsafe { heap.vm_code_parts_unchecked(word) };
+        Some(CodeRef {
+            desc: word,
+            body: body_pointer(heap, word, parts.body),
+        })
+    }
+
     /// The body's address.
     #[inline(always)]
     pub fn body_ptr(self) -> *const CodeObject {
