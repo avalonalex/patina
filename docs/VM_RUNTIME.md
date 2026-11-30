@@ -30,7 +30,7 @@ pub struct FrameStack<B = Vec<Cell<TaggedValue>>> {
     runs:     usize,                   // how many of `codes` are the frames' runs
     base:     usize,                   // the top frame's first register, in words
     pc:       usize,                   // the top frame's next instruction
-    top_code: usize,                   // the address of the top frame's code
+    top_code: Cell<TaggedValue>,       // a copy of the top frame's code word
 }
 type LiveStack = FrameStack<Reserved>; // the machine's own: a reservation
 ```
@@ -45,36 +45,44 @@ below). A frame is a header of five words followed by its window, in
 ```text
 fp+0   ret      0 in an interpreter's frame
 fp+8   link     distance to the caller in bytes [3–34] | nregs [35–50] | flags [51–62]
-fp+16  code     the code object's address
+fp+16  code     the code's descriptor (HeapObjectData::VmCode, #942)
 fp+24  meta     pc [3–31] | return_reg [35–50]
 fp+32  closure  the VmClosure, or CallFrame::NO_CLOSURE
 fp+40  r0 … rₙ₋₁
 ```
 
-- **Every word is a value.** `ret`, `link` and `meta` are fixnums, and so is
-  `code` as a collector reads it, since an 8-aligned address has a fixnum's
-  tag. A copy of the buffer is traced word by word.
+- **Every word is a value.** `ret`, `link` and `meta` are fixnums, and
+  `code` is a reference to the code's descriptor (#942), which holds the
+  code's constants and reports its unit's id when marked. A copy of the
+  buffer is traced word by word; the live stack's walk reports each frame's
+  code word and closure and the registers its map keeps
+  (`gc_roots::trace_frames`), and then takes the stack's copy of the top
+  frame's code word, `top_code`, from the header again, so that a collector
+  that moves the descriptor leaves no stale copy.
 - **`link` is a distance.** A pop subtracts it, and a run of frames copied
   somewhere else is still walked. The bottom frame's distance is its own
   header's size, so a pop is one subtraction for every frame.
-- **The side vector keeps code loaded.** The `code` word is an address that
-  nothing counts. `codes` holds the `Rc` of the frames' code, copied with
-  the frames, in a newtype, `FrameCode`, whose trace reports the code's id,
+- **The side vector keeps code loaded, until 4e.3.** The `code` word is
+  traced, but the VM's eager release of a finished form's code (#338) asks
+  whether a frame holds the code by its `Rc` count until 4e.3 (#943) makes
+  a unit's liveness follow its descriptors' marks. So `codes` holds the
+  `Rc` of the frames' code, copied with the frames, in a newtype,
+  `FrameCode`, whose trace reports the code's id, as the descriptor's does,
   which the collector resolves to the unit's link table
-  (`VmState::trace_code_ids`, #836); the constants are traced from the code
-  store. It holds the object once for each *run*, a stretch of consecutive
-  frames that run the same code, and the first frame of a run says so in
-  the last flag of its `link` word (bit 62). A frame pushed in the top
+  (`VmState::trace_code_ids`, #836); the constants are the descriptor's. It
+  holds the object once for each *run*, a stretch of consecutive frames
+  that run the same code, whose code words are one descriptor, and the
+  first frame of a run says so in the last flag of its `link` word (bit
+  62). A frame pushed in the top
   frame's code joins its run and touches the vector neither then nor when
   it is popped; a pop takes the frame's flag from `runs`. So a recursion is
   one run however deep, and a capture of it copies one reference. One
   reference a frame, measured first, cost a count up at every capture and a
   count down at every drop, 14% of `samedepth1000`'s instructions. A
-  closure names its code by `CodeObjectId`, a slot in
-  `VmState::code_store` and the generation of the code in it (VM_ISA.md
-  §2.3), and a call looks it up there and pushes with the code borrowed
-  (`VmState::loaded_code_and_execution`). 4e makes the word a reference to
-  a code descriptor, and the vector and the flag go.
+  closure names its code by descriptor (#942), and a call reads the body
+  out of it (`CodeRef`), with no heap read where the callee is the running
+  code; the frame's run takes a reference of its own to the body only
+  where it starts. 4e.3 deletes the vector and the flag.
 - **A run that ends is spent, not dropped.** When the first frame of a run
   returns, the run's entry stays in `codes`, past the `runs` entries of the
   frames there are. The next run started there takes it back if it is of
@@ -193,14 +201,22 @@ and a callback has no destination (§4.4). A composable invoke pops its stub
 frame with its window, since it appends to that file. Keep both rules when
 adding drivers; see `GC_DESIGN.md` §5.2.
 
-Beside the five components `ExecutionState` holds the id of the code the
-innermost running dispatch loop runs (`RunningCode`, #836), traced as a
-frame's code is: written where the loop's `cur_code` changes (§3.3), and put
-back by `run_loop_until_outcome` when a nested loop ends, so that a
-collection at the poll a tail call makes before the next dispatch (at the
-callee's entry, or on the return of a tail-called primitive, parameter or
-control primitive), while only `cur_code` holds the code it left, still
-traces that code's unit's table.
+Beside the five components `ExecutionState` holds the descriptor of the
+code the innermost running dispatch loop runs (`RunningCode`, #836, #942),
+a slot, traced as a frame's code word is: written where the loop's cache
+changes (§3.3), and put back by `run_loop_until_outcome` when a nested loop
+ends, so that a collection at the poll a tail call makes before the next
+dispatch (at the callee's entry, or on the return of a tail-called
+primitive, parameter or control primitive), while only the cache reads the
+code it left, still marks that descriptor, its constants and its unit's
+table. Since it is rooted, no other descriptor takes its object slot, so
+the loop's compare of the top frame's code word with it cannot match a
+freed and reused descriptor (decision D3 on #782). A nested loop saves the
+outer loop's descriptor in a Rust local, no root, which is sound only
+because a nested loop collects nothing: it runs under a `GcDeferGuard`,
+whose drop panics in a check build if a collection ran inside it, and 4e's
+re-entry audit (4e.8, #948) must root the saved descriptor before nested
+loops may collect.
 
 The remaining state belongs to `VmState`: code-unit ownership/recycling,
 weak continuation stores, global bindings and their invalidation bits, library
@@ -537,26 +553,56 @@ row.
 ### 3.3 Instruction Dispatch
 
 ```rust
+struct CurCode {
+    desc:   TaggedValue,          // the running descriptor, which `running` roots
+    body:   *const CodeObject,    // its body, in the heap's code store
+    consts: *const TaggedValue,   // its constants, the descriptor's own buffer
+    nconst: u32,
+}
+
 fn dispatch_one_instruction(
     state: &mut VmState,
-    cur_code: &mut Rc<CodeObject>,
-    exit_depth: usize,
+    cur_code: &CurCode,
+    exit_depth: Depth,
 ) -> Result<Option<TaggedValue>, VmError>
 ```
 
 Returns `Ok(Some(val))` to exit the loop, `Ok(None)` to continue.
 
-`cur_code` is the loop's cached copy of the top frame's code object; the
-dispatch prologue refreshes it only when the frame's code changed, by
-comparing its address with the stack's `top_code`, so no `Rc` clone is paid
-per instruction. The prologue also reads `pc` (folding in its advance) and
-the top frame's `base`. All three are fields of the register stack (§2.1),
-so the prologue is three loads, a store and a compare, with no frame to
-find; until #908 it computed the last frame's address in a vector of frames
-at every instruction. Each change of `cur_code` is mirrored in `ExecutionState`'s
-running code (§2.2): the refresh writes the new code's id, and so does
-`current_code`, which the loop's start and its escape landing take
-`cur_code` from. A self-call or self-return keeps the same code and writes
+`cur_code` is the loop's cache of the top frame's code (#942): its
+descriptor, its body and its constants' buffer, both outside the object
+arena. Three rules for this path come from 4e.2's spike (`PRD/GC_PRD.md`
+§9.7):
+
+- **The cache is read by reference.** Each instruction's function takes
+  `&CurCode`; a copy of its 32 bytes into every instruction cost
+  instructions.
+- **The dispatch loop compares, not the instruction.** Before each
+  instruction the loop compares the cached descriptor with the top frame's
+  code word, the stack's `top_code`, and refreshes the cache out of line
+  where they differ (`ExecutionState::refresh_code`). Made inside the
+  instruction's function, the compare's layout put the refresh on the
+  fall-through path, one more taken branch per bytecode, which doubled the
+  front end's idle slots.
+- **A self call reuses the cached body.** A call or tail call whose
+  closure's code word is the cached descriptor reads no descriptor
+  (`CodeRef::of_closure_word`), and a self tail call is recognised from the
+  word before anything else is built.
+
+The refresh reads the descriptor unchecked, and the cache's pointers are
+read without a heap borrow: each such read keeps a `debug_assert` and a
+`SAFETY` comment naming its invariant (the top frame's word is a live
+descriptor whose unit the frame keeps in use). `LoadConst` and
+`MakeClosure` read the cached buffer, bounds-checked against the cached
+length, never through a pointer into the arena (decision D3 on #782).
+
+The prologue reads `pc` (folding in its advance) and the top frame's
+`base`, fields of the register stack (§2.1), with no frame to find; until
+#908 it computed the last frame's address in a vector of frames at every
+instruction. Each change of the cache is mirrored in `ExecutionState`'s
+running code (§2.2): the refresh writes the new descriptor, and so does
+`current_code`, which the loop's start and its escape landing take the
+cache from. A self-call or self-return keeps the same code and writes
 nothing.
 
 ### 3.4 Register Access

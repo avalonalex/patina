@@ -53,10 +53,18 @@ no conversion is the right baseline.
 ```rust
 // Stored on heap as HeapObjectData::VmClosure
 HeapObjectData::VmClosure {
-    code_id: u64,                    // CodeObjectId
+    code: TaggedValue,               // the code's descriptor (HeapObjectData::VmCode, #942)
+    code_id: u64,                    // a copy of its CodeObjectId, for the closure count, until 4e.3
     free_vars: Vec<TaggedValue>,     // captured values by index, O(1) access
 }
 ```
+
+The code is a heap object, its descriptor (#942): the constants, which it
+holds and traces, the VM's id of the code, and the entry it owns in the
+heap's code store, which holds the body (`docs/GC_DESIGN.md` §5.2, "Code
+descriptors"). A frame's header holds the descriptor as its `code` word, a
+closure as its `code`, and `MakeClosure` names its lambda's descriptor by
+an index into the maker's constants, which `load_unit` fills.
 
 Free variable analysis runs at compile time. Variables are resolved to
 `Move` (local), `LoadClosure { slot }`, or `LoadGlobal { link }` at bytecode
@@ -96,7 +104,7 @@ the binding site. Only the cell pointer is captured.
 ```text
 fp+0   ret      0 in an interpreter's frame
 fp+8   link     distance to the caller in bytes | nregs | flags
-fp+16  code     the code object's address
+fp+16  code     the code's descriptor, a value (#942)
 fp+24  meta     pc | return_reg
 fp+32  closure  the VmClosure, or CallFrame::NO_CLOSURE
 fp+40  r0 … rₙ₋₁
@@ -104,7 +112,9 @@ fp+40  r0 … rₙ₋₁
 
 The layout is `PRD/GC_PRD.md` §11.1's, which the interpreter, JIT code and
 captured continuations share (decision 8, ruled 2026-11-24). Every word is a
-value or a fixnum, so a copy can be traced word by word, and `link` is a
+value or a fixnum, so a copy can be traced word by word — the `code` word a
+reference to the code's descriptor since #942, which keeps its constants and
+its unit's link table traced — and `link` is a
 distance, so a run of frames can be copied to another place and still be
 walked. `types/frame_stack.rs` has the encoding and the operations;
 `docs/VM_RUNTIME.md` §2.1 has what the machine keeps beside the stack.
