@@ -7,7 +7,7 @@
 //! in its arena plus its *payload*, the memory it owns outright outside the
 //! slot — a vector's elements, a string's characters, a bytevector's bytes, a
 //! bignum's limbs, a record's fields, a closure's free variables, a VM
-//! continuation's register and frame snapshot, a tree-walker closure's own
+//! continuation's words (#945), a tree-walker closure's own
 //! allocation and an estimate of the frame it captures. One function per
 //! arena measures a payload, and allocation, marking and sweep all call it,
 //! so what an object was charged at birth is what marking counts while it

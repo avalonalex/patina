@@ -2849,10 +2849,12 @@ a basis is taken only that way:
 - **Charged bytes per op:** identical in every run, and never above the
   basis, to 0.1 B, the file's `resolution`: a probe's charge moves by tens of
   bytes between runs of one binary, under 0.01 B per op (measured
-  2026-11-29). `patina-vm`'s `capture_charge_tests` pins today's charge, a
-  snapshot in a side table behind a ref object, to the byte; 4e.5 replaces
-  it with the ruling's `OBJECT_SLOT_BYTES` + 8 × the words copied + the
-  extent objects' charge.
+  2026-11-29). `patina-vm`'s `capture_charge_tests` pins the charge to the
+  byte: since 4e.5 (#945) the ruling's `OBJECT_SLOT_BYTES` + 8 × the words
+  of the continuation's object (its eight-word head, a full one's re-entry
+  boundary ids and the words of the stack it copied) + the extent objects'
+  charge, 56 B a capture less than the snapshot in a side table behind a
+  ref object that 4e.4 charged.
 - **Retention:** `retained-continuations`' live bytes per kept capture,
   probe less twin, never above the basis by more than 1 B, which is above
   what it moves by between runs.

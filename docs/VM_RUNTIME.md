@@ -193,8 +193,8 @@ loops may collect.
 
 The remaining state belongs to `VmState`: the code store's slots and units,
 which follow the collector's marks, with the escaped bit and the
-code-release hook (#943, `GC_DESIGN.md` §5.2, "Code liveness"), weak
-continuation stores, global bindings and their invalidation bits, library
+code-release hook (#943, `GC_DESIGN.md` §5.2, "Code liveness"), global
+bindings and their invalidation bits, library
 services, GC policy, and transfer bookkeeping. Storage and invalidation fields
 are private; only the driver/control pair can see their shared transfer flags,
 stub ids, and scratch argument pool. The machine's `globals` are the
@@ -242,9 +242,9 @@ collections private to `ExecutionState`. Its public inherent methods fell from
 | `backend.rs` | filesystem, two library registries, tracer; swap globals for a library body; inspect code slots and compiler registry | paired library configuration, tracer attachment, `with_globals` (removed by #823), count/compiler accessors |
 | `runtime/vm_state.rs` | dispatch PC/register writes, returns, extent steps, top-level error reset, library/eval swaps | `ExecutionState` operations; scoped globals (until #823 removed the swap); private code, invalidation and continuation-store methods |
 | `runtime/control.rs` | closure/stub frame allocation and tail reuse; prompt/handler/wind stacks; capture, full arrival, abort prefixes, composable relocation | same control policy over `ExecutionState` operations; fixed heap/registry handles |
-| `runtime/gc_roots.rs` | read live roots; prune weak stores through `RefCell` | moved beneath `vm_state`; read-only execution slices, private weak-store pruning. One write since: the collection's walk of the frames clears each dead register through its `Cell` (#906, §3.2), as the retirement pass in this file did before it |
+| `runtime/gc_roots.rs` | read live roots; prune weak stores through `RefCell` | moved beneath `vm_state`; read-only execution slices, private weak-store pruning until 4e.5 deleted the stores (#945). One write since: the collection's walk of the frames clears each dead register through its `Cell` (#906, §3.2), as the retirement pass in this file did before it |
 | `tests/callprimitive.rs` | configure compiler fixture environments; inspect primitive registry | `global_env()` / `primitive_registry()`; assertions unchanged |
-| `tests/smoke.rs`, `tests/gc_weak_continuations.rs` | allocate/free raw register vectors; pin weak-table fixtures in registers and inspect store lengths | white-box fixtures moved beneath `vm_state`; matched frame/window setup, same weak-store assertions |
+| `tests/smoke.rs`, `tests/gc_weak_continuations.rs` | allocate/free raw register vectors; pin weak-table fixtures in registers and inspect store lengths | white-box fixtures moved beneath `vm_state`; matched frame/window setup, same weak-store assertions, which 4e.5 made the continuation objects' (`continuation_object_tests.rs`, #945) |
 | `tracer.rs` and other crates | tracing events/slices, `VmBackend` methods | no mutable state access before or after |
 
 ### 2.3 `PromptFrame`
@@ -341,21 +341,26 @@ stale handler goes. No test in the suites tells them apart.
 ### 2.6 Continuation Objects
 
 ```rust
+// The head of a continuation's payload, read out of its words (#945); the
+// copy of the stack follows the head in the object, and is read in place.
 pub struct VmContinuation {
-    pub stack:              FrameStack,   // a copy of the whole register stack
     pub dynamic_winds:      Extent<DynamicWindRecord>,  // heap vectors (#944)
     pub prompt_stack:       Extent<PromptFrame>,
     pub exception_handlers: Extent<ExceptionHandler>,
     pub deliver_reg:        Reg,    // where to write value on invocation
-}
+    pub exit_status:        Option<i32>,
+    pub abort_landing:      bool,
+    pub stack_reserve_open: bool,
+}   // + its re-entry boundary ids, between the head and the copy
 
 pub struct VmDelimitedContinuation {
-    pub stack:              FrameStack,   // the frames from the prompt's depth up
     pub dynamic_winds:      Extent<DynamicWindRecord>,
     pub deliver_reg:        Option<Reg>,  // the hole, in the top frame;
                                           // None = nothing captured (identity)
     pub depth_at_capture:   Depth,        // the depth the slice started at;
                                           // the two below are relative to it
+    pub wind_depth_at_capture: usize,
+    pub handler_depth_at_capture: usize,
     pub prompt_stack:       Extent<PromptFrame>,
     pub exception_handlers: Extent<ExceptionHandler>,  // only those inside
                                                        // the prompt (D7)
@@ -363,9 +368,10 @@ pub struct VmDelimitedContinuation {
 ```
 
 **A capture copies words** (#908). A full capture copies the register stack
-out of its reservation: its words, as one run of stores, into a vector of
-their size; the capture's walk of the copy sets the escaped bit of each
-copied frame's unit (#943). An arrival copies them back
+out of its reservation: its words, as one run of stores, into the payload of
+its heap object, after its head (#945; into a vector of their own, beside the
+snapshot, until then); the capture's walk of the copy sets the escaped bit of
+each copied frame's unit (#943). An arrival copies them back
 into the reservation, at its base. The pages the stack had written above
 the arrival go back at the second collection after it, as they do after a
 return (#909). While an arrival replaced vectors, and then one buffer, an escape
@@ -381,14 +387,29 @@ records a distance and not a position. Until 4d.7b each frame's
 delimited continuation carries still have their depths moved
 (`Depth::relocate`).
 
-**Storage:** Continuations are stored in **side tables** on VmState
-(`continuation_store`, `delimited_continuation_store`), not directly on the heap.
-Opaque handles (`VmContinuationRef { id, bytes }`,
-`VmDelimitedContinuationRef { id, bytes }`) are stored as `HeapObjectData`
-variants. This avoids circular dependencies between `patina-core` and
-`patina-vm`. `bytes` is the snapshot's size, measured at capture
-(`VmContinuation::payload_bytes`) and charged to the handle, so a deep capture
-costs the collection trigger what it copied (#606).
+**Storage:** A continuation is one heap object (GC stage 4e.5, #945):
+`HeapObjectData::VmContinuation` or `VmDelimitedContinuation`, whose payload is
+a boxed slice of words, written at the capture and never again
+(`types::continuation`'s layout). Its first eight words are its head: its
+three extents, each a heap vector of its records' words or `()` (#944), the
+copy's base, the hole (`deliver_reg`), and three fixnums of its kind's own —
+a full one's exit status, flags (`abort_landing`, `stack_reserve_open`) and
+count of re-entry boundaries, whose ids follow; a delimited one's three
+capture depths. The rest is the copy of the register stack: all of it for a
+full capture, the words above the prompt's depth for a delimited one, copied
+straight into the payload (`FrameStack::copy_above_into`), the top frame's pc
+spilled into its header, which the copy keeps in place of a field. The
+capture's walk retires the copy's dead registers and its hole in the payload
+before the object is made (`gc_roots::retire_snapshot`). The object is charged
+its slot and 8 bytes a word as heap bytes, so a deep capture costs the
+collection trigger what it copied (#606, D6 on #782), and the marker counts the
+words into L while it lives. An arrival copies the words back into the
+reservation (`copy_from_words`), a re-entry appends them (`append_words`); a
+reader holds the head as a `Copy` value within an instruction
+(`VmState::full_continuation`, `delimited_continuation`). Until 4e.5 the
+snapshots lived in weak side tables on VmState (`continuation_store`,
+`delimited_continuation_store`), behind opaque handles
+(`VmContinuationRef { id, bytes }`) charged the snapshot's size.
 
 ---
 
@@ -1428,8 +1449,7 @@ it.
 | `vm.dynamic_winds[*].before/after` | Wind thunks |
 | `vm.exception_handlers[*].handler` | Exception handlers |
 | `vm.globals` | All global bindings |
-| `vm.continuation_store` | Full continuation snapshots |
-| `vm.delimited_continuation_store` | Delimited continuation snapshots |
+| Continuation objects (on heap, #945) | Full and delimited continuations' words: extents and the copy of the stack |
 | `CodeObject::constants` | Constant pools |
 
 Phase 2A uses `Rc` — cycles from `set-car!`/`set-cdr!` may leak.

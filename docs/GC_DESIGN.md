@@ -2,7 +2,8 @@
 
 **Status:** Describes the collector as built today. It was first built in PRs
 #4–#11 (merged 2026-07-31 to 2026-08-03), with the weak continuation
-tables of 2026-08-05 (#19). The redesign that replaces it is designed and
+tables of 2026-08-05 (#19), which stage 4e.5 replaced with continuations as
+heap objects (#945). The redesign that replaces it is designed and
 planned in [`PRD/GC_PRD.md`](../PRD/GC_PRD.md); this file is rewritten as
 that plan's stages land. Stage numbers here are the redesign's
 (`PRD/GC_PRD.md` §19).
@@ -51,7 +52,7 @@ Non-goals (v1):
 | 5 | Sweep pushes to the existing free lists **and tombstones the slot** | Allocation path unchanged; tombstoning drops `Rc` payloads eagerly → breaks env cycles (§8) |
 | 6 | Safe point = top of each backend's driver loop, guarded by a re-entrancy defer counter | All Rust-stack temporaries are dead or restored there (§7) |
 | 7 | Environments traced via new `Environment::for_each_value`, deduped by `Rc` pointer | Globals/bindings live in Rust `HashMap`s outside the arenas |
-| 8 | VM continuation side tables traced by `VmState`'s root provider, not the heap tracer — **weakly** since 2026-08-05 (#19): payloads trace only for marked ref objects, dead entries are pruned | Heap only holds opaque `VmContinuationRef { id, bytes }` (`bytes` for the trigger's byte account, §6) — heap-only tracing under-approximates, strong table tracing over-approximates into a monotonic leak (§9.5) |
+| 8 | VM continuations are heap objects of words since 4e.5 (#945): the marker traces each from whatever holds it, as a vector, and the account charges its words as heap bytes at its allocation | Until then the payloads lived in side tables on `VmState`, traced by its root provider **weakly** (2026-08-05, #19, to 4e.5): payloads traced only for marked `VmContinuationRef { id, bytes }` handles, dead entries pruned — heap-only tracing under-approximated, strong table tracing over-approximated into a monotonic leak (§9.5) |
 | 9 | Runtime mode gate (no Cargo feature); off by default until 2026-08-03 (#11), adaptive-on since | Baseline behavior stayed bit-identical through differential testing at every stage; the CI lanes enforce it permanently |
 
 ---
@@ -283,11 +284,10 @@ pub trait Trace {
 pub trait RootProvider {
     fn trace_roots(&self, v: &mut dyn SlotVisitor);
     fn ready(&self) -> bool { true }  // a collection waits for every one
-    // The fixpoint's rounds (§9.5), each a no-op by default: the payloads
-    // keyed by continuation ids marking reached; then the weak tables'
-    // pruning. A round for VM code ids went at 4e.3 (#943).
-    fn trace_weak_ids(&self, ids: &[u64], v: &mut dyn SlotVisitor) {}
-    fn sweep_weak(&self, v: &GcVisitor<'_>) {}
+    // No other hook: the rounds a provider took in the fixpoint went with
+    // what they served — VM code ids at 4e.3 (#943), and the continuation
+    // ids and the weak tables' pruning (`trace_weak_ids`, `sweep_weak`) at
+    // 4e.5 (#945, §9.5).
 }
 
 /// The providers registered with one heap (`Heap::root_set`).
@@ -382,8 +382,8 @@ memory between collections. No `TaggedValue` or `HeapObjectData` change.
 The scope-set table's bitmap, `scope_sets`, has id 0's bit set when it is
 made: marking an identifier sets its set's bit, as marking a macro object sets
 its template scopes' (#789), and the sweep frees every entry whose bit is
-clear (§4.5, §9.9, #788). It is not the weak-id seam, which
-4e deletes. The visitor also roots the intern table at construction (a dangling
+clear (§4.5, §9.9, #788). It was never the weak-id seam, which
+4e.5 deleted (#945). The visitor also roots the intern table at construction (a dangling
 `symbol_table` index would break *any* collector — heap invariant, not
 policy), marking symbols without a worklist round-trip since they are leaves
 by construction. It visits the hosts' handles there too (§5.3), on the same
@@ -418,7 +418,7 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | `Macro` | each of its `literals`, which its patterns and templates name by index (#718, §9.6); each of its `relinks`' records (#837, §9.6: `CarriedRelink`'s derived trace, its spellings and scope id skipped by name); no value but its `scopes`, the id of its template scopes' set, whose bit it sets in `MarkBits::scope_sets` as an identifier does (§9.9, #789); and its body, `CompiledMacro`: `definition_env` and each `foreign_expansions` environment (`visit_env`) — the latter traced since #623; the registry also roots each while its library is registered, and since #834 nothing else need once a redefinition replaces it, since an importer holds the library's cells and not its environment (`CompiledMacro`'s derived trace, #686) |
 | `Continuation` | `CpsContinuation`: env (`visit_env`), `dynamic_winds` — each record's before/after thunks and the handler stack it captured at its `dynamic-wind` call (`WindRecord`'s derived trace, the one tracing point for a record wherever it sits: a stack, a continuation, a prompt frame, or a `DynamicWindSetup`/`Jump` cont value), `exception_handlers`, `prompt_stack` — each frame's handler and the continuation below it (derived; the tag is a plain `Rc` struct), `captured_cont_env` (deduplicated worklist), `resume` (`ContValue`'s derived trace), body literals (§4.4) |
 | `EnvironmentSpecifier` | `visit_env(env)` |
-| `VmContinuationRef`, `VmDelimitedContinuationRef` | **weak key** — marking one records its id, the two kinds sharing the heap's ids; the payload in `VmState`'s side tables is traced only for recorded ids, via the `RootProvider::trace_weak_ids` fixpoint (driven by `run_mark_phase`) (§5.2, §9.5). A unit's link table is not traced by id since #943: the code descriptors that hold it (`HeapObjectData::VmCode`) trace it as an edge, in the drain that marks them (`visit_link_table`) |
+| `VmContinuation`, `VmDelimitedContinuation` | every word of `words`, the payload (#945): the VM's head — its three extents, each a heap vector or `()` (#944), and fixnums — a full one's re-entry boundary ids, and its copy of the register stack, frames' code words and closures and registers among fixnums; a retired register (`DEAD_SLOT` in a check build) is no reference, and `visit` passes over it as over a fixnum. Until 4e.5 these were `VmContinuationRef`/`VmDelimitedContinuationRef`, **weak keys** whose payload in `VmState`'s side tables was traced only for the ids marking reached, through the `RootProvider::trace_weak_ids` fixpoint (§9.5). A unit's link table is not traced by id since #943: the code descriptors that hold it (`HeapObjectData::VmCode`) trace it as an edge, in the drain that marks them (`visit_link_table`) |
 | `Ephemeron` | **weak key** — neither field is traced on arrival; the pair is recorded, and its key *and* datum are traced only once the key is marked by some other path. Unretained pairs are broken (both fields cleared) before the sweep, so a dead key's datum stops being a root. Shares one fixpoint with the continuation ids of the row above, in `run_mark_phase` — separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124). A closure only an ephemeron's datum reaches has its descriptor, and the unit's table, traced in the drain that follows the retention |
 
 \* `Library` heap objects wrap `Rc<Library>` whose `exports` map and `env` are
@@ -964,8 +964,9 @@ the `current_step: StepResult` local** in `eval_in_env`'s trampoline loop
 
 Everything hangs off `VmState` (`crates/patina-vm/src/runtime/vm_state.rs`).
 Its `RootProvider` implementation lives in the child module
-`runtime/vm_state/gc_roots.rs`, the only production code outside the storage
-implementation allowed to prune its private weak stores. The dynamic
+`runtime/vm_state/gc_roots.rs`, which until 4e.5 (#945) was also the only
+production code outside the storage implementation allowed to prune its
+private weak stores, the continuation tables. The dynamic
 collections are owned by `ExecutionState`: the register stack, which holds
 the frames and their registers in one buffer of words since #908, a
 reservation of address space that never moves since its 7c
@@ -984,7 +985,7 @@ inventory below names a frame's parts as its view does (`CallFrame`).
 | `code_slots`, `code_units` | no (#942, #943) | The loaded code by code id: each slot's descriptor, weakly, the body its entry in the heap's code store owns, and the unit it belongs to; and the units, each with its members, how many are loaded still, and its escaped bit. Since #942 a body's constants are its descriptor's, traced when the descriptor is marked, and the store traces nothing. Until #942 the store traced every loaded unit's constants, which kept a unit's constants rooted until the collection after its last closure died (#866), and, where a constant is a procedure of a library whose namespace holds a closure of the same unit, the unit and that namespace for good (R-D, #838's audit, §8). The store never traces a unit's link table, which would keep every record a live unit links, and through a procedure's own record the unit itself, for good (4b's start decision 3's gate, `finished_forms_release_code.rs`' `a_redefined_library_s_recursive_procedures_let_their_units_go`). A unit lives while any of its descriptors is marked, and a finished form's unit that never escaped is released with no collection (#338, #943; "Code liveness" below). `(gc-stats)`'s `code-units` counts the units loaded (§6, #836) |
 | the stubs' descriptors | **yes** (#942) | Slots: the descriptor of each of the runtime's thirteen stubs (`wind_jump_code` … `force_code`, `resume_codes`), built on first use and kept for the machine's life; a stub's link table is empty and never linked |
 | `globals` | **yes** | `env`: the program's environment, during a library's load as after it (#823). `saved_globals`, which held the environments a load's swap set aside so that a library body under it could collect (#677), went with the swap |
-| `continuation_store` / `delimited_continuation_store` | **weak** (since #19) | `VmContinuation` snapshots hold full `registers` copies and frames, each with its closure and its code word, all slots as the live ones are (#942, #943), and their wind, prompt and handler stacks as extents: since 4e.4 (#944) each a heap vector of its records' words, pinned, which the marker traces as any vector, or `()` when empty (`Extent`, `types/continuation.rs`). A capture makes the vectors inside the window that ends at the store entry, so nothing collects between; they are charged as heap bytes there, and no longer in the ref's `bytes`. A store clone (`Rc<VmContinuation>`) held across a call keeps its extents' vectors only as long as the ref is marked, which each such window roots (`push_wind_step`, `ResumeComposableInvoke`; #836): the vectors die with a pruned entry, in the same sweep, as its snapshot's values do, and a check build refuses a read of a freed one. Heap-side `VmContinuationRef { id, bytes }` is opaque (its `bytes` charges the snapshot to the trigger, §6); only this impl reaches the payload — but only for ids whose ref object was marked (`trace_weak_ids` fixpoint), and entries whose ref died are pruned (`sweep_weak`). Tracing them strongly made every capture immortal (§9.5). |
+| captured continuations | no (#945) | Heap objects since 4e.5, `HeapObjectData::VmContinuation`/`VmDelimitedContinuation`, which nothing on `VmState` holds: a register, a stub frame's window, a closure, a vector or another continuation does, and the marker traces the object's words from there (§4.3's table), its copy of the register stack's frames with their closures and code words (#942, #943) and its extents, each a heap vector of its records' words (#944) or `()`. The object is charged its words as heap bytes at its allocation, and counted in L with it (D6 on #782). A capture makes the extents' vectors and then the object within one `AssertNoGc` window that ends where the object is stored or handed on (§7); a reader holds the object's head, a `Copy` value, only within an instruction, and reads its words again through the handle where a later step needs them. Until 4e.5 they were `continuation_store` / `delimited_continuation_store`, **weak** side tables (#19) of `Rc<VmContinuation>` snapshots behind opaque `VmContinuationRef { id, bytes }` handles: only this impl reached a payload, and only for ids whose handle was marked (`trace_weak_ids` fixpoint), and entries whose handle died were pruned (`sweep_weak`); tracing them strongly had made every capture immortal (§9.5) |
 | `tracer` | yes | Pinned: `StepTracer.pre_regs`/`pre_all_regs`, copies of registers for display (`crates/patina-vm/src/tracer.rs`) |
 | `library_registry` | yes | §5.3 |
 | `primitive_registry`, `shadowed_primitives`, `fs` | no | No TaggedValues. `trace_epoch`, which counted the collections the state was lent to for the tables traced by code id, went at 4e.3 (#943) |
@@ -1129,8 +1130,9 @@ register views never carry deliberately untraced pointers to swept objects.
 **A capture's bytes** (#908). A snapshot is a copy of the register stack:
 40 bytes of header and 8 a register for each frame, which is what the
 frames and registers took as two vectors, and 16 bytes for each run of
-frames that share code. Its handle is charged all of it (`payload_bytes`,
-#606).
+frames that share code (until #943). Its handle was charged all of it
+(`payload_bytes`, #606); since 4e.5 the copy is words of the continuation's
+own object, charged 8 bytes a word with its eight-word head (#945).
 
 Runtime stubs are no longer conservative by omission: each carries a map
 that keeps every register at every pc, so a stub's frame is kept by its map
@@ -1267,8 +1269,9 @@ a traced struct, or a root provider meets two rules:
    the functions it lists: `trace_object_children`, `trace_children` and the
    marker's walks (`visit_env`, `visit_env_chain`, `visit_promise`, `drain`)
    and `run_mark_phase` in `heap/gc.rs`, with the walk of a unit's link
-   table (`visit_link_table`, #943); the VM's weak continuation tables
-   (`trace_weak_ids`), until stage 4e; the hand-written trace of the running
+   table (`visit_link_table`, #943), and a VM continuation's words in
+   `trace_object_children` since 4e.5 (#945), whose weak tables had a
+   trace of their own (`trace_weak_ids`) until then; the hand-written trace of the running
    code (`RunningCode`, `execution_state.rs`), a slot since #942, its one
    field by name; the VM's walk of its frames (#906), `trace_frames` with
    the `scan_frames` and `scan_window` a capture shares, which takes each
@@ -1398,13 +1401,13 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   each), a bytevector's bytes, a bignum's limbs, a record's fields, an
   exception's message and irritants, a closure's free variables, a
   `values` object's values, a spilled scope set, a symbol's name, and a VM
-  continuation's snapshot — its registers, frames and dynamic stacks, which
-  `VmState::alloc_vm_continuation` measures and charges to the handle
-  (`VmContinuationRef { id, bytes }`), since the side-table entry lives
-  exactly as long as the handle (§9.5). One function per arena measures a
+  continuation's words — its head and its copy of the register stack, 8
+  bytes a word (#945; its extents are heap vectors of their own, #944).
+  Until 4e.5 a VM continuation's snapshot lived in a side table and was
+  charged to its handle (`VmContinuationRef { id, bytes }`), which lived
+  exactly as long as the entry (§9.5). One function per arena measures a
   payload, and allocation, marking and sweep all call it: marking adds the
-  payload of each object it reaches (a capture's when the weak-id fixpoint
-  proves its handle live), sweep credits each dead slot's, and L, the
+  payload of each object it reaches, sweep credits each dead slot's, and L, the
   **live bytes** after a collection, is the marked slots, their payloads and
   the external bytes held when the collection was finished, or when it
   swept if no backend finished it (§6.2). Payloads cannot grow after
@@ -1446,7 +1449,7 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   that marked it. A tail many captures share is therefore walked and
   charged once, and each capture costs the levels made since the last. The
   capture's heap object carries the number (`Continuation { k, bytes }`),
-  as a VM capture's handle does, so `payload_bytes` reads a field, and
+  as a VM capture's handle did until 4e.5, so `payload_bytes` reads a field, and
   allocation, marking and sweep agree. It is an estimate: every level is
   charged the one constant, whatever it binds; a frame a closure captured
   is charged by the closure as well; a level's mark outlives the capture
@@ -1822,8 +1825,9 @@ deferred, run at a later safe point) or `call` (`(gc)`, an open or a
 library read retried after `EMFILE`, at the call that asked) — read from
 the counts at the
 collection, so the allocation path decides nothing new; the **phase times**
-of roots, marking, the weak fixpoint (its code-id rounds too, until #943), the
-providers' `sweep_weak`, the heap's
+of roots, marking, the weak fixpoint (its code-id rounds too, until #943,
+and its continuation-id rounds until 4e.5, when the providers' `sweep_weak`,
+a phase of its own, `prune`, went too; #945), the heap's
 sweep (classification included) and the work after it, the drain's and the
 backend's, whose sum is the pause; the bytes
 allocated since the last collection, found live, freed and held externally;
@@ -2363,28 +2367,35 @@ these checks except the defer balance, which every build checks.
   release build. Inside `safe_point` the check would almost never run,
   since it returns at once unless a collection is pending and the loop
   holds the driver. The VM's windows:
-  - a continuation's capture to its weak-store entry
-    (`alloc_vm_continuation`, `alloc_vm_delimited_continuation`), under the
-    weak-table rule in `gc_roots.rs`, and on to the write of its handle
-    where the capture site writes it or hands it to a jump
+  - a continuation's capture, from its extents' vectors, which are in Rust
+    alone until its object holds them, through the object's allocation
+    (`VmState::capture_full`, `capture_delimited`, and the abort's landing
+    and `exit`'s target, built with `alloc_vm_continuation`), to the write
+    of the object where the capture site writes it or hands it to a jump
     (`CaptureComposable`, `abort_to_prompt`, `exit`). `call/cc` hands the
-    handle to its procedure instead, and a higher-order primitive may poll
-    in a nested loop before it stores it, so from the store entry on the
-    handle is covered by the deferral rule (no *collecting* safe point), not
-    by a window;
+    object to its procedure instead, and a higher-order primitive may poll
+    in a nested loop before it stores it, so from the allocation on the
+    object is covered by the deferral rule (no *collecting* safe point), not
+    by a window. Allocation itself polls nowhere. Until 4e.5 (#945) two
+    windows more sat inside these, in `alloc_vm_continuation` and
+    `alloc_vm_delimited_continuation`, over the handle's allocation and the
+    weak store's entry, which no safe point could see apart;
   - an invoke, from where its handle and value leave the machine's roots,
-    or from before the value is built, to the copy-back of the snapshot, or
+    or from before the value is built, to the copy-back of the stack, or
     to the write of its operands into the next step's stub
-    (`step_wind_jump`, `invoke_delimited`). A full continuation's weak-store
-    lookup is inside the window; a delimited one's comes just before it,
-    while the handle is still where the caller found it. The window is
-    handed by value to `push_wind_step` / `push_invoke_step`, which drop it
-    once the stub holds the operands and before they call the thunk, which
-    may run a nested loop; the identity continuation hands it back to the
-    caller, which drops it once it has placed the value;
+    (`step_wind_jump`, `invoke_delimited`). A full continuation's head is
+    read inside the window; a delimited one's just before it, while the
+    handle is still where the caller found it. The head is a `Copy` value
+    that holds the extents' vectors, which only the object holds. The window
+    is handed by value to `push_wind_step` / `push_invoke_step`, which drop
+    it once the stub holds the operands and before they call the thunk,
+    which may run a nested loop, holding nothing of the continuation across
+    the call: the next step reads its words again through the stub's
+    register. The identity continuation hands it back to the caller, which
+    drops it once it has placed the value;
   - the composable invoke's freed stub window (#172, `ResumeComposableInvoke`);
   - `ResumeWindJump`'s step, from the stub's reads of the target and value
-    to the end of `step_wind_jump`: the weak-store clone the step holds,
+    to the end of `step_wind_jump`: the target's head, which the step holds,
     and on arrival the value from the restore to its delivery. The target
     and value themselves stay in the stub's window, which stays for the
     whole travel (#714); until then `finish_wind_step` popped the stub and
@@ -2634,9 +2645,10 @@ that cannot write `unsafe` cannot do it.
 
 These checks detect violations on today's collector. Stage 3 brought the
 collect capability and `NoGcScope` (#702): a nested entry has no driver, so it
-cannot reach a collection, and the depth backs that at run time. Stage 4e
-deletes the weak continuation tables, and with them the first two VM windows
-(`PRD/GC_PRD.md`).
+cannot reach a collection, and the depth backs that at run time. Stage 4e.5
+deleted the weak continuation tables (#945), and with them the two windows
+over the weak stores; the capture's and the invoke's windows stay, over the
+extents' vectors and the object held in Rust (`PRD/GC_PRD.md`).
 
 ---
 
@@ -3105,7 +3117,12 @@ seeded into `MarkBits::for_heap`. The same argument applies to the symbol
 table, which `GcVisitor::new` re-marks every collection; one immortal set
 covers both.
 
-**Continuation side tables — FIXED (2026-08-05, #19).** Nothing ever
+**Continuation side tables — FIXED (2026-08-05, #19); deleted (4e.5, #945).**
+Since 4e.5 a continuation is a heap object whose payload is words, traced as
+an edge by the marker from whatever holds it and freed by the sweep when
+nothing does (§4.3, §5.2): there is no table to grow and no weak kind left
+but ephemerons. What follows is the record of the tables, and of the weak-id
+protocol that held them from #19 to 4e.5. Nothing ever
 removed entries from `continuation_store` / `delimited_continuation_store`.
 With 20 000 `call/cc` captures whose continuations are immediately discarded,
 a collection spent **1 456 µs of a 1.79 ms pause (81%) in root tracing** — and
@@ -3114,12 +3131,14 @@ unreclaimable. Worse than the pause: snapshots routinely contain *other*
 continuation refs, so the strong tables pinned themselves transitively —
 `ctak` grew to 4 GB RSS and died thrashing.
 
-The same fixpoint now also drives SRFI 124 ephemerons, which are the second
-weak-key kind in the heap. They share one loop rather than running in sequence:
-retaining an ephemeron can mark a `VmContinuationRef`, and tracing a weak
-payload can reach an ephemeron, so either order leaves one kind discovering
-work after the other has stopped. Termination is unchanged in character — an
-id enters the queue at most once, and each retaining round permanently removes
+The same fixpoint also drove SRFI 124 ephemerons, then the second weak-key
+kind in the heap, and drives them alone since 4e.5. They shared one loop
+rather than running in sequence: retaining an ephemeron could mark a
+`VmContinuationRef`, and tracing a weak payload could reach an ephemeron, so
+either order left one kind discovering work after the other had stopped
+(`ephemerons.rs`' `an_ephemeron_holding_a_continuation_keeps_its_payload`
+holds the object to it still). Termination was unchanged in character — an id
+entered the queue at most once, and each retaining round permanently removes
 a pair from a finite pending set.
 
 The VM's code ids were a third kind in the same loop from #836 to 4e.3: a
@@ -3130,23 +3149,28 @@ code they ran, and a round of the loop broadcast the new ones to
 as it drains, so the table needs no round: what it reaches is marked in the
 drain that marked the descriptor, wherever in the fixpoint that came.
 
-The stores are now weak tables keyed by their ref objects, resolved as an
-ephemeron-style fixpoint: `trace_roots` skips the stores; marking records the
-id of every `VmContinuationRef` / `VmDelimitedContinuationRef` it reaches;
-`run_mark_phase` then alternates `RootProvider::trace_weak_ids` broadcasts (the VM traces
-payloads for newly recorded ids — which may mark further refs) with worklist
-drains until quiescent, and `RootProvider::sweep_weak` prunes entries whose id was
-never recorded. A whole dead chain goes in one collection because dead
-payloads are never traced at all. Continuation ids are minted by the `Heap`
+From #19 to 4e.5 the stores were weak tables keyed by their ref objects, resolved as an
+ephemeron-style fixpoint: `trace_roots` skipped the stores; marking recorded the
+id of every `VmContinuationRef` / `VmDelimitedContinuationRef` it reached;
+`run_mark_phase` then alternated `RootProvider::trace_weak_ids` broadcasts (the VM traced
+payloads for newly recorded ids — which could mark further refs) with worklist
+drains until quiescent, and `RootProvider::sweep_weak` pruned entries whose id was
+never recorded. A whole dead chain went in one collection because dead
+payloads were never traced at all. Continuation ids were minted by the `Heap`
 from one counter shared by both continuation kinds and every `VmState` on the
-heap, so an id names at most one side-table entry ever — which is what makes
+heap, so an id named at most one side-table entry ever — which is what made
 the single shared id namespace and the broadcast to every provider sound.
-Soundness otherwise rests on the existing safe-point discipline: capture and
-invocation each touch a store only within one instruction dispatch, and
-nested loops defer, so at a collecting safe point an unmarked ref proves its
-payload unreachable (this is the `is_outermost` care the plan called for).
-Measured after: `ctak` runs CPU-bound at flat ~220 MB RSS, and 20 000 dead
-captures leave single-digit net live objects.
+Soundness otherwise rested on the safe-point discipline: capture and
+invocation each touched a store only within one instruction dispatch, and
+nested loops deferred, so at a collecting safe point an unmarked ref proved its
+payload unreachable (this is the `is_outermost` care the plan called for); two
+`AssertNoGc` windows held the handle's allocation and the store's entry
+together. Measured after: `ctak` ran CPU-bound at flat ~220 MB RSS, and 20 000
+dead captures left single-digit net live objects. The object keeps both
+properties with no protocol: a dead chain is unmarked, and so freed in one
+sweep (`continuation_object_tests.rs`), and the deferral of nested loops no
+longer carries a table's soundness, which is what lets 4e.8b open the loops a
+stub frame starts (Q3 on #782).
 
 ### 9.6 Macro literals
 
