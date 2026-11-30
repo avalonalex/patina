@@ -785,7 +785,7 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   `backend_divergence.rs` is gone: its rows are in
   `control/cps-features.scm`, `control/callability.scm`, `control/prompts.scm`
   and `expansion/hygiene.scm`, the open ones as backend-scoped expectations
-- `control_flow_matrix.rs` — the 64-row transfer matrix behind
+- `control_flow_matrix.rs` — the 68-row transfer matrix behind
   `docs/VM_RUNTIME.md` §5.6; the prompt rows it does not cover are
   `control/prompts.scm`. `cps_features.rs` holds three tests: one needs a
   thread with a sized stack, one a `define-library` form in a program, which
