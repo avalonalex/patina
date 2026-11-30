@@ -365,7 +365,11 @@ pub struct IdentifierData {
 /// arm. Put the variant in the leaf arm ONLY if it embeds no `TaggedValue`,
 /// `Rc<Environment>`, `Rc<CpsContinuation>`, or `CpsExpr` — a value-bearing
 /// variant misfiled as a leaf is a use-after-free, not a compile error.
-#[derive(Debug, Clone)]
+///
+/// Not `Clone`: nothing copies a heap object's payload, and the VM's code
+/// descriptors (#942) own an entry of the heap's code store, which a copy
+/// would name without owning.
+#[derive(Debug)]
 pub enum HeapObjectData {
     BigInt(BigInt),
     Rational(BigRational),
