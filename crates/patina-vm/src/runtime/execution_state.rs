@@ -133,6 +133,14 @@ impl HandlerStack {
         extent.read_into(heap, &mut self.live);
         self.extent = Some(extent);
     }
+
+    /// Make the stack empty, as the empty extent's: an arrival at a
+    /// snapshot with no handler, which reads nothing in the heap.
+    #[inline(always)]
+    fn arrive_empty(&mut self) {
+        self.live.clear();
+        self.extent = Some(Extent::EMPTY);
+    }
 }
 
 /// A check build's record of the top frame that awaits a value (#904): the
@@ -1052,16 +1060,27 @@ impl ExecutionState {
     /// this stack or of part of it with one stub's frame more, which the
     /// machine's cap admitted.
     /// The extents are read out of their vectors in `heap`, into the live
-    /// stacks' own buffers (#944).
-    pub(super) fn restore(&mut self, heap: &Heap, cc: &VmContinuation) -> Result<(), NoRoom> {
+    /// stacks' own buffers (#944); a snapshot with none does not borrow it.
+    pub(super) fn restore(&mut self, heap: &SharedHeap, cc: &VmContinuation) -> Result<(), NoRoom> {
         let (frames, registers) = cc.stack.census_shape();
         patina_core::census::restore_full(frames, registers);
         // Into the reservation, at its base: an arrival moves no frame
         // that stays, and the stack's address does not change.
         self.stack.copy_from(&cc.stack)?;
-        cc.dynamic_winds.read_into(heap, &mut self.dynamic_winds);
-        cc.prompt_stack.read_into(heap, &mut self.prompt_stack);
-        self.exception_handlers.arrive(heap, cc.exception_handlers);
+        // A snapshot with no extent, as most are, reads nothing in the heap.
+        if cc.dynamic_winds.is_empty()
+            && cc.prompt_stack.is_empty()
+            && cc.exception_handlers.is_empty()
+        {
+            self.dynamic_winds.clear();
+            self.prompt_stack.clear();
+            self.exception_handlers.arrive_empty();
+        } else {
+            let heap = &heap.borrow();
+            cc.dynamic_winds.read_into(heap, &mut self.dynamic_winds);
+            cc.prompt_stack.read_into(heap, &mut self.prompt_stack);
+            self.exception_handlers.arrive(heap, cc.exception_handlers);
+        }
         self.mark_awaiting();
         Ok(())
     }

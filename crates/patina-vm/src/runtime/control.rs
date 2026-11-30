@@ -1342,10 +1342,20 @@ pub(super) fn step_wind_jump(
         .ok_or_else(|| VmError::TypeError {
             message: "continuation jump: not a full continuation".into(),
         })?;
-    let step = next_wind_step_by_id(
-        state.execution.winds().iter().map(|r| r.id),
-        cc.dynamic_winds.ids(&state.heap().borrow()),
-    );
+    // A target with no extent needs no heap read: the live stack is its
+    // prefix only when it is empty too (poll-callcc's re-entry, #944).
+    let step = if cc.dynamic_winds.is_empty() {
+        if state.execution.winds().is_empty() {
+            WindStep::Arrive
+        } else {
+            WindStep::Exit
+        }
+    } else {
+        next_wind_step_by_id(
+            state.execution.winds().iter().map(|r| r.id),
+            cc.dynamic_winds.ids(&state.heap().borrow()),
+        )
+    };
 
     // Leaving an extent: pop first, then run its after-thunk.
     if step == WindStep::Exit {
@@ -1421,7 +1431,7 @@ pub(super) fn step_wind_jump(
     // replaced.
     let restored = {
         let (heap, execution) = state.heap_and_execution();
-        execution.restore(&heap.borrow(), &cc)
+        execution.restore(heap, &cc)
     };
     if let Err(refused) = restored {
         return Err(state.no_stack_room(refused));
