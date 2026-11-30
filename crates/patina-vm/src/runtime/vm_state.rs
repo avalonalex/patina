@@ -22,7 +22,7 @@ use super::control::{
 };
 use super::execution_state::{CurCode, ReturnFrame};
 use crate::error::{VmError, frame_refusal};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::types::code_object::Arity;
 use crate::types::code_object::{CodeObject, CodeRef, RegisterMapCensus};
 use crate::types::continuation::{
