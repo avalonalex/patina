@@ -423,8 +423,12 @@ pub struct VmDelimitedContinuation {
     ///
     /// Only the handlers inside the captured region, never one installed
     /// outside the prompt (D7 on #782): invoking the continuation under
-    /// another handler does not reinstate the capture site's outer one,
-    /// which the control-flow matrix's `resume+outer-handler` rows pin.
+    /// another handler does not reinstate the capture site's outer one for
+    /// the resumed body, which the control-flow matrix's
+    /// `resume+outer-handler` rows pin. The records in `dynamic_winds` are
+    /// not trimmed so: each carries the whole handler stack of its own
+    /// `dynamic-wind` call, outer handlers included, which an escape out of
+    /// a resumed region runs its `after` under (both backends today; #945).
     pub exception_handlers: Extent<ExceptionHandler>,
 }
 

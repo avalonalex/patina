@@ -70,12 +70,19 @@
 //! prompt, and resumed under another, does not reinstate the outer one, so
 //! the resumed body's `raise-continuable` reaches the invoke site's handler.
 //! Both backends answered so before the extents became heap data, and still
-//! do. No oracle that answers it was run: neither Guile nor Racket was
-//! installed where the rows were added, and Chez and chibi have no delimited
-//! control. The answer recorded is the semantics of Flatt et al., ICFP 2007
-//! §3.3, which Racket implements, and the bug Guile 2.2.0's NEWS records
-//! fixing (its delimited continuations had captured the whole handler
-//! stack). Gauche 0.9.15, run through a shim spelling the prompt API with
+//! do. Unlike every other row, these are not measured: no oracle that
+//! answers them was run, since neither Guile nor Racket was installed where
+//! the rows were added, and Chez and chibi have no delimited control. The
+//! answer recorded is today's, and agrees with the semantics of Flatt et
+//! al., ICFP 2007 §3.3, which Racket implements, and with the bug Guile
+//! 2.2.0's NEWS records fixing (its delimited continuations had captured the
+//! whole handler stack); re-run [`dump_programs`]'s Guile files under Guile 3
+//! to measure them. The rows cover a raise in the resumed body only. A wind
+//! record captured inside the prompt still carries the whole handler stack
+//! of its own `dynamic-wind` call, outer handlers included, and an escape out
+//! of a resumed region runs its `after` thunk under them, where a normal exit
+//! runs it under the invoke site's: the same on both backends, and left to
+//! 4e.5 (#945), which no row here pins. Gauche 0.9.15, run through a shim spelling the prompt API with
 //! `(gauche partcont)`'s `reset` and `shift`, answers `outer` on three
 //! spellings — its partial continuations carry the whole handler stack, as
 //! Guile's did before 2.2 — and `((out in out in) (in out in out))` on

@@ -88,7 +88,8 @@
 //! # Replacing versus extending the machine
 //!
 //! A full jump (including an abort landing) uses the shared wind-step
-//! policy (`next_wind_step_by_id`, over the target's extent as heap words): pop before running an exiting record's `after`; run an entering
+//! policy (`next_wind_step_by_id`, over the target's extent as heap
+//! words): pop before running an exiting record's `after`; run an entering
 //! record's `before` before pushing it. Those thunks use their record's saved
 //! handlers; live prompts remain findable until arrival replaces the machine.
 //! A composable invoke instead extends the live machine and returns to its
@@ -3152,11 +3153,14 @@ pub(super) fn abort_to_prompt(
     // landing is within the cap (checked above), so its arrival has room.
     let _ = push_abort_stub(&mut stack, stub, prompt.dst, prompt.handler, val, cont_tv);
     let (dynamic_winds, prompt_stack, exception_handlers) = {
-        let heap = &mut state.heap().borrow_mut();
+        let (heap, execution) = state.heap_and_execution();
+        let heap = &mut heap.borrow_mut();
         (
-            Extent::capture(heap, &state.execution.winds()[..wind_depth]),
-            Extent::capture(heap, &state.execution.prompts()[..prompt_idx]),
-            Extent::capture(heap, &state.execution.handlers()[..handler_depth]),
+            Extent::capture(heap, &execution.winds()[..wind_depth]),
+            Extent::capture(heap, &execution.prompts()[..prompt_idx]),
+            // The live stack's kept extent where no handler was installed
+            // between the prompt and the abort.
+            execution.capture_handler_range(heap, 0..handler_depth),
         )
     };
     let target = VmContinuation {
@@ -3402,9 +3406,11 @@ fn abort_handler_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
 ///
 /// Requires a current prompt index and a valid hole in the innermost
 /// captured frame, if any. Reads all five dynamic components and returns a
-/// detached snapshot without changing them. Root its handle before any safe point.
+/// detached snapshot without changing them; the live handler stack may keep
+/// the extent made of it, which only caches what it holds (`HandlerStack`).
+/// Root its handle before any safe point.
 pub(super) fn capture_delimited(
-    state: &VmState,
+    state: &mut VmState,
     prompt_idx: usize,
     hole: u16,
 ) -> VmDelimitedContinuation {
@@ -3431,11 +3437,12 @@ pub(super) fn capture_delimited(
     // the same code object, so the frame running them cannot tail-call away),
     // but a release build that met a counter-example would silently re-enter
     // nothing and push records nothing pops.
-    let heap = &mut state.heap().borrow_mut();
+    let (heap, execution) = state.heap_and_execution();
+    let heap = &mut heap.borrow_mut();
     let dynamic_winds = if stack.is_empty() {
         Extent::EMPTY
     } else {
-        Extent::capture(heap, &state.execution.winds()[wind_depth_at_capture..])
+        Extent::capture(heap, &execution.winds()[wind_depth_at_capture..])
     };
     // Everything above the delimiting prompt is *inside* the captured region
     // and belongs to the continuation: for prompts the slice above
@@ -3452,16 +3459,20 @@ pub(super) fn capture_delimited(
     // Only the handlers above the length the prompt recorded, never one
     // installed outside it (D7 on #782): the matrix's
     // `resume+outer-handler` rows pin that an invoke under another handler
-    // does not get the capture site's outer one back.
+    // does not get the capture site's outer one back for the resumed body.
+    // The wind records captured above are not trimmed: each still carries
+    // the whole handler stack of its own `dynamic-wind` call, outer handlers
+    // included, and an escape out of a resumed region runs its `after`
+    // under them, on both backends today; trimming them is 4e.5's (#945).
+    // Where the prompt recorded no handler, the slice is the whole stack,
+    // and the extent the live stack keeps is taken.
     let (prompt_stack, exception_handlers) = if stack.is_empty() {
         (Extent::EMPTY, Extent::EMPTY)
     } else {
+        let handlers = handler_depth_at_capture..execution.handlers().len();
         (
-            Extent::capture(heap, &state.execution.prompts()[prompt_idx + 1..]),
-            Extent::capture(
-                heap,
-                &state.execution.handlers()[handler_depth_at_capture..],
-            ),
+            Extent::capture(heap, &execution.prompts()[prompt_idx + 1..]),
+            execution.capture_handler_range(heap, handlers),
         )
     };
     // The hole is dead by construction — the capturing call never returns a

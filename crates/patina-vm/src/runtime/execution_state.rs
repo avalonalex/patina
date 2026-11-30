@@ -1001,6 +1001,22 @@ impl ExecutionState {
         self.exception_handlers.extent(heap)
     }
 
+    /// The handlers in `range` as an extent, for an abort's landing or a
+    /// delimited capture (#944): the one the live stack keeps when `range`
+    /// is the whole stack ([`HandlerStack`]), otherwise a vector of the
+    /// slice made in `heap` (or the empty extent, for an empty one).
+    pub(super) fn capture_handler_range(
+        &mut self,
+        heap: &mut Heap,
+        range: Range<usize>,
+    ) -> Extent<ExceptionHandler> {
+        if range.start == 0 && range.end == self.exception_handlers.len() {
+            self.exception_handlers.extent(heap)
+        } else {
+            Extent::capture(heap, &self.exception_handlers[range])
+        }
+    }
+
     /// Capture every dynamic component together: the stack's words copied,
     /// and each extent written into a vector made in `heap` (#944). Handle
     /// allocation clears the copy's dead temporaries and its hole,

@@ -285,10 +285,13 @@ the empty extent, which allocates nothing, where none is installed; until
 4e.4 a fresh `Rc<[_]>`, or a thread-local's shared empty one,
 `EMPTY_HANDLERS`). The live handler stack keeps the extent it last made
 (`HandlerStack`), and every record and full capture made before the stack
-changes shares it: a `dynamic-wind` in a loop under one handler stack makes
-one vector, not one a call. Every write to the stack goes through
-`HandlerStack::edit`, which drops the kept extent, and a full arrival keeps
-the extent it read. Identities may repeat in a composed stack, so traversal
+changes shares it, as do an abort's landing and a delimited capture whose
+slice is the whole stack: a `dynamic-wind` in a loop under one handler stack
+makes one vector, not one a call, while nothing in the loop pushes or pops a
+handler. Every write to the stack goes through `HandlerStack::edit`, which
+drops the kept extent, so a `raise-continuable` (which pops the handler it
+runs and pushes it back) or a `guard` inside the loop makes the next record
+a fresh vector; a full arrival keeps the extent it read. Identities may repeat in a composed stack, so traversal
 compares prefixes positionally (`next_wind_step_by_id`, core's policy over
 the two stacks' ids). The record's trace is derived (`patina_core::Trace`,
 #686): both thunks and the handler vector, pinned.
@@ -1201,7 +1204,10 @@ during full-jump and abort travel, and composable capture/resume from each
 site; the matrix header maps all 17 transfer variants to those contexts. The
 17th, `resume+outer-handler` (#944), is the delimited extent's: a
 composable continuation resumed under another handler does not reinstate a
-handler installed outside its prompt (D7 on #782), which no external
+handler installed outside its prompt for a raise in the resumed body (D7 on
+#782; a wind record captured inside the prompt still carries its own call's
+whole handler stack, which an escape out of the resumed region runs the
+record's `after` under, left to #945), which no external
 implementation run where the rows were added could answer (the matrix
 header says which semantics its answer rests on). Each
 row records **which** external implementations back its answer, from four

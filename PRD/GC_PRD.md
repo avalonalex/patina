@@ -1253,9 +1253,13 @@ two handlers 16 B more where it makes all three vectors, or 40 B less where its 
 already kept. A `dynamic-wind` under installed handlers takes the extent the live handler stack keeps, made
 once while the stack is unchanged and shared with every full capture under it: one vector of 24 B plus 16 B a handler,
 charged to the trigger, where each call malloc'd an uncharged `Rc<[_]>` slice (measured on the branch, [#944]: 0 B a call
-in a loop under one, three or eight handlers; 40, 72 and 152 B where a handler is installed afresh each iteration). A delimited capture keeps only the handlers and
-winds above its prompt (D7), which the matrix's `resume+outer-handler` rows pin; the snapshot stays in the side tables
-until 4e.5 ([#945]).
+in a loop under one, three or eight handlers while nothing in it pushes or pops a handler; 40, 72 and 152 B where a
+handler is installed afresh each iteration, or where a `raise-continuable` or a `guard` in the loop pops and pushes one,
+since any write to the live stack drops the extent it keeps). An abort's landing, and a delimited capture whose slice is
+the whole stack, take the kept extent too. A delimited capture keeps only the handlers and winds above its prompt (D7),
+which the matrix's `resume+outer-handler` rows pin for a raise in the resumed body; the wind records it keeps still carry
+their own calls' whole handler stacks, outer handlers included, which an escape out of a resumed region runs an `after`
+under, on both backends — trimming them is 4e.5's ([#945]), which also moves the snapshot out of the side tables.
 
 **Cost.** A capture at depth 1000 costs **about 14 µs and 160.5 KB** of `bytes-allocated` (160,536 B at `86baed1b` [P,
 `samedepth1000`]; 24 µs and about 171 KB before stage 1): 160 B a frame, 15 registers of 8 B and a 40 B header. Design A

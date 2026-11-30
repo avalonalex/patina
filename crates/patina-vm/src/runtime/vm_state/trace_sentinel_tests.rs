@@ -329,6 +329,11 @@ fn every_vm_state_root_is_traced() {
         stack_reserve_open: false,
     };
     state.execution.set_running(running);
+    // A kept extent whose handler (`kept`) is not the live one
+    // (`installed`), so that only the extent reaches it: that breaks
+    // `HandlerStack`'s invariant, which its debug check asserts on reuse, so
+    // nothing below may capture or push a wind record; the test only
+    // collects.
     state.execution.keep_handlers_extent(kept_extent);
     // A value a frame returned into nothing, which only the cell holds
     // (`CallFrame::NO_RETURN`, #714).
