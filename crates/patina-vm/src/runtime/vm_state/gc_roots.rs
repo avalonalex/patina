@@ -233,6 +233,11 @@ enum Scanned<'a> {
 ///   the frame.
 ///
 /// A frame is taken apart by name, so that a new field has to be placed.
+///
+/// Its loop's code is measured: [`retire_snapshot`]'s "the hole first"
+/// note records a spill a register more in the loop cost the capture
+/// targets 1.4 to 2.1 points, which only the targets run would catch, so an
+/// edit here is checked by it.
 #[inline(always)]
 fn scan_frames<B: Buffer>(
     stack: &FrameStack<B>,
