@@ -2729,11 +2729,22 @@ fn dispatch_one_instruction(
             }
         }
 
-        Instruction::TailCall { func, ref args } => {
+        Instruction::TailCall { func, ref args } => 'tail: {
             let func_val = state.reg_at(base, func);
-            // Closure fast path, tail shape: the frame window is reused in
-            // place, so the args are staged through a stack buffer before
-            // the overwrite — still no heap allocation.
+            // Self tail call first (tune-6): the closure's code word against
+            // the running code's descriptor, before any `CodeRef` is built.
+            let word = state.heap.borrow().get_vm_closure_code(func_val);
+            if let Some(w) = word
+                && w.raw() == cur.desc.raw()
+                && args.len() <= 16
+            {
+                let mut buf = [TaggedValue::UNSPECIFIED; 16];
+                for (i, &r) in args.iter().enumerate() {
+                    buf[i] = state.reg_at(base, r);
+                }
+                self_tail_call(state, base, code, func_val, &buf[..args.len()])?;
+                break 'tail;
+            }
             let callee = {
                 let heap = state.heap.borrow();
                 heap.get_vm_closure_code(func_val)
