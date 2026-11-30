@@ -963,7 +963,7 @@ fn vm_code_constants_and_unit() {
     MarkSweepCollector::new().collect(&mut heap, &[&recording]);
     s.assert_survived(&heap);
     assert!(
-        heap.vm_code_parts(nested).is_some() && heap.vm_code_is_stored(nested),
+        heap.vm_code_parts(nested).is_some() && heap.vm_code_is_stored::<TestBody>(nested),
         "HeapObjectData::VmCode.constants: the nested descriptor survives, with its body"
     );
     assert_eq!(
@@ -993,8 +993,12 @@ fn a_code_body_drops_after_its_descriptor_and_outside_the_sweep() {
     };
     MarkSweepCollector::new().collect(&mut heap, &[&rooted]);
     assert!(
-        heap.vm_code_is_stored(code),
+        heap.vm_code_is_stored::<DropFlag>(code),
         "a live descriptor keeps its entry"
+    );
+    assert!(
+        !heap.vm_code_is_stored::<TestBody>(code),
+        "the check refuses a body of another type"
     );
     assert_eq!(heap.vm_code_store_counts(), (1, 0));
     assert!(heap.take_dead_vm_code().is_empty());

@@ -261,8 +261,8 @@ pub(crate) fn body_pointer(
 ) -> std::ptr::NonNull<CodeObject> {
     if cfg!(debug_assertions) {
         assert!(
-            heap.vm_code_is_stored(desc),
-            "a code descriptor whose body the code store does not hold"
+            heap.vm_code_is_stored::<CodeObject>(desc),
+            "a code descriptor whose body the code store does not hold, or is not the VM's"
         );
     }
     // SAFETY: the address of an `Rc`'s value, which is never null; the VM

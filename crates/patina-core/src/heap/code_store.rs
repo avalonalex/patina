@@ -88,14 +88,14 @@ impl CodeStore {
             .with_mut(|entries| entries.owners[slot as usize] = owner);
     }
 
-    /// Whether entry `slot` holds the body at `body` for `owner`: a check
-    /// build's test of a descriptor's word and address.
-    pub(crate) fn holds(&self, slot: u32, owner: TaggedValue, body: usize) -> bool {
+    /// Whether entry `slot` holds a `T` at `body` for `owner`: a check
+    /// build's test of a descriptor's word, address and body type.
+    pub(crate) fn holds<T: Any>(&self, slot: u32, owner: TaggedValue, body: usize) -> bool {
         self.entries.with(|entries| {
             entries.owners.get(slot as usize) == Some(&owner)
-                && entries.bodies[slot as usize]
-                    .as_ref()
-                    .is_some_and(|entry| Rc::as_ptr(entry) as *const () as usize == body)
+                && entries.bodies[slot as usize].as_ref().is_some_and(|entry| {
+                    Rc::as_ptr(entry) as *const () as usize == body && (**entry).is::<T>()
+                })
         })
     }
 

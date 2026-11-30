@@ -2617,15 +2617,16 @@ impl Heap {
     }
 
     /// Whether the descriptor `desc` and the code store agree: its entry
-    /// is owned by `desc` and holds the body at its address. For a check
-    /// build's test of the address the VM caches.
-    pub fn vm_code_is_stored(&self, desc: TaggedValue) -> bool {
+    /// is owned by `desc` and holds a `T` at its address. For a check
+    /// build's test of the address the VM caches, and of the type it casts
+    /// that address to: `alloc_vm_code` takes any body.
+    pub fn vm_code_is_stored<T: std::any::Any>(&self, desc: TaggedValue) -> bool {
         if !desc.is_object() {
             return false;
         }
         match self.get_object(desc) {
             HeapObjectData::VmCode { slot, body, .. } => {
-                self.handles.code().holds(*slot, desc, *body)
+                self.handles.code().holds::<T>(*slot, desc, *body)
             }
             _ => false,
         }
