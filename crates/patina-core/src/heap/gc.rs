@@ -3057,8 +3057,9 @@ mod tests {
             ));
         });
         assert_eq!(primitive, OBJECT_SLOT_BYTES);
-        // A closure's payload is charged with its slot, as one allocation.
-        assert_eq!(heap.allocs_since_gc(), 11);
+        // A closure's payload is charged with its slot, as one allocation:
+        // twelve objects, each continuation kind's among them (#945).
+        assert_eq!(heap.allocs_since_gc(), 12);
     }
 
     /// A tree-walker closure over `env` with parameters `params` and the
