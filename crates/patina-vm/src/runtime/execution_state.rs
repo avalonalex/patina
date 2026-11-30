@@ -779,7 +779,9 @@ impl ExecutionState {
     /// `Rc` clone it replaces was.
     #[inline(always)]
     fn switch_code(&self, cur: &mut CurCode, heap: &SharedHeap) {
-        let desc = self.stack.top_code().expect("empty frame stack");
+        // The compared word itself: with no frame it is `#f`, which
+        // `CurCode::read` refuses as it refuses any word not a descriptor.
+        let desc = self.stack.top_code_word();
         *cur = CurCode::read(&heap.borrow(), desc);
         self.running.0.set(desc);
     }

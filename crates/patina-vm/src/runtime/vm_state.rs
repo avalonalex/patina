@@ -1769,39 +1769,42 @@ fn loaded(store: &[Rc<CodeObject>], id: CodeObjectId) -> Option<&Rc<CodeObject>>
 
 /// The labels of a unit's code, each after every code it makes closures
 /// of, from `top` (#942's spike): the order `load_unit` makes descriptors
-/// in. A member no `MakeClosure` reaches comes last.
+/// in. A member no `MakeClosure` reaches from `top` is walked after, from
+/// itself, so that it too comes after the code it makes closures of (#942
+/// review: appended as it was met, such a member's own `MakeClosure` of a
+/// member not yet made found no descriptor, and a debug build refused the
+/// unit).
 fn post_order(
     pending: &FxHashMap<CodeObjectId, CodeObject>,
     top: CodeObjectId,
 ) -> Vec<CodeObjectId> {
     let mut order = Vec::with_capacity(pending.len());
     let mut seen = rustc_hash::FxHashSet::default();
-    // An explicit stack, (label, children visited): a unit nests as deep
-    // as its lambdas do.
-    let mut stack = vec![(top, false)];
-    while let Some((label, expanded)) = stack.pop() {
-        if expanded {
-            order.push(label);
-            continue;
-        }
-        if !seen.insert(label) {
-            continue;
-        }
-        stack.push((label, true));
-        if let Some(code) = pending.get(&label) {
-            for instr in &code.instructions {
-                if let Instruction::MakeClosure { code_id, .. } = instr
-                    && !seen.contains(code_id)
-                    && pending.contains_key(code_id)
-                {
-                    stack.push((*code_id, false));
+    // `top` first, then every member, each a root of its own walk; a
+    // member already placed is passed over.
+    for root in std::iter::once(top).chain(pending.keys().copied()) {
+        // An explicit stack, (label, children visited): a unit nests as
+        // deep as its lambdas do.
+        let mut stack = vec![(root, false)];
+        while let Some((label, expanded)) = stack.pop() {
+            if expanded {
+                order.push(label);
+                continue;
+            }
+            if !seen.insert(label) {
+                continue;
+            }
+            stack.push((label, true));
+            if let Some(code) = pending.get(&label) {
+                for instr in &code.instructions {
+                    if let Instruction::MakeClosure { code_id, .. } = instr
+                        && !seen.contains(code_id)
+                        && pending.contains_key(code_id)
+                    {
+                        stack.push((*code_id, false));
+                    }
                 }
             }
-        }
-    }
-    for &label in pending.keys() {
-        if seen.insert(label) {
-            order.push(label);
         }
     }
     order
@@ -3869,10 +3872,6 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
 mod tests {
     use super::*;
 
-    /// Load `top` and `nested` as a unit linked in the machine's globals, as
-    /// the backend's top level loads a program's form, with an empty literal
-    /// pool: the tests' code holds no heap word a collection before the load
-    /// could free.
     /// Load `code` alone in the globals and answer its code (#942's
     /// spike). Nothing roots the descriptor once this returns: push it.
     pub(super) fn load_ref(state: &mut VmState, code: CodeObject) -> CodeRef {
@@ -3880,6 +3879,41 @@ mod tests {
         state.code_ref(desc).unwrap()
     }
 
+    /// A member of a unit that no `MakeClosure` reaches from its top is
+    /// still placed after the code it makes closures of (#942 review), so
+    /// that its constants hold that code's descriptor: here `a`, reached
+    /// by nothing, makes a closure of `b`. Over several sets of labels, so
+    /// that the map's order puts `a` first in some of them.
+    #[test]
+    fn a_member_the_top_does_not_reach_comes_after_the_code_it_makes_closures_of() {
+        for _ in 0..16 {
+            let top = code();
+            let b = code();
+            let mut a = code();
+            a.instructions.insert(
+                0,
+                Instruction::MakeClosure {
+                    dst: 0,
+                    code_id: b.id,
+                    free_vars: Vec::new(),
+                },
+            );
+            let (top_label, a_label, b_label) = (top.id, a.id, b.id);
+            let pending: FxHashMap<CodeObjectId, CodeObject> = [top, a, b]
+                .into_iter()
+                .map(|code| (code.id, code))
+                .collect();
+            let order = post_order(&pending, top_label);
+            assert_eq!(order.len(), 3, "each member once: {order:?}");
+            let at = |label| order.iter().position(|&l| l == label).unwrap();
+            assert!(at(b_label) < at(a_label), "b before a: {order:?}");
+        }
+    }
+
+    /// Load `top` and `nested` as a unit linked in the machine's globals, as
+    /// the backend's top level loads a program's form, with an empty literal
+    /// pool: the tests' code holds no heap word a collection before the load
+    /// could free.
     pub(super) fn load_in_globals(
         state: &mut VmState,
         top: CodeObject,

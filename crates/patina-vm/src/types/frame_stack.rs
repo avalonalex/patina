@@ -703,6 +703,15 @@ impl<B: Buffer> FrameStack<B> {
         (self.base != 0).then_some(self.top_code)
     }
 
+    /// The word [`Self::dispatch`] compares with: the top frame's code
+    /// descriptor, or [`NO_CODE`] with no frame, which no descriptor is.
+    /// For the dispatch loop's switch, which reads it with no test of
+    /// whether a frame is there (#942 review).
+    #[inline(always)]
+    pub(crate) fn top_code_word(&self) -> TaggedValue {
+        self.top_code
+    }
+
     /// The top frame's window size.
     #[inline(always)]
     fn top_num_regs(&self) -> u16 {
