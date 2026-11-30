@@ -2514,7 +2514,7 @@ fn dispatch_one_instruction(
     // hoist the register window base for the frame-stable arms
     // (`reg_at`/`ExecutionState::set_top`).
     let (pc, base) = state.execution.dispatch_frame(cur_code, &state.heap);
-    let cur = *cur_code;
+    let cur: &CurCode = cur_code;
     // SAFETY: `running` roots the descriptor, which holds the body (and in
     // the spike the code store does too): `CodeRef`'s comment.
     let code: &CodeObject = unsafe { &*cur.body };
