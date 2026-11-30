@@ -3290,34 +3290,7 @@ fn dispatch_one_instruction(
             // `cont` and `value`, and the last step holds it until the
             // captured frames are appended. `dc` is `cont`'s head, read out
             // of its words (#945), and nothing reads it past the window.
-
-            let dc = state
-                .delimited_continuation(cont)
-                .ok_or_else(|| VmError::TypeError {
-                    message: "ResumeComposableInvoke: not a delimited continuation".into(),
-                })?;
-
-            // The record is pushed only now, after its thunk returned: while
-            // the thunk runs its extent is not entered, so a jump out of it
-            // does not run the matching after-thunk.
-            let (record, next) = {
-                let heap = state.heap.borrow();
-                (
-                    dc.dynamic_winds.get(&heap, index),
-                    dc.dynamic_winds.get(&heap, index + 1),
-                )
-            };
-            let record = record.ok_or_else(|| VmError::Runtime {
-                message: "composable invoke: entered wind record is gone".into(),
-            })?;
-            state.execution.push_wind(record);
-
-            match next {
-                Some(next) => {
-                    push_invoke_step(state, cont, value, dst, index + 1, next.before, window)?
-                }
-                None => finish_delimited_invoke(state, cont, &dc, value, dst)?,
-            }
+            resume_composable_invoke(state, cont, value, dst, index, window)?;
         }
 
         Instruction::ResumeWindJump => {
@@ -3349,43 +3322,7 @@ fn dispatch_one_instruction(
             // appears once). The head is read once, for this and for
             // `abort_landing` below: pushing the record leaves the target's
             // words as they were.
-            let head = state.full_continuation(target);
-            if let Some(index) = entering.as_fixnum() {
-                let cc = head.as_ref().ok_or_else(|| VmError::TypeError {
-                    message: "continuation jump: not a full continuation".into(),
-                })?;
-                let record = (cc.dynamic_winds.get(&state.heap.borrow(), index as usize))
-                    .ok_or_else(|| VmError::Runtime {
-                        // Unreachable: `index` was in range when the step
-                        // was pushed, and a continuation's wind stack is
-                        // immutable. Stated as an error rather than an
-                        // `if let` with no `else`, because doing nothing
-                        // here would leave `step_wind_jump` to pick the
-                        // same record again — a silent infinite loop with
-                        // side effects instead of a diagnosis.
-                        message: "continuation jump: entered wind record is gone".into(),
-                    })?;
-                state.execution.push_wind(record);
-            }
-
-            // An abort's travel is a transfer at every step. This loop cleared
-            // `pending_transfer` when it resumed into the thunk that has just
-            // returned, and the landing the step may now arrive at can sit at
-            // exactly the depth a callback's return leaves: parked as a plain
-            // escape, `force` read it as its thunk returning (#342). Read
-            // before the step, which can replace the machine.
-            let abort_landing = head.is_some_and(|cc| cc.abort_landing);
-            step_wind_jump(state, target, value, WindStub::Reuse, window)?;
-            // The step left no window behind it (#714).
-            state.execution.debug_assert_windows_tile();
-            // Whether that pushed the next thunk's frames or arrived and
-            // replaced the stack, the loop that owns what is now on the stack
-            // decides — the same signal every continuation invoke sends.
-            return Err(if abort_landing {
-                park_transfer(state, value)
-            } else {
-                park_escape(state, value)
-            });
+            return Err(resume_wind_jump(state, target, value, entering, window));
         }
 
         // ── Continuations ───────────────────────────────────────────────
@@ -3429,16 +3366,7 @@ fn dispatch_one_instruction(
                 // and having no `dst` operand to name a destination, it can
                 // only be the tail form. It shares that path, so no second
                 // copy of the append can drift.
-                let dc =
-                    state
-                        .delimited_continuation(cont_tv)
-                        .ok_or_else(|| VmError::TypeError {
-                            message: "InvokeContinuation: not a delimited continuation".into(),
-                        })?;
-                // The pop in `tail_invoke_delimited` frees the registers that
-                // hold `cont_tv` and `deliver_val`.
-                let window = AssertNoGc::new(state.heap());
-                return tail_invoke_delimited(state, cont_tv, dc, deliver_val, exit_depth, window);
+                return invoke_continuation_composable(state, cont_tv, deliver_val, exit_depth);
             } else {
                 // Non-composable (call/cc): travel the winds and replace the
                 // stack. No pass emits this instruction — the live invoke
@@ -3941,6 +3869,138 @@ fn dispatch_one_instruction(
     }
 
     Ok(None)
+}
+
+// The arms of `dispatch_one_instruction` that read a continuation's head
+// hold it, a struct of several words (#945), where 4e.4 held an `Rc` of
+// its snapshot. Inlined, the heads took a frame slot of the dispatch
+// function whose address LLVM kept in a register from its entry: one
+// instruction more at every instruction dispatched, fib, call-self and
+// loadconst +0.8 to 0.9% (#945). Each such arm is a call out of line.
+
+/// `ResumeComposableInvoke`'s step, once its stub frame is popped: push
+/// the record whose `before` thunk returned, and run the next step or
+/// append the captured frames. `window` is the arm's.
+#[inline(never)]
+fn resume_composable_invoke(
+    state: &mut VmState,
+    cont: TaggedValue,
+    value: TaggedValue,
+    dst: u16,
+    index: usize,
+    window: AssertNoGc,
+) -> Result<(), VmError> {
+    let dc = state
+        .delimited_continuation(cont)
+        .ok_or_else(|| VmError::TypeError {
+            message: "ResumeComposableInvoke: not a delimited continuation".into(),
+        })?;
+
+    // The record is pushed only now, after its thunk returned: while
+    // the thunk runs its extent is not entered, so a jump out of it
+    // does not run the matching after-thunk.
+    let (record, next) = {
+        let heap = state.heap.borrow();
+        (
+            dc.dynamic_winds.get(&heap, index),
+            dc.dynamic_winds.get(&heap, index + 1),
+        )
+    };
+    let record = record.ok_or_else(|| VmError::Runtime {
+        message: "composable invoke: entered wind record is gone".into(),
+    })?;
+    state.execution.push_wind(record);
+
+    match next {
+        Some(next) => push_invoke_step(state, cont, value, dst, index + 1, next.before, window),
+        None => finish_delimited_invoke(state, cont, &dc, value, dst),
+    }
+}
+
+/// `ResumeWindJump`'s step, with the operands its stub frame holds: push
+/// the record a `before` thunk entered, if `entering` names one, and take
+/// the jump's next step. Answers what the arm parks, a transfer or an
+/// escape, or the error the step raised. `window` is the arm's.
+#[inline(never)]
+fn resume_wind_jump(
+    state: &mut VmState,
+    target: TaggedValue,
+    value: TaggedValue,
+    entering: TaggedValue,
+    window: AssertNoGc,
+) -> VmError {
+    match resume_wind_jump_step(state, target, value, entering, window) {
+        Ok(parked) | Err(parked) => parked,
+    }
+}
+
+#[inline(always)]
+fn resume_wind_jump_step(
+    state: &mut VmState,
+    target: TaggedValue,
+    value: TaggedValue,
+    entering: TaggedValue,
+    window: AssertNoGc,
+) -> Result<VmError, VmError> {
+    let head = state.full_continuation(target);
+    if let Some(index) = entering.as_fixnum() {
+        let cc = head.as_ref().ok_or_else(|| VmError::TypeError {
+            message: "continuation jump: not a full continuation".into(),
+        })?;
+        let record =
+            (cc.dynamic_winds.get(&state.heap.borrow(), index as usize)).ok_or_else(|| {
+                VmError::Runtime {
+                    // Unreachable: `index` was in range when the step
+                    // was pushed, and a continuation's wind stack is
+                    // immutable. Stated as an error rather than an
+                    // `if let` with no `else`, because doing nothing
+                    // here would leave `step_wind_jump` to pick the
+                    // same record again — a silent infinite loop with
+                    // side effects instead of a diagnosis.
+                    message: "continuation jump: entered wind record is gone".into(),
+                }
+            })?;
+        state.execution.push_wind(record);
+    }
+
+    // An abort's travel is a transfer at every step. This loop cleared
+    // `pending_transfer` when it resumed into the thunk that has just
+    // returned, and the landing the step may now arrive at can sit at
+    // exactly the depth a callback's return leaves: parked as a plain
+    // escape, `force` read it as its thunk returning (#342). Read
+    // before the step, which can replace the machine.
+    let abort_landing = head.is_some_and(|cc| cc.abort_landing);
+    step_wind_jump(state, target, value, WindStub::Reuse, window)?;
+    // The step left no window behind it (#714).
+    state.execution.debug_assert_windows_tile();
+    // Whether that pushed the next thunk's frames or arrived and
+    // replaced the stack, the loop that owns what is now on the stack
+    // decides — the same signal every continuation invoke sends.
+    Ok(if abort_landing {
+        park_transfer(state, value)
+    } else {
+        park_escape(state, value)
+    })
+}
+
+/// `InvokeContinuation`'s composable form: read `cont_tv`'s head and
+/// append its frames in the arm's tail position.
+#[inline(never)]
+fn invoke_continuation_composable(
+    state: &mut VmState,
+    cont_tv: TaggedValue,
+    deliver_val: TaggedValue,
+    exit_depth: Depth,
+) -> Result<Option<TaggedValue>, VmError> {
+    let dc = state
+        .delimited_continuation(cont_tv)
+        .ok_or_else(|| VmError::TypeError {
+            message: "InvokeContinuation: not a delimited continuation".into(),
+        })?;
+    // The pop in `tail_invoke_delimited` frees the registers that
+    // hold `cont_tv` and `deliver_val`.
+    let window = AssertNoGc::new(state.heap());
+    tail_invoke_delimited(state, cont_tv, dc, deliver_val, exit_depth, window)
 }
 
 /// A rebind that overwrites a primitive binding with a *different* value
