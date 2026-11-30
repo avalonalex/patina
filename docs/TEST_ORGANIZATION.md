@@ -2662,7 +2662,8 @@ stage is judged by (`PRD/GC_PRD.md` §16). The sets:
   fibc, generator, deeprec, libload, hashtable0, eqtable, dynamic and
   earley. Each runs 1.0–4.7 s on the VM here.
 - **probes**: continuations at depth (`samedepth1000`, `escape1000`,
-  `pingpong1000`, `ctakdeep`, `abort100`, `retained-continuations`), deep
+  `pingpong1000`, `ctakdeep`, `abort100`, `retained-continuations`, and
+  from #941 `reenter1000`, `compose100` and `capture-extents1000`), deep
   stacks (`deep-unwind`, `deep-descent`, a 10 M-deep recursion),
   fragmentation, small heaps, ports, `parameterize`, the two loops that must
   poll every iteration under stress, #606's 500 large vectors, #609's
@@ -2749,7 +2750,7 @@ interval per workload and on the geomean over workloads. A difference under
 2% is judged in instructions or cycles, never in wall time. Each round draws
 the environment's size at random, the same for all its runs (#653): the
 VM's cycles depend on where the stack lands. Ten rounds is the default.
-The whole default set, 73 measurements, takes about 2 minutes a round on
+The whole default set, 78 measurements, takes about 2 minutes a round on
 one build here; a comparison takes three times that.
 
 A run inherits the caller's environment without `PATINA_*` and without
@@ -2789,6 +2790,71 @@ run's metrics and its pad. A run in which any workload failed writes
 in `scripts/tests/test_benchmarks.py`. It does not yet have the fixnum twins
 of mbrot and nucleic, which K6 needs before stage 6, nor `blocked-threads`
 (stage 9).
+
+**Capture targets (#941).** `scripts/run_gc_benchmarks.sh targets` (the
+`targets` mode, in `scripts/gc_targets.py`) holds GC stage 4e's capture
+probes to the targets the owner ruled on #782 (ruling 5, 2026-11-28),
+which guard against regression and are not improvement targets.
+`crates/patina-tests/bench_programs/gc/targets.json` names twelve probes:
+the seven continuation probes of the `probes` set, `reenter1000`,
+`compose100` and `capture-extents1000`, and Patina-written copies of
+`ctak` and `fibc`. Each has a twin under `targets/`, the same program with
+every capture replaced by a call that captures nothing, and is judged per
+operation: (probe − twin) / ops, where ops counts its captures, re-entries
+or applications. Its basis is `main` at 4e.1's merge, before stack D,
+whose figures the file keeps.
+
+- Each round runs every probe and its twin back to back on each side,
+  base, branch, base, under one environment size, probe first in even
+  rounds and twin first in odd ones. Then the retention probe and its twin
+  run once more on each side, ending with two `(gc)`s.
+- The other runs end with an epilogue that reads `bytes-allocated` and
+  forces no collection. The `gc` mode's two `(gc)`s would charge a probe
+  for tracing what it keeps and its twin does not: +4.9% on
+  `retained-continuations` (measured 2026-11-28).
+- The base side is the revision the basis names, built once per SDK into
+  `target/benchmark-runs/basis/<sha>-<sdk>/` and run from there.
+  `--base REV` compares against another revision instead, for attribution
+  (4e's second ratio, against the commit before stack K). Its ratios are
+  reported, not judged.
+
+Judged, where the run is on the machine the basis was taken on, with at
+least ten rounds:
+
+- **Instructions per op:** a probe fails when the 95% interval of its
+  ratio, branch over the mean of its round's two base runs, lies wholly
+  above 1.02. The probes' geomean, taken per round, fails when its interval
+  lies wholly above 1.01.
+- **Charged bytes per op:** identical in every run, and never above the
+  basis, to 0.1 B, the file's `resolution`: a probe's charge moves by tens of
+  bytes between runs of one binary, under 0.01 B per op (measured
+  2026-11-29). `patina-vm`'s `capture_charge_tests` pins the formula to the
+  byte.
+- **Retention:** `retained-continuations`' live bytes per kept capture,
+  probe less twin, never above the basis by more than 1 B, which is above
+  what it moves by between runs.
+- **Footprint:** no run's peak past twice the basis's lowest run. A probe's
+  footprint steps by about 12 MiB between runs of one binary (measured
+  2026-11-28), so it is reported as every run's value with its count of
+  modes.
+
+Reported only:
+
+- cycles per op, beside the toy's expectation, the range of A/T in
+  `scripts/gc_probes/continuation_toy.rs`;
+- each twin's own instruction ratio. This one reads `abort100`, whose twin
+  returns through the 100 frames the probe cuts.
+
+`--update-basis` measures one side, the checkout or `--base`'s revision, and
+writes its figures into `targets.json`. Nothing else changes them, and the
+charged bytes must be identical across its runs to the resolution. A run whose gate fails
+writes `failed-report.json` and exits non-zero, as the `gc` mode does.
+
+```bash
+./scripts/run_gc_benchmarks.sh targets                        # this build against the basis, 10 rounds
+./scripts/run_gc_benchmarks.sh targets --base <before-stack-K> # attribution, not judged
+./scripts/run_gc_benchmarks.sh targets --update-basis --base <rev>
+```
 
 **The GC census (#651).** `patina-core`'s `gc-census` feature compiles in
 `crates/patina-core/src/census.rs` (the core and the hook API) and
@@ -2924,8 +2990,10 @@ behind the design's decommit, reservation and continuation choices:
   arm64);
 - `placement.c`: where anonymous maps land, whether a 2⁴⁰ hint is
   honoured, and how many 16 GiB reservations one process holds;
-- `continuation_toy.rs`: today's capture against designs A and C′ at
-  depths 10 to 1,000.
+- `continuation_toy.rs`: today's capture, re-modelled on #908's frames at
+  4e.1 (#941), against design A as 4e.5 builds it, on the shapes of the
+  capture probes, each less a twin; with `k15`, the 2026-10-07 model with
+  design C′ (`continuation_toy_k15.rs`), kept for K15.
 
 Each file's header says what it measures, how to build and run it with
 `cc` or `rustc` alone, and its result on the development machine with the

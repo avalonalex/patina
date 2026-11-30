@@ -1,0 +1,172 @@
+{
+ "about": "The capture targets of GC stage 4e (#941), as the owner ruled them on #782 (ruling 5, 2026-11-28); scripts/gc_targets.py runs them (scripts/run_gc_benchmarks.sh targets) and docs/TEST_ORGANIZATION.md, 'Capture targets', describes the run. Each probe runs beside its twin, the same program with every capture replaced by a call that captures nothing, and is judged per operation: (probe - twin) / ops, ops being the probe's captures, re-entries or applications. limits: a probe's instructions per op fail when the 95% interval of their ratio lies wholly above 'instructions', the probes' geomean when its interval lies wholly above 'geomean', and a run's peak footprint past 'footprint' times the basis's lowest run; charged bytes per op never above the basis and identical run to run, and the retention probe's live bytes per kept capture never above the basis, each to its 'resolution': a probe's charge moves by tens of bytes between runs of one binary, under 0.01 B per op, and the retention probe's by under 1 B per kept capture (measured 2026-11-29). rounds: the fewest base/branch/base rounds a gate judges. machine: where the targets are judged; the basis records the machine it was taken on. toy: the range of A/T over four runs of scripts/gc_probes/continuation_toy.rs (2026-11-29), the expectation reported beside each probe's cycles, not a gate; null where the toy has no workload of the probe's shape. basis: main at 4e.1's merge, before stack D, written only by --update-basis. generator stays in the GBS and K15 only: one capture a run.",
+ "machine": "Apple M4 Pro",
+ "rounds": 10,
+ "limits": {
+  "instructions": 1.02,
+  "geomean": 1.01,
+  "footprint": 2.0
+ },
+ "resolution": {
+  "bytes_per_op": 0.1,
+  "live_bytes_per_kept": 1.0
+ },
+ "basis": null,
+ "probes": [
+  {
+   "name": "samedepth1000",
+   "probe": "probes/samedepth1000.scm",
+   "twin": "targets/samedepth1000.twin.scm",
+   "ops": 20000,
+   "output": "20000",
+   "twin_output": "20000",
+   "toy": [
+    0.98,
+    0.99
+   ],
+   "basis": null
+  },
+  {
+   "name": "escape1000",
+   "probe": "probes/escape1000.scm",
+   "twin": "targets/escape1000.twin.scm",
+   "ops": 20000,
+   "output": "20000",
+   "twin_output": "220000",
+   "toy": [
+    0.99,
+    0.99
+   ],
+   "basis": null
+  },
+  {
+   "name": "pingpong1000",
+   "probe": "probes/pingpong1000.scm",
+   "twin": "targets/pingpong1000.twin.scm",
+   "ops": 40000,
+   "output": "p",
+   "twin_output": "c",
+   "toy": [
+    0.99,
+    1.02
+   ],
+   "basis": null
+  },
+  {
+   "name": "ctakdeep",
+   "probe": "probes/ctakdeep.scm",
+   "twin": "targets/ctakdeep.twin.scm",
+   "ops": 127218,
+   "output": "7",
+   "twin_output": "7",
+   "toy": [
+    0.97,
+    1.0
+   ],
+   "basis": null
+  },
+  {
+   "name": "abort100",
+   "probe": "probes/abort100.scm",
+   "twin": "targets/abort100.twin.scm",
+   "ops": 20000,
+   "output": "20000",
+   "twin_output": "2020000",
+   "toy": [
+    0.84,
+    1.55
+   ],
+   "basis": null
+  },
+  {
+   "name": "retained-continuations",
+   "probe": "probes/retained-continuations.scm",
+   "twin": "targets/retained-continuations.twin.scm",
+   "ops": 30000,
+   "output": "1000",
+   "twin_output": "1000",
+   "toy": null,
+   "basis": null
+  },
+  {
+   "name": "poll-callcc",
+   "probe": "probes/poll-callcc.scm",
+   "twin": "targets/poll-callcc.twin.scm",
+   "ops": 2000000,
+   "output": "2000000",
+   "twin_output": "2000000",
+   "toy": null,
+   "basis": null
+  },
+  {
+   "name": "reenter1000",
+   "probe": "probes/reenter1000.scm",
+   "twin": "targets/reenter1000.twin.scm",
+   "ops": 19999,
+   "output": "20000",
+   "twin_output": "20000",
+   "toy": [
+    0.92,
+    1.26
+   ],
+   "basis": null
+  },
+  {
+   "name": "compose100",
+   "probe": "probes/compose100.scm",
+   "twin": "targets/compose100.twin.scm",
+   "ops": 20000,
+   "output": "2020000",
+   "twin_output": "2020000",
+   "toy": [
+    0.86,
+    0.96
+   ],
+   "basis": null
+  },
+  {
+   "name": "capture-extents1000",
+   "probe": "probes/capture-extents1000.scm",
+   "twin": "targets/capture-extents1000.twin.scm",
+   "ops": 20000,
+   "output": "20000",
+   "twin_output": "20000",
+   "toy": [
+    1.01,
+    1.03
+   ],
+   "basis": null
+  },
+  {
+   "name": "ctak-capture",
+   "probe": "targets/ctak-capture.scm",
+   "twin": "targets/ctak-capture.twin.scm",
+   "ops": 1908270,
+   "output": "7",
+   "twin_output": "7",
+   "toy": [
+    0.47,
+    0.57
+   ],
+   "basis": null
+  },
+  {
+   "name": "fibc-capture",
+   "probe": "targets/fibc-capture.scm",
+   "twin": "targets/fibc-capture.twin.scm",
+   "ops": 242784,
+   "output": "75025",
+   "twin_output": "75025",
+   "toy": [
+    0.58,
+    0.66
+   ],
+   "basis": null
+  }
+ ],
+ "retention": {
+  "probe": "retained-continuations",
+  "kept": 1000,
+  "basis": null
+ }
+}

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Checked benchmark runners. Public entry points remain the .sh scripts:
 run_benchmarks.sh (criterion), bench_compare.sh (compare),
-run_gc_benchmarks.sh (gc, scripts/gc_bench.py) and run_gc_census.sh
-(census, scripts/gc_census.py)."""
+run_gc_benchmarks.sh (gc, scripts/gc_bench.py; and with `targets` first,
+the capture targets, scripts/gc_targets.py) and run_gc_census.sh (census,
+scripts/gc_census.py)."""
 import argparse
 import datetime as dt
 import hashlib
@@ -17,6 +18,7 @@ import tempfile
 
 import gc_bench
 import gc_census
+import gc_targets
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKLOADS = ROOT / 'crates/patina-tests/bench_programs/workloads.json'
@@ -236,6 +238,15 @@ def main(argv=None):
     sub.add_argument('--seed', type=int, default=653, help='seed of the per-round environment sizes')
     sub.add_argument('--timeout', type=float, default=300, help='seconds per run')
     sub.add_argument('--output', help='also save JSON here; must not already exist')
+    sub = subparsers.add_parser('targets', help='the capture targets (#941); see docs/TEST_ORGANIZATION.md')
+    sub.add_argument('--base', help='a revision to compare against instead of the basis, for attribution')
+    sub.add_argument('--keep-base', action='store_true', help='keep the worktree a base is built in')
+    sub.add_argument('--rounds', type=int, default=10, help='rounds (default 10, the fewest a gate judges)')
+    sub.add_argument('--update-basis', action='store_true',
+                     help="measure --base's revision, or the checkout, and store its figures as the basis")
+    sub.add_argument('--seed', type=int, default=941, help='seed of the per-round environment sizes')
+    sub.add_argument('--timeout', type=float, default=300, help='seconds per run')
+    sub.add_argument('--output', help='also save JSON here; must not already exist')
     sub = subparsers.add_parser('census', help='the GC census over the GC benchmark set (#651)')
     sub.add_argument('--set', action='append', help='workload sets from gbs.json (default gbs)')
     sub.add_argument('--workload', action='append', default=[], help='one workload by name (repeatable)')
@@ -248,7 +259,7 @@ def main(argv=None):
     sub.add_argument('--timeout', type=float, default=1800, help='seconds per run')
     sub.add_argument('--output', help='also save JSON here; must not already exist')
     args = parser.parse_args(argv)
-    if args.kind == 'gc' and args.rounds < 1:
+    if args.kind in ('gc', 'targets') and args.rounds < 1:
         parser.error('--rounds must be at least 1')
     if args.kind == 'census' and args.memory_budget is not None and not (math.isfinite(args.memory_budget)
                                                                         and args.memory_budget > 0):
@@ -265,8 +276,9 @@ def main(argv=None):
         base.mkdir(parents=True, exist_ok=True)
         directory = Path(tempfile.mkdtemp(prefix=dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ-'), dir=base))
         print(f'Run artifacts: {directory}', flush=True)
-        if args.kind in ('gc', 'census'):
-            mode = gc_bench.gc_mode if args.kind == 'gc' else gc_census.census_mode
+        if args.kind in ('gc', 'targets', 'census'):
+            mode = {'gc': gc_bench.gc_mode, 'targets': gc_targets.targets_mode,
+                    'census': gc_census.census_mode}[args.kind]
             fields, failed = mode(args, directory, environment())
             report = dict(info, **fields)
             if failed:
@@ -292,7 +304,7 @@ def main(argv=None):
             elif args.kind == 'criterion':
                 print(f'{row["id"]}: median {row["median_ns"] / 1000:.3f} us')
         return 0
-    except (BenchmarkError, OSError, ValueError, KeyError, TypeError, RuntimeError,
+    except (BenchmarkError, gc_targets.TargetsError, OSError, ValueError, KeyError, TypeError, RuntimeError,
             subprocess.CalledProcessError, KeyboardInterrupt) as error:
         print(f'Benchmark failed: {error}', file=sys.stderr)
         if directory:
