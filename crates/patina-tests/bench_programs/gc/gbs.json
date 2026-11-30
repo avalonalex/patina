@@ -394,6 +394,33 @@
    ]
   },
   {
+   "name": "reenter1000",
+   "group": "probe",
+   "kind": "patina",
+   "source": "probes/reenter1000.scm",
+   "sets": [
+    "probes"
+   ]
+  },
+  {
+   "name": "compose100",
+   "group": "probe",
+   "kind": "patina",
+   "source": "probes/compose100.scm",
+   "sets": [
+    "probes"
+   ]
+  },
+  {
+   "name": "capture-extents1000",
+   "group": "probe",
+   "kind": "patina",
+   "source": "probes/capture-extents1000.scm",
+   "sets": [
+    "probes"
+   ]
+  },
+  {
    "name": "vectors-500",
    "group": "probe",
    "kind": "patina",

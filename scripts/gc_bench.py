@@ -391,10 +391,11 @@ def run_environment():
     return {k: v for k, v in os.environ.items() if not k.startswith(('PATINA_', ALLOCATOR_SETTINGS))}
 
 
-def run_one(side, workload, backend, scratch, pad, timeout):
-    """One run of `workload` on `side` ({'binary', 'root', 'example'}):
-    its metrics, or an exception describing the failure."""
-    program, args, stdin, cwd, check = prepare(workload, scratch)
+def run_one(side, workload, backend, scratch, pad, timeout, epilogue=EPILOGUE):
+    """One run of `workload` on `side` ({'binary', 'root', 'example'}),
+    its program followed by `epilogue`: its metrics, or an exception
+    describing the failure."""
+    program, args, stdin, cwd, check = prepare(workload, scratch, epilogue)
     log = scratch / f'gc-{workload["name"]}-{backend}-{side["label"]}.csv'
     if log.exists():
         log.unlink()

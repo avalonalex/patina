@@ -4705,3 +4705,6 @@ mod weak_continuation_tests;
 
 #[cfg(test)]
 mod trace_sentinel_tests;
+
+#[cfg(test)]
+mod capture_charge_tests;

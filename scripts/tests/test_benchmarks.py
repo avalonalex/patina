@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import platform
 import resource
 import shutil
 import subprocess
@@ -31,7 +32,7 @@ class BenchmarkRunners(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         (self.root / 'scripts').mkdir()
-        for name in ('benchmarks.py', 'gc_bench.py', 'gc_census.py', 'bench_compare.sh', 'run_benchmarks.sh',
+        for name in ('benchmarks.py', 'gc_bench.py', 'gc_census.py', 'gc_targets.py', 'bench_compare.sh', 'run_benchmarks.sh',
                      'run_gc_benchmarks.sh', 'run_gc_census.sh'):
             shutil.copy2(SOURCE / 'scripts' / name, self.root / 'scripts' / name)
         shutil.copytree(SOURCE / 'crates/patina-tests/bench_programs', self.root / 'crates/patina-tests/bench_programs')
@@ -286,6 +287,180 @@ sys.exit(status)
         self.assertEqual(self.reports(), [])
         failed = list((self.root / 'target/benchmark-runs').glob('*/failed-report.json'))
         self.assertEqual(len(failed), 1)
+
+    # ------------------------------------------------------------ targets mode
+
+    def targets_setup(self, factor='1.0', rounds=2, basis=True):
+        """The targets mode over two probes, samedepth1000 and the retention
+        probe, with a fake checkout whose binary prints each program's
+        expected answer and a charge, and a fake time(1) that counts a
+        probe's instructions as its twin's plus 1,000 a capture, times
+        FAKE_FACTOR on the branch side. The basis, when there is one, is
+        archived where the mode looks for it, so nothing is built."""
+        targets = self.root / 'crates/patina-tests/bench_programs/gc/targets.json'
+        table = json.loads(targets.read_text())
+        table['probes'] = [p for p in table['probes'] if p['name'] in ('samedepth1000', 'retained-continuations')]
+        table['rounds'] = rounds
+        cpu = 'test CPU' if sys.platform == 'darwin' else (platform.processor() or platform.machine())
+        table['machine'] = cpu
+        if basis:
+            table['basis'] = {'revision': 'abc123', 'cpu': cpu, 'date': '2026-11-29', 'sdk': 'test', 'rounds': 10,
+                              'binary_sha256': 'x'}
+            for probe in table['probes']:
+                probe['basis'] = {'instructions_per_op': 1000, 'cycles_per_op': 500, 'bytes_per_op': 100.0,
+                                  'footprint_min': 20513176, 'footprint_max': 20513176}
+            table['retention']['basis'] = {'live_bytes_per_kept': 100.0}
+        else:
+            table['basis'] = table['retention']['basis'] = None
+            for probe in table['probes']:
+                probe['basis'] = None
+        targets.write_text(json.dumps(table, indent=1) + '\n')
+        self.command('perf', 'import sys\nsys.exit(255)')
+        self.command('time', f'''
+import json, os, pathlib, subprocess, sys
+flag, command = sys.argv[1], sys.argv[2:]
+status = subprocess.run(command).returncode
+table = json.loads(pathlib.Path({str(targets)!r}).read_text())
+program = pathlib.Path(command[-1]).name
+name, which = program[:-len('.scm')].rsplit('.', 1)
+ops = {{p['name']: p['ops'] for p in table['probes']}}[name]
+factor = float(os.environ['FAKE_FACTOR']) if '/roots/b/' in command[0] else 1.0
+instructions = 10**9 + (int(1000 * ops * factor) if which == 'probe' else 0)
+cycles = instructions // 2
+# 10 us of user time a capture.
+user = 1.2 + (ops * 1e-5 if which == 'probe' else 0)
+if flag == '-l':
+    sys.stderr.write(f'        1.50 real         {{user:.2f}} user         0.10 sys\\n'
+                     f'            23412736  maximum resident set size\\n'
+                     f'         {{instructions}}  instructions retired\\n'
+                     f'          {{cycles}}  cycles elapsed\\n'
+                     f'            20513176  peak memory footprint\\n')
+else:
+    sys.stderr.write(f'{{instructions}},,instructions:u,100,100.00,,\\n{{cycles}},,cycles:u,100,100.00,,\\n'
+                     f'\\tUser time (seconds): {{user:.2f}}\\n\\tElapsed (wall clock) time (h:mm:ss or m:ss): 0:01.50\\n'
+                     '\\tMaximum resident set size (kbytes): 22864\\n')
+sys.exit(status)
+''')
+        spec = importlib.util.spec_from_file_location('gc_targets_sdk', SOURCE / 'scripts/gc_targets.py')
+        sys.path.insert(0, str(SOURCE / 'scripts'))
+        targets_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(targets_module)
+        for root in (self.root, self.root / 'target/benchmark-runs/basis' / f'abc123-{targets_module.sdk_name()}'):
+            (root / 'lib/scheme').mkdir(parents=True, exist_ok=True)
+            (root / 'Cargo.toml').write_text('[workspace]\n')
+            binary = root / 'target/release/patina'
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            binary.write_text(f'''#!/usr/bin/env python3
+import json, os, pathlib, sys
+table = json.loads(pathlib.Path({str(targets)!r}).read_text())
+program = pathlib.Path(sys.argv[-1])
+name, which = program.name[:-len('.scm')].rsplit('.', 1)
+with pathlib.Path(os.environ['FAKE_ROOT'], 'targets-calls.jsonl').open('a') as log:
+    log.write(json.dumps({{'exe': sys.argv[0], 'program': program.name}}) + '\\n')
+probe = {{p['name']: p for p in table['probes']}}[name]
+print(probe['output' if which == 'probe' else 'twin_output'])
+if '(gc)' in program.read_text():
+    print(f"GC_FINAL live-bytes={{200000 if which == 'probe' else 100000}} committed-bytes=1")
+else:
+    print(f"GC_FINAL bytes-allocated={{5000 + (100 * probe['ops'] if which == 'probe' else 0)}} collections=0")
+''')
+            binary.chmod(0o755)
+        return dict(FAKE_FACTOR=factor)
+
+    def targets_calls(self):
+        return [json.loads(line) for line in (self.root / 'targets-calls.jsonl').read_text().splitlines()]
+
+    def test_targets_run_each_probe_beside_its_twin_against_the_basis(self):
+        env = self.targets_setup()
+        result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '2', env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.targets_calls()
+        sides = ['b' if '/roots/b/' in c['exe'] else 'a' for c in calls]
+        programs = [c['program'] for c in calls]
+        # Round 1: each probe before its twin, on base, branch, base; then
+        # the retention pair after (gc). Round 2: each twin first.
+        self.assertEqual(programs[:6], ['samedepth1000.probe.scm', 'samedepth1000.twin.scm'] * 3)
+        self.assertEqual(sides[:6], ['a', 'a', 'b', 'b', 'a', 'a'])
+        half = len(calls) // 2
+        self.assertEqual(programs[half:half + 2], ['samedepth1000.twin.scm', 'samedepth1000.probe.scm'])
+        report = json.loads(self.reports()[0].read_text())
+        self.assertEqual(report['gates'], {'ratios': True, 'basis': True})
+        row = {m['probe']: m for m in report['measurements']}['samedepth1000']
+        self.assertEqual(row['branch_instructions_per_op'], 1000)
+        self.assertEqual(row['instructions_ratio'], [1.0, 1.0, 1.0])
+        self.assertAlmostEqual(row['branch_ns_per_op'], 10000)
+        self.assertEqual(row['oracle'], {p['name']: p for p in json.loads(
+            (self.root / 'crates/patina-tests/bench_programs/gc/targets.json').read_text())['probes']}
+            ['samedepth1000']['oracle'])
+        self.assertIn('user 10,000 ns/op, oracles chez', result.stdout)
+        self.assertEqual(row['branch_bytes_per_op'], 100)
+        # Linux's time(1) gives no peak footprint.
+        self.assertEqual(row['verdicts'], {'instructions': 'pass', 'bytes': 'pass',
+                                           'footprint': 'pass' if sys.platform == 'darwin' else 'no figure'})
+        self.assertEqual(report['retention']['branch_live_bytes_per_kept'], [100.0, 100.0])
+        self.assertEqual(report['retention']['verdict'], 'pass')
+        self.assertEqual(report['geomean_verdict'], 'pass')
+
+    def test_targets_fail_without_a_success_report_past_the_limit(self):
+        env = self.targets_setup(factor='1.05')
+        result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '2', env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.reports(), [])
+        [failed] = list((self.root / 'target/benchmark-runs').glob('*/failed-report.json'))
+        report = json.loads(failed.read_text())
+        self.assertIn('samedepth1000 instructions', report['failed'])
+        self.assertIn('geomean instructions', report['failed'])
+
+    def test_targets_report_another_base_without_judging_its_ratios(self):
+        env = self.targets_setup(factor='1.05')
+        targets = self.root / 'crates/patina-tests/bench_programs/gc/targets.json'
+        table = json.loads(targets.read_text())
+        table['basis']['revision'] = 'def456'
+        targets.write_text(json.dumps(table, indent=1) + '\n')
+        # The fake git answers abc123 for any revision, whose build the
+        # archive holds: a base that is not the basis.
+        result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '2', '--base', 'HEAD~3', env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(self.reports()[0].read_text())
+        self.assertEqual(report['gates'], {'ratios': 'attribution: the base is not the basis', 'basis': True})
+        row = {m['probe']: m for m in report['measurements']}['samedepth1000']
+        self.assertAlmostEqual(row['instructions_ratio'][0], 1.05)
+        self.assertEqual(row['verdicts']['instructions'], 'attribution: the base is not the basis')
+        self.assertEqual(row['verdicts']['bytes'], 'pass')
+
+    def test_targets_update_basis_refuses_too_few_rounds(self):
+        env = self.targets_setup(basis=False)
+        result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '1', '--update-basis', env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('a basis is taken over at least 2 rounds', result.stderr)
+        table = json.loads((self.root / 'crates/patina-tests/bench_programs/gc/targets.json').read_text())
+        self.assertIsNone(table['basis'])
+
+    def test_targets_update_basis_refuses_another_machine(self):
+        env = self.targets_setup(basis=False)
+        targets = self.root / 'crates/patina-tests/bench_programs/gc/targets.json'
+        table = json.loads(targets.read_text())
+        table['machine'] = 'other CPU'
+        targets.write_text(json.dumps(table, indent=1) + '\n')
+        result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '2', '--update-basis', env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('on other CPU', result.stderr)
+        self.assertIsNone(json.loads(targets.read_text())['basis'])
+
+    def test_targets_update_basis_stores_the_checkout_s_figures(self):
+        env = self.targets_setup(basis=False)
+        result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '2', '--update-basis', env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        table = json.loads((self.root / 'crates/patina-tests/bench_programs/gc/targets.json').read_text())
+        self.assertEqual(table['basis']['revision'], 'abc123')
+        self.assertEqual(table['basis']['rounds'], 2)
+        probe = {p['name']: p for p in table['probes']}['samedepth1000']
+        self.assertEqual((probe['basis']['instructions_per_op'], probe['basis']['bytes_per_op'],
+                          probe['basis']['footprint_min']),
+                         (1000, 100.0, 20513176 if sys.platform == 'darwin' else None))
+        self.assertEqual(table['retention']['basis'], {'live_bytes_per_kept': 100.0})
+        # Only the checkout ran, base side or none.
+        self.assertTrue(all('/roots/b/' in c['exe'] for c in self.targets_calls()))
 
     def census_binary(self):
         """A fake census binary: it logs its arguments, environment and
@@ -654,6 +829,178 @@ class GcArithmetic(unittest.TestCase):
                 self.assertIn('entry', w)
         with self.assertRaises(ValueError):
             self.gc.load_workloads([], ['no-such-workload'])
+
+
+class CaptureTargets(unittest.TestCase):
+    """scripts/gc_targets.py's table, arithmetic and verdicts (#941)."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(SOURCE / 'scripts'))
+        spec = importlib.util.spec_from_file_location('gc_targets', SOURCE / 'scripts/gc_targets.py')
+        cls.t = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.t)
+
+    def table(self, **basis):
+        return {'rounds': 10, 'limits': {'instructions': 1.02, 'geomean': 1.01, 'footprint': 2.0},
+                'resolution': {'bytes_per_op': 0.1, 'live_bytes_per_kept': 1.0},
+                'machine': 'c', 'basis': {'revision': 'r', 'cpu': 'c'},
+                'probes': [{'name': 'p', 'ops': 10, 'basis': dict({'bytes_per_op': 100.0, 'footprint_min': 100},
+                                                                   **basis)}],
+                'retention': {'probe': 'p', 'kept': 10, 'basis': {'live_bytes_per_kept': 50}}}
+
+    @staticmethod
+    def rows(per_round, probe='p', ops=10, twin=1000, bytes_delta=1000, footprint=150):
+        """Rows for base/branch/base rounds whose probe's instructions per op
+        are (base, branch, base) as given, with a fixed twin."""
+        rows = []
+        for round_number, values in enumerate(per_round):
+            for position, (side, value) in enumerate(zip(('base', 'branch', 'base'), values)):
+                for which, instructions in (('probe', twin + value * ops), ('twin', twin)):
+                    rows.append({'probe': probe, 'kind': 'ops', 'which': which, 'side': side, 'round': round_number,
+                                 'position': position, 'metrics': {
+                                     'instructions': instructions, 'cycles': instructions,
+                                     'bytes_allocated': 5000 + (bytes_delta if which == 'probe' else 0),
+                                     'peak_footprint': footprint}})
+                for which, live in (('probe', 1500), ('twin', 1000)):
+                    rows.append({'probe': probe, 'kind': 'retention', 'which': which, 'side': side,
+                                 'round': round_number, 'position': position, 'metrics': {'live_bytes': live}})
+        return rows
+
+    def verdicts(self, rows, table=None, gates=None):
+        table = table or self.table()
+        summary, geomean, retention = self.t.summarize(rows, table, ('base', 'branch', 'base'))
+        verdict, failures = self.t.judge(summary, geomean, retention, table,
+                                         gates or {'ratios': True, 'basis': True})
+        return summary[0], verdict, retention, failures
+
+    def test_the_targets_table(self):
+        table = self.t.load_targets()
+        names = [p['name'] for p in table['probes']]
+        # Ruling 5's set: the seven probes, the three new ones, and ctak and
+        # fibc through twins of their own; not generator.
+        self.assertEqual(names, ['samedepth1000', 'escape1000', 'pingpong1000', 'ctakdeep', 'abort100',
+                                 'retained-continuations', 'poll-callcc', 'reenter1000', 'compose100',
+                                 'capture-extents1000', 'ctak-capture', 'fibc-capture'])
+        self.assertEqual((table['limits'], table['rounds']),
+                         ({'instructions': 1.02, 'geomean': 1.01, 'footprint': 2.0}, 10))
+        gbs = {w['name'] for w in json.loads((self.t.GC / 'gbs.json').read_text())['workloads']
+               if 'probes' in w['sets']}
+        for probe in table['probes']:
+            if probe['probe'].startswith('probes/'):
+                self.assertIn(probe['name'], gbs)
+            self.assertTrue(probe['twin'].startswith('targets/'), probe['name'])
+
+    def test_a_probe_fails_only_when_its_whole_interval_clears_the_limit(self):
+        # About +3%, every round: the interval clears 1.02.
+        probe, verdict, _, failures = self.verdicts(self.rows([(100, 103, 100)] * 10))
+        self.assertAlmostEqual(probe['instructions_ratio'][0], 1.03)
+        self.assertEqual(probe['verdicts']['instructions'], 'FAIL')
+        self.assertEqual(verdict, 'FAIL')
+        self.assertIn('p instructions', failures)
+        # +3% in half the rounds and +0% in the rest: the interval straddles.
+        probe, verdict, _, failures = self.verdicts(self.rows([(100, 103, 100), (100, 100, 100)] * 5))
+        self.assertLessEqual(probe['instructions_ratio'][1], 1.02)
+        self.assertEqual(probe['verdicts']['instructions'], 'pass')
+        self.assertNotIn('p instructions', failures)
+
+    def test_the_geomean_has_its_own_tighter_limit(self):
+        # +1.5% every round passes a probe and fails the geomean.
+        probe, verdict, _, failures = self.verdicts(self.rows([(200, 203, 200)] * 10))
+        self.assertEqual(probe['verdicts']['instructions'], 'pass')
+        self.assertEqual(verdict, 'FAIL')
+        self.assertEqual(list(failures), ['geomean instructions'])
+
+    def test_ratios_are_branch_over_the_round_s_base_mean(self):
+        probe, _, _, _ = self.verdicts(self.rows([(100, 105, 110)] * 10))
+        self.assertAlmostEqual(probe['instructions_ratio'][0], 1.0)
+        self.assertEqual((probe['base_instructions_per_op'], probe['branch_instructions_per_op']), (105, 105))
+
+    def test_charged_bytes_are_identical_and_never_above_the_basis_to_the_resolution(self):
+        probe, _, _, failures = self.verdicts(self.rows([(100, 100, 100)] * 10))
+        self.assertEqual((probe['branch_bytes_per_op'], probe['verdicts']['bytes']), (100, 'pass'))
+        # 0.1 B per op above the basis is within the resolution; 0.2 is not.
+        probe, _, _, _ = self.verdicts(self.rows([(100, 100, 100)] * 10, bytes_delta=1001))
+        self.assertEqual(probe['verdicts']['bytes'], 'pass')
+        probe, _, _, failures = self.verdicts(self.rows([(100, 100, 100)] * 10, bytes_delta=1002))
+        self.assertEqual(probe['verdicts']['bytes'], 'FAIL')
+        self.assertIn('over the basis', failures['p bytes'])
+        # One run 0.2 B per op off the others.
+        rows = self.rows([(100, 100, 100)] * 10)
+        next(r for r in rows if r['side'] == 'branch' and r['which'] == 'probe')['metrics']['bytes_allocated'] -= 2
+        probe, _, _, failures = self.verdicts(rows)
+        self.assertEqual(probe['verdicts']['bytes'], 'FAIL')
+        self.assertIn('differ between runs', failures['p bytes'])
+
+    def test_footprint_fails_only_past_twice_the_basis_s_lowest_run(self):
+        probe, _, _, _ = self.verdicts(self.rows([(100, 100, 100)] * 10, footprint=200))
+        self.assertEqual(probe['verdicts']['footprint'], 'pass')
+        probe, _, _, _ = self.verdicts(self.rows([(100, 100, 100)] * 10, footprint=201))
+        self.assertEqual(probe['verdicts']['footprint'], 'FAIL')
+        self.assertEqual(self.t.modes([16, 16.1, 27.5, 27.6, 15.9]), 2)
+        self.assertEqual(self.t.modes([]), 0)
+
+    def test_retention_is_live_bytes_per_kept_capture_against_the_basis(self):
+        _, _, retention, _ = self.verdicts(self.rows([(100, 100, 100)] * 10))
+        self.assertEqual((retention['branch_live_bytes_per_kept'], retention['verdict']), ([50.0] * 10, 'pass'))
+        # The median of the runs, not of their distinct values: one run
+        # 3 B per kept capture high leaves it at the basis.
+        rows = self.rows([(100, 100, 100)] * 10)
+        next(r for r in rows if r['kind'] == 'retention' and r['side'] == 'branch'
+             and r['which'] == 'probe')['metrics']['live_bytes'] += 30
+        _, _, retention, _ = self.verdicts(rows)
+        self.assertEqual(retention['verdict'], 'pass')
+        table = self.table()
+        table['retention']['basis']['live_bytes_per_kept'] = 49.5
+        _, _, retention, _ = self.verdicts(self.rows([(100, 100, 100)] * 10), table)
+        self.assertEqual(retention['verdict'], 'pass')
+        table['retention']['basis']['live_bytes_per_kept'] = 48.9
+        _, _, retention, failures = self.verdicts(self.rows([(100, 100, 100)] * 10), table)
+        self.assertEqual(retention['verdict'], 'FAIL')
+        self.assertIn('retention', failures)
+
+    def test_what_a_run_can_judge(self):
+        table = self.table()
+        self.assertEqual(self.t.gates_for(table, 'r', 'c', 10), {'ratios': True, 'basis': True})
+        self.assertEqual(self.t.gates_for(table, 'r', 'c', 9)['ratios'], 'not judged: fewer than 10 rounds')
+        self.assertEqual(self.t.gates_for(table, 'q', 'c', 10)['ratios'], 'attribution: the base is not the basis')
+        self.assertEqual(self.t.gates_for(table, None, 'c', 10), {'ratios': 'no base side', 'basis': True})
+        other = self.t.gates_for(table, 'r', 'd', 10)
+        self.assertEqual(other['ratios'], other['basis'])
+        self.assertTrue(other['basis'].startswith('not judged'))
+        # A basis taken anywhere but the named machine judges nothing.
+        elsewhere = dict(table, basis={'revision': 'r', 'cpu': 'd'})
+        self.assertTrue(self.t.gates_for(elsewhere, 'r', 'c', 10)['basis'].startswith('not judged'))
+        self.assertEqual(self.t.gates_for(dict(table, basis=None), 'r', 'c', 10),
+                         {'ratios': 'no basis', 'basis': 'no basis'})
+        # A gate not judged is reported as such, and fails nothing.
+        probe, verdict, retention, failures = self.verdicts(
+            self.rows([(100, 103, 100)] * 10), gates={'ratios': 'no basis', 'basis': 'no basis'})
+        self.assertEqual((probe['verdicts']['instructions'], verdict, retention['verdict'], failures),
+                         ('no basis', 'no basis', 'no basis', {}))
+
+    def test_the_reported_columns(self):
+        self.assertEqual(self.t.oracles({'chez': -4, 'chibi': None, 'gauche': 1200, 'measured': 'd'}),
+                         'chez -4, chibi -, gauche 1,200')
+        self.assertEqual(self.t.oracles(None), '-')
+        # 10 ms over 20,000 ops is a 500 ns step: 6,000 ns is shown, 4,000 is not.
+        self.assertEqual(self.t.user_time({'ops': 20000, 'branch_ns_per_op': 6000}, 'branch'), 'user 6,000 ns/op')
+        self.assertEqual(self.t.user_time({'ops': 20000, 'branch_ns_per_op': 4000}, 'branch'),
+                         'user - ns/op (step 500)')
+        self.assertEqual(self.t.user_time({'ops': 20000, 'branch_ns_per_op': None}, 'branch'),
+                         'user - ns/op (step 500)')
+
+    def test_a_basis_needs_identical_bytes_at_the_resolution(self):
+        rows = self.rows([(100, 100, 100)] * 3)
+        summary, _, retention = self.t.summarize(rows, self.table(), ('base', 'branch', 'base'))
+        probes, kept = self.t.basis_figures(summary, retention, 'branch', 0.1)
+        self.assertEqual(probes['p'], {'instructions_per_op': 100, 'cycles_per_op': 100, 'bytes_per_op': 100.0,
+                                       'footprint_min': 150, 'footprint_max': 150})
+        self.assertEqual(kept, {'live_bytes_per_kept': 50.0})
+        next(r for r in rows if r['side'] == 'branch' and r['which'] == 'probe')['metrics']['bytes_allocated'] += 8
+        summary, _, retention = self.t.summarize(rows, self.table(), ('base', 'branch', 'base'))
+        with self.assertRaises(self.t.TargetsError):
+            self.t.basis_figures(summary, retention, 'branch', 0.1)
 
 
 class GcCensusArithmetic(unittest.TestCase):

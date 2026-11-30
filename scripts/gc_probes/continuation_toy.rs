@@ -1,38 +1,71 @@
-//! continuation_toy.rs: three representations of a VM continuation, at
-//! depths 10 to 1,000, in a model small enough to compare their costs
-//! (PRD/GC_PRD.md §13, continuation targets; stage 4e; #650). Not Patina's
-//! code: a model of it, with 24-byte frames and no dead-slot pass in A and C.
+//! continuation_toy.rs: what a VM continuation costs today and what it
+//! costs as stage 4e builds it, in a model small enough to compare the two
+//! (PRD/GC_PRD.md §13, K15 and decision 18; stage 4e, #941). Not Patina's
+//! code: a model of it, re-modelled at 4e.1 on the frames #908 left.
 //!
-//! - T, today's shape: `Vec<CallFrame { .., code: Rc<Code> }>` and the
-//!   registers cloned at capture, a per-pc retire pass on the copy, the
-//!   payload in an `Rc` in a side table, cloned back on invoke.
-//! - A, design A: one flat heap object [header | frames, code as a u32 id |
-//!   registers], copied in and out.
-//! - C, design C′: the live register stack stays contiguous and mutable;
-//!   capture copies only the frames above a frozen watermark into an
-//!   immutable chunk linked to older chunks; invoke grafts the chain in
-//!   O(1) and thaws lazily, a few frames per underflow (thaw=N).
+//! - **T, today's capture** (`patina-vm` at `1b1baee3`): one buffer of
+//!   words, each frame a five-word header (ret, link as a distance with a
+//!   run flag, code, meta as pc and return register, closure) and then its
+//!   registers; a side vector holding an `Rc` of each run of code, a run
+//!   being consecutive frames of one code object, taken back when a run of
+//!   the same code starts where a spent one was. A capture copies the
+//!   words in one run of stores (`FrameStack::copy`), clones the side
+//!   vector's live runs, the wind, prompt and handler vectors and the
+//!   re-entry slice, walks the copy's frames under their liveness maps and
+//!   clears the dead registers and the hole (`retire_snapshot`), puts the
+//!   snapshot in an `Rc` in an `FxHashMap` side table and allocates a heap
+//!   ref object charged the snapshot's bytes (`alloc_vm_continuation`). An
+//!   arrival copies the words back and clones the runs and the extents.
+//! - **A, design A as 4e.5 builds it** (decision 18's interim shape, ruled
+//!   2026-11-28): frames hold a reference to a code descriptor instead of
+//!   an address and a side vector (4e.2), so a push and a pop do no run
+//!   bookkeeping and a pop reads its caller's descriptor; a capture copies
+//!   the words into one arena object, the same dead-slot pass reads each
+//!   frame's map through its descriptor and sets the descriptor's escaped
+//!   bit (4e.3's walk), and the winds, prompts and handlers are separate
+//!   heap vectors, one shared empty object when there are none (4e.4). No
+//!   side table, no `Rc`. An arrival copies the words back and reads the
+//!   extent vectors into the live stacks.
+//! - **C′, segmented chunks thawed lazily,** is the 2026-10-07 model, kept
+//!   as it was for K15 in `mod k15` with that model's 24-byte frames and
+//!   its own T and A (run with the argument `k15`).
 //!
-//! Each workload is the shape of one of the study's Scheme probes (dead
-//! captures, reinstate and unwind, same-depth loops, escapes, ping-pong
-//! coroutines); each line reports the best of five runs in ns per operation
-//! and the bytes allocated per operation, and the retained bytes per kept
-//! capture.
+//! Each workload is the shape of one of the capture probes in
+//! `crates/patina-tests/bench_programs/gc/targets.json`, and has a twin
+//! that does the same work without capturing, as the probe's twin does.
+//! Each line reports the best of seven runs, in ns per operation of the
+//! probe less its twin, and the bytes allocated per operation; the
+//! retention line reports the bytes live per kept capture. The A/T column
+//! is the expectation `targets.json` reports beside each probe's cycles:
+//! not a gate, since the model's descriptor read may be cheaper than
+//! 4e.2's real one (ruling 5 on #782, 2026-11-28).
 //!
 //! A standalone file, not a workspace member: it needs only the standard
-//! library (the study's copy used `rustc-hash`; `FxHashMap` below is the
-//! same hash, inline). Build and run:
+//! library. Build and run:
 //!   rustc --edition 2021 -C opt-level=3 -o /tmp/continuation_toy scripts/gc_probes/continuation_toy.rs
-//!   /tmp/continuation_toy
+//!   /tmp/continuation_toy          # T and A
+//!   /tmp/continuation_toy k15      # the 2026-10-07 model, with C′
 //!
-//! Result, Apple M4 Pro, macOS 27.2, 2026-10-07 (about 13 s):
-//! - capture overhead at depth 100, over a 467 ns baseline: T 925 ns, A 172
-//!   ns, 5.4x less (the study measured 5.8x);
-//! - a capture in a same-depth loop at depth 1,000: T 5.4 us, A 1.5 us,
-//!   C 61 ns (the study: 5.0 us and 57 ns);
-//! - retained per kept capture at depth 1,000: T 80 KB, A 64 KB, C 242 B;
-//! - reinstate and unwind at depth 1,000: A 1.7 us, T 4.5 us, C 9.1 us
-//!   (3.4 us at thaw=8), the cost C pays for O(1) capture.
+//! Result, Apple M4 Pro, macOS 27.2, 2026-11-29 (about 9 s a run), ns per
+//! operation over the twin in one run, and A/T's range over four:
+//! - at depth A is T within the model's noise, because today's capture
+//!   already is design A's copy and pass (#906, #908): `samedepth1000`
+//!   2,957 and 2,935 ns (A/T 0.98–0.99), `ctakdeep` 0.99–1.01,
+//!   `escape1000` 0.95–0.98, `pingpong1000` 0.99–1.03, a capture under a
+//!   wind and a handler 1.00–1.02;
+//! - shallow captures, whose frames alternate procedures so that each
+//!   starts a run of today's side vector, lose today's fixed part and the
+//!   `Rc` a run: `ctak` 197 and 107 ns (0.44–0.55), `fibc` 305 and 122 ns
+//!   (0.39–0.48), and 350–390 fewer bytes a capture;
+//! - re-entry and composition: `compose100` 0.81–0.86, `abort100`
+//!   0.86–0.97, `reenter1000` 0.81–1.35, the last the noisiest row;
+//! - a call and its return between two procedures, today's run
+//!   bookkeeping against A's descriptor reads: 1.00–1.01;
+//! - retained per kept capture at depth 100: 6,739 and 6,529 B.
+//!
+//! The 2026-10-07 model (`k15`) read a capture in a same-depth loop at
+//! depth 1,000 as T 5.4 us, A 1.5 us and C′ 61 ns; its T cloned a
+//! `Vec<CallFrame>` with an `Rc` a frame and had no single word copy.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hint::black_box;
@@ -40,7 +73,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
-/// rustc-hash's FxHasher, which the study's copy took from the crate.
+/// rustc-hash's FxHasher, the hash of the VM's side tables.
 #[derive(Default, Clone, Copy)]
 struct FxHasher(u64);
 impl std::hash::Hasher for FxHasher {
@@ -73,163 +106,552 @@ unsafe impl GlobalAlloc for Counting {
     }
 }
 #[global_allocator]
-static A: Counting = Counting;
+static GLOBAL: Counting = Counting;
 
 type TV = u64;
 const NULL: TV = 0x2;
-const UNSPEC: TV = 0xA;
+const RETIRED: TV = 0x1A;
+const HEADER: usize = 5;
+// A header word's place below its frame's first register, as in
+// frame_stack.rs.
+const LINK: usize = 4;
+const CODE: usize = 3;
+const META: usize = 2;
+// Bit 59 of the payload, bit 62 of the word, as in frame_stack.rs.
+const RUN_FLAG: u64 = 1 << 59;
+const NREGS_SHIFT: u32 = 32;
 
+/// A code object: its register count and a liveness map per pc (#906).
 struct Code {
     num_regs: u16,
-    register_roots: Vec<Vec<u64>>, // per pc, as in Patina (#423)
-    _live_closures: Cell<u32>,
+    maps: Vec<Vec<u64>>,
 }
 
-trait Machine {
-    fn name(&self) -> &'static str;
-    fn push(&mut self, code: usize, ret: u16);
-    fn pop(&mut self);
-    fn touch(&mut self, v: TV);
-    fn top_r0(&mut self) -> TV;
-    fn capture(&mut self, deliver: u16) -> usize;
-    fn invoke(&mut self, h: usize, v: TV);
-    fn drop_handle(&mut self, h: usize);
-    fn depth(&self) -> usize;
-}
-
-fn make_codes() -> Vec<Rc<Code>> {
-    (0..8)
+/// The procedures a workload's frames run: `deep`, the recursion every
+/// probe sits under, and a few small ones above it.
+fn make_codes() -> Vec<Code> {
+    (0..6)
         .map(|i| {
-            let n = 4 + (i % 4) as u16; // 4..7 registers, like small Scheme procedures
-            Rc::new(Code {
+            let n = 3 + (i % 4) as u16;
+            Code {
                 num_regs: n,
-                register_roots: (0..16).map(|pc| vec![if pc % 3 == 0 { 0b0111 } else { 0b1111_1111 }]).collect(),
-                _live_closures: Cell::new(0),
-            })
+                maps: (0..16).map(|pc| vec![if pc % 3 == 0 { 0b011 } else { 0b1111_1111 }]).collect(),
+            }
         })
         .collect()
 }
 
-// ───────────────────────── T: today's representation ─────────────────────────
-// `closure` and `ret` are never read: they give the frame today's size.
-#[allow(dead_code)]
-#[derive(Clone)]
-struct FrameT {
-    pc: usize,
-    base: usize,
-    nregs: u16,
-    closure: Option<u32>,
-    ret: u16,
-    code: Rc<Code>,
+fn link_word(distance: usize, nregs: u16, run: bool) -> u64 {
+    ((distance as u64) | ((nregs as u64) << NREGS_SHIFT) | if run { RUN_FLAG } else { 0 }) << 3
 }
+fn link_distance(w: u64) -> usize {
+    ((w >> 3) & 0xFFFF_FFFF) as usize
+}
+fn link_nregs(w: u64) -> usize {
+    (((w >> 3) >> NREGS_SHIFT) & 0xFFFF) as usize
+}
+fn link_run(w: u64) -> bool {
+    (w >> 3) & RUN_FLAG != 0
+}
+
+/// The dead-slot pass both designs run over a copy: each frame, top
+/// first, against the map at its pc, clearing what the map does not keep.
+/// `visit` is handed each frame's code word: A reads the descriptor
+/// through it and sets its escaped bit. The walk stops at the outermost
+/// frame, whose caller is not in the copy (a delimited capture's slice) or
+/// is not there (the stack's bottom).
+#[inline(always)]
+fn retire(words: &mut [TV], mut base: usize, top_pc: usize, codes: &[Code], mut visit: impl FnMut(usize)) {
+    let mut pc = top_pc;
+    while base >= HEADER {
+        let link = words[base - LINK];
+        let code = words[base - CODE] as usize;
+        visit(code);
+        let nregs = link_nregs(link);
+        if let Some(map) = codes[code].maps.get(pc) {
+            for r in 0..nregs {
+                if map[r / 64] & (1 << (r % 64)) == 0 {
+                    words[base + r] = RETIRED;
+                }
+            }
+        }
+        let distance = link_distance(link);
+        if distance + HEADER > base {
+            break;
+        }
+        base -= distance;
+        pc = (words[base - META] >> 3) as usize & 0xFFFF;
+    }
+}
+
+trait Machine {
+    fn push(&mut self, code: usize, ret: u16);
+    fn pop(&mut self);
+    fn touch(&mut self, v: TV);
+    fn top_r0(&self) -> TV;
+    fn capture(&mut self, deliver: u16) -> usize;
+    fn invoke(&mut self, h: usize, v: TV);
+    fn drop_handle(&mut self, h: usize);
+    /// A delimited capture of the frames above byte depth `from`, cut off
+    /// the live stack (an abort to a prompt there, which hands its handler
+    /// the continuation).
+    fn abort_capture(&mut self, from: usize) -> usize;
+    /// Append a delimited continuation's frames to the live stack.
+    fn compose(&mut self, h: usize, v: TV);
+    fn depth_words(&self) -> usize;
+    fn enter_extent(&mut self);
+    fn leave_extent(&mut self);
+}
+
+// ───────────────────────── the stack both designs share ─────────────────────────
+
+/// The live stack's words and the top frame's registers' index, and the
+/// top frame's pc, which its header does not hold (frame_stack.rs).
+struct Words {
+    words: Vec<TV>,
+    base: usize,
+    pc: usize,
+}
+impl Words {
+    fn new() -> Self {
+        Words { words: Vec::with_capacity(1 << 20), base: 0, pc: 0 }
+    }
+    #[inline(always)]
+    fn push(&mut self, code: usize, nregs: u16, ret: u16, run: bool) {
+        if self.base >= HEADER {
+            let b = self.base;
+            self.words[b - META] = ((self.pc as u64) | ((ret as u64) << NREGS_SHIFT)) << 3;
+        }
+        let at = self.words.len();
+        let base = at + HEADER;
+        let distance = if self.base >= HEADER { base - self.base } else { HEADER };
+        self.words.extend_from_slice(&[0, link_word(distance, nregs, run), code as u64, 0, NULL]);
+        self.words.resize(base + nregs as usize, NULL);
+        self.words[base] = (at as u64) << 3;
+        self.base = base;
+        self.pc = 1 + code;
+    }
+    /// Pop the top frame: whether it started a run, and its caller's code.
+    #[inline(always)]
+    fn pop(&mut self) -> (bool, usize) {
+        let b = self.base;
+        let link = self.words[b - LINK];
+        self.words.truncate(b - HEADER);
+        let distance = link_distance(link);
+        self.base = if b == HEADER { 0 } else { b - distance };
+        if self.base >= HEADER {
+            self.pc = (self.words[self.base - META] >> 3) as usize & 0xFFFF;
+            (link_run(link), self.words[self.base - CODE] as usize)
+        } else {
+            (link_run(link), usize::MAX)
+        }
+    }
+}
+
+// ───────────────────────── T: today's capture ─────────────────────────
+
+/// A wind record, as core's `WindRecord`: its id, thunks and the handlers
+/// in place where it was made, an `Rc` slice shared with the live stack.
 #[derive(Clone)]
 struct WindT {
     _id: u64,
-    _b: TV,
-    _a: TV,
-    _h: Rc<[u64]>,
+    _before: TV,
+    _after: TV,
+    _handlers: Rc<[[u64; 2]]>,
 }
+/// A snapshot: `VmContinuation`'s fields.
+#[allow(dead_code)]
 struct ContT {
-    frames: Vec<FrameT>,
-    regs: Vec<TV>,
+    words: Vec<TV>,
+    codes: Vec<Rc<Code>>,
+    runs: usize,
+    base: usize,
+    pc: usize,
     winds: Vec<WindT>,
     prompts: Vec<[u64; 6]>,
     handlers: Vec<[u64; 2]>,
     deliver: u16,
-    _reentry: Rc<[u64]>,
+    reentry: Rc<[u64]>,
+}
+impl ContT {
+    fn payload_bytes(&self) -> usize {
+        2 * 8 + std::mem::size_of::<Self>()
+            + self.words.capacity() * 8
+            + self.codes.capacity() * 8
+            + self.winds.capacity() * std::mem::size_of::<WindT>()
+            + self.prompts.capacity() * 48
+            + self.handlers.capacity() * 16
+            + self.reentry.len() * 8
+    }
+}
+/// The heap's ref object: an id and the bytes charged.
+struct RefObject {
+    _id: u64,
+    _bytes: usize,
 }
 struct MT {
+    store_codes: Vec<Rc<Code>>,
+    stack: Words,
     codes: Vec<Rc<Code>>,
-    frames: Vec<FrameT>,
-    regs: Vec<TV>,
+    runs: usize,
+    top_code: usize,
     winds: Vec<WindT>,
     prompts: Vec<[u64; 6]>,
     handlers: Vec<[u64; 2]>,
+    reentry: Rc<[u64]>,
     store: FxHashMap<u64, Rc<ContT>>,
+    delimited: FxHashMap<u64, Rc<ContT>>,
+    refs: Slots<RefObject>,
     next: u64,
-    empty: Rc<[u64]>,
+    plain: Vec<Code>,
 }
-fn retire(regs: &mut [TV], frames: &[FrameT]) {
-    for f in frames {
-        let Some(m) = f.code.register_roots.get(f.pc) else { continue };
-        for (r, v) in regs[f.base..f.base + f.nregs as usize].iter_mut().enumerate() {
-            if m[r / 64] & (1 << (r % 64)) == 0 {
-                *v = UNSPEC;
-            }
+impl MT {
+    fn new(codes: &[Code]) -> Self {
+        let rc: Vec<Rc<Code>> =
+            codes.iter().map(|c| Rc::new(Code { num_regs: c.num_regs, maps: c.maps.clone() })).collect();
+        MT {
+            store_codes: rc,
+            stack: Words::new(),
+            codes: Vec::new(),
+            runs: 0,
+            top_code: usize::MAX,
+            winds: Vec::new(),
+            prompts: Vec::new(),
+            handlers: Vec::new(),
+            reentry: Rc::from(Vec::new()),
+            store: FxHashMap::default(),
+            delimited: FxHashMap::default(),
+            refs: Slots::new(),
+            next: 0,
+            plain: codes.iter().map(|c| Code { num_regs: c.num_regs, maps: c.maps.clone() }).collect(),
         }
     }
-}
-impl Machine for MT {
-    fn name(&self) -> &'static str {
-        "T(today)"
-    }
-    fn push(&mut self, c: usize, ret: u16) {
-        let code = self.codes[c].clone();
-        let base = self.regs.len();
-        self.regs.resize(base + code.num_regs as usize, NULL);
-        self.regs[base] = self.frames.len() as TV;
-        self.frames.push(FrameT { pc: 1 + c, base, nregs: code.num_regs, closure: Some(c as u32), ret, code });
-    }
-    fn pop(&mut self) {
-        let f = self.frames.pop().unwrap();
-        self.regs.truncate(f.base);
-    }
-    fn touch(&mut self, v: TV) {
-        let b = self.frames.last().unwrap().base;
-        self.regs[b + 1] = v;
-    }
-    fn top_r0(&mut self) -> TV {
-        self.regs[self.frames.last().unwrap().base]
-    }
-    fn capture(&mut self, deliver: u16) -> usize {
-        let b = self.frames.last().unwrap().base;
-        self.regs[b + deliver as usize] = NULL; // dst clearing
-        let mut c = ContT {
-            frames: self.frames.clone(),
-            regs: self.regs.clone(),
+    fn snapshot(&self, from: usize, deliver: u16) -> ContT {
+        // The runs the slice holds: today's `stack_above` keeps those of
+        // its frames; at a whole capture, all the live ones.
+        let codes = if from == 0 { self.codes[..self.runs].to_vec() } else { vec![self.codes[self.runs - 1].clone()] };
+        let runs = codes.len();
+        ContT {
+            words: self.stack.words[from..].to_vec(),
+            codes,
+            runs,
+            base: self.stack.base - from,
+            pc: self.stack.pc,
             winds: self.winds.clone(),
             prompts: self.prompts.clone(),
             handlers: self.handlers.clone(),
             deliver,
-            _reentry: self.empty.clone(),
-        };
-        retire(&mut c.regs, &c.frames);
+            reentry: self.reentry.clone(),
+        }
+    }
+    fn alloc(&mut self, mut c: ContT, delimited: bool) -> usize {
+        let hole = c.base + c.deliver as usize;
+        retire(&mut c.words, c.base, c.pc, &self.plain, |_| {});
+        c.words[hole] = RETIRED;
+        let bytes = c.payload_bytes();
         let id = self.next;
         self.next += 1;
-        self.store.insert(id, Rc::new(c));
-        id as usize
+        let h = self.refs.put(RefObject { _id: id, _bytes: bytes });
+        if delimited { self.delimited.insert(h as u64, Rc::new(c)) } else { self.store.insert(h as u64, Rc::new(c)) };
+        h
+    }
+}
+impl Machine for MT {
+    fn push(&mut self, c: usize, ret: u16) {
+        let code = &self.store_codes[c];
+        let run = self.top_code != c;
+        if run {
+            // A run of the same code where a spent one was takes it back.
+            if self.codes.len() > self.runs && Rc::ptr_eq(&self.codes[self.runs], code) {
+            } else {
+                self.codes.truncate(self.runs);
+                self.codes.push(code.clone());
+            }
+            self.runs += 1;
+        }
+        let nregs = code.num_regs;
+        self.stack.push(c, nregs, ret, run);
+        self.top_code = c;
+    }
+    fn pop(&mut self) {
+        let (run, caller) = self.stack.pop();
+        if run {
+            self.runs -= 1;
+        }
+        self.top_code = caller;
+    }
+    fn touch(&mut self, v: TV) {
+        let b = self.stack.base;
+        self.stack.words[b + 1] = v;
+    }
+    fn top_r0(&self) -> TV {
+        self.stack.words[self.stack.base]
+    }
+    fn capture(&mut self, deliver: u16) -> usize {
+        let c = self.snapshot(0, deliver);
+        self.alloc(c, false)
     }
     fn invoke(&mut self, h: usize, v: TV) {
         let c = self.store.get(&(h as u64)).unwrap().clone();
-        self.regs = c.regs.clone();
-        self.frames = c.frames.clone();
+        self.stack.words.clear();
+        self.stack.words.extend_from_slice(&c.words);
+        self.codes.truncate(c.runs);
+        let kept = self.codes.len();
+        self.codes.clone_from_slice(&c.codes[..kept]);
+        self.codes.extend_from_slice(&c.codes[kept..c.runs]);
+        self.runs = c.runs;
+        self.stack.base = c.base;
+        self.stack.pc = c.pc;
+        self.top_code = self.stack.words[c.base - CODE] as usize;
         self.winds = c.winds.clone();
         self.prompts = c.prompts.clone();
         self.handlers = c.handlers.clone();
-        let b = self.frames.last().unwrap().base;
-        self.regs[b + c.deliver as usize] = v;
+        let b = self.stack.base;
+        self.stack.words[b + c.deliver as usize] = v;
     }
     fn drop_handle(&mut self, h: usize) {
-        self.store.remove(&(h as u64));
+        if self.store.remove(&(h as u64)).is_none() {
+            self.delimited.remove(&(h as u64));
+        }
+        self.refs.take(h);
     }
-    fn depth(&self) -> usize {
-        self.frames.len()
+    fn abort_capture(&mut self, from: usize) -> usize {
+        let c = self.snapshot(from, 2);
+        let h = self.alloc(c, true);
+        while self.stack.words.len() > from {
+            self.pop();
+        }
+        h
+    }
+    fn compose(&mut self, h: usize, v: TV) {
+        let c = self.delimited.get(&(h as u64)).unwrap().clone();
+        let at = self.stack.words.len();
+        let below = self.stack.base;
+        self.stack.words[below - META] = ((self.stack.pc as u64) | (2 << NREGS_SHIFT)) << 3;
+        self.stack.words.extend_from_slice(&c.words);
+        self.codes.truncate(self.runs);
+        self.codes.extend_from_slice(&c.codes[..c.runs]);
+        self.runs = self.codes.len();
+        let outer = at + HEADER;
+        let link = self.stack.words[outer - LINK];
+        self.stack.words[outer - LINK] = link_word(outer - below, link_nregs(link) as u16, true);
+        self.stack.base = at + c.base;
+        self.stack.pc = c.pc;
+        self.top_code = self.stack.words[self.stack.base - CODE] as usize;
+        let b = self.stack.base;
+        self.stack.words[b + c.deliver as usize] = v;
+    }
+    fn depth_words(&self) -> usize {
+        self.stack.words.len()
+    }
+    fn enter_extent(&mut self) {
+        let handlers: Rc<[[u64; 2]]> = Rc::from(self.handlers.clone());
+        self.winds.push(WindT { _id: self.next, _before: NULL, _after: NULL, _handlers: handlers });
+        self.handlers.push([NULL, self.stack.words.len() as u64]);
+    }
+    fn leave_extent(&mut self) {
+        self.winds.pop();
+        self.handlers.pop();
     }
 }
 
-// ───────────────────────── shared 24-byte frame ─────────────────────────
-#[derive(Clone, Copy, Default)]
-#[repr(C)]
-struct Frame {
-    pc: u32,
-    base: u32,
-    code: u32,
-    closure: u32,
-    nregs: u16,
-    ret: u16,
-    _pad: u32,
+// ───────────────────────── A: design A as 4e.5 builds it ─────────────────────────
+
+/// A code descriptor (4e.2): the code body's fields, and the escaped bit
+/// a capture sets (4e.3).
+struct Descriptor {
+    code: Code,
+    escaped: Cell<bool>,
 }
-const FW: usize = 3; // words per frame
+/// A wind record of the VM's own (D5): handlers as a heap vector's index.
+#[derive(Clone, Copy)]
+struct WindA {
+    _id: u64,
+    _before: TV,
+    _after: TV,
+    _handlers: u32,
+}
+/// The continuation object: one arena object of words, and its extents
+/// as references to heap vectors, 0 the shared empty one.
+#[allow(dead_code)]
+struct ContA {
+    words: Box<[TV]>,
+    base: usize,
+    pc: usize,
+    deliver: u16,
+    winds: u32,
+    prompts: u32,
+    handlers: u32,
+}
+enum Extent {
+    Winds(Box<[WindA]>),
+    Prompts(Box<[[u64; 6]]>),
+    Handlers(Box<[[u64; 2]]>),
+}
+struct MA {
+    descriptors: Vec<Descriptor>,
+    stack: Words,
+    top: usize,
+    winds: Vec<WindA>,
+    prompts: Vec<[u64; 6]>,
+    handlers: Vec<[u64; 2]>,
+    conts: Slots<ContA>,
+    extents: Slots<Extent>,
+    plain: Vec<Code>,
+}
+impl MA {
+    fn new(codes: &[Code]) -> Self {
+        let mut extents = Slots::new();
+        extents.put(Extent::Handlers(Box::new([]))); // 0: the shared empty extent
+        MA {
+            descriptors: codes
+                .iter()
+                .map(|c| Descriptor { code: Code { num_regs: c.num_regs, maps: c.maps.clone() }, escaped: Cell::new(false) })
+                .collect(),
+            stack: Words::new(),
+            top: usize::MAX,
+            winds: Vec::new(),
+            prompts: Vec::new(),
+            handlers: Vec::new(),
+            conts: Slots::new(),
+            extents,
+            plain: codes.iter().map(|c| Code { num_regs: c.num_regs, maps: c.maps.clone() }).collect(),
+        }
+    }
+    fn object(&mut self, from: usize, deliver: u16) -> usize {
+        let mut words: Box<[TV]> = self.stack.words[from..].into();
+        let base = self.stack.base - from;
+        let descriptors = &self.descriptors;
+        retire(&mut words, base, self.stack.pc, &self.plain, |code| {
+            // The descriptor-reference read, and the escape marking.
+            let d = black_box(&descriptors[code]);
+            if !d.escaped.get() {
+                d.escaped.set(true);
+            }
+        });
+        words[base + deliver as usize] = RETIRED;
+        // One heap vector a non-empty extent, copied once from the live
+        // stack, as 4e.4 writes them.
+        let extents = &mut self.extents;
+        let w = if self.winds.is_empty() { 0 } else { extents.put(Extent::Winds(self.winds.as_slice().into())) as u32 };
+        let p = if self.prompts.is_empty() { 0 } else { extents.put(Extent::Prompts(self.prompts.as_slice().into())) as u32 };
+        let hd =
+            if self.handlers.is_empty() { 0 } else { extents.put(Extent::Handlers(self.handlers.as_slice().into())) as u32 };
+        self.conts.put(ContA { words, base, pc: self.stack.pc, deliver, winds: w, prompts: p, handlers: hd })
+    }
+    fn read_extents(&mut self, w: u32, p: u32, hd: u32) {
+        self.winds.clear();
+        self.prompts.clear();
+        self.handlers.clear();
+        if w != 0 {
+            if let Extent::Winds(x) = self.extents.get(w as usize) {
+                self.winds.extend_from_slice(x);
+            }
+        }
+        if p != 0 {
+            if let Extent::Prompts(x) = self.extents.get(p as usize) {
+                self.prompts.extend_from_slice(x);
+            }
+        }
+        if hd != 0 {
+            if let Extent::Handlers(x) = self.extents.get(hd as usize) {
+                self.handlers.extend_from_slice(x);
+            }
+        }
+    }
+}
+impl Machine for MA {
+    fn push(&mut self, c: usize, ret: u16) {
+        // The frame's code word is the descriptor; entry reads it.
+        let nregs = black_box(&self.descriptors[c]).code.num_regs;
+        self.stack.push(c, nregs, ret, false);
+        self.top = c;
+    }
+    fn pop(&mut self) {
+        let (_, caller) = self.stack.pop();
+        if caller != usize::MAX {
+            // The return refreshes the running descriptor (D3).
+            black_box(&self.descriptors[caller]);
+        }
+        self.top = caller;
+    }
+    fn touch(&mut self, v: TV) {
+        let b = self.stack.base;
+        self.stack.words[b + 1] = v;
+    }
+    fn top_r0(&self) -> TV {
+        self.stack.words[self.stack.base]
+    }
+    fn capture(&mut self, deliver: u16) -> usize {
+        self.object(0, deliver)
+    }
+    fn invoke(&mut self, h: usize, v: TV) {
+        let c = self.conts.get(h);
+        let (base, pc, deliver, w, p, hd) = (c.base, c.pc, c.deliver, c.winds, c.prompts, c.handlers);
+        self.stack.words.clear();
+        self.stack.words.extend_from_slice(&self.conts.get(h).words);
+        self.stack.base = base;
+        self.stack.pc = pc;
+        self.top = black_box(self.stack.words[base - CODE] as usize);
+        self.read_extents(w, p, hd);
+        self.stack.words[base + deliver as usize] = v;
+    }
+    fn drop_handle(&mut self, h: usize) {
+        let c = self.conts.get(h);
+        let (w, p, hd) = (c.winds, c.prompts, c.handlers);
+        for e in [w, p, hd] {
+            if e != 0 {
+                self.extents.take(e as usize);
+            }
+        }
+        self.conts.take(h);
+    }
+    fn abort_capture(&mut self, from: usize) -> usize {
+        let h = self.object(from, 2);
+        while self.stack.words.len() > from {
+            self.pop();
+        }
+        h
+    }
+    fn compose(&mut self, h: usize, v: TV) {
+        let at = self.stack.words.len();
+        let below = self.stack.base;
+        self.stack.words[below - META] = ((self.stack.pc as u64) | (2 << NREGS_SHIFT)) << 3;
+        let (base, pc, deliver) = {
+            let c = self.conts.get(h);
+            (c.base, c.pc, c.deliver)
+        };
+        self.stack.words.extend_from_slice(&self.conts.get(h).words);
+        let outer = at + HEADER;
+        let link = self.stack.words[outer - LINK];
+        self.stack.words[outer - LINK] = link_word(outer - below, link_nregs(link) as u16, false);
+        self.stack.base = at + base;
+        self.stack.pc = pc;
+        self.top = self.stack.words[self.stack.base - CODE] as usize;
+        let b = self.stack.base;
+        self.stack.words[b + deliver as usize] = v;
+    }
+    fn depth_words(&self) -> usize {
+        self.stack.words.len()
+    }
+    fn enter_extent(&mut self) {
+        let hd = if self.handlers.is_empty() {
+            0
+        } else {
+            self.extents.put(Extent::Handlers(self.handlers.as_slice().into())) as u32
+        };
+        self.winds.push(WindA { _id: 0, _before: NULL, _after: NULL, _handlers: hd });
+        self.handlers.push([NULL, self.stack.words.len() as u64]);
+    }
+    fn leave_extent(&mut self) {
+        if let Some(w) = self.winds.pop() {
+            if w._handlers != 0 {
+                self.extents.take(w._handlers as usize);
+            }
+        }
+        self.handlers.pop();
+    }
+}
 
 struct Slots<T> {
     v: Vec<Option<T>>,
@@ -257,328 +679,178 @@ impl<T> Slots<T> {
     }
 }
 
-// ───────────────────────── A: flat traced heap object ─────────────────────────
-struct MA {
-    nregs: Vec<u16>,
-    frames: Vec<Frame>,
-    regs: Vec<TV>,
-    conts: Slots<Box<[u64]>>,
-}
-impl Machine for MA {
-    fn name(&self) -> &'static str {
-        "A(flat object)"
-    }
-    fn push(&mut self, c: usize, ret: u16) {
-        let n = self.nregs[c];
-        let base = self.regs.len();
-        self.regs.resize(base + n as usize, NULL);
-        self.regs[base] = self.frames.len() as TV;
-        self.frames.push(Frame { pc: 1 + c as u32, base: base as u32, code: c as u32, closure: c as u32, nregs: n, ret, _pad: 0 });
-    }
-    fn pop(&mut self) {
-        let f = self.frames.pop().unwrap();
-        self.regs.truncate(f.base as usize);
-    }
-    fn touch(&mut self, v: TV) {
-        let b = self.frames.last().unwrap().base as usize;
-        self.regs[b + 1] = v;
-    }
-    fn top_r0(&mut self) -> TV {
-        self.regs[self.frames.last().unwrap().base as usize]
-    }
-    fn capture(&mut self, deliver: u16) -> usize {
-        let b = self.frames.last().unwrap().base as usize;
-        self.regs[b + deliver as usize] = NULL;
-        let nf = self.frames.len();
-        let nr = self.regs.len();
-        // header: [size/kind, nframes, nregs | deliver]
-        let mut obj = vec![0u64; 3 + FW * nf + nr].into_boxed_slice();
-        obj[0] = (3 + FW * nf + nr) as u64;
-        obj[1] = nf as u64;
-        obj[2] = (nr as u64) | ((deliver as u64) << 48);
-        let fbytes: &[u64] = unsafe { std::slice::from_raw_parts(self.frames.as_ptr() as *const u64, FW * nf) };
-        obj[3..3 + FW * nf].copy_from_slice(fbytes);
-        obj[3 + FW * nf..].copy_from_slice(&self.regs);
-        self.conts.put(obj)
-    }
-    fn invoke(&mut self, h: usize, v: TV) {
-        let obj = self.conts.get(h);
-        let nf = obj[1] as usize;
-        let nr = (obj[2] & 0xFFFF_FFFF_FFFF) as usize;
-        let deliver = (obj[2] >> 48) as usize;
-        let fwords = &obj[3..3 + FW * nf];
-        self.frames.clear();
-        self.frames.extend_from_slice(unsafe { std::slice::from_raw_parts(fwords.as_ptr() as *const Frame, nf) });
-        self.regs.clear();
-        self.regs.extend_from_slice(&obj[3 + FW * nf..3 + FW * nf + nr]);
-        let b = self.frames.last().unwrap().base as usize;
-        self.regs[b + deliver] = v;
-    }
-    fn drop_handle(&mut self, h: usize) {
-        self.conts.take(h);
-    }
-    fn depth(&self) -> usize {
-        self.frames.len()
-    }
-}
-
-// ───────────────────────── C: watermark + immutable chunk chain + lazy thaw ─────────────────────────
-struct Chunk {
-    frames: Box<[Frame]>, // bases relative to regs[0]
-    regs: Box<[TV]>,
-    below: Option<View>,
-}
-#[derive(Clone)]
-struct View {
-    chunk: Rc<Chunk>,
-    n: u32, // this view is: chunk.below ++ chunk.frames[..n]
-}
-fn truncate(mut v: Option<View>, mut k: usize) -> Option<View> {
-    while k > 0 {
-        let view = v.expect("truncate below the bottom");
-        if view.n as usize > k {
-            return Some(View { chunk: view.chunk, n: view.n - k as u32 });
-        }
-        k -= view.n as usize;
-        v = view.chunk.below.clone();
-    }
-    v
-}
-struct ContC {
-    view: Option<View>,
-    depth: usize,
-    deliver: u16,
-}
-struct MC {
-    nregs: Vec<u16>,
-    frames: Vec<Frame>,
-    regs: Vec<TV>,
-    below: Option<View>, // frames not on the live stack
-    below_depth: usize,
-    frozen: Option<View>, // a view equal to the stack [0, frozen_depth)
-    frozen_depth: usize,
-    wm: usize, // live frames[..wm] are unchanged since frozen
-    thaw: usize,
-    conts: Slots<ContC>,
-    underflows: usize,
-}
-impl MC {
-    fn resume(&mut self, i: usize) {
-        if i < self.wm {
-            self.wm = i;
-        }
-    }
-    fn underflow(&mut self) {
-        // Thaw up to `thaw` frames from the top chunk of `below` (one memcpy each).
-        let view = self.below.clone().expect("underflow with nothing below");
-        let n = view.n as usize;
-        let k = self.thaw.min(n);
-        let first = &view.chunk.frames[n - k];
-        let src_lo = first.base as usize;
-        let last = &view.chunk.frames[n - 1];
-        let src_hi = last.base as usize + last.nregs as usize;
-        let shift = self.regs.len() as i64 - src_lo as i64;
-        self.regs.extend_from_slice(&view.chunk.regs[src_lo..src_hi]);
-        for f in &view.chunk.frames[n - k..n] {
-            let mut f = *f;
-            f.base = (f.base as i64 + shift) as u32;
-            self.frames.push(f);
-        }
-        self.below = truncate(Some(view), k);
-        self.below_depth -= k;
-        // frozen still covers [0, below_depth + k): the thawed frames equal their frozen copies
-        self.wm = self.frames.len();
-        self.underflows += 1;
-    }
-}
-impl Machine for MC {
-    fn name(&self) -> &'static str {
-        "C(watermark+lazy thaw)"
-    }
-    fn push(&mut self, c: usize, ret: u16) {
-        let n = self.nregs[c];
-        let base = self.regs.len();
-        self.regs.resize(base + n as usize, NULL);
-        self.regs[base] = (self.below_depth + self.frames.len()) as TV;
-        self.frames.push(Frame { pc: 1 + c as u32, base: base as u32, code: c as u32, closure: c as u32, nregs: n, ret, _pad: 0 });
-    }
-    fn pop(&mut self) {
-        let f = self.frames.pop().unwrap();
-        self.regs.truncate(f.base as usize);
-        if self.frames.is_empty() {
-            if self.below.is_none() {
-                return;
-            }
-            self.underflow();
-        }
-        let i = self.frames.len() - 1;
-        self.resume(i);
-    }
-    fn touch(&mut self, v: TV) {
-        let i = self.frames.len() - 1;
-        self.resume(i);
-        let b = self.frames[i].base as usize;
-        self.regs[b + 1] = v;
-    }
-    fn top_r0(&mut self) -> TV {
-        self.regs[self.frames.last().unwrap().base as usize]
-    }
-    fn capture(&mut self, deliver: u16) -> usize {
-        let i = self.frames.len() - 1;
-        let b = self.frames[i].base as usize;
-        self.regs[b + deliver as usize] = NULL;
-        // Drop the stale part of `frozen` (frames popped since it was made).
-        let keep = self.below_depth + self.wm;
-        if self.frozen_depth > keep {
-            self.frozen = truncate(self.frozen.take(), self.frozen_depth - keep);
-            self.frozen_depth = keep;
-        }
-        if self.wm < self.frames.len() {
-            let new = &self.frames[self.wm..];
-            let lo = new[0].base as usize;
-            let frames: Box<[Frame]> = new
-                .iter()
-                .map(|f| Frame { base: f.base - lo as u32, ..*f })
-                .collect();
-            let regs: Box<[TV]> = self.regs[lo..].into();
-            let n = frames.len() as u32;
-            let chunk = Rc::new(Chunk { frames, regs, below: self.frozen.take() });
-            self.frozen = Some(View { chunk, n });
-            self.frozen_depth = self.below_depth + self.frames.len();
-            self.wm = self.frames.len();
-        }
-        self.conts.put(ContC { view: self.frozen.clone(), depth: self.frozen_depth, deliver })
-    }
-    fn invoke(&mut self, h: usize, v: TV) {
-        let c = self.conts.get(h);
-        let (view, depth, deliver) = (c.view.clone(), c.depth, c.deliver);
-        self.frames.clear();
-        self.regs.clear();
-        self.below = view.clone();
-        self.below_depth = depth;
-        self.frozen = view;
-        self.frozen_depth = depth;
-        self.wm = 0;
-        self.underflow();
-        let i = self.frames.len() - 1;
-        self.resume(i);
-        let b = self.frames[i].base as usize;
-        self.regs[b + deliver as usize] = v;
-    }
-    fn drop_handle(&mut self, h: usize) {
-        self.conts.take(h);
-    }
-    fn depth(&self) -> usize {
-        self.below_depth + self.frames.len()
-    }
-}
-
-// ───────────────────────── workloads ─────────────────────────
+// ───────────────────────── workloads, each with its twin ─────────────────────────
 const DST: u16 = 2;
+const DEEP: usize = 0;
+const LAMBDA: usize = 1;
 
-/// cc_20000.scm's shape: recurse D, capture at the bottom, return all the way, repeat.
-fn w_dead<M: Machine>(m: &mut M, d: usize, n: usize, keep: bool) -> u64 {
+fn descend<M: Machine + ?Sized>(m: &mut M, d: usize) {
+    for _ in 0..d {
+        m.push(DEEP, DST);
+    }
+}
+
+/// samedepth1000: a loop under `d` frames, a call/cc of a lambda each
+/// iteration, the continuation dropped. The twin calls the lambda.
+fn same_depth<M: Machine + ?Sized>(m: &mut M, d: usize, n: usize, capture: bool, extents: bool) -> u64 {
+    descend(m, d);
+    if extents {
+        m.enter_extent();
+    }
     let mut acc = 0;
-    let mut kept = Vec::new();
     for it in 0..n {
-        for j in 0..d {
-            m.push(j % 8, DST);
+        m.push(LAMBDA, DST);
+        if capture {
+            let h = m.capture(DST);
+            m.drop_handle(h);
         }
-        let h = m.capture(DST);
-        if keep { kept.push(h) } else { m.drop_handle(h) }
         m.touch(it as TV);
-        for _ in 0..d {
+        m.pop();
+        acc += m.top_r0();
+    }
+    if extents {
+        m.leave_extent();
+    }
+    acc
+}
+
+/// Push `frames` frames whose code changes at every frame, as ctak's and
+/// fibc's procedures and lambdas alternate: each starts a run of its own
+/// on today's stack.
+fn alternate<M: Machine + ?Sized>(m: &mut M, frames: usize) {
+    for i in 0..frames {
+        m.push(1 + i % 4, DST);
+    }
+}
+
+/// escape1000, ctakdeep, ctak, fibc: under `d` frames of one procedure and
+/// `alt` of alternating ones, capture, call `dive` frames deeper, and leave
+/// by the continuation. The twin returns through them.
+fn escape<M: Machine + ?Sized>(m: &mut M, d: usize, alt: usize, dive: usize, n: usize, capture: bool) -> u64 {
+    // escape1000's dive is one procedure; ctak's and fibc's alternate.
+    let alternating = alt > 0;
+    descend(m, d);
+    alternate(m, alt);
+    let mut acc = 0;
+    for it in 0..n {
+        let h = if capture { Some(m.capture(DST)) } else { None };
+        m.push(LAMBDA, DST);
+        for i in 0..dive {
+            m.push(if alternating { 2 + i % 3 } else { 2 }, DST);
+        }
+        match h {
+            Some(h) => {
+                m.invoke(h, it as TV);
+                m.drop_handle(h);
+            }
+            None => {
+                for _ in 0..dive + 1 {
+                    m.pop();
+                }
+            }
+        }
+        acc += m.top_r0();
+    }
+    acc
+}
+
+/// pingpong1000: two coroutines over `d` frames switching by full
+/// continuations; the twin's switch captures nothing.
+fn pingpong<M: Machine + ?Sized>(m: &mut M, d: usize, n: usize, capture: bool) -> u64 {
+    descend(m, d);
+    m.push(3, DST);
+    let mut other = if capture { Some(m.capture(DST)) } else { None };
+    m.push(4, DST);
+    let mut acc = 0;
+    for it in 0..n {
+        m.push(LAMBDA, DST);
+        if let Some(o) = other {
+            let me = m.capture(DST);
+            m.invoke(o, it as TV);
+            m.drop_handle(o);
+            other = Some(me);
+        } else {
+            m.touch(it as TV);
+        }
+        // `switch!` returns, on whichever coroutine's stack it is now.
+        m.pop();
+        acc += m.top_r0();
+    }
+    if let Some(o) = other {
+        m.drop_handle(o);
+    }
+    acc
+}
+
+/// reenter1000: one capture 10 frames above `d`, re-entered n times, each
+/// time returning through the 10. The twin returns through them once and
+/// then loops at the bottom, as the probe's twin does.
+fn reenter<M: Machine + ?Sized>(m: &mut M, d: usize, n: usize, capture: bool) -> u64 {
+    descend(m, d);
+    for _ in 0..10 {
+        m.push(2, DST);
+    }
+    let h = if capture { Some(m.capture(DST)) } else { None };
+    let mut acc = 0;
+    for it in 0..n {
+        match h {
+            Some(h) => m.invoke(h, it as TV),
+            None if it > 0 => {
+                m.touch(it as TV);
+                acc += m.top_r0();
+                continue;
+            }
+            None => {}
+        }
+        for _ in 0..10 {
             m.pop();
-            m.touch(1);
         }
         acc += m.top_r0();
     }
-    for h in kept {
+    if let Some(h) = h {
         m.drop_handle(h);
     }
     acc
 }
 
-/// A loop at depth D capturing every iteration (samedepth1000.scm's shape).
-fn w_same_depth<M: Machine>(m: &mut M, d: usize, n: usize) -> u64 {
-    for j in 0..d {
-        m.push(j % 8, DST);
-    }
-    let mut acc = 0;
-    for it in 0..n {
-        let h = m.capture(DST);
-        m.drop_handle(h);
-        m.touch(it as TV);
-        acc += m.top_r0();
-    }
-    for _ in 0..d - 1 {
-        m.pop();
-    }
-    acc
-}
-
-/// escape1000.scm's shape: at depth D, capture, dive 10 frames, escape back.
-fn w_escape<M: Machine>(m: &mut M, d: usize, n: usize) -> u64 {
-    for j in 0..d {
-        m.push(j % 8, DST);
-    }
-    let mut acc = 0;
-    for it in 0..n {
-        let h = m.capture(DST);
-        for j in 0..10 {
-            m.push(j % 8, DST);
-        }
-        m.invoke(h, it as TV);
-        m.drop_handle(h);
-        acc += m.top_r0();
-        m.touch(1);
-    }
-    for _ in 0..d - 1 {
-        m.pop();
-    }
-    acc
-}
-
-/// pingpong1000.scm's shape: two coroutines over a D-deep base, switching by full continuations.
-fn w_pingpong<M: Machine>(m: &mut M, d: usize, n: usize) -> u64 {
-    for j in 0..d {
-        m.push(j % 8, DST);
-    }
-    // Coroutine B starts 2 frames deeper on a copy of the base.
-    m.push(1, DST);
-    let mut other = m.capture(DST);
-    m.touch(0);
-    m.push(2, DST);
+/// abort100: 100 frames under a prompt, cut by an abort that hands its
+/// handler the delimited continuation; the twin returns through them.
+fn abort<M: Machine + ?Sized>(m: &mut M, n: usize, capture: bool) -> u64 {
     m.push(3, DST);
     let mut acc = 0;
-    for it in 0..n {
-        let me = m.capture(DST);
-        m.invoke(other, it as TV);
-        m.drop_handle(other);
-        other = me;
+    for _ in 0..n {
+        let from = m.depth_words();
+        descend(m, 100);
+        if capture {
+            let h = m.abort_capture(from);
+            m.drop_handle(h);
+        } else {
+            for _ in 0..100 {
+                m.pop();
+            }
+        }
         acc += m.top_r0();
-        m.touch(1);
-    }
-    m.drop_handle(other);
-    while m.depth() > 1 {
-        m.pop();
     }
     acc
 }
 
-/// Re-enter a D-deep continuation and return through every frame (generator finishing; lazy thaw's worst case).
-fn w_reinstate_unwind<M: Machine>(m: &mut M, d: usize, n: usize) -> u64 {
-    for j in 0..d {
-        m.push(j % 8, DST);
-    }
-    let h = m.capture(DST);
-    m.touch(0);
+/// compose100: one 100-frame delimited continuation applied n times, each
+/// application returning through its frames; the twin calls a procedure.
+fn compose<M: Machine + ?Sized>(m: &mut M, n: usize, capture: bool) -> u64 {
+    m.push(3, DST);
+    let from = m.depth_words();
+    descend(m, 100);
+    let h = m.abort_capture(from);
     let mut acc = 0;
     for it in 0..n {
-        m.invoke(h, it as TV);
-        for _ in 0..d {
+        if capture {
+            m.compose(h, it as TV);
+            for _ in 0..100 {
+                m.pop();
+            }
+        } else {
+            m.push(LAMBDA, DST);
             m.pop();
-            m.touch(1);
         }
         acc += m.top_r0();
     }
@@ -586,122 +858,111 @@ fn w_reinstate_unwind<M: Machine>(m: &mut M, d: usize, n: usize) -> u64 {
     acc
 }
 
-fn bench<M: Machine>(mk: impl Fn() -> M, label: &str, f: impl Fn(&mut M) -> u64, ops: usize) {
+/// retained-continuations: captures at depth 100, the last 1,000 kept in
+/// a ring; the twin keeps nothing. Returns the bytes live per kept
+/// capture at the end.
+fn retained<M: Machine + ?Sized>(m: &mut M, n: usize, capture: bool) -> u64 {
+    let mut ring = vec![usize::MAX; 1000];
+    for i in 0..n {
+        descend(m, 100);
+        if capture {
+            let h = m.capture(DST);
+            let slot = &mut ring[i % 1000];
+            if *slot != usize::MAX {
+                m.drop_handle(*slot);
+            }
+            *slot = h;
+        }
+        for _ in 0..100 {
+            m.pop();
+        }
+    }
+    let live = LIVE.load(Relaxed) as u64;
+    for h in ring {
+        if h != usize::MAX {
+            m.drop_handle(h);
+        }
+    }
+    live
+}
+
+/// Best of seven: ns and bytes allocated per op of `f`.
+fn time<M: Machine>(mk: &impl Fn() -> M, f: &impl Fn(&mut M) -> u64, ops: usize) -> (f64, f64) {
     let mut best = f64::MAX;
     let mut alloc = 0;
-    let mut check = 0;
-    let mut name = "";
-    for _ in 0..5 {
+    for _ in 0..7 {
         let mut m = mk();
-        m.push(0, DST); // the outer `run` frame
-        name = m.name();
+        m.push(5, DST); // the outer frame
         let a0 = ALLOCATED.load(Relaxed);
         let t = Instant::now();
-        check = black_box(f(&mut m));
-        let dt = t.elapsed().as_secs_f64();
+        black_box(f(&mut m));
+        best = best.min(t.elapsed().as_secs_f64());
         alloc = ALLOCATED.load(Relaxed) - a0;
-        best = best.min(dt);
     }
+    (best * 1e9 / ops as f64, alloc as f64 / ops as f64)
+}
+
+fn row(label: &str, ops: usize, codes: &[Code], probe: impl Fn(&mut dyn Machine) -> u64, twin: impl Fn(&mut dyn Machine) -> u64) {
+    let mut out = Vec::new();
+    for which in 0..2 {
+        let mk = || -> Box<dyn Machine> { if which == 0 { Box::new(MT::new(codes)) } else { Box::new(MA::new(codes)) } };
+        let (p, pb) = time(&mk, &|m: &mut Box<dyn Machine>| probe(m.as_mut()), ops);
+        let (t, tb) = time(&mk, &|m: &mut Box<dyn Machine>| twin(m.as_mut()), ops);
+        out.push((p - t, pb - tb, t));
+    }
+    let (t, a) = (out[0], out[1]);
     println!(
-        "{label:<28} {name:<24} {:>9.0} ns/op  {:>9.0} B allocated/op  (check {check})",
-        best * 1e9 / ops as f64,
-        alloc as f64 / ops as f64
+        "{label:<24} T {:>9.1} ns {:>9.0} B   A {:>9.1} ns {:>9.0} B   A/T {:>5.2}   (twin T {:.1} A {:.1} ns)",
+        t.0, t.1, a.0, a.1, a.0 / t.0, t.2, a.2
     );
 }
 
-fn main() {
-    let codes = make_codes();
-    let nregs: Vec<u16> = codes.iter().map(|c| c.num_regs).collect();
-    let mt = || MT {
-        codes: codes.clone(),
-        frames: Vec::new(),
-        regs: Vec::new(),
-        winds: Vec::new(),
-        prompts: Vec::new(),
-        handlers: Vec::new(),
-        store: FxHashMap::default(),
-        next: 0,
-        empty: Rc::from(Vec::new()),
-    };
-    let ma = || MA { nregs: nregs.clone(), frames: Vec::new(), regs: Vec::new(), conts: Slots::new() };
-    let mc = |thaw| MC {
-        nregs: nregs.clone(),
-        frames: Vec::new(),
-        regs: Vec::new(),
-        below: None,
-        below_depth: 0,
-        frozen: None,
-        frozen_depth: 0,
-        wm: 0,
-        thaw,
-        conts: Slots::new(),
-        underflows: 0,
-    };
-    let n = 20_000;
-    for d in [100usize, 1000] {
-        let l = format!("dead capture d={d}");
-        bench(mt, &l, |m| w_dead(m, d, n, false), n);
-        bench(ma, &l, |m| w_dead(m, d, n, false), n);
-        bench(|| mc(1), &l, |m| w_dead(m, d, n, false), n);
-        let l = format!("no capture   d={d} (baseline)");
-        bench(ma, &l, |m| {
-            let mut acc = 0;
-            for _ in 0..n {
-                for j in 0..d { m.push(j % 8, DST) }
-                for _ in 0..d { m.pop(); m.touch(1) }
-                acc += m.top_r0();
-            }
-            acc
-        }, n);
-    }
-    for d in [100usize, 1000] {
-        let l = format!("no capture   d={d} (baseline)");
-        bench(|| mc(1), &l, |m| {
-            let mut acc = 0;
-            for _ in 0..n {
-                for j in 0..d { m.push(j % 8, DST) }
-                for _ in 0..d { m.pop(); m.touch(1) }
-                acc += m.top_r0();
-            }
-            acc
-        }, n);
-        let l = format!("reinstate+unwind d={d}");
-        bench(mt, &l, |m| w_reinstate_unwind(m, d, n), n);
-        bench(ma, &l, |m| w_reinstate_unwind(m, d, n), n);
-        bench(|| mc(1), &l, |m| w_reinstate_unwind(m, d, n), n);
-        bench(|| mc(8), &format!("{l} thaw=8"), |m| w_reinstate_unwind(m, d, n), n);
-    }
-    for d in [10usize, 1000] {
-        let l = format!("same-depth   d={d}");
-        bench(mt, &l, |m| w_same_depth(m, d, n), n);
-        bench(ma, &l, |m| w_same_depth(m, d, n), n);
-        bench(|| mc(1), &l, |m| w_same_depth(m, d, n), n);
-    }
-    for d in [10usize, 1000] {
-        let l = format!("escape       d={d}");
-        bench(mt, &l, |m| w_escape(m, d, n), n);
-        bench(ma, &l, |m| w_escape(m, d, n), n);
-        bench(|| mc(1), &l, |m| w_escape(m, d, n), n);
-    }
-    for d in [10usize, 1000] {
-        let l = format!("ping-pong    d={d}");
-        bench(mt, &l, |m| w_pingpong(m, d, 2 * n), 2 * n);
-        bench(ma, &l, |m| w_pingpong(m, d, 2 * n), 2 * n);
-        bench(|| mc(1), &l, |m| w_pingpong(m, d, 2 * n), 2 * n);
-        bench(|| mc(4), &format!("{l} thaw=4"), |m| w_pingpong(m, d, 2 * n), 2 * n);
-    }
-    // Retained bytes per kept capture (what the trigger must account for).
-    for d in [100usize, 1000] {
-        for which in 0..3 {
-            let before = LIVE.load(Relaxed);
-            let k = 2000;
-            let (name, live) = match which {
-                0 => { let mut m = mt(); for _ in 0..d { m.push(1, DST) } let hs: Vec<_> = (0..k).map(|_| m.capture(DST)).collect(); let l = LIVE.load(Relaxed); black_box(&hs); ("T", l) }
-                1 => { let mut m = ma(); for _ in 0..d { m.push(1, DST) } let hs: Vec<_> = (0..k).map(|_| m.capture(DST)).collect(); let l = LIVE.load(Relaxed); black_box(&hs); ("A", l) }
-                _ => { let mut m = mc(1); for _ in 0..d { m.push(1, DST) } let hs: Vec<_> = (0..k).map(|_| { let h = m.capture(DST); m.touch(0); h }).collect(); let l = LIVE.load(Relaxed); black_box(&hs); ("C", l) }
-            };
-            println!("retained/capture d={d:<5} {name}: {:>8.0} B", (live - before) as f64 / k as f64);
-        }
-    }
-    println!("sizes: FrameT={} Frame={} ContT={} View={}", std::mem::size_of::<FrameT>(), std::mem::size_of::<Frame>(), std::mem::size_of::<ContT>(), std::mem::size_of::<View>());
+impl<M: Machine + ?Sized> Machine for Box<M> {
+    fn push(&mut self, c: usize, r: u16) { (**self).push(c, r) }
+    fn pop(&mut self) { (**self).pop() }
+    fn touch(&mut self, v: TV) { (**self).touch(v) }
+    fn top_r0(&self) -> TV { (**self).top_r0() }
+    fn capture(&mut self, d: u16) -> usize { (**self).capture(d) }
+    fn invoke(&mut self, h: usize, v: TV) { (**self).invoke(h, v) }
+    fn drop_handle(&mut self, h: usize) { (**self).drop_handle(h) }
+    fn abort_capture(&mut self, f: usize) -> usize { (**self).abort_capture(f) }
+    fn compose(&mut self, h: usize, v: TV) { (**self).compose(h, v) }
+    fn depth_words(&self) -> usize { (**self).depth_words() }
+    fn enter_extent(&mut self) { (**self).enter_extent() }
+    fn leave_extent(&mut self) { (**self).leave_extent() }
 }
+
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("k15") {
+        return k15::main();
+    }
+    let codes = make_codes();
+    let n = 20_000;
+    let c = &codes;
+    row("samedepth1000", n, c, |m| same_depth(m, 1000, n, true, false), |m| same_depth(m, 1000, n, false, false));
+    row("escape1000", n, c, |m| escape(m, 1000, 0, 10, n, true), |m| escape(m, 1000, 0, 10, n, false));
+    row("pingpong1000", 2 * n, c, |m| pingpong(m, 1000, 2 * n, true), |m| pingpong(m, 1000, 2 * n, false));
+    row("ctakdeep", n, c, |m| escape(m, 1000, 18, 2, n, true), |m| escape(m, 1000, 18, 2, n, false));
+    row("abort100", n, c, |m| abort(m, n, true), |m| abort(m, n, false));
+    row("reenter1000", n, c, |m| reenter(m, 1000, n, true), |m| reenter(m, 1000, n, false));
+    row("compose100", n, c, |m| compose(m, n, true), |m| compose(m, n, false));
+    row("capture-extents1000", n, c, |m| same_depth(m, 1000, n, true, true), |m| same_depth(m, 1000, n, false, true));
+    row("ctak", n, c, |m| escape(m, 0, 20, 2, n, true), |m| escape(m, 0, 20, 2, n, false));
+    row("fibc", n, c, |m| escape(m, 0, 25, 1, n, true), |m| escape(m, 0, 25, 1, n, false));
+    // A call and its return, between two procedures: today's run
+    // bookkeeping against A's descriptor reads. Not a capture probe.
+    row("call/return, no capture", 100 * n, c, |m| { descend(m, 10); for _ in 0..100 * n { m.push(LAMBDA, DST); m.pop() }; 0 }, |m| { descend(m, 10); 0 });
+    // Retention: the bytes live per kept capture with the ring full.
+    for which in 0..2 {
+        let mut m: Box<dyn Machine> = if which == 0 { Box::new(MT::new(c)) } else { Box::new(MA::new(c)) };
+        m.push(5, DST);
+        let before = LIVE.load(Relaxed) as u64;
+        let live = retained(&mut m, 30_000, true);
+        println!("retained-continuations   {}: {:>8.0} B live per kept capture", ["T", "A"][which], (live - before) as f64 / 1000.0);
+    }
+}
+
+/// The 2026-10-07 model, kept as it was for K15: 24-byte frames and no
+/// dead-slot pass in its A and C′ (PRD/GC_PRD.md §13).
+#[path = "continuation_toy_k15.rs"]
+mod k15;
