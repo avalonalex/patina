@@ -18,7 +18,7 @@ fn code_object_constructs() {
         source_map: vec![],
         register_roots: None,
         links: LinkTable::empty(),
-        live_closures: std::cell::Cell::new(0),
+        escaped: Default::default(),
     };
     assert!(code.source_location(0).is_none());
     assert!(matches!(code.arity, Arity::Fixed(2)));

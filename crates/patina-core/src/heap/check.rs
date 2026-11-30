@@ -547,15 +547,6 @@ mod tests {
     );
 
     control!(
-        retire_vm_closure_of_a_freed_closure,
-        "use-after-free: object slot 0 was reclaimed by the GC",
-        {
-            let (mut heap, dead) = freed(vm_closure);
-            heap.retire_vm_closure(dead);
-        }
-    );
-
-    control!(
         get_vm_closure_free_var_of_a_freed_closure,
         "use-after-free: object slot 0 was reclaimed by the GC",
         {

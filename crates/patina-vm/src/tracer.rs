@@ -355,13 +355,14 @@ impl StepTracer {
         &mut self,
         registers: Registers<'_>,
         frame: &CallFrame<'_>,
-        code_id: CodeObjectId,
+        code: &crate::types::CodeObject,
         pc: usize,
         instr: &Instruction,
         _heap: &SharedHeap,
         depth: usize,
     ) {
         self.step += 1;
+        let code_id = code.id;
 
         self.pre_code_id = code_id;
         self.pre_pc = pc;
@@ -383,7 +384,7 @@ impl StepTracer {
         // Emit Instr event
         if self.filter.accepts_code(code_id) && self.filter.accepts_kind(TraceEventKind::Instr) {
             let mut dummy = Vec::new();
-            let text = crate::disasm::format_instruction(instr, &frame.code.links, &mut dummy);
+            let text = crate::disasm::format_instruction(instr, &code.links, &mut dummy);
             let event = TraceEvent::Instr {
                 step: self.step,
                 depth,
@@ -612,10 +613,10 @@ pub fn format_value(tv: TaggedValue, heap: &SharedHeap) -> String {
                 format!("MutableCell({})", inner)
             }
             patina_core::heap::HeapObjectType::VmClosure => {
-                if let (Some(code_id), Some((_, fv))) =
-                    (h.get_vm_closure_code_id(tv), h.get_vm_closure(tv))
+                if let Some((code, fv)) = h.get_vm_closure(tv)
+                    && let Some(parts) = h.vm_code_parts(code)
                 {
-                    format!("VmClosure(#{}, {}cap)", CodeObjectId(code_id), fv.len())
+                    format!("VmClosure(#{}, {}cap)", CodeObjectId(parts.unit), fv.len())
                 } else {
                     "VmClosure(?)".to_string()
                 }

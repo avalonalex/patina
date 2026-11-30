@@ -36,7 +36,7 @@ patina-core = { path = "../patina-core", features = ["test-support"] }
 # patina-tests' [dev-dependencies] enable it, and resolver 2 keeps a
 # dev-dependency's features out of normal builds, so no build that ships has
 # the switches.
-test-support = []
+test-support = ["patina-core/test-support"]
 
 [lib]
 name = "patina_vm"

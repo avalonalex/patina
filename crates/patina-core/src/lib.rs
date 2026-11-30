@@ -25,7 +25,9 @@
               file ports left open (per thread until stage 9, an exception to `PRD/GC_PRD.md` \
               §18.2 rule 1, #786); `scope::SCOPE_ORIGINS` and `scope_trace::PHASE`, debugging \
               aids; `walk::STACK_FLOOR`, where the walks of code must move to a new stack segment \
-              (#617); and, with the `gc-census` feature, `census`'s `ON_PRIMARY_THREAD`, a flag. \
+              (#617); with the `gc-census` feature, `census`'s `ON_PRIMARY_THREAD`, a flag; and, \
+              with the `test-support` feature, `test_switches`' `SKIP_LINK_ENTRIES`, a positive \
+              control's switch (#836, #943). \
               Clippy takes this lint only at a crate root, so a new `thread_local!` in the crate \
               goes on this list, which a test in `reentry_lint_control.rs` holds to the crate's \
               sources (#622)"
@@ -75,6 +77,7 @@ pub mod scope_trace;
 pub mod source_document;
 pub mod source_map;
 pub mod tagged_value;
+pub mod test_switches;
 pub mod thread;
 pub mod value;
 pub mod vfs;

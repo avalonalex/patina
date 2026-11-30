@@ -5,8 +5,9 @@
 //!
 //! Today a capture is a snapshot in an `Rc` in a side table, behind a heap
 //! ref object charged its slot and the snapshot's `payload_bytes` (#606):
-//! the `Rc`'s counts, the snapshot's struct, the stack's words and one
-//! `FrameCode` for each run of code, and each extent record it copied. A
+//! the `Rc`'s counts, the snapshot's struct, the stack's words, and each
+//! extent record it copied. Until 4e.3 (#943) it held one `FrameCode` for
+//! each run of code beside the words too, which went with the counts. A
 //! wind record's handler slice is shared with the live stack and is not
 //! counted. Each count below is taken from the frames and records the test
 //! made, not from the snapshot, so a capture that copies more than it
@@ -20,8 +21,8 @@
 use super::VmState;
 use crate::runtime::control::capture_delimited;
 use crate::types::{
-    CallFrame, CodeRef, DynamicWindRecord, ExceptionHandler, FrameCode, PromptFrame,
-    VmContinuation, VmDelimitedContinuation,
+    CallFrame, CodeRef, DynamicWindRecord, ExceptionHandler, PromptFrame, VmContinuation,
+    VmDelimitedContinuation,
 };
 use patina_core::heap::OBJECT_SLOT_BYTES;
 use patina_core::tagged_value::TaggedValue;
@@ -72,27 +73,22 @@ fn wind() -> DynamicWindRecord {
     }
 }
 
-/// A full capture at depth 101, frames of two codes in two runs, with no
-/// extent: the slot, the snapshot, the words, the two runs.
+/// A full capture at depth 101, frames of two codes, with no extent: the
+/// slot, the snapshot, the words.
 #[test]
-fn a_full_capture_charges_its_slot_its_snapshot_its_words_and_its_runs() {
+fn a_full_capture_charges_its_slot_its_snapshot_and_its_words() {
     let mut state = VmState::on_a_fresh_heap();
     let deep = loaded(&mut state, 3);
     let top = loaded(&mut state, 4);
     let words = push(&mut state, &deep, 100) + push(&mut state, &top, 1);
-    let runs = 2;
     let bytes = charged(&mut state, |state| {
         let snapshot = state.execution.capture_full(2, Rc::from(Vec::new()), false);
         state.alloc_vm_continuation(snapshot)
     });
     assert_eq!(
         bytes,
-        OBJECT_SLOT_BYTES
-            + 2 * size_of::<Rc<()>>()
-            + size_of::<VmContinuation>()
-            + words * 8
-            + runs * size_of::<FrameCode>(),
-        "a full capture of {words} words in {runs} runs"
+        OBJECT_SLOT_BYTES + 2 * size_of::<Rc<()>>() + size_of::<VmContinuation>() + words * 8,
+        "a full capture of {words} words"
     );
 }
 
@@ -121,7 +117,6 @@ fn a_full_capture_under_extents_charges_each_record_it_copies() {
             + 2 * size_of::<Rc<()>>()
             + size_of::<VmContinuation>()
             + words * 8
-            + size_of::<FrameCode>()
             + size_of::<DynamicWindRecord>()
             + size_of::<PromptFrame>()
             + 2 * size_of::<ExceptionHandler>()
@@ -131,7 +126,7 @@ fn a_full_capture_under_extents_charges_each_record_it_copies() {
 }
 
 /// A delimited capture holds only what is above its prompt: the 20 frames
-/// pushed after it, as one run, and the handler installed after it, not the
+/// pushed after it and the handler installed after it, not the
 /// one before it nor the frames below.
 #[test]
 fn a_delimited_capture_charges_only_what_is_above_its_prompt() {
@@ -155,7 +150,6 @@ fn a_delimited_capture_charges_only_what_is_above_its_prompt() {
             + 2 * size_of::<Rc<()>>()
             + size_of::<VmDelimitedContinuation>()
             + words * 8
-            + size_of::<FrameCode>()
             + size_of::<ExceptionHandler>(),
         "a delimited capture of the {words} words above its prompt and one handler"
     );

@@ -35,7 +35,6 @@ use patina_core::error::SourceLocation;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{BindingLink, LinkIdx, LinkTable};
 use rustc_hash::FxHashMap;
-use std::cell::Cell;
 use std::rc::Rc;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -107,7 +106,7 @@ impl Member {
             id: self.id,
             name: self.name,
             links: Rc::clone(links),
-            live_closures: Cell::new(0),
+            escaped: Default::default(),
             instructions: self.instructions,
             constants: self.constants,
             num_regs: self.num_regs,

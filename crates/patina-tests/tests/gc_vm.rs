@@ -585,79 +585,25 @@ fn a_bound_placeholder_is_never_dropped() {
     );
 }
 
-/// The controls of `release_dead_code`'s check (#836): a check build
-/// asserts, after every collection, that each unit the collection kept had
-/// its link table traced, since whatever keeps a unit is something that can
-/// run its code and reports the unit's code id. patina-vm's test-only switch
-/// (`test_support::SkipCodeIds`) has the collection pass over the ids of the
-/// code one kind of keeper keeps, as a keeper of that kind that reported
-/// nothing would leave them, so that the units it keeps go untraced and the
-/// rest are traced: the first collection with the switch on panics with the
-/// check's message. There is a control for each of the two ways a unit is
-/// kept (`unit_in_use`), so that a check that covered only one of them, or
-/// only some of the kept units, fails one. The program imports and defines
-/// before the switch goes on, and runs `(gc)`, a form of its own, under it.
-/// Declared after the interpreter, the switch is off again before the
-/// interpreter drops in the unwind.
-///
-/// Run in every check build: every debug `cargo test`, and a release one
-/// with this crate's `gc-check` feature, which CI's release GC lane runs
-/// with `--include-ignored`. A build without the check reports them
-/// ignored. No test in this file but the check builds' controls may have
-/// `a_check_build_refuses` in its name, which CI's line filters on.
-fn gc_with_tables_untraced(skip: fn() -> patina_vm::test_support::SkipCodeIds) {
-    let interp = vm_interpreter();
-    interp
-        .eval_program_owned("(import (scheme base) (patina debug)) (define (g) 1)")
-        .expect("import and define");
-    let _skip = skip();
-    let _ = interp.eval_program_owned("(gc)");
-}
-
-/// The units live closures keep go untraced: `g`'s, and the bootstrap's
-/// libraries', whose closures they made. `(gc)`'s own unit, which its frame
-/// and the running code keep, is traced, so a check that covered only the
-/// units something holds passes here.
-#[test]
-#[cfg_attr(
-    not(any(debug_assertions, feature = "gc-check")),
-    ignore = "needs a check build"
-)]
-#[should_panic(expected = "did not trace its link table")]
-fn a_check_build_refuses_a_unit_a_closure_keeps_untraced() {
-    gc_with_tables_untraced(patina_vm::test_support::SkipCodeIds::kept_by_closures);
-}
-
-/// `(gc)`'s own unit, which its frame and the running code keep, is the one
-/// kept unit left untraced; the units closures keep are traced, so a check
-/// that covered only the units a live closure keeps passes here, as one that
-/// looked at only the first kept unit would, unless that is `(gc)`'s.
-#[test]
-#[cfg_attr(
-    not(any(debug_assertions, feature = "gc-check")),
-    ignore = "needs a check build"
-)]
-#[should_panic(expected = "did not trace its link table")]
-fn a_check_build_refuses_a_unit_a_frame_keeps_untraced() {
-    gc_with_tables_untraced(patina_vm::test_support::SkipCodeIds::kept_by_frames);
-}
-
 /// The control of the placeholders a unit's link table keeps (#836): a
 /// collection keeps every placeholder a kept unit's table links, since it
-/// traces that table, and the pass at the sweep's start drops only the
-/// placeholders nothing marked. `g`'s unit links `unbound-836-control`, a
-/// name nothing binds, to a placeholder, which only `g`'s table marks.
-/// patina-vm's test-only switch (`test_support::SkipLinkEntries`) has a
-/// collection mark each table traced and pass over its entries, so that
-/// `(gc)` drops the placeholder `g`'s live unit links and the sweep frees
-/// its pairs, while `release_dead_code`'s check, which asks only whether
-/// each kept unit's table was traced, stays quiet. `(g)` then reads through
+/// traces that table from the unit's descriptors (#943), and the pass at
+/// the sweep's start drops only the placeholders nothing marked. `g`'s unit
+/// links `unbound-836-control`, a name nothing binds, to a placeholder,
+/// which only `g`'s table marks. patina-vm's test-only switch
+/// (`test_support::SkipLinkEntries`) has a collection pass over every
+/// unit's table, so that `(gc)` drops the placeholder `g`'s live unit links
+/// and the sweep frees its pairs. `(g)` then reads through
 /// the freed record, which a check build refuses: as a use after free, or,
 /// once a later allocation has reused the slot, as a stale reference
 /// (`heap::check`). Without the switch `(g)` raises an unbound-variable
 /// error. The program defines `g` before the switch goes on, so that `g`'s
 /// unit is linked first, and runs `(begin (gc) (g))` under it. Run in every
-/// check build, as the controls above are.
+/// check build: every debug `cargo test`, and a release one with this
+/// crate's `gc-check` feature, which CI's release GC lane runs with
+/// `--include-ignored`. A build without the check reports it ignored. No
+/// test in this file but the check builds' controls may have
+/// `a_check_build_refuses` in its name, which CI's line filters on.
 #[test]
 #[cfg_attr(
     not(any(debug_assertions, feature = "gc-check")),
