@@ -906,17 +906,21 @@ fn mutable_cell_contents() {
     });
 }
 
-/// A VM closure, every field: its free variables are visited, and its code
-/// id is queued for `RootProvider::trace_code_ids` (#836), which
-/// `Recording` records. It holds no environment: the namespace its code
-/// reads is its unit's link table's, which the VM traces by that id.
+/// A VM closure, every field: its free variables are visited, and so is
+/// its code's descriptor (#942), reachable only through it, whose trace
+/// queues the code's unit for `RootProvider::trace_code_ids` (#836), which
+/// `Recording` records. Its copy of the unit is a number. It holds no
+/// environment: the namespace its code reads is its unit's link table's,
+/// which the VM traces by that id.
 #[test]
 fn vm_closure_free_variables() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
     let mut s = Sentinels::new(&mut heap);
     let free_var = s.pair(&mut heap, "HeapObjectData::VmClosure.free_vars");
+    let code = vm_code(&mut heap, 7, Vec::new());
     let closure = heap.alloc_object(HeapObjectData::VmClosure {
+        code,
         code_id: 7,
         free_vars: vec![free_var],
     });
@@ -926,10 +930,14 @@ fn vm_closure_free_variables() {
     };
     MarkSweepCollector::new().collect(&mut heap, &[&recording]);
     s.assert_survived(&heap);
+    assert!(
+        heap.vm_code_parts(code).is_some(),
+        "HeapObjectData::VmClosure.code: the descriptor survives"
+    );
     assert_eq!(
         *recording.code_ids.borrow(),
         [7],
-        "HeapObjectData::VmClosure.code_id: queued for trace_code_ids"
+        "HeapObjectData::VmClosure.code: its unit queued for trace_code_ids"
     );
 }
 
@@ -1158,9 +1166,15 @@ impl RootProvider for Recording {
     }
 }
 
-/// A VM closure with code id `code_id` over `free_vars`.
+/// A VM closure of a descriptor of unit `code_id` over `free_vars` (#942),
+/// or a retired closure, whose code is `#f`, for `RETIRED_VM_CLOSURE_CODE`.
 fn vm_closure(heap: &mut Heap, code_id: u64, free_vars: Vec<TaggedValue>) -> TaggedValue {
-    heap.alloc_vm_closure(code_id, free_vars)
+    let code = if code_id == Heap::RETIRED_VM_CLOSURE_CODE {
+        TaggedValue::FALSE
+    } else {
+        vm_code(heap, code_id, Vec::new())
+    };
+    heap.alloc_vm_closure(code, free_vars)
 }
 
 /// A closure reachable only from a root broadcasts its code id to

@@ -432,8 +432,9 @@ pub struct IdentifierData {
 /// `Rc<Environment>`, `Rc<CpsContinuation>`, or `CpsExpr` — a value-bearing
 /// variant misfiled as a leaf is a use-after-free, not a compile error.
 ///
-/// Not `Clone` (#942): a copy of a code descriptor's payload would name a
-/// code store entry it does not own ([`CodeEntry`]).
+/// Not `Clone`: nothing copies a heap object's payload, and the VM's code
+/// descriptors (#942) own an entry of the heap's code store, which a copy
+/// would name without owning.
 #[derive(Debug)]
 pub enum HeapObjectData {
     BigInt(BigInt),
@@ -525,13 +526,20 @@ pub enum HeapObjectData {
     /// Behind a `RefCell` because breaking happens during a collection, when
     /// the heap is otherwise immutable to the mutator.
     Ephemeron(Interior<Option<(TaggedValue, TaggedValue)>>),
-    /// A VM bytecode closure: code id + captured free variables. It holds
-    /// no environment: the namespace its code reads, writes and defines in
-    /// is its unit's link table's, set when the VM loaded the unit, and the
-    /// closure's code id is what reports that unit to a collection (#836).
+    /// A VM bytecode closure: its code's descriptor + captured free
+    /// variables. It holds no environment: the namespace its code reads,
+    /// writes and defines in is its unit's link table's, set when the VM
+    /// loaded the unit, and the descriptor is what reports that unit to a
+    /// collection (#836, #942).
     VmClosure {
-        /// The VM's `CodeObjectId`, as its raw `u64`, to avoid a direct
-        /// dependency on patina-vm types.
+        /// The code's descriptor, a [`HeapObjectData::VmCode`], or `#f`
+        /// once retired ([`Heap::retire_vm_closure`]).
+        code: TaggedValue,
+        /// The VM's id of the code, the descriptor's `unit`, or
+        /// [`Heap::RETIRED_VM_CLOSURE_CODE`] once retired: what a sweep that
+        /// frees the closure reports for the VM's count of the code's live
+        /// closures (#338). A copy, so that the sweep reads no other object;
+        /// it goes with the count at 4e.3 (#943).
         code_id: u64,
         free_vars: Vec<TaggedValue>,
     },
@@ -2554,38 +2562,62 @@ impl Heap {
     // VM Closure Operations (patina-vm Phase 2)
     // =========================================================================
 
-    /// Allocate a VM closure on the heap.
-    ///
-    /// `code_id` is a `u64` (the raw `CodeObjectId(u64)` value) to avoid
-    /// a direct crate dependency on `patina-vm`.
-    pub fn alloc_vm_closure(&mut self, code_id: u64, free_vars: Vec<TaggedValue>) -> TaggedValue {
+    /// Allocate a VM closure on the heap, of the code whose descriptor is
+    /// `code` (#942), or of none for `#f`. The closure keeps a copy of the
+    /// descriptor's unit, for the VM's count of live closures (#338).
+    pub fn alloc_vm_closure(
+        &mut self,
+        code: TaggedValue,
+        free_vars: Vec<TaggedValue>,
+    ) -> TaggedValue {
         if GC_CHECK {
             free_vars
                 .iter()
                 .for_each(|&v| check_storable(v, "closure's free variable"));
         }
-        self.alloc_object(HeapObjectData::VmClosure { code_id, free_vars })
+        let code_id = self
+            .vm_code_parts(code)
+            .map_or(Self::RETIRED_VM_CLOSURE_CODE, |parts| parts.unit);
+        self.alloc_object(HeapObjectData::VmClosure {
+            code,
+            code_id,
+            free_vars,
+        })
     }
 
-    /// Retrieve the `(code_id, free_vars)` pair from a VM closure pointer.
+    /// Retrieve the `(code, free_vars)` pair from a VM closure pointer: its
+    /// code's descriptor, `#f` once retired.
     ///
     /// Returns `None` if `val` is not a `VmClosure` object.
-    pub fn get_vm_closure(&self, val: TaggedValue) -> Option<(u64, Vec<TaggedValue>)> {
+    pub fn get_vm_closure(&self, val: TaggedValue) -> Option<(TaggedValue, Vec<TaggedValue>)> {
         if !val.is_object() {
             return None;
         }
         match self.get_object(val) {
             HeapObjectData::VmClosure {
-                code_id, free_vars, ..
-            } => Some((*code_id, free_vars.clone())),
+                code, free_vars, ..
+            } => Some((*code, free_vars.clone())),
             _ => None,
         }
     }
 
-    /// Get only the code id of a VM closure, without cloning its captured
-    /// free variables. This is the call-path accessor — `get_vm_closure`
-    /// clones the whole `free_vars` vector, which callers that just need to
-    /// dispatch the closure would immediately discard.
+    /// Get only the code descriptor of a VM closure, `#f` once retired,
+    /// without cloning its captured free variables: the call path's
+    /// accessor.
+    #[inline(always)]
+    pub fn get_vm_closure_code(&self, val: TaggedValue) -> Option<TaggedValue> {
+        if !val.is_object() {
+            return None;
+        }
+        match self.get_object(val) {
+            HeapObjectData::VmClosure { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+
+    /// Get only the code id of a VM closure, the copy of its descriptor's
+    /// unit it keeps (#338), or [`Heap::RETIRED_VM_CLOSURE_CODE`] once
+    /// retired.
     pub fn get_vm_closure_code_id(&self, val: TaggedValue) -> Option<u64> {
         if !val.is_object() {
             return None;
@@ -2596,26 +2628,27 @@ impl Heap {
         }
     }
 
-    /// The code id a VM closure holds once [`Heap::retire_vm_closure`] has
-    /// retired it, or that the VM made it with: no code object has it,
-    /// marking queues nothing for it (#836), and a collection that frees the
-    /// closure reports it so the VM can pass over it.
+    /// No code id: what a retired closure holds, a released descriptor's
+    /// unit, and what marking never queues (#836). A collection that frees
+    /// a retired closure reports it, so the VM passes over it.
     pub const RETIRED_VM_CLOSURE_CODE: u64 = u64::MAX;
 
-    /// Retire the VM closure `val`: give up its claim on its code, returning
-    /// the code id it held, or `None` if it is not a closure or was retired
-    /// already. For a closure the VM made to be called once and will not call
-    /// again — `eval`'s, whose code it then lets go as soon as nothing else
-    /// needs it, rather than when a collection frees the closure (#477).
+    /// Retire the VM closure `val`: give up its claim on its code, its
+    /// descriptor and its copy of the id, returning the id it held, or
+    /// `None` if it is not a closure or was retired already. For a closure
+    /// the VM made to be called once and will not call again — `eval`'s,
+    /// whose code it then lets go as soon as nothing else needs it, rather
+    /// than when a collection frees the closure (#477).
     pub fn retire_vm_closure(&mut self, val: TaggedValue) -> Option<u64> {
         if !val.is_object() {
             return None;
         }
         self.object_checks.check("object", val);
         match &mut self.objects[val.heap_index() as usize] {
-            HeapObjectData::VmClosure { code_id, .. }
+            HeapObjectData::VmClosure { code, code_id, .. }
                 if *code_id != Self::RETIRED_VM_CLOSURE_CODE =>
             {
+                *code = TaggedValue::FALSE;
                 Some(std::mem::replace(code_id, Self::RETIRED_VM_CLOSURE_CODE))
             }
             _ => None,

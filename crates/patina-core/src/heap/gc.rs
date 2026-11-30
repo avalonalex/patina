@@ -1923,21 +1923,23 @@ impl<'h> GcVisitor<'h> {
                 self.visit(*value);
             }
             HeapObjectData::VmClosure {
-                // The VM's code id, queued for `RootProvider::trace_code_ids`,
-                // which traces its unit's link table (#836); a retired
-                // closure's names no code and queues nothing. The code's
-                // constants stay rooted by the VM's `code_store`, which keeps
-                // the code while a live closure can run it (#338), until 4e.
-                // The namespace the code reads is its unit's link table's,
-                // which the closure reaches only through this id: it holds
-                // no environment of its own (#836).
-                code_id,
+                // The code's descriptor (#942), whose trace reports its
+                // constants and queues its unit for
+                // `RootProvider::trace_code_ids`, which traces the unit's
+                // link table (#836); `#f` for a retired closure. The
+                // namespace the code reads is its unit's link table's: the
+                // closure holds no environment of its own (#836).
+                code,
+                // A number, the descriptor's unit, kept for the sweep's
+                // report of freed closures (#338): the descriptor's trace
+                // queues the unit.
+                code_id: _,
                 free_vars,
             } => {
                 for &free_var in free_vars {
                     self.visit(free_var);
                 }
-                self.note_code_id(*code_id);
+                self.visit(*code);
             }
             HeapObjectData::VmCode {
                 // The descriptor's entry in the heap's code store, which
@@ -3128,7 +3130,7 @@ mod tests {
         });
         assert_eq!(values, OBJECT_SLOT_BYTES + 3 * value);
         let closure = charged(heap, |h| {
-            h.alloc_vm_closure(1, vec![TaggedValue::NULL; 7]);
+            h.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::NULL; 7]);
         });
         assert_eq!(closure, OBJECT_SLOT_BYTES + 7 * value);
         let continuation = charged(heap, |h| {
@@ -3292,7 +3294,7 @@ mod tests {
                 ),
                 heap.alloc_identifier(Rc::from("x"), scopes),
                 heap.alloc_values(vec![TaggedValue::NULL; 5]),
-                heap.alloc_vm_closure(1, vec![TaggedValue::NULL; 6]),
+                heap.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::NULL; 6]),
                 heap.alloc_vm_continuation_ref(4096).0,
                 heap.alloc_vm_delimited_continuation_ref(2048).0,
                 heap.alloc_procedure(tree_walker_closure(&env, &["p", "q", "r"], Some("s"))),

@@ -29,7 +29,7 @@ use super::primitive_calls::{InlineOp, PrimitiveCallMap, ResolvedPrimitive};
 use super::{LinkedOperand, OperandKey};
 use crate::error::CompileError;
 use crate::types::code_object::{Arity, CodeObject, CodeObjectId, RegisterMaps};
-use crate::types::instruction::{ControlForm, Instruction, TestOp};
+use crate::types::instruction::{ClosureCode, ControlForm, Instruction, TestOp};
 use patina_core::core_expr::Symbol;
 use patina_core::error::SourceLocation;
 use patina_core::tagged_value::TaggedValue;
@@ -1566,7 +1566,7 @@ fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<
 
     cg.emit(Instruction::MakeClosure {
         dst,
-        code_id: child_id,
+        code: ClosureCode::label(child_id),
         free_vars: capture_regs,
     });
     Ok(())

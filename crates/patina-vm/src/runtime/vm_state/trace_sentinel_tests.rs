@@ -34,7 +34,7 @@ use super::super::control::resume_step;
 use super::super::execution_state::{ExecutionState, ReturnFrame};
 use super::{LoopExit, VmState, execute, run_loop_until_outcome};
 use crate::tracer::StepTracer;
-use crate::types::code_object::{Arity, CodeObject, RegisterMaps};
+use crate::types::code_object::{Arity, CodeObject, CodeRef, RegisterMaps};
 use crate::types::continuation::{
     DynamicWindRecord, ExceptionHandler, PromptFrame, VmContinuation, VmDelimitedContinuation,
 };
@@ -57,23 +57,55 @@ fn code_holding(constants: Vec<TaggedValue>) -> Rc<CodeObject> {
     })
 }
 
-/// A frame for [`stack_of`] to push: its code, the closure it runs, the pc
-/// it is suspended at, and how many registers its window takes.
+/// A frame for [`stack_of`] to push: its code, the word its header holds
+/// for the code, the closure it runs, the pc it is suspended at, and how
+/// many registers its window takes.
 struct Frame {
     code: Rc<CodeObject>,
+    desc: TaggedValue,
     closure: TaggedValue,
     pc: usize,
     num_regs: u16,
 }
 
+/// The code word of a frame of hand-built code that no descriptor holds
+/// (#942): a fixnum, which a collection passes over, made of the code's
+/// address, so that frames of other code start runs of their own.
+fn stand_in(code: &Rc<CodeObject>) -> TaggedValue {
+    TaggedValue::fixnum((Rc::as_ptr(code) as usize >> 3) as i64)
+}
+
+/// `code`'s descriptor, made in `heap` with its constants and its body,
+/// under its id as its unit (#942). Rooted by nothing: the test puts it
+/// where it tests.
+fn describe(heap: &mut Heap, code: &Rc<CodeObject>) -> TaggedValue {
+    let constants = code.constants.clone().into_boxed_slice();
+    let body: Rc<dyn std::any::Any> = Rc::clone(code) as _;
+    heap.alloc_vm_code(body, constants, code.id.0)
+}
+
 /// A frame running `code` for the closure `closure`, which the frame holds
-/// in a word of the stack, with one register.
+/// in a word of the stack, with one register, and a stand-in for its code
+/// word.
 fn frame(code: &Rc<CodeObject>, closure: TaggedValue) -> Frame {
     Frame {
         code: Rc::clone(code),
+        desc: stand_in(code),
         closure,
         pc: 0,
         num_regs: 1,
+    }
+}
+
+/// A frame running the loaded code `id`, whose descriptor `desc` the frame
+/// holds as its code word, as a frame the machine pushes does.
+fn frame_of(state: &VmState, (id, desc): (CodeObjectId, TaggedValue)) -> Frame {
+    Frame {
+        desc,
+        ..frame(
+            &state.code_object(id).expect("loaded"),
+            CallFrame::NO_CLOSURE,
+        )
     }
 }
 
@@ -85,7 +117,7 @@ fn stack_of(registers: Vec<TaggedValue>, frames: Vec<Frame>) -> FrameStack {
     for frame in frames {
         let base = stack
             .push(
-                &frame.code,
+                CodeRef::hand_built(frame.desc, &frame.code),
                 frame.closure,
                 0,
                 frame.num_regs,
@@ -173,9 +205,12 @@ fn collect(state: &VmState) {
 }
 
 /// `VmState`, every field, and through it `ExecutionState` (registers,
-/// frames, prompts, winds, handlers, the no-destination answer), the code
-/// store's constants, the globals and the step tracer's snapshots. The continuation stores are weak
-/// and have a test of their own below.
+/// frames, prompts, winds, handlers, the no-destination answer, the running
+/// code), the frame's code descriptor's constants, the stubs' descriptors,
+/// the globals and the step tracer's snapshots. The continuation stores are
+/// weak and have a test of their own below. The code store and the
+/// descriptors beside it are not roots (#942): the frame's code word keeps
+/// its descriptor.
 #[test]
 fn every_vm_state_root_is_traced() {
     let shared: SharedHeap = patina_core::heap::new_shared_heap();
@@ -193,7 +228,25 @@ fn every_vm_state_root_is_traced() {
     let installed = s.object(h, "ExecutionState.exception_handlers");
     let answered = s.pair(h, "ExecutionState.answer");
     let escaping = s.pair(h, "VmState.pending_escape");
-    let constant = s.vector(h, "VmState.code_store: CodeObject.constants");
+    let constant = s.vector(h, "a frame's code word: VmCode.constants");
+    let running = s.object(h, "ExecutionState.running");
+    let stubs: Vec<TaggedValue> = [
+        "VmState.wind_jump_code",
+        "VmState.value_wind_code",
+        "VmState.value_cwv_code",
+        "VmState.abort_handler_code",
+        "VmState.invoke_step_code",
+        "VmState.raise_step_code",
+        "VmState.force_code",
+    ]
+    .into_iter()
+    .map(|name| s.object(h, name))
+    .collect();
+    let resume: Vec<TaggedValue> = (0..resume_step::VARIANTS)
+        .map(|i| s.object(h, format!("VmState.resume_codes[{i}]")))
+        .collect();
+    let code = code_holding(vec![constant]);
+    let desc = describe(h, &code);
     let global = s.string(h, "VmState.globals");
     let scratch = s.object(h, "VmState.scratch_args");
     let pre_regs = s.pair(h, "VmState.tracer: StepTracer.pre_regs");
@@ -204,10 +257,15 @@ fn every_vm_state_root_is_traced() {
     let assert_no_gc = patina_core::AssertNoGcCount::of(&shared);
     globals.define(&shared, "global", global);
 
-    let code = code_holding(vec![constant]);
     let mut state = VmState {
         execution: ExecutionState::from_parts(
-            stack_of(vec![register], vec![frame(&code, closure)]),
+            stack_of(
+                vec![register],
+                vec![Frame {
+                    desc,
+                    ..frame(&code, closure)
+                }],
+            ),
             vec![prompt(tag, prompt_handler)],
             vec![wind(before, after, wind_handler)],
             vec![handler(installed)],
@@ -218,18 +276,19 @@ fn every_vm_state_root_is_traced() {
         next_reentry: 1,
         reentry_kept: None,
         code_store: vec![Rc::clone(&code)],
+        code_descriptors: vec![desc],
         trace_epoch: Cell::new(0),
         empty_code: code_holding(Vec::new()),
         free_code_ids: Vec::new(),
         code_units: FxHashMap::default(),
-        wind_jump_code: None,
-        value_wind_code: None,
-        value_cwv_code: None,
-        abort_handler_code: None,
-        invoke_step_code: None,
-        raise_step_code: None,
-        force_code: None,
-        resume_codes: [None; resume_step::VARIANTS],
+        wind_jump_code: Some(stubs[0]),
+        value_wind_code: Some(stubs[1]),
+        value_cwv_code: Some(stubs[2]),
+        abort_handler_code: Some(stubs[3]),
+        invoke_step_code: Some(stubs[4]),
+        raise_step_code: Some(stubs[5]),
+        force_code: Some(stubs[6]),
+        resume_codes: std::array::from_fn(|i| Some(resume[i])),
         parameter_set: None,
         globals,
         heap: shared,
@@ -255,6 +314,7 @@ fn every_vm_state_root_is_traced() {
         stack_soft: patina_core::Mutator::NO_LIMIT,
         stack_reserve_open: false,
     };
+    state.execution.set_running(running);
     // A value a frame returned into nothing, which only the cell holds
     // (`CallFrame::NO_RETURN`, #714).
     state.execution.mark_awaiting();
@@ -407,10 +467,11 @@ impl Rewriter {
 /// state, and puts it back. The other providers, the tree-walker's, the
 /// library registry and the step tracer, report every value pinned.
 ///
-/// The live stack reports each frame's closure and registers, and no other
-/// word of a header: the walk reads those to find the next frame. A
-/// captured copy reports its every word (#908), the headers' fixnums among
-/// them, which a collector passes over.
+/// The live stack reports each frame's code word, closure and registers,
+/// and no other word of a header: the walk reads those to find the next
+/// frame. The running code's slot is reported too (#942). A captured copy
+/// reports its every word (#908), the headers' fixnums among them, which a
+/// collector passes over.
 #[test]
 fn every_slot_the_vm_reports_is_where_its_value_lives() {
     use patina_core::RootProvider;
@@ -474,8 +535,9 @@ fn every_slot_the_vm_reports_is_where_its_value_lives() {
             .collect()
     };
     assert_eq!(of_values, (1..=7).map(fixnum).collect::<Vec<_>>());
-    // Three live slots, and the six words of each one-frame copy.
-    assert_eq!(held.len(), 3 + 6 + 6);
+    // Three live slots, the live frame's code word and the running code's
+    // slot (#942), and the six words of each one-frame copy.
+    assert_eq!(held.len(), 3 + 2 + 6 + 6);
 
     let mut rewriter = Rewriter::default();
     state.trace_roots(&mut rewriter);
@@ -494,16 +556,21 @@ fn every_slot_the_vm_reports_is_where_its_value_lives() {
 }
 
 /// Every slot the VM reports, read through the state that owns it: the
-/// live registers and frames' closures, and every word of the one full and
-/// the one delimited capture. The copies' words are read as they lie, with
-/// no walk of their frames, whose headers a rewriting visitor has written
-/// over between its two passes.
+/// live registers, frames' closures and the one live frame's code word, the
+/// running code's slot, and every word of the one full and the one
+/// delimited capture. The copies' words are read as they lie, with no walk
+/// of their frames, whose headers a rewriting visitor has written over
+/// between its two passes.
 fn for_each_slot(state: &VmState, mut each: impl FnMut(&Cell<TaggedValue>)) {
     let full = state.continuation_store.borrow();
     let delimited = state.delimited_continuation_store.borrow();
     let full = full.values().next().expect("one full capture");
     let delimited = delimited.values().next().expect("one delimited capture");
-    for slot in (value_slots(state.execution.stack()).into_iter())
+    let live = state.execution.stack();
+    // The live frame's code word, three below its first register (#942).
+    let code_word = &live.words()[live.base() - 3];
+    for slot in (value_slots(live).into_iter())
+        .chain([code_word, state.execution.running_slot()])
         .chain(full.stack.words())
         .chain(delimited.stack.words())
     {
@@ -706,7 +773,7 @@ fn a_full_capture_clears_its_copy_s_dead_registers_and_its_hole() {
         ),
         // The top frame's r1, which its map keeps.
         deliver_reg: 1,
-        ..full_capture_of(&code)
+        ..full_capture_of(suspended(&code, 0, 1))
     });
     let copy: Vec<_> = {
         let store = state.continuation_store.borrow();
@@ -758,7 +825,7 @@ fn a_delimited_capture_clears_its_copy_from_its_base() {
             vec![suspended(&code, 1, 3), suspended(&unmapped, 0, 2)],
         ),
         deliver_reg: Some(1),
-        ..delimited_capture_of(&code)
+        ..delimited_capture_of(suspended(&code, 0, 1))
     });
     let copy: Vec<_> = {
         let store = state.delimited_continuation_store.borrow();
@@ -800,17 +867,17 @@ fn linked_values(heap: &mut Heap, s: &mut Sentinels) -> (TaggedValue, TaggedValu
 
 /// Load `code` as a unit of its own, through `load_unit`, which gives it an
 /// id that resolves and links its table, over `names`, in a fresh namespace
-/// that binds `x`, and `y`, which the table does not name. The namespace's
-/// `Rc` is dropped here, so only the table holds it, and only the code
-/// store holds the unit: each test puts the unit where the edge it tests
-/// runs from.
+/// that binds `x`, and `y`, which the table does not name. Answers the id
+/// and the descriptor. The namespace's `Rc` is dropped here, so only the
+/// table holds it, and nothing roots the descriptor: each test puts it
+/// where the edge it tests runs from.
 fn load_linked(
     state: &mut VmState,
     mut code: CodeObject,
     names: &[&str],
     x: TaggedValue,
     y: TaggedValue,
-) -> CodeObjectId {
+) -> (CodeObjectId, TaggedValue) {
     code.links = Rc::new(LinkTable::new(
         names.iter().map(|&name| Rc::from(name)).collect(),
     ));
@@ -818,18 +885,17 @@ fn load_linked(
     ns.define(&state.heap, "x", x);
     ns.define(&state.heap, "y", y);
     let literals = patina_core::LiteralPool::new(&state.heap.borrow());
-    let id = state.load_unit(code, Vec::new(), &ns, literals).id();
+    let unit = state.load_unit(code, Vec::new(), &ns, literals);
+    let id = unit.id();
+    let (desc, _window) = unit.into_parts();
     drop(ns);
-    id
+    (id, desc)
 }
 
-/// A full continuation whose one frame runs `code`.
-fn full_capture_of(code: &Rc<CodeObject>) -> VmContinuation {
+/// A full continuation whose one frame is `frame`.
+fn full_capture_of(frame: Frame) -> VmContinuation {
     VmContinuation {
-        stack: stack_of(
-            vec![TaggedValue::NULL],
-            vec![frame(code, CallFrame::NO_CLOSURE)],
-        ),
+        stack: stack_of(vec![TaggedValue::NULL], vec![frame]),
         dynamic_winds: Vec::new(),
         prompt_stack: Vec::new(),
         exception_handlers: Vec::new(),
@@ -841,13 +907,10 @@ fn full_capture_of(code: &Rc<CodeObject>) -> VmContinuation {
     }
 }
 
-/// A delimited continuation whose one frame runs `code`.
-fn delimited_capture_of(code: &Rc<CodeObject>) -> VmDelimitedContinuation {
+/// A delimited continuation whose one frame is `frame`.
+fn delimited_capture_of(frame: Frame) -> VmDelimitedContinuation {
     VmDelimitedContinuation {
-        stack: stack_of(
-            vec![TaggedValue::NULL],
-            vec![frame(code, CallFrame::NO_CLOSURE)],
-        ),
+        stack: stack_of(vec![TaggedValue::NULL], vec![frame]),
         dynamic_winds: Vec::new(),
         deliver_reg: None,
         depth_at_capture: Depth::BASE,
@@ -897,8 +960,8 @@ fn a_closure_keeps_its_units_link_table() {
     let mut state = VmState::on_a_fresh_heap();
     let mut s = Sentinels::new(&mut state.heap.borrow_mut());
     let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
-    let id = load_linked(&mut state, super::tests::code(), &["x"], x, y);
-    let closure = (state.heap.borrow_mut()).alloc_vm_closure(id.0, Vec::new());
+    let (_, desc) = load_linked(&mut state, super::tests::code(), &["x"], x, y);
+    let closure = (state.heap.borrow_mut()).alloc_vm_closure(desc, Vec::new());
     state.execution = running(vec![closure], Vec::new());
 
     collect(&state);
@@ -906,19 +969,15 @@ fn a_closure_keeps_its_units_link_table() {
 }
 
 /// (b) A unit whose only holder is a frame running it: the frame's code
-/// reports its id (`FrameCode`).
+/// word, its descriptor, reports its id (#942).
 #[test]
 fn a_frame_keeps_its_units_link_table() {
     let mut state = VmState::on_a_fresh_heap();
     let mut s = Sentinels::new(&mut state.heap.borrow_mut());
     let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
-    let id = load_linked(&mut state, super::tests::code(), &["x"], x, y);
-    let code = state.code_object(id).expect("loaded");
-    state.execution = running(
-        vec![TaggedValue::NULL],
-        vec![frame(&code, CallFrame::NO_CLOSURE)],
-    );
-    drop(code);
+    let unit = load_linked(&mut state, super::tests::code(), &["x"], x, y);
+    let frame = frame_of(&state, unit);
+    state.execution = running(vec![TaggedValue::NULL], vec![frame]);
 
     collect(&state);
     s.assert_survived(&state.heap.borrow());
@@ -936,10 +995,9 @@ fn a_full_continuations_frame_keeps_its_units_link_table() {
     let earlier = super::tests::load_in_globals(&mut state, super::tests::code(), Vec::new()).id();
     let mut s = Sentinels::new(&mut state.heap.borrow_mut());
     let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
-    let id = load_linked(&mut state, super::tests::code(), &["x"], x, y);
-    let code = state.code_object(id).expect("loaded");
-    let continuation = state.alloc_vm_continuation(full_capture_of(&code));
-    drop(code);
+    let unit = load_linked(&mut state, super::tests::code(), &["x"], x, y);
+    let frame = frame_of(&state, unit);
+    let continuation = state.alloc_vm_continuation(full_capture_of(frame));
     let continuation_id = state.heap.borrow().get_vm_continuation_ref(continuation);
     assert_eq!(
         continuation_id,
@@ -960,10 +1018,9 @@ fn a_delimited_continuations_frame_keeps_its_units_link_table() {
     let earlier = super::tests::load_in_globals(&mut state, super::tests::code(), Vec::new()).id();
     let mut s = Sentinels::new(&mut state.heap.borrow_mut());
     let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
-    let id = load_linked(&mut state, super::tests::code(), &["x"], x, y);
-    let code = state.code_object(id).expect("loaded");
-    let continuation = state.alloc_vm_delimited_continuation(delimited_capture_of(&code));
-    drop(code);
+    let unit = load_linked(&mut state, super::tests::code(), &["x"], x, y);
+    let frame = frame_of(&state, unit);
+    let continuation = state.alloc_vm_delimited_continuation(delimited_capture_of(frame));
     let continuation_id = (state.heap.borrow()).get_vm_delimited_continuation_ref(continuation);
     assert_eq!(
         continuation_id,
@@ -977,11 +1034,11 @@ fn a_delimited_continuations_frame_keeps_its_units_link_table() {
     s.assert_survived(&state.heap.borrow());
 }
 
-/// (e) A unit that only the code store holds: the store traces its code's
-/// constants and never its table (`CodeObject::links`), so a collection
-/// frees what only the table and the namespace it holds reach. The test
-/// reads nothing through the namespace afterwards; the table drops it with
-/// the machine, which reads no heap word.
+/// (e) A unit that only the code store holds: the store traces nothing,
+/// and never its table (`CodeObject::links`), so a collection frees what
+/// only the table and the namespace it holds reach. The test reads nothing
+/// through the namespace afterwards; the table drops it with the machine,
+/// which reads no heap word.
 #[test]
 fn the_code_store_keeps_no_units_link_table() {
     let mut state = VmState::on_a_fresh_heap();
@@ -991,7 +1048,7 @@ fn the_code_store_keeps_no_units_link_table() {
         let y = heap.alloc_vector(vec![TaggedValue::fixnum(1)]);
         (x, y)
     };
-    let id = load_linked(&mut state, super::tests::code(), &["x"], x, y);
+    let (id, _) = load_linked(&mut state, super::tests::code(), &["x"], x, y);
 
     collect(&state);
     let heap = state.heap.borrow();
@@ -1014,13 +1071,9 @@ fn a_frame_keeps_a_placeholder_its_units_table_links() {
     let mut state = VmState::on_a_fresh_heap();
     let mut s = Sentinels::new(&mut state.heap.borrow_mut());
     let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
-    let id = load_linked(&mut state, super::tests::code(), &["x", "later"], x, y);
-    let code = state.code_object(id).expect("loaded");
-    state.execution = running(
-        vec![TaggedValue::NULL],
-        vec![frame(&code, CallFrame::NO_CLOSURE)],
-    );
-    drop(code);
+    let unit = load_linked(&mut state, super::tests::code(), &["x", "later"], x, y);
+    let frame = frame_of(&state, unit);
+    state.execution = running(vec![TaggedValue::NULL], vec![frame]);
     let counts = |state: &VmState| {
         let heap = state.heap.borrow();
         (heap.binding_records(), heap.cells())
@@ -1036,16 +1089,16 @@ fn a_frame_keeps_a_placeholder_its_units_table_links() {
     );
 }
 
-/// (g) A unit whose only holder is the running code (`RunningCode`): its id
-/// set, as the dispatch loop sets it when `cur_code` changes, with no frame
-/// and no closure of it.
+/// (g) A unit whose only holder is the running code (`RunningCode`): its
+/// descriptor set, as the dispatch loop sets it when its cache changes,
+/// with no frame and no closure of it.
 #[test]
 fn the_running_code_keeps_its_units_link_table() {
     let mut state = VmState::on_a_fresh_heap();
     let mut s = Sentinels::new(&mut state.heap.borrow_mut());
     let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
-    let id = load_linked(&mut state, super::tests::code(), &["x"], x, y);
-    state.execution.set_running(id.0);
+    let (_, desc) = load_linked(&mut state, super::tests::code(), &["x"], x, y);
+    state.execution.set_running(desc);
 
     collect(&state);
     s.assert_survived(&state.heap.borrow());
@@ -1098,12 +1151,12 @@ fn zeal_with_callee() -> (VmState, TaggedValue) {
             literals,
         )
         .into_parts();
-    let closure = (state.heap.borrow_mut()).alloc_vm_closure(a.0, Vec::new());
+    let closure = (state.heap.borrow_mut()).alloc_vm_closure(a, Vec::new());
     state.note_closure_made(a);
     // Unlike `eval_closure`, which keeps the unit's window open to the
     // `CALLEE` write, this closes it here, over a closure nothing roots yet:
     // nothing polls before each test puts the closure in B's constants,
-    // which the code store traces.
+    // which B's descriptor traces (#942).
     drop(window);
     (state, closure)
 }
@@ -1118,8 +1171,7 @@ fn zeal_with_callee() -> (VmState, TaggedValue) {
 /// reports the frame's unit.
 fn doomed_frame_closure(state: &VmState) -> (TaggedValue, TaggedValue) {
     let doomed = (state.heap.borrow_mut()).alloc_vector(vec![TaggedValue::fixnum(7)]);
-    let closure =
-        (state.heap.borrow_mut()).alloc_vm_closure(Heap::RETIRED_VM_CLOSURE_CODE, vec![doomed]);
+    let closure = (state.heap.borrow_mut()).alloc_vm_closure(TaggedValue::FALSE, vec![doomed]);
     (closure, doomed)
 }
 
@@ -1153,9 +1205,9 @@ fn a_tail_call_from_a_top_level_form_keeps_the_forms_link_table() {
     let (mut state, closure) = zeal_with_callee();
     let mut s = Sentinels::new(&mut state.heap.borrow_mut());
     let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
-    let b = load_linked(&mut state, tail_calling(closure), &["x"], x, y);
+    let (_, b) = load_linked(&mut state, tail_calling(closure), &["x"], x, y);
     let (retired, doomed) = doomed_frame_closure(&state);
-    let b = state.code_object(b).expect("loaded");
+    let b = state.code_ref(b).expect("loaded");
     state.execution.push_frame(b, retired, 0).unwrap();
     let collections = state.heap.borrow().gc_collections();
 
@@ -1190,9 +1242,9 @@ fn a_tail_call_after_a_return_keeps_the_callers_link_table() {
     let (mut state, closure) = zeal_with_callee();
     let mut s = Sentinels::new(&mut state.heap.borrow_mut());
     let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
-    let m = load_linked(&mut state, tail_calling(closure), &["x"], x, y);
+    let (_, m) = load_linked(&mut state, tail_calling(closure), &["x"], x, y);
     let (retired, doomed) = doomed_frame_closure(&state);
-    let m = state.code_object(m).expect("loaded");
+    let m = state.code_ref(m).expect("loaded");
     state.execution.push_frame(m, retired, 0).unwrap();
     let b = super::tests::load_in_globals(
         &mut state,
@@ -1241,12 +1293,14 @@ fn a_nested_loop_puts_back_the_running_code_when_it_returns() {
     let mut state = VmState::on_a_fresh_heap();
     let mut s = Sentinels::new(&mut state.heap.borrow_mut());
     let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
-    let b = load_linked(&mut state, super::tests::code(), &["x"], x, y);
-    state.execution.set_running(b.0);
+    let (_, b) = load_linked(&mut state, super::tests::code(), &["x"], x, y);
+    state.execution.set_running(b);
     // `.id()` here, not at the use: a `LoadedUnit` shadowed below would
     // keep its window open to the end of the test, through the nested loop.
-    let c = super::tests::load_in_globals(&mut state, super::tests::code(), Vec::new()).id();
-    let c = state.code_object(c).expect("loaded");
+    let c = super::tests::load_in_globals(&mut state, super::tests::code(), Vec::new())
+        .into_parts()
+        .0;
+    let c = state.code_ref(c).expect("loaded");
     state
         .execution
         .push_frame(c, CallFrame::NO_CLOSURE, 0)
@@ -1259,7 +1313,7 @@ fn a_nested_loop_puts_back_the_running_code_when_it_returns() {
     )]
     let exit = run_loop_until_outcome(&mut state, Depth::BASE, None);
     assert!(matches!(exit, Ok(LoopExit::Returned(_))));
-    assert_eq!(state.execution.running(), b.0, "B's id, put back");
+    assert_eq!(state.execution.running(), b, "B's descriptor, put back");
 
     collect(&state);
     s.assert_survived(&state.heap.borrow());
@@ -1272,12 +1326,13 @@ fn a_nested_loop_puts_back_the_running_code_when_it_fails() {
     let mut state = VmState::on_a_fresh_heap();
     let mut s = Sentinels::new(&mut state.heap.borrow_mut());
     let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
-    let b = load_linked(&mut state, super::tests::code(), &["x"], x, y);
-    state.execution.set_running(b.0);
+    let (_, b) = load_linked(&mut state, super::tests::code(), &["x"], x, y);
+    state.execution.set_running(b);
     // `.id()` at the binding, as in the test above.
-    let c =
-        super::tests::load_in_globals(&mut state, tail_calling(TaggedValue::NULL), Vec::new()).id();
-    let c = state.code_object(c).expect("loaded");
+    let c = super::tests::load_in_globals(&mut state, tail_calling(TaggedValue::NULL), Vec::new())
+        .into_parts()
+        .0;
+    let c = state.code_ref(c).expect("loaded");
     state
         .execution
         .push_frame(c, CallFrame::NO_CLOSURE, 0)
@@ -1290,7 +1345,7 @@ fn a_nested_loop_puts_back_the_running_code_when_it_fails() {
     )]
     let exit = run_loop_until_outcome(&mut state, Depth::BASE, None);
     assert!(exit.is_err(), "a call of the empty list, with no handler");
-    assert_eq!(state.execution.running(), b.0, "B's id, put back");
+    assert_eq!(state.execution.running(), b, "B's descriptor, put back");
 
     collect(&state);
     s.assert_survived(&state.heap.borrow());
@@ -1312,10 +1367,10 @@ fn a_tail_call_where_an_escape_lands_keeps_the_landing_units_link_table() {
     let (mut state, closure) = zeal_with_callee();
     let mut s = Sentinels::new(&mut state.heap.borrow_mut());
     let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
-    let u = load_linked(&mut state, tail_calling(closure), &["x"], x, y);
+    let unit = load_linked(&mut state, tail_calling(closure), &["x"], x, y);
     let k = {
-        let u = state.code_object(u).expect("loaded");
-        state.alloc_vm_continuation(full_capture_of(&u))
+        let frame = frame_of(&state, unit);
+        state.alloc_vm_continuation(full_capture_of(frame))
     };
     // `.id()` at the binding: a shadowed `LoadedUnit` would keep its window
     // open through the run.
@@ -1330,8 +1385,9 @@ fn a_tail_call_where_an_escape_lands_keeps_the_landing_units_link_table() {
         ),
         Vec::new(),
     )
-    .id();
-    let w = state.code_object(w).expect("loaded");
+    .into_parts()
+    .0;
+    let w = state.code_ref(w).expect("loaded");
     let base = state
         .execution
         .push_frame(w, CallFrame::NO_CLOSURE, 0)
@@ -1355,7 +1411,8 @@ fn a_tail_call_where_an_escape_lands_keeps_the_landing_units_link_table() {
 
 /// An id whose unit was let go finds nothing, though its slot was reused
 /// (`trace_code_ids` is generation-checked): the running code reports the
-/// stale id, and the unit loaded into the slot since, which only the code
+/// stale id, through a descriptor that holds it, and the unit loaded into
+/// the slot since, which only the code
 /// store holds, keeps nothing its table links. A lookup by slot alone would
 /// trace that table and keep it all, conservatively.
 #[test]
@@ -1369,10 +1426,13 @@ fn a_stale_code_id_finds_nothing() {
         let y = heap.alloc_vector(vec![TaggedValue::fixnum(1)]);
         (x, y)
     };
-    let id = load_linked(&mut state, super::tests::code(), &["x"], x, y);
+    let (id, _) = load_linked(&mut state, super::tests::code(), &["x"], x, y);
     assert_eq!(id.index(), first.index(), "the slot is reused");
     assert_ne!(id, first, "by a later generation");
-    state.execution.set_running(first.0);
+    // A descriptor of the released code's id: what marking queues for it.
+    let body: Rc<dyn std::any::Any> = Rc::new(super::tests::code());
+    let stale = (state.heap.borrow_mut()).alloc_vm_code(body, Box::new([]), first.0);
+    state.execution.set_running(stale);
 
     collect(&state);
     let heap = state.heap.borrow();

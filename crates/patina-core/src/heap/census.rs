@@ -64,7 +64,11 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         H::LabelPlaceholder(n) => nd(n),
         H::MutableCell(c) => nd(c),
         H::Ephemeron(e) => nd(e),
-        H::VmClosure { code_id, free_vars } => nd(code_id) || nd(free_vars),
+        H::VmClosure {
+            code,
+            code_id,
+            free_vars,
+        } => nd(code) || nd(code_id) || nd(free_vars),
         H::VmCode {
             entry,
             constants,
@@ -307,6 +311,7 @@ mod tests {
             (
                 "VmClosure",
                 HeapObjectData::VmClosure {
+                    code: TaggedValue::FALSE,
                     code_id: 7,
                     free_vars: vec![],
                 },

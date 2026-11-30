@@ -25,13 +25,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// again, so ids never repeat.
 ///
 /// Before it is loaded, code is named by a [`CodeObjectId::label`], which
-/// `MakeClosure` in the code around it uses too; loading replaces both. A
-/// label is never in a store.
+/// `MakeClosure` in the code around it uses too; loading replaces both, the
+/// one with the id and the other with the index of the code's descriptor in
+/// the maker's constants (#942). A label is never in a store.
 ///
 /// The slot is the low 32 bits and the generation the high 32, so a
-/// first-generation id is its slot. A heap `VmClosure` holds the id as a
-/// plain `u64`, and `patina_core::debug_format` prints it the way `Display`
-/// does here.
+/// first-generation id is its slot. A code descriptor holds the id as its
+/// `unit`, a plain `u64`, and a heap `VmClosure` a copy of it, which
+/// `patina_core::debug_format` prints the way `Display` does here.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CodeObjectId(pub u64);
 
@@ -67,6 +68,12 @@ impl CodeObjectId {
     #[inline(always)]
     pub fn generation(self) -> u32 {
         (self.0 >> 32) as u32
+    }
+
+    /// Whether this is a label, which names code not loaded yet.
+    #[inline(always)]
+    pub fn is_label(self) -> bool {
+        self.generation() == Self::LABEL_GENERATION
     }
 
     /// The id of the code its slot holds next, or `None` when the slot has
@@ -128,11 +135,10 @@ impl Arity {
 ///
 /// Its trace (derived, #686) reports its constants, every heap value its
 /// instructions can load: pinned, since a code object is shared through `Rc`
-/// and never written, until stage 4e makes its constants a descriptor's. The
-/// VM traces each loaded one from its code store ([`TraceThroughRc`]): a
-/// form's code stays there only while a frame, a captured continuation or a
-/// live closure can still run it (#338). Its link table, `links`, is not
-/// traced from the store, but by code id (#836).
+/// and never written. Only code not loaded yet holds any: the load moves
+/// them to the code's descriptor (`HeapObjectData::VmCode`, #942), which
+/// holds and traces them, and the code read through it ([`CodeRef`]) has
+/// none. Its link table, `links`, is traced by code id (#836).
 #[derive(Debug, Clone, Trace)]
 pub struct CodeObject {
     /// Its slot and generation once loaded, a label before (see
@@ -151,7 +157,10 @@ pub struct CodeObject {
     pub instructions: Vec<Instruction>,
 
     /// Constant pool: literals too large to inline in `LoadImmediate`
-    /// (heap-allocated strings, exact rationals, etc.).
+    /// (heap-allocated strings, exact rationals, etc.), and from the load
+    /// the descriptors of the code its `MakeClosure`s name. Empty once
+    /// loaded: the load moves the pool to the code's descriptor, and the
+    /// dispatch loop reads it there (#942, decision D3 on #782).
     pub constants: Vec<TaggedValue>,
 
     /// Total registers needed by this frame (assigned by Pass 4).
@@ -196,15 +205,159 @@ pub struct CodeObject {
 
     /// How many live VM closures run this code (#338). A frame holds its code
     /// itself, so the `Rc` count says whether a frame needs it; a closure names
-    /// its code by id, so this is what says a closure does. Counted up where
-    /// `MakeClosure` makes one and down when the collector frees one. It
-    /// changes through a shared code object, and has no bearing on what the
-    /// code does.
+    /// its code by descriptor, so this is what says a closure does. Counted up
+    /// where `MakeClosure` makes one and down when the collector frees one,
+    /// which reports the closure's copy of the code's id. It changes through
+    /// a shared code object, and has no bearing on what the code does. It
+    /// goes at 4e.3 (#943), when a unit lives while one of its descriptors
+    /// is marked.
     #[trace(skip, reason = "a count")]
     pub live_closures: Cell<u32>,
 }
 
 impl TraceThroughRc for CodeObject {}
+
+/// Loaded code as the machine names it since #942: its heap descriptor
+/// (`HeapObjectData::VmCode`), the word a frame's header and a closure
+/// hold, and its body, read out of the descriptor.
+///
+/// **The body pointer.** The body is the value of an `Rc<CodeObject>` the
+/// VM made at the load (`VmState::load`, `VmState::load_unit`), which the
+/// heap's code store holds in the descriptor's entry while the descriptor
+/// lives and its unit has not been released, the VM's code store holds
+/// until its unit is let go, and each run of frames that runs it holds too
+/// (`FrameStack`). A `CodeRef` is a value of the instruction that read it,
+/// never kept past a safe point; every descriptor it can be read from is
+/// rooted there — a frame's code word, a closure, `RunningCode`, a stub's
+/// slot on `VmState` — and the unit of each is in use, so not released: a
+/// frame and a closure keep their unit in use (`unit_in_use`), and a stub's
+/// is never let go. So the body outlives every `CodeRef` to it.
+#[derive(Clone, Copy, Debug)]
+pub struct CodeRef {
+    /// The descriptor.
+    pub desc: TaggedValue,
+    body: std::ptr::NonNull<CodeObject>,
+}
+
+impl CodeRef {
+    /// The code `desc` names, or `None` if it names no descriptor, or one
+    /// whose unit has been released.
+    #[inline(always)]
+    pub fn of(heap: &patina_core::Heap, desc: TaggedValue) -> Option<CodeRef> {
+        let parts = heap.vm_code_parts(desc)?;
+        Some(CodeRef {
+            desc,
+            body: body_pointer(heap, desc, parts.body),
+        })
+    }
+
+    /// The code the VM closure `closure` runs, or `None` if it is not a VM
+    /// closure, or one retired: the call path's one read of the closure and
+    /// one of its descriptor, under one borrow.
+    #[inline(always)]
+    pub fn of_closure(heap: &patina_core::Heap, closure: TaggedValue) -> Option<CodeRef> {
+        Self::of(heap, heap.get_vm_closure_code(closure)?)
+    }
+
+    /// The code that `word`, a VM closure's code word, names: the running
+    /// code's body `cur_body` with no heap read where the word is
+    /// `cur_desc`, the running code's descriptor (#942's third tuning
+    /// rule); otherwise the descriptor read unchecked; `None` for a retired
+    /// closure's `#f`.
+    #[inline(always)]
+    pub(crate) fn of_closure_word(
+        heap: &patina_core::Heap,
+        word: TaggedValue,
+        cur_desc: TaggedValue,
+        cur_body: *const CodeObject,
+    ) -> Option<CodeRef> {
+        if word.raw() == cur_desc.raw() {
+            debug_assert!(!cur_body.is_null());
+            return Some(CodeRef {
+                desc: word,
+                // SAFETY: the running code's body, never null: the dispatch
+                // loop's cache of the descriptor `RunningCode` roots, whose
+                // unit the top frame keeps in use.
+                body: unsafe { std::ptr::NonNull::new_unchecked(cur_body.cast_mut()) },
+            });
+        }
+        if !word.is_object() {
+            return None;
+        }
+        // SAFETY: a closure's code word that is an object is a live
+        // descriptor, which the closure keeps alive, and whose unit the
+        // closure, counted live (`CodeObject::live_closures`), keeps from
+        // being released. A debug build checks it.
+        let parts = unsafe { heap.vm_code_parts_unchecked(word) };
+        Some(CodeRef {
+            desc: word,
+            body: body_pointer(heap, word, parts.body),
+        })
+    }
+
+    /// The body's address.
+    #[inline(always)]
+    pub fn body_ptr(self) -> *const CodeObject {
+        self.body.as_ptr()
+    }
+
+    /// A reference of its own to the body: what a run of frames that starts
+    /// in this code holds (`FrameStack`'s runs, until 4e.3).
+    pub(crate) fn to_rc(self) -> Rc<CodeObject> {
+        let body = self.body_ptr();
+        // SAFETY: `body` is the value of an `Rc<CodeObject>` allocation, made
+        // as one by the VM and moved into the heap's code store by unsized
+        // coercion, which `Rc::from_raw` allows for the coerced type's data
+        // pointer, and it is alive (the type's comment): the count goes up
+        // by the one `from_raw` takes back.
+        unsafe {
+            Rc::increment_strong_count(body);
+            Rc::from_raw(body)
+        }
+    }
+
+    /// A code reference for hand-built code, with `desc` for its
+    /// descriptor's word: a stand-in where no descriptor holds the code,
+    /// for the tests of the register stack, which compares and stores a
+    /// frame's code word and never reads through it, or a descriptor a test
+    /// made of `code`. `code` outlives the reference.
+    #[cfg(test)]
+    pub(crate) fn hand_built(desc: TaggedValue, code: &Rc<CodeObject>) -> CodeRef {
+        CodeRef {
+            desc,
+            body: std::ptr::NonNull::from(&**code),
+        }
+    }
+}
+
+/// The body at `data`, the address the descriptor `desc` holds, checked in
+/// a debug build against the heap's code store: the entry `desc` names is
+/// its own and holds a `CodeObject` at that address.
+#[inline(always)]
+pub(crate) fn body_pointer(
+    heap: &patina_core::Heap,
+    desc: TaggedValue,
+    data: *const (),
+) -> std::ptr::NonNull<CodeObject> {
+    debug_assert!(
+        heap.vm_code_is_stored::<CodeObject>(desc),
+        "a code descriptor whose body the code store does not hold, or is not the VM's"
+    );
+    // SAFETY: the address of an `Rc`'s value, which is never null; the VM
+    // made every body a `CodeObject` (`VmState::load`, `VmState::load_unit`),
+    // which a debug build checks above.
+    unsafe { std::ptr::NonNull::new_unchecked(data.cast::<CodeObject>().cast_mut()) }
+}
+
+impl std::ops::Deref for CodeRef {
+    type Target = CodeObject;
+
+    #[inline(always)]
+    fn deref(&self) -> &CodeObject {
+        // SAFETY: the body outlives the reference (the type's comment).
+        unsafe { self.body.as_ref() }
+    }
+}
 
 /// A code object's register maps (#905, GC_PRD §11.1 invariant 2): for each
 /// pc, the id of the bitset of registers a frame suspended there may still

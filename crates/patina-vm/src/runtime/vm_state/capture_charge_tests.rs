@@ -20,7 +20,7 @@
 use super::VmState;
 use crate::runtime::control::capture_delimited;
 use crate::types::{
-    CallFrame, CodeObject, DynamicWindRecord, ExceptionHandler, FrameCode, PromptFrame,
+    CallFrame, CodeRef, DynamicWindRecord, ExceptionHandler, FrameCode, PromptFrame,
     VmContinuation, VmDelimitedContinuation,
 };
 use patina_core::heap::OBJECT_SLOT_BYTES;
@@ -33,19 +33,18 @@ use std::rc::Rc;
 const HEADER_WORDS: usize = 5;
 
 /// A loaded code object of `num_regs` registers.
-fn loaded(state: &mut VmState, num_regs: u16) -> Rc<CodeObject> {
+fn loaded(state: &mut VmState, num_regs: u16) -> CodeRef {
     let mut code = super::tests::code();
     code.num_regs = num_regs;
-    let id = super::tests::load_in_globals(state, code, Vec::new()).id();
-    state.code_object(id).unwrap()
+    super::tests::load_ref(state, code)
 }
 
 /// Push `frames` of `code`: the words they add to the stack.
-fn push(state: &mut VmState, code: &Rc<CodeObject>, frames: usize) -> usize {
+fn push(state: &mut VmState, code: &CodeRef, frames: usize) -> usize {
     for _ in 0..frames {
         state
             .execution
-            .push_frame(Rc::clone(code), CallFrame::NO_CLOSURE, 0)
+            .push_frame(*code, CallFrame::NO_CLOSURE, 0)
             .unwrap();
     }
     frames * (HEADER_WORDS + code.num_regs as usize)

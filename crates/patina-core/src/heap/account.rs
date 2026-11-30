@@ -346,6 +346,7 @@ impl HeapObjectData {
             } => fields.borrow().capacity() * VALUE_BYTES,
             HeapObjectData::Values(values) => values.capacity() * VALUE_BYTES,
             HeapObjectData::VmClosure {
+                code: _,
                 code_id: _,
                 free_vars,
             } => free_vars.capacity() * VALUE_BYTES,

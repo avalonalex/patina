@@ -20,9 +20,11 @@
 //! (#682).
 //!
 //! A third is each unit's link table (#836), which the code store never
-//! traces (`CodeObject::links`): a frame's code (`FrameCode`), the running
-//! code (`RunningCode`) and a marked closure report their code's id, the
-//! collector queues each id once, and `trace_code_ids` traces the table of
+//! traces (`CodeObject::links`): since #942 a frame's code word, the running
+//! code (`RunningCode`), a stub's slot and a marked closure hold the code's
+//! descriptor, whose trace reports its unit's id (and a captured copy's
+//! runs report it too, `FrameCode`), the collector queues each id once, and
+//! `trace_code_ids` traces the table of
 //! the unit each one names, once a collection (`LinkTable::trace_once`, by
 //! `trace_epoch`), in the same fixpoint as the continuation ids, since a
 //! continuation's frames report theirs only when its payload is traced. A
@@ -33,16 +35,17 @@
 //! was traced (`VmState::release_dead_code`, with `LinkTable::traced_in`):
 //! whatever keeps a unit can run its code, and so reports its id.
 //!
-//! The registers and the frames' closures, live and in captured
-//! continuations, are reported as slots, where they live (#682): words of
-//! the register stack (#908). Everything
-//! else is pinned until a stage makes it heap data: the extents' records and
-//! the code's constants at 4e, the environments at 4b; and the scratch
-//! arguments and the pending escape, empty or unset at every safe point.
+//! The registers and the frames' closures and code words, live and in
+//! captured continuations, are reported as slots, where they live (#682,
+//! #942): words of the register stack (#908). The code's constants are its
+//! descriptor's, which marking traces. Everything else is pinned until a
+//! stage makes it heap data: the extents' records at 4e, the environments
+//! at 4b; and the scratch arguments and the pending escape, empty or unset
+//! at every safe point.
 //!
 //! The live register stack is the one part of the state its derived trace
 //! leaves out: [`trace_frames`] walks the frames instead, reports each
-//! frame's code and closure and the registers its map keeps, and clears the
+//! frame's code word and closure and the registers its map keeps, and clears the
 //! rest, in one pass (#906). A capture clears its copy by the same walk
 //! ([`retire_snapshot`]), and a snapshot's trace then reports its every
 //! word: the headers' other words are fixnums, which a visitor passes over.
@@ -82,8 +85,8 @@ const RETIRED: TaggedValue = if GC_CHECK {
 };
 
 /// A collection's walk of the live frames (#906, GC_PRD §11.1 invariant 3):
-/// in one pass, each frame's code is reported by id (once for a run of
-/// frames in the same code) and its closure where it lives, each of its registers that the map at its pc keeps is reported
+/// in one pass, each frame's code word, its descriptor (#942), and its
+/// closure are reported where they live, each of its registers that the map at its pc keeps is reported
 /// where it lives, a run at a time, and every other register of its window
 /// is overwritten with [`RETIRED`]. This is the register stack's whole
 /// trace: `ExecutionState`'s derived trace skips the field for it, and
@@ -124,21 +127,21 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
         stack.assert_frames_tile();
     }
     let words = stack.words();
-    // The code id last reported: frames that follow one another in the same
-    // code, as a recursion's do, report it once.
-    let mut reported = None;
     scan_frames(stack, |scanned| match scanned {
         Scanned::Frame(frame) => {
-            let id = frame.code.id.0;
-            if reported != Some(id) {
-                reported = Some(id);
-                visitor.code(id);
-            }
+            let base = frame.register_base;
+            // The code word, three below the frame's first register: each
+            // frame's, a recursion's too, so that a collector that moves the
+            // descriptor finds every word that names it.
+            visitor.slot(&words[base - 3]);
             // The closure, the word below the frame's first register.
-            visitor.slots(&words[frame.register_base - 1..frame.register_base]);
+            visitor.slots(&words[base - 1..base]);
         }
         Scanned::Live(run) => visitor.slots(run),
     });
+    // The stack's copy of the top frame's code word, which the dispatch
+    // loop compares, taken from the word the visitor was shown.
+    stack.reload_top_code();
 }
 
 /// A capture's pass over its copy (#906, GC_PRD §13): the walk a collection
@@ -210,6 +213,9 @@ fn scan_frames<B: Buffer>(stack: &FrameStack<B>, mut each: impl FnMut(Scanned<'_
             // A register number, in the caller's window.
             return_reg: _,
             code,
+            // The frame's code word, a word of the stack: the caller's to
+            // report for the live stack, and a snapshot's own trace's.
+            desc: _,
         } = frame;
         let window = &words[register_base..register_base + num_regs as usize];
         // Hand-built code has no maps, and keeps every register.
@@ -451,7 +457,7 @@ pub(crate) fn collect_with_a_frame_at_an_unmapped_pc() -> bool {
         source_map: Vec::new(),
         register_roots: Some(RegisterMaps::from_parts(index, Rc::from([0]), 1)),
     });
-    let code = state.code_object(id).expect("the control's code is loaded");
+    let code = state.code_ref(id).expect("the control's code is loaded");
     let base = state
         .push_frame(code, CallFrame::NO_CLOSURE, 0)
         .expect("room for the control's frame");
@@ -471,7 +477,7 @@ pub(crate) fn collect_with_a_frame_at_an_unmapped_pc() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::code_object::{Arity, CodeObject};
+    use crate::types::code_object::{Arity, CodeObject, CodeRef};
     use std::rc::Rc;
 
     /// A window of `len` registers, register `r` holding the fixnum `r`.
@@ -588,10 +594,11 @@ mod tests {
         })
     }
 
-    /// A collection's walk reports, for every frame, its code by id, its
+    /// A collection's walk reports, for every frame, its code word, its
     /// closure and its registers, each where it lives, and nothing else:
     /// the header's other words are not values, and no word lies outside a
-    /// frame (#714, #908).
+    /// frame (#714, #908). The code word is a slot since #942, and no code
+    /// id is reported: the descriptor's trace reports its unit's.
     #[test]
     fn the_walk_reports_each_frames_code_closure_and_registers() {
         #[derive(Default)]
@@ -612,14 +619,16 @@ mod tests {
                 self.codes.push(id);
             }
         }
-        // Two frames, of 4 and 3 registers. Each closure word and register
-        // holds a fixnum of its own: 100 and 200 for the closures, and the
+        // Two frames, of 4 and 3 registers. Each code word, closure word and
+        // register holds a fixnum of its own: 300 and 301 for the code words
+        // (stand-ins for descriptors), 100 and 200 for the closures, and the
         // registers 0 to 6 from the bottom.
         let (lower, upper) = (code(4), code(3));
         let mut stack = <FrameStack>::default();
         let mut next = 0;
-        for (code, closure) in [(&lower, 100), (&upper, 200)] {
+        for (code, word, closure) in [(&lower, 300, 100), (&upper, 301, 200)] {
             let n = code.num_regs;
+            let code = CodeRef::hand_built(TaggedValue::fixnum(word), code);
             let base = stack
                 .push(code, TaggedValue::fixnum(closure), 0, n, TaggedValue::NULL)
                 .expect("a vector grows");
@@ -630,9 +639,10 @@ mod tests {
         }
         let mut seen = Seen::default();
         trace_frames(&stack, &mut seen);
-        // The top frame first: its closure, then its registers.
-        assert_eq!(seen.slots, [200, 4, 5, 6, 100, 0, 1, 2, 3]);
-        assert_eq!(seen.codes, [upper.id.0, lower.id.0]);
+        // The top frame first: its code word and closure, then its
+        // registers.
+        assert_eq!(seen.slots, [301, 200, 4, 5, 6, 300, 100, 0, 1, 2, 3]);
+        assert!(seen.codes.is_empty(), "{:?}", seen.codes);
 
         // A capture's pass reports nothing and, for hand-built code, clears
         // only the hole, in the top frame.
