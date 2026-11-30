@@ -2590,6 +2590,31 @@ impl Heap {
         desc
     }
 
+    /// [`Heap::vm_code_parts`] for a word known to be a live descriptor:
+    /// no tag, bounds or variant check in a release build (tune-3).
+    ///
+    /// # Safety
+    /// `desc` is a live `VmCode` descriptor of this heap.
+    #[inline(always)]
+    pub unsafe fn vm_code_parts_unchecked(&self, desc: TaggedValue) -> VmCodeParts {
+        debug_assert!(self.vm_code_parts(desc).is_some());
+        // SAFETY: the caller's contract.
+        match unsafe { self.objects.get_unchecked(desc.heap_index() as usize) } {
+            HeapObjectData::VmCode {
+                slot: _,
+                body,
+                constants,
+                unit,
+            } => VmCodeParts {
+                body: *body as *const (),
+                constants: constants.as_ptr(),
+                len: constants.len(),
+                unit: *unit,
+            },
+            _ => unsafe { std::hint::unreachable_unchecked() },
+        }
+    }
+
     /// A VM code descriptor's parts, for the dispatch loop's cache (#942):
     /// its body's address, its constants' buffer and their number, and its
     /// unit. `None` if `desc` is not a descriptor. The body and the buffer

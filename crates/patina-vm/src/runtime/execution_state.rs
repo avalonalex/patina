@@ -782,7 +782,17 @@ impl ExecutionState {
         // The compared word itself: with no frame it is `#f`, which
         // `CurCode::read` refuses as it refuses any word not a descriptor.
         let desc = self.stack.top_code_word();
-        *cur = CurCode::read(&heap.borrow(), desc);
+        // SAFETY (tune-3): no mutable borrow of the heap is held across a
+        // dispatch, and the top frame's code word is a live descriptor,
+        // which the frame roots.
+        let heap = unsafe { heap.try_borrow_unguarded() }.expect("heap borrowed mutably");
+        let parts = unsafe { heap.vm_code_parts_unchecked(desc) };
+        *cur = CurCode {
+            desc,
+            body: crate::types::code_object::body_pointer(heap, desc, parts.body).as_ptr(),
+            consts: parts.constants,
+            nconst: parts.len as u32,
+        };
         self.running.0.set(desc);
     }
 
