@@ -4623,18 +4623,21 @@ mod tests {
         let collected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
         }));
-        match collected {
-            Err(panic) => {
-                let message = (panic.downcast_ref::<String>().cloned())
-                    .or_else(|| panic.downcast_ref::<&str>().map(|m| m.to_string()))
-                    .unwrap_or_default();
-                assert!(GC_CHECK, "a plain release build refused it: {message}");
-                assert!(
-                    message.contains("which the VM released at its form's end"),
-                    "{message}"
-                );
-            }
-            Ok(()) => assert!(!GC_CHECK, "a check build let marking reach it"),
+        let message = collected.err().map(|panic| {
+            (panic.downcast_ref::<String>().cloned())
+                .or_else(|| panic.downcast_ref::<&str>().map(|m| m.to_string()))
+                .unwrap_or_default()
+        });
+        assert_eq!(
+            message.is_some(),
+            GC_CHECK,
+            "refused in a check build, and only there: {message:?}"
+        );
+        if let Some(message) = message {
+            assert!(
+                message.contains("which the VM released at its form's end"),
+                "{message}"
+            );
         }
     }
 
