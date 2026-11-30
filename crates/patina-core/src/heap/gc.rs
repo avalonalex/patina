@@ -2216,9 +2216,13 @@ impl Heap {
                     if let HeapObjectData::Port(id) = old {
                         dead_ports.push(*id);
                     }
+                    // A descriptor's slot goes to the descriptors' own list,
+                    // and a check build records its entry.
                     if let HeapObjectData::VmCode { entry, .. } = old {
                         #[cfg(any(debug_assertions, feature = "gc-check"))]
                         dead_code.push((index, entry.index()));
+                        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+                        let _ = entry;
                         free_code_objects.push(index);
                         return false;
                     }
