@@ -1028,7 +1028,10 @@ A body leaves its entry once, by whichever of two paths comes first:
   (#338). Each unit has an escaped bit, which every member shares
   (`CodeObject::escaped`): `MakeClosure` sets it with one store through the
   running code, and a capture's walk of its copy sets it for each copied
-  frame's unit (`gc_roots::retire_snapshot`). A `Step::Eval` unit does not
+  frame's unit (`gc_roots::retire_snapshot`), out of the walk's loop, where
+  it reads the body of each run of frames in the same code: a store in the
+  loop cost about 3.5 instructions a frame in spills, 1.4 to 2.0 points of
+  the capture targets' 1,000-frame probes (2026-11-30). A `Step::Eval` unit does not
   escape by being run: the stub enters its descriptor with no closure
   (decision D4 on #782). When a form's run ends — `execute`, a library body
   form, `vm_eval_expr`, or the stub's `ResumePrimitive` after an `eval` —

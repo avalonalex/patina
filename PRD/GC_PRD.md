@@ -704,7 +704,8 @@ descriptors can outlive the form: `MakeClosure` of a member; a capture over a fr
 `CodeStore::escape`. A `Step::Eval` unit does not escape by being run: its stub enters its descriptor with no closure
 (D4 on [#782]). A finished form whose unit never escaped is released at once (debug builds poison its descriptors' raw
 fields and assert nothing references it); an escaped unit waits for a complete major. As built at 4e.3 ([#943]): the
-bit is shared by the unit's members and set by one store; a form whose frames an error left on the stack counts as
+bit is shared by the unit's members and set by one store, which a capture makes where its walk of the copy reads the
+code of each run of frames, out of the walk's loop; a form whose frames an error left on the stack counts as
 escaped; the check is the marker's, which refuses a released descriptor it reaches; and no other holder exists yet, so
 `CodeStore::escape` is left to the first one. Inline
 caches hold traced descriptor references (strong, or weak and cleared at epilogue step 5; stored as §11.2 says), so a

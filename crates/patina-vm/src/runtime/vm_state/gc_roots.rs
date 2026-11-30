@@ -172,30 +172,43 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
 /// and there is nothing to clear.
 ///
 /// **The escaped bit** (#943, `PRD/GC_PRD.md` §9.7). The walk visits every
-/// frame of the copy, and so sets the escaped bit of each one's unit: a
-/// unit whose frame a continuation holds may run again after its form has
-/// finished, so the form's end must not release it, and it lives while the
-/// continuation marks its descriptor.
+/// frame of the copy, and so sets the escaped bit of each one's unit, where
+/// it reads the frame's body ([`resolve_escaping`]), once for each run of
+/// frames in the same code: a unit whose frame a continuation holds may run
+/// again after its form has finished, so the form's end must not release
+/// it, and it lives while the continuation marks its descriptor.
+///
+/// **The hole first.** Its write comes before the walk, which writes only
+/// `RETIRED` and reads no register, so the order changes nothing in the
+/// copy. Written after, the hole stayed live across the walk, and with the
+/// bit's store in the loop the walk spilt it and made its constants again
+/// at every frame, about 3,500 instructions per capture of a 1,000-frame
+/// stack: the capture targets' 1,000-frame probes, +2.1 to +2.6% over the
+/// basis, read +0.2 to +1.2% with the hole first and the store out of line
+/// (instruction counts, 2026-11-30, #943).
 ///
 /// Out of line and cold, as the pass it replaces was, so that the capture
 /// paths keep their shape.
 #[cold]
 #[inline(never)]
 pub(in crate::runtime) fn retire_snapshot(stack: &FrameStack, hole: Option<Reg>, heap: &Heap) {
-    scan_frames(
-        stack,
-        |desc| {
-            let code = CodeRef::of(heap, desc)?;
-            code.escaped.set();
-            Some(code.body_ptr())
-        },
-        |_scanned| {},
-    );
     if let (Some(top), Some(hole)) = (stack.top(), hole)
         && hole != CallFrame::NO_RETURN
     {
         stack.words()[top.register_base + hole as usize].set(RETIRED);
     }
+    scan_frames(stack, |desc| resolve_escaping(heap, desc), |_scanned| {});
+}
+
+/// A capture's resolution of a copied frame's code word: its body, as
+/// [`trace_frames`] reads it, with its unit's escaped bit set (#943). Out
+/// of line, so that the walk's loop, which calls it only where the code
+/// word changes, keeps no register for the store.
+#[inline(never)]
+fn resolve_escaping(heap: &Heap, desc: TaggedValue) -> Option<*const CodeObject> {
+    let code = CodeRef::of(heap, desc)?;
+    code.escaped.set();
+    Some(code.body_ptr())
 }
 
 /// What [`scan_frames`] hands its caller: a frame, as the walk comes to
