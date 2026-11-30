@@ -1,5 +1,5 @@
 {
- "about": "The capture targets of GC stage 4e (#941), as the owner ruled them on #782 (ruling 5, 2026-11-28); scripts/gc_targets.py runs them (scripts/run_gc_benchmarks.sh targets) and docs/TEST_ORGANIZATION.md, 'Capture targets', describes the run. Each probe runs beside its twin, the same program with every capture replaced by a call that captures nothing, and is judged per operation: (probe - twin) / ops, ops being the probe's captures, re-entries or applications. limits: a probe's instructions per op fail when the 95% interval of their ratio lies wholly above 'instructions', the probes' geomean when its interval lies wholly above 'geomean', and a run's peak footprint past 'footprint' times the basis's lowest run; charged bytes per op never above the basis and identical run to run, and the retention probe's live bytes per kept capture never above the basis, each to its 'resolution': a probe's charge moves by tens of bytes between runs of one binary, under 0.01 B per op, and the retention probe's by under 1 B per kept capture (measured 2026-11-29). rounds: the fewest base/branch/base rounds a gate judges. machine: where the targets are judged; the basis records the machine it was taken on. toy: the range of A/T over four runs of scripts/gc_probes/continuation_toy.rs (2026-11-29), the expectation reported beside each probe's cycles, not a gate; null where the toy has no workload of the probe's shape. basis: main at 4e.1's merge, before stack D, written only by --update-basis. generator stays in the GBS and K15 only: one capture a run.",
+ "about": "The capture targets of GC stage 4e (#941), as the owner ruled them on #782 (ruling 5, 2026-11-28); scripts/gc_targets.py runs them (scripts/run_gc_benchmarks.sh targets) and docs/TEST_ORGANIZATION.md, 'Capture targets', describes the run. Each probe runs beside its twin, the same program with every capture replaced by a call that captures nothing, and is judged per operation: (probe - twin) / ops, ops being the probe's captures, re-entries or applications. limits: a probe's instructions per op fail when the 95% interval of their ratio lies wholly above 'instructions', the probes' geomean when its interval lies wholly above 'geomean', and a run's peak footprint past 'footprint' times the basis's lowest run; charged bytes per op never above the basis and identical run to run, and the retention probe's live bytes per kept capture never above the basis, each to its 'resolution': a probe's charge moves by tens of bytes between runs of one binary, under 0.01 B per op, and the retention probe's by under 1 B per kept capture (measured 2026-11-29). rounds: the fewest base/branch/base rounds a gate judges. machine: where the targets are judged; the basis records the machine it was taken on. toy: the range of A/T over four runs of scripts/gc_probes/continuation_toy.rs (2026-11-29), the expectation reported beside each probe's cycles, not a gate; null where the toy has no workload of the probe's shape. oracle: chez's, chibi's and Gauche's time per op, in ns, for the probe less its twin, the best of five interleaved runs of each (measured on the machine named here, the date beside it), reported beside the branch's user time per op; negative where the twin's work costs the oracle more than the capture does; null where none of them runs the probe (continuation prompts). basis: main at 4e.1's merge, before stack D, written only by --update-basis. generator stays in the GBS and K15 only: one capture a run.",
  "machine": "Apple M4 Pro",
  "rounds": 10,
  "limits": {
@@ -11,7 +11,14 @@
   "bytes_per_op": 0.1,
   "live_bytes_per_kept": 1.0
  },
- "basis": null,
+ "basis": {
+  "revision": "1b1baee37904078e2356a95725faeffb78fc90ed",
+  "date": "2026-11-30",
+  "cpu": "Apple M4 Pro",
+  "sdk": "macosx27.2",
+  "rounds": 10,
+  "binary_sha256": "043b3a0926eadb6e4a6065b0a547edf2b4b7be80cf5ddab31eac3adc667894e0"
+ },
  "probes": [
   {
    "name": "samedepth1000",
@@ -24,7 +31,19 @@
     0.98,
     0.99
    ],
-   "basis": null
+   "oracle": {
+    "chez": -4,
+    "chibi": 28928,
+    "gauche": -439,
+    "measured": "2026-11-30"
+   },
+   "basis": {
+    "instructions_per_op": 265574,
+    "cycles_per_op": 47734,
+    "bytes_per_op": 160464.19,
+    "footprint_min": 16417224,
+    "footprint_max": 28901856
+   }
   },
   {
    "name": "escape1000",
@@ -34,10 +53,22 @@
    "output": "20000",
    "twin_output": "220000",
    "toy": [
-    0.99,
-    0.99
+    0.95,
+    1.03
    ],
-   "basis": null
+   "oracle": {
+    "chez": -36,
+    "chibi": 30554,
+    "gauche": 62,
+    "measured": "2026-11-30"
+   },
+   "basis": {
+    "instructions_per_op": 279187,
+    "cycles_per_op": 56074,
+    "bytes_per_op": 160464.19,
+    "footprint_min": 16449992,
+    "footprint_max": 29589984
+   }
   },
   {
    "name": "pingpong1000",
@@ -48,9 +79,21 @@
    "twin_output": "c",
    "toy": [
     0.99,
-    1.02
+    1.03
    ],
-   "basis": null
+   "oracle": {
+    "chez": -9,
+    "chibi": 33804,
+    "gauche": 788,
+    "measured": "2026-11-30"
+   },
+   "basis": {
+    "instructions_per_op": 263970,
+    "cycles_per_op": 56906,
+    "bytes_per_op": 144759.6,
+    "footprint_min": 16613832,
+    "footprint_max": 29016544
+   }
   },
   {
    "name": "ctakdeep",
@@ -60,10 +103,22 @@
    "output": "7",
    "twin_output": "7",
    "toy": [
-    0.97,
-    1.0
+    0.99,
+    1.01
    ],
-   "basis": null
+   "oracle": {
+    "chez": 1,
+    "chibi": 29460,
+    "gauche": 605,
+    "measured": "2026-11-30"
+   },
+   "basis": {
+    "instructions_per_op": 360644,
+    "cycles_per_op": 74753,
+    "bytes_per_op": 154419.05,
+    "footprint_min": 20808160,
+    "footprint_max": 45531616
+   }
   },
   {
    "name": "abort100",
@@ -73,10 +128,17 @@
    "output": "20000",
    "twin_output": "2020000",
    "toy": [
-    0.84,
-    1.55
+    0.86,
+    0.97
    ],
-   "basis": null
+   "oracle": null,
+   "basis": {
+    "instructions_per_op": 9666,
+    "cycles_per_op": 3733,
+    "bytes_per_op": 16280.25,
+    "footprint_min": 14746056,
+    "footprint_max": 14926280
+   }
   },
   {
    "name": "retained-continuations",
@@ -86,7 +148,19 @@
    "output": "1000",
    "twin_output": "1000",
    "toy": null,
-   "basis": null
+   "oracle": {
+    "chez": 146,
+    "chibi": 9552,
+    "gauche": 14796,
+    "measured": "2026-11-30"
+   },
+   "basis": {
+    "instructions_per_op": 51815,
+    "cycles_per_op": 11853,
+    "bytes_per_op": 17336.04,
+    "footprint_min": 73564664,
+    "footprint_max": 73794040
+   }
   },
   {
    "name": "poll-callcc",
@@ -96,7 +170,19 @@
    "output": "2000000",
    "twin_output": "2000000",
    "toy": null,
-   "basis": null
+   "oracle": {
+    "chez": 5,
+    "chibi": 70,
+    "gauche": 42,
+    "measured": "2026-11-30"
+   },
+   "basis": {
+    "instructions_per_op": 340,
+    "cycles_per_op": 84,
+    "bytes_per_op": -0.18,
+    "footprint_min": 17678792,
+    "footprint_max": 17842656
+   }
   },
   {
    "name": "reenter1000",
@@ -106,10 +192,22 @@
    "output": "20000",
    "twin_output": "20000",
    "toy": [
-    0.92,
-    1.26
+    0.81,
+    1.35
    ],
-   "basis": null
+   "oracle": {
+    "chez": 4,
+    "chibi": 1312,
+    "gauche": 169,
+    "measured": "2026-11-30"
+   },
+   "basis": {
+    "instructions_per_op": 17062,
+    "cycles_per_op": 10039,
+    "bytes_per_op": -17.13,
+    "footprint_min": 6128072,
+    "footprint_max": 6308320
+   }
   },
   {
    "name": "compose100",
@@ -119,10 +217,17 @@
    "output": "2020000",
    "twin_output": "2020000",
    "toy": [
-    0.86,
-    0.96
+    0.81,
+    0.86
    ],
-   "basis": null
+   "oracle": null,
+   "basis": {
+    "instructions_per_op": 24196,
+    "cycles_per_op": 3330,
+    "bytes_per_op": -0.03,
+    "footprint_min": 6029768,
+    "footprint_max": 6193608
+   }
   },
   {
    "name": "capture-extents1000",
@@ -132,10 +237,22 @@
    "output": "20000",
    "twin_output": "20000",
    "toy": [
-    1.01,
-    1.03
+    1.0,
+    1.02
    ],
-   "basis": null
+   "oracle": {
+    "chez": -38,
+    "chibi": 28883,
+    "gauche": 248,
+    "measured": "2026-11-30"
+   },
+   "basis": {
+    "instructions_per_op": 239027,
+    "cycles_per_op": 43472,
+    "bytes_per_op": 144600.19,
+    "footprint_min": 16466376,
+    "footprint_max": 29049312
+   }
   },
   {
    "name": "ctak-capture",
@@ -145,10 +262,22 @@
    "output": "7",
    "twin_output": "7",
    "toy": [
-    0.47,
-    0.57
+    0.44,
+    0.55
    ],
-   "basis": null
+   "oracle": {
+    "chez": 4,
+    "chibi": 1195,
+    "gauche": 558,
+    "measured": "2026-11-30"
+   },
+   "basis": {
+    "instructions_per_op": 5919,
+    "cycles_per_op": 1276,
+    "bytes_per_op": 2481.63,
+    "footprint_min": 17039816,
+    "footprint_max": 17203680
+   }
   },
   {
    "name": "fibc-capture",
@@ -158,15 +287,29 @@
    "output": "75025",
    "twin_output": "75025",
    "toy": [
-    0.58,
-    0.66
+    0.39,
+    0.48
    ],
-   "basis": null
+   "oracle": {
+    "chez": 5,
+    "chibi": 1202,
+    "gauche": 580,
+    "measured": "2026-11-30"
+   },
+   "basis": {
+    "instructions_per_op": 8343,
+    "cycles_per_op": 2008,
+    "bytes_per_op": 3482.41,
+    "footprint_min": 25133512,
+    "footprint_max": 25379296
+   }
   }
  ],
  "retention": {
   "probe": "retained-continuations",
   "kept": 1000,
-  "basis": null
+  "basis": {
+   "live_bytes_per_kept": 17256.4
+  }
  }
 }

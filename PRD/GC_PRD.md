@@ -1224,7 +1224,7 @@ gain is time and exact accounting, not bytes. The continuation toy's estimate, a
 64–80 KB in its model of today; design A about 5.8× below that model, with a bare `memcpy` and 24 B frames, corrected
 for the dead-slot pass and 40 B headers), assumed 4–7 registers a frame. 4e.1 re-modelled the toy on #908's frames
 with the real pass (2026-11-29, [#941]): design A moves a capture at depth 1,000 by −1 to −2% in time and a shallow
-one (`ctak`, `fibc`) by −34 to −53%, and charges about 200 B less a capture. The per-probe targets are ruling 5's on
+one (`ctak`, `fibc`) by −45 to −61%, and charges 350–390 B less a capture. The per-probe targets are ruling 5's on
 [#782], in `crates/patina-tests/bench_programs/gc/targets.json`, run by `scripts/run_gc_benchmarks.sh targets`. **What this deletes:** `VmContinuationRef`,
 `VmDelimitedContinuationRef`, both weak side tables, the VM's `trace_weak_ids`/`sweep_weak`, and the rule "store touched
 within one dispatch", with it the reason nested VM loops must defer. **What it fixes:** captures

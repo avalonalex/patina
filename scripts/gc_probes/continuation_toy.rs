@@ -50,17 +50,17 @@
 //! operation over the twin in one run, and A/T's range over four:
 //! - at depth A is T within the model's noise, because today's capture
 //!   already is design A's copy and pass (#906, #908): `samedepth1000`
-//!   3,007 and 2,934 ns (A/T 0.98–0.99), `escape1000` 0.99, `ctakdeep`
-//!   0.97–1.00, `pingpong1000` 0.99–1.02, a capture under a wind and a
-//!   handler 1.01–1.03;
-//! - shallow captures lose today's fixed part (the side table, the `Rc`,
-//!   the vector clones): `ctak` 152 and 84 ns (0.47–0.57), `fibc`
-//!   0.58–0.66, and 200 fewer bytes a capture;
-//! - re-entry and composition move little: `compose100` 0.86–0.96,
-//!   `reenter1000` 0.92–1.26 and `abort100` 0.84–1.55, the last two a small
-//!   difference between large twins;
+//!   2,957 and 2,935 ns (A/T 0.98–0.99), `ctakdeep` 0.99–1.01,
+//!   `escape1000` 0.95–1.03, `pingpong1000` 0.99–1.03, a capture under a
+//!   wind and a handler 1.00–1.02;
+//! - shallow captures, whose frames alternate procedures so that each
+//!   starts a run of today's side vector, lose today's fixed part and the
+//!   `Rc` a run: `ctak` 197 and 107 ns (0.44–0.55), `fibc` 305 and 122 ns
+//!   (0.39–0.48), and 350–390 fewer bytes a capture;
+//! - re-entry and composition: `compose100` 0.81–0.86, `abort100`
+//!   0.86–0.97, `reenter1000` 0.81–1.35, the last the noisiest row;
 //! - a call and its return between two procedures, today's run
-//!   bookkeeping against A's descriptor reads: 1.00–1.05;
+//!   bookkeeping against A's descriptor reads: 1.00–1.01;
 //! - retained per kept capture at depth 100: 6,739 and 6,529 B.
 //!
 //! The 2026-10-07 model (`k15`) read a capture in a same-depth loop at
@@ -518,9 +518,6 @@ impl MA {
             plain: codes.iter().map(|c| Code { num_regs: c.num_regs, maps: c.maps.clone() }).collect(),
         }
     }
-    fn extent<T: Copy>(&mut self, items: &[T], wrap: impl Fn(Box<[T]>) -> Extent) -> u32 {
-        if items.is_empty() { 0 } else { self.extents.put(wrap(items.into())) as u32 }
-    }
     fn object(&mut self, from: usize, deliver: u16) -> usize {
         let mut words: Box<[TV]> = self.stack.words[from..].into();
         let base = self.stack.base - from;
@@ -533,12 +530,13 @@ impl MA {
             }
         });
         words[base + deliver as usize] = RETIRED;
-        let winds = self.winds.clone();
-        let w = self.extent(&winds, Extent::Winds);
-        let prompts = self.prompts.clone();
-        let p = self.extent(&prompts, Extent::Prompts);
-        let handlers = self.handlers.clone();
-        let hd = self.extent(&handlers, Extent::Handlers);
+        // One heap vector a non-empty extent, copied once from the live
+        // stack, as 4e.4 writes them.
+        let extents = &mut self.extents;
+        let w = if self.winds.is_empty() { 0 } else { extents.put(Extent::Winds(self.winds.as_slice().into())) as u32 };
+        let p = if self.prompts.is_empty() { 0 } else { extents.put(Extent::Prompts(self.prompts.as_slice().into())) as u32 };
+        let hd =
+            if self.handlers.is_empty() { 0 } else { extents.put(Extent::Handlers(self.handlers.as_slice().into())) as u32 };
         self.conts.put(ContA { words, base, pc: self.stack.pc, deliver, winds: w, prompts: p, handlers: hd })
     }
     fn read_extents(&mut self, w: u32, p: u32, hd: u32) {
@@ -637,8 +635,11 @@ impl Machine for MA {
         self.stack.words.len()
     }
     fn enter_extent(&mut self) {
-        let handlers = self.handlers.clone();
-        let hd = self.extent(&handlers, Extent::Handlers);
+        let hd = if self.handlers.is_empty() {
+            0
+        } else {
+            self.extents.put(Extent::Handlers(self.handlers.as_slice().into())) as u32
+        };
         self.winds.push(WindA { _id: 0, _before: NULL, _after: NULL, _handlers: hd });
         self.handlers.push([NULL, self.stack.words.len() as u64]);
     }
@@ -713,17 +714,27 @@ fn same_depth<M: Machine + ?Sized>(m: &mut M, d: usize, n: usize, capture: bool,
     acc
 }
 
-/// escape1000, ctakdeep, ctak, fibc: under `d` frames, capture, call
-/// `dive` frames deeper, and leave by the continuation. The twin returns
-/// through them.
-fn escape<M: Machine + ?Sized>(m: &mut M, d: usize, dive: usize, n: usize, capture: bool) -> u64 {
+/// Push `frames` frames whose code changes at every frame, as ctak's and
+/// fibc's procedures and lambdas alternate: each starts a run of its own
+/// on today's stack.
+fn alternate<M: Machine + ?Sized>(m: &mut M, frames: usize) {
+    for i in 0..frames {
+        m.push(1 + i % 4, DST);
+    }
+}
+
+/// escape1000, ctakdeep, ctak, fibc: under `d` frames of one procedure and
+/// `alt` of alternating ones, capture, call `dive` frames deeper, and leave
+/// by the continuation. The twin returns through them.
+fn escape<M: Machine + ?Sized>(m: &mut M, d: usize, alt: usize, dive: usize, n: usize, capture: bool) -> u64 {
     descend(m, d);
+    alternate(m, alt);
     let mut acc = 0;
     for it in 0..n {
         let h = if capture { Some(m.capture(DST)) } else { None };
         m.push(LAMBDA, DST);
-        for _ in 0..dive {
-            m.push(2, DST);
+        for i in 0..dive {
+            m.push(2 + i % 3, DST);
         }
         match h {
             Some(h) => {
@@ -770,7 +781,8 @@ fn pingpong<M: Machine + ?Sized>(m: &mut M, d: usize, n: usize, capture: bool) -
 }
 
 /// reenter1000: one capture 10 frames above `d`, re-entered n times, each
-/// time returning through the 10. The twin calls and returns through them.
+/// time returning through the 10. The twin returns through them once and
+/// then loops at the bottom, as the probe's twin does.
 fn reenter<M: Machine + ?Sized>(m: &mut M, d: usize, n: usize, capture: bool) -> u64 {
     descend(m, d);
     for _ in 0..10 {
@@ -781,13 +793,12 @@ fn reenter<M: Machine + ?Sized>(m: &mut M, d: usize, n: usize, capture: bool) ->
     for it in 0..n {
         match h {
             Some(h) => m.invoke(h, it as TV),
-            None => {
-                if it > 0 {
-                    for _ in 0..10 {
-                        m.push(2, DST);
-                    }
-                }
+            None if it > 0 => {
+                m.touch(it as TV);
+                acc += m.top_r0();
+                continue;
             }
+            None => {}
         }
         for _ in 0..10 {
             m.pop();
@@ -927,15 +938,15 @@ fn main() {
     let n = 20_000;
     let c = &codes;
     row("samedepth1000", n, c, |m| same_depth(m, 1000, n, true, false), |m| same_depth(m, 1000, n, false, false));
-    row("escape1000", n, c, |m| escape(m, 1000, 10, n, true), |m| escape(m, 1000, 10, n, false));
+    row("escape1000", n, c, |m| escape(m, 1000, 0, 10, n, true), |m| escape(m, 1000, 0, 10, n, false));
     row("pingpong1000", 2 * n, c, |m| pingpong(m, 1000, 2 * n, true), |m| pingpong(m, 1000, 2 * n, false));
-    row("ctakdeep", n, c, |m| escape(m, 1018, 2, n, true), |m| escape(m, 1018, 2, n, false));
+    row("ctakdeep", n, c, |m| escape(m, 1000, 18, 2, n, true), |m| escape(m, 1000, 18, 2, n, false));
     row("abort100", n, c, |m| abort(m, n, true), |m| abort(m, n, false));
     row("reenter1000", n, c, |m| reenter(m, 1000, n, true), |m| reenter(m, 1000, n, false));
     row("compose100", n, c, |m| compose(m, n, true), |m| compose(m, n, false));
     row("capture-extents1000", n, c, |m| same_depth(m, 1000, n, true, true), |m| same_depth(m, 1000, n, false, true));
-    row("ctak", n, c, |m| escape(m, 20, 2, n, true), |m| escape(m, 20, 2, n, false));
-    row("fibc", n, c, |m| escape(m, 25, 1, n, true), |m| escape(m, 25, 1, n, false));
+    row("ctak", n, c, |m| escape(m, 0, 20, 2, n, true), |m| escape(m, 0, 20, 2, n, false));
+    row("fibc", n, c, |m| escape(m, 0, 25, 1, n, true), |m| escape(m, 0, 25, 1, n, false));
     // A call and its return, between two procedures: today's run
     // bookkeeping against A's descriptor reads. Not a capture probe.
     row("call/return, no capture", 100 * n, c, |m| { descend(m, 10); for _ in 0..100 * n { m.push(LAMBDA, DST); m.pop() }; 0 }, |m| { descend(m, 10); 0 });

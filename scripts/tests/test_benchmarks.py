@@ -301,14 +301,19 @@ sys.exit(status)
         table = json.loads(targets.read_text())
         table['probes'] = [p for p in table['probes'] if p['name'] in ('samedepth1000', 'retained-continuations')]
         table['rounds'] = rounds
+        cpu = 'test CPU' if sys.platform == 'darwin' else (platform.processor() or platform.machine())
+        table['machine'] = cpu
         if basis:
-            cpu = 'test CPU' if sys.platform == 'darwin' else (platform.processor() or platform.machine())
             table['basis'] = {'revision': 'abc123', 'cpu': cpu, 'date': '2026-11-29', 'sdk': 'test', 'rounds': 10,
                               'binary_sha256': 'x'}
             for probe in table['probes']:
                 probe['basis'] = {'instructions_per_op': 1000, 'cycles_per_op': 500, 'bytes_per_op': 100.0,
                                   'footprint_min': 20513176, 'footprint_max': 20513176}
             table['retention']['basis'] = {'live_bytes_per_kept': 100.0}
+        else:
+            table['basis'] = table['retention']['basis'] = None
+            for probe in table['probes']:
+                probe['basis'] = None
         targets.write_text(json.dumps(table, indent=1) + '\n')
         self.command('perf', 'import sys\nsys.exit(255)')
         self.command('time', f'''
@@ -382,8 +387,10 @@ else:
         self.assertEqual(row['branch_instructions_per_op'], 1000)
         self.assertEqual(row['instructions_ratio'], [1.0, 1.0, 1.0])
         self.assertEqual(row['branch_bytes_per_op'], 100)
-        self.assertEqual(row['verdicts'], {'instructions': 'pass', 'bytes': 'pass', 'footprint': 'pass'})
-        self.assertEqual(report['retention']['branch_live_bytes_per_kept'], [100.0])
+        # Linux's time(1) gives no peak footprint.
+        self.assertEqual(row['verdicts'], {'instructions': 'pass', 'bytes': 'pass',
+                                           'footprint': 'pass' if sys.platform == 'darwin' else 'no figure'})
+        self.assertEqual(report['retention']['branch_live_bytes_per_kept'], [100.0, 100.0])
         self.assertEqual(report['retention']['verdict'], 'pass')
         self.assertEqual(report['geomean_verdict'], 'pass')
 
@@ -414,6 +421,14 @@ else:
         self.assertEqual(row['verdicts']['instructions'], 'attribution: the base is not the basis')
         self.assertEqual(row['verdicts']['bytes'], 'pass')
 
+    def test_targets_update_basis_refuses_too_few_rounds(self):
+        env = self.targets_setup(basis=False)
+        result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '1', '--update-basis', env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('a basis is taken over at least 2 rounds', result.stderr)
+        table = json.loads((self.root / 'crates/patina-tests/bench_programs/gc/targets.json').read_text())
+        self.assertIsNone(table['basis'])
+
     def test_targets_update_basis_stores_the_checkout_s_figures(self):
         env = self.targets_setup(basis=False)
         result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '2', '--update-basis', env=env)
@@ -423,7 +438,8 @@ else:
         self.assertEqual(table['basis']['rounds'], 2)
         probe = {p['name']: p for p in table['probes']}['samedepth1000']
         self.assertEqual((probe['basis']['instructions_per_op'], probe['basis']['bytes_per_op'],
-                          probe['basis']['footprint_min']), (1000, 100.0, 20513176))
+                          probe['basis']['footprint_min']),
+                         (1000, 100.0, 20513176 if sys.platform == 'darwin' else None))
         self.assertEqual(table['retention']['basis'], {'live_bytes_per_kept': 100.0})
         # Only the checkout ran, base side or none.
         self.assertTrue(all('/roots/b/' in c['exe'] for c in self.targets_calls()))
@@ -810,7 +826,7 @@ class CaptureTargets(unittest.TestCase):
     def table(self, **basis):
         return {'rounds': 10, 'limits': {'instructions': 1.02, 'geomean': 1.01, 'footprint': 2.0},
                 'resolution': {'bytes_per_op': 0.1, 'live_bytes_per_kept': 1.0},
-                'basis': {'revision': 'r', 'cpu': 'c'},
+                'machine': 'c', 'basis': {'revision': 'r', 'cpu': 'c'},
                 'probes': [{'name': 'p', 'ops': 10, 'basis': dict({'bytes_per_op': 100.0, 'footprint_min': 100},
                                                                    **basis)}],
                 'retention': {'probe': 'p', 'kept': 10, 'basis': {'live_bytes_per_kept': 50}}}
@@ -908,7 +924,14 @@ class CaptureTargets(unittest.TestCase):
 
     def test_retention_is_live_bytes_per_kept_capture_against_the_basis(self):
         _, _, retention, _ = self.verdicts(self.rows([(100, 100, 100)] * 10))
-        self.assertEqual((retention['branch_live_bytes_per_kept'], retention['verdict']), ([50.0], 'pass'))
+        self.assertEqual((retention['branch_live_bytes_per_kept'], retention['verdict']), ([50.0] * 10, 'pass'))
+        # The median of the runs, not of their distinct values: one run
+        # 3 B per kept capture high leaves it at the basis.
+        rows = self.rows([(100, 100, 100)] * 10)
+        next(r for r in rows if r['kind'] == 'retention' and r['side'] == 'branch'
+             and r['which'] == 'probe')['metrics']['live_bytes'] += 30
+        _, _, retention, _ = self.verdicts(rows)
+        self.assertEqual(retention['verdict'], 'pass')
         table = self.table()
         table['retention']['basis']['live_bytes_per_kept'] = 49.5
         _, _, retention, _ = self.verdicts(self.rows([(100, 100, 100)] * 10), table)
@@ -927,6 +950,9 @@ class CaptureTargets(unittest.TestCase):
         other = self.t.gates_for(table, 'r', 'd', 10)
         self.assertEqual(other['ratios'], other['basis'])
         self.assertTrue(other['basis'].startswith('not judged'))
+        # A basis taken anywhere but the named machine judges nothing.
+        elsewhere = dict(table, basis={'revision': 'r', 'cpu': 'd'})
+        self.assertTrue(self.t.gates_for(elsewhere, 'r', 'c', 10)['basis'].startswith('not judged'))
         self.assertEqual(self.t.gates_for(dict(table, basis=None), 'r', 'c', 10),
                          {'ratios': 'no basis', 'basis': 'no basis'})
         # A gate not judged is reported as such, and fails nothing.

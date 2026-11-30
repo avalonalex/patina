@@ -14,8 +14,9 @@ target/benchmark-runs/basis/ and run from there, so a later run neither
 rebuilds it nor depends on a worktree. `--base` names another revision, for
 attribution: its ratios are reported and not judged.
 
-Judged, where the basis has figures, the run is on the machine they were
-taken on, and it has at least the targets' rounds:
+Judged, where the basis has figures and the run and the basis are on the
+machine targets.json names (the instruction ratios also need the targets'
+rounds, and a base that is the basis):
 - instructions per op: a probe fails when the 95% interval of its per-op
   ratio, branch over the mean of its round's two base runs, lies wholly
   above the limit (1.02); the probes' geomean, taken per round, fails when
@@ -30,9 +31,17 @@ taken on, and it has at least the targets' rounds:
 - footprint: no run's peak past twice the basis's lowest run.
 
 Reported only: cycles per op with the toy's expectation
-(scripts/gc_probes/continuation_toy.rs), every run's peak footprint with
-its count of modes, and each twin's own instruction ratio, which reads
-`abort100`: its twin returns through the frames the probe cuts.
+(scripts/gc_probes/continuation_toy.rs), and user time per op beside the
+oracle column, each oracle's time per op for the same probe less its twin
+as targets.json records it (chez, chibi and Gauche, measured by hand; a
+probe of continuation prompts runs in none of them); every run's peak
+footprint with its count of modes; and each twin's own instruction ratio,
+which reads `abort100`: its twin returns through the frames the probe
+cuts.
+
+Only the instruction ratios need the targets' rounds; the stored-basis
+gates judge any run on the basis's machine. A basis is taken only over
+the targets' rounds, on the machine targets.json names.
 
 `--update-basis` measures one side, the checkout or `--base`'s revision,
 and writes its figures into targets.json as the basis. Nothing else
@@ -224,7 +233,9 @@ def per_op(rows, ops):
             return (probe[metric] - twin[metric]) / n
         charged = (None if probe.get('bytes_allocated') is None or twin.get('bytes_allocated') is None
                    else probe['bytes_allocated'] - twin['bytes_allocated'])
-        out[key] = {'instructions': delta('instructions'), 'cycles': delta('cycles'), 'bytes_delta': charged,
+        user = delta('user_s')
+        out[key] = {'instructions': delta('instructions'), 'cycles': delta('cycles'),
+                    'ns': None if user is None else user * 1e9, 'bytes_delta': charged,
                     'footprint': probe.get('peak_footprint'), 'twin_instructions': twin.get('instructions')}
     return out
 
@@ -282,9 +293,9 @@ def summarize(rows, table, order):
     measured = 'branch' if 'branch' in order else order[-1]
     for probe in table['probes']:
         name = probe['name']
-        entry = {'probe': name, 'ops': probe['ops'], 'toy': probe.get('toy')}
+        entry = {'probe': name, 'ops': probe['ops'], 'toy': probe.get('toy'), 'oracle': probe.get('oracle')}
         for side in sorted(set(order)):
-            for metric in ('instructions', 'cycles'):
+            for metric in ('instructions', 'cycles', 'ns'):
                 entry[f'{side}_{metric}_per_op'] = median_of(figures, name, side, metric)
             per = sorted(f['bytes_delta'] / probe['ops'] for (n, _, s, _), f in figures.items()
                          if n == name and s == side and f['bytes_delta'] is not None)
@@ -308,10 +319,11 @@ def summarize(rows, table, order):
     kept = table['retention']['kept']
     retention = {'probe': table['retention']['probe'], 'kept': kept}
     for side in sorted(set(order)):
-        values = sorted({(pair['probe']['live_bytes'] - pair['twin']['live_bytes']) / kept
-                         for (_, _, s, _), pair in pairs(rows, 'retention').items()
-                         if s == side and pair['probe'].get('live_bytes') is not None
-                         and pair['twin'].get('live_bytes') is not None})
+        # One value a run, repeats kept: the gate reads their median.
+        values = sorted((pair['probe']['live_bytes'] - pair['twin']['live_bytes']) / kept
+                        for (_, _, s, _), pair in pairs(rows, 'retention').items()
+                        if s == side and pair['probe'].get('live_bytes') is not None
+                        and pair['twin'].get('live_bytes') is not None)
         retention[f'{side}_live_bytes_per_kept'] = values
     return summary, geomean, retention
 
@@ -385,8 +397,11 @@ def gates_for(table, base_sha, cpu, rounds):
     basis = table.get('basis') or {}
     if not basis:
         return {'ratios': 'no basis', 'basis': 'no basis'}
-    if basis.get('cpu') != cpu:
-        other = f'not judged: the basis was taken on {basis.get("cpu")}'
+    if basis.get('cpu') != table['machine']:
+        other = f'not judged: the basis was taken on {basis.get("cpu")}, not on {table["machine"]}'
+        return {'ratios': other, 'basis': other}
+    if cpu != table['machine']:
+        other = f'not judged: this is {cpu}, not {table["machine"]}'
         return {'ratios': other, 'basis': other}
     if base_sha is None:
         ratios = 'no base side'
@@ -435,6 +450,13 @@ def pct(r):
     return f'{100 * (r[0] - 1):+.2f}% [{100 * (r[1] - 1):+.2f}, {100 * (r[2] - 1):+.2f}]' if r else '-'
 
 
+def oracles(entry):
+    """The oracles' ns per op, as targets.json records them."""
+    if not entry:
+        return '-'
+    return ', '.join(f'{k} {v:,.0f}' if v is not None else f'{k} -' for k, v in entry.items() if k != 'measured')
+
+
 def print_table(summary, geomean, geomean_verdict, retention, order):
     measured = 'branch' if 'branch' in order else 'base'
     for e in summary:
@@ -445,6 +467,7 @@ def print_table(summary, geomean, geomean_verdict, retention, order):
         if 'base' in order and 'branch' in order:
             line += f' {pct(e.get("instructions_ratio"))} {v.get("instructions", "")}'
             line += f' | cycles {pct(e.get("cycles_ratio"))} (toy {e.get("toy")})'
+            line += f' | {e.get("branch_ns_per_op") or 0:,.0f} ns/op, oracles {oracles(e.get("oracle"))}'
             line += f' | twin {pct(e.get("twin_instructions_ratio"))}'
         else:
             line += f', {cyc or 0:>11,.0f} cycles/op'
@@ -471,6 +494,9 @@ def targets_mode(args, directory, env):
     basis = table.get('basis') or {}
     base_revision = args.base or (None if args.update_basis else basis.get('revision'))
     base_sha = None
+    if args.update_basis and (args.rounds < table['rounds'] or cpu != table['machine']):
+        raise TargetsError(f'a basis is taken over at least {table["rounds"]} rounds on {table["machine"]}; '
+                           f'this run would be {args.rounds} on {cpu}')
     try:
         sides = {}
         if args.update_basis and base_revision:

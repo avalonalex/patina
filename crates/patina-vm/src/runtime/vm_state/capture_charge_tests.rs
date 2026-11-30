@@ -58,12 +58,18 @@ fn charged(state: &mut VmState, capture: impl FnOnce(&mut VmState) -> TaggedValu
     (state.heap.borrow().bytes_allocated() - before) as usize
 }
 
+/// A wind record whose handler slice holds three handlers: shared with
+/// the live stack, so no capture counts them.
 fn wind() -> DynamicWindRecord {
+    let handler = ExceptionHandler {
+        handler: TaggedValue::FALSE,
+        stack_depth: crate::types::Depth::BASE,
+    };
     DynamicWindRecord {
         id: 0,
         before: TaggedValue::FALSE,
         after: TaggedValue::FALSE,
-        handlers: Rc::from(Vec::new()),
+        handlers: Rc::from(vec![handler.clone(), handler.clone(), handler]),
     }
 }
 
@@ -94,7 +100,8 @@ fn a_full_capture_charges_its_slot_its_snapshot_its_words_and_its_runs() {
 }
 
 /// The same capture under a wind, a prompt and two handlers: each record
-/// copied once more, and the re-entry boundaries' ids.
+/// copied once more, and the re-entry boundaries' ids, but not the wind's
+/// handler slice, which the snapshot shares.
 #[test]
 fn a_full_capture_under_extents_charges_each_record_it_copies() {
     let mut state = VmState::on_a_fresh_heap();

@@ -2818,8 +2818,9 @@ whose figures the file keeps.
   (4e's second ratio, against the commit before stack K). Its ratios are
   reported, not judged.
 
-Judged, where the run is on the machine the basis was taken on, with at
-least ten rounds:
+Judged, where the run and the basis are on the machine the file names; the
+instruction ratios also need ten rounds and a base that is the basis, and
+a basis is taken only that way:
 
 - **Instructions per op:** a probe fails when the 95% interval of its
   ratio, branch over the mean of its round's two base runs, lies wholly
@@ -2828,8 +2829,10 @@ least ten rounds:
 - **Charged bytes per op:** identical in every run, and never above the
   basis, to 0.1 B, the file's `resolution`: a probe's charge moves by tens of
   bytes between runs of one binary, under 0.01 B per op (measured
-  2026-11-29). `patina-vm`'s `capture_charge_tests` pins the formula to the
-  byte.
+  2026-11-29). `patina-vm`'s `capture_charge_tests` pins today's charge, a
+  snapshot in a side table behind a ref object, to the byte; 4e.5 replaces
+  it with the ruling's `OBJECT_SLOT_BYTES` + 8 × the words copied + the
+  extent objects' charge.
 - **Retention:** `retained-continuations`' live bytes per kept capture,
   probe less twin, never above the basis by more than 1 B, which is above
   what it moves by between runs.
@@ -2842,6 +2845,10 @@ Reported only:
 
 - cycles per op, beside the toy's expectation, the range of A/T in
   `scripts/gc_probes/continuation_toy.rs`;
+- user time per op, beside the oracle column: chez's, chibi's and Gauche's
+  time per op for the same probe less its twin, measured by hand and kept
+  in the file with its date. None of them runs the two probes of
+  continuation prompts;
 - each twin's own instruction ratio. This one reads `abort100`, whose twin
   returns through the 100 frames the probe cuts.
 
