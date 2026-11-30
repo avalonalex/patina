@@ -2137,7 +2137,8 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
         assert_no_gc.assert_none_open();
 
         patina_core::census::vm_instruction();
-        match dispatch_one_instruction(state, &mut cur_code, exit_depth) {
+        state.execution.refresh_code(&mut cur_code, &state.heap);
+        match dispatch_one_instruction(state, &cur_code, exit_depth) {
             Ok(Some(val)) => {
                 state.execution.close_handlers(handlers_at_entry);
                 state.execution.close_prompts(prompts_at_entry);
@@ -2505,7 +2506,7 @@ macro_rules! inline_primitive {
 /// exit, `Ok(None)` to continue, or `Err` on error.
 fn dispatch_one_instruction(
     state: &mut VmState,
-    cur_code: &mut CurCode,
+    cur_code: &CurCode,
     exit_depth: Depth,
 ) -> Result<Option<TaggedValue>, VmError> {
     // One frame access per dispatch: refresh the loop's cached code (only
@@ -2513,7 +2514,7 @@ fn dispatch_one_instruction(
     // and fold in its advance (instructions that jump overwrite it), and
     // hoist the register window base for the frame-stable arms
     // (`reg_at`/`ExecutionState::set_top`).
-    let (pc, base) = state.execution.dispatch_frame(cur_code, &state.heap);
+    let (pc, base) = state.execution.dispatch_frame();
     let cur: &CurCode = cur_code;
     // SAFETY: `running` roots the descriptor, which holds the body (and in
     // the spike the code store does too): `CodeRef`'s comment.

@@ -761,12 +761,21 @@ impl<B: Buffer> FrameStack<B> {
     /// loop's cached descriptor, is not the top frame's code word (the
     /// caller refreshes its cache then), and take the pc, advanced past the
     /// instruction. A compare of raw words (#942's spike).
+    #[cfg_attr(not(test), allow(dead_code))]
     #[inline(always)]
     pub(crate) fn dispatch(&mut self, cur: TaggedValue) -> (usize, bool) {
         let switched = cur.raw() != self.top_code.raw();
         let pc = self.pc;
         self.pc = pc + 1;
         (pc, switched)
+    }
+
+    /// tune-10: the pc, advanced past the instruction, with no compare.
+    #[inline(always)]
+    pub(crate) fn take_pc(&mut self) -> usize {
+        let pc = self.pc;
+        self.pc = pc + 1;
+        pc
     }
 
     #[inline(always)]

@@ -761,17 +761,21 @@ impl ExecutionState {
     /// (`FrameStack::dispatch`); a switch reads the descriptor under one
     /// heap borrow, out of line (#942's spike).
     #[inline(always)]
-    pub(super) fn dispatch_frame(
-        &mut self,
-        cur: &mut CurCode,
-        heap: &SharedHeap,
-    ) -> (usize, usize) {
-        let (pc, switched) = self.stack.dispatch(cur.desc);
-        if switched {
-            self.switch_code(cur, heap);
-        }
+    pub(super) fn dispatch_frame(&mut self) -> (usize, usize) {
+        let pc = self.stack.take_pc();
         self.clear_awaiting();
         (pc, self.stack.base())
+    }
+
+    /// tune-10: the cache check, made by the dispatch loop before each
+    /// instruction rather than in `dispatch_one_instruction`'s prologue,
+    /// whose layout put the switch call on the fall-through path.
+    #[inline(always)]
+    pub(super) fn refresh_code(&self, cur: &mut CurCode, heap: &SharedHeap) {
+        if cur.desc.raw() != self.stack.top_code_word().raw() {
+            std::hint::cold_path();
+            self.switch_code(cur, heap);
+        }
     }
 
     /// [`Self::dispatch_frame`]'s switch: the cache refreshed from the top
