@@ -231,8 +231,8 @@ def main(argv=None):
     sub.add_argument('--base', help='a revision or checkout to compare against, run base/branch/base')
     sub.add_argument('--keep-base', action='store_true', help='keep the base worktree and its target/ for reuse')
     sub.add_argument('--rounds', type=int, default=10, help='rounds (default 10)')
-    sub.add_argument('--set', action='append', help='gbs, probes, barrier, io, load, tw, twins, large-live '
-                     '(repeatable; default all but large-live)')
+    sub.add_argument('--set', action='append', help='gbs, probes, barrier, io, load, tw, twins, micro, large-live '
+                     '(repeatable; default all but micro and large-live)')
     sub.add_argument('--workload', action='append', default=[], help='one workload by name (repeatable)')
     sub.add_argument('--large-live', action='store_true', help='add the large-live set (0.5 and 1 GiB live)')
     sub.add_argument('--seed', type=int, default=653, help='seed of the per-round environment sizes')
