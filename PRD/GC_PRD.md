@@ -676,6 +676,22 @@ descriptors in constants), so a unit is live if any of its descriptors is marked
 `gc_freed_closure_code_ids` and `RETIRED_VM_CLOSURE_CODE` go. Until stage 4e, `Rc` counts keep units loaded. The
 `CodeStore` references descriptors weakly.
 
+**The representation, chosen by 4e.2's spike ([#942]).** A descriptor is a heap object, `HeapObjectData::VmCode`,
+holding its unit's id and its constants, a boxed slice outside the arena. The immutable body lives in a per-heap
+`CodeStore` behind `HeapTable`, in the slot the descriptor names. The sweep moves the bodies of the descriptors it
+frees to a pending list, and the VM drops them after the collection, outside the sweep and any borrow. The other
+candidate, the body in the variant's own payload, read 0.86% more VM cycles on the geomean than the store, and up to
+3.2% more on cross-procedure calls [P, [#942]]. Frame and closure code words are descriptor words. Three rules for the
+dispatch path come from the spike:
+- the loop's cache of the running descriptor is read by reference;
+- the dispatch loop, not the per-instruction function, compares the top frame's word with the cache and refreshes
+  the cache out of line;
+- a self call reuses the cached body.
+
+Tuned that way, the spike read −1.66% VM instructions and +0.31% cycles on the geomean against `main` [P, [#942]]. A
+first build, which refreshed the cache inside the per-instruction function, read +1.42% and +2.76%: one more taken
+branch per bytecode, which doubled the front end's idle slots and made an unrelated conditional branch mispredict.
+
 **The eager-release contract ([#338]/[#352]).** `crates/patina-tests/tests/finished_forms_release_code.rs`'s
 `a_form_that_leaves_nothing_behind_lets_its_code_go`, `forms_run_one_after_another_reuse_the_store_s_slots` and
 `a_host_environment_s_form_lets_its_code_go` [S] run 2,000 forms **with no collection** and require each form's code
@@ -2591,3 +2607,4 @@ from them on these known points before filing it:
 [#910]: https://github.com/avalonalex/patina/issues/910
 [#929]: https://github.com/avalonalex/patina/issues/929
 [#941]: https://github.com/avalonalex/patina/issues/941
+[#942]: https://github.com/avalonalex/patina/issues/942
