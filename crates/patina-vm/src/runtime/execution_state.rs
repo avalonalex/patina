@@ -1025,12 +1025,19 @@ impl ExecutionState {
     /// hole, `deliver_reg`, and holds the vectors from then on
     /// (`VmState::alloc_vm_continuation`, #945). `stack_reserve_open` is the
     /// machine's, which the continuation carries (#907).
+    ///
+    /// The census counts a capture here, as `call/cc`'s, and not where the
+    /// object is made, which an `exit`'s target and an abort's landing
+    /// reach as well: its `capture_full` hook has counted `call/cc` alone
+    /// since it was added.
     pub(super) fn capture_full(
         &mut self,
         heap: &mut Heap,
         deliver_reg: u16,
         stack_reserve_open: bool,
     ) -> VmContinuation {
+        let (frames, registers) = self.stack.census_shape();
+        patina_core::census::capture_full(frames, registers);
         VmContinuation {
             dynamic_winds: Extent::capture(heap, &self.dynamic_winds),
             prompt_stack: Extent::capture(heap, &self.prompt_stack),

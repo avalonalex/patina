@@ -5,7 +5,7 @@
 //! every field that can hold one; roots the VM state and nothing else;
 //! collects; and checks every value survived (`patina_core::heap::sentinels`,
 //! which names the field of one that did not). The collector is driven
-//! directly, through `collect_for_tests`, as in `weak_continuation_tests.rs`.
+//! directly, through `collect_for_tests`, as in `continuation_object_tests.rs`.
 //!
 //! Beside them, the test that the provider reports its slots where they live,
 //! by a visitor that writes into each and puts it back (#682); the tests of

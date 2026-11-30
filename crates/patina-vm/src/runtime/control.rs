@@ -32,8 +32,9 @@
 //!   values before servicing a safe point. Hold a holder's guard
 //!   (`GcDeferGuard::holding`) for temporaries held across a call that can
 //!   run Scheme.
-//! - Continuation side tables are weak. Carry the heap continuation *handle*
-//!   in a rooted register across thunk execution, not just an `Rc` payload.
+//! - A continuation is a heap object (#945). Carry it in a rooted register
+//!   across thunk execution, and read its words again after the thunk,
+//!   rather than hold anything read out of them across the call.
 //!   Stub code is installed in `code_store` before its frame is made runnable.
 //!
 //! # Calls and normal results
@@ -44,7 +45,7 @@
 //! | [`call_any`] | `Some(v)`: immediate value; `None`: drive scheduled frames | Same as `call_value` |
 //! | [`tail_call_value`] | `Some(v)`: driver returns; `None`: continue dispatch | Reuses/pops caller; may change all dynamic components |
 //! | [`vm_raise_value`] | Schedules handler and resumable raise remainder | Pops a handler; pushes frame/registers; leaves winds/prompts alone |
-//! | [`capture_delimited`] | Detached snapshot; caller must root an allocated handle before yielding | Reads live state; the hole is cleared only in the copy, where its handle is allocated |
+//! | [`capture_delimited`] | The continuation's object; caller must root it before yielding | Reads live state; the hole is cleared only in the object's copy |
 //! | [`step_wind_jump`] | Schedules a wind step or installs target | May replace all five components; caller must signal transfer |
 //! | [`abort_to_prompt`] | No normal result: return its `VmError` | Builds/installs a landing or schedules travel, then parks transfer |
 //! | [`invoke_delimited`] | Identity or scheduled resumed region | Appends relocated frames/registers/prompts/handlers; re-enters winds |

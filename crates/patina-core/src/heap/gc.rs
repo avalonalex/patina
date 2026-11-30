@@ -642,8 +642,8 @@ fn collected_inside_a_no_gc_scope(depth: u32) -> ! {
 
 /// RAII scope over a window that must not reach a GC poll: a stretch of code
 /// whose soundness a comment argues from where the safe points are, such as
-/// a value held only in a Rust local until the next write, or a weak
-/// entry and its handle not yet both reachable (#624, design §7). Every poll
+/// a value held only in a Rust local until the next write, as a capture's
+/// extents are until its object holds them (#624, design §7). Every poll
 /// site asserts that no scope is open
 /// ([`AssertNoGcCount::assert_none_open`]), a poll inside one of the VM's
 /// instructions as well as a loop's iteration (#864), so a poll added inside

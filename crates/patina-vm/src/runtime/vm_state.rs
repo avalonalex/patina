@@ -58,8 +58,8 @@ use std::sync::Arc;
 /// running code's, the global environment, and the step tracer's
 /// snapshots; and, by the walk of the frames that `trace_roots` runs after
 /// it, the register stack, frames and registers (#906, #908,
-/// `gc_roots::trace_frames`). The continuation stores are weak, traced
-/// by `trace_weak_ids` for the ids marking reached. The code store is not
+/// `gc_roots::trace_frames`). A continuation is a heap object, which the
+/// collector traces like any other (#945). The code store is not
 /// traced: a unit's code lives while one of its descriptors is marked, and
 /// each descriptor traces its constants and its unit's link table (#943).
 /// Pinned by the sentinel test `every_vm_state_root_is_traced`.
@@ -1504,8 +1504,6 @@ impl VmState {
         set_payload_base(&mut payload, base);
         let copy = std::cell::Cell::from_mut(&mut payload[at..]).as_slice_of_cells();
         gc_roots::retire_snapshot(copy, base, Some(head.deliver_reg), &self.heap.borrow());
-        let (frames, registers) = copy_census_shape(copy, base);
-        patina_core::census::capture_full(frames, registers);
         debug_assert_eq!(payload.len(), payload.capacity(), "made at its size");
         self.heap.borrow_mut().alloc_vm_continuation(payload)
     }
@@ -3348,13 +3346,14 @@ fn dispatch_one_instruction(
             // while the thunk runs, its extent is not entered, so a jump out
             // of the thunk does not run the matching after-thunk (Track L §6,
             // the row where a declining `guard` re-enters and `after` still
-            // appears once).
+            // appears once). The head is read once, for this and for
+            // `abort_landing` below: pushing the record leaves the target's
+            // words as they were.
+            let head = state.full_continuation(target);
             if let Some(index) = entering.as_fixnum() {
-                let cc = state
-                    .full_continuation(target)
-                    .ok_or_else(|| VmError::TypeError {
-                        message: "continuation jump: not a full continuation".into(),
-                    })?;
+                let cc = head.as_ref().ok_or_else(|| VmError::TypeError {
+                    message: "continuation jump: not a full continuation".into(),
+                })?;
                 let record = (cc.dynamic_winds.get(&state.heap.borrow(), index as usize))
                     .ok_or_else(|| VmError::Runtime {
                         // Unreachable: `index` was in range when the step
@@ -3375,9 +3374,7 @@ fn dispatch_one_instruction(
             // exactly the depth a callback's return leaves: parked as a plain
             // escape, `force` read it as its thunk returning (#342). Read
             // before the step, which can replace the machine.
-            let abort_landing = state
-                .full_continuation(target)
-                .is_some_and(|cc| cc.abort_landing);
+            let abort_landing = head.is_some_and(|cc| cc.abort_landing);
             step_wind_jump(state, target, value, WindStub::Reuse, window)?;
             // The step left no window behind it (#714).
             state.execution.debug_assert_windows_tile();

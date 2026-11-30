@@ -81,8 +81,8 @@
 //! record captured inside the prompt still carries the whole handler stack
 //! of its own `dynamic-wind` call, outer handlers included, and an escape out
 //! of a resumed region runs its `after` thunk under them, where a normal exit
-//! runs it under the invoke site's: the same on both backends, and left to
-//! 4e.5 (#945), which no row here pins. Gauche 0.9.15, run through a shim spelling the prompt API with
+//! runs it under the invoke site's: the same on both backends, and the
+//! owner's question on #945, which no row here pins. Gauche 0.9.15, run through a shim spelling the prompt API with
 //! `(gauche partcont)`'s `reset` and `shift`, answers `outer` on three
 //! spellings — its partial continuations carry the whole handler stack, as
 //! Guile's did before 2.2 — and `((out in out in) (in out in out))` on
