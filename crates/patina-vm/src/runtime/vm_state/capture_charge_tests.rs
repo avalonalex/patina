@@ -83,9 +83,7 @@ fn a_full_capture_charges_its_slot_its_snapshot_its_words_and_its_runs() {
     let words = push(&mut state, &deep, 100) + push(&mut state, &top, 1);
     let runs = 2;
     let bytes = charged(&mut state, |state| {
-        let snapshot = state
-            .execution
-            .capture_full(2, Rc::from(Vec::new()), false);
+        let snapshot = state.execution.capture_full(2, Rc::from(Vec::new()), false);
         state.alloc_vm_continuation(snapshot)
     });
     assert_eq!(
@@ -115,9 +113,7 @@ fn a_full_capture_under_extents_charges_each_record_it_copies() {
     state.execution.push_handler(TaggedValue::FALSE);
     let reentry: Rc<[u64]> = Rc::from(vec![7, 8, 9]);
     let bytes = charged(&mut state, |state| {
-        let snapshot = state
-            .execution
-            .capture_full(2, Rc::clone(&reentry), false);
+        let snapshot = state.execution.capture_full(2, Rc::clone(&reentry), false);
         state.alloc_vm_continuation(snapshot)
     });
     assert_eq!(
@@ -175,9 +171,7 @@ fn two_captures_of_one_stack_charge_the_same() {
     let deep = loaded(&mut state, 3);
     push(&mut state, &deep, 64);
     let capture = |state: &mut VmState| {
-        let snapshot = state
-            .execution
-            .capture_full(2, Rc::from(Vec::new()), false);
+        let snapshot = state.execution.capture_full(2, Rc::from(Vec::new()), false);
         state.alloc_vm_continuation(snapshot)
     };
     let first = charged(&mut state, capture);

@@ -450,6 +450,17 @@ def pct(r):
     return f'{100 * (r[0] - 1):+.2f}% [{100 * (r[1] - 1):+.2f}, {100 * (r[2] - 1):+.2f}]' if r else '-'
 
 
+def user_time(entry, side):
+    """A side's user time per op, or '-' where there is none or where
+    time(1)'s 10 ms step, spread over the probe's ops, is more than a
+    tenth of it."""
+    ns = entry.get(f'{side}_ns_per_op')
+    step = 1e7 / entry['ops']
+    if ns is None or abs(ns) < 10 * step:
+        return f'user - ns/op (step {step:,.0f})'
+    return f'user {ns:,.0f} ns/op'
+
+
 def oracles(entry):
     """The oracles' ns per op, as targets.json records them."""
     if not entry:
@@ -467,10 +478,10 @@ def print_table(summary, geomean, geomean_verdict, retention, order):
         if 'base' in order and 'branch' in order:
             line += f' {pct(e.get("instructions_ratio"))} {v.get("instructions", "")}'
             line += f' | cycles {pct(e.get("cycles_ratio"))} (toy {e.get("toy")})'
-            line += f' | {e.get("branch_ns_per_op") or 0:,.0f} ns/op, oracles {oracles(e.get("oracle"))}'
+            line += f' | {user_time(e, "branch")}, oracles {oracles(e.get("oracle"))}'
             line += f' | twin {pct(e.get("twin_instructions_ratio"))}'
         else:
-            line += f', {cyc or 0:>11,.0f} cycles/op'
+            line += f', {cyc or 0:>11,.0f} cycles/op | {user_time(e, measured)}, oracles {oracles(e.get("oracle"))}'
         b = e.get(f'{measured}_bytes_per_op')
         fps = e.get(f'{measured}_footprints') or [0]
         line += (f' | bytes/op {b:,.2f} {v.get("bytes", "")}' if b is not None else ' | bytes/op -')
@@ -529,8 +540,12 @@ def targets_mode(args, directory, env):
         probes, kept = basis_figures(summary, retention, side, table['resolution']['bytes_per_op'])
         revision = base_sha or subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True,
                                               text=True, check=True).stdout.strip()
-        record = {'revision': revision, 'date': dt.datetime.now(dt.timezone.utc).date().isoformat(),
+        record = {'revision': revision, 'date': dt.date.today().isoformat(),
                   'cpu': cpu, 'sdk': sdk_name(), 'rounds': args.rounds, 'binary_sha256': binaries[side]}
+        for name, figures in probes.items():
+            if figures['footprint_min'] and figures['footprint_max'] > table['limits']['footprint'] * figures['footprint_min']:
+                print(f'WARNING {name}: the basis\'s own footprints span {figures["footprint_min"]} to '
+                      f'{figures["footprint_max"]}, past the footprint limit; an unchanged build can fail it')
         write_basis(TARGETS, table, probes, kept, record)
         print(f'Wrote the basis at {revision[:12]} into {TARGETS.relative_to(ROOT)}')
         report['failed'] = {}

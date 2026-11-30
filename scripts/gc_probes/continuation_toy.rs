@@ -51,7 +51,7 @@
 //! - at depth A is T within the model's noise, because today's capture
 //!   already is design A's copy and pass (#906, #908): `samedepth1000`
 //!   2,957 and 2,935 ns (A/T 0.98–0.99), `ctakdeep` 0.99–1.01,
-//!   `escape1000` 0.95–1.03, `pingpong1000` 0.99–1.03, a capture under a
+//!   `escape1000` 0.95–0.98, `pingpong1000` 0.99–1.03, a capture under a
 //!   wind and a handler 1.00–1.02;
 //! - shallow captures, whose frames alternate procedures so that each
 //!   starts a run of today's side vector, lose today's fixed part and the
@@ -727,6 +727,8 @@ fn alternate<M: Machine + ?Sized>(m: &mut M, frames: usize) {
 /// `alt` of alternating ones, capture, call `dive` frames deeper, and leave
 /// by the continuation. The twin returns through them.
 fn escape<M: Machine + ?Sized>(m: &mut M, d: usize, alt: usize, dive: usize, n: usize, capture: bool) -> u64 {
+    // escape1000's dive is one procedure; ctak's and fibc's alternate.
+    let alternating = alt > 0;
     descend(m, d);
     alternate(m, alt);
     let mut acc = 0;
@@ -734,7 +736,7 @@ fn escape<M: Machine + ?Sized>(m: &mut M, d: usize, alt: usize, dive: usize, n: 
         let h = if capture { Some(m.capture(DST)) } else { None };
         m.push(LAMBDA, DST);
         for i in 0..dive {
-            m.push(2 + i % 3, DST);
+            m.push(if alternating { 2 + i % 3 } else { 2 }, DST);
         }
         match h {
             Some(h) => {

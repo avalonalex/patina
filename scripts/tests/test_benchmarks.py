@@ -327,15 +327,17 @@ ops = {{p['name']: p['ops'] for p in table['probes']}}[name]
 factor = float(os.environ['FAKE_FACTOR']) if '/roots/b/' in command[0] else 1.0
 instructions = 10**9 + (int(1000 * ops * factor) if which == 'probe' else 0)
 cycles = instructions // 2
+# 10 us of user time a capture.
+user = 1.2 + (ops * 1e-5 if which == 'probe' else 0)
 if flag == '-l':
-    sys.stderr.write(f'        1.50 real         1.20 user         0.10 sys\\n'
+    sys.stderr.write(f'        1.50 real         {{user:.2f}} user         0.10 sys\\n'
                      f'            23412736  maximum resident set size\\n'
                      f'         {{instructions}}  instructions retired\\n'
                      f'          {{cycles}}  cycles elapsed\\n'
                      f'            20513176  peak memory footprint\\n')
 else:
     sys.stderr.write(f'{{instructions}},,instructions:u,100,100.00,,\\n{{cycles}},,cycles:u,100,100.00,,\\n'
-                     '\\tUser time (seconds): 1.20\\n\\tElapsed (wall clock) time (h:mm:ss or m:ss): 0:01.50\\n'
+                     f'\\tUser time (seconds): {{user:.2f}}\\n\\tElapsed (wall clock) time (h:mm:ss or m:ss): 0:01.50\\n'
                      '\\tMaximum resident set size (kbytes): 22864\\n')
 sys.exit(status)
 ''')
@@ -386,6 +388,11 @@ else:
         row = {m['probe']: m for m in report['measurements']}['samedepth1000']
         self.assertEqual(row['branch_instructions_per_op'], 1000)
         self.assertEqual(row['instructions_ratio'], [1.0, 1.0, 1.0])
+        self.assertAlmostEqual(row['branch_ns_per_op'], 10000)
+        self.assertEqual(row['oracle'], {p['name']: p for p in json.loads(
+            (self.root / 'crates/patina-tests/bench_programs/gc/targets.json').read_text())['probes']}
+            ['samedepth1000']['oracle'])
+        self.assertIn('user 10,000 ns/op, oracles chez', result.stdout)
         self.assertEqual(row['branch_bytes_per_op'], 100)
         # Linux's time(1) gives no peak footprint.
         self.assertEqual(row['verdicts'], {'instructions': 'pass', 'bytes': 'pass',
@@ -428,6 +435,17 @@ else:
         self.assertIn('a basis is taken over at least 2 rounds', result.stderr)
         table = json.loads((self.root / 'crates/patina-tests/bench_programs/gc/targets.json').read_text())
         self.assertIsNone(table['basis'])
+
+    def test_targets_update_basis_refuses_another_machine(self):
+        env = self.targets_setup(basis=False)
+        targets = self.root / 'crates/patina-tests/bench_programs/gc/targets.json'
+        table = json.loads(targets.read_text())
+        table['machine'] = 'other CPU'
+        targets.write_text(json.dumps(table, indent=1) + '\n')
+        result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '2', '--update-basis', env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('on other CPU', result.stderr)
+        self.assertIsNone(json.loads(targets.read_text())['basis'])
 
     def test_targets_update_basis_stores_the_checkout_s_figures(self):
         env = self.targets_setup(basis=False)
@@ -960,6 +978,17 @@ class CaptureTargets(unittest.TestCase):
             self.rows([(100, 103, 100)] * 10), gates={'ratios': 'no basis', 'basis': 'no basis'})
         self.assertEqual((probe['verdicts']['instructions'], verdict, retention['verdict'], failures),
                          ('no basis', 'no basis', 'no basis', {}))
+
+    def test_the_reported_columns(self):
+        self.assertEqual(self.t.oracles({'chez': -4, 'chibi': None, 'gauche': 1200, 'measured': 'd'}),
+                         'chez -4, chibi -, gauche 1,200')
+        self.assertEqual(self.t.oracles(None), '-')
+        # 10 ms over 20,000 ops is a 500 ns step: 6,000 ns is shown, 4,000 is not.
+        self.assertEqual(self.t.user_time({'ops': 20000, 'branch_ns_per_op': 6000}, 'branch'), 'user 6,000 ns/op')
+        self.assertEqual(self.t.user_time({'ops': 20000, 'branch_ns_per_op': 4000}, 'branch'),
+                         'user - ns/op (step 500)')
+        self.assertEqual(self.t.user_time({'ops': 20000, 'branch_ns_per_op': None}, 'branch'),
+                         'user - ns/op (step 500)')
 
     def test_a_basis_needs_identical_bytes_at_the_resolution(self):
         rows = self.rows([(100, 100, 100)] * 3)
