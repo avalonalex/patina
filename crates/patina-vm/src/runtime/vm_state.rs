@@ -2745,11 +2745,9 @@ fn dispatch_one_instruction(
                 self_tail_call(state, base, code, func_val, &buf[..args.len()])?;
                 break 'tail;
             }
-            let callee = {
-                let heap = state.heap.borrow();
-                heap.get_vm_closure_code(func_val)
-                    .and_then(|w| CodeRef::of_closure_word(&heap, w, cur.desc, cur.body))
-            };
+            let callee = word.and_then(|w| {
+                CodeRef::of_closure_word(&state.heap.borrow(), w, cur.desc, cur.body)
+            });
             if let Some(callee) = callee {
                 const INLINE_ARGS: usize = 16;
                 if args.len() <= INLINE_ARGS {
