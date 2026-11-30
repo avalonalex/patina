@@ -28,7 +28,8 @@ rounds, and a base that is the basis):
 - retention: the live bytes per kept capture of the retention probe,
   probe less twin after two `(gc)`s in runs of their own, the median never
   above the basis by more than its resolution (1 B);
-- footprint: no run's peak past twice the basis's lowest run.
+- footprint: no run's peak past twice the basis's highest run (the owner's
+  ruling on #941, 2026-11-29: ctakdeep's basis runs span 2.19x).
 
 Reported only: cycles per op with the toy's expectation
 (scripts/gc_probes/continuation_toy.rs), and user time per op beside the
@@ -365,10 +366,10 @@ def judge(summary, geomean, retention, table, gates):
         footprints = entry.get('branch_footprints', [])
         if gates['basis'] is not True:
             verdicts['footprint'] = gates['basis']
-        elif not footprints or not stored.get('footprint_min'):
+        elif not footprints or not stored.get('footprint_max'):
             verdicts['footprint'] = 'no figure'
         else:
-            verdicts['footprint'] = ('FAIL' if max(footprints) > limits['footprint'] * stored['footprint_min']
+            verdicts['footprint'] = ('FAIL' if max(footprints) > limits['footprint'] * stored['footprint_max']
                                      else 'pass')
         entry['verdicts'] = verdicts
         for gate, verdict in verdicts.items():
@@ -542,10 +543,6 @@ def targets_mode(args, directory, env):
                                               text=True, check=True).stdout.strip()
         record = {'revision': revision, 'date': dt.date.today().isoformat(),
                   'cpu': cpu, 'sdk': sdk_name(), 'rounds': args.rounds, 'binary_sha256': binaries[side]}
-        for name, figures in probes.items():
-            if figures['footprint_min'] and figures['footprint_max'] > table['limits']['footprint'] * figures['footprint_min']:
-                print(f'WARNING {name}: the basis\'s own footprints span {figures["footprint_min"]} to '
-                      f'{figures["footprint_max"]}, past the footprint limit; an unchanged build can fail it')
         write_basis(TARGETS, table, probes, kept, record)
         print(f'Wrote the basis at {revision[:12]} into {TARGETS.relative_to(ROOT)}')
         report['failed'] = {}
