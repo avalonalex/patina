@@ -845,7 +845,8 @@ class CaptureTargets(unittest.TestCase):
         return {'rounds': 10, 'limits': {'instructions': 1.02, 'geomean': 1.01, 'footprint': 2.0},
                 'resolution': {'bytes_per_op': 0.1, 'live_bytes_per_kept': 1.0},
                 'machine': 'c', 'basis': {'revision': 'r', 'cpu': 'c'},
-                'probes': [{'name': 'p', 'ops': 10, 'basis': dict({'bytes_per_op': 100.0, 'footprint_min': 100},
+                'probes': [{'name': 'p', 'ops': 10, 'basis': dict({'bytes_per_op': 100.0, 'footprint_min': 50,
+                                                                   'footprint_max': 100},
                                                                    **basis)}],
                 'retention': {'probe': 'p', 'kept': 10, 'basis': {'live_bytes_per_kept': 50}}}
 
@@ -932,7 +933,7 @@ class CaptureTargets(unittest.TestCase):
         self.assertEqual(probe['verdicts']['bytes'], 'FAIL')
         self.assertIn('differ between runs', failures['p bytes'])
 
-    def test_footprint_fails_only_past_twice_the_basis_s_lowest_run(self):
+    def test_footprint_fails_only_past_twice_the_basis_s_highest_run(self):
         probe, _, _, _ = self.verdicts(self.rows([(100, 100, 100)] * 10, footprint=200))
         self.assertEqual(probe['verdicts']['footprint'], 'pass')
         probe, _, _, _ = self.verdicts(self.rows([(100, 100, 100)] * 10, footprint=201))
