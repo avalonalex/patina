@@ -1946,10 +1946,15 @@ impl<'h> GcVisitor<'h> {
                 self.visit(*code);
             }
             HeapObjectData::VmCode {
-                // The VM's `CodeObject` without its constants: instructions,
-                // maps and a link table, which holds no value this traces
-                // (the table is traced by `unit`, below). Shared through
-                // `Rc` (#942's spike, representation (i)).
+                // The descriptor's entry in the heap's code store, which
+                // holds its body weakly by this object's word (#942's
+                // spike, representation (ii)): a number, which holds no
+                // value.
+                slot: _,
+                // The body's address, in that entry: the VM's `CodeObject`
+                // without its constants — instructions, maps and a link
+                // table, which holds no value this traces (the table is
+                // traced by `unit`, below).
                 body: _,
                 constants,
                 unit,
@@ -2093,6 +2098,16 @@ impl Heap {
             .placeholders()
             .take_dead(|record| marks.pairs.get(record.heap_index() as usize));
         drop(dead_placeholders);
+        // The dead VM code descriptors' entries in the code store (#942's
+        // spike, representation (ii)), taken out by their owners' marks
+        // while the bits are complete and before the object arena's sweep
+        // frees, or any allocation reuses, an owner's slot: a descriptor's
+        // body address holds while its entry does. Their bodies wait on the
+        // store's pending list, which the VM drains after the collection,
+        // so that no body drops in the sweep.
+        self.handles
+            .code()
+            .take_dead(|object| marks.objects.get(object as usize));
         // What the account holds for the tree-walker closures, which a check
         // build compares with the live ones' and the dead ones' once the
         // object arena's sweep has measured those.
@@ -2120,6 +2135,10 @@ impl Heap {
         // `FinalRegistry`'s, which the drain takes out (#785, #818).
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         let mut dead_ports = Vec::new();
+        // And of the dead code descriptors, whose entries the pass above
+        // took out (#942's spike).
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        let mut dead_code = Vec::new();
         // The payloads of the slots freed, measured before their tombstones
         // drop them.
         let mut freed_payload = 0usize;
@@ -2176,6 +2195,10 @@ impl Heap {
                     if let HeapObjectData::Port(id) = old {
                         dead_ports.push(*id);
                     }
+                    #[cfg(any(debug_assertions, feature = "gc-check"))]
+                    if let HeapObjectData::VmCode { slot, .. } = old {
+                        dead_code.push(*slot);
+                    }
                 },
             ),
         };
@@ -2200,6 +2223,7 @@ impl Heap {
             let finalized = self.handles.ports().check_swept(&dead_ports);
             self.assert_finals_queued(&finalized);
             self.handles.placeholders().check_swept(self);
+            self.handles.code().check_swept(&dead_code);
         }
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         assert_eq!(

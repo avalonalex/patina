@@ -267,8 +267,6 @@ const SHARED_PAYLOADS: &[&str] = &[
     "Record.record_type",
     "RecordType.0",
     "Symbol.0",
-    // The VM's code body (#942's spike, representation (i)).
-    "VmCode.body",
 ];
 
 /// The payloads of `HeapObjectData` holding an `Rc`, a `RefCell`, a `Cell`

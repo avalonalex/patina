@@ -22,7 +22,9 @@ use super::control::{
 };
 use super::execution_state::{CurCode, ReturnFrame};
 use crate::error::{VmError, frame_refusal};
-use crate::types::code_object::{Arity, CodeObject, CodeRef, RegisterMapCensus, RegisterMaps};
+#[cfg(test)]
+use crate::types::code_object::Arity;
+use crate::types::code_object::{CodeObject, CodeRef, RegisterMapCensus};
 use crate::types::continuation::{
     DynamicWindRecord, ExceptionHandler, VmContinuation, VmDelimitedContinuation,
 };
@@ -43,7 +45,7 @@ use patina_runtime::{LibraryLoaderRegistry, LibraryRegistry};
 use rustc_hash::FxHashMap;
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -136,17 +138,18 @@ pub struct VmState {
     /// the arrival, which is inside the boundaries kept, and by `execute`.
     #[trace(skip, reason = "a count")]
     pub(super) reentry_kept: Option<usize>,
-    /// The loaded `CodeObject`s, each in the slot its `CodeObjectId` names:
-    /// what `trace_code_ids` resolves a unit's id through to its link table,
-    /// and the census reads. Since #942's spike a body's constants are its
-    /// descriptor's, which traces them, and the store traces nothing; in the
-    /// spike it never lets code go (eager release is stubbed), so a body
-    /// pointer read from a descriptor holds for the machine's life.
+    /// The loaded `CodeObject`s, each in the slot its `CodeObjectId` names,
+    /// weakly: what `trace_code_ids` resolves a unit's id through to its
+    /// link table, and the census reads. Since #942's spike (representation
+    /// (ii)) a body is owned by the heap's code store, under its descriptor,
+    /// which holds and traces its constants; the store lets the body go
+    /// after the collection that finds the descriptor dead, when
+    /// [`Self::after_collection`] drains it and frees its slot here.
     #[trace(
         skip,
-        reason = "bodies by id, whose constants their descriptors hold and trace (#942's spike)"
+        reason = "bodies by id, weakly: the heap's code store owns them, under descriptors that hold and trace their constants (#942's spike)"
     )]
-    code_store: Vec<Rc<CodeObject>>,
+    code_store: Vec<Weak<CodeObject>>,
     /// The collection this machine was last traced in, counted by
     /// `trace_roots`, which runs once, first, in each collection it is lent
     /// to: the epoch `LinkTable::trace_once` records, so that a unit's table,
@@ -155,13 +158,6 @@ pub struct VmState {
     /// collection holds mutably.
     #[trace(skip, reason = "a collection count")]
     trace_epoch: Cell<u64>,
-    /// What an empty slot of `code_store` holds: code with no instructions,
-    /// named by a label, which no loaded code's id is. A lookup then checks
-    /// only that the slot's code has the id asked for, which turns away an
-    /// empty slot as well as one holding later code — a branch fewer on every
-    /// closure call than an `Option` slot, and about 1% of a call-heavy loop.
-    #[trace(skip, reason = "code with no instructions and no constants")]
-    empty_code: Rc<CodeObject>,
     /// The ids the next code loaded is given, one for each empty slot: the
     /// slot with the generation after the code it last held. A slot that has
     /// used every generation is left out, and stays empty (#352).
@@ -509,18 +505,6 @@ impl VmState {
             reentry_kept: None,
             code_store: Vec::new(),
             trace_epoch: Cell::new(0),
-            empty_code: Rc::new(CodeObject {
-                id: CodeObjectId::label(),
-                name: None,
-                instructions: Vec::new(),
-                constants: Vec::new(),
-                num_regs: 0,
-                arity: Arity::Fixed(0),
-                source_map: Vec::new(),
-                register_roots: Some(RegisterMaps::all_live(0)),
-                links: LinkTable::empty(),
-                live_closures: Cell::new(0),
-            }),
             free_code_ids: Vec::new(),
             code_units: FxHashMap::default(),
             wind_jump_code: None,
@@ -807,7 +791,7 @@ impl VmState {
     pub(crate) fn loaded_code_objects(&self) -> usize {
         self.code_store
             .iter()
-            .filter(|code| !Rc::ptr_eq(code, &self.empty_code))
+            .filter(|code| code.strong_count() > 0)
             .count()
     }
     pub(crate) fn code_store_slots(&self) -> usize {
@@ -819,9 +803,10 @@ impl VmState {
     pub(crate) fn register_map_census(&self) -> RegisterMapCensus {
         let mut census = RegisterMapCensus::default();
         let mut tables = rustc_hash::FxHashSet::default();
-        let loaded = (self.code_store.iter()).filter(|code| !Rc::ptr_eq(code, &self.empty_code));
-        for maps in loaded.filter_map(|code| code.register_roots.as_ref()) {
-            maps.count(&mut census, &mut tables);
+        for code in self.code_store.iter().filter_map(Weak::upgrade) {
+            if let Some(maps) = code.register_roots.as_ref() {
+                maps.count(&mut census, &mut tables);
+            }
         }
         census
     }
@@ -900,7 +885,7 @@ impl VmState {
         code.id = id;
         let constants = std::mem::take(&mut code.constants).into_boxed_slice();
         let code = Rc::new(code);
-        self.code_store[id.index()] = Rc::clone(&code);
+        self.code_store[id.index()] = Rc::downgrade(&code);
         self.heap.borrow_mut().alloc_vm_code(code, constants, id.0)
     }
 
@@ -1024,7 +1009,7 @@ impl VmState {
             let id = code.id;
             assert_fits_a_frames_pc(&code);
             let code = Rc::new(code);
-            self.code_store[slot] = Rc::clone(&code);
+            self.code_store[slot] = Rc::downgrade(&code);
             let desc =
                 self.heap
                     .borrow_mut()
@@ -1064,7 +1049,7 @@ impl VmState {
         self.free_code_ids.pop().unwrap_or_else(|| {
             let slot = u32::try_from(self.code_store.len())
                 .expect("more than u32::MAX code objects loaded at once");
-            self.code_store.push(Rc::clone(&self.empty_code));
+            self.code_store.push(Weak::new());
             CodeObjectId::new(slot, 0)
         })
     }
@@ -1083,7 +1068,7 @@ impl VmState {
     }
 
     #[cfg(test)]
-    fn loaded_code(&self, id: CodeObjectId) -> Option<&Rc<CodeObject>> {
+    fn loaded_code(&self, id: CodeObjectId) -> Option<Rc<CodeObject>> {
         loaded(&self.code_store, id)
     }
 
@@ -1148,18 +1133,40 @@ impl VmState {
     /// holder that reports nothing, whose code would read a table whose
     /// entries the collection did not keep.
     fn release_dead_code(&mut self) {
-        // Stubbed in #942's spike (decision 4): no unit is let go, so none
-        // is asked whether its table was traced either; a unit nothing runs
-        // keeps its code and its table untraced.
+        // #942's spike, representation (ii): the code a collection found
+        // dead is the code whose descriptors it freed, and the heap's code
+        // store moved their bodies to its pending list rather than drop
+        // them in the sweep. They are taken out here, with no heap borrow
+        // held, their slots here freed for the next generation, a unit's
+        // entry in `code_units` dropped with its top code, and dropped last:
+        // a body's link table may hold the last reference to a namespace,
+        // whose drop gives back external bytes before the finish reads them.
+        // The eager release and its check that a kept unit's table was
+        // traced stay stubbed (decision 4).
+        let dead = self.heap.borrow().take_dead_vm_code();
+        for body in &dead {
+            let Some(code) = body.downcast_ref::<CodeObject>() else {
+                debug_assert!(false, "a code store body that is not the VM's");
+                continue;
+            };
+            let id = code.id;
+            if let Some(slot) = self.code_store.get_mut(id.index())
+                && slot.as_ptr() == std::ptr::from_ref(code)
+            {
+                // This machine's code, not another's on the same heap.
+                *slot = Weak::new();
+                self.free_code_ids.extend(id.next_generation());
+                self.code_units.remove(&id);
+            }
+        }
+        drop(dead);
         self.note_code_units();
     }
 
     /// Fetch a loaded `CodeObject` by id.
     #[cfg(test)]
     pub(super) fn code_object(&self, id: CodeObjectId) -> Result<Rc<CodeObject>, VmError> {
-        self.loaded_code(id)
-            .cloned()
-            .ok_or_else(|| missing_code_object(id))
+        self.loaded_code(id).ok_or_else(|| missing_code_object(id))
     }
 
     // ── Register helpers ───────────────────────────────────────────────────
@@ -1763,8 +1770,11 @@ pub(super) struct EvalCallee {
 /// The code loaded for `id`, if any — none once it has been let go, even when
 /// its slot holds other code by now.
 #[inline(always)]
-fn loaded(store: &[Rc<CodeObject>], id: CodeObjectId) -> Option<&Rc<CodeObject>> {
-    store.get(id.index()).filter(|code| code.id == id)
+fn loaded(store: &[Weak<CodeObject>], id: CodeObjectId) -> Option<Rc<CodeObject>> {
+    store
+        .get(id.index())
+        .and_then(Weak::upgrade)
+        .filter(|code| code.id == id)
 }
 
 /// The labels of a unit's code, each after every code it makes closures
@@ -4326,18 +4336,36 @@ mod tests {
     /// reused and after, and the code loaded into the slot answers its own
     /// id. Moved here from `tests/integration.rs`, which ran the stale id
     /// with `execute`, which takes a loaded unit now, not an id (#836).
+    ///
+    /// In #942's spike, representation (ii), the code is let go by the
+    /// collection that finds its descriptor dead, not as its form returns:
+    /// the heap's code store keeps the body through the sweep, and the
+    /// machine drops it, and frees its slot, after the collection.
     #[test]
-    #[ignore = "stubbed in #942's spike: eager release"]
     fn an_id_whose_code_has_gone_finds_nothing() {
+        use patina_core::heap::gc::collect_for_tests;
         let mut state = VmState::on_a_fresh_heap();
-        let gone = load_in_globals(&mut state, code(), Vec::new()).id();
-        state.release_unit_if_unused(gone);
+        let unit = load_in_globals(&mut state, code(), Vec::new());
+        let gone = unit.id();
+        let body = Rc::downgrade(&state.code_object(gone).expect("loaded"));
+        drop(unit);
+        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        assert!(
+            body.upgrade().is_some(),
+            "the sweep dropped {gone:?}'s body, which waits for the machine"
+        );
+        assert_eq!(state.heap.borrow().vm_code_store_counts(), (0, 1));
+        state.release_dead_code();
+        assert!(body.upgrade().is_none(), "{gone:?}'s body kept");
+        assert_eq!(state.heap.borrow().vm_code_store_counts(), (0, 0));
         assert!(
             state.code_object(gone).is_err(),
             "{gone:?} found, though its code was let go"
         );
+        assert!(state.code_units.is_empty(), "the unit's entry kept");
         let current = load_in_globals(&mut state, code(), Vec::new()).id();
         assert_eq!(current.index(), gone.index(), "the slot is reused");
+        assert_eq!(current, gone.next_generation().expect("a generation"));
         assert!(
             state.code_object(gone).is_err(),
             "{gone:?} found, though its code was let go and {current:?} took its slot"

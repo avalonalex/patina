@@ -206,20 +206,17 @@ pub struct CodeObject {
 
 impl TraceThroughRc for CodeObject {}
 
-/// The body a VM code descriptor holds (#942's spike, representation (i)).
-impl patina_core::CodeBody for CodeObject {}
-
 /// A loaded code object as the machine names it since #942's spike: its
 /// heap descriptor (`HeapObjectData::VmCode`), the word a frame's header and
 /// a closure hold, and its body, read out of the descriptor.
 ///
-/// **The body pointer.** The descriptor's `Rc<dyn CodeBody>` holds the body
-/// while the descriptor lives, and in the spike the machine's code store
-/// holds every body it loaded for its life too (eager release is stubbed),
-/// so a `CodeRef` made from a descriptor this machine loaded never dangles
-/// while the machine lives. A landing needs the first argument alone: a
-/// `CodeRef` is a value of the instruction that read it, and every
-/// descriptor it names is rooted (a frame word, a closure, `running`).
+/// **The body pointer.** The heap's code store holds the body in the
+/// descriptor's entry while the descriptor lives, and until the VM drains it
+/// after the collection that found the descriptor dead (#942's spike,
+/// representation (ii)). So a `CodeRef` is valid while its descriptor is
+/// rooted: it is a value of the instruction that read it, and every
+/// descriptor it names is rooted where a collection can run (a frame word,
+/// a closure, `running`).
 #[derive(Clone, Copy, Debug)]
 pub struct CodeRef {
     /// The descriptor.
@@ -253,8 +250,9 @@ impl CodeRef {
     }
 }
 
-/// The body a descriptor's data pointer `data` names, checked in a debug
-/// build to be a `CodeObject`: the VM is the one maker of descriptors.
+/// The body at `data`, the address the descriptor `desc` holds, checked in
+/// a debug build against the heap's code store: the entry `desc` names is
+/// its own and holds the body at that address.
 #[inline(always)]
 pub(crate) fn body_pointer(
     heap: &patina_core::Heap,
@@ -262,14 +260,13 @@ pub(crate) fn body_pointer(
     data: *const (),
 ) -> std::ptr::NonNull<CodeObject> {
     if cfg!(debug_assertions) {
-        let body = heap.vm_code_body(desc).expect("a descriptor");
-        let any: &dyn std::any::Any = &**body;
         assert!(
-            any.downcast_ref::<CodeObject>().is_some(),
-            "a code descriptor whose body is not the VM's"
+            heap.vm_code_is_stored(desc),
+            "a code descriptor whose body the code store does not hold"
         );
     }
-    // SAFETY: an `Rc`'s data pointer is never null.
+    // SAFETY: the address of an `Rc`'s value, which is never null; the VM
+    // made every body a `CodeObject` (`VmState::load`, `load_unit`).
     unsafe { std::ptr::NonNull::new_unchecked(data.cast::<CodeObject>().cast_mut()) }
 }
 

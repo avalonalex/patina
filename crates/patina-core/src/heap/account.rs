@@ -346,9 +346,10 @@ impl HeapObjectData {
             } => fields.borrow().capacity() * VALUE_BYTES,
             HeapObjectData::Values(values) => values.capacity() * VALUE_BYTES,
             HeapObjectData::VmClosure { code: _, free_vars } => free_vars.capacity() * VALUE_BYTES,
-            // The constants are the descriptor's own; the body is a shared
-            // `Rc` (#942's spike).
+            // The constants are the descriptor's own; the body is the code
+            // store's, and the VM's to account for (#942's spike).
             HeapObjectData::VmCode {
+                slot: _,
                 body: _,
                 constants,
                 unit: _,

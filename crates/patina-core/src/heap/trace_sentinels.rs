@@ -939,9 +939,11 @@ fn vm_closure_free_variables() {
     );
 }
 
-/// A VM code descriptor, every field (#942's spike): its constants are
-/// visited, a nested descriptor among them, and its unit is queued for
-/// `RootProvider::trace_code_ids`. Its body holds no value.
+/// A VM code descriptor, every field (#942's spike, representation (ii)):
+/// its constants are visited, a nested descriptor among them, and its unit
+/// is queued for `RootProvider::trace_code_ids`. Its slot and body address
+/// hold no value. Made by `alloc_vm_code`, which alone can give it a code
+/// store entry; every traced field is an argument.
 #[test]
 fn vm_code_constants_and_unit() {
     let shared = new_shared_heap();
@@ -949,11 +951,11 @@ fn vm_code_constants_and_unit() {
     let mut s = Sentinels::new(&mut heap);
     let constant = s.vector(&mut heap, "HeapObjectData::VmCode.constants");
     let nested = vm_code(&mut heap, 8, Vec::new());
-    let code = heap.alloc_object(HeapObjectData::VmCode {
-        body: Rc::new(TestBody),
-        constants: vec![constant, nested].into_boxed_slice(),
-        unit: 7,
-    });
+    let code = heap.alloc_vm_code(
+        Rc::new(TestBody),
+        vec![constant, nested].into_boxed_slice(),
+        7,
+    );
     let recording = Recording {
         roots: vec![code],
         ..Recording::default()
@@ -961,8 +963,8 @@ fn vm_code_constants_and_unit() {
     MarkSweepCollector::new().collect(&mut heap, &[&recording]);
     s.assert_survived(&heap);
     assert!(
-        heap.vm_code_parts(nested).is_some(),
-        "HeapObjectData::VmCode.constants: the nested descriptor survives"
+        heap.vm_code_parts(nested).is_some() && heap.vm_code_is_stored(nested),
+        "HeapObjectData::VmCode.constants: the nested descriptor survives, with its body"
     );
     assert_eq!(
         *recording.code_ids.borrow(),
@@ -971,11 +973,62 @@ fn vm_code_constants_and_unit() {
     );
 }
 
+/// A descriptor's body is dropped only after the descriptor dies, and not
+/// in the sweep that frees it: the store's pass moves it to the pending
+/// list, and the drain's caller drops it (#942's spike, representation
+/// (ii)). Meanwhile its entry is free, and taken by the next descriptor.
+#[test]
+fn a_code_body_drops_after_its_descriptor_and_outside_the_sweep() {
+    let shared = new_shared_heap();
+    let mut heap = shared.borrow_mut();
+    let dropped = Rc::new(std::cell::Cell::new(false));
+    let code = heap.alloc_vm_code(
+        Rc::new(DropFlag(Rc::clone(&dropped))),
+        Vec::new().into_boxed_slice(),
+        3,
+    );
+    let rooted = Recording {
+        roots: vec![code],
+        ..Recording::default()
+    };
+    MarkSweepCollector::new().collect(&mut heap, &[&rooted]);
+    assert!(
+        heap.vm_code_is_stored(code),
+        "a live descriptor keeps its entry"
+    );
+    assert_eq!(heap.vm_code_store_counts(), (1, 0));
+    assert!(heap.take_dead_vm_code().is_empty());
+    assert!(!dropped.get(), "a live descriptor's body");
+
+    MarkSweepCollector::new().collect(&mut heap, &[]);
+    assert!(
+        !dropped.get(),
+        "the sweep that freed the descriptor dropped its body"
+    );
+    assert_eq!(
+        heap.vm_code_store_counts(),
+        (0, 1),
+        "the body waits for a drain"
+    );
+    let dead = heap.take_dead_vm_code();
+    drop(heap);
+    assert_eq!(dead.len(), 1);
+    drop(dead);
+    assert!(dropped.get(), "the drain's caller drops the body");
+}
+
 /// A body for a test's descriptor: the VM's `CodeObject` stands here.
 #[derive(Debug)]
 struct TestBody;
 
-impl crate::heap::CodeBody for TestBody {}
+/// A body that records its drop.
+struct DropFlag(Rc<std::cell::Cell<bool>>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
+}
 
 /// A VM code descriptor of unit `unit` over `constants`.
 fn vm_code(heap: &mut Heap, unit: u64, constants: Vec<TaggedValue>) -> TaggedValue {

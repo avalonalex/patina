@@ -394,7 +394,7 @@ impl RootProvider for VmState {
             // one kind of keeper keeps, before their table is marked traced
             // this epoch, so that `release_dead_code`'s check sees those
             // units' tables untraced (#836).
-            if switches::skip_code_id(code) {
+            if switches::skip_code_id(&code) {
                 continue;
             }
             if code.links.trace_once(epoch) {
