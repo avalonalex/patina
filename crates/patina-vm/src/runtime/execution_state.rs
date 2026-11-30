@@ -216,7 +216,9 @@ impl CurCode {
     /// The cache of the code `desc` names, read from the heap.
     #[inline(always)]
     pub(super) fn read(heap: &patina_core::Heap, desc: TaggedValue) -> CurCode {
-        let parts = heap.vm_code_parts(desc).expect("a frame's code word is a descriptor");
+        let parts = heap
+            .vm_code_parts(desc)
+            .expect("a frame's code word is a descriptor");
         CurCode {
             desc,
             body: crate::types::code_object::body_pointer(heap, desc, parts.body).as_ptr(),
@@ -759,7 +761,11 @@ impl ExecutionState {
     /// (`FrameStack::dispatch`); a switch reads the descriptor under one
     /// heap borrow, out of line (#942's spike).
     #[inline(always)]
-    pub(super) fn dispatch_frame(&mut self, cur: &mut CurCode, heap: &SharedHeap) -> (usize, usize) {
+    pub(super) fn dispatch_frame(
+        &mut self,
+        cur: &mut CurCode,
+        heap: &SharedHeap,
+    ) -> (usize, usize) {
         let (pc, switched) = self.stack.dispatch(cur.desc);
         if switched {
             self.switch_code(cur, heap);

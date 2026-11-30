@@ -222,7 +222,7 @@ fn every_vm_state_root_is_traced() {
     .map(|name| s.object(h, name))
     .collect();
     let resume: Vec<TaggedValue> = (0..resume_step::VARIANTS)
-        .map(|i| s.object(h, &format!("VmState.resume_codes[{i}]")))
+        .map(|i| s.object(h, format!("VmState.resume_codes[{i}]")))
         .collect();
     let code = code_holding(vec![constant]);
     let desc = describe(h, Rc::clone(&code));
@@ -1139,8 +1139,7 @@ fn zeal_with_callee() -> (VmState, TaggedValue) {
 /// reports the frame's unit.
 fn doomed_frame_closure(state: &VmState) -> (TaggedValue, TaggedValue) {
     let doomed = (state.heap.borrow_mut()).alloc_vector(vec![TaggedValue::fixnum(7)]);
-    let closure =
-        (state.heap.borrow_mut()).alloc_vm_closure(TaggedValue::FALSE, vec![doomed]);
+    let closure = (state.heap.borrow_mut()).alloc_vm_closure(TaggedValue::FALSE, vec![doomed]);
     (closure, doomed)
 }
 
@@ -1298,10 +1297,9 @@ fn a_nested_loop_puts_back_the_running_code_when_it_fails() {
     let (_, b) = load_linked(&mut state, super::tests::code(), &["x"], x, y);
     state.execution.set_running(b);
     // `.id()` at the binding, as in the test above.
-    let c =
-        super::tests::load_in_globals(&mut state, tail_calling(TaggedValue::NULL), Vec::new())
-            .into_parts()
-            .0;
+    let c = super::tests::load_in_globals(&mut state, tail_calling(TaggedValue::NULL), Vec::new())
+        .into_parts()
+        .0;
     let c = state.code_ref(c).expect("loaded");
     state
         .execution

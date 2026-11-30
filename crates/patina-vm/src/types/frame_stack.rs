@@ -487,7 +487,10 @@ pub struct FrameStack<B = Vec<Cell<TaggedValue>>> {
     /// The top frame's code word, its descriptor, or [`NO_CODE`] with no
     /// frame: what the dispatch loop compares its cached descriptor with
     /// (#942's spike).
-    #[trace(skip, reason = "a copy of the top frame's code word, which `words` holds")]
+    #[trace(
+        skip,
+        reason = "a copy of the top frame's code word, which `words` holds"
+    )]
     top_code: TaggedValue,
 }
 
@@ -1211,24 +1214,26 @@ mod tests {
     /// pc 7 and the bottom one at pc 4.
     fn three() -> FrameStack {
         let mut stack = <FrameStack>::default();
-        stack
-            .push(code(1), TaggedValue::FALSE, 0, 2, FILL)
-            .unwrap();
+        stack.push(code(1), TaggedValue::FALSE, 0, 2, FILL).unwrap();
         stack.set_pc(4);
-        stack
-            .push(code(2), TaggedValue::TRUE, 1, 0, FILL)
-            .unwrap();
+        stack.push(code(2), TaggedValue::TRUE, 1, 0, FILL).unwrap();
         stack.set_pc(7);
-        stack
-            .push(code(3), TaggedValue::FALSE, 9, 3, FILL)
-            .unwrap();
+        stack.push(code(3), TaggedValue::FALSE, 9, 3, FILL).unwrap();
         stack
     }
 
     fn shape<B: Buffer>(stack: &FrameStack<B>) -> Vec<(u64, usize, usize, u16, Reg)> {
         stack
             .frames()
-            .map(|f| (f.code.as_fixnum().unwrap() as u64, f.pc, f.register_base, f.num_regs, f.return_reg))
+            .map(|f| {
+                (
+                    f.code.as_fixnum().unwrap() as u64,
+                    f.pc,
+                    f.register_base,
+                    f.num_regs,
+                    f.return_reg,
+                )
+            })
             .collect()
     }
 
@@ -1373,8 +1378,7 @@ mod tests {
         let captured = stack.above(7 * 8);
         // Onto a stack whose top frame is another size.
         let mut live = <FrameStack>::default();
-        live.push(code(7), TaggedValue::FALSE, 0, 6, FILL)
-            .unwrap();
+        live.push(code(7), TaggedValue::FALSE, 0, 6, FILL).unwrap();
         live.set_pc(3);
         let at = live.bytes();
         live.append(&captured).unwrap();
@@ -1445,7 +1449,13 @@ mod tests {
             "the test's frame leaves room for a header"
         );
         let last = code(3);
-        let base = stack.push(last, TaggedValue::FALSE, 0, (left - HEADER_WORDS) as u16, FILL);
+        let base = stack.push(
+            last,
+            TaggedValue::FALSE,
+            0,
+            (left - HEADER_WORDS) as u16,
+            FILL,
+        );
         assert_eq!(base, Ok(held + HEADER_WORDS));
         assert_eq!(stack.bytes(), stack.capacity_bytes());
         assert_eq!(
@@ -1456,11 +1466,7 @@ mod tests {
         // A pop gives the room back.
         stack.pop();
         assert_eq!(stack.pc(), 7);
-        assert!(
-            stack
-                .push(code(4), TaggedValue::FALSE, 0, 0, FILL)
-                .is_ok()
-        );
+        assert!(stack.push(code(4), TaggedValue::FALSE, 0, 0, FILL).is_ok());
     }
 
     /// A tail call whose window must grow past the reservation is refused
@@ -1486,7 +1492,9 @@ mod tests {
 
         // One whose window ends at the reservation's end grows into it.
         let fits = (room - HEADER_WORDS) as u16;
-        stack.replace_top(code(3), fits, TaggedValue::FALSE, FILL).unwrap();
+        stack
+            .replace_top(code(3), fits, TaggedValue::FALSE, FILL)
+            .unwrap();
         assert_eq!(stack.bytes(), stack.capacity_bytes());
         assert_eq!(ids(&stack), [3]);
         stack.assert_frames_tile();

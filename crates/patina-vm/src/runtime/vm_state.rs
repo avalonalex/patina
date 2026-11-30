@@ -1007,7 +1007,10 @@ impl VmState {
                     let child = child.unwrap_or(TaggedValue::FALSE);
                     // The child's descriptor as one of the maker's
                     // constants, once however many closures it makes of it.
-                    let k = match constants.iter().position(|&c| c == child && child.is_object()) {
+                    let k = match constants
+                        .iter()
+                        .position(|&c| c == child && child.is_object())
+                    {
                         Some(k) => k,
                         None => {
                             constants.push(child);
@@ -4377,11 +4380,7 @@ mod tests {
         assert_eq!(a_window_is_open(&state), GC_CHECK, "open while held");
         let EvalCallee { closure, window } = callee;
         assert!(
-            state
-                .heap
-                .borrow()
-                .get_vm_closure_code(closure)
-                .is_some(),
+            state.heap.borrow().get_vm_closure_code(closure).is_some(),
             "a closure of the unit"
         );
         assert_eq!(a_window_is_open(&state), GC_CHECK, "open in its parts");

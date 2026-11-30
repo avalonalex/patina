@@ -267,7 +267,6 @@ pub struct VmCodeParts {
     pub unit: u64,
 }
 
-
 /// State of a promise for lazy evaluation
 ///
 /// Uses TaggedValue for efficient storage without Value conversion overhead.
@@ -2500,7 +2499,11 @@ impl Heap {
 
     /// Allocate a VM closure on the heap, of the code whose descriptor is
     /// `code` (#942).
-    pub fn alloc_vm_closure(&mut self, code: TaggedValue, free_vars: Vec<TaggedValue>) -> TaggedValue {
+    pub fn alloc_vm_closure(
+        &mut self,
+        code: TaggedValue,
+        free_vars: Vec<TaggedValue>,
+    ) -> TaggedValue {
         if GC_CHECK {
             free_vars
                 .iter()

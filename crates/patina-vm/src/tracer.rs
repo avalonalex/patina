@@ -617,7 +617,9 @@ pub fn format_value(tv: TaggedValue, heap: &SharedHeap) -> String {
                 if let Some((code, fv)) = h.get_vm_closure(tv) {
                     let code_id = h
                         .vm_code_parts(code)
-                        .map_or(patina_core::Heap::RETIRED_VM_CLOSURE_CODE, |parts| parts.unit);
+                        .map_or(patina_core::Heap::RETIRED_VM_CLOSURE_CODE, |parts| {
+                            parts.unit
+                        });
                     format!("VmClosure(#{}, {}cap)", CodeObjectId(code_id), fv.len())
                 } else {
                     "VmClosure(?)".to_string()

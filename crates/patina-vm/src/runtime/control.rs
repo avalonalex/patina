@@ -150,7 +150,10 @@ fn call_closure_resolved(
     check_arity(code.arity, args.len())?;
 
     let arity = code.arity;
-    let base = match state.execution.push_closure_frame(code, closure_val, return_reg) {
+    let base = match state
+        .execution
+        .push_closure_frame(code, closure_val, return_reg)
+    {
         Ok(base) => base,
         Err(refused) => return Err(state.no_stack_room(refused)),
     };
@@ -181,7 +184,10 @@ pub(super) fn call_closure_from_regs(
     check_arity(code.arity, arg_regs.len())?;
 
     let arity = code.arity;
-    let base = match state.execution.push_closure_frame(code, closure_val, return_reg) {
+    let base = match state
+        .execution
+        .push_closure_frame(code, closure_val, return_reg)
+    {
         Ok(base) => base,
         Err(refused) => return Err(state.no_stack_room(refused)),
     };
@@ -236,8 +242,8 @@ fn argument_reg(state: &VmState, caller_base: usize, reg: u16) -> TaggedValue {
 /// Read-only type probe. Does not alter any VM stack or invoke Scheme.
 fn resolve_closure(state: &VmState, val: TaggedValue) -> Result<CodeRef, VmError> {
     CodeRef::of_closure(&state.heap().borrow(), val).ok_or_else(|| VmError::TypeError {
-            message: format!("expected a procedure, got {}", val.type_name()),
-        })
+        message: format!("expected a procedure, got {}", val.type_name()),
+    })
 }
 
 /// Build `apply`'s argument list from a register window: every argument but
@@ -1686,11 +1692,7 @@ fn runtime_stub(
 ///
 /// A stub's frame takes no poll, so the push asks the stack's cap itself
 /// (#907): past it, the hard-cap error, which nothing catches.
-fn push_stub_frame(
-    state: &mut VmState,
-    code: CodeRef,
-    num_regs: u16,
-) -> Result<usize, VmError> {
+fn push_stub_frame(state: &mut VmState, code: CodeRef, num_regs: u16) -> Result<usize, VmError> {
     debug_assert_eq!(num_regs, code.num_regs);
     state.check_stack_room(num_regs)?;
     state.push_frame(code, CallFrame::NO_CLOSURE, 0)

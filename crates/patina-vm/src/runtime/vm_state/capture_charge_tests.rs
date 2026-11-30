@@ -87,10 +87,7 @@ fn a_full_capture_charges_its_slot_its_snapshot_its_words_and_its_runs() {
     });
     assert_eq!(
         bytes,
-        OBJECT_SLOT_BYTES
-            + 2 * size_of::<Rc<()>>()
-            + size_of::<VmContinuation>()
-            + words * 8,
+        OBJECT_SLOT_BYTES + 2 * size_of::<Rc<()>>() + size_of::<VmContinuation>() + words * 8,
         "a full capture of {words} words"
     );
 }
