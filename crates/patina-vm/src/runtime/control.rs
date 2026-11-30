@@ -3061,7 +3061,7 @@ pub(super) fn abort_to_prompt(
     val: TaggedValue,
     dst: u16,
 ) -> VmError {
-    let prompt = state.execution.prompts()[prompt_idx].clone();
+    let prompt = state.execution.prompts()[prompt_idx];
     // Where the abort lands is the stack under the prompt with the
     // handler's stub on it, and a stub can be larger than the frames the
     // abort drops: a prompt whose frames end within a stub's bytes of the
