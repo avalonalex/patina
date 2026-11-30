@@ -241,7 +241,32 @@ pub enum HeapObjectType {
     /// A syntactic keyword as a binding (`begin`, `if`, `else`, …)
     CoreSyntax = 26,
     Ephemeron = 27,
+    /// A VM code descriptor (#942's spike, representation (i)): a compiled
+    /// procedure's body and its constants.
+    VmCode = 28,
 }
+
+/// A VM code object's body as the heap holds it (#942's spike,
+/// representation (i)): everything but its constants, which the descriptor
+/// holds and traces. Core cannot name the VM's `CodeObject`, so the VM
+/// implements this for it and recovers its own type from the `Rc`'s data
+/// pointer. `Any`, so that a debug build can check the type it recovers.
+pub trait CodeBody: std::any::Any + std::fmt::Debug {}
+
+/// What [`Heap::vm_code_parts`] answers: raw pointers to what a VM code
+/// descriptor holds outside the object arena, valid while it lives.
+#[derive(Debug, Clone, Copy)]
+pub struct VmCodeParts {
+    /// The body's data pointer: the VM's `CodeObject`.
+    pub body: *const (),
+    /// The constants' first word.
+    pub constants: *const TaggedValue,
+    /// How many constants there are.
+    pub len: usize,
+    /// The VM's id of the code.
+    pub unit: u64,
+}
+
 
 /// State of a promise for lazy evaluation
 ///
@@ -456,15 +481,27 @@ pub enum HeapObjectData {
     /// Behind a `RefCell` because breaking happens during a collection, when
     /// the heap is otherwise immutable to the mutator.
     Ephemeron(Interior<Option<(TaggedValue, TaggedValue)>>),
-    /// A VM bytecode closure: code id + captured free variables. It holds
-    /// no environment: the namespace its code reads, writes and defines in
-    /// is its unit's link table's, set when the VM loaded the unit, and the
-    /// closure's code id is what reports that unit to a collection (#836).
+    /// A VM bytecode closure: its code's descriptor + captured free
+    /// variables. It holds no environment: the namespace its code reads,
+    /// writes and defines in is its unit's link table's, set when the VM
+    /// loaded the unit, and the descriptor is what reports that unit to a
+    /// collection (#836, #942).
     VmClosure {
-        /// The VM's `CodeObjectId`, as its raw `u64`, to avoid a direct
-        /// dependency on patina-vm types.
-        code_id: u64,
+        /// The code's descriptor, a [`HeapObjectData::VmCode`], or `#f`
+        /// once retired ([`Heap::retire_vm_closure`]).
+        code: TaggedValue,
         free_vars: Vec<TaggedValue>,
+    },
+    /// A VM code descriptor (#942's spike, representation (i)): a compiled
+    /// procedure's body, shared through `Rc`, and its constants, which this
+    /// object holds and traces, nested descriptors among them. The unit is
+    /// the VM's id of the code, which marking queues for
+    /// `RootProvider::trace_code_ids`, so that the unit's link table is
+    /// traced while anything can run the code.
+    VmCode {
+        body: Rc<dyn CodeBody>,
+        constants: Box<[TaggedValue]>,
+        unit: u64,
     },
     /// Opaque handle to a full VM continuation (call/cc style).
     /// The actual `VmContinuation` data lives in `VmState::continuation_store`.
@@ -521,6 +558,7 @@ impl HeapObjectData {
             HeapObjectData::PromptTag(_) => HeapObjectType::PromptTag,
             HeapObjectData::LabelPlaceholder(_) => HeapObjectType::LabelPlaceholder,
             HeapObjectData::VmClosure { .. } => HeapObjectType::VmClosure,
+            HeapObjectData::VmCode { .. } => HeapObjectType::VmCode,
             HeapObjectData::MutableCell(_) => HeapObjectType::MutableCell,
             HeapObjectData::Ephemeron(_) => HeapObjectType::Ephemeron,
             HeapObjectData::VmContinuationRef { .. } => HeapObjectType::VmContinuationRef,
@@ -2460,70 +2498,119 @@ impl Heap {
     // VM Closure Operations (patina-vm Phase 2)
     // =========================================================================
 
-    /// Allocate a VM closure on the heap.
-    ///
-    /// `code_id` is a `u64` (the raw `CodeObjectId(u64)` value) to avoid
-    /// a direct crate dependency on `patina-vm`.
-    pub fn alloc_vm_closure(&mut self, code_id: u64, free_vars: Vec<TaggedValue>) -> TaggedValue {
+    /// Allocate a VM closure on the heap, of the code whose descriptor is
+    /// `code` (#942).
+    pub fn alloc_vm_closure(&mut self, code: TaggedValue, free_vars: Vec<TaggedValue>) -> TaggedValue {
         if GC_CHECK {
             free_vars
                 .iter()
                 .for_each(|&v| check_storable(v, "closure's free variable"));
         }
-        self.alloc_object(HeapObjectData::VmClosure { code_id, free_vars })
+        self.alloc_object(HeapObjectData::VmClosure { code, free_vars })
     }
 
-    /// Retrieve the `(code_id, free_vars)` pair from a VM closure pointer.
+    /// Retrieve the `(code, free_vars)` pair from a VM closure pointer.
     ///
     /// Returns `None` if `val` is not a `VmClosure` object.
-    pub fn get_vm_closure(&self, val: TaggedValue) -> Option<(u64, Vec<TaggedValue>)> {
+    pub fn get_vm_closure(&self, val: TaggedValue) -> Option<(TaggedValue, Vec<TaggedValue>)> {
         if !val.is_object() {
             return None;
         }
         match self.get_object(val) {
-            HeapObjectData::VmClosure {
-                code_id, free_vars, ..
-            } => Some((*code_id, free_vars.clone())),
+            HeapObjectData::VmClosure { code, free_vars } => Some((*code, free_vars.clone())),
             _ => None,
         }
     }
 
-    /// Get only the code id of a VM closure, without cloning its captured
-    /// free variables. This is the call-path accessor — `get_vm_closure`
-    /// clones the whole `free_vars` vector, which callers that just need to
-    /// dispatch the closure would immediately discard.
-    pub fn get_vm_closure_code_id(&self, val: TaggedValue) -> Option<u64> {
+    /// Get only the code descriptor of a VM closure, without cloning its
+    /// captured free variables: the call path's accessor.
+    #[inline(always)]
+    pub fn get_vm_closure_code(&self, val: TaggedValue) -> Option<TaggedValue> {
         if !val.is_object() {
             return None;
         }
         match self.get_object(val) {
-            HeapObjectData::VmClosure { code_id, .. } => Some(*code_id),
+            HeapObjectData::VmClosure { code, .. } => Some(*code),
             _ => None,
         }
     }
 
-    /// The code id a VM closure holds once [`Heap::retire_vm_closure`] has
-    /// retired it, or that the VM made it with: no code object has it,
-    /// marking queues nothing for it (#836), and a collection that frees the
-    /// closure reports it so the VM can pass over it.
+    /// No code id: what marking never queues (#836). A closure retired by
+    /// [`Heap::retire_vm_closure`] holds `#f` for its code since #942.
     pub const RETIRED_VM_CLOSURE_CODE: u64 = u64::MAX;
 
     /// Retire the VM closure `val`: give up its claim on its code, returning
-    /// the code id it held, or `None` if it is not a closure or was retired
-    /// already. For a closure the VM made to be called once and will not call
-    /// again — `eval`'s, whose code it then lets go as soon as nothing else
-    /// needs it, rather than when a collection frees the closure (#477).
-    pub fn retire_vm_closure(&mut self, val: TaggedValue) -> Option<u64> {
+    /// the descriptor it held, or `None` if it is not a closure or was
+    /// retired already. For a closure the VM made to be called once and will
+    /// not call again — `eval`'s (#477).
+    pub fn retire_vm_closure(&mut self, val: TaggedValue) -> Option<TaggedValue> {
         if !val.is_object() {
             return None;
         }
         self.object_checks.check("object", val);
         match &mut self.objects[val.heap_index() as usize] {
-            HeapObjectData::VmClosure { code_id, .. }
-                if *code_id != Self::RETIRED_VM_CLOSURE_CODE =>
-            {
-                Some(std::mem::replace(code_id, Self::RETIRED_VM_CLOSURE_CODE))
+            HeapObjectData::VmClosure { code, .. } if code.is_object() => {
+                Some(std::mem::replace(code, TaggedValue::FALSE))
             }
+            _ => None,
+        }
+    }
+
+    /// Allocate a VM code descriptor (#942's spike): `body`, shared, its
+    /// `constants`, which the descriptor holds and traces, and `unit`, the
+    /// VM's id for the code, which marking queues for
+    /// `RootProvider::trace_code_ids`.
+    pub fn alloc_vm_code(
+        &mut self,
+        body: Rc<dyn CodeBody>,
+        constants: Box<[TaggedValue]>,
+        unit: u64,
+    ) -> TaggedValue {
+        if GC_CHECK {
+            constants
+                .iter()
+                .for_each(|&v| check_storable(v, "code's constant"));
+        }
+        self.alloc_object(HeapObjectData::VmCode {
+            body,
+            constants,
+            unit,
+        })
+    }
+
+    /// A VM code descriptor's parts, for the dispatch loop's cache (#942):
+    /// its body's data pointer, its constants' buffer and their number, and
+    /// its unit. `None` if `desc` is not a descriptor. The body and the
+    /// buffer are outside the object arena: they hold while the descriptor
+    /// lives, wherever the arena moves.
+    #[inline(always)]
+    pub fn vm_code_parts(&self, desc: TaggedValue) -> Option<VmCodeParts> {
+        if !desc.is_object() {
+            return None;
+        }
+        match self.get_object(desc) {
+            HeapObjectData::VmCode {
+                body,
+                constants,
+                unit,
+            } => Some(VmCodeParts {
+                body: Rc::as_ptr(body) as *const (),
+                constants: constants.as_ptr(),
+                len: constants.len(),
+                unit: *unit,
+            }),
+            _ => None,
+        }
+    }
+
+    /// A VM code descriptor's body, as the trait object, for a debug
+    /// build's check of the type the VM recovers.
+    pub fn vm_code_body(&self, desc: TaggedValue) -> Option<&Rc<dyn CodeBody>> {
+        if !desc.is_object() {
+            return None;
+        }
+        match self.get_object(desc) {
+            HeapObjectData::VmCode { body, .. } => Some(body),
             _ => None,
         }
     }
@@ -3264,6 +3351,7 @@ impl Heap {
                 HeapObjectData::PromptTag(_) => "continuation-prompt-tag",
                 HeapObjectData::LabelPlaceholder(_) => "label-placeholder",
                 HeapObjectData::VmClosure { .. } => "procedure",
+                HeapObjectData::VmCode { .. } => "code",
                 HeapObjectData::MutableCell(_) => "mutable-cell",
                 HeapObjectData::VmContinuationRef { .. } => "continuation",
                 HeapObjectData::VmDelimitedContinuationRef { .. } => "continuation",

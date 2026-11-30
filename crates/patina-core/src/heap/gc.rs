@@ -312,6 +312,14 @@ pub trait SlotVisitor {
     /// method but `slots` is: a visitor that forgot it would leave a running
     /// unit's table untraced.
     fn code(&mut self, id: u64);
+
+    /// The heap being marked, for a provider that must read an object to
+    /// know what to report: the VM's walk of its frames reads each frame's
+    /// code descriptor for its register maps (#942's spike). `None` from a
+    /// visitor that marks nothing; a provider then reports conservatively.
+    fn heap(&self) -> Option<&Heap> {
+        None
+    }
 }
 
 /// Implemented by anything that owns live values (`PRD/GC_PRD.md` §14). A
@@ -1923,21 +1931,33 @@ impl<'h> GcVisitor<'h> {
                 self.visit(*value);
             }
             HeapObjectData::VmClosure {
-                // The VM's code id, queued for `RootProvider::trace_code_ids`,
-                // which traces its unit's link table (#836); a retired
-                // closure's names no code and queues nothing. The code's
-                // constants stay rooted by the VM's `code_store`, which keeps
-                // the code while a live closure can run it (#338), until 4e.
-                // The namespace the code reads is its unit's link table's,
-                // which the closure reaches only through this id: it holds
-                // no environment of its own (#836).
-                code_id,
+                // The code's descriptor (#942), whose trace reports its
+                // constants and queues its unit for
+                // `RootProvider::trace_code_ids`, which traces the unit's
+                // link table (#836); `#f` for a retired closure. The
+                // namespace the code reads is its unit's link table's: the
+                // closure holds no environment of its own (#836).
+                code,
                 free_vars,
             } => {
                 for &free_var in free_vars {
                     self.visit(free_var);
                 }
-                self.note_code_id(*code_id);
+                self.visit(*code);
+            }
+            HeapObjectData::VmCode {
+                // The VM's `CodeObject` without its constants: instructions,
+                // maps and a link table, which holds no value this traces
+                // (the table is traced by `unit`, below). Shared through
+                // `Rc` (#942's spike, representation (i)).
+                body: _,
+                constants,
+                unit,
+            } => {
+                for &constant in constants.iter() {
+                    self.visit(constant);
+                }
+                self.note_code_id(*unit);
             }
             HeapObjectData::Continuation {
                 k,
@@ -2094,7 +2114,7 @@ impl Heap {
         let renumbering = self.documents.sweep(&marks.sources);
         // Moved out so the object arena's recording closure can hold it while
         // the arenas themselves are mutably borrowed.
-        let mut freed_closures = self.gc_freed_closure_code_ids.take();
+        let freed_closures = self.gc_freed_closure_code_ids.take();
         // A check build's record of the dead port objects the object arena's
         // sweep frees, whose entries the pass above took out, but the
         // `FinalRegistry`'s, which the drain takes out (#785, #818).
@@ -2151,11 +2171,6 @@ impl Heap {
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
                     if let HeapObjectData::Procedure(procedure) = old {
                         measured_dead_closures += account::procedure_payload(procedure);
-                    }
-                    if let (Some(ids), HeapObjectData::VmClosure { code_id, .. }) =
-                        (freed_closures.as_mut(), old)
-                    {
-                        ids.push(*code_id);
                     }
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
                     if let HeapObjectData::Port(id) = old {
@@ -2595,6 +2610,11 @@ impl SlotVisitor for GcVisitor<'_> {
     #[inline]
     fn code(&mut self, id: u64) {
         self.note_code_id(id);
+    }
+
+    #[inline]
+    fn heap(&self) -> Option<&Heap> {
+        Some(self.heap)
     }
 }
 
@@ -3067,7 +3087,7 @@ mod tests {
         });
         assert_eq!(values, OBJECT_SLOT_BYTES + 3 * value);
         let closure = charged(heap, |h| {
-            h.alloc_vm_closure(1, vec![TaggedValue::NULL; 7]);
+            h.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::NULL; 7]);
         });
         assert_eq!(closure, OBJECT_SLOT_BYTES + 7 * value);
         let continuation = charged(heap, |h| {
@@ -3230,7 +3250,7 @@ mod tests {
                 ),
                 heap.alloc_identifier(Rc::from("x"), scopes),
                 heap.alloc_values(vec![TaggedValue::NULL; 5]),
-                heap.alloc_vm_closure(1, vec![TaggedValue::NULL; 6]),
+                heap.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::NULL; 6]),
                 heap.alloc_vm_continuation_ref(4096).0,
                 heap.alloc_vm_delimited_continuation_ref(2048).0,
                 heap.alloc_procedure(tree_walker_closure(&env, &["p", "q", "r"], Some("s"))),

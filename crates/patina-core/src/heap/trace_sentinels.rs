@@ -906,18 +906,20 @@ fn mutable_cell_contents() {
     });
 }
 
-/// A VM closure, every field: its free variables are visited, and its code
-/// id is queued for `RootProvider::trace_code_ids` (#836), which
-/// `Recording` records. It holds no environment: the namespace its code
-/// reads is its unit's link table's, which the VM traces by that id.
+/// A VM closure, every field: its free variables are visited, and its
+/// code's descriptor (#942's spike), whose trace queues the code's unit for
+/// `RootProvider::trace_code_ids` (#836), which `Recording` records. It
+/// holds no environment: the namespace its code reads is its unit's link
+/// table's, which the VM traces by that id.
 #[test]
 fn vm_closure_free_variables() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
     let mut s = Sentinels::new(&mut heap);
     let free_var = s.pair(&mut heap, "HeapObjectData::VmClosure.free_vars");
+    let code = vm_code(&mut heap, 7, Vec::new());
     let closure = heap.alloc_object(HeapObjectData::VmClosure {
-        code_id: 7,
+        code,
         free_vars: vec![free_var],
     });
     let recording = Recording {
@@ -926,11 +928,58 @@ fn vm_closure_free_variables() {
     };
     MarkSweepCollector::new().collect(&mut heap, &[&recording]);
     s.assert_survived(&heap);
+    assert!(
+        heap.vm_code_parts(code).is_some(),
+        "HeapObjectData::VmClosure.code: the descriptor survives"
+    );
     assert_eq!(
         *recording.code_ids.borrow(),
         [7],
-        "HeapObjectData::VmClosure.code_id: queued for trace_code_ids"
+        "HeapObjectData::VmClosure.code: its unit queued for trace_code_ids"
     );
+}
+
+/// A VM code descriptor, every field (#942's spike): its constants are
+/// visited, a nested descriptor among them, and its unit is queued for
+/// `RootProvider::trace_code_ids`. Its body holds no value.
+#[test]
+fn vm_code_constants_and_unit() {
+    let shared = new_shared_heap();
+    let mut heap = shared.borrow_mut();
+    let mut s = Sentinels::new(&mut heap);
+    let constant = s.vector(&mut heap, "HeapObjectData::VmCode.constants");
+    let nested = vm_code(&mut heap, 8, Vec::new());
+    let code = heap.alloc_object(HeapObjectData::VmCode {
+        body: Rc::new(TestBody),
+        constants: vec![constant, nested].into_boxed_slice(),
+        unit: 7,
+    });
+    let recording = Recording {
+        roots: vec![code],
+        ..Recording::default()
+    };
+    MarkSweepCollector::new().collect(&mut heap, &[&recording]);
+    s.assert_survived(&heap);
+    assert!(
+        heap.vm_code_parts(nested).is_some(),
+        "HeapObjectData::VmCode.constants: the nested descriptor survives"
+    );
+    assert_eq!(
+        *recording.code_ids.borrow(),
+        [7, 8],
+        "HeapObjectData::VmCode.unit: queued for trace_code_ids, then the nested one's"
+    );
+}
+
+/// A body for a test's descriptor: the VM's `CodeObject` stands here.
+#[derive(Debug)]
+struct TestBody;
+
+impl crate::heap::CodeBody for TestBody {}
+
+/// A VM code descriptor of unit `unit` over `constants`.
+fn vm_code(heap: &mut Heap, unit: u64, constants: Vec<TaggedValue>) -> TaggedValue {
+    heap.alloc_vm_code(Rc::new(TestBody), constants.into_boxed_slice(), unit)
 }
 
 // ----------------------------------------------------------------------------
@@ -985,9 +1034,16 @@ impl RootProvider for Recording {
     }
 }
 
-/// A VM closure with code id `code_id` over `free_vars`.
+/// A VM closure of a descriptor of unit `code_id` over `free_vars` (#942's
+/// spike), or a retired closure, whose code is `#f`, for
+/// `RETIRED_VM_CLOSURE_CODE`.
 fn vm_closure(heap: &mut Heap, code_id: u64, free_vars: Vec<TaggedValue>) -> TaggedValue {
-    heap.alloc_vm_closure(code_id, free_vars)
+    let code = if code_id == Heap::RETIRED_VM_CLOSURE_CODE {
+        TaggedValue::FALSE
+    } else {
+        vm_code(heap, code_id, Vec::new())
+    };
+    heap.alloc_vm_closure(code, free_vars)
 }
 
 /// A closure reachable only from a root broadcasts its code id to

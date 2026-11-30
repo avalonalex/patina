@@ -390,6 +390,8 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
             out.push_str("#<procedure>")
         }
         HeapObjectData::Port(_) => out.push_str("#<port>"),
+        // A VM code descriptor, which a program never holds (#942).
+        HeapObjectData::VmCode { .. } => out.push_str("#<code>"),
         HeapObjectData::RecordType(rtd) => write!(out, "#<record-type {}>", rtd.name).unwrap(),
         HeapObjectData::Record { record_type, .. } => {
             write!(out, "#<record {}>", record_type.name).unwrap()

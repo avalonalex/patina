@@ -367,7 +367,7 @@ mod tests {
     }
 
     fn vm_closure(heap: &mut Heap) -> TaggedValue {
-        heap.alloc_vm_closure(0, vec![TaggedValue::fixnum(1)])
+        heap.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::fixnum(1)])
     }
 
     // ------------------------------------------------------------------------
@@ -863,7 +863,7 @@ mod tests {
         "store of a retired register into a closure's free variable",
         {
             let mut heap = Heap::new();
-            heap.alloc_vm_closure(0, vec![TaggedValue::fixnum(1), TaggedValue::DEAD_SLOT]);
+            heap.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::fixnum(1), TaggedValue::DEAD_SLOT]);
         }
     );
 

@@ -64,7 +64,12 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         H::LabelPlaceholder(n) => nd(n),
         H::MutableCell(c) => nd(c),
         H::Ephemeron(e) => nd(e),
-        H::VmClosure { code_id, free_vars } => nd(code_id) || nd(free_vars),
+        H::VmClosure { code, free_vars } => nd(code) || nd(free_vars),
+        H::VmCode {
+            body,
+            constants,
+            unit,
+        } => nd(body) || nd(constants) || nd(unit),
         H::VmContinuationRef { id, bytes } => nd(id) || nd(bytes),
         H::VmDelimitedContinuationRef { id, bytes } => nd(id) || nd(bytes),
         H::CoreSyntax(form) => nd(form),
@@ -127,6 +132,7 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         H::VmDelimitedContinuationRef { .. } => (25, 0, 16),
         H::CoreSyntax(_) => (26, 0, 16),
         H::Free => (27, 0, 0),
+        H::VmCode { constants, .. } => (28, constants.len(), 24 + 8 * constants.len() as u64),
     };
     (Variant(variant), len, bytes)
 }
@@ -301,7 +307,7 @@ mod tests {
             (
                 "VmClosure",
                 HeapObjectData::VmClosure {
-                    code_id: 7,
+                    code: TaggedValue::FALSE,
                     free_vars: vec![],
                 },
                 true,

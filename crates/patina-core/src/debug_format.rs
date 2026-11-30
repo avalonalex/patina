@@ -530,15 +530,20 @@ fn format_object(obj: &HeapObjectData, heap: &Heap, buf: &mut String, printer: &
         HeapObjectData::EnvironmentSpecifier { .. } => buf.push_str("#<environment>"),
         HeapObjectData::PromptTag(tag) => write!(buf, "{}", tag).unwrap(),
         HeapObjectData::LabelPlaceholder(n) => write!(buf, "#<label-placeholder:{}>", n).unwrap(),
-        HeapObjectData::VmClosure { code_id, .. } => {
-            // The VM's `CodeObjectId`: its slot in the low half and its
-            // generation in the high, printed as the VM's traces print it.
-            let (slot, generation) = (*code_id as u32, (*code_id >> 32) as u32);
+        HeapObjectData::VmClosure { code, .. } => {
+            // The VM's `CodeObjectId`, its descriptor's unit (#942): its slot
+            // in the low half and its generation in the high, printed as the
+            // VM's traces print it.
+            let code_id = heap
+                .vm_code_parts(*code)
+                .map_or(Heap::RETIRED_VM_CLOSURE_CODE, |parts| parts.unit);
+            let (slot, generation) = (code_id as u32, (code_id >> 32) as u32);
             match generation {
                 0 => write!(buf, "#<procedure:{slot}>").unwrap(),
                 _ => write!(buf, "#<procedure:{slot}.{generation}>").unwrap(),
             }
         }
+        HeapObjectData::VmCode { unit, .. } => write!(buf, "#<code:{}>", *unit as u32).unwrap(),
         HeapObjectData::MutableCell(content) => {
             buf.push_str("#<cell:");
             let content = *content;
