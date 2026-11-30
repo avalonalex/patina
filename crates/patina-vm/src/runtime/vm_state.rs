@@ -34,8 +34,8 @@ use patina_core::heap::SharedHeap;
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{
-    AssertNoGc, AssertNoGcCount, Carrier, CollectKind, GC_CHECK, GcController, GcDriver, GcMode,
-    LinkIdx, LinkTable, LiteralPool, NamespaceView, NoGcScope, Trace,
+    AssertNoGc, AssertNoGcCount, Carrier, CollectKind, GC_CHECK, GcController, GcDeferGuard,
+    GcDriver, GcMode, LinkIdx, LinkTable, LiteralPool, NamespaceView, Trace,
 };
 use patina_primitives::PrimitiveRegistry;
 use patina_runtime::HasDiagnostic;
@@ -2270,7 +2270,11 @@ pub(super) fn run_loop_until_outcome(
     // that no root provider can see. So its loop runs under a `NoGcScope`,
     // with the driver of the loop it runs in hidden for its extent. See
     // `docs/GC_DESIGN.md` §7.
-    let scope = driver.is_none().then(|| NoGcScope::enter(&state.heap));
+    //
+    // This frame holds one such value itself: the descriptor of the code
+    // the outer loop runs, saved below. So the scope is a holder's guard,
+    // whose drop panics in a check build if a collection ran inside it.
+    let guard = driver.is_none().then(|| GcDeferGuard::holding(&state.heap));
     // The driver, for the polls to take (`VmState::driver`); the outer
     // loop's goes back when this one ends, and a driver entry's own goes back
     // to the carrier.
@@ -2278,11 +2282,25 @@ pub(super) fn run_loop_until_outcome(
     // The running code of the loop this one runs in (#836), put back however
     // this one ends, so that the outer loop's next poll still roots the
     // descriptor its stale cache reads; `dispatch_loop` writes its own.
-    let running = state.execution.running();
+    //
+    // Held in a Rust local across the nested loop, no root (#942): sound
+    // only because a nested loop collects nothing, which `guard` asserts.
+    // 4e's re-entry audit (4e.8, #948) must root it before any nested loop
+    // may collect — as a stack of saved descriptors in `ExecutionState`,
+    // traced as `running` is — or a collection there could free the
+    // descriptor and let another take its slot, which the outer loop's
+    // stale cache would then match (decision D3 on #782).
+    //
+    // A loop with the driver is outermost: no loop runs around it, so it
+    // puts back no running code but `#f`, and saves nothing across its run,
+    // which may collect.
+    let running = guard.as_ref().map(|_| state.execution.running());
     let exit = dispatch_loop(state, exit_depth);
-    state.execution.set_running(running);
+    state
+        .execution
+        .set_running(running.unwrap_or(TaggedValue::FALSE));
     drop(std::mem::replace(&mut state.driver, outer));
-    drop(scope);
+    drop(guard);
     exit
 }
 

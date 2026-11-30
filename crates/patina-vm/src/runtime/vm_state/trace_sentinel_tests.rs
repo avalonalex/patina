@@ -1351,6 +1351,28 @@ fn a_nested_loop_puts_back_the_running_code_when_it_fails() {
     s.assert_survived(&state.heap.borrow());
 }
 
+/// An outermost loop, the driver's, which may collect, saves no running
+/// code across its run (#942): no loop runs around it, and a descriptor
+/// saved in a Rust local there would be no root. It puts back `#f`, and
+/// leaves no descriptor of its own form, which the form's release lets go,
+/// in the slot.
+#[test]
+fn an_outermost_loop_puts_back_no_running_code() {
+    let mut state = VmState::on_a_fresh_heap();
+    let (stale, _) =
+        super::tests::load_in_globals(&mut state, super::tests::code(), Vec::new()).into_parts();
+    state.execution.set_running(stale);
+    let unit = super::tests::load_in_globals(&mut state, super::tests::code(), Vec::new());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test's driver entry, outermost; the test holds no heap value across it but \
+                  the word it reads back, which it compares and never reads through"
+    )]
+    let result = execute(&mut state, unit);
+    assert!(result.is_ok());
+    assert_eq!(state.execution.running(), TaggedValue::FALSE);
+}
+
 /// Where an escape lands (`current_code`'s write there): unit W, the loop's
 /// running code, tail-calls a full continuation whose one frame runs unit
 /// U, and whose ref only W's register holds. The continuation lands in U's
