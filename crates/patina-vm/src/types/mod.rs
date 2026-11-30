@@ -12,7 +12,8 @@ pub mod instruction;
 
 pub use code_object::{Arity, CodeObject, CodeObjectId, CodeRef, ConstIdx};
 pub use continuation::{
-    DynamicWindRecord, ExceptionHandler, PromptFrame, VmContinuation, VmDelimitedContinuation,
+    DynamicWindRecord, ExceptionHandler, Extent, ExtentEntry, PromptFrame, VmContinuation,
+    VmDelimitedContinuation,
 };
 pub(crate) use depth::Depth;
 pub use frame_stack::FrameStack;

@@ -87,8 +87,8 @@
 //!
 //! # Replacing versus extending the machine
 //!
-//! A full jump (including an abort landing) uses the shared `next_wind_step`
-//! policy: pop before running an exiting record's `after`; run an entering
+//! A full jump (including an abort landing) uses the shared wind-step
+//! policy (`next_wind_step_by_id`, over the target's extent as heap words): pop before running an exiting record's `after`; run an entering
 //! record's `before` before pushing it. Those thunks use their record's saved
 //! handlers; live prompts remain findable until arrival replaces the machine.
 //! A composable invoke instead extends the live machine and returns to its
@@ -121,10 +121,12 @@ use super::vm_state::{
 };
 use crate::error::VmError;
 use crate::types::code_object::{Arity, CodeObject, CodeRef, RegisterMaps};
-use crate::types::continuation::{ExceptionHandler, VmContinuation, VmDelimitedContinuation};
+use crate::types::continuation::{
+    ExceptionHandler, Extent, VmContinuation, VmDelimitedContinuation,
+};
 use crate::types::instruction::{ControlForm, Instruction, PrimitiveFnId};
 use crate::types::{CallFrame, CodeObjectId, Depth, FrameStack};
-use patina_core::continuation::{WindStep, next_wind_step};
+use patina_core::continuation::{WindStep, next_wind_step_by_id};
 use patina_core::heap::{PromiseState, SharedHeap};
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
@@ -698,10 +700,14 @@ fn handle_control_primitive(
             // `AssertNoGc` would assert (and that poll would trip it).
             let cont_tv = {
                 let _window = AssertNoGc::new(state.heap());
-                let cont = state.execution.capture_full(
+                let reentry = captured_reentry(state);
+                let stack_reserve_open = state.stack_reserve_open();
+                let (heap, execution) = state.heap_and_execution();
+                let cont = execution.capture_full(
+                    &mut heap.borrow_mut(),
                     dst,
-                    captured_reentry(state),
-                    state.stack_reserve_open(),
+                    reentry,
+                    stack_reserve_open,
                 );
                 state.alloc_vm_continuation(cont)
             };
@@ -729,9 +735,9 @@ fn handle_control_primitive(
             let window = AssertNoGc::new(state.heap());
             let target = state.alloc_vm_continuation(VmContinuation {
                 stack: FrameStack::default(),
-                dynamic_winds: Vec::new(),
-                prompt_stack: Vec::new(),
-                exception_handlers: Vec::new(),
+                dynamic_winds: Extent::EMPTY,
+                prompt_stack: Extent::EMPTY,
+                exception_handlers: Extent::EMPTY,
                 deliver_reg: 0,
                 exit_status: Some(status),
                 abort_landing: false,
@@ -1335,7 +1341,10 @@ pub(super) fn step_wind_jump(
         .ok_or_else(|| VmError::TypeError {
             message: "continuation jump: not a full continuation".into(),
         })?;
-    let step = next_wind_step(state.execution.winds(), &cc.dynamic_winds, |r| r.id);
+    let step = next_wind_step_by_id(
+        state.execution.winds().iter().map(|r| r.id),
+        cc.dynamic_winds.ids(&state.heap().borrow()),
+    );
 
     // Leaving an extent: pop first, then run its after-thunk.
     if step == WindStep::Exit {
@@ -1349,7 +1358,7 @@ pub(super) fn step_wind_jump(
             base,
             TaggedValue::FALSE,
             record.after,
-            &record.handlers,
+            record.handlers,
             window,
         );
     }
@@ -1358,7 +1367,9 @@ pub(super) fn step_wind_jump(
     // returns — `ResumeWindJump` does it, from `ENTERING`.
     //
     if let WindStep::Enter(index) = step {
-        let record = &cc.dynamic_winds[index];
+        let record = (cc.dynamic_winds)
+            .get(&state.heap().borrow(), index)
+            .expect("the step enters a record of the target's");
         let entering = TaggedValue::fixnum(index as i64);
         let base = wind_step_frame(state, target, value, stub)?;
         return push_wind_step(
@@ -1366,7 +1377,7 @@ pub(super) fn step_wind_jump(
             base,
             entering,
             record.before,
-            &record.handlers,
+            record.handlers,
             window,
         );
     }
@@ -1407,7 +1418,11 @@ pub(super) fn step_wind_jump(
     // part of it under a prompt with the abort's stub on top, which
     // `abort_to_prompt` held to the cap. Were one not to, nothing has been
     // replaced.
-    if let Err(refused) = state.execution.restore(&cc) {
+    let restored = {
+        let (heap, execution) = state.heap_and_execution();
+        execution.restore(&heap.borrow(), &cc)
+    };
+    if let Err(refused) = restored {
         return Err(state.no_stack_room(refused));
     }
     state.reentry_kept = (kept == cc.reentry.len() && kept < state.reentry.len()).then_some(kept);
@@ -1543,14 +1558,14 @@ fn push_wind_step(
     base: usize,
     entering: TaggedValue,
     thunk: TaggedValue,
-    handlers: &[ExceptionHandler],
+    handlers: Extent<ExceptionHandler>,
     window: AssertNoGc,
 ) -> Result<(), VmError> {
     install_thunk_handlers(state, handlers);
     state.execution.set_top(base, wind_step::ENTERING, entering);
     drop(window);
     // The caller's clone of the jump's continuation (`step_wind_jump`'s `cc`,
-    // whose record lends `handlers` when the step enters an extent) outlives
+    // whose extent the entering record was read from) outlives
     // the window only across this call (#836: a store clone is never held
     // across a collecting poll; `docs/GC_DESIGN.md` §7, the invoke's window).
     // Its ref is rooted in `TARGET`, so a collection would mark it and trace
@@ -1603,9 +1618,11 @@ fn push_wind_step(
 /// # State contract
 ///
 /// Requires the step's stub frame on top. Replaces only handlers, clamping
-/// their saved depths to that frame's depth; does not call Scheme.
-fn install_thunk_handlers(state: &mut VmState, handlers: &[ExceptionHandler]) {
-    state.execution.install_thunk_handlers(handlers);
+/// their saved depths to that frame's depth; reads the record's extent in
+/// the heap (#944); does not call Scheme.
+fn install_thunk_handlers(state: &mut VmState, handlers: Extent<ExceptionHandler>) {
+    let (heap, execution) = state.heap_and_execution();
+    execution.install_thunk_handlers(&heap.borrow(), handlers);
 }
 
 /// A code object the runtime builds rather than compiles, memoised in `slot`.
@@ -2516,25 +2533,21 @@ pub(super) fn resume_force(state: &mut VmState, base: usize) -> Result<(), VmErr
     Ok(())
 }
 
-/// The handler stack a `dynamic-wind` record captures.
-///
-/// Shared when empty: `Rc<[T]>` allocates a header even for no elements, and
-/// most `dynamic-wind` calls run with no handler installed at all.
+/// The handler stack a `dynamic-wind` record captures: a heap vector of
+/// the live handlers' words, or the empty extent, which allocates nothing,
+/// where none is installed, as most `dynamic-wind` calls run (#944). The
+/// vector is the one made last while the handler stack has not changed
+/// since (`HandlerStack`), which the live stack keeps.
 ///
 /// # State contract
 ///
-/// Reads handlers and clones their shared snapshot; leaves all dynamic
-/// components unchanged. The returned handlers must be rooted before a safe point.
-pub(super) fn captured_handlers(state: &VmState) -> Rc<[ExceptionHandler]> {
-    if state.execution.handlers().is_empty() {
-        return EMPTY_HANDLERS.with(Rc::clone);
-    }
-    Rc::from(state.execution.handlers())
-}
-
-thread_local! {
-    /// The one empty handler stack every handler-free wind record shares.
-    static EMPTY_HANDLERS: Rc<[ExceptionHandler]> = Rc::from(Vec::new());
+/// Reads handlers and makes a vector of them in the heap, or reuses the
+/// one made last; leaves all dynamic components unchanged. A new extent is
+/// held by the handler stack from the start, and `PushWind` pushes its
+/// record in the same instruction.
+pub(super) fn captured_handlers(state: &mut VmState) -> Extent<ExceptionHandler> {
+    let (heap, execution) = state.heap_and_execution();
+    execution.capture_handlers(&mut heap.borrow_mut())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3138,11 +3151,19 @@ pub(super) fn abort_to_prompt(
     // Onto a copy, whose buffer grows: the push is not refused. The
     // landing is within the cap (checked above), so its arrival has room.
     let _ = push_abort_stub(&mut stack, stub, prompt.dst, prompt.handler, val, cont_tv);
+    let (dynamic_winds, prompt_stack, exception_handlers) = {
+        let heap = &mut state.heap().borrow_mut();
+        (
+            Extent::capture(heap, &state.execution.winds()[..wind_depth]),
+            Extent::capture(heap, &state.execution.prompts()[..prompt_idx]),
+            Extent::capture(heap, &state.execution.handlers()[..handler_depth]),
+        )
+    };
     let target = VmContinuation {
         stack,
-        dynamic_winds: state.execution.winds()[..wind_depth].to_vec(),
-        prompt_stack: state.execution.prompts()[..prompt_idx].to_vec(),
-        exception_handlers: state.execution.handlers()[..handler_depth].to_vec(),
+        dynamic_winds,
+        prompt_stack,
+        exception_handlers,
         // The jump delivers its value into the top frame's `deliver_reg` on
         // arrival. Nothing reads this one — the stub's `Call` overwrites it —
         // and the abort's value reaches the handler as an argument instead.
@@ -3410,10 +3431,11 @@ pub(super) fn capture_delimited(
     // the same code object, so the frame running them cannot tail-call away),
     // but a release build that met a counter-example would silently re-enter
     // nothing and push records nothing pops.
+    let heap = &mut state.heap().borrow_mut();
     let dynamic_winds = if stack.is_empty() {
-        Vec::new()
+        Extent::EMPTY
     } else {
-        state.execution.winds()[wind_depth_at_capture..].to_vec()
+        Extent::capture(heap, &state.execution.winds()[wind_depth_at_capture..])
     };
     // Everything above the delimiting prompt is *inside* the captured region
     // and belongs to the continuation: for prompts the slice above
@@ -3426,12 +3448,20 @@ pub(super) fn capture_delimited(
     // an identity invoke appends no frame whose return could sweep it back
     // off. (The set is not always empty: `with-exception-handler` tail-called
     // from a prompt body installs at the prompt's own depth.)
+    //
+    // Only the handlers above the length the prompt recorded, never one
+    // installed outside it (D7 on #782): the matrix's
+    // `resume+outer-handler` rows pin that an invoke under another handler
+    // does not get the capture site's outer one back.
     let (prompt_stack, exception_handlers) = if stack.is_empty() {
-        (Vec::new(), Vec::new())
+        (Extent::EMPTY, Extent::EMPTY)
     } else {
         (
-            state.execution.prompts()[prompt_idx + 1..].to_vec(),
-            state.execution.handlers()[handler_depth_at_capture..].to_vec(),
+            Extent::capture(heap, &state.execution.prompts()[prompt_idx + 1..]),
+            Extent::capture(
+                heap,
+                &state.execution.handlers()[handler_depth_at_capture..],
+            ),
         )
     };
     // The hole is dead by construction — the capturing call never returns a
@@ -3532,7 +3562,8 @@ fn invoke_delimited(
         // here — an assert restating it could not fail.
         return Ok(DelimitedInvoke::Identity(window));
     }
-    match dc.dynamic_winds.first() {
+    let first = dc.dynamic_winds.get(&state.heap().borrow(), 0);
+    match first {
         // Nothing to re-enter, which is the common case: finish here rather
         // than pay a stub frame to discover there is no thunk to run.
         None => finish_delimited_invoke(state, &dc, value, dst)?,
@@ -3568,7 +3599,11 @@ pub(super) fn finish_delimited_invoke(
     state.check_stack_bytes(dc.stack.bytes())?;
     // The cap is within the stack's reservation, so the append has room;
     // were it refused, nothing has been appended (#908's 7c).
-    match state.execution.append_delimited(dc, value, dst)? {
+    let appended = {
+        let (heap, execution) = state.heap_and_execution();
+        execution.append_delimited(&heap.borrow(), dc, value, dst)?
+    };
+    match appended {
         Ok(()) => Ok(()),
         Err(refused) => Err(state.no_stack_room(refused)),
     }

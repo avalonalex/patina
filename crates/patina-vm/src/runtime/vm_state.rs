@@ -790,6 +790,15 @@ impl VmState {
         &self.heap
     }
 
+    /// The heap and the coupled state, borrowed apart: for an arrival or a
+    /// wind step, which writes the live extent stacks while it reads a
+    /// captured extent's words in the heap (#944).
+    pub(super) fn heap_and_execution(
+        &mut self,
+    ) -> (&SharedHeap, &mut super::execution_state::ExecutionState) {
+        (&self.heap, &mut self.execution)
+    }
+
     pub(super) fn parameter_set(&self) -> Option<usize> {
         self.parameter_set
     }
@@ -3059,6 +3068,8 @@ fn dispatch_one_instruction(
         Instruction::PushWind { before, after } => {
             let before_val = state.reg_at(base, before);
             let after_val = state.reg_at(base, after);
+            // The handlers' extent: a vector the live handler stack keeps
+            // from the moment it is made (#944), or the one it kept.
             let handlers = captured_handlers(state);
             state
                 .execution
@@ -3202,15 +3213,19 @@ fn dispatch_one_instruction(
             // The record is pushed only now, after its thunk returned: while
             // the thunk runs its extent is not entered, so a jump out of it
             // does not run the matching after-thunk.
-            let record = dc
-                .dynamic_winds
-                .get(index)
-                .ok_or_else(|| VmError::Runtime {
-                    message: "composable invoke: entered wind record is gone".into(),
-                })?;
-            state.execution.push_wind(record.clone());
+            let (record, next) = {
+                let heap = state.heap.borrow();
+                (
+                    dc.dynamic_winds.get(&heap, index),
+                    dc.dynamic_winds.get(&heap, index + 1),
+                )
+            };
+            let record = record.ok_or_else(|| VmError::Runtime {
+                message: "composable invoke: entered wind record is gone".into(),
+            })?;
+            state.execution.push_wind(record);
 
-            match dc.dynamic_winds.get(index + 1) {
+            match next {
                 Some(next) => {
                     push_invoke_step(state, cont, value, dst, index + 1, next.before, window)?
                 }
@@ -3251,20 +3266,18 @@ fn dispatch_one_instruction(
                     .ok_or_else(|| VmError::TypeError {
                         message: "continuation jump: not a full continuation".into(),
                     })?;
-                let record =
-                    cc.dynamic_winds
-                        .get(index as usize)
-                        .ok_or_else(|| VmError::Runtime {
-                            // Unreachable: `index` was in range when the step
-                            // was pushed, and a continuation's wind stack is
-                            // immutable. Stated as an error rather than an
-                            // `if let` with no `else`, because doing nothing
-                            // here would leave `step_wind_jump` to pick the
-                            // same record again — a silent infinite loop with
-                            // side effects instead of a diagnosis.
-                            message: "continuation jump: entered wind record is gone".into(),
-                        })?;
-                state.execution.push_wind(record.clone());
+                let record = (cc.dynamic_winds.get(&state.heap.borrow(), index as usize))
+                    .ok_or_else(|| VmError::Runtime {
+                        // Unreachable: `index` was in range when the step
+                        // was pushed, and a continuation's wind stack is
+                        // immutable. Stated as an error rather than an
+                        // `if let` with no `else`, because doing nothing
+                        // here would leave `step_wind_jump` to pick the
+                        // same record again — a silent infinite loop with
+                        // side effects instead of a diagnosis.
+                        message: "continuation jump: entered wind record is gone".into(),
+                    })?;
+                state.execution.push_wind(record);
             }
 
             // An abort's travel is a transfer at every step. This loop cleared

@@ -15,7 +15,7 @@
 
 use super::VmState;
 use crate::types::{
-    CallFrame, Depth, ExceptionHandler, FrameStack, PromptFrame, VmContinuation,
+    CallFrame, Depth, ExceptionHandler, Extent, FrameStack, PromptFrame, VmContinuation,
     VmDelimitedContinuation,
 };
 use patina_core::heap::gc::collect_for_tests;
@@ -60,9 +60,9 @@ fn stack_pinning(payload: TaggedValue) -> FrameStack {
 fn continuation_pinning(payload: TaggedValue) -> VmContinuation {
     VmContinuation {
         stack: stack_pinning(payload),
-        dynamic_winds: vec![],
-        prompt_stack: vec![],
-        exception_handlers: vec![],
+        dynamic_winds: Extent::EMPTY,
+        prompt_stack: Extent::EMPTY,
+        exception_handlers: Extent::EMPTY,
         // No hole in the window: a capture clears the register its
         // `deliver_reg` names (#906), and this one holds the payload.
         deliver_reg: CallFrame::NO_RETURN,
@@ -76,13 +76,13 @@ fn continuation_pinning(payload: TaggedValue) -> VmContinuation {
 fn delimited_continuation_pinning(payload: TaggedValue) -> VmDelimitedContinuation {
     VmDelimitedContinuation {
         stack: stack_pinning(payload),
-        dynamic_winds: vec![],
+        dynamic_winds: Extent::EMPTY,
         deliver_reg: None,
         depth_at_capture: Depth::BASE,
         wind_depth_at_capture: 0,
         handler_depth_at_capture: 0,
-        prompt_stack: vec![],
-        exception_handlers: vec![],
+        prompt_stack: Extent::EMPTY,
+        exception_handlers: Extent::EMPTY,
     }
 }
 
@@ -100,33 +100,48 @@ fn delimited_continuation_pinning(payload: TaggedValue) -> VmDelimitedContinuati
 #[test]
 fn a_carried_prompt_and_handler_are_traced() {
     let mut state = bare_state();
-    let (tag, prompt_handler, exception_handler) = {
+    let (tag, prompt_handler, exception_handler, prompt_stack, exception_handlers) = {
         let mut heap = state.heap.borrow_mut();
+        let tag = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+        let prompt_handler = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
+        let exception_handler = heap.alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL);
+        // The extents are heap vectors (#944), reached only through the
+        // snapshot as the values in them are.
+        let prompt_stack = Extent::capture(
+            &mut heap,
+            &[PromptFrame {
+                tag,
+                stack_depth: Depth::BASE,
+                handler: prompt_handler,
+                dst: 0,
+                dynamic_wind_depth: 0,
+                exception_handler_depth: 0,
+            }],
+        );
+        let exception_handlers = Extent::capture(
+            &mut heap,
+            &[ExceptionHandler {
+                handler: exception_handler,
+                stack_depth: Depth::BASE,
+            }],
+        );
         (
-            heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL),
-            heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL),
-            heap.alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL),
+            tag,
+            prompt_handler,
+            exception_handler,
+            prompt_stack,
+            exception_handlers,
         )
     };
     let cont = VmDelimitedContinuation {
         stack: FrameStack::default(),
-        dynamic_winds: vec![],
+        dynamic_winds: Extent::EMPTY,
         deliver_reg: None,
         depth_at_capture: Depth::BASE,
         wind_depth_at_capture: 0,
         handler_depth_at_capture: 0,
-        prompt_stack: vec![PromptFrame {
-            tag,
-            stack_depth: Depth::BASE,
-            handler: prompt_handler,
-            dst: 0,
-            dynamic_wind_depth: 0,
-            exception_handler_depth: 0,
-        }],
-        exception_handlers: vec![ExceptionHandler {
-            handler: exception_handler,
-            stack_depth: Depth::BASE,
-        }],
+        prompt_stack,
+        exception_handlers,
     };
     let cont_ref = state.alloc_vm_delimited_continuation(cont);
     pin_in_register(&mut state, cont_ref);
@@ -142,6 +157,7 @@ fn a_carried_prompt_and_handler_are_traced() {
     assert_eq!(heap.car(tag), TaggedValue::fixnum(1));
     assert_eq!(heap.car(prompt_handler), TaggedValue::fixnum(2));
     assert_eq!(heap.car(exception_handler), TaggedValue::fixnum(3));
+    assert_eq!(heap.stats().free_vectors, 0, "nor either extent's vector");
 }
 
 fn collect(state: &VmState) {

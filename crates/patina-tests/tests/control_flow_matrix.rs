@@ -32,6 +32,7 @@
 //! | escape+after-reenter | gauche, guile (Chibi differs; see below) |
 //! | abort/resume from body, before, or after | guile, racket |
 //! | abort+after-reenter, resume+thunk-reenter, resume+after-reenter | guile |
+//! | resume+outer-handler | none run; Racket's and Guile's documented semantics (below) |
 //!
 //! The ordinary before/after rows and the remaining #171 capture-site rows
 //! were measured 2026-09-11 with `dump_programs`, using the versions above.
@@ -62,6 +63,25 @@
 //! whose oracle ran a *different* program would be measuring the
 //! transcription, so where a construct is not portable the generator changes —
 //! `when` rather than a one-armed `if`, because Racket rejects the latter.
+//!
+//! **The `resume+outer-handler` rows (2026-11-30, #944)** pin decision 18's
+//! second condition (D7 on #782) before 4e.5 changes the continuation object:
+//! a delimited continuation captured under a handler installed *outside* its
+//! prompt, and resumed under another, does not reinstate the outer one, so
+//! the resumed body's `raise-continuable` reaches the invoke site's handler.
+//! Both backends answered so before the extents became heap data, and still
+//! do. No oracle that answers it was run: neither Guile nor Racket was
+//! installed where the rows were added, and Chez and chibi have no delimited
+//! control. The answer recorded is the semantics of Flatt et al., ICFP 2007
+//! §3.3, which Racket implements, and the bug Guile 2.2.0's NEWS records
+//! fixing (its delimited continuations had captured the whole handler
+//! stack). Gauche 0.9.15, run through a shim spelling the prompt API with
+//! `(gauche partcont)`'s `reset` and `shift`, answers `outer` on three
+//! spellings — its partial continuations carry the whole handler stack, as
+//! Guile's did before 2.2 — and `((out in out in) (in out in out))` on
+//! `value/tail`, so it is not counted. [`dump_programs`] writes no Racket file
+//! for these rows: `racket/base` has no `with-exception-handler` or
+//! `raise-continuable`.
 //!
 //! # Re-measuring
 //!
@@ -115,7 +135,8 @@
 //!
 //! # Capture-site coverage (#171)
 //!
-//! The 64 rows are 2 extent forms × 2 positions × 16 transfers. Capture site
+//! The 64 rows are 2 extent forms × 2 positions × 16 transfers; with
+//! `resume+outer-handler` (#944), 68 and 17. Capture site
 //! is expressed by transfer variants, avoiding meaningless combinations such
 //! as a capture site for `None` or a before-thunk run by abort's exit travel.
 //!
@@ -227,6 +248,12 @@ enum Transfer {
     ResumeFromBefore,
     /// Resume the composable continuation captured inside the after thunk.
     ResumeFromAfter,
+    /// Resume the composable continuation abort captured under a handler
+    /// installed *outside* its prompt, from under another handler, and raise
+    /// continuably in the resumed body (D7 on #782, #944): a delimited
+    /// capture carries only the handlers inside its own extent, so the
+    /// raise reaches the invoke site's handler, not the capture site's.
+    ResumeUnderOtherHandler,
 }
 
 impl Extent {
@@ -280,6 +307,7 @@ impl Transfer {
             Transfer::AbortFromAfter => "abort-from-after",
             Transfer::ResumeFromBefore => "resume-from-before",
             Transfer::ResumeFromAfter => "resume-from-after",
+            Transfer::ResumeUnderOtherHandler => "resume+outer-handler",
         }
     }
     /// Whether the shape needs the prompt API — which chibi and Gauche do not
@@ -297,6 +325,7 @@ impl Transfer {
                 | Transfer::AbortFromAfter
                 | Transfer::ResumeFromBefore
                 | Transfer::ResumeFromAfter
+                | Transfer::ResumeUnderOtherHandler
         )
     }
 }
@@ -325,6 +354,7 @@ const TRANSFERS: &[Transfer] = &[
     Transfer::AbortFromAfter,
     Transfer::ResumeFromBefore,
     Transfer::ResumeFromAfter,
+    Transfer::ResumeUnderOtherHandler,
 ];
 
 /// One point in the space.
@@ -412,6 +442,9 @@ fn program(shape: &Shape) -> String {
         Transfer::Resume | Transfer::ResumeThenReenterThunk | Transfer::ResumeThenReenterAfter => {
             "(list 'got (abort-current-continuation t 'ab))"
         }
+        Transfer::ResumeUnderOtherHandler => {
+            "(list 'got (abort-current-continuation t 'ab) (raise-continuable 'c))"
+        }
     };
     // Thunk-capture transfers log both sides of the capture, distinguishing
     // resuming its remainder from incorrectly restarting the whole thunk.
@@ -485,6 +518,13 @@ fn program(shape: &Shape) -> String {
              (define cap (call-with-continuation-prompt (lambda () {core}) t (lambda (v k) (set! k* k) 'cap)))\n\
              (set! n 1)\n(define r (k* 'resumed))\n\
              (when (= n 1) (set! n 2) (kt 'thunk))\n(list r (reverse log))"
+        ),
+        Transfer::ResumeUnderOtherHandler => format!(
+            "{prelude}\n(define t (make-continuation-prompt-tag 'p))\n(define k* #f)\n\
+             (define cap (with-exception-handler (lambda (c) 'outer) (lambda () \
+             (call-with-continuation-prompt (lambda () {core}) t (lambda (v k) (set! k* k) 'cap)))))\n\
+             (define r (with-exception-handler (lambda (c) 'inner) (lambda () (k* 'resumed))))\n\
+             (list r (reverse log))"
         ),
         Transfer::ResumeThenReenterThunk => format!(
             "{prelude}\n(define t (make-continuation-prompt-tag 'p))\n(define k* #f)\n\
@@ -736,6 +776,21 @@ const MATRIX: &[Shape] = &[
     Shape { extent: Extent::Value, position: Position::NonTail, transfer: Transfer::ResumeThenReenterThunk,
             correct: "((w (got resumed)) (in-1 in-2 out in-1 in-2 out in-2 out))", vm: "((w (got resumed)) (in-1 in-2 out in-1 in-2 out in-2 out))", tw: "((w (got resumed)) (in-1 in-2 out in-1 in-2 out in-2 out))",
             oracles: "guile", issue: "" },
+    // A delimited capture carries only the handlers inside its own extent
+    // (D7 on #782, #944): resumed under another handler, the body's raise
+    // reaches that one, not the handler outside the capture's prompt.
+    Shape { extent: Extent::Head, position: Position::Tail, transfer: Transfer::ResumeUnderOtherHandler,
+            correct: "((got resumed inner) (in out in out))", vm: "((got resumed inner) (in out in out))", tw: "((got resumed inner) (in out in out))",
+            oracles: "racket, guile (documented semantics; not run)", issue: "" },
+    Shape { extent: Extent::Head, position: Position::NonTail, transfer: Transfer::ResumeUnderOtherHandler,
+            correct: "((w (got resumed inner)) (in out in out))", vm: "((w (got resumed inner)) (in out in out))", tw: "((w (got resumed inner)) (in out in out))",
+            oracles: "racket, guile (documented semantics; not run)", issue: "" },
+    Shape { extent: Extent::Value, position: Position::Tail, transfer: Transfer::ResumeUnderOtherHandler,
+            correct: "((got resumed inner) (in out in out))", vm: "((got resumed inner) (in out in out))", tw: "((got resumed inner) (in out in out))",
+            oracles: "racket, guile (documented semantics; not run)", issue: "" },
+    Shape { extent: Extent::Value, position: Position::NonTail, transfer: Transfer::ResumeUnderOtherHandler,
+            correct: "((w (got resumed inner)) (in out in out))", vm: "((w (got resumed inner)) (in out in out))", tw: "((w (got resumed inner)) (in out in out))",
+            oracles: "racket, guile (documented semantics; not run)", issue: "" },
 ];
 
 /// Write every program out, once per oracle, **ready to run**.
@@ -802,6 +857,13 @@ fn dump_programs() {
             // chibi and Gauche cannot express a tagged prompt at all, so a
             // file for them would only fail in a way that says nothing.
             if shape.transfer.needs_prompts() && matches!(*oracle, "chibi" | "gauche") {
+                continue;
+            }
+            // `racket/base` has no `with-exception-handler` or
+            // `raise-continuable` (its handlers are
+            // `call-with-exception-handler`'s), so the `resume+outer-handler`
+            // program is not Racket's text; see the header.
+            if shape.transfer == Transfer::ResumeUnderOtherHandler && *oracle == "racket" {
                 continue;
             }
             let code = program(shape);
