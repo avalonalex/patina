@@ -2911,13 +2911,6 @@ impl Heap {
         }
     }
 
-    /// Whether `tv` is a full VM continuation: the probe a call makes
-    /// before it reads one.
-    #[inline]
-    pub fn is_vm_full_continuation(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::VmContinuation { .. })
-    }
-
     /// Returns true if `tv` is a VM continuation (full or delimited).
     pub fn is_vm_continuation(&self, tv: TaggedValue) -> bool {
         if !tv.is_object() {

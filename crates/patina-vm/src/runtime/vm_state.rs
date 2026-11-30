@@ -16,9 +16,9 @@ use super::control::{
     deliver_before_collecting, exec_call_primitive, exec_call_primitive_direct, find_prompt,
     finish_delimited_invoke, invoke_step, is_catchable, park_escape, park_transfer,
     pop_resolved_extents, push_invoke_step, raise_step, resume_step, self_tail_call,
-    spread_apply_args, step_wind_jump, tail_call_closure_resolved, tail_call_other_closure,
-    tail_call_value, tail_call_value_with_probe, tail_invoke_delimited, unpack_values,
-    vm_raise_value, wind_step,
+    spread_apply_args, step_wind_jump, step_wind_jump_with, tail_call_closure_resolved,
+    tail_call_other_closure, tail_call_value, tail_call_value_with_probe, tail_invoke_delimited,
+    unpack_values, vm_raise_value, wind_step,
 };
 use super::execution_state::{CurCode, ReturnFrame};
 use crate::error::{VmError, frame_refusal};
@@ -3969,8 +3969,11 @@ fn resume_wind_jump_step(
     // exactly the depth a callback's return leaves: parked as a plain
     // escape, `force` read it as its thunk returning (#342). Read
     // before the step, which can replace the machine.
-    let abort_landing = head.is_some_and(|cc| cc.abort_landing);
-    step_wind_jump(state, target, value, WindStub::Reuse, window)?;
+    let cc = head.ok_or_else(|| VmError::TypeError {
+        message: "continuation jump: not a full continuation".into(),
+    })?;
+    let abort_landing = cc.abort_landing;
+    step_wind_jump_with(state, target, cc, value, WindStub::Reuse, window)?;
     // The step left no window behind it (#714).
     state.execution.debug_assert_windows_tile();
     // Whether that pushed the next thunk's frames or arrived and

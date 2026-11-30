@@ -1337,6 +1337,21 @@ pub(super) fn step_wind_jump(
         .ok_or_else(|| VmError::TypeError {
             message: "continuation jump: not a full continuation".into(),
         })?;
+    step_wind_jump_with(state, target, cc, value, stub, window)
+}
+
+/// [`step_wind_jump`] with `target`'s head, `cc`, already read out of its
+/// words: by a caller that read it to tell a continuation from another
+/// callee (`try_invoke_full_continuation`) or for a step of its own
+/// (`ResumeWindJump`), so that a jump reads its head once (#945).
+pub(super) fn step_wind_jump_with(
+    state: &mut VmState,
+    target: TaggedValue,
+    cc: VmContinuation,
+    value: TaggedValue,
+    stub: WindStub,
+    window: AssertNoGc,
+) -> Result<(), VmError> {
     // A target with no extent needs no heap read: the live stack is its
     // prefix only when it is empty too (poll-callcc's re-entry, #944).
     let step = if cc.dynamic_winds.is_empty() {
@@ -2985,12 +3000,12 @@ fn try_invoke_full_continuation(
     func_val: TaggedValue,
     args: &[TaggedValue],
 ) -> Result<Option<TaggedValue>, VmError> {
-    if !state.heap().borrow().is_vm_full_continuation(func_val) {
+    let Some(cc) = state.full_continuation(func_val) else {
         return Ok(None);
-    }
+    };
     let window = AssertNoGc::new(state.heap());
     let deliver_val = deliver_value(state, args);
-    step_wind_jump(state, func_val, deliver_val, WindStub::Push, window)?;
+    step_wind_jump_with(state, func_val, cc, deliver_val, WindStub::Push, window)?;
     Ok(Some(deliver_val))
 }
 
