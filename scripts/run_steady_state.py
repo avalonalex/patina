@@ -289,19 +289,16 @@ ROWS = [
     # with this defect's message (N = 465 passed and N = 450 failed,
     # measured 2026-11-11).
     Row('env-lambda', 'churn', 'env-lambda.scm', {'vm': 1000, 'tree-walker': 1000}, pr=True),
-    # The lag the settled L does not reach (docs/GC_DESIGN.md §6.2): a
-    # loaded unit's constants are roots until the unit is released, after
-    # the collection that frees its last closure, so that collection marks
-    # what they hold and L counts it. Here that is 8 KB of a cycle's 10, so
-    # 2L passes what was allocated and each collection comes nearly twice
-    # as far off as the last on the VM: 8.0, 15.8 and 30.6 MiB apart after
-    # the reading at N, with L at 7.9, 15.3 and 29.6 MiB, and none in
-    # [3N, 4N), where the tree-walker's come every 8.0 MiB with L at 0.2,
-    # four or five in a segment (2026-11-11). So SS2 is vacuous on the VM,
-    # red until a unit's constants are traced as its link table is, by
-    # code id (#866, stage 4e's direction); the tree-walker holds it.
-    Row('const-lambda', 'churn', 'const-lambda.scm', {'vm': 4000, 'tree-walker': 4000},
-        red={'SS2/vm': '#866'}),
+    # The lag the settled L did not reach (docs/GC_DESIGN.md §6.2): until
+    # #942 a loaded unit's constants were roots until the unit was
+    # released, after the collection that frees its last closure, so that
+    # collection marked what they held and L counted it, 8 KB of a cycle's
+    # 10: on the VM each collection came nearly twice as far off as the
+    # last (8.0, 15.8 and 30.6 MiB apart, L at 7.9, 15.3 and 29.6 MiB,
+    # 2026-11-11), and SS2 was red for #866. Since #942 a unit's constants
+    # are its descriptors', traced only while a descriptor is reached, and
+    # the VM holds L at 253 KiB as the tree-walker does (2026-11-30).
+    Row('const-lambda', 'churn', 'const-lambda.scm', {'vm': 4000, 'tree-walker': 4000}),
     Row('form-eval-fresh', 'churn', 'form-eval-fresh.scm', {'vm': 4000, 'tree-walker': 4000}, clauses=REPL,
         pr=True),
     Row('cont-churn-10', 'churn', 'cont-churn.scm', {'vm': 20000, 'tree-walker': 10000}, ('10',), pr=True),

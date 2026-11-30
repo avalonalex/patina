@@ -1721,11 +1721,12 @@ installed no alias: a relinked variable, held by the code that expanded
 it and by nothing once that is dropped (a residual row until then); a
 relinked keyword, its own library's and an imported one, no holder at
 all; and a generated macro over a private procedure, in its template and
-as a pattern literal alone, a holder while the program binds it. R-D, the VM's
-loaded units' constants keeping a replaced library whose body keeps code
-quoting its own procedure (#866, which owns the fix by the owner's ruling
-(a) of 2026-11-16 on #838's question 2), is pinned by a test in each backend's file: `gc_vm`'s
-`a_library_body_s_code_quoting_its_own_procedure_keeps_it_loaded` and
+as a pattern literal alone, a holder while the program binds it. R-D, a
+replaced library whose body keeps code quoting its own procedure, which
+the VM's loaded units' constants kept for good until #942 made them its
+code descriptors' (#866), is released on both backends and pinned by a
+test in each backend's file: `gc_vm`'s
+`a_library_body_s_code_quoting_its_own_procedure_lets_it_go` and
 `gc_tree_walker`'s `a_library_body_s_code_quoting_its_own_procedure_is_released`.
 Each test was shown failing under a build that keeps the replaced library
 or one that releases it at the replacement: the build that keeps it fails
@@ -2580,7 +2581,7 @@ The REPL rows declare SS1, SS4 and SS5,
 since their growth shows in L and the counts and their footprints are the
 deferred library loads' high-water (#616); the server and churn rows declare
 SS2 as well. A clause a row fails today is marked red in the runner's table
-with the issue or stage that fixes it — #616, #866, stage 5c —
+with the issue or stage that fixes it — #616, stage 5c —
 and is reported, not failed; a red clause that passes is called out for
 promotion. A mark names one clause, or one clause on one backend
 (`SS1/vm`), and SS5's by its key (`SS5:symbols`), so that it silences no
@@ -2621,10 +2622,11 @@ collections on each backend, where SS2 takes two, and a cycle must
 allocate under half of today's before the clause goes vacuous for that
 reason. At 500 a segment held two, and N = 450 failed with the defect's own
 message on the fixed build. `const-lambda`, nightly, holds the lag that
-settle does not reach: a dead unit's constants are roots for one more
-collection, so L counts a vector its cycle's code quotes, and the VM's
-collections come nearly twice as far apart each time; its SS2 is vacuous
-there and red for #866, and holds on the tree-walker.
+settle did not reach: until #942 a dead unit's constants were roots for
+one more collection, so L counted a vector its cycle's code quotes, the
+VM's collections came nearly twice as far apart each time, and its SS2 was
+red there for #866. Since #942 a unit's constants are its descriptors',
+and the row holds SS2 on both backends, promoted in #942's PR.
 Peak RSS is
 printed beside each row as a signal, never a gate. The lane does not yet have
 `interp-churn` (an interpreter made and dropped per cycle, #604's shape),

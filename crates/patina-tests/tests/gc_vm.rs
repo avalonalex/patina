@@ -524,23 +524,20 @@ fn a_collection_where_a_load_ends_leaves_a_replaced_library_s_namespace_out_of_l
 }
 
 #[test]
-fn a_library_body_s_code_quoting_its_own_procedure_keeps_it_loaded() {
-    // R-D (#838's audit; residual, flips with #866): `(tmp steady)`'s body
-    // keeps `g`, a closure of a unit `eval` compiled whose constant is the
-    // library's own `f`. The code store traces every loaded unit's
-    // constants in every collection (`VmState::code_store`), and `g`'s
-    // unit stays loaded while `g` lives, which the library's namespace
-    // holds; `f` reports its own unit, whose link table holds that
-    // namespace. So the cycle closes through the roots: after the
-    // library is redefined, its old namespace and its specifier's are kept
-    // for good, not for the one collection more that #866 describes. The
-    // tree-walker's answer is `(3 -1 -1)`: both go, and with them the
-    // namespace the first `environment` made for nothing else. #866's fix,
-    // tracing a unit's constants by code id as its link table is, flips
-    // this to the tree-walker's answer; that PR updates it. The owner's
-    // ruling (a) of 2026-11-16 on #838's question 2 leaves the fix to #866.
-    // Under zeal too.
-    assert_gc_and_zeal_eval_to(&library_body_quoting_its_own_procedure(), "(3 1 1)");
+fn a_library_body_s_code_quoting_its_own_procedure_lets_it_go() {
+    // R-D (#838's audit; #866): `(tmp steady)`'s body keeps `g`, a closure
+    // of a unit `eval` compiled whose constant is the library's own `f`;
+    // `f` reports its own unit, whose link table holds the library's
+    // namespace, which holds `g`. Since #942 a unit's constants are its
+    // descriptors', traced only when a frame, a closure, the running code
+    // or a stub's slot reaches a descriptor, so once the library is
+    // redefined nothing outside that cycle reaches it, and it closes
+    // through no root: the old namespace and its specifier's go, and with
+    // them the namespace the first `environment` made for nothing else.
+    // The VM answers the tree-walker's `(3 -1 -1)`. Until #942 the code
+    // store traced every loaded unit's constants, which rooted the cycle
+    // and kept both namespaces for good: `(3 1 1)`. Under zeal too.
+    assert_gc_and_zeal_eval_to(&library_body_quoting_its_own_procedure(), "(3 -1 -1)");
 }
 
 #[test]

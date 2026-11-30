@@ -1713,16 +1713,16 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   (§5.2's `code_store` row). The VM writes the count beside the
   namespaces' counts as it loads a unit and as it lets units go: when a
   form returns, and after each collection, which a `(gc)` that collects
-  finishes before it returns. A loaded unit's constants are roots (§5.2's
-  row), so a closure that only the constants of a unit the same collection
-  lets go reach (code `eval` compiled from a datum holding a procedure) is
-  marked by it, and keeps its own unit until the next collection, one more
-  for each such link: the count after a collection can include such units,
-  and the steady-state driver reads it after `(gc) (gc)`. Where the
-  procedure's namespace holds a closure of the unit whose constant it is,
-  that unit is never let go: the constant, the procedure's unit, the
-  namespace and the closure are a cycle through the roots, kept for good
-  (R-D, §8; #866's fix ends it). The reading form's own unit is counted.
+  finishes before it returns. Since #942 a unit's constants are its
+  descriptors', traced only while a descriptor is reached, so a closure
+  that only the constants of a unit the same collection lets go reach
+  (code `eval` compiled from a datum holding a procedure) goes with that
+  collection, and a procedure whose namespace holds a closure of the unit
+  whose constant it is is released with the namespace (R-D, §8). Until
+  #942 the store traced every loaded unit's constants, so such a closure
+  kept its own unit one collection more, and R-D's cycle closed through
+  the roots, kept for good (#866); the steady-state driver still reads the
+  count after `(gc) (gc)`. The reading form's own unit is counted.
   The tree-walker loads no code, and reads 0, never `#f`. `scope-sets`
   (#788) counts the sets the heap's scope-set table holds, not counting
   the empty set (§9.9): read after a collection, the sets the marked
@@ -1854,31 +1854,31 @@ the raw collector a backend's unit tests drive (`collect_for_tests`), which
 counts itself, and a teardown, which leaves the count as it was and closes
 an unfinished record before it sweeps.
 
-**What the settle does not reach: a dead unit's constants (until #942).**
+**What the settle did not reach: a dead unit's constants (until #942).**
 The settle corrects the external bytes alone; what marking found live in
-the arenas stands. Until #942 a loaded unit's constants were roots until
-the unit was released (§5.2's `code_store` row), and that is after the collection that frees its
-last closure, so what only the constants of a unit this collection lets go
-reach is marked by it, counted in its L and freed by the next: a datum
-`eval` compiled into a procedure's code, or a procedure held as a
-constant, which keeps its own unit, and that unit's namespace, one
-collection more (§6's `code-units`). Where that namespace holds a closure
-of the unit whose constant it is, that unit is never let go: the constant,
-the procedure's unit, the namespace and the closure are a cycle through
-the roots, kept for good (R-D, §8; #866's fix ends it). Where such
-constants outweigh the rest of what a cycle allocates, 2·L passes what
-was allocated and the threshold follows the garbage as it did the
-namespaces: code `eval` compiles from a datum quoting a fresh
-1,000-element vector, called and dropped, has its paced collections 8.0, 15.8 and 30.6 MiB apart on the
-VM, with L at 7.9, 15.3 and 29.6 MiB, where the tree-walker's come every
-8.0 MiB with L at 0.2 (the steady-state lane's `const-lambda`, measured
-2026-11-11). The lag is older than the linking at load, which reads the
-same on its base, and is not the settle's to end (#866). Since #942 a
-unit's constants are its descriptors', traced only when a frame, a
-closure, the running code or a stub's slot reaches one, so the collection
-that frees a unit's last closure frees its constants too, and R-D's cycle
-closes through no root. `const-lambda`'s SS2 label and `gc_vm.rs`'s R-D
-test still read the old behaviour, pending the owner's ruling on #942.
+the arenas stands. Since #942 a unit's constants are its descriptors',
+traced only when a frame, a closure, the running code or a stub's slot
+reaches one, so the collection that frees a unit's last closure frees its
+constants too: L counts none of a dead unit's, and R-D's cycle (§8)
+closes through no root. The steady-state lane's `const-lambda` holds SS2
+on the VM, L at 253 KiB as on the tree-walker (measured 2026-11-30), and
+`gc_vm.rs`'s `a_library_body_s_code_quoting_its_own_procedure_lets_it_go`
+pins R-D's answer, the tree-walker's.
+
+History (#866). Until #942 a loaded unit's constants were roots until the
+unit was released (§5.2's `code_store` row), after the collection that
+freed its last closure, so what only the constants of a unit that
+collection let go reached was marked by it, counted in its L and freed by
+the next: a datum `eval` compiled into a procedure's code, or a procedure
+held as a constant, which kept its own unit and that unit's namespace one
+collection more; and where that namespace held a closure of the unit
+whose constant it was, the cycle was kept for good (R-D). Where such
+constants outweighed the rest of what a cycle allocated, 2·L passed what
+was allocated and the threshold followed the garbage: `const-lambda` had
+its paced collections 8.0, 15.8 and 30.6 MiB apart on the VM, with L at
+7.9, 15.3 and 29.6 MiB, where the tree-walker's came every 8.0 MiB with L
+at 0.2 (measured 2026-11-11), and its SS2 was red on the VM. The lag was
+older than the linking at load, and not the settle's to end.
 
 A collection is posted through one helper, `SharedCounts::raise_pending`,
 which, when none is posted yet, notes the time and the bytes charged: once
@@ -2753,13 +2753,15 @@ namespace a run, as the alias's slot did before #837's second PR (R-C,
 keyword whose template inherits an identifier of its generator's keeps a
 namespace and 277 binding records a run, one that inherits none only its
 own entry's record and cell, and one an expansion defines in a body
-nothing). On the VM, a library whose body keeps
-code quoting one of its own procedures: the code store traces a loaded
-unit's constants in every collection (§5.2), so the procedure, its unit,
-the namespace, the closure of the quoting unit in the namespace's slot and
-that unit are a cycle through the roots, kept for good (R-D, #866, which
-owns the fix by the owner's ruling (a) of 2026-11-16 on #838's question 2;
-the tree-walker releases it). The
+nothing). R-D, a library whose body keeps code quoting one of its own
+procedures, is released on both backends since #942: the procedure, its
+unit, the namespace, the closure of the quoting unit in the namespace's
+slot and that unit are a cycle that no root reaches once the library is
+replaced, now that a unit's constants are its descriptors' (§5.2). Until
+#942 the VM's code store traced every loaded unit's constants in every
+collection, which rooted the cycle and kept it for good (#866, whose fix
+the owner's ruling (a) of 2026-11-16 on #838's question 2 left with stage
+4e). The
 tests that hold it: `gc_shared_tests!`'s `a_redefined_library_is_released`
 (#614's program 1, its macro variant and the three relinking variants, a
 private variable, a private keyword and an imported keyword, every count
@@ -2773,7 +2775,7 @@ relinked variable's and keyword's, and R-C's among them);
 `a_generated_macro_keeps_a_splices_keyword_across_its_librarys_redefinition`,
 the two shapes where a carried relink is the only holder of the record it
 names; R-D's pins, `gc_vm`'s
-`a_library_body_s_code_quoting_its_own_procedure_keeps_it_loaded` and
+`a_library_body_s_code_quoting_its_own_procedure_lets_it_go` and
 `gc_tree_walker`'s `a_library_body_s_code_quoting_its_own_procedure_is_released`;
 `gc_namespace_bytes.rs`'s `a_replaced_library_with_a_procedure_is_released`;
 `finished_forms_release_code.rs`'
