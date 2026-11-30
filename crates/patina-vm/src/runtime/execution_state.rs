@@ -768,6 +768,10 @@ impl ExecutionState {
     ) -> (usize, usize) {
         let (pc, switched) = self.stack.dispatch(cur.desc);
         if switched {
+            // tune-9: the switch weighted unlikely, so the call is laid out
+            // off the fall-through path (tune-7 branched around it, a taken
+            // branch on every instruction).
+            std::hint::cold_path();
             self.switch_code(cur, heap);
         }
         self.clear_awaiting();
