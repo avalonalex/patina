@@ -781,7 +781,8 @@ impl ExecutionState {
     /// [`Self::dispatch_frame`]'s switch: the cache refreshed from the top
     /// frame's code word, which `running` then roots. In line, as the
     /// `Rc` clone it replaces was.
-    #[inline(never)]
+    // tune-11: in line in the dispatch loop's cold block, not a call.
+    #[inline(always)]
     fn switch_code(&self, cur: &mut CurCode, heap: &SharedHeap) {
         // The compared word itself: with no frame it is `#f`, which
         // `CurCode::read` refuses as it refuses any word not a descriptor.
