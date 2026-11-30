@@ -222,6 +222,10 @@ fn scan_frames<B: Buffer>(
     mut each: impl FnMut(Scanned<'_>),
 ) {
     let words = stack.words();
+    // The last descriptor resolved and its body (tune-4): neighbouring
+    // frames mostly run the same code, and the heap does not change during
+    // the walk.
+    let mut last: Option<(u64, Option<*const CodeObject>)> = None;
     for frame in stack.frames() {
         each(Scanned::Frame(&frame));
         let CallFrame {
@@ -240,7 +244,15 @@ fn scan_frames<B: Buffer>(
         let window = &words[register_base..register_base + num_regs as usize];
         // The body, read from the descriptor; with no heap to read it in,
         // every register is kept.
-        let Some(code) = resolve(code) else {
+        let resolved = match last {
+            Some((raw, body)) if raw == code.raw() => body,
+            _ => {
+                let body = resolve(code);
+                last = Some((code.raw(), body));
+                body
+            }
+        };
+        let Some(code) = resolved else {
             each(Scanned::Live(window));
             continue;
         };
