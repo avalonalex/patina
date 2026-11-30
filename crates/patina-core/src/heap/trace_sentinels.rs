@@ -1077,11 +1077,13 @@ fn a_released_descriptor_owns_nothing_and_its_sweep_takes_nothing() {
     let mut heap = shared.borrow_mut();
     let dropped = Rc::new(std::cell::Cell::new(false));
     let body: Box<dyn std::any::Any> = Box::new(DropFlag(Rc::clone(&dropped)));
-    let at = super::code_store::body_address(&*body);
     let links = LinkTable::empty();
     let table = Rc::downgrade(&links);
     let constant = heap.alloc_bytevector(vec![1]);
     let code = heap.alloc_vm_code(body, vec![constant].into_boxed_slice(), 3, links);
+    // The body's address as the store took it, read back from the
+    // descriptor, as `store_loaded` reads it (#943).
+    let at = heap.vm_code_parts(code).expect("stored").body;
     let other: Box<dyn std::any::Any> = Box::new(TestBody);
     assert!(
         heap.release_vm_code(code, super::code_store::body_address(&*other))
@@ -1126,8 +1128,8 @@ fn a_check_build_refuses_a_released_descriptor_marking_reaches() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
     let body: Box<dyn std::any::Any> = Box::new(TestBody);
-    let at = super::code_store::body_address(&*body);
     let code = heap.alloc_vm_code(body, Box::new([]), 3, LinkTable::empty());
+    let at = heap.vm_code_parts(code).expect("stored").body;
     let released = heap.release_vm_code(code, at).expect("released");
     drop(released);
     MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![code])]);
