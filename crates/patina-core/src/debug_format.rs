@@ -539,6 +539,7 @@ fn format_object(obj: &HeapObjectData, heap: &Heap, buf: &mut String, printer: &
                 _ => write!(buf, "#<procedure:{slot}.{generation}>").unwrap(),
             }
         }
+        HeapObjectData::VmCode { unit, .. } => write!(buf, "#<code:{}>", *unit as u32).unwrap(),
         HeapObjectData::MutableCell(content) => {
             buf.push_str("#<cell:");
             let content = *content;

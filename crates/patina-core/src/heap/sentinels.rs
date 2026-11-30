@@ -139,7 +139,7 @@ fn on_a_free_list(heap: &Heap, value: TaggedValue) -> bool {
     } else if value.is_string() {
         heap.free_strings.contains(&index)
     } else if value.is_object() {
-        heap.free_objects.contains(&index)
+        heap.free_objects.contains(&index) || heap.free_code_objects.contains(&index)
     } else {
         false
     }

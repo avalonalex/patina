@@ -349,6 +349,13 @@ impl HeapObjectData {
                 code_id: _,
                 free_vars,
             } => free_vars.capacity() * VALUE_BYTES,
+            // The constants are the descriptor's own; the body is the code
+            // store's, and the VM's to account for (#942).
+            HeapObjectData::VmCode {
+                entry: _,
+                constants,
+                unit: _,
+            } => constants.len() * VALUE_BYTES,
             // The literals and the carried relinks (#837) are the object's
             // own; the body is a shared `Rc`; the template scopes' set is the
             // scope-set table's, which charges it as external bytes (#789).

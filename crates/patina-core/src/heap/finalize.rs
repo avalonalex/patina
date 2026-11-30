@@ -253,6 +253,10 @@ pub fn teardown(heap: &SharedHeap) {
     torn.teardown();
     drop(torn);
     run_finalizers(heap);
+    // The VM code bodies teardown's sweep moved to the code store's pending
+    // list (#942), dropped with no heap borrow open.
+    let dead_code = heap.borrow().take_dead_vm_code();
+    drop(dead_code);
 }
 
 /// Finalize the queued entries of `heap`, which no one borrows, under F4's
