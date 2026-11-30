@@ -451,13 +451,22 @@ fn extend_words<B: Buffer>(buffer: &mut B, words: &[TaggedValue]) -> Result<(), 
         return Err(NoRoom);
     }
     let len = buffer.len();
+    // The source's address goes through `black_box`, so that the loop
+    // stays a loop of paired vector loads and stores, as it was while the
+    // source was a snapshot's cells: from a shared slice, which LLVM knows
+    // nothing writes, it became a call to `memmove`, which on macOS 27.2
+    // retires about twice the instructions a word: a re-entry 1,000 frames
+    // deep 30,600 where the loop retires 17,100, though in 6,500 cycles to
+    // the loop's 10,300 (reenter1000, 2026-11-30; the capture targets
+    // judge instructions, #945).
+    let source = std::hint::black_box(words.as_ptr());
     // SAFETY: `make_room` allowed `words.len()` words past `len`, and each
     // is written before `set_len` takes it in. `words` is not the buffer's
-    // spare room, which no slice reaches.
+    // spare room, which no slice reaches, and `source` is its address.
     unsafe {
         let at = buffer.as_mut_ptr().add(len);
-        for (i, &word) in words.iter().enumerate() {
-            at.add(i).write(Cell::new(word));
+        for i in 0..words.len() {
+            at.add(i).write(Cell::new(source.add(i).read()));
         }
         buffer.set_len(len + words.len());
     }
@@ -632,8 +641,15 @@ impl<B: Buffer> FrameStack<B> {
     /// the copy keeps it: a copy has no field beside its words.
     pub(crate) fn copy_above_into(&self, bytes: usize, out: &mut Vec<TaggedValue>) -> usize {
         let cut = (bytes / WORD_BYTES).min(self.words.len());
-        let below = self.frames_from(cut);
-        self.debug_assert_boundary(cut, below);
+        // The walk down to `cut` checks it and answers nothing the copy
+        // uses, so only a debug build makes it: a release build kept the
+        // loop, which may panic and is not known to end, and a full capture
+        // 1,000 frames deep paid a chain of dependent loads for it, 8
+        // instructions and 15 to 20 cycles a frame (#945; 4e.4's full
+        // capture made no walk).
+        if cfg!(debug_assertions) {
+            self.debug_assert_boundary(cut, self.frames_from(cut));
+        }
         if cut == self.words.len() {
             return 0;
         }
