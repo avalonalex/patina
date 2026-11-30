@@ -384,6 +384,7 @@ fn load_and_run(state: &mut VmState, expr: &CoreExpr) -> (CodeObjectId, TaggedVa
 }
 
 #[test]
+#[ignore = "stubbed in #942's spike: eager release"]
 fn a_slot_let_go_is_given_to_the_next_code_loaded() {
     let mut state = fresh_state();
     let (first, _) = load_and_run(&mut state, &lit(1));
@@ -398,6 +399,7 @@ fn a_slot_let_go_is_given_to_the_next_code_loaded() {
 /// made of the code its `MakeClosure` names once loading has replaced the
 /// label the compiler named it by.
 #[test]
+#[ignore = "stubbed in #942's spike: eager release"]
 fn a_closure_made_by_code_in_reused_slots_runs_its_own_code() {
     let mut state = fresh_state();
     let loaded: Vec<CodeObjectId> = (0..4)

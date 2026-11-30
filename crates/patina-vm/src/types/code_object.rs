@@ -206,6 +206,83 @@ pub struct CodeObject {
 
 impl TraceThroughRc for CodeObject {}
 
+/// The body a VM code descriptor holds (#942's spike, representation (i)).
+impl patina_core::CodeBody for CodeObject {}
+
+/// A loaded code object as the machine names it since #942's spike: its
+/// heap descriptor (`HeapObjectData::VmCode`), the word a frame's header and
+/// a closure hold, and its body, read out of the descriptor.
+///
+/// **The body pointer.** The descriptor's `Rc<dyn CodeBody>` holds the body
+/// while the descriptor lives, and in the spike the machine's code store
+/// holds every body it loaded for its life too (eager release is stubbed),
+/// so a `CodeRef` made from a descriptor this machine loaded never dangles
+/// while the machine lives. A landing needs the first argument alone: a
+/// `CodeRef` is a value of the instruction that read it, and every
+/// descriptor it names is rooted (a frame word, a closure, `running`).
+#[derive(Clone, Copy, Debug)]
+pub struct CodeRef {
+    /// The descriptor.
+    pub desc: TaggedValue,
+    body: std::ptr::NonNull<CodeObject>,
+}
+
+impl CodeRef {
+    /// The code `desc` names, or `None` if it names no descriptor.
+    #[inline(always)]
+    pub fn of(heap: &patina_core::Heap, desc: TaggedValue) -> Option<CodeRef> {
+        let parts = heap.vm_code_parts(desc)?;
+        Some(CodeRef {
+            desc,
+            body: body_pointer(heap, desc, parts.body),
+        })
+    }
+
+    /// The code the VM closure `closure` runs, or `None` if it is not a VM
+    /// closure, or one retired: the call path's one read of the closure and
+    /// one of its descriptor, under one borrow.
+    #[inline(always)]
+    pub fn of_closure(heap: &patina_core::Heap, closure: TaggedValue) -> Option<CodeRef> {
+        Self::of(heap, heap.get_vm_closure_code(closure)?)
+    }
+
+    /// The body's address.
+    #[inline(always)]
+    pub fn body_ptr(self) -> *const CodeObject {
+        self.body.as_ptr()
+    }
+}
+
+/// The body a descriptor's data pointer `data` names, checked in a debug
+/// build to be a `CodeObject`: the VM is the one maker of descriptors.
+#[inline(always)]
+pub(crate) fn body_pointer(
+    heap: &patina_core::Heap,
+    desc: TaggedValue,
+    data: *const (),
+) -> std::ptr::NonNull<CodeObject> {
+    if cfg!(debug_assertions) {
+        let body = heap.vm_code_body(desc).expect("a descriptor");
+        let any: &dyn std::any::Any = &**body;
+        assert!(
+            any.downcast_ref::<CodeObject>().is_some(),
+            "a code descriptor whose body is not the VM's"
+        );
+    }
+    // SAFETY: an `Rc`'s data pointer is never null.
+    unsafe { std::ptr::NonNull::new_unchecked(data.cast::<CodeObject>().cast_mut()) }
+}
+
+impl std::ops::Deref for CodeRef {
+    type Target = CodeObject;
+
+    #[inline(always)]
+    fn deref(&self) -> &CodeObject {
+        // SAFETY: the type's comment: the body lives while the machine does.
+        unsafe { self.body.as_ref() }
+    }
+}
+
 /// A code object's register maps (#905, GC_PRD §11.1 invariant 2): for each
 /// pc, the id of the bitset of registers a frame suspended there may still
 /// read, in a table of distinct bitsets its whole unit shares.

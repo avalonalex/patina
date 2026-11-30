@@ -5,8 +5,9 @@
 //!
 //! Today a capture is a snapshot in an `Rc` in a side table, behind a heap
 //! ref object charged its slot and the snapshot's `payload_bytes` (#606):
-//! the `Rc`'s counts, the snapshot's struct, the stack's words and one
-//! `FrameCode` for each run of code, and each extent record it copied. A
+//! the `Rc`'s counts, the snapshot's struct, the stack's words, and each
+//! extent record it copied. Since #942's spike a frame's code is a word of
+//! its header, and no side vector of runs is copied. A
 //! wind record's handler slice is shared with the live stack and is not
 //! counted. Each count below is taken from the frames and records the test
 //! made, not from the snapshot, so a capture that copies more than it
@@ -20,8 +21,8 @@
 use super::VmState;
 use crate::runtime::control::capture_delimited;
 use crate::types::{
-    CallFrame, CodeObject, DynamicWindRecord, ExceptionHandler, FrameCode, PromptFrame,
-    VmContinuation, VmDelimitedContinuation,
+    CallFrame, CodeRef, DynamicWindRecord, ExceptionHandler, PromptFrame, VmContinuation,
+    VmDelimitedContinuation,
 };
 use patina_core::heap::OBJECT_SLOT_BYTES;
 use patina_core::tagged_value::TaggedValue;
@@ -33,19 +34,18 @@ use std::rc::Rc;
 const HEADER_WORDS: usize = 5;
 
 /// A loaded code object of `num_regs` registers.
-fn loaded(state: &mut VmState, num_regs: u16) -> Rc<CodeObject> {
+fn loaded(state: &mut VmState, num_regs: u16) -> CodeRef {
     let mut code = super::tests::code();
     code.num_regs = num_regs;
-    let id = super::tests::load_in_globals(state, code, Vec::new()).id();
-    state.code_object(id).unwrap()
+    super::tests::load_ref(state, code)
 }
 
 /// Push `frames` of `code`: the words they add to the stack.
-fn push(state: &mut VmState, code: &Rc<CodeObject>, frames: usize) -> usize {
+fn push(state: &mut VmState, code: CodeRef, frames: usize) -> usize {
     for _ in 0..frames {
         state
             .execution
-            .push_frame(Rc::clone(code), CallFrame::NO_CLOSURE, 0)
+            .push_frame(code, CallFrame::NO_CLOSURE, 0)
             .unwrap();
     }
     frames * (HEADER_WORDS + code.num_regs as usize)
@@ -80,8 +80,7 @@ fn a_full_capture_charges_its_slot_its_snapshot_its_words_and_its_runs() {
     let mut state = VmState::on_a_fresh_heap();
     let deep = loaded(&mut state, 3);
     let top = loaded(&mut state, 4);
-    let words = push(&mut state, &deep, 100) + push(&mut state, &top, 1);
-    let runs = 2;
+    let words = push(&mut state, deep, 100) + push(&mut state, top, 1);
     let bytes = charged(&mut state, |state| {
         let snapshot = state.execution.capture_full(2, Rc::from(Vec::new()), false);
         state.alloc_vm_continuation(snapshot)
@@ -91,9 +90,8 @@ fn a_full_capture_charges_its_slot_its_snapshot_its_words_and_its_runs() {
         OBJECT_SLOT_BYTES
             + 2 * size_of::<Rc<()>>()
             + size_of::<VmContinuation>()
-            + words * 8
-            + runs * size_of::<FrameCode>(),
-        "a full capture of {words} words in {runs} runs"
+            + words * 8,
+        "a full capture of {words} words"
     );
 }
 
@@ -104,7 +102,7 @@ fn a_full_capture_charges_its_slot_its_snapshot_its_words_and_its_runs() {
 fn a_full_capture_under_extents_charges_each_record_it_copies() {
     let mut state = VmState::on_a_fresh_heap();
     let deep = loaded(&mut state, 3);
-    let words = push(&mut state, &deep, 50);
+    let words = push(&mut state, deep, 50);
     state.execution.push_wind(wind());
     state
         .execution
@@ -122,7 +120,6 @@ fn a_full_capture_under_extents_charges_each_record_it_copies() {
             + 2 * size_of::<Rc<()>>()
             + size_of::<VmContinuation>()
             + words * 8
-            + size_of::<FrameCode>()
             + size_of::<DynamicWindRecord>()
             + size_of::<PromptFrame>()
             + 2 * size_of::<ExceptionHandler>()
@@ -138,13 +135,13 @@ fn a_full_capture_under_extents_charges_each_record_it_copies() {
 fn a_delimited_capture_charges_only_what_is_above_its_prompt() {
     let mut state = VmState::on_a_fresh_heap();
     let deep = loaded(&mut state, 3);
-    push(&mut state, &deep, 30);
+    push(&mut state, deep, 30);
     state.execution.push_handler(TaggedValue::FALSE);
     let prompt = state
         .execution
         .push_prompt(TaggedValue::FALSE, TaggedValue::FALSE, 0);
     let inner = loaded(&mut state, 2);
-    let words = push(&mut state, &inner, 20);
+    let words = push(&mut state, inner, 20);
     state.execution.push_handler(TaggedValue::FALSE);
     let bytes = charged(&mut state, |state| {
         let captured = capture_delimited(state, prompt, 1);
@@ -156,7 +153,6 @@ fn a_delimited_capture_charges_only_what_is_above_its_prompt() {
             + 2 * size_of::<Rc<()>>()
             + size_of::<VmDelimitedContinuation>()
             + words * 8
-            + size_of::<FrameCode>()
             + size_of::<ExceptionHandler>(),
         "a delimited capture of the {words} words above its prompt and one handler"
     );
@@ -169,7 +165,7 @@ fn a_delimited_capture_charges_only_what_is_above_its_prompt() {
 fn two_captures_of_one_stack_charge_the_same() {
     let mut state = VmState::on_a_fresh_heap();
     let deep = loaded(&mut state, 3);
-    push(&mut state, &deep, 64);
+    push(&mut state, deep, 64);
     let capture = |state: &mut VmState| {
         let snapshot = state.execution.capture_full(2, Rc::from(Vec::new()), false);
         state.alloc_vm_continuation(snapshot)

@@ -20,16 +20,15 @@ use crate::types::{
 };
 use patina_core::heap::gc::collect_for_tests;
 use patina_core::tagged_value::TaggedValue;
-use std::rc::Rc;
 
 // Root the fixture in an owned frame/window instead of exposing a raw
 // register Vec in the public runtime API.
 fn pin_in_register(state: &mut VmState, value: TaggedValue) {
     if state.execution.is_empty() {
-        let id = super::tests::load_in_globals(state, super::tests::code(), Vec::new()).id();
+        let code = super::tests::load_ref(state, super::tests::code());
         state
             .execution
-            .push_frame(state.code_object(id).unwrap(), CallFrame::NO_CLOSURE, 0)
+            .push_frame(code, CallFrame::NO_CLOSURE, 0)
             .unwrap();
     }
     let base = state.execution.top_frame().unwrap().register_base;
@@ -46,11 +45,8 @@ fn bare_state() -> VmState {
 /// A register stack of one frame of hand-built code, which has no maps and
 /// keeps every register, whose one register holds `payload`.
 fn stack_pinning(payload: TaggedValue) -> FrameStack {
-    FrameStack::holding(
-        &Rc::new(super::tests::code()),
-        CallFrame::NO_CLOSURE,
-        &[payload],
-    )
+    // A code word that names no descriptor: the walk keeps every register.
+    FrameStack::holding(TaggedValue::fixnum(0), CallFrame::NO_CLOSURE, &[payload])
 }
 
 /// A full continuation whose register snapshot pins `payload`.
