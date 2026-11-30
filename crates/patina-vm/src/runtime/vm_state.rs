@@ -1079,7 +1079,7 @@ impl VmState {
         let _ = top;
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     fn loaded_code(&self, id: CodeObjectId) -> Option<&Rc<CodeObject>> {
         loaded(&self.code_store, id)
     }
@@ -1152,7 +1152,7 @@ impl VmState {
     }
 
     /// Fetch a loaded `CodeObject` by id.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(super) fn code_object(&self, id: CodeObjectId) -> Result<Rc<CodeObject>, VmError> {
         self.loaded_code(id)
             .cloned()
@@ -1227,7 +1227,12 @@ impl VmState {
              (a liveness map said it was dead, or its activation never wrote \
              it; #625, #714, docs/GC_DESIGN.md §11)",
             frame.pc.saturating_sub(1),
-            CodeRef::of(&self.heap.borrow(), frame.code).map(|code| code.id.to_string()).unwrap_or_default()
+            // `try_borrow`: the variadic call's argument copy reads its
+            // registers while it conses the rest list, under the heap's
+            // mutable borrow.
+            (self.heap.try_borrow().ok())
+                .and_then(|heap| CodeRef::of(&heap, frame.code))
+                .map_or_else(|| "?".to_string(), |code| code.id.to_string())
         )
     }
 
@@ -1597,8 +1602,8 @@ pub(super) fn vm_eval_expr(
     let top_id = unit.id();
     #[expect(
         clippy::disallowed_methods,
-        reason = "holds nothing of its own: the unit's constants are in the code store, which the \
-                  machine roots; `env` is the caller's, and the records the code uses are held by \
+        reason = "holds nothing of its own: the unit's constants are in its descriptor, which its \
+                  frame roots (#942's spike); `env` is the caller's, and the records the code uses are held by \
                   its unit, which its frame, a marked closure or the running code reports. The run \
                   is nested and never collects"
     )]
@@ -1815,7 +1820,7 @@ fn assert_fits_a_frames_pc(code: &CodeObject) {
 
 /// Outlined error constructor for a `code_object` miss — `#[cold]` keeps the
 /// formatting machinery out of the callers that inline the lookup.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[cold]
 #[inline(never)]
 fn missing_code_object(id: CodeObjectId) -> VmError {
@@ -3775,8 +3780,7 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
                 vec![Instruction::Return { val: 2 }],
                 Vec::new(),
             ));
-            let closure = state.heap.borrow_mut().alloc_vm_closure(b.0, Vec::new());
-            state.note_closure_made(b);
+            let closure = state.heap.borrow_mut().alloc_vm_closure(b, Vec::new());
             let a = state.load(code(
                 "unwritten-control-a",
                 3,
@@ -3791,7 +3795,7 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
                 ],
                 vec![closure],
             ));
-            let a = state.code_object(a).expect("the control's code is loaded");
+            let a = state.code_ref(a).expect("the control's code is loaded");
             state
                 .execution
                 .push_frame(a, CallFrame::NO_CLOSURE, 0)
@@ -3820,9 +3824,8 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
                 ],
                 Vec::new(),
             ));
-            let closure = state.heap.borrow_mut().alloc_vm_closure(c.0, Vec::new());
-            state.note_closure_made(c);
-            let c = state.code_object(c).expect("the control's code is loaded");
+            let closure = state.heap.borrow_mut().alloc_vm_closure(c, Vec::new());
+            let c = state.code_ref(c).expect("the control's code is loaded");
             let base = state.execution.push_frame(c, closure, 0).unwrap();
             state.execution.init_arg(base, 0, closure);
             state.execution.init_arg(base, 1, TaggedValue::TRUE);
@@ -3845,12 +3848,8 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
                 vec![Instruction::Return { val: 1 }],
                 Vec::new(),
             ));
-            let first = state
-                .code_object(first)
-                .expect("the control's code is loaded");
-            let next = state
-                .code_object(next)
-                .expect("the control's code is loaded");
+            let first = state.code_ref(first).expect("the control's code is loaded");
+            let next = state.code_ref(next).expect("the control's code is loaded");
             let base = state
                 .execution
                 .push_frame(first, CallFrame::NO_CLOSURE, 0)

@@ -448,8 +448,8 @@ impl VmBackend {
             clippy::disallowed_methods,
             reason = "the backend's top level, outermost, so the run may collect. Holds the form's \
                       datum, not read after the call, which a caller of `eval_in` holds besides; \
-                      the form's constants are in the loaded unit, which the code store roots \
-                      while it runs. `env` is the global environment, which the machine's \
+                      the form's constants are in its descriptor, which its frame roots while \
+                      it runs (#942's spike). `env` is the global environment, which the machine's \
                       `globals` hold, or a namespace the caller's handle holds (`eval_in`: a host \
                       namespace, or one `Heap::hold_namespace` held), and the records the code \
                       uses are held by its unit, which its frame, a marked closure or the running \
@@ -510,8 +510,8 @@ impl VmBackend {
             clippy::disallowed_methods,
             reason = "the call's entry, outermost, so the run may collect. Holds nothing it reads \
                       afterwards: the callee and its arguments are in the loaded unit's \
-                      constants, which the code store roots while it runs, and the host's \
-                      handles root them besides"
+                      descriptor's constants, which its frame roots while it runs (#942's \
+                      spike), and the host's handles root them besides"
         )]
         let result = execute(&mut state, unit);
         state.release_unit_if_unused(top_id);
@@ -1002,8 +1002,8 @@ impl VmBackend {
                         reason = "outermost when the load is, so the run may collect (point D, \
                                   #677). Holds `lib_env` and the body's later forms, which this \
                                   load's registry entry roots, and the program's environment, which \
-                                  the machine's `globals` hold. The form's constants are in the \
-                                  loaded unit, which the code store roots, and the records the \
+                                  the machine's `globals` hold. The form's constants are in its \
+                                  descriptor, which its frame roots (#942's spike), and the records the \
                                   code uses are held by its unit, which its frame, a marked \
                                   closure or the running code reports"
                     )]
