@@ -886,6 +886,37 @@ fn values_elements() {
     });
 }
 
+/// A VM continuation's payload, full and delimited (#945): every word is
+/// visited, a value of each kind among fixnums and a retired register,
+/// which the trace passes over. What the words mean is the VM's, whose
+/// sentinels put a value in each part of the layout
+/// (`patina-vm`'s `trace_sentinel_tests.rs`).
+#[test]
+fn vm_continuation_words() {
+    objects_keep_their_sentinels(|_, heap, s| {
+        let words = |heap: &mut Heap, s: &mut Sentinels, field: &'static str| {
+            vec![
+                TaggedValue::fixnum(5),
+                s.pair(heap, field),
+                TaggedValue::DEAD_SLOT,
+                s.vector(heap, field),
+                s.string(heap, field),
+                TaggedValue::fixnum(40),
+                s.object(heap, field),
+            ]
+            .into_boxed_slice()
+        };
+        vec![
+            HeapObjectData::VmContinuation {
+                words: words(heap, s, "HeapObjectData::VmContinuation.words"),
+            },
+            HeapObjectData::VmDelimitedContinuation {
+                words: words(heap, s, "HeapObjectData::VmDelimitedContinuation.words"),
+            },
+        ]
+    });
+}
+
 #[test]
 fn environment_specifier_environment() {
     objects_keep_their_sentinels(|_shared, heap, s| {

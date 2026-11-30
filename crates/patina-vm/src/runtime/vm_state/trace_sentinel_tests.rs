@@ -32,14 +32,14 @@ use rustc_hash::FxHashMap;
 
 use super::super::control::resume_step;
 use super::super::execution_state::{ExecutionState, ReturnFrame};
-use super::{LoopExit, VmState, execute, run_loop_until_outcome};
+use super::{CaptureFrames, LoopExit, VmState, execute, run_loop_until_outcome};
 use crate::tracer::StepTracer;
 use crate::types::code_object::{Arity, CodeObject, CodeRef, RegisterMaps};
 use crate::types::continuation::{
-    DynamicWindRecord, ExceptionHandler, Extent, PromptFrame, VmContinuation,
+    DynamicWindRecord, ExceptionHandler, Extent, PromptFrame, StackCopy, VmContinuation,
     VmDelimitedContinuation,
 };
-use crate::types::frame_stack::Buffer;
+use crate::types::frame_stack::{Buffer, Frames};
 use crate::types::{CallFrame, CodeObjectId, Depth, FrameStack, Instruction};
 
 /// Code with these constants and nothing else.
@@ -219,8 +219,8 @@ fn collect(state: &VmState) {
 /// `VmState`, every field, and through it `ExecutionState` (registers,
 /// frames, prompts, winds, handlers, the no-destination answer, the running
 /// code), the frame's code descriptor's constants, the stubs' descriptors,
-/// the globals and the step tracer's snapshots. The continuation stores are
-/// weak and have a test of their own below. The code store and the
+/// the globals and the step tracer's snapshots. A continuation is a heap
+/// object since 4e.5 (#945), with a test of its own below. The code store and the
 /// descriptors beside it are not roots (#942): the frame's code word keeps
 /// its descriptor.
 #[test]
@@ -310,8 +310,6 @@ fn every_vm_state_root_is_traced() {
         shadowed_primitives: Vec::new(),
         shadowed_controls: 0,
         scratch_args: vec![scratch],
-        continuation_store: RefCell::new(FxHashMap::default()),
-        delimited_continuation_store: RefCell::new(FxHashMap::default()),
         tracer: Some(Rc::new(RefCell::new(StepTracer::holding(
             vec![pre_regs],
             vec![pre_all_regs],
@@ -344,11 +342,18 @@ fn every_vm_state_root_is_traced() {
     s.assert_survived(&state.heap.borrow());
 }
 
-/// The payloads of both weak continuation stores, every field: each entry's
-/// ref object is rooted (in `scratch_args`), so the weak fixpoint traces the
-/// payload, and nothing else reaches the values in it.
+/// Both kinds of continuation object, every part of the payload's layout
+/// (#945): each object is rooted (in `scratch_args`), so the marker traces
+/// its words, and nothing else reaches the values in them. Its head's three
+/// extents, each a vector only it holds (#944), the wind's handlers a
+/// vector only the wind record's words hold, and its copy of the stack, a
+/// frame's register and closure; a full one's re-entry boundaries are
+/// fixnums between the head and the copy, which shift the copy.
+///
+/// Run once with the payload's trace skipped (`trace_object_children`'s
+/// arm visiting no word): every sentinel below is then reported freed.
 #[test]
-fn every_continuation_snapshot_field_is_traced() {
+fn every_continuation_word_is_traced() {
     let mut state = VmState::on_a_fresh_heap();
     let shared = state.heap.clone();
     let mut heap = shared.borrow_mut();
@@ -402,35 +407,44 @@ fn every_continuation_snapshot_field_is_traced() {
     drop(heap);
 
     let code = code_holding(Vec::new());
-    let full_ref = state.alloc_vm_continuation(VmContinuation {
-        stack: stack_of(vec![register], vec![frame(&code, closure)]),
-        dynamic_winds: winds,
-        prompt_stack: prompts,
-        exception_handlers: handlers,
-        // No hole in the window: the capture clears the register its
-        // `deliver_reg` names (#906), and this one holds the sentinel.
-        deliver_reg: CallFrame::NO_RETURN,
-        exit_status: None,
-        abort_landing: false,
-        reentry: Rc::from(Vec::new()),
-        stack_reserve_open: false,
-    });
-    let delimited_ref = state.alloc_vm_delimited_continuation(VmDelimitedContinuation {
-        stack: stack_of(vec![d_register], vec![frame(&code, d_closure)]),
-        dynamic_winds: d_winds,
-        deliver_reg: Some(CallFrame::NO_RETURN),
-        depth_at_capture: Depth::BASE,
-        wind_depth_at_capture: 0,
-        handler_depth_at_capture: 0,
-        prompt_stack: d_prompts,
-        exception_handlers: d_handlers,
-    });
+    state.reentry = vec![3, 5];
+    let stack = stack_of(vec![register], vec![frame(&code, closure)]);
+    let full_ref = state.alloc_vm_continuation(
+        VmContinuation {
+            dynamic_winds: winds,
+            prompt_stack: prompts,
+            exception_handlers: handlers,
+            // No hole in the window: the capture clears the register its
+            // `deliver_reg` names (#906), and this one holds the sentinel.
+            ..full_head(CallFrame::NO_RETURN)
+        },
+        CaptureFrames::Copy(&stack),
+    );
+    let stack = stack_of(vec![d_register], vec![frame(&code, d_closure)]);
+    let delimited_ref = state.alloc_vm_delimited_continuation(
+        VmDelimitedContinuation {
+            dynamic_winds: d_winds,
+            prompt_stack: d_prompts,
+            exception_handlers: d_handlers,
+            ..delimited_head(Some(CallFrame::NO_RETURN))
+        },
+        CaptureFrames::Copy(&stack),
+    );
     state.scratch_args = vec![full_ref, delimited_ref];
 
     collect(&state);
-    assert_eq!(state.continuation_store.borrow().len(), 1);
-    assert_eq!(state.delimited_continuation_store.borrow().len(), 1);
     s.assert_survived(&state.heap.borrow());
+    // The heads read back as they were written.
+    let full = state
+        .full_continuation(full_ref)
+        .expect("a full continuation");
+    assert_eq!(
+        (full.dynamic_winds.word(), full.prompt_stack.word()),
+        (winds.word(), prompts.word())
+    );
+    let heap = state.heap.borrow();
+    let words = heap.vm_continuation_words(full_ref).unwrap();
+    assert!(VmContinuation::reentry(words).eq([3, 5]));
 }
 
 // ----------------------------------------------------------------------------
@@ -476,17 +490,18 @@ impl Rewriter {
     }
 }
 
-/// The VM reports its registers and its frames' closures where they live,
-/// the live ones and a captured continuation's, full and delimited: a
-/// visitor that writes into each slot it is shown changes the VM's own
+/// The VM reports its registers and its frames' closures where they live:
+/// a visitor that writes into each slot it is shown changes the VM's own
 /// state, and puts it back. The other providers, the tree-walker's, the
 /// library registry and the step tracer, report every value pinned.
 ///
 /// The live stack reports each frame's code word, closure and registers,
 /// and no other word of a header: the walk reads those to find the next
-/// frame. The running code's slot is reported too (#942). A captured copy
-/// reports its every word (#908), the headers' fixnums among them, which a
-/// collector passes over.
+/// frame. The running code's slot is reported too (#942). A captured
+/// continuation reports nothing: it is a heap object since 4e.5 (#945),
+/// whose words the marker visits as values, and which the VM's state only
+/// holds. Until then its copy, in a weak table, reported its every word
+/// as a slot (#908).
 #[test]
 fn every_slot_the_vm_reports_is_where_its_value_lives() {
     use patina_core::RootProvider;
@@ -507,56 +522,23 @@ fn every_slot_the_vm_reports_is_where_its_value_lives() {
         Vec::new(),
         Vec::new(),
     );
-    state.alloc_vm_continuation(VmContinuation {
-        stack: stack_of(vec![fixnum(4)], vec![frame(&code, fixnum(5))]),
-        dynamic_winds: Extent::EMPTY,
-        prompt_stack: Extent::EMPTY,
-        exception_handlers: Extent::EMPTY,
-        // No hole in the window, which the capture would clear (#906).
-        deliver_reg: CallFrame::NO_RETURN,
-        exit_status: None,
-        abort_landing: false,
-        reentry: Rc::from(Vec::new()),
-        stack_reserve_open: false,
-    });
-    state.alloc_vm_delimited_continuation(VmDelimitedContinuation {
-        stack: stack_of(vec![fixnum(6)], vec![frame(&code, fixnum(7))]),
-        dynamic_winds: Extent::EMPTY,
-        deliver_reg: None,
-        depth_at_capture: Depth::BASE,
-        wind_depth_at_capture: 0,
-        handler_depth_at_capture: 0,
-        prompt_stack: Extent::EMPTY,
-        exception_handlers: Extent::EMPTY,
-    });
-    let ids: Vec<u64> = (state.continuation_store.borrow().keys())
-        .chain(state.delimited_continuation_store.borrow().keys())
-        .copied()
-        .collect();
     let values = |state: &VmState| {
         let mut values = Vec::new();
         for_each_slot(state, |slot| values.push(slot.get()));
         values
     };
     let held = values(&state);
-    // The registers and closures, among the copies' other words.
-    let of_values: Vec<_> = {
-        let full = state.continuation_store.borrow();
-        let delimited = state.delimited_continuation_store.borrow();
-        (value_slots(state.execution.stack()).into_iter())
-            .chain(value_slots(&full.values().next().unwrap().stack))
-            .chain(value_slots(&delimited.values().next().unwrap().stack))
-            .map(Cell::get)
-            .collect()
-    };
-    assert_eq!(of_values, (1..=7).map(fixnum).collect::<Vec<_>>());
-    // Three live slots, the live frame's code word and the running code's
-    // slot (#942), and the six words of each one-frame copy.
-    assert_eq!(held.len(), 3 + 2 + 6 + 6);
+    // The registers and the closure.
+    let of_values: Vec<_> = (value_slots(state.execution.stack()).into_iter())
+        .map(Cell::get)
+        .collect();
+    assert_eq!(of_values, (1..=3).map(fixnum).collect::<Vec<_>>());
+    // Three live slots, and the live frame's code word and the running
+    // code's slot (#942).
+    assert_eq!(held.len(), 3 + 2);
 
     let mut rewriter = Rewriter::default();
     state.trace_roots(&mut rewriter);
-    state.trace_weak_ids(&ids, &mut rewriter);
     assert_eq!(
         rewriter.slots.len(),
         held.len(),
@@ -566,29 +548,17 @@ fn every_slot_the_vm_reports_is_where_its_value_lives() {
 
     rewriter.restoring = true;
     state.trace_roots(&mut rewriter);
-    state.trace_weak_ids(&ids, &mut rewriter);
     assert_eq!(values(&state), held);
 }
 
 /// Every slot the VM reports, read through the state that owns it: the
-/// live registers, frames' closures and the one live frame's code word, the
-/// running code's slot, and every word of the one full and the one
-/// delimited capture. The copies' words are read as they lie, with no walk
-/// of their frames, whose headers a rewriting visitor has written over
-/// between its two passes.
+/// live registers, frames' closures and the one live frame's code word,
+/// and the running code's slot.
 fn for_each_slot(state: &VmState, mut each: impl FnMut(&Cell<TaggedValue>)) {
-    let full = state.continuation_store.borrow();
-    let delimited = state.delimited_continuation_store.borrow();
-    let full = full.values().next().expect("one full capture");
-    let delimited = delimited.values().next().expect("one delimited capture");
     let live = state.execution.stack();
     // The live frame's code word, three below its first register (#942).
     let code_word = &live.words()[live.base() - 3];
-    for slot in (value_slots(live).into_iter())
-        .chain([code_word, state.execution.running_slot()])
-        .chain(full.stack.words())
-        .chain(delimited.stack.words())
-    {
+    for slot in (value_slots(live).into_iter()).chain([code_word, state.execution.running_slot()]) {
         each(slot);
     }
 }
@@ -786,19 +756,17 @@ fn a_full_capture_clears_its_copy_s_dead_registers_and_its_hole() {
     let (dead, hole) = (garbage(h), garbage(h));
     drop(heap);
     let registers = vec![kept[0], dead, kept[1], kept[2], hole, kept[3]];
-    let continuation = state.alloc_vm_continuation(VmContinuation {
-        stack: stack_of(
-            registers,
-            vec![suspended(&code, desc, 1, 3), suspended(&code, desc, 2, 3)],
-        ),
-        // The top frame's r1, which its map keeps.
-        deliver_reg: 1,
-        ..full_capture_of(suspended(&code, desc, 0, 1))
-    });
-    let copy: Vec<_> = {
-        let store = state.continuation_store.borrow();
-        let snapshot = store.values().next().expect("the capture");
-        registers_of(&snapshot.stack)
+    let stack = stack_of(
+        registers,
+        vec![suspended(&code, desc, 1, 3), suspended(&code, desc, 2, 3)],
+    );
+    // The hole: the top frame's r1, which its map keeps.
+    let continuation = state.alloc_vm_continuation(full_head(1), CaptureFrames::Copy(&stack));
+    let copy = {
+        let heap = state.heap.borrow();
+        copy_registers(VmContinuation::stack(
+            heap.vm_continuation_words(continuation).unwrap(),
+        ))
     };
     assert_eq!(
         copy,
@@ -809,7 +777,6 @@ fn a_full_capture_clears_its_copy_s_dead_registers_and_its_hole() {
 
     collect(&state);
     let heap = state.heap.borrow();
-    assert_eq!(state.continuation_store.borrow().len(), 1);
     s.assert_survived(&heap);
     assert_freed(
         &heap,
@@ -840,21 +807,20 @@ fn a_delimited_capture_clears_its_copy_from_its_base() {
     let (dead, hole) = (garbage(h), garbage(h));
     drop(heap);
     let registers = vec![dead, kept[0], kept[1], kept[2], hole];
-    let continuation = state.alloc_vm_delimited_continuation(VmDelimitedContinuation {
-        stack: stack_of(
-            registers,
-            vec![
-                suspended(&code, desc, 1, 3),
-                suspended(&unmapped, stand_in(&unmapped), 0, 2),
-            ],
-        ),
-        deliver_reg: Some(1),
-        ..delimited_capture_of(suspended(&code, desc, 0, 1))
-    });
-    let copy: Vec<_> = {
-        let store = state.delimited_continuation_store.borrow();
-        let snapshot = store.values().next().expect("the capture");
-        registers_of(&snapshot.stack)
+    let stack = stack_of(
+        registers,
+        vec![
+            suspended(&code, desc, 1, 3),
+            suspended(&unmapped, stand_in(&unmapped), 0, 2),
+        ],
+    );
+    let continuation =
+        state.alloc_vm_delimited_continuation(delimited_head(Some(1)), CaptureFrames::Copy(&stack));
+    let copy = {
+        let heap = state.heap.borrow();
+        copy_registers(VmDelimitedContinuation::stack(
+            heap.vm_delimited_continuation_words(continuation).unwrap(),
+        ))
     };
     assert_eq!(
         copy,
@@ -865,7 +831,6 @@ fn a_delimited_capture_clears_its_copy_from_its_base() {
 
     collect(&state);
     let heap = state.heap.borrow();
-    assert_eq!(state.delimited_continuation_store.borrow().len(), 1);
     s.assert_survived(&heap);
     assert_freed(
         &heap,
@@ -916,33 +881,55 @@ fn load_linked(
     (id, desc)
 }
 
-/// A full continuation whose one frame is `frame`.
-fn full_capture_of(frame: Frame) -> VmContinuation {
+/// The head of a full continuation with no extent, delivering into
+/// `deliver_reg`.
+fn full_head(deliver_reg: u16) -> VmContinuation {
     VmContinuation {
-        stack: stack_of(vec![TaggedValue::NULL], vec![frame]),
         dynamic_winds: Extent::EMPTY,
         prompt_stack: Extent::EMPTY,
         exception_handlers: Extent::EMPTY,
-        deliver_reg: 0,
+        deliver_reg,
         exit_status: None,
         abort_landing: false,
-        reentry: Rc::from(Vec::new()),
         stack_reserve_open: false,
     }
 }
 
-/// A delimited continuation whose one frame is `frame`.
-fn delimited_capture_of(frame: Frame) -> VmDelimitedContinuation {
+/// The head of a delimited continuation with no extent, delivering into
+/// `deliver_reg`.
+fn delimited_head(deliver_reg: Option<u16>) -> VmDelimitedContinuation {
     VmDelimitedContinuation {
-        stack: stack_of(vec![TaggedValue::NULL], vec![frame]),
         dynamic_winds: Extent::EMPTY,
-        deliver_reg: None,
+        deliver_reg,
         depth_at_capture: Depth::BASE,
         wind_depth_at_capture: 0,
         handler_depth_at_capture: 0,
         prompt_stack: Extent::EMPTY,
         exception_handlers: Extent::EMPTY,
     }
+}
+
+/// A full continuation whose one frame is `frame`, delivering into its r0.
+fn full_capture_of(state: &mut VmState, frame: Frame) -> TaggedValue {
+    let stack = stack_of(vec![TaggedValue::NULL], vec![frame]);
+    state.alloc_vm_continuation(full_head(0), CaptureFrames::Copy(&stack))
+}
+
+/// A delimited continuation whose one frame is `frame`, the identity.
+fn delimited_capture_of(state: &mut VmState, frame: Frame) -> TaggedValue {
+    let stack = stack_of(vec![TaggedValue::NULL], vec![frame]);
+    state.alloc_vm_delimited_continuation(delimited_head(None), CaptureFrames::Copy(&stack))
+}
+
+/// Every register of a continuation's copy of a stack, bottom frame first,
+/// read in its words (#945), as [`registers_of`] reads a stack's.
+fn copy_registers(copy: StackCopy<'_>) -> Vec<TaggedValue> {
+    let cells: Vec<Cell<TaggedValue>> = copy.words.iter().copied().map(Cell::new).collect();
+    let mut windows: Vec<Vec<TaggedValue>> = Frames::of_copy(&cells, copy.base)
+        .map(|f| copy.words[f.register_base..f.register_base + f.num_regs as usize].to_vec())
+        .collect();
+    windows.reverse();
+    windows.concat()
 }
 
 /// A machine state whose registers are `registers` and whose frames are
@@ -1007,30 +994,23 @@ fn a_frame_keeps_its_units_link_table() {
     s.assert_survived(&state.heap.borrow());
 }
 
-/// (c) A unit whose only holder is a frame of a full continuation whose ref
-/// is in a register: the frame's code word is marked when the weak-id round
-/// traces the payload, and the descriptor traces the table then. A unit is
-/// loaded first, so that this one's code id is not the continuation ref's
-/// (both count from 0): until #943 a code id was a key of its own.
+/// (c) A unit whose only holder is a frame of a full continuation that a
+/// register holds: the frame's code word is a word of the continuation's
+/// payload, which the marker visits, and the descriptor traces the table
+/// then (#945). Until 4e.5 the payload was traced by the weak-id round, and
+/// until #943 a code id was a key of its own, which this test kept from
+/// colliding with the continuation's id.
 #[test]
 fn a_full_continuations_frame_keeps_its_units_link_table() {
     let mut state = VmState::on_a_fresh_heap();
-    let earlier = super::tests::load_in_globals(&mut state, super::tests::code(), Vec::new()).id();
     let mut s = Sentinels::new(&mut state.heap.borrow_mut());
     let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
     let unit = load_linked(&mut state, super::tests::code(), &["x"], x, y);
     let frame = frame_of(&state, unit);
-    let continuation = state.alloc_vm_continuation(full_capture_of(frame));
-    let continuation_id = state.heap.borrow().get_vm_continuation_ref(continuation);
-    assert_eq!(
-        continuation_id,
-        Some(earlier.0),
-        "the colliding id is the other unit's"
-    );
+    let continuation = full_capture_of(&mut state, frame);
     state.execution = running(vec![continuation], Vec::new());
 
     collect(&state);
-    assert_eq!(state.continuation_store.borrow().len(), 1);
     s.assert_survived(&state.heap.borrow());
 }
 
@@ -1038,22 +1018,14 @@ fn a_full_continuations_frame_keeps_its_units_link_table() {
 #[test]
 fn a_delimited_continuations_frame_keeps_its_units_link_table() {
     let mut state = VmState::on_a_fresh_heap();
-    let earlier = super::tests::load_in_globals(&mut state, super::tests::code(), Vec::new()).id();
     let mut s = Sentinels::new(&mut state.heap.borrow_mut());
     let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
     let unit = load_linked(&mut state, super::tests::code(), &["x"], x, y);
     let frame = frame_of(&state, unit);
-    let continuation = state.alloc_vm_delimited_continuation(delimited_capture_of(frame));
-    let continuation_id = (state.heap.borrow()).get_vm_delimited_continuation_ref(continuation);
-    assert_eq!(
-        continuation_id,
-        Some(earlier.0),
-        "the colliding id is the other unit's"
-    );
+    let continuation = delimited_capture_of(&mut state, frame);
     state.execution = running(vec![continuation], Vec::new());
 
     collect(&state);
-    assert_eq!(state.delimited_continuation_store.borrow().len(), 1);
     s.assert_survived(&state.heap.borrow());
 }
 
@@ -1412,7 +1384,7 @@ fn a_tail_call_where_an_escape_lands_keeps_the_landing_units_link_table() {
     let unit = load_linked(&mut state, tail_calling(closure), &["x"], x, y);
     let k = {
         let frame = frame_of(&state, unit);
-        state.alloc_vm_continuation(full_capture_of(frame))
+        full_capture_of(&mut state, frame)
     };
     // `.id()` at the binding: a shadowed `LoadedUnit` would keep its window
     // open through the run.
@@ -1444,9 +1416,10 @@ fn a_tail_call_where_an_escape_lands_keeps_the_landing_units_link_table() {
         3,
         "at the loop's start, where the escape lands, and at A's entry"
     );
-    assert!(
-        state.continuation_store.borrow().is_empty(),
-        "the continuation went with W's registers"
+    assert_freed(
+        &state.heap.borrow(),
+        k,
+        "the continuation, which went with W's registers",
     );
     s.assert_survived(&state.heap.borrow());
 }

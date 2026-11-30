@@ -62,6 +62,7 @@
 //! copies back into it, at its base or at its top.
 
 use super::code_object::CodeRef;
+use super::continuation::StackCopy;
 use super::{CallFrame, Reg};
 use patina_core::heap::reservation::Reservation;
 use patina_core::tagged_value::TaggedValue;
@@ -439,12 +440,13 @@ impl std::fmt::Debug for Reserved {
     }
 }
 
-/// Put a copy of `words` on the end of `buffer`, as one run of stores, or
-/// refuse where they do not fit. `<[T]>::to_vec` and `extend_from_slice`
-/// clone a slice of cells an element at a time under a guard, which costs a
-/// capture several instructions a word.
+/// Put a copy of `words`, a continuation's copy of a stack in the heap
+/// (#945), on the end of `buffer`, as one run of stores, or refuse where
+/// they do not fit. `<[T]>::to_vec` and `extend_from_slice` clone a slice
+/// of cells an element at a time under a guard, which costs a capture
+/// several instructions a word.
 #[inline(always)]
-fn extend_words<B: Buffer>(buffer: &mut B, words: &[Cell<TaggedValue>]) -> Result<(), NoRoom> {
+fn extend_words<B: Buffer>(buffer: &mut B, words: &[TaggedValue]) -> Result<(), NoRoom> {
     if !buffer.make_room(words.len()) {
         return Err(NoRoom);
     }
@@ -454,8 +456,8 @@ fn extend_words<B: Buffer>(buffer: &mut B, words: &[Cell<TaggedValue>]) -> Resul
     // spare room, which no slice reaches.
     unsafe {
         let at = buffer.as_mut_ptr().add(len);
-        for (i, word) in words.iter().enumerate() {
-            at.add(i).write(Cell::new(word.get()));
+        for (i, &word) in words.iter().enumerate() {
+            at.add(i).write(Cell::new(word));
         }
         buffer.set_len(len + words.len());
     }
@@ -597,10 +599,12 @@ impl<B: Buffer> FrameStack<B> {
         }
     }
 
-    /// Make this stack a copy of `source`, in the buffer it has: a
-    /// continuation's arrival. Refused, with the stack as it was, where
+    /// Make this stack a copy of `source`, a continuation's copy in the
+    /// heap (#945), in the buffer it has: a continuation's arrival. The
+    /// copy's top frame keeps its pc in its header ([`Self::copy_above_into`]),
+    /// which becomes this stack's. Refused, with the stack as it was, where
     /// the buffer cannot hold `source`'s words.
-    pub(crate) fn copy_from(&mut self, source: &FrameStack) -> Result<(), NoRoom> {
+    pub(crate) fn copy_from_words(&mut self, source: StackCopy<'_>) -> Result<(), NoRoom> {
         // Room for what the source holds beyond what is here, asked before
         // anything goes, so that a refusal leaves the stack whole.
         let more = source.words.len().saturating_sub(self.words.len());
@@ -608,11 +612,42 @@ impl<B: Buffer> FrameStack<B> {
             return Err(NoRoom);
         }
         self.words.truncate(0);
-        extend_words(&mut self.words, &source.words)?;
+        extend_words(&mut self.words, source.words)?;
         self.base = source.base;
-        self.pc = source.pc;
-        self.top_code.set(source.top_code.get());
+        self.load_top();
         Ok(())
+    }
+
+    /// A continuation's copy of the frames at and above `bytes`, as a stack
+    /// of its own, appended to `out`, its payload's words (#945): every
+    /// frame for 0, as a full capture takes, or those above a prompt's
+    /// depth, as a delimited one does. Answers the copy's base, the index
+    /// of its top frame's first register counted from where the copy
+    /// starts in `out`, or 0 for an empty copy, which appends nothing.
+    ///
+    /// The copy's outermost frame becomes its bottom one: its distance is
+    /// written as a bottom frame's, so that the copy is walked like any
+    /// stack, and [`Self::append_words`] writes the distance to the caller
+    /// it is given. The top frame's pc goes into its header first, where
+    /// the copy keeps it: a copy has no field beside its words.
+    pub(crate) fn copy_above_into(&self, bytes: usize, out: &mut Vec<TaggedValue>) -> usize {
+        let cut = (bytes / WORD_BYTES).min(self.words.len());
+        let below = self.frames_from(cut);
+        self.debug_assert_boundary(cut, below);
+        if cut == self.words.len() {
+            return 0;
+        }
+        self.spill_pc();
+        let at = out.len();
+        out.extend(self.words[cut..].iter().map(Cell::get));
+        let link = &mut out[at + HEADER_WORDS - LINK];
+        *link = link_word(HEADER_WORDS, link_num_regs(*link));
+        self.base - cut
+    }
+
+    /// How many words [`Self::copy_above_into`] appends for `bytes`.
+    pub(crate) fn words_above(&self, bytes: usize) -> usize {
+        self.words.len() - (bytes / WORD_BYTES).min(self.words.len())
     }
 
     // ── Reading ─────────────────────────────────────────────────────────
@@ -661,12 +696,6 @@ impl<B: Buffer> FrameStack<B> {
     #[inline(always)]
     pub(crate) fn bytes(&self) -> usize {
         self.words.len() * WORD_BYTES
-    }
-
-    /// The bytes its buffers hold at capacity, which a snapshot's handle is
-    /// charged (#606).
-    pub(crate) fn buffer_bytes(&self) -> usize {
-        self.words.capacity() * WORD_BYTES
     }
 
     /// The index of the top frame's first register, or 0 with no frame.
@@ -1049,11 +1078,11 @@ impl<B: Buffer> FrameStack<B> {
         copy
     }
 
-    /// A copy of the frames at and above `bytes`, as a stack of its own: a
-    /// delimited capture's. Its outermost frame becomes the copy's bottom
-    /// one: its distance is written as a bottom frame's, so that the copy
-    /// is walked like any stack. [`Self::append`] writes the distance to the
-    /// caller it is given.
+    /// A copy of the frames at and above `bytes`, as a stack of its own:
+    /// what a delimited capture took until its copy went into its object's
+    /// words (#945, [`Self::copy_above_into`]), for the tests. Its outermost
+    /// frame becomes the copy's bottom one.
+    #[cfg(test)]
     pub(crate) fn above(&self, bytes: usize) -> FrameStack {
         let cut = (bytes / WORD_BYTES).min(self.words.len());
         let below = self.frames_from(cut);
@@ -1072,17 +1101,18 @@ impl<B: Buffer> FrameStack<B> {
         }
     }
 
-    /// Put `captured`'s frames on top of this stack: a delimited
-    /// continuation's re-entry. One word is written in the copy, the
-    /// outermost frame's distance to the frame it now sits above. Does
-    /// nothing for an empty capture. Refused, with the stack as it was,
-    /// where the buffer has no room for the capture's words.
-    pub(crate) fn append(&mut self, captured: &FrameStack) -> Result<(), NoRoom> {
-        if captured.is_empty() {
+    /// Put `captured`'s frames, a delimited continuation's copy in the heap
+    /// (#945), on top of this stack: its re-entry. One word is written in
+    /// what this stack now holds, the outermost frame's distance to the
+    /// frame it sits above; the copy is not written. Does nothing for an
+    /// empty capture. Refused, with the stack as it was, where the buffer
+    /// has no room for the capture's words.
+    pub(crate) fn append_words(&mut self, captured: StackCopy<'_>) -> Result<(), NoRoom> {
+        if captured.base == 0 {
             return Ok(());
         }
         let at = self.words.len();
-        extend_words(&mut self.words, &captured.words)?;
+        extend_words(&mut self.words, captured.words)?;
         // The frame the capture lands above keeps its pc in its header
         // from here: written after the copy, which a refusal leaves
         // undone, and before `base` moves.
@@ -1091,8 +1121,7 @@ impl<B: Buffer> FrameStack<B> {
         let link = self.header(outermost, LINK);
         link.set(link_word(outermost - self.base, link_num_regs(link.get())));
         self.base = at + captured.base;
-        self.pc = captured.pc;
-        self.top_code.set(captured.top_code.get());
+        self.load_top();
         Ok(())
     }
 
@@ -1142,6 +1171,35 @@ impl<B: Buffer> FrameStack<B> {
 }
 
 #[cfg(test)]
+impl<B: Buffer> FrameStack<B> {
+    /// The words a continuation's object would hold of `captured`, and its
+    /// base: what [`Self::copy_from_words`] and [`Self::append_words`] read.
+    fn payload_of(captured: &FrameStack) -> (Vec<TaggedValue>, usize) {
+        let mut words = Vec::new();
+        let base = captured.copy_above_into(0, &mut words);
+        (words, base)
+    }
+
+    /// [`Self::copy_from_words`] of a captured copy, for the tests.
+    pub(crate) fn copy_from(&mut self, captured: &FrameStack) -> Result<(), NoRoom> {
+        let (words, base) = Self::payload_of(captured);
+        self.copy_from_words(StackCopy {
+            words: &words,
+            base,
+        })
+    }
+
+    /// [`Self::append_words`] of a captured copy, for the tests.
+    pub(crate) fn append(&mut self, captured: &FrameStack) -> Result<(), NoRoom> {
+        let (words, base) = Self::payload_of(captured);
+        self.append_words(StackCopy {
+            words: &words,
+            base,
+        })
+    }
+}
+
+#[cfg(test)]
 impl FrameStack {
     /// A stack of one frame of `code`, running `closure` at pc 0, whose
     /// window holds `registers`: for the tests that build a snapshot by
@@ -1162,7 +1220,8 @@ impl FrameStack {
     }
 }
 
-/// The frames of a [`FrameStack`], top first.
+/// The frames of a [`FrameStack`], top first, or of a continuation's copy
+/// of one ([`Frames::of_copy`]).
 pub(crate) struct Frames<'a> {
     /// The stack's words.
     words: &'a [Cell<TaggedValue>],
@@ -1173,6 +1232,26 @@ pub(crate) struct Frames<'a> {
     /// The first register of the frame to answer next, or 0 after the
     /// bottom one.
     base: usize,
+}
+
+impl<'a> Frames<'a> {
+    /// The frames of a continuation's copy of a stack (#945), as the
+    /// capture writes them, before the object is made: its words, which a
+    /// capture's pass writes through (`gc_roots::retire_snapshot`), and its
+    /// base. The top frame's pc is in its header, where
+    /// [`FrameStack::copy_above_into`] put it.
+    pub(crate) fn of_copy(words: &'a [Cell<TaggedValue>], base: usize) -> Self {
+        let pc = match base {
+            0 => 0,
+            base => meta_pc(words[base - META].get()),
+        };
+        Frames {
+            words,
+            top: base,
+            pc,
+            base,
+        }
+    }
 }
 
 impl<'a> Iterator for Frames<'a> {

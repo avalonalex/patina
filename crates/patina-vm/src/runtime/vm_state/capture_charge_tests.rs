@@ -3,34 +3,34 @@
 //! operation as never above the basis and identical run to run, with this
 //! test pinning the formula with no tolerance.
 //!
-//! Today a capture is a snapshot in an `Rc` in a side table, behind a heap
-//! ref object charged its slot and the snapshot's `payload_bytes` (#606):
-//! the `Rc`'s counts, the snapshot's struct, the stack's words and its
-//! re-entry boundaries. Until 4e.3 (#943) it held one `FrameCode` for each
-//! run of code beside the words too, which went with the counts. Since 4e.4
-//! (#944) each extent it keeps is a heap vector, charged as a vector is
-//! (`VECTOR_SLOT_BYTES` and 8 bytes a word), and an empty one is no vector
-//! and charges nothing; until then each record was counted in the payload
-//! at its Rust size. A wind record's handler vector is shared with the
-//! live stack and is not counted. Each count below is taken from the frames
-//! and records the test made, not from the snapshot, so a capture that
-//! copies more than it holds, or holds slack, fails.
+//! Since 4e.5 (#945) a capture is one heap object (decision 18, ruled
+//! 2026-11-28), charged by the ruled formula: `OBJECT_SLOT_BYTES` plus 8
+//! bytes for each word of its payload — its head's eight words
+//! (`HEAD_WORDS`), a full one's re-entry boundary ids, and the words of the
+//! stack it copied — plus the charge of its extent objects, which is zero
+//! for the shared empty extent. Each extent it keeps is a heap vector
+//! (#944), charged as a vector is (`VECTOR_SLOT_BYTES` and 8 bytes a word),
+//! and a wind record's handler vector is shared with the live stack and is
+//! not counted. Each count below is taken from the frames and records the
+//! test made, not from the continuation, so a capture that copies more than
+//! it holds, or holds slack, fails.
 //!
-//! 4e.5 replaces the snapshot with one heap object (decision 18, ruled
-//! 2026-11-28), and these tests with the ruled formula: `OBJECT_SLOT_BYTES`
-//! plus 8 bytes for each word copied, plus the charge of its extent objects,
-//! which is zero for the shared empty extent.
+//! Until 4e.5 a capture was a snapshot in an `Rc` in a side table, behind a
+//! heap ref object charged its slot and the snapshot's `payload_bytes`
+//! (#606): the `Rc`'s two counts, the snapshot's struct (104 bytes, either
+//! kind), the stack's words and the re-entry boundaries' ids. The head's 64
+//! bytes replace the counts and the struct: 56 bytes less a capture of
+//! either kind, at the same words.
 
 use super::VmState;
 use crate::runtime::control::capture_delimited;
+use crate::types::continuation::HEAD_WORDS as CONTINUATION_HEAD_WORDS;
 use crate::types::{
     CallFrame, CodeRef, DynamicWindRecord, ExceptionHandler, Extent, ExtentEntry, PromptFrame,
-    VmContinuation, VmDelimitedContinuation,
 };
 use patina_core::heap::{OBJECT_SLOT_BYTES, VECTOR_SLOT_BYTES};
 use patina_core::tagged_value::TaggedValue;
 use std::mem::size_of;
-use std::rc::Rc;
 
 /// The words in a frame's header (`frame_stack.rs`), restated so that a
 /// change to it shows here.
@@ -82,26 +82,31 @@ fn extent_bytes<T: ExtentEntry>(n: usize) -> usize {
     VECTOR_SLOT_BYTES + n * T::WORDS * size_of::<TaggedValue>()
 }
 
-/// A full capture of the live state, as `call/cc` makes one.
-fn capture_full(state: &mut VmState, reentry: Rc<[u64]>) -> TaggedValue {
-    let snapshot = (state.execution).capture_full(&mut state.heap.borrow_mut(), 2, reentry, false);
-    state.alloc_vm_continuation(snapshot)
+/// The head of a continuation's payload, in bytes: eight words, both
+/// kinds (`types::continuation`), restated so that a change to it shows
+/// here.
+const HEAD_BYTES: usize = 8 * 8;
+
+/// A full capture of the live state, as `call/cc` makes one, inside the
+/// re-entry boundaries `reentry`.
+fn capture_full(state: &mut VmState, reentry: &[u64]) -> TaggedValue {
+    state.reentry = reentry.to_vec();
+    state.capture_full(2)
 }
 
 /// A full capture at depth 101, frames of two codes, with no extent: the
-/// slot, the snapshot, the words.
+/// slot, the head, the words.
 #[test]
-fn a_full_capture_charges_its_slot_its_snapshot_and_its_words() {
+fn a_full_capture_charges_its_slot_its_head_and_its_words() {
+    assert_eq!(CONTINUATION_HEAD_WORDS * 8, HEAD_BYTES);
     let mut state = VmState::on_a_fresh_heap();
     let deep = loaded(&mut state, 3);
     let top = loaded(&mut state, 4);
     let words = push(&mut state, &deep, 100) + push(&mut state, &top, 1);
-    let bytes = charged(&mut state, |state| {
-        capture_full(state, Rc::from(Vec::new()))
-    });
+    let bytes = charged(&mut state, |state| capture_full(state, &[]));
     assert_eq!(
         bytes,
-        OBJECT_SLOT_BYTES + 2 * size_of::<Rc<()>>() + size_of::<VmContinuation>() + words * 8,
+        OBJECT_SLOT_BYTES + HEAD_BYTES + words * 8,
         "a full capture of {words} words, its empty extents no vectors"
     );
 }
@@ -121,13 +126,11 @@ fn a_full_capture_under_extents_charges_each_record_it_copies() {
         .push_prompt(TaggedValue::FALSE, TaggedValue::FALSE, 0);
     state.execution.push_handler(TaggedValue::FALSE);
     state.execution.push_handler(TaggedValue::FALSE);
-    let reentry: Rc<[u64]> = Rc::from(vec![7, 8, 9]);
-    let bytes = charged(&mut state, |state| capture_full(state, Rc::clone(&reentry)));
+    let bytes = charged(&mut state, |state| capture_full(state, &[7, 8, 9]));
     assert_eq!(
         bytes,
         OBJECT_SLOT_BYTES
-            + 2 * size_of::<Rc<()>>()
-            + size_of::<VmContinuation>()
+            + HEAD_BYTES
             + words * 8
             + extent_bytes::<DynamicWindRecord>(1)
             + extent_bytes::<PromptFrame>(1)
@@ -152,17 +155,10 @@ fn a_delimited_capture_charges_only_what_is_above_its_prompt() {
     let inner = loaded(&mut state, 2);
     let words = push(&mut state, &inner, 20);
     state.execution.push_handler(TaggedValue::FALSE);
-    let bytes = charged(&mut state, |state| {
-        let captured = capture_delimited(state, prompt, 1);
-        state.alloc_vm_delimited_continuation(captured)
-    });
+    let bytes = charged(&mut state, |state| capture_delimited(state, prompt, 1));
     assert_eq!(
         bytes,
-        OBJECT_SLOT_BYTES
-            + 2 * size_of::<Rc<()>>()
-            + size_of::<VmDelimitedContinuation>()
-            + words * 8
-            + extent_bytes::<ExceptionHandler>(1),
+        OBJECT_SLOT_BYTES + HEAD_BYTES + words * 8 + extent_bytes::<ExceptionHandler>(1),
         "a delimited capture of the {words} words above its prompt and one handler"
     );
 }
@@ -175,7 +171,7 @@ fn two_captures_of_one_stack_charge_the_same() {
     let mut state = VmState::on_a_fresh_heap();
     let deep = loaded(&mut state, 3);
     push(&mut state, &deep, 64);
-    let capture = |state: &mut VmState| capture_full(state, Rc::from(Vec::new()));
+    let capture = |state: &mut VmState| capture_full(state, &[]);
     let first = charged(&mut state, capture);
     let second = charged(&mut state, capture);
     assert_eq!(first, second);
@@ -212,14 +208,13 @@ fn a_wind_record_s_handlers_are_charged_once_while_the_stack_is_unchanged() {
         (first, 0),
         "the same stack, the same vector"
     );
-    let snapshot = (state.execution).capture_full(
-        &mut state.heap.borrow_mut(),
-        2,
-        Rc::from(Vec::new()),
-        false,
-    );
+    let snapshot = capture_full(&mut state, &[]);
     assert_eq!(
-        snapshot.exception_handlers.word(),
+        state
+            .full_continuation(snapshot)
+            .unwrap()
+            .exception_handlers
+            .word(),
         first,
         "a capture shares it"
     );

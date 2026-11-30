@@ -71,8 +71,8 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
             unit,
             links,
         } => nd(entry) || nd(constants) || nd(unit) || nd(links),
-        H::VmContinuationRef { id, bytes } => nd(id) || nd(bytes),
-        H::VmDelimitedContinuationRef { id, bytes } => nd(id) || nd(bytes),
+        H::VmContinuation { words } => nd(words),
+        H::VmDelimitedContinuation { words } => nd(words),
         H::CoreSyntax(form) => nd(form),
         H::Free => false,
     }
@@ -129,8 +129,9 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         H::MutableCell(_) => (21, 0, 16),
         H::Ephemeron(_) => (22, 0, 24),
         H::VmClosure { free_vars, .. } => (23, free_vars.len(), 16 + 8 * free_vars.len() as u64),
-        H::VmContinuationRef { .. } => (24, 0, 16),
-        H::VmDelimitedContinuationRef { .. } => (25, 0, 16),
+        // Its words, a value or a fixnum each (#945), as a vector's.
+        H::VmContinuation { words } => (24, words.len(), 8 + 8 * words.len() as u64),
+        H::VmDelimitedContinuation { words } => (25, words.len(), 8 + 8 * words.len() as u64),
         H::CoreSyntax(_) => (26, 0, 16),
         H::Free => (27, 0, 0),
         H::VmCode { constants, .. } => (28, constants.len(), 32 + 8 * constants.len() as u64),
@@ -324,9 +325,11 @@ mod tests {
                 true,
             ),
             (
-                "VmContinuationRef",
-                HeapObjectData::VmContinuationRef { id: 1, bytes: 8 },
-                false,
+                "VmContinuation",
+                HeapObjectData::VmContinuation {
+                    words: Box::new([TaggedValue::NULL]),
+                },
+                true,
             ),
             (
                 "LabelPlaceholder",

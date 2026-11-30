@@ -367,8 +367,12 @@ impl HeapObjectData {
                 literals.len() * VALUE_BYTES
                     + relinks.len() * size_of::<crate::binding_record::CarriedRelink>()
             }
-            HeapObjectData::VmContinuationRef { id: _, bytes }
-            | HeapObjectData::VmDelimitedContinuationRef { id: _, bytes } => *bytes,
+            // A VM continuation's words, its head and its copy of the
+            // stack (#945): boxed at their length, so the box holds no
+            // slack. Until 4e.5 its handle was charged the size of the
+            // snapshot a side table held.
+            HeapObjectData::VmContinuation { words }
+            | HeapObjectData::VmDelimitedContinuation { words } => words.len() * VALUE_BYTES,
             // A tree-walker capture's own allocation and its estimate
             // (`cps_continuation_payload`), measured when it was made: a
             // field read, which keeps this match a leaf.

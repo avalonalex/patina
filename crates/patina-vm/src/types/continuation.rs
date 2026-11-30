@@ -3,13 +3,12 @@
 //!
 //! See VM_ISA.md §6 and VM_RUNTIME.md §continuations.
 
-use super::{Depth, FrameStack, Reg};
+use super::{Depth, Reg};
 use patina_core::Trace;
 use patina_core::heap::Heap;
 use patina_core::tagged_value::TaggedValue;
 use std::marker::PhantomData;
-use std::mem::size_of;
-use std::rc::Rc;
+use std::mem::size_of_val;
 
 /// An entry on the prompt stack, recording the dynamic context needed to
 /// handle an `AbortToPrompt` or to restore after normal return.
@@ -342,24 +341,270 @@ impl Extent<DynamicWindRecord> {
     }
 }
 
-/// A captured delimited continuation (created by `AbortToPrompt` or
-/// `CaptureComposable`).
+/// An installed exception handler (from `with-exception-handler`).
 ///
-/// Contains a copy of the register stack's slice between the prompt and the
-/// capture site, plus the dynamic-wind records in that slice.
+/// Handlers form a stack on `VmState`. When `raise` is called, the
+/// topmost handler is popped and invoked with the exception object.
+/// When the thunk returns normally, handlers installed at depths >= the
+/// returning frame's depth are popped.
 ///
-/// Its trace (derived, #686): every word of its stack is a slot, as a
-/// live register is, and its extents are heap vectors, pinned (#944). The
-/// VM traces one only once marking has reached its ref object
-/// (`trace_weak_ids`).
-#[derive(Debug, Clone, Trace)]
-pub struct VmDelimitedContinuation {
-    /// The frames from the prompt's depth to the capture site, with their
-    /// registers, as a stack of their own (#908): invoking the continuation
-    /// appends its words to the live stack, and writes one of them, the
-    /// outermost frame's distance to its new caller.
-    pub stack: FrameStack,
+/// Its trace reports the handler, pinned, as [`PromptFrame`]'s does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Trace)]
+pub struct ExceptionHandler {
+    /// The handler procedure: called as `(handler condition)`.
+    pub handler: TaggedValue,
+    /// `ExecutionState::depth()` at the time the handler was installed.
+    /// Used to pop the handler when the thunk returns normally.
+    #[trace(skip, reason = "a frame depth")]
+    pub(crate) stack_depth: Depth,
+}
 
+// ── A continuation's payload ────────────────────────────────────────────
+//
+// A continuation is one heap object whose payload is a boxed slice of words
+// (GC stage 4e.5, #945; decision 18's interim shape, Q1 (a) on #782):
+// `HeapObjectData::VmContinuation` or `VmDelimitedContinuation`, which core
+// traces word by word and charges as heap bytes when it is made (D6). The
+// words are laid out here:
+//
+//   0  dynamic winds  an extent: a heap vector, or `()` (#944)
+//   1  prompts        an extent
+//   2  handlers       an extent
+//   3  base           the copy's top frame's first register, a word index
+//   4  deliver_reg    the hole: a register number, or `#f` for none
+//   5…7               three fixnums of the kind's own (below)
+//   8…                a full one's re-entry boundary ids, as many as word 7
+//                     says; then the copy of the stack, frames and
+//                     registers (#908), every word a value or a fixnum
+//
+// The copy's top frame keeps its pc in its header, where a frame below the
+// top does (`FrameStack::copy_above_into`), so nothing else records it.
+//
+// Nothing writes the words after the object is made, so a capture is
+// immutable by construction and a continuation can be invoked any number
+// of times. No program can reach a payload: only the machine reads one, by
+// its object (`Heap::vm_continuation_words`), through a handle that is
+// rooted where it is read, in a register or a stub frame's window, or held
+// within one instruction (`docs/GC_DESIGN.md` §7).
+//
+// Until 4e.5 a continuation was a Rust struct in an `Rc`, in one of two weak
+// side tables on `VmState`, behind a heap handle charged the snapshot's
+// size; its payload was traced only once marking reached the handle, and
+// pruned after marking when it had not.
+
+/// The words of a continuation's head, both kinds: the five shared and the
+/// three of the kind's own.
+pub(crate) const HEAD_WORDS: usize = 8;
+
+const WINDS: usize = 0;
+const PROMPTS: usize = 1;
+const HANDLERS: usize = 2;
+const BASE: usize = 3;
+const DELIVER: usize = 4;
+// A full continuation's.
+const EXIT: usize = 5;
+const FLAGS: usize = 6;
+const REENTRY: usize = 7;
+// A delimited continuation's.
+const DEPTH: usize = 5;
+const WIND_DEPTH: usize = 6;
+const HANDLER_DEPTH: usize = 7;
+
+/// `FLAGS`' bits.
+const ABORT_LANDING: usize = 1;
+const STACK_RESERVE_OPEN: usize = 2;
+
+/// An optional count as a word: a fixnum, or `#f` for none.
+#[inline(always)]
+fn option_word(n: Option<usize>) -> TaggedValue {
+    n.map_or(TaggedValue::FALSE, count_word)
+}
+
+/// The optional count a word written by [`option_word`] holds.
+#[inline(always)]
+fn word_option(word: TaggedValue) -> Option<usize> {
+    word.as_fixnum().map(|n| n as usize)
+}
+
+/// A continuation's copy of the stack, read in the heap: its words, frames
+/// and registers bottom first, and its top frame's first register, 0 for
+/// none. What an arrival copies into the live stack's reservation and a
+/// re-entry appends to it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StackCopy<'a> {
+    pub(crate) words: &'a [TaggedValue],
+    pub(crate) base: usize,
+}
+
+impl StackCopy<'_> {
+    /// What the copy holds in bytes.
+    pub(crate) fn bytes(&self) -> usize {
+        size_of_val(self.words)
+    }
+}
+
+/// Write `base`, the copy's top frame's first register, into the head of
+/// `payload`: once the copy is made, before the object is.
+pub(crate) fn set_payload_base(payload: &mut [TaggedValue], base: usize) {
+    payload[BASE] = count_word(base);
+}
+
+/// The copy of the stack in `payload`, whose head ends at `at`.
+fn stack_copy(payload: &[TaggedValue], at: usize) -> StackCopy<'_> {
+    StackCopy {
+        words: &payload[at..],
+        base: word_count(payload[BASE]),
+    }
+}
+
+/// The three extents of a head, in the order of its words.
+#[inline(always)]
+fn extents_of(
+    payload: &[TaggedValue],
+) -> (
+    Extent<DynamicWindRecord>,
+    Extent<PromptFrame>,
+    Extent<ExceptionHandler>,
+) {
+    (
+        Extent::from_words(payload[WINDS]),
+        Extent::from_words(payload[PROMPTS]),
+        Extent::from_words(payload[HANDLERS]),
+    )
+}
+
+/// A full (non-delimited) continuation captured by `call/cc`, as the head
+/// of its payload says: its extents and its scalars, read out of the
+/// object's words (`VmContinuation::read`) or written into them
+/// (`VmContinuation::begin_payload`). A `Copy` value of a few words, which
+/// a caller reads where it needs one and holds within one instruction: the
+/// extents are values only the object holds.
+///
+/// Invoking it replaces the entire call stack (non-composable).
+#[derive(Debug, Clone, Copy)]
+pub struct VmContinuation {
+    /// Dynamic-wind records active at capture time.
+    pub dynamic_winds: Extent<DynamicWindRecord>,
+
+    /// Prompt stack at capture time (for restoring barrier state).
+    pub prompt_stack: Extent<PromptFrame>,
+
+    /// Exception handler stack at capture time.
+    pub exception_handlers: Extent<ExceptionHandler>,
+
+    /// Register in the top frame where the delivered value should be written
+    /// when the continuation is invoked. This is the `dst` register from the
+    /// `Call call/cc` instruction that captured the continuation.
+    pub deliver_reg: Reg,
+
+    /// `Some` for the target an `exit` travels to: arriving at it ends the
+    /// process with this status instead of restoring a machine, since there is
+    /// none to restore — every frame, extent, prompt and handler is empty.
+    pub exit_status: Option<i32>,
+
+    /// `true` for the landing an abort travels to when it has an extent to
+    /// leave (`abort_to_prompt`). Every step of that travel is a transfer,
+    /// not only the first, and `ResumeWindJump` reads this to park each one as
+    /// such (`VmState::pending_transfer`, #342).
+    pub abort_landing: bool,
+
+    /// Whether the stack's reserve was open where this was captured (#907):
+    /// `true` in the extent of a handler for `&stack-exhausted`, which has
+    /// the last MiB under the cap, and `false` anywhere else. Arriving puts
+    /// the limit back to what this says (`VmState::stack_limit_after_arrival`),
+    /// as it puts back the handler stack: a `guard` whose clauses all decline
+    /// re-enters its handler to raise the condition again, and finds the
+    /// reserve open again.
+    pub stack_reserve_open: bool,
+}
+
+impl VmContinuation {
+    /// A payload begun with this head, `reentry`, the re-entry boundaries
+    /// the machine is inside (`VmState::reentry`), and room for
+    /// `stack_words` more: the copy of the stack, which the caller appends
+    /// and whose base it then writes ([`set_payload_base`]). Made at its
+    /// exact size, so the object boxes it with no copy.
+    ///
+    /// The re-entry boundaries are copied into the words, where the
+    /// snapshot shared the machine's `Rc` until 4e.5, or a thread-local's
+    /// empty one (`EMPTY_REENTRY`): most captures happen inside none, and
+    /// take no word for them.
+    pub(crate) fn begin_payload(&self, reentry: &[u64], stack_words: usize) -> Vec<TaggedValue> {
+        let VmContinuation {
+            dynamic_winds,
+            prompt_stack,
+            exception_handlers,
+            deliver_reg,
+            exit_status,
+            abort_landing,
+            stack_reserve_open,
+        } = *self;
+        let mut words = Vec::with_capacity(HEAD_WORDS + reentry.len() + stack_words);
+        let flags = if abort_landing { ABORT_LANDING } else { 0 }
+            | if stack_reserve_open {
+                STACK_RESERVE_OPEN
+            } else {
+                0
+            };
+        words.extend([
+            dynamic_winds.word(),
+            prompt_stack.word(),
+            exception_handlers.word(),
+            count_word(0),
+            count_word(deliver_reg as usize),
+            exit_status.map_or(TaggedValue::FALSE, |status| {
+                TaggedValue::fixnum(status as i64)
+            }),
+            count_word(flags),
+            count_word(reentry.len()),
+        ]);
+        words.extend(reentry.iter().map(|&id| count_word(id as usize)));
+        words
+    }
+
+    /// The head `payload` begins with, a full continuation's.
+    pub(crate) fn read(payload: &[TaggedValue]) -> Self {
+        let (dynamic_winds, prompt_stack, exception_handlers) = extents_of(payload);
+        let flags = word_count(payload[FLAGS]);
+        VmContinuation {
+            dynamic_winds,
+            prompt_stack,
+            exception_handlers,
+            deliver_reg: word_count(payload[DELIVER]) as Reg,
+            exit_status: payload[EXIT].as_fixnum().map(|status| status as i32),
+            abort_landing: flags & ABORT_LANDING != 0,
+            stack_reserve_open: flags & STACK_RESERVE_OPEN != 0,
+        }
+    }
+
+    /// The re-entry boundaries the continuation was captured inside,
+    /// outermost first (`VmState::reentry`): a jump to it from inside
+    /// boundaries it does not share leaves them — their Rust primitives are
+    /// abandoned — whatever the frame depths say; see `step_wind_jump`.
+    pub(crate) fn reentry(payload: &[TaggedValue]) -> impl ExactSizeIterator<Item = u64> + '_ {
+        let n = word_count(payload[REENTRY]);
+        payload[HEAD_WORDS..HEAD_WORDS + n]
+            .iter()
+            .map(|&id| word_count(id) as u64)
+    }
+
+    /// The copy of the whole register stack at capture time, frames and
+    /// registers (#908).
+    pub(crate) fn stack(payload: &[TaggedValue]) -> StackCopy<'_> {
+        stack_copy(payload, HEAD_WORDS + word_count(payload[REENTRY]))
+    }
+}
+
+/// A captured delimited continuation (created by `AbortToPrompt` or
+/// `CaptureComposable`), as the head of its payload says: as a full one's
+/// [`VmContinuation`] is.
+///
+/// Its payload holds a copy of the register stack's slice between the prompt
+/// and the capture site, as a stack of its own (#908): invoking the
+/// continuation appends its words to the live stack, and writes one of them,
+/// the outermost frame's distance to its new caller.
+#[derive(Debug, Clone, Copy)]
+pub struct VmDelimitedContinuation {
     /// Dynamic-wind records active within the captured slice.
     pub dynamic_winds: Extent<DynamicWindRecord>,
 
@@ -376,7 +621,6 @@ pub struct VmDelimitedContinuation {
     /// its prompt, because an `abort-current-continuation` in tail position of
     /// the prompt body has already popped the body's frame. The continuation
     /// is then the identity and `(k v)` is `v`.
-    #[trace(skip, reason = "a register number")]
     pub deliver_reg: Option<Reg>,
 
     /// `ExecutionState::depth()` the captured slice started at — the prompt's
@@ -386,7 +630,6 @@ pub struct VmDelimitedContinuation {
     /// relative to the stack at capture and have to be shifted by it. The
     /// frames themselves need no such shift, since each records a distance
     /// to its caller (#908).
-    #[trace(skip, reason = "a frame depth")]
     pub(crate) depth_at_capture: Depth,
 
     /// `dynamic_winds.len()` and `exception_handlers.len()` the captured
@@ -396,10 +639,8 @@ pub struct VmDelimitedContinuation {
     /// `stack_depth` left the other two pointing at the invoke site's stacks:
     /// aborting to a carried prompt ran an enclosing `after` thunk early and
     /// uninstalled handlers that enclose the invoke.
-    #[trace(skip, reason = "a depth")]
     pub wind_depth_at_capture: usize,
     /// See [`Self::wind_depth_at_capture`].
-    #[trace(skip, reason = "a depth")]
     pub handler_depth_at_capture: usize,
 
     /// The prompts established *inside* the captured region — everything above
@@ -428,124 +669,55 @@ pub struct VmDelimitedContinuation {
     /// `resume+outer-handler` rows pin. The records in `dynamic_winds` are
     /// not trimmed so: each carries the whole handler stack of its own
     /// `dynamic-wind` call, outer handlers included, which an escape out of
-    /// a resumed region runs its `after` under (both backends today; #945).
+    /// a resumed region runs its `after` under (both backends today; the
+    /// owner's question on #945).
     pub exception_handlers: Extent<ExceptionHandler>,
-}
-
-/// An installed exception handler (from `with-exception-handler`).
-///
-/// Handlers form a stack on `VmState`. When `raise` is called, the
-/// topmost handler is popped and invoked with the exception object.
-/// When the thunk returns normally, handlers installed at depths >= the
-/// returning frame's depth are popped.
-///
-/// Its trace reports the handler, pinned, as [`PromptFrame`]'s does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Trace)]
-pub struct ExceptionHandler {
-    /// The handler procedure: called as `(handler condition)`.
-    pub handler: TaggedValue,
-    /// `ExecutionState::depth()` at the time the handler was installed.
-    /// Used to pop the handler when the thunk returns normally.
-    #[trace(skip, reason = "a frame depth")]
-    pub(crate) stack_depth: Depth,
-}
-
-/// A full (non-delimited) continuation captured by `call/cc`.
-///
-/// Invoking it replaces the entire call stack (non-composable).
-///
-/// Its trace (derived, #686) is a delimited one's: slots, and its extents'
-/// vectors pinned.
-#[derive(Debug, Clone, Trace)]
-pub struct VmContinuation {
-    /// A copy of the whole register stack at capture time, frames and
-    /// registers (#908).
-    pub stack: FrameStack,
-
-    /// Dynamic-wind records active at capture time.
-    pub dynamic_winds: Extent<DynamicWindRecord>,
-
-    /// Prompt stack at capture time (for restoring barrier state).
-    pub prompt_stack: Extent<PromptFrame>,
-
-    /// Exception handler stack at capture time.
-    pub exception_handlers: Extent<ExceptionHandler>,
-
-    /// Register in the top frame where the delivered value should be written
-    /// when the continuation is invoked. This is the `dst` register from the
-    /// `Call call/cc` instruction that captured the continuation.
-    #[trace(skip, reason = "a register number")]
-    pub deliver_reg: Reg,
-
-    /// `Some` for the target an `exit` travels to: arriving at it ends the
-    /// process with this status instead of restoring a machine, since there is
-    /// none to restore — every frame, extent, prompt and handler is empty.
-    #[trace(skip, reason = "an exit status")]
-    pub exit_status: Option<i32>,
-
-    /// `true` for the landing an abort travels to when it has an extent to
-    /// leave (`abort_to_prompt`). Every step of that travel is a transfer,
-    /// not only the first, and `ResumeWindJump` reads this to park each one as
-    /// such (`VmState::pending_transfer`, #342).
-    #[trace(skip, reason = "a flag")]
-    pub abort_landing: bool,
-
-    /// The re-entry boundaries the machine was inside when this was captured,
-    /// outermost first (`VmState::reentry`). A jump to it from inside
-    /// boundaries it does not share leaves them — their Rust primitives are
-    /// abandoned — whatever the frame depths say; see `step_wind_jump`.
-    #[trace(skip, reason = "re-entry boundary ids")]
-    pub reentry: Rc<[u64]>,
-
-    /// Whether the stack's reserve was open where this was captured (#907):
-    /// `true` in the extent of a handler for `&stack-exhausted`, which has
-    /// the last MiB under the cap, and `false` anywhere else. Arriving puts
-    /// the limit back to what this says (`VmState::stack_limit_after_arrival`),
-    /// as it puts back the handler stack: a `guard` whose clauses all decline
-    /// re-enters its handler to raise the condition again, and finds the
-    /// reserve open again.
-    #[trace(skip, reason = "a flag")]
-    pub stack_reserve_open: bool,
-}
-
-impl VmContinuation {
-    /// The bytes this snapshot holds, which its heap handle is charged
-    /// (`Heap::alloc_vm_continuation_ref`, #606): the `Rc` box it is stored
-    /// in and its buffers, the stack's words and its re-entry boundaries.
-    /// Its extents are heap vectors since 4e.4 (#944), charged as heap bytes
-    /// where [`Extent::capture`] made them, and not counted here.
-    pub fn payload_bytes(&self) -> usize {
-        let VmContinuation {
-            stack,
-            dynamic_winds: _,
-            prompt_stack: _,
-            exception_handlers: _,
-            deliver_reg: _,
-            exit_status: _,
-            abort_landing: _,
-            reentry,
-            stack_reserve_open: _,
-        } = self;
-        size_of::<Rc<()>>() * 2
-            + size_of::<Self>()
-            + stack.buffer_bytes()
-            + std::mem::size_of_val::<[u64]>(reentry)
-    }
 }
 
 impl VmDelimitedContinuation {
-    /// As [`VmContinuation::payload_bytes`].
-    pub fn payload_bytes(&self) -> usize {
+    /// A payload begun with this head, with room for `stack_words` more, as
+    /// [`VmContinuation::begin_payload`]'s.
+    pub(crate) fn begin_payload(&self, stack_words: usize) -> Vec<TaggedValue> {
         let VmDelimitedContinuation {
-            stack,
-            dynamic_winds: _,
-            deliver_reg: _,
-            depth_at_capture: _,
-            wind_depth_at_capture: _,
-            handler_depth_at_capture: _,
-            prompt_stack: _,
-            exception_handlers: _,
-        } = self;
-        size_of::<Rc<()>>() * 2 + size_of::<Self>() + stack.buffer_bytes()
+            dynamic_winds,
+            deliver_reg,
+            depth_at_capture,
+            wind_depth_at_capture,
+            handler_depth_at_capture,
+            prompt_stack,
+            exception_handlers,
+        } = *self;
+        let mut words = Vec::with_capacity(HEAD_WORDS + stack_words);
+        words.extend([
+            dynamic_winds.word(),
+            prompt_stack.word(),
+            exception_handlers.word(),
+            count_word(0),
+            option_word(deliver_reg.map(usize::from)),
+            count_word(depth_at_capture.bytes()),
+            count_word(wind_depth_at_capture),
+            count_word(handler_depth_at_capture),
+        ]);
+        words
+    }
+
+    /// The head `payload` begins with, a delimited continuation's.
+    pub(crate) fn read(payload: &[TaggedValue]) -> Self {
+        let (dynamic_winds, prompt_stack, exception_handlers) = extents_of(payload);
+        VmDelimitedContinuation {
+            dynamic_winds,
+            deliver_reg: word_option(payload[DELIVER]).map(|reg| reg as Reg),
+            depth_at_capture: Depth::of_bytes(word_count(payload[DEPTH])),
+            wind_depth_at_capture: word_count(payload[WIND_DEPTH]),
+            handler_depth_at_capture: word_count(payload[HANDLER_DEPTH]),
+            prompt_stack,
+            exception_handlers,
+        }
+    }
+
+    /// The copy of the frames from the prompt's depth to the capture site,
+    /// with their registers, as a stack of its own (#908).
+    pub(crate) fn stack(payload: &[TaggedValue]) -> StackCopy<'_> {
+        stack_copy(payload, HEAD_WORDS)
     }
 }

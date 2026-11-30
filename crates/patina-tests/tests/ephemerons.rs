@@ -189,17 +189,20 @@ fn a_delimited_snapshot_retires_dead_temps_and_keeps_pending_operands() {
     );
 }
 
-/// A datum that is a *continuation* survives, which is the case where the two
-/// weak mechanisms meet.
+/// A datum that is a *continuation* survives, which was the case where two
+/// weak mechanisms met.
 ///
-/// The VM keeps a captured continuation's payload in a side table under a weak
-/// id, traced only once its `VmContinuationRef` has been marked. An ephemeron
-/// retained by the ephemeron fixpoint can be what marks that ref — so if the
-/// two fixpoints run in sequence rather than nested, the id is discovered
-/// after the weak-id loop has stopped, its payload is never traced, and
-/// `sweep_weak` keeps a store entry pointing at swept slots. The program below
-/// then dies with "expected a procedure, got object" on the VM while the
-/// tree-walker, which has no such side table, prints the list.
+/// Until 4e.5 (#945) the VM kept a captured continuation's payload in a side
+/// table under a weak id, traced only once its `VmContinuationRef` had been
+/// marked. An ephemeron retained by the ephemeron fixpoint could be what
+/// marked that ref — so if the two fixpoints ran in sequence rather than
+/// nested, the id was discovered after the weak-id loop had stopped, its
+/// payload was never traced, and `sweep_weak` kept a store entry pointing at
+/// swept slots. The program below then died with "expected a procedure, got
+/// object" on the VM while the tree-walker, which had no such side table,
+/// printed the list. A continuation is a heap object of words now, which a
+/// retained ephemeron's datum marks as an edge, and the test keeps holding
+/// it to that.
 #[test]
 fn an_ephemeron_holding_a_continuation_keeps_its_payload() {
     assert_program_eval_to(

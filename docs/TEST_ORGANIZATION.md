@@ -2516,10 +2516,11 @@ the columns: `heap` (the heap's number in the process), `number` (its
 collection count), `start_us` (since the process's first heap), `reason`
 (`bytes`, `stress`, `zeal`, `descriptors`, `posted`, `call`; `docs/GC_DESIGN.md`
 §6.2), `pause_us` and its phases `roots_us`, `mark_us`, `weak_us`,
-`prune_us`, `sweep_us` (classification of the finalizable objects
+`sweep_us` (classification of the finalizable objects
 included) and `after_us` (the drain of the finalizers and the backend's
 work after it, #785; each rounded down, so their sum is
-within 6 µs below the pause), `wait_us` and `wait_bytes` (from the
+within 5 µs below the pause; a `prune_us` column, the VM's weak
+continuation tables' prune, went with the tables in 4e.5, #945), `wait_us` and `wait_bytes` (from the
 collection being posted to its start; zero at a call), `allocated_bytes`
 (since the collection before), `live_bytes`, `freed_bytes`,
 `external_bytes`, and the slots marked and swept per arena. `(gc-stats)`
