@@ -2836,10 +2836,13 @@ a basis is taken only that way:
 - **Retention:** `retained-continuations`' live bytes per kept capture,
   probe less twin, never above the basis by more than 1 B, which is above
   what it moves by between runs.
-- **Footprint:** no run's peak past twice the basis's lowest run. A probe's
+- **Footprint:** no run's peak past twice the basis's highest run. A probe's
   footprint steps by about 12 MiB between runs of one binary (measured
   2026-11-28), so it is reported as every run's value with its count of
-  modes.
+  modes. Ruling 5 measured from the basis's lowest run; `ctakdeep`'s basis
+  runs span 19.8 to 43.4 MiB, 2.19×, so an unchanged build could fail
+  that, and the owner moved it to the highest run (#941, 2026-11-29). A
+  capture that is never freed (#606) still fails it.
 
 Reported only:
 
