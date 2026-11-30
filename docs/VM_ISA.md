@@ -48,18 +48,17 @@ fp+40  r0 … rₙ₋₁
 
 - `link`: how far below this frame's header its caller's is, in bytes, and
   the window's size. The bottom frame's distance is its own header's size.
-  Its last flag, bit 62, marks the first frame of a run of frames in the
-  same code, until 4e.
-- `code`: the address of the code object the frame runs. A side vector of
-  `Rc<CodeObject>`, one for each run of frames in the same code, keeps that
-  code's unit loaded until 4e makes the word a reference.
+  Its flags are zero until stage 7 has one to set.
+- `code`: the code's descriptor (`HeapObjectData::VmCode`, #942), a
+  reference, which keeps the code's unit loaded while the frame or a
+  captured copy of it lives (#943).
 - `meta`: the pc the frame resumes at, an instruction index below 2²⁹, and
   `return_reg`, the register of the caller that `Return` writes.
 - `closure`: read only for a closure's free variables (`LoadClosure`).
 
-A continuation's snapshot is a copy of the stack's words with the side
-vector's code. `CallFrame` is a read-only view of a header (`pc`,
-`register_base`, `num_regs`, `closure`, `return_reg`, `code`), which the
+A continuation's snapshot is a copy of the stack's words. `CallFrame` is a
+read-only view of a header (`pc`, `register_base`, `num_regs`, `closure`,
+`return_reg`, `desc`), which the
 step tracer and the collector's walk read a frame through; nothing stores
 one. `docs/VM_DECISIONS.md` §4 has the layout's source.
 
@@ -78,6 +77,7 @@ pub struct CodeObject {
     pub source_map:   Vec<(usize, Option<SourceLocation>)>, // pc → source loc, or none (#792)
     pub register_roots: Option<RegisterMaps>, // pc → id of a possible-root bitset in the unit's table
     pub links:        Rc<LinkTable>,        // the unit's globals, linked at load (§3)
+    pub escaped:      Escaped,              // the unit's escaped bit, shared (#943)
 }
 
 pub enum Arity {
@@ -86,8 +86,11 @@ pub enum Arity {
 }
 ```
 
-Code objects are stored in `VmState::code_store` (a `Vec<Rc<CodeObject>>`
-indexed by the slot in a `CodeObjectId`) and looked up by ID at runtime.
+Loaded code is a heap object, its descriptor (#942), which holds its
+constants and its unit's link table, and owns the entry of the heap's code
+store that holds the body, the `CodeObject` above. `VmState::code_slots`
+names each descriptor, weakly, in the slot its `CodeObjectId` gives
+(`docs/GC_DESIGN.md` §5.2).
 
 `source_map` is sorted by pc, and an error at a pc reports the last entry at
 or before it. Codegen adds an entry before the code of each expression that
@@ -122,22 +125,21 @@ an unlinked entry. It answers the unit as a `LoadedUnit`, the id with an
 the code store holds the unit, and only the unit's table the placeholders
 it linked; `execute` and `execute_nested` close the window
 once they have pushed the unit's frame.
-For `eval` the window stays open until the closure made of the unit is in
-the stub frame's `CALLEE` register, since nothing roots the closure before
-then (#836; `docs/GC_DESIGN.md` §7, the windows S1 and S2).
+For `eval` the window stays open until the unit's top descriptor is in the
+stub frame's `CALLEE` register, which the frame enters with no closure
+(#943), since nothing roots the descriptor before then (#836;
+`docs/GC_DESIGN.md` §7, the windows S1 and S2).
 
 What one compilation produces — a top-level form's code and the code of the
-lambdas in it — is loaded as a unit and released as one, once no frame, captured
-continuation or live closure can run any of it again (#338). A frame and a
-continuation hold the code itself, so its `Rc` count says whether they need it; a
-closure names its code by id, so the VM counts the closures naming each code
-object, up where `MakeClosure` makes one and down when the collector frees one.
-A unit is kept whole because code that has finished running can still make a
-closure of a lambda nested in it. A unit's link table is traced only through
-the unit's code id, which whatever keeps the unit reports, never from the
-code store, and a check build asserts after each collection that every unit
-it kept had its table traced (`VmState::release_dead_code`; `docs/GC_DESIGN.md`
-§5.2).
+lambdas in it — is loaded as a unit (#338). A unit's code lives while any of
+its descriptors is marked: by a frame, a captured continuation, a closure,
+the running code or another member's constants (#943). Each unit has an
+escaped bit its members share, which `MakeClosure` and a capture over one of
+its frames set; a finished form whose unit never escaped is released at once,
+with no collection, and an escaped one lets each member go after the
+collection that finds its descriptor dead (the code-release hook). A unit's
+link table is traced from its descriptors, never from the code store
+(`docs/GC_DESIGN.md` §5.2, "Code liveness").
 
 ### 2.4 Flat Closures
 
@@ -560,9 +562,9 @@ variants, avoiding circular dependencies between `patina-core` and
 
 The VM's roots, and how the collector reaches what is not a root, are in
 `docs/GC_DESIGN.md` §5.2: the registers and each frame's closure as slots;
-each unit's link table traced by the unit's code id, which a frame, the
-running code or a marked closure reports, never from the code store; the
-code store's constant pools; the machine's `globals`; the dynamic stacks,
+each unit's code, constants and link table kept by its descriptors, which
+frames, the running code, closures and constants mark, never by the code
+store (#943); the machine's `globals`; the dynamic stacks,
 pinned; and the continuation stores, weak. Where the machine may collect,
 and the windows in which it must not, are in §7 of the same document.
 
