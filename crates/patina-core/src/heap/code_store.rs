@@ -5,10 +5,18 @@
 //! closures and the machine's roots name it by an ordinary reference, and it
 //! holds and traces its constants and its unit's link table. Its body — the
 //! instructions, the maps — is a VM type core cannot name, and lives here,
-//! one entry a descriptor, as a `Box<dyn Any>` the VM made, which is the
-//! body's one owner. The descriptor holds the number of its entry and the
-//! body's address (`CodeEntry`), which the VM reads on every switch of code
-//! with no access to this table: the address holds while the entry does.
+//! one entry a descriptor, as the `Box<dyn Any>` the VM made, which the
+//! entry owns. The descriptor holds the number of its entry and the body's
+//! address (`CodeEntry`), which the VM reads on every switch of code with
+//! no access to this table: the address holds while the entry does.
+//!
+//! **The entry holds the box as the pointer `Box::into_raw` made,** and
+//! every address the descriptor, the VM's slots and its caches keep derives
+//! from that pointer: no `Box` exists while the entry holds the body, so no
+//! move of one retags it and invalidates the addresses read through on the
+//! hot path (Stacked Borrows' rule for a `Box`, which is unique). The box
+//! is rebuilt only where the body leaves the entry, by a release, the
+//! sweep's pass or the store's own drop.
 //!
 //! **An entry is let go once,** and its body with it (#943). The store
 //! refers to descriptors weakly, as the `PortTable` refers to port objects
@@ -44,6 +52,7 @@
 //! `heap::teardown` drains once the heap's borrow is released.
 
 use std::any::Any;
+use std::ptr::NonNull;
 use std::rc::Rc;
 
 use super::table::HeapTable;
@@ -78,8 +87,9 @@ impl DeadCode {
 
 #[derive(Default)]
 struct Entries {
-    /// Each descriptor's body, and the free entries between them.
-    bodies: Vec<Option<Box<dyn Any>>>,
+    /// Each descriptor's body, as the pointer `Box::into_raw` made of its
+    /// box, which the entry owns, and the free entries between them.
+    bodies: Vec<Option<NonNull<dyn Any>>>,
     /// The word each entry's descriptor was allocated as: the sweep's pass
     /// finds a dead descriptor's entry by its mark bit, and a release
     /// checks it was asked by the entry's owner. `DEAD_SLOT` for a free
@@ -105,6 +115,36 @@ pub(crate) fn body_address(body: &dyn Any) -> *const () {
     body as *const dyn Any as *const ()
 }
 
+impl Entries {
+    /// The body entry `index` holds, borrowed for a test of its address or
+    /// type.
+    fn body(&self, index: usize) -> Option<&dyn Any> {
+        // SAFETY: an entry's pointer came from `Box::into_raw` and is owned
+        // by the entry until it is taken out; only shared references are
+        // made through it while it is held.
+        self.bodies[index].map(|body| unsafe { &*body.as_ptr() })
+    }
+
+    /// Take the body out of entry `index`, as the box it was.
+    fn take(&mut self, index: usize) -> Option<Box<dyn Any>> {
+        // SAFETY: the pointer came from `Box::into_raw`, and the entry, its
+        // one owner, gives it up here: no other box of it exists.
+        self.bodies[index]
+            .take()
+            .map(|body| unsafe { Box::from_raw(body.as_ptr()) })
+    }
+}
+
+impl Drop for Entries {
+    /// A store dropped with entries held (a heap dropped without
+    /// teardown, a test's store) drops their bodies, as a `Box` would.
+    fn drop(&mut self) {
+        for index in 0..self.bodies.len() {
+            drop(self.take(index));
+        }
+    }
+}
+
 impl CodeStore {
     pub(crate) fn new() -> Rc<Self> {
         Rc::new(Self {
@@ -114,9 +154,13 @@ impl CodeStore {
 
     /// An entry for `body`, of the unit `unit`, which the descriptor about
     /// to be allocated names; its owner is recorded by [`Self::set_owner`]
-    /// once it is.
-    pub(crate) fn insert(&self, body: Box<dyn Any>, unit: u64) -> u32 {
-        self.entries.with_mut(|entries| match entries.free.pop() {
+    /// once it is. Answers the entry's number and the body's address, taken
+    /// from the pointer the entry holds, which the descriptor keeps.
+    pub(crate) fn insert(&self, body: Box<dyn Any>, unit: u64) -> (u32, *const ()) {
+        // SAFETY: `Box::into_raw` never answers null.
+        let body = unsafe { NonNull::new_unchecked(Box::into_raw(body)) };
+        let address = body.as_ptr() as *const ();
+        let index = self.entries.with_mut(|entries| match entries.free.pop() {
             Some(index) => {
                 entries.bodies[index as usize] = Some(body);
                 entries.units[index as usize] = unit;
@@ -133,7 +177,8 @@ impl CodeStore {
                 entries.units.push(unit);
                 index
             }
-        })
+        });
+        (index, address)
     }
 
     /// Record `owner`, the word of the descriptor naming entry `index`.
@@ -144,12 +189,12 @@ impl CodeStore {
 
     /// Whether entry `index` holds a `T` at `body` for `owner`: a check
     /// build's test of a descriptor's word, address and body type.
-    pub(crate) fn holds<T: Any>(&self, index: u32, owner: TaggedValue, body: usize) -> bool {
+    pub(crate) fn holds<T: Any>(&self, index: u32, owner: TaggedValue, body: *const ()) -> bool {
         self.entries.with(|entries| {
             entries.owners.get(index as usize) == Some(&owner)
-                && entries.bodies[index as usize]
-                    .as_deref()
-                    .is_some_and(|entry| body_address(entry) as usize == body && entry.is::<T>())
+                && entries.body(index as usize).is_some_and(|entry| {
+                    std::ptr::addr_eq(body_address(entry), body) && entry.is::<T>()
+                })
         })
     }
 
@@ -166,15 +211,15 @@ impl CodeStore {
         self.entries.with_mut(|entries| {
             let i = index as usize;
             let held = entries.owners.get(i) == Some(&owner)
-                && entries.bodies[i]
-                    .as_deref()
+                && entries
+                    .body(i)
                     .is_some_and(|entry| std::ptr::addr_eq(body_address(entry), body));
             if !held {
                 return None;
             }
             entries.owners[i] = TaggedValue::DEAD_SLOT;
             entries.free.push(index);
-            entries.bodies[i].take()
+            entries.take(i)
         })
     }
 
@@ -184,27 +229,17 @@ impl CodeStore {
     /// unit. Nothing is dropped here. Answers how many entries it freed.
     pub(crate) fn take_dead(&self, mut live: impl FnMut(u32) -> bool) -> usize {
         self.entries.with_mut(|entries| {
-            let Entries {
-                bodies,
-                owners,
-                units,
-                free,
-                pending,
-            } = entries;
-            let before = pending.bodies.len();
-            for (index, ((body, owner), &unit)) in bodies
-                .iter_mut()
-                .zip(owners.iter_mut())
-                .zip(units.iter())
-                .enumerate()
-            {
-                if body.is_some() && !live(owner.heap_index()) {
-                    pending.bodies.extend(body.take().map(|body| (unit, body)));
-                    free.push(index as u32);
-                    *owner = TaggedValue::DEAD_SLOT;
+            let before = entries.pending.bodies.len();
+            for index in 0..entries.bodies.len() {
+                if entries.bodies[index].is_some() && !live(entries.owners[index].heap_index()) {
+                    let unit = entries.units[index];
+                    let body = entries.take(index);
+                    entries.pending.bodies.extend(body.map(|body| (unit, body)));
+                    entries.free.push(index as u32);
+                    entries.owners[index] = TaggedValue::DEAD_SLOT;
                 }
             }
-            pending.bodies.len() - before
+            entries.pending.bodies.len() - before
         })
     }
 
@@ -290,7 +325,7 @@ mod tests {
     fn a_dead_owners_body_waits_for_the_drain_with_its_unit() {
         let store = CodeStore::new();
         let (body, alive) = body(1);
-        let index = store.insert(body, 41);
+        let (index, _) = store.insert(body, 41);
         store.set_owner(index, TaggedValue::object(5));
         assert_eq!(store.take_dead(|object| object == 5), 0, "a live owner");
         assert_eq!(store.take_dead(|_| false), 1, "a dead owner");
@@ -305,7 +340,7 @@ mod tests {
         assert_eq!(Rc::strong_count(&alive), 1, "the drain's caller dropped it");
         assert!(store.drain_dead().is_empty());
         assert_eq!(
-            store.insert(Box::new(Body(2)), 42),
+            store.insert(Box::new(Body(2)), 42).0,
             index,
             "the entry reused"
         );
@@ -316,9 +351,7 @@ mod tests {
     #[test]
     fn a_released_body_leaves_nothing_for_the_pass() {
         let store = CodeStore::new();
-        let body: Box<dyn Any> = Box::new(Body(1));
-        let at = address(&*body);
-        let index = store.insert(body, 0);
+        let (index, at) = store.insert(Box::new(Body(1)), 0);
         let owner = TaggedValue::object(5);
         store.set_owner(index, owner);
         assert!(
@@ -345,9 +378,7 @@ mod tests {
     #[test]
     fn a_release_after_the_pass_takes_nothing() {
         let store = CodeStore::new();
-        let body: Box<dyn Any> = Box::new(Body(1));
-        let at = address(&*body);
-        let index = store.insert(body, 0);
+        let (index, at) = store.insert(Box::new(Body(1)), 0);
         let owner = TaggedValue::object(5);
         store.set_owner(index, owner);
         assert_eq!(store.take_dead(|_| false), 1);
@@ -355,7 +386,7 @@ mod tests {
             store.release(index, owner, at).is_none(),
             "the entry is free"
         );
-        let next = store.insert(Box::new(Body(2)), 0);
+        let (next, _) = store.insert(Box::new(Body(2)), 0);
         assert_eq!(next, index, "the entry reused");
         store.set_owner(next, TaggedValue::object(7));
         assert!(store.release(index, owner, at).is_none(), "another owns it");
@@ -366,7 +397,7 @@ mod tests {
     #[should_panic(expected = "GC check: the descriptor of code entry")]
     fn check_swept_refuses_a_kept_entry() {
         let store = CodeStore::new();
-        let index = store.insert(Box::new(Body(1)), 0);
+        let (index, _) = store.insert(Box::new(Body(1)), 0);
         store.set_owner(index, TaggedValue::object(5));
         store.check_swept(&[(5, index)]);
     }

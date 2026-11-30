@@ -355,7 +355,8 @@ pub(crate) fn body_pointer(
         heap.vm_code_is_stored::<CodeObject>(desc),
         "a code descriptor whose body the code store does not hold, or is not the VM's"
     );
-    // SAFETY: the address of a box's value, which is never null; the VM
+    // SAFETY: the address the code store's entry keeps, from the pointer
+    // `Box::into_raw` made of the body's box, which is never null; the VM
     // made every body a `CodeObject` (`VmState::load`, `VmState::load_unit`),
     // which a debug build checks above.
     unsafe { std::ptr::NonNull::new_unchecked(data.cast::<CodeObject>().cast_mut()) }

@@ -358,12 +358,12 @@ fn clamp_stack_cap(cap: u64) -> usize {
 
 /// A unit [`VmState::load_unit`] loaded and linked, and the window over it
 /// (#836): from the load until its frame is pushed or a closure names it,
-/// the unit is held by the code store alone, which never traces its link
-/// table, so a collection there would let the unit go, and with it the
-/// placeholders and the namespace its table links; an `AssertNoGc` covers
-/// that stretch instead of an argument about where the polls are.
-/// [`execute`] and [`execute_nested`] take the unit and
-/// close the window once its frame holds its code.
+/// nothing roots the unit's descriptors, which the code store holds weakly,
+/// so a collection there would free them and let the unit go, and with it
+/// the placeholders and the namespace the table they hold links (#943); an
+/// `AssertNoGc` covers that stretch instead of an argument about where the
+/// polls are. [`execute`] and [`execute_nested`] take the unit and close
+/// the window once its frame holds its code.
 ///
 /// Its window is empty in a plain release build, which keeps no count of
 /// windows.
@@ -919,13 +919,24 @@ impl VmState {
     /// entry of the heap's code store holding the body, the body's one
     /// owner. Answers the descriptor, which nothing roots until its caller
     /// puts it where something does.
+    ///
+    /// The slot's address of the body is read from the descriptor, which
+    /// took it from the pointer the store's entry keeps, never from the box
+    /// before the store took it: a move of the box would retag it and leave
+    /// an address taken earlier invalid (`heap/code_store.rs`'s module
+    /// docs).
     fn store_loaded(&mut self, mut code: CodeObject, unit: CodeObjectId) -> TaggedValue {
         let id = code.id;
         let constants = std::mem::take(&mut code.constants).into_boxed_slice();
         let links = Rc::clone(&code.links);
-        let code = Box::new(code);
-        let body: *const CodeObject = &*code;
-        let desc = (self.heap.borrow_mut()).alloc_vm_code(code, constants, id.0, links);
+        let (desc, body) = {
+            let mut heap = self.heap.borrow_mut();
+            let desc = heap.alloc_vm_code(Box::new(code), constants, id.0, links);
+            let parts = heap
+                .vm_code_parts(desc)
+                .expect("a descriptor just made owns its entry");
+            (desc, parts.body.cast::<CodeObject>())
+        };
         self.code_slots[id.index()] = Some(CodeSlot {
             id,
             desc,

@@ -287,8 +287,10 @@ pub struct ReleasedCode {
 pub struct CodeEntry {
     /// The entry's number in the store, or `u32::MAX` for none.
     index: u32,
-    /// The body's address, which the entry holds, or 0 with no entry.
-    body: usize,
+    /// The body's address, which the entry holds, or null with no entry:
+    /// derived from the pointer the entry keeps (`code_store`'s module
+    /// docs), so a read through it keeps that pointer's provenance.
+    body: *const (),
 }
 
 impl CodeEntry {
@@ -296,7 +298,7 @@ impl CodeEntry {
     /// before it died ([`Heap::release_vm_code`]).
     pub(crate) const RELEASED: CodeEntry = CodeEntry {
         index: u32::MAX,
-        body: 0,
+        body: std::ptr::null(),
     };
 
     /// What a check build writes for a released descriptor's body address
@@ -305,7 +307,7 @@ impl CodeEntry {
     /// rather than reading a freed body.
     pub(crate) const POISON: CodeEntry = CodeEntry {
         index: u32::MAX,
-        body: 0xDEAD_C0DE_DEAD_C0D0,
+        body: std::ptr::without_provenance(0xDEAD_C0DE_DEAD_C0D0),
     };
 
     /// The entry's number in the store.
@@ -314,9 +316,9 @@ impl CodeEntry {
         self.index
     }
 
-    /// The body's address, 0 for [`Self::RELEASED`].
+    /// The body's address, null for [`Self::RELEASED`].
     #[inline(always)]
-    pub(crate) fn body(&self) -> usize {
+    pub(crate) fn body(&self) -> *const () {
         self.body
     }
 
@@ -2628,9 +2630,10 @@ impl Heap {
                 .for_each(|&v| check_storable(v, "code's constant"));
         }
         debug_assert_ne!(unit, Self::RELEASED_VM_CODE_UNIT);
-        let body_address = code_store::body_address(&*body) as usize;
         let store = Rc::clone(self.handles.code());
-        let index = store.insert(body, unit);
+        // The address from the pointer the entry keeps, never from the box
+        // before it moves (`code_store`'s module docs).
+        let (index, body_address) = store.insert(body, unit);
         // No collection between the entry and its owner: this holds the
         // heap mutably, and the sweep's pass runs only under a collection.
         let desc = self.alloc_code_object(HeapObjectData::VmCode {
@@ -2679,7 +2682,7 @@ impl Heap {
                 unit,
                 links: _,
             } => VmCodeParts {
-                body: entry.body() as *const (),
+                body: entry.body(),
                 constants: constants.as_ptr(),
                 len: constants.len(),
                 unit: *unit,
@@ -2707,7 +2710,7 @@ impl Heap {
                 unit,
                 links: _,
             } if entry.is_owned() => Some(VmCodeParts {
-                body: entry.body() as *const (),
+                body: entry.body(),
                 constants: constants.as_ptr(),
                 len: constants.len(),
                 unit: *unit,
@@ -2763,7 +2766,7 @@ impl Heap {
         else {
             return None;
         };
-        if !entry.is_owned() || entry.body() != body as usize {
+        if !entry.is_owned() || !std::ptr::addr_eq(entry.body(), body) {
             return None;
         }
         let body = self.handles.code().release(entry.index(), desc, body)?;
