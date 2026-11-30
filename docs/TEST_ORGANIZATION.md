@@ -1574,7 +1574,12 @@ placeholder (`environment::placeholder_tests::a_check_build_refuses_…`); and
 the link table's (`link_table::tests::a_check_build_refuses_…`, #836): a
 placeholder a table links read cold after it left its namespace's store,
 which only a pass that dropped a placeholder a traced table links would
-leave. A build without the checks reports them ignored. `crates/patina-repl/tests/gc_zeal.rs` is the control for zeal
+leave; the scope-set table's
+(`heap::trace_sentinels::a_check_build_refuses_a_free_scope_set`, #788): a
+read of an entry the sweep freed; and the document tables'
+(`heap::documents::tests::a_check_build_refuses_…`, #791): a read of a freed
+location entry, and a renumbering that reaches one. A build without the
+checks reports them ignored. `crates/patina-repl/tests/gc_zeal.rs` is the control for zeal
 itself, in every build: a loop that allocates nothing collects at every
 iteration under zeal and hardly at all at stress 1. It runs in `ci.yml`'s Test
 Suite, not against the zeal lane's binary, so the lane runs the same loop on
