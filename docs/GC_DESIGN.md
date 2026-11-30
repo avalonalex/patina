@@ -418,8 +418,8 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | `Macro` | each of its `literals`, which its patterns and templates name by index (#718, §9.6); each of its `relinks`' records (#837, §9.6: `CarriedRelink`'s derived trace, its spellings and scope id skipped by name); no value but its `scopes`, the id of its template scopes' set, whose bit it sets in `MarkBits::scope_sets` as an identifier does (§9.9, #789); and its body, `CompiledMacro`: `definition_env` and each `foreign_expansions` environment (`visit_env`) — the latter traced since #623; the registry also roots each while its library is registered, and since #834 nothing else need once a redefinition replaces it, since an importer holds the library's cells and not its environment (`CompiledMacro`'s derived trace, #686) |
 | `Continuation` | `CpsContinuation`: env (`visit_env`), `dynamic_winds` — each record's before/after thunks and the handler stack it captured at its `dynamic-wind` call (`WindRecord`'s derived trace, the one tracing point for a record wherever it sits: a stack, a continuation, a prompt frame, or a `DynamicWindSetup`/`Jump` cont value), `exception_handlers`, `prompt_stack` — each frame's handler and the continuation below it (derived; the tag is a plain `Rc` struct), `captured_cont_env` (deduplicated worklist), `resume` (`ContValue`'s derived trace), body literals (§4.4) |
 | `EnvironmentSpecifier` | `visit_env(env)` |
-| `VmContinuationRef`, `VmDelimitedContinuationRef` | **weak key** — marking one records its id, the two kinds sharing the heap's ids; the payload in `VmState`'s side tables is traced only for recorded ids, via the `RootProvider::trace_weak_ids` fixpoint (driven by `run_mark_phase`) (§5.2, §9.5). VM code ids — a marked closure's, each frame's code's (`FrameCode`), the running code's (`RunningCode`) — are recorded in a set of their own, since a `VmState` mints them from 0 too, and broadcast through `RootProvider::trace_code_ids` in the same fixpoint, which traces each one's unit's link table (#836) |
-| `Ephemeron` | **weak key** — neither field is traced on arrival; the pair is recorded, and its key *and* datum are traced only once the key is marked by some other path. Unretained pairs are broken (both fields cleared) before the sweep, so a dead key's datum stops being a root. Shares one fixpoint with both id kinds of the row above, in `run_mark_phase` — separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124), or a unit's table whose closure only an ephemeron's datum reaches |
+| `VmContinuationRef`, `VmDelimitedContinuationRef` | **weak key** — marking one records its id, the two kinds sharing the heap's ids; the payload in `VmState`'s side tables is traced only for recorded ids, via the `RootProvider::trace_weak_ids` fixpoint (driven by `run_mark_phase`) (§5.2, §9.5). A unit's link table is not traced by id since #943: the code descriptors that hold it (`HeapObjectData::VmCode`) trace it as an edge, in the drain that marks them (`visit_link_table`) |
+| `Ephemeron` | **weak key** — neither field is traced on arrival; the pair is recorded, and its key *and* datum are traced only once the key is marked by some other path. Unretained pairs are broken (both fields cleared) before the sweep, so a dead key's datum stops being a root. Shares one fixpoint with the continuation ids of the row above, in `run_mark_phase` — separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124). A closure only an ephemeron's datum reaches has its descriptor, and the unit's table, traced in the drain that follows the retention |
 
 \* `Library` heap objects wrap `Rc<Library>` whose `exports` map and `env` are
 also reachable via `LibraryRegistry`; tracing them from the registry root
@@ -821,8 +821,10 @@ record (below).
   record, and through the record the parent's; it skips the placeholder
   store, whose entries are weak (#836); `Library`'s reports each export's
   cell, and a `LinkTable`'s each linked entry and the namespace it was
-  linked in (`link_table_fields`), which the VM traces by its unit's code
-  id (§9.5), never from the code store. A pinned entry (#837), which pass 5
+  linked in (`link_table_fields`), which the collector traces from the
+  unit's code descriptors, once a collection (`visit_link_table`, #943,
+  §5.2's "Code descriptors"), never from the code store, which roots
+  nothing. A pinned entry (#837), which pass 5
   presets with the record a linked operand names
   (`LinkTable::with_links`), is an entry like the rest, kept by the same
   trace once its unit is loaded (the trace itself covers it before the
@@ -998,7 +1000,11 @@ the descriptor reports; and `entry`, the number of the entry it owns in the
 heap's code store (`heap/code_store.rs`, behind `HeapTable`, on the handle
 table) and the address of the body that entry holds, a `Box<dyn Any>` the VM
 made and the entry owns alone: the instructions and maps, which core cannot
-name. The dispatch loop caches the running descriptor's body and constants
+name. The entry keeps the box as the pointer `Box::into_raw` made of it, and
+the descriptor's address, the VM's slot's and its caches' all derive from
+that pointer, so that no move of a `Box`, which Stacked Borrows treats as
+unique, invalidates the addresses the dispatch loop reads through; the box
+is rebuilt only where the body leaves the entry. The dispatch loop caches the running descriptor's body and constants
 (`CurCode`), reads constants through that cache and never through a pointer
 into the arena (decision D3 on #782), and refreshes it where the top frame's
 code word is not the cached descriptor, a compare against `running`, a
@@ -1219,7 +1225,7 @@ expansion runs in (§7; point C of `PRD/GC_PRD.md` §11.3).
 | `HandleTable.parameterize_each` | `heap/handles.rs` | The procedure `%parameterize-swap!` has the machine call for a `parameterize` whose bindings are not all parameter objects (#817): the loop, `%parameterize-each`, which the swap has the machine evaluate on its first use on the heap (`Step::Eval`) and keeps for the heap's life. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason, traced by its derive; pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown |
 | `HandleTable.standard_ports` | `heap/handles.rs` | The parameter objects `current-input-port`, `current-output-port` and `current-error-port` are bound to (#608): made once per heap on `(patina internal io)`'s first build (`Heap::standard_port_parameters`), each holding one port object and its converter, and kept for the heap's life, so a second build binds the same three. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason, so its derived trace reaches it when `GcVisitor::new` visits the table; visited, not only marked, since a parameter holds its port and its converter. Pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown. The port each one holds is also cached, by `Rc`, in the interpreter's `Instance` slots, which the store funnel refreshes at every assignment of one (`write_parameter`) |
 | `HandleTable.ports` | `heap/port_table.rs` | Not a root: the heap's `PortTable` (#785), the `Rc<Port>` each port object's slot names by number, which hold Rust state and no value, so the derived trace skips the field. The table also records each entry's owner word, by which the sweep's pass finds a dead entry by its object's mark bit (#818) and which a check build's read compares by its bits; it must stay untraced, or every port object would live for ever. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason and so that exit's registry of tables can hold it weakly (§4.6, #786); the table teardown starts takes it over, so a heap keeps one for its life. The sweep's pass takes a dead plain port's entry out as the sweep starts, and the drain after the collection a file port's (§4.5, §4.6). A read, on every port operation, does not mark the table borrowed (`HeapTable::with_unguarded`, #818): it clones an `Rc` and reaches nothing. An entry need not hold its port's last `Rc`: the `Instance` holds the standard ports and caches the current ones, and a host may keep one |
-| `HandleTable.code` | `heap/code_store.rs` | Not a root: the heap's `CodeStore` (#942, §5.2's "Code descriptors"), the bodies of the VM's code descriptors, one entry a descriptor, each holding an `Rc<dyn Any>` and its owner's word, by which the sweep's pass finds a dead descriptor's entry by its mark bit, as the `PortTable` does a port's; traced, it would keep every descriptor alive. The pass moves a dead descriptor's body to a pending list, which the VM drains after the collection and `heap::teardown` after its sweep, so that no body drops in the sweep; the VM's release of a unit takes a body out first where its form has finished. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown |
+| `HandleTable.code` | `heap/code_store.rs` | Not a root: the heap's `CodeStore` (#942, §5.2's "Code descriptors"), the bodies of the VM's code descriptors, one entry a descriptor, each holding the body's box, as the pointer `Box::into_raw` made, and its owner's word, by which the sweep's pass finds a dead descriptor's entry by its mark bit, as the `PortTable` does a port's; traced, it would keep every descriptor alive. The pass moves a dead descriptor's body to a pending list, which the VM drains after the collection and `heap::teardown` after its sweep, so that no body drops in the sweep; the VM's release of a unit takes a body out first where its form has finished. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown |
 | `HandleTable.finals` | `heap/finalize.rs` | Not a root: the heap's `FinalRegistry` (#785, §4.6), whose entries name their objects by slot index so that a collection can find them dead, weak by design, so the derived trace skips the field. On the `HandleTable`, by its own `Rc`, beside the `PortTable` whose entries it names, and carried across teardown with it |
 | `HandleTable.placeholders` | `placeholder_store.rs` | Not a root: the heap's `PlaceholderList` (#836), its namespaces' placeholder stores keyed by `env_id`, which the sweep's pass walks to drop every placeholder and weak read-through record no traced link table marked (§4.5, §4.7). Weak by design, so the derived trace skips the field: traced, it would keep every listed namespace's placeholders. It holds stores, never a namespace, by `Rc` or `Weak`; a namespace's drop takes its store off at once (`PlaceholderHandle`). On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown, so the teardown sweep's pass empties the store of every namespace that outlives the heap |
 | `HandleTable.by_name` | `heap/handles.rs` | The heap's by-name record (#836, `Heap::by_name_record`): the record a VM unit's link table links for a name its namespace reaches by a visible scoped definition, read by name (§4.7; or by a macro-expansion alias, until #837's second PR deleted them; the record outlives that stack for the shape that remains, which on a VM heap only the raw `Environment::define_scoped_definition` makes, and #892 owns it, #837's D5). Made once, the first time a link needs it, and rooted here for the heap's life, so that an entry naming it never names a freed pair whatever the tables traced; `None` on a heap no such link was made on, as on every tree-walker heap. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason. Uncounted. Pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown |
@@ -1730,7 +1736,7 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   code units the VM has loaded and not released (`VmState::code_units`'
   entries): a unit is what one compilation loaded, a form's top code
   object with the code of the lambdas nested in it, kept and let go whole
-  (§5.2's `code_store` row). The VM writes the count beside the
+  (§5.2's `code_slots`, `code_units` row). The VM writes the count beside the
   namespaces' counts as it loads a unit and as it lets units go: when a
   form returns, and after each collection, which a `(gc)` that collects
   finishes before it returns. Since #942 a unit's constants are its
@@ -1887,7 +1893,8 @@ on the VM, L at 253 KiB as on the tree-walker (measured 2026-11-30), and
 pins R-D's answer, the tree-walker's.
 
 History (#866). Until #942 a loaded unit's constants were roots until the
-unit was released (§5.2's `code_store` row), after the collection that
+unit was released (§5.2's `code_slots`, `code_units` row, then its
+`code_store` row), after the collection that
 freed its last closure, so what only the constants of a unit that
 collection let go reached was marked by it, counted in its L and freed by
 the next: a datum `eval` compiled into a procedure's code, or a procedure
@@ -2384,11 +2391,13 @@ these checks except the defer balance, which every build checks.
     kept its window on the register stack as their only root, outside every
     frame's window (#156);
   - a unit from its load to its frame's push (S1, #836): until a frame holds
-    the unit's code, only the code store does, and a collection would let
-    the unit go, and with it the placeholders its table linked at load,
-    which only the table holds. `load_unit` opens the window before the
-    store takes the unit, links the table inside it, and answers the unit's
-    id as a `LoadedUnit`; `execute` and `execute_nested` drop it once
+    the unit's code, nothing roots its descriptors — the code store holds
+    them weakly — and a collection would free them and let the unit go, and
+    with it the placeholders its table linked at load, which only the table
+    the descriptors hold traces (#943). `load_unit` opens the window before
+    the store takes the unit, links the table inside it, and answers the
+    unit as a `LoadedUnit`, its id and its top descriptor, with the window;
+    `execute` and `execute_nested` drop it once
     `push_frame` has given the frame the unit's code, before the run polls
     (`push_top_frame`, which both call, and which allocates nothing);
   - an `eval`'s unit from its load to the `CALLEE` write (S2, #836):
@@ -2445,8 +2454,9 @@ rooted by the form's literal pool, whose registration keeps the words its
 entries name, the same words the code copied:
 
 - *VM, compile to load.* `load_unit` takes the pool with the code, and
-  drops it once the code store holds the unit, under the unit's window (S1
-  above), before the form runs. Every site that compiles a form and runs it
+  drops it once the unit's descriptors hold its constants, which nothing
+  roots until a frame or a closure holds them but the unit's window (S1
+  above) covers, before the form runs. Every site that compiles a form and runs it
   (the backend's `eval_datum` and `call_procedure`, both library loaders'
   body forms, and `compile_for_eval`'s two callers, `vm_eval_expr` and
   `eval_closure`, to which it answers the pool with the code) hands it its
@@ -3079,10 +3089,12 @@ does.
 **`code_store` constants.** Code objects were never evicted, so every compiled
 top-level form added roots permanently. Since #338 a form's code is released,
 constants and all, once no frame, captured continuation or live closure can run
-it — a closure names its code by id, so the VM counts the closures naming each
-code object — and the store follows the code still in use. What follows is the
-measurement from before that change; the flat-vector or immortal-bitmap idea
-still applies to a program that keeps a great many closures alive. Instrumented over one 130 ms chibi run
+it, and the store follows the code still in use; since #942 and #943 a unit's
+constants are its code descriptors', traced only while one is marked, and the
+store roots nothing, so a collection walks no table of loaded code (§5.2,
+"Code descriptors"). What follows is the measurement from before #338; a
+program that keeps a great many closures alive marks their descriptors'
+constants as ordinary edges. Instrumented over one 130 ms chibi run
 (17 collections), `code_store` grew **356 → 4,660 code objects** and the scan
 grew **8.8 µs → 107–151 µs per collection** — by the last collection, **57% of
 the entire root-tracing phase** and ~19% of the pause. The cost is the hash-map
@@ -3193,8 +3205,8 @@ Each literal is a `Lit` (`crates/patina-core/src/literal_pool.rs`):
   compiles, in `eval`'s expansion and a library's body forms as well as at
   the top level. It keeps the pool until the code that holds the literals is
   traced in its own right (#869): the VM's constants once `load_unit`, which
-  takes the pool, has put the unit in the code store, so the pool goes
-  before the form runs; the tree-walker's `CpsExpr` once the run that roots
+  takes the pool, has put them in the unit's descriptors, under the unit's
+  window, so the pool goes before the form runs; the tree-walker's `CpsExpr` once the run that roots
   it, which takes the pool, has returned; and a `Step::Eval`'s tree at the
   next retirement, the start of the driver's next collection, before it
   marks, or a run's return, each after its trampoline has taken it as a step

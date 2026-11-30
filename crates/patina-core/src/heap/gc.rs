@@ -1025,11 +1025,10 @@ impl GcController {
     /// allocates nothing (F4), and code release only gives back.
     ///
     /// The settle reaches the external bytes alone. What marking found
-    /// live in the arenas stands, and that includes whatever only the
-    /// constants of a unit this collection's code release lets go reach: a
-    /// loaded unit's constants are roots until it is released, so L counts
-    /// them until the next collection, and the threshold with it, until
-    /// stage 4e traces them by code id (`docs/GC_DESIGN.md` §6.2).
+    /// live in the arenas stands, and nothing the code release lets go of
+    /// is in it: a unit's constants are its descriptors', traced only while
+    /// one is marked (#943), and the release lets go of the units whose
+    /// descriptors the sweep found dead.
     ///
     /// **The record is completed** with the backend's time (#648), and its
     /// `live` and `external` say the settled figures, so `PATINA_GC_LOG` and
@@ -2403,18 +2402,19 @@ impl Default for MarkSweepCollector {
     }
 }
 
-/// The complete mark phase: root tracing, one fixpoint over all three kinds
-/// of reference that marking resolves through a provider or a pair rather
-/// than an edge — continuation ids (design §9.5), VM code ids (#836) and
-/// ephemerons (SRFI 124) — breaking the ephemerons that fixpoint left
-/// unretained, and weak-entry pruning, in the one order that is sound.
+/// The complete mark phase: root tracing, one fixpoint over both kinds of
+/// reference that marking resolves through a provider or a pair rather
+/// than an edge — continuation ids (design §9.5) and ephemerons (SRFI
+/// 124) — breaking the ephemerons that fixpoint left unretained, and
+/// weak-entry pruning, in the one order that is sound. A unit's link table
+/// is no such kind since #943: the code descriptors that hold it trace it
+/// as an edge, in `drain` (`visit_link_table`).
 ///
 /// One function so a collector composes *around* it (triggering, sweep
 /// strategy) without being able to mis-order its interior. Skipping the
-/// fixpoint would sweep live continuation payloads and running units'
-/// link tables, skipping `sweep_weak` would reinstate the §9.5 monotonic
-/// leak, and the three kinds share one loop for the reason the comment on
-/// it gives. Crate-private, like every other way to run a collection
+/// fixpoint would sweep live continuation payloads, skipping `sweep_weak`
+/// would reinstate the §9.5 monotonic leak, and the two kinds share one
+/// loop for the reason the comment on it gives. Crate-private, like every other way to run a collection
 /// (#624).
 pub(crate) fn run_mark_phase(heap: &Heap, roots: &[&dyn RootProvider]) -> (MarkBits, PhaseTimes) {
     let mut phases = PhaseTimes::default();
@@ -2432,19 +2432,17 @@ pub(crate) fn run_mark_phase(heap: &Heap, roots: &[&dyn RootProvider]) -> (MarkB
     visitor.drain();
     lap(&mut phases.mark);
 
-    // One fixpoint over all three kinds, because each can feed the others and
-    // none is quiescent until all are.
+    // One fixpoint over both kinds, because each can feed the other and
+    // neither is quiescent until both are.
     //
     // - Weak ids (design §9.5): a marked `VmContinuationRef` means its payload
     //   in `VmState`'s side tables is live; broadcasting the batch traces it.
-    // - Code ids (#836): a marked VM closure, a frame or the running code
-    //   names a unit whose link table is live; broadcasting the batch traces
-    //   each table, its entries and the namespace it was linked in. A
-    //   continuation's frames report theirs only when its payload is traced,
-    //   in this loop, and an ephemeron's datum can be a closure, so the
-    //   batch must be taken here and not once after the roots.
     // - Ephemerons (SRFI 124): a pair whose key is *already* marked is
     //   retained, and only then are its key and datum traced.
+    //
+    // A unit's link table needs no round of its own (#943): whatever reaches
+    // a code descriptor — a closure, a frame's code word, a continuation's
+    // payload, an ephemeron's datum — reaches its table in the same `drain`.
     //
     // Running them in sequence is what an earlier version did, and it was
     // unsound: an ephemeron retained after the weak-id loop had finished could
@@ -2452,8 +2450,7 @@ pub(crate) fn run_mark_phase(heap: &Heap, roots: &[&dyn RootProvider]) -> (MarkB
     // went untraced while `sweep_weak` kept the store entry — a continuation
     // pointing at swept slots. The reverse hazard is just as real: tracing a
     // weak payload can reach an ephemeron, which must not arrive after the
-    // ephemeron loop has stopped. A link table's records reach closures,
-    // continuation refs and ephemerons alike.
+    // ephemeron loop has stopped.
     //
     // Terminates because progress is finite in every direction: a weak id
     // enters its queue at most once (the set-guard in

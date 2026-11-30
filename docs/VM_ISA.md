@@ -111,20 +111,24 @@ suspended at (#905). Runtime stubs map every register live at every pc;
 `None` retains all registers for hand-built code. See `VM_COMPILER.md` §10.4.
 
 The compiler names code by a label, which `MakeClosure` in the code around it
-uses too. `VmState::load_unit` gives each code object a slot and replaces both,
-and a slot whose code has been let go is given to later code with the next
-generation, so the store grows with the code loaded at once rather than with
-all the code ever compiled (#352). A lookup checks the generation: an id naming
-code that has gone finds nothing rather than whatever took its slot. An empty
-slot holds a shared placeholder whose id is a label, so that one comparison
-turns it away too. A slot that has used every generation is not given out
+uses too. `VmState::load_unit` gives each code object a slot and an id in
+place of its label, and a descriptor (`HeapObjectData::VmCode`) that holds
+its constants and its unit's link table; it rewrites each `MakeClosure`'s
+label to the index of the child's descriptor in the maker's constants
+(§4.3), so it makes each descriptor after the ones it holds. A slot whose
+code has been let go is given to later code with the next generation, so the
+store grows with the code loaded at once rather than with all the code ever
+compiled (#352). A lookup checks the generation: an id naming code that has
+gone finds nothing rather than whatever took its slot, and an empty slot
+holds nothing. A slot that has used every generation is not given out
 again, so ids never repeat. Before it answers, it links the unit's table in
 the namespace the unit was compiled in (§4.1, #836), so no read goes through
-an unlinked entry. It answers the unit as a `LoadedUnit`, the id with an
-`AssertNoGc` window open over it, since until a frame holds its code only
-the code store holds the unit, and only the unit's table the placeholders
-it linked; `execute` and `execute_nested` close the window
-once they have pushed the unit's frame.
+an unlinked entry. It answers the unit as a `LoadedUnit`, its id and its top
+descriptor with an `AssertNoGc` window open over them, since until a frame
+holds its code nothing roots its descriptors (the slots hold them weakly),
+and only the table they hold traces the placeholders it linked; `execute`
+and `execute_nested` close the window once they have pushed the unit's
+frame.
 For `eval` the window stays open until the unit's top descriptor is in the
 stub frame's `CALLEE` register, which the frame enters with no closure
 (#943), since nothing roots the descriptor before then (#836;
@@ -146,10 +150,14 @@ link table is traced from its descriptors, never from the code store
 ```rust
 // Stored in the heap as HeapObjectData::VmClosure
 HeapObjectData::VmClosure {
-    code_id: u64,                    // CodeObjectId
+    code: TaggedValue,               // the code's descriptor, a VmCode (#943)
     free_vars: Vec<TaggedValue>,     // captured values, indexed by slot
 }
 ```
+
+The closure holds its code's descriptor, which keeps the code loaded while
+the closure lives, and no environment: its code reads its globals through
+its unit's link table.
 
 Free-variable analysis at compile time determines which variables are captured.
 Mutable captured variables (`set!` after capture) are boxed in a
@@ -253,7 +261,11 @@ semantics, `set!` on captured vars).
 
 | Instruction | Operands | Semantics |
 |---|---|---|
-| `MakeClosure` | `dst: Reg, code_id: CodeObjectId, free_vars: Vec<Reg>` | Allocate `VmClosure { code_id, free_vars: regs.map(\|r\| reg[r]) }`, store heap pointer in `dst` |
+| `MakeClosure` | `dst: Reg, code: ClosureCode, free_vars: Vec<Reg>` | Read the child's descriptor from the running code's constants at `code`'s index, allocate `VmClosure { code: descriptor, free_vars: regs.map(\|r\| reg[r]) }`, store heap pointer in `dst`, and set the unit's escaped bit |
+
+`code` is the child's label as pass 5 emits it, and the index of the child's
+descriptor in the maker's constants once `load_unit` has loaded the unit
+(§2.3); the dispatch loop reads only the latter.
 
 `free_vars` is a list of register indices whose current values are captured.
 
