@@ -144,9 +144,39 @@ pub fn run_with_deadline_bytes(
     args: &[&str],
     input: &[u8],
 ) -> (String, String, std::process::ExitStatus) {
+    run_within(cwd, args, input, DEADLINE)
+}
+
+/// [`run_with_deadline_status`] with [`LONG_DEADLINE`], for a program that
+/// does a lot of work in a debug build, such as walking a datum nested a
+/// million deep (#967).
+pub fn run_with_long_deadline_status(
+    cwd: &Path,
+    args: &[&str],
+    input: Option<&str>,
+) -> (String, String, std::process::ExitStatus) {
+    run_within(cwd, args, input.unwrap_or("").as_bytes(), LONG_DEADLINE)
+}
+
+/// How long a run may take before the helpers kill it and fail the test.
+pub const DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The deadline for the heavy runs of [`run_with_long_deadline_status`]. A
+/// debug tree-walker walks a datum a million deep in about 4.4–6.7 s on an
+/// Apple M4 Pro, and CI's runners are about twice as slow, which put it past
+/// [`DEADLINE`] (#967). The deadline only guards against a hang.
+pub const LONG_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn run_within(
+    cwd: &Path,
+    args: &[&str],
+    input: &[u8],
+    deadline: std::time::Duration,
+) -> (String, String, std::process::ExitStatus) {
     use std::io::Write;
 
     let mut patina = spawn_patina(cwd, args);
+    patina.deadline = deadline;
     let mut sink = patina.stdin.take().expect("stdin pipe");
     let input = input.to_owned();
     // On its own thread: a child that exits without reading leaves this
@@ -171,6 +201,7 @@ pub struct RunningPatina {
     stdout: std::thread::JoinHandle<Vec<u8>>,
     stderr: std::thread::JoinHandle<Vec<u8>>,
     args: Vec<String>,
+    deadline: std::time::Duration,
 }
 
 pub fn spawn_patina(cwd: &Path, args: &[&str]) -> RunningPatina {
@@ -205,6 +236,7 @@ pub fn spawn_patina_with_stdin(
         stderr: drain(Box::new(child.stderr.take().expect("stderr pipe"))),
         child,
         args: args.iter().map(|arg| arg.to_string()).collect(),
+        deadline: DEADLINE,
     }
 }
 
@@ -239,7 +271,8 @@ impl RunningPatina {
 
     /// Close standard input, wait for the child to exit, and return its
     /// (stdout, stderr, success) — failing the test, after killing the child,
-    /// if it is still running ten seconds later.
+    /// if it is still running once its deadline ([`DEADLINE`] unless a
+    /// helper set another) has passed.
     pub fn finish(self) -> (String, String, bool) {
         let (stdout, stderr, status) = self.finish_with_status();
         (stdout, stderr, status.success())
@@ -255,7 +288,7 @@ impl RunningPatina {
             if let Some(status) = self.child.try_wait().expect("wait on patina") {
                 break Some(status);
             }
-            if started.elapsed() > Duration::from_secs(10) {
+            if started.elapsed() > self.deadline {
                 self.child.kill().ok();
                 self.child.wait().ok();
                 break None;
@@ -268,8 +301,9 @@ impl RunningPatina {
             String::from_utf8_lossy(&self.stderr.join().expect("stderr reader")).into_owned();
         let status = status.unwrap_or_else(|| {
             panic!(
-                "patina {:?} was still running after 10 s; stderr began:\n{}",
+                "patina {:?} was still running after {} s; stderr began:\n{}",
                 self.args,
+                self.deadline.as_secs(),
                 stderr.lines().take(3).collect::<Vec<_>>().join("\n")
             )
         });
