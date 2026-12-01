@@ -11,7 +11,7 @@ mod lent;
 pub(crate) use gc_roots::collect_with_a_frame_at_an_unmapped_pc;
 use gc_roots::switches;
 pub(crate) use lent::LentDriver;
-pub(super) use lent::lend_for_load;
+pub(super) use lent::{lend_for_load, would_lend};
 
 use super::control::{
     Reentry, WindStub, abort_to_prompt, across_reentry, call_any, call_closure_from_regs,
@@ -2342,13 +2342,6 @@ fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
 /// Its frames read and define the bindings of the namespace the unit was
 /// linked in through the unit's table wherever they are resumed (#779,
 /// #836), in a frame with no closure ([`push_top_frame`]), as `execute`'s.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "[machine][no-driver] the state is in the machine: the frame it pushes is the run's \
-              root, and it holds nothing. Its loop gets no driver, so it opens a `NoGcScope` for \
-              its extent, which its callers' reasons rest on (a library body the machine's loader \
-              runs, `vm_eval_expr`)"
-)]
 pub(super) fn execute_nested(
     state: &mut VmState,
     unit: LoadedUnit,
@@ -2357,7 +2350,15 @@ pub(super) fn execute_nested(
     push_top_frame(state, unit)?;
 
     // A nested entry: no driver, so the run never collects (#702).
-    run_loop_until(state, depth_before, LoopDriver::Nested)
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "[machine][no-driver] the state is in the machine: the frame it pushed is the \
+                  run's root, and this frame holds nothing. Its loop gets no driver, so it opens a \
+                  `NoGcScope` for its extent, which its callers' reasons rest on (a library body \
+                  the machine's loader runs, `vm_eval_expr`)"
+    )]
+    let result = run_loop_until(state, depth_before, LoopDriver::Nested);
+    result
 }
 
 /// [`execute_nested`] for a body form of a load a load stub's
@@ -2366,12 +2367,6 @@ pub(super) fn execute_nested(
 /// the stub frame suspended at the pc past its load instruction, whose map
 /// keeps its every register, and the frames beneath it at their calls'
 /// return pcs. The driver goes back to `lent` however the loop ends.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "[may-collect][stub-lent][machine] the state is in the machine: the frame it pushes \
-              is the run's root, and it holds nothing. Its loop runs with the driver the load \
-              stub's `LoadLibraryAtCall` lent (Q3 on #782, #948), and may collect"
-)]
 pub(super) fn execute_lent(
     state: &mut VmState,
     unit: LoadedUnit,
@@ -2379,7 +2374,15 @@ pub(super) fn execute_lent(
 ) -> Result<TaggedValue, VmError> {
     let depth_before = state.execution.depth();
     push_top_frame(state, unit)?;
-    run_loop_until(state, depth_before, LoopDriver::Lent(lent))
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "[may-collect][stub-lent][machine] the state is in the machine: the frame it \
+                  pushed is the run's root, and this frame holds nothing. Its loop runs with the \
+                  driver the load stub's `LoadLibraryAtCall` lent (Q3 on #782, #948), and may \
+                  collect"
+    )]
+    let result = run_loop_until(state, depth_before, LoopDriver::Lent(lent));
+    result
 }
 
 /// How a dispatch loop ended.

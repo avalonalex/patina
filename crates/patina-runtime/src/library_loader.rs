@@ -189,9 +189,10 @@ pub enum ImportSet {
 /// entry instead ([`ParsedLibrary::hand_to`]), which roots it, and the guard
 /// ends there (#677). Every loader does since 4e.8b, the VM's loader for the
 /// loads running code asks for too, whose load a load stub's
-/// `LoadLibraryAtCall` starts with the driver it lends may collect (#948);
-/// [`ParsedLibrary::into_declarations`] keeps the guard until the body has
-/// run, for a loader whose load collects nowhere.
+/// `LoadLibraryAtCall` starts with the driver it lends may collect (#948).
+/// [`ParsedLibrary::into_declarations`], which keeps the guard until the
+/// body has run, has had no caller in the workspace since then; it stays
+/// for a host's loader whose load collects nowhere.
 pub struct ParsedLibrary {
     /// Library name
     pub name: Vec<String>,

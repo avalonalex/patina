@@ -518,7 +518,7 @@ fn every_reentry_reason_opens_with_its_tags() {
 #[test]
 fn the_driver_is_lent_only_by_the_load_instruction() {
     let lend = &format!("{}_for_load", "lend");
-    let built = format!("{} {{", "LentDriver");
+    let built = format!("{}{{", "LentDriver");
     let mut calls = Vec::new();
     let mut built_at = Vec::new();
     for dir in crate_dirs() {
@@ -535,6 +535,8 @@ fn the_driver_is_lent_only_by_the_load_instruction() {
             // Inside a `use` declaration, which names the lend without
             // calling it, until its `;`.
             let mut in_use = false;
+            // Whether the last line with code was `#[cfg(test)]`.
+            let mut after_cfg_test = false;
             for line in text.lines() {
                 if let Some(close) = &skip_until {
                     if line.trim_end() == close {
@@ -542,11 +544,17 @@ fn the_driver_is_lent_only_by_the_load_instruction() {
                     }
                     continue;
                 }
-                let code = line.split("//").next().unwrap_or("");
+                let mut code = line.split("//").next().unwrap_or("");
+                let cfg_test = after_cfg_test;
+                after_cfg_test =
+                    code.trim() == "#[cfg(test)]" || (code.trim().is_empty() && after_cfg_test);
                 // A unit-test module, which the scan leaves out up to its
-                // closing brace, and only it: its tests call the lend on
-                // purpose (`lent.rs`'s check-build control).
-                if code.trim_start().starts_with("mod ") && code.trim_end().ends_with("tests {") {
+                // closing brace, and only one under `#[cfg(test)]`: its tests
+                // call the lend on purpose (`lent.rs`'s check-build control).
+                if cfg_test
+                    && code.trim_start().starts_with("mod ")
+                    && code.trim_end().ends_with('{')
+                {
                     let indent = &code[..code.len() - code.trim_start().len()];
                     skip_until = Some(format!("{indent}}}"));
                     continue;
@@ -559,9 +567,16 @@ fn the_driver_is_lent_only_by_the_load_instruction() {
                 {
                     in_use = true;
                 }
+                // The rest of the line after a `use` declaration's `;` is
+                // read, so that a call written after it on the same line counts.
                 if in_use {
-                    in_use = !code.contains(';');
-                    continue;
+                    match code.find(';') {
+                        Some(end) => {
+                            in_use = false;
+                            code = &code[end + 1..];
+                        }
+                        None => continue,
+                    }
                 }
                 if let Some(name) = code
                     .trim_start()
@@ -588,9 +603,15 @@ fn the_driver_is_lent_only_by_the_load_instruction() {
                         function.clone().unwrap_or_default()
                     ));
                 }
-                if code.contains(&built)
-                    && !code.contains("struct LentDriver")
-                    && !code.contains("impl LentDriver")
+                // A construction however it is spaced: `LentDriver {`,
+                // `LentDriver{`, or split from its brace by a line break.
+                let compact: String = code.split_whitespace().collect();
+                if (compact.contains(&built) || compact.ends_with("LentDriver"))
+                    && !compact.contains("structLentDriver")
+                    && !compact.contains("implLentDriver")
+                    && !compact.contains("&mutLentDriver")
+                    && !compact.contains("<&mutLentDriver>")
+                    && !compact.contains("->LentDriver")
                 {
                     built_at.push(format!(
                         "{}: {}",

@@ -98,6 +98,12 @@ pub(in crate::runtime) fn lend_for_load<R>(
     result
 }
 
+/// Whether [`lend_for_load`] would lend a driver here: whether the
+/// dispatching loop holds one.
+pub(in crate::runtime) fn would_lend(state: &VmState) -> bool {
+    state.driver.is_some()
+}
+
 /// The load stub's descriptor, which the lend's assertions and the lent
 /// loop's compare with.
 pub(in crate::runtime) fn load_stub_desc(state: &VmState) -> Option<patina_core::TaggedValue> {

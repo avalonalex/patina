@@ -124,7 +124,7 @@ use super::execution_state::{ReturnFrame, push_abort_stub};
 use super::vm_state::gc_roots::switches;
 use super::vm_state::{
     CaptureFrames, EvalCallee, LoopDriver, VmState, eval_closure, lend_for_load, load_global_cold,
-    poll_in_window, run_loop_until, vm_eval_expr, vm_load_library,
+    poll_in_window, run_loop_until, vm_eval_expr, vm_load_library, would_lend,
 };
 use crate::error::VmError;
 use crate::types::code_object::{Arity, CodeBody, CodeObject, CodeRef, RegisterMaps};
@@ -2592,13 +2592,16 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
     let prompts_before = state.execution.prompts().len();
     // What finishing the call needs if a continuation re-entered during the
     // load takes the frame's place ([`finish_displaced_load`]), or the body
-    // fails beneath its frames. The state word is held by a handle, which
-    // roots it across the load's collections (#948): on the displaced path
-    // the stub frame that held it is gone, and the handle is its only place.
+    // fails beneath its frames. Where the load is lent the driver, the state
+    // word is held by a handle, which roots it across the load's collections
+    // (#948): on the displaced path the stub frame that held it is gone, and
+    // the handle is its only place. Where it is not, the load is deferred
+    // beneath the dispatching loop's scope, and the raw copy is enough.
     let kept = state.reg_at(base, resume_step::STATE);
+    let lends = would_lend(state) && !switches::unrooted_load_copy();
     let call = DisplacedCall {
         index: state.reg_at(base, resume_step::INDEX),
-        kept: (!switches::unrooted_load_copy()).then(|| state.heap().borrow().hold(kept)),
+        kept: lends.then(|| state.heap().borrow().hold(kept)),
         unrooted: kept,
         dst: state
             .execution
@@ -2704,10 +2707,11 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
 /// destination register, and the caller's window.
 struct DisplacedCall {
     index: TaggedValue,
-    /// The state word, rooted by the handle until the call is finished
-    /// (#948). `None` only under the positive control's switch
-    /// (`test_support::UnrootedLoadCopy`), which keeps the word in
-    /// `unrooted` alone, as a holder no root sees.
+    /// The state word, rooted by the handle until the call is finished,
+    /// where the load is lent the driver (#948). `None` where it is not, the
+    /// load deferred beneath the dispatching loop's scope, and under the
+    /// positive control's switch (`test_support::UnrootedLoadCopy`), which
+    /// keeps the word in `unrooted` alone, as a holder no root sees.
     kept: Option<patina_core::Owned>,
     /// The state word as it was copied, read only where `kept` is `None`.
     unrooted: TaggedValue,
@@ -2716,7 +2720,8 @@ struct DisplacedCall {
 }
 
 impl DisplacedCall {
-    /// The state word: the handle's, or the raw copy under the control.
+    /// The state word: the handle's, or the raw copy where the load was
+    /// deferred or under the control.
     fn kept(&self, state: &VmState) -> TaggedValue {
         match &self.kept {
             Some(handle) => state.heap().borrow().held(handle),

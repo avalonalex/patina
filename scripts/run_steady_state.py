@@ -622,6 +622,11 @@ def main(argv=None):
     parser.add_argument('--scale', type=float, default=1.0, help='multiply every N')
     args = parser.parse_args(argv)
     errors = [e for row in ROWS for e in mark_errors(row)]
+    # A row runs once per backend it names, with that backend's N: one it
+    # lacks would stop the lane mid-run. Checked here, not in `mark_errors`,
+    # whose tests build rows with no N to read their marks.
+    errors += [f'{row.name}: N needs a count for each of {row.backends}'
+               for row in ROWS if set(row.backends) - set(row.n)]
     if errors:
         parser.error('; '.join(errors))
     backends = BACKENDS if args.backend == 'both' else (args.backend,)
