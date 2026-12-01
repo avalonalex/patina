@@ -65,11 +65,11 @@ pub struct PhaseTimes {
     pub roots: Duration,
     /// Marking from the roots (`GcVisitor::drain`).
     pub mark: Duration,
-    /// The fixpoint over continuation ids and ephemerons, and breaking the
-    /// ephemerons it left.
+    /// The ephemeron fixpoint, and breaking the ephemerons it left. Until
+    /// 4e.5 (#945) the fixpoint took the VM's continuation ids too, and a
+    /// phase of its own, `prune`, followed: the providers' `sweep_weak`,
+    /// which dropped the dead entries of the VM's weak continuation tables.
     pub weak: Duration,
-    /// The providers' `sweep_weak`.
-    pub prune: Duration,
     /// The heap's sweep.
     pub sweep: Duration,
     /// The work after the collection: the drain of its finalizers (#785),
@@ -80,7 +80,7 @@ pub struct PhaseTimes {
 impl PhaseTimes {
     /// The pause: every phase.
     pub fn total(&self) -> Duration {
-        self.roots + self.mark + self.weak + self.prune + self.sweep + self.after
+        self.roots + self.mark + self.weak + self.sweep + self.after
     }
 }
 
@@ -311,7 +311,7 @@ mod gc_log {
     use std::sync::{Mutex, OnceLock};
 
     pub(super) const HEADER: &str = "heap,number,start_us,reason,pause_us,roots_us,mark_us,\
-        weak_us,prune_us,sweep_us,after_us,wait_us,wait_bytes,allocated_bytes,live_bytes,\
+        weak_us,sweep_us,after_us,wait_us,wait_bytes,allocated_bytes,live_bytes,\
         freed_bytes,external_bytes,marked_pairs,marked_vectors,marked_strings,marked_objects,\
         swept_pairs,swept_vectors,swept_strings,swept_objects";
 
@@ -341,7 +341,7 @@ mod gc_log {
         let us = |d: std::time::Duration| d.as_micros();
         let p = &r.phases;
         format!(
-            "{heap},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{heap},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             r.number,
             us(r.start),
             r.reason.as_str(),
@@ -349,7 +349,6 @@ mod gc_log {
             us(p.roots),
             us(p.mark),
             us(p.weak),
-            us(p.prune),
             us(p.sweep),
             us(p.after),
             us(r.wait),
@@ -615,9 +614,8 @@ mod tests {
                 roots: ms(1),
                 mark: ms(2),
                 weak: ms(3),
-                prune: ms(4),
-                sweep: ms(5),
-                after: ms(6),
+                sweep: ms(4),
+                after: ms(5),
             },
             number: 1,
             allocated: 100,
@@ -635,7 +633,7 @@ mod tests {
             gc_log::HEADER.split(',').count(),
             "{line}"
         );
-        assert!(line.starts_with("3,1,5000,bytes,21000,1000,2000,3000,4000,5000,6000,1000,7,"));
+        assert!(line.starts_with("3,1,5000,bytes,15000,1000,2000,3000,4000,5000,1000,7,"));
     }
 
     #[test]

@@ -32,8 +32,9 @@
 //!   values before servicing a safe point. Hold a holder's guard
 //!   (`GcDeferGuard::holding`) for temporaries held across a call that can
 //!   run Scheme.
-//! - Continuation side tables are weak. Carry the heap continuation *handle*
-//!   in a rooted register across thunk execution, not just an `Rc` payload.
+//! - A continuation is a heap object (#945). Carry it in a rooted register
+//!   across thunk execution, and read its words again after the thunk,
+//!   rather than hold anything read out of them across the call.
 //!   Stub code is installed in `code_store` before its frame is made runnable.
 //!
 //! # Calls and normal results
@@ -44,7 +45,7 @@
 //! | [`call_any`] | `Some(v)`: immediate value; `None`: drive scheduled frames | Same as `call_value` |
 //! | [`tail_call_value`] | `Some(v)`: driver returns; `None`: continue dispatch | Reuses/pops caller; may change all dynamic components |
 //! | [`vm_raise_value`] | Schedules handler and resumable raise remainder | Pops a handler; pushes frame/registers; leaves winds/prompts alone |
-//! | [`capture_delimited`] | Detached snapshot; caller must root an allocated handle before yielding | Reads live state; the hole is cleared only in the copy, where its handle is allocated |
+//! | [`capture_delimited`] | The continuation's object; caller must root it before yielding | Reads live state; the hole is cleared only in the object's copy |
 //! | [`step_wind_jump`] | Schedules a wind step or installs target | May replace all five components; caller must signal transfer |
 //! | [`abort_to_prompt`] | No normal result: return its `VmError` | Builds/installs a landing or schedules travel, then parks transfer |
 //! | [`invoke_delimited`] | Identity or scheduled resumed region | Appends relocated frames/registers/prompts/handlers; re-enters winds |
@@ -117,8 +118,8 @@
 use super::execution_state::{ReturnFrame, push_abort_stub};
 use super::vm_state::gc_roots::switches;
 use super::vm_state::{
-    EvalCallee, VmState, eval_closure, load_global_cold, poll_in_window, run_loop_until,
-    vm_eval_expr, vm_load_library,
+    CaptureFrames, EvalCallee, VmState, eval_closure, load_global_cold, poll_in_window,
+    run_loop_until, vm_eval_expr, vm_load_library,
 };
 use crate::error::VmError;
 use crate::types::code_object::{Arity, CodeObject, CodeRef, RegisterMaps};
@@ -687,30 +688,22 @@ fn handle_control_primitive(
             state
                 .execution
                 .return_into(ReturnFrame::Top, dst, TaggedValue::NULL);
-            // Capture a full continuation: snapshot of entire current state.
-            // No safe point from the capture to the store entry: the
-            // weak-table rule (`gc_roots.rs`), asserted (#624).
+            // Capture a full continuation: one heap object of the whole
+            // machine's words (#945). No safe point from the extents'
+            // vectors to the object that holds them: they are in Rust alone
+            // until then, asserted (#624).
             //
-            // The window ends at the store entry, not at the write of the
-            // handle. From there `cont_tv` is in Rust alone until `call_any`
-            // writes it into `proc`'s frame or a primitive `proc` returns,
-            // and a higher-order primitive may poll on the way, in a nested
-            // loop of its own. That poll cannot collect: the handle is
-            // covered by the deferral rule, which `safe_point` asserts at
-            // collection, rather than by the absence of polls, which an
-            // `AssertNoGc` would assert (and that poll would trip it).
+            // The window ends at the object, not at the write of it. From
+            // there `cont_tv` is in Rust alone until `call_any` writes it
+            // into `proc`'s frame or a primitive `proc` returns, and a
+            // higher-order primitive may poll on the way, in a nested loop
+            // of its own. That poll cannot collect: the object is covered by
+            // the deferral rule, which `safe_point` asserts at collection,
+            // rather than by the absence of polls, which an `AssertNoGc`
+            // would assert (and that poll would trip it).
             let cont_tv = {
                 let _window = AssertNoGc::new(state.heap());
-                let reentry = captured_reentry(state);
-                let stack_reserve_open = state.stack_reserve_open();
-                let (heap, execution) = state.heap_and_execution();
-                let cont = execution.capture_full(
-                    &mut heap.borrow_mut(),
-                    dst,
-                    reentry,
-                    stack_reserve_open,
-                );
-                state.alloc_vm_continuation(cont)
+                state.capture_full(dst)
             };
             // Call proc with the continuation object.
             // Proc could be a primitive or a VM closure.
@@ -732,20 +725,22 @@ fn handle_control_primitive(
             // from where this one had got to (#336).
             let status =
                 patina_runtime::exit_status::requested_status(args).map_err(eval_to_vm_error)?;
-            // The target's handle is held only here until the jump writes it.
+            // The target is held only here until the jump writes it.
             let window = AssertNoGc::new(state.heap());
-            let target = state.alloc_vm_continuation(VmContinuation {
-                stack: FrameStack::default(),
-                dynamic_winds: Extent::EMPTY,
-                prompt_stack: Extent::EMPTY,
-                exception_handlers: Extent::EMPTY,
-                deliver_reg: 0,
-                exit_status: Some(status),
-                abort_landing: false,
-                // Never read: arriving ends the process first.
-                reentry: captured_reentry(state),
-                stack_reserve_open: false,
-            });
+            let target = state.alloc_vm_continuation(
+                VmContinuation {
+                    dynamic_winds: Extent::EMPTY,
+                    prompt_stack: Extent::EMPTY,
+                    exception_handlers: Extent::EMPTY,
+                    deliver_reg: 0,
+                    exit_status: Some(status),
+                    abort_landing: false,
+                    stack_reserve_open: false,
+                },
+                // No frame: arriving ends the process first. Its re-entry
+                // boundaries are copied with it, and never read either.
+                CaptureFrames::Copy(&FrameStack::default()),
+            );
             step_wind_jump(
                 state,
                 target,
@@ -1314,14 +1309,14 @@ pub(super) enum WindStub {
 /// the frames now on the stack are its own to run.
 ///
 /// `window` is the caller's `AssertNoGc`, opened where `target` and `value`
-/// left the machine's roots — or before the lookup, if they never did. From
-/// the lookup in the weak store to the copy-back, no safe point may run: an
-/// unrooted `target` at a collecting one would have its payload pruned
-/// (`gc_roots.rs`), and `cc`, the store's clone, is never held across a
-/// collecting poll (#836). The window closes where they are back: at
-/// arrival, once the snapshot is restored and the value delivered; on a
-/// step, once `push_wind_step` has written them into a pushed stub, or
-/// restarted the stub that holds them, before the thunk is called (#624).
+/// left the machine's roots — or before the read, if they never did. From
+/// the read of `target`'s head to the copy-back, no safe point may run: an
+/// unrooted `target` at a collecting one would be freed, and `cc`, its head,
+/// holds its extents' vectors by value (#836, #945). The window closes where
+/// they are back: at arrival, once the stack is restored and the value
+/// delivered; on a step, once `push_wind_step` has written them into a
+/// pushed stub, or restarted the stub that holds them, before the thunk is
+/// called (#624).
 ///
 /// # State contract
 ///
@@ -1338,10 +1333,25 @@ pub(super) fn step_wind_jump(
     window: AssertNoGc,
 ) -> Result<(), VmError> {
     let cc = state
-        .get_vm_continuation(target)
+        .full_continuation(target)
         .ok_or_else(|| VmError::TypeError {
             message: "continuation jump: not a full continuation".into(),
         })?;
+    step_wind_jump_with(state, target, cc, value, stub, window)
+}
+
+/// [`step_wind_jump`] with `target`'s head, `cc`, already read out of its
+/// words: by a caller that read it to tell a continuation from another
+/// callee (`try_invoke_full_continuation`) or for a step of its own
+/// (`ResumeWindJump`), so that a jump reads its head once (#945).
+pub(super) fn step_wind_jump_with(
+    state: &mut VmState,
+    target: TaggedValue,
+    cc: VmContinuation,
+    value: TaggedValue,
+    stub: WindStub,
+    window: AssertNoGc,
+) -> Result<(), VmError> {
     // A target with no extent needs no heap read: the live stack is its
     // prefix only when it is empty too (poll-callcc's re-entry, #944).
     let step = if cc.dynamic_winds.is_empty() {
@@ -1418,25 +1428,18 @@ pub(super) fn step_wind_jump(
     // procedures that call back into the program are Scheme (#471) or run
     // the callee as a frame (`force`, #476; a resumable primitive's call or
     // `eval`'s code, #478 and #477).
-    let kept = cc
-        .reentry
-        .iter()
-        .zip(&state.reentry)
-        .take_while(|(captured, active)| captured == active)
-        .count();
-    // The snapshot's stack goes into the reservation the live one has
-    // (#908's 7c). A snapshot fits: it is a copy of this stack, or of the
-    // part of it under a prompt with the abort's stub on top, which
-    // `abort_to_prompt` held to the cap. Were one not to, nothing has been
-    // replaced.
-    let restored = {
-        let (heap, execution) = state.heap_and_execution();
-        execution.restore(heap, &cc)
+    //
+    // The continuation's stack goes into the reservation the live one has
+    // (#908's 7c), read out of its words with its boundaries in one borrow
+    // of the heap (`VmState::arrive_full`, #945). A copy fits: it is of this
+    // stack, or of the part of it under a prompt with the abort's stub on
+    // top, which `abort_to_prompt` held to the cap. Were one not to, nothing
+    // has been replaced.
+    let (kept, inside) = match state.arrive_full(target, &cc) {
+        Ok(counts) => counts,
+        Err(refused) => return Err(state.no_stack_room(refused)),
     };
-    if let Err(refused) = restored {
-        return Err(state.no_stack_room(refused));
-    }
-    state.reentry_kept = (kept == cc.reentry.len() && kept < state.reentry.len()).then_some(kept);
+    state.reentry_kept = (kept == inside && kept < state.reentry.len()).then_some(kept);
     // A continuation's arrival has replaced the stack, and the stack's
     // limit goes with it (#907): the reserve is open again where the
     // continuation was captured in it, and the soft limit is armed anywhere
@@ -1483,6 +1486,10 @@ pub(super) fn step_wind_jump(
 /// something abandoned has had its stub frames replaced, and a continuation
 /// captured inside one of its thunks carries them back when it is re-entered.
 ///
+/// Each target is read where its stub frame holds it, in a register that
+/// roots it: a read of its object's head in the heap (#945), where a clone of
+/// a weak store's entry was until 4e.5.
+///
 /// # State contract
 ///
 /// Read-only. Must run before the frames and registers are cleared.
@@ -1497,7 +1504,7 @@ pub(super) fn exit_in_progress(state: &VmState) -> Option<i32> {
                 .execution
                 .registers()
                 .get(frame.register_base + wind_step::TARGET as usize)?;
-            state.get_vm_continuation(target)?.exit_status
+            state.full_continuation(target)?.exit_status
         })
 }
 
@@ -1575,22 +1582,13 @@ fn push_wind_step(
     install_thunk_handlers(state, handlers);
     state.execution.set_top(base, wind_step::ENTERING, entering);
     drop(window);
-    // The caller's clone of the jump's continuation (`step_wind_jump`'s `cc`,
-    // whose extent the entering record was read from) outlives
-    // the window only across this call (#836: a store clone is never held
-    // across a collecting poll; `docs/GC_DESIGN.md` §7, the invoke's window).
-    // Its ref is rooted in `TARGET`, so a collection would mark it and trace
-    // the payload `cc` shares; and nothing the call reaches collects.
-    // `call_any` pushes a closure's frame without polling
-    // (`call_closure_resolved`); a primitive runs within the instruction, and
-    // a nested loop of its polls without the driver, so it cannot collect
-    // (#702); a control primitive, a resumable primitive's start (whose
-    // collection waits for its stub's `CollectAtCall`), a parameter, and a
-    // continuation it invokes (`step_wind_jump`, `invoke_delimited`) poll
-    // nowhere. The collecting polls are at dispatch level: a `Call`'s closure
-    // entry, the tail paths, a deoptimized primitive call and the loop's own.
-    // The window cannot stay open over the call, since a nested loop's polls
-    // assert that none is (#624).
+    // Nothing of the jump's continuation is held across the call: the
+    // caller read the thunk and its record's handlers out of the target's
+    // words before it (#945), and the target is rooted in `TARGET`, where
+    // `ResumeWindJump` reads it again. Until 4e.5 `step_wind_jump` held a
+    // clone of the weak store's entry across it, which nothing the call
+    // reaches collecting made sound. The window cannot stay open over the
+    // call, since a nested loop's polls assert that none is (#624).
     //
     // A primitive thunk returns here and now; its value is discarded either
     // way, and the stub frame is left on top for `ResumeWindJump` to run.
@@ -1887,27 +1885,6 @@ fn value_cwv_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
         instructions,
         value_cwv::NUM_REGS,
     )
-}
-
-/// The re-entry boundaries a continuation captured now is inside
-/// (`VmContinuation::reentry`).
-///
-/// Shared when empty, as [`captured_handlers`]'s stack is: most captures
-/// happen inside no boundary at all.
-///
-/// # State contract
-///
-/// Reads the boundary stack only; changes no dynamic component.
-pub(super) fn captured_reentry(state: &VmState) -> Rc<[u64]> {
-    if state.reentry.is_empty() {
-        return EMPTY_REENTRY.with(Rc::clone);
-    }
-    Rc::from(state.reentry.as_slice())
-}
-
-thread_local! {
-    /// The one empty boundary stack every capture outside a boundary shares.
-    static EMPTY_REENTRY: Rc<[u64]> = Rc::from(Vec::new());
 }
 
 /// The registers of the stub frame a resumable primitive's call or
@@ -3023,12 +3000,20 @@ fn try_invoke_full_continuation(
     func_val: TaggedValue,
     args: &[TaggedValue],
 ) -> Result<Option<TaggedValue>, VmError> {
-    if state.get_vm_continuation(func_val).is_none() {
+    let Some(cc) = state.full_continuation(func_val) else {
         return Ok(None);
-    }
+    };
+    // The head is read just before the window opens, with nothing between
+    // that could poll: it holds fixnums, flags and the extent vectors the
+    // target's own words reach, and the caller's registers root the target.
+    // The window then covers the head and `deliver_val` in Rust locals until
+    // the step closes it. Opening it before the probe moved the probe's
+    // inlining (measured 2026-11-30: `try_invoke_full_continuation` and
+    // `delimited_continuation` went out of line, 664 B of call paths
+    // changed), so it opens on the continuation's path only.
     let window = AssertNoGc::new(state.heap());
     let deliver_val = deliver_value(state, args);
-    step_wind_jump(state, func_val, deliver_val, WindStub::Push, window)?;
+    step_wind_jump_with(state, func_val, cc, deliver_val, WindStub::Push, window)?;
     Ok(Some(deliver_val))
 }
 
@@ -3086,15 +3071,15 @@ pub(super) fn abort_to_prompt(
     if let Err(exhausted) = state.check_stack_landing(under_prompt.bytes() + stub_bytes) {
         return exhausted;
     }
-    // From the capture until the stub or the landing's snapshot holds the
-    // handle, `cont_tv` (and then `target_tv`) is in Rust locals alone: no
-    // safe point in between, asserted (#624). The window ends at the stub
-    // write on the fast path and is handed to the jump on the other.
+    // From the capture until the stub or the landing's object holds it,
+    // `cont_tv` (and then `target_tv`) is in Rust locals alone, and so are
+    // the landing's extents until its object holds them: no safe point in
+    // between, asserted (#624). The window ends at the stub write on the
+    // fast path and is handed to the jump on the other.
     let window = AssertNoGc::new(state.heap());
     // `dst` is this abort call's own destination — dead as a result slot, and
     // for that reason the hole the captured continuation resumes into.
-    let cont = capture_delimited(state, prompt_idx, dst);
-    let cont_tv = state.alloc_vm_delimited_continuation(cont);
+    let cont_tv = capture_delimited(state, prompt_idx, dst);
 
     // Build the machine as it will be once the abort has landed — every stack
     // cut back to the prompt — and put one stub frame on top of it whose two
@@ -3126,9 +3111,9 @@ pub(super) fn abort_to_prompt(
     // the common case — means there is no travel to run, and the landing can
     // be cut out of the live machine in place. Building it as a snapshot and
     // travelling to it instead costs a copy of every surviving register and
-    // frame, plus a heap continuation and a weak-store entry, plus a second
-    // copy on arrival: ~20% on a loop of 300-frame aborts, measured
-    // interleaved against the previous release.
+    // frame, plus a heap continuation, plus a second copy on arrival: ~20% on
+    // a loop of 300-frame aborts, measured interleaved against the previous
+    // release (with a weak-store entry beside the continuation, until #945).
     if state.execution.winds().len() == wind_depth {
         state.execution.truncate_to_prompt(prompt_idx);
         // An abort's landing has cut the stack: where the soft limit is
@@ -3174,7 +3159,6 @@ pub(super) fn abort_to_prompt(
         )
     };
     let target = VmContinuation {
-        stack,
         dynamic_winds,
         prompt_stack,
         exception_handlers,
@@ -3184,13 +3168,15 @@ pub(super) fn abort_to_prompt(
         deliver_reg: abort_step::RESULT,
         exit_status: None,
         abort_landing: true,
-        // The boundaries the abort is made inside: an abort's leaving them is
-        // `pending_transfer`'s to say, as it was before continuations carried
-        // these, so its landing keeps every one.
-        reentry: captured_reentry(state),
         stack_reserve_open,
     };
-    let target_tv = state.alloc_vm_continuation(target);
+    // With the boundaries the abort is made inside, which the object
+    // copies: an abort's leaving them is `pending_transfer`'s to say, as it
+    // was before continuations carried these, so its landing keeps every
+    // one. The landing's stack is copied once more, into the object's
+    // words: a path that has an extent to leave, which the fast path above
+    // has not.
+    let target_tv = state.alloc_vm_continuation(target, CaptureFrames::Copy(&stack));
     match step_wind_jump(state, target_tv, val, WindStub::Push, window) {
         Ok(()) => park_transfer(state, val),
         Err(e) => e,
@@ -3263,9 +3249,8 @@ fn raise_step_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
 /// invoke's extent re-entry runs under. See [`Instruction::ResumeComposableInvoke`].
 pub(super) mod invoke_step {
     /// The delimited continuation being invoked. Held here, not only in a Rust
-    /// local, because its payload lives in a **weak** store (`gc_roots.rs`):
-    /// an unrooted ref at a collecting safe point would have its payload
-    /// pruned while the thunks run.
+    /// local: an unrooted one at a collecting safe point would be freed while
+    /// the thunks run, and each step reads its words again (#945).
     pub(in crate::runtime) const CONT: u16 = 0;
     /// The value the invoke delivers into the captured hole.
     pub(in crate::runtime) const VALUE: u16 = 1;
@@ -3339,12 +3324,11 @@ pub(super) fn push_invoke_step(
         .set_top(base, invoke_step::INDEX, TaggedValue::fixnum(index as i64));
     drop(window);
 
-    // The caller's clone of the delimited continuation (`invoke_delimited`'s
-    // `dc`, from `call_value_with_probe` or `tail_call_value_with_probe`, or
-    // `ResumeComposableInvoke`'s) outlives the window only across this call,
-    // with its ref rooted in `CONT`, and nothing the call reaches collects,
-    // as `push_wind_step` sets out (#836; `docs/GC_DESIGN.md` §7, the
-    // invoke's window).
+    // Nothing of the continuation is held across the call: its head is a
+    // copy its callers read before, and the next step reads it again from
+    // `CONT`, which roots it (#945). Until 4e.5 the callers held a clone of
+    // the weak store's entry across it, which nothing the call reaches
+    // collecting made sound (`docs/GC_DESIGN.md` §7, the invoke's window).
     //
     // A primitive thunk returns here and now; its value is discarded either
     // way, and the stub frame is left on top for the instruction to run.
@@ -3412,18 +3396,19 @@ fn abort_handler_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
 /// already popped that frame, and `hole` then names a register in a frame
 /// below the prompt, which this continuation does not own.
 ///
+/// Answers the continuation's object (#945), its extents' vectors and its
+/// copy of the frames in its words, made with no copy between the live
+/// stack and the words.
+///
 /// # State contract
 ///
 /// Requires a current prompt index and a valid hole in the innermost
 /// captured frame, if any. Reads all five dynamic components and returns a
-/// detached snapshot without changing them; the live handler stack may keep
-/// the extent made of it, which only caches what it holds (`HandlerStack`).
-/// Root its handle before any safe point.
-pub(super) fn capture_delimited(
-    state: &mut VmState,
-    prompt_idx: usize,
-    hole: u16,
-) -> VmDelimitedContinuation {
+/// detached continuation without changing them; the live handler stack may
+/// keep the extent made of it, which only caches what it holds
+/// (`HandlerStack`). The caller holds an `AssertNoGc` over the call, and
+/// roots the object before any safe point.
+pub(super) fn capture_delimited(state: &mut VmState, prompt_idx: usize, hole: u16) -> TaggedValue {
     let prompt = &state.execution.prompts()[prompt_idx];
     // A prompt's recorded depths can outrun the stacks they index: a `raise`
     // pops the handler entry it is running *before* calling it, so a handler
@@ -3437,7 +3422,11 @@ pub(super) fn capture_delimited(
     let handler_depth_at_capture = prompt
         .exception_handler_depth
         .min(state.execution.handlers().len());
-    let stack = state.execution.stack_above(depth_at_capture);
+    let empty = state
+        .execution
+        .stack()
+        .words_above(depth_at_capture.bytes())
+        == 0;
     // An empty capture is the identity continuation, and it carries no dynamic
     // environment at all — no frames to run under means nothing for prompts,
     // handlers or extents to belong to, and an identity invoke appends no
@@ -3447,9 +3436,10 @@ pub(super) fn capture_delimited(
     // the same code object, so the frame running them cannot tail-call away),
     // but a release build that met a counter-example would silently re-enter
     // nothing and push records nothing pops.
-    let (heap, execution) = state.heap_and_execution();
-    let heap = &mut heap.borrow_mut();
-    let dynamic_winds = if stack.is_empty() {
+    let (shared, execution) = state.heap_and_execution();
+    let mut guard = shared.borrow_mut();
+    let heap = &mut guard;
+    let dynamic_winds = if empty {
         Extent::EMPTY
     } else {
         Extent::capture(heap, &execution.winds()[wind_depth_at_capture..])
@@ -3473,10 +3463,11 @@ pub(super) fn capture_delimited(
     // The wind records captured above are not trimmed: each still carries
     // the whole handler stack of its own `dynamic-wind` call, outer handlers
     // included, and an escape out of a resumed region runs its `after`
-    // under them, on both backends today; trimming them is 4e.5's (#945).
+    // under them, on both backends today; whether to trim them is the
+    // owner's question on #945.
     // Where the prompt recorded no handler, the slice is the whole stack,
     // and the extent the live stack keeps is taken.
-    let (prompt_stack, exception_handlers) = if stack.is_empty() {
+    let (prompt_stack, exception_handlers) = if empty {
         (Extent::EMPTY, Extent::EMPTY)
     } else {
         let handlers = handler_depth_at_capture..execution.handlers().len();
@@ -3487,11 +3478,11 @@ pub(super) fn capture_delimited(
     };
     // The hole is dead by construction — the capturing call never returns a
     // value into it — and is cleared in the copy, not kept as it stands,
-    // where the handle's allocation clears the copy's dead registers
+    // where the object's allocation clears the copy's dead registers
     // (`gc_roots::retire_snapshot`, #906, as `call/cc`'s is).
-    let deliver_reg = (!stack.is_empty()).then_some(hole);
-    let captured = VmDelimitedContinuation {
-        stack,
+    let deliver_reg = (!empty).then_some(hole);
+    drop(guard);
+    let head = VmDelimitedContinuation {
         dynamic_winds,
         deliver_reg,
         depth_at_capture,
@@ -3500,9 +3491,7 @@ pub(super) fn capture_delimited(
         prompt_stack,
         exception_handlers,
     };
-    let (frames, registers) = captured.stack.census_shape();
-    patina_core::census::capture_delimited(frames, registers);
-    captured
+    state.alloc_vm_delimited_continuation(head, CaptureFrames::Live(depth_at_capture))
 }
 
 /// How an invoke of a delimited continuation ended.
@@ -3552,14 +3541,13 @@ enum DelimitedInvoke {
 ///
 /// `window` is the caller's `AssertNoGc`, opened before `value` was built
 /// and, in tail position, before the pop that took `cont` and `value` out of
-/// the invoking frame — after the weak-store lookup that produced `dc`, which
-/// only clones the payload's `Rc` while `cont` is still where the caller
-/// found it. No safe point may run until the captured frames are appended
-/// and `value` delivered, until `push_invoke_step` has written `cont` and
-/// `value` into the stub, which closes it, or, for the identity
-/// continuation, until the caller has placed `value` (#624): `dc` is held by
-/// `Rc`, but the heap values its snapshot names are traced only while `cont`
-/// is marked.
+/// the invoking frame — after the read of `dc`, `cont`'s head, while `cont`
+/// is still where the caller found it. No safe point may run until the
+/// captured frames are appended and `value` delivered, until
+/// `push_invoke_step` has written `cont` and `value` into the stub, which
+/// closes it, or, for the identity continuation, until the caller has
+/// placed `value` (#624): `cont` and the extents `dc` holds by value are in
+/// Rust alone until then (#945).
 ///
 /// # State contract
 ///
@@ -3570,7 +3558,7 @@ enum DelimitedInvoke {
 fn invoke_delimited(
     state: &mut VmState,
     cont: TaggedValue,
-    dc: Rc<VmDelimitedContinuation>,
+    dc: VmDelimitedContinuation,
     value: TaggedValue,
     dst: u16,
     window: AssertNoGc,
@@ -3587,7 +3575,7 @@ fn invoke_delimited(
     match first {
         // Nothing to re-enter, which is the common case: finish here rather
         // than pay a stub frame to discover there is no thunk to run.
-        None => finish_delimited_invoke(state, &dc, value, dst)?,
+        None => finish_delimited_invoke(state, cont, &dc, value, dst)?,
         Some(record) => push_invoke_step(state, cont, value, dst, 0, record.before, window)?,
     }
     Ok(DelimitedInvoke::Resumed)
@@ -3602,6 +3590,9 @@ fn invoke_delimited(
 /// runs, every captured record has been pushed, so the base they start at is
 /// what is left when their count is taken off the top.
 ///
+/// `cont` is the continuation, whose head is `dc`: its frames are read in
+/// its words, where it is rooted or held within the instruction (#945).
+///
 /// # State contract
 ///
 /// Requires a nonempty captured region with a deliver_reg, and all of its
@@ -3609,6 +3600,7 @@ fn invoke_delimited(
 /// frames/registers/prompts/handlers and delivers value; leaves winds in place.
 pub(super) fn finish_delimited_invoke(
     state: &mut VmState,
+    cont: TaggedValue,
     dc: &VmDelimitedContinuation,
     value: TaggedValue,
     dst: u16,
@@ -3617,12 +3609,20 @@ pub(super) fn finish_delimited_invoke(
     // entry (#907): refused where it would pass the cap. Short of that, the
     // poll on the generic call's return raises `&stack-exhausted` once the
     // region has taken the stack to the soft limit.
-    state.check_stack_bytes(dc.stack.bytes())?;
+    let bytes = (state.heap().borrow())
+        .vm_delimited_continuation_words(cont)
+        .map(|words| VmDelimitedContinuation::stack(words).bytes())
+        .expect("the invoke's continuation is a delimited one");
+    state.check_stack_bytes(bytes)?;
     // The cap is within the stack's reservation, so the append has room;
     // were it refused, nothing has been appended (#908's 7c).
     let appended = {
         let (heap, execution) = state.heap_and_execution();
-        execution.append_delimited(&heap.borrow(), dc, value, dst)?
+        let heap = heap.borrow();
+        let words = heap
+            .vm_delimited_continuation_words(cont)
+            .expect("the invoke's continuation is a delimited one");
+        execution.append_delimited(&heap, words, dc, value, dst)?
     };
     match appended {
         Ok(()) => Ok(()),
@@ -3652,7 +3652,7 @@ pub(super) fn finish_delimited_invoke(
 pub(super) fn tail_invoke_delimited(
     state: &mut VmState,
     cont: TaggedValue,
-    dc: Rc<VmDelimitedContinuation>,
+    dc: VmDelimitedContinuation,
     value: TaggedValue,
     exit_depth: Depth,
     window: AssertNoGc,
@@ -3832,7 +3832,7 @@ pub(super) fn call_value_with_probe(
         if let Some(delivered) = try_invoke_full_continuation(state, func_val, arg_vals)? {
             return Err(park_escape(state, delivered));
         }
-        if let Some(dc) = state.get_vm_delimited_continuation(func_val) {
+        if let Some(dc) = state.delimited_continuation(func_val) {
             let window = AssertNoGc::new(state.heap());
             let value = deliver_value(state, arg_vals);
             if let DelimitedInvoke::Identity(_window) =
@@ -4003,7 +4003,7 @@ pub(super) fn tail_call_value_with_probe(
         if let Some(delivered) = try_invoke_full_continuation(state, func_val, arg_vals)? {
             return Err(park_escape(state, delivered));
         }
-        if let Some(dc) = state.get_vm_delimited_continuation(func_val) {
+        if let Some(dc) = state.delimited_continuation(func_val) {
             // Opened before `value` is built: a `#<values>` built here is
             // held by nothing else.
             let window = AssertNoGc::new(state.heap());

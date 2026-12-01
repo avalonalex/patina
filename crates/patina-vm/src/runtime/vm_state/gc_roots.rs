@@ -2,24 +2,25 @@
 //!
 //! Unlike the tree-walker, whose live state is a Rust local, the VM keeps
 //! everything on `VmState` — so `impl RootProvider for VmState` covers almost the
-//! whole root set. One member of it is invisible to a heap scan, and is the
-//! reason this impl has to exist at all: **the continuation side tables.**
-//! The heap holds only an opaque `VmContinuationRef { id, bytes }`, charged
-//! the payload's size for the byte account (#606); the payloads live in
-//! `continuation_store` and `delimited_continuation_store`. Nothing but this
-//! impl reaches them — and they are **weak** (design §9.5, which has the
-//! measurements and the full argument): a payload is traced only when its
-//! ref object was itself marked (`trace_weak_ids`), and entries whose ref
-//! died are pruned after marking (`sweep_weak`). Tracing them as strong
-//! roots instead made every capture immortal — snapshots contain other
-//! continuation refs, so the tables pinned themselves transitively.
+//! whole root set.
 //!
-//! A frame's closure was a second member, a bare index (`ObjectIndex`) that
+//! A captured continuation is no part of it since 4e.5 (#945): it is a heap
+//! object whose payload is words (`types::continuation`), traced by the
+//! marker as a vector is, from whatever holds the object, and charged as
+//! heap bytes when it is made. Until then the payloads lived in two **weak**
+//! side tables on `VmState`, reached through handles charged their size
+//! (#606), which this impl traced only for the handles marking had reached
+//! (`trace_weak_ids`) and pruned of the rest after marking (`sweep_weak`);
+//! tracing them as strong roots had made every capture immortal. That
+//! protocol was sound only because every touch of the tables stayed within
+//! one dispatch and nested loops deferred.
+//!
+//! A frame's closure was another member, a bare index (`ObjectIndex`) that
 //! a pass over every `TaggedValue` would have stepped past, rooted through a
 //! visitor method of its own. It is a value like the frame's registers now
 //! (#682).
 //!
-//! A third was each unit's link table (#836), which the code store never
+//! Another was each unit's link table (#836), which the code store never
 //! traces: until 4e.3 marking queued the code id each descriptor, frame and
 //! closure reported, and this impl traced the table of the unit each one
 //! named, in a fixpoint round of its own. Since #943 a unit's descriptors
@@ -27,37 +28,31 @@
 //! (`GcVisitor::visit_link_table`): a unit's code, its constants and its
 //! table live while any of its descriptors is marked.
 //!
-//! The registers and the frames' closures and code words, live and in
-//! captured continuations, are reported as slots, where they live (#682,
-//! #942): words of the register stack (#908). The code's constants are its
-//! descriptor's, which marking traces. Everything else is pinned until a
-//! stage makes it heap data: the extents' records at 4e, the environments
-//! at 4b; and the scratch arguments and the pending escape, empty or unset
-//! at every safe point.
+//! The registers and the frames' closures and code words are reported as
+//! slots, where they live (#682, #942): words of the register stack (#908).
+//! The code's constants are its descriptor's, which marking traces. The
+//! live extents' records are pinned, and so are the scratch arguments and
+//! the pending escape, empty or unset at every safe point.
 //!
 //! The live register stack is the one part of the state its derived trace
 //! leaves out: [`trace_frames`] walks the frames instead, reports each
 //! frame's code word and closure and the registers its map keeps, and clears the
 //! rest, in one pass (#906). A capture clears its copy by the same walk
-//! ([`retire_snapshot`]), and a snapshot's trace then reports its every
-//! word: the headers' other words are fixnums, which a visitor passes over.
+//! ([`retire_snapshot`]), before its object is made, and the object's trace
+//! then visits its every word: the headers' other words are fixnums, which
+//! the marker passes over.
 //!
-//! The weak protocol is sound because every store touch (capture, invoke)
-//! is confined to one instruction dispatch and nested loops defer
-//! collection — so at a collecting safe point an unmarked ref proves its
-//! payload unreachable.
-//!
-//! Rust-stack temporaries (continuation-capture register clones, `mem::take`n
-//! buffers, primitive argument vectors) are handled by deferral rather than
-//! tracing — see `NoGcScope` and §7. The environments a library's load set
-//! aside were too, until they moved onto a traced stack (#677), which went
-//! when the load stopped swapping the machine's globals (#823).
+//! Rust-stack temporaries (`mem::take`n buffers, primitive argument
+//! vectors, a capture's extents until its object holds them) are handled by
+//! deferral or by an `AssertNoGc` rather than tracing — see `NoGcScope` and
+//! §7. The environments a library's load set aside were too, until they
+//! moved onto a traced stack (#677), which went when the load stopped
+//! swapping the machine's globals (#823).
 
 use patina_core::heap::Heap;
-use patina_core::{GC_CHECK, GcVisitor, RootProvider, SlotVisitor, Trace};
-use rustc_hash::FxHashMap;
+use patina_core::{GC_CHECK, RootProvider, SlotVisitor, Trace};
 
-use crate::types::frame_stack::Buffer;
+use crate::types::frame_stack::{Buffer, Frames};
 use crate::types::{CallFrame, CodeObject, CodeRef, FrameStack, Reg};
 use patina_core::TaggedValue;
 use std::cell::Cell;
@@ -133,7 +128,7 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
         let heap = unsafe { &*heap? };
         CodeRef::of(heap, desc).map(CodeRef::body_ptr)
     };
-    scan_frames(stack, resolve, |scanned| match scanned {
+    scan_frames(words, stack.frames(), resolve, |scanned| match scanned {
         Scanned::Frame(frame) => {
             let base = frame.register_base;
             // The code word, three below the frame's first register: each
@@ -151,12 +146,14 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
 }
 
 /// A capture's pass over its copy (#906, GC_PRD §13): the walk a collection
-/// makes of the live frames ([`trace_frames`]), over the snapshot's frames
-/// and with nothing to report, so that each register its frame's map calls
-/// dead is overwritten with [`RETIRED`] in the copy; and with it `hole`,
-/// the register of the snapshot's top frame that invoking the continuation
-/// delivers into. The snapshot's own trace then reports its every word, so
-/// no snapshot or tracer view carries a pointer nothing traces.
+/// makes of the live frames ([`trace_frames`]), over the copy's frames and
+/// with nothing to report, so that each register its frame's map calls dead
+/// is overwritten with [`RETIRED`] in the copy; and with it `hole`, the
+/// register of the copy's top frame that invoking the continuation delivers
+/// into. `words` and `base` are the copy in the payload the capture is
+/// writing, before its object is made (#945); the object's trace then
+/// visits its every word, so no continuation carries a pointer nothing
+/// traces.
 ///
 /// **The hole.** The capturing call never returns a value into it, and an
 /// arrival writes it before the frame runs again (`step_wind_jump`,
@@ -191,13 +188,24 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
 /// paths keep their shape.
 #[cold]
 #[inline(never)]
-pub(in crate::runtime) fn retire_snapshot(stack: &FrameStack, hole: Option<Reg>, heap: &Heap) {
-    if let (Some(top), Some(hole)) = (stack.top(), hole)
+pub(in crate::runtime) fn retire_snapshot(
+    words: &[Cell<TaggedValue>],
+    base: usize,
+    hole: Option<Reg>,
+    heap: &Heap,
+) {
+    if base != 0
+        && let Some(hole) = hole
         && hole != CallFrame::NO_RETURN
     {
-        stack.words()[top.register_base + hole as usize].set(RETIRED);
+        words[base + hole as usize].set(RETIRED);
     }
-    scan_frames(stack, |desc| resolve_escaping(heap, desc), |_scanned| {});
+    scan_frames(
+        words,
+        Frames::of_copy(words, base),
+        |desc| resolve_escaping(heap, desc),
+        |_scanned| {},
+    );
 }
 
 /// A capture's resolution of a copied frame's code word: its body, as
@@ -219,7 +227,7 @@ enum Scanned<'a> {
 }
 
 /// The walk [`trace_frames`] and [`retire_snapshot`] share: for each frame
-/// of `stack`, top first, hand `each` the frame, then the registers of its
+/// of `frames`, over `words`, top first, hand `each` the frame, then the registers of its
 /// window that the map at its pc keeps, a run at a time, and overwrite the
 /// rest with [`RETIRED`] ([`scan_window`]). `resolve` reads a frame's body
 /// from its code word, once for each run of frames in the same code.
@@ -239,19 +247,19 @@ enum Scanned<'a> {
 /// targets 1.4 to 2.1 points, which only the targets run would catch, so an
 /// edit here is checked by it.
 #[inline(always)]
-fn scan_frames<B: Buffer>(
-    stack: &FrameStack<B>,
+fn scan_frames(
+    words: &[Cell<TaggedValue>],
+    frames: Frames<'_>,
     mut resolve: impl FnMut(TaggedValue) -> Option<*const CodeObject>,
     mut each: impl FnMut(Scanned<'_>),
 ) {
-    let words = stack.words();
     // The code word last resolved and its body: neighbouring frames mostly
     // run the same code, as a recursion's do, and the heap does not change
     // during the walk. `u64::MAX` is no code word (a descriptor is an
     // object), and a null body is a word that resolved to nothing.
     let mut last_raw: u64 = u64::MAX;
     let mut last_body: *const CodeObject = std::ptr::null();
-    for frame in stack.frames() {
+    for frame in frames {
         each(Scanned::Frame(&frame));
         let CallFrame {
             pc,
@@ -390,42 +398,6 @@ impl RootProvider for VmState {
     fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
         Trace::trace(self, visitor);
         self.execution.trace_frames(visitor);
-    }
-
-    fn trace_weak_ids(&self, ids: &[u64], visitor: &mut dyn SlotVisitor) {
-        // Each id was proven live by marking; an id keys at most one entry
-        // across both stores (heap-minted), and one not found here belongs
-        // to a dead temporary VmState — nothing to trace.
-        let conts = self.continuation_store.borrow();
-        let delims = self.delimited_continuation_store.borrow();
-        for id in ids {
-            if let Some(continuation) = conts.get(id) {
-                continuation.as_ref().trace(visitor);
-            } else if let Some(continuation) = delims.get(id) {
-                continuation.as_ref().trace(visitor);
-            }
-        }
-    }
-
-    fn sweep_weak(&self, visitor: &GcVisitor<'_>) {
-        // Drop every entry whose ref object did not survive marking. The
-        // payloads live outside the arenas (Rc'd register/frame snapshots),
-        // so dropping them here touches no heap state; the dead ref objects
-        // themselves are reclaimed by the sweep that follows.
-        prune_store(&self.continuation_store, visitor);
-        prune_store(&self.delimited_continuation_store, visitor);
-    }
-}
-
-/// Retain only live entries, and give back bucket capacity after a churn
-/// spike — `retain` never shrinks, and a table that once held thousands of
-/// dead captures would otherwise be walked at full width by every future
-/// collection (the §9.5 monotonic-residue problem in miniature).
-fn prune_store<T>(store: &std::cell::RefCell<FxHashMap<u64, T>>, visitor: &GcVisitor<'_>) {
-    let mut store = store.borrow_mut();
-    store.retain(|&id, _| visitor.weak_continuation_id_is_live(id));
-    if store.len() * 8 < store.capacity() {
-        store.shrink_to_fit();
     }
 }
 
@@ -655,7 +627,7 @@ mod tests {
         // A capture's pass reports nothing and, for code it reads no body
         // of, clears only the hole, in the top frame.
         let heap = Heap::new();
-        retire_snapshot(&stack, Some(1), &heap);
+        retire_snapshot(stack.words(), stack.base(), Some(1), &heap);
         let words: Vec<_> = stack.words().iter().map(|slot| slot.get()).collect();
         assert_eq!(words[stack.base() + 1], RETIRED);
         assert_eq!(
@@ -663,6 +635,6 @@ mod tests {
             1,
             "only the hole is cleared"
         );
-        retire_snapshot(&<FrameStack>::default(), Some(1), &heap);
+        retire_snapshot(&[], 0, Some(1), &heap);
     }
 }

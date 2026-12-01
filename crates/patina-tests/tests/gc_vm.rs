@@ -7,7 +7,7 @@
 //! between the backends.
 //!
 //! This file keeps only the tests that target VM machinery a heap scan cannot
-//! reach: the continuation side tables, `CallFrame::closure`, boxed upvalues,
+//! reach: continuation objects, `CallFrame::closure`, boxed upvalues,
 //! and the multi-value `value_buffer`. See `docs/GC_DESIGN.md` §5.2.
 
 #[macro_use]
@@ -59,9 +59,10 @@ fn mutable_boxed_upvalue_survives_collection() {
 
 #[test]
 fn continuation_in_heap_data_survives_collections_and_invokes() {
-    // The side tables are weak (design §9.5): a continuation must stay
-    // invocable as long as its ref object is reachable — here only through
-    // a heap vector, across two collections, re-entering top level twice.
+    // A continuation is a heap object (#945; until then a weak side table's
+    // entry, design §9.5): it must stay invocable as long as it is
+    // reachable — here only through a heap vector, across two collections,
+    // re-entering top level twice.
     assert_gc_eval_to(
         r#"
         (import (patina debug))
@@ -79,11 +80,11 @@ fn continuation_in_heap_data_survives_collections_and_invokes() {
 }
 
 #[test]
-fn dead_captures_are_pruned_from_side_table() {
-    // The §9.5 blowup: dropped `call/cc` captures used to pin their ref
-    // objects and snapshots forever through the side table. 20 000 dead
-    // captures must leave no more than noise behind after a collection —
-    // with strong tables the delta is the full 20 000.
+fn dead_captures_are_collected() {
+    // The §9.5 blowup: dropped `call/cc` captures once pinned their ref
+    // objects and snapshots forever through a strong side table. 20 000
+    // dead captures must leave no more than noise behind after a
+    // collection; since #945 each is one heap object, which nothing roots.
     assert_gc_eval_to(
         r#"
         (import (patina debug))

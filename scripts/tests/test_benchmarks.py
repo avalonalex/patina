@@ -483,7 +483,7 @@ pathlib.Path(os.environ['PATINA_GC_CENSUS_LOG']).write_text(
     'live_bytes,frames,regs,live_pairs,live_vectors,live_strings,live_objects,arena_pairs,arena_vectors,'
     'arena_strings,arena_objects\\n160,3,30,1,0,0,0,10,0,0,0\\n')
 pathlib.Path(os.environ['PATINA_GC_LOG']).write_text(
-    'roots_us,mark_us,weak_us,prune_us,sweep_us\\n1,1,0,0,1\\n')
+    'roots_us,mark_us,weak_us,sweep_us\\n1,1,0,1\\n')
 # Each workload's own answer, the same on each of its runs; or, for the
 # comparison's tests, one that moves with the configuration or the backend,
 # or a Larceny workload's timing line.
@@ -1066,8 +1066,8 @@ class GcCensusArithmetic(unittest.TestCase):
                 'arena_vectors': 0, 'arena_strings': 0, 'arena_objects': 0},
                {'live_bytes': 1, 'frames': 1, 'regs': 1, 'live_pairs': 10, 'live_vectors': 0, 'live_strings': 0,
                 'live_objects': 0, 'arena_pairs': 20, 'arena_vectors': 0, 'arena_strings': 0, 'arena_objects': 0}]
-        gclog = [{'roots_us': 1, 'mark_us': 300, 'weak_us': 0, 'prune_us': 1, 'sweep_us': 400},
-                 {'roots_us': 50, 'mark_us': 50, 'weak_us': 0, 'prune_us': 0, 'sweep_us': 50}]
+        gclog = [{'roots_us': 1, 'mark_us': 300, 'weak_us': 1, 'sweep_us': 400},
+                 {'roots_us': 50, 'mark_us': 50, 'weak_us': 0, 'sweep_us': 50}]
         results = {
             'a': {'default': {'summary': parse(self.summary(stores=((100, 60, 95),))), 'log': log, 'gclog': gclog},
                   's64K': {'summary': parse(self.summary(survive=(1, 100))), 'log': [], 'gclog': []}},

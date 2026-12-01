@@ -78,8 +78,8 @@
 ;; (`proc [prompt-tag handler] arg ...`); the tree-walker rejected them with an
 ;; arity error and the VM dropped them, so a one-argument body was called with
 ;; none. And `continuation?` answers #t for a continuation whichever backend
-;; captured it: the VM's are `VmContinuationRef`s, which the predicate did not
-;; know.
+;; captured it: the VM's were `VmContinuationRef`s then, which the predicate
+;; did not know.
 (test-equal "extra arguments go to the body" '(body 1 2)
   (call-with-continuation-prompt (lambda (a b) (list 'body a b)) t-api (lambda (v k) v) 1 2))
 

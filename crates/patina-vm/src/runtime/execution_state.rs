@@ -439,9 +439,9 @@ impl ExecutionState {
     pub(super) fn registers(&self) -> Registers<'_> {
         Registers(self.stack.words())
     }
-    /// The register stack itself, for the tests that read a window or a
-    /// header's word where it lives.
-    #[cfg(test)]
+    /// The register stack itself: what a capture copies from
+    /// (`VmState::alloc_vm_continuation`, #945), and what the tests read a
+    /// window or a header's word in, where it lives.
     pub(super) fn stack(&self) -> &LiveStack {
         &self.stack
     }
@@ -735,12 +735,6 @@ impl ExecutionState {
         self.stack.below(depth.bytes())
     }
 
-    /// A copy of the frames at and above `depth`, as a stack of its own:
-    /// what a capture from it takes.
-    pub(super) fn stack_above(&self, depth: Depth) -> FrameStack {
-        self.stack.above(depth.bytes())
-    }
-
     /// Enter one loaded code object with its matching window, every register
     /// of it [`FILL`]ed (#714). Caller fills operands before the next safe
     /// point. Dynamic extents are unchanged. Refused, with nothing written,
@@ -1025,49 +1019,57 @@ impl ExecutionState {
         }
     }
 
-    /// Capture every dynamic component together: the stack's words copied,
-    /// and each extent written into a vector made in `heap` (#944). Handle
-    /// allocation clears the copy's dead temporaries and its hole,
-    /// `deliver_reg`, and installs the weak-store payload before a safe
-    /// point, which holds the vectors from then on. `stack_reserve_open` is
-    /// the machine's, which the snapshot carries (#907).
+    /// The head of a full capture of every dynamic component: each extent
+    /// written into a vector made in `heap` (#944). The object's allocation
+    /// copies the stack's words, clears the copy's dead temporaries and its
+    /// hole, `deliver_reg`, and holds the vectors from then on
+    /// (`VmState::alloc_vm_continuation`, #945). `stack_reserve_open` is the
+    /// machine's, which the continuation carries (#907).
+    ///
+    /// The census counts a capture here, as `call/cc`'s, and not where the
+    /// object is made, which an `exit`'s target and an abort's landing
+    /// reach as well: its `capture_full` hook has counted `call/cc` alone
+    /// since it was added.
     pub(super) fn capture_full(
         &mut self,
         heap: &mut Heap,
         deliver_reg: u16,
-        reentry: Rc<[u64]>,
         stack_reserve_open: bool,
     ) -> VmContinuation {
         let (frames, registers) = self.stack.census_shape();
         patina_core::census::capture_full(frames, registers);
         VmContinuation {
-            stack: self.stack.copy(),
             dynamic_winds: Extent::capture(heap, &self.dynamic_winds),
             prompt_stack: Extent::capture(heap, &self.prompt_stack),
             exception_handlers: self.exception_handlers.extent(heap),
             deliver_reg,
             exit_status: None,
             abort_landing: false,
-            reentry,
             stack_reserve_open,
         }
     }
 
-    /// Full arrival replaces every component. The control layer decides
-    /// which Rust re-entry boundaries it leaves and when to deliver the value.
-    /// Refused, with every component as it was, where the snapshot's stack
-    /// does not fit the reservation: none is, since a snapshot is a copy of
-    /// this stack or of part of it with one stub's frame more, which the
-    /// machine's cap admitted.
-    /// The extents are read out of their vectors in `heap`, into the live
-    /// stacks' own buffers (#944); a snapshot with none does not borrow it.
-    pub(super) fn restore(&mut self, heap: &SharedHeap, cc: &VmContinuation) -> Result<(), NoRoom> {
-        let (frames, registers) = cc.stack.census_shape();
-        patina_core::census::restore_full(frames, registers);
+    /// Full arrival replaces every component, from `payload`, the words of
+    /// the continuation whose head is `cc`, read in `heap` (#945). The
+    /// control layer decides which Rust re-entry boundaries it leaves and
+    /// when to deliver the value. Refused, with every component as it was,
+    /// where the copy of the stack does not fit the reservation: none is,
+    /// since a copy is of this stack or of part of it with one stub's frame
+    /// more, which the machine's cap admitted.
+    /// The extents are read out of their vectors into the live stacks' own
+    /// buffers (#944); a continuation with none reads no vector.
+    pub(super) fn restore(
+        &mut self,
+        heap: &Heap,
+        payload: &[TaggedValue],
+        cc: &VmContinuation,
+    ) -> Result<(), NoRoom> {
         // Into the reservation, at its base: an arrival moves no frame
         // that stays, and the stack's address does not change.
-        self.stack.copy_from(&cc.stack)?;
-        // A snapshot with no extent, as most are, reads nothing in the heap.
+        self.stack.copy_from_words(VmContinuation::stack(payload))?;
+        let (frames, registers) = self.stack.census_shape();
+        patina_core::census::restore_full(frames, registers);
+        // A continuation with no extent, as most are, reads no vector.
         if cc.dynamic_winds.is_empty()
             && cc.prompt_stack.is_empty()
             && cc.exception_handlers.is_empty()
@@ -1076,7 +1078,6 @@ impl ExecutionState {
             self.prompt_stack.clear();
             self.exception_handlers.arrive_empty();
         } else {
-            let heap = &heap.borrow();
             cc.dynamic_winds.read_into(heap, &mut self.dynamic_winds);
             cc.prompt_stack.read_into(heap, &mut self.prompt_stack);
             self.exception_handlers.arrive(heap, cc.exception_handlers);
@@ -1134,13 +1135,15 @@ impl ExecutionState {
 
     /// Re-entry thunks have already pushed the captured winds. Relocate and
     /// append the other four components together, then deliver into the hole.
-    /// The captured extents are read in `heap` (#944).
+    /// The captured frames are `payload`'s, the words of the continuation
+    /// whose head is `dc`, and its extents are read in `heap` (#944, #945).
     /// The inner refusal is the stack's, with no component changed: the
     /// captured frames would end past its reservation, which the caller's
     /// check of the cap rules out (`finish_delimited_invoke`).
     pub(super) fn append_delimited(
         &mut self,
         heap: &Heap,
+        payload: &[TaggedValue],
         dc: &VmDelimitedContinuation,
         value: TaggedValue,
         dst: u16,
@@ -1162,7 +1165,10 @@ impl ExecutionState {
         // are: each records a distance to its caller, so only the outermost
         // one's is written, for the frame it now sits above (#908).
         let outermost = self.depth();
-        if let Err(refused) = self.stack.append(&dc.stack) {
+        if let Err(refused) = self
+            .stack
+            .append_words(VmDelimitedContinuation::stack(payload))
+        {
             return Ok(Err(refused));
         }
 

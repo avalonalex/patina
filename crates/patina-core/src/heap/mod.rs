@@ -235,10 +235,10 @@ pub enum HeapObjectType {
     VmClosure = 21,
     /// Mutable cell for captured variables that are `set!` after capture (patina-vm Phase 2)
     MutableCell = 22,
-    /// Opaque handle to a full VM continuation stored in VmState's side table (Phase 2 A6)
-    VmContinuationRef = 23,
-    /// Opaque handle to a delimited VM continuation stored in VmState's side table (Phase 2 A6)
-    VmDelimitedContinuationRef = 24,
+    /// A full VM continuation: its payload of words (#945)
+    VmContinuation = 23,
+    /// A delimited VM continuation: its payload of words (#945)
+    VmDelimitedContinuation = 24,
     /// Tombstone left by the GC sweep; the slot is on the free list awaiting reuse
     Free = 25,
     /// A syntactic keyword as a binding (`begin`, `if`, `else`, …)
@@ -581,24 +581,34 @@ pub enum HeapObjectData {
         unit: u64,
         links: Option<Rc<crate::link_table::LinkTable>>,
     },
-    /// Opaque handle to a full VM continuation (call/cc style).
-    /// The actual `VmContinuation` data lives in `VmState::continuation_store`.
-    VmContinuationRef {
-        /// The side-table key, minted by the heap.
-        id: u64,
-        /// The bytes of the snapshot the side table holds under `id`,
-        /// charged to this handle (#606). The entry lives exactly as long as
-        /// the handle (the weak-table protocol, `gc.rs`), so the byte account
-        /// counts the snapshot live, and frees it, with the handle.
-        bytes: usize,
+    /// A full VM continuation (`call/cc`), as decision 18's interim shape
+    /// has it (GC stage 4e.5, #945; Q1 (a) on #782): one object whose
+    /// payload is a boxed slice of words, written once, when the object is
+    /// made, and never again. The VM lays the words out (its
+    /// `types::continuation`): a head of its captured extents, each a heap
+    /// vector or `()` (#944), and of fixnums, then a copy of its register
+    /// stack's words, frames and registers (#908). Every word is a value
+    /// or a fixnum, so the payload is traced word by word as a vector is,
+    /// with no knowledge of frames, and charged as heap bytes from the
+    /// allocation (D6 on #782, the rule #606 set).
+    ///
+    /// The registers a frame's map calls dead hold what the VM retires them
+    /// with (`DEAD_SLOT` in a check build), which no store into the heap
+    /// accepts and which the VM alone reads, and refuses: the allocation
+    /// does not check the words, and only the VM makes one.
+    ///
+    /// Until 4e.5 the payload lived in a weak side table on `VmState`,
+    /// behind a handle charged its size, and traced only once marking had
+    /// reached the handle (`trace_weak_ids`).
+    VmContinuation {
+        /// The payload.
+        words: Box<[TaggedValue]>,
     },
-    /// Opaque handle to a delimited VM continuation.
-    /// The actual `VmDelimitedContinuation` data lives in `VmState::delimited_continuation_store`.
-    VmDelimitedContinuationRef {
-        /// As for [`HeapObjectData::VmContinuationRef`].
-        id: u64,
-        /// As for [`HeapObjectData::VmContinuationRef`].
-        bytes: usize,
+    /// A delimited VM continuation: a full one's shape, with the VM's
+    /// delimited head (#945).
+    VmDelimitedContinuation {
+        /// The payload.
+        words: Box<[TaggedValue]>,
     },
     /// A syntactic keyword bound as a value, so that import sets and export
     /// resolution can reach it through the ordinary path. Interned once per
@@ -639,9 +649,9 @@ impl HeapObjectData {
             HeapObjectData::VmCode { .. } => HeapObjectType::VmCode,
             HeapObjectData::MutableCell(_) => HeapObjectType::MutableCell,
             HeapObjectData::Ephemeron(_) => HeapObjectType::Ephemeron,
-            HeapObjectData::VmContinuationRef { .. } => HeapObjectType::VmContinuationRef,
-            HeapObjectData::VmDelimitedContinuationRef { .. } => {
-                HeapObjectType::VmDelimitedContinuationRef
+            HeapObjectData::VmContinuation { .. } => HeapObjectType::VmContinuation,
+            HeapObjectData::VmDelimitedContinuation { .. } => {
+                HeapObjectType::VmDelimitedContinuation
             }
             HeapObjectData::CoreSyntax(_) => HeapObjectType::CoreSyntax,
             HeapObjectData::Free => HeapObjectType::Free,
@@ -844,13 +854,6 @@ pub struct Heap {
     /// process's heaps, and measured when it is the first.
     #[cfg(feature = "gc-census")]
     census: crate::census::imp::HeapCensus,
-
-    /// Next id for `VmContinuationRef` / `VmDelimitedContinuationRef`
-    /// handles. Heap-owned so ids are unique across both continuation kinds
-    /// and every `VmState` sharing this heap — the weak side tables
-    /// (design §9.5) key on these ids and must never see one alias two
-    /// entries. Monotonic, never reused.
-    next_vm_continuation_id: u64,
 }
 
 /// `eqv?` on two inexact reals: identical bit patterns, not IEEE `==`.
@@ -994,7 +997,6 @@ impl Heap {
             skip_safe_points: false,
             #[cfg(feature = "gc-census")]
             census: crate::census::imp::HeapCensus::new(),
-            next_vm_continuation_id: 0,
         }
     }
 
@@ -2863,58 +2865,48 @@ impl Heap {
         }
     }
 
-    /// Allocate an opaque handle for a full VM continuation (stored externally
-    /// in VmState), minting its id. Ids come from one heap-owned counter
-    /// shared by both continuation kinds and every `VmState` on this heap, so
-    /// an id names at most one side-table entry ever — the weak-table
-    /// machinery (gc.rs §9.5) relies on ref objects never aliasing.
+    /// Allocate a full VM continuation whose payload is `words` (#945),
+    /// charged its slot and 8 bytes a word: the VM's head and its copy of
+    /// the stack, which the VM writes before this and nothing writes after.
+    /// The words are not checked as a store's are: a copy's retired
+    /// registers hold `DEAD_SLOT` in a check build (the variant's comment).
     ///
-    /// `bytes` is the size of the snapshot the caller stores under the id,
-    /// charged to the handle as its payload (#606): a capture deep in the
-    /// stack costs the trigger what it copied.
-    pub fn alloc_vm_continuation_ref(&mut self, bytes: usize) -> (TaggedValue, u64) {
-        let id = self.mint_vm_continuation_id();
-        (
-            self.alloc_object(HeapObjectData::VmContinuationRef { id, bytes }),
-            id,
-        )
+    /// The vector is boxed at its length, so a caller that made it at its
+    /// exact capacity hands it over with no copy.
+    pub fn alloc_vm_continuation(&mut self, words: Vec<TaggedValue>) -> TaggedValue {
+        self.alloc_object(HeapObjectData::VmContinuation {
+            words: words.into_boxed_slice(),
+        })
     }
 
-    /// Get the continuation id from a `VmContinuationRef` TaggedValue.
-    pub fn get_vm_continuation_ref(&self, tv: TaggedValue) -> Option<u64> {
+    /// Allocate a delimited VM continuation whose payload is `words`, as
+    /// [`Heap::alloc_vm_continuation`] does a full one.
+    pub fn alloc_vm_delimited_continuation(&mut self, words: Vec<TaggedValue>) -> TaggedValue {
+        self.alloc_object(HeapObjectData::VmDelimitedContinuation {
+            words: words.into_boxed_slice(),
+        })
+    }
+
+    /// The payload of the full VM continuation `tv`, if it is one.
+    #[inline]
+    pub fn vm_continuation_words(&self, tv: TaggedValue) -> Option<&[TaggedValue]> {
         if !tv.is_object() {
             return None;
         }
         match self.get_object(tv) {
-            HeapObjectData::VmContinuationRef { id, bytes: _ } => Some(*id),
+            HeapObjectData::VmContinuation { words } => Some(words),
             _ => None,
         }
     }
 
-    /// Allocate an opaque handle for a delimited VM continuation, minting its
-    /// id (same counter as `alloc_vm_continuation_ref`), and charging it the
-    /// `bytes` of its snapshot.
-    pub fn alloc_vm_delimited_continuation_ref(&mut self, bytes: usize) -> (TaggedValue, u64) {
-        let id = self.mint_vm_continuation_id();
-        (
-            self.alloc_object(HeapObjectData::VmDelimitedContinuationRef { id, bytes }),
-            id,
-        )
-    }
-
-    fn mint_vm_continuation_id(&mut self) -> u64 {
-        let id = self.next_vm_continuation_id;
-        self.next_vm_continuation_id += 1;
-        id
-    }
-
-    /// Get the continuation id from a `VmDelimitedContinuationRef` TaggedValue.
-    pub fn get_vm_delimited_continuation_ref(&self, tv: TaggedValue) -> Option<u64> {
+    /// The payload of the delimited VM continuation `tv`, if it is one.
+    #[inline]
+    pub fn vm_delimited_continuation_words(&self, tv: TaggedValue) -> Option<&[TaggedValue]> {
         if !tv.is_object() {
             return None;
         }
         match self.get_object(tv) {
-            HeapObjectData::VmDelimitedContinuationRef { id, bytes: _ } => Some(*id),
+            HeapObjectData::VmDelimitedContinuation { words } => Some(words),
             _ => None,
         }
     }
@@ -2926,8 +2918,7 @@ impl Heap {
         }
         matches!(
             self.get_object(tv),
-            HeapObjectData::VmContinuationRef { .. }
-                | HeapObjectData::VmDelimitedContinuationRef { .. }
+            HeapObjectData::VmContinuation { .. } | HeapObjectData::VmDelimitedContinuation { .. }
         )
     }
 
@@ -3136,8 +3127,8 @@ impl Heap {
                     self.get_object(tv),
                     HeapObjectData::Procedure(_)
                         | HeapObjectData::VmClosure { .. }
-                        | HeapObjectData::VmContinuationRef { .. }
-                        | HeapObjectData::VmDelimitedContinuationRef { .. }
+                        | HeapObjectData::VmContinuation { .. }
+                        | HeapObjectData::VmDelimitedContinuation { .. }
                         | HeapObjectData::Parameter { .. }
                 ))
     }
@@ -3234,8 +3225,8 @@ impl Heap {
             && matches!(
                 self.get_object(tv),
                 HeapObjectData::Continuation { .. }
-                    | HeapObjectData::VmContinuationRef { .. }
-                    | HeapObjectData::VmDelimitedContinuationRef { .. }
+                    | HeapObjectData::VmContinuation { .. }
+                    | HeapObjectData::VmDelimitedContinuation { .. }
             )
     }
 
@@ -3576,8 +3567,8 @@ impl Heap {
                 HeapObjectData::VmClosure { .. } => "procedure",
                 HeapObjectData::VmCode { .. } => "code",
                 HeapObjectData::MutableCell(_) => "mutable-cell",
-                HeapObjectData::VmContinuationRef { .. } => "continuation",
-                HeapObjectData::VmDelimitedContinuationRef { .. } => "continuation",
+                HeapObjectData::VmContinuation { .. } => "continuation",
+                HeapObjectData::VmDelimitedContinuation { .. } => "continuation",
                 HeapObjectData::Free => "gc-freed-slot",
             }
         } else {

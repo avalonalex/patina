@@ -143,11 +143,27 @@ of a header, which nothing stores.
 
 ### Continuation Storage
 
-Continuations use **side tables** on VmState (`continuation_store`,
-`delimited_continuation_store`) with opaque `VmContinuationRef { id, bytes }`
-handles stored as `HeapObjectData` variants. This avoids circular dependencies
-between `patina-core` and `patina-vm`. `bytes` is the snapshot's size, charged
-to the handle for the collection trigger's byte account (#606).
+**A continuation is one heap object of words** (GC stage 4e.5, #945;
+decision 18's interim shape, Q1 (a) on #782, ruled 2026-11-28):
+`HeapObjectData::VmContinuation` or `VmDelimitedContinuation`, whose payload
+is a boxed slice of words written once, at the capture, and never again. The
+VM lays the words out (`types::continuation`): an eight-word head of its three
+extents and fixnums (base, hole, exit status, flags, depths), a full one's
+re-entry boundary ids, then a copy of the register stack, made straight from
+the live stack into the payload with its top frame's pc in its header
+(`FrameStack::copy_above_into`), its dead registers and its hole retired in
+place before the object is made. Core needs nothing of the layout: every word
+is a value or a fixnum, traced as a vector's, and the words are charged as
+heap bytes at the allocation, 8 a word, and counted in L by the marker while
+the object lives (D6). A reader takes the head as a `Copy` value
+(`VmContinuation::read`) within an instruction and reads the stack through the
+rooted handle (`VmState::arrive_full`, `finish_delimited_invoke`), so nothing
+holds a copy of a payload across a call. Multi-shot comes free from the
+immutability. Until 4e.5 continuations used **side tables** on VmState
+(`continuation_store`, `delimited_continuation_store`), weak, of
+`Rc<VmContinuation>` snapshots behind opaque `VmContinuationRef { id, bytes }`
+handles, whose `bytes` charged the snapshot to the trigger (#606); they kept
+`patina-core` free of the VM's types, which the words do too.
 
 **Captured extents are heap data** (GC stage 4e.4, #944; decision 18's
 interim shape, ruled 2026-11-28 on #782). A snapshot's wind, prompt and
@@ -161,12 +177,13 @@ keeps only the handlers and winds above its prompt (D7), which the
 control-flow matrix's `resume+outer-handler` rows pin for a raise in the
 resumed body; a wind record it keeps still carries the whole handler stack
 of its own `dynamic-wind` call, outer handlers included, which an escape out
-of a resumed region runs its `after` under (both backends; 4e.5's, #945).
+of a resumed region runs its `after` under (both backends; whether to trim
+it is the owner's question on #945, unchanged by 4e.5).
 The live handler stack keeps the extent it last made until a handler is
 pushed or popped (`HandlerStack`), and a wind record, a full capture, an
 abort's landing and a delimited capture whose slice is the whole stack take
-that one. The snapshot itself
-stays in the side tables until 4e.5 (#945) makes it a heap object.
+that one. The extents are words of the continuation's head since 4e.5 (#945),
+which made the continuation itself a heap object.
 
 ---
 
@@ -178,10 +195,12 @@ from closure ↔ environment references are reclaimed. `Rc` still owns
 individual heap payloads; the collector breaks cycles by tombstoning dead
 slots at sweep, which drops those `Rc`s.
 
-The VM roots `VmState` (`runtime/vm_state/gc_roots.rs`), including the one member no heap
-scan can reach: the continuation side tables (the heap holds only an opaque
-`VmContinuationRef { id, bytes }`). A frame's closure is a value, traced like the
-frame's registers; until #682 it was a bare object index, with a visitor method of its own.
+The VM roots `VmState` (`runtime/vm_state/gc_roots.rs`). Until 4e.5 (#945) that
+included the one member no heap scan could reach, the continuation side tables,
+traced weakly (the heap held only an opaque `VmContinuationRef { id, bytes }`); a
+continuation is a heap object of words now, which the marker traces as an edge.
+A frame's closure is a value, traced like the frame's registers; until #682 it
+was a bare object index, with a visitor method of its own.
 
 **On by default** since 2026-08-03 (#11; `PATINA_GC=0` opts out), at zero
 standing cost since that day's trigger redesign (#8: the decision is made in

@@ -16,19 +16,19 @@ use super::control::{
     deliver_before_collecting, exec_call_primitive, exec_call_primitive_direct, find_prompt,
     finish_delimited_invoke, invoke_step, is_catchable, park_escape, park_transfer,
     pop_resolved_extents, push_invoke_step, raise_step, resume_step, self_tail_call,
-    spread_apply_args, step_wind_jump, tail_call_closure_resolved, tail_call_other_closure,
-    tail_call_value, tail_call_value_with_probe, tail_invoke_delimited, unpack_values,
-    vm_raise_value, wind_step,
+    spread_apply_args, step_wind_jump, step_wind_jump_with, tail_call_closure_resolved,
+    tail_call_other_closure, tail_call_value, tail_call_value_with_probe, tail_invoke_delimited,
+    unpack_values, vm_raise_value, wind_step,
 };
 use super::execution_state::{CurCode, ReturnFrame};
 use crate::error::{VmError, frame_refusal};
 use crate::types::code_object::{CodeObject, CodeRef, RegisterMapCensus};
 use crate::types::continuation::{
-    DynamicWindRecord, ExceptionHandler, VmContinuation, VmDelimitedContinuation,
+    DynamicWindRecord, ExceptionHandler, VmContinuation, VmDelimitedContinuation, set_payload_base,
 };
 use crate::types::frame_stack::NoRoom;
 use crate::types::instruction::{ClosureCode, ControlForm, Instruction, TestOp};
-use crate::types::{CallFrame, CodeObjectId, ConstIdx, Depth};
+use crate::types::{CallFrame, CodeObjectId, ConstIdx, Depth, Reg};
 use patina_core::environment::Environment;
 use patina_core::heap::SharedHeap;
 use patina_core::procedure::Procedure;
@@ -58,8 +58,8 @@ use std::sync::Arc;
 /// running code's, the global environment, and the step tracer's
 /// snapshots; and, by the walk of the frames that `trace_roots` runs after
 /// it, the register stack, frames and registers (#906, #908,
-/// `gc_roots::trace_frames`). The continuation stores are weak, traced
-/// by `trace_weak_ids` for the ids marking reached. The code store is not
+/// `gc_roots::trace_frames`). A continuation is a heap object, which the
+/// collector traces like any other (#945). The code store is not
 /// traced: a unit's code lives while one of its descriptors is marked, and
 /// each descriptor traces its constants and its unit's link table (#943).
 /// Pinned by the sentinel test `every_vm_state_root_is_traced`.
@@ -252,22 +252,6 @@ pub struct VmState {
     ///
     /// Empty at every safe point, so pinned: nothing would be updated.
     pub(super) scratch_args: Vec<TaggedValue>,
-    /// Side table for full (call/cc) continuations — keyed by the heap-minted
-    /// id inside the `VmContinuationRef { id, .. }` handle. **Weak** (design §9.5):
-    /// entries whose ref object dies are pruned at collection via
-    /// `RootProvider::sweep_weak`, which runs with `&VmState` — hence the
-    /// `RefCell`. Ids come from the heap's counter (unique across both
-    /// continuation kinds and every `VmState` on the heap, never reused), so
-    /// a pruned id cannot alias another entry.
-    #[trace(
-        skip,
-        reason = "weak (design §9.5): traced by `trace_weak_ids` for the ids marking reached, and pruned by `sweep_weak`"
-    )]
-    continuation_store: RefCell<FxHashMap<u64, Rc<VmContinuation>>>,
-    /// Side table for delimited continuations — keyed by opaque u64 id.
-    /// Weak, like `continuation_store`.
-    #[trace(skip, reason = "weak, like `continuation_store`")]
-    delimited_continuation_store: RefCell<FxHashMap<u64, Rc<VmDelimitedContinuation>>>,
     /// Structured tracer for instruction-level debugging.
     ///
     /// Traced: the register snapshots it holds between its pre- and
@@ -348,6 +332,57 @@ pub(super) const STACK_RESERVE: usize = 1 << 20;
 /// The least a stack's reservation may be, where the system refuses the
 /// cap: the least cap a configuration gives (`STACK_CAP_FLOOR`).
 const STACK_FLOOR: usize = patina_core::heap::budget::STACK_CAP_FLOOR as usize;
+
+/// Where a capture's copy of the stack comes from (#945): what
+/// [`VmState::alloc_vm_continuation`] copies into the object's words.
+pub(super) enum CaptureFrames<'a> {
+    /// The live stack, from this depth up: all of it for a full capture,
+    /// the frames above a prompt's depth for a delimited one. Copied
+    /// straight into the payload, with no copy between.
+    Live(Depth),
+    /// A copy built beside the machine, all of it: an abort's landing,
+    /// the stack under its prompt with the handler's stub on top, or a
+    /// test's stack.
+    Copy(&'a crate::types::FrameStack),
+}
+
+impl CaptureFrames<'_> {
+    /// How many words the copy takes.
+    fn words(&self, execution: &super::execution_state::ExecutionState) -> usize {
+        match self {
+            CaptureFrames::Live(depth) => execution.stack().words_above(depth.bytes()),
+            CaptureFrames::Copy(stack) => stack.words_above(0),
+        }
+    }
+
+    /// Append the copy to `payload`, and answer its base
+    /// (`FrameStack::copy_above_into`).
+    fn copy_into(
+        &self,
+        execution: &super::execution_state::ExecutionState,
+        payload: &mut Vec<TaggedValue>,
+    ) -> usize {
+        match self {
+            CaptureFrames::Live(depth) => execution.stack().copy_above_into(depth.bytes(), payload),
+            CaptureFrames::Copy(stack) => stack.copy_above_into(0, payload),
+        }
+    }
+}
+
+/// The frames and the registers a continuation's copy holds, for the
+/// census's hooks, and `(0, 0)` in a build without the census, which walks
+/// nothing (`FrameStack::census_shape`).
+fn copy_census_shape(copy: &[std::cell::Cell<TaggedValue>], base: usize) -> (usize, usize) {
+    if patina_core::census::GC_CENSUS {
+        let frames = crate::types::frame_stack::Frames::of_copy(copy, base).count();
+        (
+            frames,
+            copy.len() - frames * crate::types::frame_stack::HEADER_WORDS,
+        )
+    } else {
+        (0, 0)
+    }
+}
 
 /// A cap in bytes as the machine keeps it. One past what an address space
 /// holds is taken as that: 2^47 bytes, which no stack reaches and which
@@ -549,8 +584,6 @@ impl VmState {
             shadowed_primitives: Vec::new(),
             shadowed_controls: 0,
             scratch_args: Vec::new(),
-            continuation_store: RefCell::new(FxHashMap::default()),
-            delimited_continuation_store: RefCell::new(FxHashMap::default()),
             tracer: None,
             library_registry: None,
             loader_registry: None,
@@ -1415,75 +1448,132 @@ impl VmState {
         )
     }
 
-    /// Allocate a full VM continuation, returning its heap `TaggedValue` handle.
+    /// Capture a full continuation of the machine as it stands, as
+    /// `call/cc` does, delivering into `deliver_reg` of its top frame: its
+    /// extents written into vectors (#944), and then its object
+    /// ([`Self::alloc_vm_continuation`]). The caller holds an `AssertNoGc`
+    /// over the call and up to where it stores or hands on the object: the
+    /// extents are in Rust alone until the object holds them, and the
+    /// object until it is stored.
+    pub(super) fn capture_full(&mut self, deliver_reg: Reg) -> TaggedValue {
+        let stack_reserve_open = self.stack_reserve_open();
+        let head = self.execution.capture_full(
+            &mut self.heap.borrow_mut(),
+            deliver_reg,
+            stack_reserve_open,
+        );
+        self.alloc_vm_continuation(head, CaptureFrames::Live(Depth::BASE))
+    }
+
+    /// Allocate a full VM continuation (#945): one heap object whose
+    /// payload is `head`'s words, the re-entry boundaries the machine is
+    /// inside ([`Self::reentry`]) and a copy of `frames`, made at its exact
+    /// size and charged as heap bytes, slot and words (D6 on #782), which
+    /// the marker counts into L while the object lives.
     ///
-    /// The ref object (which mints the id) and the store entry are created
-    /// back-to-back within one instruction dispatch, so no safe point can
-    /// observe one without the other — required for the weak-table protocol
-    /// (`gc_roots.rs`), and asserted by the `AssertNoGc` over them.
+    /// The copy's dead registers are cleared first, in the payload, and
+    /// with them the hole its `deliver_reg` names in its top frame
+    /// (`gc_roots::retire_snapshot`, #906): every continuation has been
+    /// through it. The same walk sets the escaped bit of each copied
+    /// frame's unit (#943): a unit whose frame a continuation holds waits
+    /// for the collection that finds its descriptors dead.
     ///
-    /// The handle returned is unrooted until the caller stores it, and no
-    /// *collecting* safe point may come before that. This scope ends here;
-    /// the caller covers the rest. A caller that writes the handle itself, or
-    /// hands it to a jump, keeps its own `AssertNoGc` open until then
+    /// The object returned is unrooted until the caller stores it, as are
+    /// `head`'s extents until this makes the object: no *collecting* safe
+    /// point may come between their allocation and the store. Allocation
+    /// polls nowhere, so nothing here opens a window: the caller's covers
+    /// the extents and the object. A caller that writes the object itself,
+    /// or hands it to a jump, keeps its own `AssertNoGc` open until then
     /// (`CaptureComposable`; `abort_to_prompt` and `exit`, whose window the
     /// jump closes). `call/cc` hands it to its procedure instead, and a
-    /// higher-order primitive may poll in a nested loop before storing it, so
-    /// there the deferral rule covers it: a nested loop cannot collect.
+    /// higher-order primitive may poll in a nested loop before storing it,
+    /// so there the deferral rule covers it: a nested loop cannot collect.
     ///
-    /// The handle is charged the snapshot's bytes (#606), so that a capture
-    /// deep in the stack costs the collection trigger what it copied.
-    ///
-    /// The snapshot's dead registers are cleared first, in the copy, and
-    /// with them the hole its `deliver_reg` names in its top frame
-    /// (`gc_roots::retire_snapshot`, #906): every snapshot the store holds
-    /// has been through it. The same walk sets the escaped bit of each
-    /// copied frame's unit (#943): a unit whose frame a continuation holds
-    /// waits for the collection that finds its descriptors dead.
-    pub(super) fn alloc_vm_continuation(&mut self, cont: VmContinuation) -> TaggedValue {
-        let _no_gc = AssertNoGc::new(&self.heap);
-        gc_roots::retire_snapshot(&cont.stack, Some(cont.deliver_reg), &self.heap.borrow());
-        let bytes = cont.payload_bytes();
-        let (tv, id) = self.heap.borrow_mut().alloc_vm_continuation_ref(bytes);
-        self.continuation_store
-            .borrow_mut()
-            .insert(id, Rc::new(cont));
-        tv
+    /// Until 4e.5 the snapshot went into a weak side table, under an id a
+    /// handle object minted, and an `AssertNoGc` here kept a safe point from
+    /// seeing one without the other.
+    pub(super) fn alloc_vm_continuation(
+        &mut self,
+        head: VmContinuation,
+        frames: CaptureFrames<'_>,
+    ) -> TaggedValue {
+        let stack_words = frames.words(&self.execution);
+        let mut payload = head.begin_payload(&self.reentry, stack_words);
+        let at = payload.len();
+        let base = frames.copy_into(&self.execution, &mut payload);
+        set_payload_base(&mut payload, base);
+        let copy = std::cell::Cell::from_mut(&mut payload[at..]).as_slice_of_cells();
+        gc_roots::retire_snapshot(copy, base, Some(head.deliver_reg), &self.heap.borrow());
+        debug_assert_eq!(payload.len(), payload.capacity(), "made at its size");
+        self.heap.borrow_mut().alloc_vm_continuation(payload)
     }
 
-    /// Allocate a delimited VM continuation, returning its heap `TaggedValue`
-    /// handle. The same window as [`Self::alloc_vm_continuation`], and the
-    /// same clearing of the copy.
+    /// Allocate a delimited VM continuation (#945): `head`'s words and a
+    /// copy of `frames`, as [`Self::alloc_vm_continuation`] makes a full
+    /// one, the copy's dead registers and its hole cleared alike.
     pub(super) fn alloc_vm_delimited_continuation(
         &mut self,
-        cont: VmDelimitedContinuation,
+        head: VmDelimitedContinuation,
+        frames: CaptureFrames<'_>,
     ) -> TaggedValue {
-        let _no_gc = AssertNoGc::new(&self.heap);
-        gc_roots::retire_snapshot(&cont.stack, cont.deliver_reg, &self.heap.borrow());
-        let bytes = cont.payload_bytes();
-        let (tv, id) = self
-            .heap
+        let stack_words = frames.words(&self.execution);
+        let mut payload = head.begin_payload(stack_words);
+        let at = payload.len();
+        let base = frames.copy_into(&self.execution, &mut payload);
+        set_payload_base(&mut payload, base);
+        let copy = std::cell::Cell::from_mut(&mut payload[at..]).as_slice_of_cells();
+        gc_roots::retire_snapshot(copy, base, head.deliver_reg, &self.heap.borrow());
+        let (frames, registers) = copy_census_shape(copy, base);
+        patina_core::census::capture_delimited(frames, registers);
+        debug_assert_eq!(payload.len(), payload.capacity(), "made at its size");
+        self.heap
             .borrow_mut()
-            .alloc_vm_delimited_continuation_ref(bytes);
-        self.delimited_continuation_store
-            .borrow_mut()
-            .insert(id, Rc::new(cont));
-        tv
+            .alloc_vm_delimited_continuation(payload)
     }
 
-    /// Look up a full continuation by its `TaggedValue` handle.
-    pub(super) fn get_vm_continuation(&self, tv: TaggedValue) -> Option<Rc<VmContinuation>> {
-        let id = self.heap.borrow().get_vm_continuation_ref(tv)?;
-        self.continuation_store.borrow().get(&id).cloned()
+    /// The head of the full continuation `tv`, if it is one, read out of
+    /// its words (#945). A copy: the caller holds it within the
+    /// instruction, with `tv` rooted where it found it.
+    pub(super) fn full_continuation(&self, tv: TaggedValue) -> Option<VmContinuation> {
+        let heap = self.heap.borrow();
+        heap.vm_continuation_words(tv).map(VmContinuation::read)
     }
 
-    /// Look up a delimited continuation by its `TaggedValue` handle.
-    pub(super) fn get_vm_delimited_continuation(
+    /// The head of the delimited continuation `tv`, if it is one, as
+    /// [`Self::full_continuation`] reads a full one's.
+    pub(super) fn delimited_continuation(
         &self,
         tv: TaggedValue,
-    ) -> Option<Rc<VmDelimitedContinuation>> {
-        let id = self.heap.borrow().get_vm_delimited_continuation_ref(tv)?;
-        self.delimited_continuation_store.borrow().get(&id).cloned()
+    ) -> Option<VmDelimitedContinuation> {
+        let heap = self.heap.borrow();
+        heap.vm_delimited_continuation_words(tv)
+            .map(VmDelimitedContinuation::read)
+    }
+
+    /// A full continuation's arrival (#945): the stack, the extents and the
+    /// re-entry boundaries of `target`, whose head is `cc`, read in its
+    /// words in one borrow of the heap. Restores the stack and the extents
+    /// ([`ExecutionState::restore`]), and answers how many of the boundaries
+    /// now on the Rust stack the target was captured inside, a prefix of
+    /// both stacks, beside how many it was captured inside. Refused, with
+    /// nothing replaced, where the stack does not fit the reservation.
+    pub(super) fn arrive_full(
+        &mut self,
+        target: TaggedValue,
+        cc: &VmContinuation,
+    ) -> Result<(usize, usize), NoRoom> {
+        let heap = self.heap.borrow();
+        let words = heap
+            .vm_continuation_words(target)
+            .expect("an arrival's target is a full continuation");
+        let captured = VmContinuation::reentry(words);
+        let inside = captured.len();
+        let kept = captured
+            .zip(&self.reentry)
+            .take_while(|(captured, active)| captured == *active)
+            .count();
+        self.execution.restore(&heap, words, cc)?;
+        Ok((kept, inside))
     }
 
     /// The cache of the top frame's code, which a dispatch loop takes as
@@ -3198,39 +3288,9 @@ fn dispatch_one_instruction(
             // one dispatch out. `window`, opened before the pop, asserts it
             // (#624): `push_invoke_step` closes it once the next stub holds
             // `cont` and `value`, and the last step holds it until the
-            // captured frames are appended. `dc`, the store's clone, lives
-            // to the arm's end, past the window only across the next
-            // thunk's call, which cannot collect, with `cont` rooted in the
-            // next stub (`push_invoke_step`; #836).
-
-            let dc =
-                state
-                    .get_vm_delimited_continuation(cont)
-                    .ok_or_else(|| VmError::TypeError {
-                        message: "ResumeComposableInvoke: not a delimited continuation".into(),
-                    })?;
-
-            // The record is pushed only now, after its thunk returned: while
-            // the thunk runs its extent is not entered, so a jump out of it
-            // does not run the matching after-thunk.
-            let (record, next) = {
-                let heap = state.heap.borrow();
-                (
-                    dc.dynamic_winds.get(&heap, index),
-                    dc.dynamic_winds.get(&heap, index + 1),
-                )
-            };
-            let record = record.ok_or_else(|| VmError::Runtime {
-                message: "composable invoke: entered wind record is gone".into(),
-            })?;
-            state.execution.push_wind(record);
-
-            match next {
-                Some(next) => {
-                    push_invoke_step(state, cont, value, dst, index + 1, next.before, window)?
-                }
-                None => finish_delimited_invoke(state, &dc, value, dst)?,
-            }
+            // captured frames are appended. `dc` is `cont`'s head, read out
+            // of its words (#945), and nothing reads it past the window.
+            resume_composable_invoke(state, cont, value, dst, index, window)?;
         }
 
         Instruction::ResumeWindJump => {
@@ -3242,64 +3302,21 @@ fn dispatch_one_instruction(
             let window = AssertNoGc::new(state.heap());
             // The stub frame stays on top for the whole travel (#714): the
             // next step restarts it in place, and arrival replaces it with
-            // the target's frames. So `target`, a `VmContinuationRef` whose
-            // payload lives in a *weak* store (`gc_roots.rs`), stays rooted
-            // in its window, with `value`, and no word is left outside a
-            // frame's window. The frame was popped here until then, its
+            // the target's frames. So `target`, the continuation object
+            // each step reads its words in (#945), stays rooted in its
+            // window, with `value`, and no word is left outside a frame's
+            // window. The frame was popped here until then, its
             // window kept on the register file as the two's only root, a
             // word outside every window that an interleaved stack cannot
             // keep (`PRD/GC_PRD.md` §11.1, invariant 1).
             //
             // `window` asserts no safe point from here to the step's end,
-            // inside `step_wind_jump`, which closes it (#624): the step reads
-            // the weak store, holds its clone, and on arrival holds `value`
-            // in a Rust local from the restore to the delivery.
-
-            // A before-thunk's record is pushed only now, after it returned:
-            // while the thunk runs, its extent is not entered, so a jump out
-            // of the thunk does not run the matching after-thunk (Track L §6,
-            // the row where a declining `guard` re-enters and `after` still
-            // appears once).
-            if let Some(index) = entering.as_fixnum() {
-                let cc = state
-                    .get_vm_continuation(target)
-                    .ok_or_else(|| VmError::TypeError {
-                        message: "continuation jump: not a full continuation".into(),
-                    })?;
-                let record = (cc.dynamic_winds.get(&state.heap.borrow(), index as usize))
-                    .ok_or_else(|| VmError::Runtime {
-                        // Unreachable: `index` was in range when the step
-                        // was pushed, and a continuation's wind stack is
-                        // immutable. Stated as an error rather than an
-                        // `if let` with no `else`, because doing nothing
-                        // here would leave `step_wind_jump` to pick the
-                        // same record again — a silent infinite loop with
-                        // side effects instead of a diagnosis.
-                        message: "continuation jump: entered wind record is gone".into(),
-                    })?;
-                state.execution.push_wind(record);
-            }
-
-            // An abort's travel is a transfer at every step. This loop cleared
-            // `pending_transfer` when it resumed into the thunk that has just
-            // returned, and the landing the step may now arrive at can sit at
-            // exactly the depth a callback's return leaves: parked as a plain
-            // escape, `force` read it as its thunk returning (#342). Read
-            // before the step, which can replace the machine.
-            let abort_landing = state
-                .get_vm_continuation(target)
-                .is_some_and(|cc| cc.abort_landing);
-            step_wind_jump(state, target, value, WindStub::Reuse, window)?;
-            // The step left no window behind it (#714).
-            state.execution.debug_assert_windows_tile();
-            // Whether that pushed the next thunk's frames or arrived and
-            // replaced the stack, the loop that owns what is now on the stack
-            // decides — the same signal every continuation invoke sends.
-            return Err(if abort_landing {
-                park_transfer(state, value)
-            } else {
-                park_escape(state, value)
-            });
+            // inside `step_wind_jump_with`, which closes it (#624): the step
+            // holds the target's head, its extents by value, and on arrival
+            // holds `value` in a Rust local from the restore to the delivery.
+            // The rest of the arm — the entered record's push and the abort
+            // landing — is `resume_wind_jump`'s, out of line (#945).
+            return Err(resume_wind_jump(state, target, value, entering, window));
         }
 
         // ── Continuations ───────────────────────────────────────────────
@@ -3320,11 +3337,11 @@ fn dispatch_one_instruction(
             // it delivers into: invoking it makes *this* call return again,
             // with the delivered value in place of the continuation.
             //
-            // From capture to the write of the handle, no safe point: the
-            // weak-table rule (`gc_roots.rs`), asserted (#624).
+            // From capture to the write of the object, no safe point: the
+            // extents' vectors, and then the object, are in Rust alone until
+            // then (#945), asserted (#624).
             let _window = AssertNoGc::new(state.heap());
-            let cont = capture_delimited(state, prompt_idx, dst);
-            let cont_tv = state.alloc_vm_delimited_continuation(cont);
+            let cont_tv = capture_delimited(state, prompt_idx, dst);
             state.execution.set_top(base, dst, cont_tv);
         }
 
@@ -3343,15 +3360,7 @@ fn dispatch_one_instruction(
                 // and having no `dst` operand to name a destination, it can
                 // only be the tail form. It shares that path, so no second
                 // copy of the append can drift.
-                let dc = state
-                    .get_vm_delimited_continuation(cont_tv)
-                    .ok_or_else(|| VmError::TypeError {
-                        message: "InvokeContinuation: not a delimited continuation".into(),
-                    })?;
-                // The pop in `tail_invoke_delimited` frees the registers that
-                // hold `cont_tv` and `deliver_val`.
-                let window = AssertNoGc::new(state.heap());
-                return tail_invoke_delimited(state, cont_tv, dc, deliver_val, exit_depth, window);
+                return invoke_continuation_composable(state, cont_tv, deliver_val, exit_depth);
             } else {
                 // Non-composable (call/cc): travel the winds and replace the
                 // stack. No pass emits this instruction — the live invoke
@@ -3854,6 +3863,148 @@ fn dispatch_one_instruction(
     }
 
     Ok(None)
+}
+
+// The arms of `dispatch_one_instruction` that read a continuation's head
+// hold it, a struct of several words (#945), where 4e.4 held an `Rc` of
+// its snapshot. Inlined, the heads took a frame slot of the dispatch
+// function whose address LLVM kept in a register from its entry: one
+// instruction more at every instruction dispatched, fib, call-self and
+// loadconst +0.8 to 0.9% (#945). Each such arm is a call out of line.
+
+/// `ResumeComposableInvoke`'s step, once its stub frame is popped: push
+/// the record whose `before` thunk returned, and run the next step or
+/// append the captured frames. `window` is the arm's.
+#[inline(never)]
+fn resume_composable_invoke(
+    state: &mut VmState,
+    cont: TaggedValue,
+    value: TaggedValue,
+    dst: u16,
+    index: usize,
+    window: AssertNoGc,
+) -> Result<(), VmError> {
+    let dc = state
+        .delimited_continuation(cont)
+        .ok_or_else(|| VmError::TypeError {
+            message: "ResumeComposableInvoke: not a delimited continuation".into(),
+        })?;
+
+    // The record is pushed only now, after its thunk returned: while
+    // the thunk runs its extent is not entered, so a jump out of it
+    // does not run the matching after-thunk.
+    let (record, next) = {
+        let heap = state.heap.borrow();
+        (
+            dc.dynamic_winds.get(&heap, index),
+            dc.dynamic_winds.get(&heap, index + 1),
+        )
+    };
+    let record = record.ok_or_else(|| VmError::Runtime {
+        message: "composable invoke: entered wind record is gone".into(),
+    })?;
+    state.execution.push_wind(record);
+
+    match next {
+        Some(next) => push_invoke_step(state, cont, value, dst, index + 1, next.before, window),
+        None => finish_delimited_invoke(state, cont, &dc, value, dst),
+    }
+}
+
+/// `ResumeWindJump`'s step, with the operands its stub frame holds: push
+/// the record a `before` thunk entered, if `entering` names one, and take
+/// the jump's next step. Answers what the arm parks, a transfer or an
+/// escape, or the error the step raised. `window` is the arm's.
+#[inline(never)]
+fn resume_wind_jump(
+    state: &mut VmState,
+    target: TaggedValue,
+    value: TaggedValue,
+    entering: TaggedValue,
+    window: AssertNoGc,
+) -> VmError {
+    match resume_wind_jump_step(state, target, value, entering, window) {
+        Ok(parked) | Err(parked) => parked,
+    }
+}
+
+#[inline(always)]
+fn resume_wind_jump_step(
+    state: &mut VmState,
+    target: TaggedValue,
+    value: TaggedValue,
+    entering: TaggedValue,
+    window: AssertNoGc,
+) -> Result<VmError, VmError> {
+    // A before-thunk's record is pushed only now, after it returned:
+    // while the thunk runs, its extent is not entered, so a jump out
+    // of the thunk does not run the matching after-thunk (Track L §6,
+    // the row where a declining `guard` re-enters and `after` still
+    // appears once). The head is read once, for this and for
+    // `abort_landing` below: pushing the record leaves the target's
+    // words as they were.
+    let head = state.full_continuation(target);
+    if let Some(index) = entering.as_fixnum() {
+        let cc = head.as_ref().ok_or_else(|| VmError::TypeError {
+            message: "continuation jump: not a full continuation".into(),
+        })?;
+        let record =
+            (cc.dynamic_winds.get(&state.heap.borrow(), index as usize)).ok_or_else(|| {
+                VmError::Runtime {
+                    // Unreachable: `index` was in range when the step
+                    // was pushed, and a continuation's wind stack is
+                    // immutable. Stated as an error rather than an
+                    // `if let` with no `else`, because doing nothing
+                    // here would leave `step_wind_jump` to pick the
+                    // same record again — a silent infinite loop with
+                    // side effects instead of a diagnosis.
+                    message: "continuation jump: entered wind record is gone".into(),
+                }
+            })?;
+        state.execution.push_wind(record);
+    }
+
+    // An abort's travel is a transfer at every step. This loop cleared
+    // `pending_transfer` when it resumed into the thunk that has just
+    // returned, and the landing the step may now arrive at can sit at
+    // exactly the depth a callback's return leaves: parked as a plain
+    // escape, `force` read it as its thunk returning (#342). Read
+    // before the step, which can replace the machine.
+    let cc = head.ok_or_else(|| VmError::TypeError {
+        message: "continuation jump: not a full continuation".into(),
+    })?;
+    let abort_landing = cc.abort_landing;
+    step_wind_jump_with(state, target, cc, value, WindStub::Reuse, window)?;
+    // The step left no window behind it (#714).
+    state.execution.debug_assert_windows_tile();
+    // Whether that pushed the next thunk's frames or arrived and
+    // replaced the stack, the loop that owns what is now on the stack
+    // decides — the same signal every continuation invoke sends.
+    Ok(if abort_landing {
+        park_transfer(state, value)
+    } else {
+        park_escape(state, value)
+    })
+}
+
+/// `InvokeContinuation`'s composable form: read `cont_tv`'s head and
+/// append its frames in the arm's tail position.
+#[inline(never)]
+fn invoke_continuation_composable(
+    state: &mut VmState,
+    cont_tv: TaggedValue,
+    deliver_val: TaggedValue,
+    exit_depth: Depth,
+) -> Result<Option<TaggedValue>, VmError> {
+    let dc = state
+        .delimited_continuation(cont_tv)
+        .ok_or_else(|| VmError::TypeError {
+            message: "InvokeContinuation: not a delimited continuation".into(),
+        })?;
+    // The pop in `tail_invoke_delimited` frees the registers that
+    // hold `cont_tv` and `deliver_val`.
+    let window = AssertNoGc::new(state.heap());
+    tail_invoke_delimited(state, cont_tv, dc, deliver_val, exit_depth, window)
 }
 
 /// A rebind that overwrites a primitive binding with a *different* value
@@ -5095,7 +5246,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod weak_continuation_tests;
+mod continuation_object_tests;
 
 #[cfg(test)]
 mod trace_sentinel_tests;

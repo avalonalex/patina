@@ -559,14 +559,14 @@ together they are the `finally` rule of Track L §6.
 
 ### 7.4 Continuation Storage
 
-Continuations use **side tables** on VmState (not heap objects directly):
-- `continuation_store: HashMap<u64, Rc<VmContinuation>>`
-- `delimited_continuation_store: HashMap<u64, Rc<VmDelimitedContinuation>>`
-
-Opaque handles (`VmContinuationRef { id, bytes }`,
-`VmDelimitedContinuationRef { id, bytes }`) are stored as `HeapObjectData`
-variants, avoiding circular dependencies between `patina-core` and
-`patina-vm`; `bytes` is the snapshot's size, charged to the handle (#606).
+A continuation is one heap object whose payload is words (GC stage 4e.5,
+#945): `HeapObjectData::VmContinuation` for a full one and
+`VmDelimitedContinuation` for a delimited one, written at the capture and
+never again. The VM lays the words out (`types::continuation`): an eight-word
+head of extents and fixnums, a full one's re-entry boundary ids, then the copy
+of the register stack. Core traces every word and charges the words as heap
+bytes (`VM_RUNTIME.md` §2.6). Until 4e.5 continuations lived in weak side
+tables on VmState behind opaque `VmContinuationRef { id, bytes }` handles.
 
 ---
 
@@ -576,8 +576,9 @@ The VM's roots, and how the collector reaches what is not a root, are in
 `docs/GC_DESIGN.md` §5.2: the registers and each frame's closure as slots;
 each unit's code, constants and link table kept by its descriptors, which
 frames, the running code, closures and constants mark, never by the code
-store (#943); the machine's `globals`; the dynamic stacks,
-pinned; and the continuation stores, weak. Where the machine may collect,
+store (#943); the machine's `globals`; and the dynamic stacks,
+pinned. A captured continuation is no root: a heap object of words, which
+the marker traces from whatever holds it (#945). Where the machine may collect,
 and the windows in which it must not, are in §7 of the same document.
 
 ---

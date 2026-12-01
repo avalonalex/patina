@@ -558,12 +558,10 @@ fn format_object(obj: &HeapObjectData, heap: &Heap, buf: &mut String, printer: &
             format_tagged_impl(content, heap, buf, printer);
             buf.push('>');
         }
-        HeapObjectData::VmContinuationRef { id, bytes: _ } => {
-            write!(buf, "#<continuation:{}>", id).unwrap()
-        }
-        HeapObjectData::VmDelimitedContinuationRef { id, bytes: _ } => {
-            write!(buf, "#<delimited-continuation:{}>", id).unwrap()
-        }
+        // Unnumbered, as the tree-walker's is: until 4e.5 (#945) the number
+        // was the key of the VM's side table, which went with the tables.
+        HeapObjectData::VmContinuation { .. } => buf.push_str("#<continuation>"),
+        HeapObjectData::VmDelimitedContinuation { .. } => buf.push_str("#<delimited-continuation>"),
         HeapObjectData::Free => buf.push_str("#<gc-freed-slot>"),
     }
 }

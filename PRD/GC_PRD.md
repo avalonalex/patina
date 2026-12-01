@@ -1067,8 +1067,9 @@ no-op); `RootToken` and `PinToken`, which hold a `Weak` to their table.
 **Loading and nested loops.** A bare top-level `(import …)` is recognized **by the binding of `import`**, never its
 spelling, and processed outside the desugarer, so library bodies collect between forms (points A and B) and inside them
 (point D, in the outermost loop); `define-library` is recognized the same way ([#610]) and its forms reach a collection
-point ([#614]). Nested VM loops stay deferred until stage 4e deletes the weak continuation tables, whose soundness rests
-on "nested loops defer" (`crates/patina-vm/src/runtime/vm_state/gc_roots.rs`: its module doc [S]); then a nested
+point ([#614]). Nested VM loops stay deferred through stage 4e's re-entry audit; 4e.5 deleted the weak continuation
+tables ([#945]), whose soundness rested on "nested loops defer" (`crates/patina-vm/src/runtime/vm_state/gc_roots.rs`:
+its module doc until then [S]); from 4e.8b a nested
 loop may collect only if a stub frame's own load instruction started it, at dispatch level, with the driver lent
 through a type only that instruction can make; every other native re-entry, and every loop beneath a `Cx`, stays
 deferred for good, bounded by [K16](#k16) (Q3 on [#782], the owner's ruling of 2026-11-28). Point C (an import met
@@ -1259,7 +1260,28 @@ since any write to the live stack drops the extent it keeps). An abort's landing
 the whole stack, take the kept extent too. A delimited capture keeps only the handlers and winds above its prompt (D7),
 which the matrix's `resume+outer-handler` rows pin for a raise in the resumed body; the wind records it keeps still carry
 their own calls' whole handler stacks, outer handlers included, which an escape out of a resumed region runs an `after`
-under, on both backends — trimming them is 4e.5's ([#945]), which also moves the snapshot out of the side tables.
+under, on both backends — whether to trim them is an owner's question on [#945], which 4e.5 left as it was.
+
+**The object, as built at 4e.5 ([#945]).** A continuation is one arena object, `HeapObjectData::VmContinuation` or
+`VmDelimitedContinuation`, whose payload is a boxed slice of words written at the capture and never again. The VM lays
+them out: an eight-word head — the three extents, the copy's base, the hole, and three fixnums of the kind's own (a full
+one's exit status, flags and count of re-entry boundaries, whose ids follow the head; a delimited one's three capture
+depths) — then the copy of the register stack, made straight from the live stack into the payload at its exact size,
+with its top frame's pc spilled into its header and its dead registers and hole retired in place before the object is
+made. Core traces every word as a vector's, and the words are charged as heap bytes at the allocation, 8 B a word, and
+counted into L by the marker while the object lives (D6). An arrival copies the words back into the reservation and a
+re-entry appends them; a reader holds the head as a `Copy` value within an instruction and reads the stack through the
+rooted handle, so nothing holds a payload across a call (`exit_in_progress` and the wind steps read the target where
+its stub frame roots it). Deleted with it: both weak side tables, the `VmContinuationRef`/`VmDelimitedContinuationRef`
+handles and the heap's id counter, `RootProvider::trace_weak_ids` and `sweep_weak`, the fixpoint's id round and the
+prune, `PhaseTimes.prune` (the log's `prune_us`), the two `AssertNoGc` windows over the weak stores, and `EMPTY_REENTRY`.
+The head's 64 B replace the side table's `Rc` counts and the snapshot's 104 B struct: every capture probe charges
+exactly 56 B less per capture than 4e.4 at the same words (measured on the branch, one run of each probe and twin per
+binary: `samedepth1000` 160,360 → 160,304 B, `ctak-capture` 2,378 → 2,322 B, `abort100` 16,192 → 16,136 B), each
+below the basis, and the reinstatement probes (`reenter1000`, `compose100`, `poll-callcc`) charge nothing on either.
+Its first speed run failed five targets on three costs, each fixed on the branch ([#945] has the diagnosis and the
+figures); the targets then pass at a geomean of −7.49% against the basis (4e.4: −4.18%), and whether a re-entry's copy
+is judged in instructions or cycles is a question for the owner, recorded there (2026-11-30).
 
 **Cost.** A capture at depth 1000 costs **about 14 µs and 160.5 KB** of `bytes-allocated` (160,536 B at `86baed1b` [P,
 `samedepth1000`]; 24 µs and about 171 KB before stage 1): 160 B a frame, 15 registers of 8 B and a 40 B header. Design A
@@ -1269,10 +1291,10 @@ gain is time and exact accounting, not bytes. The continuation toy's estimate, a
 for the dead-slot pass and 40 B headers), assumed 4–7 registers a frame. 4e.1 re-modelled the toy on #908's frames
 with the real pass (2026-11-29, [#941]): design A moves a capture at depth 1,000 by −1 to −2% in time and a shallow
 one (`ctak`, `fibc`) by −45 to −61%, and charges 350–390 B less a capture. The per-probe targets are ruling 5's on
-[#782], in `crates/patina-tests/bench_programs/gc/targets.json`, run by `scripts/run_gc_benchmarks.sh targets`. **What this deletes:** `VmContinuationRef`,
+[#782], in `crates/patina-tests/bench_programs/gc/targets.json`, run by `scripts/run_gc_benchmarks.sh targets`. **What this deleted** (4e.5, [#945]): `VmContinuationRef`,
 `VmDelimitedContinuationRef`, both weak side tables, the VM's `trace_weak_ids`/`sweep_weak`, and the rule "store touched
-within one dispatch", with it the reason nested VM loops must defer. **What it fixes:** captures
-become heap bytes, where stage 1 charges a side-table snapshot to its handle (`VmContinuationRef { id, bytes }`, [#606];
+within one dispatch", with it the reason nested VM loops must defer. **What it fixed:** captures
+became heap bytes, where stage 1 charged a side-table snapshot to its handle (`VmContinuationRef { id, bytes }`, [#606];
 before it, 80 K captures at depth 1000 reached 5.7 GB unseen by the trigger [P]).
 Continuations are born young and written only by initializing stores, so they need no barrier; reinstatement copies
 frames out and resets the watermark to the base; a future incremental mode must darken a continuation on reinstatement
@@ -2169,7 +2191,8 @@ ThreadSanitizer (nightly, blind to standalone fences) and arm64 lanes.
   ([#792], 4c; diagnostics only), the heap limit and `&heap-exhausted` (5e), deep-bound `parameterize`, flonum `eq?` and
   flonum-keyed ephemerons, a symbol's name hash, variant C.
 - **No stage removes a safety property before its replacement has landed**: `Rc` code liveness stays until traced
-  code liveness (4e); nested-loop deferral stays until the weak continuation tables are gone (4e); dead-slot clearing
+  code liveness (4e); nested-loop deferral stays until the weak continuation tables are gone (gone at 4e.5, [#945]; the
+loops open at 4e.8b); dead-slot clearing
   stays for good.
 - **No stage moves a collection point before the detectors that would see its failure are in CI.** Stage 1's byte
   trigger waits for [#621] and its release `gc-check` lane; stage 2 opens loading points A, B and D only once every
@@ -2414,7 +2437,7 @@ All measurements are interleaved A/B with confidence intervals (§16), on the pr
 
 | Item there | Status there | Where it lives now |
 |---|---|---|
-| Priority 1, item 1: weak continuation side tables | done 2026-08-05 | the tables themselves are deleted at stage 4e, when continuations become heap objects (§13) |
+| Priority 1, item 1: weak continuation side tables | done 2026-08-05 | the tables themselves were deleted at 4e.5 ([#945]), when continuations became heap objects (§13) |
 | Priority 1, item 2: `code_store` constants never evicted, root tracing growing with session length | open | stage 4e (code descriptors with traced constants, units released per unit, §9.7) and stage 5c (descriptors in the NMS); the "immortal set" it proposed is replaced by M1 (§17.2) |
 | Priority 2: nested-loop collection | open | stage 2 (rooted loading at points A and B, top-level imports outside the desugarer) and stage 4e (loops a stub frame's own load instruction starts collect, Q3 on [#782]); what stays deferred is confined and bounded by [K16](#k16) (§11.3, §12). Its acceptance test (collections during a nested churn loop, with a bounded heap) is stage 4e's gate; `map` has been Scheme since [#471], so the nested-`map` shape now arises only in library bodies (stage 2's gate) and nested tree-walker trampolines ([K16](#k16)) |
 | Priority 2b: VM register precision ([#423]) | done 2026-09-28 | its maps generalize at stage 4d: maps at every suspension point, dead-slot clearing in the scan (§11.1) |

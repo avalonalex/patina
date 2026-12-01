@@ -299,9 +299,9 @@ def rows(results, backend='vm'):
             live = sum(live_objects(r) for r, _ in big)
             sweep = sum(g['sweep_us'] for _, g in wide)
             mark = sum(g['mark_us'] for _, g in big)
-            # The study's mark phase: roots through pruning, as #648's
-            # log splits it.
-            deep = [g['roots_us'] + g['mark_us'] + g['weak_us'] + g['prune_us']
+            # The study's mark phase: roots through the weak fixpoint, as
+            # #648's log splits it (its `prune_us` went in 4e.5, #945).
+            deep = [g['roots_us'] + g['mark_us'] + g['weak_us']
                     for r, g in zip(log, gclog) if r['frames'] >= 100_000]
             out['rates'][n] = {'sweep_ns_per_slot': 1000 * sweep / slots if slots else None,
                                'mark_ns_per_live': 1000 * mark / live if live else None,

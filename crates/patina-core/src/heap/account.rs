@@ -7,7 +7,7 @@
 //! in its arena plus its *payload*, the memory it owns outright outside the
 //! slot — a vector's elements, a string's characters, a bytevector's bytes, a
 //! bignum's limbs, a record's fields, a closure's free variables, a VM
-//! continuation's register and frame snapshot, a tree-walker closure's own
+//! continuation's words (#945), a tree-walker closure's own
 //! allocation and an estimate of the frame it captures. One function per
 //! arena measures a payload, and allocation, marking and sweep all call it,
 //! so what an object was charged at birth is what marking counts while it
@@ -367,8 +367,12 @@ impl HeapObjectData {
                 literals.len() * VALUE_BYTES
                     + relinks.len() * size_of::<crate::binding_record::CarriedRelink>()
             }
-            HeapObjectData::VmContinuationRef { id: _, bytes }
-            | HeapObjectData::VmDelimitedContinuationRef { id: _, bytes } => *bytes,
+            // A VM continuation's words, its head and its copy of the
+            // stack (#945): boxed at their length, so the box holds no
+            // slack. Until 4e.5 its handle was charged the size of the
+            // snapshot a side table held.
+            HeapObjectData::VmContinuation { words }
+            | HeapObjectData::VmDelimitedContinuation { words } => words.len() * VALUE_BYTES,
             // A tree-walker capture's own allocation and its estimate
             // (`cps_continuation_payload`), measured when it was made: a
             // field read, which keeps this match a leaf.

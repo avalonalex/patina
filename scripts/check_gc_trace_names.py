@@ -11,8 +11,8 @@ A structure that derives `Trace` (`patina_core::Trace`, #686) is not listed:
 the derive takes it apart the same way, and a field it leaves out carries its
 reason in `#[trace(skip, reason = "…")]`. What is listed is still written by
 hand: the heap kinds' traces until `declare_layouts!` (stage 5a), the
-marker's walks, the VM's weak continuation tables until stage 4e, the
-running code, `RunningCode`, a slot since #942, the VM's walk
+marker's walks (a VM continuation's words among them since 4e.5, #945,
+whose weak tables had a trace here until then), the running code, `RunningCode`, a slot since #942, the VM's walk
 of its frames, which reports the
 registers each frame's map keeps and clears the rest (#906: `trace_frames`
 and the `scan_frames` and `scan_window` it shares with a capture) — and
@@ -63,13 +63,12 @@ TRACE_FUNCTIONS = {
         "visit_link_table",
         "run_mark_phase",
     ],
-    # The VM's weak continuation tables, until stage 4e deletes them, and
-    # the walk of its frames, the register stack's trace (#906, #908). Its
-    # units' link tables were traced here by code id until #943, which has
-    # the descriptors trace them.
+    # The walk of the VM's frames, the register stack's trace (#906, #908).
+    # Its units' link tables were traced here by code id until #943, which
+    # has the descriptors trace them, and its weak continuation tables until
+    # 4e.5 (#945), which made each continuation a heap object of words.
     "crates/patina-vm/src/runtime/vm_state/gc_roots.rs": [
         "trace_roots",
-        "trace_weak_ids",
         "trace_frames",
         "scan_frames",
         "scan_window",

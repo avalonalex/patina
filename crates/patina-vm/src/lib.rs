@@ -19,15 +19,19 @@
 //! - `PRD/phase2/VM_COMPILER.md` — compiler passes
 //! - `PRD/phase2/VM_RUNTIME.md` — runtime structures and execution loop
 //! - `PRD/phase2/VM_DECISIONS.md` — all settled design decisions
-#![expect(
-    clippy::disallowed_macros,
-    reason = "the crate's `thread_local!` statics, none a heap value: `runtime::control`'s \
-              `EMPTY_REENTRY`, the shared empty boundary stack that captures point at, and \
-              `test_support::DROP_HIGHEST_LIVE` and \
-              `test_support::POLL_IN_WINDOW`, switches per test thread compiled only with \
-              `test-support`. Clippy takes this lint only at a \
-              crate root, so a new `thread_local!` in the crate goes on this list, which a test \
-              in `reentry_lint_control.rs` holds to the crate's sources (#622)"
+#![cfg_attr(
+    feature = "test-support",
+    expect(
+        clippy::disallowed_macros,
+        reason = "the crate's `thread_local!` statics, none a heap value: \
+                  `test_support::DROP_HIGHEST_LIVE` and \
+                  `test_support::POLL_IN_WINDOW`, switches per test thread compiled only with \
+                  `test-support`, and so the only build this expects the lint in (a shared \
+                  empty boundary stack of the captures went with the weak continuation \
+                  tables in 4e.5, #945). Clippy takes this lint only at a \
+                  crate root, so a new `thread_local!` in the crate goes on this list, which a \
+                  test in `reentry_lint_control.rs` holds to the crate's sources (#622)"
+    )
 )]
 
 pub mod backend;
