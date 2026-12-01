@@ -1189,7 +1189,7 @@ fn a_descriptor_takes_only_a_descriptors_freed_slot() {
     );
 }
 
-/// A body for a test's descriptor: the VM's `CodeObject` stands here.
+/// A body for a test's descriptor: the VM's `CodeBody` stands here.
 #[derive(Debug)]
 struct TestBody;
 

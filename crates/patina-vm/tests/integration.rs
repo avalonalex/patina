@@ -14,8 +14,8 @@ use patina_core::core_expr::{CoreExpr, CoreExprKind, Formals, ScopedParam};
 use patina_core::scope::ScopeSet;
 use patina_core::tagged_value::TaggedValue;
 use patina_vm::runtime::{LoadedUnit, VmState, execute};
-use patina_vm::types::CodeObject;
 use patina_vm::types::CodeObjectId;
+use patina_vm::types::{CodeBody, CodeObject};
 use std::rc::Rc;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -485,16 +485,18 @@ fn a_shadowed_primitives_site_looks_up_its_operands_name() {
         instructions.push(Instruction::Return { val: 1 });
         let names: Vec<Rc<str>> = vec![Rc::from(primitive), Rc::from("never-bound")];
         let code = CodeObject {
-            id: CodeObjectId::label(),
-            name: None,
+            body: CodeBody {
+                id: CodeObjectId::label(),
+                name: None,
+                instructions,
+                num_regs: 2,
+                arity: Arity::Fixed(0),
+                source_map: Vec::new(),
+                register_roots: None,
+                escaped: Default::default(),
+            },
             links: Rc::new(LinkTable::new(names.into_boxed_slice())),
-            instructions,
             constants: Vec::new(),
-            num_regs: 2,
-            arity: Arity::Fixed(0),
-            source_map: Vec::new(),
-            register_roots: None,
-            escaped: Default::default(),
         };
         let id = load(&mut state, code, Vec::new());
         match execute(&mut state, id) {
@@ -569,31 +571,33 @@ fn a_shadowed_primitives_site_reads_a_visible_scoped_operand_by_name() {
         .expect("`car` is registered");
     let names: Vec<Rc<str>> = vec![Rc::from("car"), Rc::from("negate")];
     let code = CodeObject {
-        id: CodeObjectId::label(),
-        name: None,
+        body: CodeBody {
+            id: CodeObjectId::label(),
+            name: None,
+            instructions: vec![
+                Instruction::LoadImmediate {
+                    dst: 0,
+                    val: TaggedValue::fixnum(1),
+                },
+                // (define car 1): `car`'s sites are shadowed from here on.
+                Instruction::Define { link: 0, src: 0 },
+                // A site of `car` whose operand is `negate`: (negate 1).
+                Instruction::CallPrimitive {
+                    func_id: PrimitiveFnId(car as u32),
+                    link: 1,
+                    args: vec![0],
+                    dst: 1,
+                },
+                Instruction::Return { val: 1 },
+            ],
+            num_regs: 2,
+            arity: Arity::Fixed(0),
+            source_map: Vec::new(),
+            register_roots: None,
+            escaped: Default::default(),
+        },
         links: Rc::new(LinkTable::new(names.into_boxed_slice())),
-        instructions: vec![
-            Instruction::LoadImmediate {
-                dst: 0,
-                val: TaggedValue::fixnum(1),
-            },
-            // (define car 1): `car`'s sites are shadowed from here on.
-            Instruction::Define { link: 0, src: 0 },
-            // A site of `car` whose operand is `negate`: (negate 1).
-            Instruction::CallPrimitive {
-                func_id: PrimitiveFnId(car as u32),
-                link: 1,
-                args: vec![0],
-                dst: 1,
-            },
-            Instruction::Return { val: 1 },
-        ],
         constants: Vec::new(),
-        num_regs: 2,
-        arity: Arity::Fixed(0),
-        source_map: Vec::new(),
-        register_roots: None,
-        escaped: Default::default(),
     };
     let id = load(&mut state, code, Vec::new());
     let answer = execute(&mut state, id).expect("the site calls what `negate` names");

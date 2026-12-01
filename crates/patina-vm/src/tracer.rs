@@ -355,10 +355,10 @@ impl StepTracer {
         &mut self,
         registers: Registers<'_>,
         frame: &CallFrame<'_>,
-        code: &crate::types::CodeObject,
+        code: &crate::types::CodeBody,
+        links: &patina_core::LinkTable,
         pc: usize,
         instr: &Instruction,
-        _heap: &SharedHeap,
         depth: usize,
     ) {
         self.step += 1;
@@ -384,7 +384,7 @@ impl StepTracer {
         // Emit Instr event
         if self.filter.accepts_code(code_id) && self.filter.accepts_kind(TraceEventKind::Instr) {
             let mut dummy = Vec::new();
-            let text = crate::disasm::format_instruction(instr, &code.links, &mut dummy);
+            let text = crate::disasm::format_instruction(instr, links, &mut dummy);
             let event = TraceEvent::Instr {
                 step: self.step,
                 depth,

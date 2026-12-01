@@ -253,11 +253,12 @@ pub enum HeapObjectType {
 /// descriptor holds outside the object arena. They hold while the
 /// descriptor lives and its body has not been released
 /// ([`Heap::release_vm_code`]): the body in the code store's entry, the
-/// constants in the descriptor's own buffer, neither of which moves when the
-/// arena grows (#942, decision D3 on #782).
+/// constants in the descriptor's own buffer, and its unit's link table
+/// behind the descriptor's `Rc`, none of which moves when the arena grows
+/// (#942, decision D3 on #782; #946).
 #[derive(Debug, Clone, Copy)]
 pub struct VmCodeParts {
-    /// The body's data pointer: the VM's `CodeObject`.
+    /// The body's data pointer: the VM's `CodeBody`.
     pub body: *const (),
     /// The constants' first word.
     pub constants: *const TaggedValue,
@@ -265,6 +266,18 @@ pub struct VmCodeParts {
     pub len: usize,
     /// The VM's id of the code.
     pub unit: u64,
+    /// Its unit's link table, which the descriptor holds (#943), and the
+    /// body does not since 4e.6 (#946).
+    pub links: *const crate::link_table::LinkTable,
+}
+
+/// The address of the link table a descriptor holds, or null for a
+/// released one, which holds none: what [`VmCodeParts::links`] answers.
+#[inline(always)]
+fn links_pointer(
+    links: &Option<Rc<crate::link_table::LinkTable>>,
+) -> *const crate::link_table::LinkTable {
+    links.as_ref().map_or(std::ptr::null(), Rc::as_ptr)
 }
 
 /// What [`Heap::release_vm_code`] takes out of a released descriptor, for
@@ -2671,10 +2684,14 @@ impl Heap {
     /// debug build checks it.
     #[inline(always)]
     pub unsafe fn vm_code_parts_unchecked(&self, desc: TaggedValue) -> VmCodeParts {
-        debug_assert!(
-            self.vm_code_parts(desc).is_some(),
-            "{desc:?} is not a live descriptor that owns its entry"
-        );
+        // A check build, release `gc-check` included, names a stale or
+        // released descriptor here; the plain release build tests nothing.
+        if GC_CHECK {
+            assert!(
+                self.vm_code_parts(desc).is_some(),
+                "{desc:?} is not a live descriptor that owns its entry"
+            );
+        }
         // SAFETY: the caller's contract: an object reference, in bounds,
         // to a `VmCode`.
         match unsafe { self.objects.get_unchecked(desc.heap_index() as usize) } {
@@ -2682,14 +2699,28 @@ impl Heap {
                 entry,
                 constants,
                 unit,
-                links: _,
+                links,
             } => VmCodeParts {
                 body: entry.body(),
                 constants: constants.as_ptr(),
                 len: constants.len(),
                 unit: *unit,
+                // SAFETY: a descriptor that owns its entry holds its
+                // table: the two leave it together, by a release or the
+                // sweep (`release_vm_code`, `HeapObjectData::VmCode`). The
+                // caller's contract says it owns it. The plain release
+                // build tests nothing on the switch of code (#946); a check
+                // build names a released descriptor here, where its
+                // poisoned entry would fault later with no name.
+                links: match links {
+                    Some(links) => Rc::as_ptr(links),
+                    None if GC_CHECK => {
+                        panic!("{desc:?} holds no link table: released, or its table taken")
+                    }
+                    None => unsafe { std::hint::unreachable_unchecked() },
+                },
             },
-            // SAFETY: the caller's contract, checked above in debug.
+            // SAFETY: the caller's contract, checked above in a check build.
             _ => unsafe { std::hint::unreachable_unchecked() },
         }
     }
@@ -2710,13 +2741,29 @@ impl Heap {
                 entry,
                 constants,
                 unit,
-                links: _,
+                links,
             } if entry.is_owned() => Some(VmCodeParts {
                 body: entry.body(),
                 constants: constants.as_ptr(),
                 len: constants.len(),
                 unit: *unit,
+                links: links_pointer(links),
             }),
+            _ => None,
+        }
+    }
+
+    /// The link table of the unit whose descriptor `desc` is (#943), or
+    /// `None` if `desc` is not a descriptor, or is one whose body has been
+    /// released. For the VM's cold paths, which read a table by the code
+    /// word they hold; the dispatch loop reads the running code's through
+    /// [`VmCodeParts::links`] (#946).
+    pub fn vm_code_links(&self, desc: TaggedValue) -> Option<&Rc<crate::link_table::LinkTable>> {
+        if !desc.is_object() {
+            return None;
+        }
+        match self.get_object(desc) {
+            HeapObjectData::VmCode { entry, links, .. } if entry.is_owned() => links.as_ref(),
             _ => None,
         }
     }

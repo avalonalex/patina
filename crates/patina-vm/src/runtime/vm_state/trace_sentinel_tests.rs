@@ -34,7 +34,7 @@ use super::super::control::resume_step;
 use super::super::execution_state::{ExecutionState, ReturnFrame};
 use super::{CaptureFrames, LoopExit, VmState, execute, run_loop_until_outcome};
 use crate::tracer::StepTracer;
-use crate::types::code_object::{Arity, CodeObject, CodeRef, RegisterMaps};
+use crate::types::code_object::{Arity, CodeBody, CodeObject, CodeRef, RegisterMaps};
 use crate::types::continuation::{
     DynamicWindRecord, ExceptionHandler, Extent, PromptFrame, StackCopy, VmContinuation,
     VmDelimitedContinuation,
@@ -45,16 +45,18 @@ use crate::types::{CallFrame, CodeObjectId, Depth, FrameStack, Instruction};
 /// Code with these constants and nothing else.
 fn code_holding(constants: Vec<TaggedValue>) -> Rc<CodeObject> {
     Rc::new(CodeObject {
-        id: CodeObjectId::new(0, 0),
-        name: None,
-        instructions: Vec::new(),
+        body: CodeBody {
+            id: CodeObjectId::new(0, 0),
+            name: None,
+            instructions: Vec::new(),
+            num_regs: 1,
+            arity: Arity::Fixed(0),
+            source_map: Vec::new(),
+            register_roots: None,
+            escaped: Default::default(),
+        },
         constants,
-        num_regs: 1,
-        arity: Arity::Fixed(0),
-        source_map: Vec::new(),
-        register_roots: None,
         links: LinkTable::empty(),
-        escaped: Default::default(),
     })
 }
 
@@ -77,12 +79,12 @@ fn stand_in(code: &Rc<CodeObject>) -> TaggedValue {
 }
 
 /// `code`'s descriptor, made in `heap` with its constants, its link table
-/// and a copy of it for its body, under its id as its unit (#942, #943):
+/// and a copy of its body, under its id as its unit (#942, #943, #946):
 /// the walk of the frames reads a frame's maps from the body. Rooted by
 /// nothing: the test puts it where it tests.
 fn describe(heap: &mut Heap, code: &Rc<CodeObject>) -> TaggedValue {
     let constants = code.constants.clone().into_boxed_slice();
-    let body: Box<dyn std::any::Any> = Box::new((**code).clone());
+    let body: Box<dyn std::any::Any> = Box::new(code.body.clone());
     heap.alloc_vm_code(body, constants, code.id.0, Rc::clone(&code.links))
 }
 
@@ -105,7 +107,11 @@ fn frame_of(state: &VmState, (id, desc): (CodeObjectId, TaggedValue)) -> Frame {
     // A copy of the loaded body, for the push, which reads its registers:
     // the frame's code word is the descriptor, through which the walk reads
     // the body the store holds.
-    let code = Rc::new((*state.code_object(id).expect("loaded")).clone());
+    let code = Rc::new(CodeObject {
+        body: (*state.code_object(id).expect("loaded")).clone(),
+        constants: Vec::new(),
+        links: LinkTable::empty(),
+    });
     Frame {
         desc,
         ..frame(&code, CallFrame::NO_CLOSURE)
@@ -591,10 +597,13 @@ fn mapped_code(num_regs: u16, maps: &[&[u64]]) -> Rc<CodeObject> {
     }
     let index = (0..maps.len() as u16).collect();
     Rc::new(CodeObject {
-        id: CodeObjectId::label(),
-        instructions: vec![Instruction::Nop; maps.len() - 1],
-        num_regs,
-        register_roots: Some(RegisterMaps::from_parts(index, Rc::from(table), width)),
+        body: CodeBody {
+            id: CodeObjectId::label(),
+            instructions: vec![Instruction::Nop; maps.len() - 1],
+            num_regs,
+            register_roots: Some(RegisterMaps::from_parts(index, Arc::from(table), width)),
+            ..code_holding(Vec::new()).body.clone()
+        },
         ..(*code_holding(Vec::new())).clone()
     })
 }
@@ -957,7 +966,10 @@ fn running(registers: Vec<TaggedValue>, mut frames: Vec<Frame>) -> ExecutionStat
 /// which names no loaded code, so its frame reports no unit's table.
 fn holder_code() -> Rc<CodeObject> {
     Rc::new(CodeObject {
-        id: CodeObjectId::label(),
+        body: CodeBody {
+            id: CodeObjectId::label(),
+            ..code_holding(Vec::new()).body.clone()
+        },
         ..(*code_holding(Vec::new())).clone()
     })
 }
@@ -1105,16 +1117,18 @@ fn the_running_code_keeps_its_units_link_table() {
 /// register and no global operand.
 fn assembled(instructions: Vec<Instruction>, constants: Vec<TaggedValue>) -> CodeObject {
     CodeObject {
-        id: CodeObjectId::label(),
-        name: None,
+        body: CodeBody {
+            id: CodeObjectId::label(),
+            name: None,
+            instructions,
+            num_regs: 1,
+            arity: Arity::Fixed(0),
+            source_map: Vec::new(),
+            register_roots: None,
+            escaped: Default::default(),
+        },
         links: LinkTable::empty(),
-        instructions,
         constants,
-        num_regs: 1,
-        arity: Arity::Fixed(0),
-        source_map: Vec::new(),
-        register_roots: None,
-        escaped: Default::default(),
     }
 }
 

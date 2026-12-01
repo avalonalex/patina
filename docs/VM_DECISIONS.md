@@ -61,15 +61,19 @@ HeapObjectData::VmClosure {
 The code is a heap object, its descriptor (#942): the constants and its
 unit's link table, which it holds and traces (#943), the VM's id of the
 code, and the entry it owns in the heap's code store, which holds the body
-(`docs/GC_DESIGN.md` §5.2, "Code descriptors"). A frame's header holds the
-descriptor as its `code` word, a closure as its `code`, and `MakeClosure`
-names its lambda's descriptor by an index into the maker's constants, which
-`load_unit` fills. A unit's code lives while one of its descriptors is
-marked, and a finished form's unit that no `MakeClosure` and no capture
-escaped is released at once (#943, `GC_DESIGN.md` §5.2, "Code liveness"):
-`MakeClosure` sets its unit's escaped bit with one store, and the closure
-keeps no copy of the code's id, which until 4e.3 it kept for a count of
-the code's live closures.
+(`docs/GC_DESIGN.md` §5.2, "Code descriptors"). The body is a `CodeBody`,
+the part of a `CodeObject` the load does not move to the descriptor: it
+holds no heap value and no link table, and is `Send + Sync` (C11, #946); the
+dispatch loop reads the running unit's link table through its cache of the
+running code, which takes the table's address from the descriptor where it
+switches code. A frame's header holds the descriptor as its `code` word, a
+closure as its `code`, and `MakeClosure` names its lambda's descriptor by an
+index into the maker's constants, which `load_unit` fills. A unit's code
+lives while one of its descriptors is marked, and a finished form's unit
+that no `MakeClosure` and no capture escaped is released at once (#943,
+`GC_DESIGN.md` §5.2, "Code liveness"): `MakeClosure` sets its unit's escaped
+bit with one store, and the closure keeps no copy of the code's id, which
+until 4e.3 it kept for a count of the code's live closures.
 
 Free variable analysis runs at compile time. Variables are resolved to
 `Move` (local), `LoadClosure { slot }`, or `LoadGlobal { link }` at bytecode

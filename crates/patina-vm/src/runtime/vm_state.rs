@@ -22,7 +22,7 @@ use super::control::{
 };
 use super::execution_state::{CurCode, ReturnFrame};
 use crate::error::{VmError, frame_refusal};
-use crate::types::code_object::{CodeObject, CodeRef, RegisterMapCensus};
+use crate::types::code_object::{CodeBody, CodeObject, CodeRef, RegisterMapCensus};
 use crate::types::continuation::{
     DynamicWindRecord, ExceptionHandler, VmContinuation, VmDelimitedContinuation, set_payload_base,
 };
@@ -420,14 +420,14 @@ pub struct LoadedUnit {
 struct CodeSlot {
     id: CodeObjectId,
     desc: TaggedValue,
-    body: *const CodeObject,
+    body: *const CodeBody,
     /// The id the code's unit runs from; a stub's own, which no unit has.
     unit: CodeObjectId,
 }
 
 /// A unit loaded and not yet let go (#943): its members, top first, how
 /// many of them are loaded still, its escaped bit, which every member
-/// shares (`CodeObject::escaped`), and the depth of the stack its top frame
+/// shares (`CodeBody::escaped`), and the depth of the stack its top frame
 /// was pushed on, once it has been.
 struct CodeUnit {
     members: Vec<CodeObjectId>,
@@ -957,8 +957,8 @@ impl VmState {
 
     /// Put `code`, given its id, in its slot of the store as a member of the
     /// unit that runs from `unit`, and make its descriptor (#942), which
-    /// takes its constants, holds its unit's link table (#943), and owns an
-    /// entry of the heap's code store holding the body, the body's one
+    /// takes its constants and its unit's link table (#943, #946), and owns
+    /// an entry of the heap's code store holding the body, the body's one
     /// owner. Answers the descriptor, which nothing roots until its caller
     /// puts it where something does.
     ///
@@ -967,17 +967,23 @@ impl VmState {
     /// before the store took it: a move of the box would retag it and leave
     /// an address taken earlier invalid (`heap/code_store.rs`'s module
     /// docs).
-    fn store_loaded(&mut self, mut code: CodeObject, unit: CodeObjectId) -> TaggedValue {
+    fn store_loaded(&mut self, code: CodeObject, unit: CodeObjectId) -> TaggedValue {
+        // The body alone goes into the store (#946): the constants and the
+        // link table are the descriptor's.
+        let CodeObject {
+            body: code,
+            constants,
+            links,
+        } = code;
         let id = code.id;
-        let constants = std::mem::take(&mut code.constants).into_boxed_slice();
-        let links = Rc::clone(&code.links);
         let (desc, body) = {
             let mut heap = self.heap.borrow_mut();
-            let desc = heap.alloc_vm_code(Box::new(code), constants, id.0, links);
+            let desc =
+                heap.alloc_vm_code(Box::new(code), constants.into_boxed_slice(), id.0, links);
             let parts = heap
                 .vm_code_parts(desc)
                 .expect("a descriptor just made owns its entry");
-            (desc, parts.body.cast::<CodeObject>())
+            (desc, parts.body.cast::<CodeBody>())
         };
         self.code_slots[id.index()] = Some(CodeSlot {
             id,
@@ -1080,13 +1086,13 @@ impl VmState {
                 code.id
             );
             let mut constants = std::mem::take(&mut code.constants);
-            for instr in &mut code.instructions {
+            for instr in &mut code.body.instructions {
                 debug_assert!(
                     instr
                         .link()
                         .is_none_or(|k| (k as usize) < links.names().len()),
                     "{:?} names link {:?}, past its unit's table of {}",
-                    code.id,
+                    code.body.id,
                     instr.link(),
                     links.names().len()
                 );
@@ -1099,7 +1105,7 @@ impl VmState {
                     debug_assert!(
                         child.is_some(),
                         "{:?} makes a closure of {label:?}, which was not compiled with it",
-                        code.id
+                        code.body.id
                     );
                     let child = child.unwrap_or(TaggedValue::FALSE);
                     // The child's descriptor as one of the maker's
@@ -1335,7 +1341,7 @@ impl VmState {
         }
         for (unit, body) in &dead.bodies {
             let id = CodeObjectId(*unit);
-            let body = body.downcast_ref::<CodeObject>();
+            let body = body.downcast_ref::<CodeBody>();
             debug_assert!(body.is_some(), "a code store body that is not the VM's");
             let held = (self.code_slots.get(id.index()).copied().flatten()).filter(|slot| {
                 slot.id == id && body.is_some_and(|body| std::ptr::eq(slot.body, body))
@@ -1370,6 +1376,18 @@ impl VmState {
     pub(super) fn code_object(&self, id: CodeObjectId) -> Result<CodeRef, VmError> {
         let desc = self.code_desc(id)?;
         self.code_ref(desc)
+    }
+
+    /// The link table of the loaded code `id`, which its descriptor holds
+    /// and its body does not (#946).
+    #[cfg(test)]
+    pub(super) fn code_links(&self, id: CodeObjectId) -> Rc<LinkTable> {
+        let desc = self.code_desc(id).expect("loaded");
+        let heap = self.heap.borrow();
+        Rc::clone(
+            heap.vm_code_links(desc)
+                .expect("a loaded descriptor holds its table"),
+        )
     }
 
     // ── Register helpers ───────────────────────────────────────────────────
@@ -2084,7 +2102,7 @@ fn post_order(
 /// fewer than 2²⁹ instructions, the pc one past its last among them.
 /// Checked where code is loaded, once, and not where a pc is written. No
 /// compiler output comes near it: that many instructions are 20 GiB.
-fn assert_fits_a_frames_pc(code: &CodeObject) {
+fn assert_fits_a_frames_pc(code: &CodeBody) {
     assert!(
         code.instructions.len() < crate::types::frame_stack::MAX_INSTRUCTIONS,
         "a code object of {} instructions: a frame's pc is below {}",
@@ -2798,7 +2816,7 @@ fn dispatch_one_instruction(
     // `vm_eval_expr`). An instruction that pops the frame, a tail call's,
     // runs on with the store's slot, the descriptor's entry and the
     // `running` root still holding the body (`CodeRef`'s comment).
-    let code: &CodeObject = unsafe { &*cur.body };
+    let code: &CodeBody = unsafe { &*cur.body };
 
     let instr = code.instructions.get(pc).ok_or_else(|| VmError::Runtime {
         message: format!("PC {} out of bounds in #{}", pc, code.id),
@@ -2812,9 +2830,9 @@ fn dispatch_one_instruction(
             state.execution.registers(),
             &f,
             code,
+            cur.links(),
             pc,
             instr,
-            &state.heap,
             depth,
         );
     }
@@ -2873,11 +2891,11 @@ fn dispatch_one_instruction(
             // borrow of `state`.
             let val = {
                 let heap = state.heap.borrow();
-                code.links.get(&heap, link)
+                cur.links().get(&heap, link)
             };
             let val = match val {
                 Some(val) => val,
-                None => load_global_cold(state, &code.links, link)?,
+                None => load_global_cold(state, cur.links(), link)?,
             };
             state.execution.set_top(base, dst, val);
         }
@@ -2888,14 +2906,14 @@ fn dispatch_one_instruction(
             // the mark, then the store.
             let target = {
                 let heap = state.heap.borrow();
-                code.links.assignee(&heap, link)
+                cur.links().assignee(&heap, link)
             };
             match target {
                 Some((cell, old)) => {
                     mark_if_shadowing_primitive_value(state, old, val);
                     LinkTable::assign(&mut state.heap.borrow_mut(), cell, val);
                 }
-                None => store_global_cold(state, &code.links, link, val)?,
+                None => store_global_cold(state, cur.links(), link, val)?,
             }
         }
 
@@ -2907,8 +2925,9 @@ fn dispatch_one_instruction(
             // unit's table links, keeping its word, and reports the definition
             // to `PATINA_SCOPE_TRACE` (#836). `ns` borrows the running code,
             // not `state`.
-            let ns = (code.links.namespace()).expect("a unit's table is linked at load");
-            define_global(state, ns, Rc::clone(code.links.name(link)), val);
+            let links = cur.links();
+            let ns = (links.namespace()).expect("a unit's table is linked at load");
+            define_global(state, ns, Rc::clone(links.name(link)), val);
         }
 
         // ── Closure Creation ────────────────────────────────────────────
@@ -2937,8 +2956,8 @@ fn dispatch_one_instruction(
             // namespace its unit's link table was linked in, which is the
             // maker's, since a unit's members share one table (`load_unit`).
             debug_assert!(
-                CodeRef::of(&state.heap.borrow(), child)
-                    .is_some_and(|c| Rc::ptr_eq(&c.links, &code.links)),
+                (state.heap.borrow().vm_code_parts(child))
+                    .is_some_and(|parts| std::ptr::eq(parts.links, cur.links)),
                 "{:?} makes a closure of code that does not share its link table (#836)",
                 code.id
             );
@@ -4150,16 +4169,18 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
     use crate::types::code_object::Arity;
     let stale = TaggedValue::fixnum(99);
     let code = |name: &str, num_regs, arity, instructions, constants| CodeObject {
-        id: CodeObjectId::label(),
-        name: Some(Rc::from(name)),
+        body: CodeBody {
+            id: CodeObjectId::label(),
+            name: Some(std::sync::Arc::from(name)),
+            escaped: Default::default(),
+            instructions,
+            num_regs,
+            arity,
+            source_map: Vec::new(),
+            register_roots: None,
+        },
         links: patina_core::LinkTable::empty(),
-        escaped: Default::default(),
-        instructions,
         constants,
-        num_regs,
-        arity,
-        source_map: Vec::new(),
-        register_roots: None,
     };
     let mut state = VmState::on_a_fresh_heap();
     match after {
@@ -4344,16 +4365,18 @@ mod tests {
             Instruction::Return { val: 0 },
         ];
         CodeObject {
-            id: CodeObjectId::label(),
-            name: None,
+            body: CodeBody {
+                id: CodeObjectId::label(),
+                name: None,
+                instructions,
+                num_regs: 1,
+                arity: Arity::Fixed(0),
+                source_map: Vec::new(),
+                register_roots: None,
+                escaped: Default::default(),
+            },
             links: LinkTable::empty(),
-            instructions,
             constants: Vec::new(),
-            num_regs: 1,
-            arity: Arity::Fixed(0),
-            source_map: Vec::new(),
-            register_roots: None,
-            escaped: Default::default(),
         }
     }
 
@@ -4370,9 +4393,10 @@ mod tests {
             .load_unit(code(), Vec::new(), &namespace, literals)
             .id();
         let loaded = state.code_object(id).expect("loaded");
-        assert!(loaded.links.names().is_empty(), "no global operand");
+        let links = state.code_links(loaded.id);
+        assert!(links.names().is_empty(), "no global operand");
         assert!(
-            (loaded.links.namespace()).is_some_and(|linked| Rc::ptr_eq(linked, &namespace)),
+            (links.namespace()).is_some_and(|linked| Rc::ptr_eq(linked, &namespace)),
             "linked in the namespace it was loaded in"
         );
     }
@@ -4405,11 +4429,7 @@ mod tests {
 
         let (top, nested) = compiled_in_globals(&state);
         let unit = load_in_globals(&mut state, top, nested);
-        let linked_in = Rc::clone(
-            (state.code_object(unit.id()).expect("loaded").links)
-                .namespace()
-                .expect("linked"),
-        );
+        let linked_in = Rc::clone(state.code_links(unit.id()).namespace().expect("linked"));
         drop(unit.into_parts());
         assert!(Rc::ptr_eq(&linked_in, state.global_env()));
 
@@ -4750,8 +4770,8 @@ mod tests {
         let id = unit.id();
         let (desc, window) = unit.into_parts();
         drop(window);
-        // The table the body and the descriptor hold, and nothing else.
-        let table = Rc::downgrade(&state.code_object(id).expect("loaded").links);
+        // The table the descriptor holds, and nothing else (#946).
+        let table = Rc::downgrade(&state.code_links(id));
         assert_eq!(state.heap.borrow().vm_code_store_counts(), (1, 0));
 
         state.release_unit_if_unescaped(id);
@@ -4844,7 +4864,7 @@ mod tests {
         drop(unit);
         let nested = state.code_units[&top].members[1];
         let nested_desc = state.code_desc(nested).unwrap();
-        let table = Rc::downgrade(&state.code_object(top).unwrap().links);
+        let table = Rc::downgrade(&state.code_links(top));
         let closure = (state.heap.borrow_mut()).alloc_vm_closure(nested_desc, Vec::new());
         // What `MakeClosure` does beside the allocation.
         state.code_object(nested).unwrap().escaped.set();

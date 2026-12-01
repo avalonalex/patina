@@ -4,21 +4,23 @@
 //! types are accessible. Real VM execution tests are added in milestones A2+.
 
 use patina_core::LinkTable;
-use patina_vm::types::{Arity, CodeObject, CodeObjectId, FrameStack};
+use patina_vm::types::{Arity, CodeBody, CodeObject, CodeObjectId, FrameStack};
 
 #[test]
 fn code_object_constructs() {
     let code = CodeObject {
-        id: CodeObjectId(0),
-        name: None,
-        instructions: vec![],
+        body: CodeBody {
+            id: CodeObjectId(0),
+            name: None,
+            instructions: vec![],
+            num_regs: 4,
+            arity: Arity::Fixed(2),
+            source_map: vec![],
+            register_roots: None,
+            escaped: Default::default(),
+        },
         constants: vec![],
-        num_regs: 4,
-        arity: Arity::Fixed(2),
-        source_map: vec![],
-        register_roots: None,
         links: LinkTable::empty(),
-        escaped: Default::default(),
     };
     assert!(code.source_location(0).is_none());
     assert!(matches!(code.arity, Arity::Fixed(2)));

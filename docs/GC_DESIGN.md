@@ -1001,18 +1001,24 @@ the descriptor reports; and `entry`, the number of the entry it owns in the
 heap's code store (`heap/code_store.rs`, behind `HeapTable`, on the handle
 table) and the address of the body that entry holds, a `Box<dyn Any>` the VM
 made and the entry owns alone: the instructions and maps, which core cannot
-name. The entry keeps the box as the pointer `Box::into_raw` made of it, and
-the descriptor's address, the VM's slot's and its caches' all derive from
-that pointer, so that no move of a `Box`, which Stacked Borrows treats as
-unique, invalidates the addresses the dispatch loop reads through; the box
-is rebuilt only where the body leaves the entry. The dispatch loop caches the running descriptor's body and constants
-(`CurCode`), reads constants through that cache and never through a pointer
-into the arena (decision D3 on #782), and refreshes it where the top frame's
-code word is not the cached descriptor, a compare against `running`, a
-traced root, so that a freed and reused descriptor cannot match. A
-descriptor's object slot comes from a free list of the descriptors' own
-(`Heap::alloc_code_object`), which anticipates their place in the non-moving
-space (stage 5c).
+name. The body is a `CodeBody` (4e.6, #946): a `CodeObject`, what the
+compiler hands the VM, is split at the load into it, which goes into the
+store, and its constants and link table, which go into the descriptor. It
+holds no heap value and no link table, its name and its unit's register maps
+are `Arc`s and its unit's escaped bit an `Arc<AtomicBool>`, so it is
+`Send + Sync`, asserted where it is defined (C11, §9.8). The entry keeps the
+box as the pointer `Box::into_raw` made of it, and the descriptor's address,
+the VM's slot's and its caches' all derive from that pointer, so that no
+move of a `Box`, which Stacked Borrows treats as unique, invalidates the
+addresses the dispatch loop reads through; the box is rebuilt only where the
+body leaves the entry. The dispatch loop caches the running descriptor's
+body, constants and link table (`CurCode`), reads constants and globals
+through that cache and never through a pointer into the arena (decision D3
+on #782), and refreshes it where the top frame's code word is not the cached
+descriptor, a compare against `running`, a traced root, so that a freed and
+reused descriptor cannot match. A descriptor's object slot comes from a free
+list of the descriptors' own (`Heap::alloc_code_object`), which anticipates
+their place in the non-moving space (stage 5c).
 
 **Code liveness follows the marks (#943, `PRD/GC_PRD.md` §9.7).** A unit
 lives while any of its descriptors is marked: by a frame's code word, live
@@ -1033,7 +1039,11 @@ A body leaves its entry once, by whichever of two paths comes first:
   bodies and tables with no heap borrow held;
 - **the eager release of a finished form's unit that never escaped**
   (#338). Each unit has an escaped bit, which every member shares
-  (`CodeObject::escaped`): `MakeClosure` sets it with one store through the
+  (`CodeBody::escaped`, an `AtomicBool` stored and read relaxed since 4e.6,
+  #946: until it is set only the carrier running the form references the
+  unit, and the release reads it there after the form, so program order
+  suffices while one carrier runs the unit; stage 5 revisits it for
+  `threaded`): `MakeClosure` sets it with one store through the
   running code, and a capture's walk of its copy sets it for each copied
   frame's unit (`gc_roots::retire_snapshot`), where it reads the body of
   each run of frames in the same code. The walk writes the hole first and
@@ -2695,8 +2705,8 @@ on quiet arenas.
 
 **One edge outside the heap: a VM unit's namespace (#836).** A unit's link
 table holds the namespace it was linked in by `Rc` (`LinkTable.namespace`),
-and each of the unit's descriptors holds the table, which each member's
-body holds too (`CodeObject.links`). The code store never traces it: the
+and each of the unit's descriptors holds the table, which no body holds
+since 4e.6 (#946). The code store never traces it: the
 table, and the namespace with it, is traced only from a marked descriptor
 (§5.2, #943). So the cycle a procedure makes, its namespace's slot → the
 procedure → its descriptor → its unit's table → the namespace, has no root
@@ -3341,7 +3351,8 @@ second.
 
 **C11:** the types every carrier shares are `Send + Sync`, asserted in one
 test (`crates/patina-tests/tests/carrier_types.rs`): the `InterruptHandle`
-(#701) and the `PrimitiveRegistry` (#710).
+(#701), the `PrimitiveRegistry` (#710) and the VM's `CodeBody` (#946, §5.2's
+"Code descriptors").
 
 ### 9.9 The scope-set table (#788)
 

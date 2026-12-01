@@ -8,7 +8,7 @@
 
 use super::control::abort_step;
 use crate::error::VmError;
-use crate::types::code_object::{Arity, CodeObject, CodeRef};
+use crate::types::code_object::{Arity, CodeBody, CodeRef};
 use crate::types::continuation::{
     DynamicWindRecord, ExceptionHandler, Extent, PromptFrame, VmContinuation,
     VmDelimitedContinuation,
@@ -16,7 +16,7 @@ use crate::types::continuation::{
 use crate::types::frame_stack::{Buffer, Frames, LiveStack, NoRoom};
 use crate::types::{CallFrame, Depth, FrameStack};
 use patina_core::heap::{Heap, SharedHeap};
-use patina_core::{Carrier, CheckCell, GC_CHECK, SlotVisitor, TaggedValue, Trace};
+use patina_core::{Carrier, CheckCell, GC_CHECK, LinkTable, SlotVisitor, TaggedValue, Trace};
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -287,23 +287,39 @@ impl Trace for RunningCode {
 
 /// The dispatch loop's cache of the code it runs (#942): the descriptor,
 /// which [`RunningCode`] roots, its body and its constants' buffer, both
-/// outside the object arena, and their number. The loop compares the
-/// descriptor with the top frame's code word before each instruction and
-/// refreshes the cache where they differ ([`ExecutionState::refresh_code`]),
-/// and each instruction reads it by reference (#942's first and second
-/// tuning rules, `PRD/GC_PRD.md` §9.7). The pointers hold while the
-/// descriptor's unit is in use, which the top frame running it keeps it
-/// (`CodeRef`'s comment): an instruction reads them only while the top
-/// frame's word is the descriptor.
+/// outside the object arena, and their number; and its unit's link table,
+/// which the descriptor holds by `Rc` and the body does not (#946). The
+/// loop compares the descriptor with the top frame's code word before each
+/// instruction and refreshes the cache where they differ
+/// ([`ExecutionState::refresh_code`]), and each instruction reads it by
+/// reference (#942's first and second tuning rules, `PRD/GC_PRD.md` §9.7).
+/// The pointers hold while the descriptor's unit is in use, which the top
+/// frame running it keeps it (`CodeRef`'s comment): an instruction reads
+/// them only while the top frame's word is the descriptor.
 #[derive(Clone, Copy)]
 pub(super) struct CurCode {
     pub(super) desc: TaggedValue,
-    pub(super) body: *const CodeObject,
+    pub(super) body: *const CodeBody,
     pub(super) consts: *const TaggedValue,
     pub(super) nconst: u32,
+    pub(super) links: *const LinkTable,
 }
 
 impl CurCode {
+    /// The running code's link table (#946), which its descriptor holds:
+    /// what `LoadGlobal`, `StoreGlobal` and `Define` read and write their
+    /// globals through, with no read of the body.
+    #[inline(always)]
+    pub(super) fn links(&self) -> &LinkTable {
+        debug_assert!(!self.links.is_null());
+        // SAFETY: the table the running descriptor holds by `Rc`, which
+        // `RunningCode` roots, and which keeps it while it owns its entry:
+        // only a release takes it, and no release lets go of a unit a frame
+        // runs (`CodeRef`'s comment). Never null: every loaded descriptor
+        // holds a table, a stub's an empty one.
+        unsafe { &*self.links }
+    }
+
     /// The cache of the code the live descriptor `desc` names, read from
     /// `heap`. Panics if `desc` is not a descriptor whose body is held.
     #[inline(always)]
@@ -316,6 +332,7 @@ impl CurCode {
             body: crate::types::code_object::body_pointer(heap, desc, parts.body).as_ptr(),
             consts: parts.constants,
             nconst: u32::try_from(parts.len).expect("a constant index is a u16"),
+            links: parts.links,
         }
     }
 }
@@ -815,7 +832,7 @@ impl ExecutionState {
     /// its arguments' is [`FILL`]ed (#714, [`fill_reused`]); a plain
     /// release build writes none of them. The caller has written the
     /// arguments, which the fill leaves alone. `code` is the top frame's.
-    pub(super) fn restart_closure(&mut self, closure: TaggedValue, code: &CodeObject) {
+    pub(super) fn restart_closure(&mut self, closure: TaggedValue, code: &CodeBody) {
         if GC_CHECK {
             if self.top_awaits() {
                 wrote_an_awaiting_frame("restart_closure", 0);
@@ -897,6 +914,7 @@ impl ExecutionState {
             body: crate::types::code_object::body_pointer(heap, desc, parts.body).as_ptr(),
             consts: parts.constants,
             nconst: parts.len as u32,
+            links: parts.links,
         };
         self.running.0.set(desc);
     }

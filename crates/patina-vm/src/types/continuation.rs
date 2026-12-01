@@ -372,7 +372,9 @@ pub struct ExceptionHandler {
 //   2  handlers       an extent
 //   3  base           the copy's top frame's first register, a word index
 //   4  deliver_reg    the hole: a register number, or `#f` for none
-//   5…7               three fixnums of the kind's own (below)
+//   5…7               three words of the kind's own (below): fixnums,
+//                     but a full one's word 5, its exit status, is `#f`
+//                     unless it is an exit's target
 //   8…                a full one's re-entry boundary ids, as many as word 7
 //                     says; then the copy of the stack, frames and
 //                     registers (#908), every word a value or a fixnum
