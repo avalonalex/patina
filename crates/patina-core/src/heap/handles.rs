@@ -41,10 +41,10 @@
 use std::fmt;
 use std::rc::{Rc, Weak};
 
-use super::PortTable;
 use super::finalize::FinalRegistry;
 use super::gc::RootSet;
 use super::table::HeapTable;
+use super::{CodeStore, PortTable};
 use crate::Trace;
 use crate::environment::Environment;
 use crate::instance::CurrentPort;
@@ -130,6 +130,15 @@ pub struct HandleTable {
         reason = "weak (R1, #836): never traced, or every listed namespace's placeholders would be marked; it holds stores by `env_id`, never a namespace"
     )]
     placeholders: Rc<PlaceholderList>,
+    /// The bodies of the heap's VM code descriptors (#942), one store for
+    /// the heap's life: teardown's new handle table takes it over
+    /// ([`HandleTable::after_teardown`]). Here and not on `Heap`, for
+    /// `root_set`'s reason.
+    #[trace(
+        skip,
+        reason = "weak: descriptors own their entries, each by its owner word, which the sweep's pass compares by its mark bit and never traces: tracing it would keep every descriptor alive"
+    )]
+    code: Rc<CodeStore>,
 }
 
 #[derive(Trace)]
@@ -163,6 +172,7 @@ impl HandleTable {
             PortTable::new(),
             FinalRegistry::new(),
             PlaceholderList::new(),
+            CodeStore::new(),
         )
     }
 
@@ -175,6 +185,7 @@ impl HandleTable {
             Rc::clone(&self.ports),
             Rc::clone(&self.finals),
             Rc::clone(&self.placeholders),
+            Rc::clone(&self.code),
         )
     }
 
@@ -183,6 +194,7 @@ impl HandleTable {
         ports: Rc<PortTable>,
         finals: Rc<FinalRegistry>,
         placeholders: Rc<PlaceholderList>,
+        code: Rc<CodeStore>,
     ) -> Rc<Self> {
         Rc::new(HandleTable {
             heap_id,
@@ -198,7 +210,14 @@ impl HandleTable {
             ports,
             finals,
             placeholders,
+            code,
         })
+    }
+
+    /// The heap's VM code bodies (#942).
+    #[inline]
+    pub(crate) fn code(&self) -> &Rc<CodeStore> {
+        &self.code
     }
 
     /// The heap's ports (#785).
@@ -562,6 +581,8 @@ mod tests {
             finals: FinalRegistry::new(),
             // Weak, never traced (#836): it holds no value to keep.
             placeholders: PlaceholderList::new(),
+            // Weak, never traced (#942): it holds no value to keep.
+            code: CodeStore::new(),
         });
         collect_only(&mut heap, |_| {});
         s.assert_survived(&heap);

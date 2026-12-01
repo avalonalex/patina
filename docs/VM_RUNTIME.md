@@ -26,11 +26,9 @@ No value conversion is needed.
 ```rust
 pub struct FrameStack<B = Vec<Cell<TaggedValue>>> {
     words:    B,                       // headers and registers, bottom first
-    codes:    Vec<FrameCode>,          // the frames' code: an Rc<CodeObject> a run
-    runs:     usize,                   // how many of `codes` are the frames' runs
     base:     usize,                   // the top frame's first register, in words
     pc:       usize,                   // the top frame's next instruction
-    top_code: usize,                   // the address of the top frame's code
+    top_code: Cell<TaggedValue>,       // a copy of the top frame's code word
 }
 type LiveStack = FrameStack<Reserved>; // the machine's own: a reservation
 ```
@@ -45,54 +43,37 @@ below). A frame is a header of five words followed by its window, in
 ```text
 fp+0   ret      0 in an interpreter's frame
 fp+8   link     distance to the caller in bytes [3–34] | nregs [35–50] | flags [51–62]
-fp+16  code     the code object's address
+fp+16  code     the code's descriptor (HeapObjectData::VmCode, #942)
 fp+24  meta     pc [3–31] | return_reg [35–50]
 fp+32  closure  the VmClosure, or CallFrame::NO_CLOSURE
 fp+40  r0 … rₙ₋₁
 ```
 
-- **Every word is a value.** `ret`, `link` and `meta` are fixnums, and so is
-  `code` as a collector reads it, since an 8-aligned address has a fixnum's
-  tag. A copy of the buffer is traced word by word.
+- **Every word is a value.** `ret`, `link` and `meta` are fixnums, and
+  `code` is a reference to the code's descriptor (#942), which holds the
+  code's constants and its unit's link table, and traces both when marked
+  (#943). A copy of the
+  buffer is traced word by word; the live stack's walk reports each frame's
+  code word and closure and the registers its map keeps
+  (`gc_roots::trace_frames`), and then takes the stack's copy of the top
+  frame's code word, `top_code`, from the header again, so that a collector
+  that moves the descriptor leaves no stale copy.
 - **`link` is a distance.** A pop subtracts it, and a run of frames copied
   somewhere else is still walked. The bottom frame's distance is its own
   header's size, so a pop is one subtraction for every frame.
-- **The side vector keeps code loaded.** The `code` word is an address that
-  nothing counts. `codes` holds the `Rc` of the frames' code, copied with
-  the frames, in a newtype, `FrameCode`, whose trace reports the code's id,
-  which the collector resolves to the unit's link table
-  (`VmState::trace_code_ids`, #836); the constants are traced from the code
-  store. It holds the object once for each *run*, a stretch of consecutive
-  frames that run the same code, and the first frame of a run says so in
-  the last flag of its `link` word (bit 62). A frame pushed in the top
-  frame's code joins its run and touches the vector neither then nor when
-  it is popped; a pop takes the frame's flag from `runs`. So a recursion is
-  one run however deep, and a capture of it copies one reference. One
-  reference a frame, measured first, cost a count up at every capture and a
-  count down at every drop, 14% of `samedepth1000`'s instructions. A
-  closure names its code by `CodeObjectId`, a slot in
-  `VmState::code_store` and the generation of the code in it (VM_ISA.md
-  §2.3), and a call looks it up there and pushes with the code borrowed
-  (`VmState::loaded_code_and_execution`). 4e makes the word a reference to
-  a code descriptor, and the vector and the flag go.
-- **A run that ends is spent, not dropped.** When the first frame of a run
-  returns, the run's entry stays in `codes`, past the `runs` entries of the
-  frames there are. The next run started there takes it back if it is of
-  the same code, as the callee of a loop is at every call, and then no
-  reference is counted up or down; a run of other code takes the place and
-  a reference, and the spent entry's goes. A tail call between two
-  procedures, which is what a `let` in a loop compiles to, changes the top
-  run's code with the spent entry's above it. A spent entry still holds
-  its code, so the code store drops them before it asks whether a frame
-  holds a code object (`FrameStack::drop_spent`, from
-  `release_unit_if_unused` and `release_dead_code`): at a form's end and
-  after every collection, so a unit is let go exactly when it was, and
-  none is kept by a holder that reports nothing to the collection. No copy
-  has a spent entry. Measured 2026-11-24 against a vector pushed and popped
-  with every run, each counting its frames: that bookkeeping cost a call
-  and its return about 20 instructions within one procedure and 30
-  between two, and left a row of the benchmark set in fifteen over 1% in
-  instructions against `main`.
+- **The code word keeps the code loaded** (#943, `PRD/GC_PRD.md` §9.7). A
+  unit lives while one of its descriptors is marked, and a frame marks its
+  code's, live or in a captured copy: nothing counts a frame. The
+  collection's walk of the frames reads each frame's register maps from its
+  descriptor's body, in the heap being marked (`SlotVisitor::heap`), once
+  for each run of frames in one code. A closure names its code by
+  descriptor too (#942), and a call reads the body out of it (`CodeRef`),
+  with no heap read where the callee is the running code. Until 4e.3 a side
+  vector of the frames' code beside the buffer kept each frame's unit
+  loaded by its `Rc` count, once for each run of frames in the same code,
+  with a flag in the run's first `link` word and spent runs kept for the
+  next call (measured 2026-11-24: 20 to 30 instructions a call and its
+  return); a push and a pop now touch the buffer alone.
 - **The live stack is a reservation** (4d.7c, #908). The machine's own
   stack, `LiveStack`, keeps its words in a range of address space the size
   of its cap, rounded up to a page (`Reserved`, over `patina-core`'s
@@ -149,18 +130,18 @@ pub struct CallFrame<'a> {
     pub num_regs:      u16,             // register window size
     pub closure:       TaggedValue,     // the VmClosure, or CallFrame::NO_CLOSURE
     pub return_reg:    Reg,             // where to write result in caller
-    pub code:          &'a Rc<CodeObject>,
+    pub desc:          TaggedValue,     // the code word: the code's descriptor
 }
 ```
 
 **What a frame costs.** 40 bytes of header and 8 a register on the stack,
-which is what the stack's cap counts (§3.2), and 16 bytes of the side
-vector for each run of frames that share code.
+which is what the stack's cap counts (§3.2), and nothing beside it since
+4e.3 (#943).
 
 ### 2.2 `VmState`
 
 The complete runtime state, with no public fields. The lower-level Rust entry
-points are `VmState::new`, `load_unit`, `release_unit_if_unused` and `execute`;
+points are `VmState::new`, `load_unit`, `release_unit_if_unescaped` and `execute`;
 embedding applications normally use `VmBackend` through `Interpreter`.
 `global_env()` and `primitive_registry()` supply compiler inputs, and
 `set_tracer()` attaches the existing event/slice-based observer. The environment
@@ -193,17 +174,27 @@ and a callback has no destination (§4.4). A composable invoke pops its stub
 frame with its window, since it appends to that file. Keep both rules when
 adding drivers; see `GC_DESIGN.md` §5.2.
 
-Beside the five components `ExecutionState` holds the id of the code the
-innermost running dispatch loop runs (`RunningCode`, #836), traced as a
-frame's code is: written where the loop's `cur_code` changes (§3.3), and put
-back by `run_loop_until_outcome` when a nested loop ends, so that a
-collection at the poll a tail call makes before the next dispatch (at the
-callee's entry, or on the return of a tail-called primitive, parameter or
-control primitive), while only `cur_code` holds the code it left, still
-traces that code's unit's table.
+Beside the five components `ExecutionState` holds the descriptor of the
+code the innermost running dispatch loop runs (`RunningCode`, #836, #942),
+a slot, traced as a frame's code word is: written where the loop's cache
+changes (§3.3), and put back by `run_loop_until_outcome` when a nested loop
+ends, so that a collection at the poll a tail call makes before the next
+dispatch (at the callee's entry, or on the return of a tail-called
+primitive, parameter or control primitive), while only the cache reads the
+code it left, still marks that descriptor, its constants and its unit's
+table. Since it is rooted, no other descriptor takes its object slot, so
+the loop's compare of the top frame's code word with it cannot match a
+freed and reused descriptor (decision D3 on #782). A nested loop saves the
+outer loop's descriptor in a Rust local, no root, which is sound only
+because a nested loop collects nothing: it runs under a `GcDeferGuard`,
+whose drop panics in a check build if a collection ran inside it, and 4e's
+re-entry audit (4e.8, #948) must root the saved descriptor before nested
+loops may collect.
 
-The remaining state belongs to `VmState`: code-unit ownership/recycling,
-weak continuation stores, global bindings and their invalidation bits, library
+The remaining state belongs to `VmState`: the code store's slots and units,
+which follow the collector's marks, with the escaped bit and the
+code-release hook (#943, `GC_DESIGN.md` §5.2, "Code liveness"), global
+bindings and their invalidation bits, library
 services, GC policy, and transfer bookkeeping. Storage and invalidation fields
 are private; only the driver/control pair can see their shared transfer flags,
 stub ids, and scratch argument pool. The machine's `globals` are the
@@ -251,15 +242,15 @@ collections private to `ExecutionState`. Its public inherent methods fell from
 | `backend.rs` | filesystem, two library registries, tracer; swap globals for a library body; inspect code slots and compiler registry | paired library configuration, tracer attachment, `with_globals` (removed by #823), count/compiler accessors |
 | `runtime/vm_state.rs` | dispatch PC/register writes, returns, extent steps, top-level error reset, library/eval swaps | `ExecutionState` operations; scoped globals (until #823 removed the swap); private code, invalidation and continuation-store methods |
 | `runtime/control.rs` | closure/stub frame allocation and tail reuse; prompt/handler/wind stacks; capture, full arrival, abort prefixes, composable relocation | same control policy over `ExecutionState` operations; fixed heap/registry handles |
-| `runtime/gc_roots.rs` | read live roots; prune weak stores through `RefCell` | moved beneath `vm_state`; read-only execution slices, private weak-store pruning. One write since: the collection's walk of the frames clears each dead register through its `Cell` (#906, §3.2), as the retirement pass in this file did before it |
+| `runtime/gc_roots.rs` | read live roots; prune weak stores through `RefCell` | moved beneath `vm_state`; read-only execution slices, private weak-store pruning until 4e.5 deleted the stores (#945). One write since: the collection's walk of the frames clears each dead register through its `Cell` (#906, §3.2), as the retirement pass in this file did before it |
 | `tests/callprimitive.rs` | configure compiler fixture environments; inspect primitive registry | `global_env()` / `primitive_registry()`; assertions unchanged |
-| `tests/smoke.rs`, `tests/gc_weak_continuations.rs` | allocate/free raw register vectors; pin weak-table fixtures in registers and inspect store lengths | white-box fixtures moved beneath `vm_state`; matched frame/window setup, same weak-store assertions |
+| `tests/smoke.rs`, `tests/gc_weak_continuations.rs` | allocate/free raw register vectors; pin weak-table fixtures in registers and inspect store lengths | white-box fixtures moved beneath `vm_state`; matched frame/window setup, same weak-store assertions, which 4e.5 made the continuation objects' (`continuation_object_tests.rs`, #945) |
 | `tracer.rs` and other crates | tracing events/slices, `VmBackend` methods | no mutable state access before or after |
 
 ### 2.3 `PromptFrame`
 
 ```rust
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct PromptFrame {
     pub tag:                     TaggedValue,
     pub stack_depth:             Depth,  // the stack's top, a byte offset from its base
@@ -272,25 +263,50 @@ pub struct PromptFrame {
 
 ### 2.4 `DynamicWindRecord`
 
-Both backends alias `patina_core::WindRecord<H>`, which owns the common
-fields and constructor:
+The VM has a wind record of its own since GC stage 4e.4 (#944; D5 on #782),
+its handlers a heap vector; the tree-walker keeps core's
+`patina_core::WindRecord<H>`, whose handlers are an `Rc<[H]>`, until 4f:
 
 ```rust
-pub struct WindRecord<H> {
-    pub id:       u64,            // unique per `dynamic-wind` call
+#[derive(Clone, Copy)]
+pub struct DynamicWindRecord {
+    pub id:       u64,            // unique per `dynamic-wind` call (core's counter)
     pub before:   TaggedValue,
     pub after:    TaggedValue,
-    pub handlers: Rc<[H]>,
+    pub handlers: Extent<ExceptionHandler>,  // a heap vector, or `()` for none
 }
-pub type DynamicWindRecord = WindRecord<ExceptionHandler>;
 ```
 
 The VM's handler includes a frame depth; the tree-walker's does not. Handler
-installation, clamping, and relocation remain backend-specific. Cloning a
-record shares the saved handler slice. Identities may repeat in a composed
-stack, so traversal compares prefixes positionally. Both backends share the
-record's trace, derived (`patina_core::Trace`, #686): it reports both thunks
-and each handler, through the handler type's own derived trace.
+installation, clamping, and relocation remain backend-specific. Copying a
+record shares the saved handler vector, which nothing writes after
+`PushWind` makes it (`captured_handlers`: the live handler stack's words, or
+the empty extent, which allocates nothing, where none is installed; until
+4e.4 a fresh `Rc<[_]>`, or a thread-local's shared empty one,
+`EMPTY_HANDLERS`). The live handler stack keeps the extent it last made
+(`HandlerStack`), and every record and full capture made before the stack
+changes shares it, as do an abort's landing and a delimited capture whose
+slice is the whole stack: a `dynamic-wind` in a loop under one handler stack
+makes one vector, not one a call, while nothing in the loop pushes or pops a
+handler. Every write to the stack goes through `HandlerStack::edit`, which
+drops the kept extent, so a `raise-continuable` (which pops the handler it
+runs and pushes it back) or a `guard` inside the loop makes the next record
+a fresh vector; a full arrival keeps the extent it read. Identities may repeat in a composed stack, so traversal
+compares prefixes positionally (`next_wind_step_by_id`, core's policy over
+the two stacks' ids). The record's trace is derived (`patina_core::Trace`,
+#686): both thunks and the handler vector, pinned.
+
+**An extent** (`types::continuation::Extent<T>`, #944) is a stack of
+prompts, wind records or handlers, outermost first, as the words of one
+heap vector: decision 18's "winds, handlers and prompts as separate
+immutable heap objects". A handler is two words (the procedure, its depth
+as a fixnum), a wind record four (its id, both thunks, its handler
+vector), a prompt six (its tag and handler, and its four counts as
+fixnums). The live stacks stay Rust `Vec`s; a capture writes each one it
+keeps into a vector (`Extent::capture`), charged as heap bytes there, and
+an arrival reads it back into the live stack's buffer (`read_into`), where
+`Vec` clones were. The empty extent is `()`, shared by every empty capture.
+No program reaches the vectors, so their immutability is the machine's rule.
 
 ### 2.5 `ExceptionHandler`
 
@@ -325,29 +341,37 @@ stale handler goes. No test in the suites tells them apart.
 ### 2.6 Continuation Objects
 
 ```rust
+// The head of a continuation's payload, read out of its words (#945); the
+// copy of the stack follows the head in the object, and is read in place.
 pub struct VmContinuation {
-    pub stack:              FrameStack,   // a copy of the whole register stack
-    pub dynamic_winds:      Vec<DynamicWindRecord>,
-    pub prompt_stack:       Vec<PromptFrame>,
-    pub exception_handlers: Vec<ExceptionHandler>,
+    pub dynamic_winds:      Extent<DynamicWindRecord>,  // heap vectors (#944)
+    pub prompt_stack:       Extent<PromptFrame>,
+    pub exception_handlers: Extent<ExceptionHandler>,
     pub deliver_reg:        Reg,    // where to write value on invocation
-}
+    pub exit_status:        Option<i32>,
+    pub abort_landing:      bool,
+    pub stack_reserve_open: bool,
+}   // + its re-entry boundary ids, between the head and the copy
 
 pub struct VmDelimitedContinuation {
-    pub stack:              FrameStack,   // the frames from the prompt's depth up
-    pub dynamic_winds:      Vec<DynamicWindRecord>,
+    pub dynamic_winds:      Extent<DynamicWindRecord>,
     pub deliver_reg:        Option<Reg>,  // the hole, in the top frame;
                                           // None = nothing captured (identity)
     pub depth_at_capture:   Depth,        // the depth the slice started at;
                                           // the two below are relative to it
-    pub prompt_stack:       Vec<PromptFrame>,
-    pub exception_handlers: Vec<ExceptionHandler>,
+    pub wind_depth_at_capture: usize,
+    pub handler_depth_at_capture: usize,
+    pub prompt_stack:       Extent<PromptFrame>,
+    pub exception_handlers: Extent<ExceptionHandler>,  // only those inside
+                                                       // the prompt (D7)
 }
 ```
 
 **A capture copies words** (#908). A full capture copies the register stack
-out of its reservation: its words, as one run of stores, into a vector of
-their size, and the side vector's runs of code. An arrival copies them back
+out of its reservation: its words, as one run of stores, into the payload of
+its heap object, after its head (#945; into a vector of their own, beside the
+snapshot, until then); the capture's walk of the copy sets the escaped bit of
+each copied frame's unit (#943). An arrival copies them back
 into the reservation, at its base. The pages the stack had written above
 the arrival go back at the second collection after it, as they do after a
 return (#909). While an arrival replaced vectors, and then one buffer, an escape
@@ -363,14 +387,29 @@ records a distance and not a position. Until 4d.7b each frame's
 delimited continuation carries still have their depths moved
 (`Depth::relocate`).
 
-**Storage:** Continuations are stored in **side tables** on VmState
-(`continuation_store`, `delimited_continuation_store`), not directly on the heap.
-Opaque handles (`VmContinuationRef { id, bytes }`,
-`VmDelimitedContinuationRef { id, bytes }`) are stored as `HeapObjectData`
-variants. This avoids circular dependencies between `patina-core` and
-`patina-vm`. `bytes` is the snapshot's size, measured at capture
-(`VmContinuation::payload_bytes`) and charged to the handle, so a deep capture
-costs the collection trigger what it copied (#606).
+**Storage:** A continuation is one heap object (GC stage 4e.5, #945):
+`HeapObjectData::VmContinuation` or `VmDelimitedContinuation`, whose payload is
+a boxed slice of words, written at the capture and never again
+(`types::continuation`'s layout). Its first eight words are its head: its
+three extents, each a heap vector of its records' words or `()` (#944), the
+copy's base, the hole (`deliver_reg`), and three fixnums of its kind's own —
+a full one's exit status, flags (`abort_landing`, `stack_reserve_open`) and
+count of re-entry boundaries, whose ids follow; a delimited one's three
+capture depths. The rest is the copy of the register stack: all of it for a
+full capture, the words above the prompt's depth for a delimited one, copied
+straight into the payload (`FrameStack::copy_above_into`), the top frame's pc
+spilled into its header, which the copy keeps in place of a field. The
+capture's walk retires the copy's dead registers and its hole in the payload
+before the object is made (`gc_roots::retire_snapshot`). The object is charged
+its slot and 8 bytes a word as heap bytes, so a deep capture costs the
+collection trigger what it copied (#606, D6 on #782), and the marker counts the
+words into L while it lives. An arrival copies the words back into the
+reservation (`copy_from_words`), a re-entry appends them (`append_words`); a
+reader holds the head as a `Copy` value within an instruction
+(`VmState::full_continuation`, `delimited_continuation`). Until 4e.5 the
+snapshots lived in weak side tables on VmState (`continuation_store`,
+`delimited_continuation_store`), behind opaque handles
+(`VmContinuationRef { id, bytes }`) charged the snapshot's size.
 
 ---
 
@@ -541,26 +580,56 @@ row.
 ### 3.3 Instruction Dispatch
 
 ```rust
+struct CurCode {
+    desc:   TaggedValue,          // the running descriptor, which `running` roots
+    body:   *const CodeObject,    // its body, in the heap's code store
+    consts: *const TaggedValue,   // its constants, the descriptor's own buffer
+    nconst: u32,
+}
+
 fn dispatch_one_instruction(
     state: &mut VmState,
-    cur_code: &mut Rc<CodeObject>,
-    exit_depth: usize,
+    cur_code: &CurCode,
+    exit_depth: Depth,
 ) -> Result<Option<TaggedValue>, VmError>
 ```
 
 Returns `Ok(Some(val))` to exit the loop, `Ok(None)` to continue.
 
-`cur_code` is the loop's cached copy of the top frame's code object; the
-dispatch prologue refreshes it only when the frame's code changed, by
-comparing its address with the stack's `top_code`, so no `Rc` clone is paid
-per instruction. The prologue also reads `pc` (folding in its advance) and
-the top frame's `base`. All three are fields of the register stack (§2.1),
-so the prologue is three loads, a store and a compare, with no frame to
-find; until #908 it computed the last frame's address in a vector of frames
-at every instruction. Each change of `cur_code` is mirrored in `ExecutionState`'s
-running code (§2.2): the refresh writes the new code's id, and so does
-`current_code`, which the loop's start and its escape landing take
-`cur_code` from. A self-call or self-return keeps the same code and writes
+`cur_code` is the loop's cache of the top frame's code (#942): its
+descriptor, its body and its constants' buffer, both outside the object
+arena. Three rules for this path come from 4e.2's spike (`PRD/GC_PRD.md`
+§9.7):
+
+- **The cache is read by reference.** Each instruction's function takes
+  `&CurCode`; a copy of its 32 bytes into every instruction cost
+  instructions.
+- **The dispatch loop compares, not the instruction.** Before each
+  instruction the loop compares the cached descriptor with the top frame's
+  code word, the stack's `top_code`, and refreshes the cache out of line
+  where they differ (`ExecutionState::refresh_code`). Made inside the
+  instruction's function, the compare's layout put the refresh on the
+  fall-through path, one more taken branch per bytecode, which doubled the
+  front end's idle slots.
+- **A self call reuses the cached body.** A call or tail call whose
+  closure's code word is the cached descriptor reads no descriptor
+  (`CodeRef::of_closure_word`), and a self tail call is recognised from the
+  word before anything else is built.
+
+The refresh reads the descriptor unchecked, and the cache's pointers are
+read without a heap borrow: each such read keeps a `debug_assert` and a
+`SAFETY` comment naming its invariant (the top frame's word is a live
+descriptor whose unit the frame keeps in use). `LoadConst` and
+`MakeClosure` read the cached buffer, bounds-checked against the cached
+length, never through a pointer into the arena (decision D3 on #782).
+
+The prologue reads `pc` (folding in its advance) and the top frame's
+`base`, fields of the register stack (§2.1), with no frame to find; until
+#908 it computed the last frame's address in a vector of frames at every
+instruction. Each change of the cache is mirrored in `ExecutionState`'s
+running code (§2.2): the refresh writes the new descriptor, and so does
+`current_code`, which the loop's start and its escape landing take the
+cache from. A self-call or self-return keeps the same code and writes
 nothing.
 
 ### 3.4 Register Access
@@ -651,8 +720,8 @@ The dispatcher resolves a compiled closure's code id before reaching this
 helper. It checks arity, pushes the frame, its header and its window in one
 write at the stack's top (`FrameStack::push`), copies arguments and builds
 any rest list. The push first writes the caller's pc into the caller's
-header (§2.1). The code is borrowed from the store: the stack counts a
-reference only for a run of code whose place holds other code. It is not a general procedure entry
+header (§2.1). The frame's code word is the callee's descriptor, which keeps
+the code loaded (#943). It is not a general procedure entry
 point. The old closure-only `call_closure` wrapper and unused `CallWithPrompt`
 instruction were removed with #190; prompt bodies and exception-handler
 thunks both use `call_any`.
@@ -664,9 +733,8 @@ For `TailCall` to a closure, the current frame is reused:
 - Give the frame the callee's code (`tail_replace`), or, for the frame's own
   code, its closure (`restart_closure`): pc 0, the window grown if the code
   needs more registers, and, in a check build, every register past the
-  arguments' filled (§3.4). The header's `link`, `code` and `closure` words
-  are written under one range check, and the frame starts a run of its own
-  from there (§2.1)
+  arguments' filled (§3.4). The header's `code` and `closure` words, and
+  `link` where the window grows, are written under one range check
 - Write args to param slots
 - Poll at the callee's entry
 
@@ -675,9 +743,8 @@ For `TailCall` to a closure, the current frame is reused:
 On `Return { val }`:
 1. Read result value
 2. Pop the current frame, header and window together: the stack is cut at
-   the frame's header, and the caller's pc and its code's address are taken
-   up from its header; the side vector is not read, and the frame's run, if
-   it started one, is spent (§2.1)
+   the frame's header, and the caller's pc and its code word are taken up
+   from its header (§2.1)
 3. If at exit depth, return result
 4. Write result to caller's `return_reg`, through `return_into` (§3.4), where
    stage 7 lowers the stack watermark when the caller is below it. A frame
@@ -1191,13 +1258,22 @@ by reading, before anyone writes a program that trips over it.
 
 Its executable counterpart is
 `crates/patina-tests/tests/control_flow_matrix.rs`, which enumerates the
-*transfers* rather than the state: 64 shapes over how a `dynamic-wind` is
+*transfers* rather than the state: 68 shapes over how a `dynamic-wind` is
 written, whether it is in tail position, and how control leaves or re-enters
 it. Capture sites include ordinary body/before/after execution, thunks run
 during full-jump and abort travel, and composable capture/resume from each
-site; the matrix header maps all 16 transfer variants to those contexts. Each
-row records **which** external implementations back its answer, from four
-supporting oracles down to one. Unsupported programs and an observed Chibi
+site; the matrix header maps all 17 transfer variants to those contexts. The
+17th, `resume+outer-handler` (#944), is the delimited extent's: a
+composable continuation resumed under another handler does not reinstate a
+handler installed outside its prompt for a raise in the resumed body (D7 on
+#782; a wind record captured inside the prompt still carries its own call's
+whole handler stack, which an escape out of the resumed region runs the
+record's `after` under, left to #945), which no external
+implementation run where the rows were added could answer (the matrix
+header says which semantics its answer rests on). Each
+other row records **which** external implementations back its answer, from
+four supporting oracles down to one; the 17th's four rows name the
+documented semantics, and no oracle has been run on them. Unsupported programs and an observed Chibi
 disagreement are documented in the matrix header rather than counted as
 agreement. Where this table catches a
 component nobody carried, that one catches a shape nobody tried.
@@ -1264,8 +1340,9 @@ Notes on the cells that are not a plain yes:
   `map` and `for-each`) or, on the VM, run the callee as a frame of the
   machine (`force`, a control primitive with a stub since #476; a parameter's
   converter, the call of a resumable primitive in `resume_stub`'s frame since
-  #478; `eval`'s and `load`'s code, a closure over the compiled datum that
-  the same frame calls since #477). #420
+  #478; `eval`'s and `load`'s code, the compiled datum's unit, which the
+  same frame calls since #477, entering its descriptor with no closure
+  since #943, so that running a datum does not escape its unit). #420
   had already made `tail_call_value` run a primitive before popping the
   frame, as any tail callee runs, and routed a `call-with-values` consumer
   and `apply` as a value through it
@@ -1294,6 +1371,15 @@ Notes on the cells that are not a plain yes:
   collection (#639). Nothing reads it before the value arrives, and a
   continuation that re-enters the caller restores its registers from its
   own snapshot.
+- **A capture saves the extents as heap words; the live stacks stay `Vec`s**
+  (#944). The `save` cells write each extent the capture keeps into an
+  immutable heap vector (§2.4, `Extent`), and the `restore` and `append`
+  cells read it back, where each was a `Vec` clone until 4e.4. What each
+  cell saves or restores did not change, which the matrix and
+  `escape_from_primitive.rs` held across the change. A delimited capture
+  saves only the extent above its prompt: the prompts above it, the winds
+  and handlers above the lengths it recorded, never a handler installed
+  outside it (D7; the `resume+outer-handler` rows).
 - **Parameter objects are not a sixth component.** `parameterize` expands to
   `dynamic-wind` around a swap (`lib/scheme/base/parameters.scm`), so
   parameter state rides on `dynamic_winds` and needs no snapshot of its own.
@@ -1404,8 +1490,7 @@ it.
 | `vm.dynamic_winds[*].before/after` | Wind thunks |
 | `vm.exception_handlers[*].handler` | Exception handlers |
 | `vm.globals` | All global bindings |
-| `vm.continuation_store` | Full continuation snapshots |
-| `vm.delimited_continuation_store` | Delimited continuation snapshots |
+| Continuation objects (on heap, #945) | Full and delimited continuations' words: extents and the copy of the stack |
 | `CodeObject::constants` | Constant pools |
 
 Phase 2A uses `Rc` — cycles from `set-car!`/`set-cdr!` may leak.

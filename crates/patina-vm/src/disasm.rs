@@ -144,15 +144,17 @@ pub fn format_instruction(
         }
         Instruction::MakeClosure {
             dst,
-            code_id,
+            code,
             free_vars,
         } => {
-            nested.push(*code_id);
+            // A label before the load, which names nested code to list;
+            // a constant's index after it.
+            nested.extend(code.as_label());
             let fv: Vec<String> = free_vars.iter().map(|r| format!("r{}", r)).collect();
             format!(
-                "MakeClosure  r{} ← closure(#{}, [{}])",
+                "MakeClosure  r{} ← closure({}, [{}])",
                 dst,
-                code_id,
+                code,
                 fv.join(", ")
             )
         }

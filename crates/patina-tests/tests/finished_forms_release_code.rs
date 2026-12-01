@@ -3,10 +3,13 @@
 //!
 //! It used to keep the code and constants of every form it had run, about 600
 //! bytes each: 200,000 `(display 1)` forms held 142 MB where the tree-walker
-//! held 28. A frame or a captured continuation holds its code itself, while a
-//! closure names its code by id, so the VM counts the closures naming each code
-//! object and lets a form's code go when no frame, continuation or closure
-//! needs any of it.
+//! held 28. Since 4e.3 (#943) a unit's code lives while a frame, a captured
+//! continuation, a closure or another of its members names one of its
+//! descriptors, which the collector marks; and a form whose code never
+//! escaped — no closure made of it, no frame of it captured — lets it go as
+//! soon as it finishes, with no collection (`PRD/GC_PRD.md` §9.7). The three
+//! 2,000-form loops below hold that to the letter: they assert that no
+//! collection ran while they did (decision D11 on #782).
 //!
 //! The slots in the store that held that code are given to later code (#352),
 //! so the store grows with the code loaded at once rather than with the number
@@ -26,17 +29,41 @@
 
 mod common;
 
-use common::vm_interpreter;
+use common::{vm_interpreter, vm_interpreter_adaptive};
 use patina_interpreter::Interpreter;
 use patina_vm::VmBackend;
 
 /// A VM interpreter with `(scheme base)`, and `(patina debug)` for `(gc)`.
 fn interpreter() -> Interpreter<VmBackend> {
-    let interp = vm_interpreter();
+    with_base(vm_interpreter())
+}
+
+fn with_base(interp: Interpreter<VmBackend>) -> Interpreter<VmBackend> {
     interp
         .eval_program("(import (scheme base) (patina debug))")
         .unwrap();
     interp
+}
+
+/// Run one of the 2,000-form loops twice (decision D11 on #782): on an
+/// interpreter collecting in the environment's mode, which a stress or zeal
+/// lane makes collect between the forms, so that each form's code is let go
+/// with collections running too; and on one collecting on the adaptive
+/// threshold whatever the environment says, as a program run with no GC
+/// variable does, on which the loop runs with no collection at all, which
+/// it asserts, so that the code it lets go is let go by the forms' own
+/// release (`PRD/GC_PRD.md` §9.7). `round` runs the loop on the interpreter
+/// it is given.
+fn with_and_without_collections(round: impl Fn(&Interpreter<VmBackend>)) {
+    round(&interpreter());
+    let interp = with_base(vm_interpreter_adaptive());
+    let ran = collections(&interp);
+    round(&interp);
+    assert_eq!(
+        collections(&interp),
+        ran,
+        "a collection ran in the 2,000 forms"
+    );
 }
 
 /// Evaluate `program` and return the fixnum it produces.
@@ -71,34 +98,41 @@ fn slots(interp: &Interpreter<VmBackend>) -> usize {
     interp.backend().code_store_slots()
 }
 
+/// The collections the interpreter has run.
+fn collections(interp: &Interpreter<VmBackend>) -> u64 {
+    interp.gc_stats().collections
+}
+
 #[test]
 fn a_form_that_leaves_nothing_behind_lets_its_code_go() {
-    let interp = interpreter();
-    let before = loaded(&interp);
-    for _ in 0..2_000 {
-        interp.eval_program("(+ 1 2)").unwrap();
-    }
-    let after = loaded(&interp);
-    assert!(
-        after <= before + 1,
-        "{before} code objects before 2,000 forms and {after} after"
-    );
+    with_and_without_collections(|interp| {
+        let before = loaded(interp);
+        for _ in 0..2_000 {
+            interp.eval_program("(+ 1 2)").unwrap();
+        }
+        let after = loaded(interp);
+        assert!(
+            after <= before + 1,
+            "{before} code objects before 2,000 forms and {after} after"
+        );
+    });
 }
 
 /// The slot a form's code let go of is given to the next form's, so the store
 /// grows with the code in use rather than with every form run (#352).
 #[test]
 fn forms_run_one_after_another_reuse_the_store_s_slots() {
-    let interp = interpreter();
-    let before = slots(&interp);
-    for _ in 0..2_000 {
-        interp.eval_program("(+ 1 2)").unwrap();
-    }
-    let after = slots(&interp);
-    assert!(
-        after <= before + 1,
-        "{before} store slots before 2,000 forms and {after} after"
-    );
+    with_and_without_collections(|interp| {
+        let before = slots(interp);
+        for _ in 0..2_000 {
+            interp.eval_program("(+ 1 2)").unwrap();
+        }
+        let after = slots(interp);
+        assert!(
+            after <= before + 1,
+            "{before} store slots before 2,000 forms and {after} after"
+        );
+    });
 }
 
 /// A library's body form lets its code go once it has run, as a program's
@@ -150,18 +184,19 @@ fn a_library_body_form_lets_its_code_go_when_it_has_run() {
 /// now, its unit linked in the environment (#836).
 #[test]
 fn a_host_environment_s_form_lets_its_code_go() {
-    let interp = interpreter();
-    let env = interp.new_environment();
-    interp.eval_str_in(&env, "(+ 1 2)").unwrap();
-    let before = loaded(&interp);
-    for _ in 0..2_000 {
+    with_and_without_collections(|interp| {
+        let env = interp.new_environment();
         interp.eval_str_in(&env, "(+ 1 2)").unwrap();
-    }
-    let after = loaded(&interp);
-    assert!(
-        after <= before + 1,
-        "{before} code objects before 2,000 forms in a host environment, and {after} after"
-    );
+        let before = loaded(interp);
+        for _ in 0..2_000 {
+            interp.eval_str_in(&env, "(+ 1 2)").unwrap();
+        }
+        let after = loaded(interp);
+        assert!(
+            after <= before + 1,
+            "{before} code objects before 2,000 forms in a host environment, and {after} after"
+        );
+    });
 }
 
 /// Code held until a collection gives its slots back then: rounds of forms
@@ -189,8 +224,8 @@ fn code_let_go_at_a_collection_gives_its_slots_to_later_forms() {
     );
 }
 
-/// A closure that has become garbage stops counting once the collector frees
-/// it, and its form's code goes then.
+/// A form that made a closure escaped, and its code waits for the collection
+/// that finds its descriptors dead, once the closure has become garbage.
 #[test]
 fn a_form_whose_closures_have_died_lets_its_code_go_at_a_collection() {
     let interp = interpreter();
@@ -304,8 +339,8 @@ fn a_closure_eval_returned_keeps_its_code() {
 /// binding record, whose cell holds the procedure, so a unit's link table
 /// traced from the code store would keep every replaced library's
 /// procedures, their units and their namespace for good, and the count
-/// would grow with the redefinitions: the VM traces a unit's table only
-/// through its code id, which only something that can run the code reports.
+/// would grow with the redefinitions: a unit's table is traced only from its
+/// descriptors (#943), which only something that can run the code marks.
 /// The last answers come from the last library's procedures, which its
 /// redefinitions' units, linked against the namespace each was compiled in,
 /// do not reach. Under zeal in CI's zeal lane, which runs this file.

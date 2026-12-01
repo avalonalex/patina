@@ -53,10 +53,27 @@ no conversion is the right baseline.
 ```rust
 // Stored on heap as HeapObjectData::VmClosure
 HeapObjectData::VmClosure {
-    code_id: u64,                    // CodeObjectId
+    code: TaggedValue,               // the code's descriptor (HeapObjectData::VmCode, #942)
     free_vars: Vec<TaggedValue>,     // captured values by index, O(1) access
 }
 ```
+
+The code is a heap object, its descriptor (#942): the constants and its
+unit's link table, which it holds and traces (#943), the VM's id of the
+code, and the entry it owns in the heap's code store, which holds the body
+(`docs/GC_DESIGN.md` §5.2, "Code descriptors"). The body is a `CodeBody`,
+the part of a `CodeObject` the load does not move to the descriptor: it
+holds no heap value and no link table, and is `Send + Sync` (C11, #946); the
+dispatch loop reads the running unit's link table through its cache of the
+running code, which takes the table's address from the descriptor where it
+switches code. A frame's header holds the descriptor as its `code` word, a
+closure as its `code`, and `MakeClosure` names its lambda's descriptor by an
+index into the maker's constants, which `load_unit` fills. A unit's code
+lives while one of its descriptors is marked, and a finished form's unit
+that no `MakeClosure` and no capture escaped is released at once (#943,
+`GC_DESIGN.md` §5.2, "Code liveness"): `MakeClosure` sets its unit's escaped
+bit with one store, and the closure keeps no copy of the code's id, which
+until 4e.3 it kept for a count of the code's live closures.
 
 Free variable analysis runs at compile time. Variables are resolved to
 `Move` (local), `LoadClosure { slot }`, or `LoadGlobal { link }` at bytecode
@@ -96,7 +113,7 @@ the binding site. Only the cell pointer is captured.
 ```text
 fp+0   ret      0 in an interpreter's frame
 fp+8   link     distance to the caller in bytes | nregs | flags
-fp+16  code     the code object's address
+fp+16  code     the code's descriptor, a value (#942)
 fp+24  meta     pc | return_reg
 fp+32  closure  the VmClosure, or CallFrame::NO_CLOSURE
 fp+40  r0 … rₙ₋₁
@@ -104,7 +121,9 @@ fp+40  r0 … rₙ₋₁
 
 The layout is `PRD/GC_PRD.md` §11.1's, which the interpreter, JIT code and
 captured continuations share (decision 8, ruled 2026-11-24). Every word is a
-value or a fixnum, so a copy can be traced word by word, and `link` is a
+value or a fixnum, so a copy can be traced word by word — the `code` word a
+reference to the code's descriptor since #942, which keeps its constants and
+its unit's link table traced — and `link` is a
 distance, so a run of frames can be copied to another place and still be
 walked. `types/frame_stack.rs` has the encoding and the operations;
 `docs/VM_RUNTIME.md` §2.1 has what the machine keeps beside the stack.
@@ -128,11 +147,47 @@ of a header, which nothing stores.
 
 ### Continuation Storage
 
-Continuations use **side tables** on VmState (`continuation_store`,
-`delimited_continuation_store`) with opaque `VmContinuationRef { id, bytes }`
-handles stored as `HeapObjectData` variants. This avoids circular dependencies
-between `patina-core` and `patina-vm`. `bytes` is the snapshot's size, charged
-to the handle for the collection trigger's byte account (#606).
+**A continuation is one heap object of words** (GC stage 4e.5, #945;
+decision 18's interim shape, Q1 (a) on #782, ruled 2026-11-28):
+`HeapObjectData::VmContinuation` or `VmDelimitedContinuation`, whose payload
+is a boxed slice of words written once, at the capture, and never again. The
+VM lays the words out (`types::continuation`): an eight-word head of its three
+extents and fixnums (base, hole, exit status, flags, depths), a full one's
+re-entry boundary ids, then a copy of the register stack, made straight from
+the live stack into the payload with its top frame's pc in its header
+(`FrameStack::copy_above_into`), its dead registers and its hole retired in
+place before the object is made. Core needs nothing of the layout: every word
+is a value or a fixnum, traced as a vector's, and the words are charged as
+heap bytes at the allocation, 8 a word, and counted in L by the marker while
+the object lives (D6). A reader takes the head as a `Copy` value
+(`VmContinuation::read`) within an instruction and reads the stack through the
+rooted handle (`VmState::arrive_full`, `finish_delimited_invoke`), so nothing
+holds a copy of a payload across a call. Multi-shot comes free from the
+immutability. Until 4e.5 continuations used **side tables** on VmState
+(`continuation_store`, `delimited_continuation_store`), weak, of
+`Rc<VmContinuation>` snapshots behind opaque `VmContinuationRef { id, bytes }`
+handles, whose `bytes` charged the snapshot to the trigger (#606); they kept
+`patina-core` free of the VM's types, which the words do too.
+
+**Captured extents are heap data** (GC stage 4e.4, #944; decision 18's
+interim shape, ruled 2026-11-28 on #782). A snapshot's wind, prompt and
+handler stacks are each one immutable heap vector of its records' words
+(`types::continuation::Extent`), or `()` when empty, and a wind record's
+handler stack is one too: the VM has a wind record of its own
+(`DynamicWindRecord`), and core's `WindRecord<H>` is the tree-walker's
+until 4f (D5). The live stacks stay Rust `Vec`s; a capture writes vectors,
+charged as heap bytes, and an arrival reads them back. A delimited capture
+keeps only the handlers and winds above its prompt (D7), which the
+control-flow matrix's `resume+outer-handler` rows pin for a raise in the
+resumed body; a wind record it keeps still carries the whole handler stack
+of its own `dynamic-wind` call, outer handlers included, which an escape out
+of a resumed region runs its `after` under (both backends; whether to trim
+it is the owner's question on #945, unchanged by 4e.5).
+The live handler stack keeps the extent it last made until a handler is
+pushed or popped (`HandlerStack`), and a wind record, a full capture, an
+abort's landing and a delimited capture whose slice is the whole stack take
+that one. The extents are words of the continuation's head since 4e.5 (#945),
+which made the continuation itself a heap object.
 
 ---
 
@@ -144,10 +199,12 @@ from closure ↔ environment references are reclaimed. `Rc` still owns
 individual heap payloads; the collector breaks cycles by tombstoning dead
 slots at sweep, which drops those `Rc`s.
 
-The VM roots `VmState` (`runtime/vm_state/gc_roots.rs`), including the one member no heap
-scan can reach: the continuation side tables (the heap holds only an opaque
-`VmContinuationRef { id, bytes }`). A frame's closure is a value, traced like the
-frame's registers; until #682 it was a bare object index, with a visitor method of its own.
+The VM roots `VmState` (`runtime/vm_state/gc_roots.rs`). Until 4e.5 (#945) that
+included the one member no heap scan could reach, the continuation side tables,
+traced weakly (the heap held only an opaque `VmContinuationRef { id, bytes }`); a
+continuation is a heap object of words now, which the marker traces as an edge.
+A frame's closure is a value, traced like the frame's registers; until #682 it
+was a bare object index, with a visitor method of its own.
 
 **On by default** since 2026-08-03 (#11; `PATINA_GC=0` opts out), at zero
 standing cost since that day's trigger redesign (#8: the decision is made in

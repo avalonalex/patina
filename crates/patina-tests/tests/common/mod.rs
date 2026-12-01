@@ -1481,9 +1481,9 @@ macro_rules! gc_shared_tests {
         // `LoadGlobal` reads through its entry, or a library's private
         // binding, relinked (#837). On the VM
         // the namespace and the records it reads are held by the code's
-        // unit, whose link table a marked closure, a frame or the running
-        // code reports by its code id, and nothing else: a closure holds no
-        // environment. A collection that kept the unit but not what its
+        // unit, whose link table its code descriptors trace (#943), which a
+        // marked closure, a frame or the running code holds, and nothing
+        // else: a closure holds no environment. A collection that kept the unit but not what its
         // table links, or not the namespace it holds, would free the record,
         // and the read is what a check build's stale-reference check refuses
         // (#621). On the tree-walker a procedure holds its environment.
@@ -1493,7 +1493,7 @@ macro_rules! gc_shared_tests {
         fn code_eval_compiled_runs_after_its_specifier_is_garbage() {
             // `k` is a closure of a unit linked in the specifier's
             // namespace, and the specifier is garbage once the `define`
-            // has returned: `k`'s code id is all that reports the unit.
+            // has returned: `k`'s descriptor is all that holds the unit.
             assert_gc_and_zeal_eval_to(
                 r#"
                 (import (scheme base) (scheme eval) (patina debug))
@@ -2172,8 +2172,10 @@ macro_rules! gc_shared_tests {
             }
         }
 
-        /// R-D's program (#838's audit; #866), which the backends answer
-        /// differently, so each backend's file pins its own answer: a
+        /// R-D's program (#838's audit; #866), which each backend's file
+        /// pins (both answer `(3 -1 -1)` since #942; the VM kept the cycle
+        /// for good, `(3 1 1)`, until its code store stopped rooting every
+        /// loaded unit's constants): a
         /// library whose body keeps code quoting one of its own procedures
         /// — `g`, compiled by `eval` from a datum holding `f` — is
         /// redefined as a plain library, and the program reads, in
@@ -2259,9 +2261,10 @@ macro_rules! gc_shared_tests {
             // The closure, compiled in the specifier's namespace, is held
             // only as the datum of an ephemeron whose key the program's
             // `key` holds. The collector marks it in the ephemeron pass,
-            // after the roots, so on the VM its code id reaches
-            // `trace_code_ids` only in a later round of the mark phase's
-            // fixpoint, which must take it there.
+            // after the roots, so on the VM its code descriptor, and the
+            // link table the descriptor holds (#943), are reached only from
+            // the ephemeron's datum, in the drain of the mark phase's
+            // fixpoint that traces it: the table must be traced there.
             assert_gc_and_zeal_eval_to(
                 r#"
                 (import (scheme base) (scheme eval) (srfi 124) (patina debug))

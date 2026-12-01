@@ -13,7 +13,7 @@
 //! - `Collector` — the swappable algorithm. `MarkSweepCollector` is the
 //!   v1 implementation shared by both backends. Implementations must be
 //!   non-moving: live slots may never be relocated. The whole mark phase —
-//!   root tracing, the weak-table fixpoint, weak-entry pruning — is
+//!   root tracing, marking, the ephemeron fixpoint — is
 //!   `run_mark_phase`; a collector composes around it
 //!   (`run_mark_phase` → `Heap::sweep`) and cannot mis-order its interior.
 //!
@@ -305,13 +305,14 @@ pub trait SlotVisitor {
     /// The literals of code held outside the heap.
     fn expr_literals(&mut self, expr: &CpsExpr);
 
-    /// A code id a structure runs: a VM frame's (`FrameCode`) or the
-    /// dispatch loop's (`RunningCode`). The marker queues it for
-    /// [`RootProvider::trace_code_ids`], which traces that code's unit's
-    /// link table (#836); another visitor ignores it. Required, as every
-    /// method but `slots` is: a visitor that forgot it would leave a running
-    /// unit's table untraced.
-    fn code(&mut self, id: u64);
+    /// The heap being marked, for a provider that must read an object to
+    /// know what to report: the VM's walk of its frames reads each frame's
+    /// code descriptor for its register maps (#943, as #942's spike did).
+    /// `None` from a visitor that marks nothing; a provider then reports
+    /// conservatively.
+    fn heap(&self) -> Option<&Heap> {
+        None
+    }
 }
 
 /// Implemented by anything that owns live values (`PRD/GC_PRD.md` §14). A
@@ -333,38 +334,6 @@ pub trait RootProvider {
     fn ready(&self) -> bool {
         true
     }
-
-    /// One round of the weak-table fixpoint (design §9.5), driven by
-    /// `run_mark_phase`: `ids` are continuation ids whose ref objects were
-    /// just proven live by marking — trace the payloads this provider keys
-    /// by them (ids it does not own are simply skipped). A payload may mark
-    /// further ref objects; the driver re-drains and broadcasts the next
-    /// batch until none remain. Ids are heap-unique (`Heap` mints them), so
-    /// every provider may receive every batch.
-    ///
-    /// The default is a no-op for providers with no weak tables.
-    fn trace_weak_ids(&self, _ids: &[u64], _visitor: &mut dyn SlotVisitor) {}
-
-    /// One round of the code-id fixpoint (#836), driven by `run_mark_phase`
-    /// in the same loop as [`Self::trace_weak_ids`]: `ids` are code ids
-    /// marking reached (a marked VM closure's, a frame's, the dispatch
-    /// loop's running code's). Trace what this provider keys by them: the
-    /// VM traces each one's unit's link table. Unlike continuation ids, code
-    /// ids are a provider's own (a `VmState` mints them by slot and
-    /// generation, from 0, so they overlap continuation ids as the normal
-    /// case), so a provider resolves only ids it loaded, generation checked,
-    /// and skips the rest; two `VmState`s on one heap could only over-trace
-    /// each other's, which is conservative.
-    ///
-    /// The default is a no-op for providers that run no code by id.
-    fn trace_code_ids(&self, _ids: &[u64], _visitor: &mut dyn SlotVisitor) {}
-
-    /// Called once per collection after marking reaches its weak fixpoint:
-    /// drop weak-table entries whose keys did not survive
-    /// (`GcVisitor::weak_continuation_id_is_live`). Runs before
-    /// `Heap::sweep`; pruning must not touch the heap — it may only drop
-    /// side-table payloads that live outside the arenas.
-    fn sweep_weak(&self, _visitor: &GcVisitor<'_>) {}
 }
 
 /// A pluggable collection algorithm. Implementations must be **non-moving**:
@@ -673,8 +642,8 @@ fn collected_inside_a_no_gc_scope(depth: u32) -> ! {
 
 /// RAII scope over a window that must not reach a GC poll: a stretch of code
 /// whose soundness a comment argues from where the safe points are, such as
-/// a value held only in a Rust local until the next write, or a weak-table
-/// entry and its handle not yet both reachable (#624, design §7). Every poll
+/// a value held only in a Rust local until the next write, as a capture's
+/// extents are until its object holds them (#624, design §7). Every poll
 /// site asserts that no scope is open
 /// ([`AssertNoGcCount::assert_none_open`]), a poll inside one of the VM's
 /// instructions as well as a loop's iteration (#864), so a poll added inside
@@ -1038,11 +1007,10 @@ impl GcController {
     /// allocates nothing (F4), and code release only gives back.
     ///
     /// The settle reaches the external bytes alone. What marking found
-    /// live in the arenas stands, and that includes whatever only the
-    /// constants of a unit this collection's code release lets go reach: a
-    /// loaded unit's constants are roots until it is released, so L counts
-    /// them until the next collection, and the threshold with it, until
-    /// stage 4e traces them by code id (`docs/GC_DESIGN.md` §6.2).
+    /// live in the arenas stands, and nothing the code release lets go of
+    /// is in it: a unit's constants are its descriptors', traced only while
+    /// one is marked (#943), and the release lets go of the units whose
+    /// descriptors the sweep found dead.
     ///
     /// **The record is completed** with the backend's time (#648), and its
     /// `live` and `external` say the settled figures, so `PATINA_GC_LOG` and
@@ -1408,30 +1376,10 @@ pub struct GcVisitor<'h> {
     /// Dedup set for `Rc`-shared structures owned by root providers
     /// (see [`GcVisitor::visit_once`]).
     seen_shared: FxHashSet<usize>,
-    /// Weak-key discovery for the VM's continuation side tables (design
-    /// §9.5): every id whose `VmContinuationRef` /
-    /// `VmDelimitedContinuationRef` heap object has been marked. One
-    /// namespace for those two kinds — `Heap` mints their ids from one
-    /// counter, from 0. The queue holds the subset [`run_mark_phase`] has
-    /// not yet broadcast to [`RootProvider::trace_weak_ids`].
-    live_weak_ids: FxHashSet<u64>,
-    new_weak_ids: Vec<u64>,
-    /// The third kind, kept apart (#836): every VM code id marking reached,
-    /// a marked closure's, a frame's (`FrameCode`) or the running code's
-    /// (`RunningCode`), through [`SlotVisitor::code`]. Code ids are a
-    /// `VmState`'s, `slot | generation << 32` from slot 0, not the heap's,
-    /// so the two ranges overlap as the normal case: the first capture and
-    /// the first unit loaded both have id 0. One shared set would let a
-    /// marked continuation ref stand in for an unreached unit, or the
-    /// reverse. The queue holds the subset [`run_mark_phase`] has not yet
-    /// broadcast to [`RootProvider::trace_code_ids`]. Both stay empty, and
-    /// allocate nothing, on a heap that runs no VM code.
-    live_code_ids: FxHashSet<u64>,
-    new_code_ids: Vec<u64>,
-    /// The id [`Self::note_code_id`] saw last: a deep recursion reports one
-    /// id per frame, and this spares each repeat the set's probe. Starts at
-    /// `Heap::RETIRED_VM_CLOSURE_CODE`, which is never queued.
-    last_code_id: u64,
+    /// The link table [`Self::visit_link_table`] traced last: a unit's
+    /// members share one, and a recursion's frames name one descriptor, so
+    /// this spares each repeat the set's probe (#943).
+    last_link_table: usize,
     /// Ephemerons reached during marking, awaiting the fixpoint in
     /// [`run_mark_phase`]. An entry leaves when its key turns out to be
     /// reachable; whatever is left at the end has a dead key and is broken.
@@ -1468,11 +1416,7 @@ impl<'h> GcVisitor<'h> {
             seen_conts: FxHashSet::default(),
             seen_exprs: FxHashSet::default(),
             seen_shared: FxHashSet::default(),
-            live_weak_ids: FxHashSet::default(),
-            new_weak_ids: Vec::new(),
-            live_code_ids: FxHashSet::default(),
-            new_code_ids: Vec::new(),
-            last_code_id: Heap::RETIRED_VM_CLOSURE_CODE,
+            last_link_table: 0,
             pending_ephemerons: Vec::new(),
         };
         // A host's handles are roots on the same terms, whichever backend
@@ -1640,44 +1584,29 @@ impl<'h> GcVisitor<'h> {
         crate::walk::ensure_sufficient_stack_if(expr.kind.is_nested(), || expr.trace(self));
     }
 
-    /// Did marking reach a `VmContinuationRef` / `VmDelimitedContinuationRef`
-    /// object with this id? For [`RootProvider::sweep_weak`] — an entry whose id
-    /// was never reached is dead.
-    pub fn weak_continuation_id_is_live(&self, id: u64) -> bool {
-        self.live_weak_ids.contains(&id)
-    }
-
-    /// Queue a VM code id marking reached (#836), once, for
-    /// [`RootProvider::trace_code_ids`]: a retired closure's names no code
-    /// and queues nothing, and a repeat of the last id (a deep recursion's
-    /// frames) is passed over before the set is probed.
+    /// Trace a VM unit's link table (#836), once a collection, from a
+    /// descriptor that holds it (#943): the unit's members share one table,
+    /// so the descriptors of a unit, marked one after another, trace it
+    /// once. Its entries mark the records the unit links, and with them the
+    /// placeholders and weak read-through records nothing else marks, and
+    /// it shows the collector the namespace the unit was linked in.
     #[inline]
-    fn note_code_id(&mut self, id: u64) {
-        if id == Heap::RETIRED_VM_CLOSURE_CODE || id == self.last_code_id {
+    fn visit_link_table(&mut self, links: &Rc<crate::link_table::LinkTable>) {
+        let identity = Rc::as_ptr(links) as usize;
+        if identity == self.last_link_table {
             return;
         }
-        self.note_new_code_id(id);
-    }
-
-    /// [`Self::note_code_id`] past its two tests: out of line, so that the
-    /// repeat a deep recursion's frames take, through
-    /// [`SlotVisitor::code`], returns before any register is saved for the
-    /// set's insert.
-    #[inline(never)]
-    fn note_new_code_id(&mut self, id: u64) {
-        self.last_code_id = id;
-        if self.live_code_ids.insert(id) {
-            self.new_code_ids.push(id);
+        self.last_link_table = identity;
+        if !self.visit_once(identity) {
+            return;
         }
-    }
-
-    /// Did marking reach this VM code id (#836)? For the sentinels, beside
-    /// [`Self::weak_continuation_id_is_live`]: a set apart from the
-    /// continuation ids', which the same number can also name. Nothing
-    /// outside the tests asks it: the VM resolves the ids it is handed.
-    #[cfg(test)]
-    pub(crate) fn code_id_is_live(&self, id: u64) -> bool {
-        self.live_code_ids.contains(&id)
+        // A positive control's switch passes over the table's entries, so
+        // that the placeholders it links go unmarked (#836,
+        // `test_switches::SkipLinkEntries`).
+        if crate::test_switches::skip_link_entries() {
+            return;
+        }
+        links.trace(self);
     }
 
     /// Finish marking: drain the worklists to a fixed point and return the
@@ -1735,9 +1664,9 @@ impl<'h> GcVisitor<'h> {
     /// read it back after a collection; deleting a field's trace fails its
     /// test.
     fn trace_object_children(&mut self, data: &'h HeapObjectData, tv: TaggedValue) {
-        // The byte account (`heap/account.rs`): a VM continuation's snapshot
-        // is its handle's payload, so it is counted live here with the
-        // handle, which is when the weak-id fixpoint traces it.
+        // The byte account (`heap/account.rs`): the payload outside the
+        // slot, counted live with the object, a VM continuation's words
+        // among it (#945, D6 on #782).
         self.marks.live_payload += data.payload_bytes();
         match data {
             // Leaves: no embedded heap references. Filing a variant here that
@@ -1781,22 +1710,15 @@ impl<'h> GcVisitor<'h> {
             // a pair only once it knows the key is reachable some other way.
             HeapObjectData::Ephemeron(_) => self.pending_ephemerons.push(tv),
 
-            // Weak keys: the payload lives in VmState's side tables and is
-            // traced only if the ref object itself is live — record the id
-            // for the trace_weak_ids fixpoint (design §9.5). The set-guard
-            // keeps the queue duplicate-free so each id is broadcast once.
-            HeapObjectData::VmContinuationRef {
-                id,
-                // A size, for the byte account, counted above.
-                bytes: _,
-            }
-            | HeapObjectData::VmDelimitedContinuationRef {
-                id,
-                // A size, as above.
-                bytes: _,
-            } => {
-                if self.live_weak_ids.insert(*id) {
-                    self.new_weak_ids.push(*id);
+            // A VM continuation's payload (#945): the VM's head, its
+            // extents' vectors and fixnums, and its copy of the register
+            // stack, frames' code words and closures and registers among
+            // fixnums. Every word, as a vector's: a fixnum and a retired
+            // register are no reference, and `visit` passes over them.
+            HeapObjectData::VmContinuation { words }
+            | HeapObjectData::VmDelimitedContinuation { words } => {
+                for &word in words.iter() {
+                    self.visit(word);
                 }
             }
 
@@ -1923,21 +1845,47 @@ impl<'h> GcVisitor<'h> {
                 self.visit(*value);
             }
             HeapObjectData::VmClosure {
-                // The VM's code id, queued for `RootProvider::trace_code_ids`,
-                // which traces its unit's link table (#836); a retired
-                // closure's names no code and queues nothing. The code's
-                // constants stay rooted by the VM's `code_store`, which keeps
-                // the code while a live closure can run it (#338), until 4e.
-                // The namespace the code reads is its unit's link table's,
-                // which the closure reaches only through this id: it holds
-                // no environment of its own (#836).
-                code_id,
+                // The code's descriptor (#942), whose trace reports its
+                // constants and its unit's link table (#836, #943). The
+                // namespace the code reads is its unit's link table's: the
+                // closure holds no environment of its own (#836).
+                code,
                 free_vars,
             } => {
                 for &free_var in free_vars {
                     self.visit(free_var);
                 }
-                self.note_code_id(*code_id);
+                self.visit(*code);
+            }
+            HeapObjectData::VmCode {
+                // The descriptor's entry in the heap's code store, which
+                // refers to this object weakly by its word (#942), and the
+                // body's address in it: a number and an address. The body,
+                // the VM's `CodeBody`, holds instructions and maps, none of
+                // them a value; the link table is this object's, traced
+                // below (#946).
+                entry,
+                constants,
+                // A number: what the sweep that frees this object reports
+                // with its body (#943).
+                unit,
+                // The unit's link table, which the unit's members share,
+                // traced once a collection (#943); none once released.
+                links,
+            } => {
+                // A released descriptor's unit never escaped, so nothing
+                // may reference it (#943, `PRD/GC_PRD.md` §9.7): a check
+                // build refuses it here, where whatever reached it is
+                // marking it.
+                if super::GC_CHECK && *unit == Heap::RELEASED_VM_CODE_UNIT {
+                    released_code_reached(tv, entry);
+                }
+                for &constant in constants.iter() {
+                    self.visit(constant);
+                }
+                if let Some(links) = links {
+                    self.visit_link_table(links);
+                }
             }
             HeapObjectData::Continuation {
                 k,
@@ -1976,27 +1924,52 @@ fn sweep_arena<T>(
     reference: impl Fn(HeapIndex) -> TaggedValue,
     write_tombstone: bool,
     tombstone: impl Fn() -> T,
-    mut record_freed: impl FnMut(&T),
+    mut record_freed: impl FnMut(HeapIndex, &mut T) -> bool,
 ) -> usize {
-    for &idx in free_list.iter() {
-        if !marks.set(idx as usize) && super::GC_CHECK {
-            free_slot_reached_by_marking(arena_name, idx);
-        }
-    }
+    mark_free_slots(arena_name, free_list, marks);
     let mut swept = 0;
     for (i, slot) in arena.iter_mut().enumerate() {
         if !marks.get(i) {
             checks.free(reference(i as HeapIndex));
-            // Before the tombstone, so a consumer can see what died.
-            record_freed(slot);
+            // Before the tombstone, so a consumer can see what died. A slot
+            // it answers `false` for is the consumer's to list: the object
+            // arena keeps the code descriptors' slots on a list of their own
+            // (`Heap::alloc_code_object`, #942).
+            let listed = record_freed(i as HeapIndex, slot);
             if write_tombstone {
                 *slot = tombstone();
             }
-            free_list.push(i as HeapIndex);
+            if listed {
+                free_list.push(i as HeapIndex);
+            }
             swept += 1;
         }
     }
     swept
+}
+
+/// Mark the slots of `free_list` before a sweep, which then passes over
+/// them, and in a check build refuse one that marking reached.
+fn mark_free_slots(arena_name: &'static str, free_list: &[HeapIndex], marks: &mut BitSet) {
+    for &idx in free_list {
+        if !marks.set(idx as usize) && super::GC_CHECK {
+            free_slot_reached_by_marking(arena_name, idx);
+        }
+    }
+}
+
+/// A check build's refusal of a released VM code descriptor that marking
+/// reached (#943, `PRD/GC_PRD.md` §9.7): the VM released its unit at its
+/// form's end because the unit never escaped, so nothing can reference it,
+/// and whatever marked it holds a descriptor with no body.
+#[cold]
+#[inline(never)]
+fn released_code_reached(desc: TaggedValue, entry: &super::CodeEntry) -> ! {
+    panic!(
+        "GC check: marking reached code descriptor {desc:?}, which the VM released at its \
+         form's end (entry {entry:?}): a reference to a unit that never escaped outlived its \
+         form (#943)"
+    )
 }
 
 /// The panic of `sweep_arena`'s pre-mark check, out of line so the loop
@@ -2073,6 +2046,17 @@ impl Heap {
             .placeholders()
             .take_dead(|record| marks.pairs.get(record.heap_index() as usize));
         drop(dead_placeholders);
+        // The dead VM code descriptors' entries in the code store (#942),
+        // taken out by their owners' marks while the bits are complete and
+        // before the object arena's sweep frees, or any allocation reuses,
+        // an owner's slot: a descriptor's body address holds while its
+        // entry does. Their bodies wait on the store's pending list, which
+        // the VM drains after the collection, so that no body drops in the
+        // sweep. A descriptor whose body the VM released already owns no
+        // entry, and this takes nothing for it.
+        self.handles
+            .code()
+            .take_dead(|object| marks.objects.get(object as usize));
         // What the account holds for the tree-walker closures, which a check
         // build compares with the live ones' and the dead ones' once the
         // object arena's sweep has measured those.
@@ -2092,14 +2076,24 @@ impl Heap {
         // below, once the object arena's sweep has made the dead ones
         // tombstones.
         let renumbering = self.documents.sweep(&marks.sources);
-        // Moved out so the object arena's recording closure can hold it while
-        // the arenas themselves are mutably borrowed.
-        let mut freed_closures = self.gc_freed_closure_code_ids.take();
+        // The link tables of the dead descriptors, which go on the code
+        // store's pending list with their bodies rather than drop in the
+        // sweep (#943).
+        let mut dead_links = Vec::new();
         // A check build's record of the dead port objects the object arena's
         // sweep frees, whose entries the pass above took out, but the
         // `FinalRegistry`'s, which the drain takes out (#785, #818).
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         let mut dead_ports = Vec::new();
+        // And of the dead code descriptors, whose entries the pass above
+        // took out (#942): each one's word and entry.
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        let mut dead_code = Vec::new();
+        // The descriptors' own free list (`Heap::alloc_code_object`): the
+        // object arena's sweep passes over its slots as over the main
+        // list's, and gives it the descriptors' slots it frees.
+        mark_free_slots("object", &self.free_code_objects, &mut marks.objects);
+        let free_code_objects = &mut self.free_code_objects;
         // The payloads of the slots freed, measured before their tombstones
         // drop them.
         let mut freed_payload = 0usize;
@@ -2113,7 +2107,7 @@ impl Heap {
                 TaggedValue::pair,
                 super::GC_CHECK,
                 || (TaggedValue::GC_POISON, TaggedValue::GC_POISON),
-                |_| {},
+                |_, _| true,
             ),
             vectors: sweep_arena(
                 "vector",
@@ -2124,7 +2118,10 @@ impl Heap {
                 TaggedValue::vector,
                 true,
                 Vec::new,
-                |elements| freed_payload += account::vector_payload(elements),
+                |_, elements| {
+                    freed_payload += account::vector_payload(elements);
+                    true
+                },
             ),
             strings: sweep_arena(
                 "string",
@@ -2135,7 +2132,10 @@ impl Heap {
                 TaggedValue::string,
                 true,
                 Vec::new,
-                |chars| freed_payload += account::string_payload(chars),
+                |_, chars| {
+                    freed_payload += account::string_payload(chars);
+                    true
+                },
             ),
             objects: sweep_arena(
                 "object",
@@ -2146,25 +2146,33 @@ impl Heap {
                 TaggedValue::object,
                 true,
                 || HeapObjectData::Free,
-                |old| {
+                |index, old| {
                     freed_payload += old.payload_bytes();
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
                     if let HeapObjectData::Procedure(procedure) = old {
                         measured_dead_closures += account::procedure_payload(procedure);
                     }
-                    if let (Some(ids), HeapObjectData::VmClosure { code_id, .. }) =
-                        (freed_closures.as_mut(), old)
-                    {
-                        ids.push(*code_id);
-                    }
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
                     if let HeapObjectData::Port(id) = old {
                         dead_ports.push(*id);
                     }
+                    // A descriptor's slot goes to the descriptors' own list,
+                    // its link table to the code store's pending list, and a
+                    // check build records its entry.
+                    if let HeapObjectData::VmCode { entry, links, .. } = old {
+                        #[cfg(any(debug_assertions, feature = "gc-check"))]
+                        dead_code.push((index, entry.index()));
+                        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+                        let _ = entry;
+                        dead_links.extend(links.take());
+                        free_code_objects.push(index);
+                        return false;
+                    }
+                    true
                 },
             ),
         };
-        self.gc_freed_closure_code_ids = freed_closures;
+        self.handles.code().defer(dead_links);
         // The document table compacted (#791): each live identifier takes
         // its entry's new id. A pass over the object arena, only in a sweep
         // that freed an entry below a live one, which a collection that
@@ -2185,6 +2193,7 @@ impl Heap {
             let finalized = self.handles.ports().check_swept(&dead_ports);
             self.assert_finals_queued(&finalized);
             self.handles.placeholders().check_swept(self);
+            self.handles.code().check_swept(&dead_code);
         }
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         assert_eq!(
@@ -2351,19 +2360,22 @@ impl Default for MarkSweepCollector {
     }
 }
 
-/// The complete mark phase: root tracing, one fixpoint over all three kinds
-/// of reference that marking resolves through a provider or a pair rather
-/// than an edge — continuation ids (design §9.5), VM code ids (#836) and
-/// ephemerons (SRFI 124) — breaking the ephemerons that fixpoint left
-/// unretained, and weak-entry pruning, in the one order that is sound.
+/// The complete mark phase: root tracing, the ephemeron fixpoint (SRFI
+/// 124), and breaking the ephemerons it left unretained, in the one order
+/// that is sound. A unit's link table is no such kind since #943: the code
+/// descriptors that hold it trace it as an edge, in `drain`
+/// (`visit_link_table`). Nor is a VM continuation since #945: its payload is
+/// the object's own, traced as an edge too.
 ///
 /// One function so a collector composes *around* it (triggering, sweep
-/// strategy) without being able to mis-order its interior. Skipping the
-/// fixpoint would sweep live continuation payloads and running units'
-/// link tables, skipping `sweep_weak` would reinstate the §9.5 monotonic
-/// leak, and the three kinds share one loop for the reason the comment on
-/// it gives. Crate-private, like every other way to run a collection
-/// (#624).
+/// strategy) without being able to mis-order its interior. Crate-private,
+/// like every other way to run a collection (#624).
+///
+/// Until 4e.5 the fixpoint had a second kind, the VM's continuation ids,
+/// whose payloads lived in weak side tables on `VmState`: a round
+/// broadcast each id marking had reached to the providers, which traced
+/// the payloads it keyed, and a prune after marking dropped the entries
+/// whose handle had died (`trace_weak_ids`, `sweep_weak`).
 pub(crate) fn run_mark_phase(heap: &Heap, roots: &[&dyn RootProvider]) -> (MarkBits, PhaseTimes) {
     let mut phases = PhaseTimes::default();
     let mut clock = Instant::now();
@@ -2380,65 +2392,20 @@ pub(crate) fn run_mark_phase(heap: &Heap, roots: &[&dyn RootProvider]) -> (MarkB
     visitor.drain();
     lap(&mut phases.mark);
 
-    // One fixpoint over all three kinds, because each can feed the others and
-    // none is quiescent until all are.
+    // Ephemerons (SRFI 124): a pair whose key is *already* marked is
+    // retained, and only then are its key and datum traced, which may mark
+    // another pair's key; so round after round, until one retains nothing.
     //
-    // - Weak ids (design §9.5): a marked `VmContinuationRef` means its payload
-    //   in `VmState`'s side tables is live; broadcasting the batch traces it.
-    // - Code ids (#836): a marked VM closure, a frame or the running code
-    //   names a unit whose link table is live; broadcasting the batch traces
-    //   each table, its entries and the namespace it was linked in. A
-    //   continuation's frames report theirs only when its payload is traced,
-    //   in this loop, and an ephemeron's datum can be a closure, so the
-    //   batch must be taken here and not once after the roots.
-    // - Ephemerons (SRFI 124): a pair whose key is *already* marked is
-    //   retained, and only then are its key and datum traced.
+    // A unit's link table needs no round of its own (#943): whatever reaches
+    // a code descriptor — a closure, a frame's code word, a continuation's
+    // payload, an ephemeron's datum — reaches its table in the same `drain`.
     //
-    // Running them in sequence is what an earlier version did, and it was
-    // unsound: an ephemeron retained after the weak-id loop had finished could
-    // mark a `VmContinuationRef` that was then never broadcast, so its payload
-    // went untraced while `sweep_weak` kept the store entry — a continuation
-    // pointing at swept slots. The reverse hazard is just as real: tracing a
-    // weak payload can reach an ephemeron, which must not arrive after the
-    // ephemeron loop has stopped. A link table's records reach closures,
-    // continuation refs and ephemerons alike.
-    //
-    // Terminates because progress is finite in every direction: a weak id
-    // enters its queue at most once (the set-guard in
-    // `trace_object_children`), so does a code id (the set-guard in
-    // `note_code_id`), and each retaining round permanently removes at least
+    // Terminates because each retaining round permanently removes at least
     // one pair from a finite `pending_ephemerons`. Note it is *not* that
     // `pending` shrinks each round — `drain` can discover new ephemerons and
     // grow it.
     loop {
         let mut progressed = false;
-
-        let ids = std::mem::take(&mut visitor.new_weak_ids);
-        if !ids.is_empty() {
-            for provider in roots {
-                provider.trace_weak_ids(&ids, &mut visitor);
-            }
-            visitor.drain();
-            progressed = true;
-        }
-
-        // Tested before it is taken: a heap that runs no VM code, the
-        // tree-walker's, never queues a code id, and pays this one test a
-        // round.
-        if !visitor.new_code_ids.is_empty() {
-            let code_ids = std::mem::take(&mut visitor.new_code_ids);
-            for provider in roots {
-                provider.trace_code_ids(&code_ids, &mut visitor);
-            }
-            visitor.drain();
-            // Another round only for the ids the round queued, which the
-            // blocks above take: a key or an ephemeron its drain reached is
-            // this round's ephemeron pass's, below. So the VM, whose frames
-            // and running code queue a code id in every collection, does not
-            // repeat the loop for tables that reach nothing new.
-            progressed |= !visitor.new_weak_ids.is_empty() || !visitor.new_code_ids.is_empty();
-        }
-
         let mut pending = std::mem::take(&mut visitor.pending_ephemerons);
         pending.retain(|&tv| {
             let Some((key, datum)) = heap.ephemeron_state(tv).flatten() else {
@@ -2473,11 +2440,6 @@ pub(crate) fn run_mark_phase(heap: &Heap, roots: &[&dyn RootProvider]) -> (MarkB
         heap.break_ephemeron(tv);
     }
     lap(&mut phases.weak);
-
-    for provider in roots {
-        provider.sweep_weak(&visitor);
-    }
-    lap(&mut phases.prune);
 
     (visitor.finish(), phases)
 }
@@ -2528,7 +2490,7 @@ impl Collector for MarkSweepCollector {
 ///
 /// **Not an API.** It exists for unit tests in other crates that drive the
 /// collector against hand-built state and assert on what it freed —
-/// `patina-vm`'s weak continuation table tests, and the sentinel tests of
+/// `patina-vm`'s continuation object tests, and the sentinel tests of
 /// each crate's root providers (#623). A backend or a host collects through
 /// [`GcController::safe_point`], which is what keeps a collection from
 /// running while a Rust frame holds values no root provider sees.
@@ -2593,8 +2555,8 @@ impl SlotVisitor for GcVisitor<'_> {
     }
 
     #[inline]
-    fn code(&mut self, id: u64) {
-        self.note_code_id(id);
+    fn heap(&self) -> Option<&Heap> {
+        Some(self.heap)
     }
 }
 
@@ -2634,10 +2596,6 @@ impl SlotVisitor for EnvEdges<'_, '_> {
 
     fn expr_literals(&mut self, expr: &CpsExpr) {
         self.marker.visit_expr_literals(expr);
-    }
-
-    fn code(&mut self, id: u64) {
-        self.marker.note_code_id(id);
     }
 }
 
@@ -2698,23 +2656,6 @@ mod tests {
         let reused = heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::fixnum(6));
         assert_eq!(reused.heap_index(), dead.heap_index());
         assert!(heap.free_pairs.is_empty());
-    }
-
-    /// An environment's edges hand a code id to the marker, which queues it
-    /// as it queues any other (#836): no environment's trace reports one
-    /// today, so only a direct call reaches `EnvEdges::code`.
-    #[test]
-    fn an_environments_edges_queue_a_code_id() {
-        let heap = Heap::new();
-        let mut visitor = GcVisitor::new(&heap);
-        let mut pending = Vec::new();
-        let mut edges = EnvEdges {
-            marker: &mut visitor,
-            pending: &mut pending,
-        };
-        edges.code(7);
-        assert!(visitor.code_id_is_live(7));
-        assert_eq!(visitor.new_code_ids, [7], "queued for trace_code_ids");
     }
 
     /// A provider registered with the heap is traced by every collection,
@@ -3067,13 +3008,18 @@ mod tests {
         });
         assert_eq!(values, OBJECT_SLOT_BYTES + 3 * value);
         let closure = charged(heap, |h| {
-            h.alloc_vm_closure(1, vec![TaggedValue::NULL; 7]);
+            h.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::NULL; 7]);
         });
         assert_eq!(closure, OBJECT_SLOT_BYTES + 7 * value);
+        // A VM continuation (#945): its slot and its words.
         let continuation = charged(heap, |h| {
-            h.alloc_vm_continuation_ref(160_000);
+            h.alloc_vm_continuation(vec![TaggedValue::NULL; 20_000]);
         });
-        assert_eq!(continuation, OBJECT_SLOT_BYTES + 160_000);
+        assert_eq!(continuation, OBJECT_SLOT_BYTES + 20_000 * value);
+        let continuation = charged(heap, |h| {
+            h.alloc_vm_delimited_continuation(vec![TaggedValue::NULL; 9]);
+        });
+        assert_eq!(continuation, OBJECT_SLOT_BYTES + 9 * value);
         // A tree-walker closure (#637): its `Rc<Procedure>`, its parameters
         // and their spilled scope sets, its rest parameter's too, and the
         // frame it is assumed to capture. A primitive, its slot.
@@ -3111,8 +3057,9 @@ mod tests {
             ));
         });
         assert_eq!(primitive, OBJECT_SLOT_BYTES);
-        // A closure's payload is charged with its slot, as one allocation.
-        assert_eq!(heap.allocs_since_gc(), 11);
+        // A closure's payload is charged with its slot, as one allocation:
+        // twelve objects, each continuation kind's among them (#945).
+        assert_eq!(heap.allocs_since_gc(), 12);
     }
 
     /// A tree-walker closure over `env` with parameters `params` and the
@@ -3152,7 +3099,8 @@ mod tests {
             let slots = (heap.pairs.len() - heap.free_pairs.len()) * PAIR_SLOT_BYTES
                 + (heap.vectors.len() - heap.free_vectors.len()) * VECTOR_SLOT_BYTES
                 + (heap.strings.len() - heap.free_strings.len()) * STRING_SLOT_BYTES
-                + (heap.objects.len() - heap.free_objects.len()) * OBJECT_SLOT_BYTES;
+                + (heap.objects.len() - heap.free_objects.len() - heap.free_code_objects.len())
+                    * OBJECT_SLOT_BYTES;
             (slots + payloads(heap)) as u64
         }
         // What `committed_bytes` should report, measured: every arena's
@@ -3230,9 +3178,9 @@ mod tests {
                 ),
                 heap.alloc_identifier(Rc::from("x"), scopes),
                 heap.alloc_values(vec![TaggedValue::NULL; 5]),
-                heap.alloc_vm_closure(1, vec![TaggedValue::NULL; 6]),
-                heap.alloc_vm_continuation_ref(4096).0,
-                heap.alloc_vm_delimited_continuation_ref(2048).0,
+                heap.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::NULL; 6]),
+                heap.alloc_vm_continuation(vec![TaggedValue::NULL; 512]),
+                heap.alloc_vm_delimited_continuation(vec![TaggedValue::NULL; 256]),
                 heap.alloc_procedure(tree_walker_closure(&env, &["p", "q", "r"], Some("s"))),
                 heap.alloc_procedure(Procedure::primitive(
                     "car",
@@ -3392,19 +3340,19 @@ mod tests {
     /// L counts the payloads of the VM continuations a collection proves
     /// live, so a program that keeps its captures raises its interval with
     /// them instead of collecting every 8 MiB of capture; a capture that
-    /// dies is reclaimed with its handle.
+    /// dies is reclaimed with its object. The marker counts them, as it
+    /// counts any object's payload (#945, D6 on #782).
     #[test]
     fn live_continuation_snapshots_count_in_l() {
         let mut heap = Heap::new();
         let mut controller = GcController::new(GcMode::On);
         let snapshot = 4 << 20;
+        let words = || vec![TaggedValue::NULL; snapshot / 8];
         let mut roots = TestRoots::default();
         for _ in 0..3 {
-            roots
-                .values
-                .push(heap.alloc_vm_continuation_ref(snapshot).0);
+            roots.values.push(heap.alloc_vm_continuation(words()));
         }
-        let (_dead, _) = heap.alloc_vm_continuation_ref(snapshot);
+        let _dead = heap.alloc_vm_delimited_continuation(words());
 
         controller.collect(&mut heap, &[&roots], false);
         assert!(heap.live_bytes() >= 3 * snapshot);
@@ -3463,14 +3411,15 @@ mod tests {
     #[test]
     fn external_bytes_released_during_a_collection_are_not_live() {
         /// Gives external bytes back from inside the collection, as a
-        /// holder's `Drop` would while the sweep runs.
+        /// holder's `Drop` would while the sweep runs: from its trace, the
+        /// one hook a provider has inside a collection since the weak
+        /// tables' prune went (#945), and before L is read, as the sweep is.
         struct ReleasingRoots {
             handle: crate::heap::ExternalBytes,
             bytes: usize,
         }
         impl RootProvider for ReleasingRoots {
-            fn trace_roots(&self, _visitor: &mut dyn SlotVisitor) {}
-            fn sweep_weak(&self, _visitor: &GcVisitor<'_>) {
+            fn trace_roots(&self, _visitor: &mut dyn SlotVisitor) {
                 self.handle.release(self.bytes);
             }
         }

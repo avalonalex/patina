@@ -43,9 +43,8 @@
 ;;      - entries are **never released**, so an immutable copy is pinned for
 ;;        the life of the process — and the leaky spelling is the default one,
 ;;        `(hash-table-copy ht)`. Bounding it needs weak references keyed by
-;;        object identity; the runtime has that machinery for the VM's
-;;        continuation tables (`GcRoots::trace_weak_ids` / `sweep_weak`, see
-;;        `docs/GC_DESIGN.md`) but does not expose it to Scheme.
+;;        object identity, a weak table, which the runtime does not offer: a
+;;        program's one weak reference is SRFI 124's ephemeron.
 ;;
 ;; 3. **`hash-table-ref` and `hash-table-update!`** take SRFI 125's `success`
 ;;    argument, which SRFI 69's do not; inherited, `success` was accepted and

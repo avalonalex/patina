@@ -28,6 +28,7 @@ pub mod budget;
 #[cfg(feature = "gc-census")]
 mod census;
 mod check;
+mod code_store;
 pub mod config;
 pub mod cx;
 mod documents;
@@ -67,6 +68,8 @@ pub use account::{
 };
 pub use check::CheckCell;
 use check::SlotChecks;
+pub(crate) use code_store::CodeStore;
+pub use code_store::DeadCode;
 use documents::{DocumentTable, SourceId};
 pub use finalize::teardown;
 use handles::{HandleTable, Owned, OwnedEnvironment};
@@ -232,15 +235,111 @@ pub enum HeapObjectType {
     VmClosure = 21,
     /// Mutable cell for captured variables that are `set!` after capture (patina-vm Phase 2)
     MutableCell = 22,
-    /// Opaque handle to a full VM continuation stored in VmState's side table (Phase 2 A6)
-    VmContinuationRef = 23,
-    /// Opaque handle to a delimited VM continuation stored in VmState's side table (Phase 2 A6)
-    VmDelimitedContinuationRef = 24,
+    /// A full VM continuation: its payload of words (#945)
+    VmContinuation = 23,
+    /// A delimited VM continuation: its payload of words (#945)
+    VmDelimitedContinuation = 24,
     /// Tombstone left by the GC sweep; the slot is on the free list awaiting reuse
     Free = 25,
     /// A syntactic keyword as a binding (`begin`, `if`, `else`, …)
     CoreSyntax = 26,
     Ephemeron = 27,
+    /// A VM code descriptor (#942): a compiled procedure's constants, and
+    /// its body's entry in the heap's code store.
+    VmCode = 28,
+}
+
+/// What [`Heap::vm_code_parts`] answers: raw pointers to what a VM code
+/// descriptor holds outside the object arena. They hold while the
+/// descriptor lives and its body has not been released
+/// ([`Heap::release_vm_code`]): the body in the code store's entry, the
+/// constants in the descriptor's own buffer, and its unit's link table
+/// behind the descriptor's `Rc`, none of which moves when the arena grows
+/// (#942, decision D3 on #782; #946).
+#[derive(Debug, Clone, Copy)]
+pub struct VmCodeParts {
+    /// The body's data pointer: the VM's `CodeBody`.
+    pub body: *const (),
+    /// The constants' first word.
+    pub constants: *const TaggedValue,
+    /// How many constants there are.
+    pub len: usize,
+    /// The VM's id of the code.
+    pub unit: u64,
+    /// Its unit's link table, which the descriptor holds (#943), and the
+    /// body does not since 4e.6 (#946).
+    pub links: *const crate::link_table::LinkTable,
+}
+
+/// The address of the link table a descriptor holds, or null for a
+/// released one, which holds none: what [`VmCodeParts::links`] answers.
+#[inline(always)]
+fn links_pointer(
+    links: &Option<Rc<crate::link_table::LinkTable>>,
+) -> *const crate::link_table::LinkTable {
+    links.as_ref().map_or(std::ptr::null(), Rc::as_ptr)
+}
+
+/// What [`Heap::release_vm_code`] takes out of a released descriptor, for
+/// the VM to drop with no heap borrow open (#943): its body, and its unit's
+/// link table, which may hold the last reference to a namespace.
+pub struct ReleasedCode {
+    pub body: Box<dyn std::any::Any>,
+    pub links: Option<Rc<crate::link_table::LinkTable>>,
+}
+
+/// The entry of the heap's code store that a VM code descriptor owns, and
+/// the address of the body the entry holds (`heap/code_store.rs`, #942).
+/// Its fields are core's: only the store's own paths make, release or read
+/// one, so no descriptor can name an entry it does not own.
+///
+/// Not `Clone`, nor is [`HeapObjectData`] since #942: a copy of a
+/// descriptor's payload would name its owner's entry and body, both gone
+/// when the owner goes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CodeEntry {
+    /// The entry's number in the store, or `u32::MAX` for none.
+    index: u32,
+    /// The body's address, which the entry holds, or null with no entry:
+    /// derived from the pointer the entry keeps (`code_store`'s module
+    /// docs), so a read through it keeps that pointer's provenance.
+    body: *const (),
+}
+
+impl CodeEntry {
+    /// What a descriptor holds once it owns no entry: its body released
+    /// before it died ([`Heap::release_vm_code`]).
+    pub(crate) const RELEASED: CodeEntry = CodeEntry {
+        index: u32::MAX,
+        body: std::ptr::null(),
+    };
+
+    /// What a check build writes for a released descriptor's body address
+    /// (#943, `PRD/GC_PRD.md` §9.7): an address no allocation has, so that
+    /// a read through a released descriptor that skipped every check faults
+    /// rather than reading a freed body.
+    pub(crate) const POISON: CodeEntry = CodeEntry {
+        index: u32::MAX,
+        body: std::ptr::without_provenance(0xDEAD_C0DE_DEAD_C0D0),
+    };
+
+    /// The entry's number in the store.
+    #[inline(always)]
+    pub(crate) fn index(&self) -> u32 {
+        self.index
+    }
+
+    /// The body's address, null for [`Self::RELEASED`].
+    #[inline(always)]
+    pub(crate) fn body(&self) -> *const () {
+        self.body
+    }
+
+    /// Whether the descriptor owns an entry still.
+    #[inline(always)]
+    pub(crate) fn is_owned(&self) -> bool {
+        self.index != u32::MAX
+    }
 }
 
 /// State of a promise for lazy evaluation
@@ -365,7 +464,11 @@ pub struct IdentifierData {
 /// arm. Put the variant in the leaf arm ONLY if it embeds no `TaggedValue`,
 /// `Rc<Environment>`, `Rc<CpsContinuation>`, or `CpsExpr` — a value-bearing
 /// variant misfiled as a leaf is a use-after-free, not a compile error.
-#[derive(Debug, Clone)]
+///
+/// Not `Clone`: nothing copies a heap object's payload, and the VM's code
+/// descriptors (#942) own an entry of the heap's code store, which a copy
+/// would name without owning.
+#[derive(Debug)]
 pub enum HeapObjectData {
     BigInt(BigInt),
     Rational(BigRational),
@@ -456,34 +559,69 @@ pub enum HeapObjectData {
     /// Behind a `RefCell` because breaking happens during a collection, when
     /// the heap is otherwise immutable to the mutator.
     Ephemeron(Interior<Option<(TaggedValue, TaggedValue)>>),
-    /// A VM bytecode closure: code id + captured free variables. It holds
-    /// no environment: the namespace its code reads, writes and defines in
-    /// is its unit's link table's, set when the VM loaded the unit, and the
-    /// closure's code id is what reports that unit to a collection (#836).
+    /// A VM bytecode closure: its code's descriptor + captured free
+    /// variables. It holds no environment: the namespace its code reads,
+    /// writes and defines in is its unit's link table's, set when the VM
+    /// loaded the unit, and the descriptor holds and traces that table
+    /// (#836, #942, #943).
     VmClosure {
-        /// The VM's `CodeObjectId`, as its raw `u64`, to avoid a direct
-        /// dependency on patina-vm types.
-        code_id: u64,
+        /// The code's descriptor, a [`HeapObjectData::VmCode`]: what keeps
+        /// the code loaded while the closure lives (#943).
+        code: TaggedValue,
         free_vars: Vec<TaggedValue>,
     },
-    /// Opaque handle to a full VM continuation (call/cc style).
-    /// The actual `VmContinuation` data lives in `VmState::continuation_store`.
-    VmContinuationRef {
-        /// The side-table key, minted by the heap.
-        id: u64,
-        /// The bytes of the snapshot the side table holds under `id`,
-        /// charged to this handle (#606). The entry lives exactly as long as
-        /// the handle (the weak-table protocol, `gc.rs`), so the byte account
-        /// counts the snapshot live, and frees it, with the handle.
-        bytes: usize,
+    /// A VM code descriptor (#942): a compiled procedure's constants, which
+    /// this object holds and traces, nested descriptors among them; its
+    /// unit's link table, which it holds and traces too (#943); and its
+    /// body, which the heap's code store holds in the entry this object owns
+    /// (`heap/code_store.rs`). `entry` names the entry and the body's
+    /// address, which the VM reads on a switch of code with no access to the
+    /// store. `unit` is the number the VM gave the code, which the sweep
+    /// that frees this object reports with its body (the code-release hook,
+    /// [`Heap::take_dead_vm_code`]).
+    ///
+    /// A unit's code lives while any of its descriptors is marked (#943,
+    /// `PRD/GC_PRD.md` §9.7). The body leaves its entry once: when a sweep
+    /// finds this object dead, or earlier, when the VM releases the code's
+    /// unit as its form finishes, a unit that never escaped
+    /// ([`Heap::release_vm_code`]). A released descriptor is poisoned: it
+    /// holds no entry, no link table and [`Heap::RELEASED_VM_CODE_UNIT`],
+    /// and in a check build its body address is [`CodeEntry::POISON`] and
+    /// marking it panics, since nothing may reference it.
+    VmCode {
+        entry: CodeEntry,
+        constants: Box<[TaggedValue]>,
+        unit: u64,
+        links: Option<Rc<crate::link_table::LinkTable>>,
     },
-    /// Opaque handle to a delimited VM continuation.
-    /// The actual `VmDelimitedContinuation` data lives in `VmState::delimited_continuation_store`.
-    VmDelimitedContinuationRef {
-        /// As for [`HeapObjectData::VmContinuationRef`].
-        id: u64,
-        /// As for [`HeapObjectData::VmContinuationRef`].
-        bytes: usize,
+    /// A full VM continuation (`call/cc`), as decision 18's interim shape
+    /// has it (GC stage 4e.5, #945; Q1 (a) on #782): one object whose
+    /// payload is a boxed slice of words, written once, when the object is
+    /// made, and never again. The VM lays the words out (its
+    /// `types::continuation`): a head of its captured extents, each a heap
+    /// vector or `()` (#944), and of fixnums, then a copy of its register
+    /// stack's words, frames and registers (#908). Every word is a value
+    /// or a fixnum, so the payload is traced word by word as a vector is,
+    /// with no knowledge of frames, and charged as heap bytes from the
+    /// allocation (D6 on #782, the rule #606 set).
+    ///
+    /// The registers a frame's map calls dead hold what the VM retires them
+    /// with (`DEAD_SLOT` in a check build), which no store into the heap
+    /// accepts and which the VM alone reads, and refuses: the allocation
+    /// does not check the words, and only the VM makes one.
+    ///
+    /// Until 4e.5 the payload lived in a weak side table on `VmState`,
+    /// behind a handle charged its size, and traced only once marking had
+    /// reached the handle (`trace_weak_ids`).
+    VmContinuation {
+        /// The payload.
+        words: Box<[TaggedValue]>,
+    },
+    /// A delimited VM continuation: a full one's shape, with the VM's
+    /// delimited head (#945).
+    VmDelimitedContinuation {
+        /// The payload.
+        words: Box<[TaggedValue]>,
     },
     /// A syntactic keyword bound as a value, so that import sets and export
     /// resolution can reach it through the ordinary path. Interned once per
@@ -521,11 +659,12 @@ impl HeapObjectData {
             HeapObjectData::PromptTag(_) => HeapObjectType::PromptTag,
             HeapObjectData::LabelPlaceholder(_) => HeapObjectType::LabelPlaceholder,
             HeapObjectData::VmClosure { .. } => HeapObjectType::VmClosure,
+            HeapObjectData::VmCode { .. } => HeapObjectType::VmCode,
             HeapObjectData::MutableCell(_) => HeapObjectType::MutableCell,
             HeapObjectData::Ephemeron(_) => HeapObjectType::Ephemeron,
-            HeapObjectData::VmContinuationRef { .. } => HeapObjectType::VmContinuationRef,
-            HeapObjectData::VmDelimitedContinuationRef { .. } => {
-                HeapObjectType::VmDelimitedContinuationRef
+            HeapObjectData::VmContinuation { .. } => HeapObjectType::VmContinuation,
+            HeapObjectData::VmDelimitedContinuation { .. } => {
+                HeapObjectType::VmDelimitedContinuation
             }
             HeapObjectData::CoreSyntax(_) => HeapObjectType::CoreSyntax,
             HeapObjectData::Free => HeapObjectType::Free,
@@ -641,6 +780,10 @@ pub struct Heap {
     /// Free list for objects
     free_objects: Vec<HeapIndex>,
 
+    /// Free list for the object slots of VM code descriptors, which no
+    /// other object takes (`Heap::alloc_code_object`, #942).
+    free_code_objects: Vec<HeapIndex>,
+
     /// Each arena's stale-reference state — every slot's generation, and
     /// whether it is free (`heap/check.rs`). Zero-sized without the checks.
     pair_checks: SlotChecks,
@@ -672,13 +815,6 @@ pub struct Heap {
     /// redesign, since the safe point used to ask a question whose answer
     /// only changes when something allocates.
     mutator: Rc<mutator::Carrier>,
-
-    /// The code id of each VM closure sweep reclaimed, for a VM that counts
-    /// the closures naming each code object so it can drop the code of forms
-    /// that nothing can run again (#338). A closure holds its code by id
-    /// alone, so this is the only way its death reaches that count. `None`
-    /// (the default) means nobody consumes them and sweep records nothing.
-    gc_freed_closure_code_ids: Option<Vec<u64>>,
 
     /// What each collection cost and why it ran, the pause and MMU
     /// figures, and K16's high-water marks (`heap/telemetry.rs`, #648).
@@ -731,13 +867,6 @@ pub struct Heap {
     /// process's heaps, and measured when it is the first.
     #[cfg(feature = "gc-census")]
     census: crate::census::imp::HeapCensus,
-
-    /// Next id for `VmContinuationRef` / `VmDelimitedContinuationRef`
-    /// handles. Heap-owned so ids are unique across both continuation kinds
-    /// and every `VmState` sharing this heap — the weak side tables
-    /// (design §9.5) key on these ids and must never see one alias two
-    /// entries. Monotonic, never reused.
-    next_vm_continuation_id: u64,
 }
 
 /// `eqv?` on two inexact reals: identical bit patterns, not IEEE `==`.
@@ -861,6 +990,7 @@ impl Heap {
             free_vectors: Vec::new(),
             free_strings: Vec::new(),
             free_objects: Vec::new(),
+            free_code_objects: Vec::new(),
             pair_checks: SlotChecks::new(),
             vector_checks: SlotChecks::new(),
             string_checks: SlotChecks::new(),
@@ -869,7 +999,6 @@ impl Heap {
             account,
             gc_threshold: GcThreshold::NEVER,
             mutator,
-            gc_freed_closure_code_ids: None,
             telemetry,
             handles,
             open_assert_no_gc: Rc::new(Cell::new(0)),
@@ -881,7 +1010,6 @@ impl Heap {
             skip_safe_points: false,
             #[cfg(feature = "gc-census")]
             census: crate::census::imp::HeapCensus::new(),
-            next_vm_continuation_id: 0,
         }
     }
 
@@ -1146,25 +1274,6 @@ impl Heap {
     pub fn defer_collection(&mut self) {
         self.request_gc();
         self.gc_deferred_collections += 1;
-    }
-
-    /// Start recording the code id of each VM closure sweep reclaims.
-    /// Idempotent. The consumer drains with
-    /// [`Heap::take_gc_freed_closure_code_ids`] after collecting; the buffer
-    /// holds one entry per closure freed since the last drain.
-    pub fn enable_gc_freed_closure_tracking(&mut self) {
-        if self.gc_freed_closure_code_ids.is_none() {
-            self.gc_freed_closure_code_ids = Some(Vec::new());
-        }
-    }
-
-    /// Drain the code ids of the VM closures reclaimed since the last drain,
-    /// one entry per closure.
-    pub fn take_gc_freed_closure_code_ids(&mut self) -> Vec<u64> {
-        self.gc_freed_closure_code_ids
-            .as_mut()
-            .map(std::mem::take)
-            .unwrap_or_default()
     }
 
     /// Collections performed against this heap.
@@ -2460,72 +2569,292 @@ impl Heap {
     // VM Closure Operations (patina-vm Phase 2)
     // =========================================================================
 
-    /// Allocate a VM closure on the heap.
-    ///
-    /// `code_id` is a `u64` (the raw `CodeObjectId(u64)` value) to avoid
-    /// a direct crate dependency on `patina-vm`.
-    pub fn alloc_vm_closure(&mut self, code_id: u64, free_vars: Vec<TaggedValue>) -> TaggedValue {
+    /// Allocate a VM closure on the heap, of the code whose descriptor is
+    /// `code` (#942).
+    pub fn alloc_vm_closure(
+        &mut self,
+        code: TaggedValue,
+        free_vars: Vec<TaggedValue>,
+    ) -> TaggedValue {
         if GC_CHECK {
             free_vars
                 .iter()
                 .for_each(|&v| check_storable(v, "closure's free variable"));
         }
-        self.alloc_object(HeapObjectData::VmClosure { code_id, free_vars })
+        self.alloc_object(HeapObjectData::VmClosure { code, free_vars })
     }
 
-    /// Retrieve the `(code_id, free_vars)` pair from a VM closure pointer.
+    /// Retrieve the `(code, free_vars)` pair from a VM closure pointer: its
+    /// code's descriptor.
     ///
     /// Returns `None` if `val` is not a `VmClosure` object.
-    pub fn get_vm_closure(&self, val: TaggedValue) -> Option<(u64, Vec<TaggedValue>)> {
+    pub fn get_vm_closure(&self, val: TaggedValue) -> Option<(TaggedValue, Vec<TaggedValue>)> {
         if !val.is_object() {
             return None;
         }
         match self.get_object(val) {
             HeapObjectData::VmClosure {
-                code_id, free_vars, ..
-            } => Some((*code_id, free_vars.clone())),
+                code, free_vars, ..
+            } => Some((*code, free_vars.clone())),
             _ => None,
         }
     }
 
-    /// Get only the code id of a VM closure, without cloning its captured
-    /// free variables. This is the call-path accessor — `get_vm_closure`
-    /// clones the whole `free_vars` vector, which callers that just need to
-    /// dispatch the closure would immediately discard.
-    pub fn get_vm_closure_code_id(&self, val: TaggedValue) -> Option<u64> {
+    /// Get only the code descriptor of a VM closure, without cloning its
+    /// captured free variables: the call path's accessor.
+    #[inline(always)]
+    pub fn get_vm_closure_code(&self, val: TaggedValue) -> Option<TaggedValue> {
         if !val.is_object() {
             return None;
         }
         match self.get_object(val) {
-            HeapObjectData::VmClosure { code_id, .. } => Some(*code_id),
+            HeapObjectData::VmClosure { code, .. } => Some(*code),
             _ => None,
         }
     }
 
-    /// The code id a VM closure holds once [`Heap::retire_vm_closure`] has
-    /// retired it, or that the VM made it with: no code object has it,
-    /// marking queues nothing for it (#836), and a collection that frees the
-    /// closure reports it so the VM can pass over it.
-    pub const RETIRED_VM_CLOSURE_CODE: u64 = u64::MAX;
+    /// The unit of a released descriptor (#943): what
+    /// [`Heap::release_vm_code`] leaves in it, and no unit the VM gives.
+    pub const RELEASED_VM_CODE_UNIT: u64 = u64::MAX;
 
-    /// Retire the VM closure `val`: give up its claim on its code, returning
-    /// the code id it held, or `None` if it is not a closure or was retired
-    /// already. For a closure the VM made to be called once and will not call
-    /// again — `eval`'s, whose code it then lets go as soon as nothing else
-    /// needs it, rather than when a collection frees the closure (#477).
-    pub fn retire_vm_closure(&mut self, val: TaggedValue) -> Option<u64> {
-        if !val.is_object() {
+    /// Allocate a VM code descriptor (#942): `body` goes into an entry of
+    /// the heap's code store, which the descriptor owns, `constants` and
+    /// `links`, its unit's link table, into the descriptor, which traces
+    /// them (#943), and `unit`, the number the VM gives the code, is what the
+    /// sweep that frees the descriptor reports with its body.
+    ///
+    /// The body is the VM's, and the entry its one owner. It leaves the entry
+    /// once, by whichever comes first: the VM's release of the code's unit
+    /// ([`Heap::release_vm_code`]), which answers it, or the sweep that
+    /// finds the descriptor dead, which moves it to the store's pending list
+    /// for the VM's drain after the collection ([`Heap::take_dead_vm_code`]):
+    /// never dropped in the sweep.
+    ///
+    /// A descriptor's object slot comes from the descriptors' own free list
+    /// ([`Heap::alloc_code_object`]).
+    pub fn alloc_vm_code(
+        &mut self,
+        body: Box<dyn std::any::Any>,
+        constants: Box<[TaggedValue]>,
+        unit: u64,
+        links: Rc<crate::link_table::LinkTable>,
+    ) -> TaggedValue {
+        if GC_CHECK {
+            constants
+                .iter()
+                .for_each(|&v| check_storable(v, "code's constant"));
+        }
+        debug_assert_ne!(unit, Self::RELEASED_VM_CODE_UNIT);
+        let store = Rc::clone(self.handles.code());
+        // The address from the pointer the entry keeps, never from the box
+        // before it moves (`code_store`'s module docs).
+        let (index, body_address) = store.insert(body, unit);
+        // No collection between the entry and its owner: this holds the
+        // heap mutably, and the sweep's pass runs only under a collection.
+        let desc = self.alloc_code_object(HeapObjectData::VmCode {
+            entry: CodeEntry {
+                index,
+                body: body_address,
+            },
+            constants,
+            unit,
+            links: Some(links),
+        });
+        store.set_owner(index, desc);
+        desc
+    }
+
+    /// Whether `tv` is a VM code descriptor (#942), whether or not it still
+    /// owns its body.
+    #[inline]
+    pub fn is_vm_code(&self, tv: TaggedValue) -> bool {
+        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::VmCode { .. })
+    }
+
+    /// [`Heap::vm_code_parts`] for a word known to be a live descriptor
+    /// whose body is held: no tag, bounds, variant or entry check in a
+    /// release build, for the dispatch loop's switch of code and a call
+    /// through a closure (#942's tuning rules, `PRD/GC_PRD.md` §9.7).
+    ///
+    /// # Safety
+    /// `desc` is a live `VmCode` descriptor of this heap, which owns its
+    /// entry: a frame's code word, or a closure's, which keeps the
+    /// descriptor marked, and whose unit escaped if the frame or the
+    /// closure outlives its form, so the VM has not released it (#943). A
+    /// debug build checks it.
+    #[inline(always)]
+    pub unsafe fn vm_code_parts_unchecked(&self, desc: TaggedValue) -> VmCodeParts {
+        // A check build, release `gc-check` included, names a stale or
+        // released descriptor here; the plain release build tests nothing.
+        if GC_CHECK {
+            assert!(
+                self.vm_code_parts(desc).is_some(),
+                "{desc:?} is not a live descriptor that owns its entry"
+            );
+        }
+        // SAFETY: the caller's contract: an object reference, in bounds,
+        // to a `VmCode`.
+        match unsafe { self.objects.get_unchecked(desc.heap_index() as usize) } {
+            HeapObjectData::VmCode {
+                entry,
+                constants,
+                unit,
+                links,
+            } => VmCodeParts {
+                body: entry.body(),
+                constants: constants.as_ptr(),
+                len: constants.len(),
+                unit: *unit,
+                // SAFETY: a descriptor that owns its entry holds its
+                // table: the two leave it together, by a release or the
+                // sweep (`release_vm_code`, `HeapObjectData::VmCode`). The
+                // caller's contract says it owns it. The plain release
+                // build tests nothing on the switch of code (#946); a check
+                // build names a released descriptor here, where its
+                // poisoned entry would fault later with no name.
+                links: match links {
+                    Some(links) => Rc::as_ptr(links),
+                    None if GC_CHECK => {
+                        panic!("{desc:?} holds no link table: released, or its table taken")
+                    }
+                    None => unsafe { std::hint::unreachable_unchecked() },
+                },
+            },
+            // SAFETY: the caller's contract, checked above in a check build.
+            _ => unsafe { std::hint::unreachable_unchecked() },
+        }
+    }
+
+    /// A VM code descriptor's parts, for the dispatch loop's cache (#942):
+    /// its body's address, its constants' buffer and their number, and its
+    /// unit. `None` if `desc` is not a descriptor, or is one whose body has
+    /// been released. The body and the buffer are outside the object arena:
+    /// they hold while the descriptor lives and owns its entry, wherever
+    /// the arena moves.
+    #[inline(always)]
+    pub fn vm_code_parts(&self, desc: TaggedValue) -> Option<VmCodeParts> {
+        if !desc.is_object() {
             return None;
         }
-        self.object_checks.check("object", val);
-        match &mut self.objects[val.heap_index() as usize] {
-            HeapObjectData::VmClosure { code_id, .. }
-                if *code_id != Self::RETIRED_VM_CLOSURE_CODE =>
-            {
-                Some(std::mem::replace(code_id, Self::RETIRED_VM_CLOSURE_CODE))
-            }
+        match self.get_object(desc) {
+            HeapObjectData::VmCode {
+                entry,
+                constants,
+                unit,
+                links,
+            } if entry.is_owned() => Some(VmCodeParts {
+                body: entry.body(),
+                constants: constants.as_ptr(),
+                len: constants.len(),
+                unit: *unit,
+                links: links_pointer(links),
+            }),
             _ => None,
         }
+    }
+
+    /// The link table of the unit whose descriptor `desc` is (#943), or
+    /// `None` if `desc` is not a descriptor, or is one whose body has been
+    /// released. For the VM's cold paths, which read a table by the code
+    /// word they hold; the dispatch loop reads the running code's through
+    /// [`VmCodeParts::links`] (#946).
+    pub fn vm_code_links(&self, desc: TaggedValue) -> Option<&Rc<crate::link_table::LinkTable>> {
+        if !desc.is_object() {
+            return None;
+        }
+        match self.get_object(desc) {
+            HeapObjectData::VmCode { entry, links, .. } if entry.is_owned() => links.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Whether the descriptor `desc` and the code store agree: its entry
+    /// is owned by `desc` and holds a `T` at its address. For a check
+    /// build's test of the address the VM caches, and of the type it casts
+    /// that address to: `alloc_vm_code` takes any body.
+    pub fn vm_code_is_stored<T: std::any::Any>(&self, desc: TaggedValue) -> bool {
+        if !desc.is_object() {
+            return false;
+        }
+        match self.get_object(desc) {
+            HeapObjectData::VmCode { entry, .. } if entry.is_owned() => self
+                .handles
+                .code()
+                .holds::<T>(entry.index(), desc, entry.body()),
+            _ => false,
+        }
+    }
+
+    /// Release the body of the descriptor `desc` before the descriptor
+    /// dies (#942): the VM's eager release of a unit whose form has
+    /// finished and that never escaped (#338, #943, `PRD/GC_PRD.md` §9.7).
+    /// Answers the body, taken out of the code store, and the descriptor's
+    /// link table, for the caller to drop once its heap borrow has ended,
+    /// and leaves `desc` poisoned: no entry, no table, and
+    /// [`Heap::RELEASED_VM_CODE_UNIT`] for its unit, so that every reader
+    /// refuses it. In a check build its body address is
+    /// [`CodeEntry::POISON`], and marking it panics: a unit that never
+    /// escaped has nothing left that references it (`GcVisitor`'s
+    /// `VmCode` arm). Its constants stay until a sweep frees it.
+    ///
+    /// `None`, and nothing changed, unless `desc` is a descriptor that owns
+    /// its entry and whose body is at `body`: a descriptor a sweep has found
+    /// dead owns no entry any more, so whichever of the two comes first
+    /// takes the body, and the other finds nothing to take. The body at
+    /// `body` is alive while its entry holds it, so no other body is at
+    /// that address.
+    pub fn release_vm_code(&mut self, desc: TaggedValue, body: *const ()) -> Option<ReleasedCode> {
+        if !desc.is_object() {
+            return None;
+        }
+        self.object_checks.check_if_present("object", desc);
+        let index = desc.heap_index() as usize;
+        let Some(HeapObjectData::VmCode {
+            entry, unit, links, ..
+        }) = self.objects.get_mut(index)
+        else {
+            return None;
+        };
+        if !entry.is_owned() || !std::ptr::addr_eq(entry.body(), body) {
+            return None;
+        }
+        let body = self.handles.code().release(entry.index(), desc, body)?;
+        *entry = if GC_CHECK {
+            CodeEntry::POISON
+        } else {
+            CodeEntry::RELEASED
+        };
+        *unit = Self::RELEASED_VM_CODE_UNIT;
+        Some(ReleasedCode {
+            body,
+            links: links.take(),
+        })
+    }
+
+    /// Whether `desc` is a descriptor the VM released before it died
+    /// ([`Heap::release_vm_code`]): poisoned, owning no entry.
+    pub fn is_released_vm_code(&self, desc: TaggedValue) -> bool {
+        desc.is_object()
+            && matches!(
+                self.get_object(desc),
+                HeapObjectData::VmCode { unit, .. } if *unit == Self::RELEASED_VM_CODE_UNIT
+            )
+    }
+
+    /// The code-release hook's buffer (#943, decision D10 on #782): the
+    /// units and bodies of the VM code descriptors the collections since
+    /// the last call found dead, and their link tables, taken out of the
+    /// code store for the caller to let go of and drop with no heap borrow
+    /// open: the VM after each collection, before the collection's record
+    /// is finished, and `heap::teardown`.
+    pub fn take_dead_vm_code(&self) -> DeadCode {
+        self.handles.code().drain_dead()
+    }
+
+    /// How many entries the code store holds, and how many bodies wait for
+    /// a drain (#942).
+    pub fn vm_code_store_counts(&self) -> (usize, usize) {
+        self.handles.code().counts()
     }
 
     /// The object-arena slot of `closure`, a VM frame's closure, for the
@@ -2583,58 +2912,48 @@ impl Heap {
         }
     }
 
-    /// Allocate an opaque handle for a full VM continuation (stored externally
-    /// in VmState), minting its id. Ids come from one heap-owned counter
-    /// shared by both continuation kinds and every `VmState` on this heap, so
-    /// an id names at most one side-table entry ever — the weak-table
-    /// machinery (gc.rs §9.5) relies on ref objects never aliasing.
+    /// Allocate a full VM continuation whose payload is `words` (#945),
+    /// charged its slot and 8 bytes a word: the VM's head and its copy of
+    /// the stack, which the VM writes before this and nothing writes after.
+    /// The words are not checked as a store's are: a copy's retired
+    /// registers hold `DEAD_SLOT` in a check build (the variant's comment).
     ///
-    /// `bytes` is the size of the snapshot the caller stores under the id,
-    /// charged to the handle as its payload (#606): a capture deep in the
-    /// stack costs the trigger what it copied.
-    pub fn alloc_vm_continuation_ref(&mut self, bytes: usize) -> (TaggedValue, u64) {
-        let id = self.mint_vm_continuation_id();
-        (
-            self.alloc_object(HeapObjectData::VmContinuationRef { id, bytes }),
-            id,
-        )
+    /// The vector is boxed at its length, so a caller that made it at its
+    /// exact capacity hands it over with no copy.
+    pub fn alloc_vm_continuation(&mut self, words: Vec<TaggedValue>) -> TaggedValue {
+        self.alloc_object(HeapObjectData::VmContinuation {
+            words: words.into_boxed_slice(),
+        })
     }
 
-    /// Get the continuation id from a `VmContinuationRef` TaggedValue.
-    pub fn get_vm_continuation_ref(&self, tv: TaggedValue) -> Option<u64> {
+    /// Allocate a delimited VM continuation whose payload is `words`, as
+    /// [`Heap::alloc_vm_continuation`] does a full one.
+    pub fn alloc_vm_delimited_continuation(&mut self, words: Vec<TaggedValue>) -> TaggedValue {
+        self.alloc_object(HeapObjectData::VmDelimitedContinuation {
+            words: words.into_boxed_slice(),
+        })
+    }
+
+    /// The payload of the full VM continuation `tv`, if it is one.
+    #[inline]
+    pub fn vm_continuation_words(&self, tv: TaggedValue) -> Option<&[TaggedValue]> {
         if !tv.is_object() {
             return None;
         }
         match self.get_object(tv) {
-            HeapObjectData::VmContinuationRef { id, bytes: _ } => Some(*id),
+            HeapObjectData::VmContinuation { words } => Some(words),
             _ => None,
         }
     }
 
-    /// Allocate an opaque handle for a delimited VM continuation, minting its
-    /// id (same counter as `alloc_vm_continuation_ref`), and charging it the
-    /// `bytes` of its snapshot.
-    pub fn alloc_vm_delimited_continuation_ref(&mut self, bytes: usize) -> (TaggedValue, u64) {
-        let id = self.mint_vm_continuation_id();
-        (
-            self.alloc_object(HeapObjectData::VmDelimitedContinuationRef { id, bytes }),
-            id,
-        )
-    }
-
-    fn mint_vm_continuation_id(&mut self) -> u64 {
-        let id = self.next_vm_continuation_id;
-        self.next_vm_continuation_id += 1;
-        id
-    }
-
-    /// Get the continuation id from a `VmDelimitedContinuationRef` TaggedValue.
-    pub fn get_vm_delimited_continuation_ref(&self, tv: TaggedValue) -> Option<u64> {
+    /// The payload of the delimited VM continuation `tv`, if it is one.
+    #[inline]
+    pub fn vm_delimited_continuation_words(&self, tv: TaggedValue) -> Option<&[TaggedValue]> {
         if !tv.is_object() {
             return None;
         }
         match self.get_object(tv) {
-            HeapObjectData::VmDelimitedContinuationRef { id, bytes: _ } => Some(*id),
+            HeapObjectData::VmDelimitedContinuation { words } => Some(words),
             _ => None,
         }
     }
@@ -2646,8 +2965,7 @@ impl Heap {
         }
         matches!(
             self.get_object(tv),
-            HeapObjectData::VmContinuationRef { .. }
-                | HeapObjectData::VmDelimitedContinuationRef { .. }
+            HeapObjectData::VmContinuation { .. } | HeapObjectData::VmDelimitedContinuation { .. }
         )
     }
 
@@ -2656,11 +2974,41 @@ impl Heap {
     /// the payload's match to that variant's arm.
     #[inline]
     fn alloc_object(&mut self, data: HeapObjectData) -> TaggedValue {
+        debug_assert!(
+            !matches!(data, HeapObjectData::VmCode { .. }),
+            "a code descriptor takes the descriptors' own free list"
+        );
+        self.alloc_object_from(data, false)
+    }
+
+    /// Allocate a VM code descriptor's object (#942): from the slots freed
+    /// descriptors left, which no other object takes, and which a
+    /// descriptor takes before any other free slot. Every form the VM runs
+    /// loads a descriptor, so a descriptor taking the last slot freed, as
+    /// any object does, put each form's code in the slot of whatever the
+    /// collection before it freed last, and a value a host held past its
+    /// collection read as the form's descriptor where a check build would
+    /// have reported the freed slot (`stale_references.rs`). The
+    /// descriptors' slots are the non-moving space's at stage 5c
+    /// (`PRD/GC_PRD.md` §9.7).
+    fn alloc_code_object(&mut self, data: HeapObjectData) -> TaggedValue {
+        self.alloc_object_from(data, true)
+    }
+
+    /// [`Self::alloc_object`]: a slot from the object free list, or from
+    /// the descriptors' one if `code`, or a new slot.
+    #[inline(always)]
+    fn alloc_object_from(&mut self, data: HeapObjectData, code: bool) -> TaggedValue {
         let payload = data.payload_bytes();
         self.note_alloc(OBJECT_SLOT_BYTES + payload);
         #[cfg(feature = "gc-census")]
         let census = self.census.on.then(|| census::object_info(&data));
-        let object = if let Some(free) = self.free_objects.pop() {
+        let free = if code {
+            self.free_code_objects.pop()
+        } else {
+            self.free_objects.pop()
+        };
+        let object = if let Some(free) = free {
             self.objects[free as usize] = data;
             self.object_checks.reuse(TaggedValue::object(free))
         } else {
@@ -2826,8 +3174,8 @@ impl Heap {
                     self.get_object(tv),
                     HeapObjectData::Procedure(_)
                         | HeapObjectData::VmClosure { .. }
-                        | HeapObjectData::VmContinuationRef { .. }
-                        | HeapObjectData::VmDelimitedContinuationRef { .. }
+                        | HeapObjectData::VmContinuation { .. }
+                        | HeapObjectData::VmDelimitedContinuation { .. }
                         | HeapObjectData::Parameter { .. }
                 ))
     }
@@ -2924,8 +3272,8 @@ impl Heap {
             && matches!(
                 self.get_object(tv),
                 HeapObjectData::Continuation { .. }
-                    | HeapObjectData::VmContinuationRef { .. }
-                    | HeapObjectData::VmDelimitedContinuationRef { .. }
+                    | HeapObjectData::VmContinuation { .. }
+                    | HeapObjectData::VmDelimitedContinuation { .. }
             )
     }
 
@@ -3264,9 +3612,10 @@ impl Heap {
                 HeapObjectData::PromptTag(_) => "continuation-prompt-tag",
                 HeapObjectData::LabelPlaceholder(_) => "label-placeholder",
                 HeapObjectData::VmClosure { .. } => "procedure",
+                HeapObjectData::VmCode { .. } => "code",
                 HeapObjectData::MutableCell(_) => "mutable-cell",
-                HeapObjectData::VmContinuationRef { .. } => "continuation",
-                HeapObjectData::VmDelimitedContinuationRef { .. } => "continuation",
+                HeapObjectData::VmContinuation { .. } => "continuation",
+                HeapObjectData::VmDelimitedContinuation { .. } => "continuation",
                 HeapObjectData::Free => "gc-freed-slot",
             }
         } else {
@@ -4453,7 +4802,7 @@ impl Heap {
             free_pairs: self.free_pairs.len(),
             free_vectors: self.free_vectors.len(),
             free_strings: self.free_strings.len(),
-            free_objects: self.free_objects.len(),
+            free_objects: self.free_objects.len() + self.free_code_objects.len(),
             allocs_since_gc: self.allocs_since_gc,
             gc_collections: self.gc_collections,
             gc_last_swept: self.gc_last_swept,

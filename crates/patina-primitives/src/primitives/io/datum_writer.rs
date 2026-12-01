@@ -307,7 +307,7 @@ const ERROR_OBJECT_OPEN: &str = "#<error-object: ";
 /// This is not the only formatter over `HeapObjectData`:
 /// `patina_core::debug_format` has its own match, and the two deliberately
 /// differ — that one names things for a person debugging the interpreter
-/// (`#<procedure:{code_id}>`, `#<macro:{name}>`, `#<continuation:{id}>`, a
+/// (`#<procedure:{code_id}>`, `#<macro:{name}>`, `#<delimited-continuation>`, a
 /// cell's contents, a port's direction and source, an identifier's scope
 /// set), where this one gives a Scheme program a stable answer that says
 /// nothing about which backend produced the value. Adding a heap variant
@@ -390,6 +390,8 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
             out.push_str("#<procedure>")
         }
         HeapObjectData::Port(_) => out.push_str("#<port>"),
+        // A VM code descriptor, which a program never holds (#942).
+        HeapObjectData::VmCode { .. } => out.push_str("#<code>"),
         HeapObjectData::RecordType(rtd) => write!(out, "#<record-type {}>", rtd.name).unwrap(),
         HeapObjectData::Record { record_type, .. } => {
             write!(out, "#<record {}>", record_type.name).unwrap()
@@ -410,11 +412,11 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
         HeapObjectData::Parameter { .. } => out.push_str("#<parameter>"),
         HeapObjectData::EnvironmentSpecifier { .. } => out.push_str("#<environment>"),
         // One spelling for all three: the tree-walker captures into
-        // `Continuation`, the VM into a store it reaches by handle, and a
+        // `Continuation`, the VM into an object of words of its own, and a
         // program cannot tell which backend it is running on.
         HeapObjectData::Continuation { .. }
-        | HeapObjectData::VmContinuationRef { .. }
-        | HeapObjectData::VmDelimitedContinuationRef { .. } => out.push_str("#<continuation>"),
+        | HeapObjectData::VmContinuation { .. }
+        | HeapObjectData::VmDelimitedContinuation { .. } => out.push_str("#<continuation>"),
         HeapObjectData::PromptTag(tag) => write!(out, "{}", tag).unwrap(),
         // The rest are internal and should reach no program's output — a
         // freed slot is a use-after-free that `get_object` refuses in a check

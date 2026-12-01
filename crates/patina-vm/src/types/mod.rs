@@ -10,17 +10,16 @@ mod depth;
 pub(crate) mod frame_stack;
 pub mod instruction;
 
-pub use code_object::{Arity, CodeObject, CodeObjectId, ConstIdx};
+pub use code_object::{Arity, CodeBody, CodeObject, CodeObjectId, CodeRef, ConstIdx};
 pub use continuation::{
-    DynamicWindRecord, ExceptionHandler, PromptFrame, VmContinuation, VmDelimitedContinuation,
+    DynamicWindRecord, ExceptionHandler, Extent, ExtentEntry, PromptFrame, VmContinuation,
+    VmDelimitedContinuation,
 };
 pub(crate) use depth::Depth;
 pub use frame_stack::FrameStack;
 pub use instruction::Instruction;
 
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{SlotVisitor, Trace};
-use std::rc::Rc;
 
 /// Register index (frame-relative, u16 allows up to 65535 registers per frame)
 pub type Reg = u16;
@@ -66,40 +65,15 @@ pub struct CallFrame<'a> {
     /// Register in the *caller's* frame where `Return` should write its result.
     /// When there is no caller (top-level), this field is unused.
     pub return_reg: Reg,
-    /// The code object this frame executes. The frame's `code` word holds
-    /// its address, and the stack's side vector the `Rc` this borrows,
-    /// which keeps the code's unit loaded while the frame or a captured
-    /// copy of it lives (#338).
-    pub code: &'a Rc<CodeObject>,
-}
-
-/// A frame's code, as the register stack's side vector holds it (#836,
-/// #908): what keeps the frame's unit loaded, and the frame's edge to its
-/// unit's link table. Its trace reports the code's id, which the
-/// collector resolves to the unit's table (`VmState::trace_code_ids`); the
-/// constants stay traced from `code_store` until 4e. A newtype, because the
-/// derive cannot report an id, an `Rc<CodeObject>` unskipped would trace
-/// the constants through it, and a field of `CodeObject` that reported its
-/// id would be reported from `code_store` too, which would keep every
-/// loaded unit's table.
-#[derive(Debug, Clone)]
-pub struct FrameCode(pub Rc<CodeObject>);
-
-impl std::ops::Deref for FrameCode {
-    type Target = Rc<CodeObject>;
-
-    #[inline(always)]
-    fn deref(&self) -> &Rc<CodeObject> {
-        &self.0
-    }
-}
-
-/// Its one field by name (`scripts/check_gc_trace_names.py`).
-impl Trace for FrameCode {
-    fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
-        let FrameCode(code) = self;
-        visitor.code(code.id.0);
-    }
+    /// The frame's `code` word: the descriptor of the code it executes
+    /// (`HeapObjectData::VmCode`, #942), a value, which keeps the
+    /// descriptor, its constants, its unit's link table and its body alive
+    /// while the frame or a captured copy of it lives (#943), and which the
+    /// walk of the frames reports. Its body is read through the heap
+    /// ([`CodeRef::of`]).
+    pub desc: TaggedValue,
+    /// The view's lifetime: a view of the stack it was read from.
+    pub(crate) _stack: std::marker::PhantomData<&'a ()>,
 }
 
 impl CallFrame<'_> {
@@ -128,15 +102,16 @@ impl CallFrame<'_> {
 
 /// A flat closure: a code object plus a snapshot of captured free variables.
 ///
-/// Stored in the heap as `HeapObjectData::VmClosure`. Mutable captured
+/// Stored in the heap as `HeapObjectData::VmClosure`, which names its code
+/// by descriptor (#942). Mutable captured
 /// variables are heap-boxed as `MutableCell` — the cell pointer is what appears
 /// in `free_vars`, not the variable's current value.
 ///
 /// See VM_ISA.md §2.4.
 #[derive(Debug, Clone)]
 pub struct VmClosure {
-    /// The compiled code for this closure.
-    pub code_id: CodeObjectId,
+    /// The compiled code for this closure: its descriptor (#942).
+    pub code: TaggedValue,
     /// Captured values indexed by closure slot.
     /// Slot index corresponds to the `slot` operand in `LoadClosure`.
     pub free_vars: Vec<TaggedValue>,

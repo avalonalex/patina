@@ -385,7 +385,7 @@ pub(crate) mod imp {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) struct Variant(pub usize);
 
-    pub(crate) const VARIANT_NAMES: [&str; 28] = [
+    pub(crate) const VARIANT_NAMES: [&str; 29] = [
         "BigInt",
         "Rational",
         "Real",
@@ -411,10 +411,11 @@ pub(crate) mod imp {
         "MutableCell",
         "Ephemeron",
         "VmClosure",
-        "VmContinuationRef",
-        "VmDelimitedContinuationRef",
+        "VmContinuation",
+        "VmDelimitedContinuation",
         "CoreSyntax",
         "Free",
+        "VmCode",
     ];
     pub(crate) const V_REAL: usize = 2;
     pub(crate) const V_RECORD: usize = 11;
@@ -559,14 +560,14 @@ pub(crate) mod imp {
         vector_len_bytes: [u64; NLEN],
         string_len: [u64; NLEN],
         string_len_bytes: [u64; NLEN],
-        by_variant: [u64; 28],
-        variant_bytes: [u64; 28],
+        by_variant: [u64; 29],
+        variant_bytes: [u64; 29],
         /// Each variant's payload has `Drop` glue (#931), by its payload's
         /// types (`heap::census::payload_needs_drop`): written at each
         /// object allocated, with the same answer for every object of a
         /// variant. A variant never allocated reads `false`, and its count
         /// is 0.
-        variant_drop: [bool; 28],
+        variant_drop: [bool; 29],
         closure_free_vars: [u64; NLEN],
         record_fields: [u64; NLEN],
         values_len: [u64; NLEN],

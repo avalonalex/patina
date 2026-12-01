@@ -522,7 +522,11 @@ fi
 # and 7 tests; and its count at 16 read again 2026-11-24 on `main` at
 # 76fc5b77, where that pin met #790's reader for the first time: 119114,
 # as #790 moved the others, the count without stress as it was and the
-# minimum midway, 115277)
+# minimum midway, 115277; and gc_vm's test count lowered 2026-11-30 to 53
+# for #943, which deleted the two controls of the check that a collection
+# traced each kept unit's link table, with the check: a unit's descriptors
+# trace its table since. Its count at 16 read 58506, the minimum left;
+# its count without stress was not read again)
 TARGETS=(
     "callability 16 31 13"                    # 2134 (0)
     "control_flow_matrix 16 340 3"            # 4698 (0)
@@ -531,7 +535,7 @@ TARGETS=(
     "escape_from_primitive 16 3669 19"        # 9790 (94)
     "finished_forms_release_code 16 2040 12"  # 4057 (15)
     "gc_tree_walker 16 113338 42"             # 129984 (96696)
-    "gc_vm 16 44833 55"                       # 58411 (31262)
+    "gc_vm 16 44833 53"                       # 58506 (31262)
     "host_environments 16 83806 36"           # 167851 (765)
     "hygiene_matrix 16 11136 28"              # 22979 (14)
     "interpreter_api 16 138 28"               # 3052 (4)

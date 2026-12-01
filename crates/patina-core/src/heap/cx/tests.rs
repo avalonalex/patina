@@ -41,7 +41,7 @@ fn every_slot_kind_stores_through_the_funnel() {
     let cell = heap.borrow_mut().alloc_mutable_cell(TaggedValue::FALSE);
     let closure = heap
         .borrow_mut()
-        .alloc_vm_closure(0, vec![TaggedValue::FALSE]);
+        .alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::FALSE]);
     let mut driver = GcDriver::acquire(&heap).unwrap();
     driver.mutate(&instance, |cx| {
         let pair = cx.alloc_pair(Value::NULL, Value::NULL);
