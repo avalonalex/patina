@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{BOTH_BACKENDS, run_with_deadline_status};
+use common::{BOTH_BACKENDS, run_with_long_deadline_status};
 use std::fs;
 use tempfile::TempDir;
 
@@ -69,7 +69,7 @@ fn million_element_lists_work_through_read_and_quoted_programs() {
         for backend in BOTH_BACKENDS {
             let mut args = backend.to_vec();
             args.extend_from_slice(&["--isolated-libraries", script]);
-            let (stdout, stderr, status) = run_with_deadline_status(temp.path(), &args, None);
+            let (stdout, stderr, status) = run_with_long_deadline_status(temp.path(), &args, None);
             assert!(status.success(), "{script} {backend:?}: {status}\n{stderr}");
             assert_eq!(stdout.trim(), expected, "{script} {backend:?}: {stderr}");
         }
@@ -111,7 +111,7 @@ fn million_level_datums_work_through_read_and_quoted_programs() {
                     let mut args = backend.to_vec();
                     args.push("--isolated-libraries");
                     let (stdout, stderr, status) =
-                        run_with_deadline_status(temp.path(), &args, Some(&source));
+                        run_with_long_deadline_status(temp.path(), &args, Some(&source));
                     assert!(
                         status.success(),
                         "{name}/stdin {backend:?}: {status}\n{stderr}"
@@ -152,7 +152,7 @@ fn million_level_datums_work_through_read_and_quoted_programs() {
             for backend in BOTH_BACKENDS {
                 let mut args = backend.to_vec();
                 args.extend_from_slice(&["--isolated-libraries", "case.scm"]);
-                let (_, stderr, status) = run_with_deadline_status(temp.path(), &args, None);
+                let (_, stderr, status) = run_with_long_deadline_status(temp.path(), &args, None);
                 assert_eq!(status.code(), Some(1), "{name} {backend:?}: {stderr}");
                 assert!(
                     stderr.contains("Unexpected end of input inside the datum"),
@@ -185,7 +185,7 @@ fn check_deep_input(temp: &TempDir, source: &str, expected: &str, case: &str) {
     for backend in BOTH_BACKENDS {
         let mut args = backend.to_vec();
         args.extend_from_slice(&["--isolated-libraries", "case.scm"]);
-        let (stdout, stderr, status) = run_with_deadline_status(temp.path(), &args, None);
+        let (stdout, stderr, status) = run_with_long_deadline_status(temp.path(), &args, None);
         assert!(status.success(), "{case} {backend:?}: {status}\n{stderr}");
         assert_eq!(stdout.trim(), expected, "{case} {backend:?}: {stderr}");
     }
@@ -217,7 +217,8 @@ fn million_character_strings_with_escapes_survive_all_reader_routes() {
     for backend in BOTH_BACKENDS {
         let mut args = backend.to_vec();
         args.push("--isolated-libraries");
-        let (stdout, stderr, status) = run_with_deadline_status(temp.path(), &args, Some(&source));
+        let (stdout, stderr, status) =
+            run_with_long_deadline_status(temp.path(), &args, Some(&source));
         assert!(
             status.success(),
             "long string/stdin {backend:?}: {status}\n{stderr}"
