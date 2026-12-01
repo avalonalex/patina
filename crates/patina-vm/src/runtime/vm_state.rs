@@ -81,14 +81,17 @@ pub struct VmState {
     /// future-proofing, as `scratch_args`' is.
     pub(super) pending_escape: Option<TaggedValue>,
     /// What a load-step stub's load answered (#947): the library, or the
-    /// error its load failed with, set by `LoadLibraryAtCall` and taken by
-    /// the `ResumePrimitive` after it, which resumes the primitive with it
-    /// (`control::load_at_call`). Nothing runs between the two instructions:
-    /// no poll, no call and no capture.
+    /// error its load failed with, set by `LoadLibraryAtCall` only in the
+    /// frame that holds the load's own in-flight mark, and taken by the
+    /// `ResumePrimitive` after it, which resumes the primitive with it
+    /// (`control::load_at_call`); `execute` drops one a form left. It needs
+    /// no trace however long it is held, which no safe point decides: the
+    /// library registry's entry keeps the library whole, and an error holds
+    /// no value.
     #[trace(
         skip,
-        reason = "a library, whose cells the library registry's entry keeps, or an error: no \
-                  value of its own, and held only between two instructions of one stub frame"
+        reason = "a library, which the library registry's entry for it keeps whole, or an error, \
+                  which holds no value: nothing of its own to trace however long it is held"
     )]
     pub(super) pending_load: Option<patina_primitives::LoadOutcome>,
     /// Set while an `abort-current-continuation` is travelling to the landing
@@ -1972,6 +1975,9 @@ fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
     state.pending_escape = None;
     state.pending_transfer = false;
     state.reentry_kept = None;
+    // A load's outcome is taken by the instruction after the one that left
+    // it; one an error stopped between them goes with the form.
+    state.pending_load = None;
     if result.is_err() {
         // An error that reaches the top level abandons whatever the machine
         // was doing: the frames it was running, the handlers and wind

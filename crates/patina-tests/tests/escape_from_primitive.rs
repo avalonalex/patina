@@ -901,6 +901,155 @@ fn reentering_an_environment_loaded_body_keeps_779_part_2_s_answers() {
     );
 }
 
+/// Runs `program` on both backends with `root` searched for libraries first,
+/// as a script's own directory is, and
+/// answers each one's written value, or its error as `error: …`.
+fn on_both_with_libraries(root: &std::path::Path, program: &str) -> (String, String) {
+    use patina_interpreter::Interpreter;
+    use patina_runtime::Backend;
+
+    fn run<B: Backend>(interpreter: &Interpreter<B>, program: &str) -> String {
+        match interpreter.eval_program(program) {
+            Ok(value) => {
+                patina_interpreter::format_write_tagged(value, interpreter.backend().heap())
+            }
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
+    let vm = common::vm_interpreter();
+    vm.backend().prepend_library_search_path(root.to_path_buf());
+    let tw = common::tree_walker_interpreter();
+    tw.backend().prepend_library_search_path(root.to_path_buf());
+    (run(&vm, program), run(&tw, program))
+}
+
+/// `environment` imports what its import sets said at the call, whatever a
+/// library body loaded meanwhile does to the lists the program gave it: since
+/// #947 it keeps the sets still to import as data across the loads, a copy
+/// made at the call, as when it parsed every set once, at the start, into
+/// Rust. Read from the lists themselves, a body that changed the second set's
+/// library name made the call load a library that does not exist, and one
+/// that changed the first set's selection imported the wrong name (review of
+/// #947).
+#[test]
+fn environment_imports_the_sets_as_they_were_at_the_call() {
+    let root = TempDir::new().expect("temp dir");
+    let dir = root.path().join("frozen947");
+    std::fs::create_dir_all(&dir).expect("library dir");
+    std::fs::write(
+        dir.join("box.sld"),
+        "(define-library (frozen947 box) (import (scheme base)) (export sets set-sets!)
+           (begin (define sets #f) (define (set-sets! s) (set! sets s))))",
+    )
+    .expect("library file");
+    std::fs::write(
+        dir.join("mutator.sld"),
+        "(define-library (frozen947 mutator) (import (scheme base) (frozen947 box))
+           (export y z)
+           (begin
+             (define y 1)
+             (define z 2)
+             (set-car! (cdr (cadr sets)) 'nosuch)
+             (set-car! (cddr (car sets)) 'z)))",
+    )
+    .expect("library file");
+    std::fs::write(
+        dir.join("seven.sld"),
+        "(define-library (frozen947 seven) (import (scheme base)) (export seven)
+           (begin (define seven 7)))",
+    )
+    .expect("library file");
+    let program = "(import (scheme base) (scheme eval) (frozen947 box))
+        (define s1 (list 'only (list 'frozen947 'mutator) 'y))
+        (define s2 (list 'frozen947 'seven))
+        (set-sets! (list s1 s2))
+        (define e (environment s1 s2))
+        (list (eval 'y e) (eval 'seven e)
+              (guard (c (#t 'no-z)) (eval 'z e)))";
+    let (vm, tw) = on_both_with_libraries(root.path(), program);
+    assert_eq!(vm, "(1 7 no-z)", "VM");
+    assert_eq!(tw, "(1 7 no-z)", "tree-walker");
+}
+
+/// `scheme-report-environment` does without `(scheme inexact)` and
+/// `(scheme complex)` when they fail to load, a body that raises included,
+/// on both backends. A library of the program's searched before the bundled
+/// one reaches that. Since #947 the VM loads from a stub frame, and a body
+/// that fails leaves its frames above it: they are dropped, and the primitive
+/// is resumed in its frame with the failure, where it was raised over them
+/// instead, ending the program (review of #947). The program imports
+/// `(patina internal r5rs)` rather than `(scheme r5rs)`, which imports both
+/// libraries itself.
+#[test]
+fn scheme_report_environment_does_without_an_optional_library_that_fails() {
+    let root = TempDir::new().expect("temp dir");
+    let dir = root.path().join("scheme");
+    std::fs::create_dir_all(&dir).expect("library dir");
+    std::fs::write(
+        dir.join("inexact.sld"),
+        "(define-library (scheme inexact) (import (scheme base)) (export sin)
+           (begin (define (sin x) 'fake) (car '())))",
+    )
+    .expect("library file");
+    let program = "(import (scheme base) (scheme eval) (patina internal r5rs))
+        (define (report) (let ((e (scheme-report-environment 5))) (list 'got (eval '(+ 1 2) e))))
+        (list (report) (guard (c (#t 'no-sin)) (eval '(sin 0) (scheme-report-environment 5))))";
+    let (vm, tw) = on_both_with_libraries(root.path(), program);
+    assert_eq!(vm, "((got 3) no-sin)", "VM");
+    assert_eq!(tw, "((got 3) no-sin)", "tree-walker");
+}
+
+/// A continuation captured in the body of a library one `environment` call
+/// loaded, re-entered from the body of a library a later call loads, after
+/// the first call has returned. On the VM the restored frames take the place
+/// of the later call's stub frame, which since #947 holds the call: the load
+/// delivers nothing into the other call's frame, finishes the call from a
+/// copy taken before the load, and writes its value where the primitive,
+/// going on from Rust, wrote it, into the destination register at its
+/// caller's window, which the first call's caller now holds; the first call's
+/// stub, its load still in flight, returns as #779's part 2 does. So the first
+/// definition is made again, with the later call's environment, and the later
+/// definition is never made. Delivered into the first call's stub, the
+/// outcome had resumed the first call with the second's library (review of
+/// #947). The tree-walker's answer differs, as #779's do, and is pinned with
+/// it: neither definition is made again, and the later one is not made.
+/// Both answers are the ones of the commit before #947, run as scripts.
+#[test]
+fn a_load_whose_frame_a_continuation_displaces_keeps_today_s_answer() {
+    let root = TempDir::new().expect("temp dir");
+    let dir = root.path().join("displaced947");
+    std::fs::create_dir_all(&dir).expect("library dir");
+    std::fs::write(
+        dir.join("box.sld"),
+        "(define-library (displaced947 box) (import (scheme base)) (export kbox bump!)
+           (begin (define kbox (vector #f)) (define n 0)
+                  (define (bump!) (set! n (+ n 1)) n)))",
+    )
+    .expect("library file");
+    std::fs::write(
+        dir.join("a.sld"),
+        "(define-library (displaced947 a) (import (scheme base) (displaced947 box)) (export av)
+           (begin (define av (call/cc (lambda (c) (vector-set! kbox 0 c) 'a0)))))",
+    )
+    .expect("library file");
+    std::fs::write(
+        dir.join("b.sld"),
+        "(define-library (displaced947 b) (import (scheme base) (displaced947 box)) (export bv)
+           (begin (define bv 'b0)
+                  (if (< (bump!) 2) ((vector-ref kbox 0) 'from-b))))",
+    )
+    .expect("library file");
+    let program = "(import (scheme base) (scheme eval))
+        (define e (environment '(displaced947 a) '(scheme base)))
+        (define e2 (environment '(scheme base) '(displaced947 b)))
+        (list (guard (c (#t 'no-bv)) (eval 'bv e))
+              (guard (c (#t 'no-e2)) (eval 'e2 (interaction-environment))))";
+    let (vm, tw) = on_both_with_libraries(root.path(), program);
+    assert_eq!(vm, "(b0 no-e2)", "VM");
+    assert_eq!(tw, "(no-bv no-e2)", "tree-walker");
+}
+
 /// A closure that a library's body form makes after a continuation captured
 /// earlier in the form has re-entered it, once the load has returned, reads
 /// the library's bindings, not the program's (#779, #836). The form's frame

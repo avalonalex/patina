@@ -66,9 +66,26 @@ fn parse_import_set<'gc>(cx: &Cx<'gc>, arg: Value<'gc>) -> Result<ImportSet, Eva
     })
 }
 
+/// A copy of an import set `environment` was given, its pairs fresh and its
+/// atoms shared: the primitive's own, which no code it runs can reach. The
+/// datum has been parsed, so it is acyclic and held to the parser's depth.
+fn copy_import_datum<'gc>(cx: &mut Cx<'gc>, datum: Value<'gc>) -> Value<'gc> {
+    let Some((car, cdr)) = cx.try_pair(datum) else {
+        return datum;
+    };
+    patina_core::walk::ensure_sufficient_stack(|| {
+        let car = copy_import_datum(cx, car);
+        let cdr = copy_import_datum(cx, cdr);
+        cx.alloc_pair(car, cdr)
+    })
+}
+
 /// The state `environment` keeps across its loads, a vector: the environment
 /// specifier over the namespace it builds, and the import sets still to
-/// import, as the program gave them, the first the one being loaded (#947).
+/// import, the first the one being loaded (#947). The sets are copies, made
+/// at the call ([`copy_import_datum`]): a library body loaded meanwhile that
+/// changes the lists the program gave changes nothing the call imports, as
+/// when every set was parsed once, at the start, into Rust.
 mod environment_state {
     pub(super) const SPEC: usize = 0;
     pub(super) const SETS: usize = 1;
@@ -104,7 +121,8 @@ fn primitive_environment<'gc>(
     }
     let env = Rc::new(cx.new_namespace());
     let spec = cx.alloc_environment_specifier(env, false);
-    let sets = cx.list_from_iter(args.iter().copied());
+    let copies: Vec<Value<'gc>> = args.iter().map(|&arg| copy_import_datum(cx, arg)).collect();
+    let sets = cx.list_from_iter(copies);
     let state = cx.alloc_vector(vec![spec, sets]);
     environment_next(cx, state)
 }
@@ -121,8 +139,8 @@ fn environment_next<'gc>(
             cx.vector_ref(state, environment_state::SPEC),
         ));
     };
-    // Parsed again, as the program gave it: checked at the start, but a
-    // library body loaded since may have changed the list.
+    // Parsed again from the call's own copy, which nothing else reaches: it
+    // parses as it did at the start.
     let set = parse_import_set(cx, set)?;
     let name = library_name_value(cx, set.library_name());
     Ok(BuiltinStep::LoadLibrary { name, state })

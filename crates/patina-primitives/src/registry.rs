@@ -1179,12 +1179,28 @@ impl PrimitiveRegistry {
 
     /// The resumable primitive at `index`'s two halves, if it is one — for a
     /// machine that runs its calls itself rather than through
-    /// [`Self::apply_by_index`].
+    /// [`Self::apply_by_index`]. A built-in that answers a [`BuiltinStep`]
+    /// has none to hand out, since its halves run only through the registry
+    /// ([`Self::start`], [`Self::resume_loaded`]): it answers `None`, and
+    /// [`Self::is_resumable`] says it is resumable.
     pub fn resumable(&self, index: usize) -> Option<(ResumableStart, ResumableResume)> {
+        if self.builtin(index).is_some() {
+            return None;
+        }
         match &self.entries.get(index)?.handler {
             PrimitiveHandler::Resumable { start, resume } => Some((*start, *resume)),
             _ => None,
         }
+    }
+
+    /// Whether the primitive at `index` is resumable, a host's or a
+    /// built-in's: what a machine's dispatch asks before it takes the
+    /// primitive's steps through [`Self::start`] (#947).
+    #[doc(hidden)]
+    pub fn is_resumable(&self, index: usize) -> bool {
+        self.entries
+            .get(index)
+            .is_some_and(|entry| matches!(entry.handler, PrimitiveHandler::Resumable { .. }))
     }
 
     /// Apply the primitive at `index` as a machine that makes a resumable

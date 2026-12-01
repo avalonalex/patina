@@ -92,9 +92,9 @@ pub trait ApplyContext {
     /// `%parameterize-swap!`'s on its first use, for `(scheme base)` (#817),
     /// and a built-in's load where no machine runs it (`run_synchronously`).
     /// The environment procedures (`environment`, `null-environment`,
-    /// `scheme-report-environment`) ask the machine to load instead
-    /// ([`BuiltinStep::LoadLibrary`](crate::BuiltinStep::LoadLibrary),
-    /// #947), which runs the library's body from a frame of its own. It takes
+    /// `scheme-report-environment`) ask the machine to load instead, through
+    /// a step of the workspace's own that no host answers (#947), and the
+    /// machine runs the library's body from a frame of its own. It takes
     /// the context, as
     /// [`Self::apply_in`] does: the load allocates, so a borrow of the context
     /// held across it is refused (#709).

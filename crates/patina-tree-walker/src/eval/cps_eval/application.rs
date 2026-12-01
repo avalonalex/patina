@@ -977,7 +977,7 @@ impl<'a> CpsEvaluator<'a> {
             .evaluator
             .primitive_registry
             .resolve_index_cached(qualified_name, registry_index)
-            .filter(|&index| self.evaluator.primitive_registry.resumable(index).is_some());
+            .filter(|&index| self.evaluator.primitive_registry.is_resumable(index));
         if let Some(index) = resumable {
             return self.start_resumable(
                 index,
@@ -1087,9 +1087,12 @@ impl<'a> CpsEvaluator<'a> {
     /// other ([`Self::resumable_step`]).
     ///
     /// The load still defers collection as it did beneath the primitive's
-    /// context: the scope this opens keeps the depth above 0 for the whole
-    /// load, so a `Form` trampoline the load starts collects nothing whether
-    /// or not it finds the driver held. 4e.8b (#948) lends it the driver.
+    /// context: the guard this takes (`GcDeferGuard::holding`, for the
+    /// primitive's state, continuation and stacks it holds in locals) keeps
+    /// the depth above 0 for the whole load, so a `Form` trampoline the load
+    /// starts collects nothing whether or not it finds the driver held.
+    /// 4e.8b (#948) decides whether it is lent the driver, which needs those
+    /// locals rooted first.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn load_at_call(
         &self,
@@ -1120,15 +1123,17 @@ impl<'a> CpsEvaluator<'a> {
                 dynamic_winds: &dynamic_winds,
                 exception_handlers: &exception_handlers,
             };
-            let deferred = patina_core::NoGcScope::enter(&evaluator.heap);
+            let deferred = patina_core::GcDeferGuard::holding(&evaluator.heap);
             #[expect(
                 clippy::disallowed_methods,
                 reason = "[no-driver][guarded] holds the primitive's `state`, `original_cont`, \
                           `cont_env` and the step's three stacks across the load, which runs \
-                          library bodies. Still deferred, as when the primitive loaded beneath \
-                          its context: `deferred`'s scope keeps the depth above 0 for the whole \
-                          load, the load's `Form` trampolines open their own (`run_steps`, #677), \
-                          and each body runs under its `ParsedLibrary`'s `GcDeferGuard::holding`. \
+                          library bodies, under `deferred`, this frame's own \
+                          `GcDeferGuard::holding`, which keeps the depth above 0 for the whole \
+                          load and panics in a check build if a collection ran inside it. Still \
+                          deferred, as when the primitive loaded beneath its context: the \
+                          load's `Form` trampolines open their own (`run_steps`, #677), and each \
+                          body runs under its `ParsedLibrary`'s `GcDeferGuard::holding`. \
                           A stub frame's own load is the one nested loop Q3 lets collect, and \
                           4e.8b (#948) lends it the driver; until then it collects nothing (#947)"
             )]

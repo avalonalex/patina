@@ -744,19 +744,32 @@ There are **two** probe sets, one per call shape, and they differ in order:
 - A built-in primitive that asks for a library to be loaded at its call
   (`patina_primitives::BuiltinStep::LoadLibrary`, #947: `environment`,
   `null-environment` and `scheme-report-environment`) runs the load in
-  `resume_stub`'s loading variant, `load_stub`: `LoadLibraryAtCall` /
-  `ResumePrimitive` / `Return`, with the same window. The library's name is
-  in `CALLEE`; `EVAL` holds `LOAD_IN_FLIGHT` while the load runs and
+  `load_stub`, a variant of the resume stubs' layout (`resume_step::LOAD`):
+  `LoadLibraryAtCall` / `ResumePrimitive` / `Return`, with the same window.
+  The library's name is in `CALLEE`; `EVAL` holds the load's own in-flight
+  mark (`resume_step::in_flight`, a negative fixnum made of the id of the
+  re-entry boundary the load runs in) while the load runs and
   `LOAD_RETURNED` after, when the outcome waits on `VmState::pending_load`
-  for `ResumePrimitive`. A continuation captured in the body holds the frame
+  for `ResumePrimitive`. The load delivers its outcome only into the frame
+  that still holds its own mark: a continuation captured in another load's
+  body, of a call that has returned, and re-entered during this load
+  restores that call's frames in its place: the primitive is then resumed
+  from a copy of its index and state taken before the load, its value
+  written into its caller's destination at the caller's window if the frame
+  below the top is that window, and control goes on in the restored frames
+  as after an escape (`finish_displaced_load`), as when the primitive went on
+  from Rust. A continuation captured in the body holds the frame
   with the load in flight: re-entered after the load, the body form returns
   into the frame's register 0, and `ResumePrimitive` returns that value into
   the frame below's register 0 rather than the call's destination, which
   keeps what the capture left in it: #779's part 2 as it stood when the
   primitive loaded from Rust. A body that
   fails leaves its frames above the stub, as a failed nested loop does; the
-  instruction then resumes the primitive itself with the failure and raises
-  what it answers
+  instruction resumes the primitive with the failure from a copy of its
+  index and state, and raises an error it answers over those frames, where
+  the location is the body's, or, for a library it can do without
+  (`scheme-report-environment`'s optional ones), drops them, with the
+  handlers and prompts they installed, and goes on in the stub frame
 - A `with-exception-handler` thunk that finishes without a frame closes its
   handler extent by truncating to the handler-stack length recorded before
   installation. A prompt body does the same for prompts. Neither can rely on

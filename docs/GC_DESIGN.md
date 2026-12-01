@@ -2230,23 +2230,34 @@ import as a list, and is resumed with the library, or with the error its load
 failed with, which `scheme-report-environment` reads as an optional library's
 absence:
 
-- **VM:** the step pushes `resume_stub`'s loading variant, `load_stub`:
-  `LoadLibraryAtCall` / `ResumePrimitive` / `Return`. The instruction runs
-  the machine's loader (`vm_load_library`) across a re-entry boundary, and
-  leaves the outcome on `VmState::pending_load` for `ResumePrimitive`, which
-  resumes the primitive with it (`PrimitiveRegistry::resume_loaded`). It
-  clears nothing of the caller's, unlike `CollectAtCall`.
+- **VM:** the step pushes `load_stub`, a variant of the resume stubs'
+  layout: `LoadLibraryAtCall` / `ResumePrimitive` / `Return`. The
+  instruction runs the machine's loader (`vm_load_library`) across a
+  re-entry boundary, and leaves the outcome on `VmState::pending_load` for
+  `ResumePrimitive`, which resumes the primitive with it
+  (`PrimitiveRegistry::resume_loaded`). It clears nothing of the caller's,
+  unlike `CollectAtCall`. It delivers only into the frame that holds the
+  load's own in-flight mark, and holds a copy of the stub's index and state
+  words across the load, under its own `GcDeferGuard::holding`, for a load
+  whose frame a re-entered continuation displaced; `pending_load` holds a
+  library, which the
+  library registry keeps, or an error, which holds no value, so nothing
+  about it rests on where the safe points are.
 - **Tree-walker:** the step becomes `StepResult::LoadAtCall` under the
   primitive's `ResumePrimitive` continuation, and the trampoline runs the load
   at the top of its loop, with the step's stacks as the load's dynamic
-  environment, then resumes the primitive.
+  environment, then resumes the primitive. The load runs under
+  `GcDeferGuard::holding`, since the step's state, continuation and stacks
+  are in Rust locals across it.
 
-Neither collects yet: each opens a `NoGcScope` over the load, which defers
+Neither collects yet: each defers over the load, which defers
 it as the primitive's context did when it loaded from Rust, so K16's window
 through `environment` is unchanged (one collection, about 290 MiB on the
 2 M-vector probe). 4e.8b lends the VM's load the dispatching loop's driver.
 The tree-walker's step holds the primitive's state and its stacks in Rust
-locals across the load, so lending it the driver needs them rooted first.
+locals across the load, so lending it the driver needs them rooted first;
+so does the VM's copy of the stub's index and state for a displaced load
+(`finish_displaced_load`), which 8b can read back from a root instead.
 A continuation captured in the library's body and re-entered after the load
 keeps today's answer, #779's part 2, which its own PR changes: on the VM the
 stub finds its load still in flight and returns the re-entered form's value

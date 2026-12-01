@@ -896,6 +896,21 @@ impl ExecutionState {
         self.mark_awaiting();
     }
 
+    /// Drop the frames above `depth`, with the handlers and prompts past the
+    /// counts given, which only those frames installed: what a library body
+    /// that failed on its own terms left above the load stub that ran it
+    /// (`control::load_at_call`, #947). Runs no wind: the failure's routing
+    /// has run each one it left.
+    pub(super) fn abandon_above(&mut self, depth: Depth, handlers: usize, prompts: usize) {
+        debug_assert!(depth <= self.depth());
+        self.stack.truncate(depth.bytes());
+        self.exception_handlers
+            .truncate(handlers.min(self.exception_handlers.len()));
+        self.prompt_stack
+            .truncate(prompts.min(self.prompt_stack.len()));
+        self.mark_awaiting();
+    }
+
     pub(super) fn push_abort_stub(
         &mut self,
         code: Rc<CodeObject>,
