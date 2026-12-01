@@ -1014,7 +1014,10 @@ fn scheme_report_environment_does_without_an_optional_library_that_fails() {
 /// outcome had resumed the first call with the second's library (review of
 /// #947). The tree-walker's answer differs, as #779's do, and is pinned with
 /// it: neither definition is made again, and the later one is not made.
-/// Both answers are the ones of the commit before #947, run as scripts.
+/// Both answers are the ones of the commit before #947, run as scripts. What
+/// is kept is the primitive's part; when the load ends is not, so a program
+/// whose re-entered caller makes a call of its own during the load can answer
+/// otherwise (`finish_displaced_load`).
 #[test]
 fn a_load_whose_frame_a_continuation_displaces_keeps_today_s_answer() {
     let root = TempDir::new().expect("temp dir");

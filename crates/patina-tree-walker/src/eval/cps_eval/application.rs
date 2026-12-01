@@ -1089,10 +1089,17 @@ impl<'a> CpsEvaluator<'a> {
     /// The load still defers collection as it did beneath the primitive's
     /// context: the guard this takes (`GcDeferGuard::holding`, for the
     /// primitive's state, continuation and stacks it holds in locals) keeps
-    /// the depth above 0 for the whole load, so a `Form` trampoline the load
+    /// the depth above 0 for the whole load and until the primitive has taken
+    /// its state back (`resume_loaded`), so a `Form` trampoline the load
     /// starts collects nothing whether or not it finds the driver held.
     /// 4e.8b (#948) decides whether it is lent the driver, which needs those
     /// locals rooted first.
+    ///
+    /// The step itself is run at the top of the trampoline's loop, after its
+    /// poll, so a collection can run before each load of a call, between the
+    /// primitive's start or resume and the load it asks for, with the step
+    /// rooted (`StepRoots`). The VM has no safe point there (`docs/GC_DESIGN.md`,
+    /// "Loads at a call").
     #[allow(clippy::too_many_arguments)]
     pub(super) fn load_at_call(
         &self,
@@ -1126,24 +1133,30 @@ impl<'a> CpsEvaluator<'a> {
             let deferred = patina_core::GcDeferGuard::holding(&evaluator.heap);
             #[expect(
                 clippy::disallowed_methods,
-                reason = "[no-driver][guarded] holds the primitive's `state`, `original_cont`, \
-                          `cont_env` and the step's three stacks across the load, which runs \
-                          library bodies, under `deferred`, this frame's own \
-                          `GcDeferGuard::holding`, which keeps the depth above 0 for the whole \
-                          load and panics in a check build if a collection ran inside it. Still \
-                          deferred, as when the primitive loaded beneath its context: the \
-                          load's `Form` trampolines open their own (`run_steps`, #677), and each \
-                          body runs under its `ParsedLibrary`'s `GcDeferGuard::holding`. \
+                reason = "[guarded] holds the primitive's `state`, `original_cont`, `cont_env` \
+                          and the step's three stacks across the load, which runs library \
+                          bodies, under `deferred`, this frame's own `GcDeferGuard::holding`, \
+                          which keeps the depth above 0 for the whole load and until \
+                          `resume_loaded` has taken `state` into a context, and panics in a \
+                          check build if a collection ran inside it. That guard is the whole \
+                          deferral: this loader hands each body to its registry entry \
+                          (`ParsedLibrary::hand_to`, which drops the parsed library's guard \
+                          before the body runs), and a `Form` trampoline the load starts takes \
+                          the driver where it finds it free, as under a `Callback` trampoline. \
                           A stub frame's own load is the one nested loop Q3 lets collect, and \
-                          4e.8b (#948) lends it the driver; until then it collects nothing (#947)"
+                          4e.8b (#948) decides whether this one is lent the driver, which needs \
+                          those locals rooted first; until then the load collects nothing (#947)"
             )]
             let outcome = evaluator
                 .load_library_with(&name, &context)
                 .map_err(patina_runtime::LibraryError::into_eval_error);
-            drop(deferred);
-            evaluator
+            // Held until the primitive has taken its state: until then the
+            // word is only in this frame's locals.
+            let step = evaluator
                 .primitive_registry
-                .resume_loaded(index, state, outcome, &context)
+                .resume_loaded(index, state, outcome, &context);
+            drop(deferred);
+            step
         };
         self.resumable_step(
             index,

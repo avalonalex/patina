@@ -2585,9 +2585,11 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
         reason = "[machine][no-driver][guarded] the state is in the machine: the primitive's \
                   state is in the stub frame, and the frame is read again from the machine; this \
                   frame holds `name`, as strings, and `call`, a copy of the stub's index and \
-                  state words for a load whose frame a continuation displaces, under \
-                  `deferred`, its own `GcDeferGuard::holding`, which keeps the depth above 0 for \
-                  the whole load and panics in a check build if a collection ran inside it. \
+                  state words for a load whose frame a continuation displaces or whose body \
+                  fails, under `deferred`, its own `GcDeferGuard::holding`, which keeps the \
+                  depth above 0 for the whole load and, on those two paths, until \
+                  `resume_loaded` has taken the state word into a context, and panics in a \
+                  check build if a collection ran inside it. \
                   Still deferred, as when the primitive loaded beneath its context: each body \
                   form runs on a nested entry (`execute_nested`, no driver). A stub frame's own \
                   load is the one \
@@ -2607,7 +2609,6 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
         },
         |_| TaggedValue::UNSPECIFIED,
     );
-    drop(deferred);
     // The outcome as the primitive took it when it loaded from Rust
     // (`VmApplyContext::load_scheme_library`): a failure as the internal
     // error carrying the loader's message and diagnostic.
@@ -2617,7 +2618,9 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
         Err(failed) => Err(failed.into_eval_error()),
     };
     if !is_this_load(state, base, in_flight) {
-        return finish_displaced_load(state, call, outcome);
+        // `deferred` goes with the copy: the stub frame that held the state
+        // is gone, and the copy is the only place the word is.
+        return finish_displaced_load(state, call, outcome, deferred);
     }
     if state.execution.depth() != depth_before {
         // A body that failed on its own terms leaves its frames above this
@@ -2641,9 +2644,10 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
         let ctx = VmApplyContext {
             state: state as *mut VmState,
         };
-        let step = registry
-            .resume_loaded(index, call.kept, Err(error), &ctx)
-            .map_err(eval_to_vm_error)?;
+        let step = registry.resume_loaded(index, call.kept, Err(error), &ctx);
+        // The copy is in a context now, and the frame still holds the word.
+        drop(deferred);
+        let step = step.map_err(eval_to_vm_error)?;
         state
             .execution
             .abandon_above(depth_before, handlers_before, prompts_before);
@@ -2654,6 +2658,9 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
         }
         return Ok(());
     }
+    // The frame holds the state; a library is its registry entry's, and an
+    // error holds no value.
+    drop(deferred);
     state.pending_load = Some(outcome);
     state.execution.return_into(
         ReturnFrame::TopAt(base),
@@ -2679,17 +2686,29 @@ struct DisplacedCall {
 /// the frame at the stub's base, if any, is the other call's, and nothing is
 /// delivered into it.
 ///
-/// Today's answer is kept, as for #779's part 2 ([`reenter_after_the_load`]).
-/// When the primitive loaded from Rust it went on with the library, and
-/// wrote its value into its caller's destination register at the caller's
-/// window, which the restored frames hold. So the primitive is resumed here
-/// with the outcome, from the copy, and a value it answers is written into
-/// that register of the frame below the top, where that frame is at the
-/// caller's window; an error it answers is raised. Control then goes on in
-/// the restored frames, as after an escape, and the other call's frame,
-/// finding its own load in flight, returns as `reenter_after_the_load` says.
-/// A further load or call the primitive asks for has no frame to run in,
-/// and is abandoned with the call.
+/// What the primitive does here is what it did when it loaded from Rust: it
+/// went on with the library, and wrote its value into its caller's
+/// destination register at the caller's window, which the restored frames
+/// hold. So the primitive is resumed here with the outcome, from the copy,
+/// and a value it answers is written into that register of the frame below
+/// the top, where that frame is at the caller's window; an error it answers
+/// is raised. Control then goes on in the restored frames, as after an
+/// escape, and the other call's frame, finding its own load in flight,
+/// returns as `reenter_after_the_load` says. A further load or call the
+/// primitive asks for has no frame to run in, and is abandoned with the
+/// call.
+///
+/// When the load returns is not kept. The body's nested loops run above
+/// this frame, so their exit depth, a stack offset that a `Return` compares
+/// for equality, is this frame's top, where it was the caller's when the
+/// primitive loaded from Rust. The restored frames ran on such a loop then
+/// too, and it ended at the first return to the caller's top: one the
+/// re-entered caller made from a call of its own, which handed that call's
+/// value to the loader as the body form's and let the library finish in the
+/// middle of the caller's code. With the stub frame between, no restored
+/// frame need end at that offset, and the program runs on above the load:
+/// a program that asks for the library again is then answered a circular
+/// dependency, as chibi answers, where it used to finish the program.
 ///
 /// # State contract
 ///
@@ -2700,6 +2719,7 @@ fn finish_displaced_load(
     state: &mut VmState,
     call: DisplacedCall,
     outcome: patina_primitives::LoadOutcome,
+    deferred: patina_core::GcDeferGuard,
 ) -> Result<(), VmError> {
     let index = call.index.as_fixnum().ok_or_else(|| VmError::Runtime {
         message: "load-at-call: malformed stub frame".into(),
@@ -2709,6 +2729,9 @@ fn finish_displaced_load(
         state: state as *mut VmState,
     };
     let step = registry.resume_loaded(index, call.kept, outcome, &ctx);
+    // `call.kept` was the state's only place until `resume_loaded` took it
+    // into a context: the guard ends here, not when the load returned.
+    drop(deferred);
     if let VmStep::Done(value) = vm_step(state, step)? {
         let below = state.execution.frames().nth(1);
         let deliver = below.is_some_and(|frame| {
@@ -4629,6 +4652,7 @@ mod stub_map_tests {
             raise_step_stub(&mut state),
             invoke_step_stub(&mut state),
             abort_handler_stub(&mut state),
+            load_stub(&mut state),
         ];
         stubs.extend((0..=resume_step::INLINE_ARGS + 1).map(|argc| resume_stub(&mut state, argc)));
         for code in stubs {

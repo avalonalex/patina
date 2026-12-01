@@ -585,6 +585,9 @@ impl<'a> CpsEvaluator<'a> {
                 // its call (#947). It loads here, with this step as the
                 // machine and nothing of the primitive on the Rust stack,
                 // and resumes the primitive with what the load answered.
+                // The poll above ran first, with this step rooted: a safe
+                // point before each load of a call, which the VM has not
+                // (`docs/GC_DESIGN.md`, "Loads at a call").
                 StepResult::LoadAtCall {
                     name,
                     cont,

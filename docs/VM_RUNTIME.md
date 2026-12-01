@@ -758,7 +758,14 @@ There are **two** probe sets, one per call shape, and they differ in order:
   written into its caller's destination at the caller's window if the frame
   below the top is that window, and control goes on in the restored frames
   as after an escape (`finish_displaced_load`), as when the primitive went on
-  from Rust. A continuation captured in the body holds the frame
+  from Rust. When the load ends is not as it was: the body's nested loops
+  now exit at the stub frame's top, where they exited at the caller's, a
+  stack offset a `Return` compares for equality, so the restored frames no
+  longer end the load at the first return to the caller's top, one the
+  re-entered caller made from a call of its own. They run on above the
+  load, and a program that asks for the library again is answered a
+  circular dependency, as chibi answers, where it used to finish with the
+  library loaded in the middle of the caller's code. A continuation captured in the body holds the frame
   with the load in flight: re-entered after the load, the body form returns
   into the frame's register 0, and `ResumePrimitive` returns that value into
   the frame below's register 0 rather than the call's destination, which

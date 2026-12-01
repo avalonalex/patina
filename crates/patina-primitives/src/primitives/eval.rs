@@ -686,9 +686,12 @@ const R5RS_COMPLEX: &[&str] = &[
 /// an escape out of the load is the machine's sentinel with a value parked,
 /// and discarding it would leave the escape in flight to be misread by the
 /// next unrelated error (F7, the one sentinel-protocol break the audit's
-/// sweep of every `apply_proc`/`eval_expr` site found). The machines never
-/// answer the sentinel here, unwinding an escape themselves, but a load run
-/// from Rust (`run_synchronously`) can, and it passes through.
+/// sweep of every `apply_proc`/`eval_expr` site found). The VM never answers
+/// the sentinel here, unwinding an escape out of `LoadLibraryAtCall` itself;
+/// the tree-walker does, since its `LoadAtCall` step runs the load from Rust
+/// on a nested trampoline, which returns an escape it does not resume as the
+/// sentinel, and hands that to the primitive. This arm is what keeps the
+/// escape there, as it is for a load run from Rust (`run_synchronously`).
 fn scheme_report_environment_loaded<'gc>(
     cx: &mut Cx<'gc>,
     _ctx: &dyn ApplyContext,

@@ -2239,7 +2239,10 @@ absence:
   unlike `CollectAtCall`. It delivers only into the frame that holds the
   load's own in-flight mark, and holds a copy of the stub's index and state
   words across the load, under its own `GcDeferGuard::holding`, for a load
-  whose frame a re-entered continuation displaced; `pending_load` holds a
+  whose frame a re-entered continuation displaced or whose body failed; on
+  those two paths the guard lasts until `resume_loaded` has taken the state
+  word into a context, since the copy is then the word's only place, or its
+  only place in Rust; `pending_load` holds a
   library, which the
   library registry keeps, or an error, which holds no value, so nothing
   about it rests on where the safe points are.
@@ -2247,17 +2250,35 @@ absence:
   primitive's `ResumePrimitive` continuation, and the trampoline runs the load
   at the top of its loop, with the step's stacks as the load's dynamic
   environment, then resumes the primitive. The load runs under
-  `GcDeferGuard::holding`, since the step's state, continuation and stacks
-  are in Rust locals across it.
+  `GcDeferGuard::holding`, until `resume_loaded` has taken the state, since
+  the step's state, continuation and stacks are in Rust locals across it.
+  That guard is the whole deferral: the tree-walker's loader hands each body
+  to its registry entry, which drops the `ParsedLibrary`'s guard before the
+  body runs, and a `Form` trampoline the load starts takes the driver where
+  it finds it free.
 
-Neither collects yet: each defers over the load, which defers
-it as the primitive's context did when it loaded from Rust, so K16's window
-through `environment` is unchanged (one collection, about 290 MiB on the
-2 M-vector probe). 4e.8b lends the VM's load the dispatching loop's driver.
+Neither load collects yet: each defers over the load, as the primitive's
+context did when it loaded from Rust, so a call with one library keeps K16's
+window through `environment` (one collection, about 290 MiB on the 2 M-vector
+probe). Between the loads of one call the backends now differ, as intended.
+The tree-walker runs each `LoadAtCall` step at the top of its trampoline,
+after the loop's poll, so that poll is a new safe point before each load of a
+call, with the step, which holds the primitive's state, rooted (`StepRoots`):
+a call with several libraries collects between them, where it collected only
+after the primitive returned when the loads ran beneath its context (three
+libraries each churning about 16 MB in their bodies, loaded by one
+`environment` call: 3 collections where 1, deferred-collections 0). The VM
+has no safe point between `ResumePrimitive` going round and the next
+`LoadLibraryAtCall`, so its window spans the call's loads as before (1
+collection on that program). 4e.8b lends the VM's load the dispatching
+loop's driver.
 The tree-walker's step holds the primitive's state and its stacks in Rust
 locals across the load, so lending it the driver needs them rooted first;
 so does the VM's copy of the stub's index and state for a displaced load
 (`finish_displaced_load`), which 8b can read back from a root instead.
+What a displaced load's primitive does is what it did when it loaded from
+Rust; when the load ends is not, since the body's nested loops exit at the
+stub frame's top (`docs/VM_RUNTIME.md`, `finish_displaced_load`).
 A continuation captured in the library's body and re-entered after the load
 keeps today's answer, #779's part 2, which its own PR changes: on the VM the
 stub finds its load still in flight and returns the re-entered form's value
@@ -2610,9 +2631,14 @@ Each reason now opens with tags from a closed list naming what keeps the
 site sound (`may-collect`, `wrapper`, `holds-nothing`, `rooted`, `machine`,
 `guarded`, `cx`, `no-driver`, `test`), and `reentry_lint_control.rs` pins
 how many sites carry each; it refuses `may-collect` beside a deferral,
-`wrapper` beside any other tag, an `expect` with no reason, and a naming of
-the lint outside one (an `allow`, a crate-level or `cfg_attr` attribute), so
-a site added or re-argued moves a count on purpose.
+`wrapper` beside any other tag, an `expect` with no reason, a naming of the
+lint outside one (an `allow`, a crate-level or `cfg_attr` attribute, however
+spaced), an `allow` or `expect` of a group that holds the lint
+(`clippy::style`, `clippy::all`, rustc's `warnings`) in any attribute, and the
+same in a `[lints]` table of the workspace's or a crate's `Cargo.toml`, where
+only the exempt crates may allow the lint by name, so a site added or
+re-argued moves a count on purpose. The scan reads text: it does not see a
+lint level passed on the command line (`-A`), nor `RUSTFLAGS`.
 
 `std::thread_local` is under `disallowed-macros` (C9, `PRD/GC_PRD.md` §18.6).
 Clippy takes that lint only at a crate root: an `expect` on the invocation is

@@ -83,8 +83,10 @@ use std::rc::Rc;
 pub type CxHandler = for<'gc> fn(&mut Cx<'gc>, &[Value<'gc>]) -> Result<Value<'gc>, EvalError>;
 
 /// Handler for a higher-order primitive (6 of them): one that calls back
-/// into the evaluator from Rust ([`ApplyContext::apply_in`]) or loads a
-/// library. It takes the context (#706), and the machine's [`ApplyContext`]
+/// into the evaluator from Rust ([`ApplyContext::apply_in`]), or, for
+/// `interaction-environment`, asks its [`ApplyContext`] for the program's
+/// environment. A primitive that loads a library answers
+/// [`BuiltinStep::LoadLibrary`] instead (#947). It takes the context (#706), and the machine's [`ApplyContext`]
 /// beside it to call back through. Its values stay live across a call back,
 /// which runs on a nested loop that cannot collect. The registry hands it a
 /// copy of its arguments: re-entering the VM may reallocate the register
@@ -279,18 +281,22 @@ pub enum BuiltinStep<'gc> {
     ///
     /// The machine runs the load from the primitive's stub frame, as it
     /// makes a [`Step::Call`]: the VM by `LoadLibraryAtCall` in
-    /// `resume_stub`'s frame, the tree-walker at the top of its trampoline
+    /// `load_stub`'s frame, the tree-walker at the top of its trampoline
     /// under the primitive's `ResumePrimitive` continuation. Nothing of the
     /// primitive is on the Rust stack while the library's body runs; what it
     /// needs afterwards is `state`. The load still defers collection, as it
     /// did when the primitive loaded from Rust beneath its context: 4e.8b
     /// (#948) is the stage that lends it the driver (`PRD/GC_PRD.md` §11.3).
     ///
-    /// An escape out of the load, a continuation captured outside it invoked
-    /// inside, is the machine's to unwind, as from any of its frames, and
-    /// never reaches the primitive; a failure does, so that a primitive for
-    /// which the library is optional (`scheme-report-environment`'s
-    /// `(scheme inexact)` and `(scheme complex)`) carries on without it.
+    /// A failure reaches the primitive, so that a primitive for which the
+    /// library is optional (`scheme-report-environment`'s `(scheme inexact)`
+    /// and `(scheme complex)`) carries on without it. An escape out of the
+    /// load, a continuation captured outside it invoked inside, is the
+    /// machine's to unwind: the VM unwinds it without resuming the primitive,
+    /// while the tree-walker, which runs the load on a nested trampoline,
+    /// resumes the primitive with the sentinel, `EvalError::ContinuationEscape`
+    /// with the value parked, which `environment` and the optional loads of
+    /// `scheme-report-environment` answer unchanged.
     LoadLibrary { name: Value<'gc>, state: Value<'gc> },
 }
 
