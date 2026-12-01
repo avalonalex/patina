@@ -1923,21 +1923,39 @@ impl<'h> GcVisitor<'h> {
                 self.visit(*value);
             }
             HeapObjectData::VmClosure {
-                // The VM's code id, queued for `RootProvider::trace_code_ids`,
-                // which traces its unit's link table (#836); a retired
-                // closure's names no code and queues nothing. The code's
-                // constants stay rooted by the VM's `code_store`, which keeps
-                // the code while a live closure can run it (#338), until 4e.
-                // The namespace the code reads is its unit's link table's,
-                // which the closure reaches only through this id: it holds
-                // no environment of its own (#836).
-                code_id,
+                // The code's descriptor (#942), whose trace reports its
+                // constants and queues its unit for
+                // `RootProvider::trace_code_ids`, which traces the unit's
+                // link table (#836); `#f` for a retired closure. The
+                // namespace the code reads is its unit's link table's: the
+                // closure holds no environment of its own (#836).
+                code,
+                // A number, the descriptor's unit, kept for the sweep's
+                // report of freed closures (#338): the descriptor's trace
+                // queues the unit.
+                code_id: _,
                 free_vars,
             } => {
                 for &free_var in free_vars {
                     self.visit(free_var);
                 }
-                self.note_code_id(*code_id);
+                self.visit(*code);
+            }
+            HeapObjectData::VmCode {
+                // The descriptor's entry in the heap's code store, which
+                // refers to this object weakly by its word (#942), and the
+                // body's address in it: a number and an address. The body,
+                // the VM's `CodeObject` without its constants, holds
+                // instructions, maps and a link table, none of them a value
+                // this traces: the table is traced by `unit`, below.
+                entry: _,
+                constants,
+                unit,
+            } => {
+                for &constant in constants.iter() {
+                    self.visit(constant);
+                }
+                self.note_code_id(*unit);
             }
             HeapObjectData::Continuation {
                 k,
@@ -1976,27 +1994,38 @@ fn sweep_arena<T>(
     reference: impl Fn(HeapIndex) -> TaggedValue,
     write_tombstone: bool,
     tombstone: impl Fn() -> T,
-    mut record_freed: impl FnMut(&T),
+    mut record_freed: impl FnMut(HeapIndex, &T) -> bool,
 ) -> usize {
-    for &idx in free_list.iter() {
-        if !marks.set(idx as usize) && super::GC_CHECK {
-            free_slot_reached_by_marking(arena_name, idx);
-        }
-    }
+    mark_free_slots(arena_name, free_list, marks);
     let mut swept = 0;
     for (i, slot) in arena.iter_mut().enumerate() {
         if !marks.get(i) {
             checks.free(reference(i as HeapIndex));
-            // Before the tombstone, so a consumer can see what died.
-            record_freed(slot);
+            // Before the tombstone, so a consumer can see what died. A slot
+            // it answers `false` for is the consumer's to list: the object
+            // arena keeps the code descriptors' slots on a list of their own
+            // (`Heap::alloc_code_object`, #942).
+            let listed = record_freed(i as HeapIndex, slot);
             if write_tombstone {
                 *slot = tombstone();
             }
-            free_list.push(i as HeapIndex);
+            if listed {
+                free_list.push(i as HeapIndex);
+            }
             swept += 1;
         }
     }
     swept
+}
+
+/// Mark the slots of `free_list` before a sweep, which then passes over
+/// them, and in a check build refuse one that marking reached.
+fn mark_free_slots(arena_name: &'static str, free_list: &[HeapIndex], marks: &mut BitSet) {
+    for &idx in free_list {
+        if !marks.set(idx as usize) && super::GC_CHECK {
+            free_slot_reached_by_marking(arena_name, idx);
+        }
+    }
 }
 
 /// The panic of `sweep_arena`'s pre-mark check, out of line so the loop
@@ -2073,6 +2102,17 @@ impl Heap {
             .placeholders()
             .take_dead(|record| marks.pairs.get(record.heap_index() as usize));
         drop(dead_placeholders);
+        // The dead VM code descriptors' entries in the code store (#942),
+        // taken out by their owners' marks while the bits are complete and
+        // before the object arena's sweep frees, or any allocation reuses,
+        // an owner's slot: a descriptor's body address holds while its
+        // entry does. Their bodies wait on the store's pending list, which
+        // the VM drains after the collection, so that no body drops in the
+        // sweep. A descriptor whose body the VM released already owns no
+        // entry, and this takes nothing for it.
+        self.handles
+            .code()
+            .take_dead(|object| marks.objects.get(object as usize));
         // What the account holds for the tree-walker closures, which a check
         // build compares with the live ones' and the dead ones' once the
         // object arena's sweep has measured those.
@@ -2100,6 +2140,15 @@ impl Heap {
         // `FinalRegistry`'s, which the drain takes out (#785, #818).
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         let mut dead_ports = Vec::new();
+        // And of the dead code descriptors, whose entries the pass above
+        // took out (#942): each one's word and entry.
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        let mut dead_code = Vec::new();
+        // The descriptors' own free list (`Heap::alloc_code_object`): the
+        // object arena's sweep passes over its slots as over the main
+        // list's, and gives it the descriptors' slots it frees.
+        mark_free_slots("object", &self.free_code_objects, &mut marks.objects);
+        let free_code_objects = &mut self.free_code_objects;
         // The payloads of the slots freed, measured before their tombstones
         // drop them.
         let mut freed_payload = 0usize;
@@ -2113,7 +2162,7 @@ impl Heap {
                 TaggedValue::pair,
                 super::GC_CHECK,
                 || (TaggedValue::GC_POISON, TaggedValue::GC_POISON),
-                |_| {},
+                |_, _| true,
             ),
             vectors: sweep_arena(
                 "vector",
@@ -2124,7 +2173,10 @@ impl Heap {
                 TaggedValue::vector,
                 true,
                 Vec::new,
-                |elements| freed_payload += account::vector_payload(elements),
+                |_, elements| {
+                    freed_payload += account::vector_payload(elements);
+                    true
+                },
             ),
             strings: sweep_arena(
                 "string",
@@ -2135,7 +2187,10 @@ impl Heap {
                 TaggedValue::string,
                 true,
                 Vec::new,
-                |chars| freed_payload += account::string_payload(chars),
+                |_, chars| {
+                    freed_payload += account::string_payload(chars);
+                    true
+                },
             ),
             objects: sweep_arena(
                 "object",
@@ -2146,7 +2201,7 @@ impl Heap {
                 TaggedValue::object,
                 true,
                 || HeapObjectData::Free,
-                |old| {
+                |index, old| {
                     freed_payload += old.payload_bytes();
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
                     if let HeapObjectData::Procedure(procedure) = old {
@@ -2161,6 +2216,17 @@ impl Heap {
                     if let HeapObjectData::Port(id) = old {
                         dead_ports.push(*id);
                     }
+                    // A descriptor's slot goes to the descriptors' own list,
+                    // and a check build records its entry.
+                    if let HeapObjectData::VmCode { entry, .. } = old {
+                        #[cfg(any(debug_assertions, feature = "gc-check"))]
+                        dead_code.push((index, entry.index()));
+                        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+                        let _ = entry;
+                        free_code_objects.push(index);
+                        return false;
+                    }
+                    true
                 },
             ),
         };
@@ -2185,6 +2251,7 @@ impl Heap {
             let finalized = self.handles.ports().check_swept(&dead_ports);
             self.assert_finals_queued(&finalized);
             self.handles.placeholders().check_swept(self);
+            self.handles.code().check_swept(&dead_code);
         }
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         assert_eq!(
@@ -3067,7 +3134,7 @@ mod tests {
         });
         assert_eq!(values, OBJECT_SLOT_BYTES + 3 * value);
         let closure = charged(heap, |h| {
-            h.alloc_vm_closure(1, vec![TaggedValue::NULL; 7]);
+            h.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::NULL; 7]);
         });
         assert_eq!(closure, OBJECT_SLOT_BYTES + 7 * value);
         let continuation = charged(heap, |h| {
@@ -3152,7 +3219,8 @@ mod tests {
             let slots = (heap.pairs.len() - heap.free_pairs.len()) * PAIR_SLOT_BYTES
                 + (heap.vectors.len() - heap.free_vectors.len()) * VECTOR_SLOT_BYTES
                 + (heap.strings.len() - heap.free_strings.len()) * STRING_SLOT_BYTES
-                + (heap.objects.len() - heap.free_objects.len()) * OBJECT_SLOT_BYTES;
+                + (heap.objects.len() - heap.free_objects.len() - heap.free_code_objects.len())
+                    * OBJECT_SLOT_BYTES;
             (slots + payloads(heap)) as u64
         }
         // What `committed_bytes` should report, measured: every arena's
@@ -3230,7 +3298,7 @@ mod tests {
                 ),
                 heap.alloc_identifier(Rc::from("x"), scopes),
                 heap.alloc_values(vec![TaggedValue::NULL; 5]),
-                heap.alloc_vm_closure(1, vec![TaggedValue::NULL; 6]),
+                heap.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::NULL; 6]),
                 heap.alloc_vm_continuation_ref(4096).0,
                 heap.alloc_vm_delimited_continuation_ref(2048).0,
                 heap.alloc_procedure(tree_walker_closure(&env, &["p", "q", "r"], Some("s"))),

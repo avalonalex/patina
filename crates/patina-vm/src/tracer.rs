@@ -612,7 +612,9 @@ pub fn format_value(tv: TaggedValue, heap: &SharedHeap) -> String {
                 format!("MutableCell({})", inner)
             }
             patina_core::heap::HeapObjectType::VmClosure => {
-                if let Some((code_id, fv)) = h.get_vm_closure(tv) {
+                if let (Some(code_id), Some((_, fv))) =
+                    (h.get_vm_closure_code_id(tv), h.get_vm_closure(tv))
+                {
                     format!("VmClosure(#{}, {}cap)", CodeObjectId(code_id), fv.len())
                 } else {
                     "VmClosure(?)".to_string()

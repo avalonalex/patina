@@ -2172,8 +2172,10 @@ macro_rules! gc_shared_tests {
             }
         }
 
-        /// R-D's program (#838's audit; #866), which the backends answer
-        /// differently, so each backend's file pins its own answer: a
+        /// R-D's program (#838's audit; #866), which each backend's file
+        /// pins (both answer `(3 -1 -1)` since #942; the VM kept the cycle
+        /// for good, `(3 1 1)`, until its code store stopped rooting every
+        /// loaded unit's constants): a
         /// library whose body keeps code quoting one of its own procedures
         /// — `g`, compiled by `eval` from a datum holding `f` — is
         /// redefined as a plain library, and the program reads, in

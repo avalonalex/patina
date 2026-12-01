@@ -8,19 +8,19 @@
 
 use super::control::abort_step;
 use crate::error::VmError;
-use crate::types::code_object::{Arity, CodeObject};
+use crate::types::code_object::{Arity, CodeObject, CodeRef};
 use crate::types::continuation::{
     DynamicWindRecord, ExceptionHandler, PromptFrame, VmContinuation, VmDelimitedContinuation,
 };
 use crate::types::frame_stack::{Buffer, Frames, LiveStack, NoRoom};
 use crate::types::{CallFrame, Depth, FrameStack};
-use patina_core::heap::Heap;
+use patina_core::heap::{Heap, SharedHeap};
 use patina_core::{Carrier, CheckCell, GC_CHECK, SlotVisitor, TaggedValue, Trace};
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-/// Its trace is every component and the running code's id, a root of
+/// Its trace is every component and the running code's descriptor, a root of
 /// every collection through `VmState`'s: derived (#686) but for the
 /// register stack, which the walk of the frames reports
 /// ([`ExecutionState::trace_frames`], #906). The sentinel test
@@ -48,7 +48,8 @@ pub(super) struct ExecutionState {
     prompt_stack: Vec<PromptFrame>,
     dynamic_winds: Vec<DynamicWindRecord>,
     exception_handlers: Vec<ExceptionHandler>,
-    /// The code the innermost running dispatch loop runs, by id (#836).
+    /// The descriptor of the code the innermost running dispatch loop runs
+    /// (#836, #942).
     running: RunningCode,
     /// Which top frame awaits a value, for the check builds' assertions on
     /// the register writes (#904).
@@ -174,33 +175,72 @@ fn argument_slots(arity: Arity) -> usize {
     }
 }
 
-/// The code the innermost running dispatch loop's `cur_code` holds (#836),
-/// by id: written when `cur_code` changes (where a loop starts or an escape
-/// lands, `VmState::current_code`, and where a dispatch refreshes it,
-/// [`ExecutionState::dispatch_frame`]), and put back by
-/// `run_loop_until_outcome` when a nested loop ends. A tail call gives the
-/// frame to its callee (`tail_replace`), or pops it to deliver a tail-called
-/// primitive's, parameter's or control primitive's value, and then polls,
-/// at the callee's entry or on the call's return, before any dispatch
-/// refreshes `cur_code`: the code it left is then held only by `cur_code`
-/// and the code store, and a collection there still traces that code's
-/// unit's table, since this reports the id as a frame's code does. Written
-/// once per change of `cur_code`, never per instruction, and not on a call
-/// or return that keeps the same code. `RETIRED_VM_CLOSURE_CODE`, which
-/// marking passes over, while no loop runs.
-pub(super) struct RunningCode(Cell<u64>);
+/// The descriptor of the code the innermost running dispatch loop's cache
+/// ([`CurCode`]) reads (#836, #942): written when the cache changes (where
+/// a loop starts or an escape lands, `VmState::current_code`, and where the
+/// loop refreshes it, [`ExecutionState::refresh_code`]), and put back by
+/// `run_loop_until_outcome` when a nested loop ends. A slot, traced as one,
+/// and what keeps the cached descriptor alive (decision D3 on #782): a tail
+/// call gives the frame to its callee (`tail_replace`), or pops it to
+/// deliver a tail-called primitive's, parameter's or control primitive's
+/// value, and then polls, at the callee's entry or on the call's return,
+/// before the loop refreshes its cache. The code it left is then held only
+/// by the cache and this slot, and a collection there still marks the
+/// descriptor, and with it the constants and the unit's table, as a frame's
+/// code word does. Since it lives, no other descriptor can take its object
+/// slot, so a frame's word equal to the cache's descriptor is that
+/// descriptor, and the cache's body and constants are its: a freed and
+/// reused descriptor cannot match. Written once per change of the cache,
+/// never per instruction, and not on a call or return that keeps the same
+/// code. `#f` while no loop runs.
+pub(super) struct RunningCode(Cell<TaggedValue>);
 
 impl Default for RunningCode {
     fn default() -> Self {
-        RunningCode(Cell::new(Heap::RETIRED_VM_CLOSURE_CODE))
+        RunningCode(Cell::new(TaggedValue::FALSE))
     }
 }
 
 /// Its one field by name (`scripts/check_gc_trace_names.py`).
 impl Trace for RunningCode {
     fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
-        let RunningCode(id) = self;
-        visitor.code(id.get());
+        let RunningCode(desc) = self;
+        visitor.slot(desc);
+    }
+}
+
+/// The dispatch loop's cache of the code it runs (#942): the descriptor,
+/// which [`RunningCode`] roots, its body and its constants' buffer, both
+/// outside the object arena, and their number. The loop compares the
+/// descriptor with the top frame's code word before each instruction and
+/// refreshes the cache where they differ ([`ExecutionState::refresh_code`]),
+/// and each instruction reads it by reference (#942's first and second
+/// tuning rules, `PRD/GC_PRD.md` §9.7). The pointers hold while the
+/// descriptor's unit is in use, which the top frame running it keeps it
+/// (`CodeRef`'s comment): an instruction reads them only while the top
+/// frame's word is the descriptor.
+#[derive(Clone, Copy)]
+pub(super) struct CurCode {
+    pub(super) desc: TaggedValue,
+    pub(super) body: *const CodeObject,
+    pub(super) consts: *const TaggedValue,
+    pub(super) nconst: u32,
+}
+
+impl CurCode {
+    /// The cache of the code the live descriptor `desc` names, read from
+    /// `heap`. Panics if `desc` is not a descriptor whose body is held.
+    #[inline(always)]
+    pub(super) fn read(heap: &Heap, desc: TaggedValue) -> CurCode {
+        let parts = heap
+            .vm_code_parts(desc)
+            .expect("a frame's code word is a descriptor whose body is held");
+        CurCode {
+            desc,
+            body: crate::types::code_object::body_pointer(heap, desc, parts.body).as_ptr(),
+            consts: parts.constants,
+            nconst: u32::try_from(parts.len).expect("a constant index is a u16"),
+        }
     }
 }
 
@@ -288,17 +328,24 @@ impl ExecutionState {
         }
     }
 
-    /// The id of the code the innermost running dispatch loop runs
+    /// The descriptor of the code the innermost running dispatch loop runs
     /// ([`RunningCode`]).
     #[inline(always)]
-    pub(super) fn running(&self) -> u64 {
+    pub(super) fn running(&self) -> TaggedValue {
         self.running.0.get()
     }
 
-    /// Record that the running dispatch loop now runs the code `id`.
+    /// The running code's slot, for the test of where the machine's slots
+    /// are.
+    #[cfg(test)]
+    pub(super) fn running_slot(&self) -> &Cell<TaggedValue> {
+        &self.running.0
+    }
+
+    /// Record that the running dispatch loop now runs the code `desc`.
     #[inline(always)]
-    pub(super) fn set_running(&self, id: u64) {
-        self.running.0.set(id);
+    pub(super) fn set_running(&self, desc: TaggedValue) {
+        self.running.0.set(desc);
     }
 
     /// The register stack's words, lent for reading ([`Registers`]): a
@@ -349,10 +396,10 @@ impl ExecutionState {
         debug_assert_eq!(base, self.top_base());
         Some(self.stack.closure_at(base)).filter(|closure| closure.is_object())
     }
-    /// The top frame's code.
+    /// The top frame's code word, its descriptor, if there is a frame.
     #[inline(always)]
-    pub(super) fn top_code(&self) -> Option<&Rc<CodeObject>> {
-        self.stack.top_code()
+    pub(super) fn top_desc(&self) -> Option<TaggedValue> {
+        (!self.stack.is_empty()).then(|| self.stack.top_code_word())
     }
     #[inline(always)]
     pub(super) fn prompts(&self) -> &[PromptFrame] {
@@ -617,23 +664,22 @@ impl ExecutionState {
     /// (`VmState::push_frame` answers that as the cap).
     pub(super) fn push_frame(
         &mut self,
-        code: Rc<CodeObject>,
+        code: CodeRef,
         closure: TaggedValue,
         return_reg: u16,
     ) -> Result<usize, NoRoom> {
-        self.push_closure_frame(&code, closure, return_reg)
+        self.push_closure_frame(code, closure, return_reg)
     }
 
     /// [`Self::push_frame`], in line: for the closure call paths, where the
     /// push is most of what a call does. The stubs' pushes call the one
-    /// copy above. The code is borrowed, from the store on a call's path
-    /// (`VmState::loaded_code_and_execution`): the stack takes a reference
-    /// of its own only where it has none for the frame's run
-    /// (`FrameStack`'s comment).
+    /// copy above. The frame's code word is the descriptor; the stack takes
+    /// a reference of its own to the body only where it has none for the
+    /// frame's run (`FrameStack`'s comment).
     #[inline(always)]
     pub(super) fn push_closure_frame(
         &mut self,
-        code: &Rc<CodeObject>,
+        code: CodeRef,
         closure: TaggedValue,
         return_reg: u16,
     ) -> Result<usize, NoRoom> {
@@ -678,7 +724,7 @@ impl ExecutionState {
     #[inline(always)]
     pub(super) fn tail_replace(
         &mut self,
-        code: &Rc<CodeObject>,
+        code: CodeRef,
         closure: TaggedValue,
     ) -> Result<usize, NoRoom> {
         if GC_CHECK && self.top_awaits() {
@@ -723,28 +769,67 @@ impl ExecutionState {
     /// stream changes (`resume_primitive`, which keeps the primitive's
     /// index); a wind step restarts in its own code (`push_wind_step`, which
     /// keeps the jump's target and value).
-    pub(super) fn restart_stub(&mut self, code: Rc<CodeObject>, keep: u16) -> usize {
+    pub(super) fn restart_stub(&mut self, code: CodeRef, keep: u16) -> usize {
         self.clear_awaiting();
         let base = self.top_base();
         debug_assert!(base + code.num_regs as usize <= self.stack.top_end());
         debug_assert!(keep <= code.num_regs);
         fill(&self.stack.words()[base + keep as usize..base + code.num_regs as usize]);
-        self.stack.recode_top(&code);
+        self.stack.recode_top(code);
         base
     }
 
     /// One instruction's prologue: the top frame's pc, advanced past the
-    /// instruction, and its window's base, with `cur_code` made the top
-    /// frame's code where it is not. Three loads from the stack's own
-    /// fields and a compare (`FrameStack::dispatch`).
+    /// instruction, and its window's base. Two loads from the stack's own
+    /// fields: the dispatch loop has made its cache the top frame's code
+    /// before it ([`Self::refresh_code`]).
     #[inline(always)]
-    pub(super) fn dispatch_frame(&mut self, cur_code: &mut Rc<CodeObject>) -> (usize, usize) {
-        let (pc, switched) = self.stack.dispatch(cur_code);
-        if switched {
-            self.running.0.set(cur_code.id.0);
-        }
+    pub(super) fn dispatch_frame(&mut self) -> (usize, usize) {
+        let pc = self.stack.take_pc();
         self.clear_awaiting();
         (pc, self.stack.base())
+    }
+
+    /// Make `cur` the cache of the top frame's code where its descriptor is
+    /// not the top frame's code word: a compare of raw words, made by the
+    /// dispatch loop before each instruction, not in the instruction's own
+    /// function, whose layout put the switch on the fall-through path and
+    /// cost every bytecode a taken branch (#942's second tuning rule). The
+    /// word is compared with the descriptor `running` roots, so a word equal
+    /// to it is that descriptor (D3, [`RunningCode`]).
+    #[inline(always)]
+    pub(super) fn refresh_code(&self, cur: &mut CurCode, heap: &SharedHeap) {
+        if cur.desc.raw() != self.stack.top_code_word().raw() {
+            std::hint::cold_path();
+            self.switch_code(cur, heap);
+        }
+    }
+
+    /// [`Self::refresh_code`]'s switch: the cache read from the top frame's
+    /// code word, which `running` then roots. In line, in the dispatch
+    /// loop's cold block: a call there cost more than its body.
+    #[inline(always)]
+    fn switch_code(&self, cur: &mut CurCode, heap: &SharedHeap) {
+        // The compared word itself: with no frame it is `#f`, which a debug
+        // build's check below refuses, as it refuses any word not a live
+        // descriptor. The loop dispatches only with a frame on the stack.
+        let desc = self.stack.top_code_word();
+        // SAFETY: an unguarded borrow, refused if the heap is borrowed
+        // mutably now, and dropped before anything can borrow it mutably:
+        // the parts are read out here, before the instruction runs. Saves
+        // the guard's count on every switch of code.
+        let heap = unsafe { heap.try_borrow_unguarded() }.expect("heap borrowed mutably");
+        // SAFETY: the top frame's code word is a live descriptor, which the
+        // frame roots, and whose unit the frame keeps in use, so not
+        // released (`CodeRef`'s comment). A debug build checks it.
+        let parts = unsafe { heap.vm_code_parts_unchecked(desc) };
+        *cur = CurCode {
+            desc,
+            body: crate::types::code_object::body_pointer(heap, desc, parts.body).as_ptr(),
+            consts: parts.constants,
+            nconst: parts.len as u32,
+        };
+        self.running.0.set(desc);
     }
 
     #[inline(always)]
@@ -898,7 +983,7 @@ impl ExecutionState {
 
     pub(super) fn push_abort_stub(
         &mut self,
-        code: Rc<CodeObject>,
+        code: CodeRef,
         return_reg: u16,
         handler: TaggedValue,
         val: TaggedValue,
@@ -1129,14 +1214,14 @@ fn returned_into_a_running_frame(reg: u16) -> ! {
 /// `stack`, live or detached; no other dynamic components are touched.
 pub(super) fn push_abort_stub<B: Buffer>(
     stack: &mut FrameStack<B>,
-    code: Rc<CodeObject>,
+    code: CodeRef,
     return_reg: u16,
     handler: TaggedValue,
     val: TaggedValue,
     cont: TaggedValue,
 ) -> Result<(), NoRoom> {
     let base = stack.push(
-        &code,
+        code,
         CallFrame::NO_CLOSURE,
         return_reg,
         abort_step::NUM_REGS,

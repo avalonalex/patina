@@ -160,10 +160,10 @@ fn code_units_read_zero_on_the_tree_walker() {
 
 #[test]
 fn a_library_body_s_code_quoting_its_own_procedure_is_released() {
-    // R-D's program (#838's audit), whose answer on the VM, `(3 1 1)`, is
-    // a residual (`gc_vm.rs`'s
-    // `a_library_body_s_code_quoting_its_own_procedure_keeps_it_loaded`,
-    // #866). Here `g`, which the library's namespace holds, is a closure
+    // R-D's program (#838's audit), which the VM answers the same way
+    // since #942 (`gc_vm.rs`'s
+    // `a_library_body_s_code_quoting_its_own_procedure_lets_it_go`; until
+    // then `(3 1 1)`, #866). Here `g`, which the library's namespace holds, is a closure
     // of the namespace the `environment` made, and its body quotes `f`;
     // nothing outside the old namespace holds either, so after the
     // redefinition the old namespace goes, and with it the one the first

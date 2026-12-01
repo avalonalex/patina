@@ -10,7 +10,7 @@ mod depth;
 pub(crate) mod frame_stack;
 pub mod instruction;
 
-pub use code_object::{Arity, CodeObject, CodeObjectId, ConstIdx};
+pub use code_object::{Arity, CodeObject, CodeObjectId, CodeRef, ConstIdx};
 pub use continuation::{
     DynamicWindRecord, ExceptionHandler, PromptFrame, VmContinuation, VmDelimitedContinuation,
 };
@@ -66,22 +66,25 @@ pub struct CallFrame<'a> {
     /// Register in the *caller's* frame where `Return` should write its result.
     /// When there is no caller (top-level), this field is unused.
     pub return_reg: Reg,
-    /// The code object this frame executes. The frame's `code` word holds
-    /// its address, and the stack's side vector the `Rc` this borrows,
-    /// which keeps the code's unit loaded while the frame or a captured
-    /// copy of it lives (#338).
+    /// The code object this frame executes: the stack's side vector holds
+    /// the `Rc` this borrows, which keeps the code's unit loaded while the
+    /// frame or a captured copy of it lives (#338), until 4e.3 (#943).
     pub code: &'a Rc<CodeObject>,
+    /// The frame's `code` word: the descriptor of the code it executes
+    /// (`HeapObjectData::VmCode`, #942), a value, which keeps the
+    /// descriptor and its constants alive while the frame or a captured
+    /// copy of it lives, and which the walk of the frames reports.
+    pub desc: TaggedValue,
 }
 
 /// A frame's code, as the register stack's side vector holds it (#836,
-/// #908): what keeps the frame's unit loaded, and the frame's edge to its
-/// unit's link table. Its trace reports the code's id, which the
-/// collector resolves to the unit's table (`VmState::trace_code_ids`); the
-/// constants stay traced from `code_store` until 4e. A newtype, because the
-/// derive cannot report an id, an `Rc<CodeObject>` unskipped would trace
-/// the constants through it, and a field of `CodeObject` that reported its
-/// id would be reported from `code_store` too, which would keep every
-/// loaded unit's table.
+/// #908): what keeps the frame's unit loaded until 4e.3 (#943) deletes the
+/// vector. Its trace reports the code's id, which the collector resolves to
+/// the unit's table (`VmState::trace_code_ids`), as the frame's code word,
+/// its descriptor, does once marked (#942): a captured copy's words report
+/// the descriptor, and its runs the id. A newtype, because the derive
+/// cannot report an id, and an `Rc<CodeObject>` unskipped would trace the
+/// code's constants, which a loaded body no longer holds.
 #[derive(Debug, Clone)]
 pub struct FrameCode(pub Rc<CodeObject>);
 
@@ -128,15 +131,16 @@ impl CallFrame<'_> {
 
 /// A flat closure: a code object plus a snapshot of captured free variables.
 ///
-/// Stored in the heap as `HeapObjectData::VmClosure`. Mutable captured
+/// Stored in the heap as `HeapObjectData::VmClosure`, which names its code
+/// by descriptor and keeps a copy of the code's id (#942). Mutable captured
 /// variables are heap-boxed as `MutableCell` — the cell pointer is what appears
 /// in `free_vars`, not the variable's current value.
 ///
 /// See VM_ISA.md §2.4.
 #[derive(Debug, Clone)]
 pub struct VmClosure {
-    /// The compiled code for this closure.
-    pub code_id: CodeObjectId,
+    /// The compiled code for this closure: its descriptor (#942).
+    pub code: TaggedValue,
     /// Captured values indexed by closure slot.
     /// Slot index corresponds to the `slot` operand in `LoadClosure`.
     pub free_vars: Vec<TaggedValue>,

@@ -120,7 +120,7 @@ use super::vm_state::{
     vm_eval_expr, vm_load_library,
 };
 use crate::error::VmError;
-use crate::types::code_object::{Arity, CodeObject, RegisterMaps};
+use crate::types::code_object::{Arity, CodeObject, CodeRef, RegisterMaps};
 use crate::types::continuation::{ExceptionHandler, VmContinuation, VmDelimitedContinuation};
 use crate::types::instruction::{ControlForm, Instruction, PrimitiveFnId};
 use crate::types::{CallFrame, CodeObjectId, Depth, FrameStack};
@@ -143,16 +143,17 @@ use std::rc::Rc;
 fn call_closure_resolved(
     state: &mut VmState,
     closure_val: TaggedValue,
-    code_id: CodeObjectId,
+    code: CodeRef,
     args: &[TaggedValue],
     return_reg: u16,
 ) -> Result<(), VmError> {
-    let (code, execution) = state.loaded_code_and_execution(code_id)?;
-
     check_arity(code.arity, args.len())?;
 
     let arity = code.arity;
-    let base = match execution.push_closure_frame(code, closure_val, return_reg) {
+    let base = match state
+        .execution
+        .push_closure_frame(code, closure_val, return_reg)
+    {
         Ok(base) => base,
         Err(refused) => return Err(state.no_stack_room(refused)),
     };
@@ -175,17 +176,18 @@ fn call_closure_resolved(
 pub(super) fn call_closure_from_regs(
     state: &mut VmState,
     closure_val: TaggedValue,
-    code_id: CodeObjectId,
+    code: CodeRef,
     caller_base: usize,
     arg_regs: &[u16],
     return_reg: u16,
 ) -> Result<(), VmError> {
-    let (code, execution) = state.loaded_code_and_execution(code_id)?;
-
     check_arity(code.arity, arg_regs.len())?;
 
     let arity = code.arity;
-    let base = match execution.push_closure_frame(code, closure_val, return_reg) {
+    let base = match state
+        .execution
+        .push_closure_frame(code, closure_val, return_reg)
+    {
         Ok(base) => base,
         Err(refused) => return Err(state.no_stack_room(refused)),
     };
@@ -238,15 +240,10 @@ fn argument_reg(state: &VmState, caller_base: usize, reg: u16) -> TaggedValue {
 /// # State contract
 ///
 /// Read-only type probe. Does not alter any VM stack or invoke Scheme.
-fn resolve_closure(state: &VmState, val: TaggedValue) -> Result<CodeObjectId, VmError> {
-    state
-        .heap()
-        .borrow()
-        .get_vm_closure_code_id(val)
-        .map(CodeObjectId)
-        .ok_or_else(|| VmError::TypeError {
-            message: format!("expected a procedure, got {}", val.type_name()),
-        })
+fn resolve_closure(state: &VmState, val: TaggedValue) -> Result<CodeRef, VmError> {
+    CodeRef::of_closure(&state.heap().borrow(), val).ok_or_else(|| VmError::TypeError {
+        message: format!("expected a procedure, got {}", val.type_name()),
+    })
 }
 
 /// Build `apply`'s argument list from a register window: every argument but
@@ -1468,7 +1465,7 @@ pub(super) fn exit_in_progress(state: &VmState) -> Option<i32> {
     state
         .execution
         .frames()
-        .filter(|frame| frame.code.id == stub)
+        .filter(|frame| frame.desc.raw() == stub.raw())
         .find_map(|frame| {
             let target = state
                 .execution
@@ -1510,7 +1507,7 @@ fn wind_step_frame(
         WindStub::Reuse => {
             debug_assert!(
                 state.execution.top_frame().is_some_and(|top| {
-                    top.code.id == code.id
+                    top.desc.raw() == code.desc.raw()
                         && state
                             .execution
                             .registers()
@@ -1620,8 +1617,10 @@ fn install_thunk_handlers(state: &mut VmState, handlers: &[ExceptionHandler]) {
 /// to trace (`VM_ISA.md` lists them), but the invariant is cheaper to keep
 /// than to caveat, and a stub that ever does need them inherits the rule
 /// rather than having to discover it. It is built at most once per
-/// `VmState`, and `slot` holds the id rather than the `Rc` because
-/// `code_store` is the one owner. And its `source_map` is empty, which
+/// `VmState`, and `slot` holds its descriptor, a root of `VmState` that
+/// keeps the descriptor, and so the body in the heap's code store, for the
+/// machine's life (#942): a stub's unit is never let go. And its
+/// `source_map` is empty, which
 /// `attach_source_location` reads as "not a place in the program" and steps
 /// past — see there.
 ///
@@ -1631,14 +1630,14 @@ fn install_thunk_handlers(state: &mut VmState, handlers: &[ExceptionHandler]) {
 /// the code store/cache, not frames, registers or dynamic-context stacks.
 fn runtime_stub(
     state: &mut VmState,
-    slot: impl Fn(&VmState) -> Option<CodeObjectId>,
-    set_slot: impl Fn(&mut VmState, CodeObjectId),
+    slot: impl Fn(&VmState) -> Option<TaggedValue>,
+    set_slot: impl Fn(&mut VmState, TaggedValue),
     name: &str,
     instructions: impl FnOnce() -> Vec<Instruction>,
     num_regs: u16,
-) -> Result<Rc<CodeObject>, VmError> {
-    if let Some(id) = slot(state) {
-        return state.code_object(id);
+) -> Result<CodeRef, VmError> {
+    if let Some(desc) = slot(state) {
+        return state.code_ref(desc);
     }
     // Built only here, on the first call: a stub is fetched on every call of
     // what it serves, and the cached one is all but those first.
@@ -1647,7 +1646,7 @@ fn runtime_stub(
     // window, which its one word covers.
     debug_assert!(num_regs <= 64, "a stub's window is wider than its map");
     let register_roots = Some(RegisterMaps::all_live(instructions.len()));
-    let id = state.load(CodeObject {
+    let desc = state.load(CodeObject {
         id: CodeObjectId::label(),
         name: Some(Rc::from(name)),
         links: LinkTable::empty(),
@@ -1659,8 +1658,8 @@ fn runtime_stub(
         source_map: Vec::new(),
         register_roots,
     });
-    set_slot(state, id);
-    state.code_object(id)
+    set_slot(state, desc);
+    state.code_ref(desc)
 }
 
 /// Push a frame running one of the runtime's own stubs, and return its
@@ -1695,11 +1694,7 @@ fn runtime_stub(
 ///
 /// A stub's frame takes no poll, so the push asks the stack's cap itself
 /// (#907): past it, the hard-cap error, which nothing catches.
-fn push_stub_frame(
-    state: &mut VmState,
-    code: Rc<CodeObject>,
-    num_regs: u16,
-) -> Result<usize, VmError> {
+fn push_stub_frame(state: &mut VmState, code: CodeRef, num_regs: u16) -> Result<usize, VmError> {
     debug_assert_eq!(num_regs, code.num_regs);
     state.check_stack_room(num_regs)?;
     state.push_frame(code, CallFrame::NO_CLOSURE, 0)
@@ -1711,7 +1706,7 @@ fn push_stub_frame(
 ///
 /// Returns loaded/cached stub code via runtime_stub. Changes only the code
 /// store/cache; no frame is pushed and no Scheme code runs.
-fn wind_jump_stub(state: &mut VmState) -> Result<Rc<CodeObject>, VmError> {
+fn wind_jump_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
     runtime_stub(
         state,
         |s| s.wind_jump_code,
@@ -1770,7 +1765,7 @@ mod value_wind {
 ///
 /// Returns loaded/cached stub code via runtime_stub. Changes only the code
 /// store/cache; no frame is pushed and no Scheme code runs.
-fn value_wind_stub(state: &mut VmState) -> Result<Rc<CodeObject>, VmError> {
+fn value_wind_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
     let instructions = || {
         vec![
             Instruction::Call {
@@ -1842,7 +1837,7 @@ mod value_cwv {
 ///
 /// Returns loaded/cached stub code via runtime_stub. Changes only the code
 /// store/cache; no frame is pushed and no Scheme code runs.
-fn value_cwv_stub(state: &mut VmState) -> Result<Rc<CodeObject>, VmError> {
+fn value_cwv_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
     let instructions = || {
         vec![
             Instruction::Call {
@@ -1931,7 +1926,7 @@ pub(super) mod resume_step {
 ///
 /// Returns loaded/cached stub code via runtime_stub. Changes only the code
 /// store/cache; no frame is pushed and no Scheme code runs.
-fn resume_stub(state: &mut VmState, argc: usize) -> Result<Rc<CodeObject>, VmError> {
+fn resume_stub(state: &mut VmState, argc: usize) -> Result<CodeRef, VmError> {
     let variant = argc.min(resume_step::INLINE_ARGS + 1);
     let instructions = move || {
         let call = if argc <= resume_step::INLINE_ARGS {
@@ -1977,7 +1972,7 @@ fn resume_stub(state: &mut VmState, argc: usize) -> Result<Rc<CodeObject>, VmErr
 ///
 /// Returns loaded/cached stub code via runtime_stub. Changes only the code
 /// store/cache; no frame is pushed and no Scheme code runs.
-fn collect_stub(state: &mut VmState, kind: CollectKind) -> Result<Rc<CodeObject>, VmError> {
+fn collect_stub(state: &mut VmState, kind: CollectKind) -> Result<CodeRef, VmError> {
     // One kind, so one variant; a second kind gets a variant of its own.
     let CollectKind::Major = kind;
     runtime_stub(
@@ -2004,7 +1999,7 @@ fn collect_stub(state: &mut VmState, kind: CollectKind) -> Result<Rc<CodeObject>
 /// # State contract
 ///
 /// As `resume_stub`: changes only the code store/cache.
-fn stub_for(state: &mut VmState, work: &StubWork) -> Result<Rc<CodeObject>, VmError> {
+fn stub_for(state: &mut VmState, work: &StubWork) -> Result<CodeRef, VmError> {
     match work {
         StubWork::Call { args, .. } => resume_stub(state, args.len()),
         StubWork::Collect(kind) => collect_stub(state, *kind),
@@ -2419,7 +2414,7 @@ pub(super) mod force_step {
 ///
 /// Returns loaded/cached stub code via runtime_stub. Changes only the code
 /// store/cache; no frame is pushed and no Scheme code runs.
-fn force_stub(state: &mut VmState) -> Result<Rc<CodeObject>, VmError> {
+fn force_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
     let instructions = || {
         vec![
             Instruction::Call {
@@ -3194,7 +3189,7 @@ pub(super) mod raise_step {
 ///
 /// Returns loaded/cached stub code via runtime_stub. Changes only the code
 /// store/cache; no frame is pushed and no Scheme code runs.
-fn raise_step_stub(state: &mut VmState) -> Result<Rc<CodeObject>, VmError> {
+fn raise_step_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
     let instructions = || {
         vec![
             Instruction::Call {
@@ -3245,7 +3240,7 @@ pub(super) mod invoke_step {
 ///
 /// Returns loaded/cached stub code via runtime_stub. Changes only the code
 /// store/cache; no frame is pushed and no Scheme code runs.
-fn invoke_step_stub(state: &mut VmState) -> Result<Rc<CodeObject>, VmError> {
+fn invoke_step_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
     runtime_stub(
         state,
         |s| s.invoke_step_code,
@@ -3338,7 +3333,7 @@ pub(super) mod abort_step {
 ///
 /// Returns loaded/cached stub code via runtime_stub. Changes only the code
 /// store/cache; no frame is pushed and no Scheme code runs.
-fn abort_handler_stub(state: &mut VmState) -> Result<Rc<CodeObject>, VmError> {
+fn abort_handler_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
     let instructions = || {
         vec![
             Instruction::Call {
@@ -3725,8 +3720,8 @@ pub(super) fn call_value(
     // rarer probes below (control primitive, primitive, parameter,
     // continuation) on every call. Keep the probed code id so the closure
     // branch doesn't resolve it a second time.
-    let closure_code_id = state.heap().borrow().get_vm_closure_code_id(func_val);
-    call_value_with_probe(state, func_val, closure_code_id, arg_vals, dst)
+    let closure_code = CodeRef::of_closure(&state.heap().borrow(), func_val);
+    call_value_with_probe(state, func_val, closure_code, arg_vals, dst)
 }
 
 /// `call_value` for a callee whose closure probe already ran — the `Call`
@@ -3739,11 +3734,11 @@ pub(super) fn call_value(
 pub(super) fn call_value_with_probe(
     state: &mut VmState,
     func_val: TaggedValue,
-    closure_code_id: Option<u64>,
+    closure_code: Option<CodeRef>,
     arg_vals: &[TaggedValue],
     dst: u16,
 ) -> Result<(), VmError> {
-    if closure_code_id.is_none() {
+    if closure_code.is_none() {
         // The calling frame awaits the callee's value: one that answers here
         // and now is written into `dst` by `return_into`, after whatever
         // frames its callbacks ran above the caller (#904).
@@ -3783,12 +3778,12 @@ pub(super) fn call_value_with_probe(
             return Ok(());
         }
     }
-    let code_id = match closure_code_id {
-        Some(id) => CodeObjectId(id),
+    let code = match closure_code {
+        Some(code) => code,
         // Not callable: resolve_closure produces the standard type error.
         None => resolve_closure(state, func_val)?,
     };
-    call_closure_resolved(state, func_val, code_id, arg_vals, dst)
+    call_closure_resolved(state, func_val, code, arg_vals, dst)
 }
 
 /// Dispatch a call to an arbitrary callee value in tail position — the body
@@ -3821,8 +3816,8 @@ pub(super) fn tail_call_value(
 ) -> Result<Option<TaggedValue>, VmError> {
     // Same closure-first probe as `call_value` — see there for why probe
     // order is safe.
-    let closure_code_id = state.heap().borrow().get_vm_closure_code_id(func_val);
-    tail_call_value_with_probe(state, func_val, closure_code_id, arg_vals, exit_depth)
+    let closure_code = CodeRef::of_closure(&state.heap().borrow(), func_val);
+    tail_call_value_with_probe(state, func_val, closure_code, arg_vals, exit_depth)
 }
 
 /// `tail_call_value` for a callee whose closure probe already ran — the
@@ -3835,11 +3830,11 @@ pub(super) fn tail_call_value(
 pub(super) fn tail_call_value_with_probe(
     state: &mut VmState,
     func_val: TaggedValue,
-    closure_code_id: Option<u64>,
+    closure_code: Option<CodeRef>,
     arg_vals: &[TaggedValue],
     exit_depth: Depth,
 ) -> Result<Option<TaggedValue>, VmError> {
-    if closure_code_id.is_none() {
+    if closure_code.is_none() {
         // Intercept higher-order control primitives in tail position.
         // Strategy: pop the current frame first (simulating "already
         // returned"), then dispatch the primitive as if called from the
@@ -3946,12 +3941,12 @@ pub(super) fn tail_call_value_with_probe(
         }
     }
 
-    let new_code_id = match closure_code_id {
-        Some(id) => CodeObjectId(id),
+    let new_code = match closure_code {
+        Some(code) => code,
         // Not callable: resolve_closure produces the standard type error.
         None => resolve_closure(state, func_val)?,
     };
-    tail_call_closure_resolved(state, func_val, new_code_id, arg_vals)?;
+    tail_call_closure_resolved(state, func_val, new_code, arg_vals)?;
     Ok(None)
 }
 
@@ -3967,21 +3962,21 @@ pub(super) fn tail_call_value_with_probe(
 pub(super) fn tail_call_closure_resolved(
     state: &mut VmState,
     func_val: TaggedValue,
-    new_code_id: CodeObjectId,
+    new_code: CodeRef,
     arg_vals: &[TaggedValue],
 ) -> Result<(), VmError> {
-    // The top frame's code and base alone: a view of the whole frame reads
-    // its five header words, each behind a range check, where the tail call
-    // needs none of them (GC stage 4d.7b, #908).
+    // The top frame's code word and base alone: a view of the whole frame
+    // reads its five header words, each behind a range check, where the
+    // tail call needs none of them (GC stage 4d.7b, #908).
     let top_code = state
         .execution
-        .top_code()
+        .top_desc()
         .expect("tail call with empty frame stack");
-    if top_code.id == new_code_id {
-        let (arity, base) = (top_code.arity, state.execution.top_base());
-        return self_tail_call(state, base, arity, func_val, arg_vals);
+    if top_code.raw() == new_code.desc.raw() {
+        let base = state.execution.top_base();
+        return self_tail_call(state, base, new_code.arity, func_val, arg_vals);
     }
-    tail_call_other_closure(state, func_val, new_code_id, arg_vals)
+    tail_call_other_closure(state, func_val, new_code, arg_vals)
 }
 
 /// [`tail_call_closure_resolved`] for a callee that is not the top frame's
@@ -3995,15 +3990,13 @@ pub(super) fn tail_call_closure_resolved(
 pub(super) fn tail_call_other_closure(
     state: &mut VmState,
     func_val: TaggedValue,
-    new_code_id: CodeObjectId,
+    new_code: CodeRef,
     arg_vals: &[TaggedValue],
 ) -> Result<(), VmError> {
-    let (new_code, execution) = state.loaded_code_and_execution(new_code_id)?;
-
     check_arity(new_code.arity, arg_vals.len())?;
 
     let arity = new_code.arity;
-    let base = match execution.tail_replace(new_code, func_val) {
+    let base = match state.execution.tail_replace(new_code, func_val) {
         Ok(base) => base,
         Err(refused) => return Err(state.no_stack_room(refused)),
     };

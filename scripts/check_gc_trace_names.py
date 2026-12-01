@@ -12,9 +12,10 @@ the derive takes it apart the same way, and a field it leaves out carries its
 reason in `#[trace(skip, reason = "…")]`. What is listed is still written by
 hand: the heap kinds' traces until `declare_layouts!` (stage 5a), the
 marker's walks, the VM's weak continuation tables until stage 4e, the VM's
-tracing by code id (#836) — its provider's `trace_code_ids`, the frame's
-code, `FrameCode`, and the running code, `RunningCode`, whose traces report
-an id the derive cannot — the VM's walk of its frames, which reports the
+tracing by code id (#836) — its provider's `trace_code_ids`, and a captured
+frame's run of code, `FrameCode`, whose trace reports an id the derive
+cannot — the running code, `RunningCode`, a slot since #942, the VM's walk
+of its frames, which reports the
 registers each frame's map keeps and clears the rest (#906: `trace_frames`
 and the `scan_frames` and `scan_window` it shares with a capture) — and
 each root provider's `trace_roots`, a call to its derived trace.
@@ -74,8 +75,8 @@ TRACE_FUNCTIONS = {
         "scan_frames",
         "scan_window",
     ],
-    # A frame's code and the running code, reported by id (`FrameCode`,
-    # `RunningCode`, #836).
+    # A captured frame's run of code, reported by id (`FrameCode`, #836),
+    # and the running code's descriptor, a slot (`RunningCode`, #942).
     "crates/patina-vm/src/types/mod.rs": ["trace"],
     "crates/patina-vm/src/runtime/execution_state.rs": ["trace"],
     # The root providers, each a call to its derived trace.

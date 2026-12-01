@@ -26,10 +26,10 @@ use std::rc::Rc;
 // register Vec in the public runtime API.
 fn pin_in_register(state: &mut VmState, value: TaggedValue) {
     if state.execution.is_empty() {
-        let id = super::tests::load_in_globals(state, super::tests::code(), Vec::new()).id();
+        let code = super::tests::load_ref(state, super::tests::code());
         state
             .execution
-            .push_frame(state.code_object(id).unwrap(), CallFrame::NO_CLOSURE, 0)
+            .push_frame(code, CallFrame::NO_CLOSURE, 0)
             .unwrap();
     }
     let base = state.execution.top_frame().unwrap().register_base;
@@ -46,8 +46,11 @@ fn bare_state() -> VmState {
 /// A register stack of one frame of hand-built code, which has no maps and
 /// keeps every register, whose one register holds `payload`.
 fn stack_pinning(payload: TaggedValue) -> FrameStack {
+    // Hand-built code, named by a fixnum where a descriptor would be: the
+    // walk keeps every register of code with no maps.
+    let code = Rc::new(super::tests::code());
     FrameStack::holding(
-        &Rc::new(super::tests::code()),
+        crate::types::CodeRef::hand_built(TaggedValue::fixnum(0), &code),
         CallFrame::NO_CLOSURE,
         &[payload],
     )
