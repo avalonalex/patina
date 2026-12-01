@@ -292,10 +292,10 @@ impl Trace for RunningCode {
 /// loop compares the descriptor with the top frame's code word before each
 /// instruction and refreshes the cache where they differ
 /// ([`ExecutionState::refresh_code`]), and each instruction reads it by
-/// reference (#942's first and second tuning rules, `PRD/GC_PRD.md` §9.7). The pointers hold while the
-/// descriptor's unit is in use, which the top frame running it keeps it
-/// (`CodeRef`'s comment): an instruction reads them only while the top
-/// frame's word is the descriptor.
+/// reference (#942's first and second tuning rules, `PRD/GC_PRD.md` §9.7).
+/// The pointers hold while the descriptor's unit is in use, which the top
+/// frame running it keeps it (`CodeRef`'s comment): an instruction reads
+/// them only while the top frame's word is the descriptor.
 #[derive(Clone, Copy)]
 pub(super) struct CurCode {
     pub(super) desc: TaggedValue,

@@ -1861,9 +1861,9 @@ impl<'h> GcVisitor<'h> {
                 // The descriptor's entry in the heap's code store, which
                 // refers to this object weakly by its word (#942), and the
                 // body's address in it: a number and an address. The body,
-                // the VM's `CodeObject` without its constants, holds
-                // instructions and maps, and the `Rc` of the link table this
-                // object traces below, none of them a value.
+                // the VM's `CodeBody`, holds instructions and maps, none of
+                // them a value; the link table is this object's, traced
+                // below (#946).
                 entry,
                 constants,
                 // A number: what the sweep that frees this object reports

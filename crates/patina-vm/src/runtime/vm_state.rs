@@ -4770,7 +4770,7 @@ mod tests {
         let id = unit.id();
         let (desc, window) = unit.into_parts();
         drop(window);
-        // The table the body and the descriptor hold, and nothing else.
+        // The table the descriptor holds, and nothing else (#946).
         let table = Rc::downgrade(&state.code_links(id));
         assert_eq!(state.heap.borrow().vm_code_store_counts(), (1, 0));
 

@@ -266,8 +266,16 @@ const _: () = {
 /// so the first set is that carrier's own, and its one reader,
 /// `VmState::release_unit_if_unescaped`, runs on that carrier after the
 /// form's run, which sees the set by program order alone, whatever the
-/// ordering. A set after the first changes nothing. A relaxed store and
-/// load compile to the plain byte store and load the `Cell` made.
+/// ordering. A set after the first changes nothing; the capture walk's set
+/// (`gc_roots::retire_snapshot`) runs on that carrier too. A relaxed store
+/// and load compile to the plain byte store and load the `Cell` made.
+///
+/// The argument holds while one carrier runs a unit's forms and walks its
+/// frames. Under `threaded`, with one body serving every carrier, a set
+/// made on another carrier, or by a collector on another thread, is seen by
+/// a handshake at the safe point, not by program order, and a release on
+/// one carrier racing a `MakeClosure` on another is a logic race no
+/// ordering fixes: stage 5 decides the bit's protocol there.
 #[derive(Debug, Clone, Default)]
 pub struct Escaped(Arc<AtomicBool>);
 

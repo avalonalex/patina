@@ -258,7 +258,7 @@ pub enum HeapObjectType {
 /// (#942, decision D3 on #782; #946).
 #[derive(Debug, Clone, Copy)]
 pub struct VmCodeParts {
-    /// The body's data pointer: the VM's `CodeObject`.
+    /// The body's data pointer: the VM's `CodeBody`.
     pub body: *const (),
     /// The constants' first word.
     pub constants: *const TaggedValue,
@@ -2704,10 +2704,15 @@ impl Heap {
                 // SAFETY: a descriptor that owns its entry holds its
                 // table: the two leave it together, by a release or the
                 // sweep (`release_vm_code`, `HeapObjectData::VmCode`). The
-                // caller's contract, checked above in debug, says it owns
-                // it. No test of the option on the switch of code (#946).
+                // caller's contract says it owns it. The plain release
+                // build tests nothing on the switch of code (#946); a check
+                // build names a released descriptor here, where its
+                // poisoned entry would fault later with no name.
                 links: match links {
                     Some(links) => Rc::as_ptr(links),
+                    None if GC_CHECK => {
+                        panic!("{desc:?} holds no link table: released, or its table taken")
+                    }
                     None => unsafe { std::hint::unreachable_unchecked() },
                 },
             },
