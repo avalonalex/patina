@@ -176,14 +176,17 @@ impl<'a> CpsEvaluator<'a> {
                     } else {
                         #[expect(
                             clippy::disallowed_methods,
-                            reason = "a `let` frame, in the machine: the value bound in it \
-                                      goes into `current_env`, which the step this function \
-                                      returns carries, and the trampoline roots that step at its \
-                                      safe point. A step polls no safe point of its own: the \
-                                      trampoline polls between steps, and inside a step only a \
-                                      trampoline a primitive's callback starts polls, which is \
-                                      nested and defers (docs/GC_DESIGN.md §7; PRD/GC_PRD.md \
-                                      §11.4 keeps it under `NoGcScope`)"
+                            reason = "a `let` frame, in the machine: the value bound in it goes \
+                                      into `current_env`, which the step this function returns \
+                                      carries, and the trampoline roots that step at its safe \
+                                      point. A step polls no safe point of its own: the trampoline \
+                                      polls between steps, and any trampoline a step starts (a \
+                                      primitive's callback, a library a load or an `eval` imports) \
+                                      is nested: it finds the driver held by the trampoline \
+                                      running the step, or runs beneath that trampoline's own \
+                                      `NoGcScope`, and a collection needs the driver and depth 0 \
+                                      (docs/GC_DESIGN.md §7; PRD/GC_PRD.md §11.3 and §11.4 keep it \
+                                      so)"
                         )]
                         let new_env = Rc::new(Environment::for_temporaries(current_env));
                         new_env.bind(Rc::clone(name), val);

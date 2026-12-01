@@ -2249,8 +2249,9 @@ the redesign's plan.
 **Backend coexistence:** both backends share one `SharedHeap` in mixed
 scenarios. The rule generalizes: the run that holds the carrier's driver
 owns the safe point; any nested execution (either backend) runs under a
-`NoGcScope` and never collects. This replaces P6's blunter "GC runs only from
-the VM driver" rule.
+`NoGcScope` and never collects, until stage 4e makes the one exception, a
+loop a VM stub frame's load instruction starts at dispatch level (#948).
+This replaces P6's blunter "GC runs only from the VM driver" rule.
 
 **Asserted, not only argued (#624).** Until #624 the protocol above was held
 by comments. Each part is now checked in check builds (`heap::GC_CHECK`:
@@ -2270,8 +2271,9 @@ these checks except the defer balance, which every build checks.
   context live panics in check builds (#703). The guard records the heap's
   collection count, and its drop panics if the count moved. Its scope keeps
   every collection out of its extent, so it cannot fire yet; once stage 4e
-  lets nested loops collect, the first that does under a holder fails at the
-  holder rather than freeing what it holds. It does not reach the values a
+  lets the loop a stub frame's load instruction starts collect (#948), a
+  holder that loop reaches fails at the holder rather than freeing what it
+  holds. It does not reach the values a
   primitive holds across `ApplyContext::apply_in`, which takes no guard of its
   own: they are its context's, and nothing beneath a context collects.
 - *The scopes' balance* (`Mutator::exit_no_gc`) is an `assert!` in **every**
@@ -2492,7 +2494,15 @@ that is safe:
 - the state is in the machine: a frame it pushed, `Step::Call` and
   `resume_stub`;
 - the call runs on a nested loop that defers: every `apply_proc` a primitive
-  makes from a machine's dispatch, a comparator `member`'s among them. The
+  makes from a machine's dispatch, a comparator `member`'s among them. What
+  defers it is the entry, not the route: the loop is entered with no driver
+  (the VM's `run_apply_proc` and `execute_nested`, the tree-walker's
+  `Callback` trampolines and a `Form` run that finds the driver held), so it
+  opens a `NoGcScope` for its extent, and on the VM hides the dispatching
+  loop's driver; a collection needs the driver and depth 0. That stays so
+  after stage 4e, which lends a driver only to the loop a stub frame's load
+  instruction starts, at dispatch level (#948); a stub frame inside a nested
+  loop has none to lend. The
   tree-walker's detached `ApplyContext for Evaluator`, which an embedder
   reaches through `Interpreter::evaluator()` with no loop above it, defers
   the same calls with a holder's guard in each of its methods, and so covers
@@ -2526,9 +2536,15 @@ the core's own code is linted like any other crate's.
 
 The reasons are the holder inventory the redesign walks: stage 2 opens loading
 points A, B and D once every loading site is rooted, guarded on its data or
-held in the machine, and stage 4e lets nested loops collect once every
-`apply_proc` and `across_reentry` site stays deferred or keeps its values in
-the machine (`PRD/GC_PRD.md` §11.3, §19).
+held in the machine, and stage 4e lets one nested loop collect, the one a
+stub frame's load instruction starts, with the driver lent through a type
+only that instruction can make; every other `apply_proc`, `eval_expr`,
+library load and `across_reentry` site stays deferred for good, bounded by
+K16 (`PRD/GC_PRD.md` §11.3, §19; Q3 on #782, the owner's ruling of
+2026-11-28). The audit of 4e.8a (#948) checked every site's reason against
+what defers it, and re-argued the ones that rested on "a nested loop never
+collects" so that each names the mechanism that still defers it once that
+loop collects: a loop entered with no driver, a context, a holder's guard.
 
 `std::thread_local` is under `disallowed-macros` (C9, `PRD/GC_PRD.md` §18.6).
 Clippy takes that lint only at a crate root: an `expect` on the invocation is

@@ -1476,9 +1476,12 @@ pub(super) fn vm_load_library(
 /// Evaluate a parsed library (.sld file) using the VM.
 ///
 /// Mirrors `VmBackend::evaluate_parsed_library()`, for the loads running
-/// code asks for (`environment`, `eval`, `load`). Those run on a nested loop,
-/// which defers until stage 4e, so this keeps `parsed`'s guard for the whole
-/// load rather than hand its body to the registry entry (#677).
+/// code asks for (`environment`, `eval`, `load`). Each is reached beneath a
+/// primitive's context or an expansion's `NoGcScope::cross`, where nothing
+/// collects, and runs its body on nested entries with no driver, so this
+/// keeps `parsed`'s guard for the whole load rather than hand its body to
+/// the registry entry (#677). Stage 4e hands it over for the one load that
+/// may collect, the one a stub frame's load instruction starts (#948).
 ///
 /// Instead of creating a temporary VmState, we execute body expressions
 /// directly in the main state, each linked in the library's environment and
@@ -1652,7 +1655,9 @@ pub(super) fn vm_eval_expr(
         reason = "holds nothing of its own: the unit's constants are in the code store, which the \
                   machine roots; `env` is the caller's, and the records the code uses are held by \
                   its unit, which its frame, a marked closure or the running code reports. The run \
-                  is nested and never collects"
+                  is a nested entry: `execute_nested` passes no driver, so its loop opens a \
+                  `NoGcScope` and hides the dispatching loop's driver, and its one caller, \
+                  `VmApplyContext::eval_expr`, runs beneath a primitive's `Cx`"
     )]
     let result = execute_nested(state, unit);
     state.release_unit_if_unused(top_id);
@@ -1989,7 +1994,9 @@ fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
 #[expect(
     clippy::disallowed_methods,
     reason = "the state is in the machine: the frame it pushes is the run's root, and it holds \
-              nothing"
+              nothing. Its loop gets no driver, so it opens a `NoGcScope` for its extent, which \
+              its callers' reasons rest on (a library body the machine's loader runs, \
+              `vm_eval_expr`)"
 )]
 pub(super) fn execute_nested(
     state: &mut VmState,

@@ -144,9 +144,10 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         let args = patina_core::Value::tagged_slice(args).to_vec();
         #[expect(
             clippy::disallowed_methods,
-            reason = "the call back `apply_in` is for, on a nested trampoline that defers, as \
-                      `apply_proc`'s own reason says; each of its callers gives what it holds \
-                      across it, at its call"
+            reason = "the call back `apply_in` is for: what the primitive holds across it are \
+                      values of its `Cx`, and the call runs on a `Callback` trampoline, which \
+                      takes no driver and opens a `NoGcScope` (`run_steps`), as `apply_proc`'s own \
+                      reason says; each of its callers gives what it holds across it, at its call"
         )]
         let result = self.apply_proc(proc.tagged(), args)?;
         // SAFETY: the call ran on a nested trampoline, which cannot collect,
@@ -169,8 +170,9 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         clippy::disallowed_methods,
         reason = "holds nothing: `proc`, `args` and copies of the step's stacks move into the run. \
                   The step that dispatched the primitive holds its own stacks in Rust \
-                  (docs/GC_DESIGN.md §5.1), safe because this run is nested and its \
-                  `run_trampoline` defers"
+                  (docs/GC_DESIGN.md §5.1), safe because this run is a `Callback` trampoline, \
+                  which takes no driver and opens a `NoGcScope` (`run_steps`); the tree-walker \
+                  keeps every nested trampoline deferred (PRD/GC_PRD.md §11.3)"
     )]
     fn apply_proc(
         &self,
@@ -211,8 +213,12 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
     #[expect(
         clippy::disallowed_methods,
         reason = "holds nothing: the library comes back by value. A primitive that called back \
-                  holds its values across the load, which runs nested under the calling step's \
-                  trampoline, so it collects nowhere (#677)"
+                  holds its values across the load, beneath its `Cx`, in a step of a running \
+                  trampoline: one that holds the driver, so the load's `Form` trampolines take \
+                  none and each opens a `NoGcScope` (`run_steps`, #677), or one under a \
+                  `NoGcScope` of its own, which keeps the depth above 0 through the load. A \
+                  collection needs the driver and depth 0, and the tree-walker keeps every nested \
+                  trampoline deferred (PRD/GC_PRD.md §11.3)"
     )]
     fn load_scheme_library(
         &self,

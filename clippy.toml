@@ -23,8 +23,10 @@
 # driver, a second `run_forms`, keeps an `expect` of its own, which overrides
 # the crate's allow), and the test and example targets of other crates,
 # patina-core's unit tests among them, through a crate-level `allow`.
-# docs/GC_DESIGN.md §7 states the rule; stages 2 and 4e of PRD/GC_PRD.md
-# convert the sites.
+# docs/GC_DESIGN.md §7 states the rule. Stage 2 of PRD/GC_PRD.md converted
+# the loading sites; stage 4e lets one nested loop collect, the one a stub
+# frame's load instruction starts, and every other site stays deferred
+# (Q3 on #782, #948).
 
 disallowed-methods = [
     # patina-primitives: a call back into the program from outside a context.
