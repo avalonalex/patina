@@ -11,6 +11,7 @@ use std::cell::Cell;
 thread_local! {
     static DROP_HIGHEST_LIVE: Cell<bool> = const { Cell::new(false) };
     static POLL_IN_WINDOW: Cell<Option<WindowEnd>> = const { Cell::new(None) };
+    static UNROOTED_LOAD_COPY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The wrong-map switch behind the `DEAD_SLOT` controls (#625,
@@ -103,6 +104,37 @@ pub(crate) fn poll_before_frame_push() -> bool {
 /// written.
 pub(crate) fn poll_before_callee_write() -> bool {
     POLL_IN_WINDOW.get() == Some(WindowEnd::CalleeWrite)
+}
+
+/// The switch behind the control of a holder under a collecting nested loop
+/// (#948, `a_check_build_refuses_an_unrooted_load_copy_across_a_collecting_load`
+/// in `crates/patina-tests/tests/gc_vm.rs`). While one is alive, a load
+/// stub's `LoadLibraryAtCall` on this thread keeps its copy of the
+/// primitive's state as a raw word, which no root sees, rather than through
+/// a handle: what a frame that holds a value in a Rust local across the
+/// lent loop, which may collect, would leave. Where a continuation
+/// displaces the stub frame, the copy is the state's only place, and a
+/// collection in the lent loop frees it; a check build refuses the read of
+/// it that finishes the call. Thread-local, as [`DropHighestLive`] is.
+pub struct UnrootedLoadCopy(());
+
+impl UnrootedLoadCopy {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        UNROOTED_LOAD_COPY.set(true);
+        Self(())
+    }
+}
+
+impl Drop for UnrootedLoadCopy {
+    fn drop(&mut self) {
+        UNROOTED_LOAD_COPY.set(false);
+    }
+}
+
+/// Whether [`UnrootedLoadCopy`] has the load keep its copy raw.
+pub(crate) fn unrooted_load_copy() -> bool {
+    UNROOTED_LOAD_COPY.get()
 }
 
 /// The switch behind the control of the placeholders a link table keeps

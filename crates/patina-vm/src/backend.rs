@@ -968,7 +968,9 @@ impl VmBackend {
                                 cx,
                                 &literals,
                                 |set, env| {
-                                    crate::runtime::vm_state::vm_process_import_set(state, set, env)
+                                    crate::runtime::vm_state::vm_process_import_set(
+                                        state, set, env, None,
+                                    )
                                 },
                                 |e| {
                                     patina_runtime::LibraryError::processing(

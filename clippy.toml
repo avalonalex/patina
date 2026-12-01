@@ -24,9 +24,10 @@
 # the crate's allow), and the test and example targets of other crates,
 # patina-core's unit tests among them, through a crate-level `allow`.
 # docs/GC_DESIGN.md §7 states the rule. Stage 2 of PRD/GC_PRD.md converted
-# the loading sites; stage 4e lets one nested loop collect, the one a stub
-# frame's load instruction starts, and every other site stays deferred
-# (Q3 on #782, #948).
+# the loading sites. Since 4e.8b one nested loop collects, the one a load
+# stub's `LoadLibraryAtCall` starts with the driver it lends (`execute_lent`;
+# its sites' reasons carry `[stub-lent]`), and every other site stays
+# deferred for good (Q3 on #782, #948).
 
 disallowed-methods = [
     # patina-primitives: a call back into the program from outside a context.
@@ -42,6 +43,7 @@ disallowed-methods = [
     { path = "patina_vm::runtime::control::across_reentry", reason = "re-enters the VM; give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_vm::runtime::vm_state::execute", reason = "runs the VM's dispatch loop, with the carrier's driver unless another run holds it, so it may collect (#702); give the reason in an `expect` (#622)" },
     { path = "patina_vm::runtime::vm_state::execute_nested", reason = "runs the VM's dispatch loop; give what the caller holds across it in an `expect` (#622)" },
+    { path = "patina_vm::runtime::vm_state::execute_lent", reason = "runs the VM's dispatch loop with the driver a load stub's `LoadLibraryAtCall` lent, so it may collect (#948); give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_vm::runtime::vm_state::run_loop_until", reason = "runs the VM's dispatch loop; give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_vm::runtime::vm_state::run_loop_until_outcome", reason = "runs the VM's dispatch loop; give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_vm::runtime::vm_state::vm_load_library", reason = "loads a library, which runs its body; give what the caller holds across it in an `expect` (#622)" },

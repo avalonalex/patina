@@ -209,6 +209,97 @@ fn an_import_inside_a_form_still_defers() {
     assert_eq!(answers, [expected, expected], "(VM, tree-walker)");
 }
 
+/// A library whose body loads `(rooted observing)` through `environment`,
+/// for the tests of a load nested in another load.
+const WRAPPING_LIBRARY: &str = "(define-library (rooted wrapping)
+  (export inner)
+  (import (scheme base) (scheme eval))
+  (begin (define inner (environment '(rooted observing)))))";
+
+/// What `(rooted observing)` observed of its `(gc)`, and `kept`, read through
+/// the environment `program` leaves in `e`.
+fn observed_through<B: Backend + SearchPath>(interp: Interpreter<B>, program: &str) -> String {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir(dir.path().join("rooted")).unwrap();
+    std::fs::write(dir.path().join("rooted/observing.sld"), OBSERVING_LIBRARY).unwrap();
+    std::fs::write(dir.path().join("rooted/wrapping.sld"), WRAPPING_LIBRARY).unwrap();
+    interp.backend().add_search_path(dir.path().to_path_buf());
+    interp.eval_program_owned(program).unwrap();
+    let value = interp
+        .eval_program_owned("(import (scheme eval)) (list (eval 'observed e) (eval 'kept e))")
+        .unwrap();
+    interp.display_tagged(&value)
+}
+
+/// The answers of the VM and the tree-walker to `program`.
+fn observed_on_both(program: &str) -> [String; 2] {
+    [
+        observed_through(vm_interpreter(), program),
+        observed_through(tree_walker_interpreter(), program),
+    ]
+}
+
+/// The load an `environment` call starts on the VM runs in its load stub's
+/// frame, whose `LoadLibraryAtCall` lends the dispatching loop's driver to
+/// it (Q3 on #782, 4e.8b, #948): the library's `(gc)` collects at its call.
+/// The tree-walker's load at a call stays deferred for good (the owner's
+/// ruling of 2026-12-01 on #977's Q3): posted and counted.
+#[test]
+fn an_environment_load_collects_on_the_vm() {
+    let program =
+        "(import (scheme base) (scheme eval)) (define e (environment '(rooted observing)))";
+    assert_eq!(
+        observed_on_both(program),
+        [
+            "((#t 0) (kept #(1 2) \"kept\"))",
+            "((#f 1) (kept #(1 2) \"kept\"))"
+        ],
+        "(VM, tree-walker)"
+    );
+}
+
+/// The positive twin: an `environment` call in the body of a library a lent
+/// load is running lends the driver again, and its load collects too.
+#[test]
+fn an_environment_load_inside_a_lent_load_collects_on_the_vm() {
+    let program = "(import (scheme base) (scheme eval)) \
+                   (define e (eval 'inner (environment '(rooted wrapping))))";
+    assert_eq!(
+        observed_on_both(program),
+        [
+            "((#t 0) (kept #(1 2) \"kept\"))",
+            "((#f 1) (kept #(1 2) \"kept\"))"
+        ],
+        "(VM, tree-walker)"
+    );
+}
+
+/// The negative twins: every other way a running program loads a library
+/// stays deferred on both backends (#948). An `import` that `eval` runs
+/// loads beneath the expansion's `NoGcScope::cross`; an `environment` call
+/// from a comparator a Rust primitive calls back runs on a nested loop with
+/// no driver, beneath the primitive's context, which has none to lend; and
+/// one in the body of a library an `import` met inside a form loads (point
+/// C) runs beneath the cross.
+#[test]
+fn every_other_load_a_program_asks_for_still_defers() {
+    let deferred = "((#f 1) (kept #(1 2) \"kept\"))";
+    for program in [
+        "(import (scheme base) (scheme eval) (scheme repl)) (define e (interaction-environment)) \
+         (eval '(import (rooted observing)) e)",
+        "(import (scheme base) (scheme eval) (only (patina internal lists) member)) \
+         (define e #f) \
+         (member 1 (list 1) (lambda (x y) (set! e (environment '(rooted observing))) (= x y)))",
+        "(import (scheme base) (scheme eval)) (begin (import (rooted wrapping))) (define e inner)",
+    ] {
+        assert_eq!(
+            observed_on_both(program),
+            [deferred, deferred],
+            "(VM, tree-walker): {program}"
+        );
+    }
+}
+
 /// The form is recognized by what its head is bound to, never by its
 /// spelling: a program's own `import`, a macro or a procedure, is expanded or
 /// called as it was.
