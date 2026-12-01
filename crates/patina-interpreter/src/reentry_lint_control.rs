@@ -540,6 +540,10 @@ fn the_reason_scan_reads_tags() {
     );
     assert!(reentry_reasons(&spaced).is_empty());
     assert_eq!(lint_mentions(&spaced), 1);
+    // So is the lint's old name, which clippy still answers to.
+    let renamed = format!("#[{}(clippy::disallowed_method)]\n", "allow");
+    assert!(reentry_reasons(&renamed).is_empty());
+    assert_eq!(lint_mentions(&renamed), 1);
     // A group that holds the lint, in an attribute over one line or several,
     // inner or outer, under `cfg_attr` too; not a comment, a group that does
     // not hold it, a `warn`, nor a group a reason's text names.
@@ -549,22 +553,25 @@ fn the_reason_scan_reads_tags() {
          #![cfg_attr(test, {allow}(clippy::style))]\n\
          // #[{allow}(clippy::style)]\n#[{allow}(clippy::pedantic)]\n\
          #[warn(clippy::all)]\n#[{allow}(clippy::style_x)]\n\
-         #[{expect}(clippy::disallowed_methods, reason = \"[cx] warnings, clippy::all\")]\n",
+         #[{expect}(clippy::disallowed_methods, reason = \"[cx] warnings, clippy::all\")]\n\
+         #[{expect}(clippy::disallowed_methods, reason = \"[cx] a \\\" mark, clippy::all\")]\n",
         allow = "allow",
         expect = "expect"
     );
     assert_eq!(group_silencings(&groups).len(), 4);
     // The same in a `[lints]` table: an exempt crate may allow the lint by
-    // name, and no crate a group that holds it.
+    // name (or its old name), and no crate a group that holds it, an inline
+    // table over several lines too.
     let manifest = format!(
         "[package]\nname = \"x\"\n[lints.clippy]\ndisallowed_methods = \"{allow}\"\n\
          style = {{ level = \"{allow}\", priority = -1 }}\npedantic = \"{allow}\"\n\
+         disallowed_method = \"{allow}\"\nall = {{\n  level = \"{allow}\",\n  priority = -1 }}\n\
          [lints.rust]\nwarnings = \"{allow}\"\n[workspace.lints.clippy]\nall = \"warn\"\n\
          [dependencies]\nstyle = \"{allow}\"\n",
         allow = "allow"
     );
-    assert_eq!(manifest_silencings(&manifest, false).len(), 3);
-    assert_eq!(manifest_silencings(&manifest, true).len(), 2);
+    assert_eq!(manifest_silencings(&manifest, false).len(), 5);
+    assert_eq!(manifest_silencings(&manifest, true).len(), 3);
 }
 
 /// The reason of each `#[expect(…)]` in `text` that names
@@ -631,12 +638,28 @@ fn reentry_reasons(text: &str) -> Vec<String> {
 }
 
 /// The lines of `text` outside comments that name `clippy::disallowed_methods`,
-/// however spaced.
+/// however spaced, or its old name `clippy::disallowed_method`, which clippy
+/// still answers to.
 fn lint_mentions(text: &str) -> usize {
     text.lines()
         .filter(|line| !line.trim_start().starts_with("//"))
-        .filter(|line| compact(line).contains("clippy::disallowed_methods"))
+        .filter(|line| compact(line).contains("clippy::disallowed_method"))
         .count()
+}
+
+/// `text` without its string literals, a `\"` inside one not ending it.
+fn without_strings(text: &str) -> String {
+    let (mut code, mut in_string, mut escaped) = (String::new(), false, false);
+    for c in text.chars() {
+        match (in_string, c) {
+            (true, _) if escaped => escaped = false,
+            (true, '\\') => escaped = true,
+            (_, '"') => in_string = !in_string,
+            (false, c) => code.push(c),
+            (true, _) => {}
+        }
+    }
+    code
 }
 
 /// `text` without its whitespace.
@@ -688,7 +711,7 @@ fn group_silencings(text: &str) -> Vec<String> {
         }
         let attribute = compact(&body[..end]);
         // Its string literals dropped: a reason may say anything.
-        let code: String = attribute.split('"').step_by(2).collect();
+        let code = without_strings(&attribute);
         let silences = code.starts_with("allow(")
             || code.starts_with("expect(")
             || (code.starts_with("cfg_attr(")
@@ -706,12 +729,21 @@ fn group_silencings(text: &str) -> Vec<String> {
 
 /// The lines of a `Cargo.toml`'s `[lints]` tables that allow or expect a
 /// group in [`GROUPS_WITH_THE_LINT`], or, outside an exempt crate, the lint
-/// itself.
+/// itself (or its old name); an inline table over several lines is read as
+/// one.
 fn manifest_silencings(text: &str, exempt: bool) -> Vec<String> {
     let mut found = Vec::new();
     let mut in_lints = false;
+    let mut pending = String::new();
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or_default().trim();
+        pending.push_str(line);
+        if pending.matches('{').count() > pending.matches('}').count() {
+            pending.push(' ');
+            continue;
+        }
+        let line = std::mem::take(&mut pending);
+        let line = line.as_str();
         if line.starts_with('[') {
             let table = line.trim_matches(|c| c == '[' || c == ']');
             in_lints = table == "lints"
@@ -727,7 +759,7 @@ fn manifest_silencings(text: &str, exempt: bool) -> Vec<String> {
         let group = GROUPS_WITH_THE_LINT
             .iter()
             .any(|group| key(group.trim_start_matches("clippy::")));
-        if group || (!exempt && key("disallowed_methods")) {
+        if group || (!exempt && (key("disallowed_methods") || key("disallowed_method"))) {
             found.push(line.to_string());
         }
     }

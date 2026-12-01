@@ -2241,11 +2241,11 @@ absence:
   words across the load, under its own `GcDeferGuard::holding`, for a load
   whose frame a re-entered continuation displaced or whose body failed; on
   those two paths the guard lasts until `resume_loaded` has taken the state
-  word into a context, since the copy is then the word's only place, or its
-  only place in Rust; `pending_load` holds a
-  library, which the
-  library registry keeps, or an error, which holds no value, so nothing
-  about it rests on where the safe points are.
+  word into a context, since on the displaced path the copy is then the
+  word's only place, and on the failed-body path its only place in Rust;
+  `pending_load` holds a library, which the library registry keeps, or an
+  error, which holds no value, so nothing about it rests on where the safe
+  points are.
 - **Tree-walker:** the step becomes `StepResult::LoadAtCall` under the
   primitive's `ResumePrimitive` continuation, and the trampoline runs the load
   at the top of its loop, with the step's stacks as the load's dynamic
@@ -2633,7 +2633,7 @@ site sound (`may-collect`, `wrapper`, `holds-nothing`, `rooted`, `machine`,
 how many sites carry each; it refuses `may-collect` beside a deferral,
 `wrapper` beside any other tag, an `expect` with no reason, a naming of the
 lint outside one (an `allow`, a crate-level or `cfg_attr` attribute, however
-spaced), an `allow` or `expect` of a group that holds the lint
+spaced, or under its old name `clippy::disallowed_method`), an `allow` or `expect` of a group that holds the lint
 (`clippy::style`, `clippy::all`, rustc's `warnings`) in any attribute, and the
 same in a `[lints]` table of the workspace's or a crate's `Cargo.toml`, where
 only the exempt crates may allow the lint by name, so a site added or

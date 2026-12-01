@@ -86,9 +86,10 @@ pub type CxHandler = for<'gc> fn(&mut Cx<'gc>, &[Value<'gc>]) -> Result<Value<'g
 /// into the evaluator from Rust ([`ApplyContext::apply_in`]), or, for
 /// `interaction-environment`, asks its [`ApplyContext`] for the program's
 /// environment. A primitive that loads a library answers
-/// [`BuiltinStep::LoadLibrary`] instead (#947). It takes the context (#706), and the machine's [`ApplyContext`]
-/// beside it to call back through. Its values stay live across a call back,
-/// which runs on a nested loop that cannot collect. The registry hands it a
+/// [`BuiltinStep::LoadLibrary`] instead (#947). It takes the context (#706),
+/// and the machine's [`ApplyContext`] beside it to call back through. Its
+/// values stay live across a call back, which runs on a nested loop that
+/// cannot collect. The registry hands it a
 /// copy of its arguments: re-entering the VM may reallocate the register
 /// file, which would invalidate a borrowed argument slice.
 pub type HigherOrderHandler =
