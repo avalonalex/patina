@@ -10,6 +10,62 @@ use super::{CodeObjectId, ConstIdx, Reg};
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{CollectKind, LinkIdx};
 
+/// What [`Instruction::MakeClosure`] names its lambda's code by (#942): the
+/// label the compiler gave that code, as pass 5 emits it, and from the load
+/// the index, in the maker's constants, of that code's descriptor, which
+/// `VmState::load_unit` puts there. A label is distinguished by its
+/// generation (`CodeObjectId::is_label`), so the two never read as one
+/// another.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClosureCode(u64);
+
+impl ClosureCode {
+    /// The operand pass 5 emits: the label of the code to make a closure of.
+    pub fn label(id: CodeObjectId) -> Self {
+        debug_assert!(id.is_label(), "{id:?} is not a label");
+        ClosureCode(id.0)
+    }
+
+    /// The operand of loaded code: the index of the code's descriptor in
+    /// the maker's constants.
+    pub(crate) fn constant(index: ConstIdx) -> Self {
+        ClosureCode(u64::from(index))
+    }
+
+    /// The label, before the load; `None` after it.
+    pub fn as_label(self) -> Option<CodeObjectId> {
+        let id = CodeObjectId(self.0);
+        id.is_label().then_some(id)
+    }
+
+    /// The index of the descriptor in the maker's constants: the dispatch
+    /// loop's read of a loaded `MakeClosure`.
+    #[inline(always)]
+    pub(crate) fn constant_index(self) -> usize {
+        debug_assert!(
+            self.as_label().is_none(),
+            "a MakeClosure that was never loaded"
+        );
+        self.0 as usize
+    }
+}
+
+/// `#12` for the label 12, `k3` for constant 3.
+impl std::fmt::Display for ClosureCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.as_label() {
+            Some(id) => write!(f, "#{id}"),
+            None => write!(f, "k{}", self.0),
+        }
+    }
+}
+
+impl std::fmt::Debug for ClosureCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ClosureCode({self})")
+    }
+}
+
 /// Which predicate a [`Instruction::TestJumpUnless`] evaluates. Folding the
 /// test into the branch instruction (rather than minting one fused variant
 /// per predicate) keeps a single fused-branch arm, deopt path, and emission
@@ -111,14 +167,15 @@ pub enum Instruction {
     WriteCell { cell: Reg, src: Reg },
 
     // ── Closure Creation ──────────────────────────────────────────────────────
-    /// Allocate a `VmClosure { code_id, free_vars: regs.map(|r| reg[r]) }` on
-    /// the heap and store the heap pointer in `dst`.
+    /// Allocate a `VmClosure { code, free_vars: regs.map(|r| reg[r]) }` on
+    /// the heap and store the heap pointer in `dst`, of the code `code`
+    /// names: from the load, a descriptor in the maker's constants (#942).
     ///
     /// `free_vars` is a list of register indices whose current values are captured.
     /// Determined by free-variable analysis in Pass 1.
     MakeClosure {
         dst: Reg,
-        code_id: CodeObjectId,
+        code: ClosureCode,
         free_vars: Vec<Reg>,
     },
 
@@ -866,7 +923,7 @@ mod tests {
             },
             Instruction::MakeClosure {
                 dst: 0,
-                code_id: CodeObjectId::label(),
+                code: ClosureCode::label(CodeObjectId::label()),
                 free_vars: vec![0],
             },
             Instruction::LoadConst { dst: 0, idx: 0 },

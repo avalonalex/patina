@@ -785,7 +785,7 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   `backend_divergence.rs` is gone: its rows are in
   `control/cps-features.scm`, `control/callability.scm`, `control/prompts.scm`
   and `expansion/hygiene.scm`, the open ones as backend-scoped expectations
-- `control_flow_matrix.rs` — the 64-row transfer matrix behind
+- `control_flow_matrix.rs` — the 68-row transfer matrix behind
   `docs/VM_RUNTIME.md` §5.6; the prompt rows it does not cover are
   `control/prompts.scm`. `cps_features.rs` holds three tests: one needs a
   thread with a sized stack, one a `define-library` form in a program, which
@@ -1545,16 +1545,20 @@ which only the poll's own check sees, #864; and the check made at the last
 point each of the VM's load windows covers, which patina-vm's test-only
 switch `test_support::PollInWindow` adds, #836) and `retired_registers.rs` in
 `patina-tests` (its wrong-map controls, #625, and a collection over a frame
-at a pc whose code has no register map, #905); `gc_vm.rs`'s three `a_check_build_refuses_…` (#836): a unit
-a collection kept whose link table it did not trace, which patina-vm's
-test-only switch `test_support::SkipCodeIds` makes by having the collection
-pass over the ids of the code one kind of keeper keeps (live closures in one,
-a frame or the running code in the other), and a read through a placeholder
-a kept unit's table links that the collection dropped and freed, which the
-switch `test_support::SkipLinkEntries` makes by having the collection mark
-each table traced and pass over its entries, so that `release_dead_code`'s
-check stays quiet and the read is refused as a use after free or a stale
-reference; and `patina-core`'s `heap::check::`,
+at a pc whose code has no register map, #905); `gc_vm.rs`'s
+`a_check_build_refuses_a_placeholder_the_pass_dropped_while_linked` (#836):
+a read through a placeholder a kept unit's table links that the collection
+dropped and freed, which patina-vm's test-only switch
+`test_support::SkipLinkEntries` makes by having the collector pass over
+every unit's link table (`patina_core::test_switches`, #943), and the read
+is refused as a use after free or a stale reference (its two siblings, the
+controls of the check that every kept unit's table was traced, went at 4e.3
+with the check, since a unit's descriptors now trace its table); the poison
+check's (#943): a released code descriptor, whose unit never escaped, that
+marking reaches, refused by a check build's marker, in
+`patina-core`'s `heap::trace_sentinels::a_check_build_refuses_a_released_descriptor_marking_reaches`
+and on the VM by `vm_state::tests::a_check_build_refuses_a_released_unit_a_root_still_names`,
+which a plain release build passes over; and `patina-core`'s `heap::check::`,
 `heap::gc::tests::protocol::` (F4's two among them: a finalizer that
 allocates, and one that reaches a poll, #785), the port table's owner checks
 (`heap::port_table::tests::a_check_build_refuses_…`, #785): an id read
@@ -1721,11 +1725,12 @@ installed no alias: a relinked variable, held by the code that expanded
 it and by nothing once that is dropped (a residual row until then); a
 relinked keyword, its own library's and an imported one, no holder at
 all; and a generated macro over a private procedure, in its template and
-as a pattern literal alone, a holder while the program binds it. R-D, the VM's
-loaded units' constants keeping a replaced library whose body keeps code
-quoting its own procedure (#866, which owns the fix by the owner's ruling
-(a) of 2026-11-16 on #838's question 2), is pinned by a test in each backend's file: `gc_vm`'s
-`a_library_body_s_code_quoting_its_own_procedure_keeps_it_loaded` and
+as a pattern literal alone, a holder while the program binds it. R-D, a
+replaced library whose body keeps code quoting its own procedure, which
+the VM's loaded units' constants kept for good until #942 made them its
+code descriptors' (#866), is released on both backends and pinned by a
+test in each backend's file: `gc_vm`'s
+`a_library_body_s_code_quoting_its_own_procedure_lets_it_go` and
 `gc_tree_walker`'s `a_library_body_s_code_quoting_its_own_procedure_is_released`.
 Each test was shown failing under a build that keeps the replaced library
 or one that releases it at the replacement: the build that keeps it fails
@@ -1735,9 +1740,10 @@ the one that releases it fails `a_value_from_a_replaced_library_still_runs`
 and the table on both backends at the old value's first call, and on the
 VM the R-D pin, which reads `(3 -1 -1)` in the release `gc-check` build.
 In a debug build the VM's R-D pin and `a_redefined_library_is_released`
-panic first, on `release_dead_code`'s `debug_assert!` that a freed
-closure's code still counts a live closure; `gc-check` compiles that out,
-and `a_redefined_library_is_released` passes there. The macro half of
+panicked first, on a `debug_assert!` that a freed closure's code still
+counted a live closure, which went with the counts at 4e.3 (#943);
+`gc-check` compiled that out, and `a_redefined_library_is_released` passed
+there. The macro half of
 `a_redefined_library_is_released`, which the plain half's failure hides
 under the build that keeps the library, fails on
 `main` before #872 (`3c4aa637`) by 600 namespaces on both backends, and
@@ -1807,7 +1813,12 @@ leaves after the load, on both backends.
 start decision 3's gate: a library whose procedures call themselves and each
 other, redefined a hundred times, loads as many code objects after the
 hundredth as after the tenth, which a unit's link table traced from the code
-store would not (its procedures' own records hold them).
+store would not (its procedures' own records hold them). Its three
+2,000-form loops run each on an interpreter in the environment's mode and
+on an adaptive one, on which they assert that no collection ran (decision
+D11 on #782, #943): a finished form whose unit never escaped is released by
+its own end, with no collection, so the code they let go is let go there,
+in the stress and zeal lanes too.
 
 `crates/patina-repl/tests/file_descriptors.rs`, in the Test Suite, runs
 #607's programs through the CLI in a shell that lowers `RLIMIT_NOFILE`
@@ -2505,10 +2516,11 @@ the columns: `heap` (the heap's number in the process), `number` (its
 collection count), `start_us` (since the process's first heap), `reason`
 (`bytes`, `stress`, `zeal`, `descriptors`, `posted`, `call`; `docs/GC_DESIGN.md`
 §6.2), `pause_us` and its phases `roots_us`, `mark_us`, `weak_us`,
-`prune_us`, `sweep_us` (classification of the finalizable objects
+`sweep_us` (classification of the finalizable objects
 included) and `after_us` (the drain of the finalizers and the backend's
 work after it, #785; each rounded down, so their sum is
-within 6 µs below the pause), `wait_us` and `wait_bytes` (from the
+within 5 µs below the pause; a `prune_us` column, the VM's weak
+continuation tables' prune, went with the tables in 4e.5, #945), `wait_us` and `wait_bytes` (from the
 collection being posted to its start; zero at a call), `allocated_bytes`
 (since the collection before), `live_bytes`, `freed_bytes`,
 `external_bytes`, and the slots marked and swept per arena. `(gc-stats)`
@@ -2580,7 +2592,7 @@ The REPL rows declare SS1, SS4 and SS5,
 since their growth shows in L and the counts and their footprints are the
 deferred library loads' high-water (#616); the server and churn rows declare
 SS2 as well. A clause a row fails today is marked red in the runner's table
-with the issue or stage that fixes it — #616, #866, stage 5c —
+with the issue or stage that fixes it — #616, stage 5c —
 and is reported, not failed; a red clause that passes is called out for
 promotion. A mark names one clause, or one clause on one backend
 (`SS1/vm`), and SS5's by its key (`SS5:symbols`), so that it silences no
@@ -2621,10 +2633,11 @@ collections on each backend, where SS2 takes two, and a cycle must
 allocate under half of today's before the clause goes vacuous for that
 reason. At 500 a segment held two, and N = 450 failed with the defect's own
 message on the fixed build. `const-lambda`, nightly, holds the lag that
-settle does not reach: a dead unit's constants are roots for one more
-collection, so L counts a vector its cycle's code quotes, and the VM's
-collections come nearly twice as far apart each time; its SS2 is vacuous
-there and red for #866, and holds on the tree-walker.
+settle did not reach: until #942 a dead unit's constants were roots for
+one more collection, so L counted a vector its cycle's code quotes, the
+VM's collections came nearly twice as far apart each time, and its SS2 was
+red there for #866. Since #942 a unit's constants are its descriptors',
+and the row holds SS2 on both backends, promoted in #942's PR.
 Peak RSS is
 printed beside each row as a signal, never a gate. The lane does not yet have
 `interp-churn` (an interpreter made and dropped per cycle, #604's shape),
@@ -2690,6 +2703,13 @@ stage is judged by (`PRD/GC_PRD.md` §16). The sets:
   definitions.
 - **tw**: a tree-walker subset.
 - **twins**: fibfp's fixnum twin, Larceny's `fib`, for K6.
+- **micro**: four loops of about 0.5 s each, run only when named with
+  `--set micro`, for 4e.2's descriptor spike (#942):
+  - `call-self`: self calls;
+  - `call-pingpong`: calls between two procedures, so every call and
+    return switches code;
+  - `loadconst`: eight constants loaded per call;
+  - `makeclosure`: closure creation.
 - **large-live**: 10 and 20 million objects live, run only with
   `--large-live`.
 
@@ -2775,7 +2795,7 @@ collection mark each live binding's record and cell, 116,000 instructions
 for the standard libraries, and `vectors-500`, `io-string` and `ctakdeep`
 rose 1.3–3.7% (#895), which the A/Bs of 4b's PRs did not see, since they
 ran `gbs`, `twins`, `load` and `tw`. With no `--set` the harness runs every
-set but `large-live`, `probes` among them.
+set but `micro` and `large-live`, `probes` among them.
 
 ```bash
 ./scripts/run_gc_benchmarks.sh --rounds 3                    # this build, every set
@@ -2829,10 +2849,12 @@ a basis is taken only that way:
 - **Charged bytes per op:** identical in every run, and never above the
   basis, to 0.1 B, the file's `resolution`: a probe's charge moves by tens of
   bytes between runs of one binary, under 0.01 B per op (measured
-  2026-11-29). `patina-vm`'s `capture_charge_tests` pins today's charge, a
-  snapshot in a side table behind a ref object, to the byte; 4e.5 replaces
-  it with the ruling's `OBJECT_SLOT_BYTES` + 8 × the words copied + the
-  extent objects' charge.
+  2026-11-29). `patina-vm`'s `capture_charge_tests` pins the charge to the
+  byte: since 4e.5 (#945) the ruling's `OBJECT_SLOT_BYTES` + 8 × the words
+  of the continuation's object (its eight-word head, a full one's re-entry
+  boundary ids and the words of the stack it copied) + the extent objects'
+  charge, 56 B a capture less than the snapshot in a side table behind a
+  ref object that 4e.4 charged.
 - **Retention:** `retained-continuations`' live bytes per kept capture,
   probe less twin, never above the basis by more than 1 B, which is above
   what it moves by between runs.

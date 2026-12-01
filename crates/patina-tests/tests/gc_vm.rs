@@ -7,7 +7,7 @@
 //! between the backends.
 //!
 //! This file keeps only the tests that target VM machinery a heap scan cannot
-//! reach: the continuation side tables, `CallFrame::closure`, boxed upvalues,
+//! reach: continuation objects, `CallFrame::closure`, boxed upvalues,
 //! and the multi-value `value_buffer`. See `docs/GC_DESIGN.md` §5.2.
 
 #[macro_use]
@@ -59,9 +59,10 @@ fn mutable_boxed_upvalue_survives_collection() {
 
 #[test]
 fn continuation_in_heap_data_survives_collections_and_invokes() {
-    // The side tables are weak (design §9.5): a continuation must stay
-    // invocable as long as its ref object is reachable — here only through
-    // a heap vector, across two collections, re-entering top level twice.
+    // A continuation is a heap object (#945; until then a weak side table's
+    // entry, design §9.5): it must stay invocable as long as it is
+    // reachable — here only through a heap vector, across two collections,
+    // re-entering top level twice.
     assert_gc_eval_to(
         r#"
         (import (patina debug))
@@ -79,11 +80,11 @@ fn continuation_in_heap_data_survives_collections_and_invokes() {
 }
 
 #[test]
-fn dead_captures_are_pruned_from_side_table() {
-    // The §9.5 blowup: dropped `call/cc` captures used to pin their ref
-    // objects and snapshots forever through the side table. 20 000 dead
-    // captures must leave no more than noise behind after a collection —
-    // with strong tables the delta is the full 20 000.
+fn dead_captures_are_collected() {
+    // The §9.5 blowup: dropped `call/cc` captures once pinned their ref
+    // objects and snapshots forever through a strong side table. 20 000
+    // dead captures must leave no more than noise behind after a
+    // collection; since #945 each is one heap object, which nothing roots.
     assert_gc_eval_to(
         r#"
         (import (patina debug))
@@ -524,23 +525,20 @@ fn a_collection_where_a_load_ends_leaves_a_replaced_library_s_namespace_out_of_l
 }
 
 #[test]
-fn a_library_body_s_code_quoting_its_own_procedure_keeps_it_loaded() {
-    // R-D (#838's audit; residual, flips with #866): `(tmp steady)`'s body
-    // keeps `g`, a closure of a unit `eval` compiled whose constant is the
-    // library's own `f`. The code store traces every loaded unit's
-    // constants in every collection (`VmState::code_store`), and `g`'s
-    // unit stays loaded while `g` lives, which the library's namespace
-    // holds; `f` reports its own unit, whose link table holds that
-    // namespace. So the cycle closes through the roots: after the
-    // library is redefined, its old namespace and its specifier's are kept
-    // for good, not for the one collection more that #866 describes. The
-    // tree-walker's answer is `(3 -1 -1)`: both go, and with them the
-    // namespace the first `environment` made for nothing else. #866's fix,
-    // tracing a unit's constants by code id as its link table is, flips
-    // this to the tree-walker's answer; that PR updates it. The owner's
-    // ruling (a) of 2026-11-16 on #838's question 2 leaves the fix to #866.
-    // Under zeal too.
-    assert_gc_and_zeal_eval_to(&library_body_quoting_its_own_procedure(), "(3 1 1)");
+fn a_library_body_s_code_quoting_its_own_procedure_lets_it_go() {
+    // R-D (#838's audit; #866): `(tmp steady)`'s body keeps `g`, a closure
+    // of a unit `eval` compiled whose constant is the library's own `f`;
+    // `f` reports its own unit, whose link table holds the library's
+    // namespace, which holds `g`. Since #942 a unit's constants are its
+    // descriptors', traced only when a frame, a closure, the running code
+    // or a stub's slot reaches a descriptor, so once the library is
+    // redefined nothing outside that cycle reaches it, and it closes
+    // through no root: the old namespace and its specifier's go, and with
+    // them the namespace the first `environment` made for nothing else.
+    // The VM answers the tree-walker's `(3 -1 -1)`. Until #942 the code
+    // store traced every loaded unit's constants, which rooted the cycle
+    // and kept both namespaces for good: `(3 1 1)`. Under zeal too.
+    assert_gc_and_zeal_eval_to(&library_body_quoting_its_own_procedure(), "(3 -1 -1)");
 }
 
 #[test]
@@ -588,79 +586,25 @@ fn a_bound_placeholder_is_never_dropped() {
     );
 }
 
-/// The controls of `release_dead_code`'s check (#836): a check build
-/// asserts, after every collection, that each unit the collection kept had
-/// its link table traced, since whatever keeps a unit is something that can
-/// run its code and reports the unit's code id. patina-vm's test-only switch
-/// (`test_support::SkipCodeIds`) has the collection pass over the ids of the
-/// code one kind of keeper keeps, as a keeper of that kind that reported
-/// nothing would leave them, so that the units it keeps go untraced and the
-/// rest are traced: the first collection with the switch on panics with the
-/// check's message. There is a control for each of the two ways a unit is
-/// kept (`unit_in_use`), so that a check that covered only one of them, or
-/// only some of the kept units, fails one. The program imports and defines
-/// before the switch goes on, and runs `(gc)`, a form of its own, under it.
-/// Declared after the interpreter, the switch is off again before the
-/// interpreter drops in the unwind.
-///
-/// Run in every check build: every debug `cargo test`, and a release one
-/// with this crate's `gc-check` feature, which CI's release GC lane runs
-/// with `--include-ignored`. A build without the check reports them
-/// ignored. No test in this file but the check builds' controls may have
-/// `a_check_build_refuses` in its name, which CI's line filters on.
-fn gc_with_tables_untraced(skip: fn() -> patina_vm::test_support::SkipCodeIds) {
-    let interp = vm_interpreter();
-    interp
-        .eval_program_owned("(import (scheme base) (patina debug)) (define (g) 1)")
-        .expect("import and define");
-    let _skip = skip();
-    let _ = interp.eval_program_owned("(gc)");
-}
-
-/// The units live closures keep go untraced: `g`'s, and the bootstrap's
-/// libraries', whose closures they made. `(gc)`'s own unit, which its frame
-/// and the running code keep, is traced, so a check that covered only the
-/// units something holds passes here.
-#[test]
-#[cfg_attr(
-    not(any(debug_assertions, feature = "gc-check")),
-    ignore = "needs a check build"
-)]
-#[should_panic(expected = "did not trace its link table")]
-fn a_check_build_refuses_a_unit_a_closure_keeps_untraced() {
-    gc_with_tables_untraced(patina_vm::test_support::SkipCodeIds::kept_by_closures);
-}
-
-/// `(gc)`'s own unit, which its frame and the running code keep, is the one
-/// kept unit left untraced; the units closures keep are traced, so a check
-/// that covered only the units a live closure keeps passes here, as one that
-/// looked at only the first kept unit would, unless that is `(gc)`'s.
-#[test]
-#[cfg_attr(
-    not(any(debug_assertions, feature = "gc-check")),
-    ignore = "needs a check build"
-)]
-#[should_panic(expected = "did not trace its link table")]
-fn a_check_build_refuses_a_unit_a_frame_keeps_untraced() {
-    gc_with_tables_untraced(patina_vm::test_support::SkipCodeIds::kept_by_frames);
-}
-
 /// The control of the placeholders a unit's link table keeps (#836): a
 /// collection keeps every placeholder a kept unit's table links, since it
-/// traces that table, and the pass at the sweep's start drops only the
-/// placeholders nothing marked. `g`'s unit links `unbound-836-control`, a
-/// name nothing binds, to a placeholder, which only `g`'s table marks.
-/// patina-vm's test-only switch (`test_support::SkipLinkEntries`) has a
-/// collection mark each table traced and pass over its entries, so that
-/// `(gc)` drops the placeholder `g`'s live unit links and the sweep frees
-/// its pairs, while `release_dead_code`'s check, which asks only whether
-/// each kept unit's table was traced, stays quiet. `(g)` then reads through
+/// traces that table from the unit's descriptors (#943), and the pass at
+/// the sweep's start drops only the placeholders nothing marked. `g`'s unit
+/// links `unbound-836-control`, a name nothing binds, to a placeholder,
+/// which only `g`'s table marks. patina-vm's test-only switch
+/// (`test_support::SkipLinkEntries`) has a collection pass over every
+/// unit's table, so that `(gc)` drops the placeholder `g`'s live unit links
+/// and the sweep frees its pairs. `(g)` then reads through
 /// the freed record, which a check build refuses: as a use after free, or,
 /// once a later allocation has reused the slot, as a stale reference
 /// (`heap::check`). Without the switch `(g)` raises an unbound-variable
 /// error. The program defines `g` before the switch goes on, so that `g`'s
 /// unit is linked first, and runs `(begin (gc) (g))` under it. Run in every
-/// check build, as the controls above are.
+/// check build: every debug `cargo test`, and a release one with this
+/// crate's `gc-check` feature, which CI's release GC lane runs with
+/// `--include-ignored`. A build without the check reports it ignored. No
+/// test in this file but the check builds' controls may have
+/// `a_check_build_refuses` in its name, which CI's line filters on.
 #[test]
 #[cfg_attr(
     not(any(debug_assertions, feature = "gc-check")),

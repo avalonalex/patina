@@ -64,9 +64,13 @@ the `eval` primitive's callback and from `eval_cps`.
 It takes the form's literal pool beside the tree (#705; `docs/GC_DESIGN.md`
 §9.7). A `CoreExpr` holds each heap literal as an entry of the pool, which
 roots it, and pass 2 copies each literal's word into the `ClosedExpr`. From
-there the words reach the code object's constants, which the code store
-roots, so each caller drops the pool once the compile returns, before the
-form runs.
+there the words reach the code object's constants, which nothing roots
+until `VmState::load_unit` has put them in the unit's code descriptors, so
+each caller hands the pool to `load_unit` with the code. It drops the pool
+once the descriptors hold the constants, before the form runs: from there
+the unit's `AssertNoGc` window covers the descriptors, which nothing roots
+until a frame or the stub's `CALLEE` register holds them
+(`docs/GC_DESIGN.md` §7, the windows S1 and S2).
 
 ---
 
@@ -369,12 +373,14 @@ after its operands: the operator's range must not include those operands.
 ### 10.1 Key Features
 
 - **`CodeObjectId::label()`** — names each code object, and the `MakeClosure`
-  that makes a closure of it, until `VmState::load_unit` gives it a store slot
+  that makes a closure of it (`ClosureCode::label`), until `VmState::load_unit`
+  gives it a store slot and rewrites the operand to the index of its
+  descriptor in the maker's constants
 - **Forward jump patching** — emits `Jump { target: 0 }`, patches after body emission
 - **Constant deduplication** — identical `TaggedValue` constants share pool entries
 - **Two-pass top-level define** — pre-scans all `Define` names before compiling bodies
 - **Nested lambdas** — compiled recursively, each gets own `CodeObject`, loaded
-  into `code_store` with the top-level code as one unit
+  with the top-level code as one unit, each member given a code descriptor
 - **Link indices** — an instruction that names a global carries a `LinkIdx`
   into the unit's link table (§10.5)
 

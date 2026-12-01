@@ -92,14 +92,12 @@ fn the_log_has_a_line_per_collection_whose_phases_make_its_pause() {
             assert!(number("start_us") >= start, "{line}");
             start = number("start_us");
             // Each phase is rounded down to a microsecond on its own.
-            let phases: u64 = [
-                "roots_us", "mark_us", "weak_us", "prune_us", "sweep_us", "after_us",
-            ]
-            .iter()
-            .map(|p| number(p))
-            .sum();
+            let phases: u64 = ["roots_us", "mark_us", "weak_us", "sweep_us", "after_us"]
+                .iter()
+                .map(|p| number(p))
+                .sum();
             let pause = number("pause_us");
-            assert!(phases <= pause && pause <= phases + 6, "{line}");
+            assert!(phases <= pause && pause <= phases + 5, "{line}");
             reasons.push(fields[column("reason")].to_owned());
         }
         // The trigger brought the churn's collections, and `(gc)` the last.

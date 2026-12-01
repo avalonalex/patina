@@ -8,19 +8,20 @@
 
 use super::control::abort_step;
 use crate::error::VmError;
-use crate::types::code_object::{Arity, CodeObject};
+use crate::types::code_object::{Arity, CodeBody, CodeRef};
 use crate::types::continuation::{
-    DynamicWindRecord, ExceptionHandler, PromptFrame, VmContinuation, VmDelimitedContinuation,
+    DynamicWindRecord, ExceptionHandler, Extent, PromptFrame, VmContinuation,
+    VmDelimitedContinuation,
 };
 use crate::types::frame_stack::{Buffer, Frames, LiveStack, NoRoom};
 use crate::types::{CallFrame, Depth, FrameStack};
-use patina_core::heap::Heap;
-use patina_core::{Carrier, CheckCell, GC_CHECK, SlotVisitor, TaggedValue, Trace};
+use patina_core::heap::{Heap, SharedHeap};
+use patina_core::{Carrier, CheckCell, GC_CHECK, LinkTable, SlotVisitor, TaggedValue, Trace};
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-/// Its trace is every component and the running code's id, a root of
+/// Its trace is every component and the running code's descriptor, a root of
 /// every collection through `VmState`'s: derived (#686) but for the
 /// register stack, which the walk of the frames reports
 /// ([`ExecutionState::trace_frames`], #906). The sentinel test
@@ -47,8 +48,9 @@ pub(super) struct ExecutionState {
     stack: LiveStack,
     prompt_stack: Vec<PromptFrame>,
     dynamic_winds: Vec<DynamicWindRecord>,
-    exception_handlers: Vec<ExceptionHandler>,
-    /// The code the innermost running dispatch loop runs, by id (#836).
+    exception_handlers: HandlerStack,
+    /// The descriptor of the code the innermost running dispatch loop runs
+    /// (#836, #942).
     running: RunningCode,
     /// Which top frame awaits a value, for the check builds' assertions on
     /// the register writes (#904).
@@ -64,6 +66,81 @@ pub(super) struct ExecutionState {
     /// replaces it, or the stack goes (`clear`). Pinned, as
     /// `VmState::pending_escape` is.
     answer: Cell<Option<TaggedValue>>,
+}
+
+/// The live handler stack, and the extent last made of it (#944): what
+/// `PushWind`'s record and a full capture take, made once for as long as the
+/// stack does not change, so that a loop of `dynamic-wind` calls under one
+/// handler stack (a `parameterize` inside a `guard`) shares one vector, as
+/// does each capture made under it. The research of 2026-11-28 on #782
+/// recommended reusing an extent while the live stack is unchanged; this is
+/// that reuse, for the one extent a call makes.
+///
+/// The stack is written only through [`HandlerStack::edit`], which drops the
+/// extent, so no write can leave a stale one; a debug build checks the
+/// extent against the stack each time it is reused. An arrival keeps the
+/// extent it read the stack from ([`HandlerStack::arrive`]).
+///
+/// Its trace is derived: the live handlers, and the extent's vector while
+/// one is kept, which nothing else may hold (a capture made under the stack
+/// can have died since).
+#[derive(Default, Trace)]
+pub(super) struct HandlerStack {
+    live: Vec<ExceptionHandler>,
+    extent: Option<Extent<ExceptionHandler>>,
+}
+
+impl std::ops::Deref for HandlerStack {
+    type Target = [ExceptionHandler];
+    #[inline(always)]
+    fn deref(&self) -> &[ExceptionHandler] {
+        &self.live
+    }
+}
+
+impl HandlerStack {
+    /// A stack of `live`, with no extent made of it.
+    #[cfg(test)]
+    fn of(live: Vec<ExceptionHandler>) -> Self {
+        HandlerStack { live, extent: None }
+    }
+
+    /// The stack, to write: the extent made of it goes.
+    #[inline(always)]
+    fn edit(&mut self) -> &mut Vec<ExceptionHandler> {
+        self.extent = None;
+        &mut self.live
+    }
+
+    /// The stack as an extent: the one made last if the stack has not
+    /// changed since, or a new one made in `heap` and kept.
+    fn extent(&mut self, heap: &mut Heap) -> Extent<ExceptionHandler> {
+        if let Some(extent) = self.extent {
+            debug_assert!(
+                extent.iter(heap).eq(self.live.iter().copied()),
+                "the handler stack changed without dropping its extent (#944)"
+            );
+            return extent;
+        }
+        let extent = Extent::capture(heap, &self.live);
+        self.extent = Some(extent);
+        extent
+    }
+
+    /// Make the stack `extent`'s, read in `heap`, and keep the extent: a
+    /// full arrival's.
+    fn arrive(&mut self, heap: &Heap, extent: Extent<ExceptionHandler>) {
+        extent.read_into(heap, &mut self.live);
+        self.extent = Some(extent);
+    }
+
+    /// Make the stack empty, as the empty extent's: an arrival at a
+    /// snapshot with no handler, which reads nothing in the heap.
+    #[inline(always)]
+    fn arrive_empty(&mut self) {
+        self.live.clear();
+        self.extent = Some(Extent::EMPTY);
+    }
 }
 
 /// A check build's record of the top frame that awaits a value (#904): the
@@ -174,33 +251,89 @@ fn argument_slots(arity: Arity) -> usize {
     }
 }
 
-/// The code the innermost running dispatch loop's `cur_code` holds (#836),
-/// by id: written when `cur_code` changes (where a loop starts or an escape
-/// lands, `VmState::current_code`, and where a dispatch refreshes it,
-/// [`ExecutionState::dispatch_frame`]), and put back by
-/// `run_loop_until_outcome` when a nested loop ends. A tail call gives the
-/// frame to its callee (`tail_replace`), or pops it to deliver a tail-called
-/// primitive's, parameter's or control primitive's value, and then polls,
-/// at the callee's entry or on the call's return, before any dispatch
-/// refreshes `cur_code`: the code it left is then held only by `cur_code`
-/// and the code store, and a collection there still traces that code's
-/// unit's table, since this reports the id as a frame's code does. Written
-/// once per change of `cur_code`, never per instruction, and not on a call
-/// or return that keeps the same code. `RETIRED_VM_CLOSURE_CODE`, which
-/// marking passes over, while no loop runs.
-pub(super) struct RunningCode(Cell<u64>);
+/// The descriptor of the code the innermost running dispatch loop's cache
+/// ([`CurCode`]) reads (#836, #942): written when the cache changes (where
+/// a loop starts or an escape lands, `VmState::current_code`, and where the
+/// loop refreshes it, [`ExecutionState::refresh_code`]), and put back by
+/// `run_loop_until_outcome` when a nested loop ends. A slot, traced as one,
+/// and what keeps the cached descriptor alive (decision D3 on #782): a tail
+/// call gives the frame to its callee (`tail_replace`), or pops it to
+/// deliver a tail-called primitive's, parameter's or control primitive's
+/// value, and then polls, at the callee's entry or on the call's return,
+/// before the loop refreshes its cache. The code it left is then held only
+/// by the cache and this slot, and a collection there still marks the
+/// descriptor, and with it the constants and the unit's table, as a frame's
+/// code word does. Since it lives, no other descriptor can take its object
+/// slot, so a frame's word equal to the cache's descriptor is that
+/// descriptor, and the cache's body and constants are its: a freed and
+/// reused descriptor cannot match. Written once per change of the cache,
+/// never per instruction, and not on a call or return that keeps the same
+/// code. `#f` while no loop runs.
+pub(super) struct RunningCode(Cell<TaggedValue>);
 
 impl Default for RunningCode {
     fn default() -> Self {
-        RunningCode(Cell::new(Heap::RETIRED_VM_CLOSURE_CODE))
+        RunningCode(Cell::new(TaggedValue::FALSE))
     }
 }
 
 /// Its one field by name (`scripts/check_gc_trace_names.py`).
 impl Trace for RunningCode {
     fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
-        let RunningCode(id) = self;
-        visitor.code(id.get());
+        let RunningCode(desc) = self;
+        visitor.slot(desc);
+    }
+}
+
+/// The dispatch loop's cache of the code it runs (#942): the descriptor,
+/// which [`RunningCode`] roots, its body and its constants' buffer, both
+/// outside the object arena, and their number; and its unit's link table,
+/// which the descriptor holds by `Rc` and the body does not (#946). The
+/// loop compares the descriptor with the top frame's code word before each
+/// instruction and refreshes the cache where they differ
+/// ([`ExecutionState::refresh_code`]), and each instruction reads it by
+/// reference (#942's first and second tuning rules, `PRD/GC_PRD.md` §9.7).
+/// The pointers hold while the descriptor's unit is in use, which the top
+/// frame running it keeps it (`CodeRef`'s comment): an instruction reads
+/// them only while the top frame's word is the descriptor.
+#[derive(Clone, Copy)]
+pub(super) struct CurCode {
+    pub(super) desc: TaggedValue,
+    pub(super) body: *const CodeBody,
+    pub(super) consts: *const TaggedValue,
+    pub(super) nconst: u32,
+    pub(super) links: *const LinkTable,
+}
+
+impl CurCode {
+    /// The running code's link table (#946), which its descriptor holds:
+    /// what `LoadGlobal`, `StoreGlobal` and `Define` read and write their
+    /// globals through, with no read of the body.
+    #[inline(always)]
+    pub(super) fn links(&self) -> &LinkTable {
+        debug_assert!(!self.links.is_null());
+        // SAFETY: the table the running descriptor holds by `Rc`, which
+        // `RunningCode` roots, and which keeps it while it owns its entry:
+        // only a release takes it, and no release lets go of a unit a frame
+        // runs (`CodeRef`'s comment). Never null: every loaded descriptor
+        // holds a table, a stub's an empty one.
+        unsafe { &*self.links }
+    }
+
+    /// The cache of the code the live descriptor `desc` names, read from
+    /// `heap`. Panics if `desc` is not a descriptor whose body is held.
+    #[inline(always)]
+    pub(super) fn read(heap: &Heap, desc: TaggedValue) -> CurCode {
+        let parts = heap
+            .vm_code_parts(desc)
+            .expect("a frame's code word is a descriptor whose body is held");
+        CurCode {
+            desc,
+            body: crate::types::code_object::body_pointer(heap, desc, parts.body).as_ptr(),
+            consts: parts.constants,
+            nconst: u32::try_from(parts.len).expect("a constant index is a u16"),
+            links: parts.links,
+        }
     }
 }
 
@@ -214,7 +347,7 @@ impl ExecutionState {
             stack: LiveStack::reserved_on(cap, floor, account),
             prompt_stack: Vec::new(),
             dynamic_winds: Vec::new(),
-            exception_handlers: Vec::new(),
+            exception_handlers: HandlerStack::default(),
             running: RunningCode::default(),
             awaiting: Awaiting::default(),
             answer: Cell::new(None),
@@ -281,24 +414,39 @@ impl ExecutionState {
             stack: live,
             prompt_stack,
             dynamic_winds,
-            exception_handlers,
+            exception_handlers: HandlerStack::of(exception_handlers),
             running: RunningCode::default(),
             awaiting: Awaiting::default(),
             answer: Cell::new(None),
         }
     }
 
-    /// The id of the code the innermost running dispatch loop runs
+    /// Keep `extent` as the one made of the handler stack, whatever the
+    /// stack holds: for the sentinel test of the kept extent's trace, which
+    /// puts a value in it that nothing else holds.
+    #[cfg(test)]
+    pub(super) fn keep_handlers_extent(&mut self, extent: Extent<ExceptionHandler>) {
+        self.exception_handlers.extent = Some(extent);
+    }
+
+    /// The descriptor of the code the innermost running dispatch loop runs
     /// ([`RunningCode`]).
     #[inline(always)]
-    pub(super) fn running(&self) -> u64 {
+    pub(super) fn running(&self) -> TaggedValue {
         self.running.0.get()
     }
 
-    /// Record that the running dispatch loop now runs the code `id`.
+    /// The running code's slot, for the test of where the machine's slots
+    /// are.
+    #[cfg(test)]
+    pub(super) fn running_slot(&self) -> &Cell<TaggedValue> {
+        &self.running.0
+    }
+
+    /// Record that the running dispatch loop now runs the code `desc`.
     #[inline(always)]
-    pub(super) fn set_running(&self, id: u64) {
-        self.running.0.set(id);
+    pub(super) fn set_running(&self, desc: TaggedValue) {
+        self.running.0.set(desc);
     }
 
     /// The register stack's words, lent for reading ([`Registers`]): a
@@ -308,9 +456,9 @@ impl ExecutionState {
     pub(super) fn registers(&self) -> Registers<'_> {
         Registers(self.stack.words())
     }
-    /// The register stack itself, for the tests that read a window or a
-    /// header's word where it lives.
-    #[cfg(test)]
+    /// The register stack itself: what a capture copies from
+    /// (`VmState::alloc_vm_continuation`, #945), and what the tests read a
+    /// window or a header's word in, where it lives.
     pub(super) fn stack(&self) -> &LiveStack {
         &self.stack
     }
@@ -349,10 +497,10 @@ impl ExecutionState {
         debug_assert_eq!(base, self.top_base());
         Some(self.stack.closure_at(base)).filter(|closure| closure.is_object())
     }
-    /// The top frame's code.
+    /// The top frame's code word, its descriptor, if there is a frame.
     #[inline(always)]
-    pub(super) fn top_code(&self) -> Option<&Rc<CodeObject>> {
-        self.stack.top_code()
+    pub(super) fn top_desc(&self) -> Option<TaggedValue> {
+        (!self.stack.is_empty()).then(|| self.stack.top_code_word())
     }
     #[inline(always)]
     pub(super) fn prompts(&self) -> &[PromptFrame] {
@@ -604,12 +752,6 @@ impl ExecutionState {
         self.stack.below(depth.bytes())
     }
 
-    /// A copy of the frames at and above `depth`, as a stack of its own:
-    /// what a capture from it takes.
-    pub(super) fn stack_above(&self, depth: Depth) -> FrameStack {
-        self.stack.above(depth.bytes())
-    }
-
     /// Enter one loaded code object with its matching window, every register
     /// of it [`FILL`]ed (#714). Caller fills operands before the next safe
     /// point. Dynamic extents are unchanged. Refused, with nothing written,
@@ -617,23 +759,21 @@ impl ExecutionState {
     /// (`VmState::push_frame` answers that as the cap).
     pub(super) fn push_frame(
         &mut self,
-        code: Rc<CodeObject>,
+        code: CodeRef,
         closure: TaggedValue,
         return_reg: u16,
     ) -> Result<usize, NoRoom> {
-        self.push_closure_frame(&code, closure, return_reg)
+        self.push_closure_frame(code, closure, return_reg)
     }
 
     /// [`Self::push_frame`], in line: for the closure call paths, where the
     /// push is most of what a call does. The stubs' pushes call the one
-    /// copy above. The code is borrowed, from the store on a call's path
-    /// (`VmState::loaded_code_and_execution`): the stack takes a reference
-    /// of its own only where it has none for the frame's run
-    /// (`FrameStack`'s comment).
+    /// copy above. The frame's code word is the descriptor, which keeps the
+    /// code loaded while the frame lives (#943).
     #[inline(always)]
     pub(super) fn push_closure_frame(
         &mut self,
-        code: &Rc<CodeObject>,
+        code: CodeRef,
         closure: TaggedValue,
         return_reg: u16,
     ) -> Result<usize, NoRoom> {
@@ -654,13 +794,6 @@ impl ExecutionState {
         Popped { return_reg }
     }
 
-    /// Let go of the code the stack holds for no frame: the store calls
-    /// this before it asks whether a frame holds a code object
-    /// (`FrameStack::drop_spent`).
-    pub(super) fn drop_spent_code(&mut self) {
-        self.stack.drop_spent();
-    }
-
     /// Reuse the top window for another closure, a tail call's push: the
     /// window grows to the new code's registers if it needs more, the
     /// registers it grows by [`FILL`]ed. In a check build every register of
@@ -678,7 +811,7 @@ impl ExecutionState {
     #[inline(always)]
     pub(super) fn tail_replace(
         &mut self,
-        code: &Rc<CodeObject>,
+        code: CodeRef,
         closure: TaggedValue,
     ) -> Result<usize, NoRoom> {
         if GC_CHECK && self.top_awaits() {
@@ -698,14 +831,13 @@ impl ExecutionState {
     /// tail call's push. In a check build every register of the code past
     /// its arguments' is [`FILL`]ed (#714, [`fill_reused`]); a plain
     /// release build writes none of them. The caller has written the
-    /// arguments, which the fill leaves alone.
-    pub(super) fn restart_closure(&mut self, closure: TaggedValue) {
+    /// arguments, which the fill leaves alone. `code` is the top frame's.
+    pub(super) fn restart_closure(&mut self, closure: TaggedValue, code: &CodeBody) {
         if GC_CHECK {
             if self.top_awaits() {
                 wrote_an_awaiting_frame("restart_closure", 0);
             }
             let base = self.top_base();
-            let code = self.stack.top_code().expect("the top frame's code");
             fill_reused(
                 self.stack.words(),
                 base + argument_slots(code.arity),
@@ -723,28 +855,68 @@ impl ExecutionState {
     /// stream changes (`resume_primitive`, which keeps the primitive's
     /// index); a wind step restarts in its own code (`push_wind_step`, which
     /// keeps the jump's target and value).
-    pub(super) fn restart_stub(&mut self, code: Rc<CodeObject>, keep: u16) -> usize {
+    pub(super) fn restart_stub(&mut self, code: CodeRef, keep: u16) -> usize {
         self.clear_awaiting();
         let base = self.top_base();
         debug_assert!(base + code.num_regs as usize <= self.stack.top_end());
         debug_assert!(keep <= code.num_regs);
         fill(&self.stack.words()[base + keep as usize..base + code.num_regs as usize]);
-        self.stack.recode_top(&code);
+        self.stack.recode_top(code);
         base
     }
 
     /// One instruction's prologue: the top frame's pc, advanced past the
-    /// instruction, and its window's base, with `cur_code` made the top
-    /// frame's code where it is not. Three loads from the stack's own
-    /// fields and a compare (`FrameStack::dispatch`).
+    /// instruction, and its window's base. Two loads from the stack's own
+    /// fields: the dispatch loop has made its cache the top frame's code
+    /// before it ([`Self::refresh_code`]).
     #[inline(always)]
-    pub(super) fn dispatch_frame(&mut self, cur_code: &mut Rc<CodeObject>) -> (usize, usize) {
-        let (pc, switched) = self.stack.dispatch(cur_code);
-        if switched {
-            self.running.0.set(cur_code.id.0);
-        }
+    pub(super) fn dispatch_frame(&mut self) -> (usize, usize) {
+        let pc = self.stack.take_pc();
         self.clear_awaiting();
         (pc, self.stack.base())
+    }
+
+    /// Make `cur` the cache of the top frame's code where its descriptor is
+    /// not the top frame's code word: a compare of raw words, made by the
+    /// dispatch loop before each instruction, not in the instruction's own
+    /// function, whose layout put the switch on the fall-through path and
+    /// cost every bytecode a taken branch (#942's second tuning rule). The
+    /// word is compared with the descriptor `running` roots, so a word equal
+    /// to it is that descriptor (D3, [`RunningCode`]).
+    #[inline(always)]
+    pub(super) fn refresh_code(&self, cur: &mut CurCode, heap: &SharedHeap) {
+        if cur.desc.raw() != self.stack.top_code_word().raw() {
+            std::hint::cold_path();
+            self.switch_code(cur, heap);
+        }
+    }
+
+    /// [`Self::refresh_code`]'s switch: the cache read from the top frame's
+    /// code word, which `running` then roots. In line, in the dispatch
+    /// loop's cold block: a call there cost more than its body.
+    #[inline(always)]
+    fn switch_code(&self, cur: &mut CurCode, heap: &SharedHeap) {
+        // The compared word itself: with no frame it is `#f`, which a debug
+        // build's check below refuses, as it refuses any word not a live
+        // descriptor. The loop dispatches only with a frame on the stack.
+        let desc = self.stack.top_code_word();
+        // SAFETY: an unguarded borrow, refused if the heap is borrowed
+        // mutably now, and dropped before anything can borrow it mutably:
+        // the parts are read out here, before the instruction runs. Saves
+        // the guard's count on every switch of code.
+        let heap = unsafe { heap.try_borrow_unguarded() }.expect("heap borrowed mutably");
+        // SAFETY: the top frame's code word is a live descriptor, which the
+        // frame roots, and whose unit the frame keeps in use, so not
+        // released (`CodeRef`'s comment). A debug build checks it.
+        let parts = unsafe { heap.vm_code_parts_unchecked(desc) };
+        *cur = CurCode {
+            desc,
+            body: crate::types::code_object::body_pointer(heap, desc, parts.body).as_ptr(),
+            consts: parts.constants,
+            nconst: parts.len as u32,
+            links: parts.links,
+        };
+        self.running.0.set(desc);
     }
 
     #[inline(always)]
@@ -778,20 +950,23 @@ impl ExecutionState {
     }
     pub(super) fn push_handler(&mut self, handler: TaggedValue) -> usize {
         let index = self.exception_handlers.len();
-        self.exception_handlers.push(ExceptionHandler {
+        let stack_depth = self.depth();
+        self.exception_handlers.edit().push(ExceptionHandler {
             handler,
-            stack_depth: self.depth(),
+            stack_depth,
         });
         index
     }
     pub(super) fn restore_handler(&mut self, handler: ExceptionHandler) {
-        self.exception_handlers.push(handler);
+        self.exception_handlers.edit().push(handler);
     }
     pub(super) fn pop_handler(&mut self) -> Option<ExceptionHandler> {
-        self.exception_handlers.pop()
+        self.exception_handlers.edit().pop()
     }
     pub(super) fn close_handlers(&mut self, index: usize) {
-        self.exception_handlers.truncate(index);
+        if index < self.exception_handlers.len() {
+            self.exception_handlers.edit().truncate(index);
+        }
     }
     pub(super) fn push_wind(&mut self, record: DynamicWindRecord) {
         self.dynamic_winds.push(record);
@@ -816,63 +991,115 @@ impl ExecutionState {
             .last()
             .is_some_and(|h| h.stack_depth >= self.depth())
         {
-            self.exception_handlers.pop();
+            self.exception_handlers.edit().pop();
         }
     }
-    /// Make `handlers` the live handler stack for a wind step's thunk, each
-    /// recorded depth clamped to the depth the step's stub frame, on top, was
-    /// pushed at: the depth the thunk is called above. The stub stays for
-    /// the whole travel (#714), so that depth is the same at every step.
-    pub(super) fn install_thunk_handlers(&mut self, handlers: &[ExceptionHandler]) {
+    /// Make `handlers`, a wind record's extent read in `heap`, the live
+    /// handler stack for a wind step's thunk, each recorded depth clamped to
+    /// the depth the step's stub frame, on top, was pushed at: the depth the
+    /// thunk is called above. The stub stays for the whole travel (#714), so
+    /// that depth is the same at every step.
+    pub(super) fn install_thunk_handlers(
+        &mut self,
+        heap: &Heap,
+        handlers: Extent<ExceptionHandler>,
+    ) {
         let depth = self.top_frame_depth();
-        self.exception_handlers.clear();
-        self.exception_handlers
-            .extend(handlers.iter().map(|h| ExceptionHandler {
-                handler: h.handler,
-                stack_depth: h.stack_depth.min(depth),
-            }));
+        let live = self.exception_handlers.edit();
+        live.clear();
+        live.extend(handlers.iter(heap).map(|h| ExceptionHandler {
+            handler: h.handler,
+            stack_depth: h.stack_depth.min(depth),
+        }));
     }
 
-    /// Capture every dynamic component together; handle allocation clears
-    /// the copy's dead temporaries and its hole, `deliver_reg`, and installs
-    /// the weak-store payload before a safe point. `stack_reserve_open` is
-    /// the machine's, which the snapshot carries (#907).
+    /// The live handler stack as an extent, for the wind record a
+    /// `dynamic-wind` call pushes (#944): a vector made in `heap`, or the
+    /// empty extent where no handler is installed, as most calls run, or the
+    /// one made last while the stack has not changed ([`HandlerStack`]).
+    pub(super) fn capture_handlers(&mut self, heap: &mut Heap) -> Extent<ExceptionHandler> {
+        self.exception_handlers.extent(heap)
+    }
+
+    /// The handlers in `range` as an extent, for an abort's landing or a
+    /// delimited capture (#944): the one the live stack keeps when `range`
+    /// is the whole stack ([`HandlerStack`]), otherwise a vector of the
+    /// slice made in `heap` (or the empty extent, for an empty one).
+    pub(super) fn capture_handler_range(
+        &mut self,
+        heap: &mut Heap,
+        range: Range<usize>,
+    ) -> Extent<ExceptionHandler> {
+        if range.start == 0 && range.end == self.exception_handlers.len() {
+            self.exception_handlers.extent(heap)
+        } else {
+            Extent::capture(heap, &self.exception_handlers[range])
+        }
+    }
+
+    /// The head of a full capture of every dynamic component: each extent
+    /// written into a vector made in `heap` (#944). The object's allocation
+    /// copies the stack's words, clears the copy's dead temporaries and its
+    /// hole, `deliver_reg`, and holds the vectors from then on
+    /// (`VmState::alloc_vm_continuation`, #945). `stack_reserve_open` is the
+    /// machine's, which the continuation carries (#907).
+    ///
+    /// The census counts a capture here, as `call/cc`'s, and not where the
+    /// object is made, which an `exit`'s target and an abort's landing
+    /// reach as well: its `capture_full` hook has counted `call/cc` alone
+    /// since it was added.
     pub(super) fn capture_full(
-        &self,
+        &mut self,
+        heap: &mut Heap,
         deliver_reg: u16,
-        reentry: Rc<[u64]>,
         stack_reserve_open: bool,
     ) -> VmContinuation {
         let (frames, registers) = self.stack.census_shape();
         patina_core::census::capture_full(frames, registers);
         VmContinuation {
-            stack: self.stack.copy(),
-            dynamic_winds: self.dynamic_winds.clone(),
-            prompt_stack: self.prompt_stack.clone(),
-            exception_handlers: self.exception_handlers.clone(),
+            dynamic_winds: Extent::capture(heap, &self.dynamic_winds),
+            prompt_stack: Extent::capture(heap, &self.prompt_stack),
+            exception_handlers: self.exception_handlers.extent(heap),
             deliver_reg,
             exit_status: None,
             abort_landing: false,
-            reentry,
             stack_reserve_open,
         }
     }
 
-    /// Full arrival replaces every component. The control layer decides
-    /// which Rust re-entry boundaries it leaves and when to deliver the value.
-    /// Refused, with every component as it was, where the snapshot's stack
-    /// does not fit the reservation: none is, since a snapshot is a copy of
-    /// this stack or of part of it with one stub's frame more, which the
-    /// machine's cap admitted.
-    pub(super) fn restore(&mut self, cc: &VmContinuation) -> Result<(), NoRoom> {
-        let (frames, registers) = cc.stack.census_shape();
-        patina_core::census::restore_full(frames, registers);
+    /// Full arrival replaces every component, from `payload`, the words of
+    /// the continuation whose head is `cc`, read in `heap` (#945). The
+    /// control layer decides which Rust re-entry boundaries it leaves and
+    /// when to deliver the value. Refused, with every component as it was,
+    /// where the copy of the stack does not fit the reservation: none is,
+    /// since a copy is of this stack or of part of it with one stub's frame
+    /// more, which the machine's cap admitted.
+    /// The extents are read out of their vectors into the live stacks' own
+    /// buffers (#944); a continuation with none reads no vector.
+    pub(super) fn restore(
+        &mut self,
+        heap: &Heap,
+        payload: &[TaggedValue],
+        cc: &VmContinuation,
+    ) -> Result<(), NoRoom> {
         // Into the reservation, at its base: an arrival moves no frame
         // that stays, and the stack's address does not change.
-        self.stack.copy_from(&cc.stack)?;
-        self.dynamic_winds = cc.dynamic_winds.clone();
-        self.prompt_stack = cc.prompt_stack.clone();
-        self.exception_handlers = cc.exception_handlers.clone();
+        self.stack.copy_from_words(VmContinuation::stack(payload))?;
+        let (frames, registers) = self.stack.census_shape();
+        patina_core::census::restore_full(frames, registers);
+        // A continuation with no extent, as most are, reads no vector.
+        if cc.dynamic_winds.is_empty()
+            && cc.prompt_stack.is_empty()
+            && cc.exception_handlers.is_empty()
+        {
+            self.dynamic_winds.clear();
+            self.prompt_stack.clear();
+            self.exception_handlers.arrive_empty();
+        } else {
+            cc.dynamic_winds.read_into(heap, &mut self.dynamic_winds);
+            cc.prompt_stack.read_into(heap, &mut self.prompt_stack);
+            self.exception_handlers.arrive(heap, cc.exception_handlers);
+        }
         self.mark_awaiting();
         Ok(())
     }
@@ -887,18 +1114,15 @@ impl ExecutionState {
         );
         let landing_depth = prompt.stack_depth.min(self.depth());
         self.stack.truncate(landing_depth.bytes());
-        self.exception_handlers.truncate(
-            prompt
-                .exception_handler_depth
-                .min(self.exception_handlers.len()),
-        );
+        let handler_depth = prompt.exception_handler_depth;
+        self.close_handlers(handler_depth);
         self.prompt_stack.truncate(prompt_idx);
         self.mark_awaiting();
     }
 
     pub(super) fn push_abort_stub(
         &mut self,
-        code: Rc<CodeObject>,
+        code: CodeRef,
         return_reg: u16,
         handler: TaggedValue,
         val: TaggedValue,
@@ -913,7 +1137,7 @@ impl ExecutionState {
         self.stack.clear();
         self.prompt_stack.clear();
         self.dynamic_winds.clear();
-        self.exception_handlers.clear();
+        self.exception_handlers.edit().clear();
         self.clear_awaiting();
         self.answer.set(None);
     }
@@ -929,11 +1153,15 @@ impl ExecutionState {
 
     /// Re-entry thunks have already pushed the captured winds. Relocate and
     /// append the other four components together, then deliver into the hole.
+    /// The captured frames are `payload`'s, the words of the continuation
+    /// whose head is `dc`, and its extents are read in `heap` (#944, #945).
     /// The inner refusal is the stack's, with no component changed: the
     /// captured frames would end past its reservation, which the caller's
     /// check of the cap rules out (`finish_delimited_invoke`).
     pub(super) fn append_delimited(
         &mut self,
+        heap: &Heap,
+        payload: &[TaggedValue],
         dc: &VmDelimitedContinuation,
         value: TaggedValue,
         dst: u16,
@@ -947,7 +1175,7 @@ impl ExecutionState {
         let wind_base = self
             .dynamic_winds
             .len()
-            .checked_sub(dc.dynamic_winds.len())
+            .checked_sub(dc.dynamic_winds.len(heap))
             .ok_or_else(|| VmError::Runtime {
                 message: "composable invoke: a re-entered extent left the wind stack".into(),
             })?;
@@ -955,7 +1183,10 @@ impl ExecutionState {
         // are: each records a distance to its caller, so only the outermost
         // one's is written, for the frame it now sits above (#908).
         let outermost = self.depth();
-        if let Err(refused) = self.stack.append(&dc.stack) {
+        if let Err(refused) = self
+            .stack
+            .append_words(VmDelimitedContinuation::stack(payload))
+        {
             return Ok(Err(refused));
         }
 
@@ -968,7 +1199,7 @@ impl ExecutionState {
         // enclosing `after` thunk early and uninstalled handlers enclosing the
         // invoke.
         let handler_base = self.exception_handlers.len();
-        for p in dc.prompt_stack.iter() {
+        for p in dc.prompt_stack.iter(heap) {
             let stack_depth = p.stack_depth.relocate(dc.depth_at_capture, outermost);
             debug_assert!(
                 stack_depth >= outermost,
@@ -992,13 +1223,14 @@ impl ExecutionState {
                 // into any more. Its result is this invoke's result, by the same
                 // reasoning that re-points `return_reg` below.
                 dst: if stack_depth == outermost { dst } else { p.dst },
-                ..p.clone()
+                ..p
             });
         }
         self.exception_handlers
-            .extend(dc.exception_handlers.iter().map(|h| ExceptionHandler {
+            .edit()
+            .extend(dc.exception_handlers.iter(heap).map(|h| ExceptionHandler {
                 stack_depth: h.stack_depth.relocate(dc.depth_at_capture, outermost),
-                ..h.clone()
+                ..h
             }));
         // Both stacks are swept by frame depth as the resumed frames return
         // (`pop_resolved_extents`), which is when they stop applying — except at a
@@ -1129,14 +1361,14 @@ fn returned_into_a_running_frame(reg: u16) -> ! {
 /// `stack`, live or detached; no other dynamic components are touched.
 pub(super) fn push_abort_stub<B: Buffer>(
     stack: &mut FrameStack<B>,
-    code: Rc<CodeObject>,
+    code: CodeRef,
     return_reg: u16,
     handler: TaggedValue,
     val: TaggedValue,
     cont: TaggedValue,
 ) -> Result<(), NoRoom> {
     let base = stack.push(
-        &code,
+        code,
         CallFrame::NO_CLOSURE,
         return_reg,
         abort_step::NUM_REGS,

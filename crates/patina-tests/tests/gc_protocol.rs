@@ -1,8 +1,9 @@
 //! A GC poll inside an `AssertNoGc` window panics, on both backends (#624).
 //!
 //! An `AssertNoGc` scope covers a window whose soundness rests on reaching no
-//! safe point: a weak-table entry and its handle not yet both reachable, a
-//! transfer's operands held in Rust locals until the next write. Every poll
+//! safe point: a value held only in a Rust local until it is stored, as a
+//! capture's extents are until its object holds them, or a transfer's
+//! operands until the next write. Every poll
 //! site checks that no scope is open, before its safe point and on every
 //! iteration, whether or not the loop could collect there. The first two
 //! tests here open a window and then evaluate, so the backend's own loop

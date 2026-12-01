@@ -7,7 +7,7 @@
 //! in its arena plus its *payload*, the memory it owns outright outside the
 //! slot — a vector's elements, a string's characters, a bytevector's bytes, a
 //! bignum's limbs, a record's fields, a closure's free variables, a VM
-//! continuation's register and frame snapshot, a tree-walker closure's own
+//! continuation's words (#945), a tree-walker closure's own
 //! allocation and an estimate of the frame it captures. One function per
 //! arena measures a payload, and allocation, marking and sweep all call it,
 //! so what an object was charged at birth is what marking counts while it
@@ -345,10 +345,16 @@ impl HeapObjectData {
                 fields,
             } => fields.borrow().capacity() * VALUE_BYTES,
             HeapObjectData::Values(values) => values.capacity() * VALUE_BYTES,
-            HeapObjectData::VmClosure {
-                code_id: _,
-                free_vars,
-            } => free_vars.capacity() * VALUE_BYTES,
+            HeapObjectData::VmClosure { code: _, free_vars } => free_vars.capacity() * VALUE_BYTES,
+            // The constants are the descriptor's own; the body is the code
+            // store's, and the VM's to account for (#942); the link table is
+            // a shared `Rc`, the unit's (#943).
+            HeapObjectData::VmCode {
+                entry: _,
+                constants,
+                unit: _,
+                links: _,
+            } => constants.len() * VALUE_BYTES,
             // The literals and the carried relinks (#837) are the object's
             // own; the body is a shared `Rc`; the template scopes' set is the
             // scope-set table's, which charges it as external bytes (#789).
@@ -361,8 +367,12 @@ impl HeapObjectData {
                 literals.len() * VALUE_BYTES
                     + relinks.len() * size_of::<crate::binding_record::CarriedRelink>()
             }
-            HeapObjectData::VmContinuationRef { id: _, bytes }
-            | HeapObjectData::VmDelimitedContinuationRef { id: _, bytes } => *bytes,
+            // A VM continuation's words, its head and its copy of the
+            // stack (#945): boxed at their length, so the box holds no
+            // slack. Until 4e.5 its handle was charged the size of the
+            // snapshot a side table held.
+            HeapObjectData::VmContinuation { words }
+            | HeapObjectData::VmDelimitedContinuation { words } => words.len() * VALUE_BYTES,
             // A tree-walker capture's own allocation and its estimate
             // (`cps_continuation_payload`), measured when it was made: a
             // field read, which keeps this match a leaf.

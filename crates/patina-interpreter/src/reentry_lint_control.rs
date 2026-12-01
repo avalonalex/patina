@@ -276,6 +276,10 @@ const SHARED_PAYLOADS: &[&str] = &[
     "Record.record_type",
     "RecordType.0",
     "Symbol.0",
+    // The unit's link table, which every member's descriptor holds and
+    // traces (#943), and the code body no longer does (4e.6, #946, C11):
+    // stage 5 takes it out of the payload.
+    "VmCode.links",
 ];
 
 /// The payloads of `HeapObjectData` holding an `Rc`, a `RefCell`, a `Cell`

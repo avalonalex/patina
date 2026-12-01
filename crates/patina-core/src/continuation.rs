@@ -250,15 +250,22 @@ pub enum WindStep {
 /// after each resumable thunk; a thunk can abandon the transfer. Composable
 /// invocation appends extents and must not use this replacement policy.
 pub fn next_wind_step<T>(current: &[T], target: &[T], id: impl Fn(&T) -> u64) -> WindStep {
-    let common = current
-        .iter()
-        .zip(target)
-        .take_while(|(a, b)| id(a) == id(b))
-        .count();
-    if current.len() > common {
+    next_wind_step_by_id(current.iter().map(&id), target.iter().map(&id))
+}
+
+/// [`next_wind_step`] over the two stacks' identities, outermost first: for
+/// a backend whose target stack is not a slice of records, as the VM's is
+/// not since its captured extents became heap words (GC stage 4e.4, #944).
+pub fn next_wind_step_by_id(
+    current: impl ExactSizeIterator<Item = u64>,
+    target: impl ExactSizeIterator<Item = u64>,
+) -> WindStep {
+    let (current_len, target_len) = (current.len(), target.len());
+    let common = current.zip(target).take_while(|(a, b)| a == b).count();
+    if current_len > common {
         WindStep::Exit
-    } else if current.len() < target.len() {
-        WindStep::Enter(current.len())
+    } else if current_len < target_len {
+        WindStep::Enter(current_len)
     } else {
         WindStep::Arrive
     }

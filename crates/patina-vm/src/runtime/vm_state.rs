@@ -16,33 +16,33 @@ use super::control::{
     deliver_before_collecting, exec_call_primitive, exec_call_primitive_direct, find_prompt,
     finish_delimited_invoke, invoke_step, is_catchable, park_escape, park_transfer,
     pop_resolved_extents, push_invoke_step, raise_step, resume_step, self_tail_call,
-    spread_apply_args, step_wind_jump, tail_call_closure_resolved, tail_call_other_closure,
-    tail_call_value, tail_call_value_with_probe, tail_invoke_delimited, unpack_values,
-    vm_raise_value, wind_step,
+    spread_apply_args, step_wind_jump, step_wind_jump_with, tail_call_closure_resolved,
+    tail_call_other_closure, tail_call_value, tail_call_value_with_probe, tail_invoke_delimited,
+    unpack_values, vm_raise_value, wind_step,
 };
-use super::execution_state::ReturnFrame;
+use super::execution_state::{CurCode, ReturnFrame};
 use crate::error::{VmError, frame_refusal};
-use crate::types::code_object::{Arity, CodeObject, RegisterMapCensus, RegisterMaps};
+use crate::types::code_object::{CodeBody, CodeObject, CodeRef, RegisterMapCensus};
 use crate::types::continuation::{
-    DynamicWindRecord, ExceptionHandler, VmContinuation, VmDelimitedContinuation,
+    DynamicWindRecord, ExceptionHandler, VmContinuation, VmDelimitedContinuation, set_payload_base,
 };
 use crate::types::frame_stack::NoRoom;
-use crate::types::instruction::{ControlForm, Instruction, TestOp};
-use crate::types::{CallFrame, CodeObjectId, Depth};
+use crate::types::instruction::{ClosureCode, ControlForm, Instruction, TestOp};
+use crate::types::{CallFrame, CodeObjectId, ConstIdx, Depth, Reg};
 use patina_core::environment::Environment;
 use patina_core::heap::SharedHeap;
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{
-    AssertNoGc, AssertNoGcCount, Carrier, CollectKind, GC_CHECK, GcController, GcDriver, GcMode,
-    LinkIdx, LinkTable, LiteralPool, NamespaceView, NoGcScope, Trace,
+    AssertNoGc, AssertNoGcCount, Carrier, CollectKind, GC_CHECK, GcController, GcDeferGuard,
+    GcDriver, GcMode, LinkIdx, LinkTable, LiteralPool, NamespaceView, Trace,
 };
 use patina_primitives::PrimitiveRegistry;
 use patina_runtime::HasDiagnostic;
 use patina_runtime::{LibraryLoaderRegistry, LibraryRegistry};
 use rustc_hash::FxHashMap;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -54,15 +54,15 @@ use std::sync::Arc;
 ///
 /// Its trace (derived, #686) is the VM's root set, which the running machine
 /// lends to each collection (#682): the dynamic extents, the parked escape
-/// value and the scratch arguments, every loaded code object's constants,
-/// the global environment and the ones set aside, and the step tracer's
+/// value and the scratch arguments, the stubs' code descriptors and the
+/// running code's, the global environment, and the step tracer's
 /// snapshots; and, by the walk of the frames that `trace_roots` runs after
 /// it, the register stack, frames and registers (#906, #908,
-/// `gc_roots::trace_frames`). The continuation stores are weak, traced
-/// by `trace_weak_ids` for the ids marking reached, and the units' link
-/// tables are traced by `trace_code_ids` for the code ids marking reached
-/// (#836): a frame's, a marked closure's, the running code's. Pinned by the
-/// sentinel test `every_vm_state_root_is_traced`.
+/// `gc_roots::trace_frames`). A continuation is a heap object, which the
+/// collector traces like any other (#945). The code store is not
+/// traced: a unit's code lives while one of its descriptors is marked, and
+/// each descriptor traces its constants and its unit's link table (#943).
+/// Pinned by the sentinel test `every_vm_state_root_is_traced`.
 #[derive(Trace)]
 pub struct VmState {
     /// Coupled frame/register and dynamic-extent storage (VM_RUNTIME §5.6).
@@ -136,88 +136,72 @@ pub struct VmState {
     /// the arrival, which is inside the boundaries kept, and by `execute`.
     #[trace(skip, reason = "a count")]
     pub(super) reentry_kept: Option<usize>,
-    /// The loaded `CodeObject`s, each in the slot its `CodeObjectId` names.
-    /// A slot whose code has been let go holds `empty_code` until
-    /// [`VmState::load_unit`] gives it to other code.
+    /// The loaded code, each in the slot its `CodeObjectId` names (#352),
+    /// and `None` for an empty slot, which [`VmState::load_unit`] gives to
+    /// other code. Each slot names its code's descriptor, weakly, and the
+    /// body the descriptor's entry in the heap's code store owns (#943).
     ///
-    /// Traced: every loaded code object's constants. A form's code stays here
-    /// only while a frame, a captured continuation or a live closure can still
-    /// run it (#338), so the trace follows the code in use rather than
-    /// everything ever compiled, and it covers every frame's constants too: a
-    /// frame holding a code object is itself what keeps that object here.
-    /// Never its link table (`CodeObject::links`, skipped): a unit's table is
-    /// traced by code id (`trace_code_ids`), when something running it was
-    /// reached, so that a unit whose code names its own binding can still be
-    /// let go.
-    code_store: Vec<Rc<CodeObject>>,
-    /// The collection this machine was last traced in, counted by
-    /// `trace_roots`, which runs once, first, in each collection it is lent
-    /// to: the epoch `LinkTable::trace_once` records, so that a unit's table,
-    /// which all its members share, is traced once a collection (#836). The
-    /// provider cannot read the heap's count of collections, which the
-    /// collection holds mutably.
-    #[trace(skip, reason = "a collection count")]
-    trace_epoch: Cell<u64>,
-    /// What an empty slot of `code_store` holds: code with no instructions,
-    /// named by a label, which no loaded code's id is. A lookup then checks
-    /// only that the slot's code has the id asked for, which turns away an
-    /// empty slot as well as one holding later code — a branch fewer on every
-    /// closure call than an `Option` slot, and about 1% of a call-heavy loop.
-    #[trace(skip, reason = "code with no instructions and no constants")]
-    empty_code: Rc<CodeObject>,
+    /// **Code liveness follows the marks** (#943, `PRD/GC_PRD.md` §9.7). A
+    /// slot keeps nothing alive: a unit's code lives while any of its
+    /// descriptors is marked, by a frame, a captured continuation, a
+    /// closure, the running code or another member's constants, and its
+    /// slots are let go by one of two paths, whichever comes first:
+    /// - the code-release hook: a sweep that frees a descriptor moves its
+    ///   body to the heap's pending list with its unit, and
+    ///   [`Self::absorb_dead_code`] empties its slot after the collection,
+    ///   and lets go of the unit once its last member has gone;
+    /// - or the release of a finished form's unit that never escaped
+    ///   ([`VmState::release_unit_if_unescaped`]), with no collection.
+    #[trace(
+        skip,
+        reason = "weak: descriptors that frames, closures, constants and stub slots root, and the bodies their entries own (#943)"
+    )]
+    code_slots: Vec<Option<CodeSlot>>,
     /// The ids the next code loaded is given, one for each empty slot: the
     /// slot with the generation after the code it last held. A slot that has
     /// used every generation is left out, and stays empty (#352).
     #[trace(skip, reason = "code ids")]
     free_code_ids: Vec<CodeObjectId>,
-    /// The code each compilation loaded together, keyed by the id it runs
-    /// from: a top-level form's code, with the code of the lambdas in it. A
-    /// unit is kept or let go whole, since code that is not running can still
-    /// make a closure of a lambda nested in it.
-    #[trace(skip, reason = "code ids")]
-    code_units: FxHashMap<CodeObjectId, Vec<CodeObjectId>>,
-    /// Id of the one-instruction stub each step of a continuation jump runs
-    /// in (`wind_jump_stub`). Built on the first jump that has a wind thunk
-    /// to run; most states never build one. The id, not the `Rc` — the code
-    /// object has exactly one owner, `code_store`, and this is a note of
-    /// where to find it.
-    #[trace(skip, reason = "a code id; the code is in `code_store`")]
-    pub(super) wind_jump_code: Option<CodeObjectId>,
-    /// Id of the six-instruction stub the *value* form of `dynamic-wind` runs
+    /// The units loaded and not yet let go, keyed by the id each runs from:
+    /// a top-level form's code, with the code of the lambdas in it. Its
+    /// size is `(gc-stats)`'s `code-units` (#836).
+    #[trace(skip, reason = "code ids and a flag")]
+    code_units: FxHashMap<CodeObjectId, CodeUnit>,
+    /// The descriptor of the one-instruction stub each step of a
+    /// continuation jump runs in (`wind_jump_stub`). Built on the first jump
+    /// that has a wind thunk to run; most states never build one. Each stub
+    /// field below holds its stub's descriptor, a root, which keeps it and
+    /// its body for the machine's life (#942): a stub belongs to no unit,
+    /// and is never let go.
+    pub(super) wind_jump_code: Option<TaggedValue>,
+    /// The six-instruction stub the *value* form of `dynamic-wind` runs
     /// in (`value_wind_stub`). Built on the first such call; a program that
     /// only ever calls `dynamic-wind` in head position never builds one.
-    #[trace(skip, reason = "a code id; the code is in `code_store`")]
-    pub(super) value_wind_code: Option<CodeObjectId>,
-    /// Id of the two-instruction stub the *value* form of `call-with-values`
+    pub(super) value_wind_code: Option<TaggedValue>,
+    /// The two-instruction stub the *value* form of `call-with-values`
     /// runs in (`value_cwv_stub`). Built on the first such call.
-    #[trace(skip, reason = "a code id; the code is in `code_store`")]
-    pub(super) value_cwv_code: Option<CodeObjectId>,
-    /// Id of the two-instruction stub an abort's prompt handler is called in
+    pub(super) value_cwv_code: Option<TaggedValue>,
+    /// The two-instruction stub an abort's prompt handler is called in
     /// (`abort_handler_stub`). Built on the first abort; a program with no
     /// prompts never builds one.
-    #[trace(skip, reason = "a code id; the code is in `code_store`")]
-    pub(super) abort_handler_code: Option<CodeObjectId>,
-    /// Id of the one-instruction stub each step of a composable invoke's
+    pub(super) abort_handler_code: Option<TaggedValue>,
+    /// The one-instruction stub each step of a composable invoke's
     /// extent re-entry runs in (`invoke_step_stub`). Built on the first
     /// invoke that has a `before` thunk to run.
-    #[trace(skip, reason = "a code id; the code is in `code_store`")]
-    pub(super) invoke_step_code: Option<CodeObjectId>,
-    /// Id of the three-instruction stub a raise's handler is called in
+    pub(super) invoke_step_code: Option<TaggedValue>,
+    /// The three-instruction stub a raise's handler is called in
     /// (`raise_step_stub`). Built on the first raise that reaches a
     /// handler; a program that never raises never builds one.
-    #[trace(skip, reason = "a code id; the code is in `code_store`")]
-    pub(super) raise_step_code: Option<CodeObjectId>,
-    /// Id of the three-instruction stub a delayed promise's thunk is run in
+    pub(super) raise_step_code: Option<TaggedValue>,
+    /// The three-instruction stub a delayed promise's thunk is run in
     /// (`force_stub`). Built on the first `force` of a promise not yet done.
-    #[trace(skip, reason = "a code id; the code is in `code_store`")]
-    pub(super) force_code: Option<CodeObjectId>,
-    /// Ids of the three-instruction stubs a resumable primitive's call runs
+    pub(super) force_code: Option<TaggedValue>,
+    /// The three-instruction stubs a resumable primitive's call runs
     /// in (`resume_stub`), one per argument count up to
     /// `resume_step::INLINE_ARGS` and one that spreads a list for more, and
     /// of the one its collection runs in (`collect_stub`, #639). Each built
     /// on the first such call.
-    #[trace(skip, reason = "code ids; the code is in `code_store`")]
-    pub(super) resume_codes: [Option<CodeObjectId>; super::control::resume_step::VARIANTS],
+    pub(super) resume_codes: [Option<TaggedValue>; super::control::resume_step::VARIANTS],
     /// `%parameter-set!`'s registry index, which a call `(p v)` of a
     /// parameter object runs (#478); looked up once, here, not per call.
     #[trace(skip, reason = "a registry index")]
@@ -268,22 +252,6 @@ pub struct VmState {
     ///
     /// Empty at every safe point, so pinned: nothing would be updated.
     pub(super) scratch_args: Vec<TaggedValue>,
-    /// Side table for full (call/cc) continuations — keyed by the heap-minted
-    /// id inside the `VmContinuationRef { id, .. }` handle. **Weak** (design §9.5):
-    /// entries whose ref object dies are pruned at collection via
-    /// `RootProvider::sweep_weak`, which runs with `&VmState` — hence the
-    /// `RefCell`. Ids come from the heap's counter (unique across both
-    /// continuation kinds and every `VmState` on the heap, never reused), so
-    /// a pruned id cannot alias another entry.
-    #[trace(
-        skip,
-        reason = "weak (design §9.5): traced by `trace_weak_ids` for the ids marking reached, and pruned by `sweep_weak`"
-    )]
-    continuation_store: RefCell<FxHashMap<u64, Rc<VmContinuation>>>,
-    /// Side table for delimited continuations — keyed by opaque u64 id.
-    /// Weak, like `continuation_store`.
-    #[trace(skip, reason = "weak, like `continuation_store`")]
-    delimited_continuation_store: RefCell<FxHashMap<u64, Rc<VmDelimitedContinuation>>>,
     /// Structured tracer for instruction-level debugging.
     ///
     /// Traced: the register snapshots it holds between its pre- and
@@ -365,6 +333,57 @@ pub(super) const STACK_RESERVE: usize = 1 << 20;
 /// cap: the least cap a configuration gives (`STACK_CAP_FLOOR`).
 const STACK_FLOOR: usize = patina_core::heap::budget::STACK_CAP_FLOOR as usize;
 
+/// Where a capture's copy of the stack comes from (#945): what
+/// [`VmState::alloc_vm_continuation`] copies into the object's words.
+pub(super) enum CaptureFrames<'a> {
+    /// The live stack, from this depth up: all of it for a full capture,
+    /// the frames above a prompt's depth for a delimited one. Copied
+    /// straight into the payload, with no copy between.
+    Live(Depth),
+    /// A copy built beside the machine, all of it: an abort's landing,
+    /// the stack under its prompt with the handler's stub on top, or a
+    /// test's stack.
+    Copy(&'a crate::types::FrameStack),
+}
+
+impl CaptureFrames<'_> {
+    /// How many words the copy takes.
+    fn words(&self, execution: &super::execution_state::ExecutionState) -> usize {
+        match self {
+            CaptureFrames::Live(depth) => execution.stack().words_above(depth.bytes()),
+            CaptureFrames::Copy(stack) => stack.words_above(0),
+        }
+    }
+
+    /// Append the copy to `payload`, and answer its base
+    /// (`FrameStack::copy_above_into`).
+    fn copy_into(
+        &self,
+        execution: &super::execution_state::ExecutionState,
+        payload: &mut Vec<TaggedValue>,
+    ) -> usize {
+        match self {
+            CaptureFrames::Live(depth) => execution.stack().copy_above_into(depth.bytes(), payload),
+            CaptureFrames::Copy(stack) => stack.copy_above_into(0, payload),
+        }
+    }
+}
+
+/// The frames and the registers a continuation's copy holds, for the
+/// census's hooks, and `(0, 0)` in a build without the census, which walks
+/// nothing (`FrameStack::census_shape`).
+fn copy_census_shape(copy: &[std::cell::Cell<TaggedValue>], base: usize) -> (usize, usize) {
+    if patina_core::census::GC_CENSUS {
+        let frames = crate::types::frame_stack::Frames::of_copy(copy, base).count();
+        (
+            frames,
+            copy.len() - frames * crate::types::frame_stack::HEADER_WORDS,
+        )
+    } else {
+        (0, 0)
+    }
+}
+
 /// A cap in bytes as the machine keeps it. One past what an address space
 /// holds is taken as that: 2^47 bytes, which no stack reaches and which
 /// fits a fixnum.
@@ -374,19 +393,50 @@ fn clamp_stack_cap(cap: u64) -> usize {
 
 /// A unit [`VmState::load_unit`] loaded and linked, and the window over it
 /// (#836): from the load until its frame is pushed or a closure names it,
-/// the unit is held by the code store alone, which never traces its link
-/// table, so a collection there would let the unit go, and with it the
-/// placeholders and the namespace its table links; an `AssertNoGc` covers
-/// that stretch instead of an argument about where the polls are.
-/// [`execute`] and [`execute_nested`] take the unit and
-/// close the window once its frame holds its code.
+/// nothing roots the unit's descriptors, which the code store holds weakly,
+/// so a collection there would free them and let the unit go, and with it
+/// the placeholders and the namespace the table they hold links (#943); an
+/// `AssertNoGc` covers that stretch instead of an argument about where the
+/// polls are. [`execute`] and [`execute_nested`] take the unit and close
+/// the window once its frame holds its code.
 ///
 /// Its window is empty in a plain release build, which keeps no count of
 /// windows.
 #[must_use = "run the unit (`execute`, `execute_nested`) or take its window"]
 pub struct LoadedUnit {
     id: CodeObjectId,
+    /// The top code's descriptor (#942), which only the window covers until
+    /// a frame or a closure holds it.
+    desc: TaggedValue,
     window: AssertNoGc,
+}
+
+/// A slot of the code store holding code (#943): its id, its descriptor,
+/// held weakly, its body, which the descriptor's entry owns, and the unit
+/// it belongs to. Read only while the slot holds the code, while the body
+/// lives: the hook empties the slot when the body leaves the entry for the
+/// pending list, and the release when it takes the body out.
+#[derive(Clone, Copy)]
+struct CodeSlot {
+    id: CodeObjectId,
+    desc: TaggedValue,
+    body: *const CodeBody,
+    /// The id the code's unit runs from; a stub's own, which no unit has.
+    unit: CodeObjectId,
+}
+
+/// A unit loaded and not yet let go (#943): its members, top first, how
+/// many of them are loaded still, its escaped bit, which every member
+/// shares (`CodeBody::escaped`), and the depth of the stack its top frame
+/// was pushed on, once it has been.
+struct CodeUnit {
+    members: Vec<CodeObjectId>,
+    loaded: usize,
+    escaped: crate::types::code_object::Escaped,
+    /// Where the unit's frame was pushed (`push_top_frame`, or the entry of
+    /// a `Step::Eval`'s unit): a release finds the stack back there once
+    /// the form's frames are gone, and above it when an error left them.
+    entered_at: Option<Depth>,
 }
 
 impl LoadedUnit {
@@ -395,10 +445,11 @@ impl LoadedUnit {
         self.id
     }
 
-    /// The id, and the window, for a caller that makes the unit's frame or
-    /// closure itself and drops the window once that holds the unit.
-    pub fn into_parts(self) -> (CodeObjectId, AssertNoGc) {
-        (self.id, self.window)
+    /// The top code's descriptor, and the window, for a caller that makes
+    /// the unit's frame or closure itself and drops the window once that
+    /// holds the unit.
+    pub fn into_parts(self) -> (TaggedValue, AssertNoGc) {
+        (self.desc, self.window)
     }
 }
 
@@ -503,7 +554,6 @@ impl VmState {
         let mutator = Rc::clone(heap.borrow().mutator());
         let instance = Rc::clone(heap.borrow().instance());
         let assert_no_gc = AssertNoGcCount::of(&heap);
-        heap.borrow_mut().enable_gc_freed_closure_tracking();
         let parameter_set = registry.resolve_index("scheme.base/%parameter-set!");
         let mut state = Self {
             execution: super::execution_state::ExecutionState::with_stack_cap(
@@ -516,20 +566,7 @@ impl VmState {
             reentry: Vec::new(),
             next_reentry: 1,
             reentry_kept: None,
-            code_store: Vec::new(),
-            trace_epoch: Cell::new(0),
-            empty_code: Rc::new(CodeObject {
-                id: CodeObjectId::label(),
-                name: None,
-                instructions: Vec::new(),
-                constants: Vec::new(),
-                num_regs: 0,
-                arity: Arity::Fixed(0),
-                source_map: Vec::new(),
-                register_roots: Some(RegisterMaps::all_live(0)),
-                links: LinkTable::empty(),
-                live_closures: Cell::new(0),
-            }),
+            code_slots: Vec::new(),
             free_code_ids: Vec::new(),
             code_units: FxHashMap::default(),
             wind_jump_code: None,
@@ -547,8 +584,6 @@ impl VmState {
             shadowed_primitives: Vec::new(),
             shadowed_controls: 0,
             scratch_args: Vec::new(),
-            continuation_store: RefCell::new(FxHashMap::default()),
-            delimited_continuation_store: RefCell::new(FxHashMap::default()),
             tracer: None,
             library_registry: None,
             loader_registry: None,
@@ -613,7 +648,7 @@ impl VmState {
     /// stack's exhaustion where its reservation has no room for it.
     pub(super) fn push_frame(
         &mut self,
-        code: Rc<CodeObject>,
+        code: CodeRef,
         closure: TaggedValue,
         return_reg: u16,
     ) -> Result<usize, VmError> {
@@ -788,6 +823,15 @@ impl VmState {
         &self.heap
     }
 
+    /// The heap and the coupled state, borrowed apart: for an arrival or a
+    /// wind step, which writes the live extent stacks while it reads a
+    /// captured extent's words in the heap (#944).
+    pub(super) fn heap_and_execution(
+        &mut self,
+    ) -> (&SharedHeap, &mut super::execution_state::ExecutionState) {
+        (&self.heap, &mut self.execution)
+    }
+
     pub(super) fn parameter_set(&self) -> Option<usize> {
         self.parameter_set
     }
@@ -814,13 +858,10 @@ impl VmState {
     }
 
     pub(crate) fn loaded_code_objects(&self) -> usize {
-        self.code_store
-            .iter()
-            .filter(|code| !Rc::ptr_eq(code, &self.empty_code))
-            .count()
+        self.code_slots.iter().flatten().count()
     }
     pub(crate) fn code_store_slots(&self) -> usize {
-        self.code_store.len()
+        self.code_slots.len()
     }
 
     /// What the loaded code's register maps hold (#905), each unit's table
@@ -828,9 +869,13 @@ impl VmState {
     pub(crate) fn register_map_census(&self) -> RegisterMapCensus {
         let mut census = RegisterMapCensus::default();
         let mut tables = rustc_hash::FxHashSet::default();
-        let loaded = (self.code_store.iter()).filter(|code| !Rc::ptr_eq(code, &self.empty_code));
-        for maps in loaded.filter_map(|code| code.register_roots.as_ref()) {
-            maps.count(&mut census, &mut tables);
+        for slot in self.code_slots.iter().flatten() {
+            // SAFETY: a slot holds its code only while the body lives
+            // (`CodeSlot`).
+            let code = unsafe { &*slot.body };
+            if let Some(maps) = code.register_roots.as_ref() {
+                maps.count(&mut census, &mut tables);
+            }
         }
         census
     }
@@ -890,9 +935,9 @@ impl VmState {
     }
 
     /// Load a code object that makes no closure, outside any unit, and return
-    /// the id it runs from. For the runtime's own stubs, which are never let
-    /// go.
-    pub(super) fn load(&mut self, mut code: CodeObject) -> CodeObjectId {
+    /// its descriptor (#942). For the runtime's own stubs, which are never
+    /// let go: the caller roots the descriptor in its slot on `VmState`.
+    pub(super) fn load(&mut self, mut code: CodeObject) -> TaggedValue {
         debug_assert!(
             !code
                 .instructions
@@ -907,17 +952,59 @@ impl VmState {
         assert_fits_a_frames_pc(&code);
         let id = self.next_code_id();
         code.id = id;
-        self.code_store[id.index()] = Rc::new(code);
-        id
+        self.store_loaded(code, id)
+    }
+
+    /// Put `code`, given its id, in its slot of the store as a member of the
+    /// unit that runs from `unit`, and make its descriptor (#942), which
+    /// takes its constants and its unit's link table (#943, #946), and owns
+    /// an entry of the heap's code store holding the body, the body's one
+    /// owner. Answers the descriptor, which nothing roots until its caller
+    /// puts it where something does.
+    ///
+    /// The slot's address of the body is read from the descriptor, which
+    /// took it from the pointer the store's entry keeps, never from the box
+    /// before the store took it: a move of the box would retag it and leave
+    /// an address taken earlier invalid (`heap/code_store.rs`'s module
+    /// docs).
+    fn store_loaded(&mut self, code: CodeObject, unit: CodeObjectId) -> TaggedValue {
+        // The body alone goes into the store (#946): the constants and the
+        // link table are the descriptor's.
+        let CodeObject {
+            body: code,
+            constants,
+            links,
+        } = code;
+        let id = code.id;
+        let (desc, body) = {
+            let mut heap = self.heap.borrow_mut();
+            let desc =
+                heap.alloc_vm_code(Box::new(code), constants.into_boxed_slice(), id.0, links);
+            let parts = heap
+                .vm_code_parts(desc)
+                .expect("a descriptor just made owns its entry");
+            (desc, parts.body.cast::<CodeBody>())
+        };
+        self.code_slots[id.index()] = Some(CodeSlot {
+            id,
+            desc,
+            body,
+            unit,
+        });
+        desc
     }
 
     /// Load what one compilation produced — `top`, and the code nested in it —
     /// as a unit, link it in `namespace`, and answer it with the id to run
     /// it from.
     ///
-    /// Each code object is given a slot here, and the labels the compiler
-    /// named it by, in its own id and in the `MakeClosure`s that make a
-    /// closure of it, are replaced by that slot's id (#352). Every member
+    /// Each code object is given a slot here, and the label the compiler
+    /// named it by in its own id is replaced by that slot's id (#352). Each
+    /// is given its descriptor too (#942), which holds its constants: a
+    /// `MakeClosure` that names a member by its label names it from here by
+    /// the index of that member's descriptor in its maker's constants, so
+    /// each descriptor is made after the descriptors of the code it makes
+    /// closures of (`post_order`). Every member
     /// holds the unit's one link table, as pass 5 made it, which is linked
     /// here in `namespace`, the one the unit was compiled in, before any
     /// read goes through it (`LinkTable::link_in`, #836): `LoadGlobal`,
@@ -926,19 +1013,21 @@ impl VmState {
     /// A table with no names is linked too, and holds `namespace`.
     ///
     /// The unit is answered with its window open ([`LoadedUnit`]): until a
-    /// frame holds its code or a closure names it, only the code store
-    /// does, and a collection would let it go. [`execute`] and
+    /// frame holds its code or a closure names it, nothing roots its
+    /// descriptors, and a collection would free them. [`execute`] and
     /// [`execute_nested`] close it once they have pushed
     /// the unit's frame, and `eval_closure` hands it on to the closure's
     /// caller (#836; `docs/GC_DESIGN.md` §7, the windows S1 and S2).
     ///
-    /// Once it has run, [`VmState::release_unit_if_unused`] lets it go if
-    /// nothing it left behind can run it again (#338).
+    /// Once it has run, [`VmState::release_unit_if_unescaped`] lets it go
+    /// if nothing it ran made a closure of it or captured a frame of it
+    /// (#338, #943); otherwise it lives while one of its descriptors is
+    /// marked.
     ///
     /// `literals` is the compilation's literal pool, the only root of the
-    /// heap words the code's constants copied until the code store holds
+    /// heap words the code's constants copied until the descriptors hold
     /// them, which a collection traces (#869). It is taken here, and
-    /// dropped once the store holds the unit, so that no caller can let it
+    /// dropped once the descriptors hold the unit, so that no caller can let it
     /// go before its code is rooted, and none keeps it while the form runs
     /// (M2). Code whose constants hold no word a collection could free
     /// first comes with an empty pool.
@@ -963,59 +1052,114 @@ impl VmState {
             "a unit names two of its code objects by one label"
         );
         let top_id = ids[&top.id];
-        let members = nested.iter().map(|code| ids[&code.id]).collect();
+        let members: Vec<CodeObjectId> = std::iter::once(top_id)
+            .chain(nested.iter().map(|code| ids[&code.id]))
+            .collect();
         let links = Rc::clone(&top.links);
-        for mut code in std::iter::once(top).chain(nested) {
-            code.id = ids[&code.id];
+        // The unit's escaped bit, which every member shares (#943).
+        let escaped = crate::types::code_object::Escaped::default();
+        // The descriptors, each made after the code it makes closures of
+        // (PRD §9.7, "nested descriptors in constants"): a `MakeClosure`
+        // names its child's descriptor by an index into the maker's
+        // constants, so a descriptor is complete when it is made, and no
+        // descriptor is readable before the ones it holds. Under the window,
+        // which covers every descriptor until the top one is held by a frame
+        // or a closure, and the nested ones by the top one's constants; an
+        // allocation does not collect.
+        let mut pending: FxHashMap<CodeObjectId, CodeObject> = std::iter::once(top)
+            .chain(nested)
+            .map(|code| (code.id, code))
+            .collect();
+        let mut descs: FxHashMap<CodeObjectId, TaggedValue> = FxHashMap::default();
+        let top_label = *ids
+            .iter()
+            .find(|(_, id)| **id == top_id)
+            .expect("the top code's label")
+            .0;
+        let order = post_order(&pending, top_label);
+        for label in order {
+            let mut code = pending.remove(&label).expect("each member once");
+            code.id = ids[&label];
             debug_assert!(
                 Rc::ptr_eq(&code.links, &links),
                 "{:?} holds a link table of its own, not its unit's",
                 code.id
             );
-            for instr in &mut code.instructions {
+            let mut constants = std::mem::take(&mut code.constants);
+            for instr in &mut code.body.instructions {
                 debug_assert!(
                     instr
                         .link()
                         .is_none_or(|k| (k as usize) < links.names().len()),
                     "{:?} names link {:?}, past its unit's table of {}",
-                    code.id,
+                    code.body.id,
                     instr.link(),
                     links.names().len()
                 );
-                if let Instruction::MakeClosure { code_id, .. } = instr {
+                if let Instruction::MakeClosure { code: operand, .. } = instr {
                     // The compiler returns the code of every lambda it
-                    // compiled alongside the code that makes it.
+                    // compiled alongside the code that makes it, and
+                    // `post_order` made its descriptor already.
+                    let label = operand.as_label().expect("a MakeClosure loaded twice");
+                    let child = descs.get(&label).copied();
                     debug_assert!(
-                        ids.contains_key(code_id),
-                        "{:?} makes a closure of {code_id:?}, which was not compiled with it",
-                        code.id
+                        child.is_some(),
+                        "{:?} makes a closure of {label:?}, which was not compiled with it",
+                        code.body.id
                     );
-                    *code_id = ids.get(code_id).copied().unwrap_or(*code_id);
+                    let child = child.unwrap_or(TaggedValue::FALSE);
+                    // The child's descriptor as one of the maker's
+                    // constants, once however many closures it makes of
+                    // it. A descriptor is no literal, so no literal shares
+                    // its index.
+                    let k = match constants.iter().position(|&c| c == child) {
+                        Some(k) => k,
+                        None => {
+                            constants.push(child);
+                            constants.len() - 1
+                        }
+                    };
+                    let k = ConstIdx::try_from(k).expect("more constants than a ConstIdx");
+                    *operand = ClosureCode::constant(k);
                 }
             }
-            let slot = code.id.index();
+            code.constants = constants;
+            code.escaped = escaped.clone();
             assert_fits_a_frames_pc(&code);
-            self.code_store[slot] = Rc::new(code);
+            descs.insert(label, self.store_loaded(code, top_id));
         }
+        let desc = descs[&top_label];
         // Under the window, which covers what the table links as well as
         // the unit: the store never traces a table (`CodeObject::links`).
         // Each name takes the heap's write step, which no caller holds
         // across this call.
         links.link_in(&self.heap, namespace);
-        self.code_units.insert(top_id, members);
+        self.code_units.insert(
+            top_id,
+            CodeUnit {
+                loaded: members.len(),
+                members,
+                escaped,
+                entered_at: None,
+            },
+        );
         self.note_code_units();
-        // The store holds the unit's constants now, and the window covers
-        // it until a frame or a closure does: the pool's words are rooted
-        // without it (#869).
+        // The descriptors hold the unit's constants now, and the window
+        // covers them until a frame or a closure does: the pool's words are
+        // rooted without it (#869).
         drop(literals);
-        LoadedUnit { id: top_id, window }
+        LoadedUnit {
+            id: top_id,
+            desc,
+            window,
+        }
     }
 
     /// Write the number of units loaded to the heap's count, `(gc-stats)`'s
     /// `code-units` (#836), after the table of units has changed. It borrows
     /// the heap for the write alone, and none of its callers (`load_unit`,
-    /// `release_unit_if_unused`, `release_dead_code`) holds a borrow of the
-    /// heap across it.
+    /// `release_unit_if_unescaped`, `absorb_dead_code`) holds a borrow of
+    /// the heap across it.
     fn note_code_units(&self) {
         self.heap.borrow().set_code_units(self.code_units.len());
     }
@@ -1023,90 +1167,68 @@ impl VmState {
     /// The id to give the next code loaded: an empty slot's, or a new slot's.
     fn next_code_id(&mut self) -> CodeObjectId {
         self.free_code_ids.pop().unwrap_or_else(|| {
-            let slot = u32::try_from(self.code_store.len())
+            let slot = u32::try_from(self.code_slots.len())
                 .expect("more than u32::MAX code objects loaded at once");
-            self.code_store.push(Rc::clone(&self.empty_code));
+            self.code_slots.push(None);
             CodeObjectId::new(slot, 0)
         })
     }
 
-    /// Let go of the unit loaded to run from `top`, if nothing can run any of
-    /// its code again: no frame and no captured continuation holds it — they
-    /// hold the code itself, so the store's is then its only reference — and
-    /// no live closure names it.
+    /// Let go of the unit loaded to run from `top`, whose form has finished,
+    /// if it never escaped (#338, #943, `PRD/GC_PRD.md` §9.7): no
+    /// `MakeClosure` of any of its members ran and no capture copied a frame
+    /// of one, so once its form's frames are gone nothing can name one of
+    /// its descriptors, and its code goes at once, with no collection. An
+    /// escaped unit lives while one of its descriptors is marked, and the
+    /// code-release hook lets it go after the collection that finds the last
+    /// of them dead ([`Self::absorb_dead_code`]).
     ///
     /// Without this the VM kept the code and constants of every form it had
-    /// run, about 600 bytes each, for as long as it lived (#338).
-    pub fn release_unit_if_unused(&mut self, top: CodeObjectId) {
-        let Some(nested) = self.code_units.get(&top) else {
-            return;
-        };
-        // The stack's spent runs hold code for no frame (#908).
-        self.execution.drop_spent_code();
-        if unit_in_use(&self.code_store, top, nested) {
-            return;
-        }
-        let nested = self.code_units.remove(&top).unwrap_or_default();
-        release_unit(
-            &mut self.code_store,
-            &self.empty_code,
-            &mut self.free_code_ids,
-            top,
-            &nested,
-        );
-        self.note_code_units();
-    }
-
-    #[inline(always)]
-    fn loaded_code(&self, id: CodeObjectId) -> Option<&Rc<CodeObject>> {
-        loaded(&self.code_store, id)
-    }
-
-    /// A closure was made of the code `id`.
-    pub(super) fn note_closure_made(&self, id: CodeObjectId) {
-        let code = self.loaded_code(id);
-        // The code making the closure is running, and a unit is let go only
-        // whole, so the closure's own code is loaded; a count missed here
-        // would free code this closure can still run.
-        debug_assert!(
-            code.is_some(),
-            "a closure made of {id:?}, which is not loaded"
-        );
-        if let Some(code) = code {
-            code.live_closures.set(code.live_closures.get() + 1);
-        }
-    }
-
-    /// Retire `closure`, the closure a `Step::Eval` compiled, once its call
-    /// has returned (`Heap::retire_vm_closure`): count it down, and let go of
-    /// its unit if nothing else needs it — a frame, a continuation, or a
-    /// closure its code made. Nothing if it was retired already.
-    pub(super) fn retire_eval_closure(&mut self, closure: TaggedValue) {
-        let Some(id) = self.heap.borrow_mut().retire_vm_closure(closure) else {
-            return;
-        };
-        let id = CodeObjectId(id);
-        if let Some(code) = self.loaded_code(id) {
-            code.live_closures
-                .set(code.live_closures.get().saturating_sub(1));
-        }
-        self.release_unit_if_unused(id);
-    }
-
-    /// After a collection: count down the closures it freed, and let go of
-    /// every unit nothing can run any longer.
+    /// run, about 600 bytes each, for as long as it lived (#338). It runs as
+    /// each form finishes. The unit's descriptors stay, poisoned, until a
+    /// sweep frees them (`Heap::release_vm_code`): a check build refuses one
+    /// that marking reaches, since nothing may reference it.
     ///
-    /// Every unit, not only those whose closures died: a collection also
-    /// prunes continuations nothing reaches, and their frames may have been
-    /// the last thing holding a unit's code. A count kept too high only keeps
-    /// code a collection longer; one too low would free code a closure can
-    /// still run, which is why it only goes down for a closure the collector
-    /// has freed.
+    /// **A form's frames must be gone.** An error that leaves a nested run
+    /// — a library body's form whose raise a handler of the program's
+    /// re-raised, say — leaves the form's frames on the stack beneath the
+    /// error's way out, until the stack is cut or cleared. Then the stack
+    /// stands above where the unit's frame was pushed
+    /// ([`Self::note_unit_entered`]), and the unit is taken as escaped: it
+    /// lives while those frames, or anything else, mark one of its
+    /// descriptors.
+    pub fn release_unit_if_unescaped(&mut self, top: CodeObjectId) {
+        // So that each slot names a live descriptor: what a sweep found dead
+        // since the last absorption goes first.
+        self.absorb_dead_code();
+        let depth = self.execution.depth();
+        let Some(unit) = self.code_units.get(&top) else {
+            return;
+        };
+        if unit.escaped.get() {
+            return;
+        }
+        if depth > unit.entered_at.unwrap_or(Depth::BASE) {
+            unit.escaped.set();
+            return;
+        }
+        let unit = self.code_units.remove(&top).expect("the unit just found");
+        if cfg!(debug_assertions) {
+            self.assert_no_frame_runs(&unit);
+        }
+        let released = self.release_unit(&unit);
+        self.note_code_units();
+        // Dropped with no heap borrow held: a body's or a table's drop may
+        // drop a namespace (#836).
+        drop(released);
+    }
+
+    /// After a collection: the code-release hook (#943, decision D10 on
+    /// #782), which lets go of the code whose descriptors the collection
+    /// found dead ([`Self::absorb_dead_code`]).
     ///
     /// The collection's pause includes this work: its time completes the
-    /// collection's record (`GcController::finish_collection`, #648). Called
-    /// only after a collection the machine was lent to, whose `trace_roots`
-    /// began a new epoch: what `release_dead_code`'s check reads.
+    /// collection's record (`GcController::finish_collection`, #648).
     ///
     /// The finish also settles L (#836). A unit's link table holds the
     /// namespace it was linked in, so a namespace whose last holder is a
@@ -1123,7 +1245,7 @@ impl VmState {
     /// `collect_for_loader`'s and `collect_at_call`'s.
     fn after_collection(&mut self) {
         let started = std::time::Instant::now();
-        self.release_dead_code();
+        self.absorb_dead_code();
         GcController::finish_collection(&self.gc, &self.heap, started.elapsed());
         // A collection: one of the three places the soft limit is armed
         // again (#907).
@@ -1134,89 +1256,138 @@ impl VmState {
         self.execution.observe_stack();
     }
 
-    /// [`Self::after_collection`]'s work: count down the freed closures'
-    /// code, and release the units nothing can run.
-    ///
-    /// A check build then asserts that the collection traced the link table
-    /// of every unit it kept (#836): a unit is kept because something can
-    /// run its code, and whatever can is what reports the unit's code id to
-    /// the collection (`trace_code_ids`): a frame, the running code, a
-    /// marked closure. A unit kept with its table untraced is kept by a
-    /// holder that reports nothing, whose code would read a table whose
-    /// entries the collection did not keep.
-    fn release_dead_code(&mut self) {
-        let freed = self.heap.borrow_mut().take_gc_freed_closure_code_ids();
-        for id in freed {
-            if id == patina_core::heap::Heap::RETIRED_VM_CLOSURE_CODE {
-                // Counted down when it was retired.
+    /// Record that the unit whose top code's descriptor is `desc` has its
+    /// frame pushed on a stack `depth` deep, which its release finds the
+    /// stack back at once the form has finished ([`Self::release_unit_if_unescaped`]).
+    pub(super) fn note_unit_entered(&mut self, desc: TaggedValue, depth: Depth) {
+        let id = self
+            .heap
+            .borrow()
+            .vm_code_parts(desc)
+            .map(|parts| parts.unit);
+        let Some(slot) = id.and_then(|id| {
+            self.code_slots
+                .get(CodeObjectId(id).index())
+                .copied()
+                .flatten()
+        }) else {
+            return;
+        };
+        if let Some(unit) = self.code_units.get_mut(&slot.unit) {
+            unit.entered_at = Some(depth);
+        }
+    }
+
+    /// A debug build's check that no frame of the live stack runs a member
+    /// of `unit`, which is about to be released as never escaped: its form
+    /// has finished, so its frames are gone, and a frame that a continuation
+    /// put back would have been copied by a capture, which escapes it.
+    fn assert_no_frame_runs(&self, unit: &CodeUnit) {
+        for frame in self.execution.frames() {
+            let runs = unit.members.iter().any(|&id| {
+                self.code_slots[id.index()]
+                    .is_some_and(|slot| slot.id == id && slot.desc == frame.desc)
+            });
+            assert!(
+                !runs,
+                "a frame runs code of unit {:?}, which is released as never escaped (#943)",
+                unit.members[0]
+            );
+        }
+    }
+
+    /// Release each member of `unit` whose slot still holds it: take its
+    /// body and its link table out of its descriptor, which is left
+    /// poisoned (`Heap::release_vm_code`), and give its slot to later code.
+    /// Answers what it took, for the caller to drop with no heap borrow
+    /// held. A member the code-release hook let go already is passed over:
+    /// its slot holds no code, or later code.
+    fn release_unit(&mut self, unit: &CodeUnit) -> Vec<patina_core::heap::ReleasedCode> {
+        let mut released = Vec::new();
+        for &id in &unit.members {
+            let Some(slot) = self.code_slots[id.index()] else {
+                continue;
+            };
+            if slot.id != id {
                 continue;
             }
-            let id = CodeObjectId(id);
-            let code = self.loaded_code(id);
-            // Counted when it was made, and its code kept while it lived.
+            let taken = (self.heap.borrow_mut()).release_vm_code(slot.desc, slot.body as *const ());
             debug_assert!(
-                code.is_some_and(|code| code.live_closures.get() > 0),
-                "a freed closure of {id:?}, whose code counts no live closure"
+                taken.is_some(),
+                "{id:?}'s descriptor gave up its body before the release, unabsorbed"
             );
-            if let Some(code) = code {
-                code.live_closures
-                    .set(code.live_closures.get().saturating_sub(1));
-            }
+            released.extend(taken);
+            self.code_slots[id.index()] = None;
+            self.free_code_ids.extend(id.next_generation());
         }
-        // The stack's spent runs hold code for no frame, and report none to
-        // the collection: let go before the question is asked, a unit they
-        // alone held is released, and none is kept with its link table
-        // untraced (#908).
-        self.execution.drop_spent_code();
-        let store = &mut self.code_store;
-        let free = &mut self.free_code_ids;
-        let empty = &self.empty_code;
-        self.code_units.retain(|&top, nested| {
-            let in_use = unit_in_use(store, top, nested);
-            if !in_use {
-                release_unit(store, empty, free, top, nested);
-            }
-            in_use
-        });
-        if GC_CHECK {
-            // The collection's epoch, which `trace_roots` set as it began.
-            // The unit's members share its one table (`load_unit`), so its
-            // top's is the unit's.
-            let epoch = self.trace_epoch.get();
-            for &top in self.code_units.keys() {
-                assert!(
-                    loaded(&self.code_store, top).is_some_and(|code| code.links.traced_in(epoch)),
-                    "{top:?}'s unit was kept by a collection that did not trace its link table \
-                     (#836)"
-                );
+        released
+    }
+
+    /// The code-release hook (#943, decision D10 on #782): take what the
+    /// sweeps since the last call found dead out of the heap's code store —
+    /// each freed descriptor's unit and body, and the link tables — empty
+    /// each one's slot, give it to later code, and let go of each unit
+    /// whose last member has gone; then drop the bodies and the tables,
+    /// with no heap borrow held, since a table may hold the last reference
+    /// to a namespace. Called after every collection, before its record is
+    /// finished ([`Self::after_collection`]), and before every release. A
+    /// body this machine did not load, another machine's on the same heap,
+    /// is dropped and changes nothing here: each `VmState` has a heap of
+    /// its own in production.
+    fn absorb_dead_code(&mut self) {
+        let dead = self.heap.borrow().take_dead_vm_code();
+        if dead.is_empty() {
+            return;
+        }
+        for (unit, body) in &dead.bodies {
+            let id = CodeObjectId(*unit);
+            let body = body.downcast_ref::<CodeBody>();
+            debug_assert!(body.is_some(), "a code store body that is not the VM's");
+            let held = (self.code_slots.get(id.index()).copied().flatten()).filter(|slot| {
+                slot.id == id && body.is_some_and(|body| std::ptr::eq(slot.body, body))
+            });
+            let Some(slot) = held else {
+                continue;
+            };
+            self.code_slots[id.index()] = None;
+            self.free_code_ids.extend(id.next_generation());
+            if let Some(unit) = self.code_units.get_mut(&slot.unit) {
+                unit.loaded -= 1;
+                if unit.loaded == 0 {
+                    self.code_units.remove(&slot.unit);
+                }
             }
         }
         self.note_code_units();
+        drop(dead);
     }
 
-    /// Fetch a loaded `CodeObject` by id.
-    #[inline(always)]
-    pub(super) fn code_object(&self, id: CodeObjectId) -> Result<Rc<CodeObject>, VmError> {
-        self.loaded_code(id)
-            .cloned()
+    /// The descriptor of the loaded code `id`.
+    #[cfg(test)]
+    pub(super) fn code_desc(&self, id: CodeObjectId) -> Result<TaggedValue, VmError> {
+        (self.code_slots.get(id.index()).copied().flatten())
+            .filter(|slot| slot.id == id)
+            .map(|slot| slot.desc)
             .ok_or_else(|| missing_code_object(id))
     }
 
-    /// The loaded code for `id`, borrowed from the store, beside the
-    /// execution state: what a closure's call or tail call pushes with. The
-    /// stack counts a reference of its own only for a run of code it does
-    /// not already hold (`FrameStack`'s comment), so a call of the procedure
-    /// called last from here, and every call of a recursion, counts none
-    /// (GC stage 4d.7b, #908).
-    #[inline(always)]
-    pub(super) fn loaded_code_and_execution(
-        &mut self,
-        id: CodeObjectId,
-    ) -> Result<(&Rc<CodeObject>, &mut super::execution_state::ExecutionState), VmError> {
-        match loaded(&self.code_store, id) {
-            Some(code) => Ok((code, &mut self.execution)),
-            None => Err(missing_code_object(id)),
-        }
+    /// Fetch a loaded `CodeObject` by id.
+    #[cfg(test)]
+    pub(super) fn code_object(&self, id: CodeObjectId) -> Result<CodeRef, VmError> {
+        let desc = self.code_desc(id)?;
+        self.code_ref(desc)
+    }
+
+    /// The link table of the loaded code `id`, which its descriptor holds
+    /// and its body does not (#946).
+    #[cfg(test)]
+    pub(super) fn code_links(&self, id: CodeObjectId) -> Rc<LinkTable> {
+        let desc = self.code_desc(id).expect("loaded");
+        let heap = self.heap.borrow();
+        Rc::clone(
+            heap.vm_code_links(desc)
+                .expect("a loaded descriptor holds its table"),
+        )
     }
 
     // ── Register helpers ───────────────────────────────────────────────────
@@ -1282,91 +1453,165 @@ impl VmState {
             .frames()
             .nth(frame_from_top)
             .expect("the reading frame is on the stack");
+        // The heap may be borrowed mutably here: a rest list's allocation
+        // reads its arguments (`call_closure_from_regs`).
+        let id = (self.heap.try_borrow().ok())
+            .and_then(|heap| CodeRef::of(&heap, frame.desc).map(|code| code.id));
         panic!(
             "read of a retired register {how}: r{reg} at pc {} of #{} \
              (a liveness map said it was dead, or its activation never wrote \
              it; #625, #714, docs/GC_DESIGN.md §11)",
             frame.pc.saturating_sub(1),
-            frame.code.id
+            id.map_or_else(|| format!("{:?}", frame.desc), |id| id.to_string())
         )
     }
 
-    /// Allocate a full VM continuation, returning its heap `TaggedValue` handle.
+    /// Capture a full continuation of the machine as it stands, as
+    /// `call/cc` does, delivering into `deliver_reg` of its top frame: its
+    /// extents written into vectors (#944), and then its object
+    /// ([`Self::alloc_vm_continuation`]). The caller holds an `AssertNoGc`
+    /// over the call and up to where it stores or hands on the object: the
+    /// extents are in Rust alone until the object holds them, and the
+    /// object until it is stored.
+    pub(super) fn capture_full(&mut self, deliver_reg: Reg) -> TaggedValue {
+        let stack_reserve_open = self.stack_reserve_open();
+        let head = self.execution.capture_full(
+            &mut self.heap.borrow_mut(),
+            deliver_reg,
+            stack_reserve_open,
+        );
+        self.alloc_vm_continuation(head, CaptureFrames::Live(Depth::BASE))
+    }
+
+    /// Allocate a full VM continuation (#945): one heap object whose
+    /// payload is `head`'s words, the re-entry boundaries the machine is
+    /// inside ([`Self::reentry`]) and a copy of `frames`, made at its exact
+    /// size and charged as heap bytes, slot and words (D6 on #782), which
+    /// the marker counts into L while the object lives.
     ///
-    /// The ref object (which mints the id) and the store entry are created
-    /// back-to-back within one instruction dispatch, so no safe point can
-    /// observe one without the other — required for the weak-table protocol
-    /// (`gc_roots.rs`), and asserted by the `AssertNoGc` over them.
+    /// The copy's dead registers are cleared first, in the payload, and
+    /// with them the hole its `deliver_reg` names in its top frame
+    /// (`gc_roots::retire_snapshot`, #906): every continuation has been
+    /// through it. The same walk sets the escaped bit of each copied
+    /// frame's unit (#943): a unit whose frame a continuation holds waits
+    /// for the collection that finds its descriptors dead.
     ///
-    /// The handle returned is unrooted until the caller stores it, and no
-    /// *collecting* safe point may come before that. This scope ends here;
-    /// the caller covers the rest. A caller that writes the handle itself, or
-    /// hands it to a jump, keeps its own `AssertNoGc` open until then
+    /// The object returned is unrooted until the caller stores it, as are
+    /// `head`'s extents until this makes the object: no *collecting* safe
+    /// point may come between their allocation and the store. Allocation
+    /// polls nowhere, so nothing here opens a window: the caller's covers
+    /// the extents and the object. A caller that writes the object itself,
+    /// or hands it to a jump, keeps its own `AssertNoGc` open until then
     /// (`CaptureComposable`; `abort_to_prompt` and `exit`, whose window the
     /// jump closes). `call/cc` hands it to its procedure instead, and a
-    /// higher-order primitive may poll in a nested loop before storing it, so
-    /// there the deferral rule covers it: a nested loop cannot collect.
+    /// higher-order primitive may poll in a nested loop before storing it,
+    /// so there the deferral rule covers it: a nested loop cannot collect.
     ///
-    /// The handle is charged the snapshot's bytes (#606), so that a capture
-    /// deep in the stack costs the collection trigger what it copied.
-    ///
-    /// The snapshot's dead registers are cleared first, in the copy, and
-    /// with them the hole its `deliver_reg` names in its top frame
-    /// (`gc_roots::retire_snapshot`, #906): every snapshot the store holds
-    /// has been through it.
-    pub(super) fn alloc_vm_continuation(&mut self, cont: VmContinuation) -> TaggedValue {
-        let _no_gc = AssertNoGc::new(&self.heap);
-        gc_roots::retire_snapshot(&cont.stack, Some(cont.deliver_reg));
-        let bytes = cont.payload_bytes();
-        let (tv, id) = self.heap.borrow_mut().alloc_vm_continuation_ref(bytes);
-        self.continuation_store
-            .borrow_mut()
-            .insert(id, Rc::new(cont));
-        tv
+    /// Until 4e.5 the snapshot went into a weak side table, under an id a
+    /// handle object minted, and an `AssertNoGc` here kept a safe point from
+    /// seeing one without the other.
+    pub(super) fn alloc_vm_continuation(
+        &mut self,
+        head: VmContinuation,
+        frames: CaptureFrames<'_>,
+    ) -> TaggedValue {
+        let stack_words = frames.words(&self.execution);
+        let mut payload = head.begin_payload(&self.reentry, stack_words);
+        let at = payload.len();
+        let base = frames.copy_into(&self.execution, &mut payload);
+        set_payload_base(&mut payload, base);
+        let copy = std::cell::Cell::from_mut(&mut payload[at..]).as_slice_of_cells();
+        gc_roots::retire_snapshot(copy, base, Some(head.deliver_reg), &self.heap.borrow());
+        debug_assert_eq!(payload.len(), payload.capacity(), "made at its size");
+        self.heap.borrow_mut().alloc_vm_continuation(payload)
     }
 
-    /// Allocate a delimited VM continuation, returning its heap `TaggedValue`
-    /// handle. The same window as [`Self::alloc_vm_continuation`], and the
-    /// same clearing of the copy.
+    /// Allocate a delimited VM continuation (#945): `head`'s words and a
+    /// copy of `frames`, as [`Self::alloc_vm_continuation`] makes a full
+    /// one, the copy's dead registers and its hole cleared alike.
     pub(super) fn alloc_vm_delimited_continuation(
         &mut self,
-        cont: VmDelimitedContinuation,
+        head: VmDelimitedContinuation,
+        frames: CaptureFrames<'_>,
     ) -> TaggedValue {
-        let _no_gc = AssertNoGc::new(&self.heap);
-        gc_roots::retire_snapshot(&cont.stack, cont.deliver_reg);
-        let bytes = cont.payload_bytes();
-        let (tv, id) = self
-            .heap
+        let stack_words = frames.words(&self.execution);
+        let mut payload = head.begin_payload(stack_words);
+        let at = payload.len();
+        let base = frames.copy_into(&self.execution, &mut payload);
+        set_payload_base(&mut payload, base);
+        let copy = std::cell::Cell::from_mut(&mut payload[at..]).as_slice_of_cells();
+        gc_roots::retire_snapshot(copy, base, head.deliver_reg, &self.heap.borrow());
+        let (frames, registers) = copy_census_shape(copy, base);
+        patina_core::census::capture_delimited(frames, registers);
+        debug_assert_eq!(payload.len(), payload.capacity(), "made at its size");
+        self.heap
             .borrow_mut()
-            .alloc_vm_delimited_continuation_ref(bytes);
-        self.delimited_continuation_store
-            .borrow_mut()
-            .insert(id, Rc::new(cont));
-        tv
+            .alloc_vm_delimited_continuation(payload)
     }
 
-    /// Look up a full continuation by its `TaggedValue` handle.
-    pub(super) fn get_vm_continuation(&self, tv: TaggedValue) -> Option<Rc<VmContinuation>> {
-        let id = self.heap.borrow().get_vm_continuation_ref(tv)?;
-        self.continuation_store.borrow().get(&id).cloned()
+    /// The head of the full continuation `tv`, if it is one, read out of
+    /// its words (#945). A copy: the caller holds it within the
+    /// instruction, with `tv` rooted where it found it.
+    pub(super) fn full_continuation(&self, tv: TaggedValue) -> Option<VmContinuation> {
+        let heap = self.heap.borrow();
+        heap.vm_continuation_words(tv).map(VmContinuation::read)
     }
 
-    /// Look up a delimited continuation by its `TaggedValue` handle.
-    pub(super) fn get_vm_delimited_continuation(
+    /// The head of the delimited continuation `tv`, if it is one, as
+    /// [`Self::full_continuation`] reads a full one's.
+    pub(super) fn delimited_continuation(
         &self,
         tv: TaggedValue,
-    ) -> Option<Rc<VmDelimitedContinuation>> {
-        let id = self.heap.borrow().get_vm_delimited_continuation_ref(tv)?;
-        self.delimited_continuation_store.borrow().get(&id).cloned()
+    ) -> Option<VmDelimitedContinuation> {
+        let heap = self.heap.borrow();
+        heap.vm_delimited_continuation_words(tv)
+            .map(VmDelimitedContinuation::read)
     }
 
-    /// The top frame's code, which a dispatch loop takes as its `cur_code`
-    /// where it starts and where an escape lands: recorded as the running
-    /// code (`RunningCode`, #836), since each of those polls next.
-    pub(super) fn current_code(&self) -> Result<Rc<CodeObject>, VmError> {
-        let code = Rc::clone(self.execution.top_code().expect("no active frame"));
-        self.execution.set_running(code.id.0);
-        Ok(code)
+    /// A full continuation's arrival (#945): the stack, the extents and the
+    /// re-entry boundaries of `target`, whose head is `cc`, read in its
+    /// words in one borrow of the heap. Restores the stack and the extents
+    /// ([`ExecutionState::restore`]), and answers how many of the boundaries
+    /// now on the Rust stack the target was captured inside, a prefix of
+    /// both stacks, beside how many it was captured inside. Refused, with
+    /// nothing replaced, where the stack does not fit the reservation.
+    pub(super) fn arrive_full(
+        &mut self,
+        target: TaggedValue,
+        cc: &VmContinuation,
+    ) -> Result<(usize, usize), NoRoom> {
+        let heap = self.heap.borrow();
+        let words = heap
+            .vm_continuation_words(target)
+            .expect("an arrival's target is a full continuation");
+        let captured = VmContinuation::reentry(words);
+        let inside = captured.len();
+        let kept = captured
+            .zip(&self.reentry)
+            .take_while(|(captured, active)| captured == *active)
+            .count();
+        self.execution.restore(&heap, words, cc)?;
+        Ok((kept, inside))
+    }
+
+    /// The cache of the top frame's code, which a dispatch loop takes as
+    /// its `cur_code` where it starts and where an escape lands: its
+    /// descriptor recorded as the running code (`RunningCode`, #836, #942),
+    /// since each of those polls next.
+    pub(super) fn current_code(&self) -> Result<CurCode, VmError> {
+        let desc = self.execution.top_desc().expect("no active frame");
+        let cur = CurCode::read(&self.heap.borrow(), desc);
+        self.execution.set_running(desc);
+        Ok(cur)
+    }
+
+    /// The code the descriptor `desc` names, read from the heap: a stub's,
+    /// or a unit's top code as it starts. An error for a word that names no
+    /// descriptor whose body is held.
+    pub(super) fn code_ref(&self, desc: TaggedValue) -> Result<CodeRef, VmError> {
+        CodeRef::of(&self.heap.borrow(), desc).ok_or_else(|| VmError::Runtime {
+            message: format!("{desc:?} names no loaded code"),
+        })
     }
 }
 
@@ -1590,7 +1835,7 @@ fn vm_evaluate_parsed_library(
             )]
             let result = across_reentry(state, depth_before, |s| execute_nested(s, unit), |v| *v)
                 .map_err(Reentry::into_vm_error);
-            state.release_unit_if_unused(top_id);
+            state.release_unit_if_unescaped(top_id);
 
             result.map_err(|e| {
                 patina_runtime::LibraryError::processing(
@@ -1654,14 +1899,14 @@ pub(super) fn vm_eval_expr(
     #[expect(
         clippy::disallowed_methods,
         reason = "[holds-nothing][no-driver] holds nothing of its own: the unit's constants are in \
-                  the code store, which the machine roots; `env` is the caller's, and the records \
-                  the code uses are held by its unit, which its frame, a marked closure or the \
-                  running code reports. The run is a nested entry: `execute_nested` passes no \
+                  its descriptor, which its frame roots (#942); `env` is the caller's, and the \
+                  records the code uses are held by its unit, which its frame, a marked closure or \
+                  the running code reports. The run is a nested entry: `execute_nested` passes no \
                   driver, so its loop opens a `NoGcScope` and hides the dispatching loop's driver, \
                   and its one caller, `VmApplyContext::eval_expr`, runs beneath a primitive's `Cx`"
     )]
     let result = execute_nested(state, unit);
-    state.release_unit_if_unused(top_id);
+    state.release_unit_if_unescaped(top_id);
     result
 }
 
@@ -1766,21 +2011,24 @@ fn compile_for_eval(
     Ok((top, nested, literals))
 }
 
-/// The datum `expr`, compiled and linked in `env`, as a closure of no
-/// arguments of the unit linked in `env`: what a resumable primitive's
-/// `Step::Eval` has its stub frame call (#477). Its frames read and define
-/// `env`'s globals through its unit's table, as any unit's do, so nothing is
-/// swapped, and its code lives as long as the closure or a frame running it,
-/// as any unit's does. `env` is a namespace:
-/// a frame, which only a host's specifier or `Step::Eval` can name here, is
-/// refused before anything runs ([`compile_for_eval`], #853).
+/// The datum `expr`, compiled and linked in `env`, as the unit a resumable
+/// primitive's `Step::Eval` has its stub frame enter (#477): its top code's
+/// descriptor, which the stub calls with no closure, as a frame of
+/// top-level code is run (decision D4 on #782, #943). No closure is made,
+/// so evaluating a datum does not escape its unit: the stub releases it
+/// when the call has returned, unless the code made a closure or a capture
+/// copied one of its frames (`resume_primitive`). Its frames read and
+/// define `env`'s globals through its unit's table, as any unit's do, so
+/// nothing is swapped. `env` is a namespace: a frame, which only a host's
+/// specifier or `Step::Eval` can name here, is refused before anything
+/// runs ([`compile_for_eval`], #853).
 ///
 /// # State contract
 ///
-/// Loads the compiled unit and allocates the closure; pushes no frame and
-/// runs no Scheme code. Answers the closure with the unit's window still
-/// open ([`EvalCallee`]): nothing roots the closure until the caller writes
-/// it into the stub frame's `CALLEE` register, and the window covers it to
+/// Loads the compiled unit; pushes no frame, allocates no closure and runs
+/// no Scheme code. Answers the descriptor with the unit's window still open
+/// ([`EvalCallee`]): nothing roots the descriptor until the caller writes it
+/// into the stub frame's `CALLEE` register, and the window covers it to
 /// there.
 pub(super) fn eval_closure(
     state: &mut VmState,
@@ -1789,24 +2037,22 @@ pub(super) fn eval_closure(
 ) -> Result<EvalCallee, VmError> {
     let (top, nested, literals) = compile_for_eval(state, expr, env)?;
     // The pool goes with the load (#869).
-    let (top_id, window) = state.load_unit(top, nested, env, literals).into_parts();
-    let closure = state
-        .heap
-        .borrow_mut()
-        .alloc_vm_closure(top_id.0, Vec::new());
-    state.note_closure_made(top_id);
-    Ok(EvalCallee { closure, window })
+    let (desc, window) = state.load_unit(top, nested, env, literals).into_parts();
+    Ok(EvalCallee {
+        callee: desc,
+        window,
+    })
 }
 
-/// What [`eval_closure`] answers: the closure, and the window over it
-/// (#836; `docs/GC_DESIGN.md` §7, the window S2). The closure is a Rust
-/// local, which nothing roots, from its allocation until `set_suspension`
-/// writes it into the stub frame's `CALLEE` register, so the unit's window,
-/// opened by `load_unit`, stays open to that write: carried here across
-/// `across_reentry`, then in `StubWork::Call`'s `eval`, and dropped after
-/// the write.
+/// What [`eval_closure`] answers: the unit's top code descriptor, and the
+/// window over it (#836; `docs/GC_DESIGN.md` §7, the window S2). The
+/// descriptor is a Rust local, which nothing roots, from its load until
+/// `set_suspension` writes it into the stub frame's `CALLEE` register, so
+/// the unit's window, opened by `load_unit`, stays open to that write:
+/// carried here across `across_reentry`, then in `StubWork::Call`'s `eval`,
+/// and dropped after the write.
 pub(super) struct EvalCallee {
-    pub(super) closure: TaggedValue,
+    pub(super) callee: TaggedValue,
     pub(super) window: AssertNoGc,
 }
 
@@ -1814,41 +2060,47 @@ pub(super) struct EvalCallee {
 // Execution loop
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// The code loaded for `id`, if any — none once it has been let go, even when
-/// its slot holds other code by now.
-#[inline(always)]
-fn loaded(store: &[Rc<CodeObject>], id: CodeObjectId) -> Option<&Rc<CodeObject>> {
-    store.get(id.index()).filter(|code| code.id == id)
-}
-
-/// Whether a frame, a captured continuation or a live closure still needs any
-/// of the unit that runs from `top`. A frame and a continuation hold the code
-/// itself, so the store's `Rc` is then not the only one; a closure names it by
-/// id, and is counted.
-fn unit_in_use(store: &[Rc<CodeObject>], top: CodeObjectId, nested: &[CodeObjectId]) -> bool {
-    std::iter::once(&top).chain(nested).any(|&id| {
-        loaded(store, id)
-            .is_some_and(|code| code.live_closures.get() > 0 || Rc::strong_count(code) > 1)
-    })
-}
-
-/// Drop a unit's code from the store, and give its slots to later code.
-fn release_unit(
-    store: &mut [Rc<CodeObject>],
-    empty: &Rc<CodeObject>,
-    free: &mut Vec<CodeObjectId>,
+/// The labels of a unit's code, each after every code it makes closures
+/// of, from `top` (#942): the order `load_unit` makes descriptors in. A
+/// member no `MakeClosure` reaches from `top` is walked after, from itself,
+/// so that it too comes after the code it makes closures of (appended as
+/// it was met, such a member's own `MakeClosure` of a member not yet made
+/// would find no descriptor, and a debug build would refuse the unit).
+fn post_order(
+    pending: &FxHashMap<CodeObjectId, CodeObject>,
     top: CodeObjectId,
-    nested: &[CodeObjectId],
-) {
-    for &id in std::iter::once(&top).chain(nested) {
-        let Some(slot) = store.get_mut(id.index()) else {
-            continue;
-        };
-        if slot.id == id {
-            *slot = Rc::clone(empty);
-            free.extend(id.next_generation());
+) -> Vec<CodeObjectId> {
+    let mut order = Vec::with_capacity(pending.len());
+    let mut seen = rustc_hash::FxHashSet::default();
+    // `top` first, then every member, each a root of its own walk; a
+    // member already placed is passed over.
+    for root in std::iter::once(top).chain(pending.keys().copied()) {
+        // An explicit stack, (label, children visited): a unit nests as
+        // deep as its lambdas do.
+        let mut stack = vec![(root, false)];
+        while let Some((label, expanded)) = stack.pop() {
+            if expanded {
+                order.push(label);
+                continue;
+            }
+            if !seen.insert(label) {
+                continue;
+            }
+            stack.push((label, true));
+            if let Some(code) = pending.get(&label) {
+                for instr in &code.instructions {
+                    if let Instruction::MakeClosure { code, .. } = instr
+                        && let Some(child) = code.as_label()
+                        && !seen.contains(&child)
+                        && pending.contains_key(&child)
+                    {
+                        stack.push((child, false));
+                    }
+                }
+            }
         }
     }
+    order
 }
 
 /// Refuse code whose pcs a frame's header cannot hold (#908, decision A3 on
@@ -1856,7 +2108,7 @@ fn release_unit(
 /// fewer than 2²⁹ instructions, the pc one past its last among them.
 /// Checked where code is loaded, once, and not where a pc is written. No
 /// compiler output comes near it: that many instructions are 20 GiB.
-fn assert_fits_a_frames_pc(code: &CodeObject) {
+fn assert_fits_a_frames_pc(code: &CodeBody) {
     assert!(
         code.instructions.len() < crate::types::frame_stack::MAX_INSTRUCTIONS,
         "a code object of {} instructions: a frame's pc is below {}",
@@ -1867,6 +2119,7 @@ fn assert_fits_a_frames_pc(code: &CodeObject) {
 
 /// Outlined error constructor for a `code_object` miss — `#[cold]` keeps the
 /// formatting machinery out of the callers that inline the lookup.
+#[cfg(test)]
 #[cold]
 #[inline(never)]
 fn missing_code_object(id: CodeObjectId) -> VmError {
@@ -1907,10 +2160,12 @@ pub fn execute(state: &mut VmState, unit: LoadedUnit) -> Result<TaggedValue, VmE
 /// unit's window (the window S1, `docs/GC_DESIGN.md` §7) once the frame
 /// holds the unit's code, which the frame then reports by its id.
 fn push_top_frame(state: &mut VmState, unit: LoadedUnit) -> Result<(), VmError> {
-    let (code_id, window) = unit.into_parts();
-    let code = state.code_object(code_id)?;
+    let (desc, window) = unit.into_parts();
+    let code = state.code_ref(desc)?;
     poll_in_window(state, switches::poll_before_frame_push());
+    let depth = state.execution.depth();
     state.push_frame(code, CallFrame::NO_CLOSURE, 0)?;
+    state.note_unit_entered(desc, depth);
     drop(window);
     Ok(())
 }
@@ -2075,19 +2330,37 @@ pub(super) fn run_loop_until_outcome(
     // that no root provider can see. So its loop runs under a `NoGcScope`,
     // with the driver of the loop it runs in hidden for its extent. See
     // `docs/GC_DESIGN.md` §7.
-    let scope = driver.is_none().then(|| NoGcScope::enter(&state.heap));
+    //
+    // This frame holds one such value itself: the descriptor of the code
+    // the outer loop runs, saved below. So the scope is a holder's guard,
+    // whose drop panics in a check build if a collection ran inside it.
+    let guard = driver.is_none().then(|| GcDeferGuard::holding(&state.heap));
     // The driver, for the polls to take (`VmState::driver`); the outer
     // loop's goes back when this one ends, and a driver entry's own goes back
     // to the carrier.
     let outer = std::mem::replace(&mut state.driver, driver);
     // The running code of the loop this one runs in (#836), put back however
-    // this one ends, so that the outer loop's next poll still reports the
-    // code its stale `cur_code` holds; `dispatch_loop` writes its own.
-    let running = state.execution.running();
+    // this one ends, so that the outer loop's next poll still roots the
+    // descriptor its stale cache reads; `dispatch_loop` writes its own.
+    //
+    // Held in a Rust local across the nested loop, no root (#942): sound
+    // only because a nested loop collects nothing, which `guard` asserts.
+    // 4e's re-entry audit (4e.8, #948) must root it before any nested loop
+    // may collect — as a stack of saved descriptors in `ExecutionState`,
+    // traced as `running` is — or a collection there could free the
+    // descriptor and let another take its slot, which the outer loop's
+    // stale cache would then match (decision D3 on #782).
+    //
+    // A loop with the driver is outermost: no loop runs around it, so it
+    // puts back no running code but `#f`, and saves nothing across its run,
+    // which may collect.
+    let running = guard.as_ref().map(|_| state.execution.running());
     let exit = dispatch_loop(state, exit_depth);
-    state.execution.set_running(running);
+    state
+        .execution
+        .set_running(running.unwrap_or(TaggedValue::FALSE));
     drop(std::mem::replace(&mut state.driver, outer));
-    drop(scope);
+    drop(guard);
     exit
 }
 
@@ -2163,7 +2436,8 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
         assert_no_gc.assert_none_open();
 
         patina_core::census::vm_instruction();
-        match dispatch_one_instruction(state, &mut cur_code, exit_depth) {
+        state.execution.refresh_code(&mut cur_code, &state.heap);
+        match dispatch_one_instruction(state, &cur_code, exit_depth) {
             Ok(Some(val)) => {
                 state.execution.close_handlers(handlers_at_entry);
                 state.execution.close_prompts(prompts_at_entry);
@@ -2427,12 +2701,15 @@ fn attach_source_location(state: &VmState, e: VmError) -> VmError {
         return e;
     }
     for frame in state.execution.frames() {
-        if frame.code.source_map.is_empty() {
+        let Some(code) = CodeRef::of(&state.heap.borrow(), frame.desc) else {
+            continue;
+        };
+        if code.source_map.is_empty() {
             continue;
         }
         // PC was already advanced before dispatch, so use pc-1.
         let pc = frame.pc.saturating_sub(1);
-        if let Some(loc) = frame.code.source_location(pc) {
+        if let Some(loc) = code.source_location(pc) {
             return e.at(loc.clone());
         }
         break;
@@ -2528,16 +2805,26 @@ macro_rules! inline_primitive {
 /// exit, `Ok(None)` to continue, or `Err` on error.
 fn dispatch_one_instruction(
     state: &mut VmState,
-    cur_code: &mut Rc<CodeObject>,
+    cur_code: &CurCode,
     exit_depth: Depth,
 ) -> Result<Option<TaggedValue>, VmError> {
-    // One frame access per dispatch: refresh the loop's cached code object
-    // (no Rc clone per instruction — only when the frame's code changed),
-    // read `pc` and fold in its advance (instructions that jump overwrite
-    // it), and hoist the register window base for the frame-stable arms
-    // (`reg_at`/`ExecutionState::set_top`).
-    let (pc, base) = state.execution.dispatch_frame(cur_code);
-    let code: &CodeObject = cur_code;
+    // One frame access per dispatch: read `pc` and fold in its advance
+    // (instructions that jump overwrite it), and hoist the register window
+    // base for the frame-stable arms (`reg_at`/`ExecutionState::set_top`).
+    // The loop has made `cur_code` the top frame's code already
+    // (`ExecutionState::refresh_code`), and it is read by reference (#942's
+    // first tuning rule).
+    let (pc, base) = state.execution.dispatch_frame();
+    let cur: &CurCode = cur_code;
+    debug_assert!(!cur.body.is_null() && state.execution.top_desc() == Some(cur.desc));
+    // SAFETY: the body of the descriptor the top frame runs, which
+    // `RunningCode` roots, and whose unit is in use while this instruction
+    // runs: the frame holds it, and no release lets go of the running unit,
+    // which is released only once its form's loop has returned (`execute`,
+    // `vm_eval_expr`). An instruction that pops the frame, a tail call's,
+    // runs on with the store's slot, the descriptor's entry and the
+    // `running` root still holding the body (`CodeRef`'s comment).
+    let code: &CodeBody = unsafe { &*cur.body };
 
     let instr = code.instructions.get(pc).ok_or_else(|| VmError::Runtime {
         message: format!("PC {} out of bounds in #{}", pc, code.id),
@@ -2550,10 +2837,10 @@ fn dispatch_one_instruction(
         tracer.borrow_mut().pre_instruction_with_depth(
             state.execution.registers(),
             &f,
-            code.id,
+            code,
+            cur.links(),
             pc,
             instr,
-            &state.heap,
             depth,
         );
     }
@@ -2565,13 +2852,20 @@ fn dispatch_one_instruction(
         }
 
         Instruction::LoadConst { dst, idx } => {
-            let val =
-                code.constants
-                    .get(idx as usize)
-                    .copied()
-                    .ok_or_else(|| VmError::Runtime {
-                        message: format!("constant index {} out of bounds", idx),
-                    })?;
+            // The cached buffer, bounds-checked against the cached length:
+            // no heap borrow, and no pointer into the arena (decision D3 on
+            // #782).
+            if (idx as u32) >= cur.nconst {
+                return Err(VmError::Runtime {
+                    message: format!("constant index {} out of bounds", idx),
+                });
+            }
+            debug_assert!(!cur.consts.is_null());
+            // SAFETY: `idx` is in bounds of the cached buffer, checked above;
+            // the buffer is the running descriptor's own, outside the object
+            // arena, so no allocation moves it, and `RunningCode` roots the
+            // descriptor.
+            let val = unsafe { *cur.consts.add(idx as usize) };
             state.execution.set_top(base, dst, val);
         }
 
@@ -2605,11 +2899,11 @@ fn dispatch_one_instruction(
             // borrow of `state`.
             let val = {
                 let heap = state.heap.borrow();
-                code.links.get(&heap, link)
+                cur.links().get(&heap, link)
             };
             let val = match val {
                 Some(val) => val,
-                None => load_global_cold(state, &code.links, link)?,
+                None => load_global_cold(state, cur.links(), link)?,
             };
             state.execution.set_top(base, dst, val);
         }
@@ -2620,14 +2914,14 @@ fn dispatch_one_instruction(
             // the mark, then the store.
             let target = {
                 let heap = state.heap.borrow();
-                code.links.assignee(&heap, link)
+                cur.links().assignee(&heap, link)
             };
             match target {
                 Some((cell, old)) => {
                     mark_if_shadowing_primitive_value(state, old, val);
                     LinkTable::assign(&mut state.heap.borrow_mut(), cell, val);
                 }
-                None => store_global_cold(state, &code.links, link, val)?,
+                None => store_global_cold(state, cur.links(), link, val)?,
             }
         }
 
@@ -2639,31 +2933,46 @@ fn dispatch_one_instruction(
             // unit's table links, keeping its word, and reports the definition
             // to `PATINA_SCOPE_TRACE` (#836). `ns` borrows the running code,
             // not `state`.
-            let ns = (code.links.namespace()).expect("a unit's table is linked at load");
-            define_global(state, ns, Rc::clone(code.links.name(link)), val);
+            let links = cur.links();
+            let ns = (links.namespace()).expect("a unit's table is linked at load");
+            define_global(state, ns, Rc::clone(links.name(link)), val);
         }
 
         // ── Closure Creation ────────────────────────────────────────────
         Instruction::MakeClosure {
             dst,
-            code_id: child_id,
+            code: child,
             ref free_vars,
         } => {
             let captured: Vec<TaggedValue> =
                 free_vars.iter().map(|&r| state.reg_at(base, r)).collect();
+            // The child's descriptor, one of this code's constants since its
+            // load (#942): the operand is its index, read as `LoadConst`
+            // reads one, through the cache.
+            let k = child.constant_index();
+            if k >= cur.nconst as usize {
+                return Err(VmError::Runtime {
+                    message: format!("closure code index {k} out of bounds"),
+                });
+            }
+            debug_assert!(!cur.consts.is_null());
+            // SAFETY: `k` is in bounds of the cached buffer, checked above;
+            // the buffer is the running descriptor's, outside the object
+            // arena, and `RunningCode` roots the descriptor (decision D3).
+            let child = unsafe { *cur.consts.add(k) };
             // The closure holds no environment: its code reads the
             // namespace its unit's link table was linked in, which is the
             // maker's, since a unit's members share one table (`load_unit`).
             debug_assert!(
-                (state.loaded_code(child_id)).is_some_and(|c| Rc::ptr_eq(&c.links, &code.links)),
-                "{:?} makes a closure of {child_id:?}, which does not share its link table (#836)",
+                (state.heap.borrow().vm_code_parts(child))
+                    .is_some_and(|parts| std::ptr::eq(parts.links, cur.links)),
+                "{:?} makes a closure of code that does not share its link table (#836)",
                 code.id
             );
-            let closure_val = state
-                .heap
-                .borrow_mut()
-                .alloc_vm_closure(child_id.0, captured);
-            state.note_closure_made(child_id);
+            let closure_val = state.heap.borrow_mut().alloc_vm_closure(child, captured);
+            // A closure can outlive the form: its unit, the maker's, which
+            // every member shares, escapes (#943). One store.
+            code.escaped.set();
             state.execution.set_top(base, dst, closure_val);
         }
 
@@ -2718,13 +3027,20 @@ fn dispatch_one_instruction(
         } => {
             let func_val = state.reg_at(base, func);
             // Closure fast path: copy args from the caller's window straight
-            // into the fresh callee window — no argument buffer at all.
+            // into the fresh callee window — no argument buffer at all. The
+            // callee's code from its closure's code word, with no heap read
+            // of a descriptor where it is the running code (#942's third
+            // tuning rule).
             // Non-closure callees (control primitives, continuations,
             // parameters, deopt'd primitives) take the generic probing path
             // with a plain collected Vec, exactly as before the fast path.
-            let closure_id = state.heap.borrow().get_vm_closure_code_id(func_val);
-            if let Some(id) = closure_id {
-                call_closure_from_regs(state, func_val, CodeObjectId(id), base, args, dst)?;
+            let callee = {
+                let heap = state.heap.borrow();
+                heap.get_vm_closure_code(func_val)
+                    .and_then(|w| CodeRef::of_closure_word(&heap, w, cur.desc, cur.body))
+            };
+            if let Some(callee) = callee {
+                call_closure_from_regs(state, func_val, callee, base, args, dst)?;
             } else {
                 let arg_vals: Vec<TaggedValue> =
                     args.iter().map(|&r| state.reg_at(base, r)).collect();
@@ -2735,35 +3051,42 @@ fn dispatch_one_instruction(
             }
         }
 
-        Instruction::TailCall { func, ref args } => {
+        Instruction::TailCall { func, ref args } => 'tail: {
+            const INLINE_ARGS: usize = 16;
             let func_val = state.reg_at(base, func);
             // Closure fast path, tail shape: the frame window is reused in
             // place, so the args are staged through a stack buffer before
-            // the overwrite — still no heap allocation.
-            let closure_id = state.heap.borrow().get_vm_closure_code_id(func_val);
-            if let Some(id) = closure_id {
-                const INLINE_ARGS: usize = 16;
+            // the overwrite — still no heap allocation. A self tail call
+            // first, by the closure's code word against the running code's
+            // descriptor, before any `CodeRef` is built: the cached body is
+            // the callee's (#942's third tuning rule).
+            let word = state.heap.borrow().get_vm_closure_code(func_val);
+            if let Some(w) = word
+                && w.raw() == cur.desc.raw()
+                && args.len() <= INLINE_ARGS
+            {
+                let mut buf = [TaggedValue::UNSPECIFIED; INLINE_ARGS];
+                for (i, &r) in args.iter().enumerate() {
+                    buf[i] = state.reg_at(base, r);
+                }
+                self_tail_call(state, base, code, func_val, &buf[..args.len()])?;
+                break 'tail;
+            }
+            let callee = word.and_then(|w| {
+                CodeRef::of_closure_word(&state.heap.borrow(), w, cur.desc, cur.body)
+            });
+            if let Some(callee) = callee {
                 if args.len() <= INLINE_ARGS {
                     let mut buf = [TaggedValue::UNSPECIFIED; INLINE_ARGS];
                     for (i, &r) in args.iter().enumerate() {
                         buf[i] = state.reg_at(base, r);
                     }
-                    // Self-tail-call check while the caller's code is still
-                    // in hand — same code object, no frame access needed.
-                    if CodeObjectId(id) == code.id {
-                        self_tail_call(state, base, code.arity, func_val, &buf[..args.len()])?;
-                    } else {
-                        tail_call_other_closure(
-                            state,
-                            func_val,
-                            CodeObjectId(id),
-                            &buf[..args.len()],
-                        )?;
-                    }
+                    // Not the running code: a self tail call went above.
+                    tail_call_other_closure(state, func_val, callee, &buf[..args.len()])?;
                 } else {
                     let arg_vals: Vec<TaggedValue> =
                         args.iter().map(|&r| state.reg_at(base, r)).collect();
-                    tail_call_closure_resolved(state, func_val, CodeObjectId(id), &arg_vals)?;
+                    tail_call_closure_resolved(state, func_val, callee, &arg_vals)?;
                 }
             } else {
                 let arg_vals: Vec<TaggedValue> =
@@ -2862,6 +3185,8 @@ fn dispatch_one_instruction(
         Instruction::PushWind { before, after } => {
             let before_val = state.reg_at(base, before);
             let after_val = state.reg_at(base, after);
+            // The handlers' extent: a vector the live handler stack keeps
+            // from the moment it is made (#944), or the one it kept.
             let handlers = captured_handlers(state);
             state
                 .execution
@@ -2990,35 +3315,9 @@ fn dispatch_one_instruction(
             // one dispatch out. `window`, opened before the pop, asserts it
             // (#624): `push_invoke_step` closes it once the next stub holds
             // `cont` and `value`, and the last step holds it until the
-            // captured frames are appended. `dc`, the store's clone, lives
-            // to the arm's end, past the window only across the next
-            // thunk's call, which cannot collect, with `cont` rooted in the
-            // next stub (`push_invoke_step`; #836).
-
-            let dc =
-                state
-                    .get_vm_delimited_continuation(cont)
-                    .ok_or_else(|| VmError::TypeError {
-                        message: "ResumeComposableInvoke: not a delimited continuation".into(),
-                    })?;
-
-            // The record is pushed only now, after its thunk returned: while
-            // the thunk runs its extent is not entered, so a jump out of it
-            // does not run the matching after-thunk.
-            let record = dc
-                .dynamic_winds
-                .get(index)
-                .ok_or_else(|| VmError::Runtime {
-                    message: "composable invoke: entered wind record is gone".into(),
-                })?;
-            state.execution.push_wind(record.clone());
-
-            match dc.dynamic_winds.get(index + 1) {
-                Some(next) => {
-                    push_invoke_step(state, cont, value, dst, index + 1, next.before, window)?
-                }
-                None => finish_delimited_invoke(state, &dc, value, dst)?,
-            }
+            // captured frames are appended. `dc` is `cont`'s head, read out
+            // of its words (#945), and nothing reads it past the window.
+            resume_composable_invoke(state, cont, value, dst, index, window)?;
         }
 
         Instruction::ResumeWindJump => {
@@ -3030,66 +3329,21 @@ fn dispatch_one_instruction(
             let window = AssertNoGc::new(state.heap());
             // The stub frame stays on top for the whole travel (#714): the
             // next step restarts it in place, and arrival replaces it with
-            // the target's frames. So `target`, a `VmContinuationRef` whose
-            // payload lives in a *weak* store (`gc_roots.rs`), stays rooted
-            // in its window, with `value`, and no word is left outside a
-            // frame's window. The frame was popped here until then, its
+            // the target's frames. So `target`, the continuation object
+            // each step reads its words in (#945), stays rooted in its
+            // window, with `value`, and no word is left outside a frame's
+            // window. The frame was popped here until then, its
             // window kept on the register file as the two's only root, a
             // word outside every window that an interleaved stack cannot
             // keep (`PRD/GC_PRD.md` §11.1, invariant 1).
             //
             // `window` asserts no safe point from here to the step's end,
-            // inside `step_wind_jump`, which closes it (#624): the step reads
-            // the weak store, holds its clone, and on arrival holds `value`
-            // in a Rust local from the restore to the delivery.
-
-            // A before-thunk's record is pushed only now, after it returned:
-            // while the thunk runs, its extent is not entered, so a jump out
-            // of the thunk does not run the matching after-thunk (Track L §6,
-            // the row where a declining `guard` re-enters and `after` still
-            // appears once).
-            if let Some(index) = entering.as_fixnum() {
-                let cc = state
-                    .get_vm_continuation(target)
-                    .ok_or_else(|| VmError::TypeError {
-                        message: "continuation jump: not a full continuation".into(),
-                    })?;
-                let record =
-                    cc.dynamic_winds
-                        .get(index as usize)
-                        .ok_or_else(|| VmError::Runtime {
-                            // Unreachable: `index` was in range when the step
-                            // was pushed, and a continuation's wind stack is
-                            // immutable. Stated as an error rather than an
-                            // `if let` with no `else`, because doing nothing
-                            // here would leave `step_wind_jump` to pick the
-                            // same record again — a silent infinite loop with
-                            // side effects instead of a diagnosis.
-                            message: "continuation jump: entered wind record is gone".into(),
-                        })?;
-                state.execution.push_wind(record.clone());
-            }
-
-            // An abort's travel is a transfer at every step. This loop cleared
-            // `pending_transfer` when it resumed into the thunk that has just
-            // returned, and the landing the step may now arrive at can sit at
-            // exactly the depth a callback's return leaves: parked as a plain
-            // escape, `force` read it as its thunk returning (#342). Read
-            // before the step, which can replace the machine.
-            let abort_landing = state
-                .get_vm_continuation(target)
-                .is_some_and(|cc| cc.abort_landing);
-            step_wind_jump(state, target, value, WindStub::Reuse, window)?;
-            // The step left no window behind it (#714).
-            state.execution.debug_assert_windows_tile();
-            // Whether that pushed the next thunk's frames or arrived and
-            // replaced the stack, the loop that owns what is now on the stack
-            // decides — the same signal every continuation invoke sends.
-            return Err(if abort_landing {
-                park_transfer(state, value)
-            } else {
-                park_escape(state, value)
-            });
+            // inside `step_wind_jump_with`, which closes it (#624): the step
+            // holds the target's head, its extents by value, and on arrival
+            // holds `value` in a Rust local from the restore to the delivery.
+            // The rest of the arm — the entered record's push and the abort
+            // landing — is `resume_wind_jump`'s, out of line (#945).
+            return Err(resume_wind_jump(state, target, value, entering, window));
         }
 
         // ── Continuations ───────────────────────────────────────────────
@@ -3110,11 +3364,11 @@ fn dispatch_one_instruction(
             // it delivers into: invoking it makes *this* call return again,
             // with the delivered value in place of the continuation.
             //
-            // From capture to the write of the handle, no safe point: the
-            // weak-table rule (`gc_roots.rs`), asserted (#624).
+            // From capture to the write of the object, no safe point: the
+            // extents' vectors, and then the object, are in Rust alone until
+            // then (#945), asserted (#624).
             let _window = AssertNoGc::new(state.heap());
-            let cont = capture_delimited(state, prompt_idx, dst);
-            let cont_tv = state.alloc_vm_delimited_continuation(cont);
+            let cont_tv = capture_delimited(state, prompt_idx, dst);
             state.execution.set_top(base, dst, cont_tv);
         }
 
@@ -3133,15 +3387,7 @@ fn dispatch_one_instruction(
                 // and having no `dst` operand to name a destination, it can
                 // only be the tail form. It shares that path, so no second
                 // copy of the append can drift.
-                let dc = state
-                    .get_vm_delimited_continuation(cont_tv)
-                    .ok_or_else(|| VmError::TypeError {
-                        message: "InvokeContinuation: not a delimited continuation".into(),
-                    })?;
-                // The pop in `tail_invoke_delimited` frees the registers that
-                // hold `cont_tv` and `deliver_val`.
-                let window = AssertNoGc::new(state.heap());
-                return tail_invoke_delimited(state, cont_tv, dc, deliver_val, exit_depth, window);
+                return invoke_continuation_composable(state, cont_tv, deliver_val, exit_depth);
             } else {
                 // Non-composable (call/cc): travel the winds and replace the
                 // stack. No pass emits this instruction — the live invoke
@@ -3646,6 +3892,148 @@ fn dispatch_one_instruction(
     Ok(None)
 }
 
+// The arms of `dispatch_one_instruction` that read a continuation's head
+// hold it, a struct of several words (#945), where 4e.4 held an `Rc` of
+// its snapshot. Inlined, the heads took a frame slot of the dispatch
+// function whose address LLVM kept in a register from its entry: one
+// instruction more at every instruction dispatched, fib, call-self and
+// loadconst +0.8 to 0.9% (#945). Each such arm is a call out of line.
+
+/// `ResumeComposableInvoke`'s step, once its stub frame is popped: push
+/// the record whose `before` thunk returned, and run the next step or
+/// append the captured frames. `window` is the arm's.
+#[inline(never)]
+fn resume_composable_invoke(
+    state: &mut VmState,
+    cont: TaggedValue,
+    value: TaggedValue,
+    dst: u16,
+    index: usize,
+    window: AssertNoGc,
+) -> Result<(), VmError> {
+    let dc = state
+        .delimited_continuation(cont)
+        .ok_or_else(|| VmError::TypeError {
+            message: "ResumeComposableInvoke: not a delimited continuation".into(),
+        })?;
+
+    // The record is pushed only now, after its thunk returned: while
+    // the thunk runs its extent is not entered, so a jump out of it
+    // does not run the matching after-thunk.
+    let (record, next) = {
+        let heap = state.heap.borrow();
+        (
+            dc.dynamic_winds.get(&heap, index),
+            dc.dynamic_winds.get(&heap, index + 1),
+        )
+    };
+    let record = record.ok_or_else(|| VmError::Runtime {
+        message: "composable invoke: entered wind record is gone".into(),
+    })?;
+    state.execution.push_wind(record);
+
+    match next {
+        Some(next) => push_invoke_step(state, cont, value, dst, index + 1, next.before, window),
+        None => finish_delimited_invoke(state, cont, &dc, value, dst),
+    }
+}
+
+/// `ResumeWindJump`'s step, with the operands its stub frame holds: push
+/// the record a `before` thunk entered, if `entering` names one, and take
+/// the jump's next step. Answers what the arm parks, a transfer or an
+/// escape, or the error the step raised. `window` is the arm's.
+#[inline(never)]
+fn resume_wind_jump(
+    state: &mut VmState,
+    target: TaggedValue,
+    value: TaggedValue,
+    entering: TaggedValue,
+    window: AssertNoGc,
+) -> VmError {
+    match resume_wind_jump_step(state, target, value, entering, window) {
+        Ok(parked) | Err(parked) => parked,
+    }
+}
+
+#[inline(always)]
+fn resume_wind_jump_step(
+    state: &mut VmState,
+    target: TaggedValue,
+    value: TaggedValue,
+    entering: TaggedValue,
+    window: AssertNoGc,
+) -> Result<VmError, VmError> {
+    // A before-thunk's record is pushed only now, after it returned:
+    // while the thunk runs, its extent is not entered, so a jump out
+    // of the thunk does not run the matching after-thunk (Track L §6,
+    // the row where a declining `guard` re-enters and `after` still
+    // appears once). The head is read once, for this and for
+    // `abort_landing` below: pushing the record leaves the target's
+    // words as they were.
+    let head = state.full_continuation(target);
+    if let Some(index) = entering.as_fixnum() {
+        let cc = head.as_ref().ok_or_else(|| VmError::TypeError {
+            message: "continuation jump: not a full continuation".into(),
+        })?;
+        let record =
+            (cc.dynamic_winds.get(&state.heap.borrow(), index as usize)).ok_or_else(|| {
+                VmError::Runtime {
+                    // Unreachable: `index` was in range when the step
+                    // was pushed, and a continuation's wind stack is
+                    // immutable. Stated as an error rather than an
+                    // `if let` with no `else`, because doing nothing
+                    // here would leave `step_wind_jump` to pick the
+                    // same record again — a silent infinite loop with
+                    // side effects instead of a diagnosis.
+                    message: "continuation jump: entered wind record is gone".into(),
+                }
+            })?;
+        state.execution.push_wind(record);
+    }
+
+    // An abort's travel is a transfer at every step. This loop cleared
+    // `pending_transfer` when it resumed into the thunk that has just
+    // returned, and the landing the step may now arrive at can sit at
+    // exactly the depth a callback's return leaves: parked as a plain
+    // escape, `force` read it as its thunk returning (#342). Read
+    // before the step, which can replace the machine.
+    let cc = head.ok_or_else(|| VmError::TypeError {
+        message: "continuation jump: not a full continuation".into(),
+    })?;
+    let abort_landing = cc.abort_landing;
+    step_wind_jump_with(state, target, cc, value, WindStub::Reuse, window)?;
+    // The step left no window behind it (#714).
+    state.execution.debug_assert_windows_tile();
+    // Whether that pushed the next thunk's frames or arrived and
+    // replaced the stack, the loop that owns what is now on the stack
+    // decides — the same signal every continuation invoke sends.
+    Ok(if abort_landing {
+        park_transfer(state, value)
+    } else {
+        park_escape(state, value)
+    })
+}
+
+/// `InvokeContinuation`'s composable form: read `cont_tv`'s head and
+/// append its frames in the arm's tail position.
+#[inline(never)]
+fn invoke_continuation_composable(
+    state: &mut VmState,
+    cont_tv: TaggedValue,
+    deliver_val: TaggedValue,
+    exit_depth: Depth,
+) -> Result<Option<TaggedValue>, VmError> {
+    let dc = state
+        .delimited_continuation(cont_tv)
+        .ok_or_else(|| VmError::TypeError {
+            message: "InvokeContinuation: not a delimited continuation".into(),
+        })?;
+    // The pop in `tail_invoke_delimited` frees the registers that
+    // hold `cont_tv` and `deliver_val`.
+    let window = AssertNoGc::new(state.heap());
+    tail_invoke_delimited(state, cont_tv, dc, deliver_val, exit_depth, window)
+}
+
 /// A rebind that overwrites a primitive binding with a *different* value
 /// must deoptimize every `CallPrimitive` site compiled against it, or
 /// already-compiled callers would keep calling the old primitive.
@@ -3786,18 +4174,21 @@ fn mark_if_import_rebound(
 #[cfg(feature = "test-support")]
 pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> TaggedValue {
     use crate::test_support::Reuse;
+    use crate::types::code_object::Arity;
     let stale = TaggedValue::fixnum(99);
     let code = |name: &str, num_regs, arity, instructions, constants| CodeObject {
-        id: CodeObjectId::label(),
-        name: Some(Rc::from(name)),
+        body: CodeBody {
+            id: CodeObjectId::label(),
+            name: Some(std::sync::Arc::from(name)),
+            escaped: Default::default(),
+            instructions,
+            num_regs,
+            arity,
+            source_map: Vec::new(),
+            register_roots: None,
+        },
         links: patina_core::LinkTable::empty(),
-        live_closures: Cell::new(0),
-        instructions,
         constants,
-        num_regs,
-        arity,
-        source_map: Vec::new(),
-        register_roots: None,
     };
     let mut state = VmState::on_a_fresh_heap();
     match after {
@@ -3810,8 +4201,7 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
                 vec![Instruction::Return { val: 2 }],
                 Vec::new(),
             ));
-            let closure = state.heap.borrow_mut().alloc_vm_closure(b.0, Vec::new());
-            state.note_closure_made(b);
+            let closure = state.heap.borrow_mut().alloc_vm_closure(b, Vec::new());
             let a = state.load(code(
                 "unwritten-control-a",
                 3,
@@ -3826,7 +4216,7 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
                 ],
                 vec![closure],
             ));
-            let a = state.code_object(a).expect("the control's code is loaded");
+            let a = state.code_ref(a).expect("the control's code is loaded");
             state
                 .execution
                 .push_frame(a, CallFrame::NO_CLOSURE, 0)
@@ -3855,9 +4245,8 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
                 ],
                 Vec::new(),
             ));
-            let closure = state.heap.borrow_mut().alloc_vm_closure(c.0, Vec::new());
-            state.note_closure_made(c);
-            let c = state.code_object(c).expect("the control's code is loaded");
+            let closure = state.heap.borrow_mut().alloc_vm_closure(c, Vec::new());
+            let c = state.code_ref(c).expect("the control's code is loaded");
             let base = state.execution.push_frame(c, closure, 0).unwrap();
             state.execution.init_arg(base, 0, closure);
             state.execution.init_arg(base, 1, TaggedValue::TRUE);
@@ -3880,12 +4269,8 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
                 vec![Instruction::Return { val: 1 }],
                 Vec::new(),
             ));
-            let first = state
-                .code_object(first)
-                .expect("the control's code is loaded");
-            let next = state
-                .code_object(next)
-                .expect("the control's code is loaded");
+            let first = state.code_ref(first).expect("the control's code is loaded");
+            let next = state.code_ref(next).expect("the control's code is loaded");
             let base = state
                 .execution
                 .push_frame(first, CallFrame::NO_CLOSURE, 0)
@@ -3901,6 +4286,45 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::code_object::Arity;
+
+    /// Load `code` alone in the globals and answer its code (#942).
+    /// Nothing roots the descriptor once this returns: push it.
+    pub(super) fn load_ref(state: &mut VmState, code: CodeObject) -> CodeRef {
+        let (desc, _window) = load_in_globals(state, code, Vec::new()).into_parts();
+        state.code_ref(desc).unwrap()
+    }
+
+    /// A member of a unit that no `MakeClosure` reaches from its top is
+    /// still placed after the code it makes closures of (#942 review), so
+    /// that its constants hold that code's descriptor: here `a`, reached
+    /// by nothing, makes a closure of `b`. Over several sets of labels, so
+    /// that the map's order puts `a` first in some of them.
+    #[test]
+    fn a_member_the_top_does_not_reach_comes_after_the_code_it_makes_closures_of() {
+        for _ in 0..16 {
+            let top = code();
+            let b = code();
+            let mut a = code();
+            a.instructions.insert(
+                0,
+                Instruction::MakeClosure {
+                    dst: 0,
+                    code: ClosureCode::label(b.id),
+                    free_vars: Vec::new(),
+                },
+            );
+            let (top_label, a_label, b_label) = (top.id, a.id, b.id);
+            let pending: FxHashMap<CodeObjectId, CodeObject> = [top, a, b]
+                .into_iter()
+                .map(|code| (code.id, code))
+                .collect();
+            let order = post_order(&pending, top_label);
+            assert_eq!(order.len(), 3, "each member once: {order:?}");
+            let at = |label| order.iter().position(|&l| l == label).unwrap();
+            assert!(at(b_label) < at(a_label), "b before a: {order:?}");
+        }
+    }
 
     /// Load `top` and `nested` as a unit linked in the machine's globals, as
     /// the backend's top level loads a program's form, with an empty literal
@@ -3921,10 +4345,10 @@ mod tests {
         let mut state = VmState::on_a_fresh_heap();
         let mut code = code();
         code.num_regs = 4;
-        let id = load_in_globals(&mut state, code, Vec::new()).id();
+        let code = load_ref(&mut state, code);
         let base = state
             .execution
-            .push_frame(state.code_object(id).unwrap(), CallFrame::NO_CLOSURE, 0)
+            .push_frame(code, CallFrame::NO_CLOSURE, 0)
             .unwrap();
         // A header of five words, then the window (#908).
         assert_eq!(base, 5);
@@ -3949,16 +4373,18 @@ mod tests {
             Instruction::Return { val: 0 },
         ];
         CodeObject {
-            id: CodeObjectId::label(),
-            name: None,
+            body: CodeBody {
+                id: CodeObjectId::label(),
+                name: None,
+                instructions,
+                num_regs: 1,
+                arity: Arity::Fixed(0),
+                source_map: Vec::new(),
+                register_roots: None,
+                escaped: Default::default(),
+            },
             links: LinkTable::empty(),
-            instructions,
             constants: Vec::new(),
-            num_regs: 1,
-            arity: Arity::Fixed(0),
-            source_map: Vec::new(),
-            register_roots: None,
-            live_closures: Cell::new(0),
         }
     }
 
@@ -3975,9 +4401,10 @@ mod tests {
             .load_unit(code(), Vec::new(), &namespace, literals)
             .id();
         let loaded = state.code_object(id).expect("loaded");
-        assert!(loaded.links.names().is_empty(), "no global operand");
+        let links = state.code_links(loaded.id);
+        assert!(links.names().is_empty(), "no global operand");
         assert!(
-            (loaded.links.namespace()).is_some_and(|linked| Rc::ptr_eq(linked, &namespace)),
+            (links.namespace()).is_some_and(|linked| Rc::ptr_eq(linked, &namespace)),
             "linked in the namespace it was loaded in"
         );
     }
@@ -4010,11 +4437,7 @@ mod tests {
 
         let (top, nested) = compiled_in_globals(&state);
         let unit = load_in_globals(&mut state, top, nested);
-        let linked_in = Rc::clone(
-            (state.code_object(unit.id()).expect("loaded").links)
-                .namespace()
-                .expect("linked"),
-        );
+        let linked_in = Rc::clone(state.code_links(unit.id()).namespace().expect("linked"));
         drop(unit.into_parts());
         assert!(Rc::ptr_eq(&linked_in, state.global_env()));
 
@@ -4256,14 +4679,14 @@ mod tests {
     fn a_slot_whose_generations_have_run_out_is_not_given_out_again() {
         let mut state = VmState::on_a_fresh_heap();
         let first = load_in_globals(&mut state, code(), Vec::new()).id();
-        state.release_unit_if_unused(first);
+        state.release_unit_if_unescaped(first);
         assert_eq!(state.free_code_ids, vec![CodeObjectId::new(0, 1)]);
 
         // As if slot 0 had been given out every generation but its last.
         state.free_code_ids = vec![CodeObjectId::new(0, u32::MAX - 1)];
         let last = load_in_globals(&mut state, code(), Vec::new()).id();
         assert_eq!(last, CodeObjectId::new(0, u32::MAX - 1));
-        state.release_unit_if_unused(last);
+        state.release_unit_if_unescaped(last);
         assert!(
             state.free_code_ids.is_empty(),
             "slot 0 went back on the free list with {:?}",
@@ -4277,13 +4700,14 @@ mod tests {
 
     /// The heap's count of code units, `(gc-stats)`'s `code-units` (#836),
     /// is the size of the table of units after each change to it: a load, a
-    /// release as a form returns, and a collection's release, which writes
-    /// it once the units are gone. `gc_vm.rs`' tests of the key compare its
+    /// release as a form returns, and the code-release hook after a
+    /// collection, which writes it once the units are gone (#943). `gc_vm.rs`' tests of the key compare its
     /// readings with each other, which a count off by a constant passes;
     /// this holds its value. A unit with a lambda's code nested in it counts
     /// once.
     #[test]
     fn the_heaps_count_of_code_units_is_the_tables_size() {
+        use patina_core::heap::gc::collect_for_tests;
         let mut state = VmState::on_a_fresh_heap();
         let counts = |state: &VmState| (state.heap.borrow().code_units(), state.code_units.len());
         assert_eq!(counts(&state), (0, 0), "fresh");
@@ -4294,16 +4718,17 @@ mod tests {
         assert_eq!(counts(&state), (1, 1), "a unit with nested code loaded");
         let _ = load_in_globals(&mut state, code(), Vec::new());
         assert_eq!(counts(&state), (2, 2), "a second unit loaded");
-        state.release_unit_if_unused(nested);
+        state.release_unit_if_unescaped(nested);
         assert_eq!(
             counts(&state),
             (1, 1),
             "the first let go as its form returned"
         );
         // Nothing holds the second unit's code, as after a form whose
-        // closure a collection has freed: the collection's release lets it
-        // go.
-        state.release_dead_code();
+        // closure a collection has freed: the hook lets it go after the
+        // collection that finds its descriptor dead.
+        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        state.absorb_dead_code();
         assert_eq!(
             counts(&state),
             (0, 0),
@@ -4320,7 +4745,7 @@ mod tests {
     fn an_id_whose_code_has_gone_finds_nothing() {
         let mut state = VmState::on_a_fresh_heap();
         let gone = load_in_globals(&mut state, code(), Vec::new()).id();
-        state.release_unit_if_unused(gone);
+        state.release_unit_if_unescaped(gone);
         assert!(
             state.code_object(gone).is_err(),
             "{gone:?} found, though its code was let go"
@@ -4335,6 +4760,152 @@ mod tests {
             state.code_object(current).map(|code| code.id).ok(),
             Some(current)
         );
+    }
+
+    /// The eager release first, the sweep after (#942, #943,
+    /// `release_unit`): a finished form's unit that never escaped is let go
+    /// with no collection, its body and link table taken out of its
+    /// descriptor and dropped then, and the descriptor, poisoned, owns
+    /// nothing. The sweep that frees the descriptor later finds nothing of
+    /// its in the heap's code store, and the code-release hook takes
+    /// nothing either: a check build's sweep refuses a freed descriptor
+    /// that owns an entry.
+    #[test]
+    fn a_release_before_the_sweep_lets_each_body_go_once() {
+        use patina_core::heap::gc::collect_for_tests;
+        let mut state = VmState::on_a_fresh_heap();
+        let unit = load_in_globals(&mut state, code(), Vec::new());
+        let id = unit.id();
+        let (desc, window) = unit.into_parts();
+        drop(window);
+        // The table the descriptor holds, and nothing else (#946).
+        let table = Rc::downgrade(&state.code_links(id));
+        assert_eq!(state.heap.borrow().vm_code_store_counts(), (1, 0));
+
+        state.release_unit_if_unescaped(id);
+        assert!(
+            table.upgrade().is_none(),
+            "the release let the body and the table go"
+        );
+        assert!(state.code_object(id).is_err());
+        assert_eq!(state.heap.borrow().vm_code_store_counts(), (0, 0));
+        assert!(
+            state.code_ref(desc).is_err(),
+            "the descriptor owns no body, and no read takes it for one"
+        );
+        assert!(state.heap.borrow().is_released_vm_code(desc));
+
+        // The collection that frees the descriptor.
+        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        assert_eq!(
+            state.heap.borrow().vm_code_store_counts(),
+            (0, 0),
+            "the sweep found no entry of the freed descriptor's to take"
+        );
+        assert!(state.heap.borrow().take_dead_vm_code().is_empty());
+        assert_eq!(state.loaded_code_objects(), 0);
+        let next = load_in_globals(&mut state, code(), Vec::new()).id();
+        assert_eq!(next.index(), id.index(), "the slot is given out once");
+    }
+
+    /// The machine's side of the poison check (#943): a finished form's
+    /// unit released as never escaped, whose descriptor a root still holds
+    /// — here the running code's slot, as a holder the escaped bit missed
+    /// would leave it — is refused by a check build's collection, and
+    /// passed over by a plain release build's.
+    #[test]
+    fn a_check_build_refuses_a_released_unit_a_root_still_names() {
+        use patina_core::heap::gc::collect_for_tests;
+        let mut state = VmState::on_a_fresh_heap();
+        let unit = load_in_globals(&mut state, code(), Vec::new());
+        let id = unit.id();
+        let (desc, window) = unit.into_parts();
+        drop(window);
+        state.execution.set_running(desc);
+        state.release_unit_if_unescaped(id);
+        let collected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        }));
+        let message = collected.err().map(|panic| {
+            (panic.downcast_ref::<String>().cloned())
+                .or_else(|| panic.downcast_ref::<&str>().map(|m| m.to_string()))
+                .unwrap_or_default()
+        });
+        assert_eq!(
+            message.is_some(),
+            GC_CHECK,
+            "refused in a check build, and only there: {message:?}"
+        );
+        if let Some(message) = message {
+            assert!(
+                message.contains("which the VM released at its form's end"),
+                "{message}"
+            );
+        }
+    }
+
+    /// The sweep first, then the rest of the unit (#942, #943): a unit's
+    /// top code, which makes a closure of its nested code, is found dead
+    /// while a closure of the nested code lives. The unit escaped when the
+    /// closure was made, so its form's end released nothing; the code-
+    /// release hook empties the top code's slot after the collection that
+    /// freed its descriptor, and keeps the unit, one member loaded. When the
+    /// closure dies too, the next collection's hook lets the nested code and
+    /// the unit go, and each body goes once.
+    #[test]
+    fn a_sweep_lets_each_member_of_an_escaped_unit_go_once() {
+        use patina_core::heap::gc::collect_for_tests;
+        let mut state = VmState::on_a_fresh_heap();
+        let mut top = code();
+        let mut nested = code();
+        nested.links = Rc::clone(&top.links);
+        top.instructions.insert(
+            0,
+            Instruction::MakeClosure {
+                dst: 0,
+                code: ClosureCode::label(nested.id),
+                free_vars: Vec::new(),
+            },
+        );
+        let unit = load_in_globals(&mut state, top, vec![nested]);
+        let top = unit.id();
+        drop(unit);
+        let nested = state.code_units[&top].members[1];
+        let nested_desc = state.code_desc(nested).unwrap();
+        let table = Rc::downgrade(&state.code_links(top));
+        let closure = (state.heap.borrow_mut()).alloc_vm_closure(nested_desc, Vec::new());
+        // What `MakeClosure` does beside the allocation.
+        state.code_object(nested).unwrap().escaped.set();
+        state.scratch_args.push(closure);
+        state.release_unit_if_unescaped(top);
+        assert!(state.code_object(top).is_ok(), "an escaped unit is kept");
+
+        // Nothing roots the top code's descriptor.
+        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        assert_eq!(
+            state.heap.borrow().vm_code_store_counts(),
+            (1, 1),
+            "the nested code's entry, and the top code's body pending"
+        );
+        state.absorb_dead_code();
+        assert_eq!(state.heap.borrow().vm_code_store_counts(), (1, 0));
+        assert!(state.code_object(top).is_err(), "the top code let go");
+        assert!(state.code_object(nested).is_ok(), "the nested code kept");
+        assert_eq!(state.code_units[&top].loaded, 1);
+        assert!(table.upgrade().is_some(), "the nested code holds the table");
+
+        // The closure dies, and with it the nested code's descriptor.
+        state.scratch_args.clear();
+        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        state.absorb_dead_code();
+        assert!(state.code_object(nested).is_err());
+        assert!(!state.code_units.contains_key(&top), "the unit let go");
+        assert!(
+            table.upgrade().is_none(),
+            "the hook let both bodies and the table go"
+        );
+        assert_eq!(state.heap.borrow().vm_code_store_counts(), (0, 0));
+        assert_eq!(state.loaded_code_objects(), 0);
     }
 
     /// Whether an `AssertNoGc` window is open on `state`'s heap, as a poll
@@ -4388,27 +4959,24 @@ mod tests {
         assert!(!a_window_is_open(&state), "closed when dropped");
     }
 
-    /// The closure `eval_closure` makes holds the unit's window until its
-    /// caller lets go of it (#836; `docs/GC_DESIGN.md` §7, the window S2):
-    /// nothing roots the closure until it is written into the stub frame's
-    /// `CALLEE` register, after which `set_suspension` drops the window.
-    /// That it stays open up to that write is for `gc_protocol.rs`'
-    /// `a_poll_before_an_evals_closure_is_written_panics_vm` to show. A
-    /// plain release build has no window to see.
+    /// The descriptor `eval_closure` answers holds the unit's window until
+    /// its caller lets go of it (#836; `docs/GC_DESIGN.md` §7, the window
+    /// S2): nothing roots the descriptor until it is written into the stub
+    /// frame's `CALLEE` register, after which `set_suspension` drops the
+    /// window. That it stays open up to that write is for `gc_protocol.rs`'
+    /// `a_poll_before_an_evals_closure_is_written_panics_vm` to show. No
+    /// closure is made (decision D4 on #782, #943). A plain release build
+    /// has no window to see.
     #[test]
     fn an_eval_callee_holds_its_window_until_it_is_dropped() {
         let mut state = VmState::on_a_fresh_heap();
         let env = Rc::clone(state.global_env());
         let callee = eval_closure(&mut state, TaggedValue::fixnum(42), &env).expect("compiles");
         assert_eq!(a_window_is_open(&state), GC_CHECK, "open while held");
-        let EvalCallee { closure, window } = callee;
+        let EvalCallee { callee, window } = callee;
         assert!(
-            state
-                .heap
-                .borrow()
-                .get_vm_closure_code_id(closure)
-                .is_some(),
-            "a closure of the unit"
+            state.heap.borrow().vm_code_parts(callee).is_some(),
+            "the unit's top code descriptor"
         );
         assert_eq!(a_window_is_open(&state), GC_CHECK, "open in its parts");
         drop(window);
@@ -4481,12 +5049,11 @@ mod tests {
         state.set_stack_cap(2 << 20);
         let mut wide = code();
         wide.num_regs = 60_000;
-        let id = load_in_globals(&mut state, wide, Vec::new()).id();
-        let wide = state.code_object(id).unwrap();
+        let wide = load_ref(&mut state, wide);
         for _ in 0..frames {
             state
                 .execution
-                .push_frame(Rc::clone(&wide), CallFrame::NO_CLOSURE, 0)
+                .push_frame(wide, CallFrame::NO_CLOSURE, 0)
                 .unwrap();
         }
         state
@@ -4608,12 +5175,11 @@ mod tests {
         state.set_stack_cap(8 << 20);
         let mut wide = code();
         wide.num_regs = 60_000;
-        let id = load_in_globals(&mut state, wide, Vec::new()).id();
-        let wide = state.code_object(id).unwrap();
+        let wide = load_ref(&mut state, wide);
         for _ in 0..6 {
             state
                 .execution
-                .push_frame(Rc::clone(&wide), CallFrame::NO_CLOSURE, 0)
+                .push_frame(wide, CallFrame::NO_CLOSURE, 0)
                 .unwrap();
         }
         let deep = state.execution.stack_committed();
@@ -4638,8 +5204,7 @@ mod tests {
         let push = |state: &mut VmState, num_regs: u16| {
             let mut frame = code();
             frame.num_regs = num_regs;
-            let id = load_in_globals(state, frame, Vec::new()).id();
-            let frame = state.code_object(id).unwrap();
+            let frame = load_ref(state, frame);
             state
                 .execution
                 .push_frame(frame, CallFrame::NO_CLOSURE, 0)
@@ -4709,7 +5274,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod weak_continuation_tests;
+mod continuation_object_tests;
 
 #[cfg(test)]
 mod trace_sentinel_tests;
