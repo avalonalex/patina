@@ -577,7 +577,8 @@ fn the_driver_is_lent_only_by_the_load_instruction() {
                 let names_it = code.match_indices(lend).any(|(at, _)| {
                     let before = code[..at].chars().next_back();
                     let after = code[at + lend.len()..].chars().next();
-                    let ident = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                    let ident =
+                        |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
                     !ident(before) && !ident(after)
                 });
                 if names_it && !code.contains("fn lend_for_load") {
