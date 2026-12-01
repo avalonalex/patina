@@ -1371,8 +1371,8 @@ fn an_outermost_loop_puts_back_no_running_code() {
     let unit = super::tests::load_in_globals(&mut state, super::tests::code(), Vec::new());
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test's driver entry, outermost; the test holds no heap value across it but \
-                  the word it reads back, which it compares and never reads through"
+        reason = "[test] the test's driver entry, outermost; the test holds no heap value across \
+                  it but the word it reads back, which it compares and never reads through"
     )]
     let result = execute(&mut state, unit);
     assert!(result.is_ok());
