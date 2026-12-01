@@ -301,13 +301,19 @@ EOF
     # and on the VM a stress run that collects in the load.
     run="$OUT/$name-lent-load"
     write_lent_load "$run"
+    # The runs are made from the program's directory, so the binary by an
+    # absolute path.
+    case "$BIN" in
+        /*) lent_bin=$BIN ;;
+        *) lent_bin=$PWD/$BIN ;;
+    esac
     lent_ok=1
     for lane in off default stress; do
         rc=0
         case $lane in
-            off) (cd "$run" && PATINA_GC=0 "$BIN" $backend_flag -A . lent-load.scm) > "$run/$lane.txt" 2>&1 || rc=$? ;;
-            default) (cd "$run" && "$BIN" $backend_flag -A . lent-load.scm) > "$run/$lane.txt" 2>&1 || rc=$? ;;
-            stress) (cd "$run" && PATINA_GC_STRESS="$STRESS" "$BIN" $backend_flag -A . lent-load.scm) \
+            off) (cd "$run" && PATINA_GC=0 "$lent_bin" $backend_flag -A . lent-load.scm) > "$run/$lane.txt" 2>&1 || rc=$? ;;
+            default) (cd "$run" && "$lent_bin" $backend_flag -A . lent-load.scm) > "$run/$lane.txt" 2>&1 || rc=$? ;;
+            stress) (cd "$run" && PATINA_GC_STRESS="$STRESS" "$lent_bin" $backend_flag -A . lent-load.scm) \
                         > "$run/$lane.txt" 2>&1 || rc=$? ;;
         esac
         if [ "$rc" -ne 0 ] || [ "$(head -1 "$run/$lane.txt")" != "$LENT_EXPECTED" ]; then
