@@ -25,7 +25,7 @@ impl SimpleInterpreter {
     /// Evaluate one expression; reject an unreadable suffix (#329).
     #[expect(
         clippy::disallowed_methods,
-        reason = "the deprecated adapter over `Interpreter::eval_str`: holds nothing"
+        reason = "[wrapper] the deprecated adapter over `Interpreter::eval_str`: holds nothing"
     )]
     pub fn eval_str(&self, code: &str) -> Result<TaggedValue, PipelineError> {
         self.interpreter.eval_str(code).map_err(Into::into)
@@ -34,7 +34,7 @@ impl SimpleInterpreter {
     /// Evaluate every form; return unspecified for an empty program.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the deprecated adapter over `Interpreter::eval_program`: holds nothing"
+        reason = "[wrapper] the deprecated adapter over `Interpreter::eval_program`: holds nothing"
     )]
     pub fn eval_program(&self, code: &str) -> Result<TaggedValue, PipelineError> {
         self.interpreter.eval_program(code).map_err(Into::into)
@@ -62,7 +62,7 @@ impl Default for SimpleInterpreter {
 #[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
-    reason = "unit tests evaluate through the adapter from outside any loop, as an embedder \
+    reason = "[test] unit tests evaluate through the adapter from outside any loop, as an embedder \
               does, and none reads a value from one evaluation after another (#605's shape)"
 )]
 mod tests {

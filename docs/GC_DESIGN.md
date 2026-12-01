@@ -2545,6 +2545,11 @@ K16 (`PRD/GC_PRD.md` §11.3, §19; Q3 on #782, the owner's ruling of
 what defers it, and re-argued the ones that rested on "a nested loop never
 collects" so that each names the mechanism that still defers it once that
 loop collects: a loop entered with no driver, a context, a holder's guard.
+Each reason now opens with tags from a closed list naming what keeps the
+site sound (`may-collect`, `wrapper`, `holds-nothing`, `rooted`, `machine`,
+`guarded`, `cx`, `no-driver`, `test`), and `reentry_lint_control.rs` pins
+how many sites carry each and refuses `may-collect` beside a deferral, so a
+site added or re-argued moves a count on purpose.
 
 `std::thread_local` is under `disallowed-macros` (C9, `PRD/GC_PRD.md` §18.6).
 Clippy takes that lint only at a crate root: an `expect` on the invocation is

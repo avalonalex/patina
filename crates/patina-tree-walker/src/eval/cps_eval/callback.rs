@@ -37,17 +37,17 @@ impl<'a> CallbackContext<'_, 'a, '_> {
         if let patina_core::CoreExprKind::Import { .. } = &expr.kind {
             #[expect(
                 clippy::disallowed_methods,
-                reason = "holds nothing of its own: `expr` is the caller's, and `eval_import` gives \
-                          the reason for what it holds across each load"
+                reason = "[holds-nothing] holds nothing of its own: `expr` is the caller's, and \
+                          `eval_import` gives the reason for what it holds across each load"
             )]
             return self.eval_import(expr, &literals, env);
         }
         let expr = super::lower_quasiquotes_for(expr, self.cps.evaluator, &literals)?;
         #[expect(
             clippy::disallowed_methods,
-            reason = "holds the lowered `expr`, not read after the call: the run roots the CPS tree \
-                      it is entered with, and copies of the caller's stacks move into its first \
-                      step"
+            reason = "[may-collect][holds-nothing] holds the lowered `expr`, not read after the \
+                      call: the run roots the CPS tree it is entered with, and copies of the \
+                      caller's stacks move into its first step"
         )]
         let value = super::eval_cps_with(
             &expr,
@@ -88,8 +88,8 @@ impl<'a> CallbackContext<'_, 'a, '_> {
         for import_set in &import_sets {
             #[expect(
                 clippy::disallowed_methods,
-                reason = "holds the parsed import sets, which hold no value, and `env`, the \
-                          caller's: the load may collect (#677)"
+                reason = "[may-collect][rooted] holds the parsed import sets, which hold no value, \
+                          and `env`, the caller's: the load may collect (#677)"
             )]
             self.cps
                 .evaluator
@@ -144,10 +144,11 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         let args = patina_core::Value::tagged_slice(args).to_vec();
         #[expect(
             clippy::disallowed_methods,
-            reason = "the call back `apply_in` is for: what the primitive holds across it are \
-                      values of its `Cx`, and the call runs on a `Callback` trampoline, which \
-                      takes no driver and opens a `NoGcScope` (`run_steps`), as `apply_proc`'s own \
-                      reason says; each of its callers gives what it holds across it, at its call"
+            reason = "[cx][no-driver] the call back `apply_in` is for: what the primitive holds \
+                      across it are values of its `Cx`, and the call runs on a `Callback` \
+                      trampoline, which takes no driver and opens a `NoGcScope` (`run_steps`), as \
+                      `apply_proc`'s own reason says; each of its callers gives what it holds \
+                      across it, at its call"
         )]
         let result = self.apply_proc(proc.tagged(), args)?;
         // SAFETY: the call ran on a nested trampoline, which cannot collect,
@@ -168,11 +169,12 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "holds nothing: `proc`, `args` and copies of the step's stacks move into the run. \
-                  The step that dispatched the primitive holds its own stacks in Rust \
-                  (docs/GC_DESIGN.md §5.1), safe because this run is a `Callback` trampoline, \
-                  which takes no driver and opens a `NoGcScope` (`run_steps`); the tree-walker \
-                  keeps every nested trampoline deferred (PRD/GC_PRD.md §11.3)"
+        reason = "[holds-nothing][no-driver] holds nothing: `proc`, `args` and copies of the \
+                  step's stacks move into the run. The step that dispatched the primitive holds \
+                  its own stacks in Rust (docs/GC_DESIGN.md §5.1), safe because this run is a \
+                  `Callback` trampoline, which takes no driver and opens a `NoGcScope` \
+                  (`run_steps`); the tree-walker keeps every nested trampoline deferred \
+                  (PRD/GC_PRD.md §11.3)"
     )]
     fn apply_proc(
         &self,
@@ -196,15 +198,15 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         let evaluator = self.cps.evaluator;
         #[expect(
             clippy::disallowed_methods,
-            reason = "holds nothing of its own: the datum moves into the expansion, whose imports \
-                      load beneath the context the expansion runs in"
+            reason = "[holds-nothing][cx] holds nothing of its own: the datum moves into the \
+                      expansion, whose imports load beneath the context the expansion runs in"
         )]
         let (core_expr, literals) = expand_for_eval(evaluator, expr, env, self)?;
 
         #[expect(
             clippy::disallowed_methods,
-            reason = "holds `core_expr`, the expanded datum, not read after the call: the run \
-                      roots the CPS tree it is entered with"
+            reason = "[holds-nothing] holds `core_expr`, the expanded datum, not read after the \
+                      call: the run roots the CPS tree it is entered with"
         )]
         let value = self.eval_core(&core_expr, literals, env);
         value
@@ -212,13 +214,13 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "holds nothing: the library comes back by value. A primitive that called back \
-                  holds its values across the load, beneath its `Cx`, in a step of a running \
-                  trampoline: one that holds the driver, so the load's `Form` trampolines take \
-                  none and each opens a `NoGcScope` (`run_steps`, #677), or one under a \
-                  `NoGcScope` of its own, which keeps the depth above 0 through the load. A \
-                  collection needs the driver and depth 0, and the tree-walker keeps every nested \
-                  trampoline deferred (PRD/GC_PRD.md §11.3)"
+        reason = "[holds-nothing][cx][no-driver] holds nothing: the library comes back by value. A \
+                  primitive that called back holds its values across the load, beneath its `Cx`, \
+                  in a step of a running trampoline: one that holds the driver, so the load's \
+                  `Form` trampolines take none and each opens a `NoGcScope` (`run_steps`, #677), \
+                  or one under a `NoGcScope` of its own, which keeps the depth above 0 through the \
+                  load. A collection needs the driver and depth 0, and the tree-walker keeps every \
+                  nested trampoline deferred (PRD/GC_PRD.md §11.3)"
     )]
     fn load_scheme_library(
         &self,
@@ -262,8 +264,8 @@ pub(super) fn expand_for_eval(
     let literals = patina_core::LiteralPool::new(&evaluator.heap.borrow());
     #[expect(
         clippy::disallowed_methods,
-        reason = "the import callback loads libraries during the expansion, which holds the datum \
-                  and the partial expansion: values of the context the expansion runs in \
+        reason = "[cx] the import callback loads libraries during the expansion, which holds the \
+                  datum and the partial expansion: values of the context the expansion runs in \
                   (`NoGcScope::cross`), beneath which nothing collects"
     )]
     let core_expr = patina_core::NoGcScope::cross(&evaluator.heap, [expr], |cx, [form]| {

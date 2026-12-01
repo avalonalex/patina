@@ -92,9 +92,9 @@ impl Declarations {
         } else {
             #[expect(
                 clippy::disallowed_methods,
-                reason = "a lookup-only view over `env`: it binds `UNSPECIFIED` and the form's \
-                          declaration cells, values of the form's context, beneath which nothing \
-                          collects; it lives for one form's expansion"
+                reason = "[cx] a lookup-only view over `env`: it binds `UNSPECIFIED` and the \
+                          form's declaration cells, values of the form's context, beneath which \
+                          nothing collects; it lives for one form's expansion"
             )]
             let view = Rc::new(Environment::child_frame(env.clone()));
             for declaration in declarations.into_iter().rev() {

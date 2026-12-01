@@ -27,6 +27,15 @@
 //! and no `HeapObjectData` payload holds an `Rc`, a `RefCell`, a `Cell` or an
 //! `Interior` beyond the ones `SHARED_PAYLOADS` lists. Each scan has a
 //! positive control.
+//!
+//! The re-entry reasons are scanned too (#948, 4e.8a). Every
+//! `#[expect(clippy::disallowed_methods, reason = …)]` outside this file
+//! opens its reason with one or more tags from a closed vocabulary
+//! ([`REENTRY_TAGS`]) naming what keeps the site sound, and the count of each
+//! tag is pinned: a site added, removed or re-argued moves a count, and the
+//! test names the tag, so the change is made on purpose. Stage 4e lets one
+//! nested loop collect, the one a stub frame's load instruction starts (Q3 on
+//! #782), and its sites will carry a tag of their own.
 
 use crate::{Backend, Environment, Evaluator, Interpreter, TaggedValue, VmBackend};
 use patina_primitives::ApplyContext;
@@ -336,6 +345,200 @@ fn the_payload_scan_finds_new_shared_state() {
         shared_payloads(text),
         ["Counter.hits", "Shared.1", "Split.0", "Carrying.relinks"]
     );
+}
+
+/// The tags a re-entry reason opens with (#948), each with the number of
+/// sites that carry it. A reason carries every tag its argument rests on, so
+/// the counts sum past the number of sites.
+///
+/// - `may-collect`: the call can reach a collection today (a driver entry, or
+///   a load outermost when its caller is), so what the frame holds is safe
+///   only by `holds-nothing`, `rooted`, `machine` or `wrapper`, never by a
+///   deferral; the scan refuses it beside `guarded`, `cx` or `no-driver`.
+/// - `wrapper`: a function whose one statement is the call; its callers give
+///   the reason.
+/// - `holds-nothing`: nothing the frame reads after the call, or its arguments
+///   move into the run, which roots them.
+/// - `rooted`: a root reaches what it holds: a library's registry entry, the
+///   machine's `globals`, a host's handle, the code store, a run's tree.
+/// - `machine`: the state is in the machine: a frame it pushed, a step the
+///   trampoline roots, `resume_stub`.
+/// - `guarded`: a holder's `GcDeferGuard::holding` defers collection
+///   (`ParsedLibrary`, the tree-walker's detached `ApplyContext`).
+/// - `cx`: beneath a context, a primitive's `Cx` or an expansion's
+///   `NoGcScope::cross`, where nothing collects.
+/// - `no-driver`: a nested entry, whose loop or trampoline gets no driver and
+///   opens a `NoGcScope` for its extent; after stage 4e only a stub frame's
+///   load instruction lends a nested loop a driver.
+/// - `test`: a test's call, on state the test owns.
+const REENTRY_TAGS: &[(&str, usize)] = &[
+    ("may-collect", 41),
+    ("wrapper", 14),
+    ("holds-nothing", 36),
+    ("rooted", 28),
+    ("machine", 6),
+    ("guarded", 15),
+    ("cx", 20),
+    ("no-driver", 10),
+    ("test", 17),
+];
+
+/// Every re-entry reason outside this file opens with its tags, each from
+/// [`REENTRY_TAGS`], and each tag is carried by the number of sites pinned
+/// there (#948).
+#[test]
+fn every_reentry_reason_opens_with_its_tags() {
+    let this_file = Path::new(file!()).file_name().expect("this file's name");
+    let mut counts: std::collections::BTreeMap<&str, usize> =
+        REENTRY_TAGS.iter().map(|&(tag, _)| (tag, 0)).collect();
+    let mut wrong = Vec::new();
+    let mut sites = 0;
+    for dir in crate_dirs() {
+        for file in rust_files(&dir.join("src")) {
+            if file.file_name() == Some(this_file) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).expect("read a source file");
+            for reason in reentry_reasons(&text) {
+                sites += 1;
+                match reason_tags(&reason) {
+                    Ok(tags) => {
+                        for tag in tags {
+                            *counts.get_mut(tag).expect("a known tag") += 1;
+                        }
+                    }
+                    Err(why) => wrong.push(format!("{}: {why}: {reason}", file.display())),
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a re-entry reason opens with its tags from `REENTRY_TAGS`, which say what keeps the \
+         site sound (#948): {wrong:#?}"
+    );
+    let pinned: std::collections::BTreeMap<&str, usize> = REENTRY_TAGS.iter().copied().collect();
+    assert_eq!(
+        counts, pinned,
+        "the tags the re-entry reasons carry (left) and the counts `REENTRY_TAGS` pins (right) \
+         differ: a site added, removed or re-argued updates its tag's count there (#948)"
+    );
+    // The scan itself is under test: it must find the sites that exist.
+    assert!(sites >= 120, "found {sites} sites");
+}
+
+/// Positive control: the reason scan reads a reason split over lines with a
+/// continuation, beside another lint, and passes a `disallowed_macros` one;
+/// the tag reader refuses an untagged reason, an unknown tag, and
+/// `may-collect` beside a deferral. The attributes are put together here, so
+/// that the workspace scan, which skips this file anyway, would not find them.
+#[test]
+fn the_reason_scan_reads_tags() {
+    let open = format!("#[{}(", "expect");
+    let text = format!(
+        "{open}\n    clippy::disallowed_methods,\n    reason = \"[cx][no-driver] holds (a) \\\n \
+         value\"\n)]\nlet x = f();\n\
+         {open}deprecated, clippy::disallowed_methods, reason = \"[wrapper] holds nothing\")]\n\
+         {open}clippy::disallowed_macros, reason = \"a static\")]\n"
+    );
+    assert_eq!(
+        reentry_reasons(&text),
+        ["[cx][no-driver] holds (a) value", "[wrapper] holds nothing"]
+    );
+    assert_eq!(
+        reason_tags("[cx][no-driver] holds (a) value"),
+        Ok(vec!["cx", "no-driver"])
+    );
+    assert!(reason_tags("holds nothing").is_err());
+    assert!(reason_tags("[sound] holds nothing").is_err());
+    assert!(reason_tags("[may-collect][guarded] holds a body").is_err());
+}
+
+/// The reason of each `#[expect(…)]` in `text` that names
+/// `clippy::disallowed_methods`, with its line continuations joined.
+fn reentry_reasons(text: &str) -> Vec<String> {
+    let open = "#[expect(";
+    let mut reasons = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(open) {
+        let start = from + at + open.len();
+        // The attribute's extent: its parentheses balanced outside strings.
+        let (mut depth, mut in_string, mut escaped, mut end) = (1, false, false, text.len());
+        for (i, c) in text[start..].char_indices() {
+            match (in_string, c) {
+                (true, _) if escaped => escaped = false,
+                (true, '\\') => escaped = true,
+                (_, '"') => in_string = !in_string,
+                (false, '(') => depth += 1,
+                (false, ')') => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = start + i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let attribute = &text[start..end];
+        from = end;
+        if !attribute.contains("clippy::disallowed_methods") {
+            continue;
+        }
+        let Some(reason) = attribute.split_once("reason").map(|(_, rest)| rest) else {
+            continue;
+        };
+        let Some((_, literal)) = reason.split_once('"') else {
+            continue;
+        };
+        let literal = literal.rsplit_once('"').map_or(literal, |(body, _)| body);
+        let mut joined = String::new();
+        let mut lines = literal.split('\n');
+        if let Some(first) = lines.next() {
+            joined.push_str(first);
+        }
+        for line in lines {
+            // A `\` before the newline drops the newline and the next line's
+            // leading whitespace.
+            if joined.ends_with('\\') {
+                joined.pop();
+                joined.push_str(line.trim_start());
+            } else {
+                joined.push('\n');
+                joined.push_str(line);
+            }
+        }
+        reasons.push(joined);
+    }
+    reasons
+}
+
+/// The tags `reason` opens with, each from [`REENTRY_TAGS`]; an error if it
+/// has none, names one not there, or puts `may-collect` beside a deferral.
+fn reason_tags(reason: &str) -> Result<Vec<&str>, String> {
+    let mut tags = Vec::new();
+    let mut rest = reason;
+    while let Some(after) = rest.strip_prefix('[') {
+        let (tag, tail) = after
+            .split_once(']')
+            .ok_or_else(|| "an unclosed tag".to_string())?;
+        if !REENTRY_TAGS.iter().any(|&(known, _)| known == tag) {
+            return Err(format!("`{tag}` is not a tag"));
+        }
+        tags.push(tag);
+        rest = tail;
+    }
+    if tags.is_empty() {
+        return Err("no tag".into());
+    }
+    if tags.contains(&"may-collect")
+        && tags
+            .iter()
+            .any(|tag| ["guarded", "cx", "no-driver"].contains(tag))
+    {
+        return Err("`may-collect` beside a deferral".into());
+    }
+    Ok(tags)
 }
 
 /// Each crate's directory under `crates/`, in order.

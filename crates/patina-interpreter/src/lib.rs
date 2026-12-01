@@ -547,7 +547,7 @@ impl<B: Backend> Interpreter<B> {
     /// ```
     #[expect(
         clippy::disallowed_methods,
-        reason = "a wrapper over `eval_str_with_source_name_owned`: holds nothing"
+        reason = "[wrapper] a wrapper over `eval_str_with_source_name_owned`: holds nothing"
     )]
     pub fn eval_str_owned(&self, input: &str) -> Result<Owned, InterpreterError<B::Error>> {
         self.eval_str_with_source_name_owned(input, "<eval>").0
@@ -563,8 +563,9 @@ impl<B: Backend> Interpreter<B> {
     ) -> WithSourceMap<Result<Owned, InterpreterError<B::Error>>> {
         #[expect(
             clippy::disallowed_methods,
-            reason = "`eval_str_in_env` in the global namespace, which the temporary handle roots \
-                      through the call: holds nothing else across it, and it answers a handle"
+            reason = "[may-collect][rooted] `eval_str_in_env` in the global namespace, which the \
+                      temporary handle roots through the call: holds nothing else across it, and \
+                      it answers a handle"
         )]
         let (result, source_map) =
             self.eval_str_in_env(input, source_name, &self.backend.global_namespace());
@@ -579,9 +580,9 @@ impl<B: Backend> Interpreter<B> {
     )]
     #[expect(
         clippy::disallowed_methods,
-        reason = "a wrapper over `eval_str_in_env` in the global environment: holds the global \
-                  namespace's temporary handle, which roots it through the call, and nothing \
-                  else"
+        reason = "[may-collect][rooted] a wrapper over `eval_str_in_env` in the global \
+                  environment: holds the global namespace's temporary handle, which roots it \
+                  through the call, and nothing else"
     )]
     pub fn eval_str(&self, input: &str) -> Result<TaggedValue, InterpreterError<B::Error>> {
         self.eval_str_in_env(input, "<eval>", &self.backend.global_namespace())
@@ -597,9 +598,9 @@ impl<B: Backend> Interpreter<B> {
     )]
     #[expect(
         clippy::disallowed_methods,
-        reason = "a wrapper over `eval_str_in_env` in the global environment: holds the global \
-                  namespace's temporary handle, which roots it through the call, and nothing \
-                  else"
+        reason = "[may-collect][rooted] a wrapper over `eval_str_in_env` in the global \
+                  environment: holds the global namespace's temporary handle, which roots it \
+                  through the call, and nothing else"
     )]
     pub fn eval_str_with_source_name(
         &self,
@@ -638,12 +639,12 @@ impl<B: Backend> Interpreter<B> {
         drop(parser);
         #[expect(
             clippy::disallowed_methods,
-            reason = "the outermost entry, so the backend's loop may collect. The datum's handle \
-                      and the namespace's, the caller's, root them through the call, and the \
-                      answer is a handle. Holds the source map, keyed by raw bits it never \
-                      dereferences, which owns no Scheme value: a collection can only leave it \
-                      stale keys (docs/GC_DESIGN.md §9.1), which misattribute a diagnostic and \
-                      free nothing. The parser is dropped"
+            reason = "[may-collect][rooted] the outermost entry, so the backend's loop may \
+                      collect. The datum's handle and the namespace's, the caller's, root them \
+                      through the call, and the answer is a handle. Holds the source map, keyed by \
+                      raw bits it never dereferences, which owns no Scheme value: a collection can \
+                      only leave it stale keys (docs/GC_DESIGN.md §9.1), which misattribute a \
+                      diagnostic and free nothing. The parser is dropped"
         )]
         let result = self
             .backend
@@ -659,9 +660,9 @@ impl<B: Backend> Interpreter<B> {
     )]
     #[expect(
         clippy::disallowed_methods,
-        reason = "a wrapper over `eval_str_in_env` in the global environment: holds the global \
-                  namespace's temporary handle, which roots it through the call, and nothing \
-                  else"
+        reason = "[may-collect][rooted] a wrapper over `eval_str_in_env` in the global \
+                  environment: holds the global namespace's temporary handle, which roots it \
+                  through the call, and nothing else"
     )]
     pub fn eval_str_tracked(&self, input: &str) -> Result<TaggedValue, InterpreterError<B::Error>> {
         self.eval_str_in_env(input, "<eval>", &self.backend.global_namespace())
@@ -678,7 +679,7 @@ impl<B: Backend> Interpreter<B> {
     /// [handles](Interpreter#handles)).
     #[expect(
         clippy::disallowed_methods,
-        reason = "a wrapper over `eval_program_with_source_name_owned`: holds nothing"
+        reason = "[wrapper] a wrapper over `eval_program_with_source_name_owned`: holds nothing"
     )]
     pub fn eval_program_owned(&self, input: &str) -> Result<Owned, InterpreterError<B::Error>> {
         self.eval_program_with_source_name_owned(input, "<eval>").0
@@ -689,7 +690,7 @@ impl<B: Backend> Interpreter<B> {
     /// the source map for formatting it.
     #[expect(
         clippy::disallowed_methods,
-        reason = "a wrapper over `eval_program_with_fold_case_owned`: holds nothing"
+        reason = "[wrapper] a wrapper over `eval_program_with_fold_case_owned`: holds nothing"
     )]
     pub fn eval_program_with_source_name_owned(
         &self,
@@ -704,7 +705,8 @@ impl<B: Backend> Interpreter<B> {
     /// consumed before an error survive; parser lookahead must not change them.
     #[expect(
         clippy::disallowed_methods,
-        reason = "a wrapper over `eval_program_in_env` in the global environment: holds nothing"
+        reason = "[wrapper] a wrapper over `eval_program_in_env` in the global environment: holds \
+                  nothing"
     )]
     pub fn eval_program_with_fold_case_owned(
         &self,
@@ -745,7 +747,7 @@ impl<B: Backend> Interpreter<B> {
     )]
     #[expect(
         clippy::disallowed_methods,
-        reason = "a wrapper over `eval_program_owned`: holds nothing"
+        reason = "[wrapper] a wrapper over `eval_program_owned`: holds nothing"
     )]
     pub fn eval_program(&self, input: &str) -> Result<TaggedValue, InterpreterError<B::Error>> {
         self.eval_program_owned(input)
@@ -765,7 +767,8 @@ impl<B: Backend> Interpreter<B> {
     ) -> WithSourceMap<Result<TaggedValue, InterpreterError<B::Error>>> {
         #[expect(
             clippy::disallowed_methods,
-            reason = "`eval_program_with_source_name_owned`: holds nothing across it"
+            reason = "[may-collect][holds-nothing] `eval_program_with_source_name_owned`: holds \
+                      nothing across it"
         )]
         let (result, source_map) = self.eval_program_with_source_name_owned(input, source_name);
         (result.map(|value| self.raw_value(&value)), source_map)
@@ -785,7 +788,8 @@ impl<B: Backend> Interpreter<B> {
     ) -> WithSourceMap<Result<TaggedValue, InterpreterError<B::Error>>> {
         #[expect(
             clippy::disallowed_methods,
-            reason = "`eval_program_with_fold_case_owned`: holds nothing across it"
+            reason = "[may-collect][holds-nothing] `eval_program_with_fold_case_owned`: holds \
+                      nothing across it"
         )]
         let (result, source_map) =
             self.eval_program_with_fold_case_owned(input, source_name, fold_case);
@@ -799,7 +803,7 @@ impl<B: Backend> Interpreter<B> {
     )]
     #[expect(
         clippy::disallowed_methods,
-        reason = "a wrapper over `eval_program_owned`: holds nothing"
+        reason = "[wrapper] a wrapper over `eval_program_owned`: holds nothing"
     )]
     pub fn eval_program_tracked(
         &self,
@@ -848,7 +852,8 @@ impl<B: Backend> Interpreter<B> {
     pub fn eval_program_resilient(&self, input: &str) -> TaggedValue {
         #[expect(
             clippy::disallowed_methods,
-            reason = "`eval_program_resilient_owned`: holds nothing across it"
+            reason = "[may-collect][holds-nothing] `eval_program_resilient_owned`: holds nothing \
+                      across it"
         )]
         let value = self.eval_program_resilient_owned(input);
         self.raw_value(&value)
@@ -862,7 +867,8 @@ impl<B: Backend> Interpreter<B> {
     pub fn eval_program_resilient_tracked(&self, input: &str) -> TaggedValue {
         #[expect(
             clippy::disallowed_methods,
-            reason = "`eval_program_resilient_owned`: holds nothing across it"
+            reason = "[may-collect][holds-nothing] `eval_program_resilient_owned`: holds nothing \
+                      across it"
         )]
         let value = self.eval_program_resilient_owned(input);
         self.raw_value(&value)
@@ -944,7 +950,8 @@ impl<B: Backend> Interpreter<B> {
     {
         #[expect(
             clippy::disallowed_methods,
-            reason = "`eval_program_resilient_with_source_name_owned`: holds nothing across it"
+            reason = "[may-collect][holds-nothing] \
+                      `eval_program_resilient_with_source_name_owned`: holds nothing across it"
         )]
         let (value, outcome) =
             self.eval_program_resilient_with_source_name_owned(input, source_name);
@@ -1001,13 +1008,13 @@ impl<B: Backend> Interpreter<B> {
             match read {
                 #[expect(
                     clippy::disallowed_methods,
-                    reason = "the outermost entry, so the backend's loop may collect. The parser \
-                              holds no heap value between data (a datum's labels live only while \
-                              it is read), and the heap's provenance is not a root, pruned by \
-                              sweep. The datum's handle and the namespace's, the caller's, root \
-                              them through the call (#839); `value`, the last result, is held \
-                              across the form by a handle, which roots it (#605), and the answer \
-                              is a handle"
+                    reason = "[may-collect][rooted] the outermost entry, so the backend's loop may \
+                              collect. The parser holds no heap value between data (a datum's \
+                              labels live only while it is read), and the heap's provenance is not \
+                              a root, pruned by sweep. The datum's handle and the namespace's, the \
+                              caller's, root them through the call (#839); `value`, the last \
+                              result, is held across the form by a handle, which roots it (#605), \
+                              and the answer is a handle"
                 )]
                 Ok(Some(())) => match self.backend.eval_in(env, &datum, Some(&source_map)) {
                     Ok(result) => value = result,
@@ -1177,9 +1184,9 @@ impl<B: Backend> Interpreter<B> {
     pub fn call(&mut self, f: &Owned, args: &[Owned]) -> Result<Owned, InterpreterError<B::Error>> {
         #[expect(
             clippy::disallowed_methods,
-            reason = "the outermost entry, so the backend's run may collect. Holds nothing but the \
-                      host's handles, which root the callee and its arguments through it, and \
-                      the answer is a handle"
+            reason = "[may-collect][rooted] the outermost entry, so the backend's run may collect. \
+                      Holds nothing but the host's handles, which root the callee and its \
+                      arguments through it, and the answer is a handle"
         )]
         let value = self.backend.call_owned(f, args);
         value.map_err(InterpreterError::Backend)
@@ -1382,8 +1389,8 @@ impl<B: Backend> Interpreter<B> {
     ) -> Result<Owned, InterpreterError<B::Error>> {
         #[expect(
             clippy::disallowed_methods,
-            reason = "`eval_str_in_env` in the host environment, which its handle roots: holds \
-                      nothing across it, and it answers a handle"
+            reason = "[may-collect][rooted] `eval_str_in_env` in the host environment, which its \
+                      handle roots: holds nothing across it, and it answers a handle"
         )]
         let (result, _) = self.eval_str_in_env(input, "<eval>", env);
         result
@@ -1418,8 +1425,8 @@ impl<B: Backend> Interpreter<B> {
     ) -> Result<Owned, InterpreterError<B::Error>> {
         #[expect(
             clippy::disallowed_methods,
-            reason = "`eval_program_in_env` in the host environment, which its handle roots: holds \
-                      nothing across it"
+            reason = "[may-collect][rooted] `eval_program_in_env` in the host environment, which \
+                      its handle roots: holds nothing across it"
         )]
         let (result, _) = self.eval_program_in_env(input, "<eval>", &mut false, env);
         result
@@ -2181,9 +2188,9 @@ impl<E: std::error::Error + patina_runtime::HasDiagnostic> patina_runtime::HasDi
 #[cfg(all(test, feature = "tree-walker"))]
 #[expect(
     clippy::disallowed_methods,
-    reason = "unit tests evaluate through the interpreter from outside any loop, as an embedder \
-              does, and none reads a value from one evaluation after another that may collect \
-              (#605's shape)"
+    reason = "[test] unit tests evaluate through the interpreter from outside any loop, as an \
+              embedder does, and none reads a value from one evaluation after another that may \
+              collect (#605's shape)"
 )]
 // The deprecated bare-value forms, which these tests still cover until stage
 // 5e removes them (#605).

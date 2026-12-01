@@ -813,13 +813,12 @@ impl<'a> Desugarer<'a> {
         } else {
             #[expect(
                 clippy::disallowed_methods,
-                reason = "a body's expansion environment, held across no re-entry: a body is \
-                          not an import context (`top_level` is false, so \
-                          `desugar_import_tagged` refuses one), and expansion reaches no other \
-                          safe point, so no Scheme runs while it lives. Its binders are bound to \
-                          `UNSPECIFIED`; a macro an internal `define-syntax` binds here outlives \
-                          it only through a live macro's definition environment, which the \
-                          collector traces"
+                reason = "[cx] a body's expansion environment, held across no re-entry: a body is \
+                          not an import context (`top_level` is false, so `desugar_import_tagged` \
+                          refuses one), and expansion reaches no other safe point, so no Scheme \
+                          runs while it lives. Its binders are bound to `UNSPECIFIED`; a macro an \
+                          internal `define-syntax` binds here outlives it only through a live \
+                          macro's definition environment, which the collector traces"
             )]
             let child = Rc::new(Environment::child_frame(self.env.clone()));
             for (name, as_written) in &binders {
@@ -954,7 +953,7 @@ impl<'a> Desugarer<'a> {
         // bindings should escape into the real expansion environment.
         #[expect(
             clippy::disallowed_methods,
-            reason = "a speculative scan's environment, dropped when the scan ends and held \
+            reason = "[cx] a speculative scan's environment, dropped when the scan ends and held \
                       across no re-entry: the scan only expands macros and reads names, over a \
                       body, which is not an import context (`top_level` is false), and expansion \
                       reaches no other safe point, so no Scheme runs while it lives"
@@ -2577,10 +2576,10 @@ impl<'a> Desugarer<'a> {
             // locations when bringing them into the real environment.
             #[expect(
                 clippy::disallowed_methods,
-                reason = "stages one import's bindings, locations the loaded library owns \
-                          (#406), before they are copied into `env`: no value of its own, and \
-                          the whole expansion runs in the caller's context, beneath which \
-                          nothing collects"
+                reason = "[cx] stages one import's bindings, locations the loaded library owns \
+                          (#406), before they are copied into `env`: no value of its own, and the \
+                          whole expansion runs in the caller's context, beneath which nothing \
+                          collects"
             )]
             let staged = (!self.declarations.borrow().is_empty())
                 .then(|| Rc::new(Environment::child_frame(env.clone())));
@@ -3106,8 +3105,8 @@ impl<'a> Desugarer<'a> {
                 // Create a new child environment with the macro binding
                 #[expect(
                     clippy::disallowed_methods,
-                    reason = "binds an internal `define-syntax`'s macro for the rest of the body's \
-                              expansion, held across no re-entry: a body is not an import \
+                    reason = "[cx] binds an internal `define-syntax`'s macro for the rest of the \
+                              body's expansion, held across no re-entry: a body is not an import \
                               context (`top_level` is false, so `desugar_import_tagged` refuses \
                               one), and expansion reaches no other safe point. Afterwards the \
                               macro lives only through a live macro's definition environment, \
@@ -3839,12 +3838,12 @@ impl<'a> Desugarer<'a> {
         // would strand those scoped helpers once the splice has ended.
         #[expect(
             clippy::disallowed_methods,
-            reason = "binds a non-splicing `let-syntax` body's keywords to their macros for the \
-                      body's expansion, held across no re-entry: that body is not an import \
-                      context (its `top_level` is set false below), and expansion reaches no \
-                      other safe point. A splicing body reuses `env` and builds nothing here. \
-                      Afterwards a macro lives only through a live macro's definition \
-                      environment, which the collector traces"
+            reason = "[cx] binds a non-splicing `let-syntax` body's keywords to their macros for \
+                      the body's expansion, held across no re-entry: that body is not an import \
+                      context (its `top_level` is set false below), and expansion reaches no other \
+                      safe point. A splicing body reuses `env` and builds nothing here. Afterwards \
+                      a macro lives only through a live macro's definition environment, which the \
+                      collector traces"
         )]
         let body_env = if splicing {
             env.clone()

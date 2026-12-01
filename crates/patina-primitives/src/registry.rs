@@ -304,15 +304,15 @@ fn run_synchronously(
             } => {
                 #[expect(
                     clippy::disallowed_methods,
-                    reason = "holds `state`, the value the primitive kept (a converter, a \
-                              parameter, `load`'s remaining forms), across the call, and the \
+                    reason = "[guarded] holds `state`, the value the primitive kept (a converter, \
+                              a parameter, `load`'s remaining forms), across the call, and the \
                               caller holds the primitive's arguments; `resume` reads `state` \
                               afterwards. Both machines start a resumable primitive themselves \
                               (the VM's `start_resumable`, the tree-walker's \
                               `apply_other_primitive`), so this runs only for a context with no \
                               machine: the tree-walker's detached `ApplyContext for Evaluator`, \
-                              whose `apply_proc` holds `GcDeferGuard::holding`, so the call \
-                              cannot collect; an embedder's own context must defer likewise \
+                              whose `apply_proc` holds `GcDeferGuard::holding`, so the call cannot \
+                              collect; an embedder's own context must defer likewise \
                               (docs/GC_DESIGN.md §7)"
                 )]
                 let result = ctx.apply_proc(callee, args.into_vec())?;
@@ -321,10 +321,10 @@ fn run_synchronously(
             TaggedStep::Eval { expr, env, state } => {
                 #[expect(
                     clippy::disallowed_methods,
-                    reason = "holds `state` and the environment `env` across the evaluation, \
-                              as the `Step::Call` arm above holds `state`, and deferred for the \
-                              same reason: no machine reaches this loop, and the detached \
-                              context's `eval_expr` holds `GcDeferGuard::holding`"
+                    reason = "[guarded] holds `state` and the environment `env` across the \
+                              evaluation, as the `Step::Call` arm above holds `state`, and \
+                              deferred for the same reason: no machine reaches this loop, and the \
+                              detached context's `eval_expr` holds `GcDeferGuard::holding`"
                 )]
                 let result = ctx.eval_expr(expr, &env)?;
                 step = resume_in(ctx, resume, state, result)?;
@@ -707,12 +707,12 @@ impl PrimitiveRegistry {
             PrimitiveHandler::HigherOrder(h) => call_higher_order(ctx, *h, args.to_vec()),
             #[expect(
                 clippy::disallowed_methods,
-                reason = "holds `args`, the primitive's arguments, across its calls. A machine \
-                          never comes here for a resumable primitive (the VM's \
+                reason = "[guarded] holds `args`, the primitive's arguments, across its calls. A \
+                          machine never comes here for a resumable primitive (the VM's \
                           `start_resumable`, the tree-walker's `apply_other_primitive` start it \
                           themselves), so `ctx` is the tree-walker's detached `ApplyContext for \
-                          Evaluator`, whose methods defer each call as a holder, or an \
-                          embedder's own: see `run_synchronously`"
+                          Evaluator`, whose methods defer each call as a holder, or an embedder's \
+                          own: see `run_synchronously`"
             )]
             PrimitiveHandler::Resumable { start, resume } => {
                 run_synchronously(ctx, start_in(ctx, *start, args)?, *resume)
@@ -735,10 +735,10 @@ impl PrimitiveRegistry {
             PrimitiveHandler::HigherOrder(h) => call_higher_order(ctx, *h, args),
             #[expect(
                 clippy::disallowed_methods,
-                reason = "holds `args`, the primitive's arguments, across its calls. Reached \
-                          only as in `apply_by_index`: never by a machine, so `ctx` is the \
-                          detached `ApplyContext for Evaluator`, whose methods defer each call \
-                          as a holder, or an embedder's own: see `run_synchronously`"
+                reason = "[guarded] holds `args`, the primitive's arguments, across its calls. \
+                          Reached only as in `apply_by_index`: never by a machine, so `ctx` is the \
+                          detached `ApplyContext for Evaluator`, whose methods defer each call as \
+                          a holder, or an embedder's own: see `run_synchronously`"
             )]
             PrimitiveHandler::Resumable { start, resume } => {
                 run_synchronously(ctx, start_in(ctx, *start, &args)?, *resume)

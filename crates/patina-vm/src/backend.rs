@@ -367,11 +367,12 @@ impl VmBackend {
         if patina_frontend::is_define_library_form(expr, env, &self.heap) {
             #[expect(
                 clippy::disallowed_methods,
-                reason = "the backend's top level, so the load may collect (#677). Holds the \
-                          `define-library` datum, not read after the call: the library's body \
-                          forms are in its `ParsedLibrary`, under its `GcDeferGuard::holding`, \
-                          until its registry entry roots them, and a parse it repeats after a \
-                          collection reads the datum from a handle it holds (#783)"
+                reason = "[may-collect][holds-nothing] the backend's top level, so the load may \
+                          collect (#677). Holds the `define-library` datum, not read after the \
+                          call: the library's body forms are in its `ParsedLibrary`, under its \
+                          `GcDeferGuard::holding`, until its registry entry roots them, and a \
+                          parse it repeats after a collection reads the datum from a handle it \
+                          holds (#783)"
             )]
             self.eval_inline_define_library(expr).map_err(|e| {
                 VmBackendError::Runtime {
@@ -390,10 +391,10 @@ impl VmBackend {
             for import_set in &import_sets {
                 #[expect(
                     clippy::disallowed_methods,
-                    reason = "the backend's top level, so the load may collect (#677). Holds the \
-                              parsed import sets, which hold no value, and `env`, which the \
-                              machine or a host's handle roots; the `import` datum is not read \
-                              after its sets were parsed"
+                    reason = "[may-collect][rooted] the backend's top level, so the load may \
+                              collect (#677). Holds the parsed import sets, which hold no value, \
+                              and `env`, which the machine or a host's handle roots; the `import` \
+                              datum is not read after its sets were parsed"
                 )]
                 self.process_import_set(import_set, env)
                     .map_err(import_error)?;
@@ -414,9 +415,9 @@ impl VmBackend {
         let literals = patina_core::LiteralPool::new(&heap.borrow());
         #[expect(
             clippy::disallowed_methods,
-            reason = "the import callback loads libraries during the expansion, which holds the \
-                      datum and the partial expansion: values of the context the expansion runs in \
-                      (`NoGcScope::cross`), beneath which nothing collects"
+            reason = "[cx] the import callback loads libraries during the expansion, which holds \
+                      the datum and the partial expansion: values of the context the expansion \
+                      runs in (`NoGcScope::cross`), beneath which nothing collects"
         )]
         let core_expr = patina_core::NoGcScope::cross(&heap, [expr], |cx, [form]| {
             desugarer.desugar_with_imports(
@@ -446,19 +447,19 @@ impl VmBackend {
         // behind can run it again (#338).
         #[expect(
             clippy::disallowed_methods,
-            reason = "the backend's top level, outermost, so the run may collect. Holds the form's \
-                      datum, not read after the call, which a caller of `eval_in` holds besides; \
-                      the form's constants are in the loaded unit, which the code store roots \
-                      while it runs. `env` is the global environment, which the machine's \
-                      `globals` hold, or a namespace the caller's handle holds (`eval_in`: a host \
-                      namespace, or one `Heap::hold_namespace` held), and the records the code \
-                      uses are held by its unit, which its frame, a marked closure or the running \
-                      code reports, and which holds and traces the namespace it was linked in. A \
-                      namespace that nothing roots between calls (a `with_heap` namespace, or a \
-                      host namespace whose handles were all dropped), reached through the \
-                      deprecated `eval` or `eval_with_source_map`, or through `eval_in` over a \
-                      handle taken again after a collection that ran while no handle held it, is \
-                      none of these (#857)"
+            reason = "[may-collect][rooted] the backend's top level, outermost, so the run may \
+                      collect. Holds the form's datum, not read after the call, which a caller of \
+                      `eval_in` holds besides; the form's constants are in the loaded unit, which \
+                      the code store roots while it runs. `env` is the global environment, which \
+                      the machine's `globals` hold, or a namespace the caller's handle holds \
+                      (`eval_in`: a host namespace, or one `Heap::hold_namespace` held), and the \
+                      records the code uses are held by its unit, which its frame, a marked \
+                      closure or the running code reports, and which holds and traces the \
+                      namespace it was linked in. A namespace that nothing roots between calls (a \
+                      `with_heap` namespace, or a host namespace whose handles were all dropped), \
+                      reached through the deprecated `eval` or `eval_with_source_map`, or through \
+                      `eval_in` over a handle taken again after a collection that ran while no \
+                      handle held it, is none of these (#857)"
         )]
         let result = execute(&mut state, unit);
         state.release_unit_if_unused(top_id);
@@ -508,10 +509,10 @@ impl VmBackend {
         let top_id = unit.id();
         #[expect(
             clippy::disallowed_methods,
-            reason = "the call's entry, outermost, so the run may collect. Holds nothing it reads \
-                      afterwards: the callee and its arguments are in the loaded unit's \
-                      constants, which the code store roots while it runs, and the host's \
-                      handles root them besides"
+            reason = "[may-collect][rooted] the call's entry, outermost, so the run may collect. \
+                      Holds nothing it reads afterwards: the callee and its arguments are in the \
+                      loaded unit's constants, which the code store roots while it runs, and the \
+                      host's handles root them besides"
         )]
         let result = execute(&mut state, unit);
         state.release_unit_if_unused(top_id);
@@ -627,17 +628,17 @@ impl VmBackend {
         // Load (scheme base)
         #[expect(
             clippy::disallowed_methods,
-            reason = "bootstrap, from outside any loop, so the load may collect: holds nothing. \
-                      `(scheme base)` is an `.sld`, whose body and environment its registry entry \
-                      roots while it loads (#677)"
+            reason = "[may-collect][holds-nothing] bootstrap, from outside any loop, so the load \
+                      may collect: holds nothing. `(scheme base)` is an `.sld`, whose body and \
+                      environment its registry entry roots while it loads (#677)"
         )]
         let base = self.load_library(&["scheme".into(), "base".into()]).err();
 
         // Load Patina debug utilities
         #[expect(
             clippy::disallowed_methods,
-            reason = "bootstrap: holds nothing. `(patina debug)` is built in Rust and runs no \
-                      Scheme"
+            reason = "[holds-nothing] bootstrap: holds nothing. `(patina debug)` is built in Rust \
+                      and runs no Scheme"
         )]
         let _ = self.load_library(&["patina".into(), "debug".into()]);
 
@@ -920,8 +921,9 @@ impl VmBackend {
         for import_set in &declarations.imports {
             #[expect(
                 clippy::disallowed_methods,
-                reason = "holds `lib_env` and the body across each import's load, which this \
-                          load's registry entry roots (#677); the declarations hold no value"
+                reason = "[may-collect][rooted] holds `lib_env` and the body across each import's \
+                          load, which this load's registry entry roots (#677); the declarations \
+                          hold no value"
             )]
             self.process_import_set(import_set, &lib_env)?;
         }
@@ -952,10 +954,10 @@ impl VmBackend {
                     let literals = patina_core::LiteralPool::new(&shared_heap.borrow());
                     #[expect(
                         clippy::disallowed_methods,
-                        reason = "the import callback loads libraries during the expansion, which \
-                                  holds the form and the partial expansion: values of the context \
-                                  the expansion runs in (`NoGcScope::cross`), beneath which \
-                                  nothing collects"
+                        reason = "[cx] the import callback loads libraries during the expansion, \
+                                  which holds the form and the partial expansion: values of the \
+                                  context the expansion runs in (`NoGcScope::cross`), beneath \
+                                  which nothing collects"
                     )]
                     let core_expr =
                         patina_core::NoGcScope::cross(&shared_heap, [form], |cx, [form]| {
@@ -999,13 +1001,13 @@ impl VmBackend {
                     let top_id = unit.id();
                     #[expect(
                         clippy::disallowed_methods,
-                        reason = "outermost when the load is, so the run may collect (point D, \
-                                  #677). Holds `lib_env` and the body's later forms, which this \
-                                  load's registry entry roots, and the program's environment, which \
-                                  the machine's `globals` hold. The form's constants are in the \
-                                  loaded unit, which the code store roots, and the records the \
-                                  code uses are held by its unit, which its frame, a marked \
-                                  closure or the running code reports"
+                        reason = "[may-collect][rooted] outermost when the load is, so the run may \
+                                  collect (point D, #677). Holds `lib_env` and the body's later \
+                                  forms, which this load's registry entry roots, and the program's \
+                                  environment, which the machine's `globals` hold. The form's \
+                                  constants are in the loaded unit, which the code store roots, \
+                                  and the records the code uses are held by its unit, which its \
+                                  frame, a marked closure or the running code reports"
                     )]
                     let result = execute(state, unit);
                     state.release_unit_if_unused(top_id);
@@ -1037,8 +1039,9 @@ impl VmBackend {
         // Loading may re-enter Scheme. Borrow state only after it completes.
         #[expect(
             clippy::disallowed_methods,
-            reason = "holds nothing of its own: `lib_env` is the caller's, and its call site gives \
-                      the reason; the state is borrowed only after the load"
+            reason = "[may-collect][holds-nothing] holds nothing of its own: `lib_env` is the \
+                      caller's, and its call site gives the reason; the state is borrowed only \
+                      after the load"
         )]
         let library = self.load_library(import_set.library_name())?;
         let mut state = self.state.borrow_mut();
@@ -1273,8 +1276,8 @@ impl Inspected {
 #[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
-    reason = "unit tests evaluate through the interpreter from outside any loop, as an embedder \
-              does"
+    reason = "[test] unit tests evaluate through the interpreter from outside any loop, as an \
+              embedder does"
 )]
 mod tests {
     use super::*;

@@ -509,13 +509,13 @@ where
             // loop states its reason anyway, as `Interpreter::run_forms` does.
             #[expect(
                 clippy::disallowed_methods,
-                reason = "the outermost entry for each form, so the backend's loop may collect. \
-                          `run_program_stream` holds the reader, whose unread text and tokens \
-                          are not heap values, the input port (a Rust handle), and the source \
-                          map, keyed by raw bits it never dereferences and pruned of freed \
-                          slots before each read (docs/GC_DESIGN.md §9.1). The datum's handle \
-                          and the global namespace's root them through the call, and the \
-                          answer, a handle, is dropped"
+                reason = "[may-collect][rooted] the outermost entry for each form, so the \
+                          backend's loop may collect. `run_program_stream` holds the reader, whose \
+                          unread text and tokens are not heap values, the input port (a Rust \
+                          handle), and the source map, keyed by raw bits it never dereferences and \
+                          pruned of freed slots before each read (docs/GC_DESIGN.md §9.1). The \
+                          datum's handle and the global namespace's root them through the call, \
+                          and the answer, a handle, is dropped"
             )]
             let evaluated = backend.eval_in(&global, &held, Some(source_map));
             evaluated.map(|_| ()).map_err(|e| {
