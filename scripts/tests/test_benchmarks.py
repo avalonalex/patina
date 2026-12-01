@@ -827,8 +827,20 @@ class GcArithmetic(unittest.TestCase):
                 self.assertTrue('count' in w['input'] or 'text' in w['input'], w['name'])
             if w['kind'] == 'larceny-gc':
                 self.assertIn('entry', w)
+            for d in w.get('libraries', []):
+                self.assertTrue((self.gc.GC / d).is_dir(), w['name'])
         with self.assertRaises(ValueError):
             self.gc.load_workloads([], ['no-such-workload'])
+
+    def test_a_workload_s_libraries_are_searched_before_its_program(self):
+        # The nested churn probe loads its library at a call, from its own
+        # directory, which an isolated run does not search (#948).
+        [w] = self.gc.load_workloads([], ['nested-churn'])
+        flags = self.gc.library_flags(w)
+        self.assertEqual(flags, ['-A', str(self.gc.GC / 'probes/libs')])
+        self.assertEqual(self.gc.interpreter_command('patina', 'tree-walker', 'p.scm', ['x'], flags),
+                         ['patina', '--tree-walker', '-A', str(self.gc.GC / 'probes/libs'), 'p.scm', 'x'])
+        self.assertEqual(self.gc.library_flags({'name': 'w'}), [])
 
 
 class CaptureTargets(unittest.TestCase):

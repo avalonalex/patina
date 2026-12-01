@@ -11,6 +11,11 @@
 # Everything else, including every pass/fail count and every reported value, is
 # compared exactly.
 #
+# Then the lent load (#948): a library loaded at a running program's call,
+# whose body runs on the one nested loop that collects, the VM's, with the
+# driver its load stub's `LoadLibraryAtCall` lends; the same values in each
+# mode, and on the VM a stress run that collects in the load.
+#
 # Usage: scripts/run_gc_differential.sh [path-to-patina-binary]
 # Default binary: target/release/patina (build it first).
 #
@@ -115,6 +120,77 @@ normalise() {
         -e 's/ in [0-9][0-9.e-]* seconds\./ in TIME seconds./'
 }
 
+# The lent load (#948): a program whose `environment` call loads a library
+# whose body captures and re-enters a continuation, escapes a `dynamic-wind`,
+# raises into a `guard`, calls `(gc)`, loads another library through a
+# nested `environment`, and churns vectors. On the VM the load runs with the
+# driver its load stub's `LoadLibraryAtCall` lends, so it collects; the
+# tree-walker's load at a call stays deferred for good. The program writes
+# what the body computed, compared across the runs, and the collections
+# during the load, which the lane holds to its floor on the VM.
+LENT_MARK="lent-load collections during the load:"
+write_lent_load() {
+    local dir=$1
+    mkdir -p "$dir/lent"
+    cat > "$dir/lent/inner.sld" <<'SCHEME'
+(define-library (lent inner)
+  (export inner)
+  (import (scheme base))
+  (begin
+    (define inner
+      (let loop ((i 0) (kept '()))
+        (if (= i 2000)
+            (length kept)
+            (loop (+ i 1) (if (= 0 (modulo i 100)) (cons (make-vector 4 i) kept) kept)))))))
+SCHEME
+    cat > "$dir/lent/body.sld" <<'SCHEME'
+(define-library (lent body)
+  (export results during)
+  (import (scheme base) (scheme eval) (patina debug))
+  (begin
+    (define (collections) (cdr (assq 'collections (gc-stats))))
+    (define at-start (collections))
+    (define reentered
+      (let ((n 0) (k #f) (acc '()))
+        (let ((v (call/cc (lambda (c) (set! k c) 0))))
+          (set! acc (cons (vector v (make-vector 8 v)) acc))
+          (set! n (+ n 1))
+          (if (< n 5) (k n) (map (lambda (p) (vector-ref p 0)) acc)))))
+    (define wound
+      (let ((trail '()))
+        (call/cc
+         (lambda (out)
+           (dynamic-wind (lambda () (set! trail (cons 'in trail)))
+                         (lambda () (gc) (out 'escaped))
+                         (lambda () (set! trail (cons 'out trail))))))
+        (reverse trail)))
+    (define caught
+      (guard (e ((symbol? e) (list 'caught e)))
+        (let ((v (make-vector 10 0))) (gc) (raise 'boom))))
+    (define nested (eval 'inner (environment '(lent inner))))
+    (define churned
+      (let loop ((i 0) (last #f))
+        (if (= i 20000) (vector-ref last 0) (loop (+ i 1) (make-vector 16 i)))))
+    (define results (list reentered wound caught nested churned))
+    (define during (- (collections) at-start))))
+SCHEME
+    cat > "$dir/lent-load.scm" <<SCHEME
+(import (scheme base) (scheme eval) (scheme write) (patina debug))
+(define e (environment '(lent body)))
+(write (eval 'results e))
+(newline)
+(display "$LENT_MARK ")
+(write (eval 'during e))
+(newline)
+SCHEME
+}
+LENT_EXPECTED="((4 3 2 1 0) (in out) (caught boom) 20 19999)"
+# The fewest collections the VM's lent load runs under zeal or stress 1: a
+# collection at each of thousands of polls or allocations (about 20,000 on a
+# debug build, 2026-12-01), against the two `(gc)`s of the default mode.
+# At stress 16 the floor is a sixteenth of it.
+LENT_FLOOR=1000
+
 fail=0
 for backend_flag in "" "--tree-walker"; do
     name=${backend_flag:-"vm"}
@@ -218,6 +294,39 @@ EOF
         echo "OK   $name default-mode reclamation proof"
     else
         echo "FAIL $name default mode did not collect on its own"
+        fail=1
+    fi
+
+    # The lent load (#948), in the three modes: the same values in each,
+    # and on the VM a stress run that collects in the load.
+    run="$OUT/$name-lent-load"
+    write_lent_load "$run"
+    lent_ok=1
+    for lane in off default stress; do
+        rc=0
+        case $lane in
+            off) (cd "$run" && PATINA_GC=0 "$BIN" $backend_flag -A . lent-load.scm) > "$run/$lane.txt" 2>&1 || rc=$? ;;
+            default) (cd "$run" && "$BIN" $backend_flag -A . lent-load.scm) > "$run/$lane.txt" 2>&1 || rc=$? ;;
+            stress) (cd "$run" && PATINA_GC_STRESS="$STRESS" "$BIN" $backend_flag -A . lent-load.scm) \
+                        > "$run/$lane.txt" 2>&1 || rc=$? ;;
+        esac
+        if [ "$rc" -ne 0 ] || [ "$(head -1 "$run/$lane.txt")" != "$LENT_EXPECTED" ]; then
+            echo "FAIL $name lent load, $lane lane: exited $rc, wrote '$(head -1 "$run/$lane.txt")'"
+            tail -5 "$run/$lane.txt"
+            lent_ok=0
+        fi
+    done
+    during=$(sed -n "s/^$LENT_MARK \([0-9][0-9]*\)$/\1/p" "$run/stress.txt")
+    floor=$((LENT_FLOOR / STRESS))
+    if [ "$name" = vm ] && { [ -z "$during" ] || [ "$during" -lt "$floor" ]; }; then
+        echo "FAIL $name lent load: ${during:-no} collections during the load under stress $STRESS," \
+             "want at least $floor"
+        lent_ok=0
+    fi
+    if [ "$lent_ok" -eq 1 ]; then
+        echo "OK   $name lent load: the same values in the three lanes, ${during:-no} collections" \
+             "during the load under stress"
+    else
         fail=1
     fi
 done

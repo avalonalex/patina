@@ -483,7 +483,9 @@ def run_one(binary, workload, backend, config, prepared, out, timeout, budget):
     if CONFIGS[config]:
         env['PATINA_GC_STRESS'] = str(CONFIGS[config])
     with open(stdin or os.devnull) as input_file:
-        process = subprocess.Popen(gc_bench.interpreter_command(binary, backend, program, args), cwd=cwd, env=env,
+        process = subprocess.Popen(gc_bench.interpreter_command(binary, backend, program, args,
+                                                                gc_bench.library_flags(workload)),
+                                   cwd=cwd, env=env,
                                    stdin=input_file, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                    preexec_fn=gc_bench.descriptor_limit(workload))
         budget.register(process, stem.name)

@@ -739,6 +739,22 @@
    ]
   },
   {
+   "name": "nested-churn",
+   "group": "loading",
+   "kind": "patina",
+   "source": "probes/nested-churn.scm",
+   "libraries": [
+    "probes/libs"
+   ],
+   "sets": [
+    "probes"
+   ],
+   "backends": [
+    "vm",
+    "tree-walker"
+   ]
+  },
+  {
    "name": "macroprog",
    "group": "loading",
    "kind": "generated",

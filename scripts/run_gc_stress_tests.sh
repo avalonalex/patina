@@ -526,7 +526,15 @@ fi
 # for #943, which deleted the two controls of the check that a collection
 # traced each kept unit's link table, with the check: a unit's descriptors
 # trace its table since. Its count at 16 read 58506, the minimum left;
-# its count without stress was not read again)
+# its count without stress was not read again; and 2026-12-01 for 4e.8b
+# (#948), whose lent load collects inside a library a running program's
+# `environment` loads: rooted_loading's test count re-pinned from 6 to 9
+# for its tests of that load and of the loads that still defer, its
+# collections at 16 from 1268 to 1668 and without stress from 10 to 20,
+# the minimum left; and gc_vm's test count from 53 to 55 for the control
+# of a holder under a collecting nested loop and its twin, its count at 16
+# from 58506 to 58592 and without stress from 31262 to 31267, the minimum
+# left)
 TARGETS=(
     "callability 16 31 13"                    # 2134 (0)
     "control_flow_matrix 16 340 3"            # 4698 (0)
@@ -535,7 +543,7 @@ TARGETS=(
     "escape_from_primitive 16 3669 19"        # 9790 (94)
     "finished_forms_release_code 16 2040 12"  # 4057 (15)
     "gc_tree_walker 16 113338 42"             # 129984 (96696)
-    "gc_vm 16 44833 53"                       # 58506 (31262)
+    "gc_vm 16 44833 55"                       # 58592 (31267)
     "host_environments 16 83806 36"           # 167851 (765)
     "hygiene_matrix 16 11136 28"              # 22979 (14)
     "interpreter_api 16 138 28"               # 3052 (4)
@@ -543,7 +551,7 @@ TARGETS=(
     "macro_definition_env 16 16626 62"        # 41021 (140): see the header
     "owned_handles 16 62714 9"                # 125649 (14)
     "raise_site_matrix 16 115277 7"           # 119114 (111441)
-    "rooted_loading 16 371 6"                 # 1268 (10)
+    "rooted_loading 16 371 9"                 # 1668 (20)
     "vm_callprimitive 16 545 23"              # 1901 (0)
     "scheme_suite 4096 1534 11"               # 10676 (377): see the header
 )
