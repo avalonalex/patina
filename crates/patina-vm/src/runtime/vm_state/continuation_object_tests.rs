@@ -342,10 +342,9 @@ fn capture_churn_stays_bounded() {
 fn a_continuations_words_count_in_l_while_it_lives() {
     let mut state = bare_state();
     // A stack of 2,000 registers, all holding fixnums.
-    let code = Rc::new(crate::types::CodeObject {
-        num_regs: 2_000,
-        ..super::tests::code()
-    });
+    let mut code = super::tests::code();
+    code.num_regs = 2_000;
+    let code = Rc::new(code);
     let stack = FrameStack::holding(
         crate::types::CodeRef::hand_built(TaggedValue::fixnum(0), &code),
         CallFrame::NO_CLOSURE,

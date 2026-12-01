@@ -28,7 +28,7 @@ use super::pass4_registers::{AllocatedExpr, CaptureSource, RegExpr, RegExprKind,
 use super::primitive_calls::{InlineOp, PrimitiveCallMap, ResolvedPrimitive};
 use super::{LinkedOperand, OperandKey};
 use crate::error::CompileError;
-use crate::types::code_object::{Arity, CodeObject, CodeObjectId, RegisterMaps};
+use crate::types::code_object::{Arity, CodeBody, CodeObject, CodeObjectId, RegisterMaps};
 use crate::types::instruction::{ClosureCode, ControlForm, Instruction, TestOp};
 use patina_core::core_expr::Symbol;
 use patina_core::error::SourceLocation;
@@ -36,6 +36,7 @@ use patina_core::tagged_value::TaggedValue;
 use patina_core::{BindingLink, LinkIdx, LinkTable};
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Codegen context (per CodeObject being built)
@@ -103,16 +104,20 @@ struct Member {
 impl Member {
     fn into_code(self, links: &Rc<LinkTable>, register_roots: RegisterMaps) -> CodeObject {
         CodeObject {
-            id: self.id,
-            name: self.name,
+            body: CodeBody {
+                id: self.id,
+                // An `Arc` for the body (C11, #946): one copy of the
+                // spelling a named procedure, made as it is compiled.
+                name: self.name.as_deref().map(Arc::from),
+                escaped: Default::default(),
+                instructions: self.instructions,
+                num_regs: self.num_regs,
+                arity: self.arity,
+                source_map: self.source_map,
+                register_roots: Some(register_roots),
+            },
             links: Rc::clone(links),
-            escaped: Default::default(),
-            instructions: self.instructions,
             constants: self.constants,
-            num_regs: self.num_regs,
-            arity: self.arity,
-            source_map: self.source_map,
-            register_roots: Some(register_roots),
         }
     }
 }
@@ -209,8 +214,8 @@ impl UnitMaps {
     }
 
     /// The block every member's maps share, and its width.
-    fn into_block(self) -> (Rc<[u64]>, usize) {
-        (Rc::from(self.words), self.width)
+    fn into_block(self) -> (Arc<[u64]>, usize) {
+        (Arc::from(self.words), self.width)
     }
 }
 
@@ -386,7 +391,7 @@ impl Pass5Codegen {
         let top_index = maps.index(&top);
         let nested_indexes: Vec<_> = cg.nested.iter().map(|member| maps.index(member)).collect();
         let (block, width) = maps.into_block();
-        let register_maps = |index| RegisterMaps::from_parts(index, Rc::clone(&block), width);
+        let register_maps = |index| RegisterMaps::from_parts(index, Arc::clone(&block), width);
         let code = top.into_code(&links, register_maps(top_index));
         let nested = cg
             .nested
@@ -1869,10 +1874,10 @@ mod tests {
     #[test]
     fn every_member_shares_the_units_register_maps() {
         let (top, nested) = compile(&every_kind_of_operand());
-        let maps = |code: &CodeObject| Rc::clone(code.register_roots.as_ref().unwrap().table());
+        let maps = |code: &CodeObject| Arc::clone(code.register_roots.as_ref().unwrap().table());
         for member in &nested {
             assert!(
-                Rc::ptr_eq(&maps(member), &maps(&top)),
+                Arc::ptr_eq(&maps(member), &maps(&top)),
                 "{:?} has maps of its own",
                 member.id
             );
@@ -1895,7 +1900,7 @@ mod tests {
         let (block, width) = maps.into_block();
         assert_eq!(width, 2);
         assert_eq!(&*block, &[0b01, 0, 0b11, 0, 0b11, 1, 0, 0]);
-        let narrow_maps = RegisterMaps::from_parts(narrow_index, Rc::clone(&block), width);
+        let narrow_maps = RegisterMaps::from_parts(narrow_index, Arc::clone(&block), width);
         let wide_maps = RegisterMaps::from_parts(wide_index, block, width);
         for (pc, roots) in narrow.iter().enumerate() {
             let mut padded = roots.clone();
@@ -1968,7 +1973,7 @@ mod tests {
                     .count()
             })
             .sum();
-        let table = Rc::clone(top.register_roots.as_ref().unwrap().table());
+        let table = Arc::clone(top.register_roots.as_ref().unwrap().table());
         let width = top.register_roots.as_ref().unwrap().width();
         let expected = RegisterMapCensus {
             code_objects: 1 + nested.len(),

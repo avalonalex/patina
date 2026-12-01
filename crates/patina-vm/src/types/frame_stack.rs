@@ -1304,20 +1304,22 @@ impl<'a> Iterator for Frames<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::code_object::{Arity, CodeObject, CodeObjectId};
+    use crate::types::code_object::{Arity, CodeBody, CodeObject, CodeObjectId};
 
     fn code(id: u64, num_regs: u16) -> Rc<CodeObject> {
         Rc::new(CodeObject {
-            id: CodeObjectId(id),
-            name: None,
-            instructions: vec![],
+            body: CodeBody {
+                id: CodeObjectId(id),
+                name: None,
+                instructions: vec![],
+                num_regs,
+                arity: Arity::Fixed(0),
+                source_map: vec![],
+                register_roots: None,
+                escaped: Default::default(),
+            },
             constants: vec![],
-            num_regs,
-            arity: Arity::Fixed(0),
-            source_map: vec![],
-            register_roots: None,
             links: patina_core::LinkTable::empty(),
-            escaped: Default::default(),
         })
     }
 

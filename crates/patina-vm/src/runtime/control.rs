@@ -122,7 +122,7 @@ use super::vm_state::{
     run_loop_until, vm_eval_expr, vm_load_library,
 };
 use crate::error::VmError;
-use crate::types::code_object::{Arity, CodeObject, CodeRef, RegisterMaps};
+use crate::types::code_object::{Arity, CodeBody, CodeObject, CodeRef, RegisterMaps};
 use crate::types::continuation::{
     ExceptionHandler, Extent, VmContinuation, VmDelimitedContinuation,
 };
@@ -136,6 +136,7 @@ use patina_core::{AssertNoGc, CollectKind, GC_CHECK, LinkIdx, LinkTable};
 use patina_primitives::{TaggedCallArgs, TaggedStep};
 use patina_runtime::HasDiagnostic;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Call a compiled closure whose code id was resolved by the dispatcher.
 ///
@@ -1673,16 +1674,18 @@ fn runtime_stub(
     debug_assert!(num_regs <= 64, "a stub's window is wider than its map");
     let register_roots = Some(RegisterMaps::all_live(instructions.len()));
     let desc = state.load(CodeObject {
-        id: CodeObjectId::label(),
-        name: Some(Rc::from(name)),
+        body: CodeBody {
+            id: CodeObjectId::label(),
+            name: Some(Arc::from(name)),
+            escaped: Default::default(),
+            instructions,
+            num_regs,
+            arity: Arity::Fixed(0),
+            source_map: Vec::new(),
+            register_roots,
+        },
         links: LinkTable::empty(),
-        escaped: Default::default(),
-        instructions,
         constants: Vec::new(),
-        num_regs,
-        arity: Arity::Fixed(0),
-        source_map: Vec::new(),
-        register_roots,
     });
     set_slot(state, desc);
     state.code_ref(desc)
@@ -4112,7 +4115,7 @@ pub(super) fn tail_call_other_closure(
 pub(super) fn self_tail_call(
     state: &mut VmState,
     base: usize,
-    code: &CodeObject,
+    code: &CodeBody,
     func_val: TaggedValue,
     arg_vals: &[TaggedValue],
 ) -> Result<(), VmError> {
@@ -4166,14 +4169,19 @@ pub(super) fn exec_call_primitive(
             Some(link),
             "the top frame is not running the primitive site"
         );
-        let links = &code.links;
+        // The frame's unit's table, its descriptor's (#946): a count, on
+        // the deopt path alone.
+        let links = Rc::clone(
+            (state.heap().borrow().vm_code_links(frame.desc))
+                .expect("a running descriptor holds its unit's table"),
+        );
         let func_val = {
             let heap = state.heap().borrow();
             links.get(&heap, link)
         };
         let func_val = match func_val {
             Some(func_val) => func_val,
-            None => load_global_cold(state, links, link)?,
+            None => load_global_cold(state, &links, link)?,
         };
         // Tail-shape detection (PRD P8.2): pass 5 lowers a tail-position
         // primitive site to `<prim-op> dst; Return dst`. When the deopt

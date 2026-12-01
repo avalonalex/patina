@@ -54,9 +54,9 @@ fn compile_unit_in(state: &VmState, expr: &CoreExpr) -> (Vec<Instruction>, Rc<Li
         compile_with_qq_resolving(expr, &literals, &heap, &env, state.primitive_registry())
             .expect("compile error");
     let links = Rc::clone(&top.links);
-    let mut instrs = top.instructions;
+    let mut instrs = top.body.instructions;
     for co in nested {
-        instrs.extend(co.instructions);
+        instrs.extend(co.body.instructions);
     }
     (instrs, links)
 }

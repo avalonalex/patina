@@ -53,7 +53,7 @@ use patina_core::heap::Heap;
 use patina_core::{GC_CHECK, RootProvider, SlotVisitor, Trace};
 
 use crate::types::frame_stack::{Buffer, Frames};
-use crate::types::{CallFrame, CodeObject, CodeRef, FrameStack, Reg};
+use crate::types::{CallFrame, CodeBody, CodeRef, FrameStack, Reg};
 use patina_core::TaggedValue;
 use std::cell::Cell;
 
@@ -213,7 +213,7 @@ pub(in crate::runtime) fn retire_snapshot(
 /// of line, so that the walk's loop, which calls it only where the code
 /// word changes, keeps no register for the store.
 #[inline(never)]
-fn resolve_escaping(heap: &Heap, desc: TaggedValue) -> Option<*const CodeObject> {
+fn resolve_escaping(heap: &Heap, desc: TaggedValue) -> Option<*const CodeBody> {
     let code = CodeRef::of(heap, desc)?;
     code.escaped.set();
     Some(code.body_ptr())
@@ -250,7 +250,7 @@ enum Scanned<'a> {
 fn scan_frames(
     words: &[Cell<TaggedValue>],
     frames: Frames<'_>,
-    mut resolve: impl FnMut(TaggedValue) -> Option<*const CodeObject>,
+    mut resolve: impl FnMut(TaggedValue) -> Option<*const CodeBody>,
     mut each: impl FnMut(Scanned<'_>),
 ) {
     // The code word last resolved and its body: neighbouring frames mostly
@@ -258,7 +258,7 @@ fn scan_frames(
     // during the walk. `u64::MAX` is no code word (a descriptor is an
     // object), and a null body is a word that resolved to nothing.
     let mut last_raw: u64 = u64::MAX;
-    let mut last_body: *const CodeObject = std::ptr::null();
+    let mut last_body: *const CodeBody = std::ptr::null();
     for frame in frames {
         each(Scanned::Frame(&frame));
         let CallFrame {
@@ -288,7 +288,7 @@ fn scan_frames(
         }
         // SAFETY: the descriptor is a frame's word and lives, and its entry
         // holds the body (`CodeRef`'s comment).
-        let code: &CodeObject = unsafe { &*last_body };
+        let code: &CodeBody = unsafe { &*last_body };
         // Hand-built code has no maps, and keeps every register.
         let Some(maps) = &code.register_roots else {
             each(Scanned::Live(window));
@@ -348,7 +348,7 @@ fn scan_window(
 /// A check build's refusal of a frame found at a pc with no map (#905).
 #[cold]
 #[inline(never)]
-fn unmapped_pc(frame: &CallFrame<'_>, code: &CodeObject) -> ! {
+fn unmapped_pc(frame: &CallFrame<'_>, code: &CodeBody) -> ! {
     let after = (frame.pc.checked_sub(1)).and_then(|pc| code.instructions.get(pc));
     panic!(
         "a frame of code {} ({:?}) is at pc {}, after {after:?}, which has no \
@@ -412,10 +412,11 @@ impl RootProvider for VmState {
 /// answers whether both still hold what they held.
 #[cfg(feature = "test-support")]
 pub(crate) fn collect_with_a_frame_at_an_unmapped_pc() -> bool {
+    use crate::types::CodeObject;
     use crate::types::CodeObjectId;
     use crate::types::code_object::{Arity, RegisterMaps};
     use crate::types::instruction::Instruction;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     let mut state = VmState::on_a_fresh_heap();
     let instructions = vec![
@@ -430,16 +431,18 @@ pub(crate) fn collect_with_a_frame_at_an_unmapped_pc() -> bool {
     // One map, of no live register, at every pc but 1.
     let index = vec![0, never, 0, 0].into_boxed_slice();
     let id = state.load(CodeObject {
-        id: CodeObjectId::label(),
-        name: Some(Rc::from("unmapped-pc-control")),
+        body: CodeBody {
+            id: CodeObjectId::label(),
+            name: Some(Arc::from("unmapped-pc-control")),
+            escaped: Default::default(),
+            instructions,
+            num_regs: 2,
+            arity: Arity::Fixed(0),
+            source_map: Vec::new(),
+            register_roots: Some(RegisterMaps::from_parts(index, Arc::from([0]), 1)),
+        },
         links: patina_core::LinkTable::empty(),
-        escaped: Default::default(),
-        instructions,
         constants: Vec::new(),
-        num_regs: 2,
-        arity: Arity::Fixed(0),
-        source_map: Vec::new(),
-        register_roots: Some(RegisterMaps::from_parts(index, Rc::from([0]), 1)),
     });
     let code = state.code_ref(id).expect("the control's code is loaded");
     let base = state
@@ -461,8 +464,8 @@ pub(crate) fn collect_with_a_frame_at_an_unmapped_pc() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::CodeObjectId;
     use crate::types::code_object::Arity;
+    use crate::types::{CodeObject, CodeObjectId};
     use std::rc::Rc;
 
     /// A window of `len` registers, register `r` holding the fixnum `r`.
@@ -566,16 +569,18 @@ mod tests {
     /// Hand-built code, which has no maps and keeps every register.
     fn code(num_regs: u16) -> Rc<CodeObject> {
         Rc::new(CodeObject {
-            id: CodeObjectId::label(),
-            name: None,
+            body: CodeBody {
+                id: CodeObjectId::label(),
+                name: None,
+                escaped: Default::default(),
+                instructions: Vec::new(),
+                num_regs,
+                arity: Arity::Fixed(0),
+                source_map: Vec::new(),
+                register_roots: None,
+            },
             links: patina_core::LinkTable::empty(),
-            escaped: Default::default(),
-            instructions: Vec::new(),
             constants: Vec::new(),
-            num_regs,
-            arity: Arity::Fixed(0),
-            source_map: Vec::new(),
-            register_roots: None,
         })
     }
 
