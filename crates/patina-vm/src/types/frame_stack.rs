@@ -458,7 +458,9 @@ fn extend_words<B: Buffer>(buffer: &mut B, words: &[TaggedValue]) -> Result<(), 
     // retires about twice the instructions a word: a re-entry 1,000 frames
     // deep 30,600 where the loop retires 17,100, though in 6,500 cycles to
     // the loop's 10,300 (reenter1000, 2026-11-30; the capture targets
-    // judge instructions, #945).
+    // judge instructions, #945). Which of the two to keep is the owner's
+    // question on #945, open; and `black_box` is a hint, so a toolchain
+    // bump can bring the `memmove` back, which reenter1000 would show.
     let source = std::hint::black_box(words.as_ptr());
     // SAFETY: `make_room` allowed `words.len()` words past `len`, and each
     // is written before `set_len` takes it in. `words` is not the buffer's

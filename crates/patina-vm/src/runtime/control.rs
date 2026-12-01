@@ -3003,6 +3003,14 @@ fn try_invoke_full_continuation(
     let Some(cc) = state.full_continuation(func_val) else {
         return Ok(None);
     };
+    // The head is read just before the window opens, with nothing between
+    // that could poll: it holds fixnums, flags and the extent vectors the
+    // target's own words reach, and the caller's registers root the target.
+    // The window then covers the head and `deliver_val` in Rust locals until
+    // the step closes it. Opening it before the probe moved the probe's
+    // inlining (measured 2026-11-30: `try_invoke_full_continuation` and
+    // `delimited_continuation` went out of line, 664 B of call paths
+    // changed), so it opens on the continuation's path only.
     let window = AssertNoGc::new(state.heap());
     let deliver_val = deliver_value(state, args);
     step_wind_jump_with(state, func_val, cc, deliver_val, WindStub::Push, window)?;

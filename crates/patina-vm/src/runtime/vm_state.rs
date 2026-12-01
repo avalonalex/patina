@@ -3311,17 +3311,11 @@ fn dispatch_one_instruction(
             // keep (`PRD/GC_PRD.md` §11.1, invariant 1).
             //
             // `window` asserts no safe point from here to the step's end,
-            // inside `step_wind_jump`, which closes it (#624): the step holds
-            // the target's head, its extents by value, and on arrival holds
-            // `value` in a Rust local from the restore to the delivery.
-
-            // A before-thunk's record is pushed only now, after it returned:
-            // while the thunk runs, its extent is not entered, so a jump out
-            // of the thunk does not run the matching after-thunk (Track L §6,
-            // the row where a declining `guard` re-enters and `after` still
-            // appears once). The head is read once, for this and for
-            // `abort_landing` below: pushing the record leaves the target's
-            // words as they were.
+            // inside `step_wind_jump_with`, which closes it (#624): the step
+            // holds the target's head, its extents by value, and on arrival
+            // holds `value` in a Rust local from the restore to the delivery.
+            // The rest of the arm — the entered record's push and the abort
+            // landing — is `resume_wind_jump`'s, out of line (#945).
             return Err(resume_wind_jump(state, target, value, entering, window));
         }
 
@@ -3942,6 +3936,13 @@ fn resume_wind_jump_step(
     entering: TaggedValue,
     window: AssertNoGc,
 ) -> Result<VmError, VmError> {
+    // A before-thunk's record is pushed only now, after it returned:
+    // while the thunk runs, its extent is not entered, so a jump out
+    // of the thunk does not run the matching after-thunk (Track L §6,
+    // the row where a declining `guard` re-enters and `after` still
+    // appears once). The head is read once, for this and for
+    // `abort_landing` below: pushing the record leaves the target's
+    // words as they were.
     let head = state.full_continuation(target);
     if let Some(index) = entering.as_fixnum() {
         let cc = head.as_ref().ok_or_else(|| VmError::TypeError {
