@@ -299,7 +299,8 @@ impl<'a> CpsEvaluator<'a> {
     /// Returns TaggedValue for efficient storage and to avoid Value round-trips.
     #[expect(
         clippy::disallowed_methods,
-        reason = "holds nothing: a copy of `expr` moves into the run, which roots it"
+        reason = "[may-collect][holds-nothing] the run may collect when it is outermost. Holds \
+                  nothing: a copy of `expr` moves into the run, which roots it"
     )]
     pub fn eval(&self, expr: &CpsExpr) -> Result<TaggedValue, EvalError> {
         self.eval_in_env(Rc::new(expr.clone()), self.evaluator.global_env.clone())
@@ -323,7 +324,7 @@ impl<'a> CpsEvaluator<'a> {
     /// through [`eval_cps`], with its own.
     #[expect(
         clippy::disallowed_methods,
-        reason = "a wrapper over `eval_in_env_with` with empty stacks: holds nothing"
+        reason = "[wrapper] a wrapper over `eval_in_env_with` with empty stacks: holds nothing"
     )]
     pub fn eval_in_env(
         &self,
@@ -347,9 +348,10 @@ impl<'a> CpsEvaluator<'a> {
     /// tree's own words, which the run roots throughout.
     #[expect(
         clippy::disallowed_methods,
-        reason = "holds the pool, which roots itself, and nothing else: the first step carries \
-                  `expr`, `env` and the stacks, and the run roots `expr` for its literals at \
-                  every safe point"
+        reason = "[may-collect][rooted] the `Form` run may collect when it is outermost. Holds the \
+                  pool, which roots itself, and nothing else: the first step carries `expr`, \
+                  `env` and the stacks, and the run roots `expr` for its literals at every safe \
+                  point"
     )]
     pub(super) fn eval_in_env_with(
         &self,
@@ -751,8 +753,8 @@ pub fn eval_cps(
         for import_set in &import_sets {
             #[expect(
                 clippy::disallowed_methods,
-                reason = "holds the parsed import sets, which hold no value, and `env`, which the \
-                          caller roots: the load may collect (#677)"
+                reason = "[may-collect][rooted] holds the parsed import sets, which hold no value, \
+                          and `env`, which the caller roots: the load may collect (#677)"
             )]
             evaluator.process_import_for_eval(import_set, &env)?;
         }
@@ -771,8 +773,9 @@ pub fn eval_cps(
     let cps_evaluator = CpsEvaluator::new(evaluator);
     #[expect(
         clippy::disallowed_methods,
-        reason = "holds `expr`, the caller's tree, not read after the call: the run roots the CPS \
-                  tree it is entered with, and the pool moves into it"
+        reason = "[may-collect][holds-nothing] the run may collect when it is outermost. Holds \
+                  `expr`, the caller's tree, not read after the call: the run roots the CPS tree \
+                  it is entered with, and the pool moves into it"
     )]
     let value = cps_evaluator.eval_in_env_with(
         Rc::new(cps_expr),
@@ -790,7 +793,8 @@ pub fn eval_cps(
 /// pool goes with the run, as [`eval_cps`]'s does (#869).
 #[expect(
     clippy::disallowed_methods,
-    reason = "holds `expr`, not read after the call: the CPS tree and the pool move into the run, \
+    reason = "[may-collect][holds-nothing] the run may collect when it is outermost. Holds \
+              `expr`, not read after the call: the CPS tree and the pool move into the run, \
               which roots the tree, and the stacks move into its first step"
 )]
 pub(super) fn eval_cps_with(
@@ -836,7 +840,7 @@ pub(super) fn eval_cps_with(
 #[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
-    reason = "unit tests run hand-built CPS trees from outside any loop"
+    reason = "[test] unit tests run hand-built CPS trees from outside any loop"
 )]
 mod tests {
     use super::*;

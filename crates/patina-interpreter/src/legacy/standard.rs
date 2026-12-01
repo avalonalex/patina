@@ -60,8 +60,9 @@ impl Default for StandardPipeline {
 impl Pipeline for StandardPipeline {
     #[expect(
         clippy::disallowed_methods,
-        reason = "the deprecated adapter over `Interpreter::eval_str_in_env`: holds the \
-                  environment's handle, which roots it through the call, and nothing else"
+        reason = "[may-collect][rooted] the deprecated adapter over \
+                  `Interpreter::eval_str_in_env`: holds the environment's handle, which roots it \
+                  through the call, and nothing else"
     )]
     fn eval(&self, code: &str, env: &Rc<Environment>) -> PipelineResult<TaggedValue> {
         let env = self.hold(env)?;
@@ -74,8 +75,9 @@ impl Pipeline for StandardPipeline {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "the deprecated adapter over `Interpreter::eval_program_in_env`: holds the \
-                  environment's handle, which roots it through the call, and nothing else"
+        reason = "[may-collect][rooted] the deprecated adapter over \
+                  `Interpreter::eval_program_in_env`: holds the environment's handle, which roots \
+                  it through the call, and nothing else"
     )]
     fn eval_program(&self, code: &str, env: &Rc<Environment>) -> PipelineResult<TaggedValue> {
         let env = self.hold(env)?;
@@ -94,8 +96,9 @@ impl Pipeline for StandardPipeline {
 #[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
-    reason = "unit tests evaluate through the pipeline from outside any loop, as an embedder \
-              does, and none reads a value from one evaluation after another (#605's shape)"
+    reason = "[test] unit tests evaluate through the pipeline from outside any loop, as an \
+              embedder does, and none reads a value from one evaluation after another (#605's \
+              shape)"
 )]
 mod tests {
     use super::*;

@@ -188,8 +188,10 @@ pub enum ImportSet {
 /// A loader that lets its load collect hands the body to the load's registry
 /// entry instead ([`ParsedLibrary::hand_to`]), which roots it, and the guard
 /// ends there (#677). The backends' loaders do; the VM's loader for the loads
-/// running code asks for, which run on a nested loop that defers anyway,
-/// keeps the guard until the body has run ([`ParsedLibrary::into_declarations`]).
+/// running code asks for, which run beneath a primitive's context or an
+/// expansion's, where nothing collects anyway, keeps the guard until the body
+/// has run ([`ParsedLibrary::into_declarations`]), until stage 4e lets the
+/// load a stub frame's load instruction starts collect (#948).
 pub struct ParsedLibrary {
     /// Library name
     pub name: Vec<String>,

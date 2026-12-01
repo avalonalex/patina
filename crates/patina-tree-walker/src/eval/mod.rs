@@ -422,9 +422,9 @@ impl Evaluator {
         // Load (scheme base) library, lib/scheme/base.sld
         #[expect(
             clippy::disallowed_methods,
-            reason = "bootstrap, from outside any loop, so the load may collect: holds nothing. \
-                      `(scheme base)` is an `.sld`, whose body and environment its registry entry \
-                      roots while it loads (#677)"
+            reason = "[may-collect][holds-nothing] bootstrap, from outside any loop, so the load \
+                      may collect: holds nothing. `(scheme base)` is an `.sld`, whose body and \
+                      environment its registry entry roots while it loads (#677)"
         )]
         let base = self
             .load_library(&["scheme".to_string(), "base".to_string()])
@@ -434,8 +434,8 @@ impl Evaluator {
         // Auto-loaded in REPL for convenience (commonly used during development)
         #[expect(
             clippy::disallowed_methods,
-            reason = "bootstrap: holds nothing. `(patina debug)` is built in Rust and runs no \
-                      Scheme"
+            reason = "[holds-nothing] bootstrap: holds nothing. `(patina debug)` is built in Rust \
+                      and runs no Scheme"
         )]
         let _ = self.load_library(&["patina".to_string(), "debug".to_string()]);
 
@@ -545,7 +545,8 @@ impl Evaluator {
     /// Returns the loaded library or an error.
     #[expect(
         clippy::disallowed_methods,
-        reason = "a wrapper over `load_library_with` with a detached context: holds nothing"
+        reason = "[wrapper] a wrapper over `load_library_with` with a detached context: holds \
+                  nothing"
     )]
     pub fn load_library(
         &self,
@@ -809,8 +810,9 @@ impl Evaluator {
         for import_set in &declarations.imports {
             #[expect(
                 clippy::disallowed_methods,
-                reason = "holds `lib_env` and the body across each import's load, which this \
-                          load's registry entry roots (#677); the declarations hold no value"
+                reason = "[may-collect][rooted] holds `lib_env` and the body across each import's \
+                          load, which this load's registry entry roots (#677); the declarations \
+                          hold no value"
             )]
             self.process_import_set(import_set, &lib_env, context)?;
         }
@@ -830,9 +832,9 @@ impl Evaluator {
             let literals = patina_core::LiteralPool::new(&shared_heap.borrow());
             #[expect(
                 clippy::disallowed_methods,
-                reason = "the import callback loads libraries during the expansion, which holds \
-                          the form and the partial expansion: values of the context the expansion \
-                          runs in (`NoGcScope::cross`), beneath which nothing collects"
+                reason = "[cx] the import callback loads libraries during the expansion, which \
+                          holds the form and the partial expansion: values of the context the \
+                          expansion runs in (`NoGcScope::cross`), beneath which nothing collects"
             )]
             let core_expr = patina_core::NoGcScope::cross(&shared_heap, [form], |cx, [form]| {
                 desugarer.desugar_with_imports(
@@ -856,10 +858,10 @@ impl Evaluator {
             // and do not evaluate later forms or register a partial library.
             #[expect(
                 clippy::disallowed_methods,
-                reason = "outermost when the load is, so the run may collect (point D, #677). \
-                          Holds `core_expr`, not read after the call, and `lib_env` and the body's \
-                          later forms, which this load's registry entry roots; the run roots the \
-                          CPS tree it is entered with"
+                reason = "[may-collect][rooted] outermost when the load is, so the run may collect \
+                          (point D, #677). Holds `core_expr`, not read after the call, and \
+                          `lib_env` and the body's later forms, which this load's registry entry \
+                          roots; the run roots the CPS tree it is entered with"
             )]
             context
                 .eval_core(&core_expr, literals, &lib_env)
@@ -882,8 +884,9 @@ impl Evaluator {
     ) -> Result<(), patina_runtime::LibraryError> {
         #[expect(
             clippy::disallowed_methods,
-            reason = "holds nothing of its own: `lib_env` is the caller's, and its call site gives \
-                      the reason"
+            reason = "[may-collect][holds-nothing] the load may collect when its caller is \
+                      outermost (#677). Holds nothing of its own: `lib_env` is the caller's, and \
+                      its call site gives the reason"
         )]
         let library = self.load_library_with(import_set.library_name(), context)?;
         for binding in import_set.resolve_bindings(library.export_names()) {
@@ -899,8 +902,8 @@ impl Evaluator {
     /// Used by the `import` special form.
     #[expect(
         clippy::disallowed_methods,
-        reason = "a wrapper over `process_import_for_eval_with` with a detached context: holds \
-                  nothing"
+        reason = "[wrapper] a wrapper over `process_import_for_eval_with` with a detached context: \
+                  holds nothing"
     )]
     pub fn process_import_for_eval(
         &self,
@@ -917,7 +920,7 @@ impl Evaluator {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "a wrapper over `process_import_set`: holds nothing"
+        reason = "[wrapper] a wrapper over `process_import_set`: holds nothing"
     )]
     fn process_import_for_eval_with(
         &self,

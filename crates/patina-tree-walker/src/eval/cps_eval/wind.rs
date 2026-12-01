@@ -239,7 +239,8 @@ impl<'a> CpsEvaluator<'a> {
     /// instead, which inherits the step's.
     #[expect(
         clippy::disallowed_methods,
-        reason = "a wrapper over `apply_from_direct_with` with empty stacks: holds nothing"
+        reason = "[wrapper] a wrapper over `apply_from_direct_with` with empty stacks: holds \
+                  nothing"
     )]
     pub fn apply_from_direct_tagged(
         &self,
@@ -266,8 +267,8 @@ impl<'a> CpsEvaluator<'a> {
     /// no driver and runs under a `NoGcScope` (`run_trampoline`, #702).
     #[expect(
         clippy::disallowed_methods,
-        reason = "holds nothing: `proc`, `args` and the stacks move into the first step, which the \
-                  trampoline roots at its safe point"
+        reason = "[holds-nothing] holds nothing: `proc`, `args` and the stacks move into the first \
+                  step, which the trampoline roots at its safe point"
     )]
     pub(super) fn apply_from_direct_with(
         &self,

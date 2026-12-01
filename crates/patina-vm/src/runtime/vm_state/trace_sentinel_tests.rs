@@ -1270,9 +1270,9 @@ fn a_tail_call_after_a_return_keeps_the_callers_link_table() {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "a driver entry, so its polls collect; the test holds the closure in M's \
-                  constants, which a root reaches, and the sentinels and the doomed vector, \
-                  which it checks against the free lists"
+        reason = "[test] a driver entry, so its polls collect; the test holds the closure in M's \
+                  constants, which a root reaches, and the sentinels and the doomed vector, which \
+                  it checks against the free lists"
     )]
     let result = execute(&mut state, b);
     assert_eq!(result.ok(), Some(TaggedValue::fixnum(42)));
@@ -1314,8 +1314,8 @@ fn a_nested_loop_puts_back_the_running_code_when_it_returns() {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "a nested loop, under its `NoGcScope`, which collects nothing: the sentinels the \
-                  test holds across it and reads back after stay where they are"
+        reason = "[test] a nested loop, under its `NoGcScope`, which collects nothing: the \
+                  sentinels the test holds across it and reads back after stay where they are"
     )]
     let exit = run_loop_until_outcome(&mut state, Depth::BASE, None);
     assert!(matches!(exit, Ok(LoopExit::Returned(_))));
@@ -1346,8 +1346,8 @@ fn a_nested_loop_puts_back_the_running_code_when_it_fails() {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "a nested loop, under its `NoGcScope`, which collects nothing: the sentinels the \
-                  test holds across it and reads back after stay where they are"
+        reason = "[test] a nested loop, under its `NoGcScope`, which collects nothing: the \
+                  sentinels the test holds across it and reads back after stay where they are"
     )]
     let exit = run_loop_until_outcome(&mut state, Depth::BASE, None);
     assert!(exit.is_err(), "a call of the empty list, with no handler");
@@ -1371,8 +1371,8 @@ fn an_outermost_loop_puts_back_no_running_code() {
     let unit = super::tests::load_in_globals(&mut state, super::tests::code(), Vec::new());
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test's driver entry, outermost; the test holds no heap value across it but \
-                  the word it reads back, which it compares and never reads through"
+        reason = "[test] the test's driver entry, outermost; the test holds no heap value across \
+                  it but the word it reads back, which it compares and never reads through"
     )]
     let result = execute(&mut state, unit);
     assert!(result.is_ok());

@@ -1721,9 +1721,12 @@ pub(super) fn vm_load_library(
 /// Evaluate a parsed library (.sld file) using the VM.
 ///
 /// Mirrors `VmBackend::evaluate_parsed_library()`, for the loads running
-/// code asks for (`environment`, `eval`, `load`). Those run on a nested loop,
-/// which defers until stage 4e, so this keeps `parsed`'s guard for the whole
-/// load rather than hand its body to the registry entry (#677).
+/// code asks for (`environment`, `eval`, `load`). Each is reached beneath a
+/// primitive's context or an expansion's `NoGcScope::cross`, where nothing
+/// collects, and runs its body on nested entries with no driver, so this
+/// keeps `parsed`'s guard for the whole load rather than hand its body to
+/// the registry entry (#677). Stage 4e hands it over for the one load that
+/// may collect, the one a stub frame's load instruction starts (#948).
 ///
 /// Instead of creating a temporary VmState, we execute body expressions
 /// directly in the main state, each linked in the library's environment and
@@ -1740,9 +1743,9 @@ fn vm_evaluate_parsed_library(
     for import_set in &parsed.imports {
         #[expect(
             clippy::disallowed_methods,
-            reason = "holds `parsed` and `lib_env` across each import's load: `parsed` holds \
-                      `GcDeferGuard::holding` for as long as it lives (`ParsedLibrary`), so no \
-                      collection runs"
+            reason = "[guarded] holds `parsed` and `lib_env` across each import's load: `parsed` \
+                      holds `GcDeferGuard::holding` for as long as it lives (`ParsedLibrary`), so \
+                      no collection runs"
         )]
         vm_process_import_set(state, import_set, &lib_env)?;
     }
@@ -1775,8 +1778,9 @@ fn vm_evaluate_parsed_library(
             let literals = patina_core::LiteralPool::new(&shared_heap.borrow());
             #[expect(
                 clippy::disallowed_methods,
-                reason = "the import callback loads libraries during the expansion: guarded by the \
-                          context the expansion runs in and `parsed`'s `GcDeferGuard::holding`"
+                reason = "[cx][guarded] the import callback loads libraries during the expansion: \
+                          guarded by the context the expansion runs in and `parsed`'s \
+                          `GcDeferGuard::holding`"
             )]
             let core_expr = patina_core::NoGcScope::cross(&shared_heap, [*tv], |cx, [form]| {
                 desugarer.desugar_with_imports(
@@ -1823,11 +1827,11 @@ fn vm_evaluate_parsed_library(
             let depth_before = state.execution.depth();
             #[expect(
                 clippy::disallowed_methods,
-                reason = "holds `parsed` (the body's later forms) and `lib_env` across the form's \
-                          run: `parsed` holds `GcDeferGuard::holding`, so no collection runs. The \
-                          program's environment is the machine's `globals`, which it traces, and \
-                          the records the code uses are held by its unit, which its frame, a \
-                          marked closure or the running code reports"
+                reason = "[guarded][rooted] holds `parsed` (the body's later forms) and `lib_env` \
+                          across the form's run: `parsed` holds `GcDeferGuard::holding`, so no \
+                          collection runs. The program's environment is the machine's `globals`, \
+                          which it traces, and the records the code uses are held by its unit, \
+                          which its frame, a marked closure or the running code reports"
             )]
             let result = across_reentry(state, depth_before, |s| execute_nested(s, unit), |v| *v)
                 .map_err(Reentry::into_vm_error);
@@ -1858,8 +1862,8 @@ pub(crate) fn vm_process_import_set(
 ) -> Result<(), LibraryError> {
     #[expect(
         clippy::disallowed_methods,
-        reason = "holds nothing of its own: `lib_env` is the caller's, and its call site gives the \
-                  reason"
+        reason = "[holds-nothing] holds nothing of its own: `lib_env` is the caller's, and its \
+                  call site gives the reason"
     )]
     let library = vm_load_library(state, import_set.library_name())?;
     for binding in import_set.resolve_bindings(library.export_names()) {
@@ -1894,10 +1898,12 @@ pub(super) fn vm_eval_expr(
     let top_id = unit.id();
     #[expect(
         clippy::disallowed_methods,
-        reason = "holds nothing of its own: the unit's constants are in its descriptor, which its \
-                  frame roots (#942); `env` is the caller's, and the records the code uses are held \
-                  by its unit, which its frame, a marked closure or the running code reports. The \
-                  run is nested and never collects"
+        reason = "[holds-nothing][no-driver] holds nothing of its own: the unit's constants are in \
+                  its descriptor, which its frame roots (#942); `env` is the caller's, and the \
+                  records the code uses are held by its unit, which its frame, a marked closure or \
+                  the running code reports. The run is a nested entry: `execute_nested` passes no \
+                  driver, so its loop opens a `NoGcScope` and hides the dispatching loop's driver, \
+                  and its one caller, `VmApplyContext::eval_expr`, runs beneath a primitive's `Cx`"
     )]
     let result = execute_nested(state, unit);
     state.release_unit_if_unescaped(top_id);
@@ -1966,8 +1972,8 @@ fn compile_for_eval(
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "the import callback loads libraries during the expansion, which holds the datum \
-                  and the partial expansion: values of the context the expansion runs in \
+        reason = "[cx] the import callback loads libraries during the expansion, which holds the \
+                  datum and the partial expansion: values of the context the expansion runs in \
                   (`NoGcScope::cross`), beneath which nothing collects"
     )]
     let core_expr = patina_core::NoGcScope::cross(&heap, [expr], |cx, [form]| {
@@ -2187,8 +2193,8 @@ fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
     let outermost = driver.is_some();
     #[expect(
         clippy::disallowed_methods,
-        reason = "the state is in the machine: the frame the caller pushed is the run's root, and \
-                  this frame holds nothing"
+        reason = "[may-collect][machine] the state is in the machine: the frame the caller pushed \
+                  is the run's root, and this frame holds nothing"
     )]
     let result = run_loop_until(state, Depth::BASE, driver);
     // Where the outermost loop returns, an interrupt posted during the
@@ -2243,8 +2249,10 @@ fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
 /// #836), in a frame with no closure ([`push_top_frame`]), as `execute`'s.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the state is in the machine: the frame it pushes is the run's root, and it holds \
-              nothing"
+    reason = "[machine][no-driver] the state is in the machine: the frame it pushes is the run's \
+              root, and it holds nothing. Its loop gets no driver, so it opens a `NoGcScope` for \
+              its extent, which its callers' reasons rest on (a library body the machine's loader \
+              runs, `vm_eval_expr`)"
 )]
 pub(super) fn execute_nested(
     state: &mut VmState,
@@ -2284,7 +2292,7 @@ impl LoopExit {
 /// instead.
 #[expect(
     clippy::disallowed_methods,
-    reason = "a wrapper over `run_loop_until_outcome`: holds nothing"
+    reason = "[wrapper] a wrapper over `run_loop_until_outcome`: holds nothing"
 )]
 pub(super) fn run_loop_until(
     state: &mut VmState,
@@ -4491,8 +4499,8 @@ mod tests {
         let unit = state.load_unit(top, nested, &globals, literals);
         #[expect(
             clippy::disallowed_methods,
-            reason = "a driver entry on a machine the test owns: the form's constant is in the \
-                      loaded unit, and the test reads only the answer"
+            reason = "[test] a driver entry on a machine the test owns: the form's constant is in \
+                      the loaded unit, and the test reads only the answer"
         )]
         let answer = execute(&mut state, unit).expect("runs");
         assert_eq!(answer, pair, "the form answers the pair it quoted");
@@ -4574,8 +4582,8 @@ mod tests {
         let unit = state.load_unit(top, nested, &globals, literals);
         #[expect(
             clippy::disallowed_methods,
-            reason = "a driver entry on a machine the test owns: the record is in the loaded \
-                      unit's table, and the test reads only the answer and a global"
+            reason = "[test] a driver entry on a machine the test owns: the record is in the \
+                      loaded unit's table, and the test reads only the answer and a global"
         )]
         let answer = execute(&mut state, unit).expect("runs");
         let heap = state.heap.borrow();
@@ -4625,7 +4633,7 @@ mod tests {
             let unit = state.load_unit(top, nested, &globals, literals);
             #[expect(
                 clippy::disallowed_methods,
-                reason = "a driver entry on a machine the test owns: the record is in the \
+                reason = "[test] a driver entry on a machine the test owns: the record is in the \
                           loaded unit's table, and the test reads only the error and a global"
             )]
             let answer = execute(state, unit);
@@ -4928,8 +4936,8 @@ mod tests {
         assert_eq!(a_window_is_open(&state), GC_CHECK, "open while held");
         #[expect(
             clippy::disallowed_methods,
-            reason = "a driver entry on a machine the test owns, whose sentinel-free code holds \
-                      nothing the test reads afterwards"
+            reason = "[test] a driver entry on a machine the test owns, whose sentinel-free code \
+                      holds nothing the test reads afterwards"
         )]
         let ran = execute(&mut state, unit);
         assert!(ran.is_ok(), "execute: {ran:?}");
@@ -4939,7 +4947,7 @@ mod tests {
         assert_eq!(a_window_is_open(&state), GC_CHECK, "open while held");
         #[expect(
             clippy::disallowed_methods,
-            reason = "a nested loop, under its `NoGcScope`, which collects nothing"
+            reason = "[test] a nested loop, under its `NoGcScope`, which collects nothing"
         )]
         let ran = execute_nested(&mut state, unit);
         assert!(ran.is_ok(), "execute_nested: {ran:?}");
@@ -5020,7 +5028,7 @@ mod tests {
             .expect("`car` is registered");
         #[expect(
             clippy::disallowed_methods,
-            reason = "a test of the marking, which runs no Scheme and so collects nothing"
+            reason = "[test] a test of the marking, which runs no Scheme and so collects nothing"
         )]
         let child = Rc::new(Environment::child_frame(Rc::clone(&global)));
         define_global(&mut state, &child, Rc::from("car"), TaggedValue::fixnum(1));

@@ -43,8 +43,9 @@ impl ApplyContext for Evaluator {
         let args = patina_core::Value::tagged_slice(args).to_vec();
         #[expect(
             clippy::disallowed_methods,
-            reason = "the call back `apply_in` is for, deferred as `apply_proc`'s own reason \
-                      says; each of its callers gives what it holds across it, at its call"
+            reason = "[cx][guarded] the call back `apply_in` is for, deferred as `apply_proc`'s \
+                      own reason says; each of its callers gives what it holds across it, at its \
+                      call"
         )]
         let result = self.apply_proc(proc.tagged(), args)?;
         // SAFETY: `apply_proc` runs the call under `GcDeferGuard::holding`,
@@ -95,10 +96,10 @@ impl ApplyContext for Evaluator {
         loop {
             #[expect(
                 clippy::disallowed_methods,
-                reason = "holds nothing of its own: `proc` and `args` move into the run. The \
-                          primitive that called back, if one did, holds its values across it, \
-                          safe under this function's `GcDeferGuard::holding`: no collection \
-                          runs until the detached call returns"
+                reason = "[holds-nothing][guarded] holds nothing of its own: `proc` and `args` \
+                          move into the run. The primitive that called back, if one did, holds its \
+                          values across it, safe under this function's `GcDeferGuard::holding`: no \
+                          collection runs until the detached call returns"
             )]
             let applied = self.apply(proc, args, false)?;
             match applied {
@@ -114,9 +115,9 @@ impl ApplyContext for Evaluator {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "the detached context's `eval`: holds nothing of its own, the datum moves into \
-                  the expansion; a primitive that called back holds its values across it, safe \
-                  under this function's `GcDeferGuard::holding`"
+        reason = "[holds-nothing][guarded] the detached context's `eval`: holds nothing of its \
+                  own, the datum moves into the expansion; a primitive that called back holds its \
+                  values across it, safe under this function's `GcDeferGuard::holding`"
     )]
     fn eval_expr(
         &self,
@@ -132,9 +133,9 @@ impl ApplyContext for Evaluator {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "the detached context's load: holds nothing of its own; a primitive that called \
-                  back holds its values across it, safe under this function's \
-                  `GcDeferGuard::holding`"
+        reason = "[holds-nothing][guarded] the detached context's load: holds nothing of its own; \
+                  a primitive that called back holds its values across it, safe under this \
+                  function's `GcDeferGuard::holding`"
     )]
     fn load_scheme_library(
         &self,

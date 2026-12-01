@@ -160,11 +160,12 @@ impl TreeWalker {
         if patina_frontend::is_define_library_form(expr, env, internal_heap) {
             #[expect(
                 clippy::disallowed_methods,
-                reason = "the backend's top level, so the load may collect (#677). Holds the \
-                          `define-library` datum, not read after the call: the library's body \
-                          forms are in its `ParsedLibrary`, under its `GcDeferGuard::holding`, \
-                          until its registry entry roots them, and a parse it repeats after a \
-                          collection reads the datum from a handle it holds (#783)"
+                reason = "[may-collect][holds-nothing] the backend's top level, so the load may \
+                          collect (#677). Holds the `define-library` datum, not read after the \
+                          call: the library's body forms are in its `ParsedLibrary`, under its \
+                          `GcDeferGuard::holding`, until its registry entry roots them, and a \
+                          parse it repeats after a collection reads the datum from a handle it \
+                          holds (#783)"
             )]
             self.evaluator
                 .eval_inline_define_library(expr)
@@ -183,10 +184,10 @@ impl TreeWalker {
             for import_set in &import_sets {
                 #[expect(
                     clippy::disallowed_methods,
-                    reason = "the backend's top level, so the load may collect (#677). Holds the \
-                              parsed import sets, which hold no value, and `env`, which the \
-                              evaluator or a host's handle roots; the `import` datum is not read \
-                              after its sets were parsed"
+                    reason = "[may-collect][rooted] the backend's top level, so the load may \
+                              collect (#677). Holds the parsed import sets, which hold no value, \
+                              and `env`, which the evaluator or a host's handle roots; the \
+                              `import` datum is not read after its sets were parsed"
                 )]
                 self.evaluator.process_import_for_eval(import_set, env)?;
                 // Point B, between this set's libraries and the next set's.
@@ -205,9 +206,9 @@ impl TreeWalker {
         let literals = patina_core::LiteralPool::new(&internal_heap.borrow());
         #[expect(
             clippy::disallowed_methods,
-            reason = "the import callback loads libraries during the expansion, which holds the \
-                      datum and the partial expansion: values of the context the expansion runs in \
-                      (`NoGcScope::cross`), beneath which nothing collects"
+            reason = "[cx] the import callback loads libraries during the expansion, which holds \
+                      the datum and the partial expansion: values of the context the expansion \
+                      runs in (`NoGcScope::cross`), beneath which nothing collects"
         )]
         let core_expr = patina_core::NoGcScope::cross(internal_heap, [expr], |cx, [form]| {
             desugarer.desugar_with_imports(
@@ -226,9 +227,10 @@ impl TreeWalker {
 
         #[expect(
             clippy::disallowed_methods,
-            reason = "the backend's entry for a form, from outside any loop, so the run may \
-                      collect: holds `core_expr` and the datum, neither read after the call; the \
-                      run roots the CPS tree it is entered with, literals included"
+            reason = "[may-collect][holds-nothing] the backend's entry for a form, from outside \
+                      any loop, so the run may collect: holds `core_expr` and the datum, neither \
+                      read after the call; the run roots the CPS tree it is entered with, literals \
+                      included"
         )]
         let value = eval_cps(&core_expr, literals, env.clone(), &self.evaluator);
         value
@@ -267,10 +269,10 @@ impl TreeWalker {
         });
         #[expect(
             clippy::disallowed_methods,
-            reason = "the call's entry, from outside any loop, so the run may collect: holds \
-                      `core_expr`, not read after the call; the run roots the CPS tree it is \
-                      entered with, literals included, and the host's handles root the callee \
-                      and its arguments besides"
+            reason = "[may-collect][holds-nothing] the call's entry, from outside any loop, so the \
+                      run may collect: holds `core_expr`, not read after the call; the run roots \
+                      the CPS tree it is entered with, literals included, and the host's handles \
+                      root the callee and its arguments besides"
         )]
         let value = eval_cps(
             &core_expr,
@@ -424,7 +426,8 @@ impl Backend for TreeWalker {
 #[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
-    reason = "unit tests evaluate through `Backend` from outside any loop, as an embedder does"
+    reason = "[test] unit tests evaluate through `Backend` from outside any loop, as an embedder \
+              does"
 )]
 #[allow(
     deprecated,

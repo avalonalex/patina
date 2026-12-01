@@ -1216,7 +1216,11 @@ library's load ends (point B, `collect_if_pending` on each backend), which is
 what lets a run of `define-library` forms collect (#614). A `ParsedLibrary`
 that is never handed over keeps its guard: the VM's loader for the loads
 running code asks for (`vm_evaluate_parsed_library`) keeps it, since those
-run on a nested loop, which defers until stage 4e. A program's bare
+are reached beneath a primitive's context or an expansion's
+`NoGcScope::cross` and run their bodies on nested loops with no driver,
+where nothing collects. Stage 4e hands the body over for the one load that
+may collect, the one a stub frame's load instruction starts (#948); the
+loads beneath a context or a cross stay deferred for good. A program's bare
 `import` is processed by the backend itself, from its top level, outside the
 desugarer (`patina_frontend::top_level_import_sets`, #677), so the libraries
 it loads collect the same way, which is what brought #658's 25 imports from
@@ -2321,20 +2325,25 @@ collection at the call can break the key. A VM-only test pins deliver-first:
 collecting before the destination is cleared keeps a key that an earlier
 call left in the same register.
 
-**Known limitation (accepted for v1):** a long-running nested execution — e.g.
-`(map f huge-list)` where each `f` call is a nested trampoline, or a library
-loading a large body — cannot collect until it returns to the outermost loop.
-The mitigation path `PRD/ARCHIVE/GC_STAGE5_PRD.md` named (its priority 2) is
-to root the re-entrancy boundary explicitly (the suspended `StepResult` / the
-boundary argument slice) and let nested loops collect; the `RootProvider`
-trait already accommodates this (lent providers). `PRD/GC_PRD.md` §11.3 has
-the redesign's plan.
+**Known limitation (accepted for good, bounded by K16):** a long-running
+nested execution — a higher-order primitive's callback run through
+`apply_in`, an `eval` or `load` whose expansion loads a library with a large
+body, a host primitive's call back into the program — cannot collect until
+it returns to a loop that may. (`map` and the other procedures that call
+back are Scheme now and run on the machine's own loop, so they no longer
+nest.) `PRD/ARCHIVE/GC_STAGE5_PRD.md` named rooting the re-entrancy boundary
+and letting nested loops collect as the mitigation (its priority 2); the
+owner's ruling on 4e's Q3 (2026-11-28, #782) narrowed it to one loop, the one
+a VM stub frame's load instruction starts at dispatch level, with a driver
+only that instruction can lend (#948). Every other nested execution stays
+deferred, and K16 of `PRD/GC_PRD.md` bounds the windows (§11.3).
 
 **Backend coexistence:** both backends share one `SharedHeap` in mixed
 scenarios. The rule generalizes: the run that holds the carrier's driver
 owns the safe point; any nested execution (either backend) runs under a
-`NoGcScope` and never collects. This replaces P6's blunter "GC runs only from
-the VM driver" rule.
+`NoGcScope` and never collects, until stage 4e makes the one exception, a
+loop a VM stub frame's load instruction starts at dispatch level (#948).
+This replaces P6's blunter "GC runs only from the VM driver" rule.
 
 **Asserted, not only argued (#624).** Until #624 the protocol above was held
 by comments. Each part is now checked in check builds (`heap::GC_CHECK`:
@@ -2354,8 +2363,9 @@ these checks except the defer balance, which every build checks.
   context live panics in check builds (#703). The guard records the heap's
   collection count, and its drop panics if the count moved. Its scope keeps
   every collection out of its extent, so it cannot fire yet; once stage 4e
-  lets nested loops collect, the first that does under a holder fails at the
-  holder rather than freeing what it holds. It does not reach the values a
+  lets the loop a stub frame's load instruction starts collect (#948), a
+  holder that loop reaches fails at the holder rather than freeing what it
+  holds. It does not reach the values a
   primitive holds across `ApplyContext::apply_in`, which takes no guard of its
   own: they are its context's, and nothing beneath a context collects.
 - *The scopes' balance* (`Mutator::exit_no_gc`) is an `assert!` in **every**
@@ -2587,7 +2597,15 @@ that is safe:
 - the state is in the machine: a frame it pushed, `Step::Call` and
   `resume_stub`;
 - the call runs on a nested loop that defers: every `apply_proc` a primitive
-  makes from a machine's dispatch, a comparator `member`'s among them. The
+  makes from a machine's dispatch, a comparator `member`'s among them. What
+  defers it is the entry, not the route: the loop is entered with no driver
+  (the VM's `run_apply_proc` and `execute_nested`, the tree-walker's
+  `Callback` trampolines and a `Form` run that finds the driver held), so it
+  opens a `NoGcScope` for its extent, and on the VM hides the dispatching
+  loop's driver; a collection needs the driver and depth 0. That stays so
+  after stage 4e, which lends a driver only to the loop a stub frame's load
+  instruction starts, at dispatch level (#948); a stub frame inside a nested
+  loop has none to lend. The
   tree-walker's detached `ApplyContext for Evaluator`, which an embedder
   reaches through `Interpreter::evaluator()` with no loop above it, defers
   the same calls with a holder's guard in each of its methods, and so covers
@@ -2621,9 +2639,22 @@ the core's own code is linted like any other crate's.
 
 The reasons are the holder inventory the redesign walks: stage 2 opens loading
 points A, B and D once every loading site is rooted, guarded on its data or
-held in the machine, and stage 4e lets nested loops collect once every
-`apply_proc` and `across_reentry` site stays deferred or keeps its values in
-the machine (`PRD/GC_PRD.md` §11.3, §19).
+held in the machine, and stage 4e lets one nested loop collect, the one a
+stub frame's load instruction starts, with the driver lent through a type
+only that instruction can make; every other `apply_proc`, `eval_expr`,
+library load and `across_reentry` site stays deferred for good, bounded by
+K16 (`PRD/GC_PRD.md` §11.3, §19; Q3 on #782, the owner's ruling of
+2026-11-28). The audit of 4e.8a (#948) checked every site's reason against
+what defers it, and re-argued the ones that rested on "a nested loop never
+collects" so that each names the mechanism that still defers it once that
+loop collects: a loop entered with no driver, a context, a holder's guard.
+Each reason now opens with tags from a closed list naming what keeps the
+site sound (`may-collect`, `wrapper`, `holds-nothing`, `rooted`, `machine`,
+`guarded`, `cx`, `no-driver`, `test`), and `reentry_lint_control.rs` pins
+how many sites carry each; it refuses `may-collect` beside a deferral,
+`wrapper` beside any other tag, an `expect` with no reason, and a naming of
+the lint outside one (an `allow`, a crate-level or `cfg_attr` attribute), so
+a site added or re-argued moves a count on purpose.
 
 `std::thread_local` is under `disallowed-macros` (C9, `PRD/GC_PRD.md` §18.6).
 Clippy takes that lint only at a crate root: an `expect` on the invocation is

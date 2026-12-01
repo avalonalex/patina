@@ -2223,16 +2223,19 @@ fn vm_step(
             let depth_before = state.execution.depth();
             #[expect(
                 clippy::disallowed_methods,
-                reason = "holds `kept`, the primitive's state, and the step's `env` across the \
-                          datum's expansion, which loads libraries and runs their bodies; the \
+                reason = "[cx] holds `kept`, the primitive's state, and the step's `env` across \
+                          the datum's expansion, which loads libraries and runs their bodies; the \
                           caller holds the primitive's arguments. Guarded on the data: the \
                           expansion runs in a context (`NoGcScope::cross`), beneath which nothing \
                           collects, and each library body under its `ParsedLibrary`'s, and the \
                           compile and `load_unit` after it run no \
                           Scheme, and the unit's window (`EvalCallee`, then `StubWork::Call`'s \
-                          `eval`) asserts it to the `CALLEE` write. Besides, only a dispatching \
-                          loop gets here, so any loop the load starts is nested (point C, which \
-                          PRD/GC_PRD.md §11.3 keeps under `NoGcScope`)"
+                          `eval`) asserts it to the `CALLEE` write. The cross's scope keeps the \
+                          depth above 0 for the whole expansion, and a collection needs depth 0, \
+                          so no loop the load starts collects, whatever driver it holds: this is \
+                          point C, an import met mid-form, which PRD/GC_PRD.md §11.3 keeps \
+                          deferred for good, and not the load step a stub frame's instruction \
+                          makes, the one nested loop Q3 lets collect (#782, #948)"
             )]
             let EvalCallee { callee, window } = across_reentry(
                 state,
@@ -2678,13 +2681,16 @@ impl Reentry {
 impl patina_primitives::ApplyContext for VmApplyContext {
     #[expect(
         clippy::disallowed_methods,
-        reason = "holds `args` until the call returns: a closure callee gets them copied into \
-                  its frame, but a primitive callee reads them from this frame \
+        reason = "[no-driver] holds `args` until the call returns: a closure callee gets them \
+                  copied into its frame, but a primitive callee reads them from this frame \
                   (`call_primitive_proc` on the borrowed slice), across any callback it makes in \
-                  turn. Deferred: the loop this starts is a nested entry, with no driver and \
-                  under a `NoGcScope`, so it cannot collect, as PRD/GC_PRD.md §11.3 keeps it. \
-                  The primitive calling back holds its own values, each with its reason at its \
-                  call"
+                  turn. Deferred by the entry: `run_apply_proc` runs the callee's loop with no \
+                  driver, so `run_loop_until_outcome` opens a `NoGcScope` over it and hides the \
+                  dispatching loop's driver for its extent. Nothing beneath collects: a stub \
+                  frame's load instruction there, the one site Q3 lets lend a driver to a nested \
+                  loop (#782, #948), finds none to lend, and a collection needs depth 0 besides. A \
+                  primitive's `apply_in` comes here beneath its `Cx`, and the primitive holds its \
+                  own values, each with its reason at its call"
     )]
     fn apply_proc(
         &self,
@@ -2705,13 +2711,16 @@ impl patina_primitives::ApplyContext for VmApplyContext {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "holds nothing: `expr` moves into the compile, and `vm_eval_expr` runs it on a \
-                  nested loop, in its unit linked in `env`, which the caller holds, with the \
-                  machine's `globals` left as they are; the records the code uses are held by its \
-                  unit, which its frame, a marked closure or the running code reports. Its one \
-                  caller in the workspace, `run_synchronously`, is one this machine never reaches; \
-                  a host's primitive that calls it holds values of its context, beneath which the \
-                  nested loop the run takes does not collect"
+        reason = "[holds-nothing][no-driver] holds nothing: `expr` moves into the compile, and \
+                  `vm_eval_expr` runs it in its unit linked in `env`, which the caller holds, with \
+                  the machine's `globals` left as they are; the records the code uses are held by \
+                  its unit, which its frame, a marked closure or the running code reports. The run \
+                  is a nested entry (`execute_nested` passes no driver), under the `NoGcScope` its \
+                  loop opens, and the libraries its expansion imports load beneath the expansion's \
+                  `NoGcScope::cross`. Its one caller in the workspace, `run_synchronously`, is one \
+                  this machine never reaches; a host's higher-order primitive that calls it holds \
+                  values of its context, which the nested entry keeps live: it hides the \
+                  dispatching loop's driver, so no loop beneath it collects"
     )]
     fn eval_expr(
         &self,
@@ -2726,9 +2735,13 @@ impl patina_primitives::ApplyContext for VmApplyContext {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "holds nothing: the library comes back by value. The load runs nested inside the \
-                  dispatching loop, under a `NoGcScope`, and a library's body while its \
-                  `ParsedLibrary` holds `GcDeferGuard::holding`"
+        reason = "[holds-nothing][no-driver][guarded] holds nothing: the library comes back by \
+                  value. Beneath the calling primitive's `Cx`: each body form runs on a nested \
+                  entry (`execute_nested`, no driver), under the `NoGcScope` its loop opens, with \
+                  the dispatching loop's driver hidden, and the whole body under its \
+                  `ParsedLibrary`'s `GcDeferGuard::holding`. Q3 lets a nested loop collect only \
+                  where a stub frame's load instruction starts it (#782, #948), and this call is \
+                  not one"
     )]
     fn load_scheme_library(
         &self,
@@ -2787,13 +2800,16 @@ impl patina_primitives::ApplyContext for VmApplyContext {
         let args = patina_core::Value::tagged_slice(args).to_vec();
         #[expect(
             clippy::disallowed_methods,
-            reason = "the call back `apply_in` is for, as `apply_proc`'s own reason says; each of \
+            reason = "[cx][no-driver] the call back `apply_in` is for: what the primitive holds \
+                      across it are values of its `Cx`, and the call runs on a nested entry with \
+                      no driver, under a `NoGcScope`, as `apply_proc`'s own reason says; each of \
                       its callers gives what it holds across it, at its call"
         )]
         let result = self.apply_proc(proc.tagged(), args)?;
-        // SAFETY: the call ran on a nested loop, which cannot collect, and
-        // the word it answered stays live until the primitive's context,
-        // whose brand `'gc` is, closes: beneath a context nothing collects.
+        // SAFETY: the call ran on a nested entry, with no driver and under
+        // its `NoGcScope`, which cannot collect, and the word it answered
+        // stays live until the primitive's context, whose brand `'gc` is,
+        // closes: beneath a context nothing collects.
         Ok(unsafe { patina_core::Value::from_tagged(result) })
     }
 
@@ -2827,9 +2843,12 @@ impl patina_primitives::ApplyContext for VmApplyContext {
 /// must interpret transfer flags before accepting the returned value.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the state is in the machine: `call_any` put `proc`'s arguments in its frame, which \
-              the machine roots, and this frame holds nothing. The loop is nested inside a \
-              dispatching loop, with no driver, and never collects"
+    reason = "[machine][no-driver] the state is in the machine: `call_any` put `proc`'s arguments \
+              in its frame, which the machine roots, and this frame holds nothing. The loop it \
+              runs is entered with no driver (`run_loop_until(…, None)`), so it opens a \
+              `NoGcScope` and hides the dispatching loop's driver: nothing inside it collects, a \
+              stub frame's load instruction there included, which finds no driver to lend (Q3 on \
+              #782, #948)"
 )]
 fn run_apply_proc(
     state: &mut VmState,

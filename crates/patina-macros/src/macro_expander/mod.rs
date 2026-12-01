@@ -477,8 +477,8 @@ mod ambiguous_literal_tests {
 
             #[expect(
                 clippy::disallowed_methods,
-                reason = "a test's use-site environment, binding only `UNSPECIFIED`; the test \
-                          evaluates nothing"
+                reason = "[test] a test's use-site environment, binding only `UNSPECIFIED`; the \
+                          test evaluates nothing"
             )]
             let use_site_env = Rc::new(Environment::child_frame(definition_env));
             for scopes in bindings {

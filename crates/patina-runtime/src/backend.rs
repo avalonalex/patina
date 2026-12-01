@@ -132,8 +132,8 @@ pub trait Backend {
     )]
     #[expect(
         clippy::disallowed_methods,
-        reason = "holds `global`, a clone of the backend's global environment, which the backend \
-                  roots: nothing the evaluation could free"
+        reason = "[may-collect][rooted] holds `global`, a clone of the backend's global \
+                  environment, which the backend roots: nothing the evaluation could free"
     )]
     fn eval_global(&self, expr: TaggedValue) -> Result<TaggedValue, Self::Error> {
         let global = self.global_env().clone();
@@ -150,10 +150,10 @@ pub trait Backend {
     /// it refuses the environments `eval` refuses: the VM a frame (#835).
     #[expect(
         clippy::disallowed_methods,
-        reason = "holds nothing it reads as a value: the source map is keyed by raw bits it \
-                  never dereferences and owns no Scheme value, so a collection can only leave it \
-                  stale keys (docs/GC_DESIGN.md §9.1), which misattribute a diagnostic and free \
-                  nothing"
+        reason = "[may-collect][holds-nothing] holds nothing it reads as a value: the source map \
+                  is keyed by raw bits it never dereferences and owns no Scheme value, so a \
+                  collection can only leave it stale keys (docs/GC_DESIGN.md §9.1), which \
+                  misattribute a diagnostic and free nothing"
     )]
     #[deprecated(note = "use `eval_in` with `Some(source_map)` (#839)")]
     #[allow(
@@ -223,8 +223,9 @@ pub trait Backend {
         });
         #[expect(
             clippy::disallowed_methods,
-            reason = "the call's own entry, outermost, so the backend's run may collect: holds the \
-                      form, not read after the call, whose words the host's handles root"
+            reason = "[may-collect][rooted] the call's own entry, outermost, so the backend's run \
+                      may collect: holds the form, not read after the call, whose words the host's \
+                      handles root"
         )]
         let value = self.eval_global(form);
         value
@@ -262,9 +263,10 @@ pub trait Backend {
         };
         #[expect(
             clippy::disallowed_methods,
-            reason = "holds `env`, an `Rc` of the namespace the caller's handle roots through the \
-                      call, and the datum's word, which the caller's handle roots; the answer is \
-                      held before the next evaluation, by `Backend`'s second rule"
+            reason = "[may-collect][rooted] holds `env`, an `Rc` of the namespace the caller's \
+                      handle roots through the call, and the datum's word, which the caller's \
+                      handle roots; the answer is held before the next evaluation, by `Backend`'s \
+                      second rule"
         )]
         let value = match source_map {
             Some(map) => self.eval_with_source_map(word, &env, map),
@@ -309,9 +311,9 @@ pub trait Backend {
         };
         #[expect(
             clippy::disallowed_methods,
-            reason = "holds the callee's and the arguments' words, not read after the call: the \
-                      caller's handles root them through it; the answer is held before the next \
-                      evaluation, by `Backend`'s second rule"
+            reason = "[may-collect][rooted] holds the callee's and the arguments' words, not read \
+                      after the call: the caller's handles root them through it; the answer is \
+                      held before the next evaluation, by `Backend`'s second rule"
         )]
         let value = self.call(callee, &operands);
         let value = value?;
@@ -344,8 +346,8 @@ pub trait Backend {
 #[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
-    reason = "unit tests of the trait's default methods against a mock backend that evaluates \
-              nothing"
+    reason = "[test] unit tests of the trait's default methods against a mock backend that \
+              evaluates nothing"
 )]
 #[allow(
     deprecated,

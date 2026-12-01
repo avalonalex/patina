@@ -49,10 +49,11 @@ impl Evaluator {
             let cps_eval = CpsEvaluator::new(self);
             #[expect(
                 clippy::disallowed_methods,
-                reason = "holds nothing: `proc` and `args` move into the run's first step, which \
-                          its trampoline roots. Reached only through the detached `ApplyContext \
-                          for Evaluator` (`apply_context_impl.rs`), whose `GcDeferGuard::holding` \
-                          defers the run for whatever a primitive above holds"
+                reason = "[holds-nothing][guarded] holds nothing: `proc` and `args` move into the \
+                          run's first step, which its trampoline roots. Reached only through the \
+                          detached `ApplyContext for Evaluator` (`apply_context_impl.rs`), whose \
+                          `GcDeferGuard::holding` defers the run for whatever a primitive above \
+                          holds"
             )]
             let result_tagged = cps_eval.apply_from_direct_tagged(proc, args)?;
             Ok(super::EvalResult::Tagged(result_tagged))
@@ -72,11 +73,12 @@ impl Evaluator {
                         let cps_eval = CpsEvaluator::new(self);
                         #[expect(
                             clippy::disallowed_methods,
-                            reason = "holds nothing: `proc` and `args` move into the run's first \
-                                      step, which its trampoline roots. Reached only through the \
-                                      detached `ApplyContext for Evaluator` \
-                                      (`apply_context_impl.rs`), whose `GcDeferGuard::holding` \
-                                      defers the run for whatever a primitive above holds"
+                            reason = "[holds-nothing][guarded] holds nothing: `proc` and `args` \
+                                      move into the run's first step, which its trampoline roots. \
+                                      Reached only through the detached `ApplyContext for \
+                                      Evaluator` (`apply_context_impl.rs`), whose \
+                                      `GcDeferGuard::holding` defers the run for whatever a \
+                                      primitive above holds"
                         )]
                         let result_tagged = cps_eval.apply_from_direct_tagged(proc, args)?;
                         Ok(super::EvalResult::Tagged(result_tagged))
@@ -111,11 +113,11 @@ impl Evaluator {
                                     // Apply converter — conv and args[0] are already TaggedValue
                                     #[expect(
                                         clippy::disallowed_methods,
-                                        reason = "holds `proc`, the parameter object, and stores \
-                                                  the converted value into it after the call; the \
-                                                  value converted moves into the call. Reached \
-                                                  only through the detached `ApplyContext for \
-                                                  Evaluator`, under its \
+                                        reason = "[guarded] holds `proc`, the parameter object, \
+                                                  and stores the converted value into it after the \
+                                                  call; the value converted moves into the call. \
+                                                  Reached only through the detached `ApplyContext \
+                                                  for Evaluator`, under its \
                                                   `GcDeferGuard::holding`"
                                     )]
                                     let result = self.apply(conv, vec![args[0]], false)?;
