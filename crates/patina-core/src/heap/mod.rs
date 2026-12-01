@@ -2701,7 +2701,15 @@ impl Heap {
                 constants: constants.as_ptr(),
                 len: constants.len(),
                 unit: *unit,
-                links: links_pointer(links),
+                // SAFETY: a descriptor that owns its entry holds its
+                // table: the two leave it together, by a release or the
+                // sweep (`release_vm_code`, `HeapObjectData::VmCode`). The
+                // caller's contract, checked above in debug, says it owns
+                // it. No test of the option on the switch of code (#946).
+                links: match links {
+                    Some(links) => Rc::as_ptr(links),
+                    None => unsafe { std::hint::unreachable_unchecked() },
+                },
             },
             // SAFETY: the caller's contract, checked above in debug.
             _ => unsafe { std::hint::unreachable_unchecked() },
