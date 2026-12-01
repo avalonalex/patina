@@ -213,6 +213,8 @@ fn every_vm_state_root_is_traced() {
             vec![handler(installed)],
         ),
         pending_escape: Some(escaping),
+        // Skipped: a library the registry keeps, or an error.
+        pending_load: None,
         pending_transfer: false,
         reentry: Vec::new(),
         next_reentry: 1,

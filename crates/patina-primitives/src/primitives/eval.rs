@@ -9,11 +9,15 @@
 //! - `scheme-report-environment` - R5RS environment with all bindings
 
 use crate::apply_context::ApplyContext;
-use crate::registry::{PrimitiveFn, PrimitiveRegistry, Step, done_with_result};
+use crate::registry::{
+    BuiltinStep, LoadOutcome, PrimitiveFn, PrimitiveRegistry, Step, done_with_result,
+    library_name_value,
+};
 use patina_core::port::out_of_descriptors;
 use patina_core::{
     CollectKind, CoreExpr, CoreExprKind, Cx, NamespaceView, Value, core_syntax::CoreForm,
 };
+use patina_frontend::library_parser::ImportSet;
 use patina_frontend::{Desugarer, LibraryDefinition};
 use patina_runtime::Arity;
 use patina_runtime::EvalError;
@@ -53,34 +57,103 @@ fn check_import_datum<'gc>(cx: &Cx<'gc>, form: Value<'gc>) -> Result<(), EvalErr
     Ok(())
 }
 
+/// An import set given to `environment`, parsed: refused if cyclic, or not
+/// an import set.
+fn parse_import_set<'gc>(cx: &Cx<'gc>, arg: Value<'gc>) -> Result<ImportSet, EvalError> {
+    check_import_datum(cx, arg)?;
+    LibraryDefinition::parse_import_set_tagged(arg, cx).map_err(|e| {
+        EvalError::InvalidSyntax(format!("environment: {e}")).with_diagnostic(e.diagnostic())
+    })
+}
+
+/// The state `environment` keeps across its loads, a vector: the environment
+/// specifier over the namespace it builds, and the import sets still to
+/// import, as the program gave them, the first the one being loaded (#947).
+mod environment_state {
+    pub(super) const SPEC: usize = 0;
+    pub(super) const SETS: usize = 1;
+}
+
+/// The environment specifier a load step's state holds, and its namespace.
+fn namespace_of<'gc>(
+    cx: &Cx<'gc>,
+    spec: Value<'gc>,
+    who: &str,
+) -> Result<Rc<Environment>, EvalError> {
+    cx.get_environment_specifier(spec)
+        .map(|(env, _)| env)
+        .ok_or_else(|| EvalError::InternalError(format!("{who}: lost its environment")))
+}
+
 /// (environment import-set ...) → immutable environment-specifier
+///
+/// Every import set is parsed first, so a malformed one is refused before
+/// any library loads. Then each set's library is loaded by the machine
+/// ([`BuiltinStep::LoadLibrary`], #947), from a frame of its own rather than
+/// from Rust beneath this primitive, so a library body's initializer can
+/// transfer control as any code can; [`environment_loaded`] imports what the
+/// set selects, and asks for the next. Selection never copies binding
+/// values (#406).
 fn primitive_environment<'gc>(
     cx: &mut Cx<'gc>,
-    ctx: &dyn ApplyContext,
+    _ctx: &dyn ApplyContext,
     args: &[Value<'gc>],
-) -> Result<Value<'gc>, EvalError> {
-    let import_sets = args
-        .iter()
-        .map(|&arg| {
-            check_import_datum(cx, arg)?;
-            LibraryDefinition::parse_import_set_tagged(arg, cx).map_err(|e| {
-                EvalError::InvalidSyntax(format!("environment: {e}"))
-                    .with_diagnostic(e.diagnostic())
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let env = Rc::new(cx.new_namespace());
-    for set in &import_sets {
-        // Loading stays behind ApplyContext so a Scheme initializer can
-        // transfer control normally. Selection never copies binding values.
-        let library = ctx.load_scheme_library(cx, set.library_name())?;
-        for binding in set.resolve_bindings(library.export_names()) {
-            let (name, export) = binding.map_err(patina_runtime::LibraryError::into_eval_error)?;
-            cx.import_into(&library, NamespaceView::of(&env), name, &export);
-        }
+) -> Result<BuiltinStep<'gc>, EvalError> {
+    for &arg in args {
+        parse_import_set(cx, arg)?;
     }
-    Ok(cx.alloc_environment_specifier(env, false))
+    let env = Rc::new(cx.new_namespace());
+    let spec = cx.alloc_environment_specifier(env, false);
+    let sets = cx.list_from_iter(args.iter().copied());
+    let state = cx.alloc_vector(vec![spec, sets]);
+    environment_next(cx, state)
+}
+
+/// `environment`'s next step: load the library of the first import set
+/// still to import, or answer the environment.
+fn environment_next<'gc>(
+    cx: &mut Cx<'gc>,
+    state: Value<'gc>,
+) -> Result<BuiltinStep<'gc>, EvalError> {
+    let sets = cx.vector_ref(state, environment_state::SETS);
+    let Some((set, _)) = cx.try_pair(sets) else {
+        return Ok(BuiltinStep::Done(
+            cx.vector_ref(state, environment_state::SPEC),
+        ));
+    };
+    // Parsed again, as the program gave it: checked at the start, but a
+    // library body loaded since may have changed the list.
+    let set = parse_import_set(cx, set)?;
+    let name = library_name_value(cx, set.library_name());
+    Ok(BuiltinStep::LoadLibrary { name, state })
+}
+
+/// `environment` resumed with the library of its first import set still to
+/// import, or the error its load failed with, which is raised: import what
+/// the set selects into the namespace it builds, and go on to the next.
+fn environment_loaded<'gc>(
+    cx: &mut Cx<'gc>,
+    _ctx: &dyn ApplyContext,
+    state: Value<'gc>,
+    loaded: LoadOutcome,
+) -> Result<BuiltinStep<'gc>, EvalError> {
+    let library = loaded?;
+    let env = namespace_of(
+        cx,
+        cx.vector_ref(state, environment_state::SPEC),
+        "environment",
+    )?;
+    let sets = cx.vector_ref(state, environment_state::SETS);
+    let (set, rest) = cx
+        .try_pair(sets)
+        .ok_or_else(|| EvalError::InternalError("environment: lost its import sets".into()))?;
+    let set = parse_import_set(cx, set)?;
+    for binding in set.resolve_bindings(library.export_names()) {
+        let (name, export) = binding.map_err(patina_runtime::LibraryError::into_eval_error)?;
+        cx.import_into(&library, NamespaceView::of(&env), name, &export);
+    }
+    cx.vector_set(state, environment_state::SETS, rest);
+    environment_next(cx, state)
 }
 
 /// Reject core definitions before desugaring: define-syntax installs its
@@ -454,9 +527,9 @@ const R5RS_PROCEDURES: &[&str] = &[
 /// Currently only version 5 is supported.
 fn primitive_null_environment<'gc>(
     cx: &mut Cx<'gc>,
-    ctx: &dyn ApplyContext,
+    _ctx: &dyn ApplyContext,
     args: &[Value<'gc>],
-) -> Result<Value<'gc>, EvalError> {
+) -> Result<BuiltinStep<'gc>, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::WrongArity {
             expected: "null-environment expects 1 argument".to_string(),
@@ -480,17 +553,39 @@ fn primitive_null_environment<'gc>(
         )));
     }
 
-    // An environment with only syntactic keywords, on this context's heap
+    // An environment with only syntactic keywords, on this context's heap,
+    // in the specifier the state is: `(scheme base)` has them, which the
+    // machine loads ([`BuiltinStep::LoadLibrary`], #947).
     let env = Rc::new(cx.new_namespace());
+    let state = cx.alloc_environment_specifier(env, false);
+    Ok(load_scheme_base(cx, state))
+}
 
-    // Load scheme base to get the keywords
-    let base_lib = ctx
-        .load_scheme_library(cx, &["scheme".to_string(), "base".to_string()])
-        .map_err(|e| EvalError::InternalError(format!("Cannot load scheme base: {}", e)))?;
+/// The step that loads `(scheme base)` for the R5RS environments, keeping
+/// `state`.
+fn load_scheme_base<'gc>(cx: &mut Cx<'gc>, state: Value<'gc>) -> BuiltinStep<'gc> {
+    let name = library_name_value(cx, &["scheme".to_string(), "base".to_string()]);
+    BuiltinStep::LoadLibrary { name, state }
+}
 
+/// `(scheme base)`, or the error its load failed with, as the R5RS
+/// environments raise it.
+fn scheme_base(loaded: LoadOutcome) -> Result<Rc<patina_core::Library>, EvalError> {
+    loaded.map_err(|e| EvalError::InternalError(format!("Cannot load scheme base: {}", e)))
+}
+
+/// `null-environment` resumed with `(scheme base)`: install its keywords in
+/// the environment `state` specifies, and answer it.
+fn null_environment_loaded<'gc>(
+    cx: &mut Cx<'gc>,
+    _ctx: &dyn ApplyContext,
+    state: Value<'gc>,
+    loaded: LoadOutcome,
+) -> Result<BuiltinStep<'gc>, EvalError> {
+    let base_lib = scheme_base(loaded)?;
+    let env = namespace_of(cx, state, "null-environment")?;
     install_r5rs_syntax(cx, &env, &base_lib);
-
-    Ok(cx.alloc_environment_specifier(env, false))
+    Ok(BuiltinStep::Done(state))
 }
 
 /// (scheme-report-environment version) → environment-specifier
@@ -499,9 +594,9 @@ fn primitive_null_environment<'gc>(
 /// Currently only version 5 is supported.
 fn primitive_scheme_report_environment<'gc>(
     cx: &mut Cx<'gc>,
-    ctx: &dyn ApplyContext,
+    _ctx: &dyn ApplyContext,
     args: &[Value<'gc>],
-) -> Result<Value<'gc>, EvalError> {
+) -> Result<BuiltinStep<'gc>, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::WrongArity {
             expected: "scheme-report-environment expects 1 argument".to_string(),
@@ -525,84 +620,129 @@ fn primitive_scheme_report_environment<'gc>(
         )));
     }
 
-    // An environment with all R5RS bindings, on this context's heap
+    // An environment with all R5RS bindings, on this context's heap, in the
+    // specifier the state holds. The machine loads each library it takes
+    // bindings from ([`BuiltinStep::LoadLibrary`], #947): `(scheme base)`,
+    // then the two optional ones.
     let env = Rc::new(cx.new_namespace());
+    let spec = cx.alloc_environment_specifier(env, false);
+    let state = cx.alloc_vector(vec![spec, Value::fixnum(report_state::BASE)]);
+    Ok(load_scheme_base(cx, state))
+}
 
-    // Load scheme base
-    let base_lib = ctx
-        .load_scheme_library(cx, &["scheme".to_string(), "base".to_string()])
-        .map_err(|e| EvalError::InternalError(format!("Cannot load scheme base: {}", e)))?;
+/// The state `scheme-report-environment` keeps across its loads, a vector:
+/// the environment specifier over the namespace it builds, and which load it
+/// waits for, as a fixnum.
+mod report_state {
+    pub(super) const SPEC: usize = 0;
+    pub(super) const LOADING: usize = 1;
+    /// `(scheme base)`, which the environment needs.
+    pub(super) const BASE: i64 = 0;
+    /// `(scheme inexact)`, for `sin`, `cos` and the rest, if it loads.
+    pub(super) const INEXACT: i64 = 1;
+    /// `(scheme complex)`, for `make-rectangular` and the rest, if it loads.
+    pub(super) const COMPLEX: i64 = 2;
+}
 
-    // Install syntactic keywords
-    install_r5rs_syntax(cx, &env, &base_lib);
+/// The names `scheme-report-environment` takes from `(scheme inexact)`.
+const R5RS_INEXACT: &[&str] = &[
+    "sin", "cos", "tan", "asin", "acos", "atan", "exp", "log", "sqrt",
+];
 
-    // Install procedures
-    for name in R5RS_PROCEDURES {
-        cx.import_into(&base_lib, NamespaceView::of(&env), *name, name);
-    }
+/// The names `scheme-report-environment` takes from `(scheme complex)`.
+const R5RS_COMPLEX: &[&str] = &[
+    "make-rectangular",
+    "make-polar",
+    "real-part",
+    "imag-part",
+    "magnitude",
+    "angle",
+];
 
-    // Two optional libraries: absent is fine, but a *failure* is not the same
-    // as absent. `load_scheme_library` is a re-entry boundary, so its error
-    // may be the continuation-escape sentinel with a value parked on the VM —
-    // discarding that would leave the escape in flight to be misread by the
-    // next unrelated error. Unreachable today (nothing user-written runs while
-    // `(scheme inexact)` loads), and the only sentinel-protocol break the
-    // audit's sweep of every `apply_proc`/`eval_expr` site found (F7).
-    let optional_library = |cx: &mut Cx<'gc>, name: &str| {
-        let name = ["scheme".to_string(), name.to_string()];
-        match ctx.load_scheme_library(cx, &name) {
-            Ok(lib) => Ok(Some(lib)),
-            Err(EvalError::ContinuationEscape) => Err(EvalError::ContinuationEscape),
-            Err(_) => Ok(None),
+/// `scheme-report-environment` resumed after one of its loads: import from
+/// the library into the environment `state` specifies, then ask for the next
+/// load, or answer the environment.
+///
+/// `(scheme base)` is needed, and its failure raised. The other two are
+/// optional, absent being fine, but a *failure* is not the same as absent:
+/// an escape out of the load is the machine's sentinel with a value parked,
+/// and discarding it would leave the escape in flight to be misread by the
+/// next unrelated error (F7, the one sentinel-protocol break the audit's
+/// sweep of every `apply_proc`/`eval_expr` site found). The machines never
+/// answer the sentinel here, unwinding an escape themselves, but a load run
+/// from Rust (`run_synchronously`) can, and it passes through.
+fn scheme_report_environment_loaded<'gc>(
+    cx: &mut Cx<'gc>,
+    _ctx: &dyn ApplyContext,
+    state: Value<'gc>,
+    loaded: LoadOutcome,
+) -> Result<BuiltinStep<'gc>, EvalError> {
+    let spec = cx.vector_ref(state, report_state::SPEC);
+    let env = namespace_of(cx, spec, "scheme-report-environment")?;
+    let loading = cx
+        .vector_ref(state, report_state::LOADING)
+        .as_fixnum()
+        .ok_or_else(|| {
+            EvalError::InternalError("scheme-report-environment: lost its place".into())
+        })?;
+    match loading {
+        report_state::BASE => {
+            let base_lib = scheme_base(loaded)?;
+            // Syntactic keywords, then procedures.
+            install_r5rs_syntax(cx, &env, &base_lib);
+            for name in R5RS_PROCEDURES {
+                cx.import_into(&base_lib, NamespaceView::of(&env), *name, name);
+            }
+            // The R5RS-specific aliases: `exact->inexact` for `inexact`, and
+            // `inexact->exact` for `exact`. Installed with the rest of the
+            // base, before the optional libraries, which bind none of them.
+            cx.import_into(
+                &base_lib,
+                NamespaceView::of(&env),
+                "exact->inexact",
+                "inexact",
+            );
+            cx.import_into(
+                &base_lib,
+                NamespaceView::of(&env),
+                "inexact->exact",
+                "exact",
+            );
+            // `null-environment` and `scheme-report-environment` themselves.
+            let r5rs_lib = vec!["scheme".to_string(), "r5rs".to_string()];
+            cx.define_primitive(&env, "null-environment", Arity::Exact(1), r5rs_lib.clone());
+            cx.define_primitive(&env, "scheme-report-environment", Arity::Exact(1), r5rs_lib);
         }
+        report_state::INEXACT | report_state::COMPLEX => {
+            let names = if loading == report_state::INEXACT {
+                R5RS_INEXACT
+            } else {
+                R5RS_COMPLEX
+            };
+            match loaded {
+                Ok(library) => {
+                    for name in names {
+                        cx.import_into(&library, NamespaceView::of(&env), *name, name);
+                    }
+                }
+                Err(EvalError::ContinuationEscape) => return Err(EvalError::ContinuationEscape),
+                Err(_) => {}
+            }
+        }
+        _ => {
+            return Err(EvalError::InternalError(
+                "scheme-report-environment: lost its place".into(),
+            ));
+        }
+    }
+    let next = match loading {
+        report_state::BASE => ("inexact", report_state::INEXACT),
+        report_state::INEXACT => ("complex", report_state::COMPLEX),
+        _ => return Ok(BuiltinStep::Done(spec)),
     };
-
-    // Try to load additional libraries for R5RS features
-    // (scheme inexact) for sin, cos, etc.
-    if let Some(inexact_lib) = optional_library(cx, "inexact")? {
-        for name in &[
-            "sin", "cos", "tan", "asin", "acos", "atan", "exp", "log", "sqrt",
-        ] {
-            cx.import_into(&inexact_lib, NamespaceView::of(&env), *name, name);
-        }
-    }
-
-    // (scheme complex) for make-rectangular, etc.
-    if let Some(complex_lib) = optional_library(cx, "complex")? {
-        for name in &[
-            "make-rectangular",
-            "make-polar",
-            "real-part",
-            "imag-part",
-            "magnitude",
-            "angle",
-        ] {
-            cx.import_into(&complex_lib, NamespaceView::of(&env), *name, name);
-        }
-    }
-
-    // Add the R5RS-specific aliases
-    // exact->inexact is an alias for inexact
-    cx.import_into(
-        &base_lib,
-        NamespaceView::of(&env),
-        "exact->inexact",
-        "inexact",
-    );
-    // inexact->exact is an alias for exact
-    cx.import_into(
-        &base_lib,
-        NamespaceView::of(&env),
-        "inexact->exact",
-        "exact",
-    );
-
-    // Add null-environment and scheme-report-environment themselves
-    let r5rs_lib = vec!["scheme".to_string(), "r5rs".to_string()];
-    cx.define_primitive(&env, "null-environment", Arity::Exact(1), r5rs_lib.clone());
-    cx.define_primitive(&env, "scheme-report-environment", Arity::Exact(1), r5rs_lib);
-
-    Ok(cx.alloc_environment_specifier(env, false))
+    cx.vector_set(state, report_state::LOADING, Value::fixnum(next.1));
+    let name = library_name_value(cx, &["scheme".to_string(), next.0.to_string()]);
+    Ok(BuiltinStep::LoadLibrary { name, state })
 }
 
 /// The state `load` keeps between the forms of its file, a vector: the forms
@@ -806,14 +946,16 @@ fn primitive_interaction_environment<'gc>(
 
 /// Register eval primitives
 pub fn register(registry: &mut PrimitiveRegistry) {
-    // environment - create environment from import sets
-    registry.register(PrimitiveFn::new_higher_order(
+    // environment - create environment from import sets; a built-in, since
+    // it asks the machine to load (#947)
+    registry.register_builtin(
         "scheme.eval",
         "environment",
         Arity::Min(0),
         "Creates an immutable environment from the given import sets.",
         primitive_environment,
-    ));
+        environment_loaded,
+    );
 
     // eval - evaluate expression in environment
     registry.register(PrimitiveFn::new_resumable(
@@ -826,22 +968,24 @@ pub fn register(registry: &mut PrimitiveRegistry) {
     ));
 
     // null-environment - R5RS environment with only syntactic keywords
-    registry.register(PrimitiveFn::new_higher_order(
+    registry.register_builtin(
         "scheme.r5rs",
         "null-environment",
         Arity::Exact(1),
         "Returns an environment with only the R5RS syntactic keywords.",
         primitive_null_environment,
-    ));
+        null_environment_loaded,
+    );
 
     // scheme-report-environment - R5RS environment with all bindings
-    registry.register(PrimitiveFn::new_higher_order(
+    registry.register_builtin(
         "scheme.r5rs",
         "scheme-report-environment",
         Arity::Exact(1),
         "Returns an environment with all R5RS bindings.",
         primitive_scheme_report_environment,
-    ));
+        scheme_report_environment_loaded,
+    );
 
     // load - read and evaluate a file (scheme load library)
     registry.register(PrimitiveFn::new_resumable(

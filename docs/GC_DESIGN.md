@@ -1138,10 +1138,15 @@ what lets a run of `define-library` forms collect (#614). A `ParsedLibrary`
 that is never handed over keeps its guard: the VM's loader for the loads
 running code asks for (`vm_evaluate_parsed_library`) keeps it, since those
 are reached beneath a primitive's context or an expansion's
-`NoGcScope::cross` and run their bodies on nested loops with no driver,
-where nothing collects. Stage 4e hands the body over for the one load that
-may collect, the one a stub frame's load instruction starts (#948); the
-loads beneath a context or a cross stay deferred for good. A program's bare
+`NoGcScope::cross`, or from a stub frame's load instruction under a scope of
+its own (`LoadLibraryAtCall`, #947), and run their bodies on nested loops
+with no driver, where nothing collects. Stage 4e.8b hands the body over for
+the one load that may collect, the one a stub frame's load instruction
+starts (#948); the loads beneath a context or a cross stay deferred for
+good. The two VM loaders, the backend's and the machine's, stay near-copies:
+the load step needed neither changed, since `LoadLibraryAtCall` calls the
+machine's loader as `ApplyContext::load_scheme_library` did (#947), and 8b
+is the item that changes the machine's, to hand the body over. A program's bare
 `import` is processed by the backend itself, from its top level, outside the
 desugarer (`patina_frontend::top_level_import_sets`, #677), so the libraries
 it loads collect the same way, which is what brought #658's 25 imports from
@@ -2211,6 +2216,43 @@ instruction:
   primitive's `ResumePrimitive` continuation, and the trampoline runs it at
   the top of its loop with that step and the run's entry expression as roots
   (`StepRoots`), then invokes the continuation with whether it collected.
+
+**Loads at a call (#947).** The environment procedures (`environment`,
+`null-environment`, `scheme-report-environment`) load their libraries the
+same way, through a step only a built-in answers,
+`patina_primitives::BuiltinStep::LoadLibrary { name, state }`. `Step` and
+`TaggedStep`, which hosts may match, keep their four cases (Q2 (b) on #782):
+the built-ins answer the workspace-internal superset `BuiltinStep`, kept in
+the registry's side table and delivered through `ApplyContext::step_cx` like
+every primitive's half. The primitive keeps its progress as data, the
+namespace it builds in an environment specifier, the import sets still to
+import as a list, and is resumed with the library, or with the error its load
+failed with, which `scheme-report-environment` reads as an optional library's
+absence:
+
+- **VM:** the step pushes `resume_stub`'s loading variant, `load_stub`:
+  `LoadLibraryAtCall` / `ResumePrimitive` / `Return`. The instruction runs
+  the machine's loader (`vm_load_library`) across a re-entry boundary, and
+  leaves the outcome on `VmState::pending_load` for `ResumePrimitive`, which
+  resumes the primitive with it (`PrimitiveRegistry::resume_loaded`). It
+  clears nothing of the caller's, unlike `CollectAtCall`.
+- **Tree-walker:** the step becomes `StepResult::LoadAtCall` under the
+  primitive's `ResumePrimitive` continuation, and the trampoline runs the load
+  at the top of its loop, with the step's stacks as the load's dynamic
+  environment, then resumes the primitive.
+
+Neither collects yet: each opens a `NoGcScope` over the load, which defers
+it as the primitive's context did when it loaded from Rust, so K16's window
+through `environment` is unchanged (one collection, about 290 MiB on the
+2 M-vector probe). 4e.8b lends the VM's load the dispatching loop's driver.
+The tree-walker's step holds the primitive's state and its stacks in Rust
+locals across the load, so lending it the driver needs them rooted first.
+A continuation captured in the library's body and re-entered after the load
+keeps today's answer, #779's part 2, which its own PR changes: on the VM the
+stub finds its load still in flight and returns the re-entered form's value
+into the frame below's register 0, leaving the call's destination as the
+capture left it, as the form's return did when the primitive loaded from
+Rust.
 
 Both go through `GcController::collect_at_call` with the running loop's
 driver, a poll site like a safe point. The loaders' collection after a read

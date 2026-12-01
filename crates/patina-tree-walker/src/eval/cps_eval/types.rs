@@ -213,4 +213,19 @@ pub(super) enum StepResult {
         dynamic_winds: Vec<DynamicWindRecord>,
         exception_handlers: Vec<ExceptionHandler>,
     },
+    /// Load the library `name` names, a list of strings, at a built-in
+    /// primitive's call (`patina_primitives::BuiltinStep::LoadLibrary`,
+    /// #947), then resume the primitive with it: `cont` is its
+    /// `ResumePrimitive`, which holds its state. A step of its own, as
+    /// `CollectAtCall` is, so that the trampoline runs the load at the top
+    /// of its loop with nothing of the primitive on the Rust stack; the load
+    /// still defers collection until 4e.8b (#948) lends it the driver.
+    LoadAtCall {
+        name: TaggedValue,
+        cont: ContValue,
+        cont_env: ContEnv,
+        prompt_stack: Vec<PromptFrame>,
+        dynamic_winds: Vec<DynamicWindRecord>,
+        exception_handlers: Vec<ExceptionHandler>,
+    },
 }

@@ -80,6 +80,17 @@ pub struct VmState {
     /// No safe point runs inside that window today, so the trace is
     /// future-proofing, as `scratch_args`' is.
     pub(super) pending_escape: Option<TaggedValue>,
+    /// What a load-step stub's load answered (#947): the library, or the
+    /// error its load failed with, set by `LoadLibraryAtCall` and taken by
+    /// the `ResumePrimitive` after it, which resumes the primitive with it
+    /// (`control::load_at_call`). Nothing runs between the two instructions:
+    /// no poll, no call and no capture.
+    #[trace(
+        skip,
+        reason = "a library, whose cells the library registry's entry keeps, or an error: no \
+                  value of its own, and held only between two instructions of one stub frame"
+    )]
+    pub(super) pending_load: Option<patina_primitives::LoadOutcome>,
     /// Set while an `abort-current-continuation` is travelling to the landing
     /// it built, and only then: by `abort_to_prompt`, and again by each later
     /// step of a travel that has after thunks to run (`ResumeWindJump`), since
@@ -512,6 +523,7 @@ impl VmState {
                 Rc::clone(&mutator),
             ),
             pending_escape: None,
+            pending_load: None,
             pending_transfer: false,
             reentry: Vec::new(),
             next_reentry: 1,
@@ -1476,12 +1488,14 @@ pub(super) fn vm_load_library(
 /// Evaluate a parsed library (.sld file) using the VM.
 ///
 /// Mirrors `VmBackend::evaluate_parsed_library()`, for the loads running
-/// code asks for (`environment`, `eval`, `load`). Each is reached beneath a
-/// primitive's context or an expansion's `NoGcScope::cross`, where nothing
-/// collects, and runs its body on nested entries with no driver, so this
-/// keeps `parsed`'s guard for the whole load rather than hand its body to
-/// the registry entry (#677). Stage 4e hands it over for the one load that
-/// may collect, the one a stub frame's load instruction starts (#948).
+/// code asks for (`environment` and the R5RS environments, `eval`, `load`).
+/// Each is reached beneath a primitive's context or an expansion's
+/// `NoGcScope::cross`, or from a stub frame's `LoadLibraryAtCall` under a
+/// `NoGcScope` of its own (#947), where nothing collects, and runs its body
+/// on nested entries with no driver, so this keeps `parsed`'s guard for the
+/// whole load rather than hand its body to the registry entry (#677). Stage
+/// 4e.8b hands it over for the one load that may collect, the one a stub
+/// frame's load instruction starts (#948).
 ///
 /// Instead of creating a temporary VmState, we execute body expressions
 /// directly in the main state, each linked in the library's environment and
@@ -2890,6 +2904,14 @@ fn dispatch_one_instruction(
             state
                 .execution
                 .set_top(base, resume_step::RESULT, TaggedValue::boolean(collected));
+        }
+
+        Instruction::LoadLibraryAtCall => {
+            // A built-in primitive asked for a library to be loaded at its
+            // call; see [`Instruction::LoadLibraryAtCall`]. No delivery
+            // first: a continuation captured in the library's body reads
+            // the caller's destination as it was (#779).
+            super::control::load_at_call(state, base)?;
         }
 
         Instruction::ResumeForce => {

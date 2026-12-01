@@ -420,6 +420,10 @@ Collections that run inside dispatch:
 - the polls themselves, at a closure's entry and a generic call's return;
 - `CollectAtCall`'s, a resumable primitive's collection at its call (§4.5).
 
+`LoadLibraryAtCall`, a built-in primitive's load at its call (§4.5, #947),
+runs library bodies on nested loops that collect nothing: it opens a
+`NoGcScope` over the load until 4e.8b lends it the driver.
+
 Each collection traces the register stack by walking the frames (#906,
 `gc_roots::trace_frames`): for each frame it reports the frame's code and
 closure and the registers the map at the frame's pc keeps and, in the same
@@ -737,6 +741,22 @@ There are **two** probe sets, one per call shape, and they differ in order:
   the call: its callee, argument and result registers are filled by the
   push or the restart (§3.4), so they keep nothing alive through the
   collection
+- A built-in primitive that asks for a library to be loaded at its call
+  (`patina_primitives::BuiltinStep::LoadLibrary`, #947: `environment`,
+  `null-environment` and `scheme-report-environment`) runs the load in
+  `resume_stub`'s loading variant, `load_stub`: `LoadLibraryAtCall` /
+  `ResumePrimitive` / `Return`, with the same window. The library's name is
+  in `CALLEE`; `EVAL` holds `LOAD_IN_FLIGHT` while the load runs and
+  `LOAD_RETURNED` after, when the outcome waits on `VmState::pending_load`
+  for `ResumePrimitive`. A continuation captured in the body holds the frame
+  with the load in flight: re-entered after the load, the body form returns
+  into the frame's register 0, and `ResumePrimitive` returns that value into
+  the frame below's register 0 rather than the call's destination, which
+  keeps what the capture left in it: #779's part 2 as it stood when the
+  primitive loaded from Rust. A body that
+  fails leaves its frames above the stub, as a failed nested loop does; the
+  instruction then resumes the primitive itself with the failure and raises
+  what it answers
 - A `with-exception-handler` thunk that finishes without a frame closes its
   handler extent by truncating to the handler-stack length recorded before
   installation. A prompt body does the same for prompts. Neither can rely on

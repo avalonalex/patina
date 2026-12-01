@@ -1,9 +1,9 @@
 //! Primitive procedure registry for backend-agnostic primitives
 
 use crate::apply_context::ApplyContext;
-use patina_core::{CollectKind, Cx, Value};
+use patina_core::{CollectKind, Cx, Heap, Value};
 use patina_runtime::environment::Environment;
-use patina_runtime::{Arity, EvalError, TaggedValue};
+use patina_runtime::{Arity, EvalError, Library, TaggedValue};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -82,7 +82,7 @@ use std::rc::Rc;
 /// ```
 pub type CxHandler = for<'gc> fn(&mut Cx<'gc>, &[Value<'gc>]) -> Result<Value<'gc>, EvalError>;
 
-/// Handler for a higher-order primitive (9 of them): one that calls back
+/// Handler for a higher-order primitive (6 of them): one that calls back
 /// into the evaluator from Rust ([`ApplyContext::apply_in`]) or loads a
 /// library. It takes the context (#706), and the machine's [`ApplyContext`]
 /// beside it to call back through. Its values stay live across a call back,
@@ -236,6 +236,275 @@ pub enum TaggedStep {
     },
 }
 
+/// The steps a built-in primitive can answer: [`Step`]'s four, and the ones
+/// only a built-in makes, flat, so that each machine matches one type (#947,
+/// `PRD/GC_PRD.md` DESIGN H.5).
+///
+/// Workspace-internal, outside the embedding promise. The owner ruled on
+/// 2026-11-28 (#782, Q2 (b)) that [`Step`] and [`TaggedStep`] keep their four
+/// cases, which a host may match exhaustively, and that a step only a
+/// built-in takes lives in this superset, which the public types convert into
+/// ([`From`]). A host cannot answer one: it registers only a
+/// [`ResumableStart`] and a [`ResumableResume`], which answer a [`Step`].
+/// The built-ins that answer one are kept in the registry's side table
+/// ([`PrimitiveRegistry::register_builtin`]), not in a variant of
+/// [`PrimitiveHandler`], and reach the machine through
+/// [`ApplyContext::step_cx`] as every primitive's half does
+/// (`builtin_step_cx`).
+#[doc(hidden)]
+pub enum BuiltinStep<'gc> {
+    /// [`Step::Done`].
+    Done(Value<'gc>),
+    /// [`Step::Call`].
+    Call {
+        callee: Value<'gc>,
+        args: CallArgs<'gc>,
+        state: Value<'gc>,
+    },
+    /// [`Step::Eval`].
+    Eval {
+        expr: Value<'gc>,
+        env: Rc<Environment>,
+        state: Value<'gc>,
+    },
+    /// [`Step::Collect`].
+    Collect {
+        kind: CollectKind,
+        state: Value<'gc>,
+    },
+    /// Load the library named `name`, a list of strings
+    /// ([`library_name_value`]), then resume the primitive with `state` and
+    /// the library, or the error its load failed with ([`LoadOutcome`]): the
+    /// environment procedures' loads (#947).
+    ///
+    /// The machine runs the load from the primitive's stub frame, as it
+    /// makes a [`Step::Call`]: the VM by `LoadLibraryAtCall` in
+    /// `resume_stub`'s frame, the tree-walker at the top of its trampoline
+    /// under the primitive's `ResumePrimitive` continuation. Nothing of the
+    /// primitive is on the Rust stack while the library's body runs; what it
+    /// needs afterwards is `state`. The load still defers collection, as it
+    /// did when the primitive loaded from Rust beneath its context: 4e.8b
+    /// (#948) is the stage that lends it the driver (`PRD/GC_PRD.md` §11.3).
+    ///
+    /// An escape out of the load, a continuation captured outside it invoked
+    /// inside, is the machine's to unwind, as from any of its frames, and
+    /// never reaches the primitive; a failure does, so that a primitive for
+    /// which the library is optional (`scheme-report-environment`'s
+    /// `(scheme inexact)` and `(scheme complex)`) carries on without it.
+    LoadLibrary { name: Value<'gc>, state: Value<'gc> },
+}
+
+impl<'gc> From<Step<'gc>> for BuiltinStep<'gc> {
+    fn from(step: Step<'gc>) -> Self {
+        match step {
+            Step::Done(value) => BuiltinStep::Done(value),
+            Step::Call {
+                callee,
+                args,
+                state,
+            } => BuiltinStep::Call {
+                callee,
+                args,
+                state,
+            },
+            Step::Eval { expr, env, state } => BuiltinStep::Eval { expr, env, state },
+            Step::Collect { kind, state } => BuiltinStep::Collect { kind, state },
+        }
+    }
+}
+
+impl BuiltinStep<'_> {
+    /// This step as words, for the machine that takes it, as
+    /// [`Step::tagged`].
+    pub fn tagged(self) -> TaggedBuiltinStep {
+        match self {
+            BuiltinStep::Done(value) => TaggedBuiltinStep::Done(value.tagged()),
+            BuiltinStep::Call {
+                callee,
+                args,
+                state,
+            } => TaggedBuiltinStep::Call {
+                callee: callee.tagged(),
+                args: args.iter().map(|arg| arg.tagged()).collect(),
+                state: state.tagged(),
+            },
+            BuiltinStep::Eval { expr, env, state } => TaggedBuiltinStep::Eval {
+                expr: expr.tagged(),
+                env,
+                state: state.tagged(),
+            },
+            BuiltinStep::Collect { kind, state } => TaggedBuiltinStep::Collect {
+                kind,
+                state: state.tagged(),
+            },
+            BuiltinStep::LoadLibrary { name, state } => TaggedBuiltinStep::LoadLibrary {
+                name: name.tagged(),
+                state: state.tagged(),
+            },
+        }
+    }
+}
+
+/// A [`BuiltinStep`] as the machine takes it, its values as words, as
+/// [`TaggedStep`] is a [`Step`]'s: what every machine's dispatch of a
+/// resumable primitive matches (#947). Workspace-internal, as
+/// [`BuiltinStep`] is.
+#[doc(hidden)]
+pub enum TaggedBuiltinStep {
+    Done(TaggedValue),
+    Call {
+        callee: TaggedValue,
+        args: TaggedCallArgs,
+        state: TaggedValue,
+    },
+    Eval {
+        expr: TaggedValue,
+        env: Rc<Environment>,
+        state: TaggedValue,
+    },
+    Collect {
+        kind: CollectKind,
+        state: TaggedValue,
+    },
+    LoadLibrary {
+        name: TaggedValue,
+        state: TaggedValue,
+    },
+}
+
+impl From<TaggedStep> for TaggedBuiltinStep {
+    fn from(step: TaggedStep) -> Self {
+        match step {
+            TaggedStep::Done(value) => TaggedBuiltinStep::Done(value),
+            TaggedStep::Call {
+                callee,
+                args,
+                state,
+            } => TaggedBuiltinStep::Call {
+                callee,
+                args,
+                state,
+            },
+            TaggedStep::Eval { expr, env, state } => TaggedBuiltinStep::Eval { expr, env, state },
+            TaggedStep::Collect { kind, state } => TaggedBuiltinStep::Collect { kind, state },
+        }
+    }
+}
+
+/// What a [`BuiltinStep::LoadLibrary`] answers the primitive: the library,
+/// or the error its load failed with.
+#[doc(hidden)]
+pub type LoadOutcome = Result<Rc<Library>, EvalError>;
+
+/// A built-in resumable primitive's first half ([`BuiltinStep`]): as a
+/// [`ResumableStart`], answering the superset.
+#[doc(hidden)]
+pub type BuiltinStart = for<'gc> fn(
+    &mut Cx<'gc>,
+    &dyn ApplyContext,
+    &[Value<'gc>],
+) -> Result<BuiltinStep<'gc>, EvalError>;
+
+/// A built-in resumable primitive's continuation after a
+/// [`BuiltinStep::LoadLibrary`]: the `state` it kept, and the load's
+/// [`LoadOutcome`].
+#[doc(hidden)]
+pub type LoadedResume = for<'gc> fn(
+    &mut Cx<'gc>,
+    &dyn ApplyContext,
+    Value<'gc>,
+    LoadOutcome,
+) -> Result<BuiltinStep<'gc>, EvalError>;
+
+/// A built-in resumable primitive's halves, in the registry's side table
+/// ([`PrimitiveRegistry::register_builtin`]).
+#[derive(Clone, Copy)]
+struct Builtin {
+    start: BuiltinStart,
+    loaded: LoadedResume,
+}
+
+/// A library's name as [`BuiltinStep::LoadLibrary`] carries it: a list of
+/// strings, which [`library_name_of`] reads back with no conversion, as a
+/// name's parts may be numbers (`(srfi 1)`).
+#[doc(hidden)]
+pub fn library_name_value<'gc>(cx: &mut Cx<'gc>, name: &[String]) -> Value<'gc> {
+    let parts: Vec<Value<'gc>> = name
+        .iter()
+        .map(|part| cx.alloc_string(part.clone()))
+        .collect();
+    cx.list_from_iter(parts)
+}
+
+/// The library name a [`BuiltinStep::LoadLibrary`] carries, read by the
+/// machine that runs the load ([`library_name_value`]).
+#[doc(hidden)]
+pub fn library_name_of(heap: &Heap, name: TaggedValue) -> Option<Vec<String>> {
+    heap.list_to_vec(name)?
+        .into_iter()
+        .map(|part| heap.get_string_contents(part))
+        .collect()
+}
+
+/// [`library_name_of`] in a context, for a load run beneath one.
+fn library_name_in<'gc>(cx: &Cx<'gc>, name: Value<'gc>) -> Option<Vec<String>> {
+    cx.list_to_vec(name)?
+        .into_iter()
+        .map(|part| cx.get_string_contents(part))
+        .collect()
+}
+
+/// A built-in's half as [`builtin_step_cx`] runs it: [`StepFn`], answering
+/// the superset.
+type BuiltinStepFn<'a> =
+    &'a mut dyn for<'gc> FnMut(&mut Cx<'gc>, &[Value<'gc>]) -> Result<TaggedBuiltinStep, EvalError>;
+
+/// Run `step`, a built-in's half, in a context the machine makes for it, and
+/// answer its [`TaggedBuiltinStep`]: through [`ApplyContext::step_cx`], as
+/// every primitive's half runs, whose own answer is a placeholder the step
+/// replaces (Q2 (b), #947). The step leaves the context as words, as a
+/// [`TaggedStep`] does, and the machine keeps them where its collector sees
+/// them before its next safe point.
+fn builtin_step_cx(
+    ctx: &dyn ApplyContext,
+    args: &[TaggedValue],
+    step: BuiltinStepFn<'_>,
+) -> Result<TaggedBuiltinStep, EvalError> {
+    let mut answered = None;
+    ctx.step_cx(args, &mut |cx, args| {
+        answered = Some(step(cx, args)?);
+        Ok(TaggedStep::Done(TaggedValue::UNSPECIFIED))
+    })?;
+    answered.ok_or_else(|| {
+        EvalError::InternalError("a built-in primitive's half answered no step".into())
+    })
+}
+
+/// The handler a built-in resumable primitive's [`PrimitiveFn`] carries: the
+/// registry runs the primitive from its side table, so this runs only for a
+/// caller that took the handler out of the entry, which no machine does.
+fn builtin_only_start<'gc>(
+    _cx: &mut Cx<'gc>,
+    _ctx: &dyn ApplyContext,
+    _args: &[Value<'gc>],
+) -> Result<Step<'gc>, EvalError> {
+    Err(EvalError::InternalError(
+        "a built-in primitive runs only through its registry".into(),
+    ))
+}
+
+/// [`builtin_only_start`]'s resume.
+fn builtin_only_resume<'gc>(
+    _cx: &mut Cx<'gc>,
+    _ctx: &dyn ApplyContext,
+    _state: Value<'gc>,
+    _result: Value<'gc>,
+) -> Result<Step<'gc>, EvalError> {
+    Err(EvalError::InternalError(
+        "a built-in primitive runs only through its registry".into(),
+    ))
+}
+
 /// A resume that is done with what the call returned: the second half of a
 /// primitive that makes one call and answers its value.
 pub fn done_with_result<'gc>(
@@ -291,13 +560,13 @@ pub enum PrimitiveHandler {
 /// call; the machines take the other route.
 fn run_synchronously(
     ctx: &dyn ApplyContext,
-    mut step: TaggedStep,
-    resume: ResumableResume,
+    mut step: TaggedBuiltinStep,
+    resume: Resume,
 ) -> Result<TaggedValue, EvalError> {
     loop {
         match step {
-            TaggedStep::Done(value) => return Ok(value),
-            TaggedStep::Call {
+            TaggedBuiltinStep::Done(value) => return Ok(value),
+            TaggedBuiltinStep::Call {
                 callee,
                 args,
                 state,
@@ -316,9 +585,9 @@ fn run_synchronously(
                               (docs/GC_DESIGN.md §7)"
                 )]
                 let result = ctx.apply_proc(callee, args.into_vec())?;
-                step = resume_in(ctx, resume, state, result)?;
+                step = resume.with_result(ctx, state, result)?;
             }
-            TaggedStep::Eval { expr, env, state } => {
+            TaggedBuiltinStep::Eval { expr, env, state } => {
                 #[expect(
                     clippy::disallowed_methods,
                     reason = "[guarded] holds `state` and the environment `env` across the \
@@ -327,20 +596,72 @@ fn run_synchronously(
                               detached context's `eval_expr` holds `GcDeferGuard::holding`"
                 )]
                 let result = ctx.eval_expr(expr, &env)?;
-                step = resume_in(ctx, resume, state, result)?;
+                step = resume.with_result(ctx, state, result)?;
             }
-            TaggedStep::Collect { kind: _, state } => {
+            TaggedBuiltinStep::Collect { kind: _, state } => {
                 // No machine, so no roots to collect with: posted for the
                 // next safe point that may collect, as where a machine's
                 // collection is deferred (`Cx::defer_collection`), from the
                 // context the primitive resumes in.
-                step = ctx.step_cx(&[state, TaggedValue::FALSE], &mut |cx, words| {
-                    cx.defer_collection();
-                    resume(cx, ctx, words[0], words[1]).map(Step::tagged)
+                step = match resume {
+                    Resume::Public(resume) => ctx
+                        .step_cx(&[state, TaggedValue::FALSE], &mut |cx, words| {
+                            cx.defer_collection();
+                            resume(cx, ctx, words[0], words[1]).map(Step::tagged)
+                        })?
+                        .into(),
+                    Resume::Builtin(_) => return Err(not_after_a_load()),
+                };
+            }
+            TaggedBuiltinStep::LoadLibrary { name, state } => {
+                // No machine to run the load from a frame of its own: the
+                // load runs beneath the context the primitive resumes in, as
+                // every load of the environment procedures did before #947,
+                // and the detached context's `load_scheme_library` defers it
+                // as a holder (`GcDeferGuard::holding`), as its `apply_proc`
+                // defers a call.
+                let Resume::Builtin(loaded) = resume else {
+                    return Err(not_after_a_load());
+                };
+                step = builtin_step_cx(ctx, &[state, name], &mut |cx, words| {
+                    let name = library_name_in(cx, words[1])
+                        .ok_or_else(|| EvalError::InternalError("a load lost its name".into()))?;
+                    let outcome = ctx.load_scheme_library(cx, &name);
+                    loaded(cx, ctx, words[0], outcome).map(BuiltinStep::tagged)
                 })?;
             }
         }
     }
+}
+
+/// What resumes a primitive [`run_synchronously`] runs: a host's or
+/// built-in's [`ResumableResume`], or a built-in's [`LoadedResume`].
+#[derive(Clone, Copy)]
+enum Resume {
+    Public(ResumableResume),
+    Builtin(LoadedResume),
+}
+
+impl Resume {
+    /// Resume with what a call or an evaluation returned.
+    fn with_result(
+        self,
+        ctx: &dyn ApplyContext,
+        state: TaggedValue,
+        result: TaggedValue,
+    ) -> Result<TaggedBuiltinStep, EvalError> {
+        match self {
+            Resume::Public(resume) => resume_in(ctx, resume, state, result),
+            Resume::Builtin(_) => Err(not_after_a_load()),
+        }
+    }
+}
+
+/// A built-in in the side table asked for a step other than a load, or a
+/// primitive was resumed after a load it did not ask for: no built-in does
+/// either.
+fn not_after_a_load() -> EvalError {
+    EvalError::InternalError("a built-in primitive resumes only after a load".into())
 }
 
 /// Start a resumable primitive on `args`, in a context the machine makes for
@@ -349,8 +670,21 @@ fn start_in(
     ctx: &dyn ApplyContext,
     start: ResumableStart,
     args: &[TaggedValue],
-) -> Result<TaggedStep, EvalError> {
+) -> Result<TaggedBuiltinStep, EvalError> {
     ctx.step_cx(args, &mut |cx, args| start(cx, ctx, args).map(Step::tagged))
+        .map(Into::into)
+}
+
+/// Start a built-in resumable primitive on `args`, as [`start_in`] starts a
+/// host's, through [`builtin_step_cx`].
+fn start_builtin_in(
+    ctx: &dyn ApplyContext,
+    builtin: Builtin,
+    args: &[TaggedValue],
+) -> Result<TaggedBuiltinStep, EvalError> {
+    builtin_step_cx(ctx, args, &mut |cx, args| {
+        (builtin.start)(cx, ctx, args).map(BuiltinStep::tagged)
+    })
 }
 
 /// Call a higher-order primitive on `args`, in a context the machine makes
@@ -379,9 +713,27 @@ fn resume_in(
     resume: ResumableResume,
     state: TaggedValue,
     result: TaggedValue,
-) -> Result<TaggedStep, EvalError> {
+) -> Result<TaggedBuiltinStep, EvalError> {
     ctx.step_cx(&[state, result], &mut |cx, words| {
         resume(cx, ctx, words[0], words[1]).map(Step::tagged)
+    })
+    .map(Into::into)
+}
+
+/// Resume a built-in resumable primitive after its load, with the `state` it
+/// kept and the load's `outcome`, in a context the machine makes for it.
+fn resume_loaded_in(
+    ctx: &dyn ApplyContext,
+    loaded: LoadedResume,
+    state: TaggedValue,
+    outcome: LoadOutcome,
+) -> Result<TaggedBuiltinStep, EvalError> {
+    let mut outcome = Some(outcome);
+    builtin_step_cx(ctx, &[state], &mut |cx, words| {
+        let outcome = outcome
+            .take()
+            .ok_or_else(|| EvalError::InternalError("a load resumed twice".into()))?;
+        loaded(cx, ctx, words[0], outcome).map(BuiltinStep::tagged)
     })
 }
 
@@ -568,6 +920,10 @@ pub struct PrimitiveRegistry {
     entries: Vec<PrimitiveFn>,
     by_qualified: HashMap<String, usize>,
     name_index: HashMap<&'static str, usize>,
+    /// The side table of built-in resumable primitives, by index: those that
+    /// answer a [`BuiltinStep`] (#947, Q2 (b)). Only as long as the highest
+    /// index registered there, so a lookup past it is one bounds check.
+    builtins: Vec<Option<Builtin>>,
 }
 
 impl PrimitiveRegistry {
@@ -576,6 +932,7 @@ impl PrimitiveRegistry {
             entries: Vec::new(),
             by_qualified: HashMap::new(),
             name_index: HashMap::new(),
+            builtins: Vec::new(),
         }
     }
 
@@ -598,7 +955,48 @@ impl PrimitiveRegistry {
         self.name_index
             .entry(self.entries[index].name)
             .or_insert(index);
+        // A primitive that replaces a built-in in place is not one.
+        if let Some(builtin) = self.builtins.get_mut(index) {
+            *builtin = None;
+        }
         index
+    }
+
+    /// Register a built-in resumable primitive, one that answers a
+    /// [`BuiltinStep`] (#947): its entry, whose handler only marks it
+    /// resumable for the machines' dispatch, and its halves in the side
+    /// table, from which every dispatch below runs it. Workspace-internal:
+    /// what a host registers answers a [`Step`] (Q2 (b) on #782).
+    #[doc(hidden)]
+    pub fn register_builtin(
+        &mut self,
+        library: &'static str,
+        name: &'static str,
+        arity: Arity,
+        help: &'static str,
+        start: BuiltinStart,
+        loaded: LoadedResume,
+    ) -> usize {
+        let index = self.register(PrimitiveFn::new_resumable(
+            library,
+            name,
+            arity,
+            help,
+            builtin_only_start,
+            builtin_only_resume,
+        ));
+        if self.builtins.len() <= index {
+            self.builtins.resize(index + 1, None);
+        }
+        self.builtins[index] = Some(Builtin { start, loaded });
+        index
+    }
+
+    /// The side table's entry for `index`, if the primitive there is a
+    /// built-in that answers a [`BuiltinStep`].
+    #[inline]
+    fn builtin(&self, index: usize) -> Option<Builtin> {
+        self.builtins.get(index).copied().flatten()
     }
 
     pub fn get(&self, qualified_name: &str) -> Option<&PrimitiveFn> {
@@ -714,9 +1112,16 @@ impl PrimitiveRegistry {
                           Evaluator`, whose methods defer each call as a holder, or an embedder's \
                           own: see `run_synchronously`"
             )]
-            PrimitiveHandler::Resumable { start, resume } => {
-                run_synchronously(ctx, start_in(ctx, *start, args)?, *resume)
-            }
+            PrimitiveHandler::Resumable { start, resume } => match self.builtin(index) {
+                Some(builtin) => run_synchronously(
+                    ctx,
+                    start_builtin_in(ctx, builtin, args)?,
+                    Resume::Builtin(builtin.loaded),
+                ),
+                None => {
+                    run_synchronously(ctx, start_in(ctx, *start, args)?, Resume::Public(*resume))
+                }
+            },
         }
     }
 
@@ -740,9 +1145,16 @@ impl PrimitiveRegistry {
                           detached `ApplyContext for Evaluator`, whose methods defer each call as \
                           a holder, or an embedder's own: see `run_synchronously`"
             )]
-            PrimitiveHandler::Resumable { start, resume } => {
-                run_synchronously(ctx, start_in(ctx, *start, &args)?, *resume)
-            }
+            PrimitiveHandler::Resumable { start, resume } => match self.builtin(index) {
+                Some(builtin) => run_synchronously(
+                    ctx,
+                    start_builtin_in(ctx, builtin, &args)?,
+                    Resume::Builtin(builtin.loaded),
+                ),
+                None => {
+                    run_synchronously(ctx, start_in(ctx, *start, &args)?, Resume::Public(*resume))
+                }
+            },
         }
     }
 
@@ -776,23 +1188,28 @@ impl PrimitiveRegistry {
     }
 
     /// Apply the primitive at `index` as a machine that makes a resumable
-    /// primitive's calls itself: a resumable one's first [`Step`], and any
-    /// other's value as [`TaggedStep::Done`] — so one dispatch serves both,
-    /// where [`Self::apply_by_index`] would run the calls from Rust.
+    /// primitive's calls itself: a resumable one's first step, and any
+    /// other's value as [`TaggedBuiltinStep::Done`] — so one dispatch serves
+    /// both, where [`Self::apply_by_index`] would run the calls from Rust.
+    /// A built-in's step can be one only a built-in takes ([`BuiltinStep`]);
+    /// a host's is a [`Step`], converted.
     pub fn start(
         &self,
         index: usize,
         args: &[TaggedValue],
         ctx: &dyn ApplyContext,
-    ) -> Result<TaggedStep, EvalError> {
+    ) -> Result<TaggedBuiltinStep, EvalError> {
         let primitive = self.entry(index)?;
         primitive.check_arity(args.len())?;
         match &primitive.handler {
-            PrimitiveHandler::Cx(h) => ctx.call_cx(*h, args).map(TaggedStep::Done),
+            PrimitiveHandler::Cx(h) => ctx.call_cx(*h, args).map(TaggedBuiltinStep::Done),
             PrimitiveHandler::HigherOrder(h) => {
-                call_higher_order(ctx, *h, args.to_vec()).map(TaggedStep::Done)
+                call_higher_order(ctx, *h, args.to_vec()).map(TaggedBuiltinStep::Done)
             }
-            PrimitiveHandler::Resumable { start, .. } => start_in(ctx, *start, args),
+            PrimitiveHandler::Resumable { start, .. } => match self.builtin(index) {
+                Some(builtin) => start_builtin_in(ctx, builtin, args),
+                None => start_in(ctx, *start, args),
+            },
         }
     }
 
@@ -804,11 +1221,33 @@ impl PrimitiveRegistry {
         state: TaggedValue,
         result: TaggedValue,
         ctx: &dyn ApplyContext,
-    ) -> Result<TaggedStep, EvalError> {
+    ) -> Result<TaggedBuiltinStep, EvalError> {
+        if self.builtin(index).is_some() {
+            return Err(not_after_a_load());
+        }
         match &self.entry(index)?.handler {
             PrimitiveHandler::Resumable { resume, .. } => resume_in(ctx, *resume, state, result),
             _ => Err(EvalError::InternalError(format!(
                 "primitive {index} is not resumable"
+            ))),
+        }
+    }
+
+    /// Resume the built-in resumable primitive at `index` after the load its
+    /// last step asked for ([`BuiltinStep::LoadLibrary`]), with the state it
+    /// kept and the load's outcome.
+    #[doc(hidden)]
+    pub fn resume_loaded(
+        &self,
+        index: usize,
+        state: TaggedValue,
+        outcome: LoadOutcome,
+        ctx: &dyn ApplyContext,
+    ) -> Result<TaggedBuiltinStep, EvalError> {
+        match self.builtin(index) {
+            Some(builtin) => resume_loaded_in(ctx, builtin.loaded, state, outcome),
+            None => Err(EvalError::InternalError(format!(
+                "primitive {index} asked for no load"
             ))),
         }
     }

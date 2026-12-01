@@ -820,6 +820,87 @@ fn test_reentering_a_library_body_form_after_the_load() {
     }
 }
 
+/// #779's part 2 as it stands, pinned until its own PR changes it: a
+/// continuation captured in the body of a library `environment` loaded,
+/// re-entered after the load from outside the extents around the call. The
+/// rest of the body does not run on either backend, so the library's last
+/// form counts one run. On the VM, `environment` returns a second time and
+/// its caller's extents are re-entered and left; on the tree-walker the
+/// re-entered form ends the form that re-entered it, and the extents it
+/// re-entered are never left, so the parameter keeps its inner value. chibi
+/// runs the rest of the body and returns from `environment` again, leaving
+/// the extents (#779's table, measured 2026-10-23). What `environment`
+/// returns the second time on the VM is not read: it is what the call's
+/// destination register held at the capture, which a check build has
+/// retired there.
+///
+/// Since #947 the VM loads from a stub frame's `LoadLibraryAtCall` rather
+/// than from Rust beneath the primitive. The re-entered form returns into that
+/// frame, which finds its load in flight and returns to the caller as the
+/// form did before (`reenter_after_the_load`), so the answers stay; the
+/// tree-walker's load runs at the top of its trampoline, and its answer
+/// stays too. Rust because it needs a library on disk.
+#[test]
+fn reentering_an_environment_loaded_body_keeps_779_part_2_s_answers() {
+    use patina_interpreter::Interpreter;
+    use patina_runtime::Backend;
+
+    fn run<B: Backend>(interpreter: &Interpreter<B>, program: &str) -> String {
+        let value = interpreter
+            .eval_program(program)
+            .unwrap_or_else(|e| panic!("{program}: {e}"));
+        patina_interpreter::format_write_tagged(value, interpreter.backend().heap())
+    }
+
+    let root = TempDir::new().expect("temp dir");
+    let dir = root.path().join("reenter947");
+    std::fs::create_dir_all(&dir).expect("library dir");
+    std::fs::write(
+        dir.join("rest.sld"),
+        "(define-library (reenter947 rest) (import (scheme base)) (export k runs)
+           (begin
+             (define hidden 0)
+             (define k #f)
+             (define count 0)
+             (define (runs) count)
+             (let ((v (call/cc (lambda (c) (set! k c) 0))))
+               (set! hidden (+ 1 v)))
+             (set! count (+ count 1))))",
+    )
+    .expect("library file");
+    let program = "(import (scheme base) (scheme eval))
+        (define log '())
+        (define (note x) (set! log (cons x log)))
+        (define p (make-parameter 'outside))
+        (define n 0)
+        (dynamic-wind (lambda () (note 'in))
+                      (lambda ()
+                        (parameterize ((p 'inside))
+                          (environment '(reenter947 rest))
+                          (note 'returned)))
+                      (lambda () (note 'out)))
+        (set! n (+ n 1))
+        (if (< n 3) ((eval 'k (environment '(reenter947 rest))) 10))
+        (list n (reverse log) (p) ((eval 'runs (environment '(reenter947 rest)))))";
+
+    let vm = common::vm_interpreter();
+    vm.backend()
+        .add_library_search_path(root.path().to_path_buf());
+    assert_eq!(
+        run(&vm, program),
+        "(1 (in returned out in returned out) outside 1)",
+        "VM"
+    );
+    let tw = common::tree_walker_interpreter();
+    tw.backend()
+        .add_library_search_path(root.path().to_path_buf());
+    assert_eq!(
+        run(&tw, program),
+        "(1 (in returned out in) inside 1)",
+        "tree-walker"
+    );
+}
+
 /// A closure that a library's body form makes after a continuation captured
 /// earlier in the form has re-entered it, once the load has returned, reads
 /// the library's bindings, not the program's (#779, #836). The form's frame
