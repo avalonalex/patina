@@ -2690,6 +2690,13 @@ stage is judged by (`PRD/GC_PRD.md` §16). The sets:
   definitions.
 - **tw**: a tree-walker subset.
 - **twins**: fibfp's fixnum twin, Larceny's `fib`, for K6.
+- **micro**: four loops of about 0.5 s each, run only when named with
+  `--set micro`, for 4e.2's descriptor spike (#942):
+  - `call-self`: self calls;
+  - `call-pingpong`: calls between two procedures, so every call and
+    return switches code;
+  - `loadconst`: eight constants loaded per call;
+  - `makeclosure`: closure creation.
 - **large-live**: 10 and 20 million objects live, run only with
   `--large-live`.
 
@@ -2775,7 +2782,7 @@ collection mark each live binding's record and cell, 116,000 instructions
 for the standard libraries, and `vectors-500`, `io-string` and `ctakdeep`
 rose 1.3–3.7% (#895), which the A/Bs of 4b's PRs did not see, since they
 ran `gbs`, `twins`, `load` and `tw`. With no `--set` the harness runs every
-set but `large-live`, `probes` among them.
+set but `micro` and `large-live`, `probes` among them.
 
 ```bash
 ./scripts/run_gc_benchmarks.sh --rounds 3                    # this build, every set
