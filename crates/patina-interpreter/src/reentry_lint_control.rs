@@ -512,24 +512,56 @@ fn every_reentry_reason_opens_with_its_tags() {
 /// only way a `LentDriver` is made, is called once in the workspace, by the
 /// load stub's `LoadLibraryAtCall` (`load_at_call` in the VM's
 /// `control.rs`), and `LentDriver`'s field is set nowhere else. A second
-/// caller would let a loop some other instruction starts collect. Unit-test
-/// modules are left out.
+/// caller would let a loop some other instruction starts collect. Any naming
+/// of the lend outside a `use` counts as a caller; a unit-test module is left
+/// out up to its closing brace, and code after it is read.
 #[test]
 fn the_driver_is_lent_only_by_the_load_instruction() {
-    let call = format!("{}(", "lend_for_load");
+    let lend = &format!("{}_for_load", "lend");
     let built = format!("{} {{", "LentDriver");
     let mut calls = Vec::new();
     let mut built_at = Vec::new();
     for dir in crate_dirs() {
         for file in rust_files(&dir.join("src")) {
+            // This file names the lend in its messages, and calls nothing.
+            if file.ends_with("reentry_lint_control.rs") {
+                continue;
+            }
             let text = std::fs::read_to_string(&file).expect("read a source file");
             let mut function = None;
+            // The closing line of the unit-test module being skipped: its
+            // `}` at the indentation its `mod` line had.
+            let mut skip_until: Option<String> = None;
+            // Inside a `use` declaration, which names the lend without
+            // calling it, until its `;`.
+            let mut in_use = false;
             for line in text.lines() {
+                if let Some(close) = &skip_until {
+                    if line.trim_end() == close {
+                        skip_until = None;
+                    }
+                    continue;
+                }
                 let code = line.split("//").next().unwrap_or("");
-                // A unit-test module, which the scan leaves out: its tests
-                // call the lend on purpose (`lent.rs`'s check-build control).
+                // A unit-test module, which the scan leaves out up to its
+                // closing brace, and only it: its tests call the lend on
+                // purpose (`lent.rs`'s check-build control).
                 if code.trim_start().starts_with("mod ") && code.trim_end().ends_with("tests {") {
-                    break;
+                    let indent = &code[..code.len() - code.trim_start().len()];
+                    skip_until = Some(format!("{indent}}}"));
+                    continue;
+                }
+                let trimmed = code.trim_start();
+                if trimmed.starts_with("use ")
+                    || trimmed.starts_with("pub(crate) use ")
+                    || trimmed.starts_with("pub(super) use ")
+                    || trimmed.starts_with("pub use ")
+                {
+                    in_use = true;
+                }
+                if in_use {
+                    in_use = !code.contains(';');
+                    continue;
                 }
                 if let Some(name) = code
                     .trim_start()
@@ -539,7 +571,16 @@ fn the_driver_is_lent_only_by_the_load_instruction() {
                 {
                     function = name.split(['(', '<']).next().map(str::to_string);
                 }
-                if code.contains(&call) && !code.contains("fn lend_for_load") {
+                // Any naming of the lend counts, not only a call spelled
+                // `lend_for_load(`: a turbofish or a function pointer would
+                // make a second caller too.
+                let names_it = code.match_indices(lend).any(|(at, _)| {
+                    let before = code[..at].chars().next_back();
+                    let after = code[at + lend.len()..].chars().next();
+                    let ident = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                    !ident(before) && !ident(after)
+                });
+                if names_it && !code.contains("fn lend_for_load") {
                     calls.push(format!(
                         "{}: {}",
                         file.display(),

@@ -2717,6 +2717,13 @@ stage is judged by (`PRD/GC_PRD.md` §16). The sets:
   base read 1 collection, a 304 MB window and 313 MB); on the tree-walker,
   whose load at a call stays deferred for good (the owner's ruling of
   2026-12-01 on #977's Q3), one collection and a window of 250 MiB or more.
+  Both premises are checked as `libload-point-c`'s are, so a `--base` run
+  against a base before 4e.8b reports `nested-churn` failed on the VM
+  rather than comparing it, and a census of it runs under the default
+  trigger only (`run_gc_census.sh --workload nested-churn --config
+  default`): the premises are the default trigger's, and under
+  `PATINA_GC_STRESS` the program collects before the load too, so the
+  tree-walker's count of one fails (as `libload-point-c`'s does, #799).
 - **barrier**: the six barrier programs.
 - **io**: #642's workloads, and two probes of the current-port fallback
   (decision 6 on #782): `display-fallback`, `display`, `write-char` and

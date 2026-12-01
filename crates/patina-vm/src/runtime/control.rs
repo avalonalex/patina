@@ -31,8 +31,9 @@
 //!   `GcDriver`, and the loops of a load that instruction lends it to; every
 //!   other nested loop has none and runs under a `NoGcScope`, so it cannot
 //!   collect while those temporaries live (#702). The lent loops start only
-//!   at dispatch level, from the stub frame, with nothing held in Rust. A compiled driver must use the same driver/safe-point discipline
-//!   and the existing `VmState` root provider, and publish all live Scheme
+//!   at dispatch level, from the stub frame, with nothing held in Rust. A
+//!   compiled driver must use the same driver/safe-point discipline and the
+//!   existing `VmState` root provider, and publish all live Scheme
 //!   values before servicing a safe point. Hold a holder's guard
 //!   (`GcDeferGuard::holding`) for temporaries held across a call that can
 //!   run Scheme.
