@@ -978,7 +978,12 @@ inventory below names a frame's parts as its view does (`CallFrame`).
 | the stack's registers | **yes** | Slots (`Cell`s, #682), reported by the walk of the frames (`gc_roots::trace_frames`, #906), which `trace_roots` runs after the derived trace, whose `ExecutionState` skips the register stack for it: for each frame, top first, the registers the per-PC compiler map at its pc keeps, a run at a time, and every other register of its window, a completed expression temporary (#423), overwritten as the walk passes it ("Temporary retirement" below); local bindings remain conservative. Every word lies in a frame (`PRD/GC_PRD.md` §11.1, invariant 1; #714): a frame is its header and its window, the walk goes from one frame to the next by the distance its header records, and a debug build first checks that the frames tile the buffer (`FrameStack::assert_frames_tile`). A push fills each register no argument or operand writes, a reused window's too. Until #908 the registers were a vector of their own, and the walk reported a register it found outside every window with the rest. Until #714 two words lay outside, rooted by the whole-vector trace of the time and left alone by retirement, which read only windows: the window a finished wind step left behind (`finish_wind_step`) and `run_apply_proc`'s scratch slot past the caller's window |
 | `answer` | **yes** | Pinned (#714). The value `return_into` was handed for a destination of `CallFrame::NO_RETURN`, a higher-order primitive's callback, which writes no register: `call_any` takes back an immediate callee's at once, with no safe point between; one a frame returned into nothing (a continuation that re-entered the callback after its primitive returned) stays until the next replaces it, or `clear` |
 | a frame's `closure` | **yes** | A slot, the word of the frame's header below its first register, reported by the walk as the registers are (#908; by the frame's own derived trace while frames were a vector): the frame's `VmClosure`, or the immediate `CallFrame::NO_CLOSURE` (`types/mod.rs`). A bare `Option<ObjectIndex>` with a visitor method of its own until #683 |
-| a frame's `code`, `running` | **yes** (#942) | Slots. Each frame's header holds its code's descriptor (`HeapObjectData::VmCode`, "Code descriptors" below) as its `code` word, which the walk reports where it lives, for every frame (#908 made the header; until #942 the word was an address the walk read as a fixnum); and `RunningCode` (`execution_state.rs`) holds the descriptor of the code the dispatch loop's cache reads, written where the cache changes and put back when a nested loop ends. The walk reads each frame's register maps from its descriptor's body in the heap being marked (`SlotVisitor::heap`, #943). The descriptor's trace marks its constants and its unit's link table, once a collection (#943); until 4e.3 the table was traced by code id, in a round of the fixpoint of its own, and a side vector of the frames' code beside the register stack reported each run's id. The code store never traces a table (#836). `load_unit` links each unit's table in the namespace the unit was compiled in, before any read goes through it, so a table traced marks the records its unit links, and with them the placeholders and weak read-through records nothing else marks, the heap's by-name record, and the namespace it was linked in (`LinkTable.namespace`, §8). A table's entries are dereferenced only by the code of a unit something marks: a frame, a closure, the running code, or a member's constants |
+| a frame's `code`, `running` | **yes** (#942) | Slots. Each frame's header holds its code's descriptor (`HeapObjectData::VmCode`, "Code descriptors" below) as its `code` word, which the walk reports where it lives, for every frame (#908 made the header; until #942 the word was an address the walk read as a fixnum); and `RunningCode` (`execution_state.rs`) holds the descriptor of the code the dispatch loop's cache reads, written where the cache changes and put back when a nested loop ends,
+from a Rust local the nested loop keeps: beneath a nested loop with no
+driver nothing collects, and beneath the one nested loop that may, a load
+stub's lent load (#948), that word is always the load stub's descriptor,
+which `VmState::resume_codes` roots for the machine's life (asserted in a
+check build at the lend and at the loop). The walk reads each frame's register maps from its descriptor's body in the heap being marked (`SlotVisitor::heap`, #943). The descriptor's trace marks its constants and its unit's link table, once a collection (#943); until 4e.3 the table was traced by code id, in a round of the fixpoint of its own, and a side vector of the frames' code beside the register stack reported each run's id. The code store never traces a table (#836). `load_unit` links each unit's table in the namespace the unit was compiled in, before any read goes through it, so a table traced marks the records its unit links, and with them the placeholders and weak read-through records nothing else marks, the heap's by-name record, and the namespace it was linked in (`LinkTable.namespace`, §8). A table's entries are dereferenced only by the code of a unit something marks: a frame, a closure, the running code, or a member's constants |
 | `pending_escape` | **yes** | Pinned. Value parked while crossing a Rust re-entry boundary; multiple values otherwise travel in ordinary registers as heap values |
 | `scratch_args` | yes | Pinned. Empty at every safe point: `mem::take`n while a primitive call holds it, and emptied when the call is done (since #639: the last call's arguments had stayed in it, and a dead key passed to `make-ephemeron` survived a `(gc)`). Rooting it is free and future-proof |
 | `prompt_stack`, `dynamic_winds`, `exception_handlers` | **yes** | Pinned, derived. The live stacks are Rust `Vec`s, and stay so in 4e (D5 on #782): `tag`/`handler`/`before`/`after` values, and a wind record's `handlers` — the stack of its own `dynamic-wind` call, which its thunks run under and which nothing else holds once the live stack has moved on. Since 4e.4 (#944) that stack is a heap vector of the handlers' words (`Extent<ExceptionHandler>`, `types/continuation.rs`), or `()` where no handler is installed. The live handler stack keeps the extent it last made (`HandlerStack.extent`, traced, its own sentinel), from the moment it is made, and hands the same one to every record and full capture, and to an abort's landing or a delimited capture whose slice is the whole stack, until a handler is pushed or popped, which drops it; the VM has its own wind record for it, and core's `WindRecord<H>`, whose handlers are an `Rc<[H]>`, is the tree-walker's alone. An `ExceptionHandler` is one procedure now — it used to also carry the wind depth `raise` unwound to, which no raise path needs since Track L families 22/28 |
@@ -1123,9 +1128,15 @@ does not report holds no reference once the walk returns, so a wrong map
 retains garbage or panics at a read, and never leaves a pointer to a swept
 object for a capture's copy, a tracer's register view or the frame's own
 next instruction to find. The walk runs only inside a collection, which
-only the driver runs, at depth 0 (§7): a nested loop clears nothing, since
-the frames beneath it are suspended in the middle of an instruction, which
-may read its operands again.
+only the driver runs, at depth 0 (§7): a nested loop with no driver clears
+nothing, since the frames beneath it are suspended in the middle of an
+instruction, which may read its operands again. The one nested loop that
+collects, a load stub's lent load (4e.8b, #948), has beneath it the load
+stub's frame, suspended in the middle of its `LoadLibraryAtCall` at a pc
+whose map keeps every register (every stub's map does, #905), and beneath
+that frames at their calls' return pcs, which their maps cover as at any
+collection: the walk clears only what no frame reads again. The lend
+asserts the first in a check build.
 
 Full and delimited continuation snapshots are cleared by the same walk at
 capture, in the copy (`gc_roots::retire_snapshot`, where the handle is
@@ -1213,19 +1224,21 @@ is built in, until the load ends (§5.3), and the guard ends there. A load the
 backend runs at its top level then collects inside its body forms, which run
 in the outermost loop (point D of `PRD/GC_PRD.md` §11.3), and where a
 library's load ends (point B, `collect_if_pending` on each backend), which is
-what lets a run of `define-library` forms collect (#614). A `ParsedLibrary`
-that is never handed over keeps its guard: the VM's loader for the loads
-running code asks for (`vm_evaluate_parsed_library`) keeps it, since those
-are reached beneath a primitive's context or an expansion's
-`NoGcScope::cross`, or from a stub frame's load instruction under a scope of
-its own (`LoadLibraryAtCall`, #947), and run their bodies on nested loops
-with no driver, where nothing collects. Stage 4e.8b hands the body over for
-the one load that may collect, the one a stub frame's load instruction
-starts (#948); the loads beneath a context or a cross stay deferred for
-good. The two VM loaders, the backend's and the machine's, stay near-copies:
-the load step needed neither changed, since `LoadLibraryAtCall` calls the
-machine's loader as `ApplyContext::load_scheme_library` did (#947), and 8b
-is the item that changes the machine's, to hand the body over. A program's bare
+what lets a run of `define-library` forms collect (#614). Since 4e.8b
+(#948) the VM's loader for the loads running code asks for
+(`vm_evaluate_parsed_library`) hands the body over too, on every path: the
+load a load stub's `LoadLibraryAtCall` starts runs its body forms with the
+driver that instruction lends, and collects inside them (`execute_lent`);
+every other load it runs, beneath a primitive's context or an expansion's
+`NoGcScope::cross`, or from a stub frame beneath a nested loop with no
+driver to lend, runs its body forms on nested loops with no driver, and
+stays deferred for good by what reaches it, its body rooted all the same.
+(Handing over on the lent path only would have kept two loops in the
+function; a rooted body is stronger than a deferred one.) A
+`ParsedLibrary` that is never handed over keeps its guard
+(`into_declarations`), which no loader uses now. The two VM loaders, the
+backend's and the machine's, stay near-copies, the machine's taking the
+lent driver where the backend's takes the carrier's. A program's bare
 `import` is processed by the backend itself, from its top level, outside the
 desugarer (`patina_frontend::top_level_import_sets`, #677), so the libraries
 it loads collect the same way, which is what brought #658's 25 imports from
@@ -2321,15 +2334,16 @@ absence:
   `ResumePrimitive`, which resumes the primitive with it
   (`PrimitiveRegistry::resume_loaded`). It clears nothing of the caller's,
   unlike `CollectAtCall`. It delivers only into the frame that holds the
-  load's own in-flight mark, and holds a copy of the stub's index and state
-  words across the load, under its own `GcDeferGuard::holding`, for a load
-  whose frame a re-entered continuation displaced or whose body failed; on
-  those two paths the guard lasts until `resume_loaded` has taken the state
-  word into a context, since on the displaced path the copy is then the
-  word's only place, and on the failed-body path its only place in Rust;
+  load's own in-flight mark, and holds the stub's index, a fixnum, and a
+  handle (`Heap::hold`) on its state word across the load, for a load whose
+  frame a re-entered continuation displaced or whose body failed: on the
+  displaced path the handle is the word's only place, and it is dropped once
+  `resume_loaded` has taken the word into a context (until 4e.8b a
+  `GcDeferGuard::holding` over the load kept it instead, #948).
   `pending_load` holds a library, which the library registry keeps, or an
   error, which holds no value, so nothing about it rests on where the safe
-  points are.
+  points are. Since 4e.8b the instruction lends the load the dispatching
+  loop's driver (below).
 - **Tree-walker:** the step becomes `StepResult::LoadAtCall` under the
   primitive's `ResumePrimitive` continuation, and the trampoline runs the load
   at the top of its loop, with the step's stacks as the load's dynamic
@@ -2341,10 +2355,58 @@ absence:
   body runs, and a `Form` trampoline the load starts takes the driver where
   it finds it free.
 
-Neither load collects yet: each defers over the load, as the primitive's
-context did when it loaded from Rust, so a call with one library keeps K16's
-window through `environment` (one collection, about 290 MiB on the 2 M-vector
-probe). Between the loads of one call the backends now differ, as intended.
+**The VM's load collects (4e.8b, #948).** Q3's ruling on #782 lets one
+nested loop collect, the one a stub frame's own load instruction starts, at
+dispatch level, with the driver lent through a value only that instruction
+can make. `LoadLibraryAtCall` takes the dispatching loop's driver into a
+`LentDriver` (`vm_state::lend_for_load`, its one caller the instruction's
+`load_at_call`, which a scan in `reentry_lint_control.rs` holds), and hands
+it to the machine's loader, whose body forms run on `execute_lent` loops
+(`LoopDriver::Lent`) that install it for their polls and give it back when
+they end, however they end; it goes back to the dispatching loop when the
+load returns, errs or escapes, and a panic drops it back to the carrier.
+The loads of the libraries the body imports are lent it too (step 1 of the
+loader), being the same instruction's load beneath no context or cross; an
+import met inside a body form is expanded beneath the form's cross and lent
+nothing (point C). A dispatching loop with no driver, a nested one's, has
+none to lend, and the load stays deferred beneath its scope. In a check
+build the lend asserts what makes it sound: the stub frame on top at the pc
+past its load instruction, whose map keeps every register; nothing in
+`scratch_args`, no parked escape or transfer; no `AssertNoGc` window open;
+and the dispatching loop's running code the stub's. What each Rust frame
+between the dispatching loop and the lent loop holds across a collection:
+
+| frame | holds | kept by |
+|---|---|---|
+| `dispatch_loop`, `dispatch_one_instruction` | the stub's `CurCode` and its body, pc, base | `resume_codes[LOAD]`, a traced root for the machine's life, and the stub frame's code word; stub bodies are never released |
+| `load_at_call` | the name, as strings; the index, a fixnum; the state | a handle (`Heap::hold`) |
+| `across_reentry` | boundary ids | no value |
+| `vm_load_library`, `vm_evaluate_parsed_library` | the registry's `Rc`s, `lib_env`, the body's later forms | the load's registry entry (`hand_to`) |
+| `run_loop_until_outcome` (lent) | the outer loop's running code | `resume_codes[LOAD]`: it is always the load stub's descriptor (asserted) |
+| the lent loop's form | its unit, its literals | the code store, its frame (`load_unit` before the run) |
+
+A collection a lent load's body asks for at its call (`(gc)`,
+`Step::Collect`) runs in `CollectAtCall` with the lent driver at depth 0, and
+a read that ran out of descriptors in a lent load collects with it and
+parses again. A post the lent load could not service (beneath a cross) is
+serviced at its next poll or the outer loop's. The probe of K16, a library
+body allocating 2 M 16-element vectors loaded through `environment`
+(`nested-churn` in the GBS `probes` set, and the steady lane's
+`nested-churn` row), measured on the release build (2026-12-01, base
+5b4492e7 against the branch): the VM from 1 collection, a
+`deferral-max-bytes` of 304,054,326 and a peak footprint of 313 MB to 36
+collections, 181,824 and 15 MB; the tree-walker unchanged, 1 collection,
+304,055,377 and 313 MB. `libload-point-c` and the comparator test
+(`collection_inside_a_comparator_the_internal_member_calls`) still defer.
+
+**The tree-walker's load stays deferred for good** (the owner's ruling of
+2026-12-01 on #977's Q3): its step holds the primitive's state, its
+continuation and its stacks in Rust locals across the load, under
+`GcDeferGuard::holding`, and 4e.8b roots none of them. It collects between
+the loads of one call, not inside a load, so a call with one library keeps
+K16's window through `environment` (one collection, about 290 MiB on the
+2 M-vector probe). Between the loads of one call the backends differ, as
+intended.
 The tree-walker runs each `LoadAtCall` step at the top of its trampoline,
 after the loop's poll, so that poll is a new safe point before each load of a
 call, with the step, which holds the primitive's state, rooted (`StepRoots`):
@@ -2353,13 +2415,8 @@ after the primitive returned when the loads ran beneath its context (three
 libraries each churning about 16 MB in their bodies, loaded by one
 `environment` call: 3 collections where 1, deferred-collections 0). The VM
 has no safe point between `ResumePrimitive` going round and the next
-`LoadLibraryAtCall`, so its window spans the call's loads as before (1
-collection on that program). 4e.8b lends the VM's load the dispatching
-loop's driver.
-The tree-walker's step holds the primitive's state and its stacks in Rust
-locals across the load, so lending it the driver needs them rooted first;
-so does the VM's copy of the stub's index and state for a displaced load
-(`finish_displaced_load`), which 8b can read back from a root instead.
+`LoadLibraryAtCall`, but since 4e.8b each load collects inside its own body,
+so its windows are each library's body's at most.
 What a displaced load's primitive does is what it did when it loaded from
 Rust; when the load ends is not, since the body's nested loops exit at the
 stub frame's top (`docs/VM_RUNTIME.md`, `finish_displaced_load`).
@@ -2375,7 +2432,8 @@ driver, a poll site like a safe point. The loaders' collection after a read
 ran out of descriptors (§6) calls it too, outside any loop, with the driver
 it takes. It asserts that no `AssertNoGc` scope
 is open, and collects only at depth 0, in every mode, `PATINA_GC=0` included.
-A nested loop has no driver, and posts through `GcController::post_at_call`.
+A nested loop with no driver posts through `GcController::post_at_call`; a
+lent load's loop has the lent driver, and collects.
 Anywhere else it posts the collection (`Heap::defer_collection`), which the
 next safe point that may collect runs, and counts it in
 `deferred-collections`; so does a collection whose roots are unavailable (a
@@ -2409,14 +2467,17 @@ nest.) `PRD/ARCHIVE/GC_STAGE5_PRD.md` named rooting the re-entrancy boundary
 and letting nested loops collect as the mitigation (its priority 2); the
 owner's ruling on 4e's Q3 (2026-11-28, #782) narrowed it to one loop, the one
 a VM stub frame's load instruction starts at dispatch level, with a driver
-only that instruction can lend (#948). Every other nested execution stays
-deferred, and K16 of `PRD/GC_PRD.md` bounds the windows (§11.3).
+only that instruction can lend (#948), which 4e.8b built on the VM; the
+tree-walker's load at a call stays deferred (the owner's ruling of
+2026-12-01). Every other nested execution stays deferred, and K16 of
+`PRD/GC_PRD.md` bounds the windows (§11.3).
 
 **Backend coexistence:** both backends share one `SharedHeap` in mixed
 scenarios. The rule generalizes: the run that holds the carrier's driver
 owns the safe point; any nested execution (either backend) runs under a
-`NoGcScope` and never collects, until stage 4e makes the one exception, a
-loop a VM stub frame's load instruction starts at dispatch level (#948).
+`NoGcScope` and never collects, with the one exception 4e.8b made, a loop a
+VM load stub's `LoadLibraryAtCall` starts at dispatch level, with the
+driver it lends (#948).
 This replaces P6's blunter "GC runs only from the VM driver" rule.
 
 **Asserted, not only argued (#624).** Until #624 the protocol above was held
@@ -2666,8 +2727,9 @@ that is safe:
   the running code reports (#836). No reason rests on a frame's closure
   holding an environment: no closure holds one;
 - a guard on the data defers collection: `ParsedLibrary` holds
-  `GcDeferGuard::holding`, and an expansion's data are values of the context
-  it runs in (`NoGcScope::cross`);
+  `GcDeferGuard::holding` until a loader hands its body over, as every
+  loader does since 4e.8b, and an expansion's data are values of the
+  context it runs in (`NoGcScope::cross`);
 - the state is in the machine: a frame it pushed, `Step::Call` and
   `resume_stub`;
 - the call runs on a nested loop that defers: every `apply_proc` a primitive
@@ -2677,9 +2739,10 @@ that is safe:
   `Callback` trampolines and a `Form` run that finds the driver held), so it
   opens a `NoGcScope` for its extent, and on the VM hides the dispatching
   loop's driver; a collection needs the driver and depth 0. That stays so
-  after stage 4e, which lends a driver only to the loop a stub frame's load
-  instruction starts, at dispatch level (#948); a stub frame inside a nested
-  loop has none to lend. The
+  since 4e.8b, which lends a driver only to the loops of the load a VM load
+  stub's `LoadLibraryAtCall` starts, at dispatch level (#948; their sites'
+  reasons carry `[stub-lent]` beside `[may-collect]`); a stub frame inside a
+  nested loop has none to lend. The
   tree-walker's detached `ApplyContext for Evaluator`, which an embedder
   reaches through `Interpreter::evaluator()` with no loop above it, defers
   the same calls with a holder's guard in each of its methods, and so covers
@@ -3289,8 +3352,8 @@ together. Measured after: `ctak` ran CPU-bound at flat ~220 MB RSS, and 20 000
 dead captures left single-digit net live objects. The object keeps both
 properties with no protocol: a dead chain is unmarked, and so freed in one
 sweep (`continuation_object_tests.rs`), and the deferral of nested loops no
-longer carries a table's soundness, which is what lets 4e.8b open the loops a
-stub frame starts (Q3 on #782).
+longer carries a table's soundness, which is what let 4e.8b open the loops a
+load stub's instruction starts (Q3 on #782, #948).
 
 ### 9.6 Macro literals
 

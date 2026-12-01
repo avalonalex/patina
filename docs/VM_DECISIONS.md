@@ -213,6 +213,17 @@ and only at frame entries and transfer returns since #700) — see
 `docs/GC_DESIGN.md` for the design, root inventory, safe-point protocol, and
 staging.
 
+**Only the driver collects, and one nested loop is lent it** (#702, #948).
+The outermost dispatch loop holds the carrier's `GcDriver`; every nested loop
+runs with none, under a `NoGcScope`, and collects nothing, for good, except
+the loops of a load a load stub's `LoadLibraryAtCall` starts, at dispatch
+level, which that instruction lends the driver through a `LentDriver` only
+it can make (Q3 on #782, 4e.8b). The stub frame beneath them is suspended at
+the pc past the instruction, whose map keeps every register, and the frames
+beneath it at their calls' return pcs, so a collection there clears only
+dead registers. The tree-walker's load at a call stays deferred (the owner's
+ruling of 2026-12-01 on #977's Q3).
+
 ---
 
 ## 6. Primitives: Shared `patina-primitives` Crate
@@ -271,7 +282,8 @@ pub type CxHandler =
 - **A higher-order primitive** takes the context, and calls back through the
   `ApplyContext` beside it (`ApplyContext::apply_in`), whose answer is a value
   of the context. What it holds across the call stays live: the call runs on a
-  nested loop, which cannot collect. They are `member` and `assoc` with a
+  nested loop with no driver, which cannot collect, and a load stub's lent
+  load never starts beneath it (§5). They are `member` and `assoc` with a
   comparator, `force`, `call-with-values` and `call-with-port`, and
   `interaction-environment`, which only asks the `ApplyContext` for the
   program's environment. `force` stores through `PromiseBox`.
@@ -281,7 +293,9 @@ pub type CxHandler =
   each library with `BuiltinStep::LoadLibrary`, which the machine runs from
   the stub frame (the VM's `load_stub`, the tree-walker's
   `StepResult::LoadAtCall`) and resumes them with the library or the error
-  its load failed with. None of them loads from Rust.
+  its load failed with. None of them loads from Rust. On the VM the load
+  collects, with the driver `LoadLibraryAtCall` lends it (§5, #948); on the
+  tree-walker it defers for good.
 - **`parameterize`'s primitives call nothing from Rust** (#784):
   `%parameter-install!` takes the context alone and stores through
   `ParamValue`, and `%parameterize-swap!` stores through it too, for a list of

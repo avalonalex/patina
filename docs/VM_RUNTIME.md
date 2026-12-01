@@ -185,11 +185,15 @@ code it left, still marks that descriptor, its constants and its unit's
 table. Since it is rooted, no other descriptor takes its object slot, so
 the loop's compare of the top frame's code word with it cannot match a
 freed and reused descriptor (decision D3 on #782). A nested loop saves the
-outer loop's descriptor in a Rust local, no root, which is sound only
-because a nested loop collects nothing: it runs under a `GcDeferGuard`,
-whose drop panics in a check build if a collection ran inside it, and 4e's
-re-entry audit (4e.8, #948) must root the saved descriptor before nested
-loops may collect.
+outer loop's descriptor in a Rust local, no root. Beneath a nested loop with
+no driver that is sound because nothing collects: it runs under a
+`GcDeferGuard`, whose drop panics in a check build if a collection ran
+inside it. Beneath the one nested loop that may collect, a load stub's lent
+load (4e.8b, #948), the saved descriptor is always the load stub's, which
+`VmState::resume_codes` roots for the machine's life, asserted in a check
+build at the lend and at the loop: no collection frees it, so no other
+descriptor takes its slot. (A traced stack of saved descriptors was the
+alternative; it would cost every nested entry and add a field to trace.)
 
 The remaining state belongs to `VmState`: the code store's slots and units,
 which follow the collector's marks, with the escaped bit and the
@@ -460,8 +464,13 @@ Collections that run inside dispatch:
 - `CollectAtCall`'s, a resumable primitive's collection at its call (§4.5).
 
 `LoadLibraryAtCall`, a built-in primitive's load at its call (§4.5, #947),
-runs library bodies on nested loops that collect nothing: it opens a
-`NoGcScope` over the load until 4e.8b lends it the driver.
+runs library bodies on nested loops with the dispatching loop's driver,
+which it lends them (`LentDriver`, `execute_lent`; 4e.8b, #948): their
+polls, `CollectAtCall`s and the loader's own collection after a read that
+ran out of descriptors collect, with the stub frame beneath them suspended
+at the pc past the instruction, whose map keeps every register. It is the
+one instruction that enters a nested loop that may collect; beneath a
+dispatching loop with no driver it lends none, and the load is deferred.
 
 Each collection traces the register stack by walking the frames (#906,
 `gc_roots::trace_frames`): for each frame it reports the frame's code and
@@ -802,7 +811,7 @@ There are **two** probe sets, one per call shape, and they differ in order:
   (deliver-first, `deliver_before_collecting`), because a liveness map keeps
   a call's destination as a root from the call on. Then it collects through
   `GcController::collect_at_call`, or posts the collection where it may not
-  collect (a nested loop, a holder's extent). It skips the clearing when the
+  collect (a nested loop with no driver, a holder's extent). It skips the clearing when the
   stub frame sits at the loop's `exit_depth`, whose frame below belongs to
   another loop. The stub frame keeps the primitive's state and nothing of
   the call: its callee, argument and result registers are filled by the
@@ -821,7 +830,9 @@ There are **two** probe sets, one per call shape, and they differ in order:
   that still holds its own mark: a continuation captured in another load's
   body, of a call that has returned, and re-entered during this load
   restores that call's frames in its place: the primitive is then resumed
-  from a copy of its index and state taken before the load, its value
+  from a copy of its index and a handle on its state taken before the load
+  (the handle roots the state, the copy's only place then, across the lent
+  load's collections, #948), its value
   written into its caller's destination at the caller's window if the frame
   below the top is that window, and control goes on in the restored frames
   as after an escape (`finish_displaced_load`), as when the primitive went on
@@ -839,8 +850,8 @@ There are **two** probe sets, one per call shape, and they differ in order:
   keeps what the capture left in it: #779's part 2 as it stood when the
   primitive loaded from Rust. A body that
   fails leaves its frames above the stub, as a failed nested loop does; the
-  instruction resumes the primitive with the failure from a copy of its
-  index and state, and raises an error it answers over those frames, where
+  instruction resumes the primitive with the failure from the copy and the
+  handle, and raises an error it answers over those frames, where
   the location is the body's, or, for a library it can do without
   (`scheme-report-environment`'s optional ones), drops them, with the
   handlers and prompts they installed, and goes on in the stub frame
