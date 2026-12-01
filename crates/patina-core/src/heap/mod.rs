@@ -2684,10 +2684,14 @@ impl Heap {
     /// debug build checks it.
     #[inline(always)]
     pub unsafe fn vm_code_parts_unchecked(&self, desc: TaggedValue) -> VmCodeParts {
-        debug_assert!(
-            self.vm_code_parts(desc).is_some(),
-            "{desc:?} is not a live descriptor that owns its entry"
-        );
+        // A check build, release `gc-check` included, names a stale or
+        // released descriptor here; the plain release build tests nothing.
+        if GC_CHECK {
+            assert!(
+                self.vm_code_parts(desc).is_some(),
+                "{desc:?} is not a live descriptor that owns its entry"
+            );
+        }
         // SAFETY: the caller's contract: an object reference, in bounds,
         // to a `VmCode`.
         match unsafe { self.objects.get_unchecked(desc.heap_index() as usize) } {
@@ -2716,7 +2720,7 @@ impl Heap {
                     None => unsafe { std::hint::unreachable_unchecked() },
                 },
             },
-            // SAFETY: the caller's contract, checked above in debug.
+            // SAFETY: the caller's contract, checked above in a check build.
             _ => unsafe { std::hint::unreachable_unchecked() },
         }
     }

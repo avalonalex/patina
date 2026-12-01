@@ -1231,8 +1231,9 @@ whole handler stack, which an escape out of the resumed region runs the
 record's `after` under, left to #945), which no external
 implementation run where the rows were added could answer (the matrix
 header says which semantics its answer rests on). Each
-row records **which** external implementations back its answer, from four
-supporting oracles down to one. Unsupported programs and an observed Chibi
+other row records **which** external implementations back its answer, from
+four supporting oracles down to one; the 17th's four rows name the
+documented semantics, and no oracle has been run on them. Unsupported programs and an observed Chibi
 disagreement are documented in the matrix header rather than counted as
 agreement. Where this table catches a
 component nobody carried, that one catches a shape nobody tried.
