@@ -1279,6 +1279,14 @@ The head's 64 B replace the side table's `Rc` counts and the snapshot's 104 B st
 exactly 56 B less per capture than 4e.4 at the same words (measured on the branch, one run of each probe and twin per
 binary: `samedepth1000` 160,360 → 160,304 B, `ctak-capture` 2,378 → 2,322 B, `abort100` 16,192 → 16,136 B), each
 below the basis, and the reinstatement probes (`reenter1000`, `compose100`, `poll-callcc`) charge nothing on either.
+Its first speed run failed five targets and the geomean (+3.51%) on three causes, each fixed on the branch: the copy
+walked every frame down to its cut for a debug assertion that a release build kept (8 instructions and 15–20 cycles a
+frame); a re-entry's copy out of the shared payload became a `memmove`, twice the instructions a word on macOS 27.2,
+though 37% fewer cycles, so the source's address goes through `black_box` to keep 4e.4's vector loop (an owner's
+question on [#945]); and the dispatch arms that read a head held it in the dispatch function's frame, one instruction
+more at every instruction dispatched (+0.8–0.9% on rows that never capture), so they are calls out of line. With a
+jump reading its head once, the targets pass at a geomean of −7.49% against the basis (4e.4: −4.18%), every probe
+within the limit, and the VM's A/B against 4e.4 reads −0.57% instructions on the probes and micro sets (2026-11-30).
 
 **Cost.** A capture at depth 1000 costs **about 14 µs and 160.5 KB** of `bytes-allocated` (160,536 B at `86baed1b` [P,
 `samedepth1000`]; 24 µs and about 171 KB before stage 1): 160 B a frame, 15 registers of 8 B and a 40 B header. Design A
