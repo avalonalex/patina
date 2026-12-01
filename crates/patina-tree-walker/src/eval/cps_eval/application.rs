@@ -1160,9 +1160,13 @@ impl<'a> CpsEvaluator<'a> {
                               `cont_env`, `env` and the step's three stacks across the datum's \
                               expansion, which loads libraries and runs their bodies. Guarded on \
                               the data: the whole expansion, its loads included, runs in a context \
-                              (`NoGcScope::cross`), beneath which nothing collects. Besides, a \
-                              step runs inside a trampoline, so any loop the load starts is nested \
-                              (point C, which PRD/GC_PRD.md §11.3 keeps under `NoGcScope`)"
+                              (`NoGcScope::cross`), beneath which nothing collects: the depth is \
+                              above 0 throughout, so a `Form` trampoline the load starts \
+                              collects nothing whether it finds the driver held or takes it, as \
+                              it does beneath a `Callback` run under the detached `ApplyContext`, \
+                              whose own scope and guard defer it besides (point C, which \
+                              PRD/GC_PRD.md §11.3 keeps under `NoGcScope` for good; 8b leaves it \
+                              so)"
                 )]
                 let evaluated = self.eval_step(expr, &env, &context);
                 let declined = super::types::take_unhandled_in_callback();

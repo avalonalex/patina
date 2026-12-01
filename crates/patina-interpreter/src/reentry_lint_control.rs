@@ -351,12 +351,14 @@ fn the_payload_scan_finds_new_shared_state() {
 /// sites that carry it. A reason carries every tag its argument rests on, so
 /// the counts sum past the number of sites.
 ///
-/// - `may-collect`: the call can reach a collection today (a driver entry, or
-///   a load outermost when its caller is), so what the frame holds is safe
-///   only by `holds-nothing`, `rooted`, `machine` or `wrapper`, never by a
-///   deferral; the scan refuses it beside `guarded`, `cx` or `no-driver`.
+/// - `may-collect`: the call can reach a collection today: a driver entry, or
+///   a load or a run that collects when its caller is outermost. What the
+///   frame holds is then safe only by `holds-nothing`, `rooted` or `machine`,
+///   never by a deferral; the scan refuses it beside `guarded`, `cx` or
+///   `no-driver`.
 /// - `wrapper`: a function whose one statement is the call; its callers give
-///   the reason.
+///   the reason, so it carries no other tag, `may-collect` included, whatever
+///   its callee does.
 /// - `holds-nothing`: nothing the frame reads after the call, or its arguments
 ///   move into the run, which roots them.
 /// - `rooted`: a root reaches what it holds: a library's registry entry, the
@@ -372,7 +374,7 @@ fn the_payload_scan_finds_new_shared_state() {
 ///   load instruction lends a nested loop a driver.
 /// - `test`: a test's call, on state the test owns.
 const REENTRY_TAGS: &[(&str, usize)] = &[
-    ("may-collect", 41),
+    ("may-collect", 47),
     ("wrapper", 14),
     ("holds-nothing", 36),
     ("rooted", 28),
@@ -382,6 +384,11 @@ const REENTRY_TAGS: &[(&str, usize)] = &[
     ("no-driver", 10),
     ("test", 17),
 ];
+
+/// The crate-level exemptions for unit tests, each naming the lint once in a
+/// `#![cfg_attr(test, allow(…))]`: the only naming outside an `expect` the scan
+/// accepts.
+const TEST_ONLY_ALLOWS: &[&str] = &["patina-core/src/lib.rs"];
 
 /// Every re-entry reason outside this file opens with its tags, each from
 /// [`REENTRY_TAGS`], and each tag is carried by the number of sites pinned
@@ -409,6 +416,21 @@ fn every_reentry_reason_opens_with_its_tags() {
                     }
                     Err(why) => wrong.push(format!("{}: {why}: {reason}", file.display())),
                 }
+            }
+            // Every naming of the lint is one of those attributes: an
+            // `allow`, a crate-level or `cfg_attr` one would escape the scan.
+            let expected = reentry_reasons(&text).len()
+                + TEST_ONLY_ALLOWS
+                    .iter()
+                    .filter(|path| file.ends_with(path))
+                    .count();
+            let named = lint_mentions(&text);
+            if named != expected {
+                wrong.push(format!(
+                    "{}: names `clippy::disallowed_methods` {named} times, in {expected} \
+                     `#[expect(…, reason = …)]` attributes and listed exemptions",
+                    file.display()
+                ));
             }
         }
     }
@@ -452,6 +474,22 @@ fn the_reason_scan_reads_tags() {
     assert!(reason_tags("holds nothing").is_err());
     assert!(reason_tags("[sound] holds nothing").is_err());
     assert!(reason_tags("[may-collect][guarded] holds a body").is_err());
+    assert!(reason_tags("[may-collect][wrapper] a wrapper").is_err());
+    // An `expect` without a reason is read as an empty one, refused; an
+    // `allow`, a crate-level or a `cfg_attr` attribute is no reason the scan
+    // reads, but a naming of the lint, which the scan counts against them.
+    let bare = format!("{open}clippy::disallowed_methods)]\nlet y = g();\n");
+    assert_eq!(reentry_reasons(&bare), [""]);
+    assert!(reason_tags("").is_err());
+    let hidden = format!(
+        "#[{}(clippy::disallowed_methods, reason = \"x\")]\n\
+         #![{}(clippy::disallowed_methods, reason = \"x\")]\n\
+         #![cfg_attr(test, {}(clippy::disallowed_methods))]\n\
+         // clippy::disallowed_methods in a comment\n",
+        "allow", "expect", "allow"
+    );
+    assert!(reentry_reasons(&hidden).is_empty());
+    assert_eq!(lint_mentions(&hidden), 3);
 }
 
 /// The reason of each `#[expect(…)]` in `text` that names
@@ -485,10 +523,14 @@ fn reentry_reasons(text: &str) -> Vec<String> {
         if !attribute.contains("clippy::disallowed_methods") {
             continue;
         }
+        // An `expect` without a reason is answered as an empty one, which
+        // carries no tag and so is refused.
         let Some(reason) = attribute.split_once("reason").map(|(_, rest)| rest) else {
+            reasons.push(String::new());
             continue;
         };
         let Some((_, literal)) = reason.split_once('"') else {
+            reasons.push(String::new());
             continue;
         };
         let literal = literal.rsplit_once('"').map_or(literal, |(body, _)| body);
@@ -513,6 +555,14 @@ fn reentry_reasons(text: &str) -> Vec<String> {
     reasons
 }
 
+/// The lines of `text` outside comments that name `clippy::disallowed_methods`.
+fn lint_mentions(text: &str) -> usize {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .filter(|line| line.contains("clippy::disallowed_methods"))
+        .count()
+}
+
 /// The tags `reason` opens with, each from [`REENTRY_TAGS`]; an error if it
 /// has none, names one not there, or puts `may-collect` beside a deferral.
 fn reason_tags(reason: &str) -> Result<Vec<&str>, String> {
@@ -530,6 +580,9 @@ fn reason_tags(reason: &str) -> Result<Vec<&str>, String> {
     }
     if tags.is_empty() {
         return Err("no tag".into());
+    }
+    if tags.contains(&"wrapper") && tags.len() > 1 {
+        return Err("`wrapper` beside another tag".into());
     }
     if tags.contains(&"may-collect")
         && tags

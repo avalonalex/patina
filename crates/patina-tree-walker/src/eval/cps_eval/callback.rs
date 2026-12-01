@@ -37,8 +37,9 @@ impl<'a> CallbackContext<'_, 'a, '_> {
         if let patina_core::CoreExprKind::Import { .. } = &expr.kind {
             #[expect(
                 clippy::disallowed_methods,
-                reason = "[holds-nothing] holds nothing of its own: `expr` is the caller's, and \
-                          `eval_import` gives the reason for what it holds across each load"
+                reason = "[may-collect][holds-nothing] its loads may collect when this body form \
+                          runs outermost (#677). Holds nothing of its own: `expr` is the caller's, \
+                          and `eval_import` gives the reason for what it holds across each load"
             )]
             return self.eval_import(expr, &literals, env);
         }

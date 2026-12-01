@@ -884,8 +884,9 @@ impl Evaluator {
     ) -> Result<(), patina_runtime::LibraryError> {
         #[expect(
             clippy::disallowed_methods,
-            reason = "[holds-nothing] holds nothing of its own: `lib_env` is the caller's, and its \
-                      call site gives the reason"
+            reason = "[may-collect][holds-nothing] the load may collect when its caller is \
+                      outermost (#677). Holds nothing of its own: `lib_env` is the caller's, and \
+                      its call site gives the reason"
         )]
         let library = self.load_library_with(import_set.library_name(), context)?;
         for binding in import_set.resolve_bindings(library.export_names()) {
