@@ -149,6 +149,25 @@ handles stored as `HeapObjectData` variants. This avoids circular dependencies
 between `patina-core` and `patina-vm`. `bytes` is the snapshot's size, charged
 to the handle for the collection trigger's byte account (#606).
 
+**Captured extents are heap data** (GC stage 4e.4, #944; decision 18's
+interim shape, ruled 2026-11-28 on #782). A snapshot's wind, prompt and
+handler stacks are each one immutable heap vector of its records' words
+(`types::continuation::Extent`), or `()` when empty, and a wind record's
+handler stack is one too: the VM has a wind record of its own
+(`DynamicWindRecord`), and core's `WindRecord<H>` is the tree-walker's
+until 4f (D5). The live stacks stay Rust `Vec`s; a capture writes vectors,
+charged as heap bytes, and an arrival reads them back. A delimited capture
+keeps only the handlers and winds above its prompt (D7), which the
+control-flow matrix's `resume+outer-handler` rows pin for a raise in the
+resumed body; a wind record it keeps still carries the whole handler stack
+of its own `dynamic-wind` call, outer handlers included, which an escape out
+of a resumed region runs its `after` under (both backends; 4e.5's, #945).
+The live handler stack keeps the extent it last made until a handler is
+pushed or popped (`HandlerStack`), and a wind record, a full capture, an
+abort's landing and a delimited capture whose slice is the whole stack take
+that one. The snapshot itself
+stays in the side tables until 4e.5 (#945) makes it a heap object.
+
 ---
 
 ## 5. Garbage Collection

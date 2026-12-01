@@ -250,7 +250,7 @@ collections private to `ExecutionState`. Its public inherent methods fell from
 ### 2.3 `PromptFrame`
 
 ```rust
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct PromptFrame {
     pub tag:                     TaggedValue,
     pub stack_depth:             Depth,  // the stack's top, a byte offset from its base
@@ -263,25 +263,50 @@ pub struct PromptFrame {
 
 ### 2.4 `DynamicWindRecord`
 
-Both backends alias `patina_core::WindRecord<H>`, which owns the common
-fields and constructor:
+The VM has a wind record of its own since GC stage 4e.4 (#944; D5 on #782),
+its handlers a heap vector; the tree-walker keeps core's
+`patina_core::WindRecord<H>`, whose handlers are an `Rc<[H]>`, until 4f:
 
 ```rust
-pub struct WindRecord<H> {
-    pub id:       u64,            // unique per `dynamic-wind` call
+#[derive(Clone, Copy)]
+pub struct DynamicWindRecord {
+    pub id:       u64,            // unique per `dynamic-wind` call (core's counter)
     pub before:   TaggedValue,
     pub after:    TaggedValue,
-    pub handlers: Rc<[H]>,
+    pub handlers: Extent<ExceptionHandler>,  // a heap vector, or `()` for none
 }
-pub type DynamicWindRecord = WindRecord<ExceptionHandler>;
 ```
 
 The VM's handler includes a frame depth; the tree-walker's does not. Handler
-installation, clamping, and relocation remain backend-specific. Cloning a
-record shares the saved handler slice. Identities may repeat in a composed
-stack, so traversal compares prefixes positionally. Both backends share the
-record's trace, derived (`patina_core::Trace`, #686): it reports both thunks
-and each handler, through the handler type's own derived trace.
+installation, clamping, and relocation remain backend-specific. Copying a
+record shares the saved handler vector, which nothing writes after
+`PushWind` makes it (`captured_handlers`: the live handler stack's words, or
+the empty extent, which allocates nothing, where none is installed; until
+4e.4 a fresh `Rc<[_]>`, or a thread-local's shared empty one,
+`EMPTY_HANDLERS`). The live handler stack keeps the extent it last made
+(`HandlerStack`), and every record and full capture made before the stack
+changes shares it, as do an abort's landing and a delimited capture whose
+slice is the whole stack: a `dynamic-wind` in a loop under one handler stack
+makes one vector, not one a call, while nothing in the loop pushes or pops a
+handler. Every write to the stack goes through `HandlerStack::edit`, which
+drops the kept extent, so a `raise-continuable` (which pops the handler it
+runs and pushes it back) or a `guard` inside the loop makes the next record
+a fresh vector; a full arrival keeps the extent it read. Identities may repeat in a composed stack, so traversal
+compares prefixes positionally (`next_wind_step_by_id`, core's policy over
+the two stacks' ids). The record's trace is derived (`patina_core::Trace`,
+#686): both thunks and the handler vector, pinned.
+
+**An extent** (`types::continuation::Extent<T>`, #944) is a stack of
+prompts, wind records or handlers, outermost first, as the words of one
+heap vector: decision 18's "winds, handlers and prompts as separate
+immutable heap objects". A handler is two words (the procedure, its depth
+as a fixnum), a wind record four (its id, both thunks, its handler
+vector), a prompt six (its tag and handler, and its four counts as
+fixnums). The live stacks stay Rust `Vec`s; a capture writes each one it
+keeps into a vector (`Extent::capture`), charged as heap bytes there, and
+an arrival reads it back into the live stack's buffer (`read_into`), where
+`Vec` clones were. The empty extent is `()`, shared by every empty capture.
+No program reaches the vectors, so their immutability is the machine's rule.
 
 ### 2.5 `ExceptionHandler`
 
@@ -318,21 +343,22 @@ stale handler goes. No test in the suites tells them apart.
 ```rust
 pub struct VmContinuation {
     pub stack:              FrameStack,   // a copy of the whole register stack
-    pub dynamic_winds:      Vec<DynamicWindRecord>,
-    pub prompt_stack:       Vec<PromptFrame>,
-    pub exception_handlers: Vec<ExceptionHandler>,
+    pub dynamic_winds:      Extent<DynamicWindRecord>,  // heap vectors (#944)
+    pub prompt_stack:       Extent<PromptFrame>,
+    pub exception_handlers: Extent<ExceptionHandler>,
     pub deliver_reg:        Reg,    // where to write value on invocation
 }
 
 pub struct VmDelimitedContinuation {
     pub stack:              FrameStack,   // the frames from the prompt's depth up
-    pub dynamic_winds:      Vec<DynamicWindRecord>,
+    pub dynamic_winds:      Extent<DynamicWindRecord>,
     pub deliver_reg:        Option<Reg>,  // the hole, in the top frame;
                                           // None = nothing captured (identity)
     pub depth_at_capture:   Depth,        // the depth the slice started at;
                                           // the two below are relative to it
-    pub prompt_stack:       Vec<PromptFrame>,
-    pub exception_handlers: Vec<ExceptionHandler>,
+    pub prompt_stack:       Extent<PromptFrame>,
+    pub exception_handlers: Extent<ExceptionHandler>,  // only those inside
+                                                       // the prompt (D7)
 }
 ```
 
@@ -1171,11 +1197,19 @@ by reading, before anyone writes a program that trips over it.
 
 Its executable counterpart is
 `crates/patina-tests/tests/control_flow_matrix.rs`, which enumerates the
-*transfers* rather than the state: 64 shapes over how a `dynamic-wind` is
+*transfers* rather than the state: 68 shapes over how a `dynamic-wind` is
 written, whether it is in tail position, and how control leaves or re-enters
 it. Capture sites include ordinary body/before/after execution, thunks run
 during full-jump and abort travel, and composable capture/resume from each
-site; the matrix header maps all 16 transfer variants to those contexts. Each
+site; the matrix header maps all 17 transfer variants to those contexts. The
+17th, `resume+outer-handler` (#944), is the delimited extent's: a
+composable continuation resumed under another handler does not reinstate a
+handler installed outside its prompt for a raise in the resumed body (D7 on
+#782; a wind record captured inside the prompt still carries its own call's
+whole handler stack, which an escape out of the resumed region runs the
+record's `after` under, left to #945), which no external
+implementation run where the rows were added could answer (the matrix
+header says which semantics its answer rests on). Each
 row records **which** external implementations back its answer, from four
 supporting oracles down to one. Unsupported programs and an observed Chibi
 disagreement are documented in the matrix header rather than counted as
@@ -1275,6 +1309,15 @@ Notes on the cells that are not a plain yes:
   collection (#639). Nothing reads it before the value arrives, and a
   continuation that re-enters the caller restores its registers from its
   own snapshot.
+- **A capture saves the extents as heap words; the live stacks stay `Vec`s**
+  (#944). The `save` cells write each extent the capture keeps into an
+  immutable heap vector (§2.4, `Extent`), and the `restore` and `append`
+  cells read it back, where each was a `Vec` clone until 4e.4. What each
+  cell saves or restores did not change, which the matrix and
+  `escape_from_primitive.rs` held across the change. A delimited capture
+  saves only the extent above its prompt: the prompts above it, the winds
+  and handlers above the lengths it recorded, never a handler installed
+  outside it (D7; the `resume+outer-handler` rows).
 - **Parameter objects are not a sixth component.** `parameterize` expands to
   `dynamic-wind` around a swap (`lib/scheme/base/parameters.scm`), so
   parameter state rides on `dynamic_winds` and needs no snapshot of its own.

@@ -36,7 +36,8 @@ use super::{LoopExit, VmState, execute, run_loop_until_outcome};
 use crate::tracer::StepTracer;
 use crate::types::code_object::{Arity, CodeObject, CodeRef, RegisterMaps};
 use crate::types::continuation::{
-    DynamicWindRecord, ExceptionHandler, PromptFrame, VmContinuation, VmDelimitedContinuation,
+    DynamicWindRecord, ExceptionHandler, Extent, PromptFrame, VmContinuation,
+    VmDelimitedContinuation,
 };
 use crate::types::frame_stack::Buffer;
 use crate::types::{CallFrame, CodeObjectId, Depth, FrameStack, Instruction};
@@ -170,16 +171,25 @@ fn value_slots<B: Buffer>(stack: &FrameStack<B>) -> Vec<&Cell<TaggedValue>> {
     frames.concat()
 }
 
-/// A wind record whose thunks and handler are these values.
-fn wind(before: TaggedValue, after: TaggedValue, handler: TaggedValue) -> DynamicWindRecord {
+/// A wind record whose thunks and handler are these values: the handler in
+/// an extent made in `heap`, a vector the record alone holds (#944).
+fn wind(
+    heap: &mut Heap,
+    before: TaggedValue,
+    after: TaggedValue,
+    handler: TaggedValue,
+) -> DynamicWindRecord {
     DynamicWindRecord {
         id: 0,
         before,
         after,
-        handlers: Rc::from(vec![ExceptionHandler {
-            handler,
-            stack_depth: Depth::BASE,
-        }]),
+        handlers: Extent::capture(
+            heap,
+            &[ExceptionHandler {
+                handler,
+                stack_depth: Depth::BASE,
+            }],
+        ),
     }
 }
 
@@ -228,6 +238,7 @@ fn every_vm_state_root_is_traced() {
     let after = s.vector(h, "ExecutionState.dynamic_winds: WindRecord.after");
     let wind_handler = s.string(h, "ExecutionState.dynamic_winds: WindRecord.handlers");
     let installed = s.object(h, "ExecutionState.exception_handlers");
+    let kept = s.pair(h, "ExecutionState.exception_handlers: HandlerStack.extent");
     let answered = s.pair(h, "ExecutionState.answer");
     let escaping = s.pair(h, "VmState.pending_escape");
     let constant = s.vector(h, "a frame's code word: VmCode.constants");
@@ -253,6 +264,10 @@ fn every_vm_state_root_is_traced() {
     let scratch = s.object(h, "VmState.scratch_args");
     let pre_regs = s.pair(h, "VmState.tracer: StepTracer.pre_regs");
     let pre_all_regs = s.vector(h, "VmState.tracer: StepTracer.pre_all_regs");
+    let live_wind = wind(h, before, after, wind_handler);
+    // The extent the handler stack keeps (#944), here one that holds a
+    // handler the live stack does not.
+    let kept_extent = Extent::capture(h, &[handler(kept)]);
     let mutator = Rc::clone(h.mutator());
     let instance = Rc::clone(h.instance());
     drop(heap);
@@ -269,7 +284,7 @@ fn every_vm_state_root_is_traced() {
                 }],
             ),
             vec![prompt(tag, prompt_handler)],
-            vec![wind(before, after, wind_handler)],
+            vec![live_wind],
             vec![handler(installed)],
         ),
         pending_escape: Some(escaping),
@@ -314,6 +329,12 @@ fn every_vm_state_root_is_traced() {
         stack_reserve_open: false,
     };
     state.execution.set_running(running);
+    // A kept extent whose handler (`kept`) is not the live one
+    // (`installed`), so that only the extent reaches it: that breaks
+    // `HandlerStack`'s invariant, which its debug check asserts on reuse, so
+    // nothing below may capture or push a wind record; the test only
+    // collects.
+    state.execution.keep_handlers_extent(kept_extent);
     // A value a frame returned into nothing, which only the cell holds
     // (`CallFrame::NO_RETURN`, #714).
     state.execution.mark_awaiting();
@@ -362,24 +383,30 @@ fn every_continuation_snapshot_field_is_traced() {
         ),
         s.object(h, "VmDelimitedContinuation.exception_handlers"),
     ];
+    // Each extent a vector of its own that only its snapshot holds (#944),
+    // and the wind's handlers a vector that only its record's words hold.
+    let extents = |h: &mut Heap,
+                   [before, after, wind_handler, tag, prompt_handler, installed]: [TaggedValue;
+                       6]| {
+        let wind = wind(h, before, after, wind_handler);
+        (
+            Extent::capture(h, &[wind]),
+            Extent::capture(h, &[prompt(tag, prompt_handler)]),
+            Extent::capture(h, &[handler(installed)]),
+        )
+    };
+    let [register, closure, rest @ ..] = full;
+    let (winds, prompts, handlers) = extents(h, rest);
+    let [d_register, d_closure, d_rest @ ..] = delimited;
+    let (d_winds, d_prompts, d_handlers) = extents(h, d_rest);
     drop(heap);
 
     let code = code_holding(Vec::new());
-    let [
-        register,
-        closure,
-        before,
-        after,
-        wind_handler,
-        tag,
-        prompt_handler,
-        installed,
-    ] = full;
     let full_ref = state.alloc_vm_continuation(VmContinuation {
         stack: stack_of(vec![register], vec![frame(&code, closure)]),
-        dynamic_winds: vec![wind(before, after, wind_handler)],
-        prompt_stack: vec![prompt(tag, prompt_handler)],
-        exception_handlers: vec![handler(installed)],
+        dynamic_winds: winds,
+        prompt_stack: prompts,
+        exception_handlers: handlers,
         // No hole in the window: the capture clears the register its
         // `deliver_reg` names (#906), and this one holds the sentinel.
         deliver_reg: CallFrame::NO_RETURN,
@@ -388,25 +415,15 @@ fn every_continuation_snapshot_field_is_traced() {
         reentry: Rc::from(Vec::new()),
         stack_reserve_open: false,
     });
-    let [
-        register,
-        closure,
-        before,
-        after,
-        wind_handler,
-        tag,
-        prompt_handler,
-        installed,
-    ] = delimited;
     let delimited_ref = state.alloc_vm_delimited_continuation(VmDelimitedContinuation {
-        stack: stack_of(vec![register], vec![frame(&code, closure)]),
-        dynamic_winds: vec![wind(before, after, wind_handler)],
+        stack: stack_of(vec![d_register], vec![frame(&code, d_closure)]),
+        dynamic_winds: d_winds,
         deliver_reg: Some(CallFrame::NO_RETURN),
         depth_at_capture: Depth::BASE,
         wind_depth_at_capture: 0,
         handler_depth_at_capture: 0,
-        prompt_stack: vec![prompt(tag, prompt_handler)],
-        exception_handlers: vec![handler(installed)],
+        prompt_stack: d_prompts,
+        exception_handlers: d_handlers,
     });
     state.scratch_args = vec![full_ref, delimited_ref];
 
@@ -492,9 +509,9 @@ fn every_slot_the_vm_reports_is_where_its_value_lives() {
     );
     state.alloc_vm_continuation(VmContinuation {
         stack: stack_of(vec![fixnum(4)], vec![frame(&code, fixnum(5))]),
-        dynamic_winds: Vec::new(),
-        prompt_stack: Vec::new(),
-        exception_handlers: Vec::new(),
+        dynamic_winds: Extent::EMPTY,
+        prompt_stack: Extent::EMPTY,
+        exception_handlers: Extent::EMPTY,
         // No hole in the window, which the capture would clear (#906).
         deliver_reg: CallFrame::NO_RETURN,
         exit_status: None,
@@ -504,13 +521,13 @@ fn every_slot_the_vm_reports_is_where_its_value_lives() {
     });
     state.alloc_vm_delimited_continuation(VmDelimitedContinuation {
         stack: stack_of(vec![fixnum(6)], vec![frame(&code, fixnum(7))]),
-        dynamic_winds: Vec::new(),
+        dynamic_winds: Extent::EMPTY,
         deliver_reg: None,
         depth_at_capture: Depth::BASE,
         wind_depth_at_capture: 0,
         handler_depth_at_capture: 0,
-        prompt_stack: Vec::new(),
-        exception_handlers: Vec::new(),
+        prompt_stack: Extent::EMPTY,
+        exception_handlers: Extent::EMPTY,
     });
     let ids: Vec<u64> = (state.continuation_store.borrow().keys())
         .chain(state.delimited_continuation_store.borrow().keys())
@@ -903,9 +920,9 @@ fn load_linked(
 fn full_capture_of(frame: Frame) -> VmContinuation {
     VmContinuation {
         stack: stack_of(vec![TaggedValue::NULL], vec![frame]),
-        dynamic_winds: Vec::new(),
-        prompt_stack: Vec::new(),
-        exception_handlers: Vec::new(),
+        dynamic_winds: Extent::EMPTY,
+        prompt_stack: Extent::EMPTY,
+        exception_handlers: Extent::EMPTY,
         deliver_reg: 0,
         exit_status: None,
         abort_landing: false,
@@ -918,13 +935,13 @@ fn full_capture_of(frame: Frame) -> VmContinuation {
 fn delimited_capture_of(frame: Frame) -> VmDelimitedContinuation {
     VmDelimitedContinuation {
         stack: stack_of(vec![TaggedValue::NULL], vec![frame]),
-        dynamic_winds: Vec::new(),
+        dynamic_winds: Extent::EMPTY,
         deliver_reg: None,
         depth_at_capture: Depth::BASE,
         wind_depth_at_capture: 0,
         handler_depth_at_capture: 0,
-        prompt_stack: Vec::new(),
-        exception_handlers: Vec::new(),
+        prompt_stack: Extent::EMPTY,
+        exception_handlers: Extent::EMPTY,
     }
 }
 

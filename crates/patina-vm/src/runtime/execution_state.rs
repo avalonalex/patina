@@ -10,7 +10,8 @@ use super::control::abort_step;
 use crate::error::VmError;
 use crate::types::code_object::{Arity, CodeObject, CodeRef};
 use crate::types::continuation::{
-    DynamicWindRecord, ExceptionHandler, PromptFrame, VmContinuation, VmDelimitedContinuation,
+    DynamicWindRecord, ExceptionHandler, Extent, PromptFrame, VmContinuation,
+    VmDelimitedContinuation,
 };
 use crate::types::frame_stack::{Buffer, Frames, LiveStack, NoRoom};
 use crate::types::{CallFrame, Depth, FrameStack};
@@ -47,7 +48,7 @@ pub(super) struct ExecutionState {
     stack: LiveStack,
     prompt_stack: Vec<PromptFrame>,
     dynamic_winds: Vec<DynamicWindRecord>,
-    exception_handlers: Vec<ExceptionHandler>,
+    exception_handlers: HandlerStack,
     /// The descriptor of the code the innermost running dispatch loop runs
     /// (#836, #942).
     running: RunningCode,
@@ -65,6 +66,81 @@ pub(super) struct ExecutionState {
     /// replaces it, or the stack goes (`clear`). Pinned, as
     /// `VmState::pending_escape` is.
     answer: Cell<Option<TaggedValue>>,
+}
+
+/// The live handler stack, and the extent last made of it (#944): what
+/// `PushWind`'s record and a full capture take, made once for as long as the
+/// stack does not change, so that a loop of `dynamic-wind` calls under one
+/// handler stack (a `parameterize` inside a `guard`) shares one vector, as
+/// does each capture made under it. The research of 2026-11-28 on #782
+/// recommended reusing an extent while the live stack is unchanged; this is
+/// that reuse, for the one extent a call makes.
+///
+/// The stack is written only through [`HandlerStack::edit`], which drops the
+/// extent, so no write can leave a stale one; a debug build checks the
+/// extent against the stack each time it is reused. An arrival keeps the
+/// extent it read the stack from ([`HandlerStack::arrive`]).
+///
+/// Its trace is derived: the live handlers, and the extent's vector while
+/// one is kept, which nothing else may hold (a capture made under the stack
+/// can have died since).
+#[derive(Default, Trace)]
+pub(super) struct HandlerStack {
+    live: Vec<ExceptionHandler>,
+    extent: Option<Extent<ExceptionHandler>>,
+}
+
+impl std::ops::Deref for HandlerStack {
+    type Target = [ExceptionHandler];
+    #[inline(always)]
+    fn deref(&self) -> &[ExceptionHandler] {
+        &self.live
+    }
+}
+
+impl HandlerStack {
+    /// A stack of `live`, with no extent made of it.
+    #[cfg(test)]
+    fn of(live: Vec<ExceptionHandler>) -> Self {
+        HandlerStack { live, extent: None }
+    }
+
+    /// The stack, to write: the extent made of it goes.
+    #[inline(always)]
+    fn edit(&mut self) -> &mut Vec<ExceptionHandler> {
+        self.extent = None;
+        &mut self.live
+    }
+
+    /// The stack as an extent: the one made last if the stack has not
+    /// changed since, or a new one made in `heap` and kept.
+    fn extent(&mut self, heap: &mut Heap) -> Extent<ExceptionHandler> {
+        if let Some(extent) = self.extent {
+            debug_assert!(
+                extent.iter(heap).eq(self.live.iter().copied()),
+                "the handler stack changed without dropping its extent (#944)"
+            );
+            return extent;
+        }
+        let extent = Extent::capture(heap, &self.live);
+        self.extent = Some(extent);
+        extent
+    }
+
+    /// Make the stack `extent`'s, read in `heap`, and keep the extent: a
+    /// full arrival's.
+    fn arrive(&mut self, heap: &Heap, extent: Extent<ExceptionHandler>) {
+        extent.read_into(heap, &mut self.live);
+        self.extent = Some(extent);
+    }
+
+    /// Make the stack empty, as the empty extent's: an arrival at a
+    /// snapshot with no handler, which reads nothing in the heap.
+    #[inline(always)]
+    fn arrive_empty(&mut self) {
+        self.live.clear();
+        self.extent = Some(Extent::EMPTY);
+    }
 }
 
 /// A check build's record of the top frame that awaits a value (#904): the
@@ -254,7 +330,7 @@ impl ExecutionState {
             stack: LiveStack::reserved_on(cap, floor, account),
             prompt_stack: Vec::new(),
             dynamic_winds: Vec::new(),
-            exception_handlers: Vec::new(),
+            exception_handlers: HandlerStack::default(),
             running: RunningCode::default(),
             awaiting: Awaiting::default(),
             answer: Cell::new(None),
@@ -321,11 +397,19 @@ impl ExecutionState {
             stack: live,
             prompt_stack,
             dynamic_winds,
-            exception_handlers,
+            exception_handlers: HandlerStack::of(exception_handlers),
             running: RunningCode::default(),
             awaiting: Awaiting::default(),
             answer: Cell::new(None),
         }
+    }
+
+    /// Keep `extent` as the one made of the handler stack, whatever the
+    /// stack holds: for the sentinel test of the kept extent's trace, which
+    /// puts a value in it that nothing else holds.
+    #[cfg(test)]
+    pub(super) fn keep_handlers_extent(&mut self, extent: Extent<ExceptionHandler>) {
+        self.exception_handlers.extent = Some(extent);
     }
 
     /// The descriptor of the code the innermost running dispatch loop runs
@@ -854,20 +938,23 @@ impl ExecutionState {
     }
     pub(super) fn push_handler(&mut self, handler: TaggedValue) -> usize {
         let index = self.exception_handlers.len();
-        self.exception_handlers.push(ExceptionHandler {
+        let stack_depth = self.depth();
+        self.exception_handlers.edit().push(ExceptionHandler {
             handler,
-            stack_depth: self.depth(),
+            stack_depth,
         });
         index
     }
     pub(super) fn restore_handler(&mut self, handler: ExceptionHandler) {
-        self.exception_handlers.push(handler);
+        self.exception_handlers.edit().push(handler);
     }
     pub(super) fn pop_handler(&mut self) -> Option<ExceptionHandler> {
-        self.exception_handlers.pop()
+        self.exception_handlers.edit().pop()
     }
     pub(super) fn close_handlers(&mut self, index: usize) {
-        self.exception_handlers.truncate(index);
+        if index < self.exception_handlers.len() {
+            self.exception_handlers.edit().truncate(index);
+        }
     }
     pub(super) fn push_wind(&mut self, record: DynamicWindRecord) {
         self.dynamic_winds.push(record);
@@ -892,29 +979,61 @@ impl ExecutionState {
             .last()
             .is_some_and(|h| h.stack_depth >= self.depth())
         {
-            self.exception_handlers.pop();
+            self.exception_handlers.edit().pop();
         }
     }
-    /// Make `handlers` the live handler stack for a wind step's thunk, each
-    /// recorded depth clamped to the depth the step's stub frame, on top, was
-    /// pushed at: the depth the thunk is called above. The stub stays for
-    /// the whole travel (#714), so that depth is the same at every step.
-    pub(super) fn install_thunk_handlers(&mut self, handlers: &[ExceptionHandler]) {
+    /// Make `handlers`, a wind record's extent read in `heap`, the live
+    /// handler stack for a wind step's thunk, each recorded depth clamped to
+    /// the depth the step's stub frame, on top, was pushed at: the depth the
+    /// thunk is called above. The stub stays for the whole travel (#714), so
+    /// that depth is the same at every step.
+    pub(super) fn install_thunk_handlers(
+        &mut self,
+        heap: &Heap,
+        handlers: Extent<ExceptionHandler>,
+    ) {
         let depth = self.top_frame_depth();
-        self.exception_handlers.clear();
-        self.exception_handlers
-            .extend(handlers.iter().map(|h| ExceptionHandler {
-                handler: h.handler,
-                stack_depth: h.stack_depth.min(depth),
-            }));
+        let live = self.exception_handlers.edit();
+        live.clear();
+        live.extend(handlers.iter(heap).map(|h| ExceptionHandler {
+            handler: h.handler,
+            stack_depth: h.stack_depth.min(depth),
+        }));
     }
 
-    /// Capture every dynamic component together; handle allocation clears
-    /// the copy's dead temporaries and its hole, `deliver_reg`, and installs
-    /// the weak-store payload before a safe point. `stack_reserve_open` is
+    /// The live handler stack as an extent, for the wind record a
+    /// `dynamic-wind` call pushes (#944): a vector made in `heap`, or the
+    /// empty extent where no handler is installed, as most calls run, or the
+    /// one made last while the stack has not changed ([`HandlerStack`]).
+    pub(super) fn capture_handlers(&mut self, heap: &mut Heap) -> Extent<ExceptionHandler> {
+        self.exception_handlers.extent(heap)
+    }
+
+    /// The handlers in `range` as an extent, for an abort's landing or a
+    /// delimited capture (#944): the one the live stack keeps when `range`
+    /// is the whole stack ([`HandlerStack`]), otherwise a vector of the
+    /// slice made in `heap` (or the empty extent, for an empty one).
+    pub(super) fn capture_handler_range(
+        &mut self,
+        heap: &mut Heap,
+        range: Range<usize>,
+    ) -> Extent<ExceptionHandler> {
+        if range.start == 0 && range.end == self.exception_handlers.len() {
+            self.exception_handlers.extent(heap)
+        } else {
+            Extent::capture(heap, &self.exception_handlers[range])
+        }
+    }
+
+    /// Capture every dynamic component together: the stack's words copied,
+    /// and each extent written into a vector made in `heap` (#944). Handle
+    /// allocation clears the copy's dead temporaries and its hole,
+    /// `deliver_reg`, and installs the weak-store payload before a safe
+    /// point, which holds the vectors from then on. `stack_reserve_open` is
     /// the machine's, which the snapshot carries (#907).
     pub(super) fn capture_full(
-        &self,
+        &mut self,
+        heap: &mut Heap,
         deliver_reg: u16,
         reentry: Rc<[u64]>,
         stack_reserve_open: bool,
@@ -923,9 +1042,9 @@ impl ExecutionState {
         patina_core::census::capture_full(frames, registers);
         VmContinuation {
             stack: self.stack.copy(),
-            dynamic_winds: self.dynamic_winds.clone(),
-            prompt_stack: self.prompt_stack.clone(),
-            exception_handlers: self.exception_handlers.clone(),
+            dynamic_winds: Extent::capture(heap, &self.dynamic_winds),
+            prompt_stack: Extent::capture(heap, &self.prompt_stack),
+            exception_handlers: self.exception_handlers.extent(heap),
             deliver_reg,
             exit_status: None,
             abort_landing: false,
@@ -940,15 +1059,28 @@ impl ExecutionState {
     /// does not fit the reservation: none is, since a snapshot is a copy of
     /// this stack or of part of it with one stub's frame more, which the
     /// machine's cap admitted.
-    pub(super) fn restore(&mut self, cc: &VmContinuation) -> Result<(), NoRoom> {
+    /// The extents are read out of their vectors in `heap`, into the live
+    /// stacks' own buffers (#944); a snapshot with none does not borrow it.
+    pub(super) fn restore(&mut self, heap: &SharedHeap, cc: &VmContinuation) -> Result<(), NoRoom> {
         let (frames, registers) = cc.stack.census_shape();
         patina_core::census::restore_full(frames, registers);
         // Into the reservation, at its base: an arrival moves no frame
         // that stays, and the stack's address does not change.
         self.stack.copy_from(&cc.stack)?;
-        self.dynamic_winds = cc.dynamic_winds.clone();
-        self.prompt_stack = cc.prompt_stack.clone();
-        self.exception_handlers = cc.exception_handlers.clone();
+        // A snapshot with no extent, as most are, reads nothing in the heap.
+        if cc.dynamic_winds.is_empty()
+            && cc.prompt_stack.is_empty()
+            && cc.exception_handlers.is_empty()
+        {
+            self.dynamic_winds.clear();
+            self.prompt_stack.clear();
+            self.exception_handlers.arrive_empty();
+        } else {
+            let heap = &heap.borrow();
+            cc.dynamic_winds.read_into(heap, &mut self.dynamic_winds);
+            cc.prompt_stack.read_into(heap, &mut self.prompt_stack);
+            self.exception_handlers.arrive(heap, cc.exception_handlers);
+        }
         self.mark_awaiting();
         Ok(())
     }
@@ -963,11 +1095,8 @@ impl ExecutionState {
         );
         let landing_depth = prompt.stack_depth.min(self.depth());
         self.stack.truncate(landing_depth.bytes());
-        self.exception_handlers.truncate(
-            prompt
-                .exception_handler_depth
-                .min(self.exception_handlers.len()),
-        );
+        let handler_depth = prompt.exception_handler_depth;
+        self.close_handlers(handler_depth);
         self.prompt_stack.truncate(prompt_idx);
         self.mark_awaiting();
     }
@@ -989,7 +1118,7 @@ impl ExecutionState {
         self.stack.clear();
         self.prompt_stack.clear();
         self.dynamic_winds.clear();
-        self.exception_handlers.clear();
+        self.exception_handlers.edit().clear();
         self.clear_awaiting();
         self.answer.set(None);
     }
@@ -1005,11 +1134,13 @@ impl ExecutionState {
 
     /// Re-entry thunks have already pushed the captured winds. Relocate and
     /// append the other four components together, then deliver into the hole.
+    /// The captured extents are read in `heap` (#944).
     /// The inner refusal is the stack's, with no component changed: the
     /// captured frames would end past its reservation, which the caller's
     /// check of the cap rules out (`finish_delimited_invoke`).
     pub(super) fn append_delimited(
         &mut self,
+        heap: &Heap,
         dc: &VmDelimitedContinuation,
         value: TaggedValue,
         dst: u16,
@@ -1023,7 +1154,7 @@ impl ExecutionState {
         let wind_base = self
             .dynamic_winds
             .len()
-            .checked_sub(dc.dynamic_winds.len())
+            .checked_sub(dc.dynamic_winds.len(heap))
             .ok_or_else(|| VmError::Runtime {
                 message: "composable invoke: a re-entered extent left the wind stack".into(),
             })?;
@@ -1044,7 +1175,7 @@ impl ExecutionState {
         // enclosing `after` thunk early and uninstalled handlers enclosing the
         // invoke.
         let handler_base = self.exception_handlers.len();
-        for p in dc.prompt_stack.iter() {
+        for p in dc.prompt_stack.iter(heap) {
             let stack_depth = p.stack_depth.relocate(dc.depth_at_capture, outermost);
             debug_assert!(
                 stack_depth >= outermost,
@@ -1068,13 +1199,14 @@ impl ExecutionState {
                 // into any more. Its result is this invoke's result, by the same
                 // reasoning that re-points `return_reg` below.
                 dst: if stack_depth == outermost { dst } else { p.dst },
-                ..p.clone()
+                ..p
             });
         }
         self.exception_handlers
-            .extend(dc.exception_handlers.iter().map(|h| ExceptionHandler {
+            .edit()
+            .extend(dc.exception_handlers.iter(heap).map(|h| ExceptionHandler {
                 stack_depth: h.stack_depth.relocate(dc.depth_at_capture, outermost),
-                ..h.clone()
+                ..h
             }));
         // Both stacks are swept by frame depth as the resumed frames return
         // (`pop_resolved_extents`), which is when they stop applying — except at a

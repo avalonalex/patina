@@ -48,7 +48,7 @@ mechanism walkthroughs, derivations, inventories and work-item detail this file 
 differences. Stage numbers are this plan's; the archived stage-5 PRD and the GC history in `PRD/MILESTONES.md`,
 `PRD/TRACK_P_PERFORMANCE_PRD.md` and `PRD/VM_OPTIMIZATION_ROADMAP.md` use the earlier GC staging (stages 1–4c, then
 "5+"). K*n* is a kill criterion of [§20](#20-risks-mitigations-and-kill-criteria). "The matrix" is
-`crates/patina-tests/tests/control_flow_matrix.rs` (64 rows [S]); "the hygiene matrix" is
+`crates/patina-tests/tests/control_flow_matrix.rs` (68 rows [S]); "the hygiene matrix" is
 `crates/patina-tests/tests/hygiene_matrix.rs` (139 shapes).
 
 **Terms.**
@@ -1240,6 +1240,26 @@ over 8 KiB go to the LOS, where minors release the dead ones (§9.2).
 LOS at 5d, collect-and-retry (`try_alloc`) at 5e, and the `0101` procedure and `CONT_INVOKE` at 5c and 5f; until then
 invocation stays the VM's control intercept. What a continuation is between 4e and stage 5 was settled with decision 18
 on 2026-11-28: design A's interim shape (§2, row 18).
+
+**The extents, as built at 4e.4 ([#944]).** A snapshot's winds, prompts and handlers are each one immutable heap vector
+of its records' words (a handler two words, a wind record four, a prompt six; counts and depths as fixnums), or `()`
+when empty, which allocates nothing and replaced the `EMPTY_HANDLERS` thread-local. The VM has its own wind record,
+whose handler stack is such a vector, shared by reference with every snapshot that copies the record; core's
+`WindRecord<H>` stays the tree-walker's until 4f (D5 on [#782]). The live stacks stay Rust `Vec`s: a capture writes
+vectors and an arrival reads them back, where `Vec` clones were. A capture's extents are charged as heap bytes where
+they are made: an empty one nothing, a non-empty one a vector's slot (24 B) and 8 B a word, so a capture with no extent
+charges 48 B less than at 4e.3 (the snapshot's three `Vec` headers are three words), and one under a wind, a prompt and
+two handlers 16 B more where it makes all three vectors, or 40 B less where its handler vector is the one the live stack
+already kept. A `dynamic-wind` under installed handlers takes the extent the live handler stack keeps, made
+once while the stack is unchanged and shared with every full capture under it: one vector of 24 B plus 16 B a handler,
+charged to the trigger, where each call malloc'd an uncharged `Rc<[_]>` slice (measured on the branch, [#944]: 0 B a call
+in a loop under one, three or eight handlers while nothing in it pushes or pops a handler; 40, 72 and 152 B where a
+handler is installed afresh each iteration, or where a `raise-continuable` or a `guard` in the loop pops and pushes one,
+since any write to the live stack drops the extent it keeps). An abort's landing, and a delimited capture whose slice is
+the whole stack, take the kept extent too. A delimited capture keeps only the handlers and winds above its prompt (D7),
+which the matrix's `resume+outer-handler` rows pin for a raise in the resumed body; the wind records it keeps still carry
+their own calls' whole handler stacks, outer handlers included, which an escape out of a resumed region runs an `after`
+under, on both backends — trimming them is 4e.5's ([#945]), which also moves the snapshot out of the side tables.
 
 **Cost.** A capture at depth 1000 costs **about 14 µs and 160.5 KB** of `bytes-allocated` (160,536 B at `86baed1b` [P,
 `samedepth1000`]; 24 µs and about 171 KB before stage 1): 160 B a frame, 15 registers of 8 B and a 40 B header. Design A
@@ -2617,3 +2637,5 @@ from them on these known points before filing it:
 [#941]: https://github.com/avalonalex/patina/issues/941
 [#942]: https://github.com/avalonalex/patina/issues/942
 [#943]: https://github.com/avalonalex/patina/issues/943
+[#944]: https://github.com/avalonalex/patina/issues/944
+[#945]: https://github.com/avalonalex/patina/issues/945
