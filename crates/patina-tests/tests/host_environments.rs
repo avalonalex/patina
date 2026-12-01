@@ -803,9 +803,9 @@ fn procedure_freed_with_its_environment<B: Backend>(interp: Interpreter<B>) {
 /// dropped and followed by a collection, as after 10. The unit holds the
 /// namespace, through its link table, and the namespace's `f` holds a
 /// closure of the unit, whose table links `f`'s record: a cycle that a
-/// collection frees only because the code store never traces a table, which
-/// is traced only by the code id of a frame, a marked closure or the running
-/// code (#836).
+/// collection frees only because a table is traced from the unit's code
+/// descriptors alone, which only a frame, a marked closure or the running
+/// code holds, and the code store roots none of them (#836, #943).
 fn code_let_go_with_its_environments(
     interp: &Interpreter<patina_vm::VmBackend>,
     n: usize,

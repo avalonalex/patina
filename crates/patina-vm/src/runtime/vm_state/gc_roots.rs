@@ -19,21 +19,13 @@
 //! visitor method of its own. It is a value like the frame's registers now
 //! (#682).
 //!
-//! A third is each unit's link table (#836), which the code store never
-//! traces (`CodeObject::links`): since #942 a frame's code word, the running
-//! code (`RunningCode`), a stub's slot and a marked closure hold the code's
-//! descriptor, whose trace reports its unit's id (and a captured copy's
-//! runs report it too, `FrameCode`), the collector queues each id once, and
-//! `trace_code_ids` traces the table of
-//! the unit each one names, once a collection (`LinkTable::trace_once`, by
-//! `trace_epoch`), in the same fixpoint as the continuation ids, since a
-//! continuation's frames report theirs only when its payload is traced. A
-//! table this traces marks the records its unit links, and with them the
-//! placeholders and weak read-through records nothing else marks, and the
-//! namespace the unit was linked in at load (`VmState::load_unit`). A check
-//! build asserts after each collection that the table of every unit it kept
-//! was traced (`VmState::release_dead_code`, with `LinkTable::traced_in`):
-//! whatever keeps a unit can run its code, and so reports its id.
+//! A third was each unit's link table (#836), which the code store never
+//! traces: until 4e.3 marking queued the code id each descriptor, frame and
+//! closure reported, and this impl traced the table of the unit each one
+//! named, in a fixpoint round of its own. Since #943 a unit's descriptors
+//! hold its table, and the marker traces it from them, once a collection
+//! (`GcVisitor::visit_link_table`): a unit's code, its constants and its
+//! table live while any of its descriptors is marked.
 //!
 //! The registers and the frames' closures and code words, live and in
 //! captured continuations, are reported as slots, where they live (#682,
@@ -61,15 +53,16 @@
 //! aside were too, until they moved onto a traced stack (#677), which went
 //! when the load stopped swapping the machine's globals (#823).
 
+use patina_core::heap::Heap;
 use patina_core::{GC_CHECK, GcVisitor, RootProvider, SlotVisitor, Trace};
 use rustc_hash::FxHashMap;
 
 use crate::types::frame_stack::Buffer;
-use crate::types::{CallFrame, CodeObjectId, FrameStack, Reg};
+use crate::types::{CallFrame, CodeObject, CodeRef, FrameStack, Reg};
 use patina_core::TaggedValue;
 use std::cell::Cell;
 
-use super::{VmState, loaded};
+use super::VmState;
 
 /// What retirement writes into a register its frame's map calls dead. In a
 /// check build (`GC_CHECK`: debug, or release with `gc-check`) that is
@@ -116,6 +109,10 @@ const RETIRED: TaggedValue = if GC_CHECK {
 /// which a debug build checks against the buffer first
 /// (`FrameStack::assert_frames_tile`).
 ///
+/// Each frame's maps are its code's, read from the descriptor its code word
+/// names in the heap being marked (#943, as #942's spike did): a visitor
+/// with no heap, which marks nothing, has every register reported.
+///
 /// The census reads the stack's shape here, as the collection starts.
 pub(in crate::runtime) fn trace_frames<B: Buffer>(
     stack: &FrameStack<B>,
@@ -127,7 +124,16 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
         stack.assert_frames_tile();
     }
     let words = stack.words();
-    scan_frames(stack, |scanned| match scanned {
+    // The heap being marked, whose descriptors hold the frames' maps. A raw
+    // pointer, so that the visitor can be lent mutably below: the heap
+    // outlives the visitor's borrow of it, and marking changes no object.
+    let heap: Option<*const Heap> = visitor.heap().map(|heap| heap as *const Heap);
+    let resolve = |desc: TaggedValue| {
+        // SAFETY: the comment above.
+        let heap = unsafe { &*heap? };
+        CodeRef::of(heap, desc).map(CodeRef::body_ptr)
+    };
+    scan_frames(stack, resolve, |scanned| match scanned {
         Scanned::Frame(frame) => {
             let base = frame.register_base;
             // The code word, three below the frame's first register: each
@@ -165,17 +171,44 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
 /// capture made as a primitive's callback, which is in no window (#714),
 /// and there is nothing to clear.
 ///
+/// **The escaped bit** (#943, `PRD/GC_PRD.md` §9.7). The walk visits every
+/// frame of the copy, and so sets the escaped bit of each one's unit, where
+/// it reads the frame's body ([`resolve_escaping`]), once for each run of
+/// frames in the same code: a unit whose frame a continuation holds may run
+/// again after its form has finished, so the form's end must not release
+/// it, and it lives while the continuation marks its descriptor.
+///
+/// **The hole first.** Its write comes before the walk, which writes only
+/// `RETIRED` and reads no register, so the order changes nothing in the
+/// copy. Written after, the hole stayed live across the walk, and with the
+/// bit's store in the loop the walk spilt it and made its constants again
+/// at every frame, about 3,500 instructions per capture of a 1,000-frame
+/// stack: the capture targets' 1,000-frame probes, +2.1 to +2.6% over the
+/// basis, read +0.2 to +1.2% with the hole first and the store out of line
+/// (instruction counts, 2026-11-30, #943).
+///
 /// Out of line and cold, as the pass it replaces was, so that the capture
 /// paths keep their shape.
 #[cold]
 #[inline(never)]
-pub(in crate::runtime) fn retire_snapshot(stack: &FrameStack, hole: Option<Reg>) {
-    scan_frames(stack, |_scanned| {});
+pub(in crate::runtime) fn retire_snapshot(stack: &FrameStack, hole: Option<Reg>, heap: &Heap) {
     if let (Some(top), Some(hole)) = (stack.top(), hole)
         && hole != CallFrame::NO_RETURN
     {
         stack.words()[top.register_base + hole as usize].set(RETIRED);
     }
+    scan_frames(stack, |desc| resolve_escaping(heap, desc), |_scanned| {});
+}
+
+/// A capture's resolution of a copied frame's code word: its body, as
+/// [`trace_frames`] reads it, with its unit's escaped bit set (#943). Out
+/// of line, so that the walk's loop, which calls it only where the code
+/// word changes, keeps no register for the store.
+#[inline(never)]
+fn resolve_escaping(heap: &Heap, desc: TaggedValue) -> Option<*const CodeObject> {
+    let code = CodeRef::of(heap, desc)?;
+    code.escaped.set();
+    Some(code.body_ptr())
 }
 
 /// What [`scan_frames`] hands its caller: a frame, as the walk comes to
@@ -188,8 +221,10 @@ enum Scanned<'a> {
 /// The walk [`trace_frames`] and [`retire_snapshot`] share: for each frame
 /// of `stack`, top first, hand `each` the frame, then the registers of its
 /// window that the map at its pc keeps, a run at a time, and overwrite the
-/// rest with [`RETIRED`] ([`scan_window`]).
+/// rest with [`RETIRED`] ([`scan_window`]). `resolve` reads a frame's body
+/// from its code word, once for each run of frames in the same code.
 ///
+/// - **A code word `resolve` reads no body from** keeps every register.
 /// - **Hand-built code** has no maps, and keeps every register.
 /// - **A frame at a pc its code has no map for,** one no frame can be
 ///   suspended at (#905, GC_PRD §11.1 invariants 2 and 5), means the
@@ -198,9 +233,24 @@ enum Scanned<'a> {
 ///   the frame.
 ///
 /// A frame is taken apart by name, so that a new field has to be placed.
+///
+/// Its loop's code is measured: [`retire_snapshot`]'s "the hole first"
+/// note records a spill a register more in the loop cost the capture
+/// targets 1.4 to 2.1 points, which only the targets run would catch, so an
+/// edit here is checked by it.
 #[inline(always)]
-fn scan_frames<B: Buffer>(stack: &FrameStack<B>, mut each: impl FnMut(Scanned<'_>)) {
+fn scan_frames<B: Buffer>(
+    stack: &FrameStack<B>,
+    mut resolve: impl FnMut(TaggedValue) -> Option<*const CodeObject>,
+    mut each: impl FnMut(Scanned<'_>),
+) {
     let words = stack.words();
+    // The code word last resolved and its body: neighbouring frames mostly
+    // run the same code, as a recursion's do, and the heap does not change
+    // during the walk. `u64::MAX` is no code word (a descriptor is an
+    // object), and a null body is a word that resolved to nothing.
+    let mut last_raw: u64 = u64::MAX;
+    let mut last_body: *const CodeObject = std::ptr::null();
     for frame in stack.frames() {
         each(Scanned::Frame(&frame));
         let CallFrame {
@@ -212,12 +262,25 @@ fn scan_frames<B: Buffer>(stack: &FrameStack<B>, mut each: impl FnMut(Scanned<'_
             closure: _,
             // A register number, in the caller's window.
             return_reg: _,
-            code,
             // The frame's code word, a word of the stack: the caller's to
-            // report for the live stack, and a snapshot's own trace's.
-            desc: _,
+            // report for the live stack, and a snapshot's own trace's; read
+            // here for the frame's body.
+            desc,
+            // No value: the view's lifetime.
+            _stack: _,
         } = frame;
         let window = &words[register_base..register_base + num_regs as usize];
+        if desc.raw() != last_raw {
+            last_raw = desc.raw();
+            last_body = resolve(desc).unwrap_or(std::ptr::null());
+        }
+        if last_body.is_null() {
+            each(Scanned::Live(window));
+            continue;
+        }
+        // SAFETY: the descriptor is a frame's word and lives, and its entry
+        // holds the body (`CodeRef`'s comment).
+        let code: &CodeObject = unsafe { &*last_body };
         // Hand-built code has no maps, and keeps every register.
         let Some(maps) = &code.register_roots else {
             each(Scanned::Live(window));
@@ -225,7 +288,7 @@ fn scan_frames<B: Buffer>(stack: &FrameStack<B>, mut each: impl FnMut(Scanned<'_
         };
         let Some(roots) = maps.at(pc) else {
             if GC_CHECK {
-                unmapped_pc(&frame);
+                unmapped_pc(&frame, code);
             }
             each(Scanned::Live(window));
             continue;
@@ -277,12 +340,12 @@ fn scan_window(
 /// A check build's refusal of a frame found at a pc with no map (#905).
 #[cold]
 #[inline(never)]
-fn unmapped_pc(frame: &CallFrame<'_>) -> ! {
-    let after = (frame.pc.checked_sub(1)).and_then(|pc| frame.code.instructions.get(pc));
+fn unmapped_pc(frame: &CallFrame<'_>, code: &CodeObject) -> ! {
+    let after = (frame.pc.checked_sub(1)).and_then(|pc| code.instructions.get(pc));
     panic!(
         "a frame of code {} ({:?}) is at pc {}, after {after:?}, which has no \
          register map: no frame can be suspended there (#905)",
-        frame.code.id, frame.code.name, frame.pc
+        code.id, code.name, frame.pc
     )
 }
 
@@ -293,23 +356,12 @@ fn unmapped_pc(frame: &CallFrame<'_>) -> ! {
 /// that reads it folds away.
 #[cfg(not(feature = "test-support"))]
 pub(in crate::runtime) mod switches {
-    use crate::types::CodeObject;
-    use std::rc::Rc;
-
     /// The register a wrong-map control drops from `roots` (#625,
     /// `test_support::DropHighestLive`): `None`, so the comparison in
     /// `scan_window` folds away.
     #[inline(always)]
     pub(in crate::runtime) fn dropped(_roots: &[u64], _num_regs: u16) -> Option<usize> {
         None
-    }
-
-    /// Whether a collection passes over a code id that names `code`, and
-    /// leaves its unit's link table untraced (#836,
-    /// `test_support::SkipCodeIds`): never.
-    #[inline(always)]
-    pub(in crate::runtime) fn skip_code_id(_code: &Rc<CodeObject>) -> bool {
-        false
     }
 
     /// Whether the machine checks for an open window just before a loaded
@@ -325,60 +377,19 @@ pub(in crate::runtime) mod switches {
     pub(in crate::runtime) fn poll_before_callee_write() -> bool {
         false
     }
-
-    /// Whether a collection passes over the entries of a table it has
-    /// marked traced (#836, `test_support::SkipLinkEntries`): never.
-    #[inline(always)]
-    pub(in crate::runtime) fn skip_link_entries() -> bool {
-        false
-    }
 }
 
 #[cfg(feature = "test-support")]
 pub(in crate::runtime) use crate::test_support as switches;
 
 impl RootProvider for VmState {
-    /// `VmState`'s derived trace (#686), whose fields say what each holds,
-    /// in a new epoch: `trace_roots` runs once, first, in each collection.
+    /// `VmState`'s derived trace (#686), whose fields say what each holds.
     /// Then the register stack, which the derived trace leaves to the walk
     /// of the frames (#906, #908, [`trace_frames`]): each frame's code,
     /// closure and live registers reported, and its dead registers cleared.
     fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
-        self.trace_epoch.set(self.trace_epoch.get() + 1);
         Trace::trace(self, visitor);
         self.execution.trace_frames(visitor);
-    }
-
-    fn trace_code_ids(&self, ids: &[u64], visitor: &mut dyn SlotVisitor) {
-        // Each id was reported by something running its code: a marked
-        // closure, a frame (live or in a traced continuation), the running
-        // code. Generation-checked, so an id whose unit was let go, or
-        // another machine's, finds nothing; the unit's members share one
-        // table, traced once this epoch. Its entries are slots, and the
-        // namespace it was linked in goes to `visitor.env`.
-        let epoch = self.trace_epoch.get();
-        for &id in ids {
-            let Some(code) = loaded(&self.code_store, CodeObjectId(id)) else {
-                continue;
-            };
-            // A positive control's switch passes over the ids of the code
-            // one kind of keeper keeps, before their table is marked traced
-            // this epoch, so that `release_dead_code`'s check sees those
-            // units' tables untraced (#836).
-            if switches::skip_code_id(code) {
-                continue;
-            }
-            if code.links.trace_once(epoch) {
-                continue;
-            }
-            // A positive control's switch passes over the entries of a
-            // table marked traced, so that the placeholders it links go
-            // unmarked while `release_dead_code`'s check stays quiet (#836).
-            if switches::skip_link_entries() {
-                continue;
-            }
-            code.links.trace(visitor);
-        }
     }
 
     fn trace_weak_ids(&self, ids: &[u64], visitor: &mut dyn SlotVisitor) {
@@ -429,7 +440,8 @@ fn prune_store<T>(store: &std::cell::RefCell<FxHashMap<u64, T>>, visitor: &GcVis
 /// answers whether both still hold what they held.
 #[cfg(feature = "test-support")]
 pub(crate) fn collect_with_a_frame_at_an_unmapped_pc() -> bool {
-    use crate::types::code_object::{Arity, CodeObject, RegisterMaps};
+    use crate::types::CodeObjectId;
+    use crate::types::code_object::{Arity, RegisterMaps};
     use crate::types::instruction::Instruction;
     use std::rc::Rc;
 
@@ -449,7 +461,7 @@ pub(crate) fn collect_with_a_frame_at_an_unmapped_pc() -> bool {
         id: CodeObjectId::label(),
         name: Some(Rc::from("unmapped-pc-control")),
         links: patina_core::LinkTable::empty(),
-        live_closures: Cell::new(0),
+        escaped: Default::default(),
         instructions,
         constants: Vec::new(),
         num_regs: 2,
@@ -477,7 +489,8 @@ pub(crate) fn collect_with_a_frame_at_an_unmapped_pc() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::code_object::{Arity, CodeObject, CodeRef};
+    use crate::types::CodeObjectId;
+    use crate::types::code_object::Arity;
     use std::rc::Rc;
 
     /// A window of `len` registers, register `r` holding the fixnum `r`.
@@ -584,7 +597,7 @@ mod tests {
             id: CodeObjectId::label(),
             name: None,
             links: patina_core::LinkTable::empty(),
-            live_closures: Cell::new(0),
+            escaped: Default::default(),
             instructions: Vec::new(),
             constants: Vec::new(),
             num_regs,
@@ -597,14 +610,13 @@ mod tests {
     /// A collection's walk reports, for every frame, its code word, its
     /// closure and its registers, each where it lives, and nothing else:
     /// the header's other words are not values, and no word lies outside a
-    /// frame (#714, #908). The code word is a slot since #942, and no code
-    /// id is reported: the descriptor's trace reports its unit's.
+    /// frame (#714, #908). The code word is a slot since #942. A visitor
+    /// with no heap reads no maps, and has every register reported (#943).
     #[test]
     fn the_walk_reports_each_frames_code_closure_and_registers() {
         #[derive(Default)]
         struct Seen {
             slots: Vec<i64>,
-            codes: Vec<u64>,
         }
         impl SlotVisitor for Seen {
             fn slot(&mut self, slot: &Cell<TaggedValue>) {
@@ -615,9 +627,6 @@ mod tests {
             fn continuation(&mut self, _k: &Rc<patina_core::CpsContinuation>) {}
             fn cont_env(&mut self, _cont_env: &patina_core::cont_value::ContEnv) {}
             fn expr_literals(&mut self, _expr: &patina_core::CpsExpr) {}
-            fn code(&mut self, id: u64) {
-                self.codes.push(id);
-            }
         }
         // Two frames, of 4 and 3 registers. Each code word, closure word and
         // register holds a fixnum of its own: 300 and 301 for the code words
@@ -642,11 +651,11 @@ mod tests {
         // The top frame first: its code word and closure, then its
         // registers.
         assert_eq!(seen.slots, [301, 200, 4, 5, 6, 300, 100, 0, 1, 2, 3]);
-        assert!(seen.codes.is_empty(), "{:?}", seen.codes);
 
-        // A capture's pass reports nothing and, for hand-built code, clears
-        // only the hole, in the top frame.
-        retire_snapshot(&stack, Some(1));
+        // A capture's pass reports nothing and, for code it reads no body
+        // of, clears only the hole, in the top frame.
+        let heap = Heap::new();
+        retire_snapshot(&stack, Some(1), &heap);
         let words: Vec<_> = stack.words().iter().map(|slot| slot.get()).collect();
         assert_eq!(words[stack.base() + 1], RETIRED);
         assert_eq!(
@@ -654,6 +663,6 @@ mod tests {
             1,
             "only the hole is cleared"
         );
-        retire_snapshot(&<FrameStack>::default(), Some(1));
+        retire_snapshot(&<FrameStack>::default(), Some(1), &heap);
     }
 }

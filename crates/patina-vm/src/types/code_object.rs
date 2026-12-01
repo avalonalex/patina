@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 ///
 /// The slot is the low 32 bits and the generation the high 32, so a
 /// first-generation id is its slot. A code descriptor holds the id as its
-/// `unit`, a plain `u64`, and a heap `VmClosure` a copy of it, which
+/// `unit`, a plain `u64`, which the sweep that frees it reports (#943) and
 /// `patina_core::debug_format` prints the way `Display` does here.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CodeObjectId(pub u64);
@@ -134,11 +134,11 @@ impl Arity {
 /// closures that share the same code but different captured environments.
 ///
 /// Its trace (derived, #686) reports its constants, every heap value its
-/// instructions can load: pinned, since a code object is shared through `Rc`
-/// and never written. Only code not loaded yet holds any: the load moves
-/// them to the code's descriptor (`HeapObjectData::VmCode`, #942), which
-/// holds and traces them, and the code read through it ([`CodeRef`]) has
-/// none. Its link table, `links`, is traced by code id (#836).
+/// instructions can load: pinned, since a code object is never written once
+/// loaded. Only code not loaded yet holds any: the load moves them to the
+/// code's descriptor (`HeapObjectData::VmCode`, #942), which holds and
+/// traces them, and the code read through it ([`CodeRef`]) has none. Its
+/// link table, `links`, is its descriptor's to trace too (#943).
 #[derive(Debug, Clone, Trace)]
 pub struct CodeObject {
     /// Its slot and generation once loaded, a label before (see
@@ -199,20 +199,45 @@ pub struct CodeObject {
     /// loaded (`--dump`, the disassembler) serves its names alone.
     #[trace(
         skip,
-        reason = "traced by its unit's code id (`VmState::trace_code_ids`), when a frame, a marked closure or the running code names the unit, never from the code store (4b's start decision 3)"
+        reason = "traced by each of its unit's code descriptors, which hold it beside the body (`HeapObjectData::VmCode`, #943), never from a code store (4b's start decision 3)"
     )]
     pub links: Rc<LinkTable>,
 
-    /// How many live VM closures run this code (#338). A frame holds its code
-    /// itself, so the `Rc` count says whether a frame needs it; a closure names
-    /// its code by descriptor, so this is what says a closure does. Counted up
-    /// where `MakeClosure` makes one and down when the collector frees one,
-    /// which reports the closure's copy of the code's id. It changes through
-    /// a shared code object, and has no bearing on what the code does. It
-    /// goes at 4e.3 (#943), when a unit lives while one of its descriptors
-    /// is marked.
-    #[trace(skip, reason = "a count")]
-    pub live_closures: Cell<u32>,
+    /// Whether a reference to one of its unit's descriptors can outlive the
+    /// unit's form (#943, `PRD/GC_PRD.md` §9.7): shared by every member of
+    /// the unit, as `links` is, and set by `MakeClosure` in any member and by
+    /// a capture over a frame of one. A finished form whose unit never
+    /// escaped is released at once, with no collection; an escaped one lives
+    /// while a descriptor of it is marked. It has no bearing on what the
+    /// code does.
+    #[trace(skip, reason = "a flag")]
+    pub escaped: Escaped,
+}
+
+/// A unit's escaped bit (#943): one per unit, which each member's
+/// [`CodeObject::escaped`] shares, so that `MakeClosure` sets it with one
+/// store through the running code, and the store's release of a finished
+/// form reads it once. A fresh one for code built by hand or loaded alone.
+#[derive(Debug, Clone, Default)]
+pub struct Escaped(Rc<Cell<bool>>);
+
+impl Escaped {
+    /// Record that the unit escaped: one plain store.
+    #[inline(always)]
+    pub fn set(&self) {
+        self.0.set(true);
+    }
+
+    /// Whether the unit escaped.
+    #[inline]
+    pub fn get(&self) -> bool {
+        self.0.get()
+    }
+
+    /// Whether `self` and `other` are one unit's bit.
+    pub fn shares(&self, other: &Escaped) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 impl TraceThroughRc for CodeObject {}
@@ -221,17 +246,18 @@ impl TraceThroughRc for CodeObject {}
 /// (`HeapObjectData::VmCode`), the word a frame's header and a closure
 /// hold, and its body, read out of the descriptor.
 ///
-/// **The body pointer.** The body is the value of an `Rc<CodeObject>` the
+/// **The body pointer.** The body is the value of a `Box<CodeObject>` the
 /// VM made at the load (`VmState::load`, `VmState::load_unit`), which the
-/// heap's code store holds in the descriptor's entry while the descriptor
-/// lives and its unit has not been released, the VM's code store holds
-/// until its unit is let go, and each run of frames that runs it holds too
-/// (`FrameStack`). A `CodeRef` is a value of the instruction that read it,
-/// never kept past a safe point; every descriptor it can be read from is
-/// rooted there — a frame's code word, a closure, `RunningCode`, a stub's
-/// slot on `VmState` — and the unit of each is in use, so not released: a
-/// frame and a closure keep their unit in use (`unit_in_use`), and a stub's
-/// is never let go. So the body outlives every `CodeRef` to it.
+/// heap's code store holds in the descriptor's entry, its one owner, while
+/// the descriptor lives and its unit has not been released (#943). A
+/// `CodeRef` is a value of the instruction that read it, never kept past a
+/// safe point; every descriptor it can be read from is rooted there — a
+/// frame's code word, a closure, `RunningCode`, a stub's slot on `VmState`
+/// — so a sweep does not find it dead, and its unit is not released: the
+/// VM releases a unit before its descriptors die only at its form's end,
+/// once no frame of it is left, and only if it never escaped, so that no
+/// closure or captured frame names it; and a stub's is never let go. So the
+/// body outlives every `CodeRef` to it.
 #[derive(Clone, Copy, Debug)]
 pub struct CodeRef {
     /// The descriptor.
@@ -285,9 +311,10 @@ impl CodeRef {
             return None;
         }
         // SAFETY: a closure's code word that is an object is a live
-        // descriptor, which the closure keeps alive, and whose unit the
-        // closure, counted live (`CodeObject::live_closures`), keeps from
-        // being released. A debug build checks it.
+        // descriptor, which the closure keeps alive, and whose unit escaped
+        // when the closure was made (`CodeObject::escaped`), so it is not
+        // released before the descriptor dies (#943). A debug build checks
+        // it.
         let parts = unsafe { heap.vm_code_parts_unchecked(word) };
         Some(CodeRef {
             desc: word,
@@ -299,21 +326,6 @@ impl CodeRef {
     #[inline(always)]
     pub fn body_ptr(self) -> *const CodeObject {
         self.body.as_ptr()
-    }
-
-    /// A reference of its own to the body: what a run of frames that starts
-    /// in this code holds (`FrameStack`'s runs, until 4e.3).
-    pub(crate) fn to_rc(self) -> Rc<CodeObject> {
-        let body = self.body_ptr();
-        // SAFETY: `body` is the value of an `Rc<CodeObject>` allocation, made
-        // as one by the VM and moved into the heap's code store by unsized
-        // coercion, which `Rc::from_raw` allows for the coerced type's data
-        // pointer, and it is alive (the type's comment): the count goes up
-        // by the one `from_raw` takes back.
-        unsafe {
-            Rc::increment_strong_count(body);
-            Rc::from_raw(body)
-        }
     }
 
     /// A code reference for hand-built code, with `desc` for its
@@ -343,7 +355,8 @@ pub(crate) fn body_pointer(
         heap.vm_code_is_stored::<CodeObject>(desc),
         "a code descriptor whose body the code store does not hold, or is not the VM's"
     );
-    // SAFETY: the address of an `Rc`'s value, which is never null; the VM
+    // SAFETY: the address the code store's entry keeps, from the pointer
+    // `Box::into_raw` made of the body's box, which is never null; the VM
     // made every body a `CodeObject` (`VmState::load`, `VmState::load_unit`),
     // which a debug build checks above.
     unsafe { std::ptr::NonNull::new_unchecked(data.cast::<CodeObject>().cast_mut()) }

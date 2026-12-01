@@ -1545,16 +1545,20 @@ which only the poll's own check sees, #864; and the check made at the last
 point each of the VM's load windows covers, which patina-vm's test-only
 switch `test_support::PollInWindow` adds, #836) and `retired_registers.rs` in
 `patina-tests` (its wrong-map controls, #625, and a collection over a frame
-at a pc whose code has no register map, #905); `gc_vm.rs`'s three `a_check_build_refuses_…` (#836): a unit
-a collection kept whose link table it did not trace, which patina-vm's
-test-only switch `test_support::SkipCodeIds` makes by having the collection
-pass over the ids of the code one kind of keeper keeps (live closures in one,
-a frame or the running code in the other), and a read through a placeholder
-a kept unit's table links that the collection dropped and freed, which the
-switch `test_support::SkipLinkEntries` makes by having the collection mark
-each table traced and pass over its entries, so that `release_dead_code`'s
-check stays quiet and the read is refused as a use after free or a stale
-reference; and `patina-core`'s `heap::check::`,
+at a pc whose code has no register map, #905); `gc_vm.rs`'s
+`a_check_build_refuses_a_placeholder_the_pass_dropped_while_linked` (#836):
+a read through a placeholder a kept unit's table links that the collection
+dropped and freed, which patina-vm's test-only switch
+`test_support::SkipLinkEntries` makes by having the collector pass over
+every unit's link table (`patina_core::test_switches`, #943), and the read
+is refused as a use after free or a stale reference (its two siblings, the
+controls of the check that every kept unit's table was traced, went at 4e.3
+with the check, since a unit's descriptors now trace its table); the poison
+check's (#943): a released code descriptor, whose unit never escaped, that
+marking reaches, refused by a check build's marker, in
+`patina-core`'s `heap::trace_sentinels::a_check_build_refuses_a_released_descriptor_marking_reaches`
+and on the VM by `vm_state::tests::a_check_build_refuses_a_released_unit_a_root_still_names`,
+which a plain release build passes over; and `patina-core`'s `heap::check::`,
 `heap::gc::tests::protocol::` (F4's two among them: a finalizer that
 allocates, and one that reaches a poll, #785), the port table's owner checks
 (`heap::port_table::tests::a_check_build_refuses_…`, #785): an id read
@@ -1736,9 +1740,10 @@ the one that releases it fails `a_value_from_a_replaced_library_still_runs`
 and the table on both backends at the old value's first call, and on the
 VM the R-D pin, which reads `(3 -1 -1)` in the release `gc-check` build.
 In a debug build the VM's R-D pin and `a_redefined_library_is_released`
-panic first, on `release_dead_code`'s `debug_assert!` that a freed
-closure's code still counts a live closure; `gc-check` compiles that out,
-and `a_redefined_library_is_released` passes there. The macro half of
+panicked first, on a `debug_assert!` that a freed closure's code still
+counted a live closure, which went with the counts at 4e.3 (#943);
+`gc-check` compiled that out, and `a_redefined_library_is_released` passed
+there. The macro half of
 `a_redefined_library_is_released`, which the plain half's failure hides
 under the build that keeps the library, fails on
 `main` before #872 (`3c4aa637`) by 600 namespaces on both backends, and
@@ -1808,7 +1813,12 @@ leaves after the load, on both backends.
 start decision 3's gate: a library whose procedures call themselves and each
 other, redefined a hundred times, loads as many code objects after the
 hundredth as after the tenth, which a unit's link table traced from the code
-store would not (its procedures' own records hold them).
+store would not (its procedures' own records hold them). Its three
+2,000-form loops run each on an interpreter in the environment's mode and
+on an adaptive one, on which they assert that no collection ran (decision
+D11 on #782, #943): a finished form whose unit never escaped is released by
+its own end, with no collection, so the code they let go is let go there,
+in the stress and zeal lanes too.
 
 `crates/patina-repl/tests/file_descriptors.rs`, in the Test Suite, runs
 #607's programs through the CLI in a shell that lowers `RLIMIT_NOFILE`

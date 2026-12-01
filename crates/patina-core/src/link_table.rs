@@ -48,10 +48,11 @@
 //! import's cell (E1's fallback, `Environment::early_link`), in no slot and
 //! re-pointed by nothing, which reads that cell.
 //!
-//! The table is traced only by its unit's code id (`VmState::trace_code_ids`),
-//! never from the code store, and with it the records, placeholders and weak
-//! read-through records it links and the namespace it holds: a placeholder
-//! lives exactly as long as code that links it can run. A pinned entry is an
+//! The table is traced from its unit's code descriptors, which hold it
+//! (`HeapObjectData::VmCode`, #943), once a collection however many of them
+//! marking reaches, and never from a code store; with it the records,
+//! placeholders and weak read-through records it links and the namespace it
+//! holds: a placeholder lives exactly as long as code that links it can run. A pinned entry is an
 //! entry like the rest, so once the unit is loaded the trace keeps its
 //! record, its cell and the value; before that nothing traces the table,
 //! and its form's literal pool roots the record (#869), which a reader of an
@@ -80,10 +81,11 @@ pub type LinkIdx = u32;
 /// keeps the record, its cell and the value, and a placeholder or a weak
 /// read-through record that nothing else marks (#836): that is what makes
 /// one live. It also shows the collector the namespace the table was linked
-/// in, which the unit's code reads through it. The VM traces a unit's table
-/// by its code id, once a collection (`VmState::trace_code_ids`), when a
-/// marked closure, a frame or the dispatch loop's running code names the
-/// unit; the code store never does (`CodeObject::links`).
+/// in, which the unit's code reads through it. A unit's code descriptors
+/// hold its table and the marker traces it from them, once a collection,
+/// while a marked closure, a frame, the dispatch loop's running code or a
+/// constant of another member names one of them (#943); the code store
+/// never does.
 #[derive(Debug, Trace)]
 pub struct LinkTable {
     /// Each operand's record word, home (a′), once linked: one of the
@@ -122,14 +124,6 @@ pub struct LinkTable {
     /// table holds no namespace before it is linked.
     #[trace(skip, reason = "an environment id, for a debug check")]
     compiled_in: Cell<u64>,
-    /// The VM's collection epoch this table was last traced in, for
-    /// [`LinkTable::trace_once`]: the unit's members share the table, and
-    /// each reports its own code id.
-    #[trace(
-        skip,
-        reason = "a collection count: the epoch the table was last traced in"
-    )]
-    traced: Cell<u64>,
 }
 
 impl LinkTable {
@@ -146,7 +140,6 @@ impl LinkTable {
             pinned: Box::default(),
             namespace: OnceCell::new(),
             compiled_in: Cell::new(0),
-            traced: Cell::new(0),
         }
     }
 
@@ -327,10 +320,10 @@ impl LinkTable {
     /// the namespace may be another binding than the one it links.
     ///
     /// In a check build, a placeholder read here is asserted to be still
-    /// its namespace's store's entry for the name: a kept unit's table is
-    /// traced (`VmState::release_dead_code`), so the pass at the sweep's
-    /// start keeps the placeholders it links, and only an adoption, which
-    /// clears the flag, takes one out of the store.
+    /// its namespace's store's entry for the name: a running unit's table is
+    /// traced from its descriptors (#943), so the pass at the sweep's start
+    /// keeps the placeholders it links, and only an adoption, which clears
+    /// the flag, takes one out of the store.
     ///
     /// Inlined into its caller, which keeps it out of line: the VM's
     /// `load_global_cold`, `#[cold]` and never inlined, so that a host
@@ -411,23 +404,6 @@ impl LinkTable {
     #[inline(always)]
     pub fn assign(heap: &mut Heap, to: Assignee, value: TaggedValue) {
         to.0.store(heap, value, Site::EnvSetSlot);
-    }
-
-    /// Mark the table traced in collection `epoch`, and answer whether it
-    /// already was: the VM traces a unit's table once a collection however
-    /// many of its members' code ids marking reached. A table belongs to one
-    /// machine, whose epoch it records.
-    #[inline]
-    pub fn trace_once(&self, epoch: u64) -> bool {
-        self.traced.replace(epoch) == epoch
-    }
-
-    /// Whether the table was traced in collection `epoch`: what a check
-    /// build asserts of every unit a collection kept, once it has released
-    /// the rest (`VmState::release_dead_code`, #836). Read only there.
-    #[inline]
-    pub fn traced_in(&self, epoch: u64) -> bool {
-        self.traced.get() == epoch
     }
 
     /// Operand `k`'s entry: a record's word once linked, else `UNBOUND`.
@@ -950,7 +926,6 @@ mod tests {
             pinned: Box::default(),
             namespace: OnceCell::from(namespace),
             compiled_in: Cell::new(0),
-            traced: Cell::new(0),
         };
         collect_only(&mut heap.borrow_mut(), |visitor| linked.trace(visitor));
         s.assert_survived(&heap.borrow());
@@ -1081,7 +1056,6 @@ mod tests {
             pinned: pinned.into(),
             namespace: OnceCell::from(Rc::clone(&host)),
             compiled_in: Cell::new(0),
-            traced: Cell::new(0),
         };
         let unpinned = made(&[]);
         let (_, old) = unpinned
@@ -1348,26 +1322,6 @@ mod tests {
             let mac = cx.alloc_macro_with_relinks(compiled(), vec![], vec![carried(relinked)]);
             assert_eq!(cx.macro_relinks(mac).len(), 1);
         });
-    }
-
-    /// A table is traced once an epoch (#836): the first ask in an epoch
-    /// answers that it was not traced yet and records it, every later one
-    /// in that epoch that it was, and a new epoch starts again. `traced_in`
-    /// answers for the epoch the table was last traced in, and no other:
-    /// neither one before it, nor one after.
-    #[test]
-    fn a_table_is_traced_once_an_epoch() {
-        let linked = table(&["x"]);
-        assert!(!linked.traced_in(1), "not traced in epoch 1 before it");
-        assert!(!linked.trace_once(1), "not yet traced in epoch 1");
-        assert!(linked.traced_in(1), "traced in epoch 1 once asked");
-        assert!(linked.trace_once(1), "traced in epoch 1 already");
-        assert!(linked.trace_once(1));
-        assert!(!linked.traced_in(2), "not in an epoch it has not reached");
-        assert!(!linked.trace_once(2), "a new epoch");
-        assert!(linked.trace_once(2));
-        assert!(linked.traced_in(2));
-        assert!(!linked.traced_in(1), "nor in an epoch before its last");
     }
 
     /// Linking sets the namespace the table holds (#836): once the

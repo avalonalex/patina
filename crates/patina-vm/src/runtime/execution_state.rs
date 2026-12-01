@@ -673,9 +673,8 @@ impl ExecutionState {
 
     /// [`Self::push_frame`], in line: for the closure call paths, where the
     /// push is most of what a call does. The stubs' pushes call the one
-    /// copy above. The frame's code word is the descriptor; the stack takes
-    /// a reference of its own to the body only where it has none for the
-    /// frame's run (`FrameStack`'s comment).
+    /// copy above. The frame's code word is the descriptor, which keeps the
+    /// code loaded while the frame lives (#943).
     #[inline(always)]
     pub(super) fn push_closure_frame(
         &mut self,
@@ -698,13 +697,6 @@ impl ExecutionState {
         self.debug_assert_file_ends_at_top();
         self.mark_awaiting();
         Popped { return_reg }
-    }
-
-    /// Let go of the code the stack holds for no frame: the store calls
-    /// this before it asks whether a frame holds a code object
-    /// (`FrameStack::drop_spent`).
-    pub(super) fn drop_spent_code(&mut self) {
-        self.stack.drop_spent();
     }
 
     /// Reuse the top window for another closure, a tail call's push: the
@@ -744,14 +736,13 @@ impl ExecutionState {
     /// tail call's push. In a check build every register of the code past
     /// its arguments' is [`FILL`]ed (#714, [`fill_reused`]); a plain
     /// release build writes none of them. The caller has written the
-    /// arguments, which the fill leaves alone.
-    pub(super) fn restart_closure(&mut self, closure: TaggedValue) {
+    /// arguments, which the fill leaves alone. `code` is the top frame's.
+    pub(super) fn restart_closure(&mut self, closure: TaggedValue, code: &CodeObject) {
         if GC_CHECK {
             if self.top_awaits() {
                 wrote_an_awaiting_frame("restart_closure", 0);
             }
             let base = self.top_base();
-            let code = self.stack.top_code().expect("the top frame's code");
             fill_reused(
                 self.stack.words(),
                 base + argument_slots(code.arity),

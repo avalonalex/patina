@@ -29,38 +29,15 @@
 //! distance is its header's size, as if a caller's registers began at the
 //! buffer's base, so that a pop is the same subtraction for every frame.
 //!
-//! **Code liveness until 4e.3.** The `code` word is traced, but the VM's
-//! eager release of a finished form's code (#338) still asks whether a
-//! frame holds a code object by its `Rc` count, until 4e.3 (#943) makes a
-//! unit's liveness follow its descriptors' marks. So beside the buffer is a
-//! vector of the frames' code objects, which keeps each frame's unit
-//! loaded, and is what a frame's view hands out as its code. It holds the
-//! object once for each run, a stretch of consecutive frames that run the
-//! same code, whose code words are the same descriptor, and the first frame
-//! of a run says so in a flag of its `link` word. A recursion a million
-//! frames deep is one run, so a frame costs its 40 bytes and its registers
-//! and nothing more, and a capture of it copies one reference, where a
-//! reference a frame cost a count up at every capture and a count down at
-//! every drop (measured 2026-11-24: 14% of `samedepth1000`'s instructions).
-//! A frame that joins the run below it touches the vector neither when it
-//! is pushed nor when it is popped. 4e.3 deletes the vector and the flag.
-//!
-//! **A run that ends is spent, not dropped.** When the first frame of a
-//! run returns, the run's entry stays in the vector, past the entries of
-//! the frames there are (the field `runs` counts those). The next run
-//! started there takes it back if it is of the same code, as the callee of
-//! a loop is at every call, and then no reference is counted up or down: a
-//! push is given its code borrowed from the store and takes one of its own
-//! only for a run whose place holds other code. A spent entry still holds
-//! its code, so whatever asks whether a frame holds a code object drops
-//! them first ([`FrameStack::drop_spent`]): the store, before it lets a
-//! unit go (`unit_in_use`), at a form's end and after every collection. No
-//! copy has one, and a store has one live stack, so one drop reaches every
-//! spent entry there is; stage 9's green threads each have a stack, and
-//! the store's question drops each one's then. (Measured 2026-11-24
-//! against a vector pushed and popped with every run, each run counting
-//! its frames: the bookkeeping cost a call and its return about 20
-//! instructions within one procedure and 30 between two.)
+//! **Code liveness follows the marks** (#943). The `code` word is a
+//! traced reference, and it is what keeps the frame's code loaded: a unit
+//! lives while any of its descriptors is marked, and a frame, or a captured
+//! copy of it, marks its descriptor. Until 4e.3 a vector of the frames' code
+//! objects beside the buffer kept each frame's unit loaded by its `Rc`
+//! count, once for each run of frames that ran the same code, with a flag in
+//! the first frame's `link` word and spent runs kept for the next call; it
+//! cost a call and its return 20 to 30 instructions (measured 2026-11-24),
+//! and went with the counts. A push and a pop now touch the buffer alone.
 //!
 //! **The top frame's pc is not in its header.** The dispatch loop reads and
 //! advances a pc once an instruction, and here that is a field of this
@@ -84,8 +61,8 @@
 //! copies out of the reservation, and an arrival or a delimited re-entry
 //! copies back into it, at its base or at its top.
 
-use super::code_object::{CodeObject, CodeRef};
-use super::{CallFrame, FrameCode, Reg};
+use super::code_object::CodeRef;
+use super::{CallFrame, Reg};
 use patina_core::heap::reservation::Reservation;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{Carrier, Trace};
@@ -130,30 +107,11 @@ fn payload(word: TaggedValue) -> u64 {
     word.raw() >> 3
 }
 
-/// The one flag of a `link` word the interpreter sets before stage 7, as
-/// a fixnum's payload: the frame is the first of its run of code, the one
-/// that starts an entry of the side vector (the module's comment). The
-/// last of the flags' bits, bit 62 of the word; it goes with the vector at
-/// 4e.
-const RUN_FLAG: u64 = 1 << 59;
-
-/// A `link` word: the distance to the caller in words, the window's
-/// registers, and whether the frame starts a run of code. The other flags
-/// are zero until stage 7 has one to set.
+/// A `link` word: the distance to the caller in words and the window's
+/// registers. The flags are zero until stage 7 has one to set.
 #[inline(always)]
-fn link_word(distance: usize, num_regs: u16, starts_run: bool) -> TaggedValue {
-    TaggedValue::fixnum(
-        ((distance * WORD_BYTES) as u64
-            | (num_regs as u64) << HIGH_SHIFT
-            | if starts_run { RUN_FLAG } else { 0 }) as i64,
-    )
-}
-
-/// Whether a `link` word's frame starts a run of code: 1 or 0, which a pop
-/// takes from the count of runs.
-#[inline(always)]
-fn link_starts_run(link: TaggedValue) -> usize {
-    ((payload(link) & RUN_FLAG) != 0) as usize
+fn link_word(distance: usize, num_regs: u16) -> TaggedValue {
+    TaggedValue::fixnum(((distance * WORD_BYTES) as u64 | (num_regs as u64) << HIGH_SHIFT) as i64)
 }
 
 /// The distance a `link` word holds, in words.
@@ -193,13 +151,6 @@ fn meta_pc(meta: TaggedValue) -> usize {
 #[inline(always)]
 fn meta_return_reg(meta: TaggedValue) -> Reg {
     (payload(meta) >> HIGH_SHIFT) as Reg
-}
-
-/// Whether a run's entry holds the body `code` reads: the entry a run of
-/// frames in that code would take back with no reference counted.
-#[inline(always)]
-fn holds(entry: &FrameCode, code: CodeRef) -> bool {
-    std::ptr::eq(Rc::as_ptr(&entry.0), code.body_ptr())
 }
 
 /// What [`FrameStack`]'s copy of the top frame's code word holds with no
@@ -525,25 +476,13 @@ fn copy_words(words: &[Cell<TaggedValue>]) -> Vec<Cell<TaggedValue>> {
 ///
 /// Its trace (derived, #686) is a captured copy's: every word a slot, which
 /// reports the code words, the closures and the registers and passes over
-/// the fixnums, and each run's code by id. The live stack's is not this: a
+/// the fixnums. The live stack's is not this: a
 /// collection walks its frames under their maps (`gc_roots::trace_frames`,
 /// #906), and `ExecutionState` skips the field.
 #[derive(Debug, Trace)]
 pub struct FrameStack<B = Vec<Cell<TaggedValue>>> {
     /// The headers and the registers, bottom first.
     words: B,
-    /// The frames' code, bottom first, once for each run of frames that
-    /// share it, in `codes[..runs]`: what keeps a frame's unit loaded until
-    /// 4e.3. The last of those is the top frame's. The entries past them
-    /// are spent (the module's comment):
-    /// the live stack alone has any, so a traced copy's trace, which
-    /// reports each entry's code by id ([`FrameCode`], #836), reports the
-    /// code of its frames and no other.
-    codes: Vec<FrameCode>,
-    /// How many of `codes` are the runs of the frames there are: as many
-    /// as the frames whose `link` word has the run flag.
-    #[trace(skip, reason = "a count of `codes`' entries")]
-    runs: usize,
     /// The index in `words` of the top frame's first register, or 0 with
     /// no frame.
     #[trace(skip, reason = "a word index")]
@@ -569,8 +508,6 @@ impl<B: Default> Default for FrameStack<B> {
     fn default() -> Self {
         FrameStack {
             words: B::default(),
-            codes: Vec::new(),
-            runs: 0,
             base: 0,
             pc: 0,
             top_code: Cell::new(NO_CODE),
@@ -589,8 +526,6 @@ impl LiveStack {
     pub(crate) fn reserved(cap: usize, floor: usize) -> Self {
         FrameStack {
             words: Reserved::new(cap, floor),
-            codes: Vec::new(),
-            runs: 0,
             base: 0,
             pc: 0,
             top_code: Cell::new(NO_CODE),
@@ -652,12 +587,10 @@ impl<B: Buffer> FrameStack<B> {
     // ── Copying whole ───────────────────────────────────────────────────
 
     /// A capture's copy: the words as one run of stores, in a buffer of
-    /// their size, and a reference for each run of code.
+    /// their size.
     pub(crate) fn copy(&self) -> FrameStack {
         FrameStack {
             words: copy_words(&self.words),
-            codes: self.live_runs().to_vec(),
-            runs: self.runs,
             base: self.base,
             pc: self.pc,
             top_code: Cell::new(self.top_code.get()),
@@ -676,13 +609,6 @@ impl<B: Buffer> FrameStack<B> {
         }
         self.words.truncate(0);
         extend_words(&mut self.words, &source.words)?;
-        // The spent runs go with the frames the arrival replaces.
-        self.codes.truncate(source.runs);
-        let kept = self.codes.len();
-        self.codes.clone_from_slice(&source.codes[..kept]);
-        self.codes
-            .extend_from_slice(&source.codes[kept..source.runs]);
-        self.runs = source.runs;
         self.base = source.base;
         self.pc = source.pc;
         self.top_code.set(source.top_code.get());
@@ -697,8 +623,8 @@ impl<B: Buffer> FrameStack<B> {
         &self.words
     }
 
-    /// How many frames the stack holds, by a walk of them: the stack
-    /// counts its runs of code and not its frames. What the census and the
+    /// How many frames the stack holds, by a walk of them: the stack keeps
+    /// no count of its frames. What the census and the
     /// step tracer report; nothing else in the machine reads it, and a
     /// build with no census never asks ([`Self::census_shape`]).
     pub(crate) fn frame_count(&self) -> usize {
@@ -718,20 +644,6 @@ impl<B: Buffer> FrameStack<B> {
         } else {
             (0, 0)
         }
-    }
-
-    /// The code of the runs of the frames there are, bottom first: `codes`
-    /// without its spent entries.
-    #[inline(always)]
-    fn live_runs(&self) -> &[FrameCode] {
-        &self.codes[..self.runs]
-    }
-
-    /// Let go of the spent runs, and with them the code no frame of this
-    /// stack runs: before anything asks whether a frame holds a code object
-    /// (the module's comment).
-    pub(crate) fn drop_spent(&mut self) {
-        self.codes.truncate(self.runs);
     }
 
     #[inline(always)]
@@ -755,7 +667,6 @@ impl<B: Buffer> FrameStack<B> {
     /// charged (#606).
     pub(crate) fn buffer_bytes(&self) -> usize {
         self.words.capacity() * WORD_BYTES
-            + self.codes.capacity() * std::mem::size_of::<FrameCode>()
     }
 
     /// The index of the top frame's first register, or 0 with no frame.
@@ -795,15 +706,6 @@ impl<B: Buffer> FrameStack<B> {
     #[inline(always)]
     pub(crate) fn closure_at(&self, base: usize) -> TaggedValue {
         self.words[base - CLOSURE].get()
-    }
-
-    /// The top frame's code.
-    #[inline(always)]
-    pub(crate) fn top_code(&self) -> Option<&Rc<CodeObject>> {
-        // With no run the index wraps, and there is no such entry.
-        self.codes
-            .get(self.runs.wrapping_sub(1))
-            .map(|code| &code.0)
     }
 
     /// The top frame's code word, its descriptor, or [`NO_CODE`] with no
@@ -861,11 +763,9 @@ impl<B: Buffer> FrameStack<B> {
     pub(crate) fn frames(&self) -> Frames<'_> {
         Frames {
             words: &self.words,
-            codes: &self.codes,
             top: self.base,
             pc: self.pc,
             base: self.base,
-            run: self.runs,
         }
     }
 
@@ -917,68 +817,6 @@ impl<B: Buffer> FrameStack<B> {
         }
     }
 
-    /// Start a run of `code` above the runs there are: the top frame's from
-    /// here. The spent entry there is the run's again if it holds this
-    /// code, and no reference is counted; otherwise the run takes a
-    /// reference of its own, and the spent entry's goes.
-    #[inline(always)]
-    fn start_run(&mut self, code: CodeRef) {
-        match self.codes.get_mut(self.runs) {
-            Some(spent) => {
-                if !holds(spent, code) {
-                    *spent = FrameCode(code.to_rc());
-                }
-            }
-            None => self.grow_runs(code),
-        }
-        self.runs += 1;
-        self.top_code.set(code.desc);
-    }
-
-    /// [`Self::start_run`] where no entry is spent: the vector grows, as
-    /// it does once for each depth of runs a program reaches.
-    #[cold]
-    #[inline(never)]
-    fn grow_runs(&mut self, code: CodeRef) {
-        self.codes.push(FrameCode(code.to_rc()));
-    }
-
-    /// Give the top frame's place in the side vector to `code`, which is
-    /// not the top frame's code: a tail call's or a stub's next round.
-    /// `starts_run` is the frame's flag as it stood. A frame that shared
-    /// its caller's run starts one of its own, and the caller of this sets
-    /// its flag. A frame that was the whole of its run keeps the run's
-    /// place, and the code it ran goes to the spent entry above, where a
-    /// tail call back to it finds it: two procedures that call each other
-    /// in tail position change places there, and no reference is counted.
-    #[inline(always)]
-    fn set_top_code(&mut self, code: CodeRef, starts_run: usize) {
-        if starts_run == 0 {
-            return self.start_run(code);
-        }
-        self.top_code.set(code.desc);
-        // The top run and the spent entry above it, under one range check;
-        // with no spent entry there is no such pair.
-        match self.codes.get_mut(self.runs.wrapping_sub(1)..=self.runs) {
-            Some([top, spent]) => {
-                if !holds(spent, code) {
-                    *spent = FrameCode(code.to_rc());
-                }
-                std::mem::swap(top, spent);
-            }
-            _ => self.retire_top_code(code),
-        }
-    }
-
-    /// [`Self::set_top_code`] where no entry is spent: the vector grows by
-    /// the code the frame ran. Panics with no frame.
-    #[cold]
-    #[inline(never)]
-    fn retire_top_code(&mut self, code: CodeRef) {
-        let ran = std::mem::replace(&mut self.codes[self.runs - 1], FrameCode(code.to_rc()));
-        self.codes.push(ran);
-    }
-
     /// Push a frame of `num_regs` registers, each holding `fill`, at pc 0.
     /// Answers the index of its first register.
     #[inline(always)]
@@ -1004,13 +842,9 @@ impl<B: Buffer> FrameStack<B> {
         }
         self.spill_pc();
         let base = len + HEADER_WORDS;
-        // The frame joins the run below it if it runs the same code, as
-        // every frame of a recursion does, and starts one otherwise: a
-        // compare of descriptor words, one for each body.
-        let starts_run = code.desc.raw() != self.top_code.get().raw();
         let header = [
             TaggedValue::fixnum(0),
-            link_word(base - self.base, num_regs as u16, starts_run),
+            link_word(base - self.base, num_regs as u16),
             code.desc,
             meta_word(0, return_reg),
             closure,
@@ -1030,19 +864,14 @@ impl<B: Buffer> FrameStack<B> {
             }
             self.words.set_len(len + total);
         }
-        if starts_run {
-            self.start_run(code);
-        }
+        self.top_code.set(code.desc);
         self.base = base;
         self.pc = 0;
         Ok(base)
     }
 
-    /// Pop the top frame with its window, and answer its `return_reg`. If
-    /// it was the first frame of its run the run's entry is spent, and
-    /// still holds its code (the module's comment), so the pop drops
-    /// nothing, calls nothing and does not read the side vector. Panics
-    /// with no frame.
+    /// Pop the top frame with its window, and answer its `return_reg`. The
+    /// pop drops nothing and calls nothing. Panics with no frame.
     #[inline(always)]
     pub(crate) fn pop(&mut self) -> Reg {
         let base = self.base;
@@ -1053,9 +882,7 @@ impl<B: Buffer> FrameStack<B> {
         let return_reg = meta_return_reg(header[HEADER_WORDS - META].get());
         self.words.truncate(base - HEADER_WORDS);
         self.base = base - link_distance(link);
-        self.runs -= link_starts_run(link);
-        // The caller's pc, and its code word whichever run it is in: both
-        // from its header, so the pop has one path.
+        // The caller's pc, and its code word: both from its header.
         self.load_top();
         return_reg
     }
@@ -1083,17 +910,14 @@ impl<B: Buffer> FrameStack<B> {
         // starts below zero, and the slice refuses it.
         let header = &self.words[base.wrapping_sub(HEADER_WORDS)..base];
         let link = header[HEADER_WORDS - LINK].get();
-        let (had, starts_run) = (link_num_regs(link), link_starts_run(link));
-        if code.num_regs > had {
+        if code.num_regs > link_num_regs(link) {
             // Rare: a window never shrinks, so a frame that tail calls
             // among the same few procedures grows at most once for each.
             return self.replace_top_grown(code, closure, fill);
         }
-        // The frame starts a run from here, whichever it was in.
-        header[HEADER_WORDS - LINK].set(link_word(link_distance(link), had, true));
         header[HEADER_WORDS - CODE].set(code.desc);
         header[HEADER_WORDS - CLOSURE].set(closure);
-        self.set_top_code(code, starts_run);
+        self.top_code.set(code.desc);
         self.pc = 0;
         Ok(())
     }
@@ -1116,10 +940,10 @@ impl<B: Buffer> FrameStack<B> {
         }
         let header = &self.words[base - HEADER_WORDS..base];
         let link = header[HEADER_WORDS - LINK].get();
-        header[HEADER_WORDS - LINK].set(link_word(link_distance(link), code.num_regs, true));
+        header[HEADER_WORDS - LINK].set(link_word(link_distance(link), code.num_regs));
         header[HEADER_WORDS - CODE].set(code.desc);
         header[HEADER_WORDS - CLOSURE].set(closure);
-        self.set_top_code(code, link_starts_run(link));
+        self.top_code.set(code.desc);
         self.pc = 0;
         Ok(())
     }
@@ -1156,19 +980,8 @@ impl<B: Buffer> FrameStack<B> {
     /// in.
     pub(crate) fn recode_top(&mut self, code: CodeRef) {
         self.pc = 0;
-        if code.desc.raw() == self.top_code.get().raw() {
-            return;
-        }
-        let base = self.base;
-        let link = self.header(base, LINK);
-        let starts_run = link_starts_run(link.get());
-        link.set(link_word(
-            link_distance(link.get()),
-            link_num_regs(link.get()),
-            true,
-        ));
-        self.header(base, CODE).set(code.desc);
-        self.set_top_code(code, starts_run);
+        self.header(self.base, CODE).set(code.desc);
+        self.top_code.set(code.desc);
     }
 
     /// Set the register of its caller that the top frame returns into.
@@ -1180,18 +993,15 @@ impl<B: Buffer> FrameStack<B> {
     // ── Cutting, copying and appending ──────────────────────────────────
 
     /// The index of the first register of the topmost frame whose header
-    /// starts below word `cut`, or 0 if none does, and how many runs of
-    /// code start at or above it. A walk down from the top: what a cut or
-    /// a copy at `cut` is about to drop or take, frame by frame.
-    fn frames_from(&self, cut: usize) -> (usize, usize) {
+    /// starts below word `cut`, or 0 if none does. A walk down from the
+    /// top: what a cut or a copy at `cut` is about to drop or take, frame by
+    /// frame.
+    fn frames_from(&self, cut: usize) -> usize {
         let mut base = self.base;
-        let mut runs = 0;
         while base != 0 && base - HEADER_WORDS >= cut {
-            let link = self.header(base, LINK).get();
-            runs += link_starts_run(link);
-            base -= link_distance(link);
+            base -= link_distance(self.header(base, LINK).get());
         }
-        (base, runs)
+        base
     }
 
     /// Assert, in a debug build, that word `cut` is where a frame's window
@@ -1215,11 +1025,9 @@ impl<B: Buffer> FrameStack<B> {
         if cut >= self.words.len() {
             return;
         }
-        let (base, runs) = self.frames_from(cut);
+        let base = self.frames_from(cut);
         self.debug_assert_boundary(cut, base);
         self.words.truncate(cut);
-        // The runs that started above the cut are spent.
-        self.runs -= runs;
         self.base = base;
         self.load_top();
     }
@@ -1229,13 +1037,10 @@ impl<B: Buffer> FrameStack<B> {
     pub(crate) fn below(&self, bytes: usize) -> FrameStack {
         let cut = (bytes / WORD_BYTES).min(self.words.len());
         self.spill_pc();
-        let (base, runs) = self.frames_from(cut);
+        let base = self.frames_from(cut);
         self.debug_assert_boundary(cut, base);
-        let codes = self.codes[..self.runs - runs].to_vec();
         let mut copy = FrameStack {
             words: copy_words(&self.words[..cut]),
-            runs: codes.len(),
-            codes,
             base,
             pc: 0,
             top_code: Cell::new(NO_CODE),
@@ -1247,26 +1052,20 @@ impl<B: Buffer> FrameStack<B> {
     /// A copy of the frames at and above `bytes`, as a stack of its own: a
     /// delimited capture's. Its outermost frame becomes the copy's bottom
     /// one: its distance is written as a bottom frame's, so that the copy
-    /// is walked like any stack, and it starts a run in the copy whether or
-    /// not it shared one with the frame below it here. [`Self::append`]
-    /// writes the distance to the caller it is given.
+    /// is walked like any stack. [`Self::append`] writes the distance to the
+    /// caller it is given.
     pub(crate) fn above(&self, bytes: usize) -> FrameStack {
         let cut = (bytes / WORD_BYTES).min(self.words.len());
-        let (below, mut runs) = self.frames_from(cut);
+        let below = self.frames_from(cut);
         self.debug_assert_boundary(cut, below);
         if cut == self.words.len() {
             return FrameStack::default();
         }
         let words = copy_words(&self.words[cut..]);
         let link = &words[HEADER_WORDS - LINK];
-        // A run that started below the cut is the copy's first too.
-        runs += 1 - link_starts_run(link.get());
-        link.set(link_word(HEADER_WORDS, link_num_regs(link.get()), true));
-        let codes = self.codes[self.runs - runs..self.runs].to_vec();
+        link.set(link_word(HEADER_WORDS, link_num_regs(link.get())));
         FrameStack {
             words,
-            runs,
-            codes,
             base: self.base - cut,
             pc: self.pc,
             top_code: Cell::new(self.top_code.get()),
@@ -1288,18 +1087,9 @@ impl<B: Buffer> FrameStack<B> {
         // from here: written after the copy, which a refusal leaves
         // undone, and before `base` moves.
         self.spill_pc();
-        self.drop_spent();
-        self.codes.extend_from_slice(captured.live_runs());
-        self.runs = self.codes.len();
-        // The outermost frame starts a run here as it did in the capture:
-        // a stack's bottom frame always does.
         let outermost = at + HEADER_WORDS;
         let link = self.header(outermost, LINK);
-        link.set(link_word(
-            outermost - self.base,
-            link_num_regs(link.get()),
-            true,
-        ));
+        link.set(link_word(outermost - self.base, link_num_regs(link.get())));
         self.base = at + captured.base;
         self.pc = captured.pc;
         self.top_code.set(captured.top_code.get());
@@ -1320,8 +1110,6 @@ impl<B: Buffer> FrameStack<B> {
     /// Drop every frame.
     pub(crate) fn clear(&mut self) {
         self.words.truncate(0);
-        self.codes.clear();
-        self.runs = 0;
         self.base = 0;
         self.pc = 0;
         self.top_code.set(NO_CODE);
@@ -1329,24 +1117,12 @@ impl<B: Buffer> FrameStack<B> {
 
     /// Assert that the frames tile the buffer: each window ends where the
     /// header above it starts, the top one ends the buffer, the walk down
-    /// from the top meets the base after as many frames as the runs of code
-    /// count, a frame that does not start a run has the code word of the
-    /// frame below it, and the stack's copy of the top frame's code word is
-    /// that word (#714, `PRD/GC_PRD.md` §11.1, invariant 1). O(depth).
+    /// from the top meets the base, and the stack's copy of the top frame's
+    /// code word is that word (#714, `PRD/GC_PRD.md` §11.1, invariant 1).
+    /// O(depth).
     pub(crate) fn assert_frames_tile(&self) {
         let mut end = self.words.len();
-        let mut runs = 0;
-        // The code word of the frame above, if it shares this frame's run.
-        let mut run_word: Option<TaggedValue> = None;
         for frame in self.frames() {
-            if let Some(word) = run_word {
-                assert_eq!(
-                    frame.desc, word,
-                    "a frame that joined the run below it runs other code"
-                );
-            }
-            let starts_run = link_starts_run(self.header(frame.register_base, LINK).get());
-            run_word = (starts_run == 0).then_some(frame.desc);
             assert_eq!(
                 frame.register_base + frame.num_regs as usize,
                 end,
@@ -1355,20 +1131,8 @@ impl<B: Buffer> FrameStack<B> {
                 frame.register_base
             );
             end = frame.register_base - HEADER_WORDS;
-            runs += starts_run;
-            if end == 0 {
-                assert_eq!(
-                    link_starts_run(self.header(frame.register_base, LINK).get()),
-                    1,
-                    "the bottom frame does not start a run of code"
-                );
-            }
         }
         assert_eq!(end, 0, "the frames do not reach the stack's base");
-        assert_eq!(
-            runs, self.runs,
-            "the frames that start a run of code are not as many as the runs"
-        );
         assert_eq!(
             self.top_code.get(),
             self.top().map_or(NO_CODE, |frame| frame.desc),
@@ -1400,10 +1164,8 @@ impl FrameStack {
 
 /// The frames of a [`FrameStack`], top first.
 pub(crate) struct Frames<'a> {
-    /// The stack's words, and the code of its runs with any spent entries
-    /// after them.
+    /// The stack's words.
     words: &'a [Cell<TaggedValue>],
-    codes: &'a [FrameCode],
     /// The top frame's first register, and its pc, which the stack keeps
     /// beside its words.
     top: usize,
@@ -1411,9 +1173,6 @@ pub(crate) struct Frames<'a> {
     /// The first register of the frame to answer next, or 0 after the
     /// bottom one.
     base: usize,
-    /// The run of code the next frame is in, as its place in `codes` plus
-    /// one.
-    run: usize,
 }
 
 impl<'a> Iterator for Frames<'a> {
@@ -1430,10 +1189,6 @@ impl<'a> Iterator for Frames<'a> {
         let header = &self.words[base - HEADER_WORDS..base];
         let link = header[HEADER_WORDS - LINK].get();
         let meta = header[HEADER_WORDS - META].get();
-        // The frame's run, which the frame below shares unless this frame
-        // starts it.
-        let run = self.run - 1;
-        self.run -= link_starts_run(link);
         // The bottom frame's distance is its own base, so this ends at 0.
         self.base = base - link_distance(link);
         Some(CallFrame {
@@ -1443,8 +1198,8 @@ impl<'a> Iterator for Frames<'a> {
             num_regs: link_num_regs(link),
             closure: header[HEADER_WORDS - CLOSURE].get(),
             return_reg: meta_return_reg(meta),
-            code: &self.codes[run].0,
             desc: header[HEADER_WORDS - CODE].get(),
+            _stack: std::marker::PhantomData,
         })
     }
 }
@@ -1452,7 +1207,7 @@ impl<'a> Iterator for Frames<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::code_object::{Arity, CodeObjectId};
+    use crate::types::code_object::{Arity, CodeObject, CodeObjectId};
 
     fn code(id: u64, num_regs: u16) -> Rc<CodeObject> {
         Rc::new(CodeObject {
@@ -1465,7 +1220,7 @@ mod tests {
             source_map: vec![],
             register_roots: None,
             links: patina_core::LinkTable::empty(),
-            live_closures: Cell::new(0),
+            escaped: Default::default(),
         })
     }
 
@@ -1496,27 +1251,34 @@ mod tests {
         stack
     }
 
+    /// The id a test's code word stands for (`r`).
+    fn id_of(desc: TaggedValue) -> u64 {
+        desc.as_fixnum().expect("a test's code word") as u64
+    }
+
     fn shape<B: Buffer>(stack: &FrameStack<B>) -> Vec<(u64, usize, usize, u16, Reg)> {
         stack
             .frames()
-            .map(|f| (f.code.id.0, f.pc, f.register_base, f.num_regs, f.return_reg))
+            .map(|f| {
+                (
+                    id_of(f.desc),
+                    f.pc,
+                    f.register_base,
+                    f.num_regs,
+                    f.return_reg,
+                )
+            })
             .collect()
     }
 
     #[test]
     fn a_header_word_keeps_its_fields() {
-        for starts_run in [false, true] {
-            let link = link_word(65_540, u16::MAX, starts_run);
-            assert_eq!(
-                (
-                    link_distance(link),
-                    link_num_regs(link),
-                    link_starts_run(link)
-                ),
-                (65_540, u16::MAX, starts_run as usize)
-            );
-            assert!(link.is_fixnum());
-        }
+        let link = link_word(65_540, u16::MAX);
+        assert_eq!(
+            (link_distance(link), link_num_regs(link)),
+            (65_540, u16::MAX)
+        );
+        assert!(link.is_fixnum());
         let meta = meta_word(MAX_INSTRUCTIONS - 1, u16::MAX);
         assert_eq!(
             (meta_pc(meta), meta_return_reg(meta)),
@@ -1526,9 +1288,7 @@ mod tests {
         // The pc is the low half of the word, shifted past the tag (A3).
         assert_eq!(meta_word(5, 0).raw(), 5 << 3);
         assert_eq!(meta_word(0, 1).raw(), 1 << 35);
-        assert_eq!(link_word(1, 1, false).raw(), (8 << 3) | (1 << 35));
-        // The run flag is the last of the flags' bits (§11.1: 51–62).
-        assert_eq!(link_word(0, 0, true).raw(), 1 << 62);
+        assert_eq!(link_word(1, 1).raw(), (8 << 3) | (1 << 35));
         // The code word is the descriptor's word as it is given (#942).
         let mut stack = <FrameStack>::default();
         let c = code(1, 0);
@@ -1597,10 +1357,6 @@ mod tests {
         assert_eq!((stack.pop(), stack.pc()), (3, 6));
         assert_eq!(stack.take_pc(), 6);
         assert_eq!(stack.top_code_word(), r(&f).desc);
-        // The run is the caller's still: this test's reference and the
-        // run's.
-        stack.drop_spent();
-        assert_eq!(Rc::strong_count(&f), 2);
         stack.assert_frames_tile();
     }
 
@@ -1687,212 +1443,7 @@ mod tests {
     }
 
     fn ids<B: Buffer>(stack: &FrameStack<B>) -> Vec<u64> {
-        stack.frames().map(|f| f.code.id.0).collect()
-    }
-
-    /// A run of code holds its object once, however many frames run it: a
-    /// recursion's frames join one run, a tail call out of the middle of a
-    /// run takes its frame into a run of its own, and the copies below and
-    /// above a depth split a run where the depth falls.
-    #[test]
-    fn frames_that_share_code_share_one_reference() {
-        let (f, g) = (code(1, 1), code(2, 1));
-        let counts = || (Rc::strong_count(&f), Rc::strong_count(&g));
-        let mut stack = <FrameStack>::default();
-        for _ in 0..3 {
-            stack.push(r(&f), TaggedValue::FALSE, 0, 1, FILL).unwrap();
-        }
-        stack.push(r(&g), TaggedValue::FALSE, 0, 1, FILL).unwrap();
-        stack.push(r(&f), TaggedValue::FALSE, 0, 1, FILL).unwrap();
-        // Three references: the two runs of `f`, and this test's.
-        assert_eq!(counts(), (3, 2));
-        assert_eq!(stack.frame_count(), 5);
-        assert_eq!(ids(&stack), [1, 2, 1, 1, 1]);
-        stack.assert_frames_tile();
-
-        // The copies split the lower run of `f` after its second frame, and
-        // the copy above holds that run's code for the frame it took.
-        let (below, above) = (stack.below(12 * 8), stack.above(12 * 8));
-        assert_eq!((below.frame_count(), above.frame_count()), (2, 3));
-        assert_eq!(ids(&above), [1, 2, 1]);
-        assert_eq!(counts(), (6, 3));
-        below.assert_frames_tile();
-        above.assert_frames_tile();
-        drop((below, above));
-        assert_eq!(counts(), (3, 2));
-
-        // The two runs above go, and a frame inside the run below them.
-        stack.pop();
-        stack.pop();
-        stack.pop();
-        stack.drop_spent();
-        assert_eq!(counts(), (2, 1));
-        // A tail call out of a run of two takes one frame with it.
-        stack.replace_top(r(&g), TaggedValue::TRUE, FILL).unwrap();
-        assert_eq!(ids(&stack), [2, 1]);
-        assert_eq!(counts(), (2, 2));
-        stack.assert_frames_tile();
-        stack.pop();
-        assert_eq!(ids(&stack), [1]);
-        stack.assert_frames_tile();
-        stack.truncate(0);
-        stack.drop_spent();
-        assert_eq!(counts(), (1, 1));
-
-        // An arrival into a stack that held other frames leaves none of them.
-        stack.push(r(&g), TaggedValue::FALSE, 0, 4, FILL).unwrap();
-        let mut other = three();
-        other.copy_from(&stack).unwrap();
-        assert_eq!(shape(&other), shape(&stack));
-        other.assert_frames_tile();
-    }
-
-    /// A run that ends keeps its place and its code, and the next run
-    /// started there takes both back if it is of the same code: a callee
-    /// called again counts no reference. A run of other code takes the
-    /// place, and the spent run's reference goes. Nothing a copy is made of
-    /// is spent, and the store's question drops what is.
-    #[test]
-    fn a_run_that_ends_is_spent_and_taken_back_by_the_same_code() {
-        let (f, g, h) = (code(1, 1), code(2, 1), code(3, 1));
-        let counts = || {
-            (
-                Rc::strong_count(&f),
-                Rc::strong_count(&g),
-                Rc::strong_count(&h),
-            )
-        };
-        let mut stack = <FrameStack>::default();
-        stack.push(r(&f), TaggedValue::FALSE, 0, 1, FILL).unwrap();
-        stack.push(r(&g), TaggedValue::FALSE, 0, 1, FILL).unwrap();
-        assert_eq!(counts(), (2, 2, 1));
-        // `g` returns: its run is spent, and holds it still.
-        stack.pop();
-        assert_eq!(ids(&stack), [1]);
-        assert_eq!(counts(), (2, 2, 1));
-        stack.assert_frames_tile();
-        // A copy takes the frames' code and no other.
-        let (copy, below) = (stack.clone(), stack.below(48));
-        assert_eq!((below.frame_count(), counts()), (1, (4, 2, 1)));
-        drop((copy, below));
-        // `g` again: the same run, and no reference counted.
-        stack.push(r(&g), TaggedValue::FALSE, 0, 1, FILL).unwrap();
-        assert_eq!(ids(&stack), [2, 1]);
-        assert_eq!(counts(), (2, 2, 1));
-        stack.assert_frames_tile();
-        // `h` in its place: `g`'s reference goes for `h`'s.
-        stack.pop();
-        stack.push(r(&h), TaggedValue::FALSE, 0, 1, FILL).unwrap();
-        assert_eq!(ids(&stack), [3, 1]);
-        assert_eq!(counts(), (2, 1, 2));
-        stack.assert_frames_tile();
-        // Spent again, and dropped where the store asks.
-        stack.pop();
-        assert_eq!(counts(), (2, 1, 2));
-        stack.drop_spent();
-        assert_eq!(counts(), (2, 1, 1));
-        // An arrival's copy replaces the spent runs with the frames'.
-        stack.push(r(&h), TaggedValue::FALSE, 0, 1, FILL).unwrap();
-        stack.pop();
-        let mut arrival = <FrameStack>::default();
-        arrival.push(r(&g), TaggedValue::FALSE, 0, 1, FILL).unwrap();
-        stack.copy_from(&arrival).unwrap();
-        assert_eq!(ids(&stack), [2]);
-        assert_eq!(counts(), (1, 3, 1));
-        stack.assert_frames_tile();
-        // A cut leaves the runs above it spent, and a clear drops them.
-        stack.push(r(&f), TaggedValue::FALSE, 0, 1, FILL).unwrap();
-        stack.truncate(48);
-        assert_eq!((ids(&stack), counts()), (vec![2], (2, 3, 1)));
-        stack.assert_frames_tile();
-        stack.clear();
-        assert_eq!(counts(), (1, 2, 1));
-    }
-
-    /// Two procedures that call each other in tail position change places
-    /// between the top run and the spent one above it, and count no
-    /// reference after the first round; a third takes the spent place.
-    #[test]
-    fn tail_calls_between_two_procedures_count_no_reference() {
-        let (f, g, h, k) = (code(1, 1), code(2, 1), code(3, 1), code(4, 1));
-        let counts = || {
-            (
-                Rc::strong_count(&g),
-                Rc::strong_count(&h),
-                Rc::strong_count(&k),
-            )
-        };
-        let mut stack = <FrameStack>::default();
-        stack.push(r(&f), TaggedValue::FALSE, 0, 1, FILL).unwrap();
-        stack.push(r(&g), TaggedValue::FALSE, 7, 1, FILL).unwrap();
-        // `g` to `h`: `h` takes a reference, and `g` is spent above it.
-        stack.replace_top(r(&h), TaggedValue::TRUE, FILL).unwrap();
-        assert_eq!((ids(&stack), counts()), (vec![3, 1], (2, 2, 1)));
-        stack.assert_frames_tile();
-        // And back, and forth: the two change places.
-        for _ in 0..3 {
-            stack.replace_top(r(&g), TaggedValue::TRUE, FILL).unwrap();
-            assert_eq!((ids(&stack), counts()), (vec![2, 1], (2, 2, 1)));
-            stack.assert_frames_tile();
-            stack.replace_top(r(&h), TaggedValue::TRUE, FILL).unwrap();
-            assert_eq!((ids(&stack), counts()), (vec![3, 1], (2, 2, 1)));
-        }
-        // A third procedure: the spent `g` goes for it.
-        stack.replace_top(r(&k), TaggedValue::TRUE, FILL).unwrap();
-        assert_eq!((ids(&stack), counts()), (vec![4, 1], (1, 2, 2)));
-        stack.assert_frames_tile();
-        // The frame returns to its caller's register all the same.
-        assert_eq!(stack.pop(), 7);
-        assert_eq!(ids(&stack), [1]);
-        stack.assert_frames_tile();
-        stack.drop_spent();
-        assert_eq!(counts(), (1, 1, 1));
-        // A tail call to the caller's own code is a run of its own beside
-        // the caller's, and pops as one.
-        stack.push(r(&g), TaggedValue::FALSE, 7, 1, FILL).unwrap();
-        stack.replace_top(r(&f), TaggedValue::TRUE, FILL).unwrap();
-        assert_eq!(ids(&stack), [1, 1]);
-        assert_eq!(Rc::strong_count(&f), 3);
-        stack.assert_frames_tile();
-        stack.push(r(&f), TaggedValue::FALSE, 0, 1, FILL).unwrap();
-        assert_eq!(Rc::strong_count(&f), 3);
-        stack.pop();
-        stack.pop();
-        assert_eq!(ids(&stack), [1]);
-        stack.assert_frames_tile();
-    }
-
-    /// A delimited copy whose outermost frame shared a run with the frame
-    /// below the cut starts that run again in the copy, and appended onto a
-    /// frame of the same code it is a run of its own.
-    #[test]
-    fn a_copy_cut_inside_a_run_starts_the_run_again() {
-        let (f, g) = (code(1, 1), code(2, 1));
-        let mut stack = <FrameStack>::default();
-        for _ in 0..3 {
-            stack.push(r(&f), TaggedValue::FALSE, 0, 1, FILL).unwrap();
-        }
-        stack.push(r(&g), TaggedValue::FALSE, 0, 1, FILL).unwrap();
-        // The top two frames: one of `f`, cut out of its run, and `g`.
-        let captured = stack.above(12 * 8);
-        assert_eq!(ids(&captured), [2, 1]);
-        captured.assert_frames_tile();
-        assert_eq!((Rc::strong_count(&f), Rc::strong_count(&g)), (3, 3));
-        // Onto the run it was cut from.
-        stack.truncate(12 * 8);
-        assert_eq!(ids(&stack), [1, 1]);
-        stack.assert_frames_tile();
-        stack.append(&captured).unwrap();
-        assert_eq!(ids(&stack), [2, 1, 1, 1]);
-        stack.assert_frames_tile();
-        assert_eq!((Rc::strong_count(&f), Rc::strong_count(&g)), (4, 3));
-        for left in [3, 2, 1, 0] {
-            stack.pop();
-            assert_eq!(stack.frame_count(), left);
-            stack.assert_frames_tile();
-        }
-        stack.drop_spent();
-        assert_eq!((Rc::strong_count(&f), Rc::strong_count(&g)), (2, 2));
+        stack.frames().map(|f| id_of(f.desc)).collect()
     }
 
     /// A live stack in the smallest reservation there is, one page.
@@ -1924,7 +1475,7 @@ mod tests {
 
         // The page has room for less than another frame.
         stack.set_pc(7);
-        let before = (shape(&stack), stack.bytes(), Rc::strong_count(&f));
+        let before = (shape(&stack), stack.bytes());
         assert_eq!(
             stack.push(r(&f), TaggedValue::FALSE, 0, 60, FILL),
             Err(NoRoom)
@@ -1934,8 +1485,7 @@ mod tests {
             stack.push(r(&g), TaggedValue::FALSE, 0, 60, FILL),
             Err(NoRoom)
         );
-        assert_eq!(Rc::strong_count(&g), 1, "no run was started for it");
-        assert_eq!((shape(&stack), stack.bytes(), Rc::strong_count(&f)), before);
+        assert_eq!((shape(&stack), stack.bytes()), before);
         stack.assert_frames_tile();
 
         // A frame of exactly the words left ends at the reservation's end,
@@ -1984,8 +1534,7 @@ mod tests {
             Err(NoRoom)
         );
         assert_eq!((shape(&stack), stack.bytes(), stack.top_closure()), before);
-        assert_eq!(Rc::strong_count(&wide), 1);
-        assert_eq!(stack.top_code().map(|code| code.id.0), Some(1));
+        assert_eq!(stack.top_code_word(), r(&small).desc);
         stack.assert_frames_tile();
 
         // One whose window ends at the reservation's end grows into it.
@@ -2020,12 +1569,12 @@ mod tests {
         // the frame that is there.
         let big = frames_of_g(room / (HEADER_WORDS + 59) + 1);
         let full = frames_of_g(room / (HEADER_WORDS + 59));
-        let before = (shape(&stack), stack.bytes(), Rc::strong_count(&g));
+        let before = (shape(&stack), stack.bytes());
 
         assert_eq!(stack.append(&big), Err(NoRoom));
         assert_eq!(stack.append(&full), Err(NoRoom));
         assert_eq!(stack.copy_from(&big), Err(NoRoom));
-        assert_eq!((shape(&stack), stack.bytes(), Rc::strong_count(&g)), before);
+        assert_eq!((shape(&stack), stack.bytes()), before);
         assert_eq!(stack.pc(), 3);
         stack.assert_frames_tile();
 
@@ -2083,7 +1632,6 @@ mod tests {
         stack.set_pc(4);
         stack.recode_top(r(&next));
         assert_eq!(shape(&stack)[0], (6, 0, 17, 6, 2));
-        assert_eq!(Rc::strong_count(&next), 2);
         stack.assert_frames_tile();
     }
 

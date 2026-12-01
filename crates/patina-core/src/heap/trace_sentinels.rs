@@ -7,11 +7,10 @@
 //! `environment.rs` and `library.rs`; the backends' records are tested on
 //! their own backend.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::gc::{Collector, GcVisitor, MarkSweepCollector, RootProvider, SlotVisitor};
+use super::gc::{Collector, MarkSweepCollector, RootProvider, SlotVisitor};
 use super::sentinels::Sentinels;
 use super::trace::Trace;
 use super::{Heap, HeapObjectData, Interior, PromiseState, SharedHeap, new_shared_heap};
@@ -21,6 +20,7 @@ use crate::continuation::{CpsContinuation, WindRecord};
 use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, CpsPrimitive};
 use crate::environment::Environment;
 use crate::error::ExceptionKind;
+use crate::link_table::LinkTable;
 use crate::procedure::Procedure;
 use crate::record_type::RecordTypeDescriptor;
 use crate::scope::{ScopeId, ScopeSet};
@@ -906,94 +906,129 @@ fn mutable_cell_contents() {
     });
 }
 
+/// A link table linked in a namespace of its own that binds `x` to `value`:
+/// the table's entry is the namespace's record for `x`, and the table holds
+/// the namespace, which nothing else holds. Made with no borrow of `shared`
+/// open, as `link_in` needs.
+fn table_linking(shared: &SharedHeap, value: TaggedValue) -> Rc<LinkTable> {
+    let table = Rc::new(LinkTable::new(Box::new([Rc::from("x")])));
+    let ns = Rc::new(Environment::with_heap(shared));
+    ns.define(shared, "x", value);
+    table.link_in(shared, &ns);
+    table
+}
+
 /// A VM closure, every field: its free variables are visited, and so is
 /// its code's descriptor (#942), reachable only through it, whose trace
-/// queues the code's unit for `RootProvider::trace_code_ids` (#836), which
-/// `Recording` records. Its copy of the unit is a number. It holds no
-/// environment: the namespace its code reads is its unit's link table's,
-/// which the VM traces by that id.
+/// reports the unit's link table (#943), which keeps the value it links.
+/// It holds no environment: the namespace its code reads is its unit's
+/// link table's.
 #[test]
 fn vm_closure_free_variables() {
     let shared = new_shared_heap();
+    let (s, free_var, linked) = {
+        let mut heap = shared.borrow_mut();
+        let mut s = Sentinels::new(&mut heap);
+        let free_var = s.pair(&mut heap, "HeapObjectData::VmClosure.free_vars");
+        let linked = s.vector(
+            &mut heap,
+            "HeapObjectData::VmClosure.code: its unit's table",
+        );
+        (s, free_var, linked)
+    };
+    let links = table_linking(&shared, linked);
     let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let free_var = s.pair(&mut heap, "HeapObjectData::VmClosure.free_vars");
-    let code = vm_code(&mut heap, 7, Vec::new());
+    let code = vm_code_linking(&mut heap, 7, Vec::new(), links);
     let closure = heap.alloc_object(HeapObjectData::VmClosure {
         code,
-        code_id: 7,
         free_vars: vec![free_var],
     });
-    let recording = Recording {
-        roots: vec![closure],
-        ..Recording::default()
-    };
-    MarkSweepCollector::new().collect(&mut heap, &[&recording]);
+    MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![closure])]);
     s.assert_survived(&heap);
     assert!(
         heap.vm_code_parts(code).is_some(),
         "HeapObjectData::VmClosure.code: the descriptor survives"
     );
-    assert_eq!(
-        *recording.code_ids.borrow(),
-        [7],
-        "HeapObjectData::VmClosure.code: its unit queued for trace_code_ids"
-    );
 }
 
-/// A VM code descriptor, every field (#942): its constants are visited, a
-/// nested descriptor among them, and its unit is queued for
-/// `RootProvider::trace_code_ids`. Its entry, a number and an address,
-/// holds no value. Made by `alloc_vm_code`, which alone can give it a code
-/// store entry; every traced field is an argument.
+/// A VM code descriptor, every field (#942, #943): its constants are
+/// visited, a nested descriptor among them, and so is its unit's link
+/// table, which keeps the value it links and the namespace it was linked
+/// in. Its entry, a number and an address, and its unit, a number, hold no
+/// value. Made by `alloc_vm_code`, which alone can give it a code store
+/// entry; every traced field is an argument.
 #[test]
-fn vm_code_constants_and_unit() {
+fn vm_code_constants_and_link_table() {
     let shared = new_shared_heap();
+    let (s, constant, linked) = {
+        let mut heap = shared.borrow_mut();
+        let mut s = Sentinels::new(&mut heap);
+        let constant = s.vector(&mut heap, "HeapObjectData::VmCode.constants");
+        let linked = s.pair(&mut heap, "HeapObjectData::VmCode.links");
+        (s, constant, linked)
+    };
+    let links = table_linking(&shared, linked);
     let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let constant = s.vector(&mut heap, "HeapObjectData::VmCode.constants");
     let nested = vm_code(&mut heap, 8, Vec::new());
     let code = heap.alloc_vm_code(
-        Rc::new(TestBody),
+        Box::new(TestBody),
         vec![constant, nested].into_boxed_slice(),
         7,
+        links,
     );
-    let recording = Recording {
-        roots: vec![code],
-        ..Recording::default()
-    };
-    MarkSweepCollector::new().collect(&mut heap, &[&recording]);
+    MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![code])]);
     s.assert_survived(&heap);
     assert!(
         heap.vm_code_parts(nested).is_some() && heap.vm_code_is_stored::<TestBody>(nested),
         "HeapObjectData::VmCode.constants: the nested descriptor survives, with its body"
     );
-    assert_eq!(
-        *recording.code_ids.borrow(),
-        [7, 8],
-        "HeapObjectData::VmCode.unit: queued for trace_code_ids, then the nested one's"
-    );
 }
 
-/// A descriptor's body is dropped only after the descriptor dies, and not
-/// in the sweep that frees it: the store's pass moves it to the pending
-/// list, and the drain's caller drops it (#942). Meanwhile its entry is
-/// free, and taken by the next descriptor.
+/// The members of a unit share one link table, which a collection traces
+/// once however many of them it marks (#943): two descriptors of one
+/// table, both rooted, keep what it links, and a third of another table
+/// keeps its own.
+#[test]
+fn a_units_members_share_their_link_table() {
+    let shared = new_shared_heap();
+    let (s, first, second) = {
+        let mut heap = shared.borrow_mut();
+        let mut s = Sentinels::new(&mut heap);
+        let first = s.pair(&mut heap, "the table two descriptors share");
+        let second = s.pair(&mut heap, "another unit's table");
+        (s, first, second)
+    };
+    let (shared_table, other) = (
+        table_linking(&shared, first),
+        table_linking(&shared, second),
+    );
+    let mut heap = shared.borrow_mut();
+    let a = vm_code_linking(&mut heap, 1, Vec::new(), Rc::clone(&shared_table));
+    let b = vm_code_linking(&mut heap, 2, Vec::new(), shared_table);
+    let c = vm_code_linking(&mut heap, 3, Vec::new(), other);
+    MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![a, b, c])]);
+    s.assert_survived(&heap);
+}
+
+/// A descriptor's body and link table are dropped only after the
+/// descriptor dies, and not in the sweep that frees it: the store's pass
+/// moves the body to the pending list with its unit, the arena's sweep the
+/// table, and the drain's caller drops both (#942, #943, the code-release
+/// hook). Meanwhile its entry is free, and taken by the next descriptor.
 #[test]
 fn a_code_body_drops_after_its_descriptor_and_outside_the_sweep() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
     let dropped = Rc::new(std::cell::Cell::new(false));
+    let links = LinkTable::empty();
+    let table = Rc::downgrade(&links);
     let code = heap.alloc_vm_code(
-        Rc::new(DropFlag(Rc::clone(&dropped))),
+        Box::new(DropFlag(Rc::clone(&dropped))),
         Vec::new().into_boxed_slice(),
         3,
+        links,
     );
-    let rooted = Recording {
-        roots: vec![code],
-        ..Recording::default()
-    };
-    MarkSweepCollector::new().collect(&mut heap, &[&rooted]);
+    MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![code])]);
     assert!(
         heap.vm_code_is_stored::<DropFlag>(code),
         "a live descriptor keeps its entry"
@@ -1008,8 +1043,8 @@ fn a_code_body_drops_after_its_descriptor_and_outside_the_sweep() {
 
     MarkSweepCollector::new().collect(&mut heap, &[]);
     assert!(
-        !dropped.get(),
-        "the sweep that freed the descriptor dropped its body"
+        !dropped.get() && table.upgrade().is_some(),
+        "the sweep that freed the descriptor dropped its body or its table"
     );
     assert_eq!(
         heap.vm_code_store_counts(),
@@ -1018,59 +1053,86 @@ fn a_code_body_drops_after_its_descriptor_and_outside_the_sweep() {
     );
     let dead = heap.take_dead_vm_code();
     drop(heap);
-    assert_eq!(dead.len(), 1);
+    assert_eq!(dead.bodies.len(), 1);
+    assert_eq!(
+        dead.bodies[0].0, 3,
+        "the hook reports the descriptor's unit"
+    );
+    assert_eq!(dead.links.len(), 1);
     drop(dead);
     assert!(dropped.get(), "the drain's caller drops the body");
+    assert!(table.upgrade().is_none(), "and the table");
 }
 
 /// A descriptor whose body the VM released before it died (#942, the
-/// eager release of #338) owns no entry: every reader refuses it, marking
-/// it queues no unit, its constants are still traced while it lives, and
-/// the sweep that frees it finds nothing of its in the store, so the body,
-/// which the release answered, is dropped by its caller alone.
+/// eager release of #338, #943) owns no entry and no table: every reader
+/// refuses it, and the sweep that frees it finds nothing of its in the
+/// store, so the body and the table, which the release answered, are
+/// dropped by its caller alone. Its constants stay until a sweep frees it;
+/// nothing references it here, which a check build would refuse
+/// (`a_check_build_refuses_a_released_descriptor_marking_reaches`).
 #[test]
 fn a_released_descriptor_owns_nothing_and_its_sweep_takes_nothing() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let constant = s.vector(&mut heap, "a released descriptor's constants");
     let dropped = Rc::new(std::cell::Cell::new(false));
-    let body: Rc<dyn std::any::Any> = Rc::new(DropFlag(Rc::clone(&dropped)));
-    let at = Rc::as_ptr(&body) as *const ();
-    let code = heap.alloc_vm_code(body, vec![constant].into_boxed_slice(), 3);
-    let other: Rc<dyn std::any::Any> = Rc::new(TestBody);
+    let body: Box<dyn std::any::Any> = Box::new(DropFlag(Rc::clone(&dropped)));
+    let links = LinkTable::empty();
+    let table = Rc::downgrade(&links);
+    let constant = heap.alloc_bytevector(vec![1]);
+    let code = heap.alloc_vm_code(body, vec![constant].into_boxed_slice(), 3, links);
+    // The body's address as the store took it, read back from the
+    // descriptor, as `store_loaded` reads it (#943).
+    let at = heap.vm_code_parts(code).expect("stored").body;
+    let other: Box<dyn std::any::Any> = Box::new(TestBody);
     assert!(
-        heap.release_vm_code(code, Rc::as_ptr(&other) as *const ())
+        heap.release_vm_code(code, super::code_store::body_address(&*other))
             .is_none(),
         "a release names the body it lets go"
     );
     let released = heap.release_vm_code(code, at).expect("released");
     assert!(heap.release_vm_code(code, at).is_none(), "released once");
     assert!(heap.is_vm_code(code), "a descriptor still");
+    assert!(heap.is_released_vm_code(code), "and released");
     assert!(heap.vm_code_parts(code).is_none());
     assert!(!heap.vm_code_is_stored::<DropFlag>(code));
     assert_eq!(heap.vm_code_store_counts(), (0, 0));
 
-    let recording = Recording {
-        roots: vec![code],
-        ..Recording::default()
-    };
-    MarkSweepCollector::new().collect(&mut heap, &[&recording]);
-    s.assert_survived(&heap);
-    assert!(
-        recording.code_ids.borrow().is_empty(),
-        "a released descriptor queues no unit"
-    );
-
     MarkSweepCollector::new().collect(&mut heap, &[]);
+    super::sentinels::assert_freed(&heap, constant, "a released descriptor's constant");
     assert!(
         heap.take_dead_vm_code().is_empty(),
         "its sweep took nothing"
     );
     drop(heap);
     assert!(!dropped.get(), "the release's caller holds the body");
+    assert!(table.upgrade().is_some(), "and the table");
     drop(released);
     assert!(dropped.get());
+    assert!(table.upgrade().is_none());
+}
+
+/// The control of the poison check (#943, `PRD/GC_PRD.md` §9.7): a
+/// descriptor the VM released, its unit having never escaped, is still
+/// reached by a root, which is what a holder the escape bit missed would
+/// leave. A check build refuses it as marking reaches it; with the check
+/// gone (the `VmCode` arm's test of `RELEASED_VM_CODE_UNIT` in
+/// `trace_object_children`) the collection passes, and this fails.
+#[test]
+#[cfg_attr(
+    not(any(debug_assertions, feature = "gc-check")),
+    ignore = "needs a check build"
+)]
+#[should_panic(expected = "which the VM released at its form's end")]
+fn a_check_build_refuses_a_released_descriptor_marking_reaches() {
+    let shared = new_shared_heap();
+    let mut heap = shared.borrow_mut();
+    let body: Box<dyn std::any::Any> = Box::new(TestBody);
+    let code = heap.alloc_vm_code(body, Box::new([]), 3, LinkTable::empty());
+    let at = heap.vm_code_parts(code).expect("stored").body;
+    let released = heap.release_vm_code(code, at).expect("released");
+    drop(released);
+    MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![code])]);
 }
 
 /// A descriptor's object slot comes from the descriptors' own free list,
@@ -1109,245 +1171,37 @@ impl Drop for DropFlag {
     }
 }
 
-/// A VM code descriptor of unit `unit` over `constants`.
+/// A VM code descriptor of unit `unit` over `constants`, of a unit with no
+/// global operand.
 fn vm_code(heap: &mut Heap, unit: u64, constants: Vec<TaggedValue>) -> TaggedValue {
-    heap.alloc_vm_code(Rc::new(TestBody), constants.into_boxed_slice(), unit)
+    vm_code_linking(heap, unit, constants, LinkTable::empty())
 }
 
-// ----------------------------------------------------------------------------
-// Code ids (#836)
-// ----------------------------------------------------------------------------
-
-/// A provider standing in for the VM: it roots `roots`; records each batch
-/// of code ids and of continuation ids the fixpoint broadcasts to it; for
-/// a code id it is given, keeps the value `keyed` pairs with it, as the VM
-/// traces the unit's link table; and records, for each id in `probe`,
-/// whether marking reached it as a code id and as a continuation id.
-#[derive(Default)]
-struct Recording {
-    roots: Vec<TaggedValue>,
-    keyed: Vec<(u64, TaggedValue)>,
-    probe: Vec<u64>,
-    code_ids: RefCell<Vec<u64>>,
-    weak_ids: RefCell<Vec<u64>>,
-    /// `(id, code_id_is_live, weak_continuation_id_is_live)`.
-    live: RefCell<Vec<(u64, bool, bool)>>,
+/// A VM code descriptor of unit `unit` over `constants`, whose unit's link
+/// table is `links`.
+fn vm_code_linking(
+    heap: &mut Heap,
+    unit: u64,
+    constants: Vec<TaggedValue>,
+    links: Rc<LinkTable>,
+) -> TaggedValue {
+    heap.alloc_vm_code(
+        Box::new(TestBody),
+        constants.into_boxed_slice(),
+        unit,
+        links,
+    )
 }
 
-impl RootProvider for Recording {
+/// A provider that roots its values, standing in for the VM.
+struct Rooting(Vec<TaggedValue>);
+
+impl RootProvider for Rooting {
     fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
-        for &value in &self.roots {
+        for &value in &self.0 {
             visitor.pinned(value);
         }
     }
-
-    fn trace_weak_ids(&self, ids: &[u64], _visitor: &mut dyn SlotVisitor) {
-        self.weak_ids.borrow_mut().extend_from_slice(ids);
-    }
-
-    fn trace_code_ids(&self, ids: &[u64], visitor: &mut dyn SlotVisitor) {
-        self.code_ids.borrow_mut().extend_from_slice(ids);
-        for &(id, value) in &self.keyed {
-            if ids.contains(&id) {
-                visitor.pinned(value);
-            }
-        }
-    }
-
-    fn sweep_weak(&self, visitor: &GcVisitor<'_>) {
-        let mut live = self.live.borrow_mut();
-        for &id in &self.probe {
-            live.push((
-                id,
-                visitor.code_id_is_live(id),
-                visitor.weak_continuation_id_is_live(id),
-            ));
-        }
-    }
-}
-
-/// A VM closure of a descriptor of unit `code_id` over `free_vars` (#942),
-/// or a retired closure, whose code is `#f`, for `RETIRED_VM_CLOSURE_CODE`.
-fn vm_closure(heap: &mut Heap, code_id: u64, free_vars: Vec<TaggedValue>) -> TaggedValue {
-    let code = if code_id == Heap::RETIRED_VM_CLOSURE_CODE {
-        TaggedValue::FALSE
-    } else {
-        vm_code(heap, code_id, Vec::new())
-    };
-    heap.alloc_vm_closure(code, free_vars)
-}
-
-/// A closure reachable only from a root broadcasts its code id to
-/// `trace_code_ids`, which keeps what the provider keys by it: here a
-/// sentinel nothing else reaches, as a unit's table is in the VM. Its id is
-/// live by `code_id_is_live` and not by the continuation ids' test.
-#[test]
-fn a_marked_closure_broadcasts_its_code_id() {
-    let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let keyed = s.pair(&mut heap, "trace_code_ids(7): what the provider keys by it");
-    let closure = vm_closure(&mut heap, 7, Vec::new());
-    let recording = Recording {
-        roots: vec![closure],
-        keyed: vec![(7, keyed)],
-        probe: vec![7],
-        ..Recording::default()
-    };
-    MarkSweepCollector::new().collect(&mut heap, &[&recording]);
-    s.assert_survived(&heap);
-    assert_eq!(*recording.code_ids.borrow(), [7]);
-    assert_eq!(*recording.live.borrow(), [(7, true, false)]);
-}
-
-/// A retired closure names no code and broadcasts nothing. It is reached
-/// through closure 7's free variable, so it is traced after closure 7 has
-/// queued its id and moved `note_code_id`'s last id off
-/// `RETIRED_VM_CLOSURE_CODE`, where it starts: a retired closure traced
-/// first would be passed over by that fast path alone, and could not show
-/// the retired id's own test.
-#[test]
-fn a_retired_closure_broadcasts_no_code_id() {
-    let mut heap = Heap::new();
-    let retired = vm_closure(&mut heap, Heap::RETIRED_VM_CLOSURE_CODE, Vec::new());
-    let closure = vm_closure(&mut heap, 7, vec![retired]);
-    let recording = Recording {
-        roots: vec![closure],
-        probe: vec![Heap::RETIRED_VM_CLOSURE_CODE],
-        ..Recording::default()
-    };
-    MarkSweepCollector::new().collect(&mut heap, &[&recording]);
-    assert_eq!(
-        *recording.code_ids.borrow(),
-        [7],
-        "the retired id is not queued"
-    );
-    assert_eq!(
-        *recording.live.borrow(),
-        [(Heap::RETIRED_VM_CLOSURE_CODE, false, false)]
-    );
-}
-
-/// Code ids and continuation ids are apart (S6): both count from 0, so on a
-/// fresh heap the first continuation ref and a closure of the first unit a
-/// VM loads have the same id, and each must still reach its own provider
-/// method and its own liveness test, whichever is marked first.
-#[test]
-fn a_code_id_equal_to_a_continuation_id_reaches_both_rounds() {
-    let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let keyed = s.pair(&mut heap, "trace_code_ids(0): what the provider keys by it");
-    let (continuation, id) = heap.alloc_vm_continuation_ref(0);
-    assert_eq!(id, 0, "the first continuation id a heap mints");
-    let closure = vm_closure(&mut heap, 0, Vec::new());
-    let recording = Recording {
-        roots: vec![continuation, closure],
-        keyed: vec![(0, keyed)],
-        probe: vec![0],
-        ..Recording::default()
-    };
-    MarkSweepCollector::new().collect(&mut heap, &[&recording]);
-    s.assert_survived(&heap);
-    assert_eq!(*recording.code_ids.borrow(), [0], "the code id");
-    assert_eq!(*recording.weak_ids.borrow(), [0], "the continuation id");
-    assert_eq!(*recording.live.borrow(), [(0, true, true)]);
-}
-
-/// A closure reachable only through an ephemeron's datum (S5) is marked in
-/// the fixpoint's ephemeron pass, after the round's code ids were taken, so
-/// its id is broadcast in the next round: the code-id round is in the
-/// loop, not once after the roots.
-#[test]
-fn a_closure_under_an_ephemeron_broadcasts_in_a_later_round() {
-    let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let keyed = s.pair(&mut heap, "trace_code_ids(9): what the provider keys by it");
-    let key = heap.alloc_pair(TaggedValue::fixnum(0), TaggedValue::NULL);
-    let datum = vm_closure(&mut heap, 9, Vec::new());
-    let ephemeron = heap.alloc_object(HeapObjectData::Ephemeron(Interior::new(Some((key, datum)))));
-    let recording = Recording {
-        roots: vec![ephemeron, key],
-        keyed: vec![(9, keyed)],
-        ..Recording::default()
-    };
-    MarkSweepCollector::new().collect(&mut heap, &[&recording]);
-    s.assert_survived(&heap);
-    assert_eq!(*recording.code_ids.borrow(), [9]);
-}
-
-/// A code-id round that marks a continuation ref is followed by a weak-id
-/// round that broadcasts it: the code-id round asks for another because it
-/// queued a weak id, so the loop does not stop with the ref marked and its
-/// payload untraced.
-#[test]
-fn a_code_id_round_feeds_the_weak_id_round() {
-    let mut heap = Heap::new();
-    let (continuation, id) = heap.alloc_vm_continuation_ref(0);
-    let closure = vm_closure(&mut heap, 7, Vec::new());
-    let recording = Recording {
-        roots: vec![closure],
-        keyed: vec![(7, continuation)],
-        ..Recording::default()
-    };
-    MarkSweepCollector::new().collect(&mut heap, &[&recording]);
-    assert_eq!(*recording.code_ids.borrow(), [7]);
-    assert_eq!(
-        *recording.weak_ids.borrow(),
-        [id],
-        "broadcast in a later round"
-    );
-}
-
-/// A code-id round that marks a closure of another unit is followed by a
-/// round that broadcasts that closure's id, as a unit's table reaches a
-/// closure of another unit: the round asks for another because it queued
-/// an id.
-#[test]
-fn a_code_id_round_feeds_the_next_code_id_round() {
-    let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let keyed = s.pair(&mut heap, "trace_code_ids(8): what the provider keys by it");
-    let first = vm_closure(&mut heap, 7, Vec::new());
-    let second = vm_closure(&mut heap, 8, Vec::new());
-    let recording = Recording {
-        roots: vec![first],
-        keyed: vec![(7, second), (8, keyed)],
-        ..Recording::default()
-    };
-    MarkSweepCollector::new().collect(&mut heap, &[&recording]);
-    s.assert_survived(&heap);
-    assert_eq!(
-        *recording.code_ids.borrow(),
-        [7, 8],
-        "8 broadcast in a later round"
-    );
-}
-
-/// An ephemeron a code-id round reaches, under a key rooted elsewhere, is
-/// retained by the same round's ephemeron pass, which comes after the
-/// code-id block: the round queued no id, so no later round would see it.
-#[test]
-fn an_ephemeron_a_code_id_round_reaches_is_retained_in_that_round() {
-    let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let key = heap.alloc_pair(TaggedValue::fixnum(0), TaggedValue::NULL);
-    let datum = s.vector(
-        &mut heap,
-        "HeapObjectData::Ephemeron datum, the ephemeron reached by trace_code_ids(7)",
-    );
-    let ephemeron = heap.alloc_object(HeapObjectData::Ephemeron(Interior::new(Some((key, datum)))));
-    let closure = vm_closure(&mut heap, 7, Vec::new());
-    let recording = Recording {
-        roots: vec![closure, key],
-        keyed: vec![(7, ephemeron)],
-        ..Recording::default()
-    };
-    MarkSweepCollector::new().collect(&mut heap, &[&recording]);
-    s.assert_survived(&heap);
-    assert_eq!(
-        heap.ephemeron_state(ephemeron),
-        Some(Some((key, datum))),
-        "retained, not broken"
-    );
 }
 
 /// An ephemeron keeps its datum while its key is reachable some other way:

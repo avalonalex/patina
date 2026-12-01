@@ -530,14 +530,25 @@ fn format_object(obj: &HeapObjectData, heap: &Heap, buf: &mut String, printer: &
         HeapObjectData::EnvironmentSpecifier { .. } => buf.push_str("#<environment>"),
         HeapObjectData::PromptTag(tag) => write!(buf, "{}", tag).unwrap(),
         HeapObjectData::LabelPlaceholder(n) => write!(buf, "#<label-placeholder:{}>", n).unwrap(),
-        HeapObjectData::VmClosure { code_id, .. } => {
+        HeapObjectData::VmClosure { code, .. } => {
             // The VM's `CodeObjectId`, its descriptor's unit (#942): its slot
             // in the low half and its generation in the high, printed as the
-            // VM's traces print it.
-            let (slot, generation) = (*code_id as u32, (*code_id >> 32) as u32);
-            match generation {
-                0 => write!(buf, "#<procedure:{slot}>").unwrap(),
-                _ => write!(buf, "#<procedure:{slot}.{generation}>").unwrap(),
+            // VM's traces print it. Read from the descriptor, which the
+            // closure keeps alive (#943).
+            let unit = match code.is_object().then(|| heap.get_object(*code)) {
+                Some(HeapObjectData::VmCode { unit, .. })
+                    if *unit != Heap::RELEASED_VM_CODE_UNIT =>
+                {
+                    Some(*unit)
+                }
+                _ => None,
+            };
+            match unit.map(|unit| (unit as u32, (unit >> 32) as u32)) {
+                Some((slot, 0)) => write!(buf, "#<procedure:{slot}>").unwrap(),
+                Some((slot, generation)) => {
+                    write!(buf, "#<procedure:{slot}.{generation}>").unwrap()
+                }
+                None => buf.push_str("#<procedure>"),
             }
         }
         HeapObjectData::VmCode { unit, .. } => write!(buf, "#<code:{}>", *unit as u32).unwrap(),

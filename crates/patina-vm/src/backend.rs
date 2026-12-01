@@ -461,7 +461,7 @@ impl VmBackend {
                       none of these (#857)"
         )]
         let result = execute(&mut state, unit);
-        state.release_unit_if_unused(top_id);
+        state.release_unit_if_unescaped(top_id);
         Ok(result?)
     }
 
@@ -514,7 +514,7 @@ impl VmBackend {
                       the host's handles root them besides"
         )]
         let result = execute(&mut state, unit);
-        state.release_unit_if_unused(top_id);
+        state.release_unit_if_unescaped(top_id);
         Ok(result?)
     }
 
@@ -1008,7 +1008,7 @@ impl VmBackend {
                                   closure or the running code reports"
                     )]
                     let result = execute(state, unit);
-                    state.release_unit_if_unused(top_id);
+                    state.release_unit_if_unescaped(top_id);
 
                     result.map_err(|e| {
                         patina_runtime::LibraryError::processing(

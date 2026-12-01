@@ -26,8 +26,6 @@ No value conversion is needed.
 ```rust
 pub struct FrameStack<B = Vec<Cell<TaggedValue>>> {
     words:    B,                       // headers and registers, bottom first
-    codes:    Vec<FrameCode>,          // the frames' code: an Rc<CodeObject> a run
-    runs:     usize,                   // how many of `codes` are the frames' runs
     base:     usize,                   // the top frame's first register, in words
     pc:       usize,                   // the top frame's next instruction
     top_code: Cell<TaggedValue>,       // a copy of the top frame's code word
@@ -53,7 +51,8 @@ fp+40  r0 … rₙ₋₁
 
 - **Every word is a value.** `ret`, `link` and `meta` are fixnums, and
   `code` is a reference to the code's descriptor (#942), which holds the
-  code's constants and reports its unit's id when marked. A copy of the
+  code's constants and its unit's link table, and traces both when marked
+  (#943). A copy of the
   buffer is traced word by word; the live stack's walk reports each frame's
   code word and closure and the registers its map keeps
   (`gc_roots::trace_frames`), and then takes the stack's copy of the top
@@ -62,45 +61,19 @@ fp+40  r0 … rₙ₋₁
 - **`link` is a distance.** A pop subtracts it, and a run of frames copied
   somewhere else is still walked. The bottom frame's distance is its own
   header's size, so a pop is one subtraction for every frame.
-- **The side vector keeps code loaded, until 4e.3.** The `code` word is
-  traced, but the VM's eager release of a finished form's code (#338) asks
-  whether a frame holds the code by its `Rc` count until 4e.3 (#943) makes
-  a unit's liveness follow its descriptors' marks. So `codes` holds the
-  `Rc` of the frames' code, copied with the frames, in a newtype,
-  `FrameCode`, whose trace reports the code's id, as the descriptor's does,
-  which the collector resolves to the unit's link table
-  (`VmState::trace_code_ids`, #836); the constants are the descriptor's. It
-  holds the object once for each *run*, a stretch of consecutive frames
-  that run the same code, whose code words are one descriptor, and the
-  first frame of a run says so in the last flag of its `link` word (bit
-  62). A frame pushed in the top
-  frame's code joins its run and touches the vector neither then nor when
-  it is popped; a pop takes the frame's flag from `runs`. So a recursion is
-  one run however deep, and a capture of it copies one reference. One
-  reference a frame, measured first, cost a count up at every capture and a
-  count down at every drop, 14% of `samedepth1000`'s instructions. A
-  closure names its code by descriptor (#942), and a call reads the body
-  out of it (`CodeRef`), with no heap read where the callee is the running
-  code; the frame's run takes a reference of its own to the body only
-  where it starts. 4e.3 deletes the vector and the flag.
-- **A run that ends is spent, not dropped.** When the first frame of a run
-  returns, the run's entry stays in `codes`, past the `runs` entries of the
-  frames there are. The next run started there takes it back if it is of
-  the same code, as the callee of a loop is at every call, and then no
-  reference is counted up or down; a run of other code takes the place and
-  a reference, and the spent entry's goes. A tail call between two
-  procedures, which is what a `let` in a loop compiles to, changes the top
-  run's code with the spent entry's above it. A spent entry still holds
-  its code, so the code store drops them before it asks whether a frame
-  holds a code object (`FrameStack::drop_spent`, from
-  `release_unit_if_unused` and `release_dead_code`): at a form's end and
-  after every collection, so a unit is let go exactly when it was, and
-  none is kept by a holder that reports nothing to the collection. No copy
-  has a spent entry. Measured 2026-11-24 against a vector pushed and popped
-  with every run, each counting its frames: that bookkeeping cost a call
-  and its return about 20 instructions within one procedure and 30
-  between two, and left a row of the benchmark set in fifteen over 1% in
-  instructions against `main`.
+- **The code word keeps the code loaded** (#943, `PRD/GC_PRD.md` §9.7). A
+  unit lives while one of its descriptors is marked, and a frame marks its
+  code's, live or in a captured copy: nothing counts a frame. The
+  collection's walk of the frames reads each frame's register maps from its
+  descriptor's body, in the heap being marked (`SlotVisitor::heap`), once
+  for each run of frames in one code. A closure names its code by
+  descriptor too (#942), and a call reads the body out of it (`CodeRef`),
+  with no heap read where the callee is the running code. Until 4e.3 a side
+  vector of the frames' code beside the buffer kept each frame's unit
+  loaded by its `Rc` count, once for each run of frames in the same code,
+  with a flag in the run's first `link` word and spent runs kept for the
+  next call (measured 2026-11-24: 20 to 30 instructions a call and its
+  return); a push and a pop now touch the buffer alone.
 - **The live stack is a reservation** (4d.7c, #908). The machine's own
   stack, `LiveStack`, keeps its words in a range of address space the size
   of its cap, rounded up to a page (`Reserved`, over `patina-core`'s
@@ -157,18 +130,18 @@ pub struct CallFrame<'a> {
     pub num_regs:      u16,             // register window size
     pub closure:       TaggedValue,     // the VmClosure, or CallFrame::NO_CLOSURE
     pub return_reg:    Reg,             // where to write result in caller
-    pub code:          &'a Rc<CodeObject>,
+    pub desc:          TaggedValue,     // the code word: the code's descriptor
 }
 ```
 
 **What a frame costs.** 40 bytes of header and 8 a register on the stack,
-which is what the stack's cap counts (§3.2), and 16 bytes of the side
-vector for each run of frames that share code.
+which is what the stack's cap counts (§3.2), and nothing beside it since
+4e.3 (#943).
 
 ### 2.2 `VmState`
 
 The complete runtime state, with no public fields. The lower-level Rust entry
-points are `VmState::new`, `load_unit`, `release_unit_if_unused` and `execute`;
+points are `VmState::new`, `load_unit`, `release_unit_if_unescaped` and `execute`;
 embedding applications normally use `VmBackend` through `Interpreter`.
 `global_env()` and `primitive_registry()` supply compiler inputs, and
 `set_tracer()` attaches the existing event/slice-based observer. The environment
@@ -218,8 +191,10 @@ whose drop panics in a check build if a collection ran inside it, and 4e's
 re-entry audit (4e.8, #948) must root the saved descriptor before nested
 loops may collect.
 
-The remaining state belongs to `VmState`: code-unit ownership/recycling,
-weak continuation stores, global bindings and their invalidation bits, library
+The remaining state belongs to `VmState`: the code store's slots and units,
+which follow the collector's marks, with the escaped bit and the
+code-release hook (#943, `GC_DESIGN.md` §5.2, "Code liveness"), weak
+continuation stores, global bindings and their invalidation bits, library
 services, GC policy, and transfer bookkeeping. Storage and invalidation fields
 are private; only the driver/control pair can see their shared transfer flags,
 stub ids, and scratch argument pool. The machine's `globals` are the
@@ -363,7 +338,8 @@ pub struct VmDelimitedContinuation {
 
 **A capture copies words** (#908). A full capture copies the register stack
 out of its reservation: its words, as one run of stores, into a vector of
-their size, and the side vector's runs of code. An arrival copies them back
+their size; the capture's walk of the copy sets the escaped bit of each
+copied frame's unit (#943). An arrival copies them back
 into the reservation, at its base. The pages the stack had written above
 the arrival go back at the second collection after it, as they do after a
 return (#909). While an arrival replaced vectors, and then one buffer, an escape
@@ -693,8 +669,8 @@ The dispatcher resolves a compiled closure's code id before reaching this
 helper. It checks arity, pushes the frame, its header and its window in one
 write at the stack's top (`FrameStack::push`), copies arguments and builds
 any rest list. The push first writes the caller's pc into the caller's
-header (§2.1). The code is borrowed from the store: the stack counts a
-reference only for a run of code whose place holds other code. It is not a general procedure entry
+header (§2.1). The frame's code word is the callee's descriptor, which keeps
+the code loaded (#943). It is not a general procedure entry
 point. The old closure-only `call_closure` wrapper and unused `CallWithPrompt`
 instruction were removed with #190; prompt bodies and exception-handler
 thunks both use `call_any`.
@@ -706,9 +682,8 @@ For `TailCall` to a closure, the current frame is reused:
 - Give the frame the callee's code (`tail_replace`), or, for the frame's own
   code, its closure (`restart_closure`): pc 0, the window grown if the code
   needs more registers, and, in a check build, every register past the
-  arguments' filled (§3.4). The header's `link`, `code` and `closure` words
-  are written under one range check, and the frame starts a run of its own
-  from there (§2.1)
+  arguments' filled (§3.4). The header's `code` and `closure` words, and
+  `link` where the window grows, are written under one range check
 - Write args to param slots
 - Poll at the callee's entry
 
@@ -717,9 +692,8 @@ For `TailCall` to a closure, the current frame is reused:
 On `Return { val }`:
 1. Read result value
 2. Pop the current frame, header and window together: the stack is cut at
-   the frame's header, and the caller's pc and its code's address are taken
-   up from its header; the side vector is not read, and the frame's run, if
-   it started one, is spent (§2.1)
+   the frame's header, and the caller's pc and its code word are taken up
+   from its header (§2.1)
 3. If at exit depth, return result
 4. Write result to caller's `return_reg`, through `return_into` (§3.4), where
    stage 7 lowers the stack watermark when the caller is below it. A frame
@@ -1270,8 +1244,9 @@ Notes on the cells that are not a plain yes:
   `map` and `for-each`) or, on the VM, run the callee as a frame of the
   machine (`force`, a control primitive with a stub since #476; a parameter's
   converter, the call of a resumable primitive in `resume_stub`'s frame since
-  #478; `eval`'s and `load`'s code, a closure over the compiled datum that
-  the same frame calls since #477). #420
+  #478; `eval`'s and `load`'s code, the compiled datum's unit, which the
+  same frame calls since #477, entering its descriptor with no closure
+  since #943, so that running a datum does not escape its unit). #420
   had already made `tail_call_value` run a primitive before popping the
   frame, as any tail callee runs, and routed a `call-with-values` consumer
   and `apply` as a value through it

@@ -1650,7 +1650,7 @@ fn runtime_stub(
         id: CodeObjectId::label(),
         name: Some(Rc::from(name)),
         links: LinkTable::empty(),
-        live_closures: std::cell::Cell::new(0),
+        escaped: Default::default(),
         instructions,
         constants: Vec::new(),
         num_regs,
@@ -1895,8 +1895,10 @@ pub(super) mod resume_step {
     /// What the call returned (or, for a collection, whether it ran), and
     /// then the value the frame returns.
     pub(in crate::runtime) const RESULT: u16 = 3;
-    /// `#t` while CALLEE is the closure a `Step::Eval` compiled, which
-    /// `ResumePrimitive` retires when it returns so that its code can go.
+    /// `#t` while CALLEE is the descriptor of the unit a `Step::Eval`
+    /// compiled, which the frame enters with no closure (decision D4 on
+    /// #782) and `ResumePrimitive` releases when the call has returned,
+    /// unless it escaped (#943).
     pub(in crate::runtime) const EVAL: u16 = 4;
     /// The call's arguments, one to a register — or, past
     /// [`INLINE_ARGS`] of them, all of them as a list, for `Apply`.
@@ -2013,8 +2015,8 @@ fn stub_for(state: &mut VmState, work: &StubWork) -> Result<CodeRef, VmError> {
 ///
 /// Requires the stub frame on top at `base`. Writes its call registers, and
 /// allocates a list past the inline count; calls no Scheme. A `Step::Eval`'s
-/// window (`StubWork::Call`'s `eval`) closes once the closure is in the
-/// `CALLEE` register, which roots it from there on.
+/// window (`StubWork::Call`'s `eval`) closes once its unit's descriptor is
+/// in the `CALLEE` register, which roots it from there on.
 fn set_suspension(state: &mut VmState, base: usize, suspension: Suspension) {
     let Suspension { work, kept } = suspension;
     state.execution.set_top(base, resume_step::STATE, kept);
@@ -2140,8 +2142,9 @@ fn eval_to_vm_error(e: patina_primitives::EvalError) -> VmError {
 
 /// A resumable primitive's step as this machine takes it: a value, or work
 /// for `resume_stub`'s frame to do before the primitive resumes — a call
-/// (`Step::Eval`'s datum compiled into a closure, its unit linked in the
-/// environment, [`eval_closure`], called like any other), or a collection.
+/// (`Step::Eval`'s datum compiled into a unit linked in the environment,
+/// [`eval_closure`], whose top code the frame enters with no closure), or a
+/// collection.
 enum VmStep {
     Done(TaggedValue),
     Suspend(Suspension),
@@ -2161,10 +2164,10 @@ enum StubWork {
     Call {
         callee: TaggedValue,
         args: TaggedCallArgs,
-        /// For a `Step::Eval`'s closure ([`resume_step::EVAL`]), the window
-        /// its unit was loaded under ([`EvalCallee`]), which covers the
-        /// closure, rooted nowhere, until `set_suspension` writes it into
-        /// the `CALLEE` register (#836); `None` for any other callee.
+        /// For a `Step::Eval`'s unit ([`resume_step::EVAL`]), the window it
+        /// was loaded under ([`EvalCallee`]), which covers its descriptor,
+        /// rooted nowhere, until `set_suspension` writes it into the
+        /// `CALLEE` register (#836); `None` for any other callee.
         eval: Option<AssertNoGc>,
     },
     /// Collect at the call ([`collect_stub`], #639).
@@ -2217,13 +2220,13 @@ fn vm_step(
                           caller holds the primitive's arguments. Guarded on the data: the \
                           expansion runs in a context (`NoGcScope::cross`), beneath which nothing \
                           collects, and each library body under its `ParsedLibrary`'s, and the \
-                          compile, `load_unit` and the closure's allocation after it run no \
+                          compile and `load_unit` after it run no \
                           Scheme, and the unit's window (`EvalCallee`, then `StubWork::Call`'s \
                           `eval`) asserts it to the `CALLEE` write. Besides, only a dispatching \
                           loop gets here, so any loop the load starts is nested (point C, which \
                           PRD/GC_PRD.md §11.3 keeps under `NoGcScope`)"
             )]
-            let EvalCallee { closure, window } = across_reentry(
+            let EvalCallee { callee, window } = across_reentry(
                 state,
                 depth_before,
                 |s| eval_closure(s, expr, &env),
@@ -2232,7 +2235,7 @@ fn vm_step(
             .map_err(Reentry::into_vm_error)?;
             VmStep::Suspend(Suspension {
                 work: StubWork::Call {
-                    callee: closure,
+                    callee,
                     args: TaggedCallArgs::new(),
                     eval: Some(window),
                 },
@@ -2351,11 +2354,19 @@ pub(super) fn resume_primitive(state: &mut VmState, base: usize) -> Result<(), V
             message: "resume-primitive: malformed stub frame".into(),
         })? as usize;
     if state.reg_at(base, resume_step::EVAL) == TaggedValue::TRUE {
-        // An `eval`'s code is let go once nothing needs it, as it was when a
-        // nested run executed it. Again on a re-entry, which finds the
-        // closure retired already.
-        let closure = state.reg_at(base, resume_step::CALLEE);
-        state.retire_eval_closure(closure);
+        // An `eval`'s unit is let go as soon as its call has returned,
+        // unless it escaped (#943, decision D4 on #782), as a form's is when
+        // its run ends. Its descriptor leaves the register first, so that a
+        // released one is held by nothing; a re-entry finds the escaped
+        // unit's, and the release passes over it.
+        let desc = state.reg_at(base, resume_step::CALLEE);
+        state
+            .execution
+            .set_top(base, resume_step::CALLEE, TaggedValue::FALSE);
+        let unit = state.heap().borrow().vm_code_parts(desc).map(|p| p.unit);
+        if let Some(unit) = unit {
+            state.release_unit_if_unescaped(CodeObjectId(unit));
+        }
     }
     let kept = state.reg_at(base, resume_step::STATE);
     let result = state.reg_at(base, resume_step::RESULT);
@@ -3780,10 +3791,35 @@ pub(super) fn call_value_with_probe(
     }
     let code = match closure_code {
         Some(code) => code,
-        // Not callable: resolve_closure produces the standard type error.
-        None => resolve_closure(state, func_val)?,
+        None => {
+            // A `Step::Eval`'s unit, which `resume_stub`'s frame enters by
+            // its descriptor with no closure (decision D4 on #782, #943): no
+            // program value is a descriptor, so only that frame's `CALLEE`
+            // register gets here with one.
+            if let Some(code) = eval_unit_code(state, func_val) {
+                let depth = state.execution.depth();
+                call_closure_resolved(state, CallFrame::NO_CLOSURE, code, arg_vals, dst)?;
+                state.note_unit_entered(func_val, depth);
+                return Ok(());
+            }
+            // Not callable: resolve_closure produces the standard type error.
+            resolve_closure(state, func_val)?
+        }
     };
     call_closure_resolved(state, func_val, code, arg_vals, dst)
+}
+
+/// The code of a `Step::Eval`'s unit, if `func_val` is its descriptor
+/// (`resume_step::CALLEE`). Out of line and cold: every other callee that
+/// reaches it is about to be refused as no procedure.
+#[cold]
+#[inline(never)]
+fn eval_unit_code(state: &VmState, func_val: TaggedValue) -> Option<CodeRef> {
+    let heap = state.heap().borrow();
+    if !heap.is_vm_code(func_val) {
+        return None;
+    }
+    CodeRef::of(&heap, func_val)
 }
 
 /// Dispatch a call to an arbitrary callee value in tail position — the body
@@ -3974,7 +4010,7 @@ pub(super) fn tail_call_closure_resolved(
         .expect("tail call with empty frame stack");
     if top_code.raw() == new_code.desc.raw() {
         let base = state.execution.top_base();
-        return self_tail_call(state, base, new_code.arity, func_val, arg_vals);
+        return self_tail_call(state, base, &new_code, func_val, arg_vals);
     }
     tail_call_other_closure(state, func_val, new_code, arg_vals)
 }
@@ -4014,19 +4050,19 @@ pub(super) fn tail_call_other_closure(
 ///
 /// # State contract
 ///
-/// Requires base and arity from the current frame and a callee with that
+/// Requires base and code from the current frame and a callee with that
 /// same code id. Updates its argument window, pc and closure; preserves
 /// frame count, code and all three dynamic-context stacks.
 pub(super) fn self_tail_call(
     state: &mut VmState,
     base: usize,
-    arity: Arity,
+    code: &CodeObject,
     func_val: TaggedValue,
     arg_vals: &[TaggedValue],
 ) -> Result<(), VmError> {
-    check_arity(arity, arg_vals.len())?;
-    store_args_in_window(state, base, arity, arg_vals);
-    state.execution.restart_closure(func_val);
+    check_arity(code.arity, arg_vals.len())?;
+    store_args_in_window(state, base, code.arity, arg_vals);
+    state.execution.restart_closure(func_val, code);
     // The frame's entry again: the poll every loop passes (§12, #700).
     super::vm_state::poll(state)?;
     Ok(())
@@ -4063,16 +4099,18 @@ pub(super) fn exec_call_primitive(
         // compiled (#836), so the unshadowed path passes a `u32` and reads no
         // table.
         let frame = state.execution.top_frame().expect("no active frame");
+        // The top frame's code, which its frame roots.
+        let code = state.code_ref(frame.desc)?;
         debug_assert_eq!(
             frame
                 .pc
                 .checked_sub(1)
-                .and_then(|pc| frame.code.instructions.get(pc))
+                .and_then(|pc| code.instructions.get(pc))
                 .and_then(Instruction::link),
             Some(link),
             "the top frame is not running the primitive site"
         );
-        let links = &frame.code.links;
+        let links = &code.links;
         let func_val = {
             let heap = state.heap().borrow();
             links.get(&heap, link)
@@ -4091,7 +4129,7 @@ pub(super) fn exec_call_primitive(
         // returns directly to this frame's caller; the `Return` is never
         // executed.
         let is_tail_site = matches!(
-            frame.code.instructions.get(frame.pc),
+            code.instructions.get(frame.pc),
             Some(Instruction::Return { val }) if *val == dst
         );
         // Either call is a generic call, so its return is a poll site (§12,
