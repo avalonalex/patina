@@ -186,6 +186,14 @@ impl<'a> CpsEvaluator<'a> {
                 dynamic_winds,
                 exception_handlers,
                 ..
+            }
+            | StepResult::LoadAtCall {
+                cont,
+                cont_env,
+                prompt_stack,
+                dynamic_winds,
+                exception_handlers,
+                ..
             } => self.maybe_route_error_through_cps(
                 EvalError::Interrupt,
                 cont,
@@ -572,6 +580,29 @@ impl<'a> CpsEvaluator<'a> {
                         exception_handlers,
                     })
                 }
+
+                // A built-in primitive asked for a library to be loaded at
+                // its call (#947). It loads here, with this step as the
+                // machine and nothing of the primitive on the Rust stack,
+                // and resumes the primitive with what the load answered.
+                // The poll above ran first, with this step rooted: a safe
+                // point before each load of a call, which the VM has not
+                // (`docs/GC_DESIGN.md`, "Loads at a call").
+                StepResult::LoadAtCall {
+                    name,
+                    cont,
+                    cont_env,
+                    prompt_stack,
+                    dynamic_winds,
+                    exception_handlers,
+                } => self.load_at_call(
+                    name,
+                    cont,
+                    cont_env,
+                    prompt_stack,
+                    dynamic_winds,
+                    exception_handlers,
+                ),
             };
 
             match step_result {
@@ -1076,7 +1107,7 @@ mod tests {
         let step = cps
             .resumable_step(
                 index,
-                Ok(patina_primitives::TaggedStep::Eval {
+                Ok(patina_primitives::TaggedBuiltinStep::Eval {
                     expr: datum,
                     env: evaluator.global_env.clone(),
                     state: TaggedValue::UNSPECIFIED,
@@ -1125,7 +1156,7 @@ mod tests {
             let step = cps
                 .resumable_step(
                     index,
-                    Ok(patina_primitives::TaggedStep::Eval {
+                    Ok(patina_primitives::TaggedBuiltinStep::Eval {
                         expr: datum,
                         env: evaluator.global_env.clone(),
                         state: TaggedValue::UNSPECIFIED,

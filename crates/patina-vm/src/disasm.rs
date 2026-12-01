@@ -331,6 +331,7 @@ pub fn format_instruction(
         Instruction::ResumeForce => "ResumeForce".to_string(),
         Instruction::ResumePrimitive => "ResumePrimitive".to_string(),
         Instruction::CollectAtCall { kind } => format!("CollectAtCall {kind:?}"),
+        Instruction::LoadLibraryAtCall => "LoadLibraryAtCall".to_string(),
         Instruction::Nop => "Nop".to_string(),
     }
 }

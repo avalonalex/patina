@@ -23,7 +23,9 @@
 //! - These helpers do not collect. Allocations request collection; the driver
 //!   services it only at a safe point, or, for a primitive that asks for a
 //!   collection at its call (`Step::Collect`), at the `CollectAtCall` of the
-//!   stub frame they push, an instruction of its own (#639). Rust argument
+//!   stub frame they push, an instruction of its own (#639); a built-in's
+//!   load at its call (`BuiltinStep::LoadLibrary`) runs at the stub frame's
+//!   `LoadLibraryAtCall`, which collects nothing yet (#947). Rust argument
 //!   vectors and capture copies are not roots. Only the loop a driver entry
 //!   runs holds the carrier's `GcDriver`; a nested loop has none and runs
 //!   under a `NoGcScope`, so it cannot collect while those temporaries live
@@ -133,7 +135,7 @@ use patina_core::heap::{PromiseState, SharedHeap};
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{AssertNoGc, CollectKind, GC_CHECK, LinkIdx, LinkTable};
-use patina_primitives::{TaggedCallArgs, TaggedStep};
+use patina_primitives::{TaggedBuiltinStep, TaggedCallArgs, TaggedStep};
 use patina_runtime::HasDiagnostic;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1906,8 +1908,27 @@ pub(super) mod resume_step {
     /// `#t` while CALLEE is the descriptor of the unit a `Step::Eval`
     /// compiled, which the frame enters with no closure (decision D4 on
     /// #782) and `ResumePrimitive` releases when the call has returned,
-    /// unless it escaped (#943).
+    /// unless it escaped (#943); in the variant that loads
+    /// ([`super::load_stub`]), where CALLEE is the library's name, the load's
+    /// own mark ([`in_flight`]) while the load runs and [`LOAD_RETURNED`]
+    /// once it has returned.
     pub(in crate::runtime) const EVAL: u16 = 4;
+    /// [`EVAL`] while the load of the variant that loads runs, the load's
+    /// own: a negative fixnum made of the id of the re-entry boundary the
+    /// load runs in, which names one load for the life of the machine. A
+    /// continuation captured in the library's body holds it, and finds it
+    /// when it is re-entered after the load (#779); the load, when it
+    /// returns, finds it only in its own frame.
+    pub(in crate::runtime) fn in_flight(boundary: u64) -> super::TaggedValue {
+        super::TaggedValue::fixnum(-1 - boundary as i64)
+    }
+    /// Whether [`EVAL`] holds a load's in-flight mark.
+    pub(in crate::runtime) fn is_in_flight(marker: super::TaggedValue) -> bool {
+        marker.as_fixnum().is_some_and(|mark| mark < 0)
+    }
+    /// [`EVAL`] once that load has returned, its outcome on
+    /// `VmState::pending_load` for the `ResumePrimitive` after it.
+    pub(in crate::runtime) const LOAD_RETURNED: i64 = 2;
     /// The call's arguments, one to a register — or, past
     /// [`INLINE_ARGS`] of them, all of them as a list, for `Apply`.
     pub(in crate::runtime) const ARGS: u16 = 5;
@@ -1917,9 +1938,11 @@ pub(super) mod resume_step {
     /// The variant that collects ([`super::collect_stub`]), after the call
     /// variants.
     pub(in crate::runtime) const COLLECT: usize = INLINE_ARGS + 2;
-    /// One stub per argument count up to [`INLINE_ARGS`], one for more, and
-    /// one that collects.
-    pub(crate) const VARIANTS: usize = COLLECT + 1;
+    /// The variant that loads a library ([`super::load_stub`], #947).
+    pub(in crate::runtime) const LOAD: usize = COLLECT + 1;
+    /// One stub per argument count up to [`INLINE_ARGS`], one for more, one
+    /// that collects, and one that loads.
+    pub(crate) const VARIANTS: usize = LOAD + 1;
     /// Window size of the stub frame, the same for every variant, so that a
     /// frame can change variant between calls.
     pub(in crate::runtime) const NUM_REGS: u16 = ARGS + INLINE_ARGS as u16;
@@ -2003,8 +2026,45 @@ fn collect_stub(state: &mut VmState, kind: CollectKind) -> Result<CodeRef, VmErr
     )
 }
 
+/// The code object a built-in primitive's load runs in
+/// ([`patina_primitives::BuiltinStep::LoadLibrary`], #947):
+/// `LoadLibraryAtCall` / `ResumePrimitive` / `Return`. The frame suspends
+/// the caller at the call's return pc and holds the primitive's state, and
+/// the library's name in its `CALLEE` register, while the load runs; the
+/// value goes to the caller when the primitive is resumed and done. Unlike
+/// [`collect_stub`]'s, its instruction clears nothing of the caller: a
+/// continuation captured in the body and re-entered after the load reads the
+/// call's destination as it was (`resume_primitive`, #779).
+///
+/// # State contract
+///
+/// Returns loaded/cached stub code via runtime_stub. Changes only the code
+/// store/cache; no frame is pushed and no Scheme code runs.
+fn load_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
+    runtime_stub(
+        state,
+        |s| s.resume_codes[resume_step::LOAD],
+        |s, id| s.resume_codes[resume_step::LOAD] = Some(id),
+        "load-at-call",
+        || {
+            vec![
+                Instruction::LoadLibraryAtCall,
+                Instruction::ResumePrimitive,
+                // At `LOAD_STUB_RETURN_PC`.
+                Instruction::Return {
+                    val: resume_step::RESULT,
+                },
+            ]
+        },
+        resume_step::NUM_REGS,
+    )
+}
+
+/// The pc of [`load_stub`]'s `Return`, past its `ResumePrimitive`.
+const LOAD_STUB_RETURN_PC: usize = 2;
+
 /// The stub variant for `work`: [`resume_stub`]'s for a call of its argument
-/// count, or [`collect_stub`].
+/// count, [`collect_stub`] or [`load_stub`].
 ///
 /// # State contract
 ///
@@ -2013,6 +2073,7 @@ fn stub_for(state: &mut VmState, work: &StubWork) -> Result<CodeRef, VmError> {
     match work {
         StubWork::Call { args, .. } => resume_stub(state, args.len()),
         StubWork::Collect(kind) => collect_stub(state, *kind),
+        StubWork::Load { .. } => load_stub(state),
     }
 }
 
@@ -2055,6 +2116,13 @@ fn set_suspension(state: &mut VmState, base: usize, suspension: Suspension) {
             // callee, argument and result registers (#714), so a frame
             // going round again keeps nothing of the last call alive through
             // the collection; until then it cleared them here.
+            state
+                .execution
+                .set_top(base, resume_step::EVAL, TaggedValue::FALSE);
+        }
+        StubWork::Load { name } => {
+            // The name `LoadLibraryAtCall` reads, and no load in flight yet.
+            state.execution.set_top(base, resume_step::CALLEE, name);
             state
                 .execution
                 .set_top(base, resume_step::EVAL, TaggedValue::FALSE);
@@ -2112,7 +2180,7 @@ fn resumable_index(state: &VmState, prim: &Procedure) -> Option<usize> {
     };
     let registry = state.primitive_registry();
     let index = registry.resolve_index_cached(qualified_name, registry_index)?;
-    registry.resumable(index).map(|_| index)
+    registry.is_resumable(index).then_some(index)
 }
 
 /// `%parameter-set!`'s registry index when `(func_val arg)` is setting a
@@ -2180,6 +2248,10 @@ enum StubWork {
     },
     /// Collect at the call ([`collect_stub`], #639).
     Collect(CollectKind),
+    /// Load the library named `name`, a list of strings
+    /// ([`patina_primitives::library_name_value`]), at the call
+    /// ([`load_stub`], #947).
+    Load { name: TaggedValue },
 }
 
 /// The primitive's `step`, or its error, as a [`VmStep`].
@@ -2191,11 +2263,15 @@ enum StubWork {
 /// out of one is returned as the sentinel. Leaves no frame pushed.
 fn vm_step(
     state: &mut VmState,
-    step: Result<TaggedStep, patina_primitives::EvalError>,
+    step: Result<TaggedBuiltinStep, patina_primitives::EvalError>,
 ) -> Result<VmStep, VmError> {
     Ok(match step.map_err(eval_to_vm_error)? {
-        TaggedStep::Done(value) => VmStep::Done(value),
-        TaggedStep::Call {
+        TaggedBuiltinStep::Done(value) => VmStep::Done(value),
+        TaggedBuiltinStep::LoadLibrary { name, state: kept } => VmStep::Suspend(Suspension {
+            work: StubWork::Load { name },
+            kept,
+        }),
+        TaggedBuiltinStep::Call {
             callee,
             args,
             state: kept,
@@ -2207,11 +2283,11 @@ fn vm_step(
             },
             kept,
         }),
-        TaggedStep::Collect { kind, state: kept } => VmStep::Suspend(Suspension {
+        TaggedBuiltinStep::Collect { kind, state: kept } => VmStep::Suspend(Suspension {
             work: StubWork::Collect(kind),
             kept,
         }),
-        TaggedStep::Eval {
+        TaggedBuiltinStep::Eval {
             expr,
             env,
             state: kept,
@@ -2358,6 +2434,10 @@ fn push_resume_frame(
 /// Requires the stub frame on top at `base`. Runs the primitive's Rust
 /// continuation; writes the RESULT register, or the call registers and pc.
 pub(super) fn resume_primitive(state: &mut VmState, base: usize) -> Result<(), VmError> {
+    let marker = state.reg_at(base, resume_step::EVAL);
+    if resume_step::is_in_flight(marker) {
+        return reenter_after_the_load(state, base);
+    }
     let index = state
         .reg_at(base, resume_step::INDEX)
         .as_fixnum()
@@ -2380,7 +2460,19 @@ pub(super) fn resume_primitive(state: &mut VmState, base: usize) -> Result<(), V
         }
     }
     let kept = state.reg_at(base, resume_step::STATE);
-    let result = state.reg_at(base, resume_step::RESULT);
+    // After a load, `RESULT` was never written: the outcome is the
+    // primitive's to take, once.
+    let loaded = if marker == TaggedValue::fixnum(resume_step::LOAD_RETURNED) {
+        Some(state.pending_load.take().ok_or_else(|| VmError::Runtime {
+            message: "resume-primitive: a load left no outcome".into(),
+        })?)
+    } else {
+        None
+    };
+    let result = match loaded {
+        Some(_) => TaggedValue::UNSPECIFIED,
+        None => state.reg_at(base, resume_step::RESULT),
+    };
     let registry = Rc::clone(state.primitive_registry());
     let ctx = VmApplyContext {
         state: state as *mut VmState,
@@ -2388,13 +2480,36 @@ pub(super) fn resume_primitive(state: &mut VmState, base: usize) -> Result<(), V
     // The stub awaits the primitive's answer, which may come after nested
     // loops ran above it (#904).
     state.execution.mark_awaiting();
-    match vm_step(state, registry.resume(index, kept, result, &ctx))? {
+    let step = match loaded {
+        Some(outcome) => registry.resume_loaded(index, kept, outcome, &ctx),
+        None => registry.resume(index, kept, result, &ctx),
+    };
+    take_step(state, base, step)?;
+    Ok(())
+}
+
+/// What a resumed primitive answered, taken in the stub frame at `base`: its
+/// value written to `RESULT`, for the frame's `Return` (answers `true`), or
+/// the frame restarted in the variant for the work it is suspended for next
+/// (answers `false`).
+///
+/// # State contract
+///
+/// Requires the stub frame on top at `base`, awaiting. Writes `RESULT`, or
+/// restarts the frame and writes its operands; calls no Scheme.
+fn take_step(
+    state: &mut VmState,
+    base: usize,
+    step: Result<TaggedBuiltinStep, patina_primitives::EvalError>,
+) -> Result<bool, VmError> {
+    match vm_step(state, step)? {
         // The primitive's second half can call back, and a `Step::Eval`'s
         // expansion load libraries, on nested loops above this frame.
         VmStep::Done(value) => {
             state
                 .execution
-                .return_into(ReturnFrame::TopAt(base), resume_step::RESULT, value)
+                .return_into(ReturnFrame::TopAt(base), resume_step::RESULT, value);
+            Ok(true)
         }
         VmStep::Suspend(suspension) => {
             // Round again from the top, in the variant for this call's
@@ -2408,8 +2523,295 @@ pub(super) fn resume_primitive(state: &mut VmState, base: usize) -> Result<(), V
             let code = stub_for(state, &suspension.work)?;
             state.execution.restart_stub(code, resume_step::STATE);
             set_suspension(state, base, suspension);
+            Ok(false)
         }
     }
+}
+
+/// `LoadLibraryAtCall` in [`load_stub`]'s frame at `base`: load the library
+/// the frame's `CALLEE` register names, and leave its outcome for the
+/// `ResumePrimitive` after it ([`Instruction::LoadLibraryAtCall`], #947).
+///
+/// The primitive's state is in the frame, and the primitive's frame is the
+/// machine's while the library's body runs; this holds the name, as
+/// strings, and a copy of the frame's index and state words, which it reads
+/// only where the frame is not on top when the load returns (a failed body,
+/// a displaced load). The load is the machine's own (`vm_load_library`),
+/// still deferred as it was beneath the primitive's context until #947: the
+/// guard this takes keeps the depth above 0 for the whole load, so neither
+/// a library's body loop, which takes no driver (`execute_nested`), nor
+/// anything between its forms collects. 4e.8b (#948) lends the load the
+/// dispatching loop's driver in its place.
+///
+/// The frame's `EVAL` register holds the load's own in-flight mark until it
+/// returns, so that a continuation captured in the body, which holds the
+/// frame as it is then, is told apart when it is re-entered after the load
+/// ([`reenter_after_the_load`]), and so that the load delivers its outcome
+/// only into its own frame ([`is_this_load`]). The caller's destination
+/// register is left as it is: a re-entry reads it.
+///
+/// # State contract
+///
+/// Requires the stub frame on top at `base`. Runs library bodies on nested
+/// loops above the frame, across a re-entry boundary; an escape out of one
+/// is returned as the sentinel, with the value parked. On a return, the stub
+/// frame is on top again and `VmState::pending_load` holds the outcome. A
+/// failed body's frames are dropped where the primitive goes on without the
+/// library, which is resumed here, and raised over otherwise; where another
+/// call's frames have taken the stub's place, the sentinel is returned, or
+/// the primitive's error ([`finish_displaced_load`]).
+pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmError> {
+    let name_word = state.reg_at(base, resume_step::CALLEE);
+    let name =
+        patina_primitives::library_name_of(&state.heap().borrow(), name_word).ok_or_else(|| {
+            VmError::Runtime {
+                message: "load-at-call: malformed library name".into(),
+            }
+        })?;
+    // This load's own in-flight mark: the id of the boundary `across_reentry`
+    // opens for it, which no other boundary takes.
+    let in_flight = resume_step::in_flight(state.next_reentry);
+    state.execution.set_top(base, resume_step::EVAL, in_flight);
+    // The stub awaits the load's outcome, which comes after nested loops ran
+    // above it (#904).
+    state.execution.mark_awaiting();
+    let depth_before = state.execution.depth();
+    let handlers_before = state.execution.handlers().len();
+    let prompts_before = state.execution.prompts().len();
+    // What finishing the call needs if a continuation re-entered during the
+    // load takes the frame's place ([`finish_displaced_load`]).
+    let call = DisplacedCall {
+        index: state.reg_at(base, resume_step::INDEX),
+        kept: state.reg_at(base, resume_step::STATE),
+        dst: state
+            .execution
+            .top_frame()
+            .map_or(CallFrame::NO_RETURN, |frame| frame.return_reg),
+        caller_base: state
+            .execution
+            .frames()
+            .nth(1)
+            .map(|frame| frame.register_base),
+    };
+    let deferred = patina_core::GcDeferGuard::holding(state.heap());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "[machine][no-driver][guarded] the state is in the machine: the primitive's \
+                  state is in the stub frame, and the frame is read again from the machine; this \
+                  frame holds `name`, as strings, and `call`, a copy of the stub's index and \
+                  state words for a load whose frame a continuation displaces or whose body \
+                  fails, under `deferred`, its own `GcDeferGuard::holding`, which keeps the \
+                  depth above 0 for the whole load and, on those two paths, until \
+                  `resume_loaded` has taken the state word into a context, and panics in a \
+                  check build if a collection ran inside it. \
+                  Still deferred, as when the primitive loaded beneath its context: each body \
+                  form runs on a nested entry (`execute_nested`, no driver). A stub frame's own \
+                  load is the one \
+                  nested loop Q3 lets collect, and 4e.8b (#948) lends it the driver; until then \
+                  it collects nothing (#947)"
+    )]
+    let loaded = across_reentry(
+        state,
+        depth_before,
+        |s| {
+            vm_load_library(s, &name).map_err(|e| {
+                VmError::Runtime {
+                    message: e.to_string(),
+                }
+                .with_diagnostic(e.diagnostic())
+            })
+        },
+        |_| TaggedValue::UNSPECIFIED,
+    );
+    // The outcome as the primitive took it when it loaded from Rust
+    // (`VmApplyContext::load_scheme_library`): a failure as the internal
+    // error carrying the loader's message and diagnostic.
+    let outcome = match loaded {
+        Ok(library) => Ok(Rc::new(library)),
+        Err(Reentry::Escaped) => return Err(VmError::ContinuationEscape),
+        Err(failed) => Err(failed.into_eval_error()),
+    };
+    if !is_this_load(state, base, in_flight) {
+        // `deferred` goes with the copy: the stub frame that held the state
+        // is gone, and the copy is the only place the word is.
+        return finish_displaced_load(state, call, outcome, deferred);
+    }
+    if state.execution.depth() != depth_before {
+        // A body that failed on its own terms leaves its frames above this
+        // one, as a failed nested loop does. The primitive is resumed with
+        // the failure here, from the copy: an error it answers is raised
+        // over those frames, where its location is the body's, as when it
+        // loaded from Rust and answered the error from its call. For a
+        // library it can do without (`scheme-report-environment`'s optional
+        // ones) it goes on: the frames are dropped, with what they
+        // installed, as the failure has abandoned them, and it goes on in
+        // its frame.
+        let Err(error) = outcome else {
+            return Err(VmError::Runtime {
+                message: "load-at-call: a load returned beneath its frames".into(),
+            });
+        };
+        let index = call.index.as_fixnum().ok_or_else(|| VmError::Runtime {
+            message: "load-at-call: malformed stub frame".into(),
+        })? as usize;
+        let registry = Rc::clone(state.primitive_registry());
+        let ctx = VmApplyContext {
+            state: state as *mut VmState,
+        };
+        let step = registry.resume_loaded(index, call.kept, Err(error), &ctx);
+        // The copy is in a context now, and the frame still holds the word.
+        drop(deferred);
+        let step = step.map_err(eval_to_vm_error)?;
+        state
+            .execution
+            .abandon_above(depth_before, handlers_before, prompts_before);
+        if take_step(state, base, Ok(step))? {
+            // Its value is in `RESULT`: on to the stub's `Return`, past the
+            // `ResumePrimitive` that would resume it again.
+            state.execution.set_pc(LOAD_STUB_RETURN_PC);
+        }
+        return Ok(());
+    }
+    // The frame holds the state; a library is its registry entry's, and an
+    // error holds no value.
+    drop(deferred);
+    state.pending_load = Some(outcome);
+    state.execution.return_into(
+        ReturnFrame::TopAt(base),
+        resume_step::EVAL,
+        TaggedValue::fixnum(resume_step::LOAD_RETURNED),
+    );
+    Ok(())
+}
+
+/// A load stub's call as [`load_at_call`] copies it before the load: the
+/// primitive's registry index and state, the caller's destination register,
+/// and the caller's window.
+struct DisplacedCall {
+    index: TaggedValue,
+    kept: TaggedValue,
+    dst: u16,
+    caller_base: Option<usize>,
+}
+
+/// The end of a load whose stub frame a continuation displaced: one captured
+/// in another load's body, of a call that has returned, was re-entered
+/// during this load, and the frames it restored took this frame's place, so
+/// the frame at the stub's base, if any, is the other call's, and nothing is
+/// delivered into it.
+///
+/// What the primitive does here is what it did when it loaded from Rust: it
+/// went on with the library, and wrote its value into its caller's
+/// destination register at the caller's window, which the restored frames
+/// hold. So the primitive is resumed here with the outcome, from the copy,
+/// and a value it answers is written into that register of the frame below
+/// the top, where that frame is at the caller's window; an error it answers
+/// is raised. Control then goes on in the restored frames, as after an
+/// escape, and the other call's frame, finding its own load in flight,
+/// returns as `reenter_after_the_load` says. A further load or call the
+/// primitive asks for has no frame to run in, and is abandoned with the
+/// call.
+///
+/// When the load returns is not kept. The body's nested loops run above
+/// this frame, so their exit depth, a stack offset that a `Return` compares
+/// for equality, is this frame's top, where it was the caller's when the
+/// primitive loaded from Rust. The restored frames ran on such a loop then
+/// too, and it ended at the first return to the caller's top: one the
+/// re-entered caller made from a call of its own, which handed that call's
+/// value to the loader as the body form's and let the library finish in the
+/// middle of the caller's code. With the stub frame between, no restored
+/// frame need end at that offset, and the program runs on above the load:
+/// a program that asks for the library again is then answered a circular
+/// dependency, as chibi answers, where it used to finish the program.
+///
+/// # State contract
+///
+/// Runs the primitive's Rust continuation, which calls no Scheme; writes at
+/// most one register of the frame below the top. Answers the escape
+/// sentinel, with nothing of value parked, or the primitive's error.
+fn finish_displaced_load(
+    state: &mut VmState,
+    call: DisplacedCall,
+    outcome: patina_primitives::LoadOutcome,
+    deferred: patina_core::GcDeferGuard,
+) -> Result<(), VmError> {
+    let index = call.index.as_fixnum().ok_or_else(|| VmError::Runtime {
+        message: "load-at-call: malformed stub frame".into(),
+    })? as usize;
+    let registry = Rc::clone(state.primitive_registry());
+    let ctx = VmApplyContext {
+        state: state as *mut VmState,
+    };
+    let step = registry.resume_loaded(index, call.kept, outcome, &ctx);
+    // `call.kept` was the state's only place until `resume_loaded` took it
+    // into a context: the guard ends here, not when the load returned.
+    drop(deferred);
+    if let VmStep::Done(value) = vm_step(state, step)? {
+        let below = state.execution.frames().nth(1);
+        let deliver = below.is_some_and(|frame| {
+            Some(frame.register_base) == call.caller_base && call.dst < frame.num_regs
+        });
+        if deliver {
+            state
+                .execution
+                .return_into(ReturnFrame::Caller, call.dst, value);
+        }
+    }
+    Err(park_escape(state, TaggedValue::UNSPECIFIED))
+}
+
+/// Whether the frame at `base` is the load stub whose load marked it
+/// `in_flight`: on top, or beneath the frames a failed body left. It is not
+/// where a continuation captured in another load's body was re-entered
+/// during this one and restored the other call's frames in its place.
+///
+/// # State contract
+///
+/// Reads the frames; changes nothing.
+fn is_this_load(state: &VmState, base: usize, in_flight: TaggedValue) -> bool {
+    let Some(load) = state.resume_codes[resume_step::LOAD] else {
+        return false;
+    };
+    let frame_is_the_stub = state
+        .execution
+        .frames()
+        .take_while(|frame| frame.register_base >= base)
+        .any(|frame| frame.register_base == base && frame.desc == load);
+    frame_is_the_stub
+        && state
+            .execution
+            .registers()
+            .get(base + resume_step::EVAL as usize)
+            == Some(in_flight)
+}
+
+/// `ResumePrimitive` in [`load_stub`]'s frame at `base` with the load still
+/// in flight: a continuation captured in the library's body has been
+/// re-entered after the load, and the body form it was captured in has
+/// returned into this frame, through the return register its nested entry
+/// gave it, register 0.
+///
+/// Today's answer is kept, #779's part 2, which its own PR changes. When the
+/// primitive loaded from Rust, the form returned into the frame that called
+/// the primitive, writing its register 0, and that frame carried on past the
+/// call with its destination register as the capture left it. So this frame
+/// returns the form's value into the frame below's register 0, not into the
+/// call's destination, and the primitive is not resumed. With no frame
+/// below, it returns out of the loop, as the form did.
+///
+/// # State contract
+///
+/// Requires the stub frame on top at `base`. Re-points the frame's return
+/// register and writes its `RESULT`; calls no Scheme.
+fn reenter_after_the_load(state: &mut VmState, base: usize) -> Result<(), VmError> {
+    // Read raw: the re-entered form's value, written over the frame's
+    // registry index.
+    let returned = state.execution.registers().at(base);
+    state.execution.set_return_reg(0);
+    state.execution.mark_awaiting();
+    state
+        .execution
+        .return_into(ReturnFrame::TopAt(base), resume_step::RESULT, returned);
     Ok(())
 }
 
@@ -4345,6 +4747,7 @@ mod stub_map_tests {
             raise_step_stub(&mut state),
             invoke_step_stub(&mut state),
             abort_handler_stub(&mut state),
+            load_stub(&mut state),
         ];
         stubs.extend((0..=resume_step::INLINE_ARGS + 1).map(|argc| resume_stub(&mut state, argc)));
         for code in stubs {

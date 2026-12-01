@@ -218,8 +218,10 @@ staging.
 ## 6. Primitives: Shared `patina-primitives` Crate
 
 **Decision:** ~338 primitives in `patina-primitives`, shared by tree-walker
-and VM, each taking the context. The 13 resumable and 9 higher-order ones take
-the `ApplyContext` trait beside it, which each backend provides.
+and VM, each taking the context. The 16 resumable ones (13 registered with
+`PrimitiveFn::new_resumable`, and the 3 environment procedures, built-ins
+registered with `PrimitiveRegistry::register_builtin`) and the 6 higher-order
+ones take the `ApplyContext` trait beside it, which each backend provides.
 
 **The signature is the context's** (#706; `PRD/GC_PRD.md` §11.3's `Prim`).
 Every primitive takes the context. One that calls nothing back takes it alone;
@@ -270,8 +272,16 @@ pub type CxHandler =
   `ApplyContext` beside it (`ApplyContext::apply_in`), whose answer is a value
   of the context. What it holds across the call stays live: the call runs on a
   nested loop, which cannot collect. They are `member` and `assoc` with a
-  comparator, `force`, `call-with-values`, `call-with-port` and the
-  environment procedures. `force` stores through `PromiseBox`.
+  comparator, `force`, `call-with-values` and `call-with-port`, and
+  `interaction-environment`, which only asks the `ApplyContext` for the
+  program's environment. `force` stores through `PromiseBox`.
+- **The environment procedures load at their call** (#947): `environment`,
+  `null-environment` and `scheme-report-environment` are built-ins, resumable
+  primitives whose step is the workspace-internal `BuiltinStep`, and ask for
+  each library with `BuiltinStep::LoadLibrary`, which the machine runs from
+  the stub frame (the VM's `load_stub`, the tree-walker's
+  `StepResult::LoadAtCall`) and resumes them with the library or the error
+  its load failed with. None of them loads from Rust.
 - **`parameterize`'s primitives call nothing from Rust** (#784):
   `%parameter-install!` takes the context alone and stores through
   `ParamValue`, and `%parameterize-swap!` stores through it too, for a list of

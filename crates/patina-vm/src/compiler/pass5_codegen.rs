@@ -586,7 +586,8 @@ fn written_register(instruction: &Instruction) -> Option<u16> {
         | ResumeRaise
         | ResumeForce
         | ResumePrimitive
-        | CollectAtCall { .. } => {
+        | CollectAtCall { .. }
+        | LoadLibraryAtCall => {
             unreachable!("never compiled: the runtime builds its stubs with every register live")
         }
     }
@@ -685,7 +686,8 @@ fn suspends_after(instruction: &Instruction) -> bool {
         | ResumeRaise
         | ResumeForce
         | ResumePrimitive
-        | CollectAtCall { .. } => {
+        | CollectAtCall { .. }
+        | LoadLibraryAtCall => {
             unreachable!("never compiled: the runtime builds its stubs with every register live")
         }
     }

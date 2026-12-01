@@ -80,6 +80,20 @@ pub struct VmState {
     /// No safe point runs inside that window today, so the trace is
     /// future-proofing, as `scratch_args`' is.
     pub(super) pending_escape: Option<TaggedValue>,
+    /// What a load-step stub's load answered (#947): the library, or the
+    /// error its load failed with, set by `LoadLibraryAtCall` only in the
+    /// frame that holds the load's own in-flight mark, and taken by the
+    /// `ResumePrimitive` after it, which resumes the primitive with it
+    /// (`control::load_at_call`); `execute` drops one a form left. It needs
+    /// no trace however long it is held, which no safe point decides: the
+    /// library registry's entry keeps the library whole, and an error holds
+    /// no value.
+    #[trace(
+        skip,
+        reason = "a library, which the library registry's entry for it keeps whole, or an error, \
+                  which holds no value: nothing of its own to trace however long it is held"
+    )]
+    pub(super) pending_load: Option<patina_primitives::LoadOutcome>,
     /// Set while an `abort-current-continuation` is travelling to the landing
     /// it built, and only then: by `abort_to_prompt`, and again by each later
     /// step of a travel that has after thunks to run (`ResumeWindJump`), since
@@ -562,6 +576,7 @@ impl VmState {
                 Rc::clone(&mutator),
             ),
             pending_escape: None,
+            pending_load: None,
             pending_transfer: false,
             reentry: Vec::new(),
             next_reentry: 1,
@@ -1721,12 +1736,14 @@ pub(super) fn vm_load_library(
 /// Evaluate a parsed library (.sld file) using the VM.
 ///
 /// Mirrors `VmBackend::evaluate_parsed_library()`, for the loads running
-/// code asks for (`environment`, `eval`, `load`). Each is reached beneath a
-/// primitive's context or an expansion's `NoGcScope::cross`, where nothing
-/// collects, and runs its body on nested entries with no driver, so this
-/// keeps `parsed`'s guard for the whole load rather than hand its body to
-/// the registry entry (#677). Stage 4e hands it over for the one load that
-/// may collect, the one a stub frame's load instruction starts (#948).
+/// code asks for (`environment` and the R5RS environments, `eval`, `load`).
+/// Each is reached beneath a primitive's context or an expansion's
+/// `NoGcScope::cross`, or from a stub frame's `LoadLibraryAtCall` under a
+/// `NoGcScope` of its own (#947), where nothing collects, and runs its body
+/// on nested entries with no driver, so this keeps `parsed`'s guard for the
+/// whole load rather than hand its body to the registry entry (#677). Stage
+/// 4e.8b hands it over for the one load that may collect, the one a stub
+/// frame's load instruction starts (#948).
 ///
 /// Instead of creating a temporary VmState, we execute body expressions
 /// directly in the main state, each linked in the library's environment and
@@ -2213,6 +2230,9 @@ fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
     state.pending_escape = None;
     state.pending_transfer = false;
     state.reentry_kept = None;
+    // A load's outcome is taken by the instruction after the one that left
+    // it; one an error stopped between them goes with the form.
+    state.pending_load = None;
     if result.is_err() {
         // An error that reaches the top level abandons whatever the machine
         // was doing: the frames it was running, the handlers and wind
@@ -3215,6 +3235,14 @@ fn dispatch_one_instruction(
             state
                 .execution
                 .set_top(base, resume_step::RESULT, TaggedValue::boolean(collected));
+        }
+
+        Instruction::LoadLibraryAtCall => {
+            // A built-in primitive asked for a library to be loaded at its
+            // call; see [`Instruction::LoadLibraryAtCall`]. No delivery
+            // first: a continuation captured in the library's body reads
+            // the caller's destination as it was (#779).
+            super::control::load_at_call(state, base)?;
         }
 
         Instruction::ResumeForce => {

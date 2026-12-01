@@ -11,6 +11,11 @@ pub mod primitives;
 pub mod registry;
 
 pub use apply_context::ApplyContext;
+#[doc(hidden)]
+pub use registry::{
+    BuiltinStart, BuiltinStep, LoadOutcome, LoadedResume, TaggedBuiltinStep, library_name_of,
+    library_name_value,
+};
 pub use registry::{
     CallArgs, CxHandler, HigherOrderHandler, HostPrimitives, PrimClass, PrimitiveFn,
     PrimitiveHandler, PrimitiveRegistry, ResumableResume, ResumableStart, Step, StepFn,

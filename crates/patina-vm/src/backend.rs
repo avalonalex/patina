@@ -637,8 +637,10 @@ impl VmBackend {
         // Load Patina debug utilities
         #[expect(
             clippy::disallowed_methods,
-            reason = "[holds-nothing] bootstrap: holds nothing. `(patina debug)` is built in Rust \
-                      and runs no Scheme"
+            reason = "[may-collect][holds-nothing] bootstrap, from outside any loop: holds nothing. \
+                      `(patina debug)` is built in Rust and runs no Scheme, but the loader's \
+                      point B (`collect_if_pending` after registering) runs for every library, \
+                      so a collection its environment's allocation posted may run here"
         )]
         let _ = self.load_library(&["patina".into(), "debug".into()]);
 

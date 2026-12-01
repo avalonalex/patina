@@ -117,6 +117,11 @@ fn every_step_result_field_is_traced() {
     let collect_env = s.object(h, "StepResult::CollectAtCall.env");
     let collect_cont_env = s.pair(h, "StepResult::CollectAtCall.cont_env");
     let collect_stacks = stacks(h, &mut s, "StepResult::CollectAtCall");
+
+    let load_name = s.string(h, "StepResult::LoadAtCall.name");
+    let load_cont = s.vector(h, "StepResult::LoadAtCall.cont");
+    let load_cont_env = s.pair(h, "StepResult::LoadAtCall.cont_env");
+    let load_stacks = stacks(h, &mut s, "StepResult::LoadAtCall");
     drop(heap);
 
     let entry_expr = literal(entry);
@@ -168,6 +173,18 @@ fn every_step_result_field_is_traced() {
             prompt_stack: collect_stacks.prompt_stack,
             dynamic_winds: collect_stacks.dynamic_winds,
             exception_handlers: collect_stacks.exception_handlers,
+        },
+        StepResult::LoadAtCall {
+            name: load_name,
+            cont: ContValue::ResumePrimitive {
+                index: 0,
+                state: load_cont,
+                original_cont: Box::new(ContValue::Halt),
+            },
+            cont_env: cont_env_holding(load_cont_env),
+            prompt_stack: load_stacks.prompt_stack,
+            dynamic_winds: load_stacks.dynamic_winds,
+            exception_handlers: load_stacks.exception_handlers,
         },
     ];
     let roots: Vec<StepRoots<'_>> = steps

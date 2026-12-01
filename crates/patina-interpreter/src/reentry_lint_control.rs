@@ -378,14 +378,14 @@ fn the_payload_scan_finds_new_shared_state() {
 ///   load instruction lends a nested loop a driver.
 /// - `test`: a test's call, on state the test owns.
 const REENTRY_TAGS: &[(&str, usize)] = &[
-    ("may-collect", 47),
+    ("may-collect", 49),
     ("wrapper", 14),
     ("holds-nothing", 36),
     ("rooted", 28),
-    ("machine", 6),
-    ("guarded", 15),
+    ("machine", 7),
+    ("guarded", 17),
     ("cx", 20),
-    ("no-driver", 10),
+    ("no-driver", 11),
     ("test", 18),
 ];
 
@@ -393,6 +393,16 @@ const REENTRY_TAGS: &[(&str, usize)] = &[
 /// `#![cfg_attr(test, allow(…))]`: the only naming outside an `expect` the scan
 /// accepts.
 const TEST_ONLY_ALLOWS: &[&str] = &["patina-core/src/lib.rs"];
+
+/// The groups that hold `clippy::disallowed_methods` (clippy's `style`, and
+/// `all` above it) and rustc's group of every warning: an `allow` or
+/// `expect` of one silences the lint without naming it, so the scan refuses
+/// each, in an attribute and in a `[lints]` table.
+const GROUPS_WITH_THE_LINT: &[&str] = &["clippy::all", "clippy::style", "warnings"];
+
+/// The crates exempt from the lint (`clippy.toml`'s header), the only ones
+/// whose `Cargo.toml` may allow it.
+const EXEMPT_CRATES: &[&str] = &["patina-repl", "patina-tests"];
 
 /// Every re-entry reason outside this file opens with its tags, each from
 /// [`REENTRY_TAGS`], and each tag is carried by the number of sites pinned
@@ -422,7 +432,14 @@ fn every_reentry_reason_opens_with_its_tags() {
                 }
             }
             // Every naming of the lint is one of those attributes: an
-            // `allow`, a crate-level or `cfg_attr` one would escape the scan.
+            // `allow`, a crate-level or `cfg_attr` one would escape the scan,
+            // and so would an `allow` of a group that holds the lint.
+            for attribute in group_silencings(&text) {
+                wrong.push(format!(
+                    "{}: silences a group that holds `clippy::disallowed_methods`: {attribute}",
+                    file.display()
+                ));
+            }
             let expected = reentry_reasons(&text).len()
                 + TEST_ONLY_ALLOWS
                     .iter()
@@ -436,6 +453,28 @@ fn every_reentry_reason_opens_with_its_tags() {
                     file.display()
                 ));
             }
+        }
+    }
+    // A `[lints]` table is the other way to silence the lint for a crate.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("the workspace root");
+    let manifests = std::iter::once(root.to_path_buf()).chain(crate_dirs());
+    for dir in manifests {
+        let manifest = dir.join("Cargo.toml");
+        let Ok(text) = std::fs::read_to_string(&manifest) else {
+            continue;
+        };
+        let exempt = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| EXEMPT_CRATES.contains(&name));
+        for line in manifest_silencings(&text, exempt) {
+            wrong.push(format!(
+                "{}: silences `clippy::disallowed_methods` in a `[lints]` table: {line}",
+                manifest.display()
+            ));
         }
     }
     assert!(
@@ -456,7 +495,10 @@ fn every_reentry_reason_opens_with_its_tags() {
 /// Positive control: the reason scan reads a reason split over lines with a
 /// continuation, beside another lint, and passes a `disallowed_macros` one;
 /// the tag reader refuses an untagged reason, an unknown tag, and
-/// `may-collect` beside a deferral. The attributes are put together here, so
+/// `may-collect` beside a deferral; the naming count reads a spaced naming,
+/// and the group scans find an `allow` or `expect` of a group that holds the
+/// lint, in an attribute and in a `[lints]` table. The attributes are put
+/// together here, so
 /// that the workspace scan, which skips this file anyway, would not find them.
 #[test]
 fn the_reason_scan_reads_tags() {
@@ -494,6 +536,46 @@ fn the_reason_scan_reads_tags() {
     );
     assert!(reentry_reasons(&hidden).is_empty());
     assert_eq!(lint_mentions(&hidden), 3);
+    // A naming spelled with spaces is still a naming, which an `expect` the
+    // reason scan cannot read leaves unmatched.
+    let spaced = format!(
+        "#[{} (clippy :: disallowed_methods, reason = \"x\")]\n",
+        "expect"
+    );
+    assert!(reentry_reasons(&spaced).is_empty());
+    assert_eq!(lint_mentions(&spaced), 1);
+    // So is the lint's old name, which clippy still answers to.
+    let renamed = format!("#[{}(clippy::disallowed_method)]\n", "allow");
+    assert!(reentry_reasons(&renamed).is_empty());
+    assert_eq!(lint_mentions(&renamed), 1);
+    // A group that holds the lint, in an attribute over one line or several,
+    // inner or outer, under `cfg_attr` too; not a comment, a group that does
+    // not hold it, a `warn`, nor a group a reason's text names.
+    let groups = format!(
+        "#![{allow}(clippy::style)]\n#[{allow}(dead_code, clippy :: all)]\n\
+         #[{expect}(\n    warnings,\n    reason = \"x\"\n)]\n\
+         #![cfg_attr(test, {allow}(clippy::style))]\n\
+         // #[{allow}(clippy::style)]\n#[{allow}(clippy::pedantic)]\n\
+         #[warn(clippy::all)]\n#[{allow}(clippy::style_x)]\n\
+         #[{expect}(clippy::disallowed_methods, reason = \"[cx] warnings, clippy::all\")]\n\
+         #[{expect}(clippy::disallowed_methods, reason = \"[cx] a \\\" mark, clippy::all\")]\n",
+        allow = "allow",
+        expect = "expect"
+    );
+    assert_eq!(group_silencings(&groups).len(), 4);
+    // The same in a `[lints]` table: an exempt crate may allow the lint by
+    // name (or its old name), and no crate a group that holds it, an inline
+    // table over several lines too.
+    let manifest = format!(
+        "[package]\nname = \"x\"\n[lints.clippy]\ndisallowed_methods = \"{allow}\"\n\
+         style = {{ level = \"{allow}\", priority = -1 }}\npedantic = \"{allow}\"\n\
+         disallowed_method = \"{allow}\"\nall = {{\n  level = \"{allow}\",\n  priority = -1 }}\n\
+         [lints.rust]\nwarnings = \"{allow}\"\n[workspace.lints.clippy]\nall = \"warn\"\n\
+         [dependencies]\nstyle = \"{allow}\"\n",
+        allow = "allow"
+    );
+    assert_eq!(manifest_silencings(&manifest, false).len(), 5);
+    assert_eq!(manifest_silencings(&manifest, true).len(), 3);
 }
 
 /// The reason of each `#[expect(…)]` in `text` that names
@@ -559,12 +641,133 @@ fn reentry_reasons(text: &str) -> Vec<String> {
     reasons
 }
 
-/// The lines of `text` outside comments that name `clippy::disallowed_methods`.
+/// The lines of `text` outside comments that name `clippy::disallowed_methods`,
+/// however spaced, or its old name `clippy::disallowed_method`, which clippy
+/// still answers to.
 fn lint_mentions(text: &str) -> usize {
     text.lines()
         .filter(|line| !line.trim_start().starts_with("//"))
-        .filter(|line| line.contains("clippy::disallowed_methods"))
+        .filter(|line| compact(line).contains("clippy::disallowed_method"))
         .count()
+}
+
+/// `text` without its string literals, a `\"` inside one not ending it.
+fn without_strings(text: &str) -> String {
+    let (mut code, mut in_string, mut escaped) = (String::new(), false, false);
+    for c in text.chars() {
+        match (in_string, c) {
+            (true, _) if escaped => escaped = false,
+            (true, '\\') => escaped = true,
+            (_, '"') => in_string = !in_string,
+            (false, c) => code.push(c),
+            (true, _) => {}
+        }
+    }
+    code
+}
+
+/// `text` without its whitespace.
+fn compact(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Whether `text` names `path` as a whole path, not as part of a longer one.
+fn names_path(text: &str, path: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == ':';
+    text.match_indices(path)
+        .any(|(at, _)| !text[..at].ends_with(part) && !text[at + path.len()..].starts_with(part))
+}
+
+/// The attributes of `text`, outside comments, that `allow` or `expect` a
+/// group in [`GROUPS_WITH_THE_LINT`], directly or under `cfg_attr`, each
+/// with its whitespace dropped.
+fn group_silencings(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find('#') {
+        let start = from + at;
+        from = start + 1;
+        let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+        if text[line_start..start].trim_start().starts_with("//") {
+            continue;
+        }
+        let rest = text[from..].strip_prefix('!').unwrap_or(&text[from..]);
+        let Some(body) = rest.strip_prefix('[') else {
+            continue;
+        };
+        // The attribute's extent: its brackets balanced outside strings.
+        let (mut depth, mut in_string, mut escaped, mut end) = (1, false, false, body.len());
+        for (i, c) in body.char_indices() {
+            match (in_string, c) {
+                (true, _) if escaped => escaped = false,
+                (true, '\\') => escaped = true,
+                (_, '"') => in_string = !in_string,
+                (false, '[') => depth += 1,
+                (false, ']') => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let attribute = compact(&body[..end]);
+        // Its string literals dropped: a reason may say anything.
+        let code = without_strings(&attribute);
+        let silences = code.starts_with("allow(")
+            || code.starts_with("expect(")
+            || (code.starts_with("cfg_attr(")
+                && (code.contains(",allow(") || code.contains(",expect(")));
+        if silences
+            && GROUPS_WITH_THE_LINT
+                .iter()
+                .any(|group| names_path(&code, group))
+        {
+            found.push(attribute);
+        }
+    }
+    found
+}
+
+/// The lines of a `Cargo.toml`'s `[lints]` tables that allow or expect a
+/// group in [`GROUPS_WITH_THE_LINT`], or, outside an exempt crate, the lint
+/// itself (or its old name); an inline table over several lines is read as
+/// one.
+fn manifest_silencings(text: &str, exempt: bool) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut in_lints = false;
+    let mut pending = String::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        pending.push_str(line);
+        if pending.matches('{').count() > pending.matches('}').count() {
+            pending.push(' ');
+            continue;
+        }
+        let line = std::mem::take(&mut pending);
+        let line = line.as_str();
+        if line.starts_with('[') {
+            let table = line.trim_matches(|c| c == '[' || c == ']');
+            in_lints = table == "lints"
+                || table.starts_with("lints.")
+                || table == "workspace.lints"
+                || table.starts_with("workspace.lints.");
+            continue;
+        }
+        if !in_lints || !(line.contains("allow") || line.contains("expect")) {
+            continue;
+        }
+        let key = |name: &str| names_path(line, name);
+        let group = GROUPS_WITH_THE_LINT
+            .iter()
+            .any(|group| key(group.trim_start_matches("clippy::")));
+        if group || (!exempt && (key("disallowed_methods") || key("disallowed_method"))) {
+            found.push(line.to_string());
+        }
+    }
+    found
 }
 
 /// The tags `reason` opens with, each from [`REENTRY_TAGS`]; an error if it

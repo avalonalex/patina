@@ -977,7 +977,7 @@ impl<'a> CpsEvaluator<'a> {
             .evaluator
             .primitive_registry
             .resolve_index_cached(qualified_name, registry_index)
-            .filter(|&index| self.evaluator.primitive_registry.resumable(index).is_some());
+            .filter(|&index| self.evaluator.primitive_registry.is_resumable(index));
         if let Some(index) = resumable {
             return self.start_resumable(
                 index,
@@ -1078,6 +1078,97 @@ impl<'a> CpsEvaluator<'a> {
         )
     }
 
+    /// A built-in primitive's load at its call (`StepResult::LoadAtCall`,
+    /// #947), at the top of the trampoline: load the library `name` names
+    /// under the step's own dynamic environment, as the primitive loaded it
+    /// from Rust until #947, and resume the primitive, whose
+    /// `ResumePrimitive` continuation `cont` is, with the library or the
+    /// error its load failed with. What the resume answers is a step like any
+    /// other ([`Self::resumable_step`]).
+    ///
+    /// The load still defers collection as it did beneath the primitive's
+    /// context: the guard this takes (`GcDeferGuard::holding`, for the
+    /// primitive's state, continuation and stacks it holds in locals) keeps
+    /// the depth above 0 for the whole load and until the primitive has taken
+    /// its state back (`resume_loaded`), so a `Form` trampoline the load
+    /// starts collects nothing whether or not it finds the driver held.
+    /// 4e.8b (#948) decides whether it is lent the driver, which needs those
+    /// locals rooted first.
+    ///
+    /// The step itself is run at the top of the trampoline's loop, after its
+    /// poll, so a collection can run before each load of a call, between the
+    /// primitive's start or resume and the load it asks for, with the step
+    /// rooted (`StepRoots`). The VM has no safe point there (`docs/GC_DESIGN.md`,
+    /// "Loads at a call").
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn load_at_call(
+        &self,
+        name: TaggedValue,
+        cont: ContValue,
+        cont_env: ContEnv,
+        prompt_stack: Vec<PromptFrame>,
+        dynamic_winds: Vec<DynamicWindRecord>,
+        exception_handlers: Vec<ExceptionHandler>,
+    ) -> Result<StepResult, EvalError> {
+        let ContValue::ResumePrimitive {
+            index,
+            state,
+            original_cont,
+        } = cont
+        else {
+            return Err(EvalError::InternalError(
+                "a load step lost its primitive".into(),
+            ));
+        };
+        let evaluator = self.evaluator;
+        let name = patina_primitives::library_name_of(&evaluator.heap.borrow(), name)
+            .ok_or_else(|| EvalError::InternalError("a load step lost its name".into()))?;
+        let step = {
+            let context = super::callback::CallbackContext {
+                cps: self,
+                prompt_stack: &prompt_stack,
+                dynamic_winds: &dynamic_winds,
+                exception_handlers: &exception_handlers,
+            };
+            let deferred = patina_core::GcDeferGuard::holding(&evaluator.heap);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "[guarded] holds the primitive's `state`, `original_cont`, `cont_env` \
+                          and the step's three stacks across the load, which runs library \
+                          bodies, under `deferred`, this frame's own `GcDeferGuard::holding`, \
+                          which keeps the depth above 0 for the whole load and until \
+                          `resume_loaded` has taken `state` into a context, and panics in a \
+                          check build if a collection ran inside it. That guard is the whole \
+                          deferral: this loader hands each body to its registry entry \
+                          (`ParsedLibrary::hand_to`, which drops the parsed library's guard \
+                          before the body runs), and a `Form` trampoline the load starts takes \
+                          the driver where it finds it free, as under a `Callback` trampoline. \
+                          A stub frame's own load is the one nested loop Q3 lets collect, and \
+                          4e.8b (#948) decides whether this one is lent the driver, which needs \
+                          those locals rooted first; until then the load collects nothing (#947)"
+            )]
+            let outcome = evaluator
+                .load_library_with(&name, &context)
+                .map_err(patina_runtime::LibraryError::into_eval_error);
+            // Held until the primitive has taken its state: until then the
+            // word is only in this frame's locals.
+            let step = evaluator
+                .primitive_registry
+                .resume_loaded(index, state, outcome, &context);
+            drop(deferred);
+            step
+        };
+        self.resumable_step(
+            index,
+            step,
+            *original_cont,
+            cont_env,
+            prompt_stack,
+            dynamic_winds,
+            exception_handlers,
+        )
+    }
+
     /// What a resumable primitive's step means for this machine: its value
     /// delivered to `cont`, or the call it asks for made with a
     /// `ResumePrimitive` continuation that brings the result back to it —
@@ -1090,7 +1181,7 @@ impl<'a> CpsEvaluator<'a> {
     pub(super) fn resumable_step(
         &self,
         index: usize,
-        step: Result<patina_primitives::TaggedStep, EvalError>,
+        step: Result<patina_primitives::TaggedBuiltinStep, EvalError>,
         cont: ContValue,
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
@@ -1100,16 +1191,18 @@ impl<'a> CpsEvaluator<'a> {
         // Taken whatever the result, so it can never describe a later call.
         let declined_by_every_handler = super::types::take_unhandled_in_callback();
         match step {
-            Ok(patina_primitives::TaggedStep::Done(value)) => Ok(StepResult::InvokeContinuation {
-                cont,
-                value,
-                env: self.evaluator.global_env.clone(),
-                cont_env,
-                prompt_stack,
-                dynamic_winds,
-                exception_handlers,
-            }),
-            Ok(patina_primitives::TaggedStep::Call {
+            Ok(patina_primitives::TaggedBuiltinStep::Done(value)) => {
+                Ok(StepResult::InvokeContinuation {
+                    cont,
+                    value,
+                    env: self.evaluator.global_env.clone(),
+                    cont_env,
+                    prompt_stack,
+                    dynamic_winds,
+                    exception_handlers,
+                })
+            }
+            Ok(patina_primitives::TaggedBuiltinStep::Call {
                 callee,
                 args,
                 state,
@@ -1127,7 +1220,21 @@ impl<'a> CpsEvaluator<'a> {
                 dynamic_winds,
                 exception_handlers,
             }),
-            Ok(patina_primitives::TaggedStep::Collect { kind, state }) => {
+            Ok(patina_primitives::TaggedBuiltinStep::LoadLibrary { name, state }) => {
+                Ok(StepResult::LoadAtCall {
+                    name,
+                    cont: ContValue::ResumePrimitive {
+                        index,
+                        state,
+                        original_cont: Box::new(cont),
+                    },
+                    cont_env,
+                    prompt_stack,
+                    dynamic_winds,
+                    exception_handlers,
+                })
+            }
+            Ok(patina_primitives::TaggedBuiltinStep::Collect { kind, state }) => {
                 Ok(StepResult::CollectAtCall {
                     kind,
                     cont: ContValue::ResumePrimitive {
@@ -1142,7 +1249,7 @@ impl<'a> CpsEvaluator<'a> {
                     exception_handlers,
                 })
             }
-            Ok(patina_primitives::TaggedStep::Eval { expr, env, state }) => {
+            Ok(patina_primitives::TaggedBuiltinStep::Eval { expr, env, state }) => {
                 let resume = |cont| ContValue::ResumePrimitive {
                     index,
                     state,
