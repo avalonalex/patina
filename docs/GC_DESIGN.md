@@ -988,7 +988,7 @@ check build at the lend and at the loop). The walk reads each frame's register m
 | `scratch_args` | yes | Pinned. Empty at every safe point: `mem::take`n while a primitive call holds it, and emptied when the call is done (since #639: the last call's arguments had stayed in it, and a dead key passed to `make-ephemeron` survived a `(gc)`). Rooting it is free and future-proof |
 | `prompt_stack`, `dynamic_winds`, `exception_handlers` | **yes** | Pinned, derived. The live stacks are Rust `Vec`s, and stay so in 4e (D5 on #782): `tag`/`handler`/`before`/`after` values, and a wind record's `handlers` — the stack of its own `dynamic-wind` call, which its thunks run under and which nothing else holds once the live stack has moved on. Since 4e.4 (#944) that stack is a heap vector of the handlers' words (`Extent<ExceptionHandler>`, `types/continuation.rs`), or `()` where no handler is installed. The live handler stack keeps the extent it last made (`HandlerStack.extent`, traced, its own sentinel), from the moment it is made, and hands the same one to every record and full capture, and to an abort's landing or a delimited capture whose slice is the whole stack, until a handler is pushed or popped, which drops it; the VM has its own wind record for it, and core's `WindRecord<H>`, whose handlers are an `Rc<[H]>`, is the tree-walker's alone. An `ExceptionHandler` is one procedure now — it used to also carry the wind depth `raise` unwound to, which no raise path needs since Track L families 22/28 |
 | `code_slots`, `code_units` | no (#942, #943) | The loaded code by code id: each slot's descriptor, weakly, the body its entry in the heap's code store owns, and the unit it belongs to; and the units, each with its members, how many are loaded still, and its escaped bit. Since #942 a body's constants are its descriptor's, traced when the descriptor is marked, and the store traces nothing. Until #942 the store traced every loaded unit's constants, which kept a unit's constants rooted until the collection after its last closure died (#866), and, where a constant is a procedure of a library whose namespace holds a closure of the same unit, the unit and that namespace for good (R-D, #838's audit, §8). The store never traces a unit's link table, which would keep every record a live unit links, and through a procedure's own record the unit itself, for good (4b's start decision 3's gate, `finished_forms_release_code.rs`' `a_redefined_library_s_recursive_procedures_let_their_units_go`). A unit lives while any of its descriptors is marked, and a finished form's unit that never escaped is released with no collection (#338, #943; "Code liveness" below). `(gc-stats)`'s `code-units` counts the units loaded (§6, #836) |
-| the stubs' descriptors | **yes** (#942) | Slots: the descriptor of each of the runtime's thirteen stubs (`wind_jump_code` … `force_code`, `resume_codes`), built on first use and kept for the machine's life; a stub's link table is empty and never linked |
+| the stubs' descriptors | **yes** (#942) | Slots: the descriptor of each of the runtime's fourteen stubs, the seven named ones (`wind_jump_code` … `force_code`) and one resume stub per variant (`resume_codes`, the load stub among them since 4e.7, #947), built on first use and kept for the machine's life; a stub's link table is empty and never linked |
 | `globals` | **yes** | `env`: the program's environment, during a library's load as after it (#823). `saved_globals`, which held the environments a load's swap set aside so that a library body under it could collect (#677), went with the swap |
 | captured continuations | no (#945) | Heap objects since 4e.5, `HeapObjectData::VmContinuation`/`VmDelimitedContinuation`, which nothing on `VmState` holds: a register, a stub frame's window, a closure, a vector or another continuation does, and the marker traces the object's words from there (§4.3's table), its copy of the register stack's frames with their closures and code words (#942, #943) and its extents, each a heap vector of its records' words (#944) or `()`. The object is charged its words as heap bytes at its allocation, and counted in L with it (D6 on #782). A capture makes the extents' vectors and then the object within one `AssertNoGc` window that ends where the object is stored or handed on (§7); a reader holds the object's head, a `Copy` value, only within an instruction, and reads its words again through the handle where a later step needs them. Until 4e.5 they were `continuation_store` / `delimited_continuation_store`, **weak** side tables (#19) of `Rc<VmContinuation>` snapshots behind opaque `VmContinuationRef { id, bytes }` handles: only this impl reached a payload, and only for ids whose handle was marked (`trace_weak_ids` fixpoint), and entries whose handle died were pruned (`sweep_weak`); tracing them strongly had made every capture immortal (§9.5) |
 | `tracer` | yes | Pinned: `StepTracer.pre_regs`/`pre_all_regs`, copies of registers for display (`crates/patina-vm/src/tracer.rs`) |
@@ -1139,10 +1139,11 @@ collection: the walk clears only what no frame reads again. The lend
 asserts the first in a check build.
 
 Full and delimited continuation snapshots are cleared by the same walk at
-capture, in the copy (`gc_roots::retire_snapshot`, where the handle is
-allocated), and with their hole: the register of the snapshot's top frame its `deliver_reg` names,
-which the capturing call never returns into and an arrival writes before
-the frame runs, and which the map keeps as a call's destination. (`call/cc`
+capture, in the copy (`gc_roots::retire_snapshot`, before the continuation's
+object is made, 4e.5, #945), and with their hole: the register of the
+snapshot's top frame its `deliver_reg` names, which the capturing call never
+returns into and an arrival writes before the frame runs, and which the map
+keeps as a call's destination. (`call/cc`
 clears it in the live frame too, as it did before the capture cleared its
 own copy: the frame waits on the call while its procedure runs.) A
 snapshot's trace still visits its every word, so snapshots and tracer
@@ -1188,10 +1189,13 @@ the swap itself (#823).
 
 **Implementation note (stage 3):** every nested dispatch loop runs with no
 driver, under a `NoGcScope` (§7, #702), so any nested `run_loop_until` —
-reached via `execute_nested`, a re-entrant primitive, or `eval` — is deferred
-by construction. `with_globals`, which pointed the machine's globals at a
-library while its body ran, deferred across each substitution until #677
-traced the environments it set aside; #823 removed it, since a body form
+reached via `execute_nested`, a re-entrant primitive, or `eval` — is
+deferred by construction. Since 4e.8b the one exception is the body loops of
+a load a load stub's `LoadLibraryAtCall` started (`execute_lent`,
+`LoopDriver::Lent`, #948), which run with the driver it lent and may
+collect. `with_globals`, which pointed the machine's globals at a library
+while its body ran, deferred across each substitution until #677 traced the
+environments it set aside; #823 removed it, since a body form
 reads and defines through its unit's link table, linked in the library's
 environment (#824, #836).
 
@@ -2167,7 +2171,11 @@ placement + deferral:
      in a local; both loaders' point B (`collect_if_pending`); and both
      loaders' collection before a library is parsed again after a read ran
      out of descriptors (`collect_for_loader`, #783, §6). An entry that finds
-     it held runs beneath another driver, and is nested.
+     it held runs beneath another driver, and is nested. One nested entry
+     has a driver, lent: a load a load stub's `LoadLibraryAtCall` started
+     runs its body loops (`execute_lent`) and its loader's collection
+     (`collect_for_lent_loader`) with the dispatching loop's driver, which
+     that instruction lends (4e.8b, #948).
    - **`NoGcScope`.** Every other entry into a loop is nested and passes no
      driver: the VM's `execute_nested` and `run_apply_proc`, the
      tree-walker's callback runs, and a form's run beneath another run. A
@@ -2176,10 +2184,10 @@ placement + deferral:
      (§6); a VM nested loop also hides the driver of the loop it runs in. A
      collection runs only at depth 0, so a scope stops even the driver from
      collecting beneath it.
-   - **By construction.** A nested trampoline or dispatch loop defers
-     whatever route reached it — a higher-order primitive, `eval`,
-     quasiquote — rather than relying on someone having remembered to guard
-     that route.
+   - **By construction.** A nested trampoline or dispatch loop, but for the
+     lent load's, defers whatever route reached it — a higher-order primitive,
+     `eval`, quasiquote — rather than relying on someone having remembered to
+     guard that route.
 
    Holders' guards cover Rust-side scopes that hold values across an
    evaluation call. A holder's guard (`GcDeferGuard::holding`) is a
@@ -2497,10 +2505,12 @@ these checks except the defer balance, which every build checks.
   now a context's, which no collection may see either: a collection with a
   context live panics in check builds (#703). The guard records the heap's
   collection count, and its drop panics if the count moved. Its scope keeps
-  every collection out of its extent, so it cannot fire yet; once stage 4e
-  lets the loop a stub frame's load instruction starts collect (#948), a
-  holder that loop reaches fails at the holder rather than freeing what it
-  holds. It does not reach the values a
+  every collection out of its extent, a lent load's included: since 4e.8b
+  the loop a stub frame's load instruction starts may collect (#948), but a
+  lent loop beneath an open scope collects nothing, since collection runs
+  only at depth 0, so the guard cannot fire. The load stub keeps its own
+  state through a `Heap::hold` handle, not a holder (§7, "Loads at a call").
+  It does not reach the values a
   primitive holds across `ApplyContext::apply_in`, which takes no guard of its
   own: they are its context's, and nothing beneath a context collects.
 - *The scopes' balance* (`Mutator::exit_no_gc`) is an `assert!` in **every**
@@ -2787,13 +2797,15 @@ collects" so that each names the mechanism that still defers it once that
 loop collects: a loop entered with no driver, a context, a holder's guard.
 Each reason now opens with tags from a closed list naming what keeps the
 site sound (`may-collect`, `wrapper`, `holds-nothing`, `rooted`, `machine`,
-`guarded`, `cx`, `no-driver`, `test`), and `reentry_lint_control.rs` pins
-how many sites carry each; it refuses `may-collect` beside a deferral,
-`wrapper` beside any other tag, an `expect` with no reason, a naming of the
-lint outside one (an `allow`, a crate-level or `cfg_attr` attribute, however
-spaced, or under its old name `clippy::disallowed_method`), an `allow` or `expect` of a group that holds the lint
-(`clippy::style`, `clippy::all`, rustc's `warnings`) in any attribute, and the
-same in a `[lints]` table of the workspace's or a crate's `Cargo.toml`, where
+`guarded`, `cx`, `no-driver`, `stub-lent`, `test`), and
+`reentry_lint_control.rs` pins how many sites carry each; it refuses
+`may-collect` beside a deferral, `wrapper` beside any other tag, `stub-lent`
+without `may-collect` (#948), an `expect` with no reason, a naming of the lint
+outside one (an `allow`, a crate-level or `cfg_attr` attribute, however
+spaced, or under its old name `clippy::disallowed_method`), an `allow` or
+`expect` of a group that holds the lint (`clippy::style`, `clippy::all`,
+rustc's `warnings`) in any attribute, and the same in a `[lints]` table of the
+workspace's or a crate's `Cargo.toml`, where
 only the exempt crates may allow the lint by name, so a site added or
 re-argued moves a count on purpose. The scan reads text: it does not see a
 lint level passed on the command line (`-A`), nor `RUSTFLAGS`.

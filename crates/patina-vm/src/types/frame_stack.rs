@@ -51,15 +51,18 @@
 //! see the stale word. A copy is a clone and carries the field with it.
 //!
 //! **Two buffers.** [`FrameStack`] is written once, over what holds its
-//! words ([`Buffer`]). A captured copy holds them in a vector of its own
-//! size, and is what the plain name means. The machine's stack
-//! ([`LiveStack`]) holds them in a reservation the size of its cap
-//! ([`Reserved`], 7c): a frame's address holds from its push to its pop,
-//! the stack's top is an address the frame-entry check compares with the
-//! poll word, and every write that would extend the stack is refused at
+//! words ([`Buffer`]). A stack built beside the machine (an abort's
+//! landing, a test's) holds them in a vector of its own size, and is what
+//! the plain name means; until 4e.5 a captured continuation was one. The
+//! machine's stack ([`LiveStack`]) holds them in a reservation the size of
+//! its cap ([`Reserved`], 7c): a frame's address holds from its push to its
+//! pop, the stack's top is an address the frame-entry check compares with
+//! the poll word, and every write that would extend the stack is refused at
 //! the reservation's end ([`NoRoom`]) before a word is written. A capture
-//! copies out of the reservation, and an arrival or a delimited re-entry
-//! copies back into it, at its base or at its top.
+//! copies out of the reservation into the words of the continuation's heap
+//! object ([`FrameStack::copy_above_into`], #945), and an arrival or a
+//! delimited re-entry copies back into it from the payload ([`StackCopy`]),
+//! at its base or at its top.
 
 use super::code_object::CodeRef;
 use super::continuation::StackCopy;
@@ -165,8 +168,9 @@ const NO_CODE: TaggedValue = TaggedValue::FALSE;
 pub(crate) struct NoRoom;
 
 /// What holds a stack's words: the words themselves, as a slice, and the
-/// few ways [`FrameStack`] changes how many there are. A captured copy's
-/// is a vector of its own size. The live stack's is a reservation of
+/// few ways [`FrameStack`] changes how many there are. A stack built
+/// beside the machine has a vector of its own size (a captured copy's,
+/// until 4e.5). The live stack's is a reservation of
 /// address space ([`Reserved`]), which never moves and does not grow.
 pub trait Buffer: Deref<Target = [Cell<TaggedValue>]> {
     /// Whether `more` words fit past the ones held. A buffer that grows
@@ -482,14 +486,16 @@ fn copy_words(words: &[Cell<TaggedValue>]) -> Vec<Cell<TaggedValue>> {
     copy
 }
 
-/// A stack of frames, live or captured: see the module's comment. A
-/// captured copy's words are in a vector of its own, which is what the
-/// plain name means. The live stack's are in a reservation
-/// ([`LiveStack`]).
+/// A stack of frames: see the module's comment. A stack built beside the
+/// machine (an abort's landing, a test's) has its words in a vector of its
+/// own, which is what the plain name means. The live stack's are in a
+/// reservation ([`LiveStack`]). A captured continuation holds no
+/// `FrameStack` since 4e.5: its frames are words in its heap object's
+/// payload, which the marker traces (#945).
 ///
-/// Its trace (derived, #686) is a captured copy's: every word a slot, which
-/// reports the code words, the closures and the registers and passes over
-/// the fixnums. The live stack's is not this: a
+/// Its trace (derived, #686) is a vector-backed stack's: every word a slot,
+/// which reports the code words, the closures and the registers and passes
+/// over the fixnums. The live stack's is not this: a
 /// collection walks its frames under their maps (`gc_roots::trace_frames`,
 /// #906), and `ExecutionState` skips the field.
 #[derive(Debug, Trace)]

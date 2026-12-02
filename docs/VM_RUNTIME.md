@@ -103,8 +103,10 @@ fp+40  r0 … rₙ₋₁
     entry or a tail call in the last frame's worth of the reserve, or a
     top-level form's frame, which `eval` and `load` push under a stack of
     any depth.
-  - **A capture copies out of it and an arrival back into it.** The copies
-    are vectors, as they were, until 4e makes a continuation a heap object.
+  - **A capture copies out of it and an arrival back into it.** A capture
+    copies into the payload of the continuation's heap object (4e.5, #945;
+    §2.6), and an arrival copies back from it. Until 4e.5 the copies were
+    vectors.
 - **The top frame's pc is a field, not a header word.** The dispatch loop
   reads and advances a pc once an instruction, so the top frame's lives in
   `pc`, beside `base` and `top_code`: three loads from fixed offsets. A
@@ -196,42 +198,40 @@ descriptor takes its slot. (A traced stack of saved descriptors was the
 alternative; it would cost every nested entry and add a field to trace.)
 
 The remaining state belongs to `VmState`: the code store's slots and units,
-which follow the collector's marks, with the escaped bit and the
-code-release hook (#943, `GC_DESIGN.md` §5.2, "Code liveness"), global
-bindings and their invalidation bits, library
-services, GC policy, and transfer bookkeeping. Storage and invalidation fields
-are private; only the driver/control pair can see their shared transfer flags,
-stub ids, and scratch argument pool. The machine's `globals` are the
-program's environment, during a library's load as after it. A library's body
-form is compiled in the library's environment, and its unit's link table is
-linked there when it loads, so its frame reads, stores and defines the
-library's bindings through that table wherever a continuation restores it
-(#779, #836; §5.6); `eval`'s code the same way, in the environment it was
-given. The body form runs with no closure (`execute` at a top-level
-`import`, `execute_nested` on the nested loads), and the closures it makes
-are of members of the same unit, which share its table: no closure holds an
-environment (#836). Each such
-environment is a namespace: the backend's entries refuse a frame with an
-error naming its kind (`eval_datum`, #835), and so does the compile of
-Scheme `eval`'s and `load`'s code and of a primitive's `Step::Eval`
-(`compile_for_eval`, #853), for a frame a host named in a specifier it made
-or in a step or `ApplyContext::eval_expr` call of its own primitive, before
-that compile expands anything or binds an import. What its caller ran
-before is not covered: for an immutable specifier, `eval`'s check for a
-definition has already expanded the form in the frame, on either backend,
-and a `define-syntax` inside a `begin` passes that check and leaves its
-transformer bound there (#855); a `load` of a file with no forms compiles
-nothing, and answers without a refusal. Nothing
-swaps `globals` any more (#823): `with_globals`, which pointed them at the
-library for the body's run and kept what it set aside on the traced
-`saved_globals` (#677), is gone. So a program form that a continuation
-resumes during a load reads the program's bindings through its own unit's
-table, and
-so do `interaction-environment` and a one-argument `load`, which takes its
-environment from it, as on the tree-walker, chibi and Gauche.
-`import_export` still installs shared bindings and invalidates primitive fast
-paths in the same operation. Library loading keeps one machine and its existing
-re-entry protocol.
+which follow the collector's marks, with the escaped bit and the code-release
+hook (#943, `GC_DESIGN.md` §5.2, "Code liveness"), global bindings and their
+invalidation bits, library services, GC policy, and transfer bookkeeping.
+Storage and invalidation fields are private; only the driver/control pair can
+see their shared transfer flags, stub ids, and scratch argument pool. The
+machine's `globals` are the program's environment, during a library's load as
+after it. A library's body form is compiled in the library's environment, and
+its unit's link table is linked there when it loads, so its frame reads,
+stores and defines the library's bindings through that table wherever a
+continuation restores it (#779, #836; §5.6); `eval`'s code the same way, in
+the environment it was given. The body form runs with no closure (`execute` at
+a top-level `import`; on the nested loads `execute_lent` where a load stub's
+`LoadLibraryAtCall` lent its driver (#948), `execute_nested` otherwise), and
+the closures it makes are of members of the same unit, which share its table:
+no closure holds an environment (#836). Each such environment is a namespace:
+the backend's entries refuse a frame with an error naming its kind
+(`eval_datum`, #835), and so does the compile of Scheme `eval`'s and `load`'s
+code and of a primitive's `Step::Eval` (`compile_for_eval`, #853), for a frame
+a host named in a specifier it made or in a step or `ApplyContext::eval_expr`
+call of its own primitive, before that compile expands anything or binds an
+import. What its caller ran before is not covered: for an immutable specifier,
+`eval`'s check for a definition has already expanded the form in the frame, on
+either backend, and a `define-syntax` inside a `begin` passes that check and
+leaves its transformer bound there (#855); a `load` of a file with no forms
+compiles nothing, and answers without a refusal. Nothing swaps `globals` any
+more (#823): `with_globals`, which pointed them at the library for the body's
+run and kept what it set aside on the traced `saved_globals` (#677), is gone.
+So a program form that a continuation resumes during a load reads the
+program's bindings through its own unit's table, and so do
+`interaction-environment` and a one-argument `load`, which takes its
+environment from it, as on the tree-walker, chibi and Gauche. `import_export`
+still installs shared bindings and invalidates primitive fast paths in the
+same operation. Library loading keeps one machine and its existing re-entry
+protocol.
 
 #### Mutation audit (#596)
 
@@ -429,26 +429,37 @@ Takes the unit `VmState::load_unit` answered, pushes its initial frame,
 closes the unit's `AssertNoGc` window once the frame holds the code (#836;
 `docs/GC_DESIGN.md` §7, the window S1), and runs the frame with
 `run_top_frame`, which takes the carrier's driver if no run further out
-holds it and calls `run_loop_until(state, 0, driver)`.
+holds it and calls `run_loop_until(state, Depth::BASE, driver)`, with
+`LoopDriver::Entry(driver)`, or `LoopDriver::Nested` beneath a run that holds
+it.
 
 ### 3.2 Main Loop
 
 ```rust
 fn run_loop_until(
     state: &mut VmState,
-    exit_depth: usize,
-    driver: Option<GcDriver>,
+    exit_depth: Depth,
+    driver: LoopDriver<'_>,
 ) -> Result<TaggedValue, VmError>
+
+enum LoopDriver<'l> {
+    Entry(GcDriver),           // the carrier's driver: `execute`
+    Lent(&'l mut LentDriver),  // a load stub's lent driver: `execute_lent`
+    Nested,                    // every other entry
+}
 ```
 
-Runs `dispatch_one_instruction()` in a loop until `frames.len() == exit_depth`.
+Runs `dispatch_one_instruction()` in a loop until the stack's depth is back
+to `exit_depth` (a `Depth`, in bytes).
 Catchable errors are routed through exception handlers via `vm_raise_value()`.
 
-`driver` is the carrier's capability to collect (#702). `execute` passes it
-when no other run holds it, and the loop lends it to its
-polls on `VmState::driver`. A nested entry passes `None`: its loop runs under
-a `NoGcScope`, with the outer loop's driver hidden, and never collects
-(`docs/GC_DESIGN.md` §7).
+`driver` says whether the loop may collect, and with whose capability (#702,
+#948). `execute` passes the carrier's driver (`Entry`) when no other run holds
+it, and the loop lends it to its polls on `VmState::driver`. `execute_lent`
+passes the driver a load stub's `LoadLibraryAtCall` lent (`Lent`, below),
+which goes back to the lender however the loop ends. Every other nested entry
+passes `Nested`: its loop runs under a `NoGcScope`, with the outer loop's
+driver hidden, and never collects (`docs/GC_DESIGN.md` §7).
 
 The loop does not poll before every instruction (#700). Its GC safe points
 are the poll sites of `PRD/GC_PRD.md` §12, which collect only in the loop
@@ -1491,20 +1502,31 @@ it.
 
 ## 6. GC Roots
 
+`impl RootProvider for VmState` (`runtime/vm_state/gc_roots.rs`) is
+`VmState`'s derived trace (#686), whose fields say what each holds, then the
+walk of the frames over the register stack, which the derived trace skips
+(`trace_frames`, #906, #908).
+
 | Location | What it holds |
 |---|---|
-| `vm.execution`'s register stack | Each frame's closure and live registers, and its code by id; every word lies in a frame (§2.1, §2.2) |
+| `vm.execution`'s register stack | Each frame's code word (its descriptor, #942), its closure, and the registers its map keeps at its pc, reported where they live; the rest of its window is cleared (§2.1, §2.2) |
+| `vm.execution`'s `prompt_stack` | Each prompt's tag and handler |
+| `vm.execution`'s `dynamic_winds` | Each wind record's `before` and `after` thunks and its handler extent (#944) |
+| `vm.execution`'s `exception_handlers` | The live handlers, and the extent last made of them while one is kept (#944) |
+| `vm.execution`'s `running` | The descriptor of the code the innermost running dispatch loop runs (#836, #942) |
 | `vm.execution.answer` | The value a callee answered to a call with no destination, until `call_any` takes it (§4.4) |
-| Closure `free_vars` (on heap) | Captured variables |
-| `vm.value_buffer` | Multiple-value buffer |
-| `vm.prompt_stack[*].tag/handler` | Prompt tags and handlers |
-| `vm.dynamic_winds[*].before/after` | Wind thunks |
-| `vm.exception_handlers[*].handler` | Exception handlers |
-| `vm.globals` | All global bindings |
-| Continuation objects (on heap, #945) | Full and delimited continuations' words: extents and the copy of the stack |
-| `CodeObject::constants` | Constant pools |
+| `vm.wind_jump_code` … `vm.force_code`, `vm.resume_codes` | Each stub's descriptor, once built, kept for the machine's life (#942) |
+| `vm.globals` | The program's global environment |
+| `vm.pending_escape` | An escaping continuation's value, while it is set (pinned) |
+| `vm.scratch_args` | The scratch argument pool, empty at every safe point (pinned) |
+| `vm.tracer` | The tracer's register snapshots, between its hooks |
 
-Phase 2A uses `Rc` — cycles from `set-car!`/`set-cdr!` may leak.
+What these reach is traced from them, not rooted: closures' `free_vars`;
+continuation objects, whose words are their extents and the copy of the stack
+(#945); and code descriptors, which hold their constants and their unit's link
+table and keep their body while marked (#943). The code store (`code_slots`)
+is weak, and the library registry is a root provider of its own
+(`VmBackend::library_roots`, #682).
 
 ---
 
