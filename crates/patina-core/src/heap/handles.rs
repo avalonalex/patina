@@ -36,7 +36,8 @@
 //! `PortTable` and `FinalRegistry`, which the table also holds, are not
 //! dropped: the table teardown starts takes them over (#785), and so does
 //! its `PlaceholderList` (#836), so that the teardown sweep's pass empties
-//! the placeholder store of every namespace that outlives the heap.
+//! the placeholder store of every namespace that outlives the heap, and its
+//! `HostPayloadTable` (#987), whose entries the registry's queue names.
 
 use std::fmt;
 use std::rc::{Rc, Weak};
@@ -44,7 +45,7 @@ use std::rc::{Rc, Weak};
 use super::finalize::FinalRegistry;
 use super::gc::RootSet;
 use super::table::HeapTable;
-use super::{CodeStore, PortTable};
+use super::{CodeStore, ExternalBytes, HostPayloadTable, PortTable};
 use crate::Trace;
 use crate::environment::Environment;
 use crate::instance::CurrentPort;
@@ -120,6 +121,15 @@ pub struct HandleTable {
         reason = "weak by design: each entry names its object by slot index, so that a collection can find it dead"
     )]
     finals: Rc<FinalRegistry>,
+    /// The heap's host payloads (#987): what its tree-walker captures hold
+    /// in Rust, out of their slots. Carried across teardown with the
+    /// registry, whose queue names its entries. Here and not on `Heap`, for
+    /// `root_set`'s reason.
+    #[trace(
+        skip,
+        reason = "weak by design: each entry names its owner by slot index, never traced, and the owner's trace arm traces the payload, inside the mark phase's one fixpoint (`heap/host_payloads.rs`); tracing it here would keep every payload alive"
+    )]
+    payloads: Rc<HostPayloadTable>,
     /// The placeholder stores of the heap's namespaces, by `env_id` (#836):
     /// the list the pass at the sweep's start walks to drop every weak entry
     /// no traced link table marked. One list for the heap's life: teardown's
@@ -166,24 +176,29 @@ enum Entry {
 
 impl HandleTable {
     /// An empty table for the heap numbered `heap_id`.
-    pub(crate) fn new(heap_id: u64) -> Rc<Self> {
+    /// An empty table for the heap numbered `heap_id`, whose host payload
+    /// table charges its slab to `account`, the heap's external bytes.
+    pub(crate) fn new(heap_id: u64, account: ExternalBytes) -> Rc<Self> {
         Self::with_ports(
             heap_id,
             PortTable::new(),
             FinalRegistry::new(),
+            HostPayloadTable::new(account),
             PlaceholderList::new(),
             CodeStore::new(),
         )
     }
 
     /// The empty table teardown starts, which keeps this one's `PortTable`,
-    /// `FinalRegistry` and `PlaceholderList`: the heap has one of each for
-    /// its life (#785, #836).
+    /// `FinalRegistry`, `HostPayloadTable`, `PlaceholderList` and
+    /// `CodeStore`: the heap has one of each for its life (#785, #836,
+    /// #942, #987).
     pub(crate) fn after_teardown(&self) -> Rc<Self> {
         Self::with_ports(
             self.heap_id,
             Rc::clone(&self.ports),
             Rc::clone(&self.finals),
+            Rc::clone(&self.payloads),
             Rc::clone(&self.placeholders),
             Rc::clone(&self.code),
         )
@@ -193,6 +208,7 @@ impl HandleTable {
         heap_id: u64,
         ports: Rc<PortTable>,
         finals: Rc<FinalRegistry>,
+        payloads: Rc<HostPayloadTable>,
         placeholders: Rc<PlaceholderList>,
         code: Rc<CodeStore>,
     ) -> Rc<Self> {
@@ -209,6 +225,7 @@ impl HandleTable {
             by_name: HeapTable::new(None),
             ports,
             finals,
+            payloads,
             placeholders,
             code,
         })
@@ -230,6 +247,12 @@ impl HandleTable {
     #[inline]
     pub(crate) fn finals(&self) -> &Rc<FinalRegistry> {
         &self.finals
+    }
+
+    /// The heap's host payloads (#987).
+    #[inline]
+    pub(crate) fn payloads(&self) -> &Rc<HostPayloadTable> {
+        &self.payloads
     }
 
     /// The heap's list of placeholder stores (#836).
@@ -579,6 +602,8 @@ mod tests {
             by_name: HeapTable::new(Some(by_name)),
             ports: PortTable::new(),
             finals: FinalRegistry::new(),
+            // Weak, never traced (#987): its owners' arms trace each payload.
+            payloads: HostPayloadTable::new(h.external_bytes_handle()),
             // Weak, never traced (#836): it holds no value to keep.
             placeholders: PlaceholderList::new(),
             // Weak, never traced (#942): it holds no value to keep.

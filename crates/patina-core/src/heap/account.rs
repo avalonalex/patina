@@ -376,7 +376,7 @@ impl HeapObjectData {
             // A tree-walker capture's own allocation and its estimate
             // (`cps_continuation_payload`), measured when it was made: a
             // field read, which keeps this match a leaf.
-            HeapObjectData::Continuation { k: _, bytes } => *bytes,
+            HeapObjectData::Continuation { id: _, bytes } => *bytes,
             // Nothing outside the slot. A port's slot holds its `PortTable`
             // entry's number; an open file port is charged as external bytes.
             // An identifier's holds its set's id in the heap's scope-set

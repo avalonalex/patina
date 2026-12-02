@@ -988,7 +988,9 @@ mod level_tests {
     /// its slot, its own allocation and `CAPTURED_LEVEL_BYTES` for each
     /// level it is the first to capture; a second capture of the chain, its
     /// slot and its own allocation; a collection counts a live capture's
-    /// charge in L; and the sweep of a dead one gives its charge back.
+    /// charge in L; and the sweep of a dead one gives its charge back. The
+    /// host payload table's slab, which holds each capture's `Rc` (#987)
+    /// and charges its capacity as it grows, is left out of each reading.
     #[test]
     fn a_capture_is_charged_its_levels_and_credited_them_when_it_dies() {
         let shared = new_shared_heap();
@@ -997,17 +999,18 @@ mod level_tests {
         let own = RC_COUNTS + size_of::<CpsContinuation>();
         let mut heap = shared.borrow_mut();
         let heap: &mut Heap = &mut heap;
+        let charged = |heap: &Heap| heap.bytes_allocated() - heap.host_payload_bytes() as u64;
 
-        let before = heap.bytes_allocated();
+        let before = charged(heap);
         let first = heap.alloc_continuation(Rc::new(capture(&frame(&global), &chain)));
         assert_eq!(
-            heap.bytes_allocated() - before,
+            charged(heap) - before,
             (OBJECT_SLOT_BYTES + own + 11 * CAPTURED_LEVEL_BYTES) as u64
         );
-        let before = heap.bytes_allocated();
+        let before = charged(heap);
         let second = heap.alloc_continuation(Rc::new(capture(&frame(&global), &chain)));
         assert_eq!(
-            heap.bytes_allocated() - before,
+            charged(heap) - before,
             (OBJECT_SLOT_BYTES + own + CAPTURED_LEVEL_BYTES) as u64
         );
 

@@ -649,10 +649,9 @@ fn cps_continuation_fields() {
     };
 
     let mut heap = shared.borrow_mut();
-    let root = heap.alloc_object(HeapObjectData::Continuation {
-        k: Rc::new(k),
-        bytes: 0,
-    });
+    // Its payload in the host payload table (#988), traced through the
+    // object's arm.
+    let root = heap.alloc_continuation(Rc::new(k));
     collect_from(&mut heap, &[root]);
     sentinels.assert_survived(&heap);
 }

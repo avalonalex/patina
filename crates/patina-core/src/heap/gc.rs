@@ -1534,6 +1534,16 @@ impl<'h> GcVisitor<'h> {
         }
     }
 
+    /// [`Self::visit_continuation`], for an `Rc` the caller owns: a capture
+    /// object's payload, cloned out of the host payload table. Deduplicated
+    /// by `Rc` identity, as every continuation is, since the tree-walker's
+    /// parked escape holds the same `Rc` bare.
+    fn push_continuation(&mut self, k: Rc<CpsContinuation>) {
+        if self.seen_conts.insert(Rc::as_ptr(&k) as usize) {
+            self.cont_worklist.push(k);
+        }
+    }
+
     /// Record `identity` (an `Rc::as_ptr` address) as visited for this
     /// collection; returns `false` if it was already seen.
     ///
@@ -1891,11 +1901,21 @@ impl<'h> GcVisitor<'h> {
                 }
             }
             HeapObjectData::Continuation {
-                k,
+                id,
                 // What the account holds for the capture (#656): a number.
                 bytes: _,
             } => {
-                self.visit_continuation(k);
+                // The payload edge (#987, #988): the capture's `Rc`, cloned
+                // out of the host payload table under one short access and
+                // traced with the table closed. Traced here, in the owner's
+                // arm, it is traced inside `drain`, which `run_mark_phase`
+                // calls after the roots and in every ephemeron round: so
+                // payloads are inside the one fixpoint (`PRD/GC_PRD.md`
+                // §9.5), and a payload that only an ephemeron's datum
+                // reaches, or that alone reaches an ephemeron's key, is
+                // traced before the round that resolves the key.
+                let k = self.heap.handles.payloads().continuation(*id);
+                self.push_continuation(k);
             }
         }
     }
@@ -2092,6 +2112,11 @@ impl Heap {
         // took out (#942): each one's word and entry.
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         let mut dead_code = Vec::new();
+        // And of the dead owners of host payloads (#987): each one's slot
+        // and the id it held, whose entry classification queued and the
+        // drain takes out. Tombstoning the slot drops no payload.
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        let mut dead_payloads = Vec::new();
         // The descriptors' own free list (`Heap::alloc_code_object`): the
         // object arena's sweep passes over its slots as over the main
         // list's, and gives it the descriptors' slots it frees.
@@ -2159,6 +2184,10 @@ impl Heap {
                     if let HeapObjectData::Port(id) = old {
                         dead_ports.push(*id);
                     }
+                    #[cfg(any(debug_assertions, feature = "gc-check"))]
+                    if let HeapObjectData::Continuation { id, bytes: _ } = old {
+                        dead_payloads.push((index, *id));
+                    }
                     // A descriptor's slot goes to the descriptors' own list,
                     // its link table to the code store's pending list, and a
                     // check build records its entry.
@@ -2197,6 +2226,7 @@ impl Heap {
             self.assert_finals_queued(&finalized);
             self.handles.placeholders().check_swept(self);
             self.handles.code().check_swept(&dead_code);
+            self.handles.payloads().assert_queued(&dead_payloads);
         }
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         assert_eq!(

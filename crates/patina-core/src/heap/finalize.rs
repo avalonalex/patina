@@ -2,36 +2,49 @@
 //! after the collection that finds them dead (#785, GC stage 4a;
 //! `PRD/GC_PRD.md` §9.6, §9.9 steps 7 and 11, §14).
 //!
-//! One kind today, a file port: its drop flushes and closes a file, and a
-//! `FileSystem` other than the operating system's may supply the writer
-//! that does it. So a dead file port is not dropped inside the collection,
-//! under the heap's mutable borrow, but registered when its object is made
-//! (`Heap::alloc_port`), queued by the collection that finds the object
-//! dead, and dropped by the drain, once the collection has returned.
+//! Two kinds:
+//! - **A file port** (`FinalKind::Port`): its drop flushes and closes a
+//!   file, and a `FileSystem` other than the operating system's may supply
+//!   the writer that does it. So a dead file port is not dropped inside the
+//!   collection, under the heap's mutable borrow, but registered when its
+//!   object is made (`Heap::alloc_port`), queued by the collection that
+//!   finds the object dead, and dropped by the drain, once the collection
+//!   has returned.
+//! - **A host payload** (`FinalKind::HostPayload`, #987): what a heap object
+//!   holds in Rust out of its slot, in the heap's `HostPayloadTable`
+//!   (`heap/host_payloads.rs`), today a tree-walker capture's
+//!   `Rc<CpsContinuation>`. Its drop can reach a recursion-deep chain, a
+//!   namespace's charge and the placeholder list's own table, so it drops in
+//!   the drain too. It registers nothing here: classification reads the
+//!   payload table's own list, and queues the dead ones' entries here, so
+//!   that one drain takes both kinds out in `(id, kind)` order.
 //!
 //! - **Classification** ([`Heap::queue_dead_finals`]) runs after marking,
 //!   the ephemeron fixpoint and its break included, and before the sweep
 //!   reuses the mark bits: an entry whose object is unmarked moves from the
 //!   registered list to the queue, so it is never classified again once its
-//!   slot is reused. A queued port whose every `Rc` the queued entries hold,
+//!   slot is reused, and a payload whose owner is unmarked is queued in its
+//!   table and here. A queued port whose every `Rc` the queued entries hold,
 //!   counted per port, gives up its charge there, so the L the sweep settles
-//!   counts no dead file port, as when the sweep dropped it.
+//!   counts no dead file port, as when the sweep dropped it; a capture's own
+//!   bytes are its object's payload bytes, which marking left out of L.
 //! - **The drain** ([`finalize_after_collection`]) runs in both collection
 //!   entries, `GcController::safe_point` and `collect_at_call`, once the
 //!   collection has returned and the heap's borrow with it: before Scheme
 //!   resumes, and before a call retried after `Step::Collect` opens again.
-//!   It takes the queued entries out in id order and drops their ports
-//!   with no heap borrow and no table access open, under F4's checks
-//!   ([`finalizing`]). The machine's run is still on the stack, so a
-//!   writer must not call back into the interpreter.
-//! - **Teardown** ([`teardown`]) queues every entry under the heap's borrow,
-//!   so that no registered index names a slot it frees, and drains them
-//!   once the borrow is released (F5).
+//!   It takes the queued entries out in id order, their ports and their
+//!   payloads out of their tables, and drops them with no heap borrow and
+//!   no table access open, under F4's checks ([`finalizing`]). The
+//!   machine's run is still on the stack, so a writer must not call back
+//!   into the interpreter.
+//! - **Teardown** ([`teardown`]) queues every entry and every payload under
+//!   the heap's borrow, so that no registered index names a slot it frees,
+//!   and drains them once the borrow is released (F5).
 //!
-//! Neither this table nor the `PortTable` is accessed inside an access to
-//! the other (#687). The registry is on the `HandleTable`, by `Rc`, beside
-//! the `PortTable`, and teardown's new handle table takes both over. 4f adds
-//! `FinalKind::HostPayload`; the young and old lists come with 5a, and
+//! None of this table, the `PortTable` and the `HostPayloadTable` is
+//! accessed inside an access to another (#687). The registry is on the
+//! `HandleTable`, by `Rc`, beside the other two, and teardown's new handle
+//! table takes all three over. The young and old lists come with 5a, and
 //! `queue` with its first caller, a terminated thread (stage 9).
 
 use std::rc::Rc;
@@ -39,7 +52,7 @@ use std::time::Instant;
 
 use super::gc::{AssertNoGc, MarkBits};
 use super::table::HeapTable;
-use super::{GC_CHECK, Heap, HeapObjectData, PortId, SharedHeap};
+use super::{GC_CHECK, Heap, HeapObjectData, HostId, PortId, SharedHeap};
 use crate::tagged_value::HeapIndex;
 
 /// What an entry finalizes.
@@ -47,6 +60,9 @@ use crate::tagged_value::HeapIndex;
 pub(crate) enum FinalKind {
     /// A file port, whose `PortTable` entry the id names.
     Port,
+    /// A host payload, whose `HostPayloadTable` slot the id names (#987):
+    /// never registered, only queued, by classification.
+    HostPayload,
 }
 
 /// A registered object: its slot in the object arena, which classification
@@ -107,6 +123,18 @@ impl FinalRegistry {
         })
     }
 
+    /// Queue the host payloads in the slots `indices`, which their table's
+    /// classification queued (#987), for the drain to take out with the
+    /// ports, in one order.
+    fn queue_payloads(&self, indices: &[u32]) {
+        if indices.is_empty() {
+            return;
+        }
+        self.lists.with_mut(|lists| {
+            (lists.queued).extend(indices.iter().map(|&index| (FinalKind::HostPayload, index)));
+        });
+    }
+
     /// Teardown's classification: queue every entry.
     fn queue_all(&self) {
         self.lists.with_mut(|lists| {
@@ -159,6 +187,12 @@ impl Heap {
     /// count no dead file port. A port another owner keeps keeps its charge,
     /// until its last `Rc` drops; nothing runs between here and the drain
     /// that could change the count.
+    ///
+    /// The host payloads are classified from their table's own list (#987),
+    /// by their owners' mark bits, and queued there and here: nothing of
+    /// theirs moves or drops before the drain. A capture's charge is its
+    /// object's payload bytes, which marking counted only for live objects,
+    /// so it is out of L already.
     pub(crate) fn queue_dead_finals(&mut self, marks: &MarkBits) {
         let objects = &self.objects;
         let queued = self.handles.finals().queue_dead(|object, kind, id| {
@@ -168,12 +202,24 @@ impl Heap {
             }
             live
         });
+        let payloads = self.handles.payloads().queue_dead(|owner, id| {
+            let live = marks.objects.get(owner as usize);
+            if GC_CHECK && !live {
+                check_payload_slot(objects, owner, id);
+            }
+            live
+        });
+        self.handles.finals().queue_payloads(&payloads);
         if queued.is_empty() {
             return;
         }
         let ids: Vec<PortId> = queued
             .iter()
-            .map(|&(FinalKind::Port, id)| PortId::from_number(id))
+            .filter_map(|&(kind, id)| match kind {
+                FinalKind::Port => Some(PortId::from_number(id)),
+                // Never registered, so never answered here.
+                FinalKind::HostPayload => None,
+            })
             .collect();
         let charges = self.handles.ports().take_last_charges(&ids);
         drop(charges);
@@ -190,6 +236,8 @@ impl Heap {
     /// that none names a slot the teardown frees.
     pub(crate) fn queue_every_final(&self) {
         self.handles.finals().queue_all();
+        let payloads = self.handles.payloads().queue_all();
+        self.handles.finals().queue_payloads(&payloads);
     }
 
     /// Finalize the queued entries of a heap no one else can reach, for core's
@@ -206,12 +254,33 @@ impl Heap {
 #[cold]
 #[inline(never)]
 fn check_final_slot(objects: &[HeapObjectData], object: HeapIndex, kind: FinalKind, id: u32) {
-    let FinalKind::Port = kind;
+    match kind {
+        FinalKind::Port => {}
+        FinalKind::HostPayload => {
+            unreachable!("host payloads are classified from their own table, never registered")
+        }
+    }
     match objects.get(object as usize) {
         Some(HeapObjectData::Port(port)) if port.number() == id => {}
         other => panic!(
             "finalization entry for port {id} names object slot {object}, which holds {:?}: \
              a registered object's slot was freed or reused without its entry being queued (#785)",
+            other.map(std::mem::discriminant)
+        ),
+    }
+}
+
+/// A check build's check of a dead payload's owner: its slot still holds
+/// the object that names the entry, as [`check_final_slot`] checks a
+/// port's.
+#[cold]
+#[inline(never)]
+fn check_payload_slot(objects: &[HeapObjectData], owner: HeapIndex, id: HostId) {
+    match objects.get(owner as usize) {
+        Some(HeapObjectData::Continuation { id: held, bytes: _ }) if *held == id => {}
+        other => panic!(
+            "host payload {id:?} names object slot {owner}, which holds {:?}: a payload's \
+             owner was freed or reused without its entry being queued (#987)",
             other.map(std::mem::discriminant)
         ),
     }
@@ -267,25 +336,52 @@ fn run_finalizers(heap: &SharedHeap) {
 }
 
 /// Take the queued entries out of the registry, then their ports out of the
-/// `PortTable`, never one access inside the other, and drop the ports with
-/// no access open: a file whose `Rc` was the last flushes and closes, a
-/// flush error ignored, and a `MemoryFs` writer commits. A drop, not
-/// `Port::close`, which would close a port another owner still holds: only
-/// the last `Rc`'s drop closes the file. An output port another owner holds
-/// stays open, and no table reaches it, so it is noted for exit to write out
-/// (`port_table::note_released`, #786).
+/// `PortTable` and their payloads out of the `HostPayloadTable`, never one
+/// access inside another, and drop them with no access open, in the
+/// registry's `(id, kind)` order: a file whose `Rc` was the last flushes and
+/// closes, a flush error ignored, and a `MemoryFs` writer commits; a
+/// payload's drop lets go of what it held, with no heap table's access open,
+/// since it can reach `drop_deep`, a namespace's charge and the placeholder
+/// list (#987). A drop, not `Port::close`, which would close a port another
+/// owner still holds: only the last `Rc`'s drop closes the file. An output
+/// port another owner holds stays open, and no table reaches it, so it is
+/// noted for exit to write out (`port_table::note_released`, #786).
 fn finalize(handles: &super::handles::HandleTable) {
     let queued = handles.finals().drain();
     if queued.is_empty() {
         return;
     }
+    let mut payload_count = 0;
     let ids: Vec<PortId> = queued
         .iter()
-        .map(|&(FinalKind::Port, id)| PortId::from_number(id))
+        .filter_map(|&(kind, id)| match kind {
+            FinalKind::Port => Some(PortId::from_number(id)),
+            FinalKind::HostPayload => {
+                payload_count += 1;
+                None
+            }
+        })
         .collect();
     let ports = handles.ports().take_finalized(&ids);
     super::port_table::note_released(&ports);
-    drop(ports);
+    let payloads = if payload_count == 0 {
+        Vec::new()
+    } else {
+        handles.payloads().take_queued()
+    };
+    debug_assert_eq!(payloads.len(), payload_count);
+    let mut ports = ports.into_iter();
+    let mut payloads = payloads.into_iter();
+    for (kind, id) in queued {
+        match kind {
+            FinalKind::Port => drop(ports.next()),
+            FinalKind::HostPayload => {
+                let payload = payloads.next();
+                debug_assert_eq!(payload.as_ref().map(|(index, _)| *index), Some(id));
+                drop(payload);
+            }
+        }
+    }
 }
 
 /// F4, asserted (`PRD/GC_PRD.md` §9.6): `run`, a finalization, reaches no
@@ -598,5 +694,151 @@ mod tests {
         let object = heap.alloc_object(HeapObjectData::Port(id));
         heap.handles.ports().set_owner(id, object);
         collect(&mut heap, &[]);
+    }
+
+    // Host payloads (#987, #988).
+
+    use crate::cont_value::{ContEnv, ContValue};
+    use crate::cps_expr::{CpsExpr, CpsExprKind};
+    use crate::environment::Environment;
+    use crate::heap::host_payloads::tests::capture;
+    use std::rc::Weak;
+
+    /// A capture whose environment is a namespace of its own, held only by
+    /// the capture, and a test of whether it has been dropped.
+    fn lone_capture(
+        shared: &SharedHeap,
+    ) -> (Rc<crate::continuation::CpsContinuation>, Weak<Environment>) {
+        let env = Rc::new(Environment::with_heap(shared));
+        let weak = Rc::downgrade(&env);
+        (capture(env, ContEnv::new()), weak)
+    }
+
+    /// A dead capture's payload is queued by the collection that finds its
+    /// object dead, the sweep drops none of it, and the drain does, under
+    /// F4's checks: its namespace's charge given back then, which allocates
+    /// nothing.
+    #[test]
+    fn a_dead_captures_payload_is_dropped_by_the_drain_not_the_sweep() {
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let (k, env) = lone_capture(&shared);
+        let weak = Rc::downgrade(&k);
+        let (live_k, _) = lone_capture(&shared);
+        let kept = {
+            let mut heap = shared.borrow_mut();
+            heap.alloc_continuation(k);
+            heap.alloc_continuation(live_k)
+        };
+        let namespaces = shared.borrow().namespaces();
+        collect(&mut shared.borrow_mut(), &[kept]);
+        assert!(weak.upgrade().is_some(), "the sweep dropped the payload");
+        assert!(env.upgrade().is_some());
+        assert_eq!(shared.borrow().host_payload_counts(), (2, 1));
+        assert_eq!(shared.borrow().handles.finals().counts(), (0, 1));
+        finalize_after_collection(&shared);
+        assert!(weak.upgrade().is_none(), "the drain dropped it");
+        assert!(env.upgrade().is_none());
+        assert_eq!(shared.borrow().namespaces(), namespaces - 1);
+        assert_eq!(shared.borrow().host_payload_counts(), (1, 0));
+        assert!(shared.borrow().get_continuation(kept).is_some());
+    }
+
+    /// The drain takes ports and payloads out in one `(id, kind)` order, the
+    /// registry's.
+    #[test]
+    fn the_drain_takes_ports_and_payloads_together() {
+        let fs = crate::vfs::MemoryFs::new();
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let (k, env) = lone_capture(&shared);
+        {
+            let mut heap = shared.borrow_mut();
+            let port = Port::open_output_file("/both", &fs).unwrap();
+            port.write_string("both").unwrap();
+            heap.alloc_port(port);
+            heap.alloc_continuation(k);
+        }
+        collect(&mut shared.borrow_mut(), &[]);
+        assert_eq!(shared.borrow().handles.finals().counts(), (0, 2));
+        finalize_after_collection(&shared);
+        assert_eq!(text(&fs, "/both").as_deref(), Some("both"));
+        assert!(env.upgrade().is_none());
+        assert_eq!(shared.borrow().handles.finals().counts(), (0, 0));
+    }
+
+    /// Teardown drains every payload, live or queued, once the borrow is
+    /// released, and the slab gives its charge back.
+    #[test]
+    fn teardown_drains_every_payload() {
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let (live, live_env) = lone_capture(&shared);
+        let (dead, dead_env) = lone_capture(&shared);
+        let kept = {
+            let mut heap = shared.borrow_mut();
+            heap.alloc_continuation(dead);
+            heap.alloc_continuation(live)
+        };
+        collect(&mut shared.borrow_mut(), &[kept]);
+        assert_eq!(shared.borrow().host_payload_counts(), (2, 1));
+        teardown(&shared);
+        assert!(live_env.upgrade().is_none());
+        assert!(dead_env.upgrade().is_none());
+        let heap = shared.borrow();
+        assert_eq!(heap.host_payload_counts(), (0, 0));
+        assert_eq!(heap.host_payload_bytes(), 0);
+        assert_eq!(heap.handles.finals().counts(), (0, 0));
+    }
+
+    /// A burst: a million captures die, a collection and its drain run, and
+    /// the slab's charge falls back to its floor.
+    #[test]
+    fn a_burst_of_dead_payloads_gives_the_slabs_charge_back() {
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let (k, _) = lone_capture(&shared);
+        {
+            let mut heap = shared.borrow_mut();
+            for _ in 0..1_000_000 {
+                heap.alloc_continuation(Rc::clone(&k));
+            }
+        }
+        let burst = shared.borrow().host_payload_bytes();
+        assert!(burst >= 1_000_000 * 16, "{burst}");
+        let external = shared.borrow().external_bytes();
+        collect(&mut shared.borrow_mut(), &[]);
+        finalize_after_collection(&shared);
+        let heap = shared.borrow();
+        assert_eq!(heap.host_payload_counts(), (0, 0));
+        assert_eq!(heap.host_payload_bytes(), 0);
+        assert_eq!(heap.external_bytes(), external - burst);
+    }
+
+    /// F4 over a payload whose drop runs out of stack (#725): a capture
+    /// whose continuation chain is 300,000 levels deep, as a program's
+    /// recursion builds it, dropped by the drain on a test thread's stack.
+    /// Its chain goes to `drop_deep`, and the drain allocates nothing on the
+    /// heap and reaches no poll.
+    #[test]
+    fn the_drain_drops_a_recursion_deep_payload_under_f4() {
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(Environment::for_temporaries(Rc::clone(&global)));
+        let mut chain = ContEnv::new();
+        for _ in 0..300_000 {
+            let cont = ContValue::Local {
+                param: Rc::from("v"),
+                body: Rc::new(CpsExpr::new(CpsExprKind::ContRef("k".into()))),
+                env: Rc::clone(&frame),
+                cont_env: chain.clone(),
+            };
+            chain = ContEnv::new().insert(Rc::from("k"), cont);
+        }
+        let k = capture(Rc::clone(&frame), chain);
+        let weak = Rc::downgrade(&k);
+        drop(frame);
+        shared.borrow_mut().alloc_continuation(k);
+        collect(&mut shared.borrow_mut(), &[]);
+        assert!(weak.upgrade().is_some(), "the sweep dropped the chain");
+        finalize_after_collection(&shared);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(shared.borrow().host_payload_counts(), (0, 0));
     }
 }

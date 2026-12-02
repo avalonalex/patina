@@ -1437,6 +1437,10 @@ impl FinalRegistry {
 }
 ```
 
+4f builds this table in an interim form ([#987], the 4f start's D2 on [#782]): a typed slab inside core, its entries a
+closed internal enum stored inline and keyed by a `u32` `HostId` (with a generation in check builds), all
+`pub(crate)`, rather than `Box<dyn HostPayload>`; the form 5a's trait takes is left to 5a's plan.
+
 **Guardians** come at stage 7 or later (decision 11), but 5a's `SlotVisitor` and `Collector` traits reserve a
 resurrection entry point for them, unimplemented in `MarkRegion`, and the conformance plan records Chez's two
 representative shapes now, the object as its own representative and a separate one (row 11's ruling of 2026-11-28 on
@@ -2673,3 +2677,4 @@ from them on these known points before filing it:
 [#946]: https://github.com/avalonalex/patina/issues/946
 [#948]: https://github.com/avalonalex/patina/issues/948
 [#983]: https://github.com/avalonalex/patina/issues/983
+[#987]: https://github.com/avalonalex/patina/issues/987

@@ -447,6 +447,33 @@ mod tests {
         backend.eval_global(expr)
     }
 
+    /// A capture's `CpsContinuation` is a host payload (#988): the sweep
+    /// that frees a dead capture's object drops nothing of it, and the drain
+    /// after the next collection that runs one drops it, with no heap
+    /// borrow open. Here the first collection is a test's, which never
+    /// drains, and the second `(gc)`'s, whose drain takes what both queued.
+    #[test]
+    fn a_dead_captures_continuation_is_dropped_by_the_drain() {
+        use patina_core::heap::gc::collect_for_tests;
+
+        let backend = TreeWalker::new();
+        eval_str(&backend, "(define k (call/cc (lambda (c) c)))").unwrap();
+        let k = eval_str(&backend, "k").unwrap();
+        let capture = backend.heap().borrow().get_continuation(k);
+        let weak = Rc::downgrade(&capture.expect("a capture"));
+        eval_str(&backend, "(set! k #f)").unwrap();
+        collect_for_tests(&mut backend.heap().borrow_mut(), &[backend.evaluator()]);
+        assert!(
+            weak.upgrade().is_some(),
+            "the sweep dropped the dead capture's continuation"
+        );
+        eval_str(&backend, "(gc)").unwrap();
+        assert!(
+            weak.upgrade().is_none(),
+            "the drain left the dead capture's continuation"
+        );
+    }
+
     #[test]
     fn test_tree_walker_creation() {
         let backend = TreeWalker::new();

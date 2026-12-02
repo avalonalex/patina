@@ -35,6 +35,7 @@ mod documents;
 mod finalize;
 pub mod gc;
 pub mod handles;
+mod host_payloads;
 pub mod interrupt;
 pub mod mutator;
 mod numeric;
@@ -73,6 +74,8 @@ pub use code_store::DeadCode;
 use documents::{DocumentTable, SourceId};
 pub use finalize::teardown;
 use handles::{HandleTable, Owned, OwnedEnvironment};
+pub use host_payloads::HostId;
+pub(crate) use host_payloads::{HostPayload, HostPayloadTable};
 use num_bigint::BigInt;
 use num_rational::BigRational;
 pub use port_table::PortId;
@@ -462,7 +465,8 @@ pub struct IdentifierData {
 /// Adding a variant? The GC tracer's exhaustive match in
 /// `heap/gc.rs::trace_object_children` will fail to compile until you add an
 /// arm. Put the variant in the leaf arm ONLY if it embeds no `TaggedValue`,
-/// `Rc<Environment>`, `Rc<CpsContinuation>`, or `CpsExpr` — a value-bearing
+/// `Rc<Environment>`, `Rc<CpsContinuation>`, `CpsExpr`, or a [`HostId`],
+/// whose payload the arm traces — a value-bearing
 /// variant misfiled as a leaf is a use-after-free, not a compile error.
 ///
 /// Not `Clone`: nothing copies a heap object's payload, and the VM's code
@@ -514,9 +518,12 @@ pub enum HeapObjectData {
         fields: Rc<Interior<Vec<TaggedValue>>>,
     },
     Identifier(IdentifierData),
-    /// A tree-walker capture: a first-class continuation.
+    /// A tree-walker capture: a first-class continuation. Its
+    /// `Rc<CpsContinuation>` is a host payload, held by the heap's
+    /// `HostPayloadTable` under `id` (#988): the sweep that frees the object
+    /// drops nothing, and the drain after the collection drops the payload.
     Continuation {
-        k: Rc<crate::continuation::CpsContinuation>,
+        id: HostId,
         /// What the account holds for it outside its slot (#656): its own
         /// allocation and an estimate of the continuation levels it was the
         /// first to capture (`account::cps_continuation_payload`), measured
@@ -971,9 +978,9 @@ impl Heap {
     pub fn with_capacity(pairs: usize, vectors: usize, strings: usize) -> Self {
         let mutator = mutator::Carrier::new();
         let telemetry = telemetry::Telemetry::new();
-        let handles = HandleTable::new(telemetry.heap_id);
-        port_table::register(handles.ports());
         let account = ByteAccount::new(Rc::clone(&mutator));
+        let handles = HandleTable::new(telemetry.heap_id, account.external_bytes_handle());
+        port_table::register(handles.ports());
         let scope_sets = ScopeSetTable::new(account.external_bytes_handle());
         let documents = DocumentTable::new(account.external_bytes_handle());
         Self {
@@ -2215,7 +2222,12 @@ impl Heap {
         k: Rc<crate::continuation::CpsContinuation>,
     ) -> TaggedValue {
         let bytes = account::cps_continuation_payload(&k);
-        self.alloc_object(HeapObjectData::Continuation { k, bytes })
+        // The entry first, owned by the slot the object is about to take.
+        let owner = self.next_object_slot();
+        let id = (self.handles.payloads()).register(owner, HostPayload::Continuation(k));
+        let object = self.alloc_object(HeapObjectData::Continuation { id, bytes });
+        debug_assert_eq!(object.heap_index(), owner);
+        object
     }
 
     /// Allocate a native Parameter object whose value is `init`, with
@@ -2995,6 +3007,29 @@ impl Heap {
         self.alloc_object_from(data, true)
     }
 
+    /// The external bytes the host payload table's slab charges (#987),
+    /// which a test of a capture's own charge leaves out.
+    #[cfg(test)]
+    pub(crate) fn host_payload_bytes(&self) -> usize {
+        self.handles.payloads().capacity_bytes()
+    }
+
+    /// The host payloads held, queued ones included, and the queued ones.
+    #[cfg(test)]
+    pub(crate) fn host_payload_counts(&self) -> (usize, usize) {
+        self.handles.payloads().counts()
+    }
+
+    /// The slot [`Self::alloc_object`]'s next allocation takes: the last
+    /// slot freed, or a new one.
+    #[inline]
+    fn next_object_slot(&self) -> HeapIndex {
+        match self.free_objects.last() {
+            Some(&free) => free,
+            None => self.objects.len() as HeapIndex,
+        }
+    }
+
     /// [`Self::alloc_object`]: a slot from the object free list, or from
     /// the descriptors' one if `code`, or a new slot.
     #[inline(always)]
@@ -3424,7 +3459,9 @@ impl Heap {
             return None;
         }
         match self.get_object(tv) {
-            HeapObjectData::Continuation { k, bytes: _ } => Some(k.clone()),
+            HeapObjectData::Continuation { id, bytes: _ } => {
+                Some(self.handles.payloads().continuation(*id))
+            }
             _ => None,
         }
     }
