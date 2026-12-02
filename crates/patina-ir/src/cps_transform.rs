@@ -37,7 +37,7 @@
 
 use patina_core::TaggedValue;
 use patina_core::core_expr::CoreExprKind;
-use patina_core::cps_expr::{ContVar, CpsExpr, CpsExprKind, CpsParam};
+use patina_core::cps_expr::{ContVar, CpsExpr, CpsExprKind, CpsParam, LambdaShape};
 use patina_core::error::SourceLocation;
 use patina_core::scope::ScopeSet;
 use patina_core::{CoreExpr, Formals, LiteralPool, Symbol};
@@ -107,6 +107,28 @@ impl<'a> CpsTransformer<'a> {
         format!("{}_{}", prefix, n).into()
     }
 
+    /// A lambda node and the one shape every closure of it shares (#989).
+    /// The continuation is named first, then the body transformed, then the
+    /// formals, so gensym numbering is as it was before the shape.
+    fn lambda_node(
+        &self,
+        params: &Formals,
+        body: &[CoreExpr],
+        binding_scopes: &Rc<ScopeSet>,
+    ) -> CpsExprKind {
+        let cont_param = self.gensym_cont();
+        let cps_body = self.transform_lambda_body(body, binding_scopes, &cont_param);
+        let (params, variadic) = self.transform_formals(params);
+        CpsExprKind::Lambda(Rc::new(LambdaShape {
+            params,
+            variadic,
+            cont_param,
+            body: Rc::new(cps_body),
+            // Preserve binding_scopes for hygiene
+            binding_scopes: binding_scopes.clone(),
+        }))
+    }
+
     /// Generate a unique continuation variable
     fn gensym_cont(&self) -> ContVar {
         self.gensym("k")
@@ -172,22 +194,9 @@ impl<'a> CpsTransformer<'a> {
                 // Transform: (lambda (x y) body)
                 // Into: (k (lambda (x y k') body'))
                 // where body' is body transformed with continuation k'
-
-                let cont_param = self.gensym_cont();
-                let cps_body = self.transform_lambda_body(body, binding_scopes, &cont_param);
-
-                let (cps_params, cps_variadic) = self.transform_formals(params);
-
                 CpsExpr::new(CpsExprKind::Continue {
                     cont: k.clone(),
-                    value: CpsExpr::rc(CpsExprKind::Lambda {
-                        params: cps_params,
-                        variadic: cps_variadic,
-                        cont_param,
-                        body: Rc::new(cps_body),
-                        // Preserve binding_scopes for hygiene
-                        binding_scopes: binding_scopes.clone(),
-                    }),
+                    value: CpsExpr::rc(self.lambda_node(params, body, binding_scopes)),
                 })
             }
 
@@ -395,19 +404,7 @@ impl<'a> CpsTransformer<'a> {
                 params,
                 body,
                 binding_scopes,
-            } => {
-                let cont_param = self.gensym_cont();
-                let cps_body = self.transform_lambda_body(body, binding_scopes, &cont_param);
-                let (cps_params, cps_variadic) = self.transform_formals(params);
-
-                CpsExpr::new(CpsExprKind::Lambda {
-                    params: cps_params,
-                    variadic: cps_variadic,
-                    cont_param,
-                    body: Rc::new(cps_body),
-                    binding_scopes: binding_scopes.clone(),
-                })
-            }
+            } => CpsExpr::new(self.lambda_node(params, body, binding_scopes)),
             _ => panic!(
                 "transform_trivial called on non-trivial expression: {:?}",
                 expr.expr_kind()
@@ -729,7 +726,7 @@ mod tests {
         // Should produce a lambda with cont parameter
         fn has_lambda(e: &CpsExpr) -> bool {
             match &e.kind {
-                CpsExprKind::Lambda { .. } => true,
+                CpsExprKind::Lambda(_) => true,
                 CpsExprKind::Continue { value, .. } => has_lambda(value),
                 CpsExprKind::LetCont {
                     cont_body, body, ..

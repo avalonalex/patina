@@ -1,8 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::core_expr::ScopedParam;
-use crate::cps_expr::CpsExpr;
+use crate::cps_expr::LambdaShape;
 use crate::environment::Environment;
 
 #[derive(Debug, Clone)]
@@ -36,8 +35,9 @@ impl Procedure {
 ///
 /// **The raw layer** (#831): outside the embedding API's promise
 /// (`docs/README.md`, "Changing the embedding API"), though
-/// `patina-interpreter` re-exports it. No promised signature names it, and
-/// stage 4f takes the shared payload out of its `CpsLambda` arm.
+/// `patina-interpreter` re-exports it. No promised signature names it; its
+/// `CpsLambda` arm holds the lambda's shared shape since 4f.4 (#989), and
+/// 4f.5 takes the arm's `Rc` out.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum Procedure {
@@ -55,27 +55,15 @@ pub enum Procedure {
         registry_index: Cell<Option<usize>>,
     },
 
-    /// CPS-style lambda - for use with CPS evaluator
-    ///
-    /// These lambdas are created by CPS transformation and must be evaluated
-    /// by the CPS evaluator. They have an explicit continuation parameter
-    /// and their body is a CpsExpr that will call the continuation.
+    /// CPS-style lambda: a closure of a lambda node, for the CPS evaluator.
+    /// Everything but its environment is the node's shape, shared by every
+    /// closure of that lambda (#989), so making one copies nothing out of
+    /// the node; stage 4f.5 puts the pair in a host-payload slab in place of
+    /// this `Rc<Procedure>`.
     CpsLambda {
-        /// Fixed parameters, each with optional scopes for hygiene
-        params: Vec<ScopedParam>,
-        /// Optional variadic parameter (rest parameter)
-        variadic: Option<ScopedParam>,
-        /// Name of the continuation parameter
-        cont_param: Rc<str>,
-        /// Procedure body (CPS-style CpsExpr)
-        body: Rc<CpsExpr>,
-        /// Captured environment for closures
+        /// Parameters, continuation name, body and binding scopes, shared.
+        shape: Rc<LambdaShape>,
+        /// Captured environment for closures.
         env: Rc<Environment>,
-        /// The scopes a parameter written in source stands in — see
-        /// [`CoreExprKind::Lambda`]'s field of the same name. Empty when the
-        /// parameters carry their own scopes instead.
-        ///
-        /// [`CoreExprKind::Lambda`]: crate::core_expr::CoreExprKind::Lambda
-        binding_scopes: Rc<crate::ScopeSet>,
     },
 }

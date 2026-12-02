@@ -146,21 +146,8 @@ impl<'a> CpsEvaluator<'a> {
                     return Ok(StepResult::Done(tagged));
                 }
 
-                CpsExprKind::Lambda {
-                    params,
-                    variadic,
-                    cont_param,
-                    body,
-                    binding_scopes,
-                } => {
-                    let tagged = self.make_cps_closure_tagged(
-                        params,
-                        variadic.as_ref(),
-                        cont_param,
-                        body,
-                        &current_env,
-                        binding_scopes.clone(),
-                    );
+                CpsExprKind::Lambda(shape) => {
+                    let tagged = self.make_cps_closure_tagged(shape, &current_env);
                     return Ok(StepResult::Done(tagged));
                 }
 

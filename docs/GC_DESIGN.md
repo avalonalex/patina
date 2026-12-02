@@ -1482,9 +1482,10 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   swept if no backend finished it (§6.2). Payloads cannot grow after
   allocation: vectors, strings and bytevectors hand out slices, never
   their `Vec`.
-  **A tree-walker closure (#637)** is charged its `Rc<Procedure>`, its
-  parameters and `CAPTURED_FRAME_BYTES`, an estimate of the frame it
-  captures — a frame binding one parameter, 572 bytes (612 until #837's
+  **A tree-walker closure (#637)** is charged its `Rc<Procedure>` and
+  `CAPTURED_FRAME_BYTES` (its parameters, body and scopes are its lambda's
+  shape, shared by every closure of it since 4f.4, #989), an estimate of
+  the frame it captures — a frame binding one parameter, 572 bytes (612 until #837's
   second PR took the alias table out of every environment) — because on that
   backend every `let` makes a closure that keeps its frame alive until a
   sweep, and charged its slot alone, closure-heavy programs peaked at

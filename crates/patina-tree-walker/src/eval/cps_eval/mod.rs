@@ -949,6 +949,72 @@ mod tests {
         assert_eq!(result.as_fixnum(), Some(3));
     }
 
+    /// Closures of one lambda node share its shape (#989): evaluating the
+    /// node twice makes two procedures, and neither copies the node's
+    /// parameters or body. And a closure of the shared shape still runs:
+    /// `((lambda (x) x) 21)` over the same shape answers 21.
+    #[test]
+    fn closures_of_one_lambda_node_share_its_shape() {
+        use patina_core::Procedure;
+        use patina_core::cps_expr::{CpsParam, LambdaShape};
+
+        let evaluator = make_test_evaluator();
+        let cps = CpsEvaluator::new(&evaluator);
+        // (lambda (x) x), its continuation `k1`.
+        let shape = Rc::new(LambdaShape {
+            params: vec![CpsParam::simple("x")],
+            variadic: None,
+            cont_param: Rc::from("k1"),
+            body: CpsExpr::rc(CpsExprKind::Continue {
+                cont: Rc::from("k1"),
+                value: CpsExpr::rc(CpsExprKind::var(Rc::from("x"), ScopeSet::new())),
+            }),
+            binding_scopes: Rc::new(ScopeSet::new()),
+        });
+        let node = CpsExpr::rc(CpsExprKind::Lambda(Rc::clone(&shape)));
+        let tree = CpsExpr::new(CpsExprKind::Halt(Rc::clone(&node)));
+        let first = cps.eval(&tree).expect("a closure");
+        let second = cps.eval(&tree).expect("a closure");
+        let procedure = |value| {
+            evaluator
+                .heap
+                .borrow()
+                .get_procedure(value)
+                .expect("a procedure")
+        };
+        let (first, second) = (procedure(first), procedure(second));
+        assert!(!Rc::ptr_eq(&first, &second), "two closures");
+        let shape_of = |procedure: &Procedure| match procedure {
+            Procedure::CpsLambda { shape, .. } => Rc::clone(shape),
+            Procedure::Primitive { .. } => panic!("a primitive"),
+        };
+        let (a, b) = (shape_of(&first), shape_of(&second));
+        let CpsExprKind::Lambda(in_node) = &node.kind else {
+            unreachable!()
+        };
+        assert!(Rc::ptr_eq(&a, &b) && Rc::ptr_eq(&a, in_node) && Rc::ptr_eq(&a, &shape));
+        // The node's, this test's `shape`, and one for each closure; `a`
+        // and `b` are the two read back, dropped before the count.
+        drop((a, b));
+        assert_eq!(Rc::strong_count(&shape), 1 + 1 + 2);
+
+        // (let-cont ((k r) (halt r)) ((lambda (x) x) 21 k))
+        let call = CpsExpr::new(CpsExprKind::LetCont {
+            name: Rc::from("k"),
+            param: Rc::from("r"),
+            cont_body: CpsExpr::rc(CpsExprKind::Halt(CpsExpr::rc(CpsExprKind::var(
+                Rc::from("r"),
+                ScopeSet::new(),
+            )))),
+            body: CpsExpr::rc(CpsExprKind::App {
+                func: Rc::clone(&node),
+                args: vec![CpsExpr::new(CpsExprKind::Literal(TaggedValue::fixnum(21)))],
+                cont: Rc::from("k"),
+            }),
+        });
+        assert_eq!(cps.eval(&call).expect("runs").as_fixnum(), Some(21));
+    }
+
     /// A linked reference reads, and a linked assignment writes, the record
     /// its link names, not the spelling (#837): here `f` is a library's,
     /// linked through the library namespace's record, while the program's
