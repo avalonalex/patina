@@ -56,9 +56,9 @@ fp+40  r0 … rₙ₋₁
   buffer is traced word by word; the live stack's walk reports each frame's
   closure and the registers its map keeps, and its code word unless the
   frame above's report left the same word, so a recursion's frames report
-  it once (#983) (`gc_roots::trace_frames`), and then takes the stack's copy of the top
-  frame's code word, `top_code`, from the header again, so that a collector
-  that moves the descriptor leaves no stale copy.
+  it once (#983) (`gc_roots::trace_frames`), and then takes the stack's
+  copy of the top frame's code word, `top_code`, from the header again, so
+  that a collector that moves the descriptor leaves no stale copy.
 - **`link` is a distance.** A pop subtracts it, and a run of frames copied
   somewhere else is still walked. The bottom frame's distance is its own
   header's size, so a pop is one subtraction for every frame.

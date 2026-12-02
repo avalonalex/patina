@@ -79,8 +79,8 @@ const RETIRED: TaggedValue = if GC_CHECK {
 /// frames that share it, as the visit left it, #983), each of its
 /// registers that the map at its pc keeps is reported where it lives, a run
 /// at a time, and every other register of its window is overwritten with
-/// [`RETIRED`]. This is the register stack's whole
-/// trace: `ExecutionState`'s derived trace skips the field for it, and
+/// [`RETIRED`]. This is the register stack's whole trace:
+/// `ExecutionState`'s derived trace skips the field for it, and
 /// `VmState`'s `trace_roots` calls it. Until #906 a pass of its own retired
 /// the registers before each collection, and the derived trace then
 /// reported the file whole; until #908 the frames were a vector of their
@@ -151,10 +151,12 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
             // nothing more, and a check build's word carries its generation,
             // so a skipped word is the same bits as the one checked. The word
             // is compared as the visit left it, so a visitor that rewrites
-            // slots, as one that moves objects would, is shown every frame's
-            // word; descriptors never move in any planned collector (the
-            // non-moving space, PRD/GC_PRD.md §7), and a marker leaves the
-            // word as it was, so only a marker skips.
+            // the slot while it visits it is shown every frame's word. One
+            // that leaves the word and records the slot, to update it after
+            // moving the object, is not: it sees the run's first word only,
+            // which is sound only because descriptors never move in any
+            // planned collector (the non-moving space, PRD/GC_PRD.md §7). A
+            // collector that moves them reports every frame's word again.
             let code = &words[base - 3];
             if shown != Some(code.get()) {
                 visitor.slot(code);

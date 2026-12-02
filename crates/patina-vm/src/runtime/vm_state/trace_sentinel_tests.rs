@@ -505,8 +505,8 @@ impl Rewriter {
 ///
 /// The live stack reports each frame's code word (once for a run of
 /// frames that share it, #983), closure and registers, and no other word
-/// of a header: the walk reads those to find the next
-/// frame. The running code's slot is reported too (#942). A captured
+/// of a header: the walk reads those to find the next frame. The running
+/// code's slot is reported too (#942). A captured
 /// continuation reports nothing: it is a heap object since 4e.5 (#945),
 /// whose words the marker visits as values, and which the VM's state only
 /// holds. Until then its copy, in a weak table, reported its every word
