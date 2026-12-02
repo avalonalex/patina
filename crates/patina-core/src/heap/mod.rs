@@ -3449,6 +3449,15 @@ impl Heap {
         }
     }
 
+    /// Is this value a tree-walker continuation? The variant alone, with no
+    /// access to the host payload table and no `Rc` clone, for a dispatch
+    /// that only tests the kind (#987). Unlike [`Self::is_continuation`] it
+    /// answers `false` for the VM's.
+    #[inline]
+    pub fn is_tree_walker_continuation(&self, tv: TaggedValue) -> bool {
+        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Continuation { .. })
+    }
+
     /// Get the CpsContinuation from a TaggedValue, if it is one
     #[inline]
     pub fn get_continuation(

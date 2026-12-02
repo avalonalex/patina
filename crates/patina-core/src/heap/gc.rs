@@ -2290,8 +2290,8 @@ impl Heap {
     /// later allocation finds a slot whose generation has moved on. The
     /// hosts' handles go with their table (#605): one kept past it holds a
     /// dead reference, which the heap refuses to read. The heap's
-    /// `PortTable` and `FinalRegistry` do not: the new handle table takes
-    /// them over (#785). Nor does its `PlaceholderList` (#836), so the
+    /// `PortTable`, `FinalRegistry` and `HostPayloadTable` do not: the new
+    /// handle table takes them over (#785, #987). Nor does its `PlaceholderList` (#836), so the
     /// sweep's pass, which marks nothing live here, empties the placeholder
     /// store of every namespace that outlives the heap before the pair
     /// arena's sweep frees what each held. A second teardown frees nothing.
@@ -3612,8 +3612,9 @@ mod tests {
     }
 
     /// With the external bytes as the sweep read them, the finish writes
-    /// nothing: the tree-walker's case, which drops nothing after its
-    /// sweep. A threshold installed since the collection stands, which it
+    /// nothing: the tree-walker's case when its drain gave nothing back
+    /// (since #987 the drain drops dead captures' payloads after the sweep,
+    /// and a namespace one held alone gives its charge back then). A threshold installed since the collection stands, which it
     /// would not had the finish armed one.
     #[test]
     fn finishing_a_collection_whose_external_bytes_stand_writes_nothing() {

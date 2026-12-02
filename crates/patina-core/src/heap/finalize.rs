@@ -743,8 +743,54 @@ mod tests {
         assert!(shared.borrow().get_continuation(kept).is_some());
     }
 
-    /// The drain takes ports and payloads out in one `(id, kind)` order, the
-    /// registry's.
+    /// F4 over a payload whose frame holds rare tables (#987's acceptance):
+    /// a dead capture's namespace, held by it alone, with its rare tables
+    /// and a placeholder store holding a placeholder that code linked. The
+    /// sweep's pass empties the store of a namespace the collection did not
+    /// trace, before the pair arena frees what it held, so the drain drops
+    /// an empty store; its drop opens the placeholder list's table and the
+    /// namespace gives its charge back, with no access open and nothing
+    /// allocated (`finalizing`'s checks), and the heap's external bytes fall
+    /// by everything the namespace and its store charged.
+    #[test]
+    fn the_drain_drops_a_payload_whose_namespace_holds_rare_tables() {
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let external = shared.borrow().external_bytes();
+        let (k, env) = lone_capture(&shared);
+        {
+            let ns = env.upgrade().unwrap();
+            ns.define(&shared, "x", TaggedValue::fixnum(1));
+            ns.link_record(&shared, "later").expect("a placeholder");
+            assert_eq!(
+                ns.weak_entries().map(|store| store.counted()),
+                Some((1, 1)),
+                "a placeholder store holding the placeholder"
+            );
+        }
+        let weak = Rc::downgrade(&k);
+        shared.borrow_mut().alloc_continuation(k);
+        let namespaces = shared.borrow().namespaces();
+        collect(&mut shared.borrow_mut(), &[]);
+        {
+            let ns = env.upgrade().expect("the sweep dropped the payload");
+            assert_eq!(
+                ns.weak_entries().map(|store| store.counted()),
+                Some((0, 0)),
+                "the sweep's pass emptied the untraced namespace's store"
+            );
+        }
+        finalize_after_collection(&shared);
+        assert!(weak.upgrade().is_none(), "the drain dropped it");
+        assert!(env.upgrade().is_none());
+        let heap = shared.borrow();
+        assert_eq!(heap.namespaces(), namespaces - 1);
+        assert_eq!(heap.host_payload_counts(), (0, 0));
+        assert_eq!(heap.external_bytes(), external);
+    }
+
+    /// The drain takes ports and payloads out together, in one drain: the
+    /// port's file is written out and the capture's namespace dropped.
+    /// (Their `(id, kind)` order is the `debug_assert` inside `finalize`'s.)
     #[test]
     fn the_drain_takes_ports_and_payloads_together() {
         let fs = crate::vfs::MemoryFs::new();

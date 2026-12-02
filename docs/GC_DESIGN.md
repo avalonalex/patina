@@ -607,9 +607,16 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   owner keeps (a host's `Rc`, or a live object's entry for the same port)
   keeps its charge, and stays open, until its last `Rc` drops; the standard
   ports, which the `Instance` keeps, are never registered. Host payloads
-  take the same rule: a capture's charge is its object's payload bytes,
-  which marking counts only while the object lives, so a dead one's is out
-  of L before the sweep settles it (ruling 6 (iv) on #782).
+  take the same rule for a capture's own charge: its object's payload
+  bytes, which marking counts only while the object lives, so a dead one's
+  is out of L before the sweep settles it (ruling 6 (iv) on #782). What a
+  payload holds transitively is not: a namespace whose last holder was a
+  dead capture gives its external charge back only when the drain drops
+  the capture, after the sweep. It stays out of L because each collection
+  entry drains before the backend's `GcController::finish_collection`,
+  whose re-read (`settle_live_bytes`) takes it out; an entry that finished
+  first would count it live and push the next collection out, #836's
+  growth (#987).
 - **Host payloads** (#987, #988). What a heap object holds in Rust that the
   arenas cannot lay out, today a tree-walker capture's `Rc<CpsContinuation>`,
   is kept out of its slot, in the heap's `HostPayloadTable`
@@ -640,11 +647,11 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   drops both, in `(id, kind)` order, with no access open and no heap borrow
   held: a file whose `Rc` was the last flushes and closes, a flush error
   ignored, and a `MemoryFs` writer commits; a payload's drop reaches
-  `drop_deep`, a namespace's charge and the placeholder list's own table. It drops; it never calls
-  `Port::close`, which would close a port another owner still holds: only
-  the last `Rc`'s drop closes the file. So an open, a `load` or a library
-  read retried after a collection finds the dead ports' descriptors
-  closed.
+  `drop_deep`, a namespace's charge and the placeholder list's own table.
+  It drops; it never calls `Port::close`, which would close a port another
+  owner still holds: only the last `Rc`'s drop closes the file. So an open,
+  a `load` or a library read retried after a collection finds the dead
+  ports' descriptors closed.
 - **F4, asserted.** An `AssertNoGc` is open over the drain, and a check build
   asserts that the heap allocated nothing across it (`finalizing`), each
   with a positive control in `heap::gc::tests::protocol`. What it guarantees
@@ -2898,6 +2905,10 @@ acyclic trees. When a closure cluster becomes unreachable from roots:
 1. the tracer never marks the `Procedure`/`Continuation`/`Macro` slot;
 2. sweep tombstones the slot, dropping its `HeapObjectData` — including the
    `Rc<Environment>`;
+   A tree-walker capture is the exception: its slot holds only a `HostId`,
+   and its `Rc<CpsContinuation>`, the environment with it, drops in the
+   drain after the collection, before Scheme resumes, with no heap borrow
+   held (§4.6, #987). The cycle is still broken in the same collection;
 3. the environment's refcount falls; if that was the last strong ref, the env
    drops, dropping its binding maps (which held only non-owning indices);
 4. anything those bindings pointed at was likewise unmarked and swept in the

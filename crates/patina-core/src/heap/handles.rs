@@ -175,7 +175,6 @@ enum Entry {
 }
 
 impl HandleTable {
-    /// An empty table for the heap numbered `heap_id`.
     /// An empty table for the heap numbered `heap_id`, whose host payload
     /// table charges its slab to `account`, the heap's external bytes.
     pub(crate) fn new(heap_id: u64, account: ExternalBytes) -> Rc<Self> {

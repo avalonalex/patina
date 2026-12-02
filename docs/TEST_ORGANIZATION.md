@@ -1576,8 +1576,14 @@ sweep frees whose entry is the registry's but was never queued, as a
 constructor that did not register it would leave; and the host payload
 table's (`heap::host_payloads::tests::a_check_build_refuses_…`, #987): a
 capture object a sweep frees whose payload classification left unqueued,
-its entry owned by another slot, and an id read after the drain took its
-entry and another registration took the slot; and the placeholder list's
+its entry owned by another slot, a dead entry whose owner slot holds an
+object of another kind, and an id read after the drain took its entry and
+another registration took the slot; beside them two drain tests the step
+runs in the check build, whose `finalizing` asserts F4:
+`heap::finalize::tests::a_dead_captures_payload_is_dropped_by_the_drain_not_the_sweep`,
+a dead capture's payload alive after the sweep and dropped by the drain,
+and `…::the_drain_drops_a_payload_whose_namespace_holds_rare_tables`; and
+the placeholder list's
 (`placeholder_store::tests::a_check_build_refuses_…`, #836): a namespace's
 store entry over a pair a sweep freed, which only a sweep's pass that left it
 would leave, and a bound entry left in a store, a placeholder or a weak

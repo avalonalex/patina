@@ -87,7 +87,7 @@ impl Evaluator {
             }
             // 3. Check for continuations — error in direct mode
             else {
-                let is_continuation = heap.borrow().get_continuation(proc).is_some();
+                let is_continuation = heap.borrow().is_tree_walker_continuation(proc);
                 if is_continuation {
                     Err(EvalError::InternalError(
                         "Continuations can only be invoked in CPS evaluation mode. \

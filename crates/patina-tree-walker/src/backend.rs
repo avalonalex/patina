@@ -474,6 +474,38 @@ mod tests {
         );
     }
 
+    /// #987's burst through `(gc)`: captures die, `(gc)`'s collection
+    /// queues them and its drain (`collect_at_call`'s) drops them, and the
+    /// host payload table's slab gives back what the burst charged. A
+    /// hundred thousand, where core's burst test drops a million: a million
+    /// captures held a debug test at 1.6 GB resident.
+    #[test]
+    fn a_burst_of_dead_captures_gives_the_slabs_charge_back_through_gc() {
+        const BURST: usize = 100_000;
+        let backend = TreeWalker::new();
+        eval_str(&backend, "(define v #f)").unwrap();
+        eval_str(&backend, "(gc)").unwrap();
+        let before = backend.heap().borrow().external_bytes();
+        eval_str(
+            &backend,
+            &format!(
+                "(begin (set! v (make-vector {BURST} #f)) \
+                   (do ((i 0 (+ i 1))) ((= i {BURST})) \
+                     (vector-set! v i (call/cc (lambda (c) c)))))"
+            ),
+        )
+        .unwrap();
+        let burst = backend.heap().borrow().external_bytes();
+        assert!(burst >= before + BURST * 4, "{before} -> {burst}");
+        eval_str(&backend, "(set! v #f)").unwrap();
+        eval_str(&backend, "(gc)").unwrap();
+        let after = backend.heap().borrow().external_bytes();
+        assert!(
+            after <= before + 1024,
+            "the slab kept the burst's charge: {before} -> {burst} -> {after}"
+        );
+    }
+
     #[test]
     fn test_tree_walker_creation() {
         let backend = TreeWalker::new();

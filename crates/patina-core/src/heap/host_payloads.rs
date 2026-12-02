@@ -170,7 +170,10 @@ impl Slab {
     }
 }
 
-/// The slots below which the slab never shrinks.
+/// The live-entry count below which the shrink trigger stops falling: the
+/// slab shrinks, to twice its live entries, once its capacity passes four
+/// times the larger of its live entries and this. So a slab of one live
+/// entry keeps up to 64 slots, and shrinks to 2 past them.
 const FLOOR: usize = 16;
 
 /// A change to the slab's charge, made after the access.
@@ -538,6 +541,28 @@ pub(crate) mod tests {
         // nothing, since the entry's owner lives.
         heap.alloc_object(HeapObjectData::Continuation { id, bytes: 0 });
         crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
+    }
+
+    /// The positive control for classification's check of a dead entry's
+    /// owner (`check_payload_slot`): an entry whose owner slot holds an
+    /// object of another kind, as a slot reused without the entry being
+    /// queued would, panics when the collection finds that slot unmarked.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "needs a check build"
+    )]
+    #[should_panic(expected = "without its entry being queued")]
+    fn a_check_build_refuses_a_payload_whose_owner_slot_was_reused() {
+        let shared = new_shared_heap();
+        let k = capture(global(&shared), ContEnv::new());
+        let mut heap = shared.borrow_mut();
+        // A string port: an object slot, and never registered.
+        let reused = heap.alloc_port(crate::port::Port::new_output_string());
+        heap.handles
+            .payloads()
+            .register(reused.heap_index(), HostPayload::Continuation(k));
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[]);
     }
 
     /// The fixpoint (§9.5), a payload reached in a later round: a capture

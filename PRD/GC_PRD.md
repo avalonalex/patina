@@ -2537,7 +2537,9 @@ from them on these known points before filing it:
   come with stage 7 (`store` possibly with 5a's contract types), and `PATINA_GC_VERIFY_ROOTS` exists from 5a. Its
   "tree-walker libload garbage freed by the registry" cannot be measured as written. It becomes `tw-libload`'s peak RSS,
   footprint and total pause no worse than `main` (base/branch/base); dead payloads dropped by their finalizers, not
-  inside the sweep (a check-build assertion); and finalizer time logged as non-mutator intervals (§9.9 step 11), so that
+  inside the sweep (a check-build assertion; as built, #987, structural: a capture's slot holds only a `HostId`, so the
+  sweep has nothing of the payload to drop, a check build asserts in the sweep that each dead owner's entry was queued,
+  and the CI controls step runs the drain test that finds the payload alive after the sweep); and finalizer time logged as non-mutator intervals (§9.9 step 11), so that
   moving drops out of the pause cannot pass the gate on its own. Its "no drop-at-sweep left" waits for 5e (row 4f).
 - Appendix D's row 4g lists "macro literal vectors", which landed at stage 3 ([#718]); `Macro.body` is the remainder, in
   4g after 4f's table.
