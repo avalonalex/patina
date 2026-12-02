@@ -1567,9 +1567,14 @@ impl<'h> GcVisitor<'h> {
 
     /// Count a live tree-walker closure's payload (`heap/account.rs`): into
     /// the live bytes, and into the closures' part of them, from which sweep
-    /// credits the dead closures'. Out of line, so that the marking loop,
-    /// which every collection on either backend runs, carries a call in the
-    /// closure's arm rather than the measuring.
+    /// credits the dead closures'. Out of line for code placement alone:
+    /// it was kept out of the marking loop, which every collection on either
+    /// backend runs, while it measured each closure's parameters, and since
+    /// #989 made the payload a constant it is two additions, kept out of
+    /// line so that 4f.4's A/B moved nothing in the loop but the arm.
+    /// Inlining it is a measured follow-up (the loop's placement has moved
+    /// cycles by several percent at equal instructions), and 4f.5 moves the
+    /// arm.
     #[inline(never)]
     fn count_closure_payload(&mut self) {
         let payload = account::cps_lambda_payload();
@@ -3046,18 +3051,9 @@ mod tests {
         // A tree-walker closure (#637): its `Rc<Procedure>` and the frame it
         // is assumed to capture. Its parameters, with their spilled scope
         // sets, are its lambda's shape, code every closure of it shares, and
-        // not charged (#989). A primitive, its slot.
+        // not charged (#989): the charge below names no parameter. A
+        // primitive, its slot.
         let closure = tree_walker_closure(&env, &["x", "y"], Some("rest"));
-        let Procedure::CpsLambda { shape, .. } = &*closure else {
-            unreachable!()
-        };
-        let scopes = shape
-            .params
-            .iter()
-            .chain(&shape.variadic)
-            .map(|param| param.scopes.heap_bytes())
-            .sum::<usize>();
-        assert!(scopes >= 3 * 9 * size_of::<crate::ScopeId>());
         let lambda = charged(heap, |h| {
             h.alloc_procedure(closure);
         });
@@ -3120,9 +3116,16 @@ mod tests {
 
     /// Closures of one lambda share its shape, and each is charged the same
     /// bytes whatever its lambda's parameters: making one allocates nothing
-    /// for them (#989).
+    /// for them (#989). The figures are pinned in numbers, not only in
+    /// `size_of` expressions: `Procedure` is 72 B, set by its `Primitive`
+    /// variant, not by `CpsLambda`'s two `Rc`s, so a field added to a
+    /// primitive moves every closure's charge, and `PRD/GC_PRD.md`'s dated
+    /// 732 B with it.
     #[test]
     fn closures_of_one_lambda_share_its_shape_and_charge_no_parameters() {
+        assert_eq!(size_of::<Procedure>(), 72);
+        assert_eq!(account::cps_lambda_payload(), 660);
+        assert_eq!(OBJECT_SLOT_BYTES + account::cps_lambda_payload(), 732);
         let shared = crate::heap::new_shared_heap();
         let env = Rc::new(Environment::with_heap(&shared));
         let heap = &mut *shared.borrow_mut();

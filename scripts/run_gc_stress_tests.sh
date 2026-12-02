@@ -534,26 +534,38 @@ fi
 # the minimum left; and gc_vm's test count from 53 to 55 for the control
 # of a holder under a collecting nested loop and its twin, its count at 16
 # from 58506 to 58592 and without stress from 31262 to 31267, the minimum
-# left)
+# left; and every count without stress read again 2026-12-02 for 4f.4
+# (#989), which charges a tree-walker closure 732 bytes whatever its
+# parameters, its shape no longer copied into it, at 4f.4's parent
+# (05d0f012) and with it: the byte trigger comes later, scheme_suite 413
+# collections without stress where its parent made 444,
+# macro_definition_env 170 to 169 and host_environments 767 to 766, the
+# rest as at the parent. The parent's counts had already moved from the
+# figures above, under 4f.2 and 4f.3 (#987, #988), unrecorded then:
+# scheme_suite 377 to 444, macro_definition_env 140 to 170,
+# host_environments 765 to 767, interpreter_api 4 to 8 and gc_tree_walker
+# 96696 to 96722. The counts at each interval, read with 4f.4 the same
+# day, are set beside them below; no test count or minimum moved, and
+# each minimum is still above the count without stress)
 TARGETS=(
-    "callability 16 31 13"                    # 2134 (0)
-    "control_flow_matrix 16 340 3"            # 4698 (0)
-    "cps_features 16 530 3"                   # 1009 (2)
-    "ephemerons 16 289 30"                    # 5736 (204)
-    "escape_from_primitive 16 3669 19"        # 9790 (94)
-    "finished_forms_release_code 16 2040 12"  # 4057 (15)
-    "gc_tree_walker 16 113338 42"             # 129984 (96696)
+    "callability 16 31 13"                    # 2201 (0)
+    "control_flow_matrix 16 340 3"            # 5146 (0)
+    "cps_features 16 530 3"                   # 1015 (2)
+    "ephemerons 16 289 30"                    # 5955 (204)
+    "escape_from_primitive 16 3669 19"        # 10497 (94)
+    "finished_forms_release_code 16 2040 12"  # 4164 (15)
+    "gc_tree_walker 16 113338 42"             # 130010 (96722)
     "gc_vm 16 44833 55"                       # 58592 (31267)
-    "host_environments 16 83806 36"           # 167851 (765)
-    "hygiene_matrix 16 11136 28"              # 22979 (14)
-    "interpreter_api 16 138 28"               # 3052 (4)
-    "library_loading 16 46 9"                 # 129 (0): see the header
-    "macro_definition_env 16 16626 62"        # 41021 (140): see the header
-    "owned_handles 16 62714 9"                # 125649 (14)
-    "raise_site_matrix 16 115277 7"           # 119114 (111441)
+    "host_environments 16 83806 36"           # 167968 (766)
+    "hygiene_matrix 16 11136 28"              # 23699 (14)
+    "interpreter_api 16 138 28"               # 3139 (8)
+    "library_loading 16 46 9"                 # 131 (0): see the header
+    "macro_definition_env 16 16626 62"        # 41184 (169): see the header
+    "owned_handles 16 62714 9"                # 125671 (14)
+    "raise_site_matrix 16 115277 7"           # 119281 (111441)
     "rooted_loading 16 371 9"                 # 1668 (20)
-    "vm_callprimitive 16 545 23"              # 1901 (0)
-    "scheme_suite 4096 1534 11"               # 10676 (377): see the header
+    "vm_callprimitive 16 545 23"              # 2004 (0)
+    "scheme_suite 4096 1534 11"               # 10757 (413): see the header
 )
 
 OUT=$(mktemp -d)

@@ -201,7 +201,8 @@ impl<'a> CpsEvaluator<'a> {
     /// A `Procedure::CpsLambda` holds its lambda node's shape, which every
     /// closure of that lambda shares, and the environment it captures, so
     /// making one copies nothing out of the node: the shape's `Rc` and the
-    /// frame's (#989). When applied in `apply_cps`, the shape's body is
+    /// frame's (#989). It still allocates the `Rc<Procedure>` box and a heap
+    /// slot, until 4f.5 makes closures host payloads. When applied in `apply_cps`, the shape's body is
     /// evaluated with the continuation parameter bound to the current
     /// continuation.
     pub(super) fn make_cps_closure_tagged(

@@ -841,11 +841,13 @@ fn cps_lambda_shape_and_environment() {
     });
 }
 
-/// A shape two closures share keeps its body's literals for each (#989):
-/// collected with only the second closure reachable, the literal survives,
-/// so marking does not take the shape as traced because another holder of
-/// it was seen, or swept; and with neither reachable it is freed, so the
-/// survival was the closure's doing.
+/// A shape two closures share keeps its body's literals for each (#989).
+/// One collection reaches the shape through both closures; the next, on the
+/// same heap, through the second alone, after the first has died: the
+/// literal survives each, so marking does not take the shape as traced
+/// because a holder of it was seen, in the same collection or an earlier
+/// one. With neither reachable it is freed, so the survival was the
+/// closures' doing.
 #[test]
 fn a_shared_shape_keeps_its_body_for_each_closure() {
     let shared = new_shared_heap();
@@ -866,10 +868,13 @@ fn a_shared_shape_keeps_its_body_for_each_closure() {
             env: env.clone(),
         })
     };
-    let _first = heap.alloc_procedure(closure(&shape));
+    let first = heap.alloc_procedure(closure(&shape));
     let second = heap.alloc_procedure(closure(&shape));
     drop(shape);
+    collect_from(&mut heap, &[first, second]);
+    s.assert_survived(&heap);
     collect_from(&mut heap, &[second]);
+    super::sentinels::assert_freed(&heap, first, "the first closure, unrooted");
     s.assert_survived(&heap);
     collect_from(&mut heap, &[]);
     super::sentinels::assert_freed(&heap, held, "a shape no closure reaches");

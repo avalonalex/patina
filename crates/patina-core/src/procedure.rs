@@ -37,7 +37,8 @@ impl Procedure {
 /// (`docs/README.md`, "Changing the embedding API"), though
 /// `patina-interpreter` re-exports it. No promised signature names it; its
 /// `CpsLambda` arm holds the lambda's shared shape since 4f.4 (#989), and
-/// 4f.5 takes the arm's `Rc` out.
+/// 4f.5 replaces the `Rc<Procedure>` around this arm with a host-payload
+/// slab entry that keeps the shape's and the environment's `Rc`s.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum Procedure {

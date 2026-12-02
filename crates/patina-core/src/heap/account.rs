@@ -131,7 +131,12 @@
 //! the `Rc` already; and sweep credits the dead closures' in one sum, what
 //! the account holds for the closures in the arena less what marking found
 //! live, with no work per slot. A check build measures each dead closure as
-//! the object arena's sweep drops it, and asserts that the two agree.
+//! the object arena's sweep drops it, and asserts that the two agree. Since
+//! #989 the payload is a constant, but telling a closure from a primitive
+//! still looks through the `Rc` to its variant, so the path stays for the
+//! cost measured above, not because the payload varies; folding it back
+//! into `payload_bytes` is a measured follow-up, and 4f.5, which takes the
+//! closure out of the `Rc<Procedure>`, settles it.
 //!
 //! The policy that reads the account lives in the collector
 //! (`MarkSweepCollector::auto_threshold` in `gc.rs`): the next collection

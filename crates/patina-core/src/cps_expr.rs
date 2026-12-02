@@ -396,7 +396,9 @@ impl crate::heap::trace::TraceThroughRc for LinkedAssign {}
 /// A lambda's shape (#989, plan D6): everything a closure of it has but its
 /// environment. The CPS transform makes one per `CpsExprKind::Lambda` node,
 /// and every closure of that lambda shares it, so making a closure copies
-/// nothing out of the node: two `Rc` bumps, the shape's and the frame's.
+/// nothing out of the node: two `Rc` bumps, the shape's and the frame's,
+/// and, until 4f.5, the closure's own `Rc<Procedure>` box (88 B, sized by
+/// `Procedure::Primitive`) and its slot, so not yet allocation-free (D6).
 /// Traced wherever it is reached, from the node or from a closure: `body`
 /// goes to the visitor's `expr_literals`, which walks it once however many
 /// closures share it. Not `Clone`: the shape is shared, never copied.
@@ -422,8 +424,10 @@ pub struct LambdaShape {
 }
 
 /// Traced wherever it is reached: from its node and from every closure of
-/// it. Its one traced field is `body`, an `Rc<CpsExpr>`, which the visitor
-/// memoizes by address.
+/// it, the exception `TraceThroughRc`'s doc records. Its one traced field is
+/// `body`, an `Rc<CpsExpr>`, which the visitor memoizes by address; a traced
+/// field the visitor does not memoize would be walked once for each live
+/// closure, and needs a memo of the shape's own first.
 impl crate::heap::trace::TraceThroughRc for LambdaShape {}
 
 /// A parameter in CPS lambda
