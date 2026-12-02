@@ -2736,7 +2736,19 @@ stage is judged by (`PRD/GC_PRD.md` §16). The sets:
   `current-output-port` around a one-character write.
 - **load**: #644's workloads, among them a generated program of 2,500
   definitions.
-- **tw**: a tree-walker subset.
+- **tw**: a tree-walker subset. Five of its rows are 4f's (#986), for
+  what the tree-walker's frames, closures and captures cost before 4f
+  makes them host payloads and charges frames exactly (ruling 6 on #782):
+  - `tw-let-dense`: three nested `let`s per loop iteration;
+  - `tw-closures`: two closures over one frame per iteration, the latest
+    64 pairs kept alive;
+  - `tw-captures`: `call/cc` captures at the bottom of a 10,000-deep
+    recursion with a `let` per level, the latest 64 kept;
+  - `tw-deep-let`: a 400,000-deep recursion with a `let` per level, whose
+    collections each mark the whole chain so far, so its pause grows with
+    the square of the depth until frames once captured count in L;
+  - `tw-deep-closures`: a 100,000-deep recursion with a closure per level
+    held on the stack, then 5 million short-lived vectors at the bottom.
 - **twins**: fibfp's fixnum twin, Larceny's `fib`, for K6.
 - **micro**: four loops of about 0.5 s each, run only when named with
   `--set micro`, for 4e.2's descriptor spike (#942):

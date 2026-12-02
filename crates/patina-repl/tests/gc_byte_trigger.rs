@@ -247,6 +247,21 @@ fn tree_walker_captures_over_one_tail_are_charged_for_it_once() {
     assert!(r.collections < 10, "{r:?}");
 }
 
+/// `(fib 25)` drives no collection on either backend: about 243,000 calls,
+/// each a frame the tree-walker never charges and the VM keeps on its
+/// register stack, and none a heap object. PRD row 4f's gate keeps it so
+/// once 4f charges a frame a host payload captures (ruling 6 on #782): no
+/// payload captures `fib`'s frames, so they charge nothing (#986).
+#[test]
+fn fib_25_drives_no_collection() {
+    let workload = "(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+(fib 25)";
+    for backend in BOTH_BACKENDS {
+        let r = run(backend, workload);
+        assert_eq!(r.collections, 0, "{backend:?}: {r:?}");
+    }
+}
+
 /// Each trigger beside its count (#663), right after a collection, in each
 /// GC mode. The default counts bytes and collects again after max(8 MiB,
 /// 2 × `live-bytes`): the floor with a small heap, twice L with a kept
