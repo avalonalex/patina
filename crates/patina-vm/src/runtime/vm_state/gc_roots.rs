@@ -36,7 +36,8 @@
 //!
 //! The live register stack is the one part of the state its derived trace
 //! leaves out: [`trace_frames`] walks the frames instead, reports each
-//! frame's code word and closure and the registers its map keeps, and clears the
+//! frame's closure and the registers its map keeps, and its code word
+//! unless the frame above left the same word (#983), and clears the
 //! rest, in one pass (#906). A capture clears its copy by the same walk
 //! ([`retire_snapshot`]), before its object is made, and the object's trace
 //! then visits its every word: the headers' other words are fixnums, which
@@ -74,9 +75,11 @@ const RETIRED: TaggedValue = if GC_CHECK {
 
 /// A collection's walk of the live frames (#906, GC_PRD §11.1 invariant 3):
 /// in one pass, each frame's code word, its descriptor (#942), and its
-/// closure are reported where they live, each of its registers that the map at its pc keeps is reported
-/// where it lives, a run at a time, and every other register of its window
-/// is overwritten with [`RETIRED`]. This is the register stack's whole
+/// closure are reported where they live (the code word once for a run of
+/// frames that share it, as the visit left it, #983), each of its
+/// registers that the map at its pc keeps is reported where it lives, a run
+/// at a time, and every other register of its window is overwritten with
+/// [`RETIRED`]. This is the register stack's whole
 /// trace: `ExecutionState`'s derived trace skips the field for it, and
 /// `VmState`'s `trace_roots` calls it. Until #906 a pass of its own retired
 /// the registers before each collection, and the derived trace then
@@ -134,13 +137,29 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
         let heap = unsafe { &*heap? };
         CodeRef::of(heap, desc).map(CodeRef::body_ptr)
     };
+    // The code word the last report left, as the visitor left it (#983).
+    let mut shown: Option<TaggedValue> = None;
     scan_frames(words, stack.frames(), resolve, |scanned| match scanned {
         Scanned::Frame(frame) => {
             let base = frame.register_base;
-            // The code word, three below the frame's first register: each
-            // frame's, a recursion's too, so that a collector that moves the
-            // descriptor finds every word that names it.
-            visitor.slot(&words[base - 3]);
+            // The code word, three below the frame's first register, reported
+            // unless it is the word the frame above's report left (#983). A
+            // recursion's frames share one: a million of them cost a visit
+            // each at every collection, and every visit after the first
+            // marked nothing (`deep-descent`, +2.1% in instructions from
+            // 4e.2). Skipping them is sound because marking a word twice does
+            // nothing more, and a check build's word carries its generation,
+            // so a skipped word is the same bits as the one checked. The word
+            // is compared as the visit left it, so a visitor that rewrites
+            // slots, as one that moves objects would, is shown every frame's
+            // word; descriptors never move in any planned collector (the
+            // non-moving space, PRD/GC_PRD.md §7), and a marker leaves the
+            // word as it was, so only a marker skips.
+            let code = &words[base - 3];
+            if shown != Some(code.get()) {
+                visitor.slot(code);
+                shown = Some(code.get());
+            }
             // The closure, the word below the frame's first register.
             visitor.slots(&words[base - 1..base]);
         }
@@ -406,8 +425,9 @@ pub(in crate::runtime) use crate::test_support as switches;
 impl RootProvider for VmState {
     /// `VmState`'s derived trace (#686), whose fields say what each holds.
     /// Then the register stack, which the derived trace leaves to the walk
-    /// of the frames (#906, #908, [`trace_frames`]): each frame's code,
-    /// closure and live registers reported, and its dead registers cleared.
+    /// of the frames (#906, #908, [`trace_frames`]): each frame's code
+    /// (once for a run of frames that share it, #983), closure and live
+    /// registers reported, and its dead registers cleared.
     fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
         Trace::trace(self, visitor);
         self.execution.trace_frames(visitor);
@@ -597,8 +617,9 @@ mod tests {
         })
     }
 
-    /// A collection's walk reports, for every frame, its code word, its
-    /// closure and its registers, each where it lives, and nothing else:
+    /// A collection's walk reports, for every frame, its code word (unless
+    /// the frame above's report left the same word, below), its closure
+    /// and its registers, each where it lives, and nothing else:
     /// the header's other words are not values, and no word lies outside a
     /// frame (#714, #908). The code word is a slot since #942. A visitor
     /// with no heap reads no maps, and has every register reported (#943).
@@ -654,5 +675,70 @@ mod tests {
             "only the hole is cleared"
         );
         retire_snapshot(&[], 0, Some(1), &heap);
+    }
+
+    /// A run of frames that share a code word reports it once, the first
+    /// frame walked (the top of the run), and a word reported again after a
+    /// different one (#983). A visitor that rewrites the word it is shown
+    /// is shown every frame's, since the next frame's word then differs
+    /// from the one the visit left.
+    #[test]
+    fn a_run_of_frames_in_one_code_reports_its_code_word_once() {
+        struct Codes {
+            slots: Vec<i64>,
+            rewrite: bool,
+        }
+        impl SlotVisitor for Codes {
+            fn slot(&mut self, slot: &Cell<TaggedValue>) {
+                let word = slot.get().as_fixnum().unwrap();
+                self.slots.push(word);
+                if self.rewrite {
+                    slot.set(TaggedValue::fixnum(word + 1000));
+                }
+            }
+            fn pinned(&mut self, _value: TaggedValue) {}
+            fn env(&mut self, _env: &Rc<patina_core::environment::Environment>) {}
+            fn continuation(&mut self, _k: &Rc<patina_core::CpsContinuation>) {}
+            fn cont_env(&mut self, _cont_env: &patina_core::cont_value::ContEnv) {}
+            fn expr_literals(&mut self, _expr: &patina_core::CpsExpr) {}
+        }
+        // Five frames of no registers, bottom first: code words 300, 300,
+        // 301, 300, 300, and closures 100 to 104.
+        let body = code(0);
+        let build = || {
+            let mut stack = <FrameStack>::default();
+            for (i, word) in [300, 300, 301, 300, 300].into_iter().enumerate() {
+                let code = CodeRef::hand_built(TaggedValue::fixnum(word), &body);
+                stack
+                    .push(
+                        code,
+                        TaggedValue::fixnum(100 + i as i64),
+                        0,
+                        0,
+                        TaggedValue::NULL,
+                    )
+                    .expect("a vector grows");
+            }
+            stack
+        };
+        let stack = build();
+        let mut seen = Codes {
+            slots: Vec::new(),
+            rewrite: false,
+        };
+        trace_frames(&stack, &mut seen);
+        assert_eq!(seen.slots, [300, 104, 103, 301, 102, 300, 101, 100]);
+
+        let stack = build();
+        let mut seen = Codes {
+            slots: Vec::new(),
+            rewrite: true,
+        };
+        trace_frames(&stack, &mut seen);
+        assert_eq!(
+            seen.slots,
+            [300, 104, 300, 103, 301, 102, 300, 101, 300, 100],
+            "a rewriting visitor is shown every frame's code word"
+        );
     }
 }

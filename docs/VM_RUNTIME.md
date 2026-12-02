@@ -54,8 +54,9 @@ fp+40  r0 … rₙ₋₁
   code's constants and its unit's link table, and traces both when marked
   (#943). A copy of the
   buffer is traced word by word; the live stack's walk reports each frame's
-  code word and closure and the registers its map keeps
-  (`gc_roots::trace_frames`), and then takes the stack's copy of the top
+  closure and the registers its map keeps, and its code word unless the
+  frame above's report left the same word, so a recursion's frames report
+  it once (#983) (`gc_roots::trace_frames`), and then takes the stack's copy of the top
   frame's code word, `top_code`, from the header again, so that a collector
   that moves the descriptor leaves no stale copy.
 - **`link` is a distance.** A pop subtracts it, and a run of frames copied
@@ -473,9 +474,9 @@ one instruction that enters a nested loop that may collect; beneath a
 dispatching loop with no driver it lends none, and the load is deferred.
 
 Each collection traces the register stack by walking the frames (#906,
-`gc_roots::trace_frames`): for each frame it reports the frame's code and
-closure and the registers the map at the frame's pc keeps and, in the same
-pass, overwrites the rest, the
+`gc_roots::trace_frames`): for each frame it reports the frame's code (once
+for a run of frames that share it, #983) and closure and the registers the
+map at the frame's pc keeps and, in the same pass, overwrites the rest, the
 completed temporaries (`docs/GC_DESIGN.md` §5.2, "Temporary retirement").
 The safe points themselves no longer retire registers first; they lend the
 machine's state, and nothing is cleared where no collection runs. A capture

@@ -503,8 +503,9 @@ impl Rewriter {
 /// state, and puts it back. The other providers, the tree-walker's, the
 /// library registry and the step tracer, report every value pinned.
 ///
-/// The live stack reports each frame's code word, closure and registers,
-/// and no other word of a header: the walk reads those to find the next
+/// The live stack reports each frame's code word (once for a run of
+/// frames that share it, #983), closure and registers, and no other word
+/// of a header: the walk reads those to find the next
 /// frame. The running code's slot is reported too (#942). A captured
 /// continuation reports nothing: it is a heap object since 4e.5 (#945),
 /// whose words the marker visits as values, and which the VM's state only

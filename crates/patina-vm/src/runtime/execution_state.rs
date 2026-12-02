@@ -37,13 +37,13 @@ pub(super) struct ExecutionState {
     /// slots, so that the root provider reports each register where it
     /// lives, and clears one, through `&self` (#682). Not the derived
     /// trace's: a collection walks the frames, reports each frame's code
-    /// and closure and the registers its map keeps at its pc, a run at a
-    /// time, and overwrites the completed expression temporaries the map
+    /// (once for a run of frames that share it, #983) and closure and the
+    /// registers its map keeps at its pc, a run at a time, and overwrites the completed expression temporaries the map
     /// leaves out (#423, #906). A continuation snapshot is cleared the same
     /// way at capture, and its trace reports its every word.
     #[trace(
         skip,
-        reason = "reported by the walk of the frames, which `VmState`'s `trace_roots` runs after the derived trace: each frame's code, closure and live registers, the rest cleared (`gc_roots::trace_frames`, #906)"
+        reason = "reported by the walk of the frames, which `VmState`'s `trace_roots` runs after the derived trace: each frame's code (once for a run of frames that share it, #983), closure and live registers, the rest cleared (`gc_roots::trace_frames`, #906)"
     )]
     stack: LiveStack,
     prompt_stack: Vec<PromptFrame>,
@@ -1157,8 +1157,9 @@ impl ExecutionState {
     }
 
     /// The register stack's trace (#906): a collection's walk of the
-    /// frames, which reports each frame's code, closure and live registers
-    /// to `visitor` and clears the rest (`gc_roots::trace_frames`). Called
+    /// frames, which reports each frame's code (once for a run of frames
+    /// that share it, #983), closure and live registers to `visitor` and
+    /// clears the rest (`gc_roots::trace_frames`). Called
     /// by `VmState`'s `trace_roots` and by nothing else, so only inside a
     /// collection.
     pub(super) fn trace_frames(&self, visitor: &mut dyn SlotVisitor) {
