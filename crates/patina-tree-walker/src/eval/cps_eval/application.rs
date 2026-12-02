@@ -1092,8 +1092,11 @@ impl<'a> CpsEvaluator<'a> {
     /// the depth above 0 for the whole load and until the primitive has taken
     /// its state back (`resume_loaded`), so a `Form` trampoline the load
     /// starts collects nothing whether or not it finds the driver held.
-    /// 4e.8b (#948) decides whether it is lent the driver, which needs those
-    /// locals rooted first.
+    /// It stays so for good: 4e.8b lends the driver only to the VM's load
+    /// stub, whose state is in a frame of the machine, and leaves this load
+    /// deferred, its locals unrooted (the owner's ruling of 2026-12-01 on
+    /// #977's Q3, #948). The trampoline collects between the loads of one
+    /// call, not inside a load.
     ///
     /// The step itself is run at the top of the trampoline's loop, after its
     /// poll, so a collection can run before each load of a call, between the
@@ -1144,8 +1147,8 @@ impl<'a> CpsEvaluator<'a> {
                           before the body runs), and a `Form` trampoline the load starts takes \
                           the driver where it finds it free, as under a `Callback` trampoline. \
                           A stub frame's own load is the one nested loop Q3 lets collect, and \
-                          4e.8b (#948) decides whether this one is lent the driver, which needs \
-                          those locals rooted first; until then the load collects nothing (#947)"
+                          4e.8b lends the driver only to the VM's: this load collects nothing, \
+                          for good (the owner's ruling of 2026-12-01 on #977's Q3, #948)"
             )]
             let outcome = evaluator
                 .load_library_with(&name, &context)

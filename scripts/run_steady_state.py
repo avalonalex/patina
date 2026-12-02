@@ -111,6 +111,13 @@ class Row:
     # bound is to hold, and the lane holds every run's reading as the
     # result `bound:<key>`. No mark may name one: a bound is a gate.
     bounds: dict = None
+    # The backends the row runs on, both unless it says otherwise. A row on
+    # one backend measures what only that backend does, where the other's
+    # answer is no defect a red mark could name a fixer for: nested-churn's
+    # collecting load, which the tree-walker leaves deferred for good by the
+    # owner's ruling (#948, #977's Q3). Its N, a pin and a bound give exactly
+    # these backends.
+    backends: tuple = BACKENDS
 
     def red_reason(self, clause, backend):
         return self.red.get(f'{clause}/{backend}') or self.red.get(clause)
@@ -304,6 +311,12 @@ ROWS = [
     Row('cont-churn-10', 'churn', 'cont-churn.scm', {'vm': 20000, 'tree-walker': 10000}, ('10',), pr=True),
     Row('cont-churn-100', 'churn', 'cont-churn.scm', {'vm': 5000, 'tree-walker': 2000}, ('100',)),
     Row('cont-churn-1000', 'churn', 'cont-churn.scm', {'vm': 1000, 'tree-walker': 500}, ('1000',)),
+    # Churn inside a load a running program asks for, which collects on the
+    # VM since 4e.8b (row 4e's gate, #948): the driver run in a library's
+    # body, loaded through `environment`. VM only (`backends`): the
+    # tree-walker's load at a call stays deferred for good, by the owner's
+    # ruling on #977's Q3, and the GBS probe nested-churn holds that.
+    Row('nested-churn', 'churn', 'nested-churn.scm', {'vm': 200000}, pr=True, backends=('vm',)),
 ]
 
 READING = re.compile(r'(STEADY(?:-AFTER|-BOUND)?) at=(\d+)((?: [a-z-]+=\S+)*)')
@@ -413,13 +426,18 @@ def mark_errors(row):
     backends. A bound gives both backends a range, and arguments given per
     backend give both."""
     errors = []
-    if row.pin and ('SS1' not in row.clauses or set(row.pin) != set(BACKENDS)):
-        errors.append(f'{row.name}: a pin needs SS1 and a cost for each of {BACKENDS}')
+    backends = row.backends
+    if not backends or set(backends) - set(BACKENDS):
+        errors.append(f'{row.name}: its backends must be some of {BACKENDS}')
+    if set(row.n) - set(backends):
+        errors.append(f'{row.name}: N names a backend the row does not run on')
+    if row.pin and ('SS1' not in row.clauses or set(row.pin) != set(backends)):
+        errors.append(f'{row.name}: a pin needs SS1 and a cost for each of {backends}')
     for key, by_backend in (row.bounds or {}).items():
-        if set(by_backend) != set(BACKENDS) or any(low > high for low, high in by_backend.values()):
-            errors.append(f'{row.name}: the bound on {key!r} needs (low, high) for each of {BACKENDS}')
-    if isinstance(row.args, dict) and set(row.args) != set(BACKENDS):
-        errors.append(f'{row.name}: arguments per backend need each of {BACKENDS}')
+        if set(by_backend) != set(backends) or any(low > high for low, high in by_backend.values()):
+            errors.append(f'{row.name}: the bound on {key!r} needs (low, high) for each of {backends}')
+    if isinstance(row.args, dict) and set(row.args) != set(backends):
+        errors.append(f'{row.name}: arguments per backend need each of {backends}')
     for mark in row.red:
         check, _, backend = mark.partition('/')
         if check == 'SS5':
@@ -430,7 +448,7 @@ def mark_errors(row):
             errors.append(f'{row.name}: {mark!r} marks a bound, which is a gate')
         elif check not in row.checks():
             errors.append(f'{row.name}: {mark!r} names no check of the row')
-        if backend not in ('', *BACKENDS):
+        if backend not in ('', *backends):
             errors.append(f'{row.name}: {mark!r} names no backend')
     return errors
 
@@ -604,6 +622,11 @@ def main(argv=None):
     parser.add_argument('--scale', type=float, default=1.0, help='multiply every N')
     args = parser.parse_args(argv)
     errors = [e for row in ROWS for e in mark_errors(row)]
+    # A row runs once per backend it names, with that backend's N: one it
+    # lacks would stop the lane mid-run. Checked here, not in `mark_errors`,
+    # whose tests build rows with no N to read their marks.
+    errors += [f'{row.name}: N needs a count for each of {row.backends}'
+               for row in ROWS if set(row.backends) - set(row.n)]
     if errors:
         parser.error('; '.join(errors))
     backends = BACKENDS if args.backend == 'both' else (args.backend,)
@@ -615,7 +638,7 @@ def main(argv=None):
     lane_start = time.monotonic()
     with tempfile.TemporaryDirectory() as scratch:
         for row in rows:
-            for backend in backends:
+            for backend in (b for b in backends if b in row.backends):
                 n = max(1, int(row.n[backend] * args.scale))
                 runs, problem, seconds, maxrss = [], None, 0.0, 0.0
                 for _ in range(args.runs):

@@ -25,12 +25,15 @@
 //!   collection at its call (`Step::Collect`), at the `CollectAtCall` of the
 //!   stub frame they push, an instruction of its own (#639); a built-in's
 //!   load at its call (`BuiltinStep::LoadLibrary`) runs at the stub frame's
-//!   `LoadLibraryAtCall`, which collects nothing yet (#947). Rust argument
-//!   vectors and capture copies are not roots. Only the loop a driver entry
-//!   runs holds the carrier's `GcDriver`; a nested loop has none and runs
-//!   under a `NoGcScope`, so it cannot collect while those temporaries live
-//!   (#702). A compiled driver must use the same driver/safe-point discipline
-//!   and the existing `VmState` root provider, and publish all live Scheme
+//!   `LoadLibraryAtCall` (#947), which lends the dispatching loop's driver to
+//!   the load's body loops (#948). Rust argument vectors and capture copies
+//!   are not roots. Only the loop a driver entry runs holds the carrier's
+//!   `GcDriver`, and the loops of a load that instruction lends it to; every
+//!   other nested loop has none and runs under a `NoGcScope`, so it cannot
+//!   collect while those temporaries live (#702). The lent loops start only
+//!   at dispatch level, from the stub frame, with nothing held in Rust. A
+//!   compiled driver must use the same driver/safe-point discipline and the
+//!   existing `VmState` root provider, and publish all live Scheme
 //!   values before servicing a safe point. Hold a holder's guard
 //!   (`GcDeferGuard::holding`) for temporaries held across a call that can
 //!   run Scheme.
@@ -120,8 +123,8 @@
 use super::execution_state::{ReturnFrame, push_abort_stub};
 use super::vm_state::gc_roots::switches;
 use super::vm_state::{
-    CaptureFrames, EvalCallee, VmState, eval_closure, load_global_cold, poll_in_window,
-    run_loop_until, vm_eval_expr, vm_load_library,
+    CaptureFrames, EvalCallee, LoopDriver, VmState, eval_closure, lend_for_load, load_global_cold,
+    poll_in_window, run_loop_until, vm_eval_expr, vm_load_library, would_lend,
 };
 use crate::error::VmError;
 use crate::types::code_object::{Arity, CodeBody, CodeObject, CodeRef, RegisterMaps};
@@ -2063,6 +2066,12 @@ fn load_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
 /// The pc of [`load_stub`]'s `Return`, past its `ResumePrimitive`.
 const LOAD_STUB_RETURN_PC: usize = 2;
 
+/// The pc [`load_stub`]'s frame is suspended at while its
+/// `LoadLibraryAtCall` runs: past the instruction, at the
+/// `ResumePrimitive`. The pc a lent driver's loads collect above
+/// (`vm_state::lend_for_load`, #948).
+pub(super) const LOAD_STUB_LOAD_PC: usize = LOAD_STUB_RETURN_PC - 1;
+
 /// The stub variant for `work`: [`resume_stub`]'s for a call of its argument
 /// count, [`collect_stub`] or [`load_stub`].
 ///
@@ -2303,8 +2312,9 @@ fn vm_step(
                           the datum's expansion, which loads libraries and runs their bodies; the \
                           caller holds the primitive's arguments. Guarded on the data: the \
                           expansion runs in a context (`NoGcScope::cross`), beneath which nothing \
-                          collects, and each library body under its `ParsedLibrary`'s, and the \
-                          compile and `load_unit` after it run no \
+                          collects, and each library body the expansion loads is its registry \
+                          entry's, and runs on a nested entry with no driver, and the compile and \
+                          `load_unit` after it run no \
                           Scheme, and the unit's window (`EvalCallee`, then `StubWork::Call`'s \
                           `eval`) asserts it to the `CALLEE` write. The cross's scope keeps the \
                           depth above 0 for the whole expansion, and a collection needs depth 0, \
@@ -2534,14 +2544,16 @@ fn take_step(
 ///
 /// The primitive's state is in the frame, and the primitive's frame is the
 /// machine's while the library's body runs; this holds the name, as
-/// strings, and a copy of the frame's index and state words, which it reads
-/// only where the frame is not on top when the load returns (a failed body,
-/// a displaced load). The load is the machine's own (`vm_load_library`),
-/// still deferred as it was beneath the primitive's context until #947: the
-/// guard this takes keeps the depth above 0 for the whole load, so neither
-/// a library's body loop, which takes no driver (`execute_nested`), nor
-/// anything between its forms collects. 4e.8b (#948) lends the load the
-/// dispatching loop's driver in its place.
+/// strings, and the frame's index and a handle on its state word, which it
+/// reads only where the frame is not on top when the load returns (a failed
+/// body, a displaced load). The load is the machine's own
+/// (`vm_load_library`), run with the dispatching loop's driver, which this
+/// instruction lends it ([`lend_for_load`], #948): its body forms run on
+/// loops that may collect, beneath this frame, suspended at the pc past
+/// this instruction, whose map keeps its every register, and the frames
+/// beneath it at their calls' return pcs. A dispatching loop with no driver,
+/// a nested loop's, has none to lend, and the load stays deferred beneath
+/// that loop's scope.
 ///
 /// The frame's `EVAL` register holds the load's own in-flight mark until it
 /// returns, so that a continuation captured in the body, which holds the
@@ -2579,10 +2591,18 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
     let handlers_before = state.execution.handlers().len();
     let prompts_before = state.execution.prompts().len();
     // What finishing the call needs if a continuation re-entered during the
-    // load takes the frame's place ([`finish_displaced_load`]).
+    // load takes the frame's place ([`finish_displaced_load`]), or the body
+    // fails beneath its frames. Where the load is lent the driver, the state
+    // word is held by a handle, which roots it across the load's collections
+    // (#948): on the displaced path the stub frame that held it is gone, and
+    // the handle is its only place. Where it is not, the load is deferred
+    // beneath the dispatching loop's scope, and the raw copy is enough.
+    let kept = state.reg_at(base, resume_step::STATE);
+    let lends = would_lend(state) && !switches::unrooted_load_copy();
     let call = DisplacedCall {
         index: state.reg_at(base, resume_step::INDEX),
-        kept: state.reg_at(base, resume_step::STATE),
+        kept: lends.then(|| state.heap().borrow().hold(kept)),
+        unrooted: kept,
         dst: state
             .execution
             .top_frame()
@@ -2593,36 +2613,33 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
             .nth(1)
             .map(|frame| frame.register_base),
     };
-    let deferred = patina_core::GcDeferGuard::holding(state.heap());
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[machine][no-driver][guarded] the state is in the machine: the primitive's \
-                  state is in the stub frame, and the frame is read again from the machine; this \
-                  frame holds `name`, as strings, and `call`, a copy of the stub's index and \
-                  state words for a load whose frame a continuation displaces or whose body \
-                  fails, under `deferred`, its own `GcDeferGuard::holding`, which keeps the \
-                  depth above 0 for the whole load and, on those two paths, until \
-                  `resume_loaded` has taken the state word into a context, and panics in a \
-                  check build if a collection ran inside it. \
-                  Still deferred, as when the primitive loaded beneath its context: each body \
-                  form runs on a nested entry (`execute_nested`, no driver). A stub frame's own \
-                  load is the one \
-                  nested loop Q3 lets collect, and 4e.8b (#948) lends it the driver; until then \
-                  it collects nothing (#947)"
-    )]
-    let loaded = across_reentry(
-        state,
-        depth_before,
-        |s| {
-            vm_load_library(s, &name).map_err(|e| {
-                VmError::Runtime {
-                    message: e.to_string(),
-                }
-                .with_diagnostic(e.diagnostic())
-            })
-        },
-        |_| TaggedValue::UNSPECIFIED,
-    );
+    let loaded = lend_for_load(state, base, |state, lent| {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "[may-collect][stub-lent][machine][rooted] the state is in the machine: the \
+                      primitive's state is in the stub frame, suspended at the pc past this \
+                      instruction, whose map keeps its every register, and the frame is read \
+                      again from the machine; this frame holds `name`, as strings, and `call`, \
+                      the stub's index (a fixnum) and a handle on its state word, which roots \
+                      it, for a load whose frame a continuation displaces or whose body fails. \
+                      The load runs with the driver this instruction lends (Q3 on #782, #948), \
+                      and may collect; beneath a dispatching loop with no driver it is deferred \
+                      by that loop's scope"
+        )]
+        across_reentry(
+            state,
+            depth_before,
+            |s| {
+                vm_load_library(s, &name, lent).map_err(|e| {
+                    VmError::Runtime {
+                        message: e.to_string(),
+                    }
+                    .with_diagnostic(e.diagnostic())
+                })
+            },
+            |_| TaggedValue::UNSPECIFIED,
+        )
+    });
     // The outcome as the primitive took it when it loaded from Rust
     // (`VmApplyContext::load_scheme_library`): a failure as the internal
     // error carrying the loader's message and diagnostic.
@@ -2632,9 +2649,9 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
         Err(failed) => Err(failed.into_eval_error()),
     };
     if !is_this_load(state, base, in_flight) {
-        // `deferred` goes with the copy: the stub frame that held the state
-        // is gone, and the copy is the only place the word is.
-        return finish_displaced_load(state, call, outcome, deferred);
+        // The handle goes with the copy: the stub frame that held the state
+        // is gone, and the handle is the only place the word is.
+        return finish_displaced_load(state, call, outcome);
     }
     if state.execution.depth() != depth_before {
         // A body that failed on its own terms leaves its frames above this
@@ -2658,9 +2675,10 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
         let ctx = VmApplyContext {
             state: state as *mut VmState,
         };
-        let step = registry.resume_loaded(index, call.kept, Err(error), &ctx);
-        // The copy is in a context now, and the frame still holds the word.
-        drop(deferred);
+        let kept = call.kept(state);
+        let step = registry.resume_loaded(index, kept, Err(error), &ctx);
+        // The state is in a context now, and the frame still holds the word.
+        drop(call);
         let step = step.map_err(eval_to_vm_error)?;
         state
             .execution
@@ -2674,7 +2692,7 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
     }
     // The frame holds the state; a library is its registry entry's, and an
     // error holds no value.
-    drop(deferred);
+    drop(call);
     state.pending_load = Some(outcome);
     state.execution.return_into(
         ReturnFrame::TopAt(base),
@@ -2685,13 +2703,31 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
 }
 
 /// A load stub's call as [`load_at_call`] copies it before the load: the
-/// primitive's registry index and state, the caller's destination register,
-/// and the caller's window.
+/// primitive's registry index, a handle on its state, the caller's
+/// destination register, and the caller's window.
 struct DisplacedCall {
     index: TaggedValue,
-    kept: TaggedValue,
+    /// The state word, rooted by the handle until the call is finished,
+    /// where the load is lent the driver (#948). `None` where it is not, the
+    /// load deferred beneath the dispatching loop's scope, and under the
+    /// positive control's switch (`test_support::UnrootedLoadCopy`), which
+    /// keeps the word in `unrooted` alone, as a holder no root sees.
+    kept: Option<patina_core::Owned>,
+    /// The state word as it was copied, read only where `kept` is `None`.
+    unrooted: TaggedValue,
     dst: u16,
     caller_base: Option<usize>,
+}
+
+impl DisplacedCall {
+    /// The state word: the handle's, or the raw copy where the load was
+    /// deferred or under the control.
+    fn kept(&self, state: &VmState) -> TaggedValue {
+        match &self.kept {
+            Some(handle) => state.heap().borrow().held(handle),
+            None => self.unrooted,
+        }
+    }
 }
 
 /// The end of a load whose stub frame a continuation displaced: one captured
@@ -2733,7 +2769,6 @@ fn finish_displaced_load(
     state: &mut VmState,
     call: DisplacedCall,
     outcome: patina_primitives::LoadOutcome,
-    deferred: patina_core::GcDeferGuard,
 ) -> Result<(), VmError> {
     let index = call.index.as_fixnum().ok_or_else(|| VmError::Runtime {
         message: "load-at-call: malformed stub frame".into(),
@@ -2742,19 +2777,23 @@ fn finish_displaced_load(
     let ctx = VmApplyContext {
         state: state as *mut VmState,
     };
-    let step = registry.resume_loaded(index, call.kept, outcome, &ctx);
-    // `call.kept` was the state's only place until `resume_loaded` took it
-    // into a context: the guard ends here, not when the load returned.
-    drop(deferred);
+    let kept = call.kept(state);
+    let step = registry.resume_loaded(index, kept, outcome, &ctx);
+    // The handle was the state's only place until `resume_loaded` took it
+    // into a context: it is let go here, not when the load returned.
+    let DisplacedCall {
+        kept: handle,
+        dst,
+        caller_base,
+        ..
+    } = call;
+    drop(handle);
     if let VmStep::Done(value) = vm_step(state, step)? {
         let below = state.execution.frames().nth(1);
-        let deliver = below.is_some_and(|frame| {
-            Some(frame.register_base) == call.caller_base && call.dst < frame.num_regs
-        });
+        let deliver = below
+            .is_some_and(|frame| Some(frame.register_base) == caller_base && dst < frame.num_regs);
         if deliver {
-            state
-                .execution
-                .return_into(ReturnFrame::Caller, call.dst, value);
+            state.execution.return_into(ReturnFrame::Caller, dst, value);
         }
     }
     Err(park_escape(state, TaggedValue::UNSPECIFIED))
@@ -3137,13 +3176,12 @@ impl patina_primitives::ApplyContext for VmApplyContext {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "[holds-nothing][no-driver][guarded] holds nothing: the library comes back by \
-                  value. Beneath the calling primitive's `Cx`: each body form runs on a nested \
-                  entry (`execute_nested`, no driver), under the `NoGcScope` its loop opens, with \
-                  the dispatching loop's driver hidden, and the whole body under its \
-                  `ParsedLibrary`'s `GcDeferGuard::holding`. Q3 lets a nested loop collect only \
-                  where a stub frame's load instruction starts it (#782, #948), and this call is \
-                  not one"
+        reason = "[holds-nothing][no-driver][cx] holds nothing: the library comes back by \
+                  value. Beneath the calling primitive's `Cx`, under which nothing collects: the \
+                  load is handed no lent driver, so each body form runs on a nested entry \
+                  (`execute_nested`, no driver), under the `NoGcScope` its loop opens, with the \
+                  dispatching loop's driver hidden. Q3 lets a nested loop collect only where a \
+                  stub frame's load instruction starts it (#782, #948), and this call is not one"
     )]
     fn load_scheme_library(
         &self,
@@ -3158,7 +3196,7 @@ impl patina_primitives::ApplyContext for VmApplyContext {
             state,
             depth_before,
             |s| {
-                vm_load_library(s, name).map_err(|e| {
+                vm_load_library(s, name, None).map_err(|e| {
                     VmError::Runtime {
                         message: e.to_string(),
                     }
@@ -3272,7 +3310,7 @@ fn run_apply_proc(
     // does not is a transfer, which `across_reentry` catches for every
     // boundary at once. A nested entry: no driver, so it never collects
     // (#702).
-    let result = run_loop_until(state, depth_before, None);
+    let result = run_loop_until(state, depth_before, LoopDriver::Nested);
     // The callback kept no word past the caller's window (#714).
     if result.is_ok() {
         state.execution.debug_assert_windows_tile();

@@ -33,9 +33,11 @@
 //! opens its reason with one or more tags from a closed vocabulary
 //! ([`REENTRY_TAGS`]) naming what keeps the site sound, and the count of each
 //! tag is pinned: a site added, removed or re-argued moves a count, and the
-//! test names the tag, so the change is made on purpose. Stage 4e lets one
-//! nested loop collect, the one a stub frame's load instruction starts (Q3 on
-//! #782), and its sites will carry a tag of their own.
+//! test names the tag, so the change is made on purpose. Since 4e.8b one
+//! nested loop collects, the one a load stub's `LoadLibraryAtCall` starts
+//! with the driver it lends (Q3 on #782, #948), and its sites carry a tag of
+//! their own, `stub-lent`. The lend itself, `lend_for_load`, has one caller,
+//! that instruction's `load_at_call`, which a scan here holds it to.
 
 use crate::{Backend, Environment, Evaluator, Interpreter, TaggedValue, VmBackend};
 use patina_primitives::ApplyContext;
@@ -374,18 +376,24 @@ fn the_payload_scan_finds_new_shared_state() {
 /// - `cx`: beneath a context, a primitive's `Cx` or an expansion's
 ///   `NoGcScope::cross`, where nothing collects.
 /// - `no-driver`: a nested entry, whose loop or trampoline gets no driver and
-///   opens a `NoGcScope` for its extent; after stage 4e only a stub frame's
-///   load instruction lends a nested loop a driver.
+///   opens a `NoGcScope` for its extent; since 4e.8b only a load stub's
+///   `LoadLibraryAtCall` lends a nested loop a driver (`stub-lent`).
+/// - `stub-lent`: the call runs a load, or one of its body loops, with the
+///   driver a load stub's `LoadLibraryAtCall` lent (Q3 on #782, #948), the one
+///   nested loop that may collect; the site may also run without it, where
+///   the load is deferred by what reaches it. Always beside `may-collect`,
+///   and never beside a deferral (`guarded`, `cx`, `no-driver`).
 /// - `test`: a test's call, on state the test owns.
 const REENTRY_TAGS: &[(&str, usize)] = &[
-    ("may-collect", 49),
+    ("may-collect", 54),
     ("wrapper", 14),
     ("holds-nothing", 36),
-    ("rooted", 28),
-    ("machine", 7),
-    ("guarded", 17),
-    ("cx", 20),
-    ("no-driver", 11),
+    ("rooted", 30),
+    ("machine", 8),
+    ("guarded", 12),
+    ("cx", 21),
+    ("no-driver", 10),
+    ("stub-lent", 5),
     ("test", 18),
 ];
 
@@ -500,6 +508,132 @@ fn every_reentry_reason_opens_with_its_tags() {
 /// lint, in an attribute and in a `[lints]` table. The attributes are put
 /// together here, so
 /// that the workspace scan, which skips this file anyway, would not find them.
+/// The driver is lent at one place (#948, Q3 on #782): `lend_for_load`, the
+/// only way a `LentDriver` is made, is called once in the workspace, by the
+/// load stub's `LoadLibraryAtCall` (`load_at_call` in the VM's
+/// `control.rs`), and `LentDriver`'s field is set nowhere else. A second
+/// caller would let a loop some other instruction starts collect. Any naming
+/// of the lend outside a `use` counts as a caller; a unit-test module is left
+/// out up to its closing brace, and code after it is read.
+#[test]
+fn the_driver_is_lent_only_by_the_load_instruction() {
+    let lend = &format!("{}_for_load", "lend");
+    let built = format!("{}{{", "LentDriver");
+    let mut calls = Vec::new();
+    let mut built_at = Vec::new();
+    for dir in crate_dirs() {
+        for file in rust_files(&dir.join("src")) {
+            // This file names the lend in its messages, and calls nothing.
+            if file.ends_with("reentry_lint_control.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).expect("read a source file");
+            let mut function = None;
+            // The closing line of the unit-test module being skipped: its
+            // `}` at the indentation its `mod` line had.
+            let mut skip_until: Option<String> = None;
+            // Inside a `use` declaration, which names the lend without
+            // calling it, until its `;`.
+            let mut in_use = false;
+            // Whether the last line with code was `#[cfg(test)]`.
+            let mut after_cfg_test = false;
+            for line in text.lines() {
+                if let Some(close) = &skip_until {
+                    if line.trim_end() == close {
+                        skip_until = None;
+                    }
+                    continue;
+                }
+                let mut code = line.split("//").next().unwrap_or("");
+                let cfg_test = after_cfg_test;
+                after_cfg_test =
+                    code.trim() == "#[cfg(test)]" || (code.trim().is_empty() && after_cfg_test);
+                // A unit-test module, which the scan leaves out up to its
+                // closing brace, and only one under `#[cfg(test)]`: its tests
+                // call the lend on purpose (`lent.rs`'s check-build control).
+                if cfg_test
+                    && code.trim_start().starts_with("mod ")
+                    && code.trim_end().ends_with('{')
+                {
+                    let indent = &code[..code.len() - code.trim_start().len()];
+                    skip_until = Some(format!("{indent}}}"));
+                    continue;
+                }
+                let trimmed = code.trim_start();
+                if trimmed.starts_with("use ")
+                    || trimmed.starts_with("pub(crate) use ")
+                    || trimmed.starts_with("pub(super) use ")
+                    || trimmed.starts_with("pub use ")
+                {
+                    in_use = true;
+                }
+                // The rest of the line after a `use` declaration's `;` is
+                // read, so that a call written after it on the same line counts.
+                if in_use {
+                    match code.find(';') {
+                        Some(end) => {
+                            in_use = false;
+                            code = &code[end + 1..];
+                        }
+                        None => continue,
+                    }
+                }
+                if let Some(name) = code
+                    .trim_start()
+                    .strip_prefix("pub(super) fn ")
+                    .or_else(|| code.trim_start().strip_prefix("pub(in crate::runtime) fn "))
+                    .or_else(|| code.trim_start().strip_prefix("fn "))
+                {
+                    function = name.split(['(', '<']).next().map(str::to_string);
+                }
+                // Any naming of the lend counts, not only a call spelled
+                // `lend_for_load(`: a turbofish or a function pointer would
+                // make a second caller too.
+                let names_it = code.match_indices(lend).any(|(at, _)| {
+                    let before = code[..at].chars().next_back();
+                    let after = code[at + lend.len()..].chars().next();
+                    let ident =
+                        |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                    !ident(before) && !ident(after)
+                });
+                if names_it && !code.contains("fn lend_for_load") {
+                    calls.push(format!(
+                        "{}: {}",
+                        file.display(),
+                        function.clone().unwrap_or_default()
+                    ));
+                }
+                // A construction however it is spaced: `LentDriver {`,
+                // `LentDriver{`, or split from its brace by a line break.
+                let compact: String = code.split_whitespace().collect();
+                if (compact.contains(&built) || compact.ends_with("LentDriver"))
+                    && !compact.contains("structLentDriver")
+                    && !compact.contains("implLentDriver")
+                    && !compact.contains("&mutLentDriver")
+                    && !compact.contains("<&mutLentDriver>")
+                    && !compact.contains("->LentDriver")
+                {
+                    built_at.push(format!(
+                        "{}: {}",
+                        file.display(),
+                        function.clone().unwrap_or_default()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        calls.len() == 1
+            && calls[0].contains("patina-vm/src/runtime/control.rs")
+            && calls[0].ends_with(": load_at_call"),
+        "`lend_for_load` called other than once, by `load_at_call`: {calls:?}"
+    );
+    assert!(
+        built_at.len() == 1 && built_at[0].ends_with("lent.rs: lend_for_load"),
+        "a `LentDriver` made other than in `lend_for_load`: {built_at:?}"
+    );
+}
+
 #[test]
 fn the_reason_scan_reads_tags() {
     let open = format!("#[{}(", "expect");
@@ -521,6 +655,12 @@ fn the_reason_scan_reads_tags() {
     assert!(reason_tags("[sound] holds nothing").is_err());
     assert!(reason_tags("[may-collect][guarded] holds a body").is_err());
     assert!(reason_tags("[may-collect][wrapper] a wrapper").is_err());
+    assert_eq!(
+        reason_tags("[may-collect][stub-lent][rooted] a lent load"),
+        Ok(vec!["may-collect", "stub-lent", "rooted"])
+    );
+    assert!(reason_tags("[stub-lent][rooted] a lent load").is_err());
+    assert!(reason_tags("[may-collect][stub-lent][cx] a lent load").is_err());
     // An `expect` without a reason is read as an empty one, refused; an
     // `allow`, a crate-level or a `cfg_attr` attribute is no reason the scan
     // reads, but a naming of the lint, which the scan counts against them.
@@ -797,6 +937,9 @@ fn reason_tags(reason: &str) -> Result<Vec<&str>, String> {
             .any(|tag| ["guarded", "cx", "no-driver"].contains(tag))
     {
         return Err("`may-collect` beside a deferral".into());
+    }
+    if tags.contains(&"stub-lent") && !tags.contains(&"may-collect") {
+        return Err("`stub-lent` without `may-collect`".into());
     }
     Ok(tags)
 }

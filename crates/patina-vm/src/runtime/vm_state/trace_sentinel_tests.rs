@@ -32,7 +32,7 @@ use rustc_hash::FxHashMap;
 
 use super::super::control::resume_step;
 use super::super::execution_state::{ExecutionState, ReturnFrame};
-use super::{CaptureFrames, LoopExit, VmState, execute, run_loop_until_outcome};
+use super::{CaptureFrames, LoopDriver, LoopExit, VmState, execute, run_loop_until_outcome};
 use crate::tracer::StepTracer;
 use crate::types::code_object::{Arity, CodeBody, CodeObject, CodeRef, RegisterMaps};
 use crate::types::continuation::{
@@ -1319,7 +1319,7 @@ fn a_nested_loop_puts_back_the_running_code_when_it_returns() {
         reason = "[test] a nested loop, under its `NoGcScope`, which collects nothing: the \
                   sentinels the test holds across it and reads back after stay where they are"
     )]
-    let exit = run_loop_until_outcome(&mut state, Depth::BASE, None);
+    let exit = run_loop_until_outcome(&mut state, Depth::BASE, LoopDriver::Nested);
     assert!(matches!(exit, Ok(LoopExit::Returned(_))));
     assert_eq!(state.execution.running(), b, "B's descriptor, put back");
 
@@ -1351,7 +1351,7 @@ fn a_nested_loop_puts_back_the_running_code_when_it_fails() {
         reason = "[test] a nested loop, under its `NoGcScope`, which collects nothing: the \
                   sentinels the test holds across it and reads back after stay where they are"
     )]
-    let exit = run_loop_until_outcome(&mut state, Depth::BASE, None);
+    let exit = run_loop_until_outcome(&mut state, Depth::BASE, LoopDriver::Nested);
     assert!(exit.is_err(), "a call of the empty list, with no handler");
     assert_eq!(state.execution.running(), b, "B's descriptor, put back");
 

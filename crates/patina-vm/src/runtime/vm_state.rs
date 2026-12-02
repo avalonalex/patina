@@ -5,10 +5,13 @@
 //! and global-binding invalidation. See `docs/VM_RUNTIME.md` for the design.
 
 pub(super) mod gc_roots;
+mod lent;
 
 #[cfg(feature = "test-support")]
 pub(crate) use gc_roots::collect_with_a_frame_at_an_unmapped_pc;
 use gc_roots::switches;
+pub(crate) use lent::LentDriver;
+pub(super) use lent::{lend_for_load, would_lend};
 
 use super::control::{
     Reentry, WindStub, abort_to_prompt, across_reentry, call_any, call_closure_from_regs,
@@ -304,11 +307,14 @@ pub struct VmState {
     #[trace(skip, reason = "the interpreter's metadata: no value")]
     instance: Rc<patina_core::Instance>,
     /// The carrier's driver, the capability to collect (#702), lent by the
-    /// driver entry (`execute`) to the loop it runs, for that loop's polls:
-    /// `None` in a nested loop, which hides the driver for its
-    /// extent and runs under a `NoGcScope` (`run_loop_until_outcome`). A
-    /// field, so the polls reach it only when something is posted, rather
-    /// than each dispatch being handed it (#700).
+    /// driver entry (`execute`) to the loop it runs, for that loop's polls,
+    /// and by a load stub's `LoadLibraryAtCall` to the body loops of the load
+    /// it starts (`LoopDriver::Lent`, #948): `None` in every other nested
+    /// loop, which hides the driver for its extent and runs under a
+    /// `NoGcScope` (`run_loop_until_outcome`), and while that instruction has
+    /// lent it, between the load's loops. A field, so the polls reach it only
+    /// when something is posted, rather than each dispatch being handed it
+    /// (#700).
     #[trace(skip, reason = "the capability to collect: no value")]
     driver: Option<GcDriver>,
     /// The heap's count of open `AssertNoGc` windows, cached at
@@ -503,8 +509,11 @@ impl VmState {
         // instruction, between its safe points. A resumable primitive's half
         // answers a step rather than calling back; a higher-order primitive
         // calls back on a nested loop (`apply_in`), as `eval`'s check runs
-        // one in expanding a form. A nested loop opens a `NoGcScope` and has
-        // no driver (#702): nothing collects while the primitive runs. Its
+        // one in expanding a form. Such a loop opens a `NoGcScope` and has no
+        // driver (#702): nothing collects while the primitive runs. The one
+        // nested loop that has one, a load stub's lent load (#948), starts
+        // at its own instruction, after the primitive's half has returned
+        // its step, never beneath the primitive's context. Its
         // arguments are the call's, or the state and result `resume_stub`'s
         // frame held, read from the registers as it was made.
         unsafe {
@@ -1520,7 +1529,10 @@ impl VmState {
     /// (`CaptureComposable`; `abort_to_prompt` and `exit`, whose window the
     /// jump closes). `call/cc` hands it to its procedure instead, and a
     /// higher-order primitive may poll in a nested loop before storing it,
-    /// so there the deferral rule covers it: a nested loop cannot collect.
+    /// so there the deferral rule covers it: a nested loop beneath a
+    /// primitive (`apply_in`) has no driver, and cannot collect. The one
+    /// nested loop that may, a load stub's lent load (#948), starts at
+    /// dispatch level, never inside an instruction that holds the object.
     ///
     /// Until 4e.5 the snapshot went into a weak side table, under an id a
     /// handle object minted, and an `AssertNoGc` here kept a safe point from
@@ -1645,9 +1657,17 @@ use patina_runtime::library_registry::LibraryError;
 /// This mirrors `VmBackend::load_library()` but operates through the
 /// `Rc<RefCell<...>>` registries stored on `VmState`, so it can be called
 /// from `VmApplyContext` during eval primitive execution.
+///
+/// `lent` is the driver a load stub's `LoadLibraryAtCall` lent to the load it
+/// started (#948): with it, the body's forms run on loops that may collect,
+/// and so do the loads of the libraries it imports (step 1), and a read that
+/// ran out of descriptors collects and parses again. Every other load passes
+/// `None`, and is deferred where it is reached: beneath a primitive's
+/// context, an expansion's `NoGcScope::cross`, or a nested loop's scope.
 pub(super) fn vm_load_library(
     state: &mut VmState,
     name: &[String],
+    mut lent: Option<&mut LentDriver>,
 ) -> Result<Library, LibraryError> {
     let library_registry = state
         .library_registry
@@ -1695,8 +1715,7 @@ pub(super) fn vm_load_library(
         let can_load_library = |lib_name: &[String]| {
             patina_frontend::cond_expand::library_available(&instance, lib_name)
         };
-
-        let parsed = {
+        let parse = || {
             let loaders = loader_registry.borrow();
             loaders.try_parse_with_heap_and_library_checker(
                 name,
@@ -1705,16 +1724,29 @@ pub(super) fn vm_load_library(
                 &can_load_library,
             )
         };
-        // Every load here runs where collection is deferred, beneath a
-        // nested loop or a holder's guard: a read that ran out of
-        // descriptors posts its collection and counts it, and its failure
-        // stands (#783).
-        if let Err(LibraryError::OutOfDescriptors(_)) = &parsed {
-            GcController::post_at_call(&heap, CollectKind::Major);
-        }
+
+        // A read that ran out of descriptors (#783). With a lent driver the
+        // load may collect, and does, as the backend's loader does, then
+        // parses again; nothing in this frame is a heap value then, the
+        // parse's being garbage until it returns. Every other load is
+        // deferred where it is reached: the collection is posted and
+        // counted, and the failure stands.
+        let parsed = match lent.as_deref_mut() {
+            Some(lent) => patina_runtime::library_loader::parse_again_after_collecting(
+                || collect_for_lent_loader(state, lent),
+                parse,
+            ),
+            None => {
+                let parsed = parse();
+                if let Err(LibraryError::OutOfDescriptors(_)) = &parsed {
+                    GcController::post_at_call(&heap, CollectKind::Major);
+                }
+                parsed
+            }
+        };
 
         match parsed? {
-            Some(parsed) => vm_evaluate_parsed_library(state, parsed)?,
+            Some(parsed) => vm_evaluate_parsed_library(state, parsed, &loading, lent)?,
             None => return Err(LibraryError::not_found_in(name, &search_paths)),
         }
     };
@@ -1733,81 +1765,104 @@ pub(super) fn vm_load_library(
         .ok_or_else(|| LibraryError::not_found(name))
 }
 
+/// The collection a library read that ran out of descriptors asks for in a
+/// load with a lent driver (#783, #948): [`collect_for_loader`]'s, with the
+/// lent driver, outside any loop. Below depth 0 it is posted and counted.
+fn collect_for_lent_loader(state: &mut VmState, lent: &mut LentDriver) -> bool {
+    let collected = GcController::collect_at_call(
+        &state.gc,
+        lent.driver_mut(),
+        CollectKind::Major,
+        |collect| collect(&[&*state]),
+    );
+    if collected {
+        state.after_collection();
+    }
+    collected
+}
+
 /// Evaluate a parsed library (.sld file) using the VM.
 ///
 /// Mirrors `VmBackend::evaluate_parsed_library()`, for the loads running
 /// code asks for (`environment` and the R5RS environments, `eval`, `load`).
-/// Each is reached beneath a primitive's context or an expansion's
-/// `NoGcScope::cross`, or from a stub frame's `LoadLibraryAtCall` under a
-/// `NoGcScope` of its own (#947), where nothing collects, and runs its body
-/// on nested entries with no driver, so this keeps `parsed`'s guard for the
-/// whole load rather than hand its body to the registry entry (#677). Stage
-/// 4e.8b hands it over for the one load that may collect, the one a stub
-/// frame's load instruction starts (#948).
+/// The body and `lib_env` go into `loading`'s registry entry first
+/// ([`ParsedLibrary::hand_to`]), which roots them until the load ends (#677),
+/// on every path, so that the one load that may collect, the one a load
+/// stub's `LoadLibraryAtCall` started with the driver it lent (`lent`,
+/// #948), runs each body form on a loop that may collect
+/// ([`execute_lent`]), and loads the libraries it imports with the driver
+/// too. Every other load runs its forms on nested entries with no driver
+/// (`execute_nested`), deferred where it is reached: beneath a primitive's
+/// context, an expansion's `NoGcScope::cross`, or a nested loop's scope.
 ///
 /// Instead of creating a temporary VmState, we execute body expressions
 /// directly in the main state, each linked in the library's environment and
-/// run with no closure (`execute_nested`), `state.globals` left the
-/// program's (#823). This ensures continuations, code objects, and closures
-/// all live in the single real execution context.
+/// run with no closure, `state.globals` left the program's (#823). This
+/// ensures continuations, code objects, and closures all live in the single
+/// real execution context.
+///
+/// [`ParsedLibrary::hand_to`]: patina_runtime::library_loader::ParsedLibrary::hand_to
 fn vm_evaluate_parsed_library(
     state: &mut VmState,
     parsed: patina_runtime::library_loader::ParsedLibrary,
+    loading: &patina_runtime::library_registry::Loading,
+    mut lent: Option<&mut LentDriver>,
 ) -> Result<Library, LibraryError> {
     let lib_env = Rc::new(Environment::with_heap(&state.heap));
+    let declarations = parsed.hand_to(loading, &lib_env);
 
     // Step 1: Resolve imports into lib_env
-    for import_set in &parsed.imports {
+    for import_set in &declarations.imports {
         #[expect(
             clippy::disallowed_methods,
-            reason = "[guarded] holds `parsed` and `lib_env` across each import's load: `parsed` \
-                      holds `GcDeferGuard::holding` for as long as it lives (`ParsedLibrary`), so \
-                      no collection runs"
+            reason = "[may-collect][stub-lent][rooted] holds `lib_env` and the body across each \
+                      import's load, which this load's registry entry roots (#677); the \
+                      declarations hold no value. With the driver a load stub's \
+                      `LoadLibraryAtCall` lent (#948) the import's load may collect; without one \
+                      it is deferred where this load is reached"
         )]
-        vm_process_import_set(state, import_set, &lib_env)?;
+        vm_process_import_set(state, import_set, &lib_env, lent.as_deref_mut())?;
     }
 
     // Step 2: compile and execute each body expression in the main VmState,
     // its unit linked in lib_env: its frames read and define the library's
     // bindings through the unit's table, even when a continuation resumes
-    // them after the load (#779, #836), and run with no closure
-    // (`execute_nested`); the closures they make read it through the same
-    // unit's table, so no seeding or merge is needed. `state.globals` stays
-    // the program's environment, which `interaction-environment` answers
-    // during the load as after it (#823).
-
-    // Collection is already deferred for this whole function: `parsed`
-    // carries a `GcDeferGuard` while it holds unevaluated body forms (see
-    // `ParsedLibrary`), which also covers `lib_env`.
+    // them after the load (#779, #836), and run with no closure; the
+    // closures they make read it through the same unit's table, so no
+    // seeding or merge is needed. `state.globals` stays the program's
+    // environment, which `interaction-environment` answers during the load
+    // as after it (#823).
 
     // A relative `include` in the body resolves beside the `.sld` — the same
     // rule as the backend's loader; a library must not load or fail
     // depending on which door it came through.
+    let source = declarations.source.as_deref();
     let desugarer = Desugarer::with_env(lib_env.clone())
         .with_fs(state.fs.clone())
-        .with_include_base_of(parsed.source.as_deref());
+        .with_include_base_of(source);
     let shared_heap = state.heap.clone();
 
-    let run = |state: &mut VmState| -> Result<(), LibraryError> {
-        for tv in &parsed.body {
+    let mut run = |state: &mut VmState| -> Result<(), LibraryError> {
+        while let Some(form) = loading.next_form() {
             // The form's literals, rooted until its code is loaded (#705,
             // #869).
             let literals = patina_core::LiteralPool::new(&shared_heap.borrow());
             #[expect(
                 clippy::disallowed_methods,
-                reason = "[cx][guarded] the import callback loads libraries during the expansion: \
-                          guarded by the context the expansion runs in and `parsed`'s \
-                          `GcDeferGuard::holding`"
+                reason = "[cx] the import callback loads libraries during the expansion, which \
+                          holds the form and the partial expansion: values of the context the \
+                          expansion runs in (`NoGcScope::cross`), beneath which nothing collects; \
+                          the callback lends no driver (point C, deferred for good)"
             )]
-            let core_expr = patina_core::NoGcScope::cross(&shared_heap, [*tv], |cx, [form]| {
+            let core_expr = patina_core::NoGcScope::cross(&shared_heap, [form], |cx, [form]| {
                 desugarer.desugar_with_imports(
                     form,
                     cx,
                     &literals,
-                    |set, env| vm_process_import_set(state, set, env),
+                    |set, env| vm_process_import_set(state, set, env, None),
                     |e| {
                         patina_runtime::LibraryError::processing(
-                            parsed.source.as_deref(),
+                            source,
                             format!("desugar error: {e}"),
                             e.diagnostic(),
                         )
@@ -1825,7 +1880,7 @@ fn vm_evaluate_parsed_library(
             )
             .map_err(|e| {
                 patina_runtime::LibraryError::processing(
-                    parsed.source.as_deref(),
+                    source,
                     format!("compile error: {}", e),
                     e.diagnostic(),
                 )
@@ -1844,19 +1899,31 @@ fn vm_evaluate_parsed_library(
             let depth_before = state.execution.depth();
             #[expect(
                 clippy::disallowed_methods,
-                reason = "[guarded][rooted] holds `parsed` (the body's later forms) and `lib_env` \
-                          across the form's run: `parsed` holds `GcDeferGuard::holding`, so no \
-                          collection runs. The program's environment is the machine's `globals`, \
-                          which it traces, and the records the code uses are held by its unit, \
-                          which its frame, a marked closure or the running code reports"
+                reason = "[may-collect][stub-lent][rooted] holds `lib_env` and the body's later \
+                          forms across the form's run, which this load's registry entry roots \
+                          (#677). The program's environment is the machine's `globals`, which it \
+                          traces; the form's constants are in its descriptor, which its frame \
+                          roots (#942), and the records the code uses are held by its unit, which \
+                          its frame, a marked closure or the running code reports. With the \
+                          driver a load stub's `LoadLibraryAtCall` lent the run may collect \
+                          (`execute_lent`, #948); without one it is a nested entry \
+                          (`execute_nested`), deferred where this load is reached"
             )]
-            let result = across_reentry(state, depth_before, |s| execute_nested(s, unit), |v| *v)
-                .map_err(Reentry::into_vm_error);
+            let result = across_reentry(
+                state,
+                depth_before,
+                |s| match lent.as_deref_mut() {
+                    Some(lent) => execute_lent(s, unit, lent),
+                    None => execute_nested(s, unit),
+                },
+                |v| *v,
+            )
+            .map_err(Reentry::into_vm_error);
             state.release_unit_if_unescaped(top_id);
 
             result.map_err(|e| {
                 patina_runtime::LibraryError::processing(
-                    parsed.source.as_deref(),
+                    source,
                     format!("runtime error: {}", e),
                     e.diagnostic(),
                 )
@@ -1868,21 +1935,25 @@ fn vm_evaluate_parsed_library(
     run(state)?;
 
     // Step 3: Assemble the library and resolve its exports
-    build_library(&state.heap, parsed.into_declarations(), lib_env)
+    build_library(&state.heap, declarations, lib_env)
 }
 
-/// Resolve an import set into the given environment.
+/// Resolve an import set into the given environment, its library loaded
+/// with `lent`, the driver a load stub's `LoadLibraryAtCall` lent, where the
+/// caller has one ([`vm_load_library`], #948).
 pub(crate) fn vm_process_import_set(
     state: &mut VmState,
     import_set: &ImportSet,
     lib_env: &Rc<Environment>,
+    lent: Option<&mut LentDriver>,
 ) -> Result<(), LibraryError> {
     #[expect(
         clippy::disallowed_methods,
-        reason = "[holds-nothing] holds nothing of its own: `lib_env` is the caller's, and its \
-                  call site gives the reason"
+        reason = "[may-collect][stub-lent][holds-nothing] holds nothing of its own: `lib_env` is \
+                  the caller's, and its call site gives the reason. With the driver a load stub's \
+                  `LoadLibraryAtCall` lent (#948) the load may collect"
     )]
-    let library = vm_load_library(state, import_set.library_name())?;
+    let library = vm_load_library(state, import_set.library_name(), lent)?;
     for binding in import_set.resolve_bindings(library.export_names()) {
         let (name, export) = binding?;
         import_export(state, lib_env, name, &library, &export);
@@ -1999,7 +2070,7 @@ fn compile_for_eval(
             cx,
             &literals,
             |set, env| {
-                vm_process_import_set(state, set, env).map_err(|e| {
+                vm_process_import_set(state, set, env, None).map_err(|e| {
                     VmError::Runtime {
                         message: e.to_string(),
                     }
@@ -2213,7 +2284,11 @@ fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
         reason = "[may-collect][machine] the state is in the machine: the frame the caller pushed \
                   is the run's root, and this frame holds nothing"
     )]
-    let result = run_loop_until(state, Depth::BASE, driver);
+    let result = run_loop_until(
+        state,
+        Depth::BASE,
+        driver.map_or(LoopDriver::Nested, LoopDriver::Entry),
+    );
     // Where the outermost loop returns, an interrupt posted during the
     // form's last returns, which pass no poll, stops this form rather than
     // the next one (#700, #701). Its handlers have gone with it.
@@ -2267,13 +2342,6 @@ fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
 /// Its frames read and define the bindings of the namespace the unit was
 /// linked in through the unit's table wherever they are resumed (#779,
 /// #836), in a frame with no closure ([`push_top_frame`]), as `execute`'s.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "[machine][no-driver] the state is in the machine: the frame it pushes is the run's \
-              root, and it holds nothing. Its loop gets no driver, so it opens a `NoGcScope` for \
-              its extent, which its callers' reasons rest on (a library body the machine's loader \
-              runs, `vm_eval_expr`)"
-)]
 pub(super) fn execute_nested(
     state: &mut VmState,
     unit: LoadedUnit,
@@ -2282,7 +2350,39 @@ pub(super) fn execute_nested(
     push_top_frame(state, unit)?;
 
     // A nested entry: no driver, so the run never collects (#702).
-    run_loop_until(state, depth_before, None)
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "[machine][no-driver] the state is in the machine: the frame it pushed is the \
+                  run's root, and this frame holds nothing. Its loop gets no driver, so it opens a \
+                  `NoGcScope` for its extent, which its callers' reasons rest on (a library body \
+                  the machine's loader runs, `vm_eval_expr`)"
+    )]
+    let result = run_loop_until(state, depth_before, LoopDriver::Nested);
+    result
+}
+
+/// [`execute_nested`] for a body form of a load a load stub's
+/// `LoadLibraryAtCall` started: its loop runs with the driver that
+/// instruction lent (`LoopDriver::Lent`, #948), so it may collect, beneath
+/// the stub frame suspended at the pc past its load instruction, whose map
+/// keeps its every register, and the frames beneath it at their calls'
+/// return pcs. The driver goes back to `lent` however the loop ends.
+pub(super) fn execute_lent(
+    state: &mut VmState,
+    unit: LoadedUnit,
+    lent: &mut LentDriver,
+) -> Result<TaggedValue, VmError> {
+    let depth_before = state.execution.depth();
+    push_top_frame(state, unit)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "[may-collect][stub-lent][machine] the state is in the machine: the frame it \
+                  pushed is the run's root, and this frame holds nothing. Its loop runs with the \
+                  driver the load stub's `LoadLibraryAtCall` lent (Q3 on #782, #948), and may \
+                  collect"
+    )]
+    let result = run_loop_until(state, depth_before, LoopDriver::Lent(lent));
+    result
 }
 
 /// How a dispatch loop ended.
@@ -2317,7 +2417,7 @@ impl LoopExit {
 pub(super) fn run_loop_until(
     state: &mut VmState,
     exit_depth: Depth,
-    driver: Option<GcDriver>,
+    driver: LoopDriver<'_>,
 ) -> Result<TaggedValue, VmError> {
     run_loop_until_outcome(state, exit_depth, driver).map(LoopExit::value)
 }
@@ -2337,51 +2437,87 @@ pub(super) fn run_loop_until(
 /// synchronous boundary below reports the invocation as
 /// [`VmError::ContinuationEscape`] and lets the decision happen here once.
 ///
-/// `driver` is the carrier's driver, the capability to collect (#702), which
-/// only a driver entry has (`execute`). Every other entry is
-/// nested and passes `None`: its loop never collects.
+/// `driver` says whether the loop may collect (#702, #948):
+/// [`LoopDriver::Entry`], the carrier's driver, which only a driver entry has
+/// (`execute`); [`LoopDriver::Lent`], the driver a load stub's
+/// `LoadLibraryAtCall` lent to the load it started ([`execute_lent`]); or
+/// [`LoopDriver::Nested`], for every other entry, whose loop never collects.
 pub(super) fn run_loop_until_outcome(
     state: &mut VmState,
     exit_depth: Depth,
-    driver: Option<GcDriver>,
+    driver: LoopDriver<'_>,
 ) -> Result<LoopExit, VmError> {
-    // A nested entry's caller has live values in Rust locals — capture-time
-    // register clones, `mem::take`n buffers, primitive argument vectors —
-    // that no root provider can see. So its loop runs under a `NoGcScope`,
-    // with the driver of the loop it runs in hidden for its extent. See
-    // `docs/GC_DESIGN.md` §7.
-    //
-    // This frame holds one such value itself: the descriptor of the code
-    // the outer loop runs, saved below. So the scope is a holder's guard,
-    // whose drop panics in a check build if a collection ran inside it.
-    let guard = driver.is_none().then(|| GcDeferGuard::holding(&state.heap));
+    let (installed, lent, guard) = match driver {
+        LoopDriver::Entry(driver) => (Some(driver), None, None),
+        LoopDriver::Lent(lent) => (Some(lent.take()), Some(lent), None),
+        // A nested entry's caller has live values in Rust locals —
+        // capture-time register clones, `mem::take`n buffers, primitive
+        // argument vectors — that no root provider can see. So its loop runs
+        // under a `NoGcScope`, with the driver of the loop it runs in hidden
+        // for its extent. See `docs/GC_DESIGN.md` §7.
+        //
+        // This frame holds one such value itself: the descriptor of the code
+        // the outer loop runs, saved below. So the scope is a holder's
+        // guard, whose drop panics in a check build if a collection ran
+        // inside it.
+        LoopDriver::Nested => (None, None, Some(GcDeferGuard::holding(&state.heap))),
+    };
     // The driver, for the polls to take (`VmState::driver`); the outer
-    // loop's goes back when this one ends, and a driver entry's own goes back
-    // to the carrier.
-    let outer = std::mem::replace(&mut state.driver, driver);
+    // loop's goes back when this one ends, a lent one to its lender, and a
+    // driver entry's own to the carrier.
+    let outer = std::mem::replace(&mut state.driver, installed);
     // The running code of the loop this one runs in (#836), put back however
     // this one ends, so that the outer loop's next poll still roots the
     // descriptor its stale cache reads; `dispatch_loop` writes its own.
     //
-    // Held in a Rust local across the nested loop, no root (#942): sound
-    // only because a nested loop collects nothing, which `guard` asserts.
-    // 4e's re-entry audit (4e.8, #948) must root it before any nested loop
-    // may collect — as a stack of saved descriptors in `ExecutionState`,
-    // traced as `running` is — or a collection there could free the
-    // descriptor and let another take its slot, which the outer loop's
-    // stale cache would then match (decision D3 on #782).
+    // Held in a Rust local across the nested loop, no root (#942). Beneath
+    // a nested loop's guard nothing collects. Beneath a lent loop, which may
+    // collect, it is the load stub's descriptor, the code of the frame whose
+    // load instruction lent the driver, which `VmState::resume_codes` roots
+    // for the machine's life (asserted in a check build, here and at the
+    // lend): no collection frees it, so no other descriptor can take its
+    // slot and match the outer loop's stale cache (decision D3 on #782,
+    // #948).
     //
-    // A loop with the driver is outermost: no loop runs around it, so it
-    // puts back no running code but `#f`, and saves nothing across its run,
-    // which may collect.
-    let running = guard.as_ref().map(|_| state.execution.running());
+    // A loop with the carrier's driver is outermost: no loop runs around
+    // it, so it puts back no running code but `#f`, and saves nothing across
+    // its run, which may collect.
+    let running = (guard.is_some() || lent.is_some()).then(|| state.execution.running());
+    if GC_CHECK && lent.is_some() {
+        assert_eq!(
+            running,
+            lent::load_stub_desc(state),
+            "a lent loop runs above the load stub's instruction (#948)"
+        );
+    }
     let exit = dispatch_loop(state, exit_depth);
     state
         .execution
         .set_running(running.unwrap_or(TaggedValue::FALSE));
-    drop(std::mem::replace(&mut state.driver, outer));
+    let ours = std::mem::replace(&mut state.driver, outer);
+    match (lent, ours) {
+        // Never dropped: a dropped driver goes back to the carrier, which
+        // would let the next entry take it while the lender's loop runs.
+        (Some(lent), Some(driver)) => lent.give_back(driver),
+        (Some(_), None) => unreachable!("a lent loop ends with its driver"),
+        (None, ours) => drop(ours),
+    }
     drop(guard);
     exit
+}
+
+/// Whether a dispatch loop may collect, and with whose driver
+/// ([`run_loop_until_outcome`]).
+pub(super) enum LoopDriver<'l> {
+    /// The carrier's driver, which the driver entry (`execute`) took: the
+    /// outermost loop.
+    Entry(GcDriver),
+    /// The driver a load stub's `LoadLibraryAtCall` lent to the load it
+    /// started, for one of the load's body loops ([`execute_lent`], #948).
+    Lent(&'l mut LentDriver),
+    /// No driver: a nested entry, which runs under a `NoGcScope` and never
+    /// collects.
+    Nested,
 }
 
 /// [`run_loop_until_outcome`]'s loop, run with `VmState::driver` set for it.
@@ -2597,8 +2733,10 @@ pub(super) fn poll(state: &mut VmState) -> Result<(), VmError> {
 
 /// Service what is posted: an interrupt wherever the poll is, beneath a
 /// `NoGcScope` too (#701); a collection only where the running loop holds
-/// the driver (`VmState::driver`): a nested loop has none, and collects
-/// nothing (#702).
+/// the driver (`VmState::driver`): the outermost loop, or a load stub's lent
+/// load's (#948); every other nested loop has none, and collects nothing
+/// (#702). A post it could not service waits for the next safe point that
+/// may collect.
 #[cold]
 #[inline(never)]
 fn poll_slow(state: &mut VmState) -> Result<(), VmError> {
@@ -2614,7 +2752,7 @@ fn poll_slow(state: &mut VmState) -> Result<(), VmError> {
     }
     // The stack (#907). Asked of the carrier's limit, not of the poll word,
     // which still reads zero where a post could not be serviced here (a
-    // collection posted beneath a nested loop).
+    // collection posted beneath a nested loop with no driver).
     if state.execution.top_address() >= state.mutator.stack_limit() {
         return Err(state.stack_exhausted());
     }
@@ -2666,18 +2804,22 @@ pub(crate) fn collect_for_loader(state: &mut VmState) -> bool {
 /// #639), run by `CollectAtCall` in `resume_stub`'s frame with the caller
 /// suspended beneath it: the VM's root set, handed with the running loop's
 /// driver to `GcController::collect_at_call`, which collects at depth 0 and
-/// otherwise posts the collection and counts it. A nested loop has no
-/// driver, and posts it (`GcController::post_at_call`, #702). Returns
-/// whether a collection ran.
+/// otherwise posts the collection and counts it. A nested loop with no
+/// driver posts it (`GcController::post_at_call`, #702). Returns whether a
+/// collection ran.
 ///
 /// The poll is inside an instruction, where nothing is held in Rust: the
 /// stub frame has just been entered, so every value the call needs is in its
 /// registers or the caller's, and `cur_code` (the stub's) is in the code
 /// store. Dead registers are cleared by the collection's own trace, as at
 /// `maybe_collect`'s (#906), and so only where the collection runs, with
-/// the driver at depth 0. A nested loop never gets that far: the frames
-/// below it are suspended in the middle of an instruction, which may read
-/// its operands again when it resumes.
+/// the driver at depth 0. A nested loop with no driver never gets that far.
+/// A load stub's lent load does (#948): a `(gc)` in a library's body that a
+/// running program's `environment` loads collects here, with the load
+/// stub's frame beneath the lent loop, suspended in the middle of its
+/// `LoadLibraryAtCall` at a pc whose map keeps every register, and every
+/// frame beneath that at a call's return pc, so the walk clears only what
+/// no frame reads again.
 fn collect_at_call(state: &mut VmState, kind: CollectKind) -> bool {
     let Some(mut driver) = state.driver.take() else {
         GcController::post_at_call(&state.heap, kind);

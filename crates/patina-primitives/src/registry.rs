@@ -285,9 +285,12 @@ pub enum BuiltinStep<'gc> {
     /// `load_stub`'s frame, the tree-walker at the top of its trampoline
     /// under the primitive's `ResumePrimitive` continuation. Nothing of the
     /// primitive is on the Rust stack while the library's body runs; what it
-    /// needs afterwards is `state`. The load still defers collection, as it
-    /// did when the primitive loaded from Rust beneath its context: 4e.8b
-    /// (#948) is the stage that lends it the driver (`PRD/GC_PRD.md` §11.3).
+    /// needs afterwards is `state`. On the VM the load runs with the
+    /// dispatching loop's driver, which `LoadLibraryAtCall` lends it, and
+    /// may collect (4e.8b, #948; `PRD/GC_PRD.md` §11.3); the tree-walker's
+    /// load defers collection for good, as it did when the primitive loaded
+    /// from Rust beneath its context (the owner's ruling of 2026-12-01 on
+    /// #977's Q3).
     ///
     /// A failure reaches the primitive, so that a primitive for which the
     /// library is optional (`scheme-report-environment`'s `(scheme inexact)`

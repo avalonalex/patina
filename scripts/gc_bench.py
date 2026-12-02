@@ -351,10 +351,20 @@ def footprints(pid):
     return 1024 * (kib.get('VmRSS', 0) + swap), 1024 * (kib.get('VmHWM', 0) + swap)
 
 
-def interpreter_command(binary, backend, program, args):
-    """`binary` running `program` on `backend`, with the workload's `args`.
+def library_flags(workload):
+    """The search-path flags for the workload's own library directories
+    (`libraries`, relative to the GC benchmark directory), which the program
+    loads at a call (#948): a run is isolated, so the script's directory is
+    not searched (`PATINA_ISOLATED_LIBRARIES`)."""
+    return [flag for d in workload.get('libraries', []) for flag in ('-A', str(GC / d))]
+
+
+def interpreter_command(binary, backend, program, args, libraries=()):
+    """`binary` running `program` on `backend`, with the workload's `args`,
+    after `libraries`, its search-path flags (`library_flags`).
     The census mode builds its command here too (#777)."""
-    return [str(binary)] + (['--tree-walker'] if backend == 'tree-walker' else []) + [str(program)] + list(args)
+    return ([str(binary)] + (['--tree-walker'] if backend == 'tree-walker' else []) + list(libraries)
+            + [str(program)] + list(args))
 
 
 def descriptor_limit(workload):
@@ -405,7 +415,7 @@ def run_one(side, workload, backend, scratch, pad, timeout, epilogue=EPILOGUE):
     if workload['kind'] == 'example':
         command = [side['example'](workload['source'])] + args
     else:
-        command = interpreter_command(side['binary'], backend, program, args)
+        command = interpreter_command(side['binary'], backend, program, args, library_flags(workload))
 
     # Its own session, so that a timeout kills the interpreter under time(1).
     with open(stdin or os.devnull) as input_file:

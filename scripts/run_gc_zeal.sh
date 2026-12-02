@@ -36,6 +36,12 @@
 # the same loop in ci.yml's Test Suite, against that job's binary rather than
 # the one this lane tests; keep the two programs the same.
 #
+# After the suite files, the lent load (#948): a library loaded at a running
+# program's call, whose body runs on the one nested loop that collects, the
+# VM's, with the driver its load stub's `LoadLibraryAtCall` lends. GC-off and
+# zeal must write the same values, and on the VM zeal must collect in the
+# load at least LENT_FLOOR times.
+#
 # Usage: scripts/run_gc_zeal.sh [path-to-patina-binary]
 # Default binary: target/release/patina (build it first).
 set -euo pipefail
@@ -160,6 +166,77 @@ if [ "$probe_fail" -ne 0 ]; then
     exit 1
 fi
 
+# The lent load (#948): a program whose `environment` call loads a library
+# whose body captures and re-enters a continuation, escapes a `dynamic-wind`,
+# raises into a `guard`, calls `(gc)`, loads another library through a
+# nested `environment`, and churns vectors. On the VM the load runs with the
+# driver its load stub's `LoadLibraryAtCall` lends, so it collects; the
+# tree-walker's load at a call stays deferred for good. The program writes
+# what the body computed, compared across the runs, and the collections
+# during the load, which the lane holds to its floor on the VM.
+LENT_MARK="lent-load collections during the load:"
+write_lent_load() {
+    local dir=$1
+    mkdir -p "$dir/lent"
+    cat > "$dir/lent/inner.sld" <<'SCHEME'
+(define-library (lent inner)
+  (export inner)
+  (import (scheme base))
+  (begin
+    (define inner
+      (let loop ((i 0) (kept '()))
+        (if (= i 2000)
+            (length kept)
+            (loop (+ i 1) (if (= 0 (modulo i 100)) (cons (make-vector 4 i) kept) kept)))))))
+SCHEME
+    cat > "$dir/lent/body.sld" <<'SCHEME'
+(define-library (lent body)
+  (export results during)
+  (import (scheme base) (scheme eval) (patina debug))
+  (begin
+    (define (collections) (cdr (assq 'collections (gc-stats))))
+    (define at-start (collections))
+    (define reentered
+      (let ((n 0) (k #f) (acc '()))
+        (let ((v (call/cc (lambda (c) (set! k c) 0))))
+          (set! acc (cons (vector v (make-vector 8 v)) acc))
+          (set! n (+ n 1))
+          (if (< n 5) (k n) (map (lambda (p) (vector-ref p 0)) acc)))))
+    (define wound
+      (let ((trail '()))
+        (call/cc
+         (lambda (out)
+           (dynamic-wind (lambda () (set! trail (cons 'in trail)))
+                         (lambda () (gc) (out 'escaped))
+                         (lambda () (set! trail (cons 'out trail))))))
+        (reverse trail)))
+    (define caught
+      (guard (e ((symbol? e) (list 'caught e)))
+        (let ((v (make-vector 10 0))) (gc) (raise 'boom))))
+    (define nested (eval 'inner (environment '(lent inner))))
+    (define churned
+      (let loop ((i 0) (last #f))
+        (if (= i 20000) (vector-ref last 0) (loop (+ i 1) (make-vector 16 i)))))
+    (define results (list reentered wound caught nested churned))
+    (define during (- (collections) at-start))))
+SCHEME
+    cat > "$dir/lent-load.scm" <<SCHEME
+(import (scheme base) (scheme eval) (scheme write) (patina debug))
+(define e (environment '(lent body)))
+(write (eval 'results e))
+(newline)
+(display "$LENT_MARK ")
+(write (eval 'during e))
+(newline)
+SCHEME
+}
+LENT_EXPECTED="((4 3 2 1 0) (in out) (caught boom) 20 19999)"
+# The fewest collections the VM's lent load runs under zeal or stress 1: a
+# collection at each of thousands of polls or allocations (about 20,000 on a
+# debug build, 2026-12-01), against the two `(gc)`s of the default mode.
+# At stress 16 the floor is a sixteenth of it.
+LENT_FLOOR=1000
+
 # The suffix that reports the run's collections, after the file's own forms.
 FOOTER="(import (scheme base) (scheme write) (patina debug))
 (display \"$MARK \")
@@ -228,6 +305,38 @@ for backend_flag in "" "--tree-walker"; do
             fail=1
         fi
     done
+
+    # The lent load, GC-off against zeal.
+    run="$OUT/$name-lent-load"
+    write_lent_load "$run"
+    rc_off=0 rc_zeal=0
+    (cd "$run" && PATINA_GC=0 "$BIN" $backend_flag -A . lent-load.scm) > "$run/off.txt" 2>&1 || rc_off=$?
+    (cd "$run" && PATINA_GC_ZEAL=entry "$BIN" $backend_flag -A . lent-load.scm) > "$run/zeal.txt" 2>&1 || rc_zeal=$?
+    label="$name lent-load"
+    ok=1
+    for lane in off zeal; do
+        rc_var="rc_$lane"
+        if [ "${!rc_var}" -ne 0 ]; then
+            echo "FAIL $label: the $lane run exited ${!rc_var}"
+            tail -5 "$run/$lane.txt"
+            ok=0
+        fi
+        if [ "$(head -1 "$run/$lane.txt")" != "$LENT_EXPECTED" ]; then
+            echo "FAIL $label: the $lane run wrote '$(head -1 "$run/$lane.txt")', not '$LENT_EXPECTED'"
+            ok=0
+        fi
+    done
+    during=$(sed -n "s/^$LENT_MARK \([0-9][0-9]*\)$/\1/p" "$run/zeal.txt")
+    if [ "$name" = vm ] && { [ -z "$during" ] || [ "$during" -lt "$LENT_FLOOR" ]; }; then
+        echo "FAIL $label: ${during:-no} collections during the load under zeal, want at least" \
+             "$LENT_FLOOR: the lent load is not collecting"
+        ok=0
+    fi
+    if [ "$ok" -eq 1 ]; then
+        echo "OK   $label: the values GC-off wrote, ${during:-no} collections during the load"
+    else
+        fail=1
+    fi
 done
 
 exit $fail

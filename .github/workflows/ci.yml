@@ -243,9 +243,13 @@ jobs:
     # link_table::tests::); the scope-set table's (#788), a read of an entry
     # the sweep freed (heap::trace_sentinels::); the document tables'
     # (#791), a read of a freed entry and a renumbering that reaches one
-    # (heap::documents::tests::); and the code descriptors' poison check
+    # (heap::documents::tests::); the code descriptors' poison check
     # (#943), a released descriptor that marking reaches
-    # (heap::trace_sentinels::).
+    # (heap::trace_sentinels::); and a holder under a collecting nested loop
+    # (#948): a load stub's copy of its primitive's state kept raw, under
+    # patina-vm's UnrootedLoadCopy, across the lent load's collection, read
+    # after a continuation displaced the stub frame (gc_vm's
+    # a_check_build_refuses_an_unrooted_load_copy_across_a_collecting_load).
     #
     # The defer balance is the one check every build carries, so its control
     # also runs in the plain release build, without gc-check and without

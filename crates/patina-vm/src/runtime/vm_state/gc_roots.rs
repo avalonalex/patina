@@ -92,9 +92,15 @@ const RETIRED: TaggedValue = if GC_CHECK {
 /// `Cell`, the slot the visitor is shown (#682).
 ///
 /// It runs only inside a collection, so only where one may run: with the
-/// driver, at depth 0 (#702). A nested loop collects nothing, and so clears
-/// nothing: the frames beneath it are suspended in the middle of an
-/// instruction, which may read its operands again when it resumes.
+/// driver, at depth 0 (#702). A nested loop with no driver collects nothing,
+/// and so clears nothing: the frames beneath it are suspended in the middle
+/// of an instruction, which may read its operands again when it resumes.
+/// The one nested loop that may collect, a load stub's lent load (#948),
+/// has beneath it the load stub's frame, suspended in the middle of its
+/// `LoadLibraryAtCall` at a pc whose map keeps every register (as every
+/// stub's does), and beneath that frames at their calls' return pcs, which
+/// their maps cover as at any collection; between them, the lent loops of
+/// nested loads, each with its stub frame the same.
 ///
 /// What [`scan_frames`] does at each frame holds here: hand-built code
 /// keeps every register, and a frame at an unmapped pc panics in a check
@@ -383,6 +389,13 @@ pub(in crate::runtime) mod switches {
     /// `CALLEE` (#836, `test_support::PollInWindow`): never.
     #[inline(always)]
     pub(in crate::runtime) fn poll_before_callee_write() -> bool {
+        false
+    }
+
+    /// Whether a load stub's load keeps its copy of the primitive's state
+    /// raw, unrooted (#948, `test_support::UnrootedLoadCopy`): never.
+    #[inline(always)]
+    pub(in crate::runtime) fn unrooted_load_copy() -> bool {
         false
     }
 }

@@ -638,9 +638,14 @@ pub enum Instruction {
     /// The caller is suspended at the call's return pc beneath the frame,
     /// which holds the primitive's state, so nothing of the primitive is on
     /// the Rust stack while the library's body runs. The load runs the
-    /// machine's own loader (`vm_load_library`), with collection still
-    /// deferred, as it was beneath the primitive's context: 4e.8b (#948)
-    /// lends it the driver. It leaves the library, or the error its load
+    /// machine's own loader (`vm_load_library`), with the dispatching loop's
+    /// driver, which the instruction lends it (4e.8b, #948): the body's loops
+    /// may collect, beneath the frame, suspended at the pc past this
+    /// instruction, whose map keeps every register, and the frames beneath it
+    /// at their calls' return pcs, all mapped suspension points. The one
+    /// instruction that enters a nested loop that may collect; beneath a
+    /// dispatching loop with no driver it has none to lend, and the load is
+    /// deferred. It leaves the library, or the error its load
     /// failed with, for `ResumePrimitive`, which resumes the primitive with
     /// it (`PrimitiveRegistry::resume_loaded`). An escape out of the load
     /// unwinds from here, as from a call.

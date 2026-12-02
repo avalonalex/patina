@@ -612,9 +612,13 @@ fn the_loader_collects_and_reads_again_when_descriptors_ran_out() {
 
 /// The documented limit, narrowed: where the load cannot collect, the
 /// loader's first `EMFILE` raises. An `import` met inside a `begin` loads
-/// beneath the expansion's guard (point C), and `environment` on a nested
-/// loop; each posts its collection and counts it in `deferred-collections`,
-/// once, and the read's error stands. An `include` form reads during its
+/// beneath the expansion's guard (point C), and the tree-walker's
+/// `environment` at its call, deferred for good (the owner's ruling of
+/// 2026-12-01 on #977's Q3); each posts its collection and counts it in
+/// `deferred-collections`, once, and the read's error stands. The VM's
+/// `environment` loads with the driver its load stub's `LoadLibraryAtCall`
+/// lends since 4e.8b (#948), so it collects and reads again, as a top-level
+/// load does: `(loaded 0)`. An `include` form reads during its
 /// expansion, under the same guard, in a program and in a library's body,
 /// and raises as before, a limit decision 7 on #782 recommends keeping.
 /// chibi loads the first three; Gauche raises a system error, or for
@@ -641,9 +645,14 @@ fn where_a_load_cannot_collect_the_loader_s_first_emfile_raises() {
                 "{case}: {stderr}"
             );
             assert_eq!(stdout, "1", "{case}: {stderr}");
+            let expected = if backend.is_empty() {
+                "(loaded 0)"
+            } else {
+                "(error 1)"
+            };
             assert_eq!(
                 run(backend, 64, envs, &environment, &LOADER_LIBRARIES),
-                "(error 1)",
+                expected,
                 "{case}"
             );
             let (status, _, stderr) = output(backend, 64, envs, &include, &LOADER_LIBRARIES, &[]);

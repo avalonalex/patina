@@ -279,7 +279,7 @@ class Clauses(unittest.TestCase):
         for row in steady.ROWS:
             if not row.program.startswith('stream:'):
                 self.assertTrue((steady.STEADY / row.program).exists(), row.name)
-            self.assertEqual(set(row.n), {'vm', 'tree-walker'}, row.name)
+            self.assertEqual(set(row.n), set(row.backends), row.name)
             self.assertEqual(steady.mark_errors(row), [], row.name)
         # A bare SS5 would silence every per-owner key; a key the list lacks
         # names no clause; and a mark must name a clause the row declares.
@@ -423,6 +423,26 @@ class Bounds(unittest.TestCase):
         self.assertEqual(len(steady.mark_errors(one)), 1)
         inverted = dataclasses.replace(self.row, bounds={'k': {'vm': (2, 1), 'tree-walker': (0, 0)}})
         self.assertEqual(len(steady.mark_errors(inverted)), 1)
+
+    def test_a_row_may_run_on_one_backend(self):
+        # nested-churn measures the VM's collecting load, which the
+        # tree-walker leaves deferred for good (#948): a row on one backend,
+        # whose marks, N, pins and bounds name only it.
+        row = steady.Row('o', 'churn', 'x.scm', {'vm': 10}, backends=('vm',))
+        self.assertEqual(steady.mark_errors(row), [])
+        for bad in (dataclasses.replace(row, red={'SS1/tree-walker': '#1'}),
+                    dataclasses.replace(row, n={'vm': 10, 'tree-walker': 10}),
+                    dataclasses.replace(row, pin={'vm': 1, 'tree-walker': 1}),
+                    dataclasses.replace(row, backends=()),
+                    dataclasses.replace(row, backends=('jit',))):
+            self.assertTrue(steady.mark_errors(bad), bad)
+        self.assertEqual(steady.mark_errors(dataclasses.replace(row, pin={'vm': 1})), [])
+        [nested] = [r for r in steady.ROWS if r.name == 'nested-churn']
+        self.assertEqual((nested.backends, set(nested.n)), (('vm',), {'vm'}))
+        # Every other row runs on both, with an N for each.
+        for r in steady.ROWS:
+            if r is not nested:
+                self.assertEqual((r.backends, set(r.n)), (steady.BACKENDS, set(steady.BACKENDS)), r.name)
 
     def test_arguments_may_differ_by_backend(self):
         same = steady.Row('s', 'server', 'x.scm', {}, ('7',))
