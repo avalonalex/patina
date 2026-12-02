@@ -1,6 +1,6 @@
-//! The coupled components in VM_RUNTIME §5.6, and the id of the code the
-//! running dispatch loop runs: the register stack, whose frames and
-//! registers are one buffer of words since GC stage 4d.7b
+//! The coupled components in VM_RUNTIME §5.6, and the descriptor of the
+//! code the running dispatch loop runs (#942): the register stack, whose
+//! frames and registers are one buffer of words since GC stage 4d.7b
 //! (`types::frame_stack`, #908), and the three extent stacks. Only this
 //! module may push, pop, cut or replace the live stack's frames, or replace
 //! a dynamic-state snapshot. Transfer policy (wind travel, re-entry, error

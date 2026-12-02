@@ -1844,12 +1844,16 @@ the file (#677). At `ulimit -n 64`, the library loader collects and reads
 again too (#783): a bare `import` of a library that includes its body, a
 library another loads after its own imports filled the table, and a
 top-level `define-library` that imports one or includes a file each load.
-Where a load cannot collect, an `import` inside a `begin` and
-`environment`, the loader's first `EMFILE` raises with one deferred
-collection counted, and an `include` form, in a program or in a library's
-body, raises. `(gc-stats)`'s `ports` and `open-file-ports`, read after a
-`(gc)`, read the same again after 1,000 string ports and 100 file ports are
-opened and dropped and a later form collects: the heap's `PortTable` keeps no
+Where a load cannot collect, an `import` inside a `begin` and, on the
+tree-walker, `environment` (deferred for good, the owner's ruling of
+2026-12-01 on #977's Q3), the loader's first `EMFILE` raises with one
+deferred collection counted, and an `include` form, in a program or in a
+library's body, raises. The VM's `environment` collects with its load stub's
+lent driver and loads (4e.8b, #948); that the backends differ there is a known
+limitation, accepted on 2026-12-01. `(gc-stats)`'s `ports` and
+`open-file-ports`, read after a `(gc)`, read the same again after 1,000 string
+ports and 100 file ports are opened and dropped and a later form collects: the
+heap's `PortTable` keeps no
 entry a dead port object named (#785). GC-time flushing is
 observable, so these stay out of the byte-identical differential lane.
 `crates/patina-tests/tests/loader_descriptors.rs` fails one loader call at a

@@ -40,7 +40,7 @@ Register stack:  … | ret | link | code | meta | closure | r0 | r1 | ... | rN |
 ```text
 fp+0   ret      0 in an interpreter's frame
 fp+8   link     distance to the caller in bytes | nregs | flags
-fp+16  code     the code object's address
+fp+16  code     the code's descriptor, a value (#942)
 fp+24  meta     pc | return_reg
 fp+32  closure  the VmClosure, or CallFrame::NO_CLOSURE
 fp+40  r0 … rₙ₋₁
@@ -67,17 +67,21 @@ one. `docs/VM_DECISIONS.md` §4 has the layout's source.
 ```rust
 pub struct CodeObjectId(pub u64);  // slot (low 32 bits) + generation (high 32)
 
-pub struct CodeObject {
+pub struct CodeObject {                    // the compiler's output
+    pub body:         CodeBody,             // what the load puts in the code store
+    pub constants:    Vec<TaggedValue>,     // constant pool; the load moves it to the descriptor
+    pub links:        Rc<LinkTable>,        // the unit's globals, linked at load (§3); to the descriptor
+}
+
+pub struct CodeBody {                      // Send + Sync (C11, #946)
     pub id:           CodeObjectId,
-    pub name:         Option<Symbol>,       // for debugging/error messages
+    pub name:         Option<Arc<str>>,     // for debugging/error messages
     pub instructions: Vec<Instruction>,
-    pub constants:    Vec<TaggedValue>,     // constant pool
     pub num_regs:     u16,                  // registers needed
     pub arity:        Arity,                // fixed / variadic
     pub source_map:   Vec<(usize, Option<SourceLocation>)>, // pc → source loc, or none (#792)
     pub register_roots: Option<RegisterMaps>, // pc → id of a possible-root bitset in the unit's table
-    pub links:        Rc<LinkTable>,        // the unit's globals, linked at load (§3)
-    pub escaped:      Escaped,              // the unit's escaped bit, shared (#943)
+    pub escaped:      Escaped,              // the unit's escaped bit, an Arc<AtomicBool> its members share (#943, #946)
 }
 
 pub enum Arity {
@@ -88,7 +92,9 @@ pub enum Arity {
 
 Loaded code is a heap object, its descriptor (#942), which holds its
 constants and its unit's link table, and owns the entry of the heap's code
-store that holds the body, the `CodeObject` above. `VmState::code_slots`
+store that holds the body, the `CodeBody` above: the load moves the
+constants and the link table out of the `CodeObject` into the descriptor
+and puts the body alone in the store (#946). `VmState::code_slots`
 names each descriptor, weakly, in the slot its `CodeObjectId` gives
 (`docs/GC_DESIGN.md` §5.2).
 
@@ -126,9 +132,9 @@ the namespace the unit was compiled in (§4.1, #836), so no read goes through
 an unlinked entry. It answers the unit as a `LoadedUnit`, its id and its top
 descriptor with an `AssertNoGc` window open over them, since until a frame
 holds its code nothing roots its descriptors (the slots hold them weakly),
-and only the table they hold traces the placeholders it linked; `execute`
-and `execute_nested` close the window once they have pushed the unit's
-frame.
+and only the table they hold traces the placeholders it linked; `execute`,
+`execute_nested` and `execute_lent` (a load stub's lent load, #948) close
+the window once they have pushed the unit's frame.
 For `eval` the window stays open until the unit's top descriptor is in the
 stub frame's `CALLEE` register, which the frame enters with no closure
 (#943), since nothing roots the descriptor before then (#836;
@@ -506,12 +512,13 @@ tail-recursive loops.
 
 ### 7.1 Stack Snapshot Model
 
-Continuations are captured by **cloning the call stack** plus registers, winds,
-prompts, and exception handlers.
+A capture copies the register stack's words, frames and registers together,
+and the winds, prompts and exception handlers, each an extent (a heap
+vector), into the payload of one heap object (§7.4, #945).
 
 ```
-capture:  VmContinuation { frames, registers, dynamic_winds, prompt_stack, exception_handlers, deliver_reg }
-invoke:   restore all snapshots, run wind transitions, deliver value
+capture:  one heap object: head (extents, fixnums), re-entry ids, copy of the stack's words
+invoke:   copy the words back, restore the extents, run wind transitions, deliver value
 ```
 
 ### 7.2 Prompt Stack

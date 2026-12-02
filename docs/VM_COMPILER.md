@@ -411,12 +411,13 @@ A frame is scanned or copied only where it can be suspended, so only those
 PCs keep a bitset (#905, `PRD/GC_PRD.md` §11.1 invariant 2):
 `CodeObject::register_roots` is a dense index of one `u16` per PC, the PC
 past the end included, naming a bitset in a table of distinct bitsets that
-every member of the unit shares through one `Rc<[u64]>`, each padded with
-zero words to the unit's widest member (`RegisterMaps`). Pass 5 builds the
-table where it builds the unit's link table, and writes `0xFFFF` for every
-other PC. The suspension points are PC 0, where a frame's entry polls, and
-the PC after each instruction `suspends_after` names, an exhaustive match
-beside `written_register`: the calls that return to their frame, every
+every member of the unit holds through its own `Arc<[u64]>` (C11, #946),
+each padded with zero words to the unit's widest member (`RegisterMaps`).
+Pass 5 builds the table where it builds the unit's link table, and writes
+`0xFFFF` for every other PC. The suspension points are PC 0, where a frame's
+entry polls, and the PC after each instruction `suspends_after` names, an
+exhaustive match beside `written_register`: the calls that return to their
+frame, every
 inline primitive opcode (each has a shadow deoptimization that calls from
 there), the tail calls (a non-procedure callee raises from the frame, and a
 primitive or parameter callee runs with the frame on the stack), the
