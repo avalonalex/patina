@@ -1115,9 +1115,9 @@ count, which no fill reaches, is what retirement alone clears.
 
 Retirement is the collection's own trace of the register stack, in one pass
 (#906, GC_PRD §11.1 invariant 3; `gc_roots::trace_frames`): the root
-provider walks the frames, top first, and for each reports its code and
-closure and the slots its map keeps, a run at a time, and overwrites the
-rest. The walk reads a frame's pc and window from its header, and the top
+provider walks the frames, top first, and for each reports its code (once
+for a run of frames that share it, #983) and closure and the slots its map
+keeps, a run at a time, and overwrites the rest. The walk reads a frame's pc and window from its header, and the top
 frame's pc from the stack's own field (`VM_RUNTIME.md` §2.1, #908). Until #906 a pass of its own
 (`retire_registers`) cleared them before each collection, at the three
 places the VM collects (`maybe_collect`, `collect_for_loader`,

@@ -275,7 +275,10 @@ pub struct GcStats {
 /// that lays an ephemeron out in words (5a).
 pub trait SlotVisitor {
     /// A value where it lives, precise, and updatable in place by a
-    /// collector that moves; none moves yet.
+    /// collector that moves; none moves yet. One exception: the VM's walk
+    /// of its frames reports a code descriptor's word once for a run of
+    /// frames that hold the same word, as the visit left it (#983), which
+    /// rests on descriptors never moving.
     fn slot(&mut self, slot: &Cell<TaggedValue>);
 
     /// [`Self::slot`] for every slot of a run, a register file's.
