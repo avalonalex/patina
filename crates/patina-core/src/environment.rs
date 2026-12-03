@@ -1187,6 +1187,25 @@ pub struct Environment {
         reason = "a summary of `scoped_bindings`, which is traced in full"
     )]
     has_visible_scoped: Cell<bool>,
+    /// Whether a frame's `scoped_bindings` may hold a buffer out of line: a
+    /// spelling's list spilled, or a binding's scope set
+    /// ([`ScopeSet::heap_bytes`]). False means neither, so
+    /// [`Environment::frame_bytes`] skips its walk of the table's entries,
+    /// which would sum to nothing (#991): a tree-walker frame binds its
+    /// parameters there, one inline entry each, and is sized at every
+    /// capture that first charges it.
+    ///
+    /// Written by [`Environment::insert_scoped_here`] alone, the one writer
+    /// of a frame's lists and scope sets: an entry is otherwise only read,
+    /// or has its value written (`write_entry`), never its scopes. It
+    /// latches on, as a spilled `SmallVec` stays spilled. A namespace's
+    /// writer, `insert_scoped_record`, leaves it alone, since only a frame
+    /// is sized. `frame_bytes` checks it against the walk in a debug build.
+    #[trace(
+        skip,
+        reason = "a summary of `scoped_bindings`, which is traced in full"
+    )]
+    scoped_spills: Cell<bool>,
     /// What this environment is ([`Kind`]): a namespace, a frame, or a frame
     /// of the tree-walker's temporaries. Set at construction and never
     /// changed.
@@ -1371,6 +1390,7 @@ impl Environment {
             env_id: fresh_env_id(),
             scoped_bindings: RefCell::new(ScopedTable::default()),
             has_visible_scoped: Cell::new(false),
+            scoped_spills: Cell::new(false),
             kind,
             frame: kind.frame_flag(),
             stamp: Cell::new(0),
@@ -1428,6 +1448,7 @@ impl Environment {
             env_id: fresh_env_id(),
             scoped_bindings: RefCell::new(ScopedTable::default()),
             has_visible_scoped: Cell::new(false),
+            scoped_spills: Cell::new(false),
             kind,
             frame: kind.frame_flag(),
             stamp: Cell::new(0),
@@ -1961,6 +1982,7 @@ impl Environment {
             scoped_bindings,
             // Flags and the stamp.
             has_visible_scoped: _,
+            scoped_spills,
             kind: _,
             frame: _,
             stamp: _,
@@ -1983,9 +2005,18 @@ impl Environment {
         {
             let scoped = scoped_bindings.borrow();
             bytes += hash_table_bytes::<Rc<str>, ScopedBindingList>(scoped.capacity());
-            for list in scoped.values() {
-                bytes += list_bytes(list);
-                bytes += list.iter().map(|b| b.scopes.heap_bytes()).sum::<usize>();
+            let entries = || {
+                scoped
+                    .values()
+                    .map(|list| {
+                        list_bytes(list) + list.iter().map(|b| b.scopes.heap_bytes()).sum::<usize>()
+                    })
+                    .sum::<usize>()
+            };
+            if scoped_spills.get() {
+                bytes += entries();
+            } else {
+                debug_assert_eq!(entries(), 0, "a spill `scoped_spills` missed");
             }
         }
         if let Some(rare) = rare.get() {
@@ -2033,6 +2064,7 @@ impl Environment {
             scoped_bindings,
             // Flags.
             has_visible_scoped: _,
+            scoped_spills: _,
             kind: _,
             frame: _,
             // The frame charging stamp; a namespace's is 0.
@@ -3716,6 +3748,9 @@ impl Environment {
             // to the spellings' sum until it spills.
             let spelling_grew = match table.entry(name) {
                 Entry::Vacant(vacant) => {
+                    if binding.scopes.heap_bytes() != 0 {
+                        self.scoped_spills.set(true);
+                    }
                     vacant.insert(smallvec::smallvec![binding]);
                     false
                 }
@@ -3733,6 +3768,9 @@ impl Environment {
                             } else {
                                 0
                             };
+                            // A second binding of the spelling spills
+                            // the list, inline for one.
+                            self.scoped_spills.set(true);
                             occupied.get_mut().push(binding);
                             let (spelling, bindings) = (occupied.key(), occupied.get());
                             let list_grew =
@@ -8850,6 +8888,7 @@ mod gc_edge_tests {
             env_id: fresh_env_id(),
             scoped_bindings: RefCell::new(scoped_table),
             has_visible_scoped: Cell::new(true),
+            scoped_spills: Cell::new(true),
             kind: Kind::Frame,
             frame: Kind::Frame.frame_flag(),
             stamp: Cell::new(0),
@@ -8921,6 +8960,7 @@ mod gc_edge_tests {
             env_id: fresh_env_id(),
             scoped_bindings: RefCell::new(ScopedTable::default()),
             has_visible_scoped: Cell::new(false),
+            scoped_spills: Cell::new(false),
             kind: Kind::HostNamespace,
             frame: Kind::HostNamespace.frame_flag(),
             stamp: Cell::new(0),
