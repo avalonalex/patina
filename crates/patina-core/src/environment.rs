@@ -3748,9 +3748,8 @@ impl Environment {
             // to the spellings' sum until it spills.
             let spelling_grew = match table.entry(name) {
                 Entry::Vacant(vacant) => {
-                    if binding.scopes.heap_bytes() != 0 {
-                        self.scoped_spills.set(true);
-                    }
+                    self.scoped_spills
+                        .set(self.scoped_spills.get() | (binding.scopes.heap_bytes() != 0));
                     vacant.insert(smallvec::smallvec![binding]);
                     false
                 }
