@@ -382,9 +382,11 @@ fn a_let_free_deep_recursion_charges_no_frame() {
 /// 8 MiB floor, so `host-frame-bytes` is everything charged.
 ///
 /// Then A with the capture kept through `k`: after a collection the whole
-/// chain is in the account, its `down` frames counted as parents (1,552,000
-/// B measured), within `committed-bytes`, of which it is a part; once `k`
-/// is dropped, a collection takes all of it out (0 measured).
+/// chain is in the account, its `down` frames counted as parents, 1,552,000
+/// B measured, and counted once: a marking that counted a frame or a level
+/// twice would read near twice that, over the upper bound of 1,600 B a
+/// level; once `k` is dropped, a collection takes all of it out (0
+/// measured).
 #[test]
 fn a_capture_under_a_let_per_level_is_charged_every_level() {
     let a = "(define k #f)
@@ -408,14 +410,11 @@ fn a_capture_under_a_let_per_level_is_charged_every_level() {
 (set! k #f) (gc) (write (frames)) (newline)"
     );
     let lines = run_lines(&["--tree-walker"], &kept);
-    let [held, committed, dropped] = lines[..] else {
+    let [held, _committed, dropped] = lines[..] else {
         panic!("want three figures, got {lines:?}")
     };
     assert!(held >= 1000 * 1_500, "{lines:?}");
-    assert!(
-        held <= committed,
-        "a component of committed-bytes: {lines:?}"
-    );
+    assert!(held <= 1000 * 1_600, "counted once: {lines:?}");
     assert!(dropped < 10_000, "{lines:?}");
 }
 
@@ -437,8 +436,13 @@ fn a_capture_under_a_let_per_level_is_charged_every_level() {
 /// 2026-12-03), about 0.6 s each variant.
 ///
 /// The bounds: at least one collection and at most six; the tail charged
-/// (over 900 B a level), and charged once, not 2,000 times. On the CPS
-/// trampoline, so no thread of its own.
+/// (over 900 B a level), and charged once, not 2,000 times, nor a second
+/// time after the collection — which would read about 199 MB without a
+/// `let` and 265 MB with one. Each variant's upper bound is its derivation
+/// with room: without a `let` 1,300 B a level and 2,000 B a capture, 134
+/// MB; with one, the descent's 644 B and the tail's 980 B a level, 10% over,
+/// and 2,000 B a capture, 183 MB. On the CPS trampoline, so no thread of its
+/// own.
 #[test]
 fn captures_under_a_100000_deep_recursion_collect_a_handful_of_times() {
     const DEPTH: u64 = 100_000;
@@ -447,19 +451,22 @@ fn captures_under_a_100000_deep_recursion_collect_a_handful_of_times() {
   (lambda ()
     (let loop ((i 0)) (when (< i 2000) (call/cc (lambda (c) c)) (loop (+ i 1))))
     0))";
-    for at_depth in [
-        "(define (at-depth d thunk) (if (= d 0) (thunk) (+ 1 (at-depth (- d 1) thunk))))",
-        "(define (at-depth d thunk)
+    for (at_depth, upper) in [
+        (
+            "(define (at-depth d thunk) (if (= d 0) (thunk) (+ 1 (at-depth (- d 1) thunk))))",
+            DEPTH * 1_300 + CAPTURES * 2_000,
+        ),
+        (
+            "(define (at-depth d thunk)
   (if (= d 0) (thunk) (let ((x d)) (+ 1 (at-depth (- x 1) thunk)))))",
+            DEPTH * (644 + 980) * 11 / 10 + CAPTURES * 2_000,
+        ),
     ] {
         let r = run(&["--tree-walker"], &format!("{at_depth}\n{captures}"));
         assert!(r.collections >= 1, "{at_depth}: {r:?}");
         assert!(r.collections <= 6, "{at_depth}: {r:?}");
         assert!(r.allocated > DEPTH * 900, "{at_depth}: {r:?}");
-        assert!(
-            r.allocated < DEPTH * 2_500 + CAPTURES * 8_000,
-            "{at_depth}: {r:?}"
-        );
+        assert!(r.allocated < upper, "{at_depth}: {r:?}");
     }
 }
 
@@ -470,7 +477,8 @@ fn captures_under_a_100000_deep_recursion_collect_a_handful_of_times() {
 /// (`at-depth`'s frame binds two parameters, at capacity 3 and 572 B);
 /// with the first dropped, only its own bottom level leaves; with both
 /// dropped, all of it. Measured 980,816, 980,608 and 0 B (debug,
-/// 2026-12-03).
+/// 2026-12-03). The upper bound, 1,000 B a level, fails a marking that
+/// counts a frame or a level twice.
 #[test]
 fn a_second_captures_tail_stays_in_l_after_the_first_dies() {
     let body = "(define (at-depth d thunk) (if (= d 0) (thunk) (+ 1 (at-depth (- d 1) thunk))))
@@ -486,7 +494,9 @@ fn a_second_captures_tail_stays_in_l_after_the_first_dies() {
         panic!("want three figures, got {lines:?}")
     };
     assert!(both >= 1000 * 950, "{lines:?}");
+    assert!(both <= 1000 * 1_000, "counted once: {lines:?}");
     assert!(second >= 1000 * 950, "{lines:?}");
+    assert!(second <= both, "{lines:?}");
     assert!(second >= both - 5_000, "{lines:?}");
     assert!(none < 10_000, "{lines:?}");
 }
@@ -494,13 +504,17 @@ fn a_second_captures_tail_stays_in_l_after_the_first_dies() {
 /// A define into a frame a closure has captured is charged as it grows the
 /// frame (#991, 4f.6b): `f`'s body closes over its frame, still empty, with
 /// its first definition's lambda, charging the frame at 200 B, and binding
-/// `a` makes the frame's scoped table, 372 B more, so 572 B; the next four
-/// definitions grow the table past capacity 3, 356 B more. Each is charged
-/// at the define, not booked at the next collection: with the charge
-/// dropped the figures read 200, 200 and 928. Once the frame is held by
-/// `keep` across a collection, the account holds it at what it holds, the
-/// figure after the defines. Measured 572, 928 and 928 B (debug and
-/// release, 2026-12-03).
+/// `a` makes the frame's scoped table, 372 B more, so 572 B at the first
+/// reading, taken in `x`'s initializer. Five bindings land before the
+/// second, in `y`'s: `x` and `b` fill the table's capacity of 3, and `c`,
+/// the fourth binding, takes it to capacity 7, 356 B more (8 buckets
+/// against 4, at 89 B a bucket: `patina-core`'s `hash_table_bytes`), so 928
+/// B; `d` and `e` fit. Each is charged at the define, not booked at the
+/// next collection: with the charge dropped the figures read 200, 200 and
+/// 928. Once the frame is held by `keep` across a collection, the account
+/// holds it at what it holds, the figure after the defines. Measured 572,
+/// 928 and 928 B (debug and release, 2026-12-03), pinned on 64-bit, where
+/// the figures are `patina-core`'s pins.
 #[test]
 fn a_define_into_a_captured_frame_is_charged_as_it_grows() {
     let body = "(define keep #f)
@@ -523,6 +537,12 @@ fn a_define_into_a_captured_frame_is_charged_as_it_grows() {
     assert!(
         grown > captured,
         "the growth charged at the define: {lines:?}"
+    );
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(
+        (captured, grown - captured),
+        (572, 356),
+        "the growth charged exactly: {lines:?}"
     );
     assert_eq!(held, grown, "held at what it holds: {lines:?}");
 }
@@ -553,8 +573,11 @@ fn a_wide_frame_closure_churn_is_bounded() {
 /// and `one` one: each call charges its frame once, 572 B, and the nine
 /// extra closures add a slot each, 72 B, and a pair each, so the difference
 /// lies between 9 × 72 B and 9 × 300 B a call; a frame charged per closure
-/// would add 9 × 572 B a call more, above the upper bound. Measured: 31.17
-/// MB and 13.76 MB, 870 B a call apart (debug, 2026-12-03).
+/// would add 9 × 572 B a call more, above the upper bound. And the frame is
+/// charged, not only charged no more than once: `one` allocates over
+/// 572 + 72 B a call, which a closure charged its slot alone falls under.
+/// Measured: 31.17 MB and 13.76 MB, 870 B a call apart, `one` 688 B a call
+/// (debug, 2026-12-03).
 #[test]
 fn a_frame_ten_closures_share_is_charged_once() {
     const CALLS: u64 = 20_000;
@@ -567,6 +590,7 @@ fn a_frame_ten_closures_share_is_charged_once() {
     let one = "(define (one x) (list (lambda () x)))
 (let loop ((i 0)) (when (< i 20000) (one i) (loop (+ i 1))))";
     let (r10, r1) = (run(&["--tree-walker"], &ten), run(&["--tree-walker"], one));
+    assert!(r1.allocated > CALLS * (572 + 72), "{r1:?}");
     let apart = r10.allocated - r1.allocated;
     assert!(apart > CALLS * 9 * 72, "{r10:?} {r1:?}");
     assert!(apart < CALLS * 9 * 300, "{r10:?} {r1:?}");

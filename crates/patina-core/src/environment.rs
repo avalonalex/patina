@@ -342,7 +342,11 @@ struct Inserted {
     /// When the slot vector or the index reallocated to take it, what the
     /// two held before ([`Bindings::heap_bytes`]): a namespace recharges,
     /// and a frame charged this epoch is charged the growth (#991, 4f.6b).
-    /// Measured only where a table reallocates.
+    /// Measured only where a table reallocates: for every frame, stamped or
+    /// not, since asking first whether the frame has a stamp put a load and
+    /// a compare on every insert, the fast path's included, and cost a
+    /// tree-walker `fib` 0.5% instructions, where the measurement at a
+    /// reallocation costs it 0.06% (4f.6b's review round).
     grew_from: Option<usize>,
 }
 
@@ -476,6 +480,12 @@ impl Bindings {
     /// [`Environment::frame_bytes`], which calls this, and what a frame's
     /// growth is measured by (`Inserted::grew_from`). Every field is named,
     /// so a new one does not compile here until it says whether it counts.
+    ///
+    /// Inline: marking sizes every captured frame it reaches through
+    /// `frame_bytes`, and out of line this call cost the 400,000-deep `let`
+    /// recursion (#986's shape) about 10% of its pause (4f.6b's review
+    /// round).
+    #[inline]
     fn heap_bytes(&self) -> usize {
         let Bindings { slots, index } = self;
         let mut bytes = 0;
@@ -1598,15 +1608,25 @@ impl Environment {
     /// it whole at [`Environment::frame_bytes`]. A frame marking re-stamped is
     /// in the account although its captor died, so its growth counts too.
     ///
-    /// Cold: only a frame with a stamp that reallocated a table gets here,
-    /// and each caller tests the stamp before it calls, with its own
-    /// borrows of the frame's tables ended. No safe point: the walk reaches
-    /// no heap, only the parents, their `rare` tables and the account's
-    /// cells, so no collection can run inside it, wherever it is called
-    /// from; a charge that crosses the threshold raises the pending flag,
-    /// and the next safe point collects, as [`ExternalBytes::charge`] does.
-    /// In a check build it records the growth in the recount's ledger, and
-    /// asserts that the ledger holds the frame at what it holds now.
+    /// Out of line, and cold: only a frame with a stamp gets here, and only
+    /// when it grew — a table that reallocated, or a scoped binding whose
+    /// scope set or spelling's list holds bytes of its own — and each caller
+    /// tests the stamp before it calls, with its own borrows of the frame's
+    /// tables ended, so a frame no payload captured pays the test and
+    /// nothing else. A frame with a stamp pays the walk to its namespace
+    /// before the epoch test, since the epoch is mirrored there: as deep as
+    /// the code's lexical nesting, or a host's chain.
+    ///
+    /// The caller's measurement and this charge must see one epoch, and
+    /// they do: nothing between them can collect, since neither this walk
+    /// nor the charge reaches a `SharedHeap`, only the parents, their `rare`
+    /// tables and the account's cells, and nothing collects without one (so
+    /// there is no heap to open an `AssertNoGc` on, AGENTS.md's rule for a
+    /// window argued from where the safe points are). A charge that crosses
+    /// the threshold raises the pending flag, and the next safe point
+    /// collects, as [`ExternalBytes::charge`] does. In a check build it
+    /// records the growth in the recount's ledger, which measures the frame
+    /// again to check it ([`ExternalBytes::ledger_grow`]).
     #[cold]
     #[inline(never)]
     fn charge_growth(&self, bytes: usize) {
@@ -1617,7 +1637,9 @@ impl Environment {
         }
         counts.charge_frame_growth(bytes);
         #[cfg(any(debug_assertions, feature = "gc-check"))]
-        counts.ledger_grow(self.env_id, bytes, self.frame_bytes());
+        counts.ledger_grow(self.env_id, bytes, self.scoped_spills.get(), || {
+            self.frame_bytes()
+        });
     }
 
     /// Records that the account holds this frame's level links for `epoch`
@@ -1661,9 +1683,19 @@ impl Environment {
     /// frame of a host — keeps a stale stamp that may alias one; release's
     /// settlement at the sweep books what is counted and not charged as
     /// allocated, so the account still balances, and only pacing moves. It
-    /// is the frame account's one exemption: in a check build such a frame
-    /// would trip the recount's checks (`SharedCounts::check_frame_settlement`),
-    /// which no check build reaches, after 2^29 − 1 collections.
+    /// is the frame account's one exemption. Its stamp misleads growth as it
+    /// misleads marking: a define into such a frame is charged its growth
+    /// ([`Environment::charge_growth`]) though the account no longer holds
+    /// the frame, and a capture of it charges nothing; release's settlement
+    /// absorbs both, the surplus reclaimed and the shortfall booked as
+    /// allocated. A check build would trip the recount: the ledger's growth
+    /// check panics that the ledger does not hold the frame
+    /// ([`ExternalBytes::ledger_grow`]), and the sweep's checks fail
+    /// (`SharedCounts::check_frame_settlement`). No check build reaches it,
+    /// after 2^29 − 1 collections; a test that sets the epoch to alias a
+    /// stamp it left on a frame alive and unreached
+    /// (`Heap::set_frame_epoch_for_test`) would, and that panic is this
+    /// exemption, not an account defect.
     ///
     /// Marking holds `&Heap`; the stamp is a `Cell` on an environment outside
     /// the arenas, and `frame_bytes` borrows the frame's tables immutably
@@ -1737,7 +1769,7 @@ impl Environment {
         let after = self.bindings.borrow().heap_bytes();
         if after != before {
             self.frame_counts()
-                .ledger_grow(self.env_id, after - before, self.frame_bytes());
+                .ledger_grow(self.env_id, after - before, false, || self.frame_bytes());
         }
     }
 

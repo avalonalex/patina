@@ -1603,8 +1603,21 @@ leave; the scope-set table's
 (`heap::trace_sentinels::a_check_build_refuses_a_free_scope_set`, #788): a
 read of an entry the sweep freed; and the document tables'
 (`heap::documents::tests::a_check_build_refuses_…`, #791): a read of a freed
-location entry, and a renumbering that reaches one. A build without the
-checks reports them ignored. `crates/patina-repl/tests/gc_zeal.rs` is the control for zeal
+location entry, and a renumbering that reaches one; and the frame
+account's recount (`heap::gc::tests::frame_recount::`, #991): a captured
+frame grown with nothing charged or booked, which marking measures at
+more than the ledger holds (F); a growth booked in the ledger and not
+charged, a negative settlement (N); a capture stamped and booked in the
+ledger and not charged, an account short of the ledger (R); a frame grown
+uncharged and then grown by an ordinary define, which the growth's own
+measurement refuses (G); and a frame charged twice in one epoch. (M), that
+every byte marking counted was booked frame by frame, has no control: both
+sides are written from one figure at each counting site, so only a
+counting site that skips the ledger fails it, which a test cannot build;
+deleting the level links' booking fails it (4f.6b's review round). A
+build without the checks reports them ignored, except the frame
+recount's, which sit in a module compiled only in a check build, so a
+plain release build does not list them. `crates/patina-repl/tests/gc_zeal.rs` is the control for zeal
 itself, in every build: a loop that allocates nothing collects at every
 iteration under zeal and hardly at all at stress 1. It runs in `ci.yml`'s Test
 Suite, not against the zeal lane's binary, so the lane runs the same loop on

@@ -111,7 +111,7 @@
 //! The sweep settles the account ([`ByteAccount`]'s doc): what it held and
 //! charged against what marking counted, the excess reclaimed, and no
 //! shortfall, which a check build asserts at every collection beside an
-//! independent per-frame recount ([`FrameLedger`]). The code is not
+//! per-frame recount ([`FrameLedger`]). The code is not
 //! charged, nor a chain of wrappers with no frame. Until #991 a closure
 //! was charged an estimate of one frame, `CAPTURED_FRAME_BYTES` (#637),
 //! and a capture an estimate of each level, `CAPTURED_LEVEL_BYTES` (#656),
@@ -404,7 +404,7 @@ impl GcThreshold {
 /// this epoch (`SharedCounts::frames_grown`, charged at the define since
 /// 4f.6b), against what this marking counted. The excess is reclaimed — the
 /// frames only dead payloads reached, or none. There is no shortfall in a
-/// correct run, and a check build asserts so, with an independent recount
+/// correct run, and a check build asserts so, with a per-frame recount
 /// ([`FrameLedger`]); release books one, which only a stale stamp aliasing
 /// the epoch after a whole wrap could make, as allocated before this
 /// collection. So the account never double counts:
@@ -576,7 +576,7 @@ pub(super) struct SharedCounts {
     /// grows ([`ExternalBytes::charge_frame_growth`]). The sweep settles it
     /// with `ByteAccount::frames_charged`.
     pub(super) frames_grown: Cell<usize>,
-    /// The frame account's independent recount, in a check build
+    /// The frame account's per-frame recount, in a check build
     /// ([`FrameLedger`]).
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     pub(super) frame_ledger: std::cell::RefCell<FrameLedger>,
@@ -654,13 +654,16 @@ impl SharedCounts {
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     pub(super) fn ledger_count(&self, env_id: u64, epoch: u32, bytes: usize) {
         let mut ledger = self.frame_ledger.borrow_mut();
-        let entry = ledger.frames.get(&env_id).copied();
+        let entry = ledger.frames.get(&env_id).map(|e| (e.epoch, e.bytes));
         assert!(
             entry == Some((epoch, bytes)),
             "the frame account's recount: frame {env_id} counted {bytes} at mark, booked {entry:?}"
         );
         let first = ledger.next.insert(env_id, bytes).is_none();
-        debug_assert!(first, "frame {env_id} counted twice in one marking");
+        assert!(
+            first,
+            "the frame account's recount: frame {env_id} counted twice in one marking"
+        );
         ledger.next_total += bytes;
     }
 
@@ -682,16 +685,27 @@ impl SharedCounts {
     ///   unreached for a whole wrap of `EPOCH_MAX` collections keeps a stamp
     ///   that may alias the epoch (`Environment::count_at_mark`), which
     ///   release books as allocated;
-    /// - **(R)** the account equals the ledger the environments keep, each
-    ///   charge recorded where a frame is stamped or grows, apart from the
-    ///   heap's booking of it ([`FrameLedger`]);
-    /// - **(M)** what marking counted went through the ledger.
+    /// - **(R)** the account equals the ledger: what the heap charged at a
+    ///   capture (`Heap::note_frames`) against what the environments booked
+    ///   frame by frame as they stamped each (`Environment::charge_chain`,
+    ///   `Environment::mark_level`), and the growth charged, which the
+    ///   ledger books from the same figure and checks by measuring the frame
+    ///   again ([`ExternalBytes::ledger_grow`]'s (G));
+    /// - **(M)** every byte marking counted went through the ledger, frame
+    ///   by frame, where (F) checked it ([`SharedCounts::ledger_count`]):
+    ///   both sides are written from one figure at each counting site, so
+    ///   this guards a counting site that skips the ledger, not the figure.
+    ///
+    /// The independent recount is (F) and (G), each of which measures the
+    /// frame again ([`FrameLedger`]); (R) and (M) check that every charge
+    /// and every count was booked frame by frame.
     ///
     /// Then the ledger takes what this marking counted as what it carries
-    /// into `next`, the epoch the sweep starts. A heap's teardown, which
-    /// marks nothing and is no collection, checks (N) alone: a unit test
-    /// may charge a frame bare (`Environment::charge_captured` with no
-    /// booking) and drop its heap.
+    /// into `next`, the epoch the sweep starts. A heap's teardown marks
+    /// nothing and is no collection, so it checks nothing — `counted` is 0,
+    /// which makes (N) hold of any account — and only rolls the ledger over:
+    /// a unit test may charge a frame bare (`Environment::charge_captured`
+    /// with no booking) and drop its heap.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     pub(super) fn check_frame_settlement(
         &self,
@@ -700,12 +714,12 @@ impl SharedCounts {
         next: u32,
         teardown: bool,
     ) {
-        assert!(
-            before >= counted,
-            "a negative frame settlement: the account held {before}, marking counted {counted}"
-        );
         let mut ledger = self.frame_ledger.borrow_mut();
         if !teardown {
+            assert!(
+                before >= counted,
+                "a negative frame settlement: the account held {before}, marking counted {counted}"
+            );
             assert_eq!(
                 ledger.booked, before,
                 "the frame account's recount: the account holds {before}, the ledger {}",
@@ -720,7 +734,14 @@ impl SharedCounts {
         let counted_frames = std::mem::take(&mut ledger.next);
         ledger.frames = counted_frames
             .into_iter()
-            .map(|(id, bytes)| (id, (next, bytes)))
+            .map(|(id, bytes)| {
+                let entry = LedgerEntry {
+                    epoch: next,
+                    bytes,
+                    checked: bytes,
+                };
+                (id, entry)
+            })
             .collect();
         ledger.booked = counted;
         ledger.next_total = 0;
@@ -739,23 +760,43 @@ impl SharedCounts {
 /// Keyed by `Environment::env_id`, which is never reused, and not a field
 /// of `Environment`, whose size `frame_bytes` counts.
 ///
-/// A capture stamped and not booked, or booked twice, breaks the sweep's
-/// (R) ([`SharedCounts::check_frame_settlement`]); growth left uncharged,
-/// or a term of `frame_bytes` that capture and marking disagree on, breaks
-/// the mark's (F) ([`SharedCounts::ledger_count`]), or the growth's (G) at
-/// the frame's next charged growth ([`ExternalBytes::ledger_grow`]).
+/// What is independent of the account is the measuring: marking's (F)
+/// ([`SharedCounts::ledger_count`]) and the growth's (G)
+/// ([`ExternalBytes::ledger_grow`]) each take a frame's `frame_bytes` again
+/// and hold it to what the ledger booked for it, so growth left uncharged,
+/// a growth charged the wrong delta, or a term of `frame_bytes` that
+/// capture and marking disagree on, fails at the frame's next charged
+/// growth or the next marking that reaches it, whichever comes first; a
+/// frame that dies first is checked by neither. The bookkeeping checks are
+/// the sweep's (R) and (M) ([`SharedCounts::check_frame_settlement`]): a
+/// capture stamped and not booked, or booked twice, breaks (R) — and twice
+/// in one epoch panics at the second booking; a frame counted twice in one
+/// marking panics at the second count.
 #[cfg(any(debug_assertions, feature = "gc-check"))]
 #[derive(Debug, Default)]
 pub(super) struct FrameLedger {
-    /// Each frame in the account: its number → the epoch it is held in, and
-    /// the bytes booked for it.
-    frames: rustc_hash::FxHashMap<u64, (u32, usize)>,
+    /// Each frame in the account, by its number.
+    frames: rustc_hash::FxHashMap<u64, LedgerEntry>,
     /// Everything booked since the last sweep, and what that sweep carried.
     booked: usize,
     /// What the marking in progress counted, per frame, and in all, frames
     /// and level links.
     next: rustc_hash::FxHashMap<u64, usize>,
     next_total: usize,
+}
+
+/// A frame in the recount's ledger (#991, [`FrameLedger`]).
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+#[derive(Debug, Clone, Copy)]
+struct LedgerEntry {
+    /// The epoch the account holds the frame in.
+    epoch: u32,
+    /// The bytes booked for it: its charge or its count, and its growth
+    /// since.
+    bytes: usize,
+    /// What `bytes` was when the frame was last measured: at its charge, at
+    /// its count, or at a growth's (G) ([`ExternalBytes::ledger_grow`]).
+    checked: usize,
 }
 
 /// What an open file port holds against the collector (#607): the
@@ -913,9 +954,14 @@ impl ExternalBytes {
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     pub(crate) fn ledger_charge(&self, env_id: u64, epoch: u32, bytes: usize) {
         let mut ledger = self.0.frame_ledger.borrow_mut();
-        let old = ledger.frames.insert(env_id, (epoch, bytes));
+        let entry = LedgerEntry {
+            epoch,
+            bytes,
+            checked: bytes,
+        };
+        let old = ledger.frames.insert(env_id, entry);
         assert!(
-            !old.is_some_and(|(e, _)| e == epoch),
+            !old.is_some_and(|old| old.epoch == epoch),
             "the frame account's recount: frame {env_id} charged twice in epoch {epoch}"
         );
         ledger.booked += bytes;
@@ -929,23 +975,48 @@ impl ExternalBytes {
     }
 
     /// The recount's record of a charged frame's growth (#991, 4f.6b): the
-    /// frame `env`, held this epoch, grew by `bytes` and now holds
-    /// `frame_bytes`. Asserts (G): what the ledger holds for it is what it
-    /// holds, so a growth not charged since its last charge or count fails
-    /// at the next one charged.
+    /// frame numbered `env_id`, held this epoch, grew by `bytes`. Asserts
+    /// (G): what the ledger now holds for it is what `measure`, its
+    /// `frame_bytes`, answers, so this growth charged the wrong delta, or a
+    /// growth not charged since the frame was last measured, fails here.
+    ///
+    /// A frame whose scoped entries have spilled (`spills`) is measured by
+    /// a walk of every entry, and a body of macro-introduced definitions
+    /// grows it at each one; such a frame is measured only once what it
+    /// holds has doubled since it was last measured, so that its checks
+    /// cost a walk per doubling, linear in all, not one per definition.
+    /// What goes unmeasured stays in what the ledger holds, so the next
+    /// measurement, or marking's (F), still finds it. A frame with no
+    /// spilled entry is measured at every growth.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
-    pub(crate) fn ledger_grow(&self, env_id: u64, bytes: usize, frame_bytes: usize) {
+    pub(crate) fn ledger_grow(
+        &self,
+        env_id: u64,
+        bytes: usize,
+        spills: bool,
+        measure: impl FnOnce() -> usize,
+    ) {
         let epoch = self.frame_epoch();
-        let mut ledger = self.0.frame_ledger.borrow_mut();
-        let Some(entry) = ledger.frames.get_mut(&env_id).filter(|(e, _)| *e == epoch) else {
-            panic!(
-                "the frame account's recount: frame {env_id} grew in the account but the ledger \
-                 does not hold it"
-            );
+        let (booked, checked) = {
+            let mut ledger = self.0.frame_ledger.borrow_mut();
+            let Some(entry) = ledger.frames.get_mut(&env_id).filter(|e| e.epoch == epoch) else {
+                panic!(
+                    "the frame account's recount: frame {env_id} grew in the account but the \
+                     ledger does not hold it"
+                );
+            };
+            entry.bytes += bytes;
+            let (booked, checked) = (entry.bytes, entry.checked);
+            if !spills || booked >= 2 * checked {
+                entry.checked = booked;
+            }
+            ledger.booked += bytes;
+            (booked, checked)
         };
-        entry.1 += bytes;
-        let booked = entry.1;
-        ledger.booked += bytes;
+        if spills && booked < 2 * checked {
+            return;
+        }
+        let frame_bytes = measure();
         assert_eq!(
             booked, frame_bytes,
             "the frame account's recount: frame {env_id} holds {frame_bytes} after growing \
