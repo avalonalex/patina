@@ -47,7 +47,8 @@ CLASSES = ['pair', 'vector', 'string', 'flonum', 'closure', 'cell', 'identifier'
 HEAP_SITES = ['set_car', 'set_cdr', 'vector_set', 'vm_vector_set', 'write_mutable_cell',
               'set_vm_closure_free_var', 'promise_update', 'break_ephemeron', 'record_set',
               'parameter_install', 'parameter_install_converted', 'promise_force_prim', 'promise_force_vm']
-V_REAL, V_PROCEDURE, V_CELL, V_CLOSURE = 2, 7, 21, 23
+V_REAL, V_CELL, V_CLOSURE = 2, 21, 23
+V_TW_CLOSURE = 29
 # Where `SHARED_PAYLOADS` lives: the heap payloads that hold an `Rc`, a
 # `RefCell`, a `Cell` or an `Interior` (C9, #711), as `Variant.field`. The
 # census reads the variants from it, so that the list has one home (#931).
@@ -239,10 +240,12 @@ def rows(results, backend='vm'):
     # The mix, by count.
     allocations = sum(d['alloc_total'] for d in default.values())
     out['allocations'] = allocations
-    # A tree-walker closure is a `Procedure`, as a primitive is: the
-    # bootstrap's few hundred primitives are counted with them.
-    closure = V_CLOSURE if backend == 'vm' else V_PROCEDURE
-    out['mix_closures'] = sum(d['obj_variant'][closure] for d in default.values()) / allocations
+    # A tree-walker closure is its own variant since #990; primitives are no
+    # longer counted with them.
+    closure = V_CLOSURE if backend == 'vm' else V_TW_CLOSURE
+    # A census from before #990 has no variant 29: it counted none there.
+    out['mix_closures'] = sum(d['obj_variant'][closure] if closure < len(d['obj_variant']) else 0
+                              for d in default.values()) / allocations
     out['mix_pairs'] = sum(d['alloc_by_arena'][0] for d in default.values()) / allocations
     out['mix_flonums'] = sum(d['obj_variant'][V_REAL] for d in default.values()) / allocations
     out['mix_vectors'] = sum(d['alloc_by_arena'][1] for d in default.values()) / allocations

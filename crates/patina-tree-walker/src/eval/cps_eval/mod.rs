@@ -955,7 +955,6 @@ mod tests {
     /// `((lambda (x) x) 21)` over the same shape answers 21.
     #[test]
     fn closures_of_one_lambda_node_share_its_shape() {
-        use patina_core::Procedure;
         use patina_core::cps_expr::{CpsParam, LambdaShape};
 
         let evaluator = make_test_evaluator();
@@ -975,20 +974,16 @@ mod tests {
         let tree = CpsExpr::new(CpsExprKind::Halt(Rc::clone(&node)));
         let first = cps.eval(&tree).expect("a closure");
         let second = cps.eval(&tree).expect("a closure");
-        let procedure = |value| {
+        assert_ne!(first, second, "two closures, a slot each (#990)");
+        let shape_of = |value| {
             evaluator
                 .heap
                 .borrow()
-                .get_procedure(value)
-                .expect("a procedure")
+                .closure_parts(value)
+                .expect("a tree-walker closure")
+                .0
         };
-        let (first, second) = (procedure(first), procedure(second));
-        assert!(!Rc::ptr_eq(&first, &second), "two closures");
-        let shape_of = |procedure: &Procedure| match procedure {
-            Procedure::CpsLambda { shape, .. } => Rc::clone(shape),
-            Procedure::Primitive { .. } => panic!("a primitive"),
-        };
-        let (a, b) = (shape_of(&first), shape_of(&second));
+        let (a, b) = (shape_of(first), shape_of(second));
         let CpsExprKind::Lambda(in_node) = &node.kind else {
             unreachable!()
         };

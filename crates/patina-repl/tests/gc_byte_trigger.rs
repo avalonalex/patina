@@ -152,7 +152,8 @@ fn kept_vm_captures_raise_the_interval() {
 }
 
 /// #637: every tree-walker closure keeps the frame it captures alive until a
-/// sweep drops it, and is charged for it — an estimate of 572 bytes on a
+/// collection finds it dead (its drain drops the frame since #990), and is
+/// charged for it — an estimate of 572 bytes on a
 /// 64-bit target (612 until #837's second PR), `CAPTURED_FRAME_BYTES` in
 /// `patina-core` — so a loop of garbage closures collects about every 8 MiB
 /// of what they hold. Charged their 72-byte slot alone, 100,000 of them

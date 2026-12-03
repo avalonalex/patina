@@ -1576,13 +1576,18 @@ sweep frees whose entry is the registry's but was never queued, as a
 constructor that did not register it would leave; and the host payload
 table's (`heap::host_payloads::tests::a_check_build_refuses_…`, #987): a
 capture object a sweep frees whose payload classification left unqueued,
-its entry owned by another slot, a dead entry whose owner slot holds an
-object of another kind, and an id read after the drain took its entry and
-another registration took the slot; beside them two drain tests the step
-runs in the check build, whose `finalizing` asserts F4:
+its entry owned by another slot, and a closure object likewise
+(`a_check_build_refuses_a_closure_left_unqueued`, #990), a dead entry whose
+owner slot holds an object of another kind, and an id read after the drain
+took its entry and another registration took the slot (in every build, a
+payload read as the other kind panics too:
+`a_closure_read_as_a_capture_panics`, `a_capture_read_as_a_closure_panics`,
+#990); beside them three drain tests the step runs in the check build,
+whose `finalizing` asserts F4:
 `heap::finalize::tests::a_dead_captures_payload_is_dropped_by_the_drain_not_the_sweep`,
 a dead capture's payload alive after the sweep and dropped by the drain,
-and `…::the_drain_drops_a_payload_whose_namespace_holds_rare_tables`; and
+its closure twin `…::a_dead_closures_payload_is_dropped_by_the_drain_not_the_sweep`
+(#990), and `…::the_drain_drops_a_payload_whose_namespace_holds_rare_tables`; and
 the placeholder list's
 (`placeholder_store::tests::a_check_build_refuses_…`, #836): a namespace's
 store entry over a pair a sweep freed, which only a sweep's pass that left it
@@ -1651,7 +1656,12 @@ the libraries left (the default mode does not collect while they load, and
 the 940 KB it frees would satisfy a bound of thousands of pairs on its own);
 the cycle proof also requires the pairs in use not to grow by the cycles,
 since each iteration's other garbage outweighs its pair, and the arena
-comparison requires `bytes-reclaimed` to grow in the run it measures.
+comparison requires `bytes-reclaimed` to grow in the run it measures. One
+of them pins identity rather than bytes: `closure_identity_survives_a_collection`
+holds `eq?`, `eqv?`, `equal?` and an `eq?` table's answers for closures
+unchanged across a collection that frees 2,000 garbage closures, whose slots
+the next ones reuse (#990, where the tree-walker's closures became heap
+objects compared by their slot).
 `crates/patina-repl/tests/gc_byte_trigger.rs`, in the Test Suite, runs #606's,
 #637's and #656's shapes through the CLI with no GC variable, each bound on the
 growth of a key across the workload, after the same `(gc)`, so that the

@@ -4,9 +4,10 @@
 //! plan's D2 chose).
 //!
 //! An object of such a kind holds a [`HostId`], and the table holds the
-//! payload: today a tree-walker capture's `Rc<CpsContinuation>`
-//! (`HeapObjectData::Continuation`, 4f.3, #988). Before the table the object
-//! held the `Rc` itself, and the sweep that freed the object dropped it
+//! payload: a tree-walker capture's `Rc<CpsContinuation>`
+//! (`HeapObjectData::Continuation`, 4f.3, #988), and a tree-walker
+//! closure's shape and frame, two `Rc`s (`HeapObjectData::Closure`, 4f.5,
+//! #990). Before the table the object held the `Rc` itself, and the sweep that freed the object dropped it
 //! under the heap's mutable borrow, with whatever the last `Rc` held: a
 //! `ContEnv` chain as deep as a recursion, namespaces, placeholder stores.
 //!
@@ -47,6 +48,8 @@ use std::rc::Rc;
 use super::ExternalBytes;
 use super::table::HeapTable;
 use crate::continuation::CpsContinuation;
+use crate::cps_expr::LambdaShape;
+use crate::environment::Environment;
 use crate::tagged_value::HeapIndex;
 
 /// The key of a host payload: its slot in the table, and in a check build
@@ -69,13 +72,23 @@ impl HostId {
     }
 }
 
-/// What a host payload is: a closed enum, one arm a kind. 4f.5 adds the
-/// tree-walker's closures, 4f.7 the specifier namespaces. Every match names
-/// its arms.
+/// What a host payload is: a closed enum, one arm a kind. 4f.7 adds the
+/// specifier namespaces. Every match names its arms.
 pub(crate) enum HostPayload {
     /// A tree-walker capture (`HeapObjectData::Continuation`).
     Continuation(Rc<CpsContinuation>),
+    /// A tree-walker closure (`HeapObjectData::Closure`, #990): its lambda's
+    /// shape, shared by every closure of that lambda (#989), and the frame
+    /// it captured.
+    Closure {
+        shape: Rc<LambdaShape>,
+        env: Rc<Environment>,
+    },
 }
+
+/// What one slot of the slab is, for tests that read the slab's charge.
+#[cfg(test)]
+pub(crate) const SLOT_BYTES: usize = size_of::<Slot>();
 
 /// One slot of the slab.
 enum Slot {
@@ -261,7 +274,24 @@ impl HostPayloadTable {
     pub(crate) fn continuation(&self, id: HostId) -> Rc<CpsContinuation> {
         self.slab.with(|slab| match slab.slot(id) {
             HostPayload::Continuation(k) => Rc::clone(k),
+            HostPayload::Closure { .. } => wrong_kind(id),
         })
+    }
+
+    /// The closure `id` names: its shape's and its frame's `Rc`s, cloned out
+    /// under one short access, for a call to bind with the table closed
+    /// (#990, plan D6).
+    #[inline(always)]
+    #[track_caller]
+    pub(crate) fn closure(&self, id: HostId) -> (Rc<LambdaShape>, Rc<Environment>) {
+        // SAFETY: the closure clones two `Rc`s out of the table, or panics on
+        // a stale id or a wrong kind: none of it can reach the table.
+        unsafe {
+            self.slab.with_unguarded(|slab| match slab.slot(id) {
+                HostPayload::Closure { shape, env } => (Rc::clone(shape), Rc::clone(env)),
+                HostPayload::Continuation(_) => wrong_kind(id),
+            })
+        }
     }
 
     /// Classification: queue every entry not yet queued whose owner `live`
@@ -386,6 +416,16 @@ fn stale_id(id: HostId) -> ! {
     panic!(
         "host payload {id:?} read, but its entry is free or another's: an id kept past the \
          drain that took its payload (#987)"
+    )
+}
+
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn wrong_kind(id: HostId) -> ! {
+    panic!(
+        "host payload {id:?} read as a kind it is not: a capture read as a closure or a \
+         closure as a capture (#990)"
     )
 }
 
@@ -519,6 +559,128 @@ pub(crate) mod tests {
         assert_eq!(heap.external_bytes(), 0);
     }
 
+    /// A lambda's shape with no parameters and a body of `body`.
+    fn shape(body: crate::tagged_value::TaggedValue) -> Rc<LambdaShape> {
+        Rc::new(LambdaShape {
+            params: vec![],
+            variadic: None,
+            cont_param: Rc::from("k"),
+            body: CpsExpr::rc(CpsExprKind::Literal(body)),
+            binding_scopes: Rc::new(crate::ScopeSet::new()),
+        })
+    }
+
+    /// The slot and the payload pinned in numbers (#990): a closure's slab
+    /// entry, which the per-closure charge in `PRD/GC_PRD.md` counts, is
+    /// three words in a release build and four in a check build, whose ids
+    /// carry a generation.
+    #[test]
+    fn a_slot_is_three_words_in_release() {
+        assert_eq!(size_of::<HostPayload>(), 16);
+        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+        assert_eq!(size_of::<Slot>(), 24);
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        assert_eq!(size_of::<Slot>(), 32);
+    }
+
+    /// A closure's entry (#990), as a capture's: registered, queued, taken
+    /// out by the drain and dropped by its caller, frame and all, and its
+    /// slot reused by the next registration.
+    #[test]
+    fn a_closure_entry_registers_drains_and_is_reused() {
+        let shared = new_shared_heap();
+        let env = global(&shared);
+        let weak = Rc::downgrade(&env);
+        let shape = shape(crate::tagged_value::TaggedValue::NULL);
+        let table = table();
+        let dead = table.register(
+            10,
+            HostPayload::Closure {
+                shape: Rc::clone(&shape),
+                env,
+            },
+        );
+        let live = table.register(
+            11,
+            HostPayload::Closure {
+                shape: Rc::clone(&shape),
+                env: global(&shared),
+            },
+        );
+        let (read, frame) = table.closure(dead);
+        assert!(Rc::ptr_eq(&read, &shape));
+        drop((read, frame));
+        assert_eq!(table.queue_dead(|owner, _| owner == 11), vec![dead.index()]);
+        let taken = table.take_queued();
+        assert_eq!(taken.len(), 1);
+        assert!(weak.upgrade().is_some(), "taken out, not dropped");
+        drop(taken);
+        assert!(weak.upgrade().is_none(), "the frame dropped with the entry");
+        let next = table.register(
+            12,
+            HostPayload::Closure {
+                shape,
+                env: global(&shared),
+            },
+        );
+        assert_eq!(next.index(), dead.index(), "the free slot is reused");
+        assert_ne!(next.index(), live.index());
+        assert_eq!(table.counts(), (2, 0));
+    }
+
+    /// A closure's id read as a capture's is refused (#990).
+    #[test]
+    #[should_panic(expected = "#990")]
+    fn a_closure_read_as_a_capture_panics() {
+        let shared = new_shared_heap();
+        let table = table();
+        let id = table.register(
+            1,
+            HostPayload::Closure {
+                shape: shape(crate::tagged_value::TaggedValue::NULL),
+                env: global(&shared),
+            },
+        );
+        table.continuation(id);
+    }
+
+    /// A capture's id read as a closure's is refused (#990).
+    #[test]
+    #[should_panic(expected = "#990")]
+    fn a_capture_read_as_a_closure_panics() {
+        let shared = new_shared_heap();
+        let table = table();
+        let id = table.register(
+            1,
+            HostPayload::Continuation(capture(global(&shared), ContEnv::new())),
+        );
+        let _ = table.closure(id);
+    }
+
+    /// The sweep's assertion reaches closures (#990): a closure object
+    /// whose entry is owned by another slot dies, and classification, which
+    /// reads the owners, leaves it unqueued.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "needs a check build"
+    )]
+    #[should_panic(expected = "the collection did not queue")]
+    fn a_check_build_refuses_a_closure_left_unqueued() {
+        let shared = new_shared_heap();
+        let env = global(&shared);
+        let mut heap = shared.borrow_mut();
+        let owner = heap.alloc_closure(shape(crate::tagged_value::TaggedValue::NULL), env);
+        let id = match heap.get_object(owner) {
+            HeapObjectData::Closure { id } => *id,
+            _ => unreachable!(),
+        };
+        // A second object naming the first's entry: its death queues
+        // nothing, since the entry's owner lives.
+        heap.alloc_object(HeapObjectData::Closure { id });
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
+    }
+
     /// A check build's positive control for the sweep's assertion: a
     /// continuation object whose entry is owned by another slot dies, and
     /// classification, which reads the owners, leaves it unqueued.
@@ -620,6 +782,66 @@ pub(crate) mod tests {
         let key = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
         let continuation = heap.alloc_continuation(k);
         let ephemeron = heap.alloc_ephemeron(key, continuation);
+        collect_from(&mut heap, &[ephemeron, key]);
+        assert!(matches!(heap.ephemeron_state(ephemeron), Some(Some(_))));
+        s.assert_survived(&heap);
+    }
+
+    /// The fixpoint through a closure's frame (#990): a closure reachable
+    /// only as a live ephemeron's datum binds, in its frame, the only path
+    /// to a second ephemeron's key, which the round that traces the closure
+    /// marks.
+    #[test]
+    fn an_ephemerons_key_reached_only_through_a_closures_frame_is_kept() {
+        use crate::heap::sentinels::Sentinels;
+        use crate::heap::trace_sentinels::{collect_from, env_holding};
+        use crate::tagged_value::TaggedValue;
+
+        let shared = new_shared_heap();
+        let (key, outer_key) = {
+            let mut heap = shared.borrow_mut();
+            let key = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
+            let outer_key = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+            (key, outer_key)
+        };
+        let env = env_holding(&shared, key);
+        let mut heap = shared.borrow_mut();
+        let mut s = Sentinels::new(&mut heap);
+        let datum = s.vector(&mut heap, "the inner ephemeron's datum");
+        let inner = heap.alloc_ephemeron(key, datum);
+        let closure = heap.alloc_closure(shape(TaggedValue::NULL), env);
+        let outer = heap.alloc_ephemeron(outer_key, closure);
+        collect_from(&mut heap, &[outer, outer_key, inner]);
+        assert!(
+            matches!(heap.ephemeron_state(inner), Some(Some(_))),
+            "the inner ephemeron, whose key only the closure's frame reaches, was broken"
+        );
+        assert!(matches!(heap.ephemeron_state(outer), Some(Some(_))));
+        s.assert_survived(&heap);
+    }
+
+    /// The fixpoint, the other way: a closure that only a live ephemeron's
+    /// datum reaches has its payload traced, its shape's body and its
+    /// frame's binding both.
+    #[test]
+    fn a_closure_only_an_ephemerons_datum_reaches_is_traced() {
+        use crate::heap::sentinels::Sentinels;
+        use crate::heap::trace_sentinels::{collect_from, env_holding};
+        use crate::tagged_value::TaggedValue;
+
+        let shared = new_shared_heap();
+        let (s, held, body) = {
+            let mut heap = shared.borrow_mut();
+            let mut s = Sentinels::new(&mut heap);
+            let held = s.pair(&mut heap, "the closure's frame's binding");
+            let body = s.vector(&mut heap, "the closure's shape's body");
+            (s, held, body)
+        };
+        let env = env_holding(&shared, held);
+        let mut heap = shared.borrow_mut();
+        let key = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+        let closure = heap.alloc_closure(shape(body), env);
+        let ephemeron = heap.alloc_ephemeron(key, closure);
         collect_from(&mut heap, &[ephemeron, key]);
         assert!(matches!(heap.ephemeron_state(ephemeron), Some(Some(_))));
         s.assert_survived(&heap);

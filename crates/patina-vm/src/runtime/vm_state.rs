@@ -4275,10 +4275,7 @@ fn mark_if_shadowing_primitive_value(state: &mut VmState, old: TaggedValue, new_
         qualified_name,
         registry_index,
         ..
-    } = proc.as_ref()
-    else {
-        return;
-    };
+    } = proc.as_ref();
     if let Some(form) = super::control::control_form(qualified_name) {
         state.mark_shadowed_control(form);
     }

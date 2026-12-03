@@ -55,6 +55,46 @@
 (test-equal "equal? of equal lists" #t (equal? '(a b) '(a b)))
 (test-equal "equal? of different lists" #f (equal? '(a b) '(a c)))
 
+;; ─── Closure identity (#990) ─────────────────────────────────────────────────
+;;
+;; A closure is the same object however it is reached, and two closures that
+;; would behave differently are two objects, whether of one lambda or of two.
+;; Pinned when the tree-walker's closures became heap objects of their own,
+;; compared by their slot where they were compared by an `Rc`. R7RS §6.1
+;; leaves `eqv?` unspecified for procedures that would behave alike, and the
+;; oracles split there (chibi 0.12 answers #t for two closures of one lambda
+;; with no free variables, Gauche 0.9.15 #f inside a body and #t at top
+;; level), so each row of two closures uses ones the standard decides: two
+;; counters, `gen-counter`'s example, and two lambdas answering different
+;; values.
+
+(test-equal "a closure is eq?, eqv? and equal? to itself" '(#t #t #t)
+  (let ((p (lambda (x) x)))
+    (list (eq? p p) (eqv? p p) (equal? p p))))
+;; `eq?` and `eqv?` only: chibi 0.12's `equal?` answers #t for two counters,
+;; measured 2026-12-02, where §6.1 has `equal?` compare a procedure as `eqv?`
+;; does. Distinct closures under `equal?` are pinned on both backends by
+;; `closure_identity_survives_a_collection` (`tests/common/mod.rs`).
+(test-equal "two closures of one lambda are distinct" '(#f #f)
+  (let ()
+    (define (gen-counter) (let ((n 0)) (lambda () (set! n (+ n 1)) n)))
+    (let ((a (gen-counter)) (b (gen-counter)))
+      (list (eq? a b) (eqv? a b)))))
+(test-equal "closures of two lambdas are distinct" '(#f #f #f)
+  (let ((a (lambda () 1)) (b (lambda () 2)))
+    (list (eq? a b) (eqv? a b) (equal? a b))))
+(test-equal "a closure read back from a pair and a vector is eq? to itself"
+  '(#t #t)
+  (let ((p (lambda (x) x)))
+    (list (eq? p (car (cons p '()))) (eq? p (vector-ref (vector 1 p) 1)))))
+(test-equal "memq and assq find a closure" '(#t 1)
+  (let ((p (lambda (x) x)) (q (lambda (x) x)))
+    (list (eq? p (car (memq p (list q p))))
+          (cdr (assq p (list (cons q 0) (cons p 1)))))))
+(test-equal "a closure is not a primitive" '(#f #f #f)
+  (let ((p (lambda (x) (car x))))
+    (list (eq? p car) (eqv? p car) (equal? p car))))
+
 ;; ─── Type predicates ─────────────────────────────────────────────────────────
 
 (test-equal "symbol? of a symbol" #t (symbol? 'a))

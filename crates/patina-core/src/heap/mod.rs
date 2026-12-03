@@ -250,6 +250,8 @@ pub enum HeapObjectType {
     /// A VM code descriptor (#942): a compiled procedure's constants, and
     /// its body's entry in the heap's code store.
     VmCode = 28,
+    /// A tree-walker closure (#990)
+    Closure = 29,
 }
 
 /// What [`Heap::vm_code_parts`] answers: raw pointers to what a VM code
@@ -530,6 +532,15 @@ pub enum HeapObjectData {
         /// when it was made, as a VM capture carries what it copied (#635).
         bytes: usize,
     },
+    /// A tree-walker closure (#990): its lambda's shape and the frame it
+    /// captured are a host payload, held by the heap's `HostPayloadTable`
+    /// under `id`. The sweep that frees the object drops nothing, and the
+    /// drain after the collection drops the payload; a call clones both
+    /// `Rc`s out (`Heap::closure_parts`). Its charge is
+    /// `CAPTURED_FRAME_BYTES`, a constant (`payload_bytes`).
+    Closure {
+        id: HostId,
+    },
     Parameter {
         /// Its value: a plain field, which only the funnel writes
         /// ([`ParamValue`](crate::ParamValue)), through `&mut Heap` (#930).
@@ -659,6 +670,7 @@ impl HeapObjectData {
             HeapObjectData::Record { .. } => HeapObjectType::Record,
             HeapObjectData::Identifier(_) => HeapObjectType::Identifier,
             HeapObjectData::Continuation { .. } => HeapObjectType::Continuation,
+            HeapObjectData::Closure { .. } => HeapObjectType::Closure,
             HeapObjectData::Parameter { .. } => HeapObjectType::Parameter,
             HeapObjectData::Promise(_) => HeapObjectType::Promise,
             HeapObjectData::Values(_) => HeapObjectType::Values,
@@ -1654,13 +1666,9 @@ impl Heap {
         })
     }
 
-    /// Allocate a procedure: a primitive, or a tree-walker closure, which is
-    /// charged its own allocation and an estimate of the frame it captures
-    /// here rather than in `alloc_object`'s payload match (#637,
-    /// `heap/account.rs`). The only way a procedure enters the heap, so that
-    /// every closure marking counts was charged.
+    /// Allocate a primitive procedure, charged its slot alone (#637). A
+    /// tree-walker closure is [`Self::alloc_closure`]'s since #990.
     pub fn alloc_procedure(&mut self, proc: Rc<crate::procedure::Procedure>) -> TaggedValue {
-        self.charge_procedure_payload(&proc);
         self.alloc_object(HeapObjectData::Procedure(proc))
     }
 
@@ -2226,6 +2234,22 @@ impl Heap {
         let owner = self.next_object_slot();
         let id = (self.handles.payloads()).register(owner, HostPayload::Continuation(k));
         let object = self.alloc_object(HeapObjectData::Continuation { id, bytes });
+        debug_assert_eq!(object.heap_index(), owner);
+        object
+    }
+
+    /// Allocate a tree-walker closure of `shape` over `env` (#990): an entry
+    /// in the host payload table, owned by the slot the object is about to
+    /// take, and the object naming it. The only way a closure enters the
+    /// heap.
+    pub fn alloc_closure(
+        &mut self,
+        shape: Rc<crate::cps_expr::LambdaShape>,
+        env: Rc<crate::environment::Environment>,
+    ) -> TaggedValue {
+        let owner = self.next_object_slot();
+        let id = (self.handles.payloads()).register(owner, HostPayload::Closure { shape, env });
+        let object = self.alloc_object(HeapObjectData::Closure { id });
         debug_assert_eq!(object.heap_index(), owner);
         object
     }
@@ -3208,6 +3232,7 @@ impl Heap {
                 && matches!(
                     self.get_object(tv),
                     HeapObjectData::Procedure(_)
+                        | HeapObjectData::Closure { .. }
                         | HeapObjectData::VmClosure { .. }
                         | HeapObjectData::VmContinuation { .. }
                         | HeapObjectData::VmDelimitedContinuation { .. }
@@ -3324,7 +3349,8 @@ impl Heap {
         tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Parameter { .. })
     }
 
-    /// Get the Procedure from a TaggedValue, if it is one
+    /// The primitive `tv` is, if it is one. A tree-walker closure is no
+    /// `Procedure` since #990: [`Self::closure_parts`] reads one.
     #[inline]
     pub fn get_procedure(
         &self,
@@ -3456,6 +3482,32 @@ impl Heap {
     #[inline]
     pub fn is_tree_walker_continuation(&self, tv: TaggedValue) -> bool {
         tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Continuation { .. })
+    }
+
+    /// Is this value a tree-walker closure? The variant alone, with no
+    /// access to the host payload table (#990).
+    #[inline]
+    pub fn is_tree_walker_closure(&self, tv: TaggedValue) -> bool {
+        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Closure { .. })
+    }
+
+    /// The shape and frame of the tree-walker closure `tv` is, if it is one,
+    /// cloned out of the host payload table (#990).
+    #[inline]
+    pub fn closure_parts(
+        &self,
+        tv: TaggedValue,
+    ) -> Option<(
+        Rc<crate::cps_expr::LambdaShape>,
+        Rc<crate::environment::Environment>,
+    )> {
+        if !tv.is_object() {
+            return None;
+        }
+        match self.get_object(tv) {
+            HeapObjectData::Closure { id } => Some(self.handles.payloads().closure(*id)),
+            _ => None,
+        }
     }
 
     /// Get the CpsContinuation from a TaggedValue, if it is one
@@ -3651,6 +3703,7 @@ impl Heap {
                 HeapObjectData::Record { .. } => "record",
                 HeapObjectData::Identifier(_) => "identifier",
                 HeapObjectData::Continuation { .. } => "continuation",
+                HeapObjectData::Closure { .. } => "procedure",
                 HeapObjectData::Parameter { .. } => "parameter",
                 HeapObjectData::Promise(_) => "promise",
                 HeapObjectData::Values(_) => "values",
@@ -3825,6 +3878,8 @@ impl Heap {
         // For heap object types, compare by Rc pointer equality
         if a.is_object() && b.is_object() {
             match (self.get_object(a), self.get_object(b)) {
+                // A primitive by its `Rc`; a tree-walker closure (`Closure`) is its slot,
+                // which the raw compare above answers (#990).
                 (HeapObjectData::Procedure(a), HeapObjectData::Procedure(b)) => Rc::ptr_eq(a, b),
                 (HeapObjectData::RecordType(a), HeapObjectData::RecordType(b)) => Rc::ptr_eq(a, b),
                 (
@@ -3935,6 +3990,8 @@ impl Heap {
                 *name == b || (*relinked && self.symbol_spelling(*name) == self.symbol_spelling(b))
             }
             // Procedure - pointer equality for eqv?
+            // A primitive by its `Rc`; a tree-walker closure (`Closure`) is its slot,
+            // which the raw compare above answers (#990).
             (HeapObjectData::Procedure(a), HeapObjectData::Procedure(b)) => Rc::ptr_eq(a, b),
             // RecordType - pointer equality for eqv?
             (HeapObjectData::RecordType(a), HeapObjectData::RecordType(b)) => Rc::ptr_eq(a, b),
@@ -4016,6 +4073,8 @@ impl Heap {
                 a_bytes == b_bytes
             }
             // Native Procedure - pointer equality for equal?
+            // A primitive by its `Rc`; a tree-walker closure (`Closure`) is its slot,
+            // which the raw compare above answers (#990).
             (HeapObjectData::Procedure(a), HeapObjectData::Procedure(b)) => Rc::ptr_eq(a, b),
             // Native RecordType - pointer equality for equal?
             (HeapObjectData::RecordType(a), HeapObjectData::RecordType(b)) => Rc::ptr_eq(a, b),
@@ -4255,8 +4314,9 @@ impl Heap {
     /// The heap index is a sound identity because the collector does not move
     /// objects — the same property [`Self::tagged_value_hash`] already relies
     /// on for its own fallback. Three heap types need more than the index:
-    /// [`Self::values_eq`] compares procedures, record types and records by
+    /// [`Self::values_eq`] compares primitives, record types and records by
     /// the `Rc` behind them, so two indices can be `eq?` and must hash alike.
+    /// A tree-walker closure is its slot since #990, and hashes by index.
     ///
     /// Immediates fall through to the structural hash, which for a fixnum,
     /// character, boolean or `()` already *is* the identity hash — `eq?`

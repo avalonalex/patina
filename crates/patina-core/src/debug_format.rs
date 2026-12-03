@@ -484,24 +484,21 @@ fn format_object(obj: &HeapObjectData, heap: &Heap, buf: &mut String, printer: &
         }
         HeapObjectData::Procedure(p) => {
             use crate::procedure::Procedure;
-            match p.as_ref() {
-                Procedure::Primitive { qualified_name, .. } => {
-                    // qualified_name is "library/name", display as "library:name"
-                    if let Some(pos) = qualified_name.find('/') {
-                        write!(
-                            buf,
-                            "#<procedure:{}:{}>",
-                            &qualified_name[..pos],
-                            &qualified_name[pos + 1..]
-                        )
-                        .unwrap()
-                    } else {
-                        write!(buf, "#<procedure:{}>", qualified_name).unwrap()
-                    }
-                }
-                Procedure::CpsLambda { .. } => buf.push_str("#<procedure>"),
+            let Procedure::Primitive { qualified_name, .. } = p.as_ref();
+            // qualified_name is "library/name", display as "library:name"
+            if let Some(pos) = qualified_name.find('/') {
+                write!(
+                    buf,
+                    "#<procedure:{}:{}>",
+                    &qualified_name[..pos],
+                    &qualified_name[pos + 1..]
+                )
+                .unwrap()
+            } else {
+                write!(buf, "#<procedure:{}>", qualified_name).unwrap()
             }
         }
+        HeapObjectData::Closure { .. } => buf.push_str("#<procedure>"),
         // Cloned out of the heap's `PortTable`, and formatted after the
         // table's access has ended.
         HeapObjectData::Port(id) => write!(buf, "{}", heap.port_of(*id)).unwrap(),

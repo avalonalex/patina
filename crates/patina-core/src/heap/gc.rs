@@ -4,7 +4,9 @@
 //! lives in side bit-vectors (no `TaggedValue` or object-header changes);
 //! sweep pushes dead slots onto the existing free lists that `alloc_*` already
 //! drains, and tombstones each slot so `Rc` payloads drop at sweep time —
-//! that eager drop is what breaks closure ↔ environment cycles (design §8).
+//! that eager drop is what breaks most cycles through `Rc` payloads (design
+//! §8). A tree-walker closure's environment, as a capture's, is a host
+//! payload since #990, and drops in the drain after the collection.
 //!
 //! Pluggability is split across two seams:
 //! - [`RootProvider`] — implemented by anything that owns live values (backend
@@ -150,10 +152,6 @@ pub struct MarkBits {
     /// string's characters when it is marked, an object's payload when it
     /// is traced, an interned symbol's name when the visitor roots it.
     pub(crate) live_payload: usize,
-    /// The part of `live_payload` that is tree-walker closures'
-    /// (`account::cps_lambda_payload`), from which sweep credits the dead
-    /// closures' in one sum.
-    pub(crate) live_closures: usize,
 }
 
 impl MarkBits {
@@ -190,7 +188,6 @@ impl MarkBits {
             scope_sets,
             sources: BitSet::new(heap.documents.entries()),
             live_payload: 0,
-            live_closures: 0,
         }
     }
 
@@ -1565,23 +1562,6 @@ impl<'h> GcVisitor<'h> {
         }
     }
 
-    /// Count a live tree-walker closure's payload (`heap/account.rs`): into
-    /// the live bytes, and into the closures' part of them, from which sweep
-    /// credits the dead closures'. Out of line for code placement alone:
-    /// it was kept out of the marking loop, which every collection on either
-    /// backend runs, while it measured each closure's parameters, and since
-    /// #989 made the payload a constant it is two additions, kept out of
-    /// line so that 4f.4's A/B moved nothing in the loop but the arm.
-    /// Inlining it is a measured follow-up (the loop's placement has moved
-    /// cycles by several percent at equal instructions), and 4f.5 moves the
-    /// arm.
-    #[inline(never)]
-    fn count_closure_payload(&mut self) {
-        let payload = account::cps_lambda_payload();
-        self.marks.live_payload += payload;
-        self.marks.live_closures += payload;
-    }
-
     /// Trace the literals of live code, through the expression's derived
     /// trace (#686), whose shared children come back here through
     /// `expr_literals`. Root providers need this for expression trees reached
@@ -1776,8 +1756,8 @@ impl<'h> GcVisitor<'h> {
                     self.visit(irritant);
                 }
             }
-            HeapObjectData::Procedure(p) => match p.as_ref() {
-                Procedure::Primitive {
+            HeapObjectData::Procedure(p) => {
+                let Procedure::Primitive {
                     // A string.
                     name: _,
                     // Argument counts.
@@ -1786,19 +1766,8 @@ impl<'h> GcVisitor<'h> {
                     qualified_name: _,
                     // An index into the primitive registry.
                     registry_index: _,
-                } => {}
-                Procedure::CpsLambda { shape, env } => {
-                    // The byte account: a tree-walker closure's payload is
-                    // counted here, not by `payload_bytes` above, which keeps
-                    // the allocation path's match a leaf (`heap/account.rs`).
-                    self.count_closure_payload();
-                    // The shape's derived trace: its body's literals, through
-                    // `expr_literals`, which walks a body once however many
-                    // closures share it (#989).
-                    shape.trace(self);
-                    self.visit_env(env);
-                }
-            },
+                } = p.as_ref();
+            }
             HeapObjectData::Macro {
                 body,
                 literals,
@@ -1910,6 +1879,18 @@ impl<'h> GcVisitor<'h> {
                 let k = self.heap.handles.payloads().continuation(*id);
                 self.push_continuation(k);
             }
+            HeapObjectData::Closure { id } => {
+                // The payload edge (#990), as a capture's (#988): the
+                // shape's and the frame's `Rc`s, cloned out of the host
+                // payload table under one short access and traced with the
+                // table closed, here in the owner's arm, so inside `drain`
+                // and the mark phase's one fixpoint (`PRD/GC_PRD.md` §9.5).
+                // The shape's derived trace walks its body's literals once
+                // however many closures share it (#989).
+                let (shape, env) = self.heap.handles.payloads().closure(*id);
+                shape.trace(self);
+                self.visit_env(&env);
+            }
         }
     }
 }
@@ -1999,8 +1980,10 @@ fn free_slot_reached_by_marking(arena: &str, idx: HeapIndex) -> ! {
 impl Heap {
     /// Reclaim every unmarked slot: push its index onto the arena's free list
     /// and tombstone the slot. Tombstoning drops `Rc` payloads eagerly, which
-    /// is what breaks closure ↔ environment cycles (design §8) — it is
-    /// load-bearing for objects (`Rc` payloads) and vectors/strings (element
+    /// is what breaks cycles through them (design §8; a tree-walker closure's
+    /// or capture's environment is a host payload, which the drain after the
+    /// collection drops, #988, #990) — it is load-bearing for objects (`Rc`
+    /// payloads) and vectors/strings (element
     /// buffers). A dead port's `PortTable` entry is taken out here too,
     /// except a file port's, which the drain after the collection takes
     /// (`heap/finalize.rs`, #785), and so is every namespace's placeholder
@@ -2073,16 +2056,6 @@ impl Heap {
         self.handles
             .code()
             .take_dead(|object| marks.objects.get(object as usize));
-        // What the account holds for the tree-walker closures, which a check
-        // build compares with the live ones' and the dead ones' once the
-        // object arena's sweep has measured those.
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        let charged_closures = self.account.closures;
-        let freed_closure_payloads = self.settle_closure_payloads(marks);
-        // A check build measures each dead tree-walker closure as the object
-        // arena's sweep drops it.
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        let mut measured_dead_closures = 0usize;
         // Provenance is not a root. The scope sets (#788): every set no
         // marked identifier carries is freed, and its id reused.
         self.scope_sets.sweep(&marks.scope_sets);
@@ -2170,15 +2143,13 @@ impl Heap {
                 |index, old| {
                     freed_payload += old.payload_bytes();
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
-                    if let HeapObjectData::Procedure(procedure) = old {
-                        measured_dead_closures += account::procedure_payload(procedure);
-                    }
-                    #[cfg(any(debug_assertions, feature = "gc-check"))]
                     if let HeapObjectData::Port(id) = old {
                         dead_ports.push(*id);
                     }
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
-                    if let HeapObjectData::Continuation { id, bytes: _ } = old {
+                    if let HeapObjectData::Continuation { id, bytes: _ }
+                    | HeapObjectData::Closure { id } = old
+                    {
                         dead_payloads.push((index, *id));
                     }
                     // A descriptor's slot goes to the descriptors' own list,
@@ -2221,18 +2192,11 @@ impl Heap {
             self.handles.code().check_swept(&dead_code);
             self.handles.payloads().assert_queued(&dead_payloads);
         }
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        assert_eq!(
-            charged_closures,
-            marks.live_closures + measured_dead_closures,
-            "the tree-walker closures charged are not the live ones and the dead ones"
-        );
         let freed_bytes = swept.pairs * PAIR_SLOT_BYTES
             + swept.vectors * VECTOR_SLOT_BYTES
             + swept.strings * STRING_SLOT_BYTES
             + swept.objects * OBJECT_SLOT_BYTES
-            + freed_payload
-            + freed_closure_payloads;
+            + freed_payload;
         let account = &mut self.account;
         account.reclaimed += freed_bytes as u64;
         account.through_last_gc = account
@@ -2313,23 +2277,6 @@ impl Heap {
         let mut marks = MarkBits::for_heap(self);
         self.sweep(&mut marks);
         self.gc_collections = collections;
-    }
-
-    /// Sweep's part of a tree-walker closure's own path through the byte
-    /// account (`heap/account.rs`): the dead closures' payloads, credited in
-    /// one sum with no work per slot. Every closure in the arena was charged
-    /// by `alloc_procedure`, and marking counted the live ones', so the dead
-    /// ones' are the account's sum less those; the live ones' are the sum
-    /// from here on. A check build also measures each dead closure in the
-    /// object arena's sweep, and asserts in `sweep` that the charge is the
-    /// live ones' and those together, so that a closure which bypassed the
-    /// charge fails the first collection after it; the measuring rides the
-    /// sweep's own walk, and a build without the check compiles none of it.
-    fn settle_closure_payloads(&mut self, marks: &MarkBits) -> usize {
-        let live = marks.live_closures;
-        let dead = self.account.closures.saturating_sub(live);
-        self.account.closures = live;
-        dead
     }
 }
 
@@ -2901,17 +2848,14 @@ mod tests {
             .alloc_pair(TaggedValue::fixnum(42), TaggedValue::NULL);
 
         let env = Rc::new(Environment::with_heap(&shared));
-        let proc = Rc::new(Procedure::CpsLambda {
-            shape: Rc::new(LambdaShape {
-                params: vec![],
-                variadic: None,
-                cont_param: Rc::from("k"),
-                body: CpsExpr::rc(CpsExprKind::Literal(literal)),
-                binding_scopes: Rc::new(crate::ScopeSet::new()),
-            }),
-            env,
+        let shape = Rc::new(LambdaShape {
+            params: vec![],
+            variadic: None,
+            cont_param: Rc::from("k"),
+            body: CpsExpr::rc(CpsExprKind::Literal(literal)),
+            binding_scopes: Rc::new(crate::ScopeSet::new()),
         });
-        let proc_tv = shared.borrow_mut().alloc_procedure(proc);
+        let proc_tv = shared.borrow_mut().alloc_closure(shape, env);
 
         let roots = TestRoots {
             values: vec![proc_tv],
@@ -3048,21 +2992,21 @@ mod tests {
             h.alloc_vm_delimited_continuation(vec![TaggedValue::NULL; 9]);
         });
         assert_eq!(continuation, OBJECT_SLOT_BYTES + 9 * value);
-        // A tree-walker closure (#637): its `Rc<Procedure>` and the frame it
-        // is assumed to capture. Its parameters, with their spilled scope
-        // sets, are its lambda's shape, code every closure of it shares, and
-        // not charged (#989): the charge below names no parameter. A
-        // primitive, its slot.
-        let closure = tree_walker_closure(&env, &["x", "y"], Some("rest"));
+        // A tree-walker closure (#637): the frame it is assumed to capture,
+        // as its object's payload (#990). Its parameters, with their spilled
+        // scope sets, are its lambda's shape, code every closure of it
+        // shares, and not charged (#989): the charge below names no
+        // parameter. Its slab entry is the host payload table's capacity, an
+        // external charge, which `bytes_since_gc` counts too: the table
+        // charged its first growth before this closure.
+        let shape = lambda_shape(&["x", "y"], Some("rest"));
+        heap.alloc_closure(Rc::clone(&shape), Rc::clone(&env));
         let lambda = charged(heap, |h| {
-            h.alloc_procedure(closure);
+            h.alloc_closure(shape, Rc::clone(&env));
         });
-        assert_eq!(
-            lambda,
-            OBJECT_SLOT_BYTES
-                + 2 * size_of::<usize>()
-                + size_of::<Procedure>()
-                + account::CAPTURED_FRAME_BYTES
+        assert_eq!(lambda, OBJECT_SLOT_BYTES + account::CAPTURED_FRAME_BYTES);
+        assert!(
+            heap.handles.payloads().capacity_bytes() >= 2 * crate::heap::host_payloads::SLOT_BYTES
         );
         let primitive = charged(heap, |h| {
             h.alloc_procedure(Procedure::primitive(
@@ -3074,19 +3018,9 @@ mod tests {
         });
         assert_eq!(primitive, OBJECT_SLOT_BYTES);
         // A closure's payload is charged with its slot, as one allocation:
-        // twelve objects, each continuation kind's among them (#945).
-        assert_eq!(heap.allocs_since_gc(), 12);
-    }
-
-    /// A tree-walker closure over `env` with parameters `params` and the
-    /// rest parameter `variadic`, each bound under a scope set of nine
-    /// scopes, which spills.
-    fn tree_walker_closure(
-        env: &Rc<Environment>,
-        params: &[&str],
-        variadic: Option<&str>,
-    ) -> Rc<Procedure> {
-        closure_over(lambda_shape(params, variadic), env)
+        // thirteen objects, each continuation kind's among them (#945), and
+        // two closures.
+        assert_eq!(heap.allocs_since_gc(), 13);
     }
 
     /// A lambda's shape with parameters `params` and the rest parameter
@@ -3107,64 +3041,54 @@ mod tests {
     }
 
     /// A tree-walker closure of `shape` over `env`: the shape shared.
-    fn closure_over(shape: Rc<LambdaShape>, env: &Rc<Environment>) -> Rc<Procedure> {
-        Rc::new(Procedure::CpsLambda {
-            shape,
-            env: env.clone(),
-        })
+    fn closure_over(heap: &mut Heap, shape: &Rc<LambdaShape>, env: Rc<Environment>) -> TaggedValue {
+        heap.alloc_closure(Rc::clone(shape), env)
     }
 
     /// Closures of one lambda share its shape, and each is charged the same
     /// bytes whatever its lambda's parameters: making one allocates nothing
     /// for them (#989). The figures are pinned in numbers, not only in
-    /// `size_of` expressions: `Procedure` is 72 B, set by its `Primitive`
-    /// variant, not by `CpsLambda`'s two `Rc`s, so a field added to a
-    /// primitive moves every closure's charge, and `PRD/GC_PRD.md`'s dated
-    /// 732 B with it.
+    /// `size_of` expressions: a closure is its slot and the frame estimate,
+    /// 644 B in the arena account since #990 (`PRD/GC_PRD.md`), its slab
+    /// entry charged apart by the host payload table's capacity.
+    /// `Procedure` stays 72 B, set by its one `Primitive` variant.
     #[test]
     fn closures_of_one_lambda_share_its_shape_and_charge_no_parameters() {
         assert_eq!(size_of::<Procedure>(), 72);
-        assert_eq!(account::cps_lambda_payload(), 660);
-        assert_eq!(OBJECT_SLOT_BYTES + account::cps_lambda_payload(), 732);
+        assert_eq!(OBJECT_SLOT_BYTES + account::CAPTURED_FRAME_BYTES, 644);
         let shared = crate::heap::new_shared_heap();
         let env = Rc::new(Environment::with_heap(&shared));
         let heap = &mut *shared.borrow_mut();
         let shape = lambda_shape(&["a", "b", "c"], Some("rest"));
+        let other = lambda_shape(&[], None);
         let before = Rc::strong_count(&shape);
-        let closures = [
-            closure_over(Rc::clone(&shape), &env),
-            closure_over(Rc::clone(&shape), &env),
-            closure_over(lambda_shape(&[], None), &env),
-        ];
-        assert_eq!(Rc::strong_count(&shape), before + 2);
-        let shape_of = |procedure: &Procedure| match procedure {
-            Procedure::CpsLambda { shape, .. } => Rc::clone(shape),
-            Procedure::Primitive { .. } => unreachable!(),
-        };
-        assert!(Rc::ptr_eq(&shape_of(&closures[0]), &shape_of(&closures[1])));
-        assert!(Rc::ptr_eq(&shape_of(&closures[0]), &shape));
-        assert!(!Rc::ptr_eq(&shape_of(&closures[2]), &shape));
+        // The slab's first growth charged ahead, so that the charges below
+        // are the closures' own.
+        closure_over(heap, &other, Rc::clone(&env));
         let mut charges = Vec::new();
-        for closure in closures {
-            assert_eq!(
-                account::procedure_payload(&closure),
-                account::cps_lambda_payload()
-            );
+        let mut closures = Vec::new();
+        for shape in [&shape, &shape, &other] {
             let before = heap.bytes_since_gc();
-            heap.alloc_procedure(closure);
+            closures.push(closure_over(heap, shape, Rc::clone(&env)));
             charges.push(heap.bytes_since_gc() - before);
         }
+        assert_eq!(Rc::strong_count(&shape), before + 2);
+        let shape_of = |v: TaggedValue| heap.closure_parts(v).unwrap().0;
+        assert!(Rc::ptr_eq(&shape_of(closures[0]), &shape_of(closures[1])));
+        assert!(Rc::ptr_eq(&shape_of(closures[0]), &shape));
+        assert!(!Rc::ptr_eq(&shape_of(closures[2]), &shape));
+        assert_ne!(closures[0], closures[1], "a slot each");
         assert_eq!(
             charges,
-            vec![OBJECT_SLOT_BYTES + account::cps_lambda_payload(); 3]
+            vec![OBJECT_SLOT_BYTES + account::CAPTURED_FRAME_BYTES; 3]
         );
     }
 
     /// Every byte allocation charges is either reclaimed by a sweep or still
     /// occupied, and after a collection what is occupied is L: allocation,
-    /// marking and sweep measure each payload the same way. And
-    /// `committed_bytes`, which takes the tree-walker closures' payloads from
-    /// the account rather than measuring them, agrees with a measurement.
+    /// marking and sweep measure each payload the same way, a tree-walker
+    /// closure's through `payload_bytes` since #990. And `committed_bytes`
+    /// agrees with a measurement.
     #[test]
     fn the_byte_account_balances() {
         fn occupied(heap: &Heap) -> u64 {
@@ -3176,9 +3100,7 @@ mod tests {
             (slots + payloads(heap)) as u64
         }
         // What `committed_bytes` should report, measured: every arena's
-        // capacity in slots and the occupied slots' payloads, the tree-walker
-        // closures' among them, which `committed_bytes` reads from the
-        // account instead.
+        // capacity in slots and the occupied slots' payloads.
         fn committed(heap: &Heap) -> usize {
             heap.pairs.capacity() * PAIR_SLOT_BYTES
                 + heap.vectors.capacity() * VECTOR_SLOT_BYTES
@@ -3188,8 +3110,7 @@ mod tests {
         }
         fn payloads(heap: &Heap) -> usize {
             // A free slot holds a tombstone, whose payload is zero.
-            heap
-                .vectors
+            heap.vectors
                 .iter()
                 .map(account::vector_payload)
                 .sum::<usize>()
@@ -3202,18 +3123,6 @@ mod tests {
                     .objects
                     .iter()
                     .map(HeapObjectData::payload_bytes)
-                    .sum::<usize>()
-                // The tree-walker closures', which `payload_bytes` leaves to
-                // a path of their own (`heap/account.rs`).
-                + heap
-                    .objects
-                    .iter()
-                    .map(|data| match data {
-                        HeapObjectData::Procedure(procedure) => {
-                            account::procedure_payload(procedure)
-                        }
-                        _ => 0,
-                    })
                     .sum::<usize>()
         }
 
@@ -3253,7 +3162,7 @@ mod tests {
                 heap.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::NULL; 6]),
                 heap.alloc_vm_continuation(vec![TaggedValue::NULL; 512]),
                 heap.alloc_vm_delimited_continuation(vec![TaggedValue::NULL; 256]),
-                heap.alloc_procedure(tree_walker_closure(&env, &["p", "q", "r"], Some("s"))),
+                heap.alloc_closure(lambda_shape(&["p", "q", "r"], Some("s")), Rc::clone(&env)),
                 heap.alloc_procedure(Procedure::primitive(
                     "car",
                     crate::procedure::Arity::Exact(1),
@@ -3270,11 +3179,14 @@ mod tests {
         // name it: in the bytes allocated and in L, and never reclaimed
         // while it lives. Beside it, the scope-set table's charge for the
         // identifiers' one set, spilled, which both identifiers share
-        // (#788).
+        // (#788), and the host payload table's for its slab, which holds
+        // the closures' entries (#990).
         let external = heap.external_bytes() as u64;
         let sets = heap.scope_sets.charged() as u64;
+        let slab = heap.handles.payloads().capacity_bytes() as u64;
         assert!(sets > 0, "the table charges the identifiers' set");
-        assert_eq!(Some((external - sets) as usize), env.charged_bytes());
+        assert!(slab > 0, "the host payload table charges its slab");
+        assert_eq!(Some((external - sets - slab) as usize), env.charged_bytes());
         assert_eq!(heap.bytes_allocated(), occupied(&heap) + external);
         assert_eq!(heap.bytes_reclaimed(), 0);
         assert_eq!(heap.committed_bytes(), committed(&heap));
@@ -3302,26 +3214,6 @@ mod tests {
         );
         assert_eq!(heap.live_bytes() as u64, occupied(&heap) + external - sets);
         assert_eq!(heap.committed_bytes(), committed(&heap));
-    }
-
-    /// Sweep credits the dead tree-walker closures' payloads in one sum
-    /// (#637), and a check build holds the sum to a measurement of each dead
-    /// closure: one that entered the heap without `alloc_procedure`'s charge
-    /// fails the first collection after it, rather than leaving the account
-    /// short.
-    #[test]
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    #[should_panic(expected = "the tree-walker closures charged")]
-    fn an_uncharged_closure_fails_the_sweep_check() {
-        let shared = crate::heap::new_shared_heap();
-        let env = Rc::new(Environment::with_heap(&shared));
-        let mut heap = shared.borrow_mut();
-        heap.alloc_object(HeapObjectData::Procedure(tree_walker_closure(
-            &env,
-            &["x"],
-            None,
-        )));
-        MarkSweepCollector::new().collect(&mut heap, &[&TestRoots::default()]);
     }
 
     /// #606's first program in miniature: large vectors, each garbage at

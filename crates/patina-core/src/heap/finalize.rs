@@ -12,8 +12,9 @@
 //!   has returned.
 //! - **A host payload** (`FinalKind::HostPayload`, #987): what a heap object
 //!   holds in Rust out of its slot, in the heap's `HostPayloadTable`
-//!   (`heap/host_payloads.rs`), today a tree-walker capture's
-//!   `Rc<CpsContinuation>`. Its drop can reach a recursion-deep chain, a
+//!   (`heap/host_payloads.rs`): a tree-walker capture's
+//!   `Rc<CpsContinuation>`, or a tree-walker closure's shape and frame
+//!   (#990). Its drop can reach a recursion-deep chain, a
 //!   namespace's charge and the placeholder list's own table, so it drops in
 //!   the drain too. It registers nothing here: classification reads the
 //!   payload table's own list, and queues the dead ones' entries here, so
@@ -27,7 +28,8 @@
 //!   table and here. A queued port whose every `Rc` the queued entries hold,
 //!   counted per port, gives up its charge there, so the L the sweep settles
 //!   counts no dead file port, as when the sweep dropped it; a capture's own
-//!   bytes are its object's payload bytes, which marking left out of L.
+//!   bytes, and a closure's frame estimate, are its object's payload bytes,
+//!   which marking left out of L.
 //! - **The drain** ([`finalize_after_collection`]) runs in both collection
 //!   entries, `GcController::safe_point` and `collect_at_call`, once the
 //!   collection has returned and the heap's borrow with it: before Scheme
@@ -192,7 +194,8 @@ impl Heap {
     /// by their owners' mark bits, and queued there and here: nothing of
     /// theirs moves or drops before the drain. A capture's charge is its
     /// object's payload bytes, which marking counted only for live objects,
-    /// so it is out of L already.
+    /// so it is out of L already; so is a closure's, a constant payload of
+    /// its object (#990).
     pub(crate) fn queue_dead_finals(&mut self, marks: &MarkBits) {
         let objects = &self.objects;
         let queued = self.handles.finals().queue_dead(|object, kind, id| {
@@ -278,6 +281,7 @@ fn check_final_slot(objects: &[HeapObjectData], object: HeapIndex, kind: FinalKi
 fn check_payload_slot(objects: &[HeapObjectData], owner: HeapIndex, id: HostId) {
     match objects.get(owner as usize) {
         Some(HeapObjectData::Continuation { id: held, bytes: _ }) if *held == id => {}
+        Some(HeapObjectData::Closure { id: held }) if *held == id => {}
         other => panic!(
             "host payload {id:?} names object slot {owner}, which holds {:?}: a payload's \
              owner was freed or reused without its entry being queued (#987)",
@@ -743,6 +747,49 @@ mod tests {
         assert!(shared.borrow().get_continuation(kept).is_some());
     }
 
+    /// A lambda's shape with no parameters and a body of `()`.
+    fn empty_shape() -> Rc<crate::cps_expr::LambdaShape> {
+        Rc::new(crate::cps_expr::LambdaShape {
+            params: vec![],
+            variadic: None,
+            cont_param: Rc::from("k"),
+            body: CpsExpr::rc(CpsExprKind::Literal(TaggedValue::NULL)),
+            binding_scopes: Rc::new(crate::ScopeSet::new()),
+        })
+    }
+
+    /// A dead closure's payload (#990), as a capture's: queued by the
+    /// collection that finds its object dead, dropped by the drain, not the
+    /// sweep, its namespace's charge given back then.
+    #[test]
+    fn a_dead_closures_payload_is_dropped_by_the_drain_not_the_sweep() {
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let env = Rc::new(Environment::with_heap(&shared));
+        let env_weak = Rc::downgrade(&env);
+        let shape = empty_shape();
+        let shape_weak = Rc::downgrade(&shape);
+        let (live_k, _) = lone_capture(&shared);
+        let kept = {
+            let mut heap = shared.borrow_mut();
+            heap.alloc_closure(shape, env);
+            heap.alloc_continuation(live_k)
+        };
+        let namespaces = shared.borrow().namespaces();
+        collect(&mut shared.borrow_mut(), &[kept]);
+        assert!(env_weak.upgrade().is_some(), "the sweep dropped the frame");
+        assert!(
+            shape_weak.upgrade().is_some(),
+            "the sweep dropped the shape"
+        );
+        assert_eq!(shared.borrow().host_payload_counts(), (2, 1));
+        assert_eq!(shared.borrow().handles.finals().counts(), (0, 1));
+        finalize_after_collection(&shared);
+        assert!(env_weak.upgrade().is_none(), "the drain dropped the frame");
+        assert!(shape_weak.upgrade().is_none(), "and the shape");
+        assert_eq!(shared.borrow().namespaces(), namespaces - 1);
+        assert_eq!(shared.borrow().host_payload_counts(), (1, 0));
+    }
+
     /// F4 over a payload whose frame holds rare tables (#987's acceptance):
     /// a dead capture's namespace, held by it alone, with its rare tables
     /// and a placeholder store holding a placeholder that code linked. The
@@ -789,25 +836,30 @@ mod tests {
     }
 
     /// The drain takes ports and payloads out together, in one drain: the
-    /// port's file is written out and the capture's namespace dropped.
-    /// (Their `(id, kind)` order is the `debug_assert` inside `finalize`'s.)
+    /// port's file is written out, and the capture's and the closure's
+    /// namespaces dropped. (Their `(id, kind)` order is the `debug_assert`
+    /// inside `finalize`'s.)
     #[test]
     fn the_drain_takes_ports_and_payloads_together() {
         let fs = crate::vfs::MemoryFs::new();
         let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
         let (k, env) = lone_capture(&shared);
+        let closure_env = Rc::new(Environment::with_heap(&shared));
+        let closure_weak = Rc::downgrade(&closure_env);
         {
             let mut heap = shared.borrow_mut();
+            heap.alloc_closure(empty_shape(), closure_env);
             let port = Port::open_output_file("/both", &fs).unwrap();
             port.write_string("both").unwrap();
             heap.alloc_port(port);
             heap.alloc_continuation(k);
         }
         collect(&mut shared.borrow_mut(), &[]);
-        assert_eq!(shared.borrow().handles.finals().counts(), (0, 2));
+        assert_eq!(shared.borrow().handles.finals().counts(), (0, 3));
         finalize_after_collection(&shared);
         assert_eq!(text(&fs, "/both").as_deref(), Some("both"));
         assert!(env.upgrade().is_none());
+        assert!(closure_weak.upgrade().is_none());
         assert_eq!(shared.borrow().handles.finals().counts(), (0, 0));
     }
 
@@ -818,16 +870,20 @@ mod tests {
         let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
         let (live, live_env) = lone_capture(&shared);
         let (dead, dead_env) = lone_capture(&shared);
+        let closure_env = Rc::new(Environment::with_heap(&shared));
+        let closure_weak = Rc::downgrade(&closure_env);
         let kept = {
             let mut heap = shared.borrow_mut();
             heap.alloc_continuation(dead);
-            heap.alloc_continuation(live)
+            let closure = heap.alloc_closure(empty_shape(), closure_env);
+            [heap.alloc_continuation(live), closure]
         };
-        collect(&mut shared.borrow_mut(), &[kept]);
-        assert_eq!(shared.borrow().host_payload_counts(), (2, 1));
+        collect(&mut shared.borrow_mut(), &kept);
+        assert_eq!(shared.borrow().host_payload_counts(), (3, 1));
         teardown(&shared);
         assert!(live_env.upgrade().is_none());
         assert!(dead_env.upgrade().is_none());
+        assert!(closure_weak.upgrade().is_none(), "a live closure's frame");
         let heap = shared.borrow();
         assert_eq!(heap.host_payload_counts(), (0, 0));
         assert_eq!(heap.host_payload_bytes(), 0);
