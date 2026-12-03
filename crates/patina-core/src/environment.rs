@@ -1001,12 +1001,27 @@ pub(crate) const STAMP_CHARGED: u32 = 1;
 
 /// The stamp's flag that says the account also holds
 /// [`LEVEL_LINK_BYTES`](crate::cont_value::LEVEL_LINK_BYTES) for the frame: a
-/// continuation level it heads (#991, ruling 6 (ii)). Set only beside
-/// [`STAMP_CHARGED`].
+/// continuation level it heads (#991, ruling 6 (ii)), taken by a capture this
+/// epoch, or reached at the last mark as the level of a continuation marking
+/// found live. Set only beside [`STAMP_CHARGED`].
 pub(crate) const STAMP_LEVEL: u32 = 2;
 
-/// The bits of a stamp's epoch: what is left of a `u32` beside the two flags.
-pub(crate) const EPOCH_BITS: u32 = 30;
+/// The stamp's flag that marking sets in place of [`STAMP_LEVEL`] when it
+/// re-stamps a level frame at its first visit ([`Environment::count_at_mark`]):
+/// the frame was a level in the epoch marking counts in, and its links are
+/// counted only if marking also reaches it as the level of a live
+/// continuation ([`Environment::count_level_at_mark`]), which turns this
+/// flag back into [`STAMP_LEVEL`]. One left when marking ends names links
+/// no live continuation holds, and means nothing: a capture's
+/// [`Environment::mark_level`] clears it, and the next count reads only
+/// [`STAMP_LEVEL`].
+pub(crate) const STAMP_WAS_LEVEL: u32 = 4;
+
+/// Where a stamp's epoch starts: above its three flags.
+pub(crate) const STAMP_SHIFT: u32 = 3;
+
+/// The bits of a stamp's epoch: what is left of a `u32` beside the flags.
+pub(crate) const EPOCH_BITS: u32 = 32 - STAMP_SHIFT;
 
 /// The largest frame epoch; the one after it is 1 (`next_epoch`). 0 is never
 /// an epoch, so a stamp of 0 is no capture.
@@ -1189,13 +1204,14 @@ pub struct Environment {
     /// tree-walker cycles against main on the aligned GBS (#835).
     #[trace(skip, reason = "a flag set from the kind at construction")]
     frame: u8,
-    /// The frame charging stamp (#991, ruling 6 on #782): `epoch << 2 |
-    /// flags`, 0 when no payload has captured the frame since the epoch it
+    /// The frame charging stamp (#991, ruling 6 on #782): `epoch <<
+    /// STAMP_SHIFT | flags`, 0 when no payload has captured the frame since the epoch it
     /// names. Always 0 in a namespace. Written at capture
     /// ([`Environment::charge_captured`], [`Environment::mark_level`]) and at
     /// the first visit of each collection's marking
     /// ([`Environment::count_at_mark`]). Every nonzero stamp has
-    /// [`STAMP_CHARGED`]; [`STAMP_LEVEL`] only beside it. It sits in the
+    /// [`STAMP_CHARGED`]; [`STAMP_LEVEL`] and [`STAMP_WAS_LEVEL`] only beside
+    /// it. It sits in the
     /// padding after the flags above, so the struct is no larger for it
     /// (`environment_size_is_watched`).
     #[trace(skip, reason = "a number")]
@@ -1427,7 +1443,7 @@ impl Environment {
         self.heap_id
     }
 
-    /// The frame charging stamp (#991): `epoch << 2 | flags`, or 0. For the
+    /// The frame charging stamp (#991): `epoch << STAMP_SHIFT | flags`, or 0. For the
     /// tests; the collector reads it through `count_at_mark`.
     #[cfg(test)]
     pub(crate) fn stamp(&self) -> u32 {
@@ -1438,30 +1454,45 @@ impl Environment {
     #[inline]
     pub(crate) fn charged_in(&self, epoch: u32) -> bool {
         let s = self.stamp.get();
-        s >> 2 == epoch && s & STAMP_CHARGED != 0
+        s >> STAMP_SHIFT == epoch && s & STAMP_CHARGED != 0
     }
 
     /// Charges this frame and every ancestor not yet charged in `epoch`, at
     /// [`Environment::frame_bytes`] each, and answers the bytes (#991,
     /// ruling 6). Nothing for a namespace, whose tables `NamespaceCharge`
-    /// charges, or for a frame charged already this epoch.
+    /// charges, or for a frame charged already this epoch. The caller books
+    /// what it answers into the frame account in the same epoch
+    /// (`Heap::note_frames`): `alloc_closure` and `alloc_continuation` do,
+    /// and a test that calls it bare reads stamps alone.
     ///
     /// Parent-first, so that *a frame stamped this epoch has every ancestor
     /// stamped this epoch, or is under a namespace*, which is why the walk
-    /// up may stop at the first ancestor stamped this epoch. At capture the
-    /// loop below stamps root first and nothing interrupts it: it allocates
-    /// nothing on the heap and reaches no safe point, under the `&mut Heap`
-    /// its callers (`alloc_closure`, `alloc_continuation`) hold. At mark a
-    /// first visit walks the chain to a namespace or to an environment
-    /// already seen ([`Environment::count_at_mark`]), and no capture runs
-    /// during marking. A chain is as deep as the code's lexical nesting, or
-    /// a host's frames: a loop (AGENTS.md, "A walk of code grows its
-    /// stack"). A stale stamp is overwritten, and with it a stale
-    /// [`STAMP_LEVEL`].
+    /// up may stop at the first ancestor stamped this epoch. At capture
+    /// [`Environment::charge_chain`] stamps root first, and nothing else
+    /// runs between its stamps: it reaches no heap, only the chain's stamps
+    /// and its tables' immutable borrows, so no collection can run inside
+    /// it, wherever it is called from. At mark a first visit walks the
+    /// chain to a namespace or to an environment already seen
+    /// ([`Environment::count_at_mark`]), and no capture runs during
+    /// marking. A stale stamp is overwritten, and with it a stale level
+    /// flag.
+    ///
+    /// The check is inline, and the walk out of line: a closure over a frame
+    /// charged already, a `let`'s second closure over its call's frame, say,
+    /// costs a load and a compare.
+    #[inline]
     pub(crate) fn charge_captured(&self, epoch: u32) -> usize {
         if self.is_namespace() || self.charged_in(epoch) {
             return 0;
         }
+        self.charge_chain(epoch)
+    }
+
+    /// [`Environment::charge_captured`]'s walk, for a frame not charged in
+    /// `epoch`. A chain is as deep as the code's lexical nesting, or a
+    /// host's frames: a loop (AGENTS.md, "A walk of code grows its stack").
+    #[inline(never)]
+    fn charge_chain(&self, epoch: u32) -> usize {
         // The unstamped chain, child first.
         let mut chain: SmallVec<[&Environment; 8]> = SmallVec::new();
         chain.push(self);
@@ -1476,7 +1507,7 @@ impl Environment {
         let mut bytes = 0;
         for env in chain.iter().rev() {
             bytes += env.frame_bytes();
-            env.stamp.set(epoch << 2 | STAMP_CHARGED);
+            env.stamp.set(epoch << STAMP_SHIFT | STAMP_CHARGED);
         }
         bytes
     }
@@ -1486,23 +1517,27 @@ impl Environment {
     /// charges [`LEVEL_LINK_BYTES`](crate::cont_value::LEVEL_LINK_BYTES) on
     /// `true`, and on `false` stops, since a walk this epoch took the level
     /// or marking found it one. The frame is charged this epoch already
-    /// ([`Environment::charge_captured`] first).
+    /// ([`Environment::charge_captured`] first). A [`STAMP_WAS_LEVEL`] left by
+    /// marking names links no live continuation held, and is cleared.
     #[inline]
     pub(crate) fn mark_level(&self, epoch: u32) -> bool {
         debug_assert!(self.charged_in(epoch));
         let s = self.stamp.get();
-        self.stamp.set(s | STAMP_LEVEL);
+        self.stamp.set((s | STAMP_LEVEL) & !STAMP_WAS_LEVEL);
         s & STAMP_LEVEL == 0
     }
 
     /// The count at the first visit of a collection's marking (#991, ruling
     /// 6 (iii)): a frame charged in `epoch`, the collection's, is re-stamped
-    /// for `next`, the epoch its sweep starts, keeping its flags, and
-    /// answers its [`Environment::frame_bytes`] and, for a level, its
-    /// [`LEVEL_LINK_BYTES`](crate::cont_value::LEVEL_LINK_BYTES), for L. A
-    /// stale stamp is cleared, so that the frame reads as out of the
-    /// account, and counts nothing; 0, every namespace's and every frame
-    /// no payload captured, counts nothing.
+    /// for `next`, the epoch its sweep starts, and answers its
+    /// [`Environment::frame_bytes`], for L. Its level flag becomes
+    /// [`STAMP_WAS_LEVEL`]: the links are counted, and the flag kept, only
+    /// if marking reaches the frame as the level of a continuation it found
+    /// live ([`Environment::count_level_at_mark`]), since a frame can outlive
+    /// the capture whose links it headed, through a closure. A stale stamp
+    /// is cleared, so that the frame reads as out of the account, and counts
+    /// nothing; 0, every namespace's and every frame no payload captured,
+    /// counts nothing.
     ///
     /// Every collection, not only the one that wraps: after each marking a
     /// reachable frame's stamp is 0 or names `next`, so at the wrap, where
@@ -1514,24 +1549,42 @@ impl Environment {
     ///
     /// Marking holds `&Heap`; the stamp is a `Cell` on an environment outside
     /// the arenas, and `frame_bytes` borrows the frame's tables immutably
-    /// once its trace has let them go.
+    /// once its trace has let them go. Only a frame with a stamp is sized.
     #[inline]
     pub(crate) fn count_at_mark(&self, epoch: u32, next: u32) -> usize {
         let s = self.stamp.get();
         if s == 0 {
             return 0;
         }
-        if s >> 2 == epoch && s & STAMP_CHARGED != 0 {
-            self.stamp
-                .set(next << 2 | (s & (STAMP_CHARGED | STAMP_LEVEL)));
+        if s >> STAMP_SHIFT == epoch && s & STAMP_CHARGED != 0 {
+            let level = if s & STAMP_LEVEL != 0 {
+                STAMP_WAS_LEVEL
+            } else {
+                0
+            };
+            self.stamp.set(next << STAMP_SHIFT | STAMP_CHARGED | level);
             self.frame_bytes()
-                + if s & STAMP_LEVEL != 0 {
-                    crate::cont_value::LEVEL_LINK_BYTES
-                } else {
-                    0
-                }
         } else {
             self.stamp.set(0);
+            0
+        }
+    }
+
+    /// The count of a level's links, where marking reaches this frame as the
+    /// level of a continuation it found live (#991): a capture's own frame,
+    /// or the frame a pending local continuation resumes in, after the frame's
+    /// first visit ([`Environment::count_at_mark`]) has re-stamped it for
+    /// `next`. A frame that was a level in the epoch marking counts in
+    /// ([`STAMP_WAS_LEVEL`]) gets its [`STAMP_LEVEL`] back and answers
+    /// [`LEVEL_LINK_BYTES`](crate::cont_value::LEVEL_LINK_BYTES), once; any
+    /// other answers 0, its links never charged.
+    #[inline]
+    pub(crate) fn count_level_at_mark(&self, next: u32) -> usize {
+        let s = self.stamp.get();
+        if s >> STAMP_SHIFT == next && s & STAMP_WAS_LEVEL != 0 {
+            self.stamp.set(s & !STAMP_WAS_LEVEL | STAMP_LEVEL);
+            crate::cont_value::LEVEL_LINK_BYTES
+        } else {
             0
         }
     }
@@ -7705,6 +7758,41 @@ mod namespace_charge_tests {
             importer.frame_bytes(),
             base + size_of::<RareTables>() + imports * size_of::<Option<BindingCell>>()
         );
+
+        // 8. One spelling bound under more than `FRAME_INDEX_ABOVE` scope
+        // sets, as a macro-heavy body binds: the rare tables and the
+        // spelling's scope index, its table and its buffers.
+        let indexed = Environment::child_frame(global.clone());
+        for k in 0..=FRAME_INDEX_ABOVE {
+            indexed.define_with_scopes(&heap, "x", scopes_of(&[1000 + k]), n(k as i64));
+        }
+        let (index_table, index_buffers) = {
+            let rare = indexed.rare.get().expect("an index makes the rare tables");
+            let scoped_index = rare.scoped_index.borrow();
+            assert_eq!(scoped_index.len(), 1, "the spelling is indexed");
+            (
+                hash_table_bytes::<Rc<str>, ScopeIndex>(scoped_index.capacity()),
+                scoped_index
+                    .values()
+                    .map(ScopeIndex::buffer_bytes)
+                    .sum::<usize>(),
+            )
+        };
+        assert!(index_table > 0 && index_buffers > 0);
+        let list = list_bytes(&indexed.scoped_bindings.borrow()["x"]);
+        let sets: usize = indexed.scoped_bindings.borrow()["x"]
+            .iter()
+            .map(|b| b.scopes.heap_bytes())
+            .sum();
+        assert_eq!(
+            indexed.frame_bytes(),
+            base + scoped_table(&indexed)
+                + list
+                + sets
+                + size_of::<RareTables>()
+                + index_table
+                + index_buffers
+        );
     }
 
     /// Charging a frame charges every ancestor not yet charged this epoch,
@@ -7724,7 +7812,7 @@ mod namespace_charge_tests {
         let leaf = chain.last().unwrap();
         assert_eq!(leaf.charge_captured(1), sum);
         for frame in &chain {
-            assert_eq!(frame.stamp(), 1 << 2 | STAMP_CHARGED);
+            assert_eq!(frame.stamp(), 1 << STAMP_SHIFT | STAMP_CHARGED);
         }
         assert_eq!(global.stamp(), 0);
         assert_eq!(leaf.charge_captured(1), 0);
@@ -7745,26 +7833,57 @@ mod namespace_charge_tests {
     }
 
     /// A stamp of an earlier epoch is out of the account: the frame is
-    /// charged afresh, and its level flag goes with the stale stamp.
+    /// charged afresh, and its level flag goes with the stale stamp. The
+    /// count at mark carries the level flag into the next epoch only where
+    /// marking reaches the frame as a live continuation's level.
     #[test]
     fn a_stale_stamp_is_charged_afresh_and_loses_its_level_flag() {
         let heap = new_shared_heap();
         let global = Rc::new(Environment::with_heap(&heap));
         let frame = Environment::child_frame(global);
-        frame.set_stamp_for_test(4 << 2 | STAMP_CHARGED | STAMP_LEVEL);
+        frame.set_stamp_for_test(4 << STAMP_SHIFT | STAMP_CHARGED | STAMP_LEVEL);
         assert!(!frame.charged_in(5));
         assert_eq!(frame.charge_captured(5), frame.frame_bytes());
-        assert_eq!(frame.stamp(), 5 << 2 | STAMP_CHARGED);
+        assert_eq!(frame.stamp(), 5 << STAMP_SHIFT | STAMP_CHARGED);
         assert!(frame.mark_level(5));
         assert!(!frame.mark_level(5));
-        // The count at mark keeps both flags into the next epoch.
+        // The count at mark counts the frame, and holds its level back.
+        assert_eq!(frame.count_at_mark(5, 6), frame.frame_bytes());
         assert_eq!(
-            frame.count_at_mark(5, 6),
-            frame.frame_bytes() + crate::cont_value::LEVEL_LINK_BYTES
+            frame.stamp(),
+            6 << STAMP_SHIFT | STAMP_CHARGED | STAMP_WAS_LEVEL
         );
-        assert_eq!(frame.stamp(), 6 << 2 | STAMP_CHARGED | STAMP_LEVEL);
+        // Reached as a live continuation's level, the links count, once.
+        assert_eq!(
+            frame.count_level_at_mark(6),
+            crate::cont_value::LEVEL_LINK_BYTES
+        );
+        assert_eq!(frame.count_level_at_mark(6), 0);
+        assert_eq!(
+            frame.stamp(),
+            6 << STAMP_SHIFT | STAMP_CHARGED | STAMP_LEVEL
+        );
+        // Not reached so at the next marking: the links are not counted,
+        // and a capture in the epoch after takes the level afresh.
+        assert_eq!(frame.count_at_mark(6, 7), frame.frame_bytes());
+        assert_eq!(
+            frame.stamp(),
+            7 << STAMP_SHIFT | STAMP_CHARGED | STAMP_WAS_LEVEL
+        );
+        assert_eq!(frame.charge_captured(7), 0);
+        assert!(frame.mark_level(7));
+        assert_eq!(
+            frame.stamp(),
+            7 << STAMP_SHIFT | STAMP_CHARGED | STAMP_LEVEL
+        );
+        // A frame that was no level counts no links, wherever it is reached.
+        let other = Environment::child_frame(Rc::new(Environment::with_heap(&heap)));
+        assert_eq!(other.charge_captured(7), other.frame_bytes());
+        assert_eq!(other.count_at_mark(7, 8), other.frame_bytes());
+        assert_eq!(other.count_level_at_mark(8), 0);
+        assert_eq!(other.stamp(), 8 << STAMP_SHIFT | STAMP_CHARGED);
         // And a stale stamp counts nothing at mark, and is cleared.
-        assert_eq!(frame.count_at_mark(8, 9), 0);
+        assert_eq!(frame.count_at_mark(9, 10), 0);
         assert_eq!(frame.stamp(), 0);
     }
 

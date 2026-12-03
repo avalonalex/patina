@@ -609,9 +609,12 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   owner keeps (a host's `Rc`, or a live object's entry for the same port)
   keeps its charge, and stays open, until its last `Rc` drops; the standard
   ports, which the `Instance` keeps, are never registered. Host payloads
-  take the same rule for a capture's own charge, and a closure's frame
-  estimate (#990): its object's payload bytes, which marking counts only while the object lives, so a dead one's
-  is out of L before the sweep settles it (ruling 6 (iv) on #782). What a
+  take the same rule for a capture's own charge (#990): its object's payload
+  bytes, which marking counts only while the object lives, so a dead one's
+  is out of L before the sweep settles it (ruling 6 (iv) on #782). The
+  frames a dead closure or capture held leave L by the frame account's
+  settlement at the sweep (#991, §6): marking never traced the payload, so
+  did not count them. What a
   payload holds transitively is not: a namespace whose last holder was a
   dead capture or closure gives its external charge back only when the drain drops
   the capture, after the sweep. It stays out of L because each collection
@@ -1517,13 +1520,23 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   loop over a stack of its own) that stops at the first level frame flagged
   a level in the epoch: a frame belongs to one call and a call returns into
   one continuation, so what lies below was charged with it. A frame's
-  **stamp** (`u32`: the epoch, a charged flag and a level flag) records
+  **stamp** (`u32`: the epoch, a charged flag, a level flag and the flag
+  marking holds a level's back under, below) records
   this. The epoch advances at every sweep; each collection's marking, at a
   frame's first visit (`visit_env_chain`'s `seen_envs`), counts a frame
-  charged in the collection's epoch into L — `frame_bytes`, and the links
-  if it is a level — and re-stamps it for the next epoch, so a capture after
-  the collection does not charge it again, and clears a stale stamp, so the
-  wrap after 2³⁰ − 1 epochs leaves no reachable stamp to alias. A frame only
+  charged in the collection's epoch into L at `frame_bytes`, and re-stamps
+  it for the next epoch, so a capture after the collection does not charge
+  it again, and clears a stale stamp, so the wrap after 2²⁹ − 1 epochs
+  leaves no reachable stamp to alias. A level's links are counted, and its
+  level flag kept, only where marking reaches the frame as the level of a
+  continuation it found live — a capture's own frame and its resume's and
+  prompts' levels (`CpsContinuation::for_each_level`), or a pending local
+  continuation's in a continuation environment it walks
+  (`Environment::count_level_at_mark`): a frame can outlive the capture
+  whose links it headed, through a closure, and those links are dead. A
+  marking and its sweep are a pair: `GcVisitor::new` and `finish` are
+  crate-private, and a check build refuses a sweep of mark bits another
+  marking began after. A frame only
   dead payloads reached is not traced, so not counted (ruling 6 (iv)). The
   sweep settles the account: what it held at the last collection and has
   charged since, against what this marking counted; the excess is
@@ -1780,8 +1793,9 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   slot counts and five byte keys: `live-bytes` (L, 0 before the first
   collection, and settled when the collection is finished, §6.2),
   `bytes-allocated` (every byte charged, external bytes
-  included), `bytes-reclaimed` (every byte a collection freed, so it grows
-  only when one frees something; external bytes given back when their
+  included), `bytes-reclaimed` (every byte a collection freed, and on the
+  tree-walker the captured frames that left the frame account at a sweep,
+  #991, so it grows only at a collection; external bytes given back when their
   holder drops are not in it, so `bytes-allocated` less `bytes-reclaimed`
   also counts every namespace that has died), `committed-bytes` (every
   arena's capacity in slots and the payloads of the occupied slots: what
@@ -1854,12 +1868,15 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   mode does not use reads `#f`.
   `minors` and `majors` count collections by kind: every one is a major
   until a nursery.
-  For a tree-walker closure, the first four count the estimate of the frame
-  it captures (#637, above) as part of its payload: an estimate, not a
-  measurement, counted once per closure, so a frame several closures share
-  is counted for each, and a closure that captures a namespace adds a frame
-  the footprint does not hold. A tree-walker capture's estimate of the
-  levels it was the first to capture (#656, above) is in them the same way.
+  On the tree-walker the first four count the frame account (#991, above):
+  each frame a closure or capture captured, once an epoch at what it holds,
+  and the links of each continuation level a capture took, rather than as
+  part of a payload. A frame several closures share is counted once, and a
+  closure over a namespace adds none. `bytes-reclaimed` takes the frames
+  that leave the account at a sweep, and `committed-bytes` holds the
+  frames counted at the last marking and those charged since, an upper
+  figure between collections. Until #991 they counted #637's estimate of
+  one frame per closure and #656's estimate per level.
 
 ### 6.1 Trigger cost — measured, redesigned (2026-08-03, #8), re-measured
 
@@ -3828,8 +3845,9 @@ visitor exists, and the stress lane is the real safety net.
    capturing its own env, `call/cc` captured and dropped); arena-length
    plateau test (allocate-and-drop in a loop; assert arena `len()` stabilizes).
    Each proof requires `bytes-reclaimed` to have grown across its workload
-   (#606), which only a collection that freed something does, so none can
-   pass without collecting; `scripts/run_gc_differential.sh`'s default-mode
+   (#606), which only a collection does — one that freed something, or on
+   the tree-walker one that took captured frames out of the frame account
+   (#991) — so none can pass without collecting; `scripts/run_gc_differential.sh`'s default-mode
    proof churns 160 MB of vectors in 20,000 allocations, which a count
    trigger would not have collected on at all.
 4. **Pause/overhead:** interleaved A/B benchmark runs (main / branch / main)

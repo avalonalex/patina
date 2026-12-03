@@ -24,9 +24,10 @@
 //!   given back when their holder drops, outside `bytes-reclaimed`, so
 //!   `bytes-allocated` less `bytes-reclaimed` is not what is held now: it
 //!   also counts every namespace that has died.
-//! - `bytes-reclaimed`: every byte the collections have freed. It grows only
-//!   when a collection frees something, so a reclamation proof that sees it
-//!   above 0 cannot have passed without collecting.
+//! - `bytes-reclaimed`: every byte the collections have freed, and on the
+//!   tree-walker the captured frames that left the frame account at a
+//!   sweep (#991). It grows only at a collection, so a reclamation proof
+//!   that sees it above 0 cannot have passed without collecting.
 //! - `committed-bytes`: what the arenas hold now, live or not: every arena's
 //!   capacity in slots and the payloads of the occupied slots, and the
 //!   frames the tree-walker's payloads captured (below).

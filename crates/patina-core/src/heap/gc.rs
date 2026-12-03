@@ -159,6 +159,15 @@ pub struct MarkBits {
     /// reading can tell it apart; the sweep settles the frame account
     /// against it.
     pub(crate) frame_bytes: usize,
+    /// The frame epoch these bits were marked in, which the sweep checks is
+    /// its own (#991), in a check build.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(crate) frame_epoch: u32,
+    /// Which marking of the heap made these bits (`ByteAccount`'s
+    /// `markings`), in a check build: the sweep checks that no marking began
+    /// since, since each re-stamps frames for the epoch its own sweep starts.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(crate) marking: u64,
 }
 
 impl MarkBits {
@@ -196,6 +205,10 @@ impl MarkBits {
             sources: BitSet::new(heap.documents.entries()),
             live_payload: 0,
             frame_bytes: 0,
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            frame_epoch: heap.account.frame_epoch,
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            marking: heap.account.markings.get(),
         }
     }
 
@@ -1401,7 +1414,13 @@ pub struct GcVisitor<'h> {
 }
 
 impl<'h> GcVisitor<'h> {
-    pub fn new(heap: &'h Heap) -> Self {
+    /// A marking of `heap`. Crate-private, as [`GcVisitor::finish`] is:
+    /// marking re-stamps the frames it counts for the epoch its sweep starts
+    /// (#991), so it is run only by [`run_mark_phase`], which a sweep
+    /// follows, and a check build counts it (`ByteAccount`'s `markings`).
+    pub(crate) fn new(heap: &'h Heap) -> Self {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        heap.account.markings.set(heap.account.markings.get() + 1);
         let mut marks = MarkBits::for_heap(heap);
         // Interned symbols are roots in v1 (design §9.2). Rooted here rather
         // than by the collector because a dangling intern-table index would
@@ -1624,7 +1643,7 @@ impl<'h> GcVisitor<'h> {
 
     /// Finish marking: drain the worklists to a fixed point and return the
     /// mark bits, ready for `Heap::sweep`.
-    pub fn finish(mut self) -> MarkBits {
+    pub(crate) fn finish(mut self) -> MarkBits {
         self.drain();
         self.marks
     }
@@ -1638,10 +1657,23 @@ impl<'h> GcVisitor<'h> {
                 // The continuation itself: an `Rc<CpsContinuation>`'s own
                 // trace would hand it back to this visitor, which has seen it.
                 k.as_ref().trace(self);
+                // Its levels' links (#991), once the trace has visited their
+                // frames.
+                let next = self.next_epoch;
+                let mut links = 0;
+                k.for_each_level(|env| links += env.count_level_at_mark(next));
+                self.marks.frame_bytes += links;
             } else if let Some(env) = self.cont_env_worklist.pop() {
-                // Each entry is a continuation variable's name and its value.
+                // Each entry is a continuation variable's name and its value,
+                // whose level's links count (#991) once its trace has visited
+                // the level's frame.
                 for (_, value) in env.iter() {
                     value.trace(self);
+                    // The level's frame; the continuation environment it
+                    // resumes under is walked by the trace above, queued.
+                    if let Some((frame, _)) = value.level() {
+                        self.marks.frame_bytes += frame.count_level_at_mark(self.next_epoch);
+                    }
                 }
             } else {
                 break;
@@ -2034,6 +2066,17 @@ impl Heap {
     ///
     /// Crate-private with the rest of the collector (#624).
     pub(crate) fn sweep(&mut self, marks: &mut MarkBits) -> (ArenaCounts, usize) {
+        // A marking and its sweep are a pair (#991): the bits are of this
+        // epoch, and no marking began after the one that made them.
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            assert_eq!(marks.frame_epoch, self.account.frame_epoch);
+            assert_eq!(
+                marks.marking,
+                self.account.markings.get(),
+                "a marking began between these mark bits and their sweep"
+            );
+        }
         // Before the arenas are swept: `sweep_arena` sets the free slots'
         // bits, which are not live.
         let live = marks.live_bytes();
@@ -2393,6 +2436,10 @@ impl Default for MarkSweepCollector {
 /// starts (#991, `Environment::count_at_mark`), so the two are a pair. A
 /// mark with no sweep after it would leave those frames stamped for an
 /// epoch that has not begun, to read as uncharged and be charged twice.
+/// So `GcVisitor::new` and `finish` are crate-private, and a check build
+/// numbers each marking and refuses a sweep of bits another marking began
+/// after (`a_check_build_refuses_a_sweep_after_another_marking`). A check
+/// that recounts the frame account (4f.6b) recounts without marking again.
 ///
 /// Until 4e.5 the fixpoint had a second kind, the VM's continuation ids,
 /// whose payloads lived in weak side tables on `VmState`: a round
@@ -3264,6 +3311,59 @@ mod tests {
         assert_balances(heap);
     }
 
+    /// A level frame that outlives its capture through a closure (#991):
+    /// the capture's links are dead with it, so marking, which reaches the
+    /// frame through the closure and not as a live continuation's level,
+    /// counts the frame alone, and the links leave L at the settlement, at
+    /// this collection and every one after. The frame keeps no level flag,
+    /// so a later capture in it takes the level afresh; and while that
+    /// capture lives, its links are counted.
+    #[test]
+    fn a_level_outlived_by_a_closure_leaves_its_links_out_of_l() {
+        use crate::cont_value::LEVEL_LINK_BYTES;
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        let fb = frame.frame_bytes();
+        let heap = &mut *shared.borrow_mut();
+        let shape = lambda_shape(&["a"], None);
+        let mut roots = TestRoots {
+            values: vec![closure_over(heap, &shape, Rc::clone(&frame))],
+            ..Default::default()
+        };
+        heap.alloc_continuation(capture_in(&frame));
+        assert_eq!(heap.frame_account(), (0, fb + LEVEL_LINK_BYTES));
+
+        for _ in 0..2 {
+            MarkSweepCollector::new().collect(heap, &[&roots]);
+            assert_eq!(heap.frame_account(), (fb, 0), "the links are dead");
+            assert_balances(heap);
+        }
+
+        // A capture in it now takes the level, and holds its links.
+        let k = heap.alloc_continuation(capture_in(&frame));
+        assert_eq!(heap.frame_account(), (fb, LEVEL_LINK_BYTES));
+        roots.values.push(k);
+        for _ in 0..2 {
+            MarkSweepCollector::new().collect(heap, &[&roots]);
+            assert_eq!(heap.frame_account(), (fb + LEVEL_LINK_BYTES, 0));
+            assert_balances(heap);
+        }
+    }
+
+    /// A marking and its sweep are a pair (#991): a marking re-stamps the
+    /// frames it counts for the epoch its sweep starts, so a check build
+    /// refuses to sweep bits that another marking has begun after.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    #[test]
+    #[should_panic(expected = "a marking began between these mark bits and their sweep")]
+    fn a_check_build_refuses_a_sweep_after_another_marking() {
+        let mut heap = Heap::new();
+        let mut marks = GcVisitor::new(&heap).finish();
+        drop(GcVisitor::new(&heap).finish());
+        heap.sweep(&mut marks);
+    }
+
     /// The forced wrap (#991, D9): at `EPOCH_MAX` a collection's marking
     /// re-stamps every frame it counts for epoch 1, and clears a stale
     /// stamp, so no reachable stamp is left to alias a later epoch; and the
@@ -3272,7 +3372,7 @@ mod tests {
     /// stale by hand.
     #[test]
     fn the_frame_epoch_wraps_and_marking_clears_every_stamp() {
-        use crate::environment::{EPOCH_MAX, STAMP_CHARGED, STAMP_LEVEL};
+        use crate::environment::{EPOCH_MAX, STAMP_CHARGED, STAMP_LEVEL, STAMP_SHIFT};
         let shared = crate::heap::new_shared_heap();
         let global = Rc::new(Environment::with_heap(&shared));
         let a = Rc::new(one_parameter_frame(&global));
@@ -3288,12 +3388,15 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert_eq!(a.stamp(), EPOCH_MAX << 2 | STAMP_CHARGED | STAMP_LEVEL);
-        b.set_stamp_for_test((EPOCH_MAX - 1) << 2 | STAMP_CHARGED);
+        assert_eq!(
+            a.stamp(),
+            EPOCH_MAX << STAMP_SHIFT | STAMP_CHARGED | STAMP_LEVEL
+        );
+        b.set_stamp_for_test((EPOCH_MAX - 1) << STAMP_SHIFT | STAMP_CHARGED);
 
         MarkSweepCollector::new().collect(heap, &[&roots]);
         assert_eq!(heap.frame_epoch(), 1);
-        assert_eq!(a.stamp(), 1 << 2 | STAMP_CHARGED | STAMP_LEVEL);
+        assert_eq!(a.stamp(), 1 << STAMP_SHIFT | STAMP_CHARGED | STAMP_LEVEL);
         assert_eq!(b.stamp(), 0);
         assert_balances(heap);
         assert_eq!(a.charge_captured(heap.frame_epoch()), 0);
@@ -3426,6 +3529,7 @@ mod tests {
         let mut heap = shared.borrow_mut();
         let mut roots = TestRoots::default();
         let mut kept_frame = None;
+        let mut kept_captured_in = None;
         // Each kind twice: one kept, one garbage.
         for keep in [true, false] {
             let frame = Rc::new(one_parameter_frame(&env));
@@ -3473,6 +3577,7 @@ mod tests {
             if keep {
                 roots.values.extend(made);
                 kept_frame = Some(frame);
+                kept_captured_in = Some(captured_in);
             }
         }
         assert!(frames(&heap) > 0);
@@ -3501,12 +3606,24 @@ mod tests {
         );
         assert_eq!(heap.live_bytes() as u64, occupied(&heap) + external);
         assert_eq!(heap.committed_bytes(), committed(&heap));
+        // The frame account, against the frames built rather than read back
+        // from it (the balance above holds whatever marking counts, since
+        // the settlement books an over-count as growth): the kept closure's
+        // frame, and the kept capture's own frame under it with its level's
+        // links.
+        let (kept_frame, kept_captured_in) = (kept_frame.unwrap(), kept_captured_in.unwrap());
+        let held = |frame: &Environment, captured_in: &Environment| {
+            frame.frame_bytes() + captured_in.frame_bytes() + crate::cont_value::LEVEL_LINK_BYTES
+        };
+        assert_eq!(
+            heap.frame_account(),
+            (held(&kept_frame, &kept_captured_in), 0)
+        );
 
         // A kept frame grows after its capture: four slots spill. The next
         // marking counts it at its size, more than the account held, and the
         // settlement books the growth as allocated (4f.6b charges it at the
         // define).
-        let kept_frame = kept_frame.unwrap();
         let before = kept_frame.frame_bytes();
         for name in ["g0", "g1", "g2", "g3"] {
             kept_frame.bind(name, TaggedValue::NULL);
@@ -3517,6 +3634,13 @@ mod tests {
         MarkSweepCollector::new().collect(&mut heap, &[&roots]);
         assert_eq!(heap.bytes_allocated(), allocated + growth);
         assert_eq!(heap.bytes_reclaimed(), reclaimed);
+        // Booked before this collection, in L: none of it in the interval
+        // after, which the trigger paces from L.
+        assert_eq!(heap.bytes_since_gc(), 0);
+        assert_eq!(
+            heap.frame_account(),
+            (held(&kept_frame, &kept_captured_in), 0)
+        );
         assert_eq!(
             heap.bytes_allocated() - heap.bytes_reclaimed(),
             occupied(&heap) + external

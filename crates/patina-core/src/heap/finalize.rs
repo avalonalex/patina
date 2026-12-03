@@ -28,8 +28,10 @@
 //!   table and here. A queued port whose every `Rc` the queued entries hold,
 //!   counted per port, gives up its charge there, so the L the sweep settles
 //!   counts no dead file port, as when the sweep dropped it; a capture's own
-//!   bytes, and a closure's frame estimate, are its object's payload bytes,
-//!   which marking left out of L.
+//!   bytes are its object's payload bytes, which marking left out of L. The
+//!   frames a dead closure or capture held are not its payload: marking,
+//!   which never traced the payload, did not count them, and the sweep's
+//!   settlement of the frame account (`ByteAccount`) reclaims them.
 //! - **The drain** ([`finalize_after_collection`]) runs in both collection
 //!   entries, `GcController::safe_point` and `collect_at_call`, once the
 //!   collection has returned and the heap's borrow with it: before Scheme

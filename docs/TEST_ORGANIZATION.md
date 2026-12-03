@@ -1640,8 +1640,9 @@ hard limit keeps under 1024 fails the lane.
 
 **The reclamation proofs are in bytes, and none can pass without collecting
 (#606).** `(gc-stats)` reports `bytes-reclaimed`, every byte a collection has
-freed, which grows only when a collection frees something; each proof
-requires it to grow across its workload. In `run_gc_differential.sh`, the
+freed, and on the tree-walker the captured frames that left the frame account
+at a sweep (#991), which grows only at a collection; each proof requires it
+to grow across its workload. In `run_gc_differential.sh`, the
 stress proof churns 20,000 conses at the lane's interval and requires more
 than 1000 collections and at least 90% of the bytes the churn allocated
 (`bytes-allocated`) reclaimed; the default-mode proof churns 20,000 vectors of
@@ -1673,7 +1674,8 @@ eleven times, and the test fails). On the tree-walker, 200,000 garbage
 closures, each made in a call's frame, must allocate more than 500 bytes a
 closure, collect at least once per 8 MiB of that (eleven times), reclaim nine
 tenths of what they allocated and grow the heap by under 32 MiB, because
-each is charged an estimate of the frame it captures (#637); charged their
+each is charged the frame it captures, once an epoch at what the frame holds
+(#991; #637's estimate of one frame until then); charged their
 72-byte slots alone, as before #637, they allocated about 7 MB and did not
 collect. 100,000 until #990, whose closures, 88 bytes lighter, left 6.8 MB
 after their seventh collection, 89.6% reclaimed: what the last interval
@@ -1681,16 +1683,20 @@ makes is never reclaimed in the reading, so the loop runs over ten
 intervals, and the share holds wherever the last collection falls; and
 since the host payload table's slab keeps the room the last interval
 spanned, its growth is charged once, not again after every drain.
-Tree-walker captures are charged an estimate of the continuation
-levels each is the first to hold (#656): 200 made and dropped at the bottom
+Tree-walker captures are charged the continuation levels each is the first
+to hold in an epoch, each level's frames at what they hold and its two
+continuation entries (#991; #656's estimate of a level until then): 200 made
+and dropped at the bottom
 of a 1,000-deep recursion must allocate more than 900 bytes a level, collect
 at least once per 16 MiB of that, reclaim nine tenths and grow the heap by
 under 32 MiB, where charged their slots alone they allocated about 200 KB
 and did not collect; 100 kept ones, about 98 MB, collect three times,
 because L counts them; and 20,000 made over one 1,000-deep tail,
-`samedepth1000`'s shape, allocate between 1,500 and 8,000 bytes a capture and
+`samedepth1000`'s shape, allocate between 1,130 and 8,000 bytes a capture and
 collect fewer than ten times, because each is charged its own level and the
-tail is charged to the first of them.
+tail is charged to the first of them: about 1,225 bytes a capture measured,
+where with the level's links left out the loop allocates about 1,033, and
+with no level charged 994.
 `crates/patina-repl/tests/gc_namespace_bytes.rs` does the same
 for #615's namespaces on both backends: loops of `environment`, of it with
 an `eval`, of `scheme-report-environment` and of `null-environment`, at a

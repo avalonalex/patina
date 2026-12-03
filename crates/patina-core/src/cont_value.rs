@@ -178,8 +178,10 @@ impl<'a> Iterator for ContEnvIter<'a> {
 /// and the entry binding it as the callee's return — each in its `Rc`'s
 /// allocation. 208 B on a 64-bit target, pinned by
 /// `level_link_bytes_is_two_continuation_entries`. Charged at capture and
-/// counted at mark through the frame's
-/// [`STAMP_LEVEL`](crate::environment::STAMP_LEVEL). A wrapper-only chain
+/// counted at mark where marking reaches the frame as a live continuation's
+/// level, through the frame's
+/// [`STAMP_LEVEL`](crate::environment::STAMP_LEVEL)
+/// (`Environment::count_level_at_mark`). A wrapper-only chain
 /// and the code are not charged. It replaces #656's estimate of a whole
 /// level, 980 B, whose frames the frame account now charges at what they
 /// hold.
@@ -203,8 +205,9 @@ impl ContValue {
     /// captured continuation, which was charged when it was made.
     ///
     /// Every variant is named, so a new one does not compile here until it
-    /// says where its chain goes on.
-    fn level(&self) -> Option<(&Rc<Environment>, &ContEnv)> {
+    /// says where its chain goes on. Marking asks it too, to count the links
+    /// of the levels a live continuation holds (`GcVisitor`'s `drain`).
+    pub(crate) fn level(&self) -> Option<(&Rc<Environment>, &ContEnv)> {
         let mut value = self;
         loop {
             value = match value {
@@ -342,6 +345,26 @@ impl<'a> LevelWalk<'a> {
 }
 
 impl CpsContinuation {
+    /// The level frames marking counts this capture's links at (#991): its
+    /// own frame, unless a namespace, and the level each of its resume and
+    /// prompts delivers to — where [`CpsContinuation::charge_levels`]
+    /// starts. The levels below them are in continuation environments, which
+    /// marking walks entry by entry.
+    pub(crate) fn for_each_level(&self, mut f: impl FnMut(&Environment)) {
+        if !self.env.is_namespace() {
+            f(&self.env);
+        }
+        let below = self
+            .resume
+            .iter()
+            .chain(self.prompt_stack.iter().map(|prompt| &prompt.cont));
+        for value in below {
+            if let Some((env, _)) = value.level() {
+                f(env);
+            }
+        }
+    }
+
     /// Charges this capture, in `epoch`, for the continuation levels it holds
     /// that no walk in that epoch took, and for their frames (#991, ruling
     /// 6): each level frame's chain at [`Environment::frame_bytes`], charged
@@ -360,12 +383,13 @@ impl CpsContinuation {
     /// holds. A frame charged this epoch only by a closure has no level
     /// flag: the walk adds its links and goes on. So a tail that many
     /// captures share is charged once in an epoch, and once more only for
-    /// what marking did not reach. After a collection a frame marking
-    /// re-stamped as a level through a closure may head a dead chain; a
-    /// capture that meets it stops there and leaves what lies below
-    /// uncharged — an undercharge, never a double count, since a pending
-    /// continuation resuming in it would have been reachable at that
-    /// collection (R6 of 4f.6a's spec). (The one frame that is not a call's
+    /// what marking did not reach. Marking keeps a level flag only on a frame
+    /// it reaches as the level of a continuation it found live
+    /// ([`CpsContinuation::for_each_level`], a pending local continuation in
+    /// a continuation environment), and counts its links there; a frame that
+    /// outlived its capture through a closure loses the flag, so its dead
+    /// links leave L, and a later capture through it takes the level afresh.
+    /// (The one frame that is not a call's
     /// is a raw frame a host has `eval` run in, #831: the walk ends there
     /// too, and misses what a later evaluation in it returns into.)
     ///
@@ -1056,7 +1080,7 @@ mod level_tests {
 
     /// A later epoch charges again only what marking did not reach (#991,
     /// D9): two captures at epoch 1; a marking that reached the first's
-    /// frames alone, re-stamping them for epoch 2; then at epoch 2 the first
+    /// frames alone, as the first's levels, re-stamping them for epoch 2; then at epoch 2 the first
     /// capture again charges nothing, and the second is charged afresh, its
     /// stale levels and all.
     #[test]
@@ -1071,10 +1095,14 @@ mod level_tests {
         assert_eq!(first.levels, 4);
         assert_eq!(second.levels, 3);
 
-        // The marking: the first capture's frames alone.
+        // The marking: the first capture's frames alone, each at its first
+        // visit and then as the level of the live capture it reached.
         let mut counted = 0;
         for env in first_frames.iter().chain([&first_own]) {
             counted += env.count_at_mark(1, 2);
+        }
+        for env in first_frames.iter().chain([&first_own]) {
+            counted += env.count_level_at_mark(2);
         }
         assert_eq!(
             counted,

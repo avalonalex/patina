@@ -7,14 +7,17 @@
 //! in its arena plus its *payload*, the memory it owns outright outside the
 //! slot — a vector's elements, a string's characters, a bytevector's bytes, a
 //! bignum's limbs, a record's fields, a closure's free variables, a VM
-//! continuation's words (#945), a tree-walker closure's own
-//! allocation and an estimate of the frame it captures. One function per
-//! arena measures a payload, and allocation, marking and sweep all call it,
-//! so what an object was charged at birth is what marking counts while it
-//! lives and what sweep credits when it dies. A tree-walker closure's payload
-//! is measured by a function of its own, on a path of its own (below).
+//! continuation's words (#945), a tree-walker capture's own allocation and
+//! stacks. One function per arena measures a payload, and allocation,
+//! marking and sweep all call it, so what an object was charged at birth is
+//! what marking counts while it lives and what sweep credits when it dies.
+//! The frames a tree-walker closure or capture holds are not its payload:
+//! the frame account charges them at capture, counts them at mark and
+//! settles them at the sweep, on terms of its own (**Frames**, below), and
+//! there what marking counts can differ from what capture charged.
 //!
-//! **Payloads do not grow after allocation**, so no growth is charged.
+//! **Payloads do not grow after allocation**, so no growth is charged for
+//! them (a frame can, and the frame account books it, below).
 //! Vectors, strings and bytevectors hand out no `&mut` into their payload,
 //! and so never their `Vec`: each is written in place (`vector_set`,
 //! `string_set_char`, `bytevector_u8_set`, and their range forms), so their
@@ -26,15 +29,15 @@
 //! parameter's value is a field of its slot (#930): a `parameterize`
 //! saves and restores it through `%parameterize-swap!`, in its own frames.
 //!
-//! **Shared `Rc` payloads are not charged** — a procedure's body and
-//! environment (a tree-walker closure is charged an estimate of its frame
-//! instead, below), a macro, a library, an environment specifier, a
+//! **Shared `Rc` payloads are not charged to their slot** — a procedure's
+//! body and environment, a macro, a library, an environment specifier, a
 //! prompt tag, a promise's state (which `promise_update` shares between two
-//! promises), a tree-walker continuation (whose frames are `Rc` links shared
-//! with every other capture). Attributing them to one slot would charge the
-//! same memory once per object that names it, and what they hold belongs to
-//! code and environments, which GC_PRD §15 charges as **external bytes**,
-//! once per holder rather than once per object that names it. A namespace —
+//! promises), a tree-walker closure's frame and a tree-walker capture's
+//! frames and levels, which are `Rc` links shared with every other capture.
+//! Attributing them to one slot would charge the same memory once per
+//! object that names it. What a namespace holds GC_PRD §15 charges as
+//! **external bytes**, once per holder; a frame a tree-walker payload
+//! captured, the frame account charges once an epoch (below). A namespace —
 //! an environment made without a parent (the global environment, a
 //! library's, and those `environment` and the R5RS constructors build) or a
 //! host namespace, whose parent is the global one (#835) — charges its own
@@ -98,7 +101,10 @@
 //! collection's marking counts every captured frame it reaches into L,
 //! once (`Environment::count_at_mark`), and re-stamps it for the epoch the
 //! sweep starts, so a later capture does not charge it again; a frame only
-//! dead payloads reached is not counted. The sweep settles the account
+//! dead payloads reached is not counted. A level's links are counted only
+//! where marking reaches the frame as the level of a continuation it found
+//! live (`Environment::count_level_at_mark`), so the links of a capture that
+//! died leave L though a closure keeps its frame. The sweep settles the account
 //! ([`ByteAccount`]'s doc): what it held and charged against what marking
 //! counted, the excess reclaimed, a shortfall — the growth of a live frame
 //! after its capture, which 4f.6b charges at the define — booked as
@@ -402,8 +408,10 @@ impl GcThreshold {
 /// 2. at each sweep `frames_held + frames_charged` is redistributed in full:
 ///    what was counted stays in L as the new `frames_held`, the rest goes to
 ///    `reclaimed`;
-/// 3. L counts each frame at most once (marking's `seen_envs`) and replaces
-///    `frames_held` rather than adding to it.
+/// 3. L counts each frame at most once (marking's `seen_envs`), and each
+///    level's links at most once, where marking reaches the frame as a live
+///    continuation's level (`Environment::count_level_at_mark`), and
+///    replaces `frames_held` rather than adding to it.
 ///
 /// After every collection allocated = reclaimed + L. A frame is never
 /// charged twice in one epoch (its stamp), and one carried from an earlier
@@ -428,8 +436,14 @@ pub(super) struct ByteAccount {
     /// frame account. Starts at 1 — 0 is never an epoch — and advances at
     /// every sweep, teardown's included, wrapping after `EPOCH_MAX` to 1
     /// (`environment::next_epoch`). Not `gc_collections`, which teardown
-    /// restores, and which a stamp's 30 bits could not hold.
+    /// restores, and which a stamp's 29 bits could not hold.
     pub(super) frame_epoch: u32,
+    /// The markings begun on this heap, in a check build: a marking
+    /// re-stamps the frames it counts for the epoch its sweep starts, so it
+    /// is a pair with that sweep, and `Heap::sweep` checks that its mark
+    /// bits are the last marking's (`MarkBits`' `marking`), of this epoch.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(super) markings: Cell<u64>,
     /// Frame bytes charged at capture since the last sweep
     /// (`Heap::note_frames`).
     pub(super) frames_charged: usize,
@@ -462,6 +476,8 @@ impl ByteAccount {
             reclaimed: 0,
             live: 0,
             frame_epoch: 1,
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            markings: Cell::new(0),
             frames_charged: 0,
             frames_held: 0,
         }
@@ -874,8 +890,11 @@ impl Heap {
     }
 
     /// Every byte the collections have freed since the heap was made: each
-    /// dead object's slot and payload. Grows only when a collection frees
-    /// something, which is what makes it a reclamation proof's guard.
+    /// dead object's slot and payload, and the captured frames that left the
+    /// frame account at a sweep (#991) — a frame only dead payloads reached,
+    /// which Rust may have dropped already, at a collection that freed no
+    /// slot. Grows only at a collection, which is what makes it a
+    /// reclamation proof's guard.
     pub fn bytes_reclaimed(&self) -> u64 {
         self.account.reclaimed
     }
