@@ -9,11 +9,23 @@
 //! kept. A tree-walker closure and capture are charged the frames they
 //! capture, each frame once an epoch at what it holds, and a capture the
 //! continuation levels it is the first to hold (#991, after the estimates of
-//! #637 and #656), so that a loop of closures or captures collects as often
-//! as the memory they keep alive calls for.
-//! These run the shapes of #606, #637 and #656 through the CLI with no GC
-//! variable set, on the backends they concern, and read what the heap
-//! reports in `gc-stats`.
+//! #637 and #656), and a frame that grows after its charge is charged the
+//! growth at the define (4f.6b), so that a loop of closures or captures
+//! collects as often as the memory they keep alive calls for.
+//! These run the shapes of #606, #637 and #656, and ruling 6's acceptance
+//! tests on #782, through the CLI with no GC variable set, on the backends
+//! they concern, and read what the heap reports in `gc-stats`, the frame
+//! account's own figure, `host-frame-bytes`, among it.
+//!
+//! The frame figures the docs below derive from, 64-bit, `patina-core`'s
+//! pins: a frame with inline slots, 200 B (`RC_COUNTS + size_of::<Environment>()`);
+//! a call's frame binding one to three parameters under their scopes, 572 B,
+//! its scoped table at capacity 3; a level's two continuation entries,
+//! `LEVEL_LINK_BYTES`, 208 B; a closure's slot, 72 B; so a non-tail level
+//! with a `let`'s frame of temporaries, 572 + 200 + 208 = 980 B
+//! (`a_non_tail_level_is_980_bytes`). A `let` is an immediately applied
+//! lambda: a closure over the current frame, which charges that frame, at
+//! 572 B, the first time in an epoch.
 
 mod common;
 
@@ -30,7 +42,8 @@ const PRELUDE: &str = "(gc)
 /// The byte keys a program writes before and after its workload, in this
 /// order.
 const REPORT: &str = "(define after (gc-stats))
-(define keys '(collections bytes-allocated bytes-reclaimed live-bytes committed-bytes))
+(define keys '(collections bytes-allocated bytes-reclaimed live-bytes committed-bytes
+               host-frame-bytes))
 (write (map (lambda (key) (cdr (assq key before))) keys))
 (write (map (lambda (key) (cdr (assq key after))) keys))
 (newline)
@@ -49,6 +62,10 @@ struct Report {
     reclaimed: u64,
     live: u64,
     committed: u64,
+    /// `host-frame-bytes`' growth across the workload (#991).
+    frames: u64,
+    /// `host-frame-bytes` after it.
+    frames_after: u64,
 }
 
 /// Run [`PRELUDE`], `workload` and [`REPORT`] on `backend`, in the default
@@ -81,8 +98,8 @@ fn run(backend: &[&str], workload: &str) -> Report {
                 .unwrap_or_else(|_| panic!("not a count in {stdout:?}"))
         })
         .collect();
-    let [c0, a0, r0, l0, m0, c1, a1, r1, l1, m1] = counts[..] else {
-        panic!("{backend:?}: want ten counts, got {stdout:?}")
+    let [c0, a0, r0, l0, m0, f0, c1, a1, r1, l1, m1, f1] = counts[..] else {
+        panic!("{backend:?}: want twelve counts, got {stdout:?}")
     };
     Report {
         collections: c1 - c0,
@@ -90,7 +107,45 @@ fn run(backend: &[&str], workload: &str) -> Report {
         reclaimed: r1 - r0,
         live: l1.saturating_sub(l0),
         committed: m1.saturating_sub(m0),
+        frames: f1.saturating_sub(f0),
+        frames_after: f1,
     }
+}
+
+/// Run `body` on `backend` as [`run`] does, with `(frames)` defined to read
+/// `host-frame-bytes`, and answer every integer it printed, one a line: for
+/// a test that reads the figure partway through.
+fn run_lines(backend: &[&str], body: &str) -> Vec<i64> {
+    let dir = TempDir::new().unwrap();
+    let program = format!(
+        "(import (scheme base) (scheme write) (patina debug))
+(define (frames) (cdr (assq 'host-frame-bytes (gc-stats))))
+{body}
+"
+    );
+    std::fs::write(dir.path().join("program.scm"), &program).unwrap();
+    let mut args = backend.to_vec();
+    args.push("program.scm");
+    let output = patina_command(dir.path(), &args, &[])
+        .env_remove("PATINA_GC")
+        .env_remove("PATINA_GC_STRESS")
+        .env_remove("PATINA_GC_ZEAL")
+        .output()
+        .expect("spawn patina");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "patina {args:?} failed\nstdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout
+        .lines()
+        .map(|line| {
+            line.trim()
+                .parse()
+                .unwrap_or_else(|_| panic!("not an integer in {stdout:?}"))
+        })
+        .collect()
 }
 
 /// #606's first program, at 200 vectors: 160 MB in 200 allocations, which an
@@ -274,6 +329,247 @@ fn tree_walker_captures_over_one_tail_are_charged_for_it_once() {
     assert!(r.allocated > CAPTURES * 1_130, "{r:?}");
     assert!(r.allocated < CAPTURES * 8_000, "{r:?}");
     assert!(r.collections < 10, "{r:?}");
+}
+
+/// `(fib 25)`, about 243,000 calls, makes no collection and charges no
+/// frame, on either backend (ruling 6 on #782, its row of `PRD/GC_PRD.md`'s
+/// stage 4f): `fib` is a closure over the global namespace, and no closure
+/// or capture is made under a call, so no frame is charged, and
+/// `host-frame-bytes` reads 0 before and after (0 always on the VM).
+/// Measured 0 collections and 0 frame bytes on both, allocating about 9 KB
+/// (debug, 2026-12-03).
+///
+/// The superset of #995's `fib_25_drives_no_collection` (4f.1, collections
+/// 0 on both backends), which is not in this stack: whichever lands second
+/// deletes the other's test and keeps this one, by this name, with the
+/// `host-frame-bytes` assertion.
+#[test]
+fn fib_25_drives_no_collection_and_charges_no_frame() {
+    let workload = "(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+(fib 25)";
+    for backend in BOTH_BACKENDS {
+        let r = run(backend, workload);
+        assert_eq!(r.collections, 0, "{backend:?}: {r:?}");
+        assert_eq!(r.frames, 0, "{backend:?}: {r:?}");
+        assert_eq!(r.frames_after, 0, "{backend:?}: {r:?}");
+    }
+}
+
+/// A deep recursion with no `let` charges no frame (ruling 6): 100,000
+/// levels, each a call's frame and a frame of temporaries, and no payload
+/// captures any of them, so nothing is charged and nothing collects. The
+/// CPS trampoline runs it on the CLI's main thread. Measured 0 collections,
+/// 0 frame bytes, about 9 KB allocated (debug, 2026-12-03).
+#[test]
+fn a_let_free_deep_recursion_charges_no_frame() {
+    let workload = "(define (down d) (if (= d 0) 0 (+ 1 (down (- d 1)))))
+(down 100000)";
+    let r = run(&["--tree-walker"], workload);
+    assert_eq!(r.collections, 0, "{r:?}");
+    assert_eq!(r.frames, 0, "{r:?}");
+    assert!(r.allocated < 1 << 20, "{r:?}");
+}
+
+/// A capture at the bottom of a 1,000-deep recursion with a `let` per level
+/// is charged every level (ruling 6). Without the capture (B) each level's
+/// `let` closure charges `down`'s frame, 572 B, so 572,000 B; with it (A) the
+/// capture also charges each level's `let` frame (572 B), its frame of
+/// temporaries (200 B) and its links (208 B), 980 B a level, and the
+/// bottom's `call/cc` lambda frame and level, about 1 KB. Measured: B
+/// 572,000 B, A 1,552,572 B, A − B = 980,572 B, no collection either (debug,
+/// 2026-12-03). A capture charged only the top level, or every second one,
+/// falls under the lower bound. The workload, about 1.55 MB, is under the
+/// 8 MiB floor, so `host-frame-bytes` is everything charged.
+///
+/// Then A with the capture kept through `k`: after a collection the whole
+/// chain is in the account, its `down` frames counted as parents (1,552,000
+/// B measured), within `committed-bytes`, of which it is a part; once `k`
+/// is dropped, a collection takes all of it out (0 measured).
+#[test]
+fn a_capture_under_a_let_per_level_is_charged_every_level() {
+    let a = "(define k #f)
+(define (down d)
+  (if (= d 0) (call/cc (lambda (c) (set! k c) 0)) (let ((x d)) (+ 1 (down (- x 1))))))
+(down 1000)";
+    let b = "(define k #f)
+(define (down d) (if (= d 0) 0 (let ((x d)) (+ 1 (down (- x 1))))))
+(down 1000)";
+    let (ra, rb) = (run(&["--tree-walker"], a), run(&["--tree-walker"], b));
+    assert_eq!(ra.collections, 0, "{ra:?}");
+    assert_eq!(rb.collections, 0, "{rb:?}");
+    let capture = ra.frames - rb.frames;
+    assert!(capture >= 1000 * 950, "{ra:?} {rb:?}");
+    assert!(capture <= 1000 * 1_020, "{ra:?} {rb:?}");
+
+    let kept = format!(
+        "{a}
+(gc) (write (frames)) (newline)
+(write (cdr (assq 'committed-bytes (gc-stats)))) (newline)
+(set! k #f) (gc) (write (frames)) (newline)"
+    );
+    let lines = run_lines(&["--tree-walker"], &kept);
+    let [held, committed, dropped] = lines[..] else {
+        panic!("want three figures, got {lines:?}")
+    };
+    assert!(held >= 1000 * 1_500, "{lines:?}");
+    assert!(
+        held <= committed,
+        "a component of committed-bytes: {lines:?}"
+    );
+    assert!(dropped < 10_000, "{lines:?}");
+}
+
+/// 2,000 captures at the bottom of a 100,000-deep recursion collect a
+/// handful of times, with and without a `let` per level (ruling 6), where
+/// the old per-capture shape would charge each the whole tail, about
+/// 200 GB in all. The threshold is max(8 MiB, 2L).
+///
+/// Without a `let`, the descent charges nothing; the first capture charges
+/// the tail, 100,000 × 980 B, 98 MB, which posts one collection; the marking
+/// counts the tail into L, so the next needs about 196 MB more; the other
+/// captures charge their own allocation and a level or two each, about
+/// 2.6 MB in all. Measured: 1 collection, 100.5 MB (debug, 2026-12-03).
+///
+/// With a `let`, the descent charges 572 + 72 B a level, 64 MB in all, and
+/// L, with the next threshold, grows geometrically, collecting at about 8,
+/// 23 and 64 MB; the first capture then charges each level's `let` frame,
+/// temporaries and links, 98 MB. Measured: 3 collections, 166.8 MB (debug,
+/// 2026-12-03), about 0.6 s each variant.
+///
+/// The bounds: at least one collection and at most six; the tail charged
+/// (over 900 B a level), and charged once, not 2,000 times. On the CPS
+/// trampoline, so no thread of its own.
+#[test]
+fn captures_under_a_100000_deep_recursion_collect_a_handful_of_times() {
+    const DEPTH: u64 = 100_000;
+    const CAPTURES: u64 = 2_000;
+    let captures = "(at-depth 100000
+  (lambda ()
+    (let loop ((i 0)) (when (< i 2000) (call/cc (lambda (c) c)) (loop (+ i 1))))
+    0))";
+    for at_depth in [
+        "(define (at-depth d thunk) (if (= d 0) (thunk) (+ 1 (at-depth (- d 1) thunk))))",
+        "(define (at-depth d thunk)
+  (if (= d 0) (thunk) (let ((x d)) (+ 1 (at-depth (- x 1) thunk)))))",
+    ] {
+        let r = run(&["--tree-walker"], &format!("{at_depth}\n{captures}"));
+        assert!(r.collections >= 1, "{at_depth}: {r:?}");
+        assert!(r.collections <= 6, "{at_depth}: {r:?}");
+        assert!(r.allocated > DEPTH * 900, "{at_depth}: {r:?}");
+        assert!(
+            r.allocated < DEPTH * 2_500 + CAPTURES * 8_000,
+            "{at_depth}: {r:?}"
+        );
+    }
+}
+
+/// A second capture's tail stays in L after the first dies (ruling 6 (iv);
+/// `patina-core`'s `a_second_captures_tail_stays_in_l_after_the_first_dies`
+/// in Scheme): two captures at the bottom of one 1,000-deep recursion share
+/// its tail. With both kept, a collection holds the tail, at 980 B a level
+/// (`at-depth`'s frame binds two parameters, at capacity 3 and 572 B);
+/// with the first dropped, only its own bottom level leaves; with both
+/// dropped, all of it. Measured 980,816, 980,608 and 0 B (debug,
+/// 2026-12-03).
+#[test]
+fn a_second_captures_tail_stays_in_l_after_the_first_dies() {
+    let body = "(define (at-depth d thunk) (if (= d 0) (thunk) (+ 1 (at-depth (- d 1) thunk))))
+(define k1 #f)
+(define k2 #f)
+(at-depth 1000
+  (lambda () (call/cc (lambda (k) (set! k1 k))) (call/cc (lambda (k) (set! k2 k))) 0))
+(gc) (write (frames)) (newline)
+(set! k1 #f) (gc) (write (frames)) (newline)
+(set! k2 #f) (gc) (write (frames)) (newline)";
+    let lines = run_lines(&["--tree-walker"], body);
+    let [both, second, none] = lines[..] else {
+        panic!("want three figures, got {lines:?}")
+    };
+    assert!(both >= 1000 * 950, "{lines:?}");
+    assert!(second >= 1000 * 950, "{lines:?}");
+    assert!(second >= both - 5_000, "{lines:?}");
+    assert!(none < 10_000, "{lines:?}");
+}
+
+/// A define into a frame a closure has captured is charged as it grows the
+/// frame (#991, 4f.6b): `f`'s body closes over its frame, still empty, with
+/// its first definition's lambda, charging the frame at 200 B, and binding
+/// `a` makes the frame's scoped table, 372 B more, so 572 B; the next four
+/// definitions grow the table past capacity 3, 356 B more. Each is charged
+/// at the define, not booked at the next collection: with the charge
+/// dropped the figures read 200, 200 and 928. Once the frame is held by
+/// `keep` across a collection, the account holds it at what it holds, the
+/// figure after the defines. Measured 572, 928 and 928 B (debug and
+/// release, 2026-12-03).
+#[test]
+fn a_define_into_a_captured_frame_is_charged_as_it_grows() {
+    let body = "(define keep #f)
+(define (f)
+  (define a (lambda () b))
+  (define x (begin (set! keep a) (write (frames)) (newline) 0))
+  (define b 1)
+  (define c 2)
+  (define d 3)
+  (define e 4)
+  (define y (begin (write (frames)) (newline) 0))
+  (a))
+(f)
+(gc) (write (frames)) (newline)";
+    let lines = run_lines(&["--tree-walker"], body);
+    let [captured, grown, held] = lines[..] else {
+        panic!("want three figures, got {lines:?}")
+    };
+    assert!(captured > 0, "{lines:?}");
+    assert!(
+        grown > captured,
+        "the growth charged at the define: {lines:?}"
+    );
+    assert_eq!(held, grown, "held at what it holds: {lines:?}");
+}
+
+/// #637's remainder: a loop of closures over wide frames is bounded. Each
+/// call's frame binds ten parameters under their scopes, its table grown
+/// past capacity 3 and 7 to 14, 16 buckets, so 200 + 16 × 89 + 16 = 1,640 B
+/// (`patina-core`'s `frame_bytes_of_a_ten_parameter_frame`), and each
+/// closure is charged it, where #637's estimate charged 572; a closure costs
+/// 72 B more. Measured: 171.5 MB over the 100,000 calls, about 1,715 B a
+/// call with the slab's growth, 20 collections, 97.6% reclaimed, and 3.6 MB
+/// of frames held after (debug, 2026-12-03).
+#[test]
+fn a_wide_frame_closure_churn_is_bounded() {
+    const CALLS: u64 = 100_000;
+    let workload = "(define (wide a b c d e f g h i j) (lambda () (+ a j)))
+(let loop ((i 0)) (when (< i 100000) (wide i 1 2 3 4 5 6 7 8 9) (loop (+ i 1))))";
+    let r = run(&["--tree-walker"], workload);
+    assert!(r.allocated > CALLS * 1_500, "{r:?}");
+    assert!(r.collections >= r.allocated / FLOOR / 2, "{r:?}");
+    assert!(r.reclaimed > r.allocated * 9 / 10, "{r:?}");
+    assert!(r.committed < 4 * FLOOR, "{r:?}");
+    assert!(r.frames_after < FLOOR, "{r:?}");
+}
+
+/// #637's remainder: a frame ten closures share is charged once. Of two
+/// loops of 20,000 calls, `ten` makes ten closures over each call's frame
+/// and `one` one: each call charges its frame once, 572 B, and the nine
+/// extra closures add a slot each, 72 B, and a pair each, so the difference
+/// lies between 9 × 72 B and 9 × 300 B a call; a frame charged per closure
+/// would add 9 × 572 B a call more, above the upper bound. Measured: 31.17
+/// MB and 13.76 MB, 870 B a call apart (debug, 2026-12-03).
+#[test]
+fn a_frame_ten_closures_share_is_charged_once() {
+    const CALLS: u64 = 20_000;
+    let closures = |n: usize| vec!["(lambda () x)"; n].join(" ");
+    let ten = format!(
+        "(define (ten x) (list {}))
+(let loop ((i 0)) (when (< i 20000) (ten i) (loop (+ i 1))))",
+        closures(10)
+    );
+    let one = "(define (one x) (list (lambda () x)))
+(let loop ((i 0)) (when (< i 20000) (one i) (loop (+ i 1))))";
+    let (r10, r1) = (run(&["--tree-walker"], &ten), run(&["--tree-walker"], one));
+    let apart = r10.allocated - r1.allocated;
+    assert!(apart > CALLS * 9 * 72, "{r10:?} {r1:?}");
+    assert!(apart < CALLS * 9 * 300, "{r10:?} {r1:?}");
 }
 
 /// Each trigger beside its count (#663), right after a collection, in each

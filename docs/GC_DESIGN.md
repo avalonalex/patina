@@ -1540,11 +1540,19 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   dead payloads reached is not traced, so not counted (ruling 6 (iv)). The
   sweep settles the account: what it held at the last collection and has
   charged since, against what this marking counted; the excess is
-  reclaimed, and a shortfall — a live frame's growth after its capture,
-  which 4f.6b charges at the define — is booked as allocated before the
-  collection, so allocated = reclaimed + L after every collection, and L
-  counts each frame once. The frames are in `committed-bytes` too, between
-  collections an upper figure. Code and a chain of wrappers with no frame
+  reclaimed: the frames only dead payloads reached, or none. There is no
+  shortfall: a define that grows a frame charged this epoch charges the
+  growth at once (4f.6b; `Environment::charge_growth`, through the
+  namespace's account handle, borrow-free), so the account holds every
+  live frame at what it holds, and a check build asserts at each sweep
+  that the settlement is never negative, and that the account equals an
+  independent ledger the environments keep per frame, checked against
+  each frame marking counts (`FrameLedger`). One exemption: a frame alive
+  and unreached for a whole wrap of 2²⁹ − 1 collections keeps a stamp that
+  may alias the epoch; release books its shortfall as allocated. So
+  allocated = reclaimed + L after every collection, and L counts each
+  frame once. The frames are reported as `host-frame-bytes`, a component
+  of `committed-bytes`, between collections an upper figure. Code and a chain of wrappers with no frame
   are not charged; a closure over a namespace charges no frame, the
   namespace's tables being external bytes already (below).
   *Superseded by #991, kept as history:* a closure was charged
@@ -1790,7 +1798,7 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   before #639, and counts it in `(gc-stats)`'s `deferred-collections`. This
   is what makes collection testable without process-global environment
   variables. `(gc-stats)` reports the arenas'
-  slot counts and five byte keys: `live-bytes` (L, 0 before the first
+  slot counts and six byte keys: `live-bytes` (L, 0 before the first
   collection, and settled when the collection is finished, §6.2),
   `bytes-allocated` (every byte charged, external bytes
   included), `bytes-reclaimed` (every byte a collection freed, and on the
@@ -1798,8 +1806,11 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   #991, so it grows only at a collection; external bytes given back when their
   holder drops are not in it, so `bytes-allocated` less `bytes-reclaimed`
   also counts every namespace that has died), `committed-bytes` (every
-  arena's capacity in slots and the payloads of the occupied slots: what
-  the arenas hold now, live or not) and `external-bytes` (what holders
+  arena's capacity in slots and the payloads of the occupied slots, and
+  the tree-walker's frames: what the arenas hold now, live or not),
+  `host-frame-bytes` (the part of `committed-bytes` that is the
+  tree-walker's frames, the frame account above; 0 on the VM) and
+  `external-bytes` (what holders
   outside the arenas have charged and not given back: the live
   namespaces' tables, #615, the open file ports' buffers, #607, and the
   syntax tables', the scope-set table's beyond the empty set, #788, and the
@@ -1875,8 +1886,11 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   closure over a namespace adds none. `bytes-reclaimed` takes the frames
   that leave the account at a sweep, and `committed-bytes` holds the
   frames counted at the last marking and those charged since, an upper
-  figure between collections. Until #991 they counted #637's estimate of
-  one frame per closure and #656's estimate per level.
+  figure between collections; `host-frame-bytes` reports that figure
+  alone. A frame's growth after its capture is charged at the define
+  (4f.6b), where 4f.6a booked it at the next sweep. Until #991 they
+  counted #637's estimate of one frame per closure and #656's estimate per
+  level.
 
 ### 6.1 Trigger cost — measured, redesigned (2026-08-03, #8), re-measured
 

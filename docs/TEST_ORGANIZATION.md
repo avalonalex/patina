@@ -1697,6 +1697,20 @@ collect fewer than ten times, because each is charged its own level and the
 tail is charged to the first of them: about 1,225 bytes a capture measured,
 where with the level's links left out the loop allocates about 1,033, and
 with no level charged 994.
+Ruling 6's acceptance tests (#991, 4f.6b) read the frame account's own
+figure, `host-frame-bytes`: `(fib 25)` makes 0 collections and charges 0
+frame bytes on both backends, the superset of #995's test; a `let`-free
+100,000-deep recursion charges 0; 1,000 levels with a `let` each, capturing
+at the bottom, are charged between 950 and 1,020 bytes a level above the same
+recursion without the capture (980 measured), and the chain the capture keeps
+is held after a collection and leaves once it is dropped; 2,000 captures at
+the bottom of a 100,000-deep recursion collect between one and six times,
+with and without a `let` a level (1 and 3 measured); a second capture's
+tail stays in L after the first dies; and a body's defines that grow a frame
+its first definition's closure captured are charged at the define, the
+frame held at what it holds after a collection. #637's remainder: 100,000 closures over
+ten-parameter frames, 1,640 bytes each, allocate more than 1,500 bytes a call
+and stay bounded, and ten closures over one frame are charged it once.
 `crates/patina-repl/tests/gc_namespace_bytes.rs` does the same
 for #615's namespaces on both backends: loops of `environment`, of it with
 an `eval`, of `scheme-report-environment` and of `null-environment`, at a

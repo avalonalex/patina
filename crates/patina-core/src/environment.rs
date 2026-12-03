@@ -339,8 +339,11 @@ struct Inserted {
     slot: u32,
     /// Whether it held a frame's import marker before.
     was_imported: bool,
-    /// Whether the slot vector or the index reallocated to take it.
-    grew: bool,
+    /// When the slot vector or the index reallocated to take it, what the
+    /// two held before ([`Bindings::heap_bytes`]): a namespace recharges,
+    /// and a frame charged this epoch is charged the growth (#991, 4f.6b).
+    /// Measured only where a table reallocates.
+    grew_from: Option<usize>,
 }
 
 /// Does a stored binding name match the name being looked up?
@@ -401,7 +404,7 @@ impl Bindings {
             return Inserted {
                 slot: 0,
                 was_imported: false,
-                grew: false,
+                grew_from: None,
             };
         }
         if let Some(slot) = self.slot_of(&name) {
@@ -409,7 +412,7 @@ impl Bindings {
             return Inserted {
                 slot,
                 was_imported: old == TaggedValue::IMPORTED,
-                grew: false,
+                grew_from: None,
             };
         }
         self.append(name, value)
@@ -426,12 +429,17 @@ impl Bindings {
             "`append` of `{name}`, which has a slot"
         );
         let slot = self.slots.len() as u32;
-        // A full vector reallocates to take one more.
-        let mut grew = self.slots.len() == self.slots.capacity();
+        // A full vector reallocates to take one more, and so does a full
+        // table (`capacity` counts the room left), or one about to be built:
+        // what the two held before is measured there, and only there.
+        let full = self.slots.len() == self.slots.capacity()
+            || match &self.index {
+                Some(index) => index.len() == index.capacity(),
+                None => slot as usize + 1 > LINEAR_MAX,
+            };
+        let grew_from = full.then(|| self.heap_bytes());
         match &mut self.index {
             Some(index) => {
-                // So does a full table (`capacity` counts the room left).
-                grew |= index.len() == index.capacity();
                 index.insert(Rc::clone(&name), slot);
             }
             // Cross into indexed form *after* pushing, so the new name is in
@@ -450,7 +458,7 @@ impl Bindings {
                 return Inserted {
                     slot,
                     was_imported: false,
-                    grew: true,
+                    grew_from,
                 };
             }
             None => {}
@@ -459,8 +467,26 @@ impl Bindings {
         Inserted {
             slot,
             was_imported: false,
-            grew,
+            grew_from,
         }
+    }
+
+    /// What these bindings hold outside the frame (#991): the slots' buffer
+    /// once spilled, at capacity, and the index. A frame's terms of
+    /// [`Environment::frame_bytes`], which calls this, and what a frame's
+    /// growth is measured by (`Inserted::grew_from`). Every field is named,
+    /// so a new one does not compile here until it says whether it counts.
+    fn heap_bytes(&self) -> usize {
+        let Bindings { slots, index } = self;
+        let mut bytes = 0;
+        if slots.spilled() {
+            bytes += slots.capacity() * size_of::<(Rc<str>, TaggedValue)>();
+        }
+        if let Some(index) = index {
+            bytes += size_of::<FxHashMap<Rc<str>, u32>>()
+                + hash_table_bytes::<Rc<str>, u32>(index.capacity());
+        }
+        bytes
     }
 
     /// Every bound name, in slot order.
@@ -1525,12 +1551,73 @@ impl Environment {
             chain.push(env);
             next = env.parent.as_deref();
         }
+        // The recount's ledger, in a check build (#991, 4f.6b): the
+        // namespace's, found by a walk on from the chain's top, a loop.
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        let counts = chain
+            .last()
+            .expect("the chain holds this frame")
+            .frame_counts();
         let mut bytes = 0;
         for env in chain.iter().rev() {
-            bytes += env.frame_bytes();
+            let frame = env.frame_bytes();
+            bytes += frame;
             env.stamp.set(epoch << STAMP_SHIFT | STAMP_CHARGED);
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            counts.ledger_charge(env.env_id, epoch, frame);
         }
         bytes
+    }
+
+    /// The account of this frame's namespace: the first namespace up the
+    /// parents, found by a loop, since a host's chain may be deep (AGENTS.md,
+    /// "A walk of code grows its stack"). Every frame has one: a frame's
+    /// chain ends at a namespace, and every namespace has its charge (#834).
+    fn frame_counts(&self) -> &ExternalBytes {
+        let mut env = self;
+        loop {
+            if env.is_namespace() {
+                return &env
+                    .rare
+                    .get()
+                    .and_then(|rare| rare.namespace.as_ref())
+                    .expect("a namespace has its charge (#834)")
+                    .account;
+            }
+            env = env
+                .parent
+                .as_deref()
+                .expect("a frame's chain ends at a namespace");
+        }
+    }
+
+    /// This frame grew by `bytes` (#991, 4f.6b): charged when it is charged
+    /// this epoch, since the account holds it at what it held, through its
+    /// namespace's handle ([`ExternalBytes::charge_frame_growth`]), against
+    /// the epoch mirrored there; otherwise nothing, its next capture charging
+    /// it whole at [`Environment::frame_bytes`]. A frame marking re-stamped is
+    /// in the account although its captor died, so its growth counts too.
+    ///
+    /// Cold: only a frame with a stamp that reallocated a table gets here,
+    /// and each caller tests the stamp before it calls, with its own
+    /// borrows of the frame's tables ended. No safe point: the walk reaches
+    /// no heap, only the parents, their `rare` tables and the account's
+    /// cells, so no collection can run inside it, wherever it is called
+    /// from; a charge that crosses the threshold raises the pending flag,
+    /// and the next safe point collects, as [`ExternalBytes::charge`] does.
+    /// In a check build it records the growth in the recount's ledger, and
+    /// asserts that the ledger holds the frame at what it holds now.
+    #[cold]
+    #[inline(never)]
+    fn charge_growth(&self, bytes: usize) {
+        debug_assert!(!self.is_namespace() && bytes != 0);
+        let counts = self.frame_counts();
+        if !self.charged_in(counts.frame_epoch()) {
+            return;
+        }
+        counts.charge_frame_growth(bytes);
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        counts.ledger_grow(self.env_id, bytes, self.frame_bytes());
     }
 
     /// Records that the account holds this frame's level links for `epoch`
@@ -1545,7 +1632,14 @@ impl Environment {
         debug_assert!(self.charged_in(epoch));
         let s = self.stamp.get();
         self.stamp.set((s | STAMP_LEVEL) & !STAMP_WAS_LEVEL);
-        s & STAMP_LEVEL == 0
+        let taken = s & STAMP_LEVEL == 0;
+        // The recount's ledger, in a check build (#991, 4f.6b).
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        if taken {
+            self.frame_counts()
+                .ledger_links(crate::cont_value::LEVEL_LINK_BYTES);
+        }
+        taken
     }
 
     /// The count at the first visit of a collection's marking (#991, ruling
@@ -1564,9 +1658,12 @@ impl Environment {
     /// reachable frame's stamp is 0 or names `next`, so at the wrap, where
     /// `next` is 1, no reachable stamp is left to alias a later epoch. A frame
     /// alive but not reached — held by nothing a root reaches, such as a raw
-    /// frame of a host — keeps a stale stamp that may alias one; the
+    /// frame of a host — keeps a stale stamp that may alias one; release's
     /// settlement at the sweep books what is counted and not charged as
-    /// allocated, so the account still balances, and only pacing moves.
+    /// allocated, so the account still balances, and only pacing moves. It
+    /// is the frame account's one exemption: in a check build such a frame
+    /// would trip the recount's checks (`SharedCounts::check_frame_settlement`),
+    /// which no check build reaches, after 2^29 − 1 collections.
     ///
     /// Marking holds `&Heap`; the stamp is a `Cell` on an environment outside
     /// the arenas, and `frame_bytes` borrows the frame's tables immutably
@@ -1614,6 +1711,34 @@ impl Environment {
     #[cfg(test)]
     pub(crate) fn set_stamp_for_test(&self, stamp: u32) {
         self.stamp.set(stamp);
+    }
+
+    /// Whether this environment has its rare tables, for the tests.
+    #[cfg(test)]
+    pub(crate) fn has_rare_tables_for_test(&self) -> bool {
+        self.rare.get().is_some()
+    }
+
+    /// Binds `name` in this frame with nothing charged or recorded for its
+    /// growth: for the positive control of the frame account's recount
+    /// (#991, 4f.6b), a charge deliberately dropped.
+    #[cfg(all(test, any(debug_assertions, feature = "gc-check")))]
+    pub(crate) fn bind_uncharged_for_test(&self, name: &str, value: TaggedValue) {
+        let _ = self.bindings.borrow_mut().insert(Rc::from(name), value);
+    }
+
+    /// Binds `name` in this frame with its growth recorded in the recount's
+    /// ledger and not charged to the account: for the positive control of
+    /// the never-negative settlement (#991, 4f.6b).
+    #[cfg(all(test, any(debug_assertions, feature = "gc-check")))]
+    pub(crate) fn bind_unbooked_for_test(&self, name: &str, value: TaggedValue) {
+        let before = self.bindings.borrow().heap_bytes();
+        let _ = self.bindings.borrow_mut().insert(Rc::from(name), value);
+        let after = self.bindings.borrow().heap_bytes();
+        if after != before {
+            self.frame_counts()
+                .ledger_grow(self.env_id, after - before, self.frame_bytes());
+        }
     }
 
     /// Whether this is a frame of the tree-walker's CPS temporaries
@@ -1799,7 +1924,8 @@ impl Environment {
 
     /// Make `slot` of this frame an import of `cell`, or, for `None`, the
     /// frame's own binding again. Allocates nothing on the heap and takes
-    /// no borrow of it. Frames never charge, so nothing is recharged.
+    /// no borrow of it. A frame charged this epoch is charged its growth
+    /// (#991, 4f.6b); the slot's own growth is `define_slot`'s.
     fn set_frame_import(&self, slot: u32, cell: Option<BindingCell>) {
         debug_assert!(!self.is_namespace(), "a namespace's import is a record");
         let slot = slot as usize;
@@ -1812,12 +1938,20 @@ impl Environment {
                 }
             }
             Some(cell) => {
-                let rare = self.rare.get_or_init(Default::default);
-                let mut imports = rare.frame_imports.borrow_mut();
-                if imports.len() <= slot {
-                    imports.resize(slot + 1, None);
+                let (rare, created) = self.rare_or_init();
+                let grown = {
+                    let mut imports = rare.frame_imports.borrow_mut();
+                    let old = imports.capacity();
+                    if imports.len() <= slot {
+                        imports.resize(slot + 1, None);
+                    }
+                    imports[slot] = Some(cell);
+                    created + (imports.capacity() - old) * size_of::<Option<BindingCell>>()
+                };
+                // With the borrow ended.
+                if grown != 0 && self.stamp.get() != 0 {
+                    self.charge_growth(grown);
                 }
-                imports[slot] = Some(cell);
             }
         }
     }
@@ -1935,7 +2069,8 @@ impl Environment {
 
     /// After a table reallocated: a namespace charges the heap for what its
     /// tables hold now ([`NamespaceCharge`]). Anything else — a frame —
-    /// has nothing to charge, and finds that out in a load.
+    /// has nothing to charge here, and finds that out in a load: a frame's
+    /// growth goes through [`Environment::charge_growth`] (#991, 4f.6b).
     #[inline]
     fn recharge(&self) {
         if let Some(charge) = self.rare.get().and_then(|rare| rare.namespace.as_ref()) {
@@ -1990,18 +2125,7 @@ impl Environment {
             // Charged on its own, by the parent-first walk.
             parent: _,
         } = self;
-        let mut bytes = RC_COUNTS + size_of::<Environment>();
-        {
-            let bindings = bindings.borrow();
-            let Bindings { slots, index } = &*bindings;
-            if slots.spilled() {
-                bytes += slots.capacity() * size_of::<(Rc<str>, TaggedValue)>();
-            }
-            if let Some(index) = index {
-                bytes += size_of::<FxHashMap<Rc<str>, u32>>()
-                    + hash_table_bytes::<Rc<str>, u32>(index.capacity());
-            }
-        }
+        let mut bytes = RC_COUNTS + size_of::<Environment>() + bindings.borrow().heap_bytes();
         {
             let scoped = scoped_bindings.borrow();
             bytes += hash_table_bytes::<Rc<str>, ScopedBindingList>(scoped.capacity());
@@ -2148,7 +2272,14 @@ impl Environment {
     /// the VM answered the library's environment there until its load
     /// stopped swapping the machine's globals (#823).
     pub fn mutable_specifier(self: &Rc<Self>, heap: &RefCell<Heap>) -> TaggedValue {
-        let rare = self.rare.get_or_init(Default::default);
+        let (rare, created) = self.rare_or_init();
+        // A frame's specifier is legal, over a raw frame
+        // (`Cx::alloc_environment_specifier`): a frame charged this epoch is
+        // charged the rare tables this made (#991, 4f.6b), and not the
+        // specifier's word, which `frame_bytes` does not count.
+        if created != 0 && !self.is_namespace() && self.stamp.get() != 0 {
+            self.charge_growth(created);
+        }
         if let Some(specifier) = rare.specifier.get() {
             return specifier;
         }
@@ -2281,8 +2412,10 @@ impl Environment {
         if crate::heap::GC_CHECK && heap.cdr(word) != TaggedValue::fixnum(0) {
             flagged_record_in_a_slot(&name);
         }
-        let Inserted { slot, grew, .. } = self.bindings.borrow_mut().append(name, word);
-        if grew {
+        let Inserted {
+            slot, grew_from, ..
+        } = self.bindings.borrow_mut().append(name, word);
+        if grew_from.is_some() {
             self.recharge();
         }
         slot
@@ -2779,12 +2912,30 @@ impl Environment {
         let Inserted {
             slot,
             was_imported,
-            grew,
+            grew_from,
         } = self.bindings.borrow_mut().insert(name, value);
-        if grew {
-            self.recharge();
+        if let Some(before) = grew_from {
+            self.after_growth(before);
         }
         (slot, was_imported)
+    }
+
+    /// After a slot's insert reallocated a table that held `before` bytes
+    /// ([`Bindings::heap_bytes`]): a namespace recharges ([`NamespaceCharge`]);
+    /// a frame with a stamp is charged the growth, if it is charged this
+    /// epoch (#991, 4f.6b, [`Environment::charge_growth`]). A frame no
+    /// payload captured, as nearly every one is, pays a load.
+    #[inline]
+    fn after_growth(&self, before: usize) {
+        if self.is_namespace() {
+            self.recharge();
+        } else if self.stamp.get() != 0 {
+            let after = self.bindings.borrow().heap_bytes();
+            debug_assert!(after >= before, "a frame's slots only grow");
+            if after != before {
+                self.charge_growth(after - before);
+            }
+        }
     }
 
     /// The value of a binding in this environment's own table, read through
@@ -3386,6 +3537,7 @@ impl Environment {
     /// happens when one expansion is compiled twice (`Introduced`).
     ///
     pub fn define_introduced_global(&self, name: Rc<str>, scopes: ScopeSet, renamed_to: Rc<str>) {
+        debug_assert!(self.is_namespace(), "an introduced global is a namespace's");
         let grew = {
             let mut table = self
                 .rare
@@ -3686,7 +3838,7 @@ impl Environment {
                             let (spelling, bindings) = (occupied.key(), occupied.get());
                             let list_grew = self.charge_entries(before, list_bytes(bindings));
                             let index_grew = self.indexes(bindings.len())
-                                && self.index_scoped(spelling, bindings);
+                                && self.index_scoped(spelling, bindings, true).0;
                             (list_grew || index_grew, true)
                         }
                     }
@@ -3728,19 +3880,28 @@ impl Environment {
         if visible_by_name {
             self.has_visible_scoped.set(true);
         }
-        let grew = {
+        let (grew, grown) = {
             let mut table = self.scoped_bindings.borrow_mut();
-            // Measured only for a namespace, which charges for the table and
-            // for each spelling's list: the tree-walker binds each call's
-            // parameters here, in a frame, and a frame's first scoped binding
-            // always allocates the table.
-            let measured = self.is_namespace();
+            // Measured for a namespace, which charges for the table and for
+            // each spelling's list, and for a frame with a stamp, which may
+            // be charged this epoch and is charged its growth (#991, 4f.6b):
+            // the tree-walker binds each call's parameters here, in a fresh
+            // frame with no stamp, whose first scoped binding always
+            // allocates the table.
+            let namespace = self.is_namespace();
+            let measured = namespace || self.stamp.get() != 0;
             let capacity = measured.then(|| table.capacity());
             let binding = ScopedBinding {
                 scopes,
                 tagged_value: value,
                 visible_by_name,
             };
+            // What a measured frame grew by, beside its table: every term of
+            // `frame_bytes` this insert moves. The latch needs none of its
+            // own: while it is clear every entry sums to 0, so setting it
+            // here adds exactly this binding's bytes and its list's spill,
+            // both summed below.
+            let mut grown = 0;
             // By entry, so that the frame binding a call's parameters, which
             // finds each spelling vacant, hashes each name once. A vacant
             // spelling's list is inline, in the table's own buffer, which a
@@ -3748,8 +3909,12 @@ impl Environment {
             // to the spellings' sum until it spills.
             let spelling_grew = match table.entry(name) {
                 Entry::Vacant(vacant) => {
+                    let scope_bytes = binding.scopes.heap_bytes();
                     self.scoped_spills
-                        .set(self.scoped_spills.get() | (binding.scopes.heap_bytes() != 0));
+                        .set(self.scoped_spills.get() | (scope_bytes != 0));
+                    if measured {
+                        grown += scope_bytes;
+                    }
                     vacant.insert(smallvec::smallvec![binding]);
                     false
                 }
@@ -3762,29 +3927,55 @@ impl Environment {
                             false
                         }
                         None => {
-                            let before = if measured {
-                                list_bytes(occupied.get())
+                            let (before, scope_bytes) = if measured {
+                                (list_bytes(occupied.get()), binding.scopes.heap_bytes())
                             } else {
-                                0
+                                (0, 0)
                             };
                             // A second binding of the spelling spills
                             // the list, inline for one.
                             self.scoped_spills.set(true);
                             occupied.get_mut().push(binding);
                             let (spelling, bindings) = (occupied.key(), occupied.get());
-                            let list_grew =
-                                measured && self.charge_entries(before, list_bytes(bindings));
-                            let index_grew = self.indexes(bindings.len())
-                                && self.index_scoped(spelling, bindings);
+                            let after = if measured { list_bytes(bindings) } else { 0 };
+                            let list_grew = namespace && self.charge_entries(before, after);
+                            if measured && !namespace {
+                                debug_assert!(after >= before, "a spelling's list only grows");
+                                grown += after - before + scope_bytes;
+                            }
+                            let index_grew = if self.indexes(bindings.len()) {
+                                let (index_grew, index_bytes) =
+                                    self.index_scoped(spelling, bindings, measured);
+                                grown += index_bytes;
+                                index_grew
+                            } else {
+                                false
+                            };
                             list_grew || index_grew
                         }
                     }
                 }
             };
-            capacity.is_some_and(|capacity| table.capacity() != capacity) || spelling_grew
+            let table_grew = match capacity {
+                Some(capacity) if table.capacity() != capacity => {
+                    grown += hash_table_bytes::<Rc<str>, ScopedBindingList>(table.capacity())
+                        - hash_table_bytes::<Rc<str>, ScopedBindingList>(capacity);
+                    true
+                }
+                _ => false,
+            };
+            if namespace {
+                (table_grew || spelling_grew, 0)
+            } else {
+                (false, grown)
+            }
         };
         if grew {
             self.recharge();
+        }
+        // With every borrow of the frame's tables ended (#991, 4f.6b).
+        if grown != 0 {
+            self.charge_growth(grown);
         }
     }
 
@@ -3792,11 +3983,20 @@ impl Environment {
     /// `name`, in the spelling's index — or build the index, for a list that
     /// has just grown past its threshold. Reports whether a namespace's table
     /// of indexes reallocated, or the spelling's index grew, each of which
-    /// it charges for.
-    fn index_scoped(&self, name: &Rc<str>, bindings: &[ScopedBinding]) -> bool {
-        let rare = self.rare.get_or_init(Default::default);
+    /// it charges for; and for a frame that is `measured`, one with a stamp
+    /// (#991, 4f.6b), the bytes its `frame_bytes` grew by here: the rare
+    /// tables if this made them, the table of indexes' growth, and the
+    /// spelling's index's.
+    fn index_scoped(
+        &self,
+        name: &Rc<str>,
+        bindings: &[ScopedBinding],
+        measured: bool,
+    ) -> (bool, usize) {
+        let namespace = self.is_namespace();
+        let measured = namespace || measured;
+        let (rare, created) = self.rare_or_init();
         let mut indexes = rare.scoped_index.borrow_mut();
-        let measured = self.is_namespace();
         let capacity = measured.then(|| indexes.capacity());
         let (before, after) = match indexes.get_mut(&**name) {
             Some(index) => {
@@ -3814,9 +4014,30 @@ impl Environment {
                 (0, after)
             }
         };
-        let table_grew = capacity.is_some_and(|capacity| indexes.capacity() != capacity);
-        let index_grew = measured && self.charge_entries(before, after);
-        table_grew || index_grew
+        if namespace {
+            let table_grew = capacity.is_some_and(|capacity| indexes.capacity() != capacity);
+            let index_grew = self.charge_entries(before, after);
+            (table_grew || index_grew, 0)
+        } else if let Some(capacity) = capacity {
+            debug_assert!(after >= before, "a spelling's index only grows");
+            let table = hash_table_bytes::<Rc<str>, ScopeIndex>(indexes.capacity())
+                - hash_table_bytes::<Rc<str>, ScopeIndex>(capacity);
+            (false, created + table + after - before)
+        } else {
+            (false, 0)
+        }
+    }
+
+    /// This environment's rare tables, made now if it had none, and the
+    /// bytes made: `size_of::<RareTables>()` if this made them, as
+    /// [`Environment::frame_bytes`] counts them, or 0 (#991, 4f.6b).
+    fn rare_or_init(&self) -> (&RareTables, usize) {
+        let mut created = 0;
+        let rare = self.rare.get_or_init(|| {
+            created = size_of::<RareTables>();
+            Default::default()
+        });
+        (rare, created)
     }
 
     /// Define a binding that a name-only lookup can also reach.
@@ -7578,17 +7799,16 @@ mod namespace_charge_tests {
         }
 
         // A frame that grows a spelling's buffers: one spelling bound past a
-        // frame's threshold, so that it is indexed, and recorded as
-        // introduced globals, as the VM recorded them in a host's
-        // environment while that was a frame (until #835). A frame sums
-        // none of them (#833).
+        // frame's threshold, so that it is indexed. A frame sums none of
+        // them (#833). (It was also recorded as introduced globals, as the
+        // VM recorded them in a host's environment while that was a frame,
+        // until #835; since #991's 4f.6b an introduced global in a frame is
+        // refused in a debug build, as `frame_bytes` refused it already.)
         let frame = Rc::new(Environment::child_frame(Rc::clone(&global)));
         for k in 0..=FRAME_INDEX_ABOVE {
             let mut scopes = ScopeSet::new();
             scopes.add_scope(crate::scope::ScopeId(100 + k));
             frame.define_with_scopes(&heap, "deep", scopes.clone(), n(k as i64));
-            let renamed = Rc::from(format!("deep.{k}"));
-            frame.define_introduced_global(Rc::from("deep"), scopes, renamed);
         }
         let rare = frame
             .rare
@@ -7829,6 +8049,37 @@ mod namespace_charge_tests {
                 + size_of::<RareTables>()
                 + index_table
                 + index_buffers
+        );
+    }
+
+    /// A call's frame binding ten parameters under one scope set each, as the
+    /// tree-walker binds a ten-parameter lambda's (#991, 4f.6b; #637's
+    /// wide-frame churn): its scoped table grows past capacity 3 and 7 to
+    /// 14, 16 buckets of an entry and a control byte, and nothing spills
+    /// besides. 1,640 B on a 64-bit target, the figure the Scheme-level
+    /// churn test in `gc_byte_trigger.rs` charges per call.
+    #[test]
+    fn frame_bytes_of_a_ten_parameter_frame() {
+        let heap = new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&heap));
+        let call = Environment::child_frame(global);
+        let scopes = ScopeSet::singleton(crate::scope::ScopeId(3));
+        for p in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"] {
+            call.bind_with_scopes(p, scopes.clone(), n(1));
+        }
+        let capacity = call.scoped_bindings.borrow().capacity();
+        assert_eq!(capacity, 14);
+        assert_eq!(
+            call.frame_bytes(),
+            RC_COUNTS
+                + size_of::<Environment>()
+                + hash_table_bytes::<Rc<str>, ScopedBindingList>(capacity)
+        );
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            call.frame_bytes(),
+            1_640,
+            "a ten-parameter frame changed size"
         );
     }
 
