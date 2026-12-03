@@ -28,8 +28,8 @@
 //!   when a collection frees something, so a reclamation proof that sees it
 //!   above 0 cannot have passed without collecting.
 //! - `committed-bytes`: what the arenas hold now, live or not: every arena's
-//!   capacity in slots and the payloads of the occupied slots (a tree-walker
-//!   closure's with an estimate of its frame, below).
+//!   capacity in slots and the payloads of the occupied slots, and the
+//!   frames the tree-walker's payloads captured (below).
 //! - `external-bytes`: what is held outside the arenas on heap objects'
 //!   behalf now (GC_PRD §15), charged by its holders: today the tables of
 //!   the live namespaces — the global environment, the libraries', and those
@@ -40,11 +40,13 @@
 //!   holds its captures and closures (`host-payload-bytes`, #987, #990).
 //!   GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
 //!
-//! For a tree-walker closure, the payload in the first four keys includes an
-//! estimate of the frame it captures (#637), not a measurement: counted once
-//! per closure, so a frame several closures share is counted for each, and a
-//! closure that captures a namespace rather than a frame is counted one it
-//! does not hold.
+//! The frames a tree-walker closure or capture holds are charged exactly
+//! (#991): each frame once, at its first capture in an epoch, at what it
+//! holds, with a capture's continuation levels at their links; counted in
+//! `live-bytes` by each marking that reaches them, and in `committed-bytes`
+//! — between collections an upper figure, since a frame that died since the
+//! last collection stays in it until the next. A closure over a namespace
+//! charges no frame: the namespace's tables are external bytes already.
 //!
 //! The slot counts before them (`pairs`, `free-pairs`, `allocs-since-gc`,
 //! `last-swept` and the rest) stay, as diagnostics of the arenas.

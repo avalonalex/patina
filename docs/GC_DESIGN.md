@@ -622,7 +622,9 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
 - **Host payloads** (#987, #988, #990). What a heap object holds in Rust
   that the arenas cannot lay out, a tree-walker capture's
   `Rc<CpsContinuation>` and a tree-walker closure's shape and frame, is kept
-  out of its slot, in the heap's `HostPayloadTable`
+  out of its slot, in the heap's `HostPayloadTable` (the frames they hold
+  are payload bytes, the frame account's, not external bytes: §6's frame
+  account, #991)
   (`heap/host_payloads.rs`): a typed slab behind one `HeapTable`, each entry
   an internal enum inline with its owner's slot index, keyed by a `u32`
   `HostId` with a generation in a check build, so a stale id panics. The
@@ -1495,65 +1497,63 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   swept if no backend finished it (§6.2). Payloads cannot grow after
   allocation: vectors, strings and bytevectors hand out slices, never
   their `Vec`.
-  **A tree-walker closure (#637)** is charged `CAPTURED_FRAME_BYTES` (its
-  parameters, body and scopes are its lambda's shape, shared by every
-  closure of it since 4f.4, #989), an estimate of the frame it captures — a
-  frame binding one parameter, 572 bytes (612 until #837's second PR took
-  the alias table out of every environment) — because on that backend every
-  `let` makes a closure that keeps its frame alive until a sweep, and
-  charged its slot alone, closure-heavy programs peaked at 64–126 MB. Since
-  #990 the estimate is its `Closure` object's payload bytes, a constant arm
-  of `payload_bytes`, counted by allocation, marking and sweep as every
-  object's is, and its slab entry is charged by the host payload table's
-  capacity: 644 B in the arena account, and a slot of 24 B in a release
-  build (32 B in a check build) at the slab's capacity, between one and
-  four slots for each entry the last interval's peak held, so 668–740 B a
-  closure in a release build.
-  Until #990 its payload had a path of its own (`alloc_procedure` charged
-  it, marking counted it in the closure's trace arm, sweep credited the dead
-  ones' as one sum), because telling a closure from a primitive looked
-  through the `Rc<Procedure>` and an arm doing so made `payload_bytes`
-  non-leaf (+0.16–0.40% VM instructions); a variant of its own made the arm
-  a leaf. Its frame's charge leaves L at classification, as a capture's does
-  (ruling 6 (iv) on #782), and its payload drops in the drain. Closures made
-  in one frame are each charged for it; a closure made where no frame is —
-  at top level, in a library body, or by `eval` in a namespace — captures a
-  namespace, whose tables are external bytes already (below), and is charged
-  a frame it does not capture; and frame chains are missed: exact
-  accounting is stage 4f's.
-  **A tree-walker capture (#656)** is charged its `Rc<CpsContinuation>`, the
-  three stacks it copies, and `CAPTURED_LEVEL_BYTES` for each continuation
-  level it is the first to capture: the level a non-tail call leaves
-  pending, which is the call's frame, a frame of temporaries and two entries
-  of continuation environment, 980 bytes. The chain of levels below a
-  capture is Rust memory the heap did not count, so 6,000 captures at the
-  bottom of a 1,000-deep recursion made no collection and peaked at
-  5.36 GiB of footprint; charged, they collect 666 times and peak at
-  16.8 MiB (release, macOS arm64, 2026-11-24, `main` at 8e83f889 against
-  #656's branch). `Heap::alloc_continuation` measures the payload once
-  (`account::cps_continuation_payload`). The measuring is a walk from the
-  capture down its chain (`CpsContinuation::mark_levels`), a loop over a
-  stack of its own, which marks the frame each level resumes in
-  (`Environment::mark_captured`) and stops at a frame an earlier capture
-  marked: a frame belongs to one call and a call returns into one
-  continuation, so what lies below a marked frame was walked by the capture
-  that marked it. A tail many captures share is therefore walked and
-  charged once, and each capture costs the levels made since the last. The
-  capture's heap object carries the number (`Continuation { id, bytes }`,
-  its `Rc<CpsContinuation>` a host payload since #988, §4.6),
-  as a VM capture's handle did until 4e.5, so `payload_bytes` reads a field, and
-  allocation, marking and sweep agree. It is an estimate: every level is
-  charged the one constant, whatever it binds; a frame a closure captured
-  is charged by the closure as well; a level's mark outlives the capture
-  charged for it, so a later capture that still holds the level after the
-  first has died is not charged again; a chain with no frame of its own,
-  as nested `call-with-values` wrappers make, counts nothing; and a frame
-  that more than one evaluation runs in, as a raw frame a host hands to
-  `eval` through a specifier of its own is (#831), ends the walk once it is
-  marked, though each evaluation returns somewhere else. Across
-  eleven shapes of recursion the account saw 1.03 to 1.71 times what the
-  footprint grew by (#656's PR has the table). Exact accounting is stage
-  4f's. Other shared `Rc`
+  **The frames a tree-walker payload captured (#991, ruling 6 on #782)**
+  are the **frame account**'s. A closure's `Closure` object is charged its
+  slot alone (a constant arm of `payload_bytes`, a leaf; its parameters,
+  body and scopes are its lambda's shape, shared since 4f.4, #989), and a
+  capture's `Continuation { id, bytes }` its `Rc<CpsContinuation>` and the
+  three stacks it copies (`account::cps_continuation_payload`), a field the
+  arm reads; both slab entries are the host payload table's capacity
+  (§4.6). A frame is charged once, at its first capture in an **epoch**, at
+  what it holds (`Environment::frame_bytes`, which names every field: the
+  frame in its `Rc`, its spilled slots, index, scoped table with each
+  list and spilled scope set, and rare tables; not its names, which are the
+  code's), parent-first with every ancestor not charged in the epoch
+  (`Environment::charge_captured`, a loop), counted toward
+  `bytes-allocated` and the trigger (`Heap::note_frames`). A capture also
+  charges each continuation level it is the first in the epoch to take, at
+  the level's two continuation entries, `LEVEL_LINK_BYTES` (208 B), by a
+  walk from the capture down its chain (`CpsContinuation::charge_levels`, a
+  loop over a stack of its own) that stops at the first level frame flagged
+  a level in the epoch: a frame belongs to one call and a call returns into
+  one continuation, so what lies below was charged with it. A frame's
+  **stamp** (`u32`: the epoch, a charged flag and a level flag) records
+  this. The epoch advances at every sweep; each collection's marking, at a
+  frame's first visit (`visit_env_chain`'s `seen_envs`), counts a frame
+  charged in the collection's epoch into L — `frame_bytes`, and the links
+  if it is a level — and re-stamps it for the next epoch, so a capture after
+  the collection does not charge it again, and clears a stale stamp, so the
+  wrap after 2³⁰ − 1 epochs leaves no reachable stamp to alias. A frame only
+  dead payloads reached is not traced, so not counted (ruling 6 (iv)). The
+  sweep settles the account: what it held at the last collection and has
+  charged since, against what this marking counted; the excess is
+  reclaimed, and a shortfall — a live frame's growth after its capture,
+  which 4f.6b charges at the define — is booked as allocated before the
+  collection, so allocated = reclaimed + L after every collection, and L
+  counts each frame once. The frames are in `committed-bytes` too, between
+  collections an upper figure. Code and a chain of wrappers with no frame
+  are not charged; a closure over a namespace charges no frame, the
+  namespace's tables being external bytes already (below).
+  *Superseded by #991, kept as history:* a closure was charged
+  `CAPTURED_FRAME_BYTES` (#637), an estimate of one frame binding one
+  parameter, 572 bytes (612 until #837's second PR), for each closure,
+  frame or namespace; charged its slot alone before that, closure-heavy
+  programs peaked at 64–126 MB. Until #990 its payload had a path of its
+  own through allocation, marking and sweep, whose non-leaf
+  `payload_bytes` arm cost +0.16–0.40% VM instructions; a variant of its
+  own made the arm a leaf. A capture was charged `CAPTURED_LEVEL_BYTES`
+  (#656), an estimate of 980 bytes a level, under a mark on each frame that
+  never cleared, so a later capture that held the level after the first
+  had died was not charged again (#920). Charged its slot alone, 6,000
+  captures at the bottom of a 1,000-deep recursion made no collection and
+  peaked at 5.36 GiB of footprint; charged the estimate, they collected 666
+  times and peaked at 16.8 MiB (release, macOS arm64, 2026-11-24, `main` at
+  8e83f889 against #656's branch). Across eleven shapes of recursion that
+  account saw 1.03 to 1.71 times what the footprint grew by (#656's PR has
+  the table). A frame that more than one evaluation runs in, as a raw frame
+  a host hands to `eval` through a specifier of its own is (#831), still
+  ends the level walk once it is flagged, though each evaluation returns
+  somewhere else. Other shared `Rc`
   payloads (procedures' bodies and environments, macros, libraries) are not
   charged, and a port has none: its slot
   holds only its `PortTable` entry's number (#785), and an open file port's

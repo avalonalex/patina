@@ -82,56 +82,38 @@
 //! that runs out anyway collects at its call and tries once more
 //! (`patina_primitives::Step::Collect`).
 //!
-//! **A tree-walker closure** (#637) is charged [`CAPTURED_FRAME_BYTES`],
-//! an estimate of the frame it captures, as its object's payload bytes, and
-//! its host payload table entry by the table's capacity (#990); its
-//! parameters and scopes, until 4f.4 copied into each closure, are its
-//! lambda's shared shape (#989): on
-//! that backend every `let` makes a closure, which keeps its frame alive
-//! until a collection finds it dead and its drain drops the frame (the
-//! sweep did until #990), and charged its slot alone, closure-heavy
-//! programs peaked at 64–126 MB under the 8 MiB interval. The estimate is
-//! one frame binding one parameter; closures made in one frame are each
-//! charged for it; a closure made where no frame is — at top level, in a
-//! library body, or by `eval` in a namespace — captures a namespace, whose
-//! tables are external bytes already, and is charged a frame it does not
-//! capture; and frame chains are missed. Exact accounting is stage 4f's,
-//! which charges the tree-walker's `Rc` payloads (`PRD/GC_PRD.md`).
-//!
-//! **A tree-walker capture** (#656) is charged its `Rc<CpsContinuation>`
-//! allocation, the three stacks it copies, and `CAPTURED_LEVEL_BYTES` for
-//! each continuation level it is the first to capture
-//! ([`cps_continuation_payload`]). A capture holds the chain of levels
-//! below it, the frames and continuation environments of every pending
-//! call, and charged its slot alone, 6,000 captures at the bottom of a
-//! 1,000-deep recursion made no collection and peaked at 5.36 GiB. The
-//! levels are counted by a walk that marks each frame it charges for
-//! (`CpsContinuation::mark_levels`) and stops at a marked one, so a tail
-//! that many captures share is charged to the first of them, and the walk
-//! costs a capture the levels made since the last. The capture's heap object
-//! carries the number, which [`HeapObjectData::payload_bytes`] reads as a
-//! field: allocation, marking and sweep see one number, and the match stays
-//! a leaf. What the estimate misses: every level is charged the one
-//! constant, whatever its frames bind; a frame a closure captured is
-//! charged by the closure too; a level's mark outlives the capture charged
-//! for it, so a later capture that holds the level after the first has died
-//! is not charged again; a chain that has no frame of its own, as nested
-//! `call-with-values` wrappers make, counts nothing; and a frame that more
-//! than one evaluation runs in, as a raw frame a host hands to `eval`
-//! through a specifier of its own is (#831), ends the walk once it is
-//! marked, though each evaluation returns somewhere else. Exact accounting
-//! is stage 4f's.
+//! **Frames** (#991, ruling 6 on #782). A tree-walker closure's payload,
+//! its object's, is its slot alone: its lambda's shape is code (#989), and
+//! its slab entry the host payload table's capacity (#990). A capture's is
+//! its `Rc<CpsContinuation>` allocation and the three stacks it copies
+//! ([`cps_continuation_payload`]). What they hold beside that, the frames
+//! they captured, is the **frame account**'s. A frame is charged once, at
+//! its first capture in an epoch, at what it holds
+//! (`Environment::frame_bytes`), parent-first with every ancestor not yet
+//! charged (`Environment::charge_captured`), into `bytes-allocated` and the
+//! trigger (`Heap::note_frames`); a capture also charges each continuation
+//! level it is the first in the epoch to take, at the level's two
+//! continuation entries (`LEVEL_LINK_BYTES`, `CpsContinuation::charge_levels`).
+//! A frame's stamp names the epoch it is charged in, and a level flag. Each
+//! collection's marking counts every captured frame it reaches into L,
+//! once (`Environment::count_at_mark`), and re-stamps it for the epoch the
+//! sweep starts, so a later capture does not charge it again; a frame only
+//! dead payloads reached is not counted. The sweep settles the account
+//! ([`ByteAccount`]'s doc): what it held and charged against what marking
+//! counted, the excess reclaimed, a shortfall — the growth of a live frame
+//! after its capture, which 4f.6b charges at the define — booked as
+//! allocated. The code is not charged, nor a chain of wrappers with no
+//! frame. Until #991 a closure was charged an estimate of one frame,
+//! `CAPTURED_FRAME_BYTES` (#637), and a capture an estimate of each level,
+//! `CAPTURED_LEVEL_BYTES` (#656), under a latch that never cleared; before
+//! those, charged their slots alone, closure-heavy programs peaked at
+//! 64–126 MB under the 8 MiB interval, and 6,000 captures at the bottom of
+//! a 1,000-deep recursion made no collection and peaked at 5.36 GiB.
 //!
 //! Until #990 the closure's payload had a path of its own through
-//! allocation, marking and sweep: telling a closure from a primitive looked
-//! through the `Rc<Procedure>`, and an arm of [`HeapObjectData::payload_bytes`]
-//! that did so made the match a function with a stack frame, which measured
-//! +0.16–0.40% instructions on the VM's allocation-heavy loops (#637). Since
-//! #990 a closure is a variant of its own with a constant arm, a leaf, so
-//! the path is gone: allocation, marking and sweep count it through
-//! `payload_bytes` as every other object. Whether the arm keeps the match a
-//! leaf in the shipped build is for #990's A/B on both backends to show;
-//! until it is run, that is the expectation, not a measurement.
+//! allocation, marking and sweep, whose non-leaf arm measured +0.16–0.40%
+//! instructions on the VM's allocation-heavy loops (#637); since #990 a
+//! closure is a variant of its own with a constant arm, a leaf.
 //!
 //! The policy that reads the account lives in the collector
 //! (`MarkSweepCollector::auto_threshold` in `gc.rs`): the next collection
@@ -155,9 +137,8 @@ use num_bigint::BigInt;
 
 use super::mutator::{Carrier, event};
 use super::{Heap, HeapObjectData};
-use crate::cont_value::{CAPTURED_LEVEL_BYTES, ExceptionHandler, PromptFrame};
+use crate::cont_value::{ExceptionHandler, PromptFrame};
 use crate::continuation::{CpsContinuation, DynamicWindRecord};
-pub(crate) use crate::environment::CAPTURED_FRAME_BYTES;
 use crate::environment::RC_COUNTS;
 use crate::tagged_value::TaggedValue;
 
@@ -241,19 +222,17 @@ fn bigint_payload(n: &BigInt) -> usize {
     (n.bits().div_ceil(64) as usize) * size_of::<u64>()
 }
 
-/// A tree-walker capture's payload (#656; the module comment says what the
-/// estimate misses): its `Rc<CpsContinuation>` allocation, the three stacks
-/// it copies, at capacity, and [`CAPTURED_LEVEL_BYTES`] for each
-/// continuation level no earlier capture was charged for. Measuring it marks
-/// those levels, so it is measured once, when the capture is made, and the
-/// capture's heap object carries the number.
+/// A tree-walker capture's payload: its `Rc<CpsContinuation>` allocation
+/// and the three stacks it copies, at capacity. Exact. Its frames and the
+/// links of the levels it holds are the frame account's (#991,
+/// `CpsContinuation::charge_levels`), so the capture's heap object carries
+/// only this, measured once, when it is made.
 pub(crate) fn cps_continuation_payload(k: &CpsContinuation) -> usize {
     RC_COUNTS
         + size_of::<CpsContinuation>()
         + k.dynamic_winds.capacity() * size_of::<DynamicWindRecord>()
         + k.prompt_stack.capacity() * size_of::<PromptFrame>()
         + k.exception_handlers.capacity() * size_of::<ExceptionHandler>()
-        + k.mark_levels() * CAPTURED_LEVEL_BYTES
 }
 
 impl HeapObjectData {
@@ -315,15 +294,14 @@ impl HeapObjectData {
             // snapshot a side table held.
             HeapObjectData::VmContinuation { words }
             | HeapObjectData::VmDelimitedContinuation { words } => words.len() * VALUE_BYTES,
-            // A tree-walker capture's own allocation and its estimate
+            // A tree-walker capture's own allocation and its stacks
             // (`cps_continuation_payload`), measured when it was made: a
             // field read, which keeps this match a leaf.
             HeapObjectData::Continuation { id: _, bytes } => *bytes,
-            // A tree-walker closure's estimate of the frame it captures
-            // (#637), a constant: its shape is code its lambda's closures
-            // share (#989), and its slab entry is charged by the host
-            // payload table's capacity (#990).
-            HeapObjectData::Closure { id: _ } => CAPTURED_FRAME_BYTES,
+            // Its slot alone: the shape is code (#989), the frame is
+            // charged to the frame account (#991), the slab charges itself
+            // as external bytes (#990). A constant, a leaf.
+            HeapObjectData::Closure { id: _ } => 0,
             // Nothing outside the slot. A port's slot holds its `PortTable`
             // entry's number; an open file port is charged as external bytes.
             // An identifier's holds its set's id in the heap's scope-set
@@ -406,6 +384,31 @@ impl GcThreshold {
 /// The heap's byte totals. Allocation adds to the shared `since_gc`; a sweep
 /// moves that into `through_last_gc`, adds what it freed to `reclaimed` and
 /// records what marking found live as `live`.
+///
+/// **The frame account** (#991, ruling 6 on #782). A frame a payload
+/// captures is charged at its first capture in an epoch
+/// (`Heap::note_frames`, into `frames_charged`), counted by each marking
+/// that reaches it (`Environment::count_at_mark`, into L), and settled at
+/// the sweep: what the account held at the last collection and has charged
+/// since, `frames_held + frames_charged`, against what this marking counted.
+/// The excess is reclaimed — the frames only dead payloads reached, or none;
+/// a shortfall, the growth of live frames after their capture, which 4f.6b
+/// charges at the define, is booked as allocated before this collection.
+/// So the account never double counts:
+///
+/// 1. every frame byte entering `bytes-allocated` enters `frames_charged`
+///    at capture or, as growth at the sweep, `through_last_gc` together with
+///    `frames_held`;
+/// 2. at each sweep `frames_held + frames_charged` is redistributed in full:
+///    what was counted stays in L as the new `frames_held`, the rest goes to
+///    `reclaimed`;
+/// 3. L counts each frame at most once (marking's `seen_envs`) and replaces
+///    `frames_held` rather than adding to it.
+///
+/// After every collection allocated = reclaimed + L. A frame is never
+/// charged twice in one epoch (its stamp), and one carried from an earlier
+/// epoch is re-stamped by the marking that counts it, so it is not charged
+/// again.
 #[derive(Debug)]
 pub(super) struct ByteAccount {
     /// The counts a holder of external bytes writes, shared with every
@@ -421,6 +424,17 @@ pub(super) struct ByteAccount {
     /// finished it ([`Heap::settle_live_bytes`]). Zero before the first
     /// collection.
     pub(super) live: usize,
+    /// The frame epoch (#991): what a frame's stamp names when it is in the
+    /// frame account. Starts at 1 — 0 is never an epoch — and advances at
+    /// every sweep, teardown's included, wrapping after `EPOCH_MAX` to 1
+    /// (`environment::next_epoch`). Not `gc_collections`, which teardown
+    /// restores, and which a stamp's 30 bits could not hold.
+    pub(super) frame_epoch: u32,
+    /// Frame bytes charged at capture since the last sweep
+    /// (`Heap::note_frames`).
+    pub(super) frames_charged: usize,
+    /// Frame bytes the last marking counted, and L holds.
+    pub(super) frames_held: usize,
 }
 
 impl ByteAccount {
@@ -447,6 +461,9 @@ impl ByteAccount {
             through_last_gc: 0,
             reclaimed: 0,
             live: 0,
+            frame_epoch: 1,
+            frames_charged: 0,
+            frames_held: 0,
         }
     }
 
@@ -946,11 +963,11 @@ impl Heap {
     /// lists, the mark bits of a collection in progress, the symbol table or
     /// the check build's stamps.
     ///
-    /// A tree-walker closure's payload is [`CAPTURED_FRAME_BYTES`], an
-    /// estimate of the frame it captures, not a measurement: once per
-    /// closure, so a frame several closures share is counted for each, and
-    /// a closure that captures a namespace is counted a frame it does not
-    /// hold.
+    /// It counts the frames the tree-walker's payloads captured (#991,
+    /// ruling 6 (i)): the frame account, what the last marking counted and
+    /// what captures have charged since. Between collections that is an
+    /// upper figure: a frame that died since the last collection is in it
+    /// until the next.
     ///
     /// A walk of the arenas, not a running total: for `(gc-stats)`, not for
     /// a hot path.
@@ -966,7 +983,7 @@ impl Heap {
                 .iter()
                 .map(HeapObjectData::payload_bytes)
                 .sum::<usize>();
-        slots + payloads
+        slots + payloads + self.account.frames_held + self.account.frames_charged
     }
 
     /// Charge `bytes` held outside the arenas on a heap object's behalf: they
