@@ -476,9 +476,11 @@ mod tests {
 
     /// #987's burst through `(gc)`: captures die, `(gc)`'s collection
     /// queues them and its drain (`collect_at_call`'s) drops them, and the
-    /// host payload table's slab gives back what the burst charged. A
-    /// hundred thousand, where core's burst test drops a million: a million
-    /// captures held a debug test at 1.6 GB resident.
+    /// host payload table's slab gives back what the burst charged, at the
+    /// collection after it: the first keeps the room the burst's interval
+    /// spanned, and the second, whose interval needed less, lets it go
+    /// (#990). A hundred thousand, where core's burst test drops a million:
+    /// a million captures held a debug test at 1.6 GB resident.
     #[test]
     fn a_burst_of_dead_captures_gives_the_slabs_charge_back_through_gc() {
         const BURST: usize = 100_000;
@@ -498,6 +500,12 @@ mod tests {
         let burst = backend.heap().borrow().external_bytes();
         assert!(burst >= before + BURST * 4, "{before} -> {burst}");
         eval_str(&backend, "(set! v #f)").unwrap();
+        eval_str(&backend, "(gc)").unwrap();
+        let kept = backend.heap().borrow().external_bytes();
+        assert!(
+            kept >= before + BURST * 4,
+            "the burst's interval's room is kept for one interval: {before} -> {burst} -> {kept}"
+        );
         eval_str(&backend, "(gc)").unwrap();
         let after = backend.heap().borrow().external_bytes();
         assert!(

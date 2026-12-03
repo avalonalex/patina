@@ -88,7 +88,8 @@
 //! parameters and scopes, until 4f.4 copied into each closure, are its
 //! lambda's shared shape (#989): on
 //! that backend every `let` makes a closure, which keeps its frame alive
-//! until a sweep drops it, and charged its slot alone, closure-heavy
+//! until a collection finds it dead and its drain drops the frame (the
+//! sweep did until #990), and charged its slot alone, closure-heavy
 //! programs peaked at 64–126 MB under the 8 MiB interval. The estimate is
 //! one frame binding one parameter; closures made in one frame are each
 //! charged for it; a closure made where no frame is — at top level, in a
@@ -128,8 +129,9 @@
 //! +0.16–0.40% instructions on the VM's allocation-heavy loops (#637). Since
 //! #990 a closure is a variant of its own with a constant arm, a leaf, so
 //! the path is gone: allocation, marking and sweep count it through
-//! `payload_bytes` as every other object. The A/B in #990's PR is that
-//! change's measurement, on both backends.
+//! `payload_bytes` as every other object. Whether the arm keeps the match a
+//! leaf in the shipped build is for #990's A/B on both backends to show;
+//! until it is run, that is the expectation, not a measurement.
 //!
 //! The policy that reads the account lives in the collector
 //! (`MarkSweepCollector::auto_threshold` in `gc.rs`): the next collection

@@ -1669,13 +1669,19 @@ bootstrap counts against none of them: 200 garbage vectors of 100,000
 elements and 1,000 VM captures 1,000 frames deep each collect about every
 8 MiB and grow the heap by a few MB, and 600 kept captures collect three
 times, because L counts their snapshots (with them left out of L it collects
-eleven times, and the test fails). On the tree-walker, 100,000 garbage
+eleven times, and the test fails). On the tree-walker, 200,000 garbage
 closures, each made in a call's frame, must allocate more than 500 bytes a
-closure, collect at least once per 8 MiB of that (five times), reclaim nine
+closure, collect at least once per 8 MiB of that (eleven times), reclaim nine
 tenths of what they allocated and grow the heap by under 32 MiB, because
 each is charged an estimate of the frame it captures (#637); charged their
 72-byte slots alone, as before #637, they allocated about 7 MB and did not
-collect. Tree-walker captures are charged an estimate of the continuation
+collect. 100,000 until #990, whose closures, 88 bytes lighter, left 6.8 MB
+after their seventh collection, 89.6% reclaimed: what the last interval
+makes is never reclaimed in the reading, so the loop runs over ten
+intervals, and the share holds wherever the last collection falls; and
+since the host payload table's slab keeps the room the last interval
+spanned, its growth is charged once, not again after every drain.
+Tree-walker captures are charged an estimate of the continuation
 levels each is the first to hold (#656): 200 made and dropped at the bottom
 of a 1,000-deep recursion must allocate more than 900 bytes a level, collect
 at least once per 16 MiB of that, reclaim nine tenths and grow the heap by
@@ -1695,7 +1701,10 @@ answers one specifier, and 1,000,000 calls of it collect no more often and
 allocate no more than 1,000,000 of `(cons 1 2)`, which collect; 2,200 kept
 environments, about 80 MB, collect three times, not nine; and the global
 environment's growth under `eval` is charged, while frames charge nothing,
-read while they are alive. 200 closures, each `eval`'d in a fresh specifier
+read while they are alive. Those readings, and the ones below that hold the
+charge to the byte, read `external-bytes` less `host-payload-bytes`, from
+one `(gc-stats)`: on the tree-walker every `let` makes a closure, whose slab
+entry the host payload table charges to `external-bytes` (#990). 200 closures, each `eval`'d in a fresh specifier
 the program drops, keep their namespaces charged and counted (`namespaces`)
 — on the VM through their units' link tables, since a closure holds no
 environment (#836) —

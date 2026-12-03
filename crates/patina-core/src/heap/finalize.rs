@@ -353,6 +353,7 @@ fn run_finalizers(heap: &SharedHeap) {
 fn finalize(handles: &super::handles::HandleTable) {
     let queued = handles.finals().drain();
     if queued.is_empty() {
+        handles.payloads().settle();
         return;
     }
     let mut payload_count = 0;
@@ -369,6 +370,7 @@ fn finalize(handles: &super::handles::HandleTable) {
     let ports = handles.ports().take_finalized(&ids);
     super::port_table::note_released(&ports);
     let payloads = if payload_count == 0 {
+        handles.payloads().settle();
         Vec::new()
     } else {
         handles.payloads().take_queued()
@@ -705,6 +707,7 @@ mod tests {
     use crate::cont_value::{ContEnv, ContValue};
     use crate::cps_expr::{CpsExpr, CpsExprKind};
     use crate::environment::Environment;
+    use crate::heap::host_payloads::SLOT_BYTES;
     use crate::heap::host_payloads::tests::capture;
     use std::rc::Weak;
 
@@ -832,7 +835,11 @@ mod tests {
         let heap = shared.borrow();
         assert_eq!(heap.namespaces(), namespaces - 1);
         assert_eq!(heap.host_payload_counts(), (0, 0));
-        assert_eq!(heap.external_bytes(), external);
+        assert_eq!(
+            heap.external_bytes() - heap.host_payload_bytes(),
+            external,
+            "everything but the room the slab keeps for the next interval (#990)"
+        );
     }
 
     /// The drain takes ports and payloads out together, in one drain: the
@@ -890,8 +897,10 @@ mod tests {
         assert_eq!(heap.handles.finals().counts(), (0, 0));
     }
 
-    /// A burst: a million captures die, a collection and its drain run, and
-    /// the slab's charge falls back to its floor.
+    /// A burst: a million captures die, and a collection and its drain run.
+    /// The slab keeps the room the burst's interval spanned, and the next
+    /// collection, whose interval registered nothing, gives it all back
+    /// (#990).
     #[test]
     fn a_burst_of_dead_payloads_gives_the_slabs_charge_back() {
         let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
@@ -907,10 +916,57 @@ mod tests {
         let external = shared.borrow().external_bytes();
         collect(&mut shared.borrow_mut(), &[]);
         finalize_after_collection(&shared);
+        {
+            let heap = shared.borrow();
+            assert_eq!(heap.host_payload_counts(), (0, 0));
+            assert_eq!(
+                heap.host_payload_bytes(),
+                burst,
+                "the interval's room is kept"
+            );
+            assert_eq!(heap.external_bytes(), external);
+        }
+        collect(&mut shared.borrow_mut(), &[]);
+        finalize_after_collection(&shared);
         let heap = shared.borrow();
-        assert_eq!(heap.host_payload_counts(), (0, 0));
         assert_eq!(heap.host_payload_bytes(), 0);
         assert_eq!(heap.external_bytes(), external - burst);
+    }
+
+    /// A churn of payloads that die each interval, as a tree-walker loop's
+    /// closures do (#990): the first interval grows the slab, and the next
+    /// ones find their room kept, so they charge nothing more, and the
+    /// collections reclaim what the loop allocated rather than a regrowth
+    /// at every interval.
+    #[test]
+    fn a_churn_of_dead_payloads_charges_the_slabs_growth_once() {
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let env = Rc::new(Environment::with_heap(&shared));
+        let interval = |shared: &SharedHeap| {
+            {
+                let mut heap = shared.borrow_mut();
+                for _ in 0..10_000 {
+                    heap.alloc_closure(empty_shape(), Rc::clone(&env));
+                }
+            }
+            collect(&mut shared.borrow_mut(), &[]);
+            finalize_after_collection(shared);
+        };
+        interval(&shared);
+        let room = shared.borrow().host_payload_bytes();
+        assert!(room >= 10_000 * SLOT_BYTES, "{room}");
+        let allocated = shared.borrow().bytes_allocated();
+        let reclaimed = shared.borrow().bytes_reclaimed();
+        for _ in 0..5 {
+            interval(&shared);
+        }
+        let heap = shared.borrow();
+        assert_eq!(heap.host_payload_bytes(), room, "the room is kept");
+        assert_eq!(
+            heap.bytes_allocated() - allocated,
+            heap.bytes_reclaimed() - reclaimed,
+            "every byte the later intervals allocated was reclaimed"
+        );
     }
 
     /// F4 over a payload whose drop runs out of stack (#725): a capture

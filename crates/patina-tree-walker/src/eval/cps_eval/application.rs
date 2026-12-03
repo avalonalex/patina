@@ -18,10 +18,9 @@
 use super::CpsEvaluator;
 use super::types::{ContEnv, ContValue, ExceptionHandler, PromptFrame, StepResult};
 use crate::eval::error::EvalError;
-use patina_core::Environment;
 use patina_core::cps_expr::{CpsParam, CpsPrimitive, LambdaShape};
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{DynamicWindRecord, Procedure};
+use patina_core::{AssertNoGc, DynamicWindRecord, Environment, Procedure};
 use std::rc::Rc;
 
 /// The continuation variable a `Step::Eval`'s expression delivers its value
@@ -153,6 +152,11 @@ impl<'a> CpsEvaluator<'a> {
                 }
             };
 
+            // The window the frame's reason above argues: the arguments are
+            // words in `args`, which nothing roots until the step this
+            // returns holds the frame they are bound in, and the rest list's
+            // allocation reaches no poll (AGENTS.md, #624).
+            let no_gc = AssertNoGc::new(&self.evaluator.heap);
             for (param, arg) in params.iter().zip(args.iter()) {
                 bind(param, *arg);
             }
@@ -165,6 +169,7 @@ impl<'a> CpsEvaluator<'a> {
                     .list_from_iter(args[params.len()..].iter().copied());
                 bind(variadic_param, rest_list);
             }
+            drop(no_gc);
 
             // CRITICAL: Start with a FRESH continuation environment for the lambda body!
             // Only bind the continuation parameter - don't carry over stale continuations

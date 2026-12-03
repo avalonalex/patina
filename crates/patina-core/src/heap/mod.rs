@@ -3031,10 +3031,13 @@ impl Heap {
         self.alloc_object_from(data, true)
     }
 
-    /// The external bytes the host payload table's slab charges (#987),
-    /// which a test of a capture's own charge leaves out.
-    #[cfg(test)]
-    pub(crate) fn host_payload_bytes(&self) -> usize {
+    /// The external bytes the host payload table's slab charges (#987):
+    /// `(gc-stats)`'s `host-payload-bytes` (#990), part of `external-bytes`.
+    /// On the tree-walker it follows the closures made in the last interval,
+    /// every `let` among them, so a reading that holds the namespaces'
+    /// charge to the byte takes this out of it, as it takes
+    /// [`Heap::document_bytes`]; so does a test of a capture's own charge.
+    pub fn host_payload_bytes(&self) -> usize {
         self.handles.payloads().capacity_bytes()
     }
 

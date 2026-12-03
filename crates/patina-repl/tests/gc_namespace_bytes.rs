@@ -26,8 +26,19 @@ const IMPORTS: &str = "(import (scheme base) (scheme write) (scheme eval) (schem
         (only (scheme r5rs) scheme-report-environment null-environment)
         (patina debug))
 (define (stat key) (cdr (assq key (gc-stats))))
+(define (namespace-bytes)
+  (let ((stats (gc-stats)))
+    (- (cdr (assq 'external-bytes stats)) (cdr (assq 'host-payload-bytes stats)))))
 ";
 
+/// `namespace-bytes`, in [`IMPORTS`], is `external-bytes` less
+/// `host-payload-bytes`, from one `(gc-stats)`: on the tree-walker the host
+/// payload table's slab holds a closure for every `let` (#990), and its room
+/// follows the closures made in the last interval, not the namespaces, so the
+/// readings that hold the namespaces' charge to the byte take it out, as
+/// [`a_replaced_library_with_a_procedure_is_released`] takes out the
+/// document tables'.
+///
 /// Run `program` after [`IMPORTS`] on `backend`, in the default GC mode, and
 /// parse the list of counts it writes.
 fn run(backend: &[&str], program: &str) -> Vec<i64> {
@@ -79,7 +90,7 @@ struct Loop {
 /// before the first count is read: a definition can grow the global
 /// environment's tables, and a namespace charges the names defined since its
 /// last growth when a table next grows (`NamespaceCharge`), so a definition
-/// between the two reads of `external-bytes` could charge the global
+/// between the two reads of `namespace-bytes` could charge the global
 /// environment there and leave `left` above zero with nothing wrong.
 fn run_loop(backend: &[&str], form: &str, n: usize) -> Loop {
     let program = format!(
@@ -89,17 +100,17 @@ fn run_loop(backend: &[&str], form: &str, n: usize) -> Loop {
     (when (< i {n})
       {form}
       (when (= 0 (modulo i 16))
-        (set! peak (max peak (- (stat 'external-bytes) e0))))
+        (set! peak (max peak (- (namespace-bytes) e0))))
       (loop (+ i 1)))))
 (gc)
 (set! c0 (stat 'collections))
 (set! a0 (stat 'bytes-allocated))
-(set! e0 (stat 'external-bytes))
+(set! e0 (namespace-bytes))
 (run)
 (set! c1 (stat 'collections))
 (set! a1 (stat 'bytes-allocated))
 (gc)
-(write (list (- c1 c0) (- a1 a0) peak (- (stat 'external-bytes) e0)))
+(write (list (- c1 c0) (- a1 a0) peak (- (namespace-bytes) e0)))
 (newline)"
     );
     let [collections, allocated, peak, left] = run(backend, &program)[..] else {
@@ -227,9 +238,10 @@ fn kept_namespaces_raise_the_interval() {
 /// A namespace charges for its tables as they grow after it is made: the
 /// global environment, defined into under `eval`, is charged each slot and
 /// its name. Frames are not namespaces, and a program that only calls and
-/// binds charges nothing: read at the bottom of a recursion, where the
+/// binds charges them nothing: read at the bottom of a recursion, where the
 /// tree-walker holds 200 frames, each a call's or a `let`'s, that the
-/// pending `(+ n …)` needs.
+/// pending `(+ n …)` needs. The tree-walker's `let` closures charge the
+/// host payload table's slab, which `namespace-bytes` takes out (#990).
 #[test]
 fn a_namespace_charges_its_growth_and_a_frame_nothing() {
     // Each measurement is a procedure, expanded before it runs, so that what
@@ -237,20 +249,20 @@ fn a_namespace_charges_its_growth_and_a_frame_nothing() {
     let program = "(define frame-peak 0)
 (define (deep n e0)
   (if (= n 0)
-      (begin (set! frame-peak (max frame-peak (- (stat 'external-bytes) e0))) 0)
+      (begin (set! frame-peak (max frame-peak (- (namespace-bytes) e0))) 0)
       (+ n (let ((m (- n 1))) (deep m e0)))))
 (define (frames)
-  (let ((e0 (stat 'external-bytes)))
+  (let ((e0 (namespace-bytes)))
     (let loop ((i 0)) (when (< i 1000) (deep 100 e0) (loop (+ i 1))))
     frame-peak))
 (define (globals)
-  (let ((e0 (stat 'external-bytes)))
+  (let ((e0 (namespace-bytes)))
     (let loop ((i 0))
       (when (< i 2000)
         (eval (list 'define (string->symbol (string-append \"g\" (number->string i))) i)
               (interaction-environment))
         (loop (+ i 1))))
-    (- (stat 'external-bytes) e0)))
+    (- (namespace-bytes) e0)))
 (define charged (list (frames) (globals)))
 (write charged)
 (newline)";
@@ -353,7 +365,7 @@ fn a_specifier_namespace_lives_while_code_compiled_in_it_does() {
       (set! closures (cons (eval '(lambda () 'compiled) (environment '(scheme base)))
                            closures))
       (loop (+ i 1)))))
-(define (settled) (gc) (gc) (stat 'external-bytes))
+(define (settled) (gc) (gc) (namespace-bytes))
 (set! before (settled))
 (set! ns-before (stat 'namespaces))
 (set! one (environment '(scheme base)))
@@ -467,7 +479,7 @@ fn the_placeholder_list_holds_no_namespace() {
     (when (< i n)
       (eval '(lambda () unbound-k) (environment '(scheme base)))
       (loop (+ i 1)))))
-(define (settled) (gc) (gc) (stat 'external-bytes))
+(define (settled) (gc) (gc) (namespace-bytes))
 (make 1)
 (set! ext0 (settled))
 (set! ns0 (stat 'namespaces))

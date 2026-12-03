@@ -34,9 +34,11 @@
 //!   behalf now (GC_PRD §15), charged by its holders: today the tables of
 //!   the live namespaces — the global environment, the libraries', and those
 //!   `environment` and the R5RS constructors build (#615) — the buffers of
-//!   the open file ports, 8 KiB each (#607), and the scope-set table's sets
-//!   beyond the empty one (#788). GC_PRD's footprint is `committed-bytes`
-//!   plus `external-bytes`.
+//!   the open file ports, 8 KiB each (#607), the scope-set table's sets
+//!   beyond the empty one (#788), the document tables (`document-bytes`,
+//!   #791), and on the tree-walker the host payload table's slab, which
+//!   holds its captures and closures (`host-payload-bytes`, #987, #990).
+//!   GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
 //!
 //! For a tree-walker closure, the payload in the first four keys includes an
 //! estimate of the frame it captures (#637), not a measurement: counted once
@@ -163,6 +165,14 @@
 //!   locations, which the forms a program reads between two readings can
 //!   change, so a reading that holds another charge to the byte takes it
 //!   out of `external-bytes`.
+//! - `host-payload-bytes` (#990): what the heap's host payload table
+//!   charges, the part of `external-bytes` that is its slab's: the room for
+//!   the tree-walker's captures and closures, at capacity, kept for what the
+//!   last collection's interval spanned. On the tree-walker every `let`
+//!   makes a closure, so it follows the closures a program makes between
+//!   two readings, and a reading that holds another charge to the byte
+//!   takes it out of `external-bytes`, as it takes `document-bytes`. 0 on
+//!   the VM, whose closures are heap objects of their own.
 //!
 //! `binding-records` and `cells` are running sums: raised as a namespace
 //! makes a record or a cell, `cells` lowered as a record is re-pointed away
@@ -300,6 +310,7 @@ fn gc_stats<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, E
         ("scope-sets", n(cx.scope_sets())),
         ("documents", n(cx.documents())),
         ("document-bytes", n(cx.document_bytes())),
+        ("host-payload-bytes", n(cx.host_payload_bytes())),
     ];
 
     let mut alist: Vec<Value<'gc>> = entries

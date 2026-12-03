@@ -16,12 +16,19 @@
 //!   index, with a generation in a check build, so that a stale id panics
 //!   where it is used. Registering a payload allocates nothing but the
 //!   slab's growth. The slab's capacity is charged as external bytes and
-//!   given back as it shrinks, so a slab a burst of dead payloads left
-//!   large is not hidden retention.
+//!   given back as it shrinks. It keeps the room the last collection's
+//!   interval reached (#990): a tree-walker program makes a closure at every
+//!   `let`, and a slab cut to its survivors after each drain regrew through
+//!   every doubling in the next interval, each growth counted as bytes
+//!   allocated that no collection reclaims (the rule the syntax tables keep,
+//!   `docs/GC_DESIGN.md` §6). A burst's room is given back at the
+//!   collection after it, once an interval has needed less, so a slab a
+//!   burst left large is charged, and held for one interval, not for good.
 //! - **Tracing**: each entry records its owner, the object's slot index,
 //!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
 //!   owner's trace arm (`GcVisitor::trace_object_children`) clones the
-//!   payload's `Rc` out under one short access and traces it with the table
+//!   payload's `Rc`s out (a capture's one, a closure's two) under one short
+//!   access and traces it with the table
 //!   closed, so a payload is traced inside the mark phase's one fixpoint
 //!   (§9.5) whatever reaches its owner, an ephemeron's datum included.
 //! - **Classification** (`Heap::queue_dead_finals`) reads the table's own
@@ -39,7 +46,12 @@
 //!   once it is released, as the registry's ports.
 //!
 //! One access at a time, never one inside another, and never one open while
-//! marking traces, a payload drops, or anything is called. The table is on
+//! marking traces, a payload drops, or anything is called. Every access but
+//! one marks the table borrowed, and so refuses one opened inside it; the
+//! closure read ([`HostPayloadTable::closure`]), on every tree-walker call
+//! and in marking, is unguarded (`HeapTable::with_unguarded`, as the port
+//! table's read is, #818), and its closure clones two `Rc`s and does
+//! nothing else, which its `SAFETY` comment holds it to. The table is on
 //! the `HandleTable`, by `Rc`, beside the `FinalRegistry` and the
 //! `PortTable`, and teardown's new handle table takes it over.
 
@@ -115,6 +127,10 @@ struct Slab {
     /// The external bytes charged for the slab ([`Slab::bytes`] when last
     /// measured).
     charged: usize,
+    /// The most entries the slab has spanned since the last drain settled
+    /// it ([`Slab::shrink`]): the room this interval needed, which the next
+    /// shrink keeps.
+    peak: usize,
     /// The generation the next registration takes: one count for the whole
     /// table, so no two registrations share one, whatever slot each takes.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -165,8 +181,12 @@ impl Slab {
     }
 
     /// Let go of the free slots at the slab's end, and of the capacity a
-    /// burst left: below a quarter full, it shrinks to twice what it holds,
-    /// and an empty slab, as teardown leaves it, to nothing.
+    /// burst left, once per collection: the slab keeps room for the larger
+    /// of what it holds and what the interval just ended spanned (`peak`),
+    /// and below a quarter of that it shrinks to twice it; with neither, as
+    /// after an interval that registered nothing and kept nothing, or at
+    /// teardown, to nothing. So a churn of payloads that die each interval
+    /// finds its room again, and a burst's is given back one interval later.
     fn shrink(&mut self) {
         let mut len = self.entries.len();
         while len > 0 && matches!(self.entries[len - 1], Slot::Vacant) {
@@ -176,17 +196,19 @@ impl Slab {
             self.entries.truncate(len);
             self.free.retain(|&index| (index as usize) < len);
         }
-        if len == 0 || self.entries.capacity() > 4 * len.max(FLOOR) {
-            self.entries.shrink_to(2 * len);
+        let need = len.max(self.peak);
+        self.peak = len;
+        if need == 0 || self.entries.capacity() > 4 * need.max(FLOOR) {
+            self.entries.shrink_to(2 * need);
             self.free.shrink_to(2 * self.free.len());
         }
     }
 }
 
-/// The live-entry count below which the shrink trigger stops falling: the
-/// slab shrinks, to twice its live entries, once its capacity passes four
-/// times the larger of its live entries and this. So a slab of one live
-/// entry keeps up to 64 slots, and shrinks to 2 past them.
+/// The entry count below which the shrink trigger stops falling: the slab
+/// shrinks, to twice the room it needs ([`Slab::shrink`]), once its capacity
+/// passes four times the larger of that and this. So a slab that needs one
+/// slot keeps up to 64, and shrinks to 2 past them.
 const FLOOR: usize = 16;
 
 /// A change to the slab's charge, made after the access.
@@ -212,6 +234,7 @@ impl HostPayloadTable {
                 free: Vec::new(),
                 queued: Vec::new(),
                 charged: 0,
+                peak: 0,
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
                 next_generation: 0,
             }),
@@ -255,6 +278,7 @@ impl HostPayloadTable {
                     let index =
                         u32::try_from(slab.entries.len()).expect("more than 2^32 host payloads");
                     slab.entries.push(slot);
+                    slab.peak = slab.peak.max(slab.entries.len());
                     index
                 }
             };
@@ -274,7 +298,7 @@ impl HostPayloadTable {
     pub(crate) fn continuation(&self, id: HostId) -> Rc<CpsContinuation> {
         self.slab.with(|slab| match slab.slot(id) {
             HostPayload::Continuation(k) => Rc::clone(k),
-            HostPayload::Closure { .. } => wrong_kind(id),
+            HostPayload::Closure { shape: _, env: _ } => wrong_kind(id),
         })
     }
 
@@ -333,15 +357,20 @@ impl HostPayloadTable {
     }
 
     /// Teardown's classification: queue every entry not yet queued, and
-    /// answer the indices queued.
+    /// answer the indices queued. Nothing registers after it, so the drain
+    /// that follows keeps no room and gives the whole charge back.
     pub(crate) fn queue_all(&self) -> Vec<u32> {
+        self.slab.with_mut(|slab| slab.peak = 0);
         self.queue_dead(|_, _| false)
     }
 
     /// The drain's part: take every queued entry's payload out, in index
-    /// order, free its slot and shrink the slab, and answer the payloads for
-    /// the caller to drop once the access has ended. What the slab gives
-    /// back is released after the access; a release allocates nothing.
+    /// order, free its slot and settle the slab ([`Slab::shrink`]), and
+    /// answer the payloads for the caller to drop once the access has ended.
+    /// What the slab gives back is released after the access; a release
+    /// allocates nothing. A drain with no payload queued calls
+    /// [`HostPayloadTable::settle`] instead, so the slab settles once a
+    /// collection either way.
     pub(crate) fn take_queued(&self) -> Vec<(u32, HostPayload)> {
         let (payloads, change) = self.slab.with_mut(|slab| {
             let mut queued = std::mem::take(&mut slab.queued);
@@ -364,6 +393,16 @@ impl HostPayloadTable {
         });
         self.apply(change);
         payloads
+    }
+
+    /// The drain's part when the collection queued no payload: settle the
+    /// slab, giving back the room no interval needs any more.
+    pub(crate) fn settle(&self) {
+        let change = self.slab.with_mut(|slab| {
+            slab.shrink();
+            slab.recharge()
+        });
+        self.apply(change);
     }
 
     /// A check build's part of the sweep: each of `dead`, a dead owner's
@@ -395,7 +434,6 @@ impl HostPayloadTable {
     }
 
     /// The external bytes the slab charges now.
-    #[cfg_attr(not(test), expect(dead_code, reason = "a test's reading"))]
     pub(crate) fn capacity_bytes(&self) -> usize {
         self.slab.with(|slab| slab.charged)
     }
