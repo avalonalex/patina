@@ -256,7 +256,7 @@ pub trait SlotVisitor {
     fn slots(&mut self, slots: &[Cell<TaggedValue>]);   // a register file
     fn pinned(&mut self, value: TaggedValue);           // precise, never moved
     fn env(&mut self, env: &Rc<Environment>);           // its walk stays (§9.4)
-    fn continuation(&mut self, k: &Rc<CpsContinuation>); // stays: bare escape, landings
+    fn continuation(&mut self, k: &Rc<CpsContinuation>); // stays: escape, jump targets
     fn cont_env(&mut self, cont_env: &ContEnv);         // its walk stays
     fn expr_literals(&mut self, expr: &CpsExpr);        // its walk stays
     fn heap(&self) -> Option<&Heap> { None }            // the marker's heap (#943)
@@ -1566,7 +1566,8 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   maker does not call `charge_captured`, so a specifier a host builds over a
   raw frame (`Cx::alloc_environment_specifier`, #835) holds a frame this
   account never sees, left as built by 4f.8 (#993) for stage 4f's exit
-  check (a namespace's own tables are its `NamespaceCharge`'s, §4.6). A frame's
+  check, tracked as #1003 (a namespace's own tables are its
+  `NamespaceCharge`'s, §4.6). A frame's
   **stamp** (`u32`: the epoch, a charged flag, a level flag and the flag
   marking holds a level's back under, below) records
   this. The epoch advances at every sweep; each collection's marking, at a
@@ -3436,12 +3437,17 @@ final contract keeps a deduplicated walk of `env`, `cont_env` and
 `expr_literals` (`PRD/GC_PRD.md` §14). They are declared on core's
 `SlotVisitor` until 5a creates `patina-gc`, whose trait names no core type
 (4f.8, #993). `continuation` stays with them: the tree-walker's parked
-escape and its abort and exit landings hold a continuation's `Rc` bare,
-outside any object. A host payload is not reported through the visitor at
-all: the payload table and `GcVisitor` are both core's, so the owner's arm
-in `trace_children` clones the payload's `Rc`s out of the table and traces
-them, inside the one fixpoint (§9.5). Nothing calls a `host(id)` walk, so
-none is declared; it comes with 5a.
+escape holds a continuation's `Rc` bare, and a continuation value's `Jump`
+or `ComposableInvokeStep` holds one as its `target` (a full jump's, or an
+abort's or exit's landing) wherever that value lives — on the trampoline,
+or inside another capture's continuation when one is captured mid-jump, so
+a payload's trace reaches the walk too. (`ContValue::Captured` holds one,
+but nothing constructs it.) A host payload itself is not reported through
+the visitor: the payload table and `GcVisitor` are both core's, so the
+owner's arm in `trace_object_children` clones the payload's `Rc`s out of
+the table and traces them, inside the one fixpoint (§4.6); what that trace
+meets, a nested continuation among it, goes through the walks above.
+Nothing calls a `host(id)` walk, so none is declared; it comes with 5a.
 
 **Dedup does not bound the Rust call stack.** Larceny family 6 exposed this
 on 2026-09-12: `trace_cont_value(Local)` called `trace_cont_env`, which called
