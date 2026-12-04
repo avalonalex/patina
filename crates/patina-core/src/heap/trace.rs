@@ -218,6 +218,15 @@ impl<T: Trace> Trace for Rc<[T]> {
 /// environment, a continuation, code (`Rc<Environment>`, `Rc<CpsContinuation>`,
 /// `Rc<CpsExpr>`).
 ///
+/// One exception: a structure many paths share whose every traced field is
+/// itself one the visitor walks once, as a lambda's shape is (`LambdaShape`,
+/// #989), reached from its node and from every closure of it, whose one
+/// traced field is its body, an `Rc<CpsExpr>`. Its trace runs once for each
+/// path, and costs each a memo lookup. A field the visitor does not memoize,
+/// added to such a structure, is walked once for each path, once for each
+/// live closure: route the structure through a memo of its own first (the
+/// collector's `visit_once`).
+///
 /// A marker, implemented by the structure's own crate, since no crate but
 /// this one may implement `Trace` for an `Rc`. A `RefCell` of one is one.
 pub trait TraceThroughRc: Trace {}

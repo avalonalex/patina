@@ -197,24 +197,10 @@ pub enum CpsExprKind {
     /// In CPS, every user lambda takes an extra continuation parameter.
     /// When called, the lambda will eventually invoke this continuation
     /// with its result.
-    Lambda {
-        /// Regular parameters
-        #[trace(skip, reason = "names and scope ids")]
-        params: Vec<CpsParam>,
-        /// Variadic parameter (if any)
-        #[trace(skip, reason = "a name and scope ids")]
-        variadic: Option<CpsParam>,
-        /// Continuation parameter (always present in CPS)
-        cont_param: ContVar,
-        /// Body in CPS form
-        body: Rc<CpsExpr>,
-        /// The scopes a parameter written in source stands in — see
-        /// [`CoreExprKind::Lambda`]'s field of the same name.
-        ///
-        /// [`CoreExprKind::Lambda`]: crate::core_expr::CoreExprKind::Lambda
-        #[trace(skip, reason = "scope ids")]
-        binding_scopes: std::rc::Rc<crate::ScopeSet>,
-    },
+    ///
+    /// Its payload is the [`LambdaShape`] every closure of it shares (#989),
+    /// traced by the derive through the `Rc`.
+    Lambda(Rc<LambdaShape>),
 
     // ==================== Serious Expressions ====================
     // These may have control effects and work with continuations.
@@ -406,6 +392,43 @@ pub struct LinkedAssign {
 
 /// Traced wherever its node is, as [`LinkedRef`] is.
 impl crate::heap::trace::TraceThroughRc for LinkedAssign {}
+
+/// A lambda's shape (#989, plan D6): everything a closure of it has but its
+/// environment. The CPS transform makes one per `CpsExprKind::Lambda` node,
+/// and every closure of that lambda shares it, so making a closure copies
+/// nothing out of the node: two `Rc` bumps, the shape's and the frame's,
+/// and, until 4f.5, the closure's own `Rc<Procedure>` box (88 B, sized by
+/// `Procedure::Primitive`) and its slot, so not yet allocation-free (D6).
+/// Traced wherever it is reached, from the node or from a closure: `body`
+/// goes to the visitor's `expr_literals`, which walks it once however many
+/// closures share it. Not `Clone`: the shape is shared, never copied.
+#[derive(Debug, Trace)]
+pub struct LambdaShape {
+    /// Regular parameters.
+    #[trace(skip, reason = "names and scope ids")]
+    pub params: Vec<CpsParam>,
+    /// Variadic parameter, if any.
+    #[trace(skip, reason = "a name and scope ids")]
+    pub variadic: Option<CpsParam>,
+    /// Continuation parameter (always present in CPS).
+    pub cont_param: ContVar,
+    /// Body in CPS form.
+    pub body: Rc<CpsExpr>,
+    /// The scopes a parameter written in source stands in — see
+    /// [`CoreExprKind::Lambda`]'s field of the same name. Empty when the
+    /// parameters carry their own scopes instead.
+    ///
+    /// [`CoreExprKind::Lambda`]: crate::core_expr::CoreExprKind::Lambda
+    #[trace(skip, reason = "scope ids")]
+    pub binding_scopes: Rc<crate::ScopeSet>,
+}
+
+/// Traced wherever it is reached: from its node and from every closure of
+/// it, the exception `TraceThroughRc`'s doc records. Its one traced field is
+/// `body`, an `Rc<CpsExpr>`, which the visitor memoizes by address; a traced
+/// field the visitor does not memoize would be walked once for each live
+/// closure, and needs a memo of the shape's own first.
+impl crate::heap::trace::TraceThroughRc for LambdaShape {}
 
 /// A parameter in CPS lambda
 #[derive(Debug, Clone)]
@@ -637,7 +660,7 @@ impl CpsExprKind {
                 | CpsExprKind::Var { .. }
                 | CpsExprKind::LinkedVar(_)
                 | CpsExprKind::ContRef(_)
-                | CpsExprKind::Lambda { .. }
+                | CpsExprKind::Lambda(_)
         )
     }
 
@@ -647,7 +670,7 @@ impl CpsExprKind {
             CpsExprKind::Literal(_) => "literal",
             CpsExprKind::Var { .. } | CpsExprKind::LinkedVar(_) => "var",
             CpsExprKind::ContRef(_) => "cont-ref",
-            CpsExprKind::Lambda { .. } => "lambda",
+            CpsExprKind::Lambda(_) => "lambda",
             CpsExprKind::LetVal { .. } => "let-val",
             CpsExprKind::LetCont { .. } => "let-cont",
             CpsExprKind::App { .. } => "app",
@@ -677,13 +700,14 @@ impl std::fmt::Display for CpsExprKind {
                 write!(f, "{}@{}@linked", linked.name, linked.scopes)
             }
             CpsExprKind::ContRef(k) => write!(f, "#{}", k),
-            CpsExprKind::Lambda {
-                params,
-                variadic,
-                cont_param,
-                body,
-                binding_scopes: _,
-            } => {
+            CpsExprKind::Lambda(shape) => {
+                let LambdaShape {
+                    params,
+                    variadic,
+                    cont_param,
+                    body,
+                    binding_scopes: _,
+                } = &**shape;
                 write!(f, "(λ (")?;
                 for (i, p) in params.iter().enumerate() {
                     if i > 0 {
@@ -789,16 +813,54 @@ mod tests {
     }
 
     /// A link leaves the node its size (#837, §5.1's check): `LinkedVar`
-    /// and `LinkedSet` each hold one `Rc` (8 B) of their payload, far below
-    /// `Lambda`, the largest variant, so the 8 B slot the design held in
-    /// reserve is not needed. Measured before the variants: 112 and 168.
+    /// and `LinkedSet` each hold one `Rc` (8 B) of their payload, so the
+    /// 8 B slot the design held in reserve is not needed. Since #989
+    /// `Lambda` holds one `Rc` of its shape too and is no longer the largest
+    /// variant; `Define` is. Measured before #837's variants: 112 and 168;
+    /// before #989, with `Lambda` the largest: 112 and 168.
     #[test]
     fn a_link_leaves_the_node_its_size() {
         assert_eq!(std::mem::size_of::<BindingLink>(), 8);
         assert_eq!(std::mem::size_of::<Rc<LinkedRef>>(), 8);
         assert_eq!(std::mem::size_of::<Rc<LinkedAssign>>(), 8);
-        assert_eq!(std::mem::size_of::<CpsExprKind>(), 112);
-        assert_eq!(std::mem::size_of::<CpsExpr>(), 168);
+        assert_eq!(std::mem::size_of::<Rc<LambdaShape>>(), 8);
+        assert_eq!(std::mem::size_of::<CpsExprKind>(), 80);
+        assert_eq!(std::mem::size_of::<CpsExpr>(), 136);
+    }
+
+    /// A lambda body far deeper than a 256 KiB stack drops from a bare
+    /// shape (#989): the last `Rc<LambdaShape>` to go drops its body, a
+    /// `CpsExpr` that checks its own stack room, so the shape adds one
+    /// level between checks and no unchecked recursion.
+    #[test]
+    fn a_deep_lambda_body_drops_from_its_shape() {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let shape = |body: CpsExpr| {
+                    Rc::new(LambdaShape {
+                        params: vec![CpsParam::simple("x")],
+                        variadic: None,
+                        cont_param: Rc::from("k"),
+                        body: Rc::new(body),
+                        binding_scopes: Rc::new(ScopeSet::new()),
+                    })
+                };
+                let mut nested = CpsExpr::new(CpsExprKind::Literal(TaggedValue::fixnum(0)));
+                for _ in 0..100_000 {
+                    nested = CpsExpr::new(CpsExprKind::Lambda(shape(nested)));
+                }
+                let outermost = match &nested.kind {
+                    CpsExprKind::Lambda(shape) => Rc::clone(shape),
+                    _ => unreachable!(),
+                };
+                drop(nested);
+                assert_eq!(Rc::strong_count(&outermost), 1);
+                drop(outermost);
+            })
+            .expect("spawn")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     }
 
     /// A linked node displays its link, and one without scopes is refused

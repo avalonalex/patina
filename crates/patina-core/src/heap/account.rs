@@ -83,8 +83,9 @@
 //! (`patina_primitives::Step::Collect`).
 //!
 //! **A tree-walker closure** (#637) is charged its `Rc<Procedure>`
-//! allocation, its parameter vector and the scope sets its parameters own,
-//! and [`CAPTURED_FRAME_BYTES`], an estimate of the frame it captures: on
+//! allocation and [`CAPTURED_FRAME_BYTES`], an estimate of the frame it
+//! captures (its parameters and scopes, until 4f.4 copied into each closure,
+//! are its lambda's shared shape, #989): on
 //! that backend every `let` makes a closure, which keeps its frame alive
 //! until a sweep drops it, and charged its slot alone, closure-heavy
 //! programs peaked at 64–126 MB under the 8 MiB interval. The estimate is
@@ -130,7 +131,12 @@
 //! the `Rc` already; and sweep credits the dead closures' in one sum, what
 //! the account holds for the closures in the arena less what marking found
 //! live, with no work per slot. A check build measures each dead closure as
-//! the object arena's sweep drops it, and asserts that the two agree.
+//! the object arena's sweep drops it, and asserts that the two agree. Since
+//! #989 the payload is a constant, but telling a closure from a primitive
+//! still looks through the `Rc` to its variant, so the path stays for the
+//! cost measured above, not because the payload varies; folding it back
+//! into `payload_bytes` is a measured follow-up, and 4f.5, which takes the
+//! closure out of the `Rc<Procedure>`, settles it.
 //!
 //! The policy that reads the account lives in the collector
 //! (`MarkSweepCollector::auto_threshold` in `gc.rs`): the next collection
@@ -156,7 +162,6 @@ use super::mutator::{Carrier, event};
 use super::{Heap, HeapObjectData};
 use crate::cont_value::{CAPTURED_LEVEL_BYTES, ExceptionHandler, PromptFrame};
 use crate::continuation::{CpsContinuation, DynamicWindRecord};
-use crate::core_expr::ScopedParam;
 pub(crate) use crate::environment::CAPTURED_FRAME_BYTES;
 use crate::environment::RC_COUNTS;
 use crate::procedure::Procedure;
@@ -244,26 +249,13 @@ fn bigint_payload(n: &BigInt) -> usize {
 
 /// A tree-walker closure's payload (the module comment says what counts and
 /// why it is not in [`HeapObjectData::payload_bytes`]): its `Rc<Procedure>`
-/// allocation, its parameter vector at capacity, the scope sets its
-/// parameters own, and [`CAPTURED_FRAME_BYTES`] for the frame it captures.
-/// The closure is immutable behind its `Rc`, so allocation and marking
-/// measure the same bytes.
+/// allocation and [`CAPTURED_FRAME_BYTES`] for the frame it captures. Its
+/// parameters, body and scopes are its lambda's shape, code every closure
+/// of that lambda shares (#989), and not charged per closure. A constant:
+/// allocation and marking measure the same bytes.
 #[inline]
-pub(crate) fn cps_lambda_payload(
-    params: &Vec<ScopedParam>,
-    variadic: &Option<ScopedParam>,
-) -> usize {
-    RC_COUNTS
-        + size_of::<Procedure>()
-        + params.capacity() * size_of::<ScopedParam>()
-        + params
-            .iter()
-            .map(|param| param.scopes.heap_bytes())
-            .sum::<usize>()
-        + variadic
-            .as_ref()
-            .map_or(0, |param| param.scopes.heap_bytes())
-        + CAPTURED_FRAME_BYTES
+pub(crate) const fn cps_lambda_payload() -> usize {
+    RC_COUNTS + size_of::<Procedure>() + CAPTURED_FRAME_BYTES
 }
 
 /// A tree-walker capture's payload (#656; the module comment says what the
@@ -300,17 +292,11 @@ pub(crate) fn procedure_payload(procedure: &Procedure) -> usize {
             registry_index: _,
         } => 0,
         Procedure::CpsLambda {
-            params,
-            variadic,
-            // A name, shared with the code.
-            cont_param: _,
-            // Code, shared with every closure of this lambda.
-            body: _,
+            // Code, shared with every closure of this lambda (#989).
+            shape: _,
             // The frame, estimated: `CAPTURED_FRAME_BYTES`.
             env: _,
-            // Shared with the code.
-            binding_scopes: _,
-        } => cps_lambda_payload(params, variadic),
+        } => cps_lambda_payload(),
     }
 }
 

@@ -1567,16 +1567,17 @@ impl<'h> GcVisitor<'h> {
 
     /// Count a live tree-walker closure's payload (`heap/account.rs`): into
     /// the live bytes, and into the closures' part of them, from which sweep
-    /// credits the dead closures'. Out of line, so that the marking loop,
-    /// which every collection on either backend runs, carries a call in the
-    /// closure's arm rather than the measuring.
+    /// credits the dead closures'. Out of line for code placement alone:
+    /// it was kept out of the marking loop, which every collection on either
+    /// backend runs, while it measured each closure's parameters, and since
+    /// #989 made the payload a constant it is two additions, kept out of
+    /// line so that 4f.4's A/B moved nothing in the loop but the arm.
+    /// Inlining it is a measured follow-up (the loop's placement has moved
+    /// cycles by several percent at equal instructions), and 4f.5 moves the
+    /// arm.
     #[inline(never)]
-    fn count_closure_payload(
-        &mut self,
-        params: &Vec<crate::core_expr::ScopedParam>,
-        variadic: &Option<crate::core_expr::ScopedParam>,
-    ) {
-        let payload = account::cps_lambda_payload(params, variadic);
+    fn count_closure_payload(&mut self) {
+        let payload = account::cps_lambda_payload();
         self.marks.live_payload += payload;
         self.marks.live_closures += payload;
     }
@@ -1786,23 +1787,15 @@ impl<'h> GcVisitor<'h> {
                     // An index into the primitive registry.
                     registry_index: _,
                 } => {}
-                Procedure::CpsLambda {
-                    // Names and scope ids: measured below, not traced.
-                    params,
-                    // A name and scope ids, as above.
-                    variadic,
-                    // A name.
-                    cont_param: _,
-                    body,
-                    env,
-                    // Scope ids.
-                    binding_scopes: _,
-                } => {
+                Procedure::CpsLambda { shape, env } => {
                     // The byte account: a tree-walker closure's payload is
                     // counted here, not by `payload_bytes` above, which keeps
                     // the allocation path's match a leaf (`heap/account.rs`).
-                    self.count_closure_payload(params, variadic);
-                    self.visit_expr_literals(body);
+                    self.count_closure_payload();
+                    // The shape's derived trace: its body's literals, through
+                    // `expr_literals`, which walks a body once however many
+                    // closures share it (#989).
+                    shape.trace(self);
                     self.visit_env(env);
                 }
             },
@@ -2640,7 +2633,7 @@ impl SlotVisitor for EnvEdges<'_, '_> {
 mod tests {
     use super::*;
     use crate::binding_record::{BindingCell, Record};
-    use crate::cps_expr::{CpsExpr, CpsExprKind};
+    use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, LambdaShape};
     use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
     use std::cell::RefCell;
     use std::mem::size_of;
@@ -2909,12 +2902,14 @@ mod tests {
 
         let env = Rc::new(Environment::with_heap(&shared));
         let proc = Rc::new(Procedure::CpsLambda {
-            params: vec![],
-            variadic: None,
-            cont_param: Rc::from("k"),
-            body: CpsExpr::rc(CpsExprKind::Literal(literal)),
+            shape: Rc::new(LambdaShape {
+                params: vec![],
+                variadic: None,
+                cont_param: Rc::from("k"),
+                body: CpsExpr::rc(CpsExprKind::Literal(literal)),
+                binding_scopes: Rc::new(crate::ScopeSet::new()),
+            }),
             env,
-            binding_scopes: Rc::new(crate::ScopeSet::new()),
         });
         let proc_tv = shared.borrow_mut().alloc_procedure(proc);
 
@@ -3053,22 +3048,12 @@ mod tests {
             h.alloc_vm_delimited_continuation(vec![TaggedValue::NULL; 9]);
         });
         assert_eq!(continuation, OBJECT_SLOT_BYTES + 9 * value);
-        // A tree-walker closure (#637): its `Rc<Procedure>`, its parameters
-        // and their spilled scope sets, its rest parameter's too, and the
-        // frame it is assumed to capture. A primitive, its slot.
+        // A tree-walker closure (#637): its `Rc<Procedure>` and the frame it
+        // is assumed to capture. Its parameters, with their spilled scope
+        // sets, are its lambda's shape, code every closure of it shares, and
+        // not charged (#989): the charge below names no parameter. A
+        // primitive, its slot.
         let closure = tree_walker_closure(&env, &["x", "y"], Some("rest"));
-        let Procedure::CpsLambda {
-            params, variadic, ..
-        } = &*closure
-        else {
-            unreachable!()
-        };
-        let scopes = params
-            .iter()
-            .chain(variadic)
-            .map(|param| param.scopes.heap_bytes())
-            .sum::<usize>();
-        assert!(scopes >= 3 * 9 * size_of::<crate::ScopeId>());
         let lambda = charged(heap, |h| {
             h.alloc_procedure(closure);
         });
@@ -3077,8 +3062,6 @@ mod tests {
             OBJECT_SLOT_BYTES
                 + 2 * size_of::<usize>()
                 + size_of::<Procedure>()
-                + 2 * size_of::<crate::core_expr::ScopedParam>()
-                + scopes
                 + account::CAPTURED_FRAME_BYTES
         );
         let primitive = charged(heap, |h| {
@@ -3103,22 +3086,78 @@ mod tests {
         params: &[&str],
         variadic: Option<&str>,
     ) -> Rc<Procedure> {
+        closure_over(lambda_shape(params, variadic), env)
+    }
+
+    /// A lambda's shape with parameters `params` and the rest parameter
+    /// `variadic`, each under nine scopes, which spill, and a body of `()`.
+    fn lambda_shape(params: &[&str], variadic: Option<&str>) -> Rc<LambdaShape> {
         let mut scopes = crate::ScopeSet::new();
         for id in 0..9 {
             scopes.add_scope(crate::ScopeId(2000 + id));
         }
-        let param = |name: &str| crate::core_expr::ScopedParam {
-            name: Rc::from(name),
-            scopes: scopes.clone(),
-        };
-        Rc::new(Procedure::CpsLambda {
+        let param = |name: &str| CpsParam::with_scopes(name, scopes.clone());
+        Rc::new(LambdaShape {
             params: params.iter().map(|name| param(name)).collect(),
             variadic: variadic.map(param),
             cont_param: Rc::from("k"),
             body: CpsExpr::rc(CpsExprKind::Literal(TaggedValue::NULL)),
-            env: env.clone(),
             binding_scopes: Rc::new(crate::ScopeSet::new()),
         })
+    }
+
+    /// A tree-walker closure of `shape` over `env`: the shape shared.
+    fn closure_over(shape: Rc<LambdaShape>, env: &Rc<Environment>) -> Rc<Procedure> {
+        Rc::new(Procedure::CpsLambda {
+            shape,
+            env: env.clone(),
+        })
+    }
+
+    /// Closures of one lambda share its shape, and each is charged the same
+    /// bytes whatever its lambda's parameters: making one allocates nothing
+    /// for them (#989). The figures are pinned in numbers, not only in
+    /// `size_of` expressions: `Procedure` is 72 B, set by its `Primitive`
+    /// variant, not by `CpsLambda`'s two `Rc`s, so a field added to a
+    /// primitive moves every closure's charge, and `PRD/GC_PRD.md`'s dated
+    /// 732 B with it.
+    #[test]
+    fn closures_of_one_lambda_share_its_shape_and_charge_no_parameters() {
+        assert_eq!(size_of::<Procedure>(), 72);
+        assert_eq!(account::cps_lambda_payload(), 660);
+        assert_eq!(OBJECT_SLOT_BYTES + account::cps_lambda_payload(), 732);
+        let shared = crate::heap::new_shared_heap();
+        let env = Rc::new(Environment::with_heap(&shared));
+        let heap = &mut *shared.borrow_mut();
+        let shape = lambda_shape(&["a", "b", "c"], Some("rest"));
+        let before = Rc::strong_count(&shape);
+        let closures = [
+            closure_over(Rc::clone(&shape), &env),
+            closure_over(Rc::clone(&shape), &env),
+            closure_over(lambda_shape(&[], None), &env),
+        ];
+        assert_eq!(Rc::strong_count(&shape), before + 2);
+        let shape_of = |procedure: &Procedure| match procedure {
+            Procedure::CpsLambda { shape, .. } => Rc::clone(shape),
+            Procedure::Primitive { .. } => unreachable!(),
+        };
+        assert!(Rc::ptr_eq(&shape_of(&closures[0]), &shape_of(&closures[1])));
+        assert!(Rc::ptr_eq(&shape_of(&closures[0]), &shape));
+        assert!(!Rc::ptr_eq(&shape_of(&closures[2]), &shape));
+        let mut charges = Vec::new();
+        for closure in closures {
+            assert_eq!(
+                account::procedure_payload(&closure),
+                account::cps_lambda_payload()
+            );
+            let before = heap.bytes_since_gc();
+            heap.alloc_procedure(closure);
+            charges.push(heap.bytes_since_gc() - before);
+        }
+        assert_eq!(
+            charges,
+            vec![OBJECT_SLOT_BYTES + account::cps_lambda_payload(); 3]
+        );
     }
 
     /// Every byte allocation charges is either reclaimed by a sweep or still

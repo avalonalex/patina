@@ -18,10 +18,10 @@
 use super::CpsEvaluator;
 use super::types::{ContEnv, ContValue, ExceptionHandler, PromptFrame, StepResult};
 use crate::eval::error::EvalError;
-use patina_core::cps_expr::CpsPrimitive;
+use patina_core::Environment;
+use patina_core::cps_expr::{CpsParam, CpsPrimitive, LambdaShape};
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{DynamicWindRecord, Procedure};
-use patina_core::{Environment, ScopedParam};
 use std::rc::Rc;
 
 /// The continuation variable a `Step::Eval`'s expression delivers its value
@@ -68,13 +68,16 @@ impl<'a> CpsEvaluator<'a> {
             match p.as_ref() {
                 // CPS lambda: evaluate the CPS body with continuation bound
                 Procedure::CpsLambda {
-                    params,
-                    variadic,
-                    cont_param,
-                    body,
+                    shape,
                     env: lambda_env,
-                    binding_scopes,
                 } => {
+                    let LambdaShape {
+                        params,
+                        variadic,
+                        cont_param,
+                        body,
+                        binding_scopes,
+                    } = &**shape;
                     // Create new environment for the lambda
                     #[expect(
                         clippy::disallowed_methods,
@@ -124,7 +127,7 @@ impl<'a> CpsEvaluator<'a> {
                     //
                     // A frame's own bindings, made with no heap and no kind
                     // test (#834).
-                    let bind = |param: &ScopedParam, value: TaggedValue| {
+                    let bind = |param: &CpsParam, value: TaggedValue| {
                         if !param.scopes.is_empty() {
                             new_env.bind_with_scopes(
                                 Rc::clone(&param.name),

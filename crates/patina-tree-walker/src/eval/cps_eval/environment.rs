@@ -9,9 +9,9 @@ use super::CpsEvaluator;
 use super::types::ContEnv;
 use crate::eval::error::EvalError;
 use patina_core::Procedure;
-use patina_core::cps_expr::{CpsExpr, CpsExprKind, CpsParam};
+use patina_core::cps_expr::{CpsExpr, CpsExprKind, LambdaShape};
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{BindingLink, Environment, ScopeSet, ScopedParam, ScopedSetError};
+use patina_core::{BindingLink, Environment, ScopeSet, ScopedSetError};
 use std::rc::Rc;
 
 /// What [`CpsEvaluator::step_linked`] did: read a linked reference, or
@@ -64,20 +64,7 @@ impl<'a> CpsEvaluator<'a> {
                 Ok(self.reify_continuation_tagged(cont, cont_env, &[], &[], &[]))
             }
 
-            CpsExprKind::Lambda {
-                params,
-                variadic,
-                cont_param,
-                body,
-                binding_scopes,
-            } => Ok(self.make_cps_closure_tagged(
-                params,
-                variadic.as_ref(),
-                cont_param,
-                body,
-                env,
-                binding_scopes.clone(),
-            )),
+            CpsExprKind::Lambda(shape) => Ok(self.make_cps_closure_tagged(shape, env)),
 
             _ => Err(EvalError::InternalError(format!(
                 "Non-trivial expression in trivial position: {}",
@@ -211,41 +198,24 @@ impl<'a> CpsEvaluator<'a> {
 
     /// Create a CPS closure as TaggedValue
     ///
-    /// CPS lambdas use the `Procedure::CpsLambda` variant which stores the actual
-    /// CpsExpr body. When applied in `apply_cps`, the CPS body is evaluated with
-    /// the continuation parameter bound to the current continuation.
+    /// A `Procedure::CpsLambda` holds its lambda node's shape, which every
+    /// closure of that lambda shares, and the environment it captures, so
+    /// making one copies nothing out of the node: the shape's `Rc` and the
+    /// frame's (#989). It still allocates the `Rc<Procedure>` box and a heap
+    /// slot, until 4f.5 makes closures host payloads. When applied in `apply_cps`, the shape's body is
+    /// evaluated with the continuation parameter bound to the current
+    /// continuation.
     pub(super) fn make_cps_closure_tagged(
         &self,
-        params: &[CpsParam],
-        variadic: Option<&CpsParam>,
-        cont_param: &Rc<str>,
-        body: &Rc<CpsExpr>,
+        shape: &Rc<LambdaShape>,
         env: &Rc<Environment>,
-        binding_scopes: std::rc::Rc<patina_core::ScopeSet>,
     ) -> TaggedValue {
-        // Convert CpsParams to ScopedParams
-        let scoped_params: Vec<ScopedParam> = params
-            .iter()
-            .map(|p| ScopedParam {
-                name: p.name.clone(),
-                scopes: p.scopes.clone(),
-            })
-            .collect();
-
-        let variadic_param = variadic.map(|p| ScopedParam {
-            name: p.name.clone(),
-            scopes: p.scopes.clone(),
-        });
-
         // Allocate CpsLambda procedure directly on the heap
         self.evaluator
             .heap
             .borrow_mut()
             .alloc_procedure(Rc::new(Procedure::CpsLambda {
-                params: scoped_params,
-                variadic: variadic_param,
-                cont_param: cont_param.clone(),
-                body: body.clone(),
+                shape: Rc::clone(shape),
                 // Where the body's definitions bind, not `env` itself when
                 // that is a frame of temporaries. A closure reads only the
                 // program's variables, never the CPS transform's temporaries,
@@ -254,7 +224,6 @@ impl<'a> CpsEvaluator<'a> {
                 // each lookup a call of the closure makes, and kept the
                 // temporaries alive as long as the closure (#680).
                 env: definition_environment(env).clone(),
-                binding_scopes,
             }))
     }
 }
