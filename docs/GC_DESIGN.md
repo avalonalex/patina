@@ -1824,9 +1824,14 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   `external-bytes` (what holders
   outside the arenas have charged and not given back: the live
   namespaces' tables, #615, the open file ports' buffers, #607, and the
-  syntax tables', the scope-set table's beyond the empty set, #788, and the
-  document tables', #791).
-  GC_PRD's footprint is `committed-bytes` plus `external-bytes`. Two keys report descriptor
+  syntax tables', the scope-set table's beyond the empty set, #788, the
+  document tables', #791, and the host payload table's slab, #990, reported
+  as `host-payload-bytes`).
+  GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
+  `host-frame-bytes` is a part of the first and `host-payload-bytes` of the
+  second, so the two never overlap. The key set is diagnostic: a key may be
+  added, renamed or removed between releases (owner ruling of 2026-12-03 on
+  #782). Two keys report descriptor
   pressure (#607): `descriptors-since-gc`, the file ports opened since the
   last collection and not closed since, and `descriptor-collections`, the
   collections it has posted. Each limit sits beside its use (#663):
