@@ -3883,8 +3883,9 @@ mod tests {
     /// ruling 6): a check build refuses a frame grown without its charge, a
     /// settlement that would be negative, and a capture stamped and not
     /// booked. Each charge is dropped deliberately, through a test-only
-    /// path; CI runs them in the release `gc-check` build, with one test of
-    /// agreement beside them, a raw-frame specifier's charge (#1003).
+    /// path; CI runs them in the release `gc-check` build, with two tests of
+    /// agreement beside them, a raw frame's specifier charged and its
+    /// mutable specifier (#1003).
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     mod frame_recount {
         use super::*;

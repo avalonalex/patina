@@ -565,7 +565,8 @@ fi
 # gc_vm's test count from 56 to 57, its count at 16 from 67378 to 67694 and
 # without stress from 39854 to 40108, the minimum left, still above it; the
 # rest as at 4f.5; and 2026-12-04 again for 4f.7's review round, which adds
-# a fourth case to that test (gc_vm at 16 to 67752) and
+# a fourth case to that test (gc_vm at 16 to 67752, and without stress to
+# 40156, its explicit (gc)s counted there too) and
 # a_specifier_namespace_is_given_back_once_whatever_else_holds_it:
 # gc_tree_walker's test count from 43 to 44, its count at 16 from 181060 to
 # 183029 and without stress from 147577 to 149457, the minimum left)
@@ -577,7 +578,7 @@ TARGETS=(
     "escape_from_primitive 16 3669 19"        # 10497 (94)
     "finished_forms_release_code 16 2040 12"  # 4164 (15)
     "gc_tree_walker 16 160000 44"             # 183029 (149457)
-    "gc_vm 16 44833 57"                       # 67752 (40108)
+    "gc_vm 16 44833 57"                       # 67752 (40156)
     "host_environments 16 83806 36"           # 167968 (766)
     "hygiene_matrix 16 11136 28"              # 23699 (14)
     "interpreter_api 16 138 28"               # 3139 (8)
