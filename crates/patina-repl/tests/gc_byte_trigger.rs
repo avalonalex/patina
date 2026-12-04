@@ -339,10 +339,8 @@ fn tree_walker_captures_over_one_tail_are_charged_for_it_once() {
 /// Measured 0 collections and 0 frame bytes on both, allocating about 9 KB
 /// (debug, 2026-12-03).
 ///
-/// The superset of #995's `fib_25_drives_no_collection` (4f.1, collections
-/// 0 on both backends), which is not in this stack: whichever lands second
-/// deletes the other's test and keeps this one, by this name, with the
-/// `host-frame-bytes` assertion.
+/// It replaces #995's `fib_25_drives_no_collection` (4f.1, collections 0
+/// on both backends), whose assertion it includes.
 #[test]
 fn fib_25_drives_no_collection_and_charges_no_frame() {
     let workload = "(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))

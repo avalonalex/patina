@@ -876,6 +876,69 @@
    ]
   },
   {
+   "name": "tw-let-dense",
+   "group": "tree-walker",
+   "kind": "patina",
+   "source": "probes/let-dense.scm",
+   "sets": [
+    "tw"
+   ],
+   "backends": [
+    "tree-walker"
+   ]
+  },
+  {
+   "name": "tw-closures",
+   "group": "tree-walker",
+   "kind": "patina",
+   "source": "probes/closures.scm",
+   "sets": [
+    "tw"
+   ],
+   "backends": [
+    "tree-walker"
+   ]
+  },
+  {
+   "name": "tw-captures",
+   "group": "tree-walker",
+   "kind": "patina",
+   "source": "probes/captures.scm",
+   "sets": [
+    "tw"
+   ],
+   "backends": [
+    "tree-walker"
+   ]
+  },
+  {
+   "name": "tw-deep-let",
+   "group": "tree-walker",
+   "kind": "patina",
+   "source": "probes/deep-let.scm",
+   "sets": [
+    "tw"
+   ],
+   "args": [
+    "400000"
+   ],
+   "backends": [
+    "tree-walker"
+   ]
+  },
+  {
+   "name": "tw-deep-closures",
+   "group": "tree-walker",
+   "kind": "patina",
+   "source": "probes/deep-closures.scm",
+   "sets": [
+    "tw"
+   ],
+   "backends": [
+    "tree-walker"
+   ]
+  },
+  {
    "name": "call-self",
    "group": "micro",
    "kind": "patina",
