@@ -1226,6 +1226,7 @@ impl Heap {
     pub(crate) fn set_frame_epoch_for_test(&mut self, epoch: u32) {
         assert!((1..=crate::environment::EPOCH_MAX).contains(&epoch));
         self.account.frame_epoch = epoch;
+        self.account.shared.frame_epoch.set(epoch);
     }
 
     /// The frame epoch now (#991), for the tests.
@@ -1235,17 +1236,23 @@ impl Heap {
     }
 
     /// The frame account's two figures (#991): what the last marking counted,
-    /// and what captures have charged since. For the tests.
+    /// and what has been charged since the last sweep, by captures and, since
+    /// 4f.6b, by the growth of frames charged this epoch. For the tests.
     #[cfg(test)]
     pub(crate) fn frame_account(&self) -> (usize, usize) {
-        (self.account.frames_held, self.account.frames_charged)
+        (
+            self.account.frames_held,
+            self.account.frames_charged + self.account.shared.frames_grown(),
+        )
     }
 
     /// Count `bytes` of frames a capture charged (#991,
     /// `Environment::charge_captured`): toward `bytes-allocated` and the
     /// trigger, as an allocation's, and into the frame account the sweep
     /// settles (`ByteAccount::frames_charged`); not toward the allocations,
-    /// since no object was made.
+    /// since no object was made. A capture's charge alone: a frame's growth
+    /// after it goes through `ExternalBytes::charge_frame_growth` (4f.6b),
+    /// since the define that grows a frame has no heap.
     #[inline]
     fn note_frames(&mut self, bytes: usize) {
         if bytes == 0 {

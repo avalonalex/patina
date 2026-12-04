@@ -1603,8 +1603,21 @@ leave; the scope-set table's
 (`heap::trace_sentinels::a_check_build_refuses_a_free_scope_set`, #788): a
 read of an entry the sweep freed; and the document tables'
 (`heap::documents::tests::a_check_build_refuses_…`, #791): a read of a freed
-location entry, and a renumbering that reaches one. A build without the
-checks reports them ignored. `crates/patina-repl/tests/gc_zeal.rs` is the control for zeal
+location entry, and a renumbering that reaches one; and the frame
+account's recount (`heap::gc::tests::frame_recount::`, #991): a captured
+frame grown with nothing charged or booked, which marking measures at
+more than the ledger holds (F); a growth booked in the ledger and not
+charged, a negative settlement (N); a capture stamped and booked in the
+ledger and not charged, an account short of the ledger (R); a frame grown
+uncharged and then grown by an ordinary define, which the growth's own
+measurement refuses (G); and a frame charged twice in one epoch. (M), that
+every byte marking counted was booked frame by frame, has no control: both
+sides are written from one figure at each counting site, so only a
+counting site that skips the ledger fails it, which a test cannot build;
+deleting the level links' booking fails it (4f.6b's review round). A
+build without the checks reports them ignored, except the frame
+recount's, which sit in a module compiled only in a check build, so a
+plain release build does not list them. `crates/patina-repl/tests/gc_zeal.rs` is the control for zeal
 itself, in every build: a loop that allocates nothing collects at every
 iteration under zeal and hardly at all at stress 1. It runs in `ci.yml`'s Test
 Suite, not against the zeal lane's binary, so the lane runs the same loop on
@@ -1697,6 +1710,20 @@ collect fewer than ten times, because each is charged its own level and the
 tail is charged to the first of them: about 1,225 bytes a capture measured,
 where with the level's links left out the loop allocates about 1,033, and
 with no level charged 994.
+Ruling 6's acceptance tests (#991, 4f.6b) read the frame account's own
+figure, `host-frame-bytes`: `(fib 25)` makes 0 collections and charges 0
+frame bytes on both backends, the superset of #995's test; a `let`-free
+100,000-deep recursion charges 0; 1,000 levels with a `let` each, capturing
+at the bottom, are charged between 950 and 1,020 bytes a level above the same
+recursion without the capture (980 measured), and the chain the capture keeps
+is held after a collection and leaves once it is dropped; 2,000 captures at
+the bottom of a 100,000-deep recursion collect between one and six times,
+with and without a `let` a level (1 and 3 measured); a second capture's
+tail stays in L after the first dies; and a body's defines that grow a frame
+its first definition's closure captured are charged at the define, the
+frame held at what it holds after a collection. #637's remainder: 100,000 closures over
+ten-parameter frames, 1,640 bytes each, allocate more than 1,500 bytes a call
+and stay bounded, and ten closures over one frame are charged it once.
 `crates/patina-repl/tests/gc_namespace_bytes.rs` does the same
 for #615's namespaces on both backends: loops of `environment`, of it with
 an `eval`, of `scheme-report-environment` and of `null-environment`, at a

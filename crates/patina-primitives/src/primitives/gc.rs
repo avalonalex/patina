@@ -31,6 +31,13 @@
 //! - `committed-bytes`: what the arenas hold now, live or not: every arena's
 //!   capacity in slots and the payloads of the occupied slots, and the
 //!   frames the tree-walker's payloads captured (below).
+//! - `host-frame-bytes`: the part of `committed-bytes` that is the
+//!   tree-walker's frames (#991): every frame a closure or capture holds,
+//!   counted at the last marking or charged since, by a capture or by a
+//!   define that grew a frame charged this epoch, with the continuation
+//!   levels' links. Between collections an upper figure; 0 on the VM. Not
+//!   external bytes: ruling 6 reports them here until 5c or 5e moves them
+//!   into `external-bytes`.
 //! - `external-bytes`: what is held outside the arenas on heap objects'
 //!   behalf now (GC_PRD §15), charged by its holders: today the tables of
 //!   the live namespaces — the global environment, the libraries', and those
@@ -43,11 +50,13 @@
 //!
 //! The frames a tree-walker closure or capture holds are charged exactly
 //! (#991): each frame once, at its first capture in an epoch, at what it
-//! holds, with a capture's continuation levels at their links; counted in
-//! `live-bytes` by each marking that reaches them, and in `committed-bytes`
-//! — between collections an upper figure, since a frame that died since the
-//! last collection stays in it until the next. A closure over a namespace
-//! charges no frame: the namespace's tables are external bytes already.
+//! holds — a frame that grows after it is charged is charged its growth at
+//! the define — with a capture's continuation levels at their links;
+//! counted in `live-bytes` by each marking that reaches them, and in
+//! `committed-bytes` — between collections an upper figure, since a frame
+//! that died since the last collection stays in it until the next. A
+//! closure over a namespace charges no frame: the namespace's tables are
+//! external bytes already. `host-frame-bytes` reports the frames alone.
 //!
 //! The slot counts before them (`pairs`, `free-pairs`, `allocs-since-gc`,
 //! `last-swept` and the rest) stay, as diagnostics of the arenas.
@@ -297,6 +306,7 @@ fn gc_stats<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, E
         ("bytes-allocated", n(stats.bytes_allocated as usize)),
         ("bytes-reclaimed", n(stats.bytes_reclaimed as usize)),
         ("committed-bytes", n(stats.committed_bytes)),
+        ("host-frame-bytes", n(cx.host_frame_bytes())),
         ("external-bytes", n(stats.external_bytes)),
         ("ports", n(cx.port_entries())),
         ("open-file-ports", n(cx.open_file_ports())),

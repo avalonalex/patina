@@ -168,6 +168,12 @@ pub struct MarkBits {
     /// since, since each re-stamps frames for the epoch its own sweep starts.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     pub(crate) marking: u64,
+    /// Whether these bits are a heap's teardown's, which marks nothing and
+    /// is no collection, in a check build: its sweep checks nothing of the
+    /// frame account and only rolls the recount's ledger over (#991,
+    /// `SharedCounts::check_frame_settlement`).
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(crate) teardown: bool,
 }
 
 impl MarkBits {
@@ -209,6 +215,8 @@ impl MarkBits {
             frame_epoch: heap.account.frame_epoch,
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             marking: heap.account.markings.get(),
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            teardown: false,
         }
     }
 
@@ -1554,8 +1562,14 @@ impl<'h> GcVisitor<'h> {
                 pending,
             });
             // The frame account (#991): counted at the first visit, the
-            // only one, once the trace has let go of the frame's tables.
-            self.marks.frame_bytes += env.count_at_mark(self.frame_epoch, self.next_epoch);
+            // only one, once the trace has let go of the frame's tables, and
+            // checked against the recount's ledger in a check build (4f.6b).
+            let counted = env.count_at_mark(self.frame_epoch, self.next_epoch);
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            if counted != 0 {
+                (self.heap.account.shared).ledger_count(env.env_id(), self.frame_epoch, counted);
+            }
+            self.marks.frame_bytes += counted;
             current = env.parent().map(|parent| parent.as_ref());
         }
     }
@@ -1662,6 +1676,10 @@ impl<'h> GcVisitor<'h> {
                 let next = self.next_epoch;
                 let mut links = 0;
                 k.for_each_level(|env| links += env.count_level_at_mark(next));
+                #[cfg(any(debug_assertions, feature = "gc-check"))]
+                if links != 0 {
+                    self.heap.account.shared.ledger_count_links(links);
+                }
                 self.marks.frame_bytes += links;
             } else if let Some(env) = self.cont_env_worklist.pop() {
                 // Each entry is a continuation variable's name and its value,
@@ -1672,7 +1690,12 @@ impl<'h> GcVisitor<'h> {
                     // The level's frame; the continuation environment it
                     // resumes under is walked by the trace above, queued.
                     if let Some((frame, _)) = value.level() {
-                        self.marks.frame_bytes += frame.count_level_at_mark(self.next_epoch);
+                        let links = frame.count_level_at_mark(self.next_epoch);
+                        #[cfg(any(debug_assertions, feature = "gc-check"))]
+                        if links != 0 {
+                            self.heap.account.shared.ledger_count_links(links);
+                        }
+                        self.marks.frame_bytes += links;
                     }
                 }
             } else {
@@ -2262,15 +2285,28 @@ impl Heap {
         let account = &mut self.account;
         account.reclaimed += freed_bytes as u64;
         // The frame account (#991): what it held at the last collection and
-        // has charged since, against what this marking found. The excess is
-        // the frames only dead payloads reached, or no payload — reclaimed;
-        // a shortfall is the growth of the frames that live, which 4f.6b
-        // charges at the define and this books as allocated before this
-        // collection — in `through_last_gc`, not `since_gc`, since the next
-        // interval is set from L, which holds it already — so allocated =
-        // reclaimed + L exactly.
+        // has charged since, captures and growth, against what this marking
+        // found. The excess is the frames only dead payloads reached, or no
+        // payload — reclaimed. A shortfall is unreachable in a correct run
+        // since 4f.6b charges a charged frame's growth at the define, and a
+        // check build asserts so, with the per-frame recount
+        // (`SharedCounts::check_frame_settlement`). Release keeps the branch
+        // for the one documented exemption, a stale stamp that aliases the
+        // epoch after a whole wrap (`Environment::count_at_mark`): it books
+        // the shortfall as allocated before this collection — in
+        // `through_last_gc`, not `since_gc`, since the next interval is set
+        // from L, which holds it already — so allocated = reclaimed + L
+        // exactly.
         let counted = marks.frame_bytes;
-        let before = account.frames_held + account.frames_charged;
+        let grown = account.shared.frames_grown.replace(0);
+        let before = account.frames_held + account.frames_charged + grown;
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        account.shared.check_frame_settlement(
+            before,
+            counted,
+            next_epoch(account.frame_epoch),
+            marks.teardown,
+        );
         if before >= counted {
             account.reclaimed += (before - counted) as u64;
         } else {
@@ -2303,8 +2339,19 @@ impl Heap {
         self.mutator.collected();
         self.gc_collections += 1;
         // The marking that preceded this sweep re-stamped every frame it
-        // counted for the next epoch (#991); this starts it.
+        // counted for the next epoch (#991); this starts it, and mirrors it
+        // for a frame's growth charge, which has no heap (4f.6b).
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        assert_eq!(
+            self.account.shared.frame_epoch.get(),
+            self.account.frame_epoch,
+            "the frame epoch's mirror"
+        );
         self.account.frame_epoch = next_epoch(self.account.frame_epoch);
+        self.account
+            .shared
+            .frame_epoch
+            .set(self.account.frame_epoch);
         self.gc_last_swept = swept.total();
         (swept, external)
     }
@@ -2362,6 +2409,10 @@ impl Heap {
         self.close_unfinished_record();
         let collections = self.gc_collections;
         let mut marks = MarkBits::for_heap(self);
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            marks.teardown = true;
+        }
         self.sweep(&mut marks);
         self.gc_collections = collections;
     }
@@ -2438,8 +2489,10 @@ impl Default for MarkSweepCollector {
 /// epoch that has not begun, to read as uncharged and be charged twice.
 /// So `GcVisitor::new` and `finish` are crate-private, and a check build
 /// numbers each marking and refuses a sweep of bits another marking began
-/// after (`a_check_build_refuses_a_sweep_after_another_marking`). A check
-/// that recounts the frame account (4f.6b) recounts without marking again.
+/// after (`a_check_build_refuses_a_sweep_after_another_marking`). The check
+/// build's recount of the frame account (4f.6b, `FrameLedger`) recounts
+/// without marking again: a ledger the environments keep, checked at the
+/// one marking and its sweep.
 ///
 /// Until 4e.5 the fixpoint had a second kind, the VM's continuation ids,
 /// whose payloads lived in weak side tables on `VmState`: a round
@@ -3403,6 +3456,368 @@ mod tests {
         assert_eq!(b.charge_captured(heap.frame_epoch()), b.frame_bytes());
     }
 
+    /// The account and the interval after `f` against what `frame`'s
+    /// `frame_bytes` grew by in it (#991, 4f.6b): the same, and no more.
+    fn charged_as_it_grows(heap: &RefCell<Heap>, frame: &Environment, f: impl FnOnce()) -> usize {
+        let read = |heap: &RefCell<Heap>| {
+            let heap = heap.borrow();
+            (heap.frame_account().1, heap.bytes_since_gc())
+        };
+        let (account, since) = read(heap);
+        let before = frame.frame_bytes();
+        f();
+        let growth = frame.frame_bytes() - before;
+        let (account_after, since_after) = read(heap);
+        assert_eq!(account_after - account, growth, "the account's growth");
+        assert_eq!(since_after - since, growth, "the interval's growth");
+        growth
+    }
+
+    /// A frame a closure charged this epoch grows at a define, and is charged
+    /// the growth there (#991, 4f.6b): the fourth slot spills the slots, the
+    /// ninth builds the index, and each define in between is charged what
+    /// it moved, so that the account holds the frame at what it holds.
+    #[test]
+    fn growth_into_a_frame_charged_this_epoch_is_charged_at_the_define() {
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(Environment::child_frame(Rc::clone(&global)));
+        for name in ["a", "b", "c"] {
+            frame.bind(name, TaggedValue::NULL);
+        }
+        let roots = TestRoots {
+            values: vec![closure_over(
+                &mut shared.borrow_mut(),
+                &lambda_shape(&[], None),
+                Rc::clone(&frame),
+            )],
+            ..Default::default()
+        };
+        let mut grown = Vec::new();
+        for i in 3..12 {
+            grown.push(charged_as_it_grows(&shared, &frame, || {
+                frame.bind(format!("v{i}"), TaggedValue::NULL)
+            }));
+        }
+        assert!(grown[0] > 0, "the fourth slot spills");
+        assert!(grown[5] > 0, "the ninth builds the index");
+        let heap = &mut *shared.borrow_mut();
+        assert_eq!(heap.frame_account(), (0, frame.frame_bytes()));
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
+        assert_balances(heap);
+    }
+
+    /// A frame no payload captured, and one whose stamp names an earlier
+    /// epoch, are charged nothing as they grow (#991, 4f.6b): neither is in
+    /// the account, and the next capture charges either whole.
+    #[test]
+    fn growth_into_an_uncaptured_or_stale_frame_charges_nothing() {
+        use crate::environment::{STAMP_CHARGED, STAMP_SHIFT};
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        shared.borrow_mut().set_frame_epoch_for_test(5);
+        let uncaptured = Environment::child_frame(Rc::clone(&global));
+        let stale = Environment::child_frame(Rc::clone(&global));
+        stale.set_stamp_for_test(4 << STAMP_SHIFT | STAMP_CHARGED);
+        let read = || {
+            let heap = shared.borrow();
+            (heap.frame_account(), heap.bytes_since_gc())
+        };
+        let before = read();
+        for frame in [&uncaptured, &stale] {
+            let bytes = frame.frame_bytes();
+            for i in 0..12 {
+                frame.bind(format!("v{i}"), TaggedValue::NULL);
+            }
+            assert!(frame.frame_bytes() > bytes, "the frame grew");
+        }
+        assert_eq!(read(), before);
+    }
+
+    /// Scoped growth into a captured frame is charged exactly what it moves
+    /// in `frame_bytes` (#991, 4f.6b): a vacant spelling bound under a scope
+    /// set that has spilled, a second binding of one spelling, which spills
+    /// its list, and bindings of one spelling past `FRAME_INDEX_ABOVE`,
+    /// whose index makes the rare tables.
+    #[test]
+    fn scoped_growth_is_charged_exactly() {
+        use crate::scope_index::FRAME_INDEX_ABOVE;
+        let scopes_of = |ids: &[usize]| {
+            let mut scopes = crate::ScopeSet::new();
+            for &id in ids {
+                scopes.add_scope(crate::ScopeId(id));
+            }
+            scopes
+        };
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(Environment::child_frame(Rc::clone(&global)));
+        let roots = TestRoots {
+            values: vec![closure_over(
+                &mut shared.borrow_mut(),
+                &lambda_shape(&[], None),
+                Rc::clone(&frame),
+            )],
+            ..Default::default()
+        };
+        let wide = scopes_of(&[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert!(wide.heap_bytes() > 0, "the set has spilled");
+        let vacant = charged_as_it_grows(&shared, &frame, || {
+            frame.bind_scoped_definition("s", wide.clone(), TaggedValue::NULL)
+        });
+        assert!(vacant > wide.heap_bytes(), "the table and the set");
+        let pushed = charged_as_it_grows(&shared, &frame, || {
+            frame.bind_with_scopes("s", scopes_of(&[11, 12, 13, 14, 15]), TaggedValue::NULL)
+        });
+        assert!(pushed > 0, "the list spills");
+        for k in 0..=FRAME_INDEX_ABOVE {
+            charged_as_it_grows(&shared, &frame, || {
+                frame.bind_with_scopes("t", scopes_of(&[100 + k]), TaggedValue::NULL)
+            });
+        }
+        assert!(
+            frame.has_rare_tables_for_test(),
+            "the index made the rare tables"
+        );
+        let heap = &mut *shared.borrow_mut();
+        assert_eq!(heap.frame_account(), (0, frame.frame_bytes()));
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
+        assert_balances(heap);
+    }
+
+    /// Imports into a captured frame are charged as they grow it (#991,
+    /// 4f.6b): the first makes the rare tables and the import vector, and
+    /// later ones grow the vector past its capacity, beside their slots.
+    #[test]
+    fn a_frame_import_into_a_captured_frame_is_charged() {
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(Environment::child_frame(Rc::clone(&global)));
+        let roots = TestRoots {
+            values: vec![closure_over(
+                &mut shared.borrow_mut(),
+                &lambda_shape(&[], None),
+                Rc::clone(&frame),
+            )],
+            ..Default::default()
+        };
+        let cell = BindingCell::new_own(&mut shared.borrow_mut(), TaggedValue::fixnum(7), 1);
+        let mut grown = Vec::new();
+        for i in 0..6 {
+            grown.push(charged_as_it_grows(&shared, &frame, || {
+                frame.import_cell(&shared, format!("i{i}"), cell)
+            }));
+        }
+        assert!(
+            grown[0] > size_of::<Option<BindingCell>>(),
+            "the rare tables"
+        );
+        assert!(grown[1..].iter().any(|&g| g > 0), "the vector grows");
+        let heap = &mut *shared.borrow_mut();
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
+        assert_balances(heap);
+    }
+
+    /// A frame marking re-stamped is in the account, although the closure
+    /// that captured it has since died, so its growth is charged (#991,
+    /// 4f.6b), against the epoch mirrored at the sweep; and the collection
+    /// after reclaims it whole, growth and all.
+    #[test]
+    fn growth_of_a_frame_marking_restamped_is_charged() {
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        {
+            let heap = &mut *shared.borrow_mut();
+            let roots = TestRoots {
+                values: vec![closure_over(
+                    heap,
+                    &lambda_shape(&[], None),
+                    Rc::clone(&frame),
+                )],
+                ..Default::default()
+            };
+            MarkSweepCollector::new().collect(heap, &[&roots]);
+            assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
+        }
+        // The closure is dead, unrooted; the frame is held by this test.
+        let growth = charged_as_it_grows(&shared, &frame, || {
+            for i in 0..4 {
+                frame.bind(format!("v{i}"), TaggedValue::NULL);
+            }
+        });
+        assert!(growth > 0);
+        let heap = &mut *shared.borrow_mut();
+        let held = frame.frame_bytes();
+        assert_eq!(heap.frame_account(), (held - growth, growth));
+        let reclaimed = heap.bytes_reclaimed();
+        MarkSweepCollector::new().collect(heap, &[&TestRoots::default()]);
+        assert_eq!(heap.frame_account(), (0, 0));
+        assert!(heap.bytes_reclaimed() - reclaimed >= held as u64);
+        assert_balances(heap);
+    }
+
+    /// The frame epoch's mirror, which a frame's growth charge reads, follows
+    /// the sweep, through the wrap too (#991, 4f.6b).
+    #[test]
+    fn the_epoch_mirror_follows_the_sweep_and_the_wrap() {
+        use crate::environment::EPOCH_MAX;
+        let mut heap = Heap::new();
+        assert_eq!(heap.account.shared.frame_epoch.get(), 1);
+        collect(&mut heap, &TestRoots::default());
+        assert_eq!(heap.frame_epoch(), 2);
+        assert_eq!(heap.account.shared.frame_epoch.get(), 2);
+        heap.set_frame_epoch_for_test(EPOCH_MAX);
+        assert_eq!(heap.account.shared.frame_epoch.get(), EPOCH_MAX);
+        collect(&mut heap, &TestRoots::default());
+        assert_eq!(heap.frame_epoch(), 1);
+        assert_eq!(heap.account.shared.frame_epoch.get(), 1);
+    }
+
+    /// The positive controls of the frame account's recount (#991, 4f.6b;
+    /// ruling 6): a check build refuses a frame grown without its charge, a
+    /// settlement that would be negative, and a capture stamped and not
+    /// booked. Each charge is dropped deliberately, through a test-only
+    /// path; CI runs them in the release `gc-check` build.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    mod frame_recount {
+        use super::*;
+
+        /// A heap with a frame under its global namespace that a rooted
+        /// closure captured, charged and booked.
+        fn captured() -> (
+            crate::heap::SharedHeap,
+            Rc<Environment>,
+            Rc<Environment>,
+            TestRoots,
+        ) {
+            let shared = crate::heap::new_shared_heap();
+            let global = Rc::new(Environment::with_heap(&shared));
+            let frame = Rc::new(one_parameter_frame(&global));
+            let roots = TestRoots {
+                values: vec![closure_over(
+                    &mut shared.borrow_mut(),
+                    &lambda_shape(&[], None),
+                    Rc::clone(&frame),
+                )],
+                ..Default::default()
+            };
+            (shared, global, frame, roots)
+        }
+
+        /// The captured frame grows by four slots with nothing charged or
+        /// recorded: the marking counts it at more than the ledger holds.
+        #[test]
+        #[should_panic(expected = "the frame account's recount: frame")]
+        fn a_check_build_refuses_a_frame_grown_without_its_charge() {
+            let (shared, _global, frame, roots) = captured();
+            for name in ["g0", "g1", "g2", "g3"] {
+                frame.bind_uncharged_for_test(name, TaggedValue::NULL);
+            }
+            MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[&roots]);
+        }
+
+        /// The captured frame grows by four slots recorded in the ledger and
+        /// not charged, with nothing else in the account: the settlement
+        /// would be negative.
+        #[test]
+        #[should_panic(expected = "a negative frame settlement")]
+        fn a_check_build_refuses_a_negative_frame_settlement() {
+            let (shared, _global, frame, roots) = captured();
+            for name in ["g0", "g1", "g2", "g3"] {
+                frame.bind_unbooked_for_test(name, TaggedValue::NULL);
+            }
+            MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[&roots]);
+        }
+
+        /// A second frame stamped by a bare capture's charge, which writes
+        /// the ledger and books nothing, and then dropped: the dead frame is
+        /// not counted and nets nothing, so (N) holds, and the account falls
+        /// short of the ledger.
+        #[test]
+        #[should_panic(expected = "the frame account's recount: the account holds")]
+        fn a_check_build_refuses_a_capture_stamped_and_not_booked() {
+            let (shared, global, _frame, roots) = captured();
+            let other = one_parameter_frame(&global);
+            let epoch = shared.borrow().frame_epoch();
+            assert_eq!(other.charge_captured(epoch), other.frame_bytes());
+            drop(other);
+            MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[&roots]);
+        }
+
+        /// The captured frame spills its slots with nothing charged or
+        /// recorded, and then grows again through an ordinary define, which
+        /// is charged: the growth's own check (G) measures the frame at more
+        /// than the ledger holds, before any collection.
+        #[test]
+        #[should_panic(expected = "after growing")]
+        fn a_check_build_refuses_a_charged_growth_after_one_dropped() {
+            let (_shared, _global, frame, _roots) = captured();
+            for name in ["g0", "g1", "g2", "g3"] {
+                frame.bind_uncharged_for_test(name, TaggedValue::NULL);
+            }
+            frame.bind("g4", TaggedValue::NULL);
+        }
+
+        /// A frame charged by a capture, its stamp then cleared behind the
+        /// account's back, and charged again in the same epoch: the ledger
+        /// refuses the second booking.
+        #[test]
+        #[should_panic(expected = "charged twice in epoch")]
+        fn a_check_build_refuses_a_frame_charged_twice_in_one_epoch() {
+            let (shared, global, _frame, _roots) = captured();
+            let other = one_parameter_frame(&global);
+            let epoch = shared.borrow().frame_epoch();
+            assert_eq!(other.charge_captured(epoch), other.frame_bytes());
+            other.set_stamp_for_test(0);
+            other.charge_captured(epoch);
+        }
+    }
+
+    /// Release keeps the settlement's shortfall branch for the frame
+    /// account's one exemption, a stale stamp that aliases the epoch after a
+    /// whole wrap (#991, 4f.6b; `Environment::count_at_mark`), which a check
+    /// build's recount refuses, so this runs only without the checks. A
+    /// rooted frame stamped for the current epoch with nothing charged
+    /// stands in for it: a closure over it charges nothing, and the marking
+    /// counts it. The sweep books the shortfall as allocated before this
+    /// collection, in `through_last_gc`, so the next interval starts at 0
+    /// and allocated = reclaimed + L.
+    #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+    #[test]
+    fn release_books_a_frame_settlement_shortfall_as_allocated() {
+        use crate::environment::{STAMP_CHARGED, STAMP_SHIFT};
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        let heap = &mut *shared.borrow_mut();
+        frame.set_stamp_for_test(heap.frame_epoch() << STAMP_SHIFT | STAMP_CHARGED);
+        let since = heap.bytes_since_gc();
+        let roots = TestRoots {
+            values: vec![closure_over(
+                heap,
+                &lambda_shape(&[], None),
+                Rc::clone(&frame),
+            )],
+            ..Default::default()
+        };
+        let slot = heap.bytes_since_gc() - since;
+        assert_eq!(heap.frame_account(), (0, 0), "the closure charged no frame");
+        let allocated = heap.bytes_allocated();
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
+        assert_eq!(
+            heap.bytes_allocated(),
+            allocated + frame.frame_bytes() as u64,
+            "the shortfall booked as allocated, beside the closure's {slot} B"
+        );
+        assert_eq!(heap.bytes_since_gc(), 0);
+        assert_balances(heap);
+    }
+
     /// A closure under a 100,000-deep chain of frames (#991, D9; AGENTS.md,
     /// "A walk of code grows its stack"): the leaf's charge stamps every
     /// frame in a loop, and marking counts them in a loop, on a 2 MiB
@@ -3477,10 +3892,11 @@ mod tests {
     /// occupied, and after a collection what is occupied is L: allocation,
     /// marking and sweep measure each payload the same way, a tree-walker
     /// closure's through `payload_bytes` since #990. The frames payloads
-    /// captured are the frame account's (#991), settled at each sweep in
-    /// both directions: the garbage's frames reclaimed, and a kept frame's
-    /// growth after its capture booked as allocated. And `committed_bytes`
-    /// agrees with a measurement.
+    /// captured are the frame account's (#991), settled at each sweep: the
+    /// garbage's frames reclaimed, and a kept frame's growth after its
+    /// capture charged at the define (4f.6b), in the interval it grew in,
+    /// so that the settlement books nothing as allocated. And
+    /// `committed_bytes` agrees with a measurement.
     #[test]
     fn the_byte_account_balances() {
         fn occupied(heap: &Heap) -> u64 {
@@ -3491,10 +3907,13 @@ mod tests {
                     * OBJECT_SLOT_BYTES;
             (slots + payloads(heap) + frames(heap)) as u64
         }
-        // The frame account: what marking counted (4f.6b's recount checks
-        // that figure independently), and what captures charged since.
+        // The frame account: what marking counted, which a check build's
+        // recount measures again at every collection (`FrameLedger`),
+        // and what captures and growth charged since.
         fn frames(heap: &Heap) -> usize {
-            heap.account.frames_held + heap.account.frames_charged
+            heap.account.frames_held
+                + heap.account.frames_charged
+                + heap.account.shared.frames_grown()
         }
         // What `committed_bytes` should report, measured: every arena's
         // capacity in slots and the occupied slots' payloads.
@@ -3608,7 +4027,7 @@ mod tests {
         assert_eq!(heap.committed_bytes(), committed(&heap));
         // The frame account, against the frames built rather than read back
         // from it (the balance above holds whatever marking counts, since
-        // the settlement books an over-count as growth): the kept closure's
+        // release's settlement books an over-count as allocated): the kept closure's
         // frame, and the kept capture's own frame under it with its level's
         // links.
         let (kept_frame, kept_captured_in) = (kept_frame.unwrap(), kept_captured_in.unwrap());
@@ -3620,22 +4039,33 @@ mod tests {
             (held(&kept_frame, &kept_captured_in), 0)
         );
 
-        // A kept frame grows after its capture: four slots spill. The next
-        // marking counts it at its size, more than the account held, and the
-        // settlement books the growth as allocated (4f.6b charges it at the
-        // define).
+        // A kept frame grows after its capture: four slots spill. Marking
+        // re-stamped it, so it is charged this epoch, and the define charges
+        // the growth at once (4f.6b): in the interval, and in the account's
+        // figure charged since the sweep.
         let before = kept_frame.frame_bytes();
+        let (allocated, reclaimed) = (heap.bytes_allocated(), heap.bytes_reclaimed());
+        let since = heap.bytes_since_gc();
         for name in ["g0", "g1", "g2", "g3"] {
             kept_frame.bind(name, TaggedValue::NULL);
         }
-        let growth = (kept_frame.frame_bytes() - before) as u64;
+        let growth = kept_frame.frame_bytes() - before;
         assert!(growth > 0);
-        let (allocated, reclaimed) = (heap.bytes_allocated(), heap.bytes_reclaimed());
+        assert_eq!(heap.bytes_since_gc(), since + growth);
+        assert_eq!(heap.bytes_allocated(), allocated + growth as u64);
+        assert_eq!(
+            heap.frame_account(),
+            (held(&kept_frame, &kept_captured_in) - growth, growth)
+        );
+        // `committed-bytes` holds it at once, through `host-frame-bytes`.
+        assert_eq!(heap.committed_bytes(), committed(&heap));
+        // The next marking counts the frame at its size, what the account
+        // holds, so the settlement books nothing as allocated and reclaims
+        // nothing of it.
+        let allocated = heap.bytes_allocated();
         MarkSweepCollector::new().collect(&mut heap, &[&roots]);
-        assert_eq!(heap.bytes_allocated(), allocated + growth);
+        assert_eq!(heap.bytes_allocated(), allocated);
         assert_eq!(heap.bytes_reclaimed(), reclaimed);
-        // Booked before this collection, in L: none of it in the interval
-        // after, which the trigger paces from L.
         assert_eq!(heap.bytes_since_gc(), 0);
         assert_eq!(
             heap.frame_account(),

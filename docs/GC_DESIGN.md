@@ -1540,11 +1540,30 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   dead payloads reached is not traced, so not counted (ruling 6 (iv)). The
   sweep settles the account: what it held at the last collection and has
   charged since, against what this marking counted; the excess is
-  reclaimed, and a shortfall — a live frame's growth after its capture,
-  which 4f.6b charges at the define — is booked as allocated before the
-  collection, so allocated = reclaimed + L after every collection, and L
-  counts each frame once. The frames are in `committed-bytes` too, between
-  collections an upper figure. Code and a chain of wrappers with no frame
+  reclaimed: the frames only dead payloads reached, or none. There is no
+  shortfall: a define that grows a frame charged this epoch charges the
+  growth at once (4f.6b; `Environment::charge_growth`, through the
+  namespace's account handle, borrow-free), so the account holds every
+  live frame at what it holds. A check build keeps a ledger per frame
+  (`FrameLedger`), booked where the environments stamp, take a level or
+  grow a frame, and recounts against it: each frame's `frame_bytes` is
+  measured again at its charged growth (for a frame whose scoped entries
+  have spilled, once what it holds has doubled since it was last
+  measured) and at each marking that reaches it, against what the ledger
+  holds for it — the independent part — and at each sweep the settlement
+  must be never negative, the account equal to the ledger, and every
+  byte marking counted booked frame by frame, which check that every
+  charge and count went through the ledger. A heap's teardown marks
+  nothing and checks nothing. One exemption: a frame alive and unreached
+  for a whole wrap of 2²⁹ − 1 collections keeps a stamp that may alias
+  the epoch, so a define into it is charged though the account no longer
+  holds it, and a capture of it charges nothing; release books the
+  shortfall as allocated and reclaims the surplus, and a check build's
+  recount would panic on it, which a test that aliases an epoch
+  deliberately must expect. So
+  allocated = reclaimed + L after every collection, and L counts each
+  frame once. The frames are reported as `host-frame-bytes`, a component
+  of `committed-bytes`, between collections an upper figure. Code and a chain of wrappers with no frame
   are not charged; a closure over a namespace charges no frame, the
   namespace's tables being external bytes already (below).
   *Superseded by #991, kept as history:* a closure was charged
@@ -1790,7 +1809,7 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   before #639, and counts it in `(gc-stats)`'s `deferred-collections`. This
   is what makes collection testable without process-global environment
   variables. `(gc-stats)` reports the arenas'
-  slot counts and five byte keys: `live-bytes` (L, 0 before the first
+  slot counts and six byte keys: `live-bytes` (L, 0 before the first
   collection, and settled when the collection is finished, §6.2),
   `bytes-allocated` (every byte charged, external bytes
   included), `bytes-reclaimed` (every byte a collection freed, and on the
@@ -1798,13 +1817,16 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   #991, so it grows only at a collection; external bytes given back when their
   holder drops are not in it, so `bytes-allocated` less `bytes-reclaimed`
   also counts every namespace that has died), `committed-bytes` (every
-  arena's capacity in slots and the payloads of the occupied slots: what
-  the arenas hold now, live or not) and `external-bytes` (what holders
+  arena's capacity in slots and the payloads of the occupied slots, and
+  the tree-walker's frames: what the arenas hold now, live or not),
+  `host-frame-bytes` (the part of `committed-bytes` that is the
+  tree-walker's frames, the frame account above; 0 on the VM) and
+  `external-bytes` (what holders
   outside the arenas have charged and not given back: the live
   namespaces' tables, #615, the open file ports' buffers, #607, and the
   syntax tables', the scope-set table's beyond the empty set, #788, and the
   document tables', #791).
-  GC_PRD's footprint is the last two together. Two keys report descriptor
+  GC_PRD's footprint is `committed-bytes` plus `external-bytes`. Two keys report descriptor
   pressure (#607): `descriptors-since-gc`, the file ports opened since the
   last collection and not closed since, and `descriptor-collections`, the
   collections it has posted. Each limit sits beside its use (#663):
@@ -1875,8 +1897,11 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   closure over a namespace adds none. `bytes-reclaimed` takes the frames
   that leave the account at a sweep, and `committed-bytes` holds the
   frames counted at the last marking and those charged since, an upper
-  figure between collections. Until #991 they counted #637's estimate of
-  one frame per closure and #656's estimate per level.
+  figure between collections; `host-frame-bytes` reports that figure
+  alone. A frame's growth after its capture is charged at the define
+  (4f.6b), where 4f.6a booked it at the next sweep. Until #991 they
+  counted #637's estimate of one frame per closure and #656's estimate per
+  level.
 
 ### 6.1 Trigger cost — measured, redesigned (2026-08-03, #8), re-measured
 
