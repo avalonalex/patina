@@ -2513,12 +2513,20 @@ impl Heap {
     /// Every specifier the workspace makes holds a namespace.
     ///
     /// The environment is a host payload (#992): an entry in the host
-    /// payload table, owned by the slot the object is about to take.
+    /// payload table, owned by the slot the object is about to take. A
+    /// specifier over a frame charges the frame as a closure's capture does
+    /// ([`Heap::alloc_closure`]): at its first capture in the epoch, with
+    /// every ancestor not yet charged (`Environment::charge_captured`,
+    /// #1003), so that marking counts it while the specifier lives; a
+    /// specifier over a namespace charges none, its `NamespaceCharge`
+    /// covering its tables.
     pub fn alloc_environment_specifier(
         &mut self,
         env: Rc<crate::environment::Environment>,
         mutable: bool,
     ) -> TaggedValue {
+        let frames = env.charge_captured(self.account.frame_epoch);
+        self.note_frames(frames);
         let owner = self.next_object_slot();
         let id = (self.handles.payloads()).register(owner, HostPayload::Environment(env));
         let object = self.alloc_object(HeapObjectData::EnvironmentSpecifier { id, mutable });

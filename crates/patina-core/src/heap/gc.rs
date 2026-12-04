@@ -3405,6 +3405,167 @@ mod tests {
         assert_balances(heap);
     }
 
+    /// A specifier a host makes over a raw frame (`Cx::alloc_environment_specifier`,
+    /// #835) charges the frame as a closure's capture does (#1003): once in
+    /// the epoch, whichever of a closure and a specifier holds it first, so
+    /// that the other, a second specifier, or a specifier over the
+    /// namespace charges only its slot. Marking counts the frame through
+    /// whichever holder survives, so it stays in L and in `host-frame-bytes`
+    /// while that holder lives, and leaves at the settlement once it dies.
+    /// Both mutabilities, both orders and both survivors: hosts pass an
+    /// immutable one (`environment` and `eval`'s specifiers too).
+    #[test]
+    fn a_raw_frame_specifiers_frame_is_charged_once_and_counted_at_mark() {
+        for mutable in [false, true] {
+            for specifier_first in [true, false] {
+                for keep_specifier in [true, false] {
+                    raw_frame_specifier_case(mutable, specifier_first, keep_specifier);
+                }
+            }
+        }
+    }
+
+    fn raw_frame_specifier_case(mutable: bool, specifier_first: bool, keep_specifier: bool) {
+        let case = format!(
+            "mutable {mutable}, specifier first {specifier_first}, specifier kept {keep_specifier}"
+        );
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        let fb = frame.frame_bytes();
+        let heap = &mut *shared.borrow_mut();
+        let shape = lambda_shape(&["a"], None);
+        // The slab's first growth charged ahead, and the rest taken out:
+        // the host payload table charges it as external bytes (#990).
+        closure_over(heap, &shape, Rc::clone(&global));
+        let charged = |heap: &Heap| heap.bytes_since_gc() - heap.host_payload_bytes();
+
+        let mut charges = Vec::new();
+        let mut made = |heap: &mut Heap, specifier: bool| {
+            let before = charged(heap);
+            let value = if specifier {
+                heap.alloc_environment_specifier(Rc::clone(&frame), mutable)
+            } else {
+                closure_over(heap, &shape, Rc::clone(&frame))
+            };
+            charges.push(charged(heap) - before);
+            value
+        };
+        let first = made(heap, specifier_first);
+        let second = made(heap, !specifier_first);
+        assert_eq!(
+            charges,
+            vec![OBJECT_SLOT_BYTES + fb, OBJECT_SLOT_BYTES],
+            "{case}"
+        );
+        assert_eq!(heap.frame_account(), (0, fb), "{case}");
+        assert_eq!(heap.host_frame_bytes(), fb, "{case}");
+        let (specifier, closure) = if specifier_first {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let mut later = Vec::new();
+        for env in [&frame, &global] {
+            let before = charged(heap);
+            heap.alloc_environment_specifier(Rc::clone(env), !mutable);
+            later.push(charged(heap) - before);
+        }
+        assert_eq!(
+            later,
+            vec![OBJECT_SLOT_BYTES; 2],
+            "{case}: a slot each, no frame"
+        );
+        assert_eq!(heap.frame_account(), (0, fb), "{case}: charged once");
+
+        let mut roots = TestRoots {
+            values: vec![if keep_specifier { specifier } else { closure }],
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            MarkSweepCollector::new().collect(heap, &[&roots]);
+            assert_eq!(
+                heap.frame_account(),
+                (fb, 0),
+                "{case}: counted through its holder"
+            );
+            assert_eq!(heap.host_frame_bytes(), fb, "{case}");
+            assert_balances(heap);
+        }
+        roots.values.clear();
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_account(), (0, 0), "{case}: out with its holder");
+        assert_balances(heap);
+    }
+
+    /// The forced wrap (#991, D9) with a raw frame's specifier as the
+    /// frame's one holder (#1003): marking at `EPOCH_MAX` re-stamps the
+    /// frame for epoch 1 through the specifier's entry, the account still
+    /// balances, and a closure made over it afterwards charges only its slot.
+    #[test]
+    fn the_frame_epoch_wraps_with_a_specifier_holding_the_frame() {
+        use crate::environment::{EPOCH_MAX, STAMP_CHARGED, STAMP_SHIFT};
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        let fb = frame.frame_bytes();
+        let heap = &mut *shared.borrow_mut();
+        heap.set_frame_epoch_for_test(EPOCH_MAX);
+        let roots = TestRoots {
+            values: vec![heap.alloc_environment_specifier(Rc::clone(&frame), false)],
+            ..Default::default()
+        };
+        assert_eq!(frame.stamp(), EPOCH_MAX << STAMP_SHIFT | STAMP_CHARGED);
+        assert_eq!(heap.frame_account(), (0, fb));
+
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_epoch(), 1);
+        assert_eq!(frame.stamp(), 1 << STAMP_SHIFT | STAMP_CHARGED);
+        assert_eq!(heap.frame_account(), (fb, 0));
+        assert_balances(heap);
+        closure_over(heap, &lambda_shape(&["a"], None), Rc::clone(&frame));
+        assert_eq!(heap.frame_account(), (fb, 0), "charged this epoch");
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_account(), (fb, 0));
+        assert_balances(heap);
+    }
+
+    /// A raw frame's mutable specifier (`Cx::mutable_specifier`), the frame
+    /// held only by its `Rc`, as a host holds one: the collection that
+    /// sweeps the specifier, which no root reaches, has its frame forget it,
+    /// so that the next call makes a live one and charges the frame again
+    /// rather than answering the dead word (#1003's review).
+    #[test]
+    fn a_raw_frames_mutable_specifier_is_forgotten_when_it_dies() {
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        let first = frame.mutable_specifier(&shared);
+        assert_eq!(frame.mutable_specifier(&shared), first, "one object");
+        let fb = frame.frame_bytes();
+        assert_eq!(shared.borrow().frame_account(), (0, fb));
+        MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[&TestRoots::default()]);
+        assert_eq!(shared.borrow().frame_account(), (0, 0));
+
+        let second = frame.mutable_specifier(&shared);
+        let heap = shared.borrow();
+        let (env, mutable) = heap
+            .get_environment_specifier(second)
+            .expect("a live specifier");
+        assert!(Rc::ptr_eq(&env, &frame) && mutable);
+        assert_eq!(heap.frame_account(), (0, fb), "charged again");
+        drop(heap);
+        assert_eq!(frame.mutable_specifier(&shared), second);
+        let roots = TestRoots {
+            values: vec![second],
+            ..Default::default()
+        };
+        let heap = &mut *shared.borrow_mut();
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_account(), (fb, 0));
+        assert_balances(heap);
+    }
+
     /// A level frame that outlives its capture through a closure (#991):
     /// the capture's links are dead with it, so marking, which reaches the
     /// frame through the closure and not as a live continuation's level,
@@ -3722,7 +3883,9 @@ mod tests {
     /// ruling 6): a check build refuses a frame grown without its charge, a
     /// settlement that would be negative, and a capture stamped and not
     /// booked. Each charge is dropped deliberately, through a test-only
-    /// path; CI runs them in the release `gc-check` build.
+    /// path; CI runs them in the release `gc-check` build, with two tests of
+    /// agreement beside them, a raw frame's specifier charged and its
+    /// mutable specifier (#1003).
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     mod frame_recount {
         use super::*;
@@ -3815,6 +3978,82 @@ mod tests {
             assert_eq!(other.charge_captured(epoch), other.frame_bytes());
             other.set_stamp_for_test(0);
             other.charge_captured(epoch);
+        }
+
+        /// The recount agrees with a frame a raw-frame specifier charged
+        /// (#1003): the charge is booked frame by frame as the account is
+        /// (R), the frame's growth after it is charged at the define, since
+        /// the growth paths key on the stamp, and measured again (G), and
+        /// marking's count through the specifier's entry matches what the
+        /// ledger holds (F, M), at the collection after the charge and at
+        /// the one after that, which carries it. Both mutabilities.
+        #[test]
+        fn a_check_builds_recount_agrees_with_a_raw_frame_specifiers_charge() {
+            for mutable in [false, true] {
+                let shared = crate::heap::new_shared_heap();
+                let global = Rc::new(Environment::with_heap(&shared));
+                let frame = Rc::new(Environment::child_frame(Rc::clone(&global)));
+                let specifier =
+                    (shared.borrow_mut()).alloc_environment_specifier(Rc::clone(&frame), mutable);
+                let roots = TestRoots {
+                    values: vec![specifier],
+                    ..Default::default()
+                };
+                for round in 0..2 {
+                    let mut grown = 0;
+                    for i in 0..6 {
+                        grown += charged_as_it_grows(&shared, &frame, || {
+                            frame.bind(format!("r{round}v{i}"), TaggedValue::NULL)
+                        });
+                    }
+                    assert!(grown > 0, "the slots spill");
+                    let heap = &mut *shared.borrow_mut();
+                    MarkSweepCollector::new().collect(heap, &[&roots]);
+                    assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
+                    assert_balances(heap);
+                }
+            }
+        }
+
+        /// The recount agrees with a raw frame's mutable specifier
+        /// (`Cx::mutable_specifier`, #1003's review), the one specifier path
+        /// that grows the frame, its rare tables, in the call that charges
+        /// it: on a frame no one has charged, the specifier's charge counts
+        /// the tables; on one a closure charged this epoch, the tables are
+        /// its growth (`charge_growth`) and the specifier charges no frame.
+        /// Either way the account holds the frame at what it holds, at two
+        /// collections.
+        #[test]
+        fn a_check_builds_recount_agrees_with_a_raw_frames_mutable_specifier() {
+            for closure_first in [false, true] {
+                let shared = crate::heap::new_shared_heap();
+                let global = Rc::new(Environment::with_heap(&shared));
+                let frame = Rc::new(Environment::child_frame(Rc::clone(&global)));
+                frame.bind("a", TaggedValue::NULL);
+                let mut values = Vec::new();
+                if closure_first {
+                    values.push(closure_over(
+                        &mut shared.borrow_mut(),
+                        &lambda_shape(&[], None),
+                        Rc::clone(&frame),
+                    ));
+                }
+                let before = frame.frame_bytes();
+                let specifier = frame.mutable_specifier(&shared);
+                assert!(frame.frame_bytes() > before, "the rare tables made");
+                assert_eq!(shared.borrow().frame_account(), (0, frame.frame_bytes()));
+                values.push(specifier);
+                let roots = TestRoots {
+                    values,
+                    ..Default::default()
+                };
+                for _ in 0..2 {
+                    let heap = &mut *shared.borrow_mut();
+                    MarkSweepCollector::new().collect(heap, &[&roots]);
+                    assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
+                    assert_balances(heap);
+                }
+            }
         }
     }
 

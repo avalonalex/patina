@@ -248,7 +248,9 @@ jobs:
     # (heap::trace_sentinels::); the frame account's recount (#991), a frame
     # grown without its charge, a negative settlement, a capture stamped
     # and not booked, a charged growth after one dropped and a frame charged
-    # twice in an epoch (heap::gc::tests::frame_recount::); and a holder under a
+    # twice in an epoch (heap::gc::tests::frame_recount::, beside two tests
+    # of agreement, a raw frame's specifier charged and its mutable
+    # specifier, #1003, which the filter runs too); and a holder under a
     # collecting nested loop
     # (#948): a load stub's copy of its primitive's state kept raw, under
     # patina-vm's UnrootedLoadCopy, across the lent load's collection, read

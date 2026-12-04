@@ -38,9 +38,11 @@
 //!   frames the tree-walker's payloads captured (below).
 //! - `host-frame-bytes`: the part of `committed-bytes` that is the
 //!   tree-walker's frames (#991): every frame a closure or capture holds,
-//!   counted at the last marking or charged since, by a capture or by a
-//!   define that grew a frame charged this epoch, with the continuation
-//!   levels' links. Between collections an upper figure; 0 on the VM. Not
+//!   and on either backend a raw frame a host's environment specifier holds
+//!   (#1003), counted at the last marking or charged since, by a capture, a
+//!   specifier or a define that grew a frame charged this epoch, with the
+//!   continuation levels' links. Between collections an upper figure; 0 on
+//!   the VM unless a host has built a specifier over a raw frame. Not
 //!   external bytes: ruling 6 reports them here until 5c or 5e moves them
 //!   into `external-bytes`.
 //! - `external-bytes`: what is held outside the arenas on heap objects'
