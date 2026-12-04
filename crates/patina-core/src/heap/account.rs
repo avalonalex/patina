@@ -376,7 +376,7 @@ impl HeapObjectData {
             // A tree-walker capture's own allocation and its estimate
             // (`cps_continuation_payload`), measured when it was made: a
             // field read, which keeps this match a leaf.
-            HeapObjectData::Continuation { k: _, bytes } => *bytes,
+            HeapObjectData::Continuation { id: _, bytes } => *bytes,
             // Nothing outside the slot. A port's slot holds its `PortTable`
             // entry's number; an open file port is charged as external bytes.
             // An identifier's holds its set's id in the heap's scope-set
@@ -867,9 +867,11 @@ impl Heap {
     ///
     /// Returns whether L moved, for the controller to arm its threshold
     /// again (`GcController::finish_collection`, the only caller). It did
-    /// not when the external bytes are what the sweep read, as on the
-    /// tree-walker, which drops nothing after its sweep, nor with no record
-    /// unfinished: then nothing is written.
+    /// not when the external bytes are what the sweep read, nor with no
+    /// record unfinished: then nothing is written. The tree-walker drops
+    /// after its sweep too since #987: its drain drops dead captures'
+    /// payloads, and a namespace whose last holder was one gives its charge
+    /// back there, before the finish, which reads it out of L.
     ///
     /// The arenas' part is the record's `live` less its `external`. Both
     /// are the sweep's own: the L it set, and the external bytes it read to

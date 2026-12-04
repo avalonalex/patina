@@ -128,9 +128,18 @@ impl<'a> CpsEvaluator<'a> {
             collect(&[evaluator, &step_roots]);
         });
         if collected {
-            // Nothing to do after a collection here: its pause is complete
-            // (#648), and nothing has given external bytes back since the
-            // sweep, so the finish finds L settled.
+            // Nothing of the machine's own to do after a collection here:
+            // its pause is complete (#648). The safe point has drained it
+            // already, and the drain's drops of dead captures' payloads may
+            // have given external bytes back since the sweep, which the
+            // finish reads into L (#987). Classification keeps a dead
+            // capture's own bytes out of L, as ruling 6 (iv) on #782 asks:
+            // they are its object's, which marking counts only while the
+            // object lives. What a payload holds transitively is not: a
+            // namespace whose last holder was a dead capture gives its
+            // charge back only in the drain, so the drain must come before
+            // this finish, or L would count it live and push the next
+            // collection out (#836's growth).
             GcController::finish_collection(
                 &evaluator.gc,
                 &evaluator.heap,

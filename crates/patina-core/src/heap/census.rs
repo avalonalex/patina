@@ -55,7 +55,7 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
             written,
             relinked,
         }) => nd(name) || nd(scopes) || nd(source) || nd(written) || nd(relinked),
-        H::Continuation { k, bytes } => nd(k) || nd(bytes),
+        H::Continuation { id, bytes } => nd(id) || nd(bytes),
         H::Parameter { value, converter } => nd(value) || nd(converter),
         H::Promise(p) => nd(p),
         H::Values(v) => nd(v),
