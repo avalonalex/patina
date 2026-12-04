@@ -1639,8 +1639,11 @@ sides are written from one figure at each counting site, so only a
 counting site that skips the ledger fails it, which a test cannot build;
 deleting the level links' booking fails it (4f.6b's review round). A
 build without the checks reports them ignored, except the frame
-recount's, which sit in a module compiled only in a check build, so a
-plain release build does not list them. `crates/patina-repl/tests/gc_zeal.rs` is the control for zeal
+recount's, which sit in a module compiled only in a check build, and the
+marking pair's, compiled the same way
+(`heap::gc::tests::a_check_build_refuses_a_sweep_after_another_marking`,
+#991: a sweep of mark bits after another marking began, which re-stamped
+frames for its own epoch), so a plain release build does not list them. `crates/patina-repl/tests/gc_zeal.rs` is the control for zeal
 itself, in every build: a loop that allocates nothing collects at every
 iteration under zeal and hardly at all at stress 1. It runs in `ci.yml`'s Test
 Suite, not against the zeal lane's binary, so the lane runs the same loop on
@@ -1781,6 +1784,50 @@ again, is counted and charged after two `(gc)`s as it was before the
 redefinition, on both backends
 (`a_replaced_library_with_a_procedure_is_released`, the steady-state lane's
 `library-stream` shape).
+
+Beneath these readings, unit tests in `patina-core` and `patina-tree-walker`
+hold 4f's pieces one at a time. The frame account's (#991), in
+`heap::gc::tests`: a frame ten closures share charged once, and closures of one lambda sharing its shape, each
+charged its 72-byte slot whatever its parameters (#989); a captured frame's
+growth charged at the define, through spilled slots, scoped bindings and
+imports (`growth_into_a_frame_charged_this_epoch_is_charged_at_the_define`,
+`scoped_growth_is_charged_exactly`, `a_frame_import_into_a_captured_frame_is_charged`),
+and an uncaptured or stale frame's charged nothing; the frames only dead
+payloads reach, and a dead capture's level links, leaving L at the
+settlement; the epoch's forced wrap, with a closure, a level or a raw
+frame's specifier holding the frame (`the_frame_epoch_wraps_…`); release's
+booking of a settlement shortfall as allocated, the one a check build's
+recount refuses; `the_byte_account_balances`; and a closure under a
+100,000-deep frame chain stamped and counted in a loop on a 2 MiB thread.
+The continuation levels', in `cont_value`'s tests: a non-tail level
+measured at 980 bytes (#656's estimate made a measurement), a later epoch
+charging again only what marking did not reach, a second capture's tail
+kept in L after the first dies, and a capture under a 100,000-deep level
+chain charged and counted in a loop; `environment`'s tests pin a
+ten-parameter frame at 1,640 bytes (`frame_bytes_of_a_ten_parameter_frame`)
+and charge a stale stamp afresh
+(`a_stale_stamp_is_charged_afresh_and_loses_its_level_flag`). The host payload
+table's (#987, #988, #990, #992), in `heap::host_payloads::tests`: each
+kind's entry registered, queued, drained and its slot reused, with
+classification moving nothing; a payload only an ephemeron's datum reaches
+traced, and an ephemeron's key only a payload reaches kept, inside the one
+fixpoint; the slab's capacity charged and given back, and a slot four words
+in release; and classification's per-namespace count
+(`last_holder_namespaces_counts_per_namespace`). In `heap::finalize::tests`:
+ports and payloads taken in one drain, teardown draining every payload, a
+capture 300,000 levels deep dropped under F4
+(`the_drain_drops_a_recursion_deep_payload_under_f4`), a burst of a million
+dead captures whose slab charge comes back at the collection after, a churn
+that charges the slab's growth once, and the namespace give-up's cases
+(ruling 6 (iv) on #782, #992): two dead specifiers over one namespace, a
+dead specifier and a dead closure, a namespace a live closure keeps, which
+gives nothing up, one only dead closures hold, given back in the drain, and
+one another holder keeps, given back once whichever lets go last.
+`heap::trace_sentinels` has a closure's payload sentinel
+(`closure_shape_and_environment`) and a shape two closures share. In
+`patina-tree-walker`, `backend.rs`'s tests drop a dead capture's
+continuation in a `(gc)`'s drain and give a burst's slab charge back through `(gc)`, and
+`cps_eval`'s hold that closures of one lambda node share its shape (#989).
 
 #614's gate (#838, start decision 12 on #782) is three tests in
 `gc_shared_tests!`, on both backends and under zeal.
@@ -2593,7 +2640,8 @@ read-through record in a debug build, so no test builds that shape.
 commit, so that rule (d) could read the code's removal apart from the
 layout's;
 then `environment_size_is_watched` was re-pinned at 184 bytes (224
-before) and `captured_frame_bytes_is_a_one_parameter_frame` at 572 (612),
+before) and `captured_frame_bytes_is_a_one_parameter_frame` at 572 (612;
+the test went with the estimate at 4f.6a, #991),
 `a_namespace_charges_its_tables_as_they_grow_and_gives_them_back` pins a
 fresh namespace's charge exactly, and `gc_edge_tests::environment_edges`
 builds the struct with neither padding field, shown failing with a traced

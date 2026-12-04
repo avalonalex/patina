@@ -58,10 +58,21 @@ HeapObjectData::Foreign {
 }
 ```
 
-The Rust object (`Box<dyn Any>`, with an optional finalizer) is a host payload. It lives in the heap's
-`HostPayloadTable` (`crates/patina-core/src/heap/host_payloads.rs`, built at stage 4f, #987, whose first kind is the
-tree-walker's capture), and is registered in the finalization registry as `FinalKind::Foreign`, beside the
-`FinalKind::HostPayload` that 4f added for payloads dropped without a finalizer.
+The Rust object (`Box<dyn Any>`, with an optional finalizer) is a host payload. It is to live in the heap's
+`HostPayloadTable` (`crates/patina-core/src/heap/host_payloads.rs`, #987), and to be registered in the finalization
+registry as `FinalKind::Foreign` (a slow-path registration, `PRD/GC_PRD.md` §14), unlike 4f's `FinalKind::HostPayload`
+entries, which classification only queues.
+
+The table is built (stage 4f). An object of a host-payload kind holds a `HostId`, and the table holds the payload with
+the owner's slot index. The owner's trace arm traces the payload inside the mark phase's one fixpoint. Classification
+queues every entry whose owner is unmarked as `FinalKind::HostPayload`, from the table's own list: an entry is never
+registered. The drain after the collection drops the payload, with no heap borrow and no heap table's access open, in
+`(id, kind)` order with the ports. Its kinds are the tree-walker's captures (#988) and closures (#990), and environment
+specifiers' environments on both backends (#992). Nothing of `Foreign` is built: no variant, no `FinalKind::Foreign`, no
+`alloc_foreign`. The table's payload is a closed `pub(crate)` enum inside core (`HostPayload`, the interim form chosen by
+the 4f start's D2 on #782, not this document's D2), which has no slot for a `Box<dyn Any>`. A foreign payload waits for 5a's host-payload
+trait, whose form is left to 5a's plan (`PRD/GC_PRD.md` §14).
+
 Under the new heap no heap object owns a Rust value (`PRD/GC_PRD.md` §7, §9.6, §14). Its finalizer follows the rules
 in [Garbage Collection](#garbage-collection).
 
@@ -117,7 +128,7 @@ fn sqlite_open<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>,
         .get_string_contents(args[0])
         .ok_or_else(|| EvalError::TypeError("sqlite-open: expected a string".into()))?;
     let db = rusqlite::Connection::open(&path).map_err(|e| EvalError::IOError(e.to_string()))?;
-    // §1.1's foreign object, which stage 4f's host payloads bring. No finalizer: dropping the
+    // §1.1's foreign object, which waits for 5a's host-payload trait. No finalizer: dropping the
     // connection closes it, after the collection that proves the object dead or at teardown.
     Ok(cx.alloc_foreign("sqlite-connection", Box::new(db), None))
 }
@@ -300,6 +311,9 @@ Dynamic C FFI is inherently unsafe. Incorrect type declarations cause UB. The de
 ### Phase A: Foreign Object Foundation
 
 **Goal**: `HeapObjectData::Foreign` + Scheme predicates
+
+Depends on GC stage 5a's host-payload trait: 4f's `HostPayloadTable` holds a closed internal enum with no slot for a
+`Box<dyn Any>` (§1.1).
 
 | Task | Crate | Effort |
 |---|---|---|
