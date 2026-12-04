@@ -1561,13 +1561,14 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   walk from the capture down its chain (`CpsContinuation::charge_levels`, a
   loop over a stack of its own) that stops at the first level frame flagged
   a level in the epoch: a frame belongs to one call and a call returns into
-  one continuation, so what lies below was charged with it. One registered
-  payload charges no frame: an environment specifier (4f.7, #992), whose
-  maker does not call `charge_captured`, so a specifier a host builds over a
-  raw frame (`Cx::alloc_environment_specifier`, #835) holds a frame this
-  account never sees, left as built by 4f.8 (#993) for stage 4f's exit
-  check, tracked as #1003 (a namespace's own tables are its
-  `NamespaceCharge`'s, §4.6). A frame's
+  one continuation, so what lies below was charged with it. An environment
+  specifier (4f.7, #992) charges its frame the same way: a specifier a host
+  builds over a raw frame (`Cx::alloc_environment_specifier`, #835) calls
+  `charge_captured` at its maker, as `alloc_closure` does, so the frame is
+  charged once in the epoch however many closures and specifiers hold it,
+  and marking counts it through the specifier's entry (#1003, fixed by its
+  own PR after 4f.8); a specifier over a namespace charges none, a
+  namespace's own tables being its `NamespaceCharge`'s (§4.6). A frame's
   **stamp** (`u32`: the epoch, a charged flag, a level flag and the flag
   marking holds a level's back under, below) records
   this. The epoch advances at every sweep; each collection's marking, at a

@@ -1585,8 +1585,9 @@ impl Environment {
     /// ruling 6). Nothing for a namespace, whose tables `NamespaceCharge`
     /// charges, or for a frame charged already this epoch. The caller books
     /// what it answers into the frame account in the same epoch
-    /// (`Heap::note_frames`): `alloc_closure` and `alloc_continuation` do,
-    /// and a test that calls it bare reads stamps alone.
+    /// (`Heap::note_frames`): `alloc_closure`, `alloc_continuation` and
+    /// `alloc_environment_specifier` (#1003) do, and a test that calls it
+    /// bare reads stamps alone.
     ///
     /// Parent-first, so that *a frame stamped this epoch has every ancestor
     /// stamped this epoch, or is under a namespace*, which is why the walk

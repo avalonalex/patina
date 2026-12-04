@@ -1623,7 +1623,9 @@ more than the ledger holds (F); a growth booked in the ledger and not
 charged, a negative settlement (N); a capture stamped and booked in the
 ledger and not charged, an account short of the ledger (R); a frame grown
 uncharged and then grown by an ordinary define, which the growth's own
-measurement refuses (G); and a frame charged twice in one epoch. (M), that
+measurement refuses (G); and a frame charged twice in one epoch; beside
+them one test of agreement, a frame a host's specifier over a raw frame
+charged, grown and carried across two collections (#1003). (M), that
 every byte marking counted was booked frame by frame, has no control: both
 sides are written from one figure at each counting site, so only a
 counting site that skips the ledger fails it, which a test cannot build;

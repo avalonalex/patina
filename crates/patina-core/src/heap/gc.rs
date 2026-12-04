@@ -3405,6 +3405,64 @@ mod tests {
         assert_balances(heap);
     }
 
+    /// A specifier a host makes over a raw frame (`Cx::alloc_environment_specifier`,
+    /// #835) charges the frame as a closure's capture does (#1003): once in
+    /// the epoch, so that a closure over the same frame, or a second
+    /// specifier, charges only its slot, and a specifier over the namespace
+    /// charges no frame. Marking counts the frame through the specifier
+    /// alone, the closure dead, so it stays in L and in `host-frame-bytes`
+    /// while the specifier lives, and leaves at the settlement once it dies.
+    #[test]
+    fn a_raw_frame_specifiers_frame_is_charged_once_and_counted_at_mark() {
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        let fb = frame.frame_bytes();
+        let heap = &mut *shared.borrow_mut();
+        let shape = lambda_shape(&["a"], None);
+        // The slab's first growth charged ahead, and the rest taken out:
+        // the host payload table charges it as external bytes (#990).
+        closure_over(heap, &shape, Rc::clone(&global));
+        let charged = |heap: &Heap| heap.bytes_since_gc() - heap.host_payload_bytes();
+
+        let before = charged(heap);
+        let specifier = heap.alloc_environment_specifier(Rc::clone(&frame), true);
+        assert_eq!(charged(heap) - before, OBJECT_SLOT_BYTES + fb);
+        assert_eq!(heap.frame_account(), (0, fb));
+        assert_eq!(heap.host_frame_bytes(), fb);
+        let mut later = Vec::new();
+        for kind in 0..3 {
+            let before = charged(heap);
+            match kind {
+                0 => closure_over(heap, &shape, Rc::clone(&frame)),
+                1 => heap.alloc_environment_specifier(Rc::clone(&frame), false),
+                _ => heap.alloc_environment_specifier(Rc::clone(&global), false),
+            };
+            later.push(charged(heap) - before);
+        }
+        assert_eq!(later, vec![OBJECT_SLOT_BYTES; 3], "a slot each, no frame");
+        assert_eq!(heap.frame_account(), (0, fb), "charged once");
+
+        let mut roots = TestRoots {
+            values: vec![specifier],
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            MarkSweepCollector::new().collect(heap, &[&roots]);
+            assert_eq!(
+                heap.frame_account(),
+                (fb, 0),
+                "counted through the specifier"
+            );
+            assert_eq!(heap.host_frame_bytes(), fb);
+            assert_balances(heap);
+        }
+        roots.values.clear();
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_account(), (0, 0), "out with its specifier");
+        assert_balances(heap);
+    }
+
     /// A level frame that outlives its capture through a closure (#991):
     /// the capture's links are dead with it, so marking, which reaches the
     /// frame through the closure and not as a live continuation's level,
@@ -3722,7 +3780,8 @@ mod tests {
     /// ruling 6): a check build refuses a frame grown without its charge, a
     /// settlement that would be negative, and a capture stamped and not
     /// booked. Each charge is dropped deliberately, through a test-only
-    /// path; CI runs them in the release `gc-check` build.
+    /// path; CI runs them in the release `gc-check` build, with one test of
+    /// agreement beside them, a raw-frame specifier's charge (#1003).
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     mod frame_recount {
         use super::*;
@@ -3815,6 +3874,39 @@ mod tests {
             assert_eq!(other.charge_captured(epoch), other.frame_bytes());
             other.set_stamp_for_test(0);
             other.charge_captured(epoch);
+        }
+
+        /// The recount agrees with a frame a raw-frame specifier charged
+        /// (#1003): the charge is booked frame by frame as the account is
+        /// (R), the frame's growth after it is charged at the define, since
+        /// the growth paths key on the stamp, and measured again (G), and
+        /// marking's count through the specifier's entry matches what the
+        /// ledger holds (F, M), at the collection after the charge and at
+        /// the one after that, which carries it.
+        #[test]
+        fn a_check_builds_recount_agrees_with_a_raw_frame_specifiers_charge() {
+            let shared = crate::heap::new_shared_heap();
+            let global = Rc::new(Environment::with_heap(&shared));
+            let frame = Rc::new(Environment::child_frame(Rc::clone(&global)));
+            let specifier =
+                (shared.borrow_mut()).alloc_environment_specifier(Rc::clone(&frame), true);
+            let roots = TestRoots {
+                values: vec![specifier],
+                ..Default::default()
+            };
+            for round in 0..2 {
+                let mut grown = 0;
+                for i in 0..6 {
+                    grown += charged_as_it_grows(&shared, &frame, || {
+                        frame.bind(format!("r{round}v{i}"), TaggedValue::NULL)
+                    });
+                }
+                assert!(grown > 0, "the slots spill");
+                let heap = &mut *shared.borrow_mut();
+                MarkSweepCollector::new().collect(heap, &[&roots]);
+                assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
+                assert_balances(heap);
+            }
         }
     }
 
