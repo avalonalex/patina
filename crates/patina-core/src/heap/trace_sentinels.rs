@@ -950,15 +950,19 @@ fn vm_continuation_words() {
     });
 }
 
+/// An environment specifier's host payload (#992): the environment's
+/// binding, reachable only through the payload, rooted through the
+/// `EnvironmentSpecifier` heap object.
 #[test]
 fn environment_specifier_environment() {
-    objects_keep_their_sentinels(|_shared, heap, s| {
-        let held = s.pair(heap, "HeapObjectData::EnvironmentSpecifier.env");
-        vec![HeapObjectData::EnvironmentSpecifier {
-            env: env_holding_on(heap, held),
-            mutable: false,
-        }]
-    });
+    let shared = new_shared_heap();
+    let mut heap = shared.borrow_mut();
+    let mut s = Sentinels::new(&mut heap);
+    let held = s.pair(&mut heap, "HostPayload::Environment");
+    let env = env_holding_on(&mut heap, held);
+    let spec = heap.alloc_environment_specifier(env, false);
+    collect_from(&mut heap, &[spec]);
+    s.assert_survived(&heap);
 }
 
 #[test]

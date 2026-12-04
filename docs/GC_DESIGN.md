@@ -116,10 +116,10 @@ Environments are `Rc`-linked Rust structs, **bidirectionally entangled** with
 the heap:
 
 - **env → heap:** bindings hold `TaggedValue`s (bare arena indices, no ownership).
-- **heap → env:** `HeapObjectData::EnvironmentSpecifier{env}`,
-  `Closure` (a tree-walker closure's env, through the heap's host payload
-  table since #990), `CpsContinuation.env` (a capture's, through the same
-  table since #988) and `Macro`
+- **heap → env:** through the heap's host payload table,
+  `EnvironmentSpecifier` (its environment, since #992), `Closure` (a
+  tree-walker closure's env, since #990) and `CpsContinuation.env` (a
+  capture's, since #988); and `Macro`
   (`CompiledMacro.definition_env` and each `foreign_expansions` environment)
   all hold owning `Rc<Environment>`. A VM closure holds none since #836: its
   code's namespace is held by its unit's link table (`LinkTable.namespace`),
@@ -420,7 +420,7 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | `Macro` | each of its `literals`, which its patterns and templates name by index (#718, §9.6); each of its `relinks`' records (#837, §9.6: `CarriedRelink`'s derived trace, its spellings and scope id skipped by name); no value but its `scopes`, the id of its template scopes' set, whose bit it sets in `MarkBits::scope_sets` as an identifier does (§9.9, #789); and its body, `CompiledMacro`: `definition_env` and each `foreign_expansions` environment (`visit_env`) — the latter traced since #623; the registry also roots each while its library is registered, and since #834 nothing else need once a redefinition replaces it, since an importer holds the library's cells and not its environment (`CompiledMacro`'s derived trace, #686) |
 | `Continuation` | its host payload (#988), the `Rc<CpsContinuation>` the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): env (`visit_env`), `dynamic_winds` — each record's before/after thunks and the handler stack it captured at its `dynamic-wind` call (`WindRecord`'s derived trace, the one tracing point for a record wherever it sits: a stack, a continuation, a prompt frame, or a `DynamicWindSetup`/`Jump` cont value), `exception_handlers`, `prompt_stack` — each frame's handler and the continuation below it (derived; the tag is a plain `Rc` struct), `captured_cont_env` (deduplicated worklist), `resume` (`ContValue`'s derived trace), body literals (§4.4) |
 | `Closure` | its host payload (#990), the shape's and the frame's `Rc`s the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): the shape's derived trace, its **body-expression literals** (§4.4), walked once however many closures share the shape (#989), and the captured env (`visit_env`) |
-| `EnvironmentSpecifier` | `visit_env(env)` |
+| `EnvironmentSpecifier` | its environment, a host payload (#992), the `Rc` the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): `visit_env`; `mutable` is a flag |
 | `VmContinuation`, `VmDelimitedContinuation` | every word of `words`, the payload (#945): the VM's head — its three extents, each a heap vector or `()` (#944), and fixnums — a full one's re-entry boundary ids, and its copy of the register stack, frames' code words and closures and registers among fixnums; a retired register (`DEAD_SLOT` in a check build) is no reference, and `visit` passes over it as over a fixnum. Until 4e.5 these were `VmContinuationRef`/`VmDelimitedContinuationRef`, **weak keys** whose payload in `VmState`'s side tables was traced only for the ids marking reached, through the `RootProvider::trace_weak_ids` fixpoint (§9.5). A unit's link table is not traced by id since #943: the code descriptors that hold it (`HeapObjectData::VmCode`) trace it as an edge, in the drain that marks them (`visit_link_table`) |
 | `Ephemeron` | **weak key** — neither field is traced on arrival; the pair is recorded, and its key *and* datum are traced only once the key is marked by some other path. Unretained pairs are broken (both fields cleared) before the sweep, so a dead key's datum stops being a root. The fixpoint in `run_mark_phase` is the ephemerons' alone since 4e.5 (#945): until then it shared its rounds with the continuation ids of the row above, since separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124); a continuation is now an ordinary edge, which a retention's drain reaches. A closure only an ephemeron's datum reaches has its descriptor, and the unit's table, traced in the drain that follows the retention |
 
@@ -467,8 +467,10 @@ already-free set):
    (`TaggedValue::GC_POISON`) instead.
 
 Tombstoning is not just hygiene: dropping the old `HeapObjectData` releases its
-`Rc` payloads (environments, procedures) at sweep time rather than at
-some future reuse of the slot. §8 shows this is what makes cycle reclamation
+`Rc` payloads (procedures, macros) at sweep time rather than at
+some future reuse of the slot; a host payload (a specifier's environment, a
+tree-walker closure's or capture's, #987–#992) drops in the drain instead
+(§4.6). §8 shows this is what makes cycle reclamation
 work. A port's slot holds only the number of its entry in the heap's
 `PortTable` (#785). A port whose drop does no I/O — a string, bytevector or
 standard port — leaves the table in the sweep, as the sweep starts: each entry
@@ -531,6 +533,14 @@ after the pair arena's sweep, still before the check, is a change no test can
 see — a slot the sweep frees keeps its bit clear, so the pass would drop the
 same entries — so its place and its comment are what hold it before the pair
 sweep.
+
+A dead specifier's namespace is not traced, so the pass empties its store as
+any other untraced namespace's, but the namespace drops in the drain, not the
+sweep (#992): its store stays on the list, emptied, until then, and
+`check_swept` walks it and passes, as it does a dead capture's namespace's.
+The store's own charge, its buffer's room, leaves with the store, at the
+drain; the namespace's `NamespaceCharge` can go before, at classification
+(§4.6).
 
 The scope-set table's sweep, `ScopeSetTable::sweep` (§9.9), frees every
 entry whose bit in `MarkBits::scope_sets` is clear, which no marked identifier
@@ -611,21 +621,43 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   ports, which the `Instance` keeps, are never registered. Host payloads
   take the same rule for a capture's own charge (#990): its object's payload
   bytes, which marking counts only while the object lives, so a dead one's
-  is out of L before the sweep settles it (ruling 6 (iv) on #782). The
+  is out of L before the sweep settles it (ruling 6 (iv) on #782). And for
+  a specifier's namespace (#992), by the ruling's own words: "A namespace
+  payload gives up its NamespaceCharge at classification only when queued
+  entries hold every Rc of its namespace." The count is per namespace,
+  across the queued specifiers' and closures' entries, the `Rc`s an entry
+  holds itself (`HostPayloadTable::last_holder_namespaces`); a capture's
+  frame is reached through its `CpsContinuation`, uncounted, so a namespace
+  a dead capture also holds keeps its charge until its drop (conservative).
+  So, as conservatively, do three more the dead hold but the count does not
+  see: one only queued closures hold, with no queued specifier's entry (the
+  candidates come from specifier entries alone, so that a collection with
+  dead closures and no dead specifier sorts nothing); the parent of a frame
+  a queued closure holds, whose `Rc` the frame holds; and one a dead
+  macro's `definition_env` also holds, which the sweep drops after the
+  count. Each still leaves exactly once, at its drop, before the finish
+  settles L.
+  The whole `NamespaceCharge` goes: its bytes, and the namespace with its
+  records and cells from the heap's sums. The store of a namespace that
+  holds placeholders keeps its own charge until it drops in the drain.
+  `NamespaceCharge::give_up` is idempotent, a sentinel in its `charged`,
+  so the namespace's drop, in the drain or at code release, gives nothing
+  back a second time. The
   frames a dead closure or capture held leave L by the frame account's
   settlement at the sweep (#991, §6): marking never traced the payload, so
   did not count them. What a
   payload holds transitively is not: a namespace whose last holder was a
-  dead capture or closure gives its external charge back only when the drain drops
-  the capture, after the sweep. It stays out of L because each collection
+  dead capture or closure, with no dead specifier's entry beside it, gives
+  its external charge back only when the drain drops the capture, after the
+  sweep. It stays out of L because each collection
   entry drains before the backend's `GcController::finish_collection`,
   whose re-read (`settle_live_bytes`) takes it out; an entry that finished
   first would count it live and push the next collection out, #836's
   growth (#987).
-- **Host payloads** (#987, #988, #990). What a heap object holds in Rust
-  that the arenas cannot lay out, a tree-walker capture's
-  `Rc<CpsContinuation>` and a tree-walker closure's shape and frame, is kept
-  out of its slot, in the heap's `HostPayloadTable` (the frames they hold
+- **Host payloads** (#987, #988, #990, #992). What a heap object holds in
+  Rust that the arenas cannot lay out, a tree-walker capture's
+  `Rc<CpsContinuation>`, a tree-walker closure's shape and frame, and an
+  environment specifier's environment, is kept out of its slot, in the heap's `HostPayloadTable` (the frames they hold
   are payload bytes, the frame account's, not external bytes: §6's frame
   account, #991)
   (`heap/host_payloads.rs`): a typed slab behind one `HeapTable`, each entry
@@ -641,7 +673,7 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   interval, about 1 MB of growth a collection in a debug build counted as
   allocated and never reclaimed. A burst's room goes back at the collection
   after it. The owner's trace arm clones the payload's `Rc`s out (a
-  capture's one, a closure's two)
+  capture's one, a closure's two, a specifier's one)
   under one short access and traces it with the table closed, in `drain`,
   which the mark phase runs in every ephemeron round, so payloads are inside
   the one fixpoint (`PRD/GC_PRD.md` §9.5). Classification reads the table's
@@ -651,7 +683,8 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   object arena's sweep, that each dead owner's entry was queued, owned by
   that slot (`HostPayloadTable::assert_queued`, with its positive control
   `heap::host_payloads::tests::a_check_build_refuses_a_payload_left_unqueued`,
-  and `a_check_build_refuses_a_closure_left_unqueued` for closures).
+  `a_check_build_refuses_a_closure_left_unqueued` for closures and
+  `a_check_build_refuses_a_specifier_left_unqueued` for specifiers).
   The sweep that frees an owner drops nothing of its payload.
 - **The drain** (`finalize_after_collection`) is one out-of-line function
   that both collection entries call once a collection ran and `with_roots`
@@ -682,12 +715,19 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   (§6.2), counted in the pause and the MMU, so moving the flush out of the
   sweep moved time between columns and hid none. The census's
   `sweep_ns_per_slot` falls on I/O workloads for that reason alone.
-- **The order deviates from `PRD/GC_PRD.md` §9.9's until stage 4e.** The drain runs inside
+- **The order deviates from `PRD/GC_PRD.md` §9.9's.** The drain runs inside
   the collection entry, so before the VM's code release, which the backend
-  runs once the entry returns (`VmState::after_collection`). GC_PRD §9.9 puts
-  code release (step 8) before the finalizers (step 11); the two touch
-  nothing in common, and 4e, which moves code release into the collector,
-  restores the order.
+  runs once the entry returns (`VmState::after_collection`, then
+  `absorb_dead_code`). GC_PRD §9.9 puts code release (step 8) before the
+  finalizers (step 11). Stage 4e, which this text once said would restore
+  the order, made code release independent of the sweep but left it in the
+  backend, after the drain; no stage has moved it into the collector yet,
+  and §14's order obligation of every `Collector` is where it is due. The two share one
+  thing since #992, a namespace a dead specifier's entry and a released
+  unit's link table both hold, and its charge leaves once in either order:
+  the give-up is idempotent, so whichever drops the last `Rc` gives it back,
+  and if the unit was released before the collection, classification gave
+  it up already; either way before the finish settles L.
 - **Teardown** (`heap::teardown`, §8) queues every entry and every host
   payload under the heap's borrow, so that none names a slot it frees, and
   drains them once the borrow is released (F5); the drained slab gives its
@@ -1315,7 +1355,7 @@ expansion runs in (§7; point C of `PRD/GC_PRD.md` §11.3).
 | `HandleTable.ports` | `heap/port_table.rs` | Not a root: the heap's `PortTable` (#785), the `Rc<Port>` each port object's slot names by number, which hold Rust state and no value, so the derived trace skips the field. The table also records each entry's owner word, by which the sweep's pass finds a dead entry by its object's mark bit (#818) and which a check build's read compares by its bits; it must stay untraced, or every port object would live for ever. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason and so that exit's registry of tables can hold it weakly (§4.6, #786); the table teardown starts takes it over, so a heap keeps one for its life. The sweep's pass takes a dead plain port's entry out as the sweep starts, and the drain after the collection a file port's (§4.5, §4.6). A read, on every port operation, does not mark the table borrowed (`HeapTable::with_unguarded`, #818): it clones an `Rc` and reaches nothing. An entry need not hold its port's last `Rc`: the `Instance` holds the standard ports and caches the current ones, and a host may keep one |
 | `HandleTable.code` | `heap/code_store.rs` | Not a root: the heap's `CodeStore` (#942, §5.2's "Code descriptors"), the bodies of the VM's code descriptors, one entry a descriptor, each holding the body's box, as the pointer `Box::into_raw` made, and its owner's word, by which the sweep's pass finds a dead descriptor's entry by its mark bit, as the `PortTable` does a port's; traced, it would keep every descriptor alive. The pass moves a dead descriptor's body to a pending list, which the VM drains after the collection and `heap::teardown` after its sweep, so that no body drops in the sweep; the VM's release of a unit takes a body out first where its form has finished. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown |
 | `HandleTable.finals` | `heap/finalize.rs` | Not a root: the heap's `FinalRegistry` (#785, §4.6), whose entries name their objects by slot index so that a collection can find them dead, weak by design, so the derived trace skips the field. On the `HandleTable`, by its own `Rc`, beside the `PortTable` whose entries it names, and carried across teardown with it |
-| `HandleTable.payloads` | `heap/host_payloads.rs` | Not a root: the heap's `HostPayloadTable` (#987, §4.6), the tree-walker's captures and closures (#988, #990), each entry a payload and its owner's slot index, never traced: the owner's trace arm traces the payload, so tracing the table would keep every payload alive. The closure read, on every tree-walker call and in marking, does not mark the table borrowed (`HeapTable::with_unguarded`, as the port table's read, #818); the capture read and every write do. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown with the registry, whose queue names its entries |
+| `HandleTable.payloads` | `heap/host_payloads.rs` | Not a root: the heap's `HostPayloadTable` (#987, §4.6), the tree-walker's captures and closures, and environment specifiers' environments (#988, #990, #992), each entry a payload and its owner's slot index, never traced: the owner's trace arm traces the payload, so tracing the table would keep every payload alive. The closure read, on every tree-walker call and in marking, does not mark the table borrowed (`HeapTable::with_unguarded`, as the port table's read, #818); the capture and specifier reads and every write do. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown with the registry, whose queue names its entries |
 | `HandleTable.placeholders` | `placeholder_store.rs` | Not a root: the heap's `PlaceholderList` (#836), its namespaces' placeholder stores keyed by `env_id`, which the sweep's pass walks to drop every placeholder and weak read-through record no traced link table marked (§4.5, §4.7). Weak by design, so the derived trace skips the field: traced, it would keep every listed namespace's placeholders. It holds stores, never a namespace, by `Rc` or `Weak`; a namespace's drop takes its store off at once (`PlaceholderHandle`). On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown, so the teardown sweep's pass empties the store of every namespace that outlives the heap |
 | `HandleTable.by_name` | `heap/handles.rs` | The heap's by-name record (#836, `Heap::by_name_record`): the record a VM unit's link table links for a name its namespace reaches by a visible scoped definition, read by name (§4.7; or by a macro-expansion alias, until #837's second PR deleted them; the record outlives that stack for the shape that remains, which on a VM heap only the raw `Environment::define_scoped_definition` makes, and #892 owns it, #837's D5). Made once, the first time a link needs it, and rooted here for the heap's life, so that an entry naming it never names a freed pair whatever the tables traced; `None` on a heap no such link was made on, as on every tree-walker heap. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason. Uncounted. Pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown |
 | `Heap.core_syntax_table` | `heap/mod.rs` | Syntactic-keyword markers (`begin`, `if`, `else`, …). Rooted on the same terms as `symbol_table` and marked beside it in `GcVisitor::new`: a marker *is* the identity of a form, so collecting one would let the next intern mint a different object for the same keyword. Leaves, so mark-only. Should join the immortal set with the symbol table (§9.2) |
@@ -1519,7 +1559,12 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   walk from the capture down its chain (`CpsContinuation::charge_levels`, a
   loop over a stack of its own) that stops at the first level frame flagged
   a level in the epoch: a frame belongs to one call and a call returns into
-  one continuation, so what lies below was charged with it. A frame's
+  one continuation, so what lies below was charged with it. One registered
+  payload charges no frame: an environment specifier (4f.7, #992), whose
+  maker does not call `charge_captured`, so a specifier a host builds over a
+  raw frame (`Cx::alloc_environment_specifier`, #835) holds a frame this
+  account never sees, left for 4f.8 and stage 4f's exit check (a
+  namespace's own tables are its `NamespaceCharge`'s, §4.6). A frame's
   **stamp** (`u32`: the epoch, a charged flag, a level flag and the flag
   marking holds a level's back under, below) records
   this. The epoch advances at every sweep; each collection's marking, at a
@@ -1594,9 +1639,11 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   counts toward the trigger and into L. A holder gives them back through an
   `ExternalBytes` handle (`Heap::external_bytes_handle`), which shares the
   total with the heap and needs no heap borrow: a holder usually dies when
-  its last `Rc` drops, often inside a sweep, which holds the heap mutably
-  while it drops the dead slots' payloads, and sweep reads the total after
-  the arenas are swept, so those bytes are out of the L it sets. A holder
+  its last `Rc` drops, which can be inside a sweep, which holds the heap
+  mutably while it drops the dead slots' payloads, or gives its charge up
+  at classification, under the same borrow (a namespace only dead host
+  payload entries hold, #992), and sweep reads the total after the arenas
+  are swept, so those bytes are out of the L it sets. A holder
   the backend drops in its own work after the sweep gives back later than
   that, and the collection's finish reads the total again, so those bytes
   are out of L too (§6.2, "The finish settles L"). The
@@ -1642,7 +1689,8 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   length with its capacity (a fresh frame's first, nothing); and a frame
   whose vector spills or whose index grows finds in one load that it has no
   charge.
-  Each namespace is charged once however many specifiers name it, and
+  Each namespace is charged once however many specifiers name it, given
+  back at classification, in the drain or at code release (#992), and
   `interaction-environment` answers one specifier, cached on the
   environment (§3.3), so a loop of it allocates nothing. The charge also
   counts the namespace, its binding records and its own cells, through the
@@ -1864,9 +1912,11 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   by-name record is in neither. Each is a running sum, raised as a
   namespace or a store makes one, `cells` lowered as a record is
   re-pointed away from an own cell, both lowered by the pass for what it
-  drops, and both given back when a namespace drops, so they are exact once
-  the dead namespaces have dropped and the pass has run, which a
-  collection's sweep does for the specifiers it frees; a test-only
+  drops, and both given back when a namespace gives its charge up, so they
+  are exact once the dead namespaces have given theirs up and the pass has
+  run, which a collection's classification does for a specifier's
+  namespace nothing else holds, and its drain or code release for the
+  rest; a test-only
   `Environment::recount` checks them against the tables. Records and cells
   are pairs, so `pairs` counts them too. `code-units` (#836) counts the
   code units the VM has loaded and not released (`VmState::code_units`'
@@ -2963,9 +3013,10 @@ No, because the two edge directions have asymmetric ownership:
 - **env → heap** edges are bare indices (`TaggedValue` in binding maps) — no
   ownership, invisible to `Rc`.
 - **heap → env** edges are owning `Rc<Environment>` held **inside heap slots**
-  (a tree-walker closure's captured env, `CpsContinuation.env`,
-  `EnvironmentSpecifier.env`, and a `Macro`'s `CompiledMacro.definition_env`
-  and `foreign_expansions` environments). A VM closure's cycle runs through
+  or in host payloads the slot names (a tree-walker closure's captured env,
+  `CpsContinuation.env` and an environment specifier's environment, #992),
+  and a `Macro`'s `CompiledMacro.definition_env` and `foreign_expansions`
+  environments). A VM closure's cycle runs through
   its unit's link table, outside the heap (below).
 
 Every environment cycle must route through a heap slot, because binding maps
@@ -2975,11 +3026,12 @@ acyclic trees. When a closure cluster becomes unreachable from roots:
 1. the tracer never marks the `Closure`/`Continuation`/`Macro` slot;
 2. sweep tombstones the slot, dropping its `HeapObjectData` — including the
    `Rc<Environment>`;
-   A tree-walker capture or closure is the exception: its slot holds only a
-   `HostId`, and its payload (a capture's `Rc<CpsContinuation>`, a
-   closure's shape and frame), the environment with it, drops in the drain
-   after the collection, before Scheme resumes, with no heap borrow held
-   (§4.6, #987, #990). The cycle is still broken in the same collection;
+   A tree-walker capture or closure and an environment specifier are the
+   exception: the slot holds only a `HostId`, and its payload (a capture's
+   `Rc<CpsContinuation>`, a closure's shape and frame, a specifier's
+   environment), the environment with it, drops in the drain after the
+   collection, before Scheme resumes, with no heap borrow held (§4.6, #987,
+   #990, #992). The cycle is still broken in the same collection;
 3. the environment's refcount falls; if that was the last strong ref, the env
    drops, dropping its binding maps (which held only non-owning indices);
 4. anything those bindings pointed at was likewise unmarked and swept in the
@@ -3020,10 +3072,13 @@ closures leaves the unit's table to hold it until the release. So the
 collection's finish, which follows the release, settles L from the external
 bytes held then, and arms the threshold from the settled L (§6.2): L, the
 threshold and the collection's record count no namespace the release
-dropped. What roots a namespace is, then: the
+dropped. A namespace a dead specifier and a released unit both hold is
+given back once, by whichever drops the last `Rc`; if the unit was
+released first, the specifier's classification gives its charge up (#992,
+§4.6). What roots a namespace is, then: the
 machine's `globals` for the program's; its registry entry for a library's,
-from its load on (#677); its `OwnedEnvironment` for a host namespace; its
-object for a specifier's; and for the namespace of code something can still
+from its load on (#677); its `OwnedEnvironment` for a host namespace; the
+specifier object whose host payload holds it, for a specifier's; and for the namespace of code something can still
 run, that code's unit. Only the code of a unit whose descriptor something
 marks reads through its table, and the descriptor traces the table, which is
 what lets a collection keep a placeholder only while such a holder lives.

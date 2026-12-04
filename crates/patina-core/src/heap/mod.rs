@@ -555,8 +555,13 @@ pub enum HeapObjectData {
     },
     Promise(Rc<Interior<PromiseState>>),
     Values(Vec<TaggedValue>),
+    /// An environment specifier (`environment`, `interaction-environment`,
+    /// …): its environment is a host payload (#992, GC stage 4f.7), which
+    /// the object's `HostId` names, traced through the object's arm and
+    /// dropped in the drain, never in the sweep (D4). `mutable` is read in
+    /// the slot.
     EnvironmentSpecifier {
-        env: Rc<crate::environment::Environment>,
+        id: HostId,
         mutable: bool,
     },
     PromptTag(Rc<crate::cps_expr::PromptTag>),
@@ -2506,24 +2511,35 @@ impl Heap {
     /// compiles, a definition through an immutable specifier, answers its
     /// own error, and a `load` of a file with no forms compiles nothing.
     /// Every specifier the workspace makes holds a namespace.
+    ///
+    /// The environment is a host payload (#992): an entry in the host
+    /// payload table, owned by the slot the object is about to take.
     pub fn alloc_environment_specifier(
         &mut self,
         env: Rc<crate::environment::Environment>,
         mutable: bool,
     ) -> TaggedValue {
-        self.alloc_object(HeapObjectData::EnvironmentSpecifier { env, mutable })
+        let owner = self.next_object_slot();
+        let id = (self.handles.payloads()).register(owner, HostPayload::Environment(env));
+        let object = self.alloc_object(HeapObjectData::EnvironmentSpecifier { id, mutable });
+        debug_assert_eq!(object.heap_index(), owner);
+        object
     }
 
-    /// Get the environment and mutability from a TaggedValue, if it is an EnvironmentSpecifier
+    /// The environment and mutability of `tv`, if it is an environment
+    /// specifier: the environment's `Rc` cloned out of the host payload
+    /// table under one short access (#992).
     pub fn get_environment_specifier(
         &self,
         tv: TaggedValue,
-    ) -> Option<(&Rc<crate::environment::Environment>, bool)> {
+    ) -> Option<(Rc<crate::environment::Environment>, bool)> {
         if !tv.is_object() {
             return None;
         }
         match self.get_object(tv) {
-            HeapObjectData::EnvironmentSpecifier { env, mutable } => Some((env, *mutable)),
+            HeapObjectData::EnvironmentSpecifier { id, mutable } => {
+                Some((self.handles.payloads().environment(*id), *mutable))
+            }
             _ => None,
         }
     }

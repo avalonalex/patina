@@ -7,9 +7,13 @@
 //! payload: a tree-walker capture's `Rc<CpsContinuation>`
 //! (`HeapObjectData::Continuation`, 4f.3, #988), and a tree-walker
 //! closure's shape and frame, two `Rc`s (`HeapObjectData::Closure`, 4f.5,
-//! #990). Before the table the object held the `Rc` itself, and the sweep that freed the object dropped it
-//! under the heap's mutable borrow, with whatever the last `Rc` held: a
-//! `ContEnv` chain as deep as a recursion, namespaces, placeholder stores.
+//! #990), and an environment specifier's environment, a namespace's or a
+//! host's frame's `Rc` (`HeapObjectData::EnvironmentSpecifier`, 4f.7,
+//! #992). Before the table the object held the `Rc` itself, and the sweep
+//! that freed the object dropped it under the heap's mutable borrow, with
+//! whatever the last `Rc` held: a `ContEnv` chain as deep as a recursion,
+//! namespaces, placeholder stores. Now no payload of any kind drops in the
+//! sweep: each drops in the drain.
 //!
 //! - **The representation** is a typed slab: one `Vec` of slots behind a
 //!   [`HeapTable`], each payload an internal enum, inline, keyed by a `u32`
@@ -27,7 +31,8 @@
 //! - **Tracing**: each entry records its owner, the object's slot index,
 //!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
 //!   owner's trace arm (`GcVisitor::trace_object_children`) clones the
-//!   payload's `Rc`s out (a capture's one, a closure's two) under one short
+//!   payload's `Rc`s out (a capture's one, a closure's two, a specifier's
+//!   one) under one short
 //!   access and traces it with the table
 //!   closed, so a payload is traced inside the mark phase's one fixpoint
 //!   (§9.5) whatever reaches its owner, an ephemeron's datum included.
@@ -35,7 +40,10 @@
 //!   list: every entry whose owner is unmarked is queued, here and as
 //!   `FinalKind::HostPayload` in the `FinalRegistry`, so the one drain takes
 //!   ports and payloads out in `(id, kind)` order. Nothing is moved or
-//!   dropped there. A check build asserts, in the object arena's sweep, that
+//!   dropped there. A namespace whose every `Rc` the queued entries hold
+//!   gives its `NamespaceCharge` up there (ruling 6 (iv) on #782, #992;
+//!   [`HostPayloadTable::last_holder_namespaces`]), so that the sweep's
+//!   figures leave it out; its `Rc`s still drop in the drain. A check build asserts, in the object arena's sweep, that
 //!   every dead owner's entry was queued ([`HostPayloadTable::assert_queued`]).
 //! - **The drain** takes the queued payloads out ([`HostPayloadTable::take_queued`])
 //!   and drops them after the access, with no heap borrow and no heap
@@ -84,8 +92,8 @@ impl HostId {
     }
 }
 
-/// What a host payload is: a closed enum, one arm a kind. 4f.7 adds the
-/// specifier namespaces. Every match names its arms.
+/// What a host payload is: a closed enum, one arm a kind. Every kind since
+/// #992; 5a's trait replaces the enum (§14). Every match names its arms.
 pub(crate) enum HostPayload {
     /// A tree-walker capture (`HeapObjectData::Continuation`).
     Continuation(Rc<CpsContinuation>),
@@ -96,6 +104,15 @@ pub(crate) enum HostPayload {
         shape: Rc<LambdaShape>,
         env: Rc<Environment>,
     },
+    /// An environment specifier's environment
+    /// (`HeapObjectData::EnvironmentSpecifier`, #992): a namespace,
+    /// parentless or a host's, or, built by a host through
+    /// `Cx::alloc_environment_specifier`, a raw frame (#835), which the VM
+    /// refuses where it is used. Only a namespace carries a
+    /// `NamespaceCharge`, which classification may give up
+    /// ([`HostPayloadTable::last_holder_namespaces`]); a frame has nothing
+    /// to give up.
+    Environment(Rc<Environment>),
 }
 
 /// What one slot of the slab is, for tests that read the slab's charge.
@@ -124,6 +141,11 @@ struct Slab {
     free: Vec<u32>,
     /// The entries the classifications since the last drain queued.
     queued: Vec<HostId>,
+    /// How many of `queued` are environment specifiers' entries: so that
+    /// classification's namespace walk ([`HostPayloadTable::last_holder_namespaces`])
+    /// is free when no specifier died, as in every collection of a program
+    /// that makes none.
+    environments_queued: u32,
     /// The external bytes charged for the slab ([`Slab::bytes`] when last
     /// measured).
     charged: usize,
@@ -233,6 +255,7 @@ impl HostPayloadTable {
                 entries: Vec::new(),
                 free: Vec::new(),
                 queued: Vec::new(),
+                environments_queued: 0,
                 charged: 0,
                 peak: 0,
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -298,7 +321,9 @@ impl HostPayloadTable {
     pub(crate) fn continuation(&self, id: HostId) -> Rc<CpsContinuation> {
         self.slab.with(|slab| match slab.slot(id) {
             HostPayload::Continuation(k) => Rc::clone(k),
-            HostPayload::Closure { shape: _, env: _ } => wrong_kind(id),
+            HostPayload::Closure { shape: _, env: _ } | HostPayload::Environment(_) => {
+                wrong_kind(id)
+            }
         })
     }
 
@@ -313,9 +338,100 @@ impl HostPayloadTable {
         unsafe {
             self.slab.with_unguarded(|slab| match slab.slot(id) {
                 HostPayload::Closure { shape, env } => (Rc::clone(shape), Rc::clone(env)),
-                HostPayload::Continuation(_) => wrong_kind(id),
+                HostPayload::Continuation(_) | HostPayload::Environment(_) => wrong_kind(id),
             })
         }
+    }
+
+    /// The environment specifier `id` names: its environment's `Rc`, cloned
+    /// out under one short access (#992). Not hot: an `eval`, an
+    /// `environment`, a mark of a live specifier.
+    #[track_caller]
+    pub(crate) fn environment(&self, id: HostId) -> Rc<Environment> {
+        self.slab.with(|slab| match slab.slot(id) {
+            HostPayload::Environment(env) => Rc::clone(env),
+            HostPayload::Continuation(_) | HostPayload::Closure { shape: _, env: _ } => {
+                wrong_kind(id)
+            }
+        })
+    }
+
+    /// Classification's part of ruling 6 (iv) on #782 (#992): the
+    /// namespaces whose every `Rc` the queued entries hold, cloned out for
+    /// the caller to give their charges up once the access has ended.
+    ///
+    /// A namespace is counted per pointer, since one can be named by any
+    /// number of specifiers and by closures over it; counted are the `Rc`s
+    /// an entry holds itself, the queued specifiers' environments and the
+    /// queued closures' frames. A dead capture's frame is reached through
+    /// its `CpsContinuation`, uncounted, so a namespace one also holds keeps
+    /// its charge until its `Drop`, in the drain. Every queued entry is
+    /// counted, not only this classification's: a heap collected with no
+    /// drain can hold an earlier one's, and a second give-up does nothing.
+    ///
+    /// Sound because a queued entry's owner is unreachable and stays so: no
+    /// marking traces a queued entry, whether or not another collection
+    /// runs before the drain, and nothing reads one again. The only
+    /// `Weak<Environment>`s, the handle table's tracked list, are upgraded
+    /// only while marking. A new holder of a `Weak<Environment>` that
+    /// upgrades outside marking would have to exclude its namespace here.
+    /// Answers nothing, allocating nothing, when no specifier is queued: a
+    /// namespace only queued closures hold keeps its charge until its drop,
+    /// so that a collection with dead closures and no dead specifier, the
+    /// tree-walker's common case, sorts nothing (`Heap::queue_dead_finals`
+    /// lists the other namespaces this count does not see).
+    pub(crate) fn last_holder_namespaces(&self) -> Vec<Rc<Environment>> {
+        self.slab.with(|slab| {
+            if slab.environments_queued == 0 {
+                return Vec::new();
+            }
+            let payload = |id: &HostId| match slab.entries.get(id.index as usize) {
+                Some(Slot::Occupied { payload, .. }) => Some(payload),
+                Some(Slot::Vacant) | None => None,
+            };
+            let mut held: Vec<&Rc<Environment>> = slab
+                .queued
+                .iter()
+                .filter_map(|id| match payload(id) {
+                    Some(HostPayload::Environment(env)) if env.is_namespace() => Some(env),
+                    Some(
+                        HostPayload::Environment(_)
+                        | HostPayload::Continuation(_)
+                        | HostPayload::Closure { shape: _, env: _ },
+                    )
+                    | None => None,
+                })
+                .collect();
+            if held.is_empty() {
+                return Vec::new();
+            }
+            held.sort_unstable_by_key(|env| Rc::as_ptr(env));
+            let candidates: Vec<*const Environment> = {
+                let mut pointers: Vec<_> = held.iter().map(|env| Rc::as_ptr(env)).collect();
+                pointers.dedup();
+                pointers
+            };
+            for id in &slab.queued {
+                match payload(id) {
+                    Some(HostPayload::Closure { shape: _, env })
+                        if candidates.binary_search(&Rc::as_ptr(env)).is_ok() =>
+                    {
+                        held.push(env);
+                    }
+                    Some(
+                        HostPayload::Closure { shape: _, env: _ }
+                        | HostPayload::Continuation(_)
+                        | HostPayload::Environment(_),
+                    )
+                    | None => {}
+                }
+            }
+            held.sort_unstable_by_key(|env| Rc::as_ptr(env));
+            held.chunk_by(|a, b| Rc::ptr_eq(a, b))
+                .filter(|group| Rc::strong_count(group[0]) == group.len())
+                .map(|group| Rc::clone(group[0]))
+                .collect()
+        })
     }
 
     /// Classification: queue every entry not yet queued whose owner `live`
@@ -325,13 +441,16 @@ impl HostPayloadTable {
     pub(crate) fn queue_dead(&self, mut live: impl FnMut(HeapIndex, HostId) -> bool) -> Vec<u32> {
         self.slab.with_mut(|slab| {
             let Slab {
-                entries, queued, ..
+                entries,
+                queued,
+                environments_queued,
+                ..
             } = slab;
             let start = queued.len();
             for (index, slot) in entries.iter_mut().enumerate() {
                 let Slot::Occupied {
                     owner,
-                    payload: _,
+                    payload,
                     queued: is_queued,
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
                     generation,
@@ -350,6 +469,9 @@ impl HostPayloadTable {
                 if !live(*owner, id) {
                     *is_queued = true;
                     queued.push(id);
+                    if matches!(payload, HostPayload::Environment(_)) {
+                        *environments_queued += 1;
+                    }
                 }
             }
             queued[start..].iter().map(|id| id.index).collect()
@@ -374,6 +496,7 @@ impl HostPayloadTable {
     pub(crate) fn take_queued(&self) -> Vec<(u32, HostPayload)> {
         let (payloads, change) = self.slab.with_mut(|slab| {
             let mut queued = std::mem::take(&mut slab.queued);
+            slab.environments_queued = 0;
             queued.sort_unstable_by_key(|id| id.index);
             let mut payloads = Vec::with_capacity(queued.len());
             for id in queued {
@@ -462,8 +585,8 @@ fn stale_id(id: HostId) -> ! {
 #[track_caller]
 fn wrong_kind(id: HostId) -> ! {
     panic!(
-        "host payload {id:?} read as a kind it is not: a capture read as a closure or a \
-         closure as a capture (#990)"
+        "host payload {id:?} read as a kind it is not: a capture, a closure or a specifier's \
+         environment read as another of the three (#990, #992)"
     )
 }
 
@@ -507,6 +630,17 @@ pub(crate) mod tests {
             captured_cont_env: cont_env,
             resume: None,
         })
+    }
+
+    /// An id naming no entry, for a literal object no table reads (the
+    /// census's rows).
+    #[cfg_attr(not(feature = "gc-census"), allow(dead_code))]
+    pub(crate) fn any_id() -> HostId {
+        HostId {
+            index: 0,
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            generation: 0,
+        }
     }
 
     fn table() -> Rc<HostPayloadTable> {
@@ -610,15 +744,18 @@ pub(crate) mod tests {
 
     /// The slot and the payload pinned in numbers (#990): a closure's slab
     /// entry, which the per-closure charge in `PRD/GC_PRD.md` counts, is
-    /// three words in a release build and four in a check build, whose ids
-    /// carry a generation.
+    /// four words in a release build and five in a check build, whose ids
+    /// carry a generation. Three words and four until #992: a third kind of
+    /// payload holding one `Rc` beside the capture's leaves the closure's
+    /// two `Rc`s one niche (null) for two kinds, so the payload takes a tag
+    /// word of its own.
     #[test]
-    fn a_slot_is_three_words_in_release() {
-        assert_eq!(size_of::<HostPayload>(), 16);
+    fn a_slot_is_four_words_in_release() {
+        assert_eq!(size_of::<HostPayload>(), 24);
         #[cfg(not(any(debug_assertions, feature = "gc-check")))]
-        assert_eq!(size_of::<Slot>(), 24);
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
         assert_eq!(size_of::<Slot>(), 32);
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        assert_eq!(size_of::<Slot>(), 40);
     }
 
     /// A closure's entry (#990), as a capture's: registered, queued, taken
@@ -693,6 +830,140 @@ pub(crate) mod tests {
             HostPayload::Continuation(capture(global(&shared), ContEnv::new())),
         );
         let _ = table.closure(id);
+    }
+
+    /// A specifier's entry (#992), as a closure's: registered, read,
+    /// queued, taken out by the drain and dropped by its caller, environment
+    /// and all, and its slot reused by the next registration.
+    #[test]
+    fn an_environment_entry_registers_drains_and_is_reused() {
+        let shared = new_shared_heap();
+        let env = global(&shared);
+        let weak = Rc::downgrade(&env);
+        let table = table();
+        let dead = table.register(10, HostPayload::Environment(env));
+        let live = table.register(11, HostPayload::Environment(global(&shared)));
+        assert!(Rc::ptr_eq(
+            &table.environment(dead),
+            &weak.upgrade().unwrap()
+        ));
+        assert_eq!(table.queue_dead(|owner, _| owner == 11), vec![dead.index()]);
+        let taken = table.take_queued();
+        assert_eq!(taken.len(), 1);
+        assert!(weak.upgrade().is_some(), "taken out, not dropped");
+        drop(taken);
+        assert!(
+            weak.upgrade().is_none(),
+            "the environment dropped with the entry"
+        );
+        let next = table.register(12, HostPayload::Environment(global(&shared)));
+        assert_eq!(next.index(), dead.index(), "the free slot is reused");
+        assert_ne!(next.index(), live.index());
+        assert_eq!(table.counts(), (2, 0));
+    }
+
+    /// A specifier's id read as a closure's is refused (#992).
+    #[test]
+    #[should_panic(expected = "#990")]
+    fn an_environment_read_as_a_closure_panics() {
+        let shared = new_shared_heap();
+        let table = table();
+        let id = table.register(1, HostPayload::Environment(global(&shared)));
+        let _ = table.closure(id);
+    }
+
+    /// A closure's id read as a specifier's is refused (#992).
+    #[test]
+    #[should_panic(expected = "#990")]
+    fn a_closure_read_as_an_environment_panics() {
+        let shared = new_shared_heap();
+        let table = table();
+        let id = table.register(
+            1,
+            HostPayload::Closure {
+                shape: shape(crate::tagged_value::TaggedValue::NULL),
+                env: global(&shared),
+            },
+        );
+        table.environment(id);
+    }
+
+    /// The sweep's assertion reaches specifiers (#992): a specifier object
+    /// whose entry is owned by another slot dies, and classification, which
+    /// reads the owners, leaves it unqueued.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "needs a check build"
+    )]
+    #[should_panic(expected = "the collection did not queue")]
+    fn a_check_build_refuses_a_specifier_left_unqueued() {
+        let shared = new_shared_heap();
+        let env = global(&shared);
+        let mut heap = shared.borrow_mut();
+        let owner = heap.alloc_environment_specifier(env, false);
+        let id = match heap.get_object(owner) {
+            HeapObjectData::EnvironmentSpecifier { id, mutable: _ } => *id,
+            _ => unreachable!(),
+        };
+        // A second object naming the first's entry: its death queues
+        // nothing, since the entry's owner lives.
+        heap.alloc_object(HeapObjectData::EnvironmentSpecifier { id, mutable: false });
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
+    }
+
+    /// Classification's namespace count (ruling 6 (iv) on #782, #992), on
+    /// the table alone: a namespace is answered only when the queued
+    /// entries, specifiers' and closures' both, hold every `Rc` of it,
+    /// counted per namespace; never a frame.
+    #[test]
+    fn last_holder_namespaces_counts_per_namespace() {
+        let shared = new_shared_heap();
+        let table = table();
+        let a = global(&shared);
+        for owner in 0..3 {
+            table.register(owner, HostPayload::Environment(Rc::clone(&a)));
+        }
+        table.register(
+            3,
+            HostPayload::Closure {
+                shape: shape(crate::tagged_value::TaggedValue::NULL),
+                env: Rc::clone(&a),
+            },
+        );
+        let a_ptr = Rc::as_ptr(&a);
+        let a_weak = Rc::downgrade(&a);
+        drop(a);
+        table.queue_dead(|owner, _| owner >= 4);
+        let answered = table.last_holder_namespaces();
+        assert_eq!(answered.len(), 1, "the four entries hold every Rc of A");
+        assert_eq!(Rc::as_ptr(&answered[0]), a_ptr);
+        drop(answered);
+        let held = a_weak.upgrade().unwrap();
+        assert!(
+            table.last_holder_namespaces().is_empty(),
+            "a held clone of A"
+        );
+        drop(held);
+
+        // B: one queued entry and one unqueued.
+        let b = global(&shared);
+        table.register(10, HostPayload::Environment(Rc::clone(&b)));
+        table.register(11, HostPayload::Environment(b));
+        table.queue_dead(|owner, _| owner == 11 || owner < 10);
+        assert_eq!(
+            table.last_holder_namespaces().len(),
+            1,
+            "A alone: B is held by a live entry too"
+        );
+
+        // A frame held by one queued entry: not a namespace.
+        let frame = Rc::new(Environment::child_frame(global(&shared)));
+        table.register(20, HostPayload::Environment(frame));
+        table.queue_dead(|owner, _| owner == 11 || owner < 10);
+        assert_eq!(table.last_holder_namespaces().len(), 1, "A alone");
+        drop(table.take_queued());
+        assert!(table.last_holder_namespaces().is_empty(), "nothing queued");
     }
 
     /// The sweep's assertion reaches closures (#990): a closure object

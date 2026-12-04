@@ -171,3 +171,74 @@ fn a_library_body_s_code_quoting_its_own_procedure_is_released() {
     // `dropped`. Under zeal too.
     assert_gc_and_zeal_eval_to(&library_body_quoting_its_own_procedure(), "(3 -1 -1)");
 }
+
+#[test]
+fn a_specifier_namespace_is_given_back_once_whatever_else_holds_it() {
+    // The tree-walker's twin of `gc_vm.rs`'s
+    // `a_specifier_namespace_a_unit_also_holds_is_given_back_once_whichever_lets_go_last`
+    // (ruling 6 (iv) on #782, #992). Here a namespace's other holders are
+    // host payload entries: a closure an `eval` made in it holds it as its
+    // frame, and a capture made in it through its `CpsContinuation`. Each
+    // case a fresh `(environment ...)`: (a) the specifier and a closure die
+    // in one collection, both entries queued, and classification gives the
+    // charge up; (b) the specifier dies alone; (c) the closure died in an
+    // earlier collection while the specifier lived, then as (b); (d) the
+    // specifier dies while the closure lives, which keeps the namespace and
+    // its charge (one namespace more), and the closure dies after, the
+    // namespace's last holder, given back in the drain (no specifier's
+    // entry is queued then); (e) the specifier dies with a capture made in
+    // its namespace, a holder the count does not see, given back in the
+    // drain. Each reading two `(gc)`s after: the namespace count back where
+    // it started, and the external bytes less the slab's within 4 KB of it,
+    // where a namespace weighs about 32 KB, so that a charge kept reads
+    // about +32 KB and one given back twice -32 KB (or a debug build's
+    // panic). Under zeal too.
+    assert_gc_and_zeal_eval_to(
+        r#"
+        (import (scheme base) (scheme eval) (patina debug))
+        (define (stat key) (cdr (assq key (gc-stats))))
+        (define (reading) (list (stat 'namespaces)
+                                (- (stat 'external-bytes) (stat 'host-payload-bytes))))
+        (define spec #f) (define proc #f) (define k #f)
+        (define r0 #f) (define ra #f) (define rb #f) (define rc #f)
+        (define rd #f) (define re #f) (define rf #f)
+        (set! spec (environment '(scheme base)))
+        (eval '(+ 1 2) spec)
+        (set! spec #f)
+        (set! r0 (begin (gc) (gc) (reading)))
+        (set! spec (environment '(scheme base)))
+        (set! proc (eval '(lambda (x) (* x 2)) spec))
+        (set! spec #f)
+        (set! proc #f)
+        (set! ra (begin (gc) (gc) (reading)))
+        (set! spec (environment '(scheme base)))
+        (eval '(+ 1 2) spec)
+        (set! spec #f)
+        (set! rb (begin (gc) (gc) (reading)))
+        (set! spec (environment '(scheme base)))
+        (set! proc (eval '(lambda (x) x) spec))
+        (set! proc #f)
+        (gc)
+        (set! spec #f)
+        (set! rc (begin (gc) (gc) (reading)))
+        (set! spec (environment '(scheme base)))
+        (set! proc (eval '(lambda (x) (* x 3)) spec))
+        (set! spec #f)
+        (set! rd (begin (gc) (gc) (reading)))
+        (set! proc #f)
+        (set! re (begin (gc) (gc) (reading)))
+        (set! spec (environment '(scheme base)))
+        (set! k (eval '(call-with-current-continuation (lambda (k) k)) spec))
+        (set! spec #f)
+        (set! k #f)
+        (set! rf (begin (gc) (gc) (reading)))
+        (define (near r) (< (abs (- (cadr r) (cadr r0))) 4096))
+        (list (- (car ra) (car r0)) (- (car rb) (car r0)) (- (car rc) (car r0))
+              (near ra) (near rb) (near rc)
+              (- (car rd) (car r0)) (> (- (cadr rd) (cadr r0)) 16384)
+              (- (car re) (car r0)) (near re)
+              (- (car rf) (car r0)) (near rf))
+        "#,
+        "(0 0 0 #t #t #t 1 #t 0 #t 0 #t)",
+    );
+}

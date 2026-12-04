@@ -32,8 +32,11 @@
 //! through the namespace's `ExternalBytes` handle, raised as an entry is
 //! made and lowered as one leaves; and the store charges its own allocation,
 //! its table's buffer at its capacity and the names it holds, settled as
-//! each entry comes and goes. A store's drop can be inside a sweep, which
-//! holds the heap mutably, so nothing here borrows the heap to count.
+//! each entry comes and goes. A store drops wherever its namespace's last
+//! `Rc` goes: in the drain for a host payload's (a specifier's, a closure's,
+//! a capture's, #992), at the VM's code release, and still inside a sweep
+//! for a dead macro's definition environment, which holds the heap mutably,
+//! so nothing here borrows the heap to count.
 //!
 //! **`HeapTable`'s rule.** Both tables are behind `HeapTable`, and nothing
 //! drops a name, a store or a namespace inside an access: the pass answers
@@ -289,7 +292,8 @@ impl PlaceholderStore {
 
 impl Drop for PlaceholderStore {
     /// Give back what the store counted and charged, borrow-free: a store
-    /// drops when its namespace does, often inside a sweep.
+    /// drops when its namespace does, which can be inside a sweep (a dead
+    /// macro's definition environment).
     fn drop(&mut self) {
         let (len, charged) = self
             .state
@@ -373,9 +377,11 @@ impl PlaceholderList {
 
 /// In a namespace's `RareTables`: its store, and the hook that takes the
 /// store off its heap's list the moment the namespace drops (M2, exactly).
-/// It runs borrow-free, wherever the namespace drops: inside a sweep's
-/// tombstoning (a specifier's namespace), at teardown as the old handle
-/// table goes, or wherever a host lets go of its last `Rc`. Never inside the
+/// It runs borrow-free, wherever the namespace drops: in the drain, under
+/// F4, for a host payload's (a specifier's namespace, #992), inside a
+/// sweep's tombstoning (a dead macro's definition environment), at teardown
+/// as the old handle table goes, or wherever a host lets go of its last
+/// `Rc`. Never inside the
 /// pass's access, which drops names alone.
 pub(crate) struct PlaceholderHandle {
     list: Rc<PlaceholderList>,
