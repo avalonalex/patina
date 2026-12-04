@@ -296,10 +296,18 @@ pub struct GcStats {
 /// is handed over whole, for the visitor to walk once however many paths
 /// reach it: an environment, since the tree-walker's frames stay environments
 /// (`PRD/GC_PRD.md` §11.4); the tree-walker's continuation environments and
-/// code, which 4f's host payloads go on holding; and its continuations, whose
-/// walk after 4f is settled when 4f starts.
-/// §14's `host` and `ephemeron` come with the host payloads (4f) and the heap
-/// that lays an ephemeron out in words (5a).
+/// code, which 4f's host payloads go on holding; and its continuations, which
+/// the parked escape and the abort and exit landings hold bare, outside any
+/// object (#993).
+///
+/// These four tree-walker walks are declared here, on core's trait, until 5a
+/// creates `patina-gc`, whose `SlotVisitor` names no core type (4f's D10,
+/// `PRD/GC_PRD.md` §14). A host payload is not reported through the visitor:
+/// the payload table and [`GcVisitor`] are both core's, so the owner's arm in
+/// `trace_children` clones a payload's `Rc`s out and traces them itself, inside
+/// the one fixpoint. So §14's `host(id)` is not declared, since nothing would
+/// call it; it comes with 5a, as `ephemeron` comes with the heap that lays an
+/// ephemeron out in words.
 pub trait SlotVisitor {
     /// A value where it lives, precise, and updatable in place by a
     /// collector that moves; none moves yet. One exception: the VM's walk
@@ -326,7 +334,10 @@ pub trait SlotVisitor {
     /// one rather than walk it at once.
     fn env(&mut self, env: &Rc<Environment>);
 
-    /// A tree-walker continuation held outside the heap.
+    /// A tree-walker continuation held outside the heap: the parked escape
+    /// and the landings hold one bare, and a continuation value's
+    /// `Captured` holds one. A capture object's continuation is its host
+    /// payload, which the object's own trace reaches, not this.
     fn continuation(&mut self, k: &Rc<CpsContinuation>);
 
     /// A tree-walker continuation environment, a persistent `Rc` list.
@@ -2717,8 +2728,13 @@ impl SlotVisitor for EnvEdges<'_, '_> {
         }
     }
 
-    // An environment holds none of these today; one that came to would be
-    // walked as the marker walks any other.
+    // An environment's trace reports none of these three: its fields are
+    // bindings, scoped bindings and its rare cell (#993). The host payloads
+    // that hold continuations, continuation environments and code are
+    // traced from their owners' arms in `trace_children`, never through an
+    // environment. The trait declares them (4f's D10), so they forward, and
+    // one an environment came to hold would be walked as the marker walks
+    // any other.
     fn continuation(&mut self, k: &Rc<CpsContinuation>) {
         self.marker.visit_continuation(k);
     }
