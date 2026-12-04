@@ -60,7 +60,7 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         H::Parameter { value, converter } => nd(value) || nd(converter),
         H::Promise(p) => nd(p),
         H::Values(v) => nd(v),
-        H::EnvironmentSpecifier { env, mutable } => nd(env) || nd(mutable),
+        H::EnvironmentSpecifier { id, mutable } => nd(id) || nd(mutable),
         H::PromptTag(t) => nd(t),
         H::LabelPlaceholder(n) => nd(n),
         H::MutableCell(c) => nd(c),
@@ -304,6 +304,15 @@ mod tests {
                 false,
             ),
             ("Bytevector", HeapObjectData::Bytevector(vec![1]), true),
+            // Plain since its environment became a host payload (#992).
+            (
+                "EnvironmentSpecifier",
+                HeapObjectData::EnvironmentSpecifier {
+                    id: crate::heap::host_payloads::tests::any_id(),
+                    mutable: false,
+                },
+                false,
+            ),
             (
                 "Values",
                 HeapObjectData::Values(vec![TaggedValue::NULL]),

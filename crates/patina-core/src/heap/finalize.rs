@@ -13,8 +13,8 @@
 //! - **A host payload** (`FinalKind::HostPayload`, #987): what a heap object
 //!   holds in Rust out of its slot, in the heap's `HostPayloadTable`
 //!   (`heap/host_payloads.rs`): a tree-walker capture's
-//!   `Rc<CpsContinuation>`, or a tree-walker closure's shape and frame
-//!   (#990). Its drop can reach a recursion-deep chain, a
+//!   `Rc<CpsContinuation>`, a tree-walker closure's shape and frame
+//!   (#990), or an environment specifier's environment (#992). Its drop can reach a recursion-deep chain, a
 //!   namespace's charge and the placeholder list's own table, so it drops in
 //!   the drain too. It registers nothing here: classification reads the
 //!   payload table's own list, and queues the dead ones' entries here, so
@@ -27,7 +27,11 @@
 //!   slot is reused, and a payload whose owner is unmarked is queued in its
 //!   table and here. A queued port whose every `Rc` the queued entries hold,
 //!   counted per port, gives up its charge there, so the L the sweep settles
-//!   counts no dead file port, as when the sweep dropped it; a capture's own
+//!   counts no dead file port, as when the sweep dropped it. A namespace
+//!   whose every `Rc` the queued payload entries hold, counted per
+//!   namespace across the specifiers' and the closures' entries, gives up
+//!   its `NamespaceCharge` there too (ruling 6 (iv) on #782, #992); its
+//!   `Rc`s drop in the drain, which gives nothing back a second time. A capture's own
 //!   bytes are its object's payload bytes, which marking left out of L. The
 //!   frames a dead closure or capture held are not its payload: marking,
 //!   which never traced the payload, did not count them, and the sweep's
@@ -198,6 +202,16 @@ impl Heap {
     /// object's payload bytes, which marking counted only for live objects,
     /// so it is out of L already; so is a closure's, a constant payload of
     /// its object (#990).
+    ///
+    /// A specifier's namespace follows the ports' every-`Rc` rule (ruling 6
+    /// (iv) on #782, #992): a namespace whose every `Rc` the queued entries
+    /// hold, counted per namespace across the queued specifiers' and
+    /// closures' entries, gives its `NamespaceCharge` up here, before the
+    /// sweep settles L. One with another holder, a live closure, a link
+    /// table, a dead capture, keeps it until its last `Rc` drops: in the
+    /// drain, or at the VM's code release, each before the collection's
+    /// finish settles L again. The give-up is idempotent, so the namespace's
+    /// drop gives nothing back a second time.
     pub(crate) fn queue_dead_finals(&mut self, marks: &MarkBits) {
         let objects = &self.objects;
         let queued = self.handles.finals().queue_dead(|object, kind, id| {
@@ -215,6 +229,14 @@ impl Heap {
             live
         });
         self.handles.finals().queue_payloads(&payloads);
+        // Ruling 6 (iv) on #782 (#992): a namespace whose every `Rc` the
+        // queued entries hold gives its charge up here, before the sweep
+        // settles L, once the table's access has ended. Its `Drop`, in the
+        // drain, gives nothing back a second time. Each clone drops at the
+        // end of its iteration, never the last `Rc`.
+        for namespace in self.handles.payloads().last_holder_namespaces() {
+            namespace.give_up_namespace_charge();
+        }
         if queued.is_empty() {
             return;
         }
@@ -284,6 +306,10 @@ fn check_payload_slot(objects: &[HeapObjectData], owner: HeapIndex, id: HostId) 
     match objects.get(owner as usize) {
         Some(HeapObjectData::Continuation { id: held, bytes: _ }) if *held == id => {}
         Some(HeapObjectData::Closure { id: held }) if *held == id => {}
+        Some(HeapObjectData::EnvironmentSpecifier {
+            id: held,
+            mutable: _,
+        }) if *held == id => {}
         other => panic!(
             "host payload {id:?} names object slot {owner}, which holds {:?}: a payload's \
              owner was freed or reused without its entry being queued (#987)",
@@ -844,6 +870,195 @@ mod tests {
         );
     }
 
+    /// A namespace of `shared`'s with `bindings` bindings.
+    fn namespace_with(shared: &SharedHeap, bindings: i64) -> Rc<Environment> {
+        let ns = Rc::new(Environment::with_heap(shared));
+        for i in 0..bindings {
+            ns.define(shared, format!("binding-{i}"), TaggedValue::fixnum(i));
+        }
+        ns
+    }
+
+    /// The heap's external bytes less the slab's own charge, which the
+    /// specifiers' entries grow (#990).
+    fn external_less_slab(shared: &SharedHeap) -> usize {
+        let heap = shared.borrow();
+        heap.external_bytes() - heap.host_payload_bytes()
+    }
+
+    /// The specifier twin of the capture's rare-tables test (#992, D4): a
+    /// dead specifier's namespace, held by it alone, with a placeholder
+    /// store holding a placeholder. Classification gives its
+    /// `NamespaceCharge` up, and the sweep's pass empties its store, but
+    /// the namespace is not dropped in the sweep: the store stays listed,
+    /// emptied, which `check_swept` walks inside the collection, until the
+    /// drain drops the namespace under F4, and its handle takes the store
+    /// off the list.
+    #[test]
+    fn the_drain_drops_a_specifiers_namespace_that_holds_rare_tables() {
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let external = shared.borrow().external_bytes();
+        let ns = Rc::new(Environment::with_heap(&shared));
+        ns.define(&shared, "x", TaggedValue::fixnum(1));
+        ns.link_record(&shared, "later").expect("a placeholder");
+        assert_eq!(
+            ns.weak_entries().map(|store| store.counted()),
+            Some((1, 1)),
+            "a placeholder store holding the placeholder"
+        );
+        let store_id = ns.env_id();
+        let env = Rc::downgrade(&ns);
+        shared.borrow_mut().alloc_environment_specifier(ns, false);
+        let namespaces = shared.borrow().namespaces();
+        collect(&mut shared.borrow_mut(), &[]);
+        {
+            let ns = env.upgrade().expect("the sweep dropped the namespace");
+            assert_eq!(
+                ns.weak_entries().map(|store| store.counted()),
+                Some((0, 0)),
+                "the sweep's pass emptied the untraced namespace's store"
+            );
+            assert_eq!(ns.charged_bytes(), Some(0), "its charge given up");
+        }
+        {
+            let heap = shared.borrow();
+            assert!(heap.handles.placeholders().holds(store_id), "still listed");
+            assert_eq!(heap.namespaces(), namespaces - 1);
+        }
+        assert!(external_less_slab(&shared) >= external);
+        finalize_after_collection(&shared);
+        assert!(env.upgrade().is_none(), "the drain dropped it");
+        let heap = shared.borrow();
+        assert!(!heap.handles.placeholders().holds(store_id), "off the list");
+        assert_eq!(heap.namespaces(), namespaces - 1);
+        assert_eq!(heap.host_payload_counts(), (0, 0));
+        assert_eq!(heap.external_bytes() - heap.host_payload_bytes(), external);
+    }
+
+    /// Ruling 6 (iv) on #782 (#992), the "only when": a dead specifier over
+    /// a namespace a live closure keeps gives nothing up, at classification
+    /// or in the drain, and the namespace, alive, is charged its growth.
+    #[test]
+    fn a_specifier_whose_namespace_a_live_closure_keeps_gives_nothing_up() {
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let base = external_less_slab(&shared);
+        let ns = namespace_with(&shared, 10);
+        let charge = ns.charged_bytes().unwrap();
+        let weak = Rc::downgrade(&ns);
+        let kept = {
+            let mut heap = shared.borrow_mut();
+            let closure = heap.alloc_closure(empty_shape(), Rc::clone(&ns));
+            heap.alloc_environment_specifier(ns, false);
+            closure
+        };
+        let namespaces = shared.borrow().namespaces();
+        collect(&mut shared.borrow_mut(), &[kept]);
+        assert_eq!(external_less_slab(&shared), base + charge);
+        assert_eq!(shared.borrow().namespaces(), namespaces);
+        finalize_after_collection(&shared);
+        let ns = weak.upgrade().expect("the live closure keeps it");
+        assert_eq!(external_less_slab(&shared), base + charge);
+        assert_eq!(shared.borrow().namespaces(), namespaces);
+        for i in 0..50 {
+            ns.define(&shared, format!("more-{i}"), TaggedValue::fixnum(i));
+        }
+        assert!(ns.charged_bytes().unwrap() > charge);
+        assert_eq!(
+            external_less_slab(&shared),
+            base + ns.charged_bytes().unwrap()
+        );
+    }
+
+    /// A dead specifier and a dead closure over one namespace: the queued
+    /// entries hold every `Rc` of it between them, counted across the two
+    /// kinds, so classification gives its charge up (#992).
+    #[test]
+    fn a_dead_specifier_and_a_dead_closure_over_one_namespace_give_its_charge_up_at_classification()
+    {
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let base = external_less_slab(&shared);
+        let ns = namespace_with(&shared, 10);
+        let weak = Rc::downgrade(&ns);
+        {
+            let mut heap = shared.borrow_mut();
+            heap.alloc_closure(empty_shape(), Rc::clone(&ns));
+            heap.alloc_environment_specifier(ns, false);
+        }
+        let namespaces = shared.borrow().namespaces();
+        collect(&mut shared.borrow_mut(), &[]);
+        assert_eq!(external_less_slab(&shared), base);
+        assert_eq!(shared.borrow().namespaces(), namespaces - 1);
+        assert!(weak.upgrade().is_some(), "dropped in the sweep (D4)");
+        finalize_after_collection(&shared);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(external_less_slab(&shared), base);
+        assert_eq!(shared.borrow().namespaces(), namespaces - 1);
+    }
+
+    /// Two dead specifiers over one namespace: counted per namespace, so
+    /// its charge is given up at classification, and once (#992).
+    #[test]
+    fn two_dead_specifiers_over_one_namespace_give_its_charge_up_once() {
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let base = external_less_slab(&shared);
+        let ns = namespace_with(&shared, 10);
+        {
+            let mut heap = shared.borrow_mut();
+            heap.alloc_environment_specifier(Rc::clone(&ns), false);
+            heap.alloc_environment_specifier(ns, true);
+        }
+        let namespaces = shared.borrow().namespaces();
+        collect(&mut shared.borrow_mut(), &[]);
+        assert_eq!(external_less_slab(&shared), base);
+        assert_eq!(shared.borrow().namespaces(), namespaces - 1);
+        finalize_after_collection(&shared);
+        assert_eq!(external_less_slab(&shared), base);
+        assert_eq!(shared.borrow().namespaces(), namespaces - 1);
+    }
+
+    /// The core half of the VM's code-release case (#992): a test-held
+    /// `Rc` stands for a released unit's link table. Whichever lets the
+    /// namespace go last, the drain or the holder, its charge leaves once:
+    /// (a) a holder dropped after the drain keeps the charge through both,
+    /// and its drop gives it back; (b) a holder dropped before the
+    /// collection leaves the specifier the last holder, and classification
+    /// gives it up, and the drain nothing more.
+    #[test]
+    fn a_namespace_another_holder_keeps_is_given_back_once_whichever_lets_go_last() {
+        // (a)
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let base = external_less_slab(&shared);
+        let ns = namespace_with(&shared, 10);
+        let charge = ns.charged_bytes().unwrap();
+        let holder = Rc::clone(&ns);
+        shared.borrow_mut().alloc_environment_specifier(ns, false);
+        let namespaces = shared.borrow().namespaces();
+        collect(&mut shared.borrow_mut(), &[]);
+        assert_eq!(external_less_slab(&shared), base + charge);
+        assert_eq!(shared.borrow().namespaces(), namespaces);
+        finalize_after_collection(&shared);
+        assert_eq!(external_less_slab(&shared), base + charge);
+        assert_eq!(shared.borrow().namespaces(), namespaces);
+        drop(holder);
+        assert_eq!(external_less_slab(&shared), base);
+        assert_eq!(shared.borrow().namespaces(), namespaces - 1);
+
+        // (b)
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let base = external_less_slab(&shared);
+        let ns = namespace_with(&shared, 10);
+        let holder = Rc::clone(&ns);
+        shared.borrow_mut().alloc_environment_specifier(ns, false);
+        let namespaces = shared.borrow().namespaces();
+        drop(holder);
+        collect(&mut shared.borrow_mut(), &[]);
+        assert_eq!(external_less_slab(&shared), base);
+        assert_eq!(shared.borrow().namespaces(), namespaces - 1);
+        finalize_after_collection(&shared);
+        assert_eq!(external_less_slab(&shared), base);
+        assert_eq!(shared.borrow().namespaces(), namespaces - 1);
+    }
+
     /// The drain takes ports and payloads out together, in one drain: the
     /// port's file is written out, and the capture's and the closure's
     /// namespaces dropped. (Their `(id, kind)` order is the `debug_assert`
@@ -855,6 +1070,9 @@ mod tests {
         let (k, env) = lone_capture(&shared);
         let closure_env = Rc::new(Environment::with_heap(&shared));
         let closure_weak = Rc::downgrade(&closure_env);
+        let spec_env = Rc::new(Environment::with_heap(&shared));
+        let spec_weak = Rc::downgrade(&spec_env);
+        let namespaces = shared.borrow().namespaces();
         {
             let mut heap = shared.borrow_mut();
             heap.alloc_closure(empty_shape(), closure_env);
@@ -862,13 +1080,20 @@ mod tests {
             port.write_string("both").unwrap();
             heap.alloc_port(port);
             heap.alloc_continuation(k);
+            heap.alloc_environment_specifier(spec_env, false);
         }
         collect(&mut shared.borrow_mut(), &[]);
-        assert_eq!(shared.borrow().handles.finals().counts(), (0, 3));
+        assert_eq!(shared.borrow().handles.finals().counts(), (0, 4));
+        // The specifier's namespace, its queued entry's alone, gave its
+        // charge up at classification (#992); the closure's and the
+        // capture's, no specifier's, keep theirs until the drain.
+        assert_eq!(shared.borrow().namespaces(), namespaces - 1);
         finalize_after_collection(&shared);
         assert_eq!(text(&fs, "/both").as_deref(), Some("both"));
         assert!(env.upgrade().is_none());
         assert!(closure_weak.upgrade().is_none());
+        assert!(spec_weak.upgrade().is_none());
+        assert_eq!(shared.borrow().namespaces(), namespaces - 3);
         assert_eq!(shared.borrow().handles.finals().counts(), (0, 0));
     }
 
@@ -881,18 +1106,29 @@ mod tests {
         let (dead, dead_env) = lone_capture(&shared);
         let closure_env = Rc::new(Environment::with_heap(&shared));
         let closure_weak = Rc::downgrade(&closure_env);
+        let spec_env = Rc::new(Environment::with_heap(&shared));
+        let spec_weak = Rc::downgrade(&spec_env);
+        let namespaces = shared.borrow().namespaces();
         let kept = {
             let mut heap = shared.borrow_mut();
             heap.alloc_continuation(dead);
             let closure = heap.alloc_closure(empty_shape(), closure_env);
-            [heap.alloc_continuation(live), closure]
+            let spec = heap.alloc_environment_specifier(spec_env, false);
+            [heap.alloc_continuation(live), closure, spec]
         };
         collect(&mut shared.borrow_mut(), &kept);
-        assert_eq!(shared.borrow().host_payload_counts(), (3, 1));
+        assert_eq!(shared.borrow().host_payload_counts(), (4, 1));
         teardown(&shared);
         assert!(live_env.upgrade().is_none());
         assert!(dead_env.upgrade().is_none());
         assert!(closure_weak.upgrade().is_none(), "a live closure's frame");
+        assert!(
+            spec_weak.upgrade().is_none(),
+            "a live specifier's namespace"
+        );
+        // Teardown classifies nothing: each namespace gave its charge back
+        // at its drop, in teardown's drain, once (#992).
+        assert_eq!(shared.borrow().namespaces(), namespaces - 4);
         let heap = shared.borrow();
         assert_eq!(heap.host_payload_counts(), (0, 0));
         assert_eq!(heap.host_payload_bytes(), 0);

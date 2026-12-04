@@ -466,13 +466,11 @@ impl<'gc> Cx<'gc> {
         self.heap.borrow().get_record_type(v.tagged()).cloned()
     }
 
-    /// [`Heap::get_environment_specifier`], cloned.
+    /// [`Heap::get_environment_specifier`]: its environment's `Rc`, cloned
+    /// out of the host payload table (#992).
     #[inline]
     pub fn get_environment_specifier(&self, v: Value<'gc>) -> Option<(Rc<Environment>, bool)> {
-        self.heap
-            .borrow()
-            .get_environment_specifier(v.tagged())
-            .map(|(env, mutable)| (Rc::clone(env), mutable))
+        self.heap.borrow().get_environment_specifier(v.tagged())
     }
 
     /// `env`'s mutable specifier ([`Environment::mutable_specifier`]): the

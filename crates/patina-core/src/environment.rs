@@ -899,14 +899,17 @@ fn flagged_record_in_a_slot(name: &str) -> ! {
 ///
 /// **Borrow-free**: the charge goes through an [`ExternalBytes`] handle,
 /// which shares the trigger's count with the heap, because a table grows
-/// wherever a definition lands, some under a heap borrow; and `Drop` gives
-/// it back through the same handle, because a namespace usually dies inside a
-/// sweep, which holds the heap mutably while it drops a dead specifier's
-/// `Rc`. Each namespace is charged once however many specifiers name it:
+/// wherever a definition lands, some under a heap borrow; and the charge is
+/// given back through the same handle, because that happens under the
+/// heap's mutable borrow too: at classification, when queued host payload
+/// entries hold every `Rc` of the namespace (ruling 6 (iv) on #782, #992),
+/// or at its drop, in the drain, at the VM's code release, or wherever a
+/// host's or a frame's last `Rc` goes, whichever comes first
+/// ([`NamespaceCharge::give_up`]). Each namespace is charged once however many specifiers name it:
 /// `interaction-environment` and `load` wrap the one global environment.
 ///
 /// **Counted** (#834): `new` counts the namespace in `Heap::namespaces`, and
-/// `Drop` takes it off again with its `records` and `cells`, through the same
+/// the give-up takes it off again with its `records` and `cells`, through the same
 /// handle and for the same reason.
 ///
 /// **What it counts** (#834): `records`, every binding record the namespace
@@ -949,6 +952,12 @@ struct NamespaceCharge {
     cells: Cell<usize>,
 }
 
+/// `NamespaceCharge::charged` once the charge was given up
+/// ([`NamespaceCharge::give_up`]): a count no namespace can reach, so the
+/// marker costs no field (a flag would grow the charge, and with it every
+/// frame's `RareTables`, which `frame_bytes` charges).
+const GIVEN_UP: usize = usize::MAX;
+
 impl NamespaceCharge {
     /// A namespace's charge, which counts it among the heap's namespaces
     /// (`Heap::namespaces`) until it drops.
@@ -967,6 +976,10 @@ impl NamespaceCharge {
     /// The namespace made `records` binding records and `cells` cells of
     /// its own: added to its sums and the heap's, borrow-free.
     fn count(&self, records: usize, cells: usize) {
+        debug_assert!(
+            !self.given_up(),
+            "a namespace whose charge was given up grew (#992)"
+        );
         if records > 0 {
             self.records.set(self.records.get() + records);
             self.account.records_made(records);
@@ -979,6 +992,10 @@ impl NamespaceCharge {
 
     /// One of the namespace's records was re-pointed away from an own cell.
     fn let_go_cell(&self) {
+        debug_assert!(
+            !self.given_up(),
+            "a namespace whose charge was given up grew (#992)"
+        );
         debug_assert!(self.cells.get() > 0, "an own cell let go, but none counted");
         self.cells.set(self.cells.get().saturating_sub(1));
         self.account.cells_let_go(1);
@@ -1010,6 +1027,10 @@ impl NamespaceCharge {
     /// Charge the difference between what the namespace holds now, `bytes`,
     /// and what it charged before.
     fn settle(&self, bytes: usize) {
+        debug_assert!(
+            !self.given_up(),
+            "a namespace whose charge was given up grew (#992)"
+        );
         let charged = self.charged.replace(bytes);
         if bytes > charged {
             self.account.charge(bytes - charged);
@@ -1019,11 +1040,39 @@ impl NamespaceCharge {
     }
 }
 
+impl NamespaceCharge {
+    /// Whether the charge was given up ([`NamespaceCharge::give_up`]).
+    fn given_up(&self) -> bool {
+        self.charged.get() == GIVEN_UP
+    }
+
+    /// Give the whole charge back — the bytes, and the namespace with its
+    /// records and cells from the heap's sums — once, borrow-free: at
+    /// classification when queued host payload entries hold every `Rc` of
+    /// the namespace (ruling 6 (iv) on #782, #992), or at its drop,
+    /// whichever comes first. The second call does nothing, so the drain and
+    /// the VM's code release can drop the last `Rc` in either order.
+    ///
+    /// Classification gives up only a namespace nothing live reaches: its
+    /// holders' owners are unmarked, no marking runs before the drain drops
+    /// them, and nothing reads a queued entry, so nothing defines into it
+    /// again (the `debug_assert`s in `count`, `let_go_cell` and `settle`).
+    /// That rests on reachability, not on where the safe points are, so it
+    /// takes no `AssertNoGc` (`docs/GC_DESIGN.md` §4.6).
+    fn give_up(&self) {
+        let charged = self.charged.replace(GIVEN_UP);
+        if charged == GIVEN_UP {
+            return;
+        }
+        self.account
+            .namespace_dropped(self.records.replace(0), self.cells.replace(0));
+        self.account.release(charged);
+    }
+}
+
 impl Drop for NamespaceCharge {
     fn drop(&mut self) {
-        self.account
-            .namespace_dropped(self.records.get(), self.cells.get());
-        self.account.release(self.charged.get());
+        self.give_up();
     }
 }
 
@@ -2283,12 +2332,28 @@ impl Environment {
 
     /// The bytes this namespace has charged the heap's external bytes for
     /// its tables, or `None` for an environment that is not a namespace
-    /// (`NamespaceCharge`).
+    /// (`NamespaceCharge`); 0 once classification gave its charge up (#992).
     pub fn charged_bytes(&self) -> Option<usize> {
         self.rare
             .get()
             .and_then(|rare| rare.namespace.as_ref())
-            .map(|charge| charge.charged.get())
+            .map(|charge| {
+                if charge.given_up() {
+                    0
+                } else {
+                    charge.charged.get()
+                }
+            })
+    }
+
+    /// Classification's give-up (ruling 6 (iv) on #782, #992): a namespace
+    /// gives its charge up ([`NamespaceCharge::give_up`]); anything else
+    /// has none. Only for a namespace the queued host payload entries hold
+    /// every `Rc` of (`HostPayloadTable::last_holder_namespaces`).
+    pub(crate) fn give_up_namespace_charge(&self) {
+        if let Some(charge) = self.rare.get().and_then(|rare| rare.namespace.as_ref()) {
+            charge.give_up();
+        }
     }
 
     /// This environment's mutable specifier: the same heap object each time
@@ -7523,8 +7588,11 @@ mod namespace_charge_tests {
         TaggedValue::fixnum(i)
     }
 
+    /// The heap's external bytes less the host payload slab's own charge,
+    /// which a specifier's entry grows (#992).
     fn external(heap: &SharedHeap) -> usize {
-        heap.borrow().external_bytes()
+        let heap = heap.borrow();
+        heap.external_bytes() - heap.host_payload_bytes()
     }
 
     #[test]

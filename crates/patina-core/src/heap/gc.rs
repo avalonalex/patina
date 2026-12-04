@@ -1884,11 +1884,15 @@ impl<'h> GcVisitor<'h> {
                 }
             }
             HeapObjectData::EnvironmentSpecifier {
-                env,
+                id,
                 // A flag.
                 mutable: _,
             } => {
-                self.visit_env(env);
+                // The environment is a host payload (#992): cloned out under
+                // one short access and traced with the table closed, inside
+                // the one fixpoint (§9.5), as the closure's arm.
+                let env = self.heap.handles.payloads().environment(*id);
+                self.visit_env(&env);
             }
             HeapObjectData::MutableCell(value) => {
                 self.visit(*value);
@@ -2233,7 +2237,8 @@ impl Heap {
                     }
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
                     if let HeapObjectData::Continuation { id, bytes: _ }
-                    | HeapObjectData::Closure { id } = old
+                    | HeapObjectData::Closure { id }
+                    | HeapObjectData::EnvironmentSpecifier { id, mutable: _ } = old
                     {
                         dead_payloads.push((index, *id));
                     }
@@ -2326,11 +2331,13 @@ impl Heap {
         // collection found live count toward no later collection (#607).
         account.shared.start_cycle();
         // Read after the arenas are swept: external bytes that the dead
-        // slots' payloads gave back as they dropped — a dead environment
-        // specifier's namespace, say — are not live. Those a backend gives
-        // back in its own work after the sweep are still in this figure:
-        // on the VM, a namespace whose last holder is a dead unit's link
-        // table, which code release drops (#836). The collection's finish
+        // slots' payloads gave back as they dropped are not live, nor a
+        // namespace's charge that classification gave up because queued
+        // host payload entries hold every `Rc` of it (ruling 6 (iv) on #782,
+        // #992). Those given back after the sweep are still in this figure:
+        // a namespace a dead capture also holds, which the drain drops, and
+        // on the VM one whose last holder is a dead unit's link table, which
+        // code release drops (#836). The collection's finish
         // reads the external bytes again and settles L
         // (`GcController::finish_collection`).
         let external = account.shared.external.get();
@@ -2890,8 +2897,12 @@ mod tests {
         assert_eq!(heap.cdr(live), live);
     }
 
+    /// A dead specifier's environment is a host payload (#992): the sweep
+    /// frees the specifier's slot and leaves the payload's `Rc`, which the
+    /// drain drops (D4), breaking the cycle the environment makes with the
+    /// heap.
     #[test]
-    fn tombstone_drops_rc_payload_breaking_env_cycle() {
+    fn a_dead_specifiers_environment_is_dropped_by_the_drain_breaking_the_cycle() {
         let shared = crate::heap::new_shared_heap();
         let env = Rc::new(Environment::with_heap(&shared));
 
@@ -2908,8 +2919,11 @@ mod tests {
             let stats = collect(&mut heap, &TestRoots::default());
             assert_eq!(stats.last_swept.objects, 1);
         }
-        // Sweep tombstoned the slot, dropping its Rc<Environment>: the cycle
-        // is broken even though environments are not GC-managed.
+        // The sweep freed the slot, and left the payload to the drain.
+        assert_eq!(Rc::strong_count(&env), 2, "dropped in the sweep");
+        shared.borrow_mut().finalize_queued();
+        // The drain dropped its Rc<Environment>: the cycle is broken even
+        // though environments are not GC-managed.
         assert_eq!(Rc::strong_count(&env), 1);
     }
 
@@ -4660,7 +4674,8 @@ mod tests {
             "a slot outlived teardown: {stats:?}"
         );
         assert_eq!(stats.gc_collections, 0);
-        // The specifier's namespace dropped with its slot (#834).
+        // The specifier's namespace dropped by teardown's drain (#834,
+        // #992).
         assert_eq!(
             shared.borrow().namespaces(),
             0,
@@ -4685,19 +4700,21 @@ mod tests {
         );
     }
 
-    /// A namespace a dead specifier held drops inside the sweep that frees
-    /// the specifier, with the heap borrowed mutably, and gives back its
-    /// tables through its handle; the collection's L leaves them out, and the
-    /// live namespace's tables stay in it. Its count, records and own cells
-    /// leave the heap's running sums with it (#834).
+    /// A namespace only a dead specifier held gives its charge up at
+    /// classification (ruling 6 (iv) on #782, #992), before the sweep, with
+    /// the heap borrowed mutably: the collection's L leaves its tables out,
+    /// and the live namespace's tables stay in it. Its count, records and
+    /// own cells leave the heap's running sums with it (#834). The namespace
+    /// itself drops in the drain (D4), which gives nothing back again.
     #[test]
-    fn a_namespace_dropped_by_a_sweep_gives_its_tables_back() {
+    fn a_dead_specifiers_namespace_gives_its_charge_up_at_classification() {
         let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
         let kept = Rc::new(Environment::with_heap(&shared));
         let dead = Rc::new(Environment::with_heap(&shared));
         for i in 0..100 {
             dead.define(&shared, format!("binding-{i}"), TaggedValue::fixnum(i));
         }
+        let weak = Rc::downgrade(&dead);
         let kept_charge = kept.charged_bytes().unwrap();
         // So that the account's falling to `kept_charge` below shows a
         // release: the hundred bindings are charged on top of what an empty
@@ -4718,27 +4735,41 @@ mod tests {
         drop(kept);
         let counts = |heap: &Heap| (heap.namespaces(), heap.binding_records(), heap.cells());
         assert_eq!(counts(&shared.borrow()), (2, 100, 100));
+        // Less the slab's own charge, which its two entries grew.
+        let external = |heap: &Heap| heap.external_bytes() - heap.host_payload_bytes();
 
         let mut controller = GcController::new(GcMode::On);
         controller.collect(&mut shared.borrow_mut(), &[&roots], false);
+        {
+            let heap = shared.borrow();
+            assert_eq!(external(&heap), kept_charge);
+            let slab = heap.host_payload_bytes();
+            assert!(heap.live_bytes() >= kept_charge + slab + OBJECT_SLOT_BYTES);
+            assert!(heap.live_bytes() < kept_charge + slab + 4 * OBJECT_SLOT_BYTES);
+            assert_eq!(
+                counts(&heap),
+                (1, 0, 0),
+                "the dead namespace and its hundred records and cells left the sums"
+            );
+            assert_eq!(heap.host_payload_counts(), (2, 1), "queued, not dropped");
+        }
+        assert!(weak.upgrade().is_some(), "dropped in the sweep (D4)");
+
+        shared.borrow_mut().finalize_queued();
+        assert!(weak.upgrade().is_none(), "the drain dropped it");
         let heap = shared.borrow();
-        assert_eq!(heap.external_bytes(), kept_charge);
-        assert!(heap.live_bytes() >= kept_charge + OBJECT_SLOT_BYTES);
-        assert!(heap.live_bytes() < kept_charge + 4 * OBJECT_SLOT_BYTES);
-        assert_eq!(
-            counts(&heap),
-            (1, 0, 0),
-            "the dead namespace and its hundred records and cells left the sums"
-        );
+        assert_eq!(external(&heap), kept_charge, "given back twice");
+        assert_eq!(counts(&heap), (1, 0, 0), "given back twice");
     }
 
-    /// A namespace a dead specifier held, holding a placeholder (#836),
-    /// drops inside the sweep that frees the specifier, after the pass has
-    /// taken the unmarked placeholder out of its store, and its handle takes
-    /// the store off the list there, borrow-free and with no access open
-    /// (S11): the store's count and charge leave with the namespace's.
+    /// A namespace only a dead specifier held, holding a placeholder (#836),
+    /// gives its `NamespaceCharge` up at classification (#992), and the
+    /// pass takes the unmarked placeholder out of its store, but the store
+    /// stays listed, emptied, until the drain drops the namespace (D4): its
+    /// handle takes it off the list there, under F4, with no access open
+    /// (S11). `check_swept` walks the emptied store inside the collection.
     #[test]
-    fn a_namespace_dropped_by_a_sweep_takes_its_placeholder_store_off_the_list() {
+    fn a_dead_specifiers_namespace_leaves_its_store_listed_until_the_drain() {
         let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
         let kept = Rc::new(Environment::with_heap(&shared));
         let dead = Rc::new(Environment::with_heap(&shared));
@@ -4747,6 +4778,7 @@ mod tests {
         }
         dead.link_record(&shared, "later").expect("a placeholder");
         let dead_id = dead.env_id();
+        let weak = Rc::downgrade(&dead);
         let kept_charge = kept.charged_bytes().unwrap();
         let store_charge = dead.weak_entries().unwrap().charged();
         assert_eq!(
@@ -4765,12 +4797,30 @@ mod tests {
         drop(kept);
         let counts = |heap: &Heap| (heap.namespaces(), heap.binding_records(), heap.cells());
         assert_eq!(counts(&shared.borrow()), (2, 101, 101));
+        let external = |heap: &Heap| heap.external_bytes() - heap.host_payload_bytes();
 
         let mut controller = GcController::new(GcMode::On);
         controller.collect(&mut shared.borrow_mut(), &[&roots], false);
+        {
+            let heap = shared.borrow();
+            assert!(heap.handles.placeholders().holds(dead_id), "still listed");
+            assert_eq!(
+                counts(&heap),
+                (1, 0, 0),
+                "its store emptied, its charge given up"
+            );
+            // What the emptied store still charges, its buffer's room.
+            let residual = weak.upgrade().unwrap().weak_entries().unwrap().charged();
+            assert!(residual <= store_charge);
+            assert_eq!(external(&heap), kept_charge + residual);
+        }
+        assert!(weak.upgrade().is_some(), "dropped in the sweep (D4)");
+
+        shared.borrow_mut().finalize_queued();
+        assert!(weak.upgrade().is_none());
         let heap = shared.borrow();
         assert!(!heap.handles.placeholders().holds(dead_id), "off the list");
-        assert_eq!(heap.external_bytes(), kept_charge);
+        assert_eq!(external(&heap), kept_charge);
         assert_eq!(counts(&heap), (1, 0, 0));
     }
 

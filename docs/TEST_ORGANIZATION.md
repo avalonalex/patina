@@ -1576,18 +1576,24 @@ sweep frees whose entry is the registry's but was never queued, as a
 constructor that did not register it would leave; and the host payload
 table's (`heap::host_payloads::tests::a_check_build_refuses_…`, #987): a
 capture object a sweep frees whose payload classification left unqueued,
-its entry owned by another slot, and a closure object likewise
-(`a_check_build_refuses_a_closure_left_unqueued`, #990), a dead entry whose
+its entry owned by another slot, and a closure object and a specifier
+object likewise (`a_check_build_refuses_a_closure_left_unqueued`, #990;
+`a_check_build_refuses_a_specifier_left_unqueued`, #992), a dead entry whose
 owner slot holds an object of another kind, and an id read after the drain
 took its entry and another registration took the slot (in every build, a
-payload read as the other kind panics too:
+payload read as another kind panics too:
 `a_closure_read_as_a_capture_panics`, `a_capture_read_as_a_closure_panics`,
-#990); beside them three drain tests the step runs in the check build,
+#990; `an_environment_read_as_a_closure_panics`,
+`a_closure_read_as_an_environment_panics`, #992); beside them four
+drain tests the step runs in the check build,
 whose `finalizing` asserts F4:
 `heap::finalize::tests::a_dead_captures_payload_is_dropped_by_the_drain_not_the_sweep`,
 a dead capture's payload alive after the sweep and dropped by the drain,
 its closure twin `…::a_dead_closures_payload_is_dropped_by_the_drain_not_the_sweep`
-(#990), and `…::the_drain_drops_a_payload_whose_namespace_holds_rare_tables`; and
+(#990), `…::the_drain_drops_a_payload_whose_namespace_holds_rare_tables`, and
+its specifier twin `…::the_drain_drops_a_specifiers_namespace_that_holds_rare_tables`
+(#992), whose namespace gives its charge up at classification and stays
+listed, its store emptied and walked by `check_swept`, until the drain; and
 the placeholder list's
 (`placeholder_store::tests::a_check_build_refuses_…`, #836): a namespace's
 store entry over a pair a sweep freed, which only a sweep's pass that left it
@@ -1737,7 +1743,11 @@ environment's growth under `eval` is charged, while frames charge nothing,
 read while they are alive. Those readings, and the ones below that hold the
 charge to the byte, read `external-bytes` less `host-payload-bytes`, from
 one `(gc-stats)`: on the tree-walker every `let` makes a closure, whose slab
-entry the host payload table charges to `external-bytes` (#990). 200 closures, each `eval`'d in a fresh specifier
+entry the host payload table charges to `external-bytes` (#990), as is a
+specifier's since #992. A dead specifier's namespace that nothing else holds
+gives its charge up at the classification of the collection that finds it
+dead (ruling 6 (iv) on #782, #992), one a unit or a live closure also holds
+at its last `Rc`'s drop. 200 closures, each `eval`'d in a fresh specifier
 the program drops, keep their namespaces charged and counted (`namespaces`)
 — on the VM through their units' link tables, since a closure holds no
 environment (#836) —
@@ -1876,6 +1886,13 @@ the adaptive interpreter. `loader_descriptors.rs`'s
 held procedures are dropped under `GcMode::Off`, an import's read fails
 once, and the L that one collection leaves must be under the L a `(gc)`
 leaves after the load, on both backends.
+`a_specifier_namespace_a_unit_also_holds_is_given_back_once_whichever_lets_go_last`
+(#992) holds the order of the drain against code release: a namespace a
+dead specifier and a unit both hold, in three orders (they die in one
+collection; the unit released first by an `eval` that made no closure; the
+unit released by an earlier collection), reads the namespace count back
+where it started and the external bytes less the slab's within 4 KB of it
+after two `(gc)`s, where a namespace weighs about 32 KB, under zeal too.
 `finished_forms_release_code.rs`'s
 `a_redefined_library_s_recursive_procedures_let_their_units_go` is 4b's
 start decision 3's gate: a library whose procedures call themselves and each

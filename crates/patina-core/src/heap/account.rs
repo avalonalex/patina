@@ -30,7 +30,8 @@
 //! saves and restores it through `%parameterize-swap!`, in its own frames.
 //!
 //! **Shared `Rc` payloads are not charged to their slot** — a procedure's
-//! body and environment, a macro, a library, an environment specifier, a
+//! body and environment, a macro, a library, an environment specifier's
+//! environment (a host payload since #992), a
 //! prompt tag, a promise's state (which `promise_update` shares between two
 //! promises), a tree-walker closure's frame and a tree-walker capture's
 //! frames and levels, which are `Rc` links shared with every other capture.
@@ -50,10 +51,12 @@
 //! [`Heap::charge_external_bytes`] is the entry point
 //! for a holder with the heap in hand, and an [`ExternalBytes`] handle for
 //! one without: the handle needs no heap borrow, because such a holder
-//! usually dies when the last `Rc` naming it drops, and that is often inside
+//! usually dies when the last `Rc` naming it drops, and that can be inside
 //! a sweep, which holds the heap's `RefCell` mutably while it drops the
-//! tombstoned slots' payloads, and a namespace's tables grow wherever a
-//! definition lands. The sweep settles L after the arenas are swept, so what
+//! tombstoned slots' payloads (a macro's), or at classification, under the
+//! same borrow, where a namespace only dead host payload entries hold gives
+//! its charge up (ruling 6 (iv) on #782, #992), and a namespace's tables
+//! grow wherever a definition lands. The sweep settles L after the arenas are swept, so what
 //! those drops give back is out of the L it sets. A holder that a backend
 //! drops after the sweep, in its own work after the collection, gives back
 //! later than that: on the VM a namespace whose last holder is a dead unit's
@@ -312,6 +315,10 @@ impl HeapObjectData {
             // charged to the frame account (#991), the slab charges itself
             // as external bytes (#990). A constant, a leaf.
             HeapObjectData::Closure { id: _ } => 0,
+            // Its slot alone: its environment is a host payload (#992): a
+            // namespace is charged by its own `NamespaceCharge`, a frame by
+            // the frame account, the slab entry by the slab. A leaf.
+            HeapObjectData::EnvironmentSpecifier { id: _, mutable: _ } => 0,
             // Nothing outside the slot. A port's slot holds its `PortTable`
             // entry's number; an open file port is charged as external bytes.
             // An identifier's holds its set's id in the heap's scope-set
@@ -334,7 +341,6 @@ impl HeapObjectData {
             | HeapObjectData::RecordType(_)
             | HeapObjectData::Parameter { .. }
             | HeapObjectData::Promise(_)
-            | HeapObjectData::EnvironmentSpecifier { .. }
             | HeapObjectData::PromptTag(_) => 0,
         }
     }
@@ -549,8 +555,9 @@ pub(super) struct SharedCounts {
     /// open when it was posted, or opened while it waited.
     pub(super) wait_site: Cell<Option<&'static std::panic::Location<'static>>>,
     /// The live namespaces (`Environment`'s `NamespaceCharge`), counted
-    /// when one is made and when it drops: here for the reason the external
-    /// bytes are, since a namespace usually drops inside a sweep.
+    /// when one is made and when its charge is given up, at classification
+    /// or at its drop (#992): here for the reason the external bytes are,
+    /// since either can be under the heap's mutable borrow.
     pub(super) namespaces: Cell<usize>,
     /// The binding records the live namespaces hold (#834): a running sum,
     /// raised as a namespace makes one and lowered by its records when it
@@ -838,9 +845,11 @@ impl Drop for FilePortCharge {
 /// dies, with no heap borrow either way.
 ///
 /// A holder of external bytes, such as an environment's tables, usually dies
-/// when the last `Rc` naming it drops, and that is often inside a sweep:
+/// when the last `Rc` naming it drops, and that can be inside a sweep:
 /// tombstoning a dead slot drops its `Rc` payload while the sweep holds the
-/// heap mutably, so a `Drop` that borrowed the heap would panic. The handle
+/// heap mutably, so a `Drop` that borrowed the heap would panic. A
+/// namespace only dead host payload entries hold gives its charge up at
+/// classification, under the same borrow (ruling 6 (iv) on #782, #992). The handle
 /// shares the total with the heap instead, and the sweep reads it after the
 /// arenas are swept, so bytes given back by the drops a sweep causes are out
 /// of the L that collection sets, as are those the backend's work after the
@@ -888,7 +897,8 @@ impl ExternalBytes {
     /// A namespace dropped, holding `records` binding records and `cells`
     /// cells of its own: it leaves [`Heap::namespaces`], and they leave
     /// [`Heap::binding_records`] and [`Heap::cells`]. Borrow-free, since a
-    /// namespace usually drops inside a sweep.
+    /// namespace gives its charge up at classification, under the heap's
+    /// mutable borrow, or at its drop, wherever that is (#992).
     pub(crate) fn namespace_dropped(&self, records: usize, cells: usize) {
         let counts = &self.0;
         debug_assert!(

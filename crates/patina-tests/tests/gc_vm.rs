@@ -525,6 +525,60 @@ fn a_collection_where_a_load_ends_leaves_a_replaced_library_s_namespace_out_of_l
 }
 
 #[test]
+fn a_specifier_namespace_a_unit_also_holds_is_given_back_once_whichever_lets_go_last() {
+    // Ruling 6 (iv) on #782 (#992): a namespace a dead specifier and a
+    // unit's link table both hold gives its charge back once, whichever
+    // lets it go last. Three orders, each a fresh `(environment ...)`:
+    // (a) the specifier and a procedure compiled in its namespace die in
+    // one collection, so the table still holds the namespace at
+    // classification, and code release, after the drain, drops it; (b) the
+    // unit was released before (an `eval` that made no closure), so the
+    // specifier's entry is the last holder and classification gives the
+    // charge up, and the drain nothing more; (c) the unit was released by
+    // an earlier collection while the specifier lived, then as (b). Each
+    // reading two `(gc)`s after, in a form of the same shape (#839): the
+    // namespace count back where it started, and the external bytes less
+    // the slab's within 4 KB of it, where a namespace weighs about 32 KB, so
+    // that a charge kept reads about +32 KB and one given back twice -32
+    // KB (or a check build's panic). Under zeal too, which collects at
+    // every entry, in other orders.
+    assert_gc_and_zeal_eval_to(
+        r#"
+        (import (scheme base) (scheme eval) (patina debug))
+        (define (stat key) (cdr (assq key (gc-stats))))
+        (define (reading) (list (stat 'namespaces)
+                                (- (stat 'external-bytes) (stat 'host-payload-bytes))))
+        (define spec #f) (define proc #f)
+        (define r0 #f) (define ra #f) (define rb #f) (define rc #f)
+        (set! spec (environment '(scheme base)))
+        (eval '(+ 1 2) spec)
+        (set! spec #f)
+        (set! r0 (begin (gc) (gc) (reading)))
+        (set! spec (environment '(scheme base)))
+        (set! proc (eval '(lambda (x) (* x 2)) spec))
+        (set! spec #f)
+        (set! proc #f)
+        (set! ra (begin (gc) (gc) (reading)))
+        (set! spec (environment '(scheme base)))
+        (eval '(+ 1 2) spec)
+        (gc)
+        (set! spec #f)
+        (set! rb (begin (gc) (gc) (reading)))
+        (set! spec (environment '(scheme base)))
+        (set! proc (eval '(lambda (x) x) spec))
+        (set! proc #f)
+        (gc)
+        (set! spec #f)
+        (set! rc (begin (gc) (gc) (reading)))
+        (define (near r) (< (abs (- (cadr r) (cadr r0))) 4096))
+        (list (- (car ra) (car r0)) (- (car rb) (car r0)) (- (car rc) (car r0))
+              (near ra) (near rb) (near rc))
+        "#,
+        "(0 0 0 #t #t #t)",
+    );
+}
+
+#[test]
 fn a_library_body_s_code_quoting_its_own_procedure_lets_it_go() {
     // R-D (#838's audit; #866): `(tmp steady)`'s body keeps `g`, a closure
     // of a unit `eval` compiled whose constant is the library's own `f`;
