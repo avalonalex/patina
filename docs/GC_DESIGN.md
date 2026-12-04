@@ -475,8 +475,8 @@ tree-walker closure's or capture's, #987–#992) drops in the drain instead
 (§4.6). A tree-walker frame a macro holds (`Macro.body`'s `definition_env`
 and `foreign_expansions`) still drops with the body in the sweep: it is the
 one tree-walker frame a sweep can still free, the exception `PRD/GC_PRD.md`
-row 4f names until 4g moves the body into the table (on Q1's recommendation
-(a) on #782, not ruled). §8 shows this is what makes cycle reclamation
+row 4f names until 4g moves the body into the table (Q1 (a), the owner's
+ruling of 2026-12-04 on #782). §8 shows this is what makes cycle reclamation
 work. A port's slot holds only the number of its entry in the heap's
 `PortTable` (#785). A port whose drop does no I/O — a string, bytevector or
 standard port — leaves the table in the sweep, as the sweep starts: each entry
