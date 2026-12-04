@@ -526,18 +526,21 @@ pub enum HeapObjectData {
     /// drops nothing, and the drain after the collection drops the payload.
     Continuation {
         id: HostId,
-        /// What the account holds for it outside its slot (#656): its own
-        /// allocation and an estimate of the continuation levels it was the
-        /// first to capture (`account::cps_continuation_payload`), measured
-        /// when it was made, as a VM capture carries what it copied (#635).
+        /// What the account holds for it outside its slot: the
+        /// continuation's own allocation and its stacks at capacity
+        /// (`account::cps_continuation_payload`), measured when it was made,
+        /// as a VM capture carries what it copied (#635). Its frames and
+        /// levels are charged to the frame account (#991).
         bytes: usize,
     },
     /// A tree-walker closure (#990): its lambda's shape and the frame it
     /// captured are a host payload, held by the heap's `HostPayloadTable`
     /// under `id`. The sweep that frees the object drops nothing, and the
     /// drain after the collection drops the payload; a call clones both
-    /// `Rc`s out (`Heap::closure_parts`). Its charge is
-    /// `CAPTURED_FRAME_BYTES`, a constant (`payload_bytes`).
+    /// `Rc`s out (`Heap::closure_parts`). Its payload is charged nothing,
+    /// a constant (`payload_bytes`): the shape is code, and the frame it
+    /// captured is charged to the frame account at its first capture in an
+    /// epoch (#991).
     Closure {
         id: HostId,
     },
@@ -1214,6 +1217,42 @@ impl Heap {
         if self.allocs_since_gc >= self.gc_threshold.allocations
             || self.bytes_since_gc() >= self.gc_threshold.bytes
         {
+            self.account.shared.raise_pending();
+        }
+    }
+
+    /// Sets the frame epoch, for the test that forces its wrap (#991).
+    #[cfg(test)]
+    pub(crate) fn set_frame_epoch_for_test(&mut self, epoch: u32) {
+        assert!((1..=crate::environment::EPOCH_MAX).contains(&epoch));
+        self.account.frame_epoch = epoch;
+    }
+
+    /// The frame epoch now (#991), for the tests.
+    #[cfg(test)]
+    pub(crate) fn frame_epoch(&self) -> u32 {
+        self.account.frame_epoch
+    }
+
+    /// The frame account's two figures (#991): what the last marking counted,
+    /// and what captures have charged since. For the tests.
+    #[cfg(test)]
+    pub(crate) fn frame_account(&self) -> (usize, usize) {
+        (self.account.frames_held, self.account.frames_charged)
+    }
+
+    /// Count `bytes` of frames a capture charged (#991,
+    /// `Environment::charge_captured`): toward `bytes-allocated` and the
+    /// trigger, as an allocation's, and into the frame account the sweep
+    /// settles (`ByteAccount::frames_charged`); not toward the allocations,
+    /// since no object was made.
+    #[inline]
+    fn note_frames(&mut self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        self.account.frames_charged += bytes;
+        if self.account.shared.count(bytes) >= self.gc_threshold.bytes {
             self.account.shared.raise_pending();
         }
     }
@@ -2222,14 +2261,17 @@ impl Heap {
     }
 
     /// Allocate a native Continuation object (first-class continuation),
-    /// charged for its own allocation and for the continuation levels no
-    /// earlier capture was charged for, which this marks (#656,
-    /// `account::cps_continuation_payload`).
+    /// its payload charged for its own allocation and its stacks
+    /// (`account::cps_continuation_payload`), and the frame account for the
+    /// continuation levels and frames no capture in this epoch charged,
+    /// which this stamps (#991, `CpsContinuation::charge_levels`).
     pub fn alloc_continuation(
         &mut self,
         k: Rc<crate::continuation::CpsContinuation>,
     ) -> TaggedValue {
         let bytes = account::cps_continuation_payload(&k);
+        let levels = k.charge_levels(self.account.frame_epoch);
+        self.note_frames(levels.bytes);
         // The entry first, owned by the slot the object is about to take.
         let owner = self.next_object_slot();
         let id = (self.handles.payloads()).register(owner, HostPayload::Continuation(k));
@@ -2241,12 +2283,17 @@ impl Heap {
     /// Allocate a tree-walker closure of `shape` over `env` (#990): an entry
     /// in the host payload table, owned by the slot the object is about to
     /// take, and the object naming it. The only way a closure enters the
-    /// heap.
+    /// heap, so the one place a closure's frame is charged: at its first
+    /// capture in the epoch, with every ancestor not yet charged
+    /// (`Environment::charge_captured`, #991); a closure over a namespace
+    /// charges none.
     pub fn alloc_closure(
         &mut self,
         shape: Rc<crate::cps_expr::LambdaShape>,
         env: Rc<crate::environment::Environment>,
     ) -> TaggedValue {
+        let frames = env.charge_captured(self.account.frame_epoch);
+        self.note_frames(frames);
         let owner = self.next_object_slot();
         let id = (self.handles.payloads()).register(owner, HostPayload::Closure { shape, env });
         let object = self.alloc_object(HeapObjectData::Closure { id });

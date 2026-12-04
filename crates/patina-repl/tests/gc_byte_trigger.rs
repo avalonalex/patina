@@ -6,10 +6,11 @@
 //! frames deep at 3.2 GB with one. It now fires after `max(8 MiB, 2·L)` bytes,
 //! each object charged its slot and its payload, a VM capture its snapshot,
 //! and L, the bytes the last collection found live, counts the snapshots it
-//! kept. A tree-walker closure is charged its own allocation and an estimate
-//! of the frame it captures (#637), so that a loop of closures collects as
-//! often as the memory they keep alive calls for, and a tree-walker capture
-//! an estimate of the continuation levels it is the first to hold (#656).
+//! kept. A tree-walker closure and capture are charged the frames they
+//! capture, each frame once an epoch at what it holds, and a capture the
+//! continuation levels it is the first to hold (#991, after the estimates of
+//! #637 and #656), so that a loop of closures or captures collects as often
+//! as the memory they keep alive calls for.
 //! These run the shapes of #606, #637 and #656 through the CLI with no GC
 //! variable set, on the backends they concern, and read what the heap
 //! reports in `gc-stats`.
@@ -153,12 +154,16 @@ fn kept_vm_captures_raise_the_interval() {
 
 /// #637: every tree-walker closure keeps the frame it captures alive until a
 /// collection finds it dead (its drain drops the frame since #990), and is
-/// charged for it — an estimate of 572 bytes on a
-/// 64-bit target (612 until #837's second PR), `CAPTURED_FRAME_BYTES` in
-/// `patina-core` — so a loop of garbage closures collects about every 8 MiB
-/// of what they hold. Charged their 72-byte slot alone, 100,000 of them
-/// allocated about 7 MB and did not collect. The bound below is 500 bytes a
-/// closure, under the estimate.
+/// charged for it — since #991 the frame's `frame_bytes`, measured at its
+/// first capture: each `(make-adder i)` closes over a fresh frame binding
+/// one parameter under its scopes, 572 bytes on a 64-bit target, which
+/// #637's estimate charged every closure until then — so a loop of garbage
+/// closures collects about every 8 MiB of what they hold, and the
+/// settlement at each collection reclaims the dead closures' frames.
+/// Charged their 72-byte slot alone, 100,000 of them allocated about 7 MB
+/// and did not collect. The bound below is 500 bytes a closure, under the
+/// 644 bytes each is charged (129.4 MB for the 200,000, debug,
+/// 2026-12-02).
 /// The tree-walker only: a VM closure is a `VmClosure`, charged its free
 /// variables, and keeps no frame alive.
 ///
@@ -185,13 +190,17 @@ fn garbage_tree_walker_closures_collect_by_what_they_capture() {
 }
 
 /// #656: a tree-walker capture holds the chain of continuation levels below
-/// it, Rust memory the heap did not count, and is charged an estimate of
-/// each level it is the first to capture: 980 bytes on a 64-bit target,
-/// `CAPTURED_LEVEL_BYTES` in `patina-core`. So captures made and dropped at
-/// the bottom of a 1,000-deep recursion collect about every 8 MiB of what
-/// they hold. Charged its slot alone, each cost the trigger under 1,000
-/// bytes for about a megabyte, and 200 of them never collected. The bound
-/// below is 900 bytes a level, under the estimate.
+/// it, Rust memory the heap did not count, and is charged each level it is
+/// the first to capture in an epoch: since #991 the level's frames at
+/// `frame_bytes` and its two continuation entries, `LEVEL_LINK_BYTES` (208
+/// bytes on a 64-bit target), in `patina-core`, where #656 charged an
+/// estimate of 980. `deep`'s levels are a call's frame and a frame of
+/// temporaries each, about 982 bytes a level measured (196.4 MB for the
+/// 200 captures, 22 collections, debug, 2026-12-02). So captures made and
+/// dropped at the bottom of a 1,000-deep recursion collect about every
+/// 8 MiB of what they hold. Charged its slot alone, each cost the trigger
+/// under 1,000 bytes for about a megabyte, and 200 of them never collected.
+/// The bound below is 900 bytes a level, under the measurement.
 /// The tree-walker only: a VM capture is charged what it copies (#606).
 #[test]
 fn garbage_tree_walker_captures_collect_by_the_levels_they_hold() {
@@ -236,11 +245,20 @@ fn kept_tree_walker_captures_raise_the_interval() {
 /// Captures that share a tail are charged for it once (#656): 20,000 made
 /// in a loop at the bottom of one 1,000-deep recursion, `samedepth1000`'s
 /// shape. The first is charged the thousand levels and each later one its
-/// own allocation and the level its iteration made, so the loop allocates
-/// about 2,160 bytes a capture and collects a handful of times. Charged
-/// the whole chain each, it would allocate about a megabyte a capture,
-/// 20 GB, and collect about 2,400 times; charged nothing for its levels, as
-/// before #656, about 910 bytes a capture, which the lower bound is above.
+/// own allocation and the level its iteration made: since #991 that
+/// level's links, `LEVEL_LINK_BYTES`, its frame charged already by the
+/// `(lambda (k) k)` closure over it. The loop allocates about 1,225 bytes a
+/// capture (24.5 MB, 2 collections, debug, 2026-12-03), where it allocated
+/// about 2,160 under #656's 980-byte estimate a level. The lower bound,
+/// 1,130 bytes, sits between that and what the loop allocates when the
+/// level is not charged: about 1,033 bytes a capture with its links left
+/// out, and 994 with `charge_levels` charging nothing (scratch builds, the
+/// same day). Charged the whole chain each, it would allocate hundreds of
+/// kilobytes a capture, gigabytes in all, and collect hundreds of times.
+/// That a collection's marking re-stamps the tail, so that captures after it
+/// do not charge it again, is `patina-core`'s to show (`level_tests` and the
+/// collector's frame account tests): charged again at each of the two
+/// collections it would add about 80 bytes a capture, inside both bounds.
 #[test]
 fn tree_walker_captures_over_one_tail_are_charged_for_it_once() {
     const CAPTURES: u64 = 20_000;
@@ -252,8 +270,8 @@ fn tree_walker_captures_over_one_tail_are_charged_for_it_once() {
     0))";
     let r = run(&["--tree-walker"], workload);
     // Each capture is charged its own allocation and a level, and the first
-    // the tail as well; none is charged the tail again.
-    assert!(r.allocated > CAPTURES * 1_500, "{r:?}");
+    // the tail as well; none is charged the whole tail.
+    assert!(r.allocated > CAPTURES * 1_130, "{r:?}");
     assert!(r.allocated < CAPTURES * 8_000, "{r:?}");
     assert!(r.collections < 10, "{r:?}");
 }

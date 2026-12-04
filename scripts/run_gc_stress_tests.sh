@@ -470,7 +470,9 @@ fi
 # count without stress re-measured 2026-11-21 for #837's second PR's last
 # part, which took the macro-expansion alias table and its latch out of
 # every environment, so that a tree-walker closure is charged 572 bytes for
-# the frame it captures where it was 612 (CAPTURED_FRAME_BYTES): the byte
+# the frame it captures where it was 612 (CAPTURED_FRAME_BYTES, an estimate
+# #991 replaced: a frame a closure captures is charged its frame_bytes once,
+# at its first capture in an epoch): the byte
 # trigger comes later, 368 collections without stress where there were 385
 # (385 again with that estimate alone put back at 612), and 10653 at 4096
 # as before, the minimum left; every other target read as it did, at its

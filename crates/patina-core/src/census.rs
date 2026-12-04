@@ -418,9 +418,11 @@ pub(crate) mod imp {
         "VmCode",
         // A tree-walker closure, a variant of its own since #990, where it
         // was a `Procedure`. A tree-walker census is not comparable across
-        // that change beyond the survival class: its today-bytes count the
-        // 572 B frame estimate (`Procedure`'s read its 72 B slot alone, the
-        // estimate charged on a path of its own), it has no drop glue (its
+        // that change beyond the survival class: its today-bytes counted the
+        // 572 B frame estimate until #991 (`Procedure`'s read its 72 B slot
+        // alone, the estimate charged on a path of its own), and since #991
+        // count its slot alone, its frame charged to the frame account; it
+        // has no drop glue (its
         // shape and frame are in the host payload table), and `eq?`-hashing
         // finds it by index, where it went by the `Rc`. So
         // `bytes_ratio_account` rises, and `drop_share_objects` and `idhash`'s
