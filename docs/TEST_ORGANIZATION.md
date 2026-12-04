@@ -1576,13 +1576,18 @@ sweep frees whose entry is the registry's but was never queued, as a
 constructor that did not register it would leave; and the host payload
 table's (`heap::host_payloads::tests::a_check_build_refuses_…`, #987): a
 capture object a sweep frees whose payload classification left unqueued,
-its entry owned by another slot, a dead entry whose owner slot holds an
-object of another kind, and an id read after the drain took its entry and
-another registration took the slot; beside them two drain tests the step
-runs in the check build, whose `finalizing` asserts F4:
+its entry owned by another slot, and a closure object likewise
+(`a_check_build_refuses_a_closure_left_unqueued`, #990), a dead entry whose
+owner slot holds an object of another kind, and an id read after the drain
+took its entry and another registration took the slot (in every build, a
+payload read as the other kind panics too:
+`a_closure_read_as_a_capture_panics`, `a_capture_read_as_a_closure_panics`,
+#990); beside them three drain tests the step runs in the check build,
+whose `finalizing` asserts F4:
 `heap::finalize::tests::a_dead_captures_payload_is_dropped_by_the_drain_not_the_sweep`,
 a dead capture's payload alive after the sweep and dropped by the drain,
-and `…::the_drain_drops_a_payload_whose_namespace_holds_rare_tables`; and
+its closure twin `…::a_dead_closures_payload_is_dropped_by_the_drain_not_the_sweep`
+(#990), and `…::the_drain_drops_a_payload_whose_namespace_holds_rare_tables`; and
 the placeholder list's
 (`placeholder_store::tests::a_check_build_refuses_…`, #836): a namespace's
 store entry over a pair a sweep freed, which only a sweep's pass that left it
@@ -1651,7 +1656,12 @@ the libraries left (the default mode does not collect while they load, and
 the 940 KB it frees would satisfy a bound of thousands of pairs on its own);
 the cycle proof also requires the pairs in use not to grow by the cycles,
 since each iteration's other garbage outweighs its pair, and the arena
-comparison requires `bytes-reclaimed` to grow in the run it measures.
+comparison requires `bytes-reclaimed` to grow in the run it measures. One
+of them pins identity rather than bytes: `closure_identity_survives_a_collection`
+holds `eq?`, `eqv?`, `equal?` and an `eq?` table's answers for closures
+unchanged across a collection that frees 2,000 garbage closures, whose slots
+the next ones reuse (#990, where the tree-walker's closures became heap
+objects compared by their slot).
 `crates/patina-repl/tests/gc_byte_trigger.rs`, in the Test Suite, runs #606's,
 #637's and #656's shapes through the CLI with no GC variable, each bound on the
 growth of a key across the workload, after the same `(gc)`, so that the
@@ -1659,13 +1669,19 @@ bootstrap counts against none of them: 200 garbage vectors of 100,000
 elements and 1,000 VM captures 1,000 frames deep each collect about every
 8 MiB and grow the heap by a few MB, and 600 kept captures collect three
 times, because L counts their snapshots (with them left out of L it collects
-eleven times, and the test fails). On the tree-walker, 100,000 garbage
+eleven times, and the test fails). On the tree-walker, 200,000 garbage
 closures, each made in a call's frame, must allocate more than 500 bytes a
-closure, collect at least once per 8 MiB of that (five times), reclaim nine
+closure, collect at least once per 8 MiB of that (eleven times), reclaim nine
 tenths of what they allocated and grow the heap by under 32 MiB, because
 each is charged an estimate of the frame it captures (#637); charged their
 72-byte slots alone, as before #637, they allocated about 7 MB and did not
-collect. Tree-walker captures are charged an estimate of the continuation
+collect. 100,000 until #990, whose closures, 88 bytes lighter, left 6.8 MB
+after their seventh collection, 89.6% reclaimed: what the last interval
+makes is never reclaimed in the reading, so the loop runs over ten
+intervals, and the share holds wherever the last collection falls; and
+since the host payload table's slab keeps the room the last interval
+spanned, its growth is charged once, not again after every drain.
+Tree-walker captures are charged an estimate of the continuation
 levels each is the first to hold (#656): 200 made and dropped at the bottom
 of a 1,000-deep recursion must allocate more than 900 bytes a level, collect
 at least once per 16 MiB of that, reclaim nine tenths and grow the heap by
@@ -1685,7 +1701,10 @@ answers one specifier, and 1,000,000 calls of it collect no more often and
 allocate no more than 1,000,000 of `(cons 1 2)`, which collect; 2,200 kept
 environments, about 80 MB, collect three times, not nine; and the global
 environment's growth under `eval` is charged, while frames charge nothing,
-read while they are alive. 200 closures, each `eval`'d in a fresh specifier
+read while they are alive. Those readings, and the ones below that hold the
+charge to the byte, read `external-bytes` less `host-payload-bytes`, from
+one `(gc-stats)`: on the tree-walker every `let` makes a closure, whose slab
+entry the host payload table charges to `external-bytes` (#990). 200 closures, each `eval`'d in a fresh specifier
 the program drops, keep their namespaces charged and counted (`namespaces`)
 — on the VM through their units' link tables, since a closure holds no
 environment (#836) —

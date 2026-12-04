@@ -820,7 +820,8 @@ impl Evaluator {
         }
 
         // Step 2: Evaluate library body (definitions only)
-        // Use CPS evaluation so that all lambdas become CpsLambdas, enabling
+        // Use CPS evaluation so that every lambda becomes a CPS closure (a
+        // `HeapObjectData::Closure` over its `LambdaShape`, #990), enabling
         // proper continuation support throughout the codebase.
         // A relative `include` in the body resolves beside the `.sld`.
         let source = declarations.source.as_deref();

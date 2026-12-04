@@ -385,7 +385,7 @@ pub(crate) mod imp {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) struct Variant(pub usize);
 
-    pub(crate) const VARIANT_NAMES: [&str; 29] = [
+    pub(crate) const VARIANT_NAMES: [&str; 30] = [
         "BigInt",
         "Rational",
         "Real",
@@ -416,6 +416,16 @@ pub(crate) mod imp {
         "CoreSyntax",
         "Free",
         "VmCode",
+        // A tree-walker closure, a variant of its own since #990, where it
+        // was a `Procedure`. A tree-walker census is not comparable across
+        // that change beyond the survival class: its today-bytes count the
+        // 572 B frame estimate (`Procedure`'s read its 72 B slot alone, the
+        // estimate charged on a path of its own), it has no drop glue (its
+        // shape and frame are in the host payload table), and `eq?`-hashing
+        // finds it by index, where it went by the `Rc`. So
+        // `bytes_ratio_account` rises, and `drop_share_objects` and `idhash`'s
+        // `rc` fall, by the closures' share.
+        "Closure",
     ];
     pub(crate) const V_REAL: usize = 2;
     pub(crate) const V_RECORD: usize = 11;
@@ -423,6 +433,7 @@ pub(crate) mod imp {
     pub(crate) const V_VALUES: usize = 17;
     pub(crate) const V_CELL: usize = 21;
     pub(crate) const V_CLOSURE: usize = 23;
+    pub(crate) const V_TW_CLOSURE: usize = 29;
 
     /// The survival classes.
     const CLASS_NAMES: [&str; 9] = [
@@ -444,7 +455,7 @@ pub(crate) mod imp {
             Arena::String => 2,
             Arena::Object => match variant.0 {
                 V_REAL => 3,
-                V_CLOSURE => 4,
+                V_CLOSURE | V_TW_CLOSURE => 4,
                 V_CELL => 5,
                 V_IDENTIFIER => 6,
                 V_RECORD => 7,
@@ -560,14 +571,14 @@ pub(crate) mod imp {
         vector_len_bytes: [u64; NLEN],
         string_len: [u64; NLEN],
         string_len_bytes: [u64; NLEN],
-        by_variant: [u64; 29],
-        variant_bytes: [u64; 29],
+        by_variant: [u64; 30],
+        variant_bytes: [u64; 30],
         /// Each variant's payload has `Drop` glue (#931), by its payload's
         /// types (`heap::census::payload_needs_drop`): written at each
         /// object allocated, with the same answer for every object of a
         /// variant. A variant never allocated reads `false`, and its count
         /// is 0.
-        variant_drop: [bool; 29],
+        variant_drop: [bool; 30],
         closure_free_vars: [u64; NLEN],
         record_fields: [u64; NLEN],
         values_len: [u64; NLEN],

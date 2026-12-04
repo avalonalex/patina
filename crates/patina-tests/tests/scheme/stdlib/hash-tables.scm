@@ -119,7 +119,7 @@
 ;; and must still tell distinct objects apart.
 (define-record-type <p> (mk a) p? (a p-a))
 (test-equal "identity hashing agrees with eq?"
-  '(found found found found found found found (A B))
+  '(found found found found found found found (A B) found (A B))
   (let ((round-trip (lambda (key)
                       (let ((h (s69:make-hash-table eq?)))
                         (s69:hash-table-set! h key 'found)
@@ -128,6 +128,19 @@
     (list (round-trip (mk 1)) (round-trip 'sym) (round-trip 42) (round-trip #\a)
           (round-trip #t) (round-trip '()) (round-trip s)
           (let ((h (s69:make-hash-table eq?)) (a (vector 1)) (b (vector 1)))
+            (s69:hash-table-set! h a 'A)
+            (s69:hash-table-set! h b 'B)
+            (list (s69:hash-table-ref/default h a '?)
+                  (s69:hash-table-ref/default h b '?)))
+          ;; Closures (#990): one round-trips, and two of one lambda are
+          ;; two keys. Counters, which R7RS §6.1 makes distinct: chibi and
+          ;; Gauche answer one object for two closures of a lambda with no
+          ;; free variables, which the standard leaves open.
+          (round-trip (lambda (x) x))
+          (let* ((h (s69:make-hash-table eq?))
+                 (mk (lambda () (let ((n 0)) (lambda () (set! n (+ n 1)) n))))
+                 (a (mk))
+                 (b (mk)))
             (s69:hash-table-set! h a 'A)
             (s69:hash-table-set! h b 'B)
             (list (s69:hash-table-ref/default h a '?)

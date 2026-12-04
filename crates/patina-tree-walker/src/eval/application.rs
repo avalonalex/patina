@@ -4,7 +4,6 @@
 //! - `apply()` - Apply a procedure to evaluated arguments (TaggedValue-native)
 //! - Arity checking is handled by the PrimitiveRegistry (registry.rs)
 
-use patina_core::Procedure;
 use patina_core::TaggedValue;
 
 use super::Evaluator;
@@ -43,8 +42,10 @@ impl Evaluator {
             self.debug.indent();
         }
 
-        // 1. Check for closures (TAG_CLOSURE) — CPS lambdas use this tag
-        let result = if proc.is_closure() {
+        // 1. Check for tree-walker closures (`HeapObjectData::Closure`, #990),
+        //    the variant alone, bound first to drop the heap borrow.
+        let is_closure = heap.borrow().is_tree_walker_closure(proc);
+        let result = if is_closure {
             use crate::eval::cps_eval::CpsEvaluator;
             let cps_eval = CpsEvaluator::new(self);
             #[expect(
@@ -63,27 +64,9 @@ impl Evaluator {
         else {
             let proc_opt = heap.borrow().get_procedure(proc);
             if let Some(proc_box) = proc_opt {
-                match proc_box.as_ref() {
-                    Procedure::Primitive { .. } => {
-                        // Arity is checked inside apply_primitive_tagged → registry.call_tagged
-                        self.apply_primitive_tagged(&proc_box, args, in_tail_position)
-                    }
-                    Procedure::CpsLambda { .. } => {
-                        use crate::eval::cps_eval::CpsEvaluator;
-                        let cps_eval = CpsEvaluator::new(self);
-                        #[expect(
-                            clippy::disallowed_methods,
-                            reason = "[holds-nothing][guarded] holds nothing: `proc` and `args` \
-                                      move into the run's first step, which its trampoline roots. \
-                                      Reached only through the detached `ApplyContext for \
-                                      Evaluator` (`apply_context_impl.rs`), whose \
-                                      `GcDeferGuard::holding` defers the run for whatever a \
-                                      primitive above holds"
-                        )]
-                        let result_tagged = cps_eval.apply_from_direct_tagged(proc, args)?;
-                        Ok(super::EvalResult::Tagged(result_tagged))
-                    }
-                }
+                // A primitive: a tree-walker closure is branch 1's (#990).
+                // Arity is checked inside apply_primitive_tagged → registry.call_tagged
+                self.apply_primitive_tagged(&proc_box, args, in_tail_position)
             }
             // 3. Check for continuations — error in direct mode
             else {

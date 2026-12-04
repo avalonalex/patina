@@ -384,11 +384,11 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
             out.push('>');
         }
         // Every kind of procedure prints alike, so the two backends agree:
-        // `Procedure` is the tree-walker's CPS lambdas and both backends'
-        // primitives, `VmClosure` is a `lambda` compiled by the VM.
-        HeapObjectData::Procedure(_) | HeapObjectData::VmClosure { .. } => {
-            out.push_str("#<procedure>")
-        }
+        // `Procedure` is both backends' primitives, `Closure` a `lambda` the
+        // tree-walker made (#990), `VmClosure` one compiled by the VM.
+        HeapObjectData::Procedure(_)
+        | HeapObjectData::Closure { .. }
+        | HeapObjectData::VmClosure { .. } => out.push_str("#<procedure>"),
         HeapObjectData::Port(_) => out.push_str("#<port>"),
         // A VM code descriptor, which a program never holds (#942).
         HeapObjectData::VmCode { .. } => out.push_str("#<code>"),

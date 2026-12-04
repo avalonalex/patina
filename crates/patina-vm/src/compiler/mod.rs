@@ -401,12 +401,8 @@ mod quasiquote_lowering_tests {
                             .borrow()
                             .get_procedure(literals.word(*v))
                             .expect("a procedure");
-                        match proc.as_ref() {
-                            Procedure::Primitive { qualified_name, .. } => {
-                                assert_eq!(&**qualified_name, "scheme.base/list")
-                            }
-                            other => panic!("expected the list primitive, got {other:?}"),
-                        }
+                        let Procedure::Primitive { qualified_name, .. } = proc.as_ref();
+                        assert_eq!(&**qualified_name, "scheme.base/list")
                     }
                     other => panic!("expected Literal(<list primitive>), got {:?}", other),
                 }

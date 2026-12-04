@@ -18,10 +18,9 @@
 use super::CpsEvaluator;
 use super::types::{ContEnv, ContValue, ExceptionHandler, PromptFrame, StepResult};
 use crate::eval::error::EvalError;
-use patina_core::Environment;
 use patina_core::cps_expr::{CpsParam, CpsPrimitive, LambdaShape};
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{DynamicWindRecord, Procedure};
+use patina_core::{AssertNoGc, DynamicWindRecord, Environment, Procedure};
 use std::rc::Rc;
 
 /// The continuation variable a `Step::Eval`'s expression delivers its value
@@ -52,301 +51,299 @@ impl<'a> CpsEvaluator<'a> {
         // only when the first says no: every procedure call comes through
         // here, and a continuation or a parameter object in operator position
         // is the exception.
-        let (proc_opt, cont_opt, param_opt) = {
+        //
+        // A tree-walker closure is asked first, the common case (#990): its
+        // shape's and frame's `Rc`s are cloned out of the host payload table
+        // under one short access, which ends inside `closure_parts`, so the
+        // call binds and routes errors with the table closed.
+        let (closure_opt, proc_opt, cont_opt, param_opt) = {
             let heap_ref = heap.borrow();
-            match heap_ref.get_procedure(proc_tagged) {
-                Some(p) => (Some(p), None, None),
-                None => match heap_ref.get_continuation(proc_tagged) {
-                    Some(k) => (None, Some(k), None),
-                    None => (None, None, heap_ref.parameter_parts(proc_tagged)),
+            match heap_ref.closure_parts(proc_tagged) {
+                Some(parts) => (Some(parts), None, None, None),
+                None => match heap_ref.get_procedure(proc_tagged) {
+                    Some(p) => (None, Some(p), None, None),
+                    None => match heap_ref.get_continuation(proc_tagged) {
+                        Some(k) => (None, None, Some(k), None),
+                        None => (None, None, None, heap_ref.parameter_parts(proc_tagged)),
+                    },
                 },
             }
         };
 
         // Dispatch based on extracted types
-        if let Some(p) = proc_opt {
-            match p.as_ref() {
-                // CPS lambda: evaluate the CPS body with continuation bound
-                Procedure::CpsLambda {
-                    shape,
-                    env: lambda_env,
-                } => {
-                    let LambdaShape {
-                        params,
-                        variadic,
-                        cont_param,
-                        body,
-                        binding_scopes,
-                    } = &**shape;
-                    // Create new environment for the lambda
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "[machine] the frame of a lambda's call, in the machine: the \
-                                  arguments are bound in it and it goes into the step this \
-                                  function returns, which the trampoline roots at its safe point. \
-                                  A step polls no safe point of its own, and binding the arguments \
-                                  calls nothing"
-                    )]
-                    let new_env = Rc::new(Environment::child_frame(lambda_env.clone()));
+        if let Some((shape, lambda_env)) = closure_opt {
+            // CPS lambda: evaluate the CPS body with continuation bound
+            let LambdaShape {
+                params,
+                variadic,
+                cont_param,
+                body,
+                binding_scopes,
+            } = &*shape;
+            // Create new environment for the lambda
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "[machine] the frame of a lambda's call, in the machine: the \
+                          arguments are bound in it and it goes into the step this \
+                          function returns, which the trampoline roots at its safe point. \
+                          A step polls no safe point of its own, and binding the arguments \
+                          calls nothing"
+            )]
+            let new_env = Rc::new(Environment::child_frame(lambda_env));
 
-                    // Check arity - route through exception handlers
-                    let min_args = params.len();
-                    if variadic.is_none() && args.len() != min_args {
-                        return self.maybe_route_error_through_cps(
-                            EvalError::WrongArity {
-                                expected: min_args.to_string(),
-                                actual: args.len(),
-                            },
-                            cont,
-                            cont_env,
-                            prompt_stack,
-                            dynamic_winds,
-                            exception_handlers,
-                        );
-                    }
-                    if args.len() < min_args {
-                        return self.maybe_route_error_through_cps(
-                            EvalError::WrongArity {
-                                expected: format!("at least {}", min_args),
-                                actual: args.len(),
-                            },
-                            cont,
-                            cont_env,
-                            prompt_stack,
-                            dynamic_winds,
-                            exception_handlers,
-                        );
-                    }
+            // Check arity - route through exception handlers
+            let min_args = params.len();
+            if variadic.is_none() && args.len() != min_args {
+                return self.maybe_route_error_through_cps(
+                    EvalError::WrongArity {
+                        expected: min_args.to_string(),
+                        actual: args.len(),
+                    },
+                    cont,
+                    cont_env,
+                    prompt_stack,
+                    dynamic_winds,
+                    exception_handlers,
+                );
+            }
+            if args.len() < min_args {
+                return self.maybe_route_error_through_cps(
+                    EvalError::WrongArity {
+                        expected: format!("at least {}", min_args),
+                        actual: args.len(),
+                    },
+                    cont,
+                    cont_env,
+                    prompt_stack,
+                    dynamic_winds,
+                    exception_handlers,
+                );
+            }
 
-                    // One rule for every parameter, fixed or variadic. A
-                    // parameter a macro introduced binds at its own scopes,
-                    // which already say where it was written. One written in
-                    // source binds by name, for the source references that
-                    // reach it that way, and at the scopes it stands in, for
-                    // the macro-introduced ones that resolve by scope.
-                    //
-                    // A frame's own bindings, made with no heap and no kind
-                    // test (#834).
-                    let bind = |param: &CpsParam, value: TaggedValue| {
-                        if !param.scopes.is_empty() {
-                            new_env.bind_with_scopes(
-                                Rc::clone(&param.name),
-                                param.scopes.clone(),
-                                value,
-                            );
-                        } else if binding_scopes.is_empty() {
-                            new_env.bind(Rc::clone(&param.name), value);
-                        } else {
-                            // One cell, reachable both ways: by name for the
-                            // references written in source, and under the
-                            // scopes it stands in for the macro-introduced
-                            // ones. Two cells — a `define` *and* a
-                            // `define_with_scopes` — is the freeze
-                            // `define_scoped_definition`'s own doc warns
-                            // about, where a `set!` through one path leaves
-                            // the other stale. That is Larceny triage family
-                            // 38's obstacle, and this is what removes it.
-                            new_env.bind_scoped_definition(
-                                Rc::clone(&param.name),
-                                (**binding_scopes).clone(),
-                                value,
-                            );
-                        }
-                    };
+            // One rule for every parameter, fixed or variadic. A
+            // parameter a macro introduced binds at its own scopes,
+            // which already say where it was written. One written in
+            // source binds by name, for the source references that
+            // reach it that way, and at the scopes it stands in, for
+            // the macro-introduced ones that resolve by scope.
+            //
+            // A frame's own bindings, made with no heap and no kind
+            // test (#834).
+            let bind = |param: &CpsParam, value: TaggedValue| {
+                if !param.scopes.is_empty() {
+                    new_env.bind_with_scopes(Rc::clone(&param.name), param.scopes.clone(), value);
+                } else if binding_scopes.is_empty() {
+                    new_env.bind(Rc::clone(&param.name), value);
+                } else {
+                    // One cell, reachable both ways: by name for the
+                    // references written in source, and under the
+                    // scopes it stands in for the macro-introduced
+                    // ones. Two cells — a `define` *and* a
+                    // `define_with_scopes` — is the freeze
+                    // `define_scoped_definition`'s own doc warns
+                    // about, where a `set!` through one path leaves
+                    // the other stale. That is Larceny triage family
+                    // 38's obstacle, and this is what removes it.
+                    new_env.bind_scoped_definition(
+                        Rc::clone(&param.name),
+                        (**binding_scopes).clone(),
+                        value,
+                    );
+                }
+            };
 
-                    for (param, arg) in params.iter().zip(args.iter()) {
-                        bind(param, *arg);
-                    }
+            // The window the frame's reason above argues: the arguments are
+            // words in `args`, which nothing roots until the step this
+            // returns holds the frame they are bound in, and the rest list's
+            // allocation reaches no poll (AGENTS.md, #624).
+            let no_gc = AssertNoGc::new(&self.evaluator.heap);
+            for (param, arg) in params.iter().zip(args.iter()) {
+                bind(param, *arg);
+            }
 
-                    if let Some(variadic_param) = variadic {
-                        // Build rest list directly as TaggedValue (no conversion needed)
-                        let heap = &self.evaluator.heap;
-                        let rest_list = heap
-                            .borrow_mut()
-                            .list_from_iter(args[params.len()..].iter().copied());
-                        bind(variadic_param, rest_list);
-                    }
+            if let Some(variadic_param) = variadic {
+                // Build rest list directly as TaggedValue (no conversion needed)
+                let heap = &self.evaluator.heap;
+                let rest_list = heap
+                    .borrow_mut()
+                    .list_from_iter(args[params.len()..].iter().copied());
+                bind(variadic_param, rest_list);
+            }
+            drop(no_gc);
 
-                    // CRITICAL: Start with a FRESH continuation environment for the lambda body!
-                    // Only bind the continuation parameter - don't carry over stale continuations
-                    // from the caller. The lambda body's let-cont expressions will create new
-                    // local continuations as needed.
-                    let new_cont_env = ContEnv::new().insert(cont_param.clone(), cont);
+            // CRITICAL: Start with a FRESH continuation environment for the lambda body!
+            // Only bind the continuation parameter - don't carry over stale continuations
+            // from the caller. The lambda body's let-cont expressions will create new
+            // local continuations as needed.
+            let new_cont_env = ContEnv::new().insert(cont_param.clone(), cont);
 
-                    // Return Continue step instead of recursive call
-                    Ok(StepResult::Continue {
-                        expr: Rc::clone(body),
-                        env: new_env,
-                        param: None,
-                        cont_env: new_cont_env,
+            // Return Continue step instead of recursive call
+            Ok(StepResult::Continue {
+                expr: Rc::clone(body),
+                env: new_env,
+                param: None,
+                cont_env: new_cont_env,
+                prompt_stack,
+                dynamic_winds,
+                exception_handlers,
+            })
+        } else if let Some(p) = proc_opt {
+            let Procedure::Primitive {
+                name,
+                qualified_name,
+                ..
+            } = p.as_ref();
+            // The CPS-sensitive primitives, picked by the binding
+            // they came from, never the name alone: a host's
+            // primitive of the same name in a library of its own is
+            // an ordinary primitive (#710). The VM picks the same by
+            // the same names (`VM_INTERCEPTED_PRIMITIVES`). The short
+            // name is matched first, which rejects every other
+            // primitive as cheaply as before; the qualified name
+            // confirms the binding.
+            let bound = |q: &str| &**qualified_name == q;
+            match *name {
+                "call-with-values" if bound("patina.internal.control/call-with-values") => self
+                    .apply_call_with_values(
+                        args,
+                        cont,
+                        cont_env,
                         prompt_stack,
                         dynamic_winds,
                         exception_handlers,
-                    })
+                    ),
+
+                "call-with-current-continuation" | "call/cc"
+                    if bound("patina.internal.control/call-with-current-continuation")
+                        || bound("patina.internal.control/call/cc") =>
+                {
+                    self.apply_call_cc(
+                        args,
+                        cont,
+                        cont_env,
+                        prompt_stack,
+                        dynamic_winds,
+                        exception_handlers,
+                    )
                 }
 
-                Procedure::Primitive {
-                    name,
-                    qualified_name,
-                    ..
-                } => {
-                    // The CPS-sensitive primitives, picked by the binding
-                    // they came from, never the name alone: a host's
-                    // primitive of the same name in a library of its own is
-                    // an ordinary primitive (#710). The VM picks the same by
-                    // the same names (`VM_INTERCEPTED_PRIMITIVES`). The short
-                    // name is matched first, which rejects every other
-                    // primitive as cheaply as before; the qualified name
-                    // confirms the binding.
-                    let bound = |q: &str| &**qualified_name == q;
-                    match *name {
-                        "call-with-values" if bound("patina.internal.control/call-with-values") => {
-                            self.apply_call_with_values(
-                                args,
-                                cont,
-                                cont_env,
-                                prompt_stack,
-                                dynamic_winds,
-                                exception_handlers,
-                            )
-                        }
+                "force" if bound("patina.internal.lazy/force") => self.apply_force(
+                    args,
+                    cont,
+                    cont_env,
+                    prompt_stack,
+                    dynamic_winds,
+                    exception_handlers,
+                ),
 
-                        "call-with-current-continuation" | "call/cc"
-                            if bound("patina.internal.control/call-with-current-continuation")
-                                || bound("patina.internal.control/call/cc") =>
-                        {
-                            self.apply_call_cc(
-                                args,
-                                cont,
-                                cont_env,
-                                prompt_stack,
-                                dynamic_winds,
-                                exception_handlers,
-                            )
-                        }
+                "dynamic-wind" if bound("patina.internal.control/dynamic-wind") => self
+                    .apply_dynamic_wind(
+                        args,
+                        cont,
+                        cont_env,
+                        prompt_stack,
+                        dynamic_winds,
+                        exception_handlers,
+                    ),
 
-                        "force" if bound("patina.internal.lazy/force") => self.apply_force(
-                            args,
-                            cont,
-                            cont_env,
-                            prompt_stack,
-                            dynamic_winds,
-                            exception_handlers,
-                        ),
+                "exit" if bound("patina.internal.system/exit") => self.apply_exit(
+                    args,
+                    cont,
+                    cont_env,
+                    prompt_stack,
+                    dynamic_winds,
+                    exception_handlers,
+                ),
 
-                        "dynamic-wind" if bound("patina.internal.control/dynamic-wind") => self
-                            .apply_dynamic_wind(
-                                args,
-                                cont,
-                                cont_env,
-                                prompt_stack,
-                                dynamic_winds,
-                                exception_handlers,
-                            ),
+                "with-exception-handler"
+                    if bound("patina.internal.errors/with-exception-handler") =>
+                {
+                    self.apply_with_exception_handler(
+                        args,
+                        cont,
+                        cont_env,
+                        prompt_stack,
+                        dynamic_winds,
+                        exception_handlers,
+                    )
+                }
 
-                        "exit" if bound("patina.internal.system/exit") => self.apply_exit(
-                            args,
-                            cont,
-                            cont_env,
-                            prompt_stack,
-                            dynamic_winds,
-                            exception_handlers,
-                        ),
+                "raise" if bound("patina.internal.errors/raise") => self.apply_raise(
+                    args,
+                    cont,
+                    cont_env,
+                    prompt_stack,
+                    dynamic_winds,
+                    exception_handlers,
+                    false,
+                ),
 
-                        "with-exception-handler"
-                            if bound("patina.internal.errors/with-exception-handler") =>
-                        {
-                            self.apply_with_exception_handler(
-                                args,
-                                cont,
-                                cont_env,
-                                prompt_stack,
-                                dynamic_winds,
-                                exception_handlers,
-                            )
-                        }
+                "raise-continuable" if bound("patina.internal.errors/raise-continuable") => self
+                    .apply_raise(
+                        args,
+                        cont,
+                        cont_env,
+                        prompt_stack,
+                        dynamic_winds,
+                        exception_handlers,
+                        true,
+                    ),
 
-                        "raise" if bound("patina.internal.errors/raise") => self.apply_raise(
-                            args,
-                            cont,
-                            cont_env,
-                            prompt_stack,
-                            dynamic_winds,
-                            exception_handlers,
-                            false,
-                        ),
+                "error" if bound("patina.internal.errors/error") => self.apply_error(
+                    args,
+                    cont,
+                    cont_env,
+                    prompt_stack,
+                    dynamic_winds,
+                    exception_handlers,
+                ),
 
-                        "raise-continuable"
-                            if bound("patina.internal.errors/raise-continuable") =>
-                        {
-                            self.apply_raise(
-                                args,
-                                cont,
-                                cont_env,
-                                prompt_stack,
-                                dynamic_winds,
-                                exception_handlers,
-                                true,
-                            )
-                        }
+                "apply" if bound("patina.internal.control/apply") => self.apply_apply(
+                    args,
+                    cont,
+                    cont_env,
+                    prompt_stack,
+                    dynamic_winds,
+                    exception_handlers,
+                ),
 
-                        "error" if bound("patina.internal.errors/error") => self.apply_error(
-                            args,
-                            cont,
-                            cont_env,
-                            prompt_stack,
-                            dynamic_winds,
-                            exception_handlers,
-                        ),
+                "call-with-continuation-prompt"
+                    if bound("patina.internal.control/call-with-continuation-prompt") =>
+                {
+                    self.apply_call_with_prompt(
+                        args,
+                        cont,
+                        cont_env,
+                        prompt_stack,
+                        dynamic_winds,
+                        exception_handlers,
+                    )
+                }
 
-                        "apply" if bound("patina.internal.control/apply") => self.apply_apply(
-                            args,
-                            cont,
-                            cont_env,
-                            prompt_stack,
-                            dynamic_winds,
-                            exception_handlers,
-                        ),
+                "abort-current-continuation"
+                    if bound("patina.internal.control/abort-current-continuation") =>
+                {
+                    self.apply_abort_current_continuation(
+                        args,
+                        cont,
+                        cont_env,
+                        prompt_stack,
+                        dynamic_winds,
+                        exception_handlers,
+                    )
+                }
 
-                        "call-with-continuation-prompt"
-                            if bound("patina.internal.control/call-with-continuation-prompt") =>
-                        {
-                            self.apply_call_with_prompt(
-                                args,
-                                cont,
-                                cont_env,
-                                prompt_stack,
-                                dynamic_winds,
-                                exception_handlers,
-                            )
-                        }
-
-                        "abort-current-continuation"
-                            if bound("patina.internal.control/abort-current-continuation") =>
-                        {
-                            self.apply_abort_current_continuation(
-                                args,
-                                cont,
-                                cont_env,
-                                prompt_stack,
-                                dynamic_winds,
-                                exception_handlers,
-                            )
-                        }
-
-                        _ => {
-                            // For other primitives, delegate to direct evaluator
-                            self.apply_other_primitive(
-                                p.clone(),
-                                args,
-                                cont,
-                                cont_env,
-                                prompt_stack,
-                                dynamic_winds,
-                                exception_handlers,
-                            )
-                        }
-                    }
+                _ => {
+                    // For other primitives, delegate to direct evaluator
+                    self.apply_other_primitive(
+                        p.clone(),
+                        args,
+                        cont,
+                        cont_env,
+                        prompt_stack,
+                        dynamic_winds,
+                        exception_handlers,
+                    )
                 }
             }
         } else if let Some(k) = cont_opt {
@@ -956,23 +953,12 @@ impl<'a> CpsEvaluator<'a> {
         // and route them through the CPS exception handler stack.
         //
         // Extract pre-computed qualified name and index cache from the primitive
-        let (qualified_name, registry_index) = match p.as_ref() {
-            Procedure::Primitive {
-                qualified_name,
-                registry_index,
-                ..
-            } => (qualified_name.as_ref(), registry_index),
-            _ => {
-                // Unreachable: the only caller matches `Procedure::Primitive`
-                // first. `InternalError`, not `TypeError`, because
-                // `is_catchable()` treats the latter as a user condition — a
-                // future routing sweep would otherwise let Scheme code catch
-                // an interpreter bug.
-                return Err(EvalError::InternalError(
-                    "apply_other_primitive called with non-primitive procedure".to_string(),
-                ));
-            }
-        };
+        let Procedure::Primitive {
+            qualified_name,
+            registry_index,
+            ..
+        } = p.as_ref();
+        let qualified_name = qualified_name.as_ref();
 
         // A resumable primitive hands its calls to this machine rather than
         // making them from Rust (`patina_primitives::Step`, #477, #478).

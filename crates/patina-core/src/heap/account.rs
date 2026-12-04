@@ -82,12 +82,14 @@
 //! that runs out anyway collects at its call and tries once more
 //! (`patina_primitives::Step::Collect`).
 //!
-//! **A tree-walker closure** (#637) is charged its `Rc<Procedure>`
-//! allocation and [`CAPTURED_FRAME_BYTES`], an estimate of the frame it
-//! captures (its parameters and scopes, until 4f.4 copied into each closure,
-//! are its lambda's shared shape, #989): on
+//! **A tree-walker closure** (#637) is charged [`CAPTURED_FRAME_BYTES`],
+//! an estimate of the frame it captures, as its object's payload bytes, and
+//! its host payload table entry by the table's capacity (#990); its
+//! parameters and scopes, until 4f.4 copied into each closure, are its
+//! lambda's shared shape (#989): on
 //! that backend every `let` makes a closure, which keeps its frame alive
-//! until a sweep drops it, and charged its slot alone, closure-heavy
+//! until a collection finds it dead and its drain drops the frame (the
+//! sweep did until #990), and charged its slot alone, closure-heavy
 //! programs peaked at 64–126 MB under the 8 MiB interval. The estimate is
 //! one frame binding one parameter; closures made in one frame are each
 //! charged for it; a closure made where no frame is — at top level, in a
@@ -120,23 +122,16 @@
 //! marked, though each evaluation returns somewhere else. Exact accounting
 //! is stage 4f's.
 //!
-//! [`cps_lambda_payload`] measures it, and [`HeapObjectData::payload_bytes`]
-//! does not: that match runs on every object allocation, the VM's closures
-//! and continuations among them, and an arm that looks through the `Rc`
-//! made it a function with a stack frame, which measured +0.16–0.40%
-//! instructions on the VM's allocation-heavy loops (built with one codegen
-//! unit on both sides, #637). So the closure's payload has its own path
-//! through the three: [`Heap::alloc_procedure`] charges it ahead of the
-//! slot; marking counts it in the closure's trace arm, which looks through
-//! the `Rc` already; and sweep credits the dead closures' in one sum, what
-//! the account holds for the closures in the arena less what marking found
-//! live, with no work per slot. A check build measures each dead closure as
-//! the object arena's sweep drops it, and asserts that the two agree. Since
-//! #989 the payload is a constant, but telling a closure from a primitive
-//! still looks through the `Rc` to its variant, so the path stays for the
-//! cost measured above, not because the payload varies; folding it back
-//! into `payload_bytes` is a measured follow-up, and 4f.5, which takes the
-//! closure out of the `Rc<Procedure>`, settles it.
+//! Until #990 the closure's payload had a path of its own through
+//! allocation, marking and sweep: telling a closure from a primitive looked
+//! through the `Rc<Procedure>`, and an arm of [`HeapObjectData::payload_bytes`]
+//! that did so made the match a function with a stack frame, which measured
+//! +0.16–0.40% instructions on the VM's allocation-heavy loops (#637). Since
+//! #990 a closure is a variant of its own with a constant arm, a leaf, so
+//! the path is gone: allocation, marking and sweep count it through
+//! `payload_bytes` as every other object. Whether the arm keeps the match a
+//! leaf in the shipped build is for #990's A/B on both backends to show;
+//! until it is run, that is the expectation, not a measurement.
 //!
 //! The policy that reads the account lives in the collector
 //! (`MarkSweepCollector::auto_threshold` in `gc.rs`): the next collection
@@ -164,7 +159,6 @@ use crate::cont_value::{CAPTURED_LEVEL_BYTES, ExceptionHandler, PromptFrame};
 use crate::continuation::{CpsContinuation, DynamicWindRecord};
 pub(crate) use crate::environment::CAPTURED_FRAME_BYTES;
 use crate::environment::RC_COUNTS;
-use crate::procedure::Procedure;
 use crate::tagged_value::TaggedValue;
 
 /// Bytes of one pair slot: the whole of a pair.
@@ -247,17 +241,6 @@ fn bigint_payload(n: &BigInt) -> usize {
     (n.bits().div_ceil(64) as usize) * size_of::<u64>()
 }
 
-/// A tree-walker closure's payload (the module comment says what counts and
-/// why it is not in [`HeapObjectData::payload_bytes`]): its `Rc<Procedure>`
-/// allocation and [`CAPTURED_FRAME_BYTES`] for the frame it captures. Its
-/// parameters, body and scopes are its lambda's shape, code every closure
-/// of that lambda shares (#989), and not charged per closure. A constant:
-/// allocation and marking measure the same bytes.
-#[inline]
-pub(crate) const fn cps_lambda_payload() -> usize {
-    RC_COUNTS + size_of::<Procedure>() + CAPTURED_FRAME_BYTES
-}
-
 /// A tree-walker capture's payload (#656; the module comment says what the
 /// estimate misses): its `Rc<CpsContinuation>` allocation, the three stacks
 /// it copies, at capacity, and [`CAPTURED_LEVEL_BYTES`] for each
@@ -271,33 +254,6 @@ pub(crate) fn cps_continuation_payload(k: &CpsContinuation) -> usize {
         + k.prompt_stack.capacity() * size_of::<PromptFrame>()
         + k.exception_handlers.capacity() * size_of::<ExceptionHandler>()
         + k.mark_levels() * CAPTURED_LEVEL_BYTES
-}
-
-/// A procedure's payload: a tree-walker closure's ([`cps_lambda_payload`]),
-/// and none for a primitive, which is charged its slot alone, as before
-/// #637 — a backend makes one per registry entry when it installs them, and
-/// they live as long as the backend does. Every field is named, so a new one
-/// does not compile here until it says whether it is charged.
-pub(crate) fn procedure_payload(procedure: &Procedure) -> usize {
-    match procedure {
-        // Its slot alone (above).
-        Procedure::Primitive {
-            // A static name.
-            name: _,
-            // Argument counts.
-            arity: _,
-            // A name.
-            qualified_name: _,
-            // An index.
-            registry_index: _,
-        } => 0,
-        Procedure::CpsLambda {
-            // Code, shared with every closure of this lambda (#989).
-            shape: _,
-            // The frame, estimated: `CAPTURED_FRAME_BYTES`.
-            env: _,
-        } => cps_lambda_payload(),
-    }
 }
 
 impl HeapObjectData {
@@ -363,6 +319,11 @@ impl HeapObjectData {
             // (`cps_continuation_payload`), measured when it was made: a
             // field read, which keeps this match a leaf.
             HeapObjectData::Continuation { id: _, bytes } => *bytes,
+            // A tree-walker closure's estimate of the frame it captures
+            // (#637), a constant: its shape is code its lambda's closures
+            // share (#989), and its slab entry is charged by the host
+            // payload table's capacity (#990).
+            HeapObjectData::Closure { id: _ } => CAPTURED_FRAME_BYTES,
             // Nothing outside the slot. A port's slot holds its `PortTable`
             // entry's number; an open file port is charged as external bytes.
             // An identifier's holds its set's id in the heap's scope-set
@@ -380,8 +341,7 @@ impl HeapObjectData {
             | HeapObjectData::Free => 0,
             // Shared `Rc` payloads, or ones that change size after
             // allocation: not charged (the module comment says why). A
-            // tree-walker closure's payload is charged on a path of its own
-            // (`procedure_payload`), which keeps this match a leaf.
+            // `Procedure` is a primitive, charged its slot alone.
             HeapObjectData::Procedure(_)
             | HeapObjectData::RecordType(_)
             | HeapObjectData::Parameter { .. }
@@ -461,11 +421,6 @@ pub(super) struct ByteAccount {
     /// finished it ([`Heap::settle_live_bytes`]). Zero before the first
     /// collection.
     pub(super) live: usize,
-    /// The payloads of the tree-walker closures in the object arena, live or
-    /// not yet swept ([`cps_lambda_payload`]): `alloc_procedure` adds each
-    /// one's, and sweep credits the dead ones' as this less what marking
-    /// found live, which it then becomes.
-    pub(super) closures: usize,
 }
 
 impl ByteAccount {
@@ -492,7 +447,6 @@ impl ByteAccount {
             through_last_gc: 0,
             reclaimed: 0,
             live: 0,
-            closures: 0,
         }
     }
 
@@ -992,15 +946,14 @@ impl Heap {
     /// lists, the mark bits of a collection in progress, the symbol table or
     /// the check build's stamps.
     ///
-    /// A tree-walker closure's payload is what it was charged
-    /// (`cps_lambda_payload`), which counts an estimate of the frame it
-    /// captures, not a measurement: once per closure, so a frame several
-    /// closures share is counted for each, and a closure that captures a
-    /// namespace is counted a frame it does not hold.
+    /// A tree-walker closure's payload is [`CAPTURED_FRAME_BYTES`], an
+    /// estimate of the frame it captures, not a measurement: once per
+    /// closure, so a frame several closures share is counted for each, and
+    /// a closure that captures a namespace is counted a frame it does not
+    /// hold.
     ///
-    /// A walk of the arenas, not a running total, but for the tree-walker
-    /// closures' payloads, whose total the account keeps: for `(gc-stats)`,
-    /// not for a hot path.
+    /// A walk of the arenas, not a running total: for `(gc-stats)`, not for
+    /// a hot path.
     pub fn committed_bytes(&self) -> usize {
         let slots = self.pairs.capacity() * PAIR_SLOT_BYTES
             + self.vectors.capacity() * VECTOR_SLOT_BYTES
@@ -1012,24 +965,8 @@ impl Heap {
                 .objects
                 .iter()
                 .map(HeapObjectData::payload_bytes)
-                .sum::<usize>()
-            // The occupied slots' tree-walker closures, which the walk above
-            // does not measure: the account keeps their sum.
-            + self.account.closures;
+                .sum::<usize>();
         slots + payloads
-    }
-
-    /// Charge a procedure's payload ([`procedure_payload`]) ahead of its
-    /// slot: `alloc_procedure`'s part of a tree-walker closure's own path
-    /// through the account (the module comment). Counted toward the trigger
-    /// before the slot is, so that the slot's allocation compares the two
-    /// together against the threshold; and not an allocation of its own, so
-    /// `PATINA_GC_STRESS`, which counts allocations, is unchanged.
-    #[inline]
-    pub(super) fn charge_procedure_payload(&mut self, procedure: &Procedure) {
-        let bytes = procedure_payload(procedure);
-        self.account.closures += bytes;
-        self.account.shared.count(bytes);
     }
 
     /// Charge `bytes` held outside the arenas on a heap object's behalf: they

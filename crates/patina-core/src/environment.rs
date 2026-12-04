@@ -995,7 +995,7 @@ impl Drop for NamespaceCharge {
 pub(crate) const RC_COUNTS: usize = 2 * size_of::<usize>();
 
 /// What a tree-walker closure is charged for the frame it captures (#637;
-/// `heap/account.rs`, `cps_lambda_payload`): a frame binding one parameter
+/// `heap/account.rs`; its object's payload bytes since #990): a frame binding one parameter
 /// under its scopes, as the tree-walker binds a call's — the frame in its
 /// `Rc`'s allocation, and the smallest scoped table, which `hashbrown` makes
 /// four buckets wide, a capacity of three. 572 bytes on a 64-bit target,

@@ -476,7 +476,7 @@ with pathlib.Path(os.environ['FAKE_ROOT'], 'census-calls.jsonl').open('a') as lo
 z = [0] * 14
 pathlib.Path(os.environ['PATINA_GC_CENSUS_OUT']).write_text('\\n'.join([
     'collections 1', 'alloc_total 10', 'alloc_by_arena [10, 0, 0, 0]', 'bytes_by_arena [160, 0, 0, 0]',
-    'today_bytes_by_arena [160, 0, 0, 0]', f'vec_len {z}', f'str_len {z}', f'obj_variant {[0] * 28}',
+    'today_bytes_by_arena [160, 0, 0, 0]', f'vec_len {z}', f'str_len {z}', f'obj_variant {[0] * 30}',
     f'closure_fv {z}', f'record_fields {z}', f'size_hist {[10] + [0] * 15}',
     f'young_alloc_class1 {[10] + [0] * 8}', f'young_surv_class1 {[1] + [0] * 8}']) + '\\n')
 pathlib.Path(os.environ['PATINA_GC_CENSUS_LOG']).write_text(
@@ -1032,7 +1032,7 @@ class GcCensusArithmetic(unittest.TestCase):
         free variables (32 B headered), `flonums` flonums (16 B); class-1
         survival (pairs survived, pairs allocated); and vector stores as
         (total, immediates, to young holders at 64 K)."""
-        variants = [0] * 28
+        variants = [0] * 30
         variants[23], variants[2] = closures, flonums
         total = pairs + closures + flonums
         fv = [0] * 14
@@ -1111,7 +1111,7 @@ class GcCensusArithmetic(unittest.TestCase):
         parse = self.census.parse_summary
         vm = parse(self.summary(pairs=600, closures=300, flonums=100))
         tw = parse(self.summary(pairs=600, closures=0, flonums=100))
-        tw['obj_variant'][self.census.V_PROCEDURE] = 300
+        tw['obj_variant'][self.census.V_TW_CLOSURE] = 300
         tw['alloc_total'] += 300
         run = lambda d: {'default': {'summary': d, 'log': [], 'gclog': []}}
         # `tw-fib`, unsuffixed, is a run from before #777: it ran on the VM.
@@ -1120,7 +1120,7 @@ class GcCensusArithmetic(unittest.TestCase):
         self.assertEqual(sorted(r['vm']['survival']), ['a', 'tw-fib'])
         self.assertEqual(sorted(r['tree-walker']['survival']), ['a'])
         self.assertEqual((r['vm']['allocations'], r['tree-walker']['allocations']), (2000, 1000))
-        # A tree-walker closure is a `Procedure`; the VM's is a `VmClosure`.
+        # A tree-walker closure is a `Closure` (#990); the VM's a `VmClosure`.
         self.assertAlmostEqual(r['vm']['mix_closures'], 0.3)
         self.assertAlmostEqual(r['tree-walker']['mix_closures'], 0.3)
         # Only the VM's census log has a stack shape.

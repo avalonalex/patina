@@ -459,7 +459,8 @@ impl<'gc> Cx<'gc> {
         (self.brand(r.0), self.brand(r.1))
     }
 
-    /// [`Heap::get_procedure`](crate::Heap::get_procedure) on this context's heap.
+    /// [`Heap::get_procedure`](crate::Heap::get_procedure) on this context's heap:
+    /// a primitive (a tree-walker closure is no `Procedure` since #990).
     #[inline]
     pub fn get_procedure(
         &self,

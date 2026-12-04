@@ -152,7 +152,8 @@ fn kept_vm_captures_raise_the_interval() {
 }
 
 /// #637: every tree-walker closure keeps the frame it captures alive until a
-/// sweep drops it, and is charged for it — an estimate of 572 bytes on a
+/// collection finds it dead (its drain drops the frame since #990), and is
+/// charged for it — an estimate of 572 bytes on a
 /// 64-bit target (612 until #837's second PR), `CAPTURED_FRAME_BYTES` in
 /// `patina-core` — so a loop of garbage closures collects about every 8 MiB
 /// of what they hold. Charged their 72-byte slot alone, 100,000 of them
@@ -160,12 +161,22 @@ fn kept_vm_captures_raise_the_interval() {
 /// closure, under the estimate.
 /// The tree-walker only: a VM closure is a `VmClosure`, charged its free
 /// variables, and keeps no frame alive.
+///
+/// 200,000 closures since #990, where there were 100,000: the garbage made
+/// after the last collection is never reclaimed in the reading, up to one
+/// interval of 8 MiB, so the reclaimed share depends on where the last
+/// collection falls unless the loop runs well over ten intervals. At 732
+/// bytes a closure 100,000 cleared 90%; at #990's 644 (the 88-byte
+/// `Rc<Procedure>` box gone, its slab entry charged as the slab's growth,
+/// once) they made 7 collections and left 6.8 MB after the last, 89.6%
+/// reclaimed (debug, 2026-12-02). At 200,000 the share is at least 93%
+/// wherever the last collection falls: 15 collections, 96.9%.
 #[test]
 fn garbage_tree_walker_closures_collect_by_what_they_capture() {
-    const CLOSURES: u64 = 100_000;
+    const CLOSURES: u64 = 200_000;
     let workload = "(define (make-adder n) (lambda (x) (+ x n)))
 (let loop ((i 0) (sum 0))
-  (if (< i 100000) (loop (+ i 1) (+ sum ((make-adder i) 1))) sum))";
+  (if (< i 200000) (loop (+ i 1) (+ sum ((make-adder i) 1))) sum))";
     let r = run(&["--tree-walker"], workload);
     assert!(r.allocated > CLOSURES * 500, "{r:?}");
     assert!(r.collections >= CLOSURES * 500 / FLOOR, "{r:?}");

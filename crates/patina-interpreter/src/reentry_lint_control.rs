@@ -386,10 +386,10 @@ fn the_payload_scan_finds_new_shared_state() {
 const REENTRY_TAGS: &[(&str, usize)] = &[
     ("may-collect", 54),
     ("wrapper", 14),
-    ("holds-nothing", 36),
+    ("holds-nothing", 35),
     ("rooted", 30),
     ("machine", 8),
-    ("guarded", 12),
+    ("guarded", 11),
     ("cx", 21),
     ("no-driver", 10),
     ("stub-lent", 5),

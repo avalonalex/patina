@@ -546,7 +546,18 @@ fi
 # host_environments 765 to 767, interpreter_api 4 to 8 and gc_tree_walker
 # 96696 to 96722. The counts at each interval, read with 4f.4 the same
 # day, are set beside them below; no test count or minimum moved, and
-# each minimum is still above the count without stress)
+# each minimum is still above the count without stress; and again
+# 2026-12-02 for 4f.5 (#990), which makes a tree-walker closure a heap
+# object of its own, charged 644 bytes and its host payload slab entry,
+# and adds closure_identity_survives_a_collection to gc_shared_tests!:
+# gc_tree_walker's test count from 42 to 43, its count at 16 from 130010
+# to 181060 and without stress from 96722 to 147577, so its minimum from
+# 113338 to 160000, above the count without stress again; gc_vm's test
+# count from 55 to 56, its count at 16 from 58592 to 67378 and without
+# stress from 31267 to 39854, the minimum left; scheme_suite 413 to 390
+# collections without stress (10757 to 10761 at 4096) and
+# macro_definition_env 169 to 167, the byte trigger coming later; the rest
+# as at 4f.4)
 TARGETS=(
     "callability 16 31 13"                    # 2201 (0)
     "control_flow_matrix 16 340 3"            # 5146 (0)
@@ -554,18 +565,18 @@ TARGETS=(
     "ephemerons 16 289 30"                    # 5955 (204)
     "escape_from_primitive 16 3669 19"        # 10497 (94)
     "finished_forms_release_code 16 2040 12"  # 4164 (15)
-    "gc_tree_walker 16 113338 42"             # 130010 (96722)
-    "gc_vm 16 44833 55"                       # 58592 (31267)
+    "gc_tree_walker 16 160000 43"             # 181060 (147577)
+    "gc_vm 16 44833 56"                       # 67378 (39854)
     "host_environments 16 83806 36"           # 167968 (766)
     "hygiene_matrix 16 11136 28"              # 23699 (14)
     "interpreter_api 16 138 28"               # 3139 (8)
     "library_loading 16 46 9"                 # 131 (0): see the header
-    "macro_definition_env 16 16626 62"        # 41184 (169): see the header
+    "macro_definition_env 16 16626 62"        # 41184 (167): see the header
     "owned_handles 16 62714 9"                # 125671 (14)
     "raise_site_matrix 16 115277 7"           # 119281 (111441)
     "rooted_loading 16 371 9"                 # 1668 (20)
     "vm_callprimitive 16 545 23"              # 2004 (0)
-    "scheme_suite 4096 1534 11"               # 10757 (413): see the header
+    "scheme_suite 4096 1534 11"               # 10761 (390): see the header
 )
 
 OUT=$(mktemp -d)

@@ -56,6 +56,7 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
             relinked,
         }) => nd(name) || nd(scopes) || nd(source) || nd(written) || nd(relinked),
         H::Continuation { id, bytes } => nd(id) || nd(bytes),
+        H::Closure { id } => nd(id),
         H::Parameter { value, converter } => nd(value) || nd(converter),
         H::Promise(p) => nd(p),
         H::Values(v) => nd(v),
@@ -135,6 +136,8 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         H::CoreSyntax(_) => (26, 0, 16),
         H::Free => (27, 0, 0),
         H::VmCode { constants, .. } => (28, constants.len(), 32 + 8 * constants.len() as u64),
+        // A tree-walker closure (#990): its payload table entry's id.
+        H::Closure { .. } => (29, 0, 16),
     };
     (Variant(variant), len, bytes)
 }
