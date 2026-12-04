@@ -49,7 +49,7 @@ Non-goals (v1):
 | 2 | **One collector implementation shared by both backends** | Same `SharedHeap`, same object graph; backends differ only in roots + safe points |
 | 3 | Pluggability = `Collector` trait (algorithm) × `RootProvider` trait (root providers) | The seam between "how to collect" and "what is live" is the stable boundary |
 | 4 | Mark state = side bit-vectors per arena, owned by the visitor per collection | No `TaggedValue` bloat, no object header changes, no idle state on `Heap` |
-| 5 | Sweep pushes to the existing free lists **and tombstones the slot** | Allocation path unchanged; tombstoning drops `Rc` payloads eagerly → breaks env cycles (§8) |
+| 5 | Sweep pushes to the existing free lists **and tombstones the slot** | Allocation path unchanged; tombstoning drops `Rc` payloads eagerly, and a host payload drops in the same collection's drain (§4.6) → breaks env cycles (§8) |
 | 6 | Safe point = top of each backend's driver loop, guarded by a re-entrancy defer counter | All Rust-stack temporaries are dead or restored there (§7) |
 | 7 | Environments traced via new `Environment::for_each_value`, deduped by `Rc` pointer | Globals/bindings live in Rust `HashMap`s outside the arenas |
 | 8 | VM continuations are heap objects of words since 4e.5 (#945): the marker traces each from whatever holds it, as a vector, and the account charges its words as heap bytes at its allocation | Until then the payloads lived in side tables on `VmState`, traced by its root provider **weakly** (2026-08-05, #19, to 4e.5): payloads traced only for marked `VmContinuationRef { id, bytes }` handles, dead entries pruned — heap-only tracing under-approximated, strong table tracing over-approximated into a monotonic leak (§9.5) |
@@ -469,10 +469,14 @@ already-free set):
    (`TaggedValue::GC_POISON`) instead.
 
 Tombstoning is not just hygiene: dropping the old `HeapObjectData` releases its
-`Rc` payloads (procedures, macros) at sweep time rather than at
+`Rc` payloads (primitives, macros) at sweep time rather than at
 some future reuse of the slot; a host payload (a specifier's environment, a
 tree-walker closure's or capture's, #987–#992) drops in the drain instead
-(§4.6). §8 shows this is what makes cycle reclamation
+(§4.6). A tree-walker frame a macro holds (`Macro.body`'s `definition_env`
+and `foreign_expansions`) still drops with the body in the sweep: it is the
+one tree-walker frame a sweep can still free, the exception `PRD/GC_PRD.md`
+row 4f names until 4g moves the body into the table (on Q1's recommendation
+(a) on #782, not ruled). §8 shows this is what makes cycle reclamation
 work. A port's slot holds only the number of its entry in the heap's
 `PortTable` (#785). A port whose drop does no I/O — a string, bytevector or
 standard port — leaves the table in the sweep, as the sweep starts: each entry
@@ -1561,7 +1565,10 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   walk from the capture down its chain (`CpsContinuation::charge_levels`, a
   loop over a stack of its own) that stops at the first level frame flagged
   a level in the epoch: a frame belongs to one call and a call returns into
-  one continuation, so what lies below was charged with it. An environment
+  one continuation, so what lies below was charged with it. A frame that
+  more than one evaluation runs in, as a raw frame a host hands to `eval`
+  through a specifier of its own is (#831), ends the walk once flagged,
+  though each evaluation returns somewhere else (a known undercount). An environment
   specifier (4f.7, #992) charges its frame the same way: a specifier a host
   builds over a raw frame (`Cx::alloc_environment_specifier`, #835) calls
   `charge_captured` at its maker, as `alloc_closure` does, so the frame is
@@ -1634,12 +1641,10 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   times and peaked at 16.8 MiB (release, macOS arm64, 2026-11-24, `main` at
   8e83f889 against #656's branch). Across eleven shapes of recursion that
   account saw 1.03 to 1.71 times what the footprint grew by (#656's PR has
-  the table). A frame that more than one evaluation runs in, as a raw frame
-  a host hands to `eval` through a specifier of its own is (#831), still
-  ends the level walk once it is flagged, though each evaluation returns
-  somewhere else. Other shared `Rc`
-  payloads (procedures' bodies and environments, macros, libraries) are not
-  charged, and a port has none: its slot
+  the table).
+
+  Other shared `Rc` payloads (macros' bodies, libraries, primitives) are
+  not charged, and a port has none: its slot
   holds only its `PortTable` entry's number (#785), and an open file port's
   buffer is charged as external bytes (below); GC_PRD §15 charges what they
   hold as **external bytes**, through `Heap::charge_external_bytes`, which
@@ -1690,7 +1695,8 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   plateaued at 2.9 GB; a program that keeps its namespaces raises L with
   them. Frames (`Environment::child_frame`
   and `for_temporaries`, the tree-walker's per call and per `let`) never
-  charge, and skip the measuring: a scoped binding, which is how the
+  take a `NamespaceCharge` (a frame a payload captured is the frame
+  account's, above), and skip the measuring: a scoped binding, which is how the
   tree-walker binds a call's parameters, checks the environment's kind
   before it reads a table's capacity; a plain binding compares the slot vector's
   length with its capacity (a fresh frame's first, nothing); and a frame
@@ -1792,15 +1798,18 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   itself, not the forms a body expands.
 
   The rest of what sits behind those `Rc`s is still charged only as
-  slots: a string port's buffer, and the frames above the one a tree-walker
-  closure is charged for. The
+  slots: a string port's buffer. A tree-walker frame a closure, capture or
+  specifier has captured is the frame account's, charged once an epoch at
+  what it holds, with its uncharged ancestors (#991, above); one no payload
+  captured charges nothing. The
   8 MiB floor is more slots than the 65,536 objects that bounded it before
   #606 (524,288 pairs, or 116,508 of the 72-byte object slots that
   procedures and ports take), so a program whose memory sits there keeps
   more garbage between collections than it did: on the VM, 1,000,000
   string ports peak at 35 MB against 25 before #635 (release, interleaved
   runs, 2026-10-03). On the tree-walker, where #635 alone left
-  closure-heavy programs at 64–126 MB, the closures' charge brings every
+  closure-heavy programs at 64–126 MB, the closures' charge (#637's
+  estimate, which #991 replaced) brought every
   row #637 measured below its number before #635 (release, macOS arm64,
   interleaved runs, 2026-10-03): `scripts/benchmarks.py`'s `deriv`
   workload repeated peaks at 25 MB against 28 (80 under #635), its `nboyer`
