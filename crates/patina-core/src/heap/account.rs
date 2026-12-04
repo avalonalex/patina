@@ -1290,7 +1290,9 @@ impl Heap {
         slots + payloads + self.host_frame_bytes()
     }
 
-    /// The tree-walker's frames a payload holds (#991, ruling 6):
+    /// The frames a payload holds (#991, ruling 6): the tree-walker's that
+    /// its closures and captures hold, and on either backend a raw frame a
+    /// host's environment specifier holds (#1003):
     /// `(gc-stats)`'s `host-frame-bytes`, a component of
     /// [`Heap::committed_bytes`]. The frame account: what the last marking
     /// counted, and what has been charged since, by a capture
@@ -1298,7 +1300,9 @@ impl Heap {
     /// epoch (4f.6b, [`ExternalBytes::charge_frame_growth`]), with the
     /// continuation levels' links. Between collections an upper figure: a
     /// frame that died since the last collection is in it until the next.
-    /// 0 on the VM, which captures no frame. Not external bytes: ruling 6
+    /// 0 on the VM unless a host has built a specifier over a raw frame
+    /// (`Cx::alloc_environment_specifier`), since the VM captures no frame.
+    /// Not external bytes: ruling 6
     /// reports them here until stage 5c or 5e moves them into
     /// `external-bytes`.
     pub fn host_frame_bytes(&self) -> usize {

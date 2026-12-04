@@ -1567,7 +1567,10 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   `charge_captured` at its maker, as `alloc_closure` does, so the frame is
   charged once in the epoch however many closures and specifiers hold it,
   and marking counts it through the specifier's entry (#1003, fixed by its
-  own PR after 4f.8); a specifier over a namespace charges none, a
+  own PR after 4f.8). A raw frame's cached mutable specifier
+  (`Environment::mutable_specifier`) is forgotten at the classification
+  that finds it dead (`Environment::forget_specifier`), since a frame a host
+  holds only by its `Rc` outlives it; a specifier over a namespace charges none, a
   namespace's own tables being its `NamespaceCharge`'s (§4.6). A frame's
   **stamp** (`u32`: the epoch, a charged flag, a level flag and the flag
   marking holds a level's back under, below) records
@@ -1872,7 +1875,9 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   arena's capacity in slots and the payloads of the occupied slots, and
   the tree-walker's frames: what the arenas hold now, live or not),
   `host-frame-bytes` (the part of `committed-bytes` that is the
-  tree-walker's frames, the frame account above; 0 on the VM) and
+  tree-walker's frames, the frame account above, and on either backend
+  the raw frames a host's environment specifiers hold, #1003; 0 on the VM
+  unless a host has built a specifier over a raw frame) and
   `external-bytes` (what holders
   outside the arenas have charged and not given back: the live
   namespaces' tables, #615, the open file ports' buffers, #607, and the

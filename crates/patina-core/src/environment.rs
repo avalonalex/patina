@@ -2248,7 +2248,8 @@ impl Environment {
                 introduced_global_names,
                 scoped_index,
                 frame_imports,
-                // A namespace's; empty in a frame.
+                // A heap value, in the arenas: a namespace's, or a raw
+                // frame's that a host asked for (`mutable_specifier`).
                 specifier: _,
                 // A namespace's; empty in a frame.
                 namespace,
@@ -2380,12 +2381,16 @@ impl Environment {
     /// chibi, Gauche and Chez, and a program that calls it in a loop
     /// allocates nothing; `load` evaluates in it.
     ///
-    /// Held in this environment and traced with its bindings, so it is as
-    /// safe as they are: whatever environment it is asked of, a root reaches
-    /// it while the program can use it. Both backends ask it of the
+    /// Held in this environment and traced with its bindings, so it lives
+    /// while marking reaches the environment. Both backends ask it of the
     /// program's global environment, during a library's load as after it:
     /// the VM answered the library's environment there until its load
-    /// stopped swapping the machine's globals (#823).
+    /// stopped swapping the machine's globals (#823). A host may ask it of a
+    /// raw frame it holds only by its `Rc`, which no root reaches: the
+    /// specifier then dies at the next collection while the frame lives on,
+    /// and classification forgets it ([`Environment::forget_specifier`]), so
+    /// the next call makes a new one, charging the frame again, and never
+    /// answers the dead word.
     pub fn mutable_specifier(self: &Rc<Self>, heap: &RefCell<Heap>) -> TaggedValue {
         let (rare, created) = self.rare_or_init();
         // A frame's specifier is legal, over a raw frame
@@ -2403,6 +2408,22 @@ impl Environment {
             .alloc_environment_specifier(Rc::clone(self), true);
         rare.specifier.set(Some(specifier));
         specifier
+    }
+
+    /// Forget the cached mutable specifier when it is the object in slot
+    /// `owner`, which classification has found dead
+    /// (`HostPayloadTable::queue_dead`): a frame a host holds only by its
+    /// `Rc` outlives its specifier, and must not hand out the dead word.
+    /// Clears a `Cell` and borrows no heap.
+    pub(crate) fn forget_specifier(&self, owner: crate::tagged_value::HeapIndex) {
+        if let Some(rare) = self.rare.get()
+            && rare
+                .specifier
+                .get()
+                .is_some_and(|specifier| specifier.heap_index() == owner)
+        {
+            rare.specifier.set(None);
+        }
     }
 
     /// Define a new binding in this environment

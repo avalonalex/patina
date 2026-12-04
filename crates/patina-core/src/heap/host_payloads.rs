@@ -437,7 +437,10 @@ impl HostPayloadTable {
     /// Classification: queue every entry not yet queued whose owner `live`
     /// says is dead, asked the owner's slot index and the entry's id, and
     /// answer the indices queued, for the `FinalRegistry`'s queue. Under the
-    /// heap's mutable borrow: it moves no payload and drops nothing.
+    /// heap's mutable borrow: it moves no payload and drops nothing. A
+    /// queued specifier's environment forgets it as its cached mutable
+    /// specifier (`Environment::forget_specifier`), before the sweep frees
+    /// its slot.
     pub(crate) fn queue_dead(&self, mut live: impl FnMut(HeapIndex, HostId) -> bool) -> Vec<u32> {
         self.slab.with_mut(|slab| {
             let Slab {
@@ -469,8 +472,11 @@ impl HostPayloadTable {
                 if !live(*owner, id) {
                     *is_queued = true;
                     queued.push(id);
-                    if matches!(payload, HostPayload::Environment(_)) {
+                    if let HostPayload::Environment(env) = payload {
                         *environments_queued += 1;
+                        // A raw frame a host holds by its `Rc` outlives its
+                        // cached mutable specifier: forget the dead word.
+                        env.forget_specifier(*owner);
                     }
                 }
             }

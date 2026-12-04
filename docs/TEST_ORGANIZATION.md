@@ -1624,8 +1624,16 @@ charged, a negative settlement (N); a capture stamped and booked in the
 ledger and not charged, an account short of the ledger (R); a frame grown
 uncharged and then grown by an ordinary define, which the growth's own
 measurement refuses (G); and a frame charged twice in one epoch; beside
-them one test of agreement, a frame a host's specifier over a raw frame
-charged, grown and carried across two collections (#1003). (M), that
+them two tests of agreement (#1003): a frame a host's specifier over a raw
+frame charged, grown and carried across two collections, of either
+mutability, and a raw frame's mutable specifier, which makes the frame's
+rare tables in the call that charges it, on a frame uncharged and on one a
+closure charged. The release test of the charge itself is
+`heap::gc::tests::a_raw_frame_specifiers_frame_is_charged_once_and_counted_at_mark`
+(either mutability, the closure or the specifier first, either surviving),
+beside it a wrap of the epoch with a specifier as the frame's one holder
+and a raw frame's mutable specifier forgotten when it dies
+(`…_is_forgotten_when_it_dies`). (M), that
 every byte marking counted was booked frame by frame, has no control: both
 sides are written from one figure at each counting site, so only a
 counting site that skips the ledger fails it, which a test cannot build;
