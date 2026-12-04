@@ -980,6 +980,11 @@ impl NamespaceCharge {
             !self.given_up(),
             "a namespace whose charge was given up grew (#992)"
         );
+        // In a release build too: a write after the give-up would overwrite
+        // the marker and give the charge back a second time at the drop.
+        if self.given_up() {
+            return;
+        }
         if records > 0 {
             self.records.set(self.records.get() + records);
             self.account.records_made(records);
@@ -996,6 +1001,11 @@ impl NamespaceCharge {
             !self.given_up(),
             "a namespace whose charge was given up grew (#992)"
         );
+        // In a release build too: a write after the give-up would overwrite
+        // the marker and give the charge back a second time at the drop.
+        if self.given_up() {
+            return;
+        }
         debug_assert!(self.cells.get() > 0, "an own cell let go, but none counted");
         self.cells.set(self.cells.get().saturating_sub(1));
         self.account.cells_let_go(1);
@@ -1031,6 +1041,11 @@ impl NamespaceCharge {
             !self.given_up(),
             "a namespace whose charge was given up grew (#992)"
         );
+        // In a release build too: a write after the give-up would overwrite
+        // the marker and give the charge back a second time at the drop.
+        if self.given_up() {
+            return;
+        }
         let charged = self.charged.replace(bytes);
         if bytes > charged {
             self.account.charge(bytes - charged);
@@ -1054,11 +1069,13 @@ impl NamespaceCharge {
     /// the VM's code release can drop the last `Rc` in either order.
     ///
     /// Classification gives up only a namespace nothing live reaches: its
-    /// holders' owners are unmarked, no marking runs before the drain drops
-    /// them, and nothing reads a queued entry, so nothing defines into it
-    /// again (the `debug_assert`s in `count`, `let_go_cell` and `settle`).
-    /// That rests on reachability, not on where the safe points are, so it
-    /// takes no `AssertNoGc` (`docs/GC_DESIGN.md` §4.6).
+    /// holders' owners are unmarked and stay so, since a queued entry is
+    /// never traced again, and nothing reads a queued entry, so nothing
+    /// defines into it again. `count`, `let_go_cell` and `settle` assert
+    /// that in a debug build, and in any build do nothing once
+    /// the charge is given up, so that a breach could not give it back
+    /// twice. That rests on reachability, not on where the safe points are,
+    /// so it takes no `AssertNoGc` (`docs/GC_DESIGN.md` §4.6).
     fn give_up(&self) {
         let charged = self.charged.replace(GIVEN_UP);
         if charged == GIVEN_UP {
@@ -7627,6 +7644,47 @@ mod namespace_charge_tests {
 
         drop(env);
         assert_eq!(external(&heap), 0);
+    }
+
+    /// The positive control of the give-up's `debug_assert`s (#992): a
+    /// namespace that grows after its charge was given up panics in a debug
+    /// build.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "grew (#992)")]
+    fn a_namespace_that_grows_after_its_give_up_panics_in_debug() {
+        let heap = new_shared_heap();
+        let ns = Rc::new(Environment::with_heap(&heap));
+        ns.give_up_namespace_charge();
+        ns.define(&heap, "x", n(1));
+    }
+
+    /// Without the `debug_assert`s, a namespace that grows after its charge
+    /// was given up changes nothing (#992): neither the heap's external
+    /// bytes nor its sums, and its drop gives nothing back a second time.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_namespace_that_grows_after_its_give_up_changes_nothing_in_release() {
+        let heap = new_shared_heap();
+        let counts = || {
+            let h = heap.borrow();
+            (h.namespaces(), h.binding_records(), h.cells())
+        };
+        let ns = Rc::new(Environment::with_heap(&heap));
+        ns.define(&heap, "x", n(1));
+        ns.give_up_namespace_charge();
+        assert_eq!(external(&heap), 0);
+        assert_eq!(counts(), (0, 0, 0));
+        for i in 0..100 {
+            ns.define(&heap, format!("y-{i}"), n(i));
+        }
+        ns.set(&heap, "x", n(2)).unwrap();
+        assert_eq!(external(&heap), 0);
+        assert_eq!(counts(), (0, 0, 0));
+        assert_eq!(ns.charged_bytes(), Some(0));
+        drop(ns);
+        assert_eq!(external(&heap), 0);
+        assert_eq!(counts(), (0, 0, 0));
     }
 
     /// The heap counts a namespace while it lives, and its records and own

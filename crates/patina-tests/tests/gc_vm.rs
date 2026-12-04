@@ -535,7 +535,11 @@ fn a_specifier_namespace_a_unit_also_holds_is_given_back_once_whichever_lets_go_
     // unit was released before (an `eval` that made no closure), so the
     // specifier's entry is the last holder and classification gives the
     // charge up, and the drain nothing more; (c) the unit was released by
-    // an earlier collection while the specifier lived, then as (b). Each
+    // an earlier collection while the specifier lived, then as (b); (d)
+    // the specifier dies while the procedure lives, whose unit's table
+    // keeps the namespace and its charge (the "only when": a classification
+    // that gave it up there reads one namespace fewer), and the procedure
+    // dies after, as (a). Each
     // reading two `(gc)`s after, in a form of the same shape (#839): the
     // namespace count back where it started, and the external bytes less
     // the slab's within 4 KB of it, where a namespace weighs about 32 KB, so
@@ -550,6 +554,7 @@ fn a_specifier_namespace_a_unit_also_holds_is_given_back_once_whichever_lets_go_
                                 (- (stat 'external-bytes) (stat 'host-payload-bytes))))
         (define spec #f) (define proc #f)
         (define r0 #f) (define ra #f) (define rb #f) (define rc #f)
+        (define rd #f) (define re #f)
         (set! spec (environment '(scheme base)))
         (eval '(+ 1 2) spec)
         (set! spec #f)
@@ -570,11 +575,19 @@ fn a_specifier_namespace_a_unit_also_holds_is_given_back_once_whichever_lets_go_
         (gc)
         (set! spec #f)
         (set! rc (begin (gc) (gc) (reading)))
+        (set! spec (environment '(scheme base)))
+        (set! proc (eval '(lambda (x) (* x 3)) spec))
+        (set! spec #f)
+        (set! rd (begin (gc) (gc) (reading)))
+        (set! proc #f)
+        (set! re (begin (gc) (gc) (reading)))
         (define (near r) (< (abs (- (cadr r) (cadr r0))) 4096))
         (list (- (car ra) (car r0)) (- (car rb) (car r0)) (- (car rc) (car r0))
-              (near ra) (near rb) (near rc))
+              (near ra) (near rb) (near rc)
+              (- (car rd) (car r0)) (> (- (cadr rd) (cadr r0)) 16384)
+              (- (car re) (car r0)) (near re))
         "#,
-        "(0 0 0 #t #t #t)",
+        "(0 0 0 #t #t #t 1 #t 0 #t)",
     );
 }
 

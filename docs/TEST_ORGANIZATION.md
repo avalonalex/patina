@@ -1593,7 +1593,14 @@ its closure twin `…::a_dead_closures_payload_is_dropped_by_the_drain_not_the_s
 (#990), `…::the_drain_drops_a_payload_whose_namespace_holds_rare_tables`, and
 its specifier twin `…::the_drain_drops_a_specifiers_namespace_that_holds_rare_tables`
 (#992), whose namespace gives its charge up at classification and stays
-listed, its store emptied and walked by `check_swept`, until the drain; and
+listed, its store emptied and walked by `check_swept`, until the drain
+(its twin with an entry the pass keeps, which `check_swept` reads while the
+namespace waits,
+`heap::gc::tests::a_dead_specifiers_namespace_keeps_a_marked_placeholder_until_the_drain`,
+and the give-up's guard, that a namespace whose charge was given up does
+not grow, `environment::namespace_charge_tests::a_namespace_that_grows_after_its_give_up_panics_in_debug`,
+run in the debug lane; the guard's release twin checks that such a growth
+changes nothing); and
 the placeholder list's
 (`placeholder_store::tests::a_check_build_refuses_…`, #836): a namespace's
 store entry over a pair a sweep freed, which only a sweep's pass that left it
@@ -1886,13 +1893,25 @@ the adaptive interpreter. `loader_descriptors.rs`'s
 held procedures are dropped under `GcMode::Off`, an import's read fails
 once, and the L that one collection leaves must be under the L a `(gc)`
 leaves after the load, on both backends.
+`gc_vm.rs`'s
 `a_specifier_namespace_a_unit_also_holds_is_given_back_once_whichever_lets_go_last`
 (#992) holds the order of the drain against code release: a namespace a
 dead specifier and a unit both hold, in three orders (they die in one
 collection; the unit released first by an `eval` that made no closure; the
 unit released by an earlier collection), reads the namespace count back
 where it started and the external bytes less the slab's within 4 KB of it
-after two `(gc)`s, where a namespace weighs about 32 KB, under zeal too.
+after two `(gc)`s, where a namespace weighs about 32 KB, under zeal too; and
+a fourth case holds the "only when": the specifier dies while a procedure
+compiled in its namespace lives, and the namespace and its charge stay
+until the procedure dies (classification's give-up with `>=` for `==`
+fails it). `gc_tree_walker.rs`'s
+`a_specifier_namespace_is_given_back_once_whatever_else_holds_it` is its
+tree-walker twin, where the other holders are host payload entries: a
+closure dying with the specifier, alone after it, or before it, and a
+capture made in the namespace, a holder the count does not see. Neither
+can see the give-up itself, which a `(gc)` follows with its drain: that is
+core's (`heap::finalize`'s and `heap::gc`'s tests, between the collection
+and `finalize_queued`).
 `finished_forms_release_code.rs`'s
 `a_redefined_library_s_recursive_procedures_let_their_units_go` is 4b's
 start decision 3's gate: a library whose procedures call themselves and each

@@ -2335,9 +2335,12 @@ impl Heap {
         // namespace's charge that classification gave up because queued
         // host payload entries hold every `Rc` of it (ruling 6 (iv) on #782,
         // #992). Those given back after the sweep are still in this figure:
-        // a namespace a dead capture also holds, which the drain drops, and
-        // on the VM one whose last holder is a dead unit's link table, which
-        // code release drops (#836). The collection's finish
+        // a namespace the dead hold but that count does not see (one a dead
+        // capture also holds, one only queued closures hold, the parent of a
+        // queued closure's frame, one a macro this sweep drops also held;
+        // `Heap::queue_dead_finals`), which the drain drops, and on the VM
+        // one whose last holder is a dead unit's link table, which code
+        // release drops (#836). The collection's finish
         // reads the external bytes again and settles L
         // (`GcController::finish_collection`).
         let external = account.shared.external.get();
@@ -4822,6 +4825,71 @@ mod tests {
         assert!(!heap.handles.placeholders().holds(dead_id), "off the list");
         assert_eq!(external(&heap), kept_charge);
         assert_eq!(counts(&heap), (1, 0, 0));
+    }
+
+    /// The twin of the test above with an entry the pass keeps (#992's
+    /// acceptance, "`check_swept` passes with a dead namespace still
+    /// queued"): a root marks the placeholder's record, so the store of the
+    /// namespace whose charge classification gave up keeps the entry, and
+    /// `check_swept` reads its pairs inside the collection while the
+    /// namespace waits for the drain. The store keeps its counts and its
+    /// charge until the drain drops it; the record, rooted, outlives it.
+    #[test]
+    fn a_dead_specifiers_namespace_keeps_a_marked_placeholder_until_the_drain() {
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let kept = Rc::new(Environment::with_heap(&shared));
+        let dead = Rc::new(Environment::with_heap(&shared));
+        for i in 0..100 {
+            dead.define(&shared, format!("binding-{i}"), TaggedValue::fixnum(i));
+        }
+        let record = dead.link_record(&shared, "later").expect("a placeholder");
+        let dead_id = dead.env_id();
+        let weak = Rc::downgrade(&dead);
+        let kept_charge = kept.charged_bytes().unwrap();
+        let store_charge = dead.weak_entries().unwrap().charged();
+        let mut roots = TestRoots::default();
+        roots.values.push(record.word());
+        {
+            let mut heap = shared.borrow_mut();
+            roots
+                .values
+                .push(heap.alloc_environment_specifier(Rc::clone(&kept), false));
+            heap.alloc_environment_specifier(dead, false);
+        }
+        drop(kept);
+        let counts = |heap: &Heap| (heap.namespaces(), heap.binding_records(), heap.cells());
+        assert_eq!(counts(&shared.borrow()), (2, 101, 101));
+        let external = |heap: &Heap| heap.external_bytes() - heap.host_payload_bytes();
+
+        let mut controller = GcController::new(GcMode::On);
+        controller.collect(&mut shared.borrow_mut(), &[&roots], false);
+        {
+            let heap = shared.borrow();
+            assert!(heap.handles.placeholders().holds(dead_id), "still listed");
+            let ns = weak.upgrade().expect("dropped in the sweep (D4)");
+            let store = ns.weak_entries().unwrap();
+            assert_eq!(store.counted(), (1, 1), "the pass kept the marked entry");
+            assert_eq!(store.charged(), store_charge);
+            assert_eq!(ns.charged_bytes(), Some(0), "its charge given up");
+            assert_eq!(
+                counts(&heap),
+                (1, 1, 1),
+                "the namespace's records left the sums, the store's did not"
+            );
+            assert_eq!(external(&heap), kept_charge + store_charge);
+        }
+
+        shared.borrow_mut().finalize_queued();
+        assert!(weak.upgrade().is_none(), "the drain dropped it");
+        {
+            let heap = shared.borrow();
+            assert!(!heap.handles.placeholders().holds(dead_id), "off the list");
+            assert_eq!(external(&heap), kept_charge);
+            assert_eq!(counts(&heap), (1, 0, 0));
+            assert!(heap.pair_is_live(record.word()), "the rooted record lives");
+        }
+        controller.collect(&mut shared.borrow_mut(), &[&roots], false);
+        assert_eq!(counts(&shared.borrow()), (1, 0, 0));
     }
 
     /// The heap keeps one `PlaceholderList` for its life (#836): the handle

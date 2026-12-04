@@ -31,7 +31,8 @@
 //! - **Tracing**: each entry records its owner, the object's slot index,
 //!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
 //!   owner's trace arm (`GcVisitor::trace_object_children`) clones the
-//!   payload's `Rc`s out (a capture's one, a closure's two) under one short
+//!   payload's `Rc`s out (a capture's one, a closure's two, a specifier's
+//!   one) under one short
 //!   access and traces it with the table
 //!   closed, so a payload is traced inside the mark phase's one fixpoint
 //!   (§9.5) whatever reaches its owner, an ephemeron's datum included.
@@ -368,12 +369,17 @@ impl HostPayloadTable {
     /// counted, not only this classification's: a heap collected with no
     /// drain can hold an earlier one's, and a second give-up does nothing.
     ///
-    /// Sound because nothing reads a queued entry again (its owner is
-    /// unreachable) and no marking runs before the drain drops it; the only
+    /// Sound because a queued entry's owner is unreachable and stays so: no
+    /// marking traces a queued entry, whether or not another collection
+    /// runs before the drain, and nothing reads one again. The only
     /// `Weak<Environment>`s, the handle table's tracked list, are upgraded
     /// only while marking. A new holder of a `Weak<Environment>` that
     /// upgrades outside marking would have to exclude its namespace here.
-    /// Answers nothing, allocating nothing, when no specifier is queued.
+    /// Answers nothing, allocating nothing, when no specifier is queued: a
+    /// namespace only queued closures hold keeps its charge until its drop,
+    /// so that a collection with dead closures and no dead specifier, the
+    /// tree-walker's common case, sorts nothing (`Heap::queue_dead_finals`
+    /// lists the other namespaces this count does not see).
     pub(crate) fn last_holder_namespaces(&self) -> Vec<Rc<Environment>> {
         self.slab.with(|slab| {
             if slab.environments_queued == 0 {
@@ -579,8 +585,8 @@ fn stale_id(id: HostId) -> ! {
 #[track_caller]
 fn wrong_kind(id: HostId) -> ! {
     panic!(
-        "host payload {id:?} read as a kind it is not: a capture read as a closure or a \
-         closure as a capture (#990)"
+        "host payload {id:?} read as a kind it is not: a capture, a closure or a specifier's \
+         environment read as another of the three (#990, #992)"
     )
 }
 

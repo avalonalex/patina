@@ -629,6 +629,14 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   holds itself (`HostPayloadTable::last_holder_namespaces`); a capture's
   frame is reached through its `CpsContinuation`, uncounted, so a namespace
   a dead capture also holds keeps its charge until its drop (conservative).
+  So, as conservatively, do three more the dead hold but the count does not
+  see: one only queued closures hold, with no queued specifier's entry (the
+  candidates come from specifier entries alone, so that a collection with
+  dead closures and no dead specifier sorts nothing); the parent of a frame
+  a queued closure holds, whose `Rc` the frame holds; and one a dead
+  macro's `definition_env` also holds, which the sweep drops after the
+  count. Each still leaves exactly once, at its drop, before the finish
+  settles L.
   The whole `NamespaceCharge` goes: its bytes, and the namespace with its
   records and cells from the heap's sums. The store of a namespace that
   holds placeholders keeps its own charge until it drops in the drain.
@@ -707,11 +715,14 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   (§6.2), counted in the pause and the MMU, so moving the flush out of the
   sweep moved time between columns and hid none. The census's
   `sweep_ns_per_slot` falls on I/O workloads for that reason alone.
-- **The order deviates from `PRD/GC_PRD.md` §9.9's until stage 4e.** The drain runs inside
+- **The order deviates from `PRD/GC_PRD.md` §9.9's.** The drain runs inside
   the collection entry, so before the VM's code release, which the backend
-  runs once the entry returns (`VmState::after_collection`). GC_PRD §9.9 puts
-  code release (step 8) before the finalizers (step 11), and 4e, which moves
-  code release into the collector, restores the order. The two share one
+  runs once the entry returns (`VmState::after_collection`, then
+  `absorb_dead_code`). GC_PRD §9.9 puts code release (step 8) before the
+  finalizers (step 11). Stage 4e, which this text once said would restore
+  the order, made code release independent of the sweep but left it in the
+  backend, after the drain; no stage has moved it into the collector yet,
+  and §14's order obligation of every `Collector` is where it is due. The two share one
   thing since #992, a namespace a dead specifier's entry and a released
   unit's link table both hold, and its charge leaves once in either order:
   the give-up is idempotent, so whichever drops the last `Rc` gives it back,
@@ -1548,7 +1559,12 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   walk from the capture down its chain (`CpsContinuation::charge_levels`, a
   loop over a stack of its own) that stops at the first level frame flagged
   a level in the epoch: a frame belongs to one call and a call returns into
-  one continuation, so what lies below was charged with it. A frame's
+  one continuation, so what lies below was charged with it. One registered
+  payload charges no frame: an environment specifier (4f.7, #992), whose
+  maker does not call `charge_captured`, so a specifier a host builds over a
+  raw frame (`Cx::alloc_environment_specifier`, #835) holds a frame this
+  account never sees, left for 4f.8 and stage 4f's exit check (a
+  namespace's own tables are its `NamespaceCharge`'s, §4.6). A frame's
   **stamp** (`u32`: the epoch, a charged flag, a level flag and the flag
   marking holds a level's back under, below) records
   this. The epoch advances at every sweep; each collection's marking, at a

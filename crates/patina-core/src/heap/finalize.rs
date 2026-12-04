@@ -207,11 +207,18 @@ impl Heap {
     /// (iv) on #782, #992): a namespace whose every `Rc` the queued entries
     /// hold, counted per namespace across the queued specifiers' and
     /// closures' entries, gives its `NamespaceCharge` up here, before the
-    /// sweep settles L. One with another holder, a live closure, a link
-    /// table, a dead capture, keeps it until its last `Rc` drops: in the
-    /// drain, or at the VM's code release, each before the collection's
-    /// finish settles L again. The give-up is idempotent, so the namespace's
-    /// drop gives nothing back a second time.
+    /// sweep settles L. Any other namespace keeps its charge until its last
+    /// `Rc` drops: in the drain, or at the VM's code release, each before
+    /// the collection's finish settles L again. That covers a namespace with
+    /// a live holder (a closure, a link table), and conservatively four
+    /// that only the dead hold but this count does not see: one a dead
+    /// capture also holds, through its `CpsContinuation`; one only queued
+    /// closures hold, with no queued specifier's entry, since the candidates
+    /// come from specifier entries alone; the parent of a frame a queued
+    /// closure holds, whose `Rc` the frame holds; and one a dead macro's
+    /// `definition_env` also holds, which the sweep drops after this count.
+    /// The give-up is idempotent, so the namespace's drop gives nothing back
+    /// a second time.
     pub(crate) fn queue_dead_finals(&mut self, marks: &MarkBits) {
         let objects = &self.objects;
         let queued = self.handles.finals().queue_dead(|object, kind, id| {
@@ -919,13 +926,16 @@ mod tests {
                 "the sweep's pass emptied the untraced namespace's store"
             );
             assert_eq!(ns.charged_bytes(), Some(0), "its charge given up");
+            // What the emptied store still charges, its buffer's room, is
+            // all the namespace leaves in the external bytes until the drain.
+            let residual = ns.weak_entries().unwrap().charged();
+            assert_eq!(external_less_slab(&shared), external + residual);
         }
         {
             let heap = shared.borrow();
             assert!(heap.handles.placeholders().holds(store_id), "still listed");
             assert_eq!(heap.namespaces(), namespaces - 1);
         }
-        assert!(external_less_slab(&shared) >= external);
         finalize_after_collection(&shared);
         assert!(env.upgrade().is_none(), "the drain dropped it");
         let heap = shared.borrow();
@@ -1012,6 +1022,47 @@ mod tests {
         assert_eq!(external_less_slab(&shared), base);
         assert_eq!(shared.borrow().namespaces(), namespaces - 1);
         finalize_after_collection(&shared);
+        assert_eq!(external_less_slab(&shared), base);
+        assert_eq!(shared.borrow().namespaces(), namespaces - 1);
+    }
+
+    /// The lopsided case the count leaves conservative (#992): a namespace
+    /// whose specifier went in an earlier drain while a live closure kept
+    /// it, and whose last holder is that closure, now dead. No specifier's
+    /// entry is queued, so classification does not look and the charge
+    /// stays in the sweep's figures; the drain drops the namespace and
+    /// gives it back, once.
+    #[test]
+    fn a_namespace_only_dead_closures_hold_gives_its_charge_back_in_the_drain() {
+        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let base = external_less_slab(&shared);
+        let ns = namespace_with(&shared, 10);
+        let charge = ns.charged_bytes().unwrap();
+        let weak = Rc::downgrade(&ns);
+        let closure = {
+            let mut heap = shared.borrow_mut();
+            let closure = heap.alloc_closure(empty_shape(), Rc::clone(&ns));
+            heap.alloc_environment_specifier(ns, false);
+            closure
+        };
+        let namespaces = shared.borrow().namespaces();
+        // The specifier dies while the closure lives: nothing is given up.
+        collect(&mut shared.borrow_mut(), &[closure]);
+        finalize_after_collection(&shared);
+        assert_eq!(shared.borrow().host_payload_counts(), (1, 0));
+        assert_eq!(external_less_slab(&shared), base + charge);
+        assert_eq!(shared.borrow().namespaces(), namespaces);
+        // Then the closure dies, the namespace's only holder.
+        collect(&mut shared.borrow_mut(), &[]);
+        assert!(weak.upgrade().is_some(), "dropped in the sweep (D4)");
+        assert_eq!(
+            external_less_slab(&shared),
+            base + charge,
+            "no specifier queued: classification gave nothing up"
+        );
+        assert_eq!(shared.borrow().namespaces(), namespaces);
+        finalize_after_collection(&shared);
+        assert!(weak.upgrade().is_none(), "the drain dropped it");
         assert_eq!(external_less_slab(&shared), base);
         assert_eq!(shared.borrow().namespaces(), namespaces - 1);
     }
