@@ -135,14 +135,16 @@ The architecture is designed to support future exploration:
   the heap's scope-set table holds for its identifiers (#788),
   `documents`, the documents the live identifiers' locations are in
   (#791), `document-bytes`, the part of `external-bytes` their tables
-  charge (#791), and
+  charge (#791), `host-payload-bytes`, the part of `external-bytes` the
+  host payload table's slab charges (0 on the VM, #990), and
   `stack-limit`, the VM's stack cap in bytes (0 on the tree-walker, #907),
   and `committed-stack-bytes`, the bytes of its stack the VM holds
   committed, which `committed-bytes` does not count (0 on the tree-walker,
   #909), beside its arena counts
   (`docs/GC_DESIGN.md` §6), and the pauses, the MMU at 10 ms, how much was
   allocated where collection was deferred, and the process's resident size
-  and CPU time (§6.2). `PATINA_GC_LOG=<path>` writes a CSV line per
+  and CPU time (§6.2). The key set is diagnostic: a key may be added,
+  renamed or removed between releases. `PATINA_GC_LOG=<path>` writes a CSV line per
   collection, with its reason and phase times. Pauses are not yet bounded;
   `PRD/GC_PRD.md` plans a mark-region collector with budgeted
   stop-the-world pauses.

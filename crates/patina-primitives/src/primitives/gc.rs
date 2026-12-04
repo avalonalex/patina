@@ -11,7 +11,12 @@
 //! #639, and counted in `deferred-collections`.
 //!
 //! `(gc-stats)` reports arena and collector counters, and the byte account
-//! (`patina_core::heap` `account.rs`, #606):
+//! (`patina_core::heap` `account.rs`, #606). Its key set is diagnostic: a
+//! key may be added, renamed or removed between releases (owner ruling of
+//! 2026-12-03 on #782); what a key names holds while it is there.
+//! `host-frame-bytes` is a part of `committed-bytes` and
+//! `host-payload-bytes` a part of `external-bytes`, so the two never
+//! overlap.
 //!
 //! - `live-bytes`: what the last collection found live — the slots of the
 //!   objects it marked, their payloads (a VM continuation's snapshot among
