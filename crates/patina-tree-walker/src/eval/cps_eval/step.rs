@@ -146,21 +146,8 @@ impl<'a> CpsEvaluator<'a> {
                     return Ok(StepResult::Done(tagged));
                 }
 
-                CpsExprKind::Lambda {
-                    params,
-                    variadic,
-                    cont_param,
-                    body,
-                    binding_scopes,
-                } => {
-                    let tagged = self.make_cps_closure_tagged(
-                        params,
-                        variadic.as_ref(),
-                        cont_param,
-                        body,
-                        &current_env,
-                        binding_scopes.clone(),
-                    );
+                CpsExprKind::Lambda(shape) => {
+                    let tagged = self.make_cps_closure_tagged(shape, &current_env);
                     return Ok(StepResult::Done(tagged));
                 }
 
@@ -480,6 +467,11 @@ impl<'a> CpsEvaluator<'a> {
 /// fresh one, which is the old behaviour exactly where the old behaviour
 /// mattered. Any other environment is never extended: it is a call's, where
 /// the body's `define`s bind, or at a top level the program's own (#680).
+///
+/// A frame of temporaries a capture charged as a level, and marking then
+/// re-stamped, may be extended here once the payload's `Rc` drops: its
+/// growth is charged at the bind, as any frame charged this epoch is
+/// (`Environment::charge_growth`, #991's 4f.6b).
 fn extends_in_place(env: &Rc<Environment>) -> bool {
     env.holds_temporaries() && Rc::strong_count(env) == 1
 }

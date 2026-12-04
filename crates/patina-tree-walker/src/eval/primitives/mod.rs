@@ -22,19 +22,13 @@ impl Evaluator {
         _in_tail_position: bool,
     ) -> Result<super::EvalResult, EvalError> {
         // Extract pre-computed qualified name and index cache from the primitive
-        let (name, qualified_name, registry_index) = match proc {
-            Procedure::Primitive {
-                name,
-                qualified_name,
-                registry_index,
-                ..
-            } => (*name, qualified_name.as_ref(), registry_index),
-            _ => {
-                return Err(EvalError::TypeError(
-                    "apply_primitive_tagged called with non-primitive procedure".to_string(),
-                ));
-            }
-        };
+        let Procedure::Primitive {
+            name,
+            qualified_name,
+            registry_index,
+            ..
+        } = proc;
+        let (name, qualified_name) = (*name, qualified_name.as_ref());
 
         // Use the shared patina-primitives registry
         self.primitive_registry

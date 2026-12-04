@@ -2183,10 +2183,7 @@ fn resumable_index(state: &VmState, prim: &Procedure) -> Option<usize> {
         qualified_name,
         registry_index,
         ..
-    } = prim
-    else {
-        return None;
-    };
+    } = prim;
     let registry = state.primitive_registry();
     let index = registry.resolve_index_cached(qualified_name, registry_index)?;
     registry.is_resumable(index).then_some(index)
@@ -3403,9 +3400,7 @@ pub(crate) const VM_INTERCEPTED_PRIMITIVES: &[(&str, VmControlPrimitive)] = &[
 /// Read-only callee classification. Does not invoke Scheme or change VM state.
 fn vm_control_primitive(state: &VmState, func_val: TaggedValue) -> Option<VmControlPrimitive> {
     let proc = state.heap().borrow().get_procedure(func_val)?;
-    let Procedure::Primitive { qualified_name, .. } = proc.as_ref() else {
-        return None;
-    };
+    let Procedure::Primitive { qualified_name, .. } = proc.as_ref();
     intercepted_primitive(qualified_name)
 }
 
@@ -4173,8 +4168,7 @@ fn deliver_value(state: &mut VmState, args: &[TaggedValue]) -> TaggedValue {
 ///
 /// Read-only heap classification; no Scheme call or VM state mutation.
 fn primitive_procedure(state: &VmState, func_val: TaggedValue) -> Option<Rc<Procedure>> {
-    let proc = state.heap().borrow().get_procedure(func_val)?;
-    matches!(proc.as_ref(), Procedure::Primitive { .. }).then_some(proc)
+    state.heap().borrow().get_procedure(func_val)
 }
 
 /// Park `value` for the dispatch loop that owns the resumed frame and return
@@ -4751,12 +4745,7 @@ fn call_primitive_proc(
         qualified_name,
         registry_index,
         ..
-    } = proc
-    else {
-        return Err(VmError::Runtime {
-            message: "call_primitive_proc: not a primitive".into(),
-        });
-    };
+    } = proc;
     let ctx = VmApplyContext {
         state: state as *mut VmState,
     };

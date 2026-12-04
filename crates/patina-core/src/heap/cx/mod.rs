@@ -925,6 +925,20 @@ impl<'gc> Cx<'gc> {
         self.heap.borrow().document_bytes()
     }
 
+    /// [`Heap::host_payload_bytes`]: `(gc-stats)`'s `host-payload-bytes`
+    /// (#990).
+    #[inline]
+    pub fn host_payload_bytes(&self) -> usize {
+        self.heap.borrow().host_payload_bytes()
+    }
+
+    /// [`Heap::host_frame_bytes`]: `(gc-stats)`'s `host-frame-bytes`
+    /// (#991).
+    #[inline]
+    pub fn host_frame_bytes(&self) -> usize {
+        self.heap.borrow().host_frame_bytes()
+    }
+
     /// [`Heap::get_object`], borrowed: for the datum writer, which matches on
     /// the object's kind. Its words are raw, and a payload that changes is
     /// in an [`Interior`](crate::heap::Interior), which a match can name but

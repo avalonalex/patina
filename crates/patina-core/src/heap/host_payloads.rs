@@ -1,0 +1,887 @@
+//! The `HostPayloadTable`: what a heap object holds in Rust that the heap
+//! cannot lay out in its arenas, kept out of the object's slot (#987, GC
+//! stage 4f.2; `PRD/GC_PRD.md` §9.5, §9.9 and §14, in the interim form the
+//! plan's D2 chose).
+//!
+//! An object of such a kind holds a [`HostId`], and the table holds the
+//! payload: a tree-walker capture's `Rc<CpsContinuation>`
+//! (`HeapObjectData::Continuation`, 4f.3, #988), and a tree-walker
+//! closure's shape and frame, two `Rc`s (`HeapObjectData::Closure`, 4f.5,
+//! #990). Before the table the object held the `Rc` itself, and the sweep that freed the object dropped it
+//! under the heap's mutable borrow, with whatever the last `Rc` held: a
+//! `ContEnv` chain as deep as a recursion, namespaces, placeholder stores.
+//!
+//! - **The representation** is a typed slab: one `Vec` of slots behind a
+//!   [`HeapTable`], each payload an internal enum, inline, keyed by a `u32`
+//!   index, with a generation in a check build, so that a stale id panics
+//!   where it is used. Registering a payload allocates nothing but the
+//!   slab's growth. The slab's capacity is charged as external bytes and
+//!   given back as it shrinks. It keeps the room the last collection's
+//!   interval reached (#990): a tree-walker program makes a closure at every
+//!   `let`, and a slab cut to its survivors after each drain regrew through
+//!   every doubling in the next interval, each growth counted as bytes
+//!   allocated that no collection reclaims (the rule the syntax tables keep,
+//!   `docs/GC_DESIGN.md` §6). A burst's room is given back at the
+//!   collection after it, once an interval has needed less, so a slab a
+//!   burst left large is charged, and held for one interval, not for good.
+//! - **Tracing**: each entry records its owner, the object's slot index,
+//!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
+//!   owner's trace arm (`GcVisitor::trace_object_children`) clones the
+//!   payload's `Rc`s out (a capture's one, a closure's two) under one short
+//!   access and traces it with the table
+//!   closed, so a payload is traced inside the mark phase's one fixpoint
+//!   (§9.5) whatever reaches its owner, an ephemeron's datum included.
+//! - **Classification** (`Heap::queue_dead_finals`) reads the table's own
+//!   list: every entry whose owner is unmarked is queued, here and as
+//!   `FinalKind::HostPayload` in the `FinalRegistry`, so the one drain takes
+//!   ports and payloads out in `(id, kind)` order. Nothing is moved or
+//!   dropped there. A check build asserts, in the object arena's sweep, that
+//!   every dead owner's entry was queued ([`HostPayloadTable::assert_queued`]).
+//! - **The drain** takes the queued payloads out ([`HostPayloadTable::take_queued`])
+//!   and drops them after the access, with no heap borrow and no heap
+//!   table's access open, under `finalizing`'s F4 checks: a payload's drop
+//!   reaches `drop_deep`, a namespace's charge, the placeholder list's own
+//!   table.
+//! - **Teardown** queues every entry under the heap's borrow and drains them
+//!   once it is released, as the registry's ports.
+//!
+//! One access at a time, never one inside another, and never one open while
+//! marking traces, a payload drops, or anything is called. Every access but
+//! one marks the table borrowed, and so refuses one opened inside it; the
+//! closure read ([`HostPayloadTable::closure`]), on every tree-walker call
+//! and in marking, is unguarded (`HeapTable::with_unguarded`, as the port
+//! table's read is, #818), and its closure clones two `Rc`s and does
+//! nothing else, which its `SAFETY` comment holds it to. The table is on
+//! the `HandleTable`, by `Rc`, beside the `FinalRegistry` and the
+//! `PortTable`, and teardown's new handle table takes it over.
+
+use std::rc::Rc;
+
+use super::ExternalBytes;
+use super::table::HeapTable;
+use crate::continuation::CpsContinuation;
+use crate::cps_expr::LambdaShape;
+use crate::environment::Environment;
+use crate::tagged_value::HeapIndex;
+
+/// The key of a host payload: its slot in the table, and in a check build
+/// the generation it was registered under, so that an id kept past its
+/// entry's drain panics where it is used rather than reading the entry's
+/// next tenant. Opaque outside core: only the table answers one, and only
+/// it reads one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostId {
+    index: u32,
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    generation: u32,
+}
+
+impl HostId {
+    /// The id's slot, the number the `FinalRegistry` queues it by.
+    #[cfg(test)]
+    pub(crate) fn index(self) -> u32 {
+        self.index
+    }
+}
+
+/// What a host payload is: a closed enum, one arm a kind. 4f.7 adds the
+/// specifier namespaces. Every match names its arms.
+pub(crate) enum HostPayload {
+    /// A tree-walker capture (`HeapObjectData::Continuation`).
+    Continuation(Rc<CpsContinuation>),
+    /// A tree-walker closure (`HeapObjectData::Closure`, #990): its lambda's
+    /// shape, shared by every closure of that lambda (#989), and the frame
+    /// it captured.
+    Closure {
+        shape: Rc<LambdaShape>,
+        env: Rc<Environment>,
+    },
+}
+
+/// What one slot of the slab is, for tests that read the slab's charge.
+#[cfg(test)]
+pub(crate) const SLOT_BYTES: usize = size_of::<Slot>();
+
+/// One slot of the slab.
+enum Slot {
+    /// A payload, its owner's object slot, and whether the last
+    /// classification found the owner dead and queued it for the drain.
+    Occupied {
+        owner: HeapIndex,
+        payload: HostPayload,
+        queued: bool,
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        generation: u32,
+    },
+    /// On the free list.
+    Vacant,
+}
+
+/// The table's state, behind its one `HeapTable`.
+struct Slab {
+    entries: Vec<Slot>,
+    /// The vacant slots below `entries.len()`, reused before the slab grows.
+    free: Vec<u32>,
+    /// The entries the classifications since the last drain queued.
+    queued: Vec<HostId>,
+    /// The external bytes charged for the slab ([`Slab::bytes`] when last
+    /// measured).
+    charged: usize,
+    /// The most entries the slab has spanned since the last drain settled
+    /// it ([`Slab::shrink`]): the room this interval needed, which the next
+    /// shrink keeps.
+    peak: usize,
+    /// The generation the next registration takes: one count for the whole
+    /// table, so no two registrations share one, whatever slot each takes.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    next_generation: u32,
+}
+
+impl Slab {
+    /// What the slab charges: its slots, at capacity. The free list and the
+    /// queue are bounded by it and not charged.
+    fn bytes(&self) -> usize {
+        self.entries.capacity() * size_of::<Slot>()
+    }
+
+    /// The change to the charge since the last measure: what to charge, or
+    /// what to give back, once the access has ended.
+    fn recharge(&mut self) -> Recharge {
+        let bytes = self.bytes();
+        let change = if bytes > self.charged {
+            Recharge::Charge(bytes - self.charged)
+        } else if bytes < self.charged {
+            Recharge::Release(self.charged - bytes)
+        } else {
+            Recharge::None
+        };
+        self.charged = bytes;
+        change
+    }
+
+    /// The occupied slot `id` names, or a panic: a stale id, or one from
+    /// another table.
+    #[track_caller]
+    fn slot(&self, id: HostId) -> &HostPayload {
+        match self.entries.get(id.index as usize) {
+            Some(Slot::Occupied {
+                payload,
+                #[cfg(any(debug_assertions, feature = "gc-check"))]
+                generation,
+                ..
+            }) => {
+                #[cfg(any(debug_assertions, feature = "gc-check"))]
+                if *generation != id.generation {
+                    stale_id(id);
+                }
+                payload
+            }
+            Some(Slot::Vacant) | None => stale_id(id),
+        }
+    }
+
+    /// Let go of the free slots at the slab's end, and of the capacity a
+    /// burst left, once per collection: the slab keeps room for the larger
+    /// of what it holds and what the interval just ended spanned (`peak`),
+    /// and below a quarter of that it shrinks to twice it; with neither, as
+    /// after an interval that registered nothing and kept nothing, or at
+    /// teardown, to nothing. So a churn of payloads that die each interval
+    /// finds its room again, and a burst's is given back one interval later.
+    fn shrink(&mut self) {
+        let mut len = self.entries.len();
+        while len > 0 && matches!(self.entries[len - 1], Slot::Vacant) {
+            len -= 1;
+        }
+        if len < self.entries.len() {
+            self.entries.truncate(len);
+            self.free.retain(|&index| (index as usize) < len);
+        }
+        let need = len.max(self.peak);
+        self.peak = len;
+        if need == 0 || self.entries.capacity() > 4 * need.max(FLOOR) {
+            self.entries.shrink_to(2 * need);
+            self.free.shrink_to(2 * self.free.len());
+        }
+    }
+}
+
+/// The entry count below which the shrink trigger stops falling: the slab
+/// shrinks, to twice the room it needs ([`Slab::shrink`]), once its capacity
+/// passes four times the larger of that and this. So a slab that needs one
+/// slot keeps up to 64, and shrinks to 2 past them.
+const FLOOR: usize = 16;
+
+/// A change to the slab's charge, made after the access.
+#[must_use]
+enum Recharge {
+    None,
+    Charge(usize),
+    Release(usize),
+}
+
+/// One heap's host payloads. See the [module docs](self).
+pub(crate) struct HostPayloadTable {
+    slab: HeapTable<Slab>,
+    /// The heap's external bytes, which the slab's capacity is charged to.
+    account: ExternalBytes,
+}
+
+impl HostPayloadTable {
+    pub(crate) fn new(account: ExternalBytes) -> Rc<Self> {
+        Rc::new(Self {
+            slab: HeapTable::new(Slab {
+                entries: Vec::new(),
+                free: Vec::new(),
+                queued: Vec::new(),
+                charged: 0,
+                peak: 0,
+                #[cfg(any(debug_assertions, feature = "gc-check"))]
+                next_generation: 0,
+            }),
+            account,
+        })
+    }
+
+    /// Make the charge `change` asks for, with no access open.
+    fn apply(&self, change: Recharge) {
+        match change {
+            Recharge::None => {}
+            Recharge::Charge(bytes) => self.account.charge(bytes),
+            Recharge::Release(bytes) => self.account.release(bytes),
+        }
+    }
+
+    /// An entry for `payload`, owned by the object in slot `owner`, which
+    /// is about to be allocated holding the id answered. Only an
+    /// allocator calls it.
+    pub(crate) fn register(&self, owner: HeapIndex, payload: HostPayload) -> HostId {
+        let (id, change) = self.slab.with_mut(|slab| {
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            let generation = {
+                let generation = slab.next_generation;
+                slab.next_generation = generation.wrapping_add(1);
+                generation
+            };
+            let slot = Slot::Occupied {
+                owner,
+                payload,
+                queued: false,
+                #[cfg(any(debug_assertions, feature = "gc-check"))]
+                generation,
+            };
+            let index = match slab.free.pop() {
+                Some(index) => {
+                    slab.entries[index as usize] = slot;
+                    index
+                }
+                None => {
+                    let index =
+                        u32::try_from(slab.entries.len()).expect("more than 2^32 host payloads");
+                    slab.entries.push(slot);
+                    slab.peak = slab.peak.max(slab.entries.len());
+                    index
+                }
+            };
+            let id = HostId {
+                index,
+                #[cfg(any(debug_assertions, feature = "gc-check"))]
+                generation,
+            };
+            (id, slab.recharge())
+        });
+        self.apply(change);
+        id
+    }
+
+    /// The capture `id` names, its `Rc` cloned out under one short access.
+    #[track_caller]
+    pub(crate) fn continuation(&self, id: HostId) -> Rc<CpsContinuation> {
+        self.slab.with(|slab| match slab.slot(id) {
+            HostPayload::Continuation(k) => Rc::clone(k),
+            HostPayload::Closure { shape: _, env: _ } => wrong_kind(id),
+        })
+    }
+
+    /// The closure `id` names: its shape's and its frame's `Rc`s, cloned out
+    /// under one short access, for a call to bind with the table closed
+    /// (#990, plan D6).
+    #[inline(always)]
+    #[track_caller]
+    pub(crate) fn closure(&self, id: HostId) -> (Rc<LambdaShape>, Rc<Environment>) {
+        // SAFETY: the closure clones two `Rc`s out of the table, or panics on
+        // a stale id or a wrong kind: none of it can reach the table.
+        unsafe {
+            self.slab.with_unguarded(|slab| match slab.slot(id) {
+                HostPayload::Closure { shape, env } => (Rc::clone(shape), Rc::clone(env)),
+                HostPayload::Continuation(_) => wrong_kind(id),
+            })
+        }
+    }
+
+    /// Classification: queue every entry not yet queued whose owner `live`
+    /// says is dead, asked the owner's slot index and the entry's id, and
+    /// answer the indices queued, for the `FinalRegistry`'s queue. Under the
+    /// heap's mutable borrow: it moves no payload and drops nothing.
+    pub(crate) fn queue_dead(&self, mut live: impl FnMut(HeapIndex, HostId) -> bool) -> Vec<u32> {
+        self.slab.with_mut(|slab| {
+            let Slab {
+                entries, queued, ..
+            } = slab;
+            let start = queued.len();
+            for (index, slot) in entries.iter_mut().enumerate() {
+                let Slot::Occupied {
+                    owner,
+                    payload: _,
+                    queued: is_queued,
+                    #[cfg(any(debug_assertions, feature = "gc-check"))]
+                    generation,
+                } = slot
+                else {
+                    continue;
+                };
+                if *is_queued {
+                    continue;
+                }
+                let id = HostId {
+                    index: index as u32,
+                    #[cfg(any(debug_assertions, feature = "gc-check"))]
+                    generation: *generation,
+                };
+                if !live(*owner, id) {
+                    *is_queued = true;
+                    queued.push(id);
+                }
+            }
+            queued[start..].iter().map(|id| id.index).collect()
+        })
+    }
+
+    /// Teardown's classification: queue every entry not yet queued, and
+    /// answer the indices queued. Nothing registers after it, so the drain
+    /// that follows keeps no room and gives the whole charge back.
+    pub(crate) fn queue_all(&self) -> Vec<u32> {
+        self.slab.with_mut(|slab| slab.peak = 0);
+        self.queue_dead(|_, _| false)
+    }
+
+    /// The drain's part: take every queued entry's payload out, in index
+    /// order, free its slot and settle the slab ([`Slab::shrink`]), and
+    /// answer the payloads for the caller to drop once the access has ended.
+    /// What the slab gives back is released after the access; a release
+    /// allocates nothing. A drain with no payload queued calls
+    /// [`HostPayloadTable::settle`] instead, so the slab settles once a
+    /// collection either way.
+    pub(crate) fn take_queued(&self) -> Vec<(u32, HostPayload)> {
+        let (payloads, change) = self.slab.with_mut(|slab| {
+            let mut queued = std::mem::take(&mut slab.queued);
+            queued.sort_unstable_by_key(|id| id.index);
+            let mut payloads = Vec::with_capacity(queued.len());
+            for id in queued {
+                let index = id.index as usize;
+                match std::mem::replace(&mut slab.entries[index], Slot::Vacant) {
+                    Slot::Occupied {
+                        payload,
+                        queued: true,
+                        ..
+                    } => payloads.push((id.index, payload)),
+                    Slot::Occupied { queued: false, .. } | Slot::Vacant => not_queued_entry(id),
+                }
+                slab.free.push(id.index);
+            }
+            slab.shrink();
+            (payloads, slab.recharge())
+        });
+        self.apply(change);
+        payloads
+    }
+
+    /// The drain's part when the collection queued no payload: settle the
+    /// slab, giving back the room no interval needs any more.
+    pub(crate) fn settle(&self) {
+        let change = self.slab.with_mut(|slab| {
+            slab.shrink();
+            slab.recharge()
+        });
+        self.apply(change);
+    }
+
+    /// A check build's part of the sweep: each of `dead`, a dead owner's
+    /// slot index and the id its object held, which the object arena's
+    /// sweep found, was queued by this collection's classification, owned by
+    /// that slot: so no payload's owner is freed with its entry left live,
+    /// to be traced by nothing and dropped by nothing until teardown.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(crate) fn assert_queued(&self, dead: &[(HeapIndex, HostId)]) {
+        if dead.is_empty() {
+            return;
+        }
+        self.slab.with(|slab| {
+            for &(object, id) in dead {
+                let held = match slab.entries.get(id.index as usize) {
+                    Some(Slot::Occupied {
+                        owner,
+                        payload: _,
+                        queued,
+                        generation,
+                    }) => *generation == id.generation && *owner == object && *queued,
+                    Some(Slot::Vacant) | None => false,
+                };
+                if !held {
+                    payload_not_queued(object, id);
+                }
+            }
+        });
+    }
+
+    /// The external bytes the slab charges now.
+    pub(crate) fn capacity_bytes(&self) -> usize {
+        self.slab.with(|slab| slab.charged)
+    }
+
+    /// The entries held, queued ones included, and the queued ones, for
+    /// tests.
+    #[cfg(test)]
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        self.slab
+            .with(|slab| (slab.entries.len() - slab.free.len(), slab.queued.len()))
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn stale_id(id: HostId) -> ! {
+    panic!(
+        "host payload {id:?} read, but its entry is free or another's: an id kept past the \
+         drain that took its payload (#987)"
+    )
+}
+
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn wrong_kind(id: HostId) -> ! {
+    panic!(
+        "host payload {id:?} read as a kind it is not: a capture read as a closure or a \
+         closure as a capture (#990)"
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn not_queued_entry(id: HostId) -> ! {
+    panic!("the drain met host payload {id:?} on the queue, but its entry is not queued (#987)")
+}
+
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+#[cold]
+#[inline(never)]
+fn payload_not_queued(object: HeapIndex, id: HostId) -> ! {
+    panic!(
+        "the sweep freed object slot {object}, whose host payload {id:?} the collection did \
+         not queue: its entry is owned by another slot, or was never registered, and nothing \
+         would trace or drop it (#987)"
+    )
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::cont_value::ContEnv;
+    use crate::cps_expr::{CpsExpr, CpsExprKind};
+    use crate::environment::Environment;
+    use crate::heap::{Heap, HeapObjectData, SharedHeap, new_shared_heap};
+
+    /// A capture resuming in `env`, under `cont_env`.
+    pub(crate) fn capture(env: Rc<Environment>, cont_env: ContEnv) -> Rc<CpsContinuation> {
+        Rc::new(CpsContinuation {
+            body: Rc::new(CpsExpr::new(CpsExprKind::ContRef("k".into()))),
+            param: Rc::from("v"),
+            env,
+            boundary: None,
+            trampoline: 0,
+            crosses_callback: false,
+            dynamic_winds: vec![],
+            prompt_stack: vec![],
+            exception_handlers: vec![],
+            captured_cont_env: cont_env,
+            resume: None,
+        })
+    }
+
+    fn table() -> Rc<HostPayloadTable> {
+        HostPayloadTable::new(Heap::new().external_bytes_handle())
+    }
+
+    fn global(shared: &SharedHeap) -> Rc<Environment> {
+        Rc::new(Environment::with_heap(shared))
+    }
+
+    /// A freed slot is taken by the next registration, compared by index
+    /// alone, so that the test means the same in a build whose ids carry a
+    /// generation: a live entry above it keeps the slab from shrinking it
+    /// away, so only the free list can answer it.
+    #[test]
+    fn a_drained_slot_is_reused_by_the_next_registration() {
+        let shared = new_shared_heap();
+        let k = capture(global(&shared), ContEnv::new());
+        let table = table();
+        let dead = table.register(10, HostPayload::Continuation(Rc::clone(&k)));
+        let live = table.register(11, HostPayload::Continuation(Rc::clone(&k)));
+        assert_eq!(table.queue_dead(|owner, _| owner == 11), vec![dead.index()]);
+        assert_eq!(table.take_queued().len(), 1);
+        let next = table.register(12, HostPayload::Continuation(Rc::clone(&k)));
+        assert_eq!(next.index(), dead.index(), "the free slot is reused");
+        assert_ne!(next.index(), live.index());
+        assert_eq!(table.counts(), (2, 0));
+    }
+
+    /// Classification queues and moves nothing; the drain takes the payload
+    /// out, and its caller drops it. An entry queued once is never queued
+    /// again.
+    #[test]
+    fn a_dead_owners_payload_waits_for_the_drain() {
+        let shared = new_shared_heap();
+        let k = capture(global(&shared), ContEnv::new());
+        let weak = Rc::downgrade(&k);
+        let table = table();
+        let id = table.register(3, HostPayload::Continuation(k));
+        assert_eq!(table.queue_dead(|_, _| false), vec![id.index()]);
+        assert_eq!(table.queue_dead(|_, _| false), Vec::<u32>::new());
+        assert!(weak.upgrade().is_some(), "classification dropped nothing");
+        assert_eq!(table.counts(), (1, 1));
+        let taken = table.take_queued();
+        assert!(weak.upgrade().is_some(), "taken out, not dropped");
+        drop(taken);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(table.counts(), (0, 0));
+    }
+
+    /// A check build refuses an id kept past the drain of its entry, though
+    /// the slot was taken again.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "needs a check build"
+    )]
+    #[should_panic(expected = "an id kept past the drain")]
+    fn a_check_build_refuses_a_stale_host_id() {
+        let shared = new_shared_heap();
+        let k = capture(global(&shared), ContEnv::new());
+        let table = table();
+        let stale = table.register(1, HostPayload::Continuation(Rc::clone(&k)));
+        table.register(2, HostPayload::Continuation(Rc::clone(&k)));
+        table.queue_dead(|owner, _| owner == 2);
+        drop(table.take_queued());
+        table.register(3, HostPayload::Continuation(k));
+        table.continuation(stale);
+    }
+
+    /// The slab's capacity is charged to the heap's external bytes as it
+    /// grows, and given back once a burst of dead payloads is drained.
+    #[test]
+    fn the_slabs_capacity_is_charged_and_given_back() {
+        let shared = new_shared_heap();
+        let k = capture(global(&shared), ContEnv::new());
+        let heap = Heap::new();
+        let table = HostPayloadTable::new(heap.external_bytes_handle());
+        for owner in 0..1000 {
+            table.register(owner, HostPayload::Continuation(Rc::clone(&k)));
+        }
+        let charged = table.capacity_bytes();
+        assert!(charged >= 1000 * size_of::<Slot>(), "{charged}");
+        assert_eq!(heap.external_bytes(), charged);
+        table.queue_all();
+        drop(table.take_queued());
+        assert_eq!(table.capacity_bytes(), 0);
+        assert_eq!(heap.external_bytes(), 0);
+    }
+
+    /// A lambda's shape with no parameters and a body of `body`.
+    fn shape(body: crate::tagged_value::TaggedValue) -> Rc<LambdaShape> {
+        Rc::new(LambdaShape {
+            params: vec![],
+            variadic: None,
+            cont_param: Rc::from("k"),
+            body: CpsExpr::rc(CpsExprKind::Literal(body)),
+            binding_scopes: Rc::new(crate::ScopeSet::new()),
+        })
+    }
+
+    /// The slot and the payload pinned in numbers (#990): a closure's slab
+    /// entry, which the per-closure charge in `PRD/GC_PRD.md` counts, is
+    /// three words in a release build and four in a check build, whose ids
+    /// carry a generation.
+    #[test]
+    fn a_slot_is_three_words_in_release() {
+        assert_eq!(size_of::<HostPayload>(), 16);
+        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+        assert_eq!(size_of::<Slot>(), 24);
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        assert_eq!(size_of::<Slot>(), 32);
+    }
+
+    /// A closure's entry (#990), as a capture's: registered, queued, taken
+    /// out by the drain and dropped by its caller, frame and all, and its
+    /// slot reused by the next registration.
+    #[test]
+    fn a_closure_entry_registers_drains_and_is_reused() {
+        let shared = new_shared_heap();
+        let env = global(&shared);
+        let weak = Rc::downgrade(&env);
+        let shape = shape(crate::tagged_value::TaggedValue::NULL);
+        let table = table();
+        let dead = table.register(
+            10,
+            HostPayload::Closure {
+                shape: Rc::clone(&shape),
+                env,
+            },
+        );
+        let live = table.register(
+            11,
+            HostPayload::Closure {
+                shape: Rc::clone(&shape),
+                env: global(&shared),
+            },
+        );
+        let (read, frame) = table.closure(dead);
+        assert!(Rc::ptr_eq(&read, &shape));
+        drop((read, frame));
+        assert_eq!(table.queue_dead(|owner, _| owner == 11), vec![dead.index()]);
+        let taken = table.take_queued();
+        assert_eq!(taken.len(), 1);
+        assert!(weak.upgrade().is_some(), "taken out, not dropped");
+        drop(taken);
+        assert!(weak.upgrade().is_none(), "the frame dropped with the entry");
+        let next = table.register(
+            12,
+            HostPayload::Closure {
+                shape,
+                env: global(&shared),
+            },
+        );
+        assert_eq!(next.index(), dead.index(), "the free slot is reused");
+        assert_ne!(next.index(), live.index());
+        assert_eq!(table.counts(), (2, 0));
+    }
+
+    /// A closure's id read as a capture's is refused (#990).
+    #[test]
+    #[should_panic(expected = "#990")]
+    fn a_closure_read_as_a_capture_panics() {
+        let shared = new_shared_heap();
+        let table = table();
+        let id = table.register(
+            1,
+            HostPayload::Closure {
+                shape: shape(crate::tagged_value::TaggedValue::NULL),
+                env: global(&shared),
+            },
+        );
+        table.continuation(id);
+    }
+
+    /// A capture's id read as a closure's is refused (#990).
+    #[test]
+    #[should_panic(expected = "#990")]
+    fn a_capture_read_as_a_closure_panics() {
+        let shared = new_shared_heap();
+        let table = table();
+        let id = table.register(
+            1,
+            HostPayload::Continuation(capture(global(&shared), ContEnv::new())),
+        );
+        let _ = table.closure(id);
+    }
+
+    /// The sweep's assertion reaches closures (#990): a closure object
+    /// whose entry is owned by another slot dies, and classification, which
+    /// reads the owners, leaves it unqueued.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "needs a check build"
+    )]
+    #[should_panic(expected = "the collection did not queue")]
+    fn a_check_build_refuses_a_closure_left_unqueued() {
+        let shared = new_shared_heap();
+        let env = global(&shared);
+        let mut heap = shared.borrow_mut();
+        let owner = heap.alloc_closure(shape(crate::tagged_value::TaggedValue::NULL), env);
+        let id = match heap.get_object(owner) {
+            HeapObjectData::Closure { id } => *id,
+            _ => unreachable!(),
+        };
+        // A second object naming the first's entry: its death queues
+        // nothing, since the entry's owner lives.
+        heap.alloc_object(HeapObjectData::Closure { id });
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
+    }
+
+    /// A check build's positive control for the sweep's assertion: a
+    /// continuation object whose entry is owned by another slot dies, and
+    /// classification, which reads the owners, leaves it unqueued.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "needs a check build"
+    )]
+    #[should_panic(expected = "the collection did not queue")]
+    fn a_check_build_refuses_a_payload_left_unqueued() {
+        let shared = new_shared_heap();
+        let k = capture(global(&shared), ContEnv::new());
+        let mut heap = shared.borrow_mut();
+        let owner = heap.alloc_continuation(k);
+        let id = match heap.get_object(owner) {
+            HeapObjectData::Continuation { id, bytes: _ } => *id,
+            _ => unreachable!(),
+        };
+        // A second object naming the first's entry: its death queues
+        // nothing, since the entry's owner lives.
+        heap.alloc_object(HeapObjectData::Continuation { id, bytes: 0 });
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
+    }
+
+    /// The positive control for classification's check of a dead entry's
+    /// owner (`check_payload_slot`): an entry whose owner slot holds an
+    /// object of another kind, as a slot reused without the entry being
+    /// queued would, panics when the collection finds that slot unmarked.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "needs a check build"
+    )]
+    #[should_panic(expected = "without its entry being queued")]
+    fn a_check_build_refuses_a_payload_whose_owner_slot_was_reused() {
+        let shared = new_shared_heap();
+        let k = capture(global(&shared), ContEnv::new());
+        let mut heap = shared.borrow_mut();
+        // A string port: an object slot, and never registered.
+        let reused = heap.alloc_port(crate::port::Port::new_output_string());
+        heap.handles
+            .payloads()
+            .register(reused.heap_index(), HostPayload::Continuation(k));
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[]);
+    }
+
+    /// The fixpoint (§9.5), a payload reached in a later round: a capture
+    /// reachable only as a live ephemeron's datum holds, in its payload's
+    /// environment, the only path to a second ephemeron's key. The round
+    /// that retains the first traces the payload, which marks the key, so
+    /// the next round retains the second, and neither is broken.
+    #[test]
+    fn an_ephemerons_key_reached_only_through_a_payload_is_kept() {
+        use crate::heap::sentinels::Sentinels;
+        use crate::heap::trace_sentinels::{collect_from, env_holding};
+        use crate::tagged_value::TaggedValue;
+
+        let shared = new_shared_heap();
+        let (key, outer_key) = {
+            let mut heap = shared.borrow_mut();
+            let key = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
+            let outer_key = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+            (key, outer_key)
+        };
+        let k = capture(env_holding(&shared, key), ContEnv::new());
+        let mut heap = shared.borrow_mut();
+        let mut s = Sentinels::new(&mut heap);
+        let datum = s.vector(&mut heap, "the inner ephemeron's datum");
+        let inner = heap.alloc_ephemeron(key, datum);
+        let continuation = heap.alloc_continuation(k);
+        let outer = heap.alloc_ephemeron(outer_key, continuation);
+        collect_from(&mut heap, &[outer, outer_key, inner]);
+        assert!(
+            matches!(heap.ephemeron_state(inner), Some(Some(_))),
+            "the inner ephemeron, whose key only the payload reaches, was broken"
+        );
+        assert!(matches!(heap.ephemeron_state(outer), Some(Some(_))));
+        s.assert_survived(&heap);
+    }
+
+    /// The fixpoint, the other way: a capture that only a live ephemeron's
+    /// datum reaches has its payload traced, and what the payload alone
+    /// holds survives.
+    #[test]
+    fn a_payload_only_an_ephemerons_datum_reaches_is_traced() {
+        use crate::heap::sentinels::Sentinels;
+        use crate::heap::trace_sentinels::{collect_from, env_holding};
+        use crate::tagged_value::TaggedValue;
+
+        let shared = new_shared_heap();
+        let (s, held) = {
+            let mut heap = shared.borrow_mut();
+            let mut s = Sentinels::new(&mut heap);
+            let held = s.pair(&mut heap, "the payload's environment's binding");
+            (s, held)
+        };
+        let k = capture(env_holding(&shared, held), ContEnv::new());
+        let mut heap = shared.borrow_mut();
+        let key = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+        let continuation = heap.alloc_continuation(k);
+        let ephemeron = heap.alloc_ephemeron(key, continuation);
+        collect_from(&mut heap, &[ephemeron, key]);
+        assert!(matches!(heap.ephemeron_state(ephemeron), Some(Some(_))));
+        s.assert_survived(&heap);
+    }
+
+    /// The fixpoint through a closure's frame (#990): a closure reachable
+    /// only as a live ephemeron's datum binds, in its frame, the only path
+    /// to a second ephemeron's key, which the round that traces the closure
+    /// marks.
+    #[test]
+    fn an_ephemerons_key_reached_only_through_a_closures_frame_is_kept() {
+        use crate::heap::sentinels::Sentinels;
+        use crate::heap::trace_sentinels::{collect_from, env_holding};
+        use crate::tagged_value::TaggedValue;
+
+        let shared = new_shared_heap();
+        let (key, outer_key) = {
+            let mut heap = shared.borrow_mut();
+            let key = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
+            let outer_key = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+            (key, outer_key)
+        };
+        let env = env_holding(&shared, key);
+        let mut heap = shared.borrow_mut();
+        let mut s = Sentinels::new(&mut heap);
+        let datum = s.vector(&mut heap, "the inner ephemeron's datum");
+        let inner = heap.alloc_ephemeron(key, datum);
+        let closure = heap.alloc_closure(shape(TaggedValue::NULL), env);
+        let outer = heap.alloc_ephemeron(outer_key, closure);
+        collect_from(&mut heap, &[outer, outer_key, inner]);
+        assert!(
+            matches!(heap.ephemeron_state(inner), Some(Some(_))),
+            "the inner ephemeron, whose key only the closure's frame reaches, was broken"
+        );
+        assert!(matches!(heap.ephemeron_state(outer), Some(Some(_))));
+        s.assert_survived(&heap);
+    }
+
+    /// The fixpoint, the other way: a closure that only a live ephemeron's
+    /// datum reaches has its payload traced, its shape's body and its
+    /// frame's binding both.
+    #[test]
+    fn a_closure_only_an_ephemerons_datum_reaches_is_traced() {
+        use crate::heap::sentinels::Sentinels;
+        use crate::heap::trace_sentinels::{collect_from, env_holding};
+        use crate::tagged_value::TaggedValue;
+
+        let shared = new_shared_heap();
+        let (s, held, body) = {
+            let mut heap = shared.borrow_mut();
+            let mut s = Sentinels::new(&mut heap);
+            let held = s.pair(&mut heap, "the closure's frame's binding");
+            let body = s.vector(&mut heap, "the closure's shape's body");
+            (s, held, body)
+        };
+        let env = env_holding(&shared, held);
+        let mut heap = shared.borrow_mut();
+        let key = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+        let closure = heap.alloc_closure(shape(body), env);
+        let ephemeron = heap.alloc_ephemeron(key, closure);
+        collect_from(&mut heap, &[ephemeron, key]);
+        assert!(matches!(heap.ephemeron_state(ephemeron), Some(Some(_))));
+        s.assert_survived(&heap);
+    }
+}

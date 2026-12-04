@@ -268,9 +268,7 @@ fn resolved_by_name(
 /// sequence. Asked by the runtime's own classification, so a procedure the
 /// VM intercepts as `call-with-values` is the one compiled as it.
 fn control_form(proc: &Procedure) -> Option<ControlForm> {
-    let Procedure::Primitive { qualified_name, .. } = proc else {
-        return None;
-    };
+    let Procedure::Primitive { qualified_name, .. } = proc;
     crate::runtime::control::control_form(qualified_name)
 }
 
@@ -281,10 +279,7 @@ fn primitive_entry(proc: &Procedure, registry: &PrimitiveRegistry) -> Option<(us
         qualified_name,
         registry_index,
         ..
-    } = proc
-    else {
-        return None;
-    };
+    } = proc;
     if is_excluded(qualified_name) {
         return None;
     }

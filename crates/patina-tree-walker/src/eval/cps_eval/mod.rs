@@ -128,9 +128,18 @@ impl<'a> CpsEvaluator<'a> {
             collect(&[evaluator, &step_roots]);
         });
         if collected {
-            // Nothing to do after a collection here: its pause is complete
-            // (#648), and nothing has given external bytes back since the
-            // sweep, so the finish finds L settled.
+            // Nothing of the machine's own to do after a collection here:
+            // its pause is complete (#648). The safe point has drained it
+            // already, and the drain's drops of dead captures' payloads may
+            // have given external bytes back since the sweep, which the
+            // finish reads into L (#987). Classification keeps a dead
+            // capture's own bytes out of L, as ruling 6 (iv) on #782 asks:
+            // they are its object's, which marking counts only while the
+            // object lives. What a payload holds transitively is not: a
+            // namespace whose last holder was a dead capture gives its
+            // charge back only in the drain, so the drain must come before
+            // this finish, or L would count it live and push the next
+            // collection out (#836's growth).
             GcController::finish_collection(
                 &evaluator.gc,
                 &evaluator.heap,
@@ -938,6 +947,67 @@ mod tests {
 
         let result = cps_eval.eval(&halt_cont).unwrap();
         assert_eq!(result.as_fixnum(), Some(3));
+    }
+
+    /// Closures of one lambda node share its shape (#989): evaluating the
+    /// node twice makes two procedures, and neither copies the node's
+    /// parameters or body. And a closure of the shared shape still runs:
+    /// `((lambda (x) x) 21)` over the same shape answers 21.
+    #[test]
+    fn closures_of_one_lambda_node_share_its_shape() {
+        use patina_core::cps_expr::{CpsParam, LambdaShape};
+
+        let evaluator = make_test_evaluator();
+        let cps = CpsEvaluator::new(&evaluator);
+        // (lambda (x) x), its continuation `k1`.
+        let shape = Rc::new(LambdaShape {
+            params: vec![CpsParam::simple("x")],
+            variadic: None,
+            cont_param: Rc::from("k1"),
+            body: CpsExpr::rc(CpsExprKind::Continue {
+                cont: Rc::from("k1"),
+                value: CpsExpr::rc(CpsExprKind::var(Rc::from("x"), ScopeSet::new())),
+            }),
+            binding_scopes: Rc::new(ScopeSet::new()),
+        });
+        let node = CpsExpr::rc(CpsExprKind::Lambda(Rc::clone(&shape)));
+        let tree = CpsExpr::new(CpsExprKind::Halt(Rc::clone(&node)));
+        let first = cps.eval(&tree).expect("a closure");
+        let second = cps.eval(&tree).expect("a closure");
+        assert_ne!(first, second, "two closures, a slot each (#990)");
+        let shape_of = |value| {
+            evaluator
+                .heap
+                .borrow()
+                .closure_parts(value)
+                .expect("a tree-walker closure")
+                .0
+        };
+        let (a, b) = (shape_of(first), shape_of(second));
+        let CpsExprKind::Lambda(in_node) = &node.kind else {
+            unreachable!()
+        };
+        assert!(Rc::ptr_eq(&a, &b) && Rc::ptr_eq(&a, in_node) && Rc::ptr_eq(&a, &shape));
+        // The node's, this test's `shape`, and one for each closure; `a`
+        // and `b` are the two read back, dropped before the count.
+        drop((a, b));
+        assert_eq!(Rc::strong_count(&shape), 1 + 1 + 2);
+
+        // (let-cont ((k r) (halt r)) ((lambda (x) x) 21 k))
+        let call = CpsExpr::new(CpsExprKind::LetCont {
+            name: Rc::from("k"),
+            param: Rc::from("r"),
+            cont_body: CpsExpr::rc(CpsExprKind::Halt(CpsExpr::rc(CpsExprKind::var(
+                Rc::from("r"),
+                ScopeSet::new(),
+            )))),
+            body: CpsExpr::rc(CpsExprKind::App {
+                func: Rc::clone(&node),
+                args: vec![CpsExpr::new(CpsExprKind::Literal(TaggedValue::fixnum(21)))],
+                cont: Rc::from("k"),
+            }),
+        });
+        assert_eq!(cps.eval(&call).expect("runs").as_fixnum(), Some(21));
     }
 
     /// A linked reference reads, and a linked assignment writes, the record

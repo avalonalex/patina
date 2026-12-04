@@ -35,6 +35,7 @@ mod documents;
 mod finalize;
 pub mod gc;
 pub mod handles;
+mod host_payloads;
 pub mod interrupt;
 pub mod mutator;
 mod numeric;
@@ -73,6 +74,8 @@ pub use code_store::DeadCode;
 use documents::{DocumentTable, SourceId};
 pub use finalize::teardown;
 use handles::{HandleTable, Owned, OwnedEnvironment};
+pub use host_payloads::HostId;
+pub(crate) use host_payloads::{HostPayload, HostPayloadTable};
 use num_bigint::BigInt;
 use num_rational::BigRational;
 pub use port_table::PortId;
@@ -247,6 +250,8 @@ pub enum HeapObjectType {
     /// A VM code descriptor (#942): a compiled procedure's constants, and
     /// its body's entry in the heap's code store.
     VmCode = 28,
+    /// A tree-walker closure (#990)
+    Closure = 29,
 }
 
 /// What [`Heap::vm_code_parts`] answers: raw pointers to what a VM code
@@ -462,7 +467,8 @@ pub struct IdentifierData {
 /// Adding a variant? The GC tracer's exhaustive match in
 /// `heap/gc.rs::trace_object_children` will fail to compile until you add an
 /// arm. Put the variant in the leaf arm ONLY if it embeds no `TaggedValue`,
-/// `Rc<Environment>`, `Rc<CpsContinuation>`, or `CpsExpr` — a value-bearing
+/// `Rc<Environment>`, `Rc<CpsContinuation>`, `CpsExpr`, or a [`HostId`],
+/// whose payload the arm traces — a value-bearing
 /// variant misfiled as a leaf is a use-after-free, not a compile error.
 ///
 /// Not `Clone`: nothing copies a heap object's payload, and the VM's code
@@ -514,14 +520,29 @@ pub enum HeapObjectData {
         fields: Rc<Interior<Vec<TaggedValue>>>,
     },
     Identifier(IdentifierData),
-    /// A tree-walker capture: a first-class continuation.
+    /// A tree-walker capture: a first-class continuation. Its
+    /// `Rc<CpsContinuation>` is a host payload, held by the heap's
+    /// `HostPayloadTable` under `id` (#988): the sweep that frees the object
+    /// drops nothing, and the drain after the collection drops the payload.
     Continuation {
-        k: Rc<crate::continuation::CpsContinuation>,
-        /// What the account holds for it outside its slot (#656): its own
-        /// allocation and an estimate of the continuation levels it was the
-        /// first to capture (`account::cps_continuation_payload`), measured
-        /// when it was made, as a VM capture carries what it copied (#635).
+        id: HostId,
+        /// What the account holds for it outside its slot: the
+        /// continuation's own allocation and its stacks at capacity
+        /// (`account::cps_continuation_payload`), measured when it was made,
+        /// as a VM capture carries what it copied (#635). Its frames and
+        /// levels are charged to the frame account (#991).
         bytes: usize,
+    },
+    /// A tree-walker closure (#990): its lambda's shape and the frame it
+    /// captured are a host payload, held by the heap's `HostPayloadTable`
+    /// under `id`. The sweep that frees the object drops nothing, and the
+    /// drain after the collection drops the payload; a call clones both
+    /// `Rc`s out (`Heap::closure_parts`). Its payload is charged nothing,
+    /// a constant (`payload_bytes`): the shape is code, and the frame it
+    /// captured is charged to the frame account at its first capture in an
+    /// epoch (#991).
+    Closure {
+        id: HostId,
     },
     Parameter {
         /// Its value: a plain field, which only the funnel writes
@@ -652,6 +673,7 @@ impl HeapObjectData {
             HeapObjectData::Record { .. } => HeapObjectType::Record,
             HeapObjectData::Identifier(_) => HeapObjectType::Identifier,
             HeapObjectData::Continuation { .. } => HeapObjectType::Continuation,
+            HeapObjectData::Closure { .. } => HeapObjectType::Closure,
             HeapObjectData::Parameter { .. } => HeapObjectType::Parameter,
             HeapObjectData::Promise(_) => HeapObjectType::Promise,
             HeapObjectData::Values(_) => HeapObjectType::Values,
@@ -971,9 +993,9 @@ impl Heap {
     pub fn with_capacity(pairs: usize, vectors: usize, strings: usize) -> Self {
         let mutator = mutator::Carrier::new();
         let telemetry = telemetry::Telemetry::new();
-        let handles = HandleTable::new(telemetry.heap_id);
-        port_table::register(handles.ports());
         let account = ByteAccount::new(Rc::clone(&mutator));
+        let handles = HandleTable::new(telemetry.heap_id, account.external_bytes_handle());
+        port_table::register(handles.ports());
         let scope_sets = ScopeSetTable::new(account.external_bytes_handle());
         let documents = DocumentTable::new(account.external_bytes_handle());
         Self {
@@ -1195,6 +1217,49 @@ impl Heap {
         if self.allocs_since_gc >= self.gc_threshold.allocations
             || self.bytes_since_gc() >= self.gc_threshold.bytes
         {
+            self.account.shared.raise_pending();
+        }
+    }
+
+    /// Sets the frame epoch, for the test that forces its wrap (#991).
+    #[cfg(test)]
+    pub(crate) fn set_frame_epoch_for_test(&mut self, epoch: u32) {
+        assert!((1..=crate::environment::EPOCH_MAX).contains(&epoch));
+        self.account.frame_epoch = epoch;
+        self.account.shared.frame_epoch.set(epoch);
+    }
+
+    /// The frame epoch now (#991), for the tests.
+    #[cfg(test)]
+    pub(crate) fn frame_epoch(&self) -> u32 {
+        self.account.frame_epoch
+    }
+
+    /// The frame account's two figures (#991): what the last marking counted,
+    /// and what has been charged since the last sweep, by captures and, since
+    /// 4f.6b, by the growth of frames charged this epoch. For the tests.
+    #[cfg(test)]
+    pub(crate) fn frame_account(&self) -> (usize, usize) {
+        (
+            self.account.frames_held,
+            self.account.frames_charged + self.account.shared.frames_grown(),
+        )
+    }
+
+    /// Count `bytes` of frames a capture charged (#991,
+    /// `Environment::charge_captured`): toward `bytes-allocated` and the
+    /// trigger, as an allocation's, and into the frame account the sweep
+    /// settles (`ByteAccount::frames_charged`); not toward the allocations,
+    /// since no object was made. A capture's charge alone: a frame's growth
+    /// after it goes through `ExternalBytes::charge_frame_growth` (4f.6b),
+    /// since the define that grows a frame has no heap.
+    #[inline]
+    fn note_frames(&mut self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        self.account.frames_charged += bytes;
+        if self.account.shared.count(bytes) >= self.gc_threshold.bytes {
             self.account.shared.raise_pending();
         }
     }
@@ -1647,13 +1712,9 @@ impl Heap {
         })
     }
 
-    /// Allocate a procedure: a primitive, or a tree-walker closure, which is
-    /// charged its own allocation and an estimate of the frame it captures
-    /// here rather than in `alloc_object`'s payload match (#637,
-    /// `heap/account.rs`). The only way a procedure enters the heap, so that
-    /// every closure marking counts was charged.
+    /// Allocate a primitive procedure, charged its slot alone (#637). A
+    /// tree-walker closure is [`Self::alloc_closure`]'s since #990.
     pub fn alloc_procedure(&mut self, proc: Rc<crate::procedure::Procedure>) -> TaggedValue {
-        self.charge_procedure_payload(&proc);
         self.alloc_object(HeapObjectData::Procedure(proc))
     }
 
@@ -2207,15 +2268,44 @@ impl Heap {
     }
 
     /// Allocate a native Continuation object (first-class continuation),
-    /// charged for its own allocation and for the continuation levels no
-    /// earlier capture was charged for, which this marks (#656,
-    /// `account::cps_continuation_payload`).
+    /// its payload charged for its own allocation and its stacks
+    /// (`account::cps_continuation_payload`), and the frame account for the
+    /// continuation levels and frames no capture in this epoch charged,
+    /// which this stamps (#991, `CpsContinuation::charge_levels`).
     pub fn alloc_continuation(
         &mut self,
         k: Rc<crate::continuation::CpsContinuation>,
     ) -> TaggedValue {
         let bytes = account::cps_continuation_payload(&k);
-        self.alloc_object(HeapObjectData::Continuation { k, bytes })
+        let levels = k.charge_levels(self.account.frame_epoch);
+        self.note_frames(levels.bytes);
+        // The entry first, owned by the slot the object is about to take.
+        let owner = self.next_object_slot();
+        let id = (self.handles.payloads()).register(owner, HostPayload::Continuation(k));
+        let object = self.alloc_object(HeapObjectData::Continuation { id, bytes });
+        debug_assert_eq!(object.heap_index(), owner);
+        object
+    }
+
+    /// Allocate a tree-walker closure of `shape` over `env` (#990): an entry
+    /// in the host payload table, owned by the slot the object is about to
+    /// take, and the object naming it. The only way a closure enters the
+    /// heap, so the one place a closure's frame is charged: at its first
+    /// capture in the epoch, with every ancestor not yet charged
+    /// (`Environment::charge_captured`, #991); a closure over a namespace
+    /// charges none.
+    pub fn alloc_closure(
+        &mut self,
+        shape: Rc<crate::cps_expr::LambdaShape>,
+        env: Rc<crate::environment::Environment>,
+    ) -> TaggedValue {
+        let frames = env.charge_captured(self.account.frame_epoch);
+        self.note_frames(frames);
+        let owner = self.next_object_slot();
+        let id = (self.handles.payloads()).register(owner, HostPayload::Closure { shape, env });
+        let object = self.alloc_object(HeapObjectData::Closure { id });
+        debug_assert_eq!(object.heap_index(), owner);
+        object
     }
 
     /// Allocate a native Parameter object whose value is `init`, with
@@ -2995,6 +3085,32 @@ impl Heap {
         self.alloc_object_from(data, true)
     }
 
+    /// The external bytes the host payload table's slab charges (#987):
+    /// `(gc-stats)`'s `host-payload-bytes` (#990), part of `external-bytes`.
+    /// On the tree-walker it follows the closures made in the last interval,
+    /// every `let` among them, so a reading that holds the namespaces'
+    /// charge to the byte takes this out of it, as it takes
+    /// [`Heap::document_bytes`]; so does a test of a capture's own charge.
+    pub fn host_payload_bytes(&self) -> usize {
+        self.handles.payloads().capacity_bytes()
+    }
+
+    /// The host payloads held, queued ones included, and the queued ones.
+    #[cfg(test)]
+    pub(crate) fn host_payload_counts(&self) -> (usize, usize) {
+        self.handles.payloads().counts()
+    }
+
+    /// The slot [`Self::alloc_object`]'s next allocation takes: the last
+    /// slot freed, or a new one.
+    #[inline]
+    fn next_object_slot(&self) -> HeapIndex {
+        match self.free_objects.last() {
+            Some(&free) => free,
+            None => self.objects.len() as HeapIndex,
+        }
+    }
+
     /// [`Self::alloc_object`]: a slot from the object free list, or from
     /// the descriptors' one if `code`, or a new slot.
     #[inline(always)]
@@ -3173,6 +3289,7 @@ impl Heap {
                 && matches!(
                     self.get_object(tv),
                     HeapObjectData::Procedure(_)
+                        | HeapObjectData::Closure { .. }
                         | HeapObjectData::VmClosure { .. }
                         | HeapObjectData::VmContinuation { .. }
                         | HeapObjectData::VmDelimitedContinuation { .. }
@@ -3289,7 +3406,8 @@ impl Heap {
         tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Parameter { .. })
     }
 
-    /// Get the Procedure from a TaggedValue, if it is one
+    /// The primitive `tv` is, if it is one. A tree-walker closure is no
+    /// `Procedure` since #990: [`Self::closure_parts`] reads one.
     #[inline]
     pub fn get_procedure(
         &self,
@@ -3414,6 +3532,41 @@ impl Heap {
         }
     }
 
+    /// Is this value a tree-walker continuation? The variant alone, with no
+    /// access to the host payload table and no `Rc` clone, for a dispatch
+    /// that only tests the kind (#987). Unlike [`Self::is_continuation`] it
+    /// answers `false` for the VM's.
+    #[inline]
+    pub fn is_tree_walker_continuation(&self, tv: TaggedValue) -> bool {
+        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Continuation { .. })
+    }
+
+    /// Is this value a tree-walker closure? The variant alone, with no
+    /// access to the host payload table (#990).
+    #[inline]
+    pub fn is_tree_walker_closure(&self, tv: TaggedValue) -> bool {
+        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Closure { .. })
+    }
+
+    /// The shape and frame of the tree-walker closure `tv` is, if it is one,
+    /// cloned out of the host payload table (#990).
+    #[inline]
+    pub fn closure_parts(
+        &self,
+        tv: TaggedValue,
+    ) -> Option<(
+        Rc<crate::cps_expr::LambdaShape>,
+        Rc<crate::environment::Environment>,
+    )> {
+        if !tv.is_object() {
+            return None;
+        }
+        match self.get_object(tv) {
+            HeapObjectData::Closure { id } => Some(self.handles.payloads().closure(*id)),
+            _ => None,
+        }
+    }
+
     /// Get the CpsContinuation from a TaggedValue, if it is one
     #[inline]
     pub fn get_continuation(
@@ -3424,7 +3577,9 @@ impl Heap {
             return None;
         }
         match self.get_object(tv) {
-            HeapObjectData::Continuation { k, bytes: _ } => Some(k.clone()),
+            HeapObjectData::Continuation { id, bytes: _ } => {
+                Some(self.handles.payloads().continuation(*id))
+            }
             _ => None,
         }
     }
@@ -3605,6 +3760,7 @@ impl Heap {
                 HeapObjectData::Record { .. } => "record",
                 HeapObjectData::Identifier(_) => "identifier",
                 HeapObjectData::Continuation { .. } => "continuation",
+                HeapObjectData::Closure { .. } => "procedure",
                 HeapObjectData::Parameter { .. } => "parameter",
                 HeapObjectData::Promise(_) => "promise",
                 HeapObjectData::Values(_) => "values",
@@ -3779,6 +3935,8 @@ impl Heap {
         // For heap object types, compare by Rc pointer equality
         if a.is_object() && b.is_object() {
             match (self.get_object(a), self.get_object(b)) {
+                // A primitive by its `Rc`; a tree-walker closure (`Closure`) is its slot,
+                // which the raw compare above answers (#990).
                 (HeapObjectData::Procedure(a), HeapObjectData::Procedure(b)) => Rc::ptr_eq(a, b),
                 (HeapObjectData::RecordType(a), HeapObjectData::RecordType(b)) => Rc::ptr_eq(a, b),
                 (
@@ -3889,6 +4047,8 @@ impl Heap {
                 *name == b || (*relinked && self.symbol_spelling(*name) == self.symbol_spelling(b))
             }
             // Procedure - pointer equality for eqv?
+            // A primitive by its `Rc`; a tree-walker closure (`Closure`) is its slot,
+            // which the raw compare above answers (#990).
             (HeapObjectData::Procedure(a), HeapObjectData::Procedure(b)) => Rc::ptr_eq(a, b),
             // RecordType - pointer equality for eqv?
             (HeapObjectData::RecordType(a), HeapObjectData::RecordType(b)) => Rc::ptr_eq(a, b),
@@ -3970,6 +4130,8 @@ impl Heap {
                 a_bytes == b_bytes
             }
             // Native Procedure - pointer equality for equal?
+            // A primitive by its `Rc`; a tree-walker closure (`Closure`) is its slot,
+            // which the raw compare above answers (#990).
             (HeapObjectData::Procedure(a), HeapObjectData::Procedure(b)) => Rc::ptr_eq(a, b),
             // Native RecordType - pointer equality for equal?
             (HeapObjectData::RecordType(a), HeapObjectData::RecordType(b)) => Rc::ptr_eq(a, b),
@@ -4209,8 +4371,9 @@ impl Heap {
     /// The heap index is a sound identity because the collector does not move
     /// objects — the same property [`Self::tagged_value_hash`] already relies
     /// on for its own fallback. Three heap types need more than the index:
-    /// [`Self::values_eq`] compares procedures, record types and records by
+    /// [`Self::values_eq`] compares primitives, record types and records by
     /// the `Rc` behind them, so two indices can be `eq?` and must hash alike.
+    /// A tree-walker closure is its slot since #990, and hashes by index.
     ///
     /// Immediates fall through to the structural hash, which for a fixnum,
     /// character, boolean or `()` already *is* the identity hash — `eq?`

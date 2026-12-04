@@ -2280,6 +2280,43 @@ macro_rules! gc_shared_tests {
         }
 
         #[test]
+        fn closure_identity_survives_a_collection() {
+            // A closure is compared and hashed by its slot (#990, where
+            // the tree-walker compared its `Rc<Procedure>`): `eq?`, `eqv?`,
+            // `equal?` and an `eq?` table answer the same after a
+            // collection that frees 2,000 garbage closures, whose slots
+            // and slab entries are reused by the next ones made, and a
+            // fresh closure, in a reused slot, is no live key.
+            assert_gc_and_zeal_eval_to(
+                r#"
+                (import (scheme base) (patina debug) (prefix (srfi 69) s69:))
+                (define (mk n) (lambda () n))
+                (define a (mk 1))
+                (define b (mk 1))
+                (define c (mk 2))
+                (define ht (s69:make-hash-table eq?))
+                (s69:hash-table-set! ht a 'a)
+                (s69:hash-table-set! ht b 'b)
+                (s69:hash-table-set! ht c 'c)
+                (define before
+                  (list (eq? a a) (eqv? a b) (equal? a c)
+                        (s69:hash-table-ref/default ht a #f)
+                        (s69:hash-table-ref/default ht b #f)))
+                (let loop ((i 0)) (if (< i 2000) (begin (mk i) (loop (+ i 1)))))
+                (gc)
+                (define after
+                  (list (eq? a a) (eqv? a b) (equal? a c)
+                        (s69:hash-table-ref/default ht a #f)
+                        (s69:hash-table-ref/default ht b #f)
+                        (s69:hash-table-ref/default ht c #f)
+                        (s69:hash-table-ref/default ht (mk 1) 'none)))
+                (list before after (a) (b) (c))
+                "#,
+                "((#t #f #f a b) (#t #f #f a b c none) 1 1 2)",
+            );
+        }
+
+        #[test]
         fn a_generated_macros_literal_survives_its_librarys_redefinition() {
             // `g` mentions the first `(tmp lit)`'s private `priv-lit` only
             // as a pattern literal: its templates introduce nothing, so no

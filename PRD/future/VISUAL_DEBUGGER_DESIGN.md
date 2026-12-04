@@ -174,11 +174,13 @@ but it is a prerequisite, not an optional fallback.
 
 ### 4.2 The shadow stack
 
-- **Push** on `Apply` of a `CpsLambda`: a frame recording `{ frame_id, return_cont_id
+- **Push** on `Apply` of a tree-walker closure: a frame recording `{ frame_id, return_cont_id
   (the `cont` the call was given), call-site SourceLocation, env_id, name }`.
-  "Name" comes from the call site's `Var`, not the value — `Procedure::CpsLambda` has
-  no name field (`patina-core/src/procedure.rs:57`), so an anonymous or
-  computed-operator call is legitimately unnamed.
+  "Name" comes from the call site's `Var`, not the value — a closure
+  (`HeapObjectData::Closure` since #990, read through `Heap::closure_parts`;
+  `Procedure::CpsLambda` before) has no name field, nor does its `LambdaShape`
+  (`patina-core/src/cps_expr.rs`), so an anonymous or computed-operator call is
+  legitimately unnamed.
 - **Replace, not push, on a tail call**: if the new application's `cont` id equals the
   top frame's `return_cont_id`, the callee inherits the caller's continuation — a tail
   call — so replace the top frame. This keeps the stack pane honest about proper tail

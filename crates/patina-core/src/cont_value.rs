@@ -17,7 +17,7 @@
 //! type, which is why the original circular-dependency concern did not hold.
 
 use crate::cps_expr::{CpsExpr, PromptTag};
-use crate::environment::{CAPTURED_FRAME_BYTES, Environment, RC_COUNTS};
+use crate::environment::{Environment, RC_COUNTS};
 use crate::tagged_value::TaggedValue;
 use crate::{CpsContinuation, DynamicWindRecord, Trace};
 use rustc_hash::FxHashSet;
@@ -173,28 +173,28 @@ impl<'a> Iterator for ContEnvIter<'a> {
 
 // ==================== The levels a capture holds (#656) ====================
 
-/// What a tree-walker capture is charged for each continuation level it is
-/// the first to capture (#656; `heap/account.rs`,
-/// `cps_continuation_payload`): the level a non-tail call leaves pending, as
-/// `(+ 1 (f x))` leaves one while `f` runs. That is the call's frame
-/// ([`CAPTURED_FRAME_BYTES`], a frame binding one parameter), the frame of
-/// temporaries its pending continuation resumes in, which binds by name in
-/// its inline slots, and two entries of continuation environment: the
-/// continuation's own, and the one that binds it as the callee's return.
-/// 980 bytes on a 64-bit target, which
-/// `captured_level_bytes_is_a_non_tail_calls_level` checks. With collection
-/// off, each level of #656's program adds 963 bytes of footprint
-/// (2026-11-24, at 8e83f889).
-///
-/// A heuristic, as `CAPTURED_FRAME_BYTES` is: a level may hold more
-/// temporaries or bind more; and a frame a closure captured is charged by
-/// the closure as well. Across eleven shapes of recursion the account saw
-/// between 1.03 and 1.71 times what the footprint grew by (#656's PR has
-/// the table).
-pub(crate) const CAPTURED_LEVEL_BYTES: usize = CAPTURED_FRAME_BYTES
-    + RC_COUNTS
-    + size_of::<Environment>()
-    + 2 * (RC_COUNTS + size_of::<ContEnvNode>());
+/// What one continuation level holds beside its frames (#991, ruling 6
+/// (ii)): two continuation-environment nodes — the continuation's own entry,
+/// and the entry binding it as the callee's return — each in its `Rc`'s
+/// allocation. 208 B on a 64-bit target, pinned by
+/// `level_link_bytes_is_two_continuation_entries`. Charged at capture and
+/// counted at mark where marking reaches the frame as a live continuation's
+/// level, through the frame's
+/// [`STAMP_LEVEL`](crate::environment::STAMP_LEVEL)
+/// (`Environment::count_level_at_mark`). A wrapper-only chain
+/// and the code are not charged. It replaces #656's estimate of a whole
+/// level, 980 B, whose frames the frame account now charges at what they
+/// hold.
+pub(crate) const LEVEL_LINK_BYTES: usize = 2 * (RC_COUNTS + size_of::<ContEnvNode>());
+
+/// What [`CpsContinuation::charge_levels`] found: the levels it was the first
+/// in its epoch to take, and the bytes they and the frames charged with them
+/// add to the frame account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LevelCharge {
+    pub(crate) levels: usize,
+    pub(crate) bytes: usize,
+}
 
 impl ContValue {
     /// The local continuation this value delivers to in the end, as the
@@ -205,8 +205,9 @@ impl ContValue {
     /// captured continuation, which was charged when it was made.
     ///
     /// Every variant is named, so a new one does not compile here until it
-    /// says where its chain goes on.
-    fn level(&self) -> Option<(&Rc<Environment>, &ContEnv)> {
+    /// says where its chain goes on. Marking asks it too, to count the links
+    /// of the levels a live continuation holds (`GcVisitor`'s `drain`).
+    pub(crate) fn level(&self) -> Option<(&Rc<Environment>, &ContEnv)> {
         let mut value = self;
         loop {
             value = match value {
@@ -275,22 +276,46 @@ impl ContValue {
     }
 }
 
-/// The walk [`CpsContinuation::mark_levels`] makes: the levels counted so
-/// far, the continuation environments still to walk, and the ones under a
-/// namespace's continuation that this walk has entered.
+/// The walk [`CpsContinuation::charge_levels`] makes: the epoch it charges
+/// in, the levels and bytes charged so far, the continuation environments
+/// still to walk, and the ones under a namespace's continuation that this
+/// walk has entered.
 ///
 /// The stack is inline for the usual capture, which queues one or two; the
 /// set allocates only when the walk meets a namespace's continuation.
-#[derive(Default)]
 struct LevelWalk<'a> {
+    epoch: u32,
     levels: usize,
+    bytes: usize,
     pending: SmallVec<[&'a Rc<ContEnvNode>; 8]>,
     entered: FxHashSet<*const ContEnvNode>,
 }
 
 impl<'a> LevelWalk<'a> {
-    /// Counts the level `value` delivers to, if no capture was charged for
-    /// it, and queues what that level returns into. `rest` is what follows
+    fn new(epoch: u32) -> Self {
+        LevelWalk {
+            epoch,
+            levels: 0,
+            bytes: 0,
+            pending: SmallVec::new(),
+            entered: FxHashSet::default(),
+        }
+    }
+
+    /// Charges a frame a level heads: its chain, parent-first, and then its
+    /// links, if no walk this epoch took the level. Answers whether it did.
+    fn level(&mut self, env: &Environment) -> bool {
+        self.bytes += env.charge_captured(self.epoch);
+        if !env.mark_level(self.epoch) {
+            return false;
+        }
+        self.levels += 1;
+        self.bytes += LEVEL_LINK_BYTES;
+        true
+    }
+
+    /// Charges the level `value` delivers to, if no walk this epoch took it,
+    /// and queues what that level returns into. `rest` is what follows
     /// `value` in the continuation environment it was read from, which the
     /// walk goes on to anyway: a `let-cont`'s entry is followed by the
     /// environment its continuation was defined under.
@@ -302,58 +327,90 @@ impl<'a> LevelWalk<'a> {
         let follows = rest.is_some_and(|rest| Rc::ptr_eq(rest, below));
         if env.is_namespace() {
             // A top-level form's continuation, a library body's or an
-            // `eval`'s: no frame to mark, so each walk goes through it, once.
+            // `eval`'s: no frame to stamp, so each walk goes through it, once.
             if follows || !self.entered.insert(Rc::as_ptr(below)) {
                 return;
             }
-        } else if env.mark_captured() {
-            self.levels += 1;
+        } else {
+            if !self.level(env) {
+                // A level some walk this epoch took, or marking found: stop.
+                return;
+            }
             if follows {
                 return;
             }
-        } else {
-            return;
         }
         self.pending.push(below);
     }
 }
 
 impl CpsContinuation {
-    /// Counts the continuation levels this capture holds that no earlier
-    /// capture was charged for, and marks each (#656): what
-    /// `Heap::alloc_continuation` charges it for, at
-    /// `CAPTURED_LEVEL_BYTES` a level (`heap/account.rs` says what the
-    /// estimate misses).
+    /// The level frames marking counts this capture's links at (#991): its
+    /// own frame, unless a namespace, and the level each of its resume and
+    /// prompts delivers to — where [`CpsContinuation::charge_levels`]
+    /// starts. The levels below them are in continuation environments, which
+    /// marking walks entry by entry.
+    pub(crate) fn for_each_level(&self, mut f: impl FnMut(&Environment)) {
+        if !self.env.is_namespace() {
+            f(&self.env);
+        }
+        let below = self
+            .resume
+            .iter()
+            .chain(self.prompt_stack.iter().map(|prompt| &prompt.cont));
+        for value in below {
+            if let Some((env, _)) = value.level() {
+                f(env);
+            }
+        }
+    }
+
+    /// Charges this capture, in `epoch`, for the continuation levels it holds
+    /// that no walk in that epoch took, and for their frames (#991, ruling
+    /// 6): each level frame's chain at [`Environment::frame_bytes`], charged
+    /// parent-first ([`Environment::charge_captured`]), and
+    /// [`LEVEL_LINK_BYTES`] a level. What `Heap::alloc_continuation` adds to
+    /// the frame account.
     ///
     /// A level is a frame some pending continuation resumes in. The walk
     /// starts at the capture's own and follows each level to the one it
-    /// returns into, through the continuation environments, and stops at a
-    /// frame an earlier capture marked: that capture walked whatever lies
-    /// below it, since a frame belongs to one call and a call returns into
-    /// one continuation. So a tail that many captures share is walked and
-    /// charged once, and a capture costs the levels made since the last.
-    /// (The one frame that is not a call's is a raw frame a host has `eval`
-    /// run in, #831: the walk ends there too, and misses what a later
-    /// evaluation in it returns into.)
+    /// returns into, through the continuation environments, and stops at the
+    /// first level frame whose stamp has
+    /// [`STAMP_LEVEL`](crate::environment::STAMP_LEVEL) this epoch: either a
+    /// walk in this epoch took it and walked what lies below it, since a
+    /// frame belongs to one call and a call returns into one continuation,
+    /// or marking re-stamped it, so it was a level the account already
+    /// holds. A frame charged this epoch only by a closure has no level
+    /// flag: the walk adds its links and goes on. So a tail that many
+    /// captures share is charged once in an epoch, and once more only for
+    /// what marking did not reach. Marking keeps a level flag only on a frame
+    /// it reaches as the level of a continuation it found live
+    /// ([`CpsContinuation::for_each_level`], a pending local continuation in
+    /// a continuation environment), and counts its links there; a frame that
+    /// outlived its capture through a closure loses the flag, so its dead
+    /// links leave L, and a later capture through it takes the level afresh.
+    /// (The one frame that is not a call's
+    /// is a raw frame a host has `eval` run in, #831: the walk ends there
+    /// too, and misses what a later evaluation in it returns into.)
     ///
     /// A loop over a stack of its own, since a chain is as deep as the
     /// program's recursion (#725).
     ///
-    /// What it passes at every capture, marked or not: the capturing call's
+    /// What it passes at every capture, stamped or not: the capturing call's
     /// own pending continuations, and every wrapper above the first frame it
-    /// meets, since a wrapper has no mark. A recursion through
+    /// meets, since a wrapper has no stamp. A recursion through
     /// `call-with-values` in tail position is a chain of wrappers with no
     /// frame between them, so there a capture costs the chain's length. That
     /// shape already costs the tree-walker its length at every call (#769):
     /// 20,000 captures under 10,000 such wrappers ran 53.78 G instructions
-    /// before this walk and 53.73 G with it.
-    pub(crate) fn mark_levels(&self) -> usize {
-        let mut walk = LevelWalk::default();
-        // The capture is a local continuation taken apart: its frame, and the
-        // environment its body resumes under, which is walked whatever the
-        // frame says.
-        if !self.env.is_namespace() && self.env.mark_captured() {
-            walk.levels += 1;
+    /// before #656's walk and 53.73 G with it.
+    pub(crate) fn charge_levels(&self, epoch: u32) -> LevelCharge {
+        let mut walk = LevelWalk::new(epoch);
+        // The capture is a local continuation taken apart: its frame, a
+        // level, and the environment its body resumes under, which is walked
+        // whatever the frame says.
+        if !self.env.is_namespace() {
+            walk.level(&self.env);
         }
         walk.pending.push(&self.captured_cont_env.0);
         // A wrapper the capture resumes into, and where each of its prompts'
@@ -376,7 +433,10 @@ impl CpsContinuation {
                 node = rest;
             }
         }
-        walk.levels
+        LevelCharge {
+            levels: walk.levels,
+            bytes: walk.bytes,
+        }
     }
 }
 
@@ -672,7 +732,7 @@ pub enum ContValue {
 }
 
 /// What a tree-walker capture is charged for (#656): the levels
-/// [`CpsContinuation::mark_levels`] counts, on chains built as the evaluator
+/// [`CpsContinuation::charge_levels`] counts, on chains built as the evaluator
 /// builds them, and the account's charge and credit of them.
 #[cfg(test)]
 mod level_tests {
@@ -710,11 +770,28 @@ mod level_tests {
     /// `depth` non-tail calls above `below`: each leaves a continuation
     /// pending in a frame of its own, bound as the next call's return.
     fn recursion(global: &Rc<Environment>, below: &ContEnv, depth: usize) -> ContEnv {
+        recursion_frames(global, below, depth).0
+    }
+
+    /// [`recursion`], and the frames its levels resume in, deepest first.
+    fn recursion_frames(
+        global: &Rc<Environment>,
+        below: &ContEnv,
+        depth: usize,
+    ) -> (ContEnv, Vec<Rc<Environment>>) {
         let mut cont_env = below.clone();
+        let mut frames = Vec::with_capacity(depth);
         for _ in 0..depth {
-            cont_env = returning_to(local(&frame(global), &cont_env));
+            let env = frame(global);
+            cont_env = returning_to(local(&env, &cont_env));
+            frames.push(env);
         }
-        cont_env
+        (cont_env, frames)
+    }
+
+    /// The frame bytes of `frames`, each charged once.
+    fn sum_frames(frames: &[Rc<Environment>]) -> usize {
+        frames.iter().map(|f| f.frame_bytes()).sum()
     }
 
     /// A capture made in `env` under `cont_env`.
@@ -742,8 +819,8 @@ mod level_tests {
         let chain = recursion(&global, &ContEnv::new(), 5);
         let own = frame(&global);
 
-        assert_eq!(capture(&own, &chain).mark_levels(), 6);
-        assert_eq!(capture(&own, &chain).mark_levels(), 0);
+        assert_eq!(capture(&own, &chain).charge_levels(1).levels, 6);
+        assert_eq!(capture(&own, &chain).charge_levels(1).levels, 0);
     }
 
     /// Captures that share a tail: the first is charged for it, and each
@@ -752,32 +829,35 @@ mod level_tests {
     fn a_shared_tail_is_counted_by_the_first_capture_alone() {
         let global = namespace();
         let tail = recursion(&global, &ContEnv::new(), 1000);
-        assert_eq!(capture(&frame(&global), &tail).mark_levels(), 1001);
+        assert_eq!(
+            capture(&frame(&global), &tail).charge_levels(1).levels,
+            1001
+        );
 
         let deeper = recursion(&global, &tail, 2);
-        assert_eq!(capture(&frame(&global), &deeper).mark_levels(), 3);
+        assert_eq!(capture(&frame(&global), &deeper).charge_levels(1).levels, 3);
         let beside = recursion(&global, &tail, 4);
-        assert_eq!(capture(&frame(&global), &beside).mark_levels(), 5);
+        assert_eq!(capture(&frame(&global), &beside).charge_levels(1).levels, 5);
         // The levels are marked, not the captures: one made in a marked
         // frame, over a marked chain, costs nothing more.
         let own = frame(&global);
-        assert_eq!(capture(&own, &deeper).mark_levels(), 1);
-        assert_eq!(capture(&own, &deeper).mark_levels(), 0);
+        assert_eq!(capture(&own, &deeper).charge_levels(1).levels, 1);
+        assert_eq!(capture(&own, &deeper).charge_levels(1).levels, 0);
     }
 
-    /// A marked frame ends the walk: nothing below it is visited. Here the
-    /// continuation that resumes in a marked frame is given a chain no
-    /// capture has walked, which the evaluator never builds, so that a walk
-    /// that went on would count it.
+    /// A level stamped this epoch ends the walk: nothing below it is
+    /// visited. Here the continuation that resumes in a stamped frame is
+    /// given a chain no capture has walked, which the evaluator never
+    /// builds, so that a walk that went on would count it.
     #[test]
-    fn a_marked_frame_ends_the_walk() {
+    fn a_level_stamped_this_epoch_ends_the_walk() {
         let global = namespace();
         let marked = frame(&global);
-        assert_eq!(capture(&marked, &ContEnv::new()).mark_levels(), 1);
+        assert_eq!(capture(&marked, &ContEnv::new()).charge_levels(1).levels, 1);
 
         let unwalked = recursion(&global, &ContEnv::new(), 5);
         let chain = returning_to(local(&marked, &unwalked));
-        assert_eq!(capture(&frame(&global), &chain).mark_levels(), 1);
+        assert_eq!(capture(&frame(&global), &chain).charge_levels(1).levels, 1);
     }
 
     /// A capture made where no frame is, at a top level: its chain is
@@ -786,7 +866,7 @@ mod level_tests {
     fn a_capture_in_a_namespace_counts_its_chain_alone() {
         let global = namespace();
         let chain = recursion(&global, &ContEnv::new(), 3);
-        assert_eq!(capture(&global, &chain).mark_levels(), 3);
+        assert_eq!(capture(&global, &chain).charge_levels(1).levels, 3);
     }
 
     /// A namespace's continuation in the chain, as a top-level form's or an
@@ -799,9 +879,9 @@ mod level_tests {
         let top_level = returning_to(local(&global, &below));
         let above = recursion(&global, &top_level, 2);
 
-        assert_eq!(capture(&frame(&global), &above).mark_levels(), 7);
+        assert_eq!(capture(&frame(&global), &above).charge_levels(1).levels, 7);
         let later = recursion(&global, &top_level, 1);
-        assert_eq!(capture(&frame(&global), &later).mark_levels(), 2);
+        assert_eq!(capture(&frame(&global), &later).charge_levels(1).levels, 2);
     }
 
     /// A namespace's continuation is entered once in a walk, however many
@@ -816,7 +896,10 @@ mod level_tests {
             let held = local(&global, &cont_env);
             cont_env = returning_to(held.clone()).insert(Rc::from("j"), held);
         }
-        assert_eq!(capture(&frame(&global), &cont_env).mark_levels(), 2);
+        assert_eq!(
+            capture(&frame(&global), &cont_env).charge_levels(1).levels,
+            2
+        );
     }
 
     /// A `let-cont`'s entry is followed by the environment its continuation
@@ -833,7 +916,7 @@ mod level_tests {
                 let name: Rc<str> = Rc::from(format!("k{i}"));
                 cont_env = cont_env.insert(name, local(env, &cont_env));
             }
-            let levels = capture(&frame(&global), &cont_env).mark_levels();
+            let levels = capture(&frame(&global), &cont_env).charge_levels(1).levels;
             // Its own frame and the level below, and the shared frame once.
             let expected = if env.is_namespace() { 2 } else { 3 };
             assert_eq!(levels, expected);
@@ -896,7 +979,7 @@ mod level_tests {
             // Twice wrapped, as a `dynamic-wind` inside a `call-with-values`.
             let wrapped = wrap(Box::new(wrap(Box::new(pending))));
             let chain = returning_to(wrapped);
-            assert_eq!(capture(&frame(&global), &chain).mark_levels(), 4);
+            assert_eq!(capture(&frame(&global), &chain).charge_levels(1).levels, 4);
         }
     }
 
@@ -924,7 +1007,7 @@ mod level_tests {
         });
         // Its frame, two levels inside the prompt, the prompt's own
         // continuation and three below it.
-        assert_eq!(k.mark_levels(), 7);
+        assert_eq!(k.charge_levels(1).levels, 7);
 
         let mut k = capture(&global, &ContEnv::new());
         k.resume = Some(ContValue::DynamicWindCleanup {
@@ -935,7 +1018,7 @@ mod level_tests {
                 &recursion(&global, &ContEnv::new(), 2),
             )),
         });
-        assert_eq!(k.mark_levels(), 3);
+        assert_eq!(k.charge_levels(1).levels, 3);
     }
 
     /// What ends a chain, or goes on through an object charged on its own,
@@ -960,7 +1043,10 @@ mod level_tests {
             },
         ];
         for end in ends {
-            assert_eq!(capture(&global, &returning_to(end)).mark_levels(), 0);
+            assert_eq!(
+                capture(&global, &returning_to(end)).charge_levels(1).levels,
+                0
+            );
         }
         // A composable invoke's own continuation is walked; its target is
         // not.
@@ -970,9 +1056,14 @@ mod level_tests {
             index: 0,
             cont: Box::new(local(&frame(&global), &ContEnv::new())),
         };
-        assert_eq!(capture(&global, &returning_to(invoke)).mark_levels(), 1);
+        assert_eq!(
+            capture(&global, &returning_to(invoke))
+                .charge_levels(1)
+                .levels,
+            1
+        );
         // The target was never walked from here: it is still to be counted.
-        assert_eq!(target.mark_levels(), 6);
+        assert_eq!(target.charge_levels(1).levels, 6);
     }
 
     /// A chain is as deep as the program's recursion (#725), and the walk is
@@ -981,43 +1072,197 @@ mod level_tests {
     fn a_chain_as_deep_as_a_recursion_is_walked_in_a_loop() {
         let global = namespace();
         let chain = recursion(&global, &ContEnv::new(), 100_000);
-        assert_eq!(capture(&frame(&global), &chain).mark_levels(), 100_001);
+        assert_eq!(
+            capture(&frame(&global), &chain).charge_levels(1).levels,
+            100_001
+        );
     }
 
-    /// The account, through `Heap::alloc_continuation`: a capture is charged
-    /// its slot, its own allocation and `CAPTURED_LEVEL_BYTES` for each
-    /// level it is the first to capture; a second capture of the chain, its
-    /// slot and its own allocation; a collection counts a live capture's
-    /// charge in L; and the sweep of a dead one gives its charge back.
+    /// A later epoch charges again only what marking did not reach (#991,
+    /// D9): two captures at epoch 1; a marking that reached the first's
+    /// frames alone, as the first's levels, re-stamping them for epoch 2; then at epoch 2 the first
+    /// capture again charges nothing, and the second is charged afresh, its
+    /// stale levels and all.
     #[test]
-    fn a_capture_is_charged_its_levels_and_credited_them_when_it_dies() {
+    fn a_later_epoch_charges_again_only_what_marking_did_not_reach() {
+        let global = namespace();
+        let (first_chain, first_frames) = recursion_frames(&global, &ContEnv::new(), 3);
+        let (second_chain, second_frames) = recursion_frames(&global, &ContEnv::new(), 2);
+        let first_own = frame(&global);
+        let second_own = frame(&global);
+        let first = capture(&first_own, &first_chain).charge_levels(1);
+        let second = capture(&second_own, &second_chain).charge_levels(1);
+        assert_eq!(first.levels, 4);
+        assert_eq!(second.levels, 3);
+
+        // The marking: the first capture's frames alone, each at its first
+        // visit and then as the level of the live capture it reached.
+        let mut counted = 0;
+        for env in first_frames.iter().chain([&first_own]) {
+            counted += env.count_at_mark(1, 2);
+        }
+        for env in first_frames.iter().chain([&first_own]) {
+            counted += env.count_level_at_mark(2);
+        }
+        assert_eq!(
+            counted,
+            sum_frames(&first_frames) + first_own.frame_bytes() + 4 * LEVEL_LINK_BYTES
+        );
+
+        let again = capture(&first_own, &first_chain).charge_levels(2);
+        assert_eq!(
+            again,
+            LevelCharge {
+                levels: 0,
+                bytes: 0
+            }
+        );
+        let afresh = capture(&second_own, &second_chain).charge_levels(2);
+        assert_eq!(afresh.levels, 3);
+        assert_eq!(
+            afresh.bytes,
+            sum_frames(&second_frames) + second_own.frame_bytes() + 3 * LEVEL_LINK_BYTES
+        );
+    }
+
+    /// A level's links are two continuation entries, each in its `Rc`'s
+    /// allocation (ruling 6 (ii)): pinned, so that a change in the entry
+    /// fails here until the number `LEVEL_LINK_BYTES`'s comment gives is
+    /// updated.
+    #[test]
+    fn level_link_bytes_is_two_continuation_entries() {
+        assert_eq!(LEVEL_LINK_BYTES, 2 * (RC_COUNTS + size_of::<ContEnvNode>()));
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(size_of::<ContEnvNode>(), 88);
+            assert_eq!(LEVEL_LINK_BYTES, 208);
+        }
+    }
+
+    /// The level a non-tail call leaves pending, measured: the call's frame,
+    /// one parameter bound under its scopes, the frame of temporaries its
+    /// pending continuation resumes in, and the level's two entries — 980 B
+    /// on a 64-bit target, #656's estimate now a measurement — and the
+    /// capture's payload its own allocation alone.
+    #[test]
+    fn a_non_tail_level_is_980_bytes() {
+        let global = namespace();
+        let call = Environment::child_frame(Rc::clone(&global));
+        let mut scopes = crate::scope::ScopeSet::new();
+        scopes.add_scope(crate::scope::ScopeId(3));
+        call.bind_scoped_definition("x", scopes, TaggedValue::fixnum(1));
+        let call = Rc::new(call);
+        let temporaries = frame(&call);
+        let k = capture(&global, &returning_to(local(&temporaries, &ContEnv::new())));
+        let charge = k.charge_levels(1);
+        assert_eq!(charge.levels, 1);
+        assert_eq!(
+            charge.bytes,
+            call.frame_bytes() + temporaries.frame_bytes() + LEVEL_LINK_BYTES
+        );
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(charge.bytes, 572 + 200 + 208);
+        assert_eq!(
+            cps_continuation_payload(&k),
+            RC_COUNTS + size_of::<CpsContinuation>()
+        );
+    }
+
+    /// The account, through `Heap::alloc_continuation` (#991, D11): a
+    /// capture is charged its slot, its own allocation, and the frames and
+    /// level links no capture this epoch charged; a second capture over the
+    /// same tail, its slot, its own allocation, and its one new level. With
+    /// only the second rooted, a collection keeps the shared tail in L, and
+    /// reclaims the first's slot, its own allocation, and its own frame and
+    /// level, which no live path reaches. The host payload table's slab,
+    /// which holds each capture's `Rc` (#987) and charges its capacity as it
+    /// grows, is left out of each reading.
+    #[test]
+    fn a_second_captures_tail_stays_in_l_after_the_first_dies() {
         let shared = new_shared_heap();
         let global = Rc::new(Environment::with_heap(&shared));
-        let chain = recursion(&global, &ContEnv::new(), 10);
+        let (chain, tail) = recursion_frames(&global, &ContEnv::new(), 10);
+        let first_own = frame(&global);
+        let second_own = frame(&global);
         let own = RC_COUNTS + size_of::<CpsContinuation>();
         let mut heap = shared.borrow_mut();
         let heap: &mut Heap = &mut heap;
+        let charged = |heap: &Heap| heap.bytes_allocated() - heap.host_payload_bytes() as u64;
 
-        let before = heap.bytes_allocated();
-        let first = heap.alloc_continuation(Rc::new(capture(&frame(&global), &chain)));
-        assert_eq!(
-            heap.bytes_allocated() - before,
-            (OBJECT_SLOT_BYTES + own + 11 * CAPTURED_LEVEL_BYTES) as u64
-        );
-        let before = heap.bytes_allocated();
-        let second = heap.alloc_continuation(Rc::new(capture(&frame(&global), &chain)));
-        assert_eq!(
-            heap.bytes_allocated() - before,
-            (OBJECT_SLOT_BYTES + own + CAPTURED_LEVEL_BYTES) as u64
-        );
+        let before = charged(heap);
+        let first = heap.alloc_continuation(Rc::new(capture(&first_own, &chain)));
+        let firsts = OBJECT_SLOT_BYTES
+            + own
+            + first_own.frame_bytes()
+            + sum_frames(&tail)
+            + 11 * LEVEL_LINK_BYTES;
+        assert_eq!(charged(heap) - before, firsts as u64);
+        let before = charged(heap);
+        let second = heap.alloc_continuation(Rc::new(capture(&second_own, &chain)));
+        let seconds = OBJECT_SLOT_BYTES + own + second_own.frame_bytes() + LEVEL_LINK_BYTES;
+        assert_eq!(charged(heap) - before, seconds as u64);
+        let first_frame = first_own.frame_bytes();
+        drop(first_own);
 
         collect_from(heap, &[first, second]);
+        let balance = |heap: &Heap| {
+            assert_eq!(
+                heap.bytes_allocated() - heap.bytes_reclaimed(),
+                heap.live_bytes() as u64,
+                "allocated = reclaimed + L"
+            );
+        };
+        balance(heap);
         let both = heap.live_bytes();
         let reclaimed = heap.bytes_reclaimed();
         collect_from(heap, &[second]);
-        let firsts = OBJECT_SLOT_BYTES + own + 11 * CAPTURED_LEVEL_BYTES;
-        assert_eq!(both - heap.live_bytes(), firsts);
-        assert_eq!(heap.bytes_reclaimed() - reclaimed, firsts as u64);
+        // The first's slot and allocation, its own frame and that level's
+        // links: the tail's ten frames and links stay in L, held by the
+        // second.
+        let dead = OBJECT_SLOT_BYTES + own + first_frame + LEVEL_LINK_BYTES;
+        assert_eq!(both - heap.live_bytes(), dead);
+        assert_eq!(heap.bytes_reclaimed() - reclaimed, dead as u64);
+        assert_eq!(
+            heap.frame_account().0,
+            sum_frames(&tail) + second_own.frame_bytes() + 11 * LEVEL_LINK_BYTES
+        );
+        balance(heap);
+    }
+
+    /// A capture under a 100,000-deep chain of levels (#991, D9; AGENTS.md,
+    /// "A walk of code grows its stack"): charged in a loop, counted by the
+    /// marking in a loop, and charged nothing more by a second capture of it
+    /// after two collections, on a 2 MiB thread. The chain drops through
+    /// `ContEnvNode`'s deep drop.
+    #[test]
+    fn a_capture_under_a_100000_deep_level_chain_is_charged_and_counted_in_a_loop() {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(|| {
+                let shared = new_shared_heap();
+                let global = Rc::new(Environment::with_heap(&shared));
+                let (chain, frames) = recursion_frames(&global, &ContEnv::new(), 100_000);
+                let own = frame(&global);
+                let mut heap = shared.borrow_mut();
+                let heap: &mut Heap = &mut heap;
+                let k = heap.alloc_continuation(Rc::new(capture(&own, &chain)));
+                let bytes = sum_frames(&frames) + own.frame_bytes() + 100_001 * LEVEL_LINK_BYTES;
+                assert_eq!(heap.frame_account(), (0, bytes));
+                collect_from(heap, &[k]);
+                assert_eq!(heap.frame_account(), (bytes, 0));
+                assert!(heap.live_bytes() >= bytes);
+                collect_from(heap, &[k]);
+                assert_eq!(heap.frame_account(), (bytes, 0));
+                let again = heap.alloc_continuation(Rc::new(capture(&own, &chain)));
+                assert_eq!(heap.frame_account(), (bytes, 0));
+                collect_from(heap, &[k, again]);
+                assert_eq!(heap.frame_account(), (bytes, 0));
+                collect_from(heap, &[]);
+                assert_eq!(heap.frame_account(), (0, 0));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     /// The three stacks a capture copies are its own bytes, at capacity.

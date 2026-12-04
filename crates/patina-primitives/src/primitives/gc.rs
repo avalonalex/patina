@@ -24,25 +24,39 @@
 //!   given back when their holder drops, outside `bytes-reclaimed`, so
 //!   `bytes-allocated` less `bytes-reclaimed` is not what is held now: it
 //!   also counts every namespace that has died.
-//! - `bytes-reclaimed`: every byte the collections have freed. It grows only
-//!   when a collection frees something, so a reclamation proof that sees it
-//!   above 0 cannot have passed without collecting.
+//! - `bytes-reclaimed`: every byte the collections have freed, and on the
+//!   tree-walker the captured frames that left the frame account at a
+//!   sweep (#991). It grows only at a collection, so a reclamation proof
+//!   that sees it above 0 cannot have passed without collecting.
 //! - `committed-bytes`: what the arenas hold now, live or not: every arena's
-//!   capacity in slots and the payloads of the occupied slots (a tree-walker
-//!   closure's with an estimate of its frame, below).
+//!   capacity in slots and the payloads of the occupied slots, and the
+//!   frames the tree-walker's payloads captured (below).
+//! - `host-frame-bytes`: the part of `committed-bytes` that is the
+//!   tree-walker's frames (#991): every frame a closure or capture holds,
+//!   counted at the last marking or charged since, by a capture or by a
+//!   define that grew a frame charged this epoch, with the continuation
+//!   levels' links. Between collections an upper figure; 0 on the VM. Not
+//!   external bytes: ruling 6 reports them here until 5c or 5e moves them
+//!   into `external-bytes`.
 //! - `external-bytes`: what is held outside the arenas on heap objects'
 //!   behalf now (GC_PRD §15), charged by its holders: today the tables of
 //!   the live namespaces — the global environment, the libraries', and those
 //!   `environment` and the R5RS constructors build (#615) — the buffers of
-//!   the open file ports, 8 KiB each (#607), and the scope-set table's sets
-//!   beyond the empty one (#788). GC_PRD's footprint is `committed-bytes`
-//!   plus `external-bytes`.
+//!   the open file ports, 8 KiB each (#607), the scope-set table's sets
+//!   beyond the empty one (#788), the document tables (`document-bytes`,
+//!   #791), and on the tree-walker the host payload table's slab, which
+//!   holds its captures and closures (`host-payload-bytes`, #987, #990).
+//!   GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
 //!
-//! For a tree-walker closure, the payload in the first four keys includes an
-//! estimate of the frame it captures (#637), not a measurement: counted once
-//! per closure, so a frame several closures share is counted for each, and a
-//! closure that captures a namespace rather than a frame is counted one it
-//! does not hold.
+//! The frames a tree-walker closure or capture holds are charged exactly
+//! (#991): each frame once, at its first capture in an epoch, at what it
+//! holds — a frame that grows after it is charged is charged its growth at
+//! the define — with a capture's continuation levels at their links;
+//! counted in `live-bytes` by each marking that reaches them, and in
+//! `committed-bytes` — between collections an upper figure, since a frame
+//! that died since the last collection stays in it until the next. A
+//! closure over a namespace charges no frame: the namespace's tables are
+//! external bytes already. `host-frame-bytes` reports the frames alone.
 //!
 //! The slot counts before them (`pairs`, `free-pairs`, `allocs-since-gc`,
 //! `last-swept` and the rest) stay, as diagnostics of the arenas.
@@ -163,6 +177,14 @@
 //!   locations, which the forms a program reads between two readings can
 //!   change, so a reading that holds another charge to the byte takes it
 //!   out of `external-bytes`.
+//! - `host-payload-bytes` (#990): what the heap's host payload table
+//!   charges, the part of `external-bytes` that is its slab's: the room for
+//!   the tree-walker's captures and closures, at capacity, kept for what the
+//!   last collection's interval spanned. On the tree-walker every `let`
+//!   makes a closure, so it follows the closures a program makes between
+//!   two readings, and a reading that holds another charge to the byte
+//!   takes it out of `external-bytes`, as it takes `document-bytes`. 0 on
+//!   the VM, whose closures are heap objects of their own.
 //!
 //! `binding-records` and `cells` are running sums: raised as a namespace
 //! makes a record or a cell, `cells` lowered as a record is re-pointed away
@@ -284,6 +306,7 @@ fn gc_stats<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, E
         ("bytes-allocated", n(stats.bytes_allocated as usize)),
         ("bytes-reclaimed", n(stats.bytes_reclaimed as usize)),
         ("committed-bytes", n(stats.committed_bytes)),
+        ("host-frame-bytes", n(cx.host_frame_bytes())),
         ("external-bytes", n(stats.external_bytes)),
         ("ports", n(cx.port_entries())),
         ("open-file-ports", n(cx.open_file_ports())),
@@ -300,6 +323,7 @@ fn gc_stats<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, E
         ("scope-sets", n(cx.scope_sets())),
         ("documents", n(cx.documents())),
         ("document-bytes", n(cx.document_bytes())),
+        ("host-payload-bytes", n(cx.host_payload_bytes())),
     ];
 
     let mut alist: Vec<Value<'gc>> = entries

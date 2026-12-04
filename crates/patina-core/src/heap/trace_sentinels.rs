@@ -17,11 +17,10 @@ use super::{Heap, HeapObjectData, Interior, PromiseState, SharedHeap, new_shared
 use crate::compiled_macro::{CompiledMacro, CompiledRule, LiteralId, Pattern, Template};
 use crate::cont_value::{ContEnv, ContValue, ExceptionHandler, PromptFrame};
 use crate::continuation::{CpsContinuation, WindRecord};
-use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, CpsPrimitive};
+use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, CpsPrimitive, LambdaShape};
 use crate::environment::Environment;
 use crate::error::ExceptionKind;
 use crate::link_table::LinkTable;
-use crate::procedure::Procedure;
 use crate::record_type::RecordTypeDescriptor;
 use crate::scope::{ScopeId, ScopeSet};
 use crate::tagged_value::TaggedValue;
@@ -377,7 +376,7 @@ fn expression_literals_under_every_node() {
     let mut heap = Heap::new();
     let mut s = Sentinels::new(&mut heap);
     let h = &mut heap;
-    let lambda_body = s.pair(h, "CpsExprKind::Lambda.body");
+    let lambda_body = s.pair(h, "LambdaShape.body (through its node)");
     let let_value = s.vector(h, "CpsExprKind::LetVal.value");
     let let_body = s.string(h, "CpsExprKind::LetVal.body");
     let cont_body = s.object(h, "CpsExprKind::LetCont.cont_body");
@@ -422,13 +421,13 @@ fn expression_literals_under_every_node() {
         ))),
         literal(primop_arg),
         node(CpsExprKind::ContRef(name())),
-        node(CpsExprKind::Lambda {
+        node(CpsExprKind::Lambda(Rc::new(LambdaShape {
             params: vec![CpsParam::simple("x")],
             variadic: None,
             cont_param: name(),
             body: shared(lambda_body),
             binding_scopes: Rc::new(ScopeSet::new()),
-        }),
+        }))),
         node(CpsExprKind::LetVal {
             name: name(),
             value: shared(let_value),
@@ -566,12 +565,7 @@ fn objects_keep_their_sentinels(
     let objects = build(&shared, &mut heap, &mut sentinels);
     let roots: Vec<TaggedValue> = objects
         .into_iter()
-        .map(|data| match data {
-            // Through its own path, which charges a tree-walker closure's
-            // payload (`heap/account.rs`); sweep checks that it was.
-            HeapObjectData::Procedure(procedure) => heap.alloc_procedure(procedure),
-            data => heap.alloc_object(data),
-        })
+        .map(|data| heap.alloc_object(data))
         .collect();
     collect_from(&mut heap, &roots);
     sentinels.assert_survived(&heap);
@@ -649,10 +643,9 @@ fn cps_continuation_fields() {
     };
 
     let mut heap = shared.borrow_mut();
-    let root = heap.alloc_object(HeapObjectData::Continuation {
-        k: Rc::new(k),
-        bytes: 0,
-    });
+    // Its payload in the host payload table (#988), traced through the
+    // object's arm.
+    let root = heap.alloc_continuation(Rc::new(k));
     collect_from(&mut heap, &[root]);
     sentinels.assert_survived(&heap);
 }
@@ -824,20 +817,60 @@ fn exception_irritants() {
     });
 }
 
+/// A tree-walker closure's host payload (#990), both its fields: the
+/// shape's body literal and the frame's binding, each reachable only through
+/// the payload, rooted through the `Closure` heap object.
 #[test]
-fn cps_lambda_body_and_environment() {
-    objects_keep_their_sentinels(|_shared, heap, s| {
-        let body = s.pair(heap, "Procedure::CpsLambda.body");
-        let env = s.vector(heap, "Procedure::CpsLambda.env");
-        vec![HeapObjectData::Procedure(Rc::new(Procedure::CpsLambda {
-            params: vec![],
-            variadic: None,
-            cont_param: Rc::from("k"),
-            body: literal(body),
-            env: env_holding_on(heap, env),
-            binding_scopes: Rc::new(ScopeSet::new()),
-        }))]
+fn closure_shape_and_environment() {
+    let shared = new_shared_heap();
+    let mut heap = shared.borrow_mut();
+    let mut s = Sentinels::new(&mut heap);
+    let body = s.pair(&mut heap, "HostPayload::Closure.shape.body");
+    let env = s.vector(&mut heap, "HostPayload::Closure.env");
+    let shape = Rc::new(LambdaShape {
+        params: vec![],
+        variadic: None,
+        cont_param: Rc::from("k"),
+        body: literal(body),
+        binding_scopes: Rc::new(ScopeSet::new()),
     });
+    let env = env_holding_on(&mut heap, env);
+    let closure = heap.alloc_closure(shape, env);
+    collect_from(&mut heap, &[closure]);
+    s.assert_survived(&heap);
+}
+
+/// A shape two closures share keeps its body's literals for each (#989).
+/// One collection reaches the shape through both closures; the next, on the
+/// same heap, through the second alone, after the first has died: the
+/// literal survives each, so marking does not take the shape as traced
+/// because a holder of it was seen, in the same collection or an earlier
+/// one. With neither reachable it is freed, so the survival was the
+/// closures' doing.
+#[test]
+fn a_shared_shape_keeps_its_body_for_each_closure() {
+    let shared = new_shared_heap();
+    let mut heap = shared.borrow_mut();
+    let mut s = Sentinels::new(&mut heap);
+    let held = s.pair(&mut heap, "LambdaShape.body (the second closure's)");
+    let env = Rc::new(Environment::namespace(&heap));
+    let shape = Rc::new(LambdaShape {
+        params: vec![CpsParam::simple("x")],
+        variadic: None,
+        cont_param: Rc::from("k"),
+        body: literal(held),
+        binding_scopes: Rc::new(ScopeSet::new()),
+    });
+    let first = heap.alloc_closure(Rc::clone(&shape), env.clone());
+    let second = heap.alloc_closure(Rc::clone(&shape), env.clone());
+    drop(shape);
+    collect_from(&mut heap, &[first, second]);
+    s.assert_survived(&heap);
+    collect_from(&mut heap, &[second]);
+    super::sentinels::assert_freed(&heap, first, "the first closure, unrooted");
+    s.assert_survived(&heap);
+    collect_from(&mut heap, &[]);
+    super::sentinels::assert_freed(&heap, held, "a shape no closure reaches");
 }
 
 #[test]

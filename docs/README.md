@@ -153,7 +153,7 @@ What `patina-interpreter` exports, at its root unless a module is named:
 | `prune_freed_locations` | inside, deprecated | a no-op, until 5e (#643) |
 | `Backend` | inside | its methods change by the convention, and its words keep the "# Words" rules; `eval_in`, `define_in`, `call_owned` and `global_namespace` take and answer handles, provided over the old methods, which are deprecated for callers, `eval` and `global_env` staying required of implementors until 5e; `heap` is required and not deprecated (S1, #839) |
 | `Environment` | type inside, members raw | `with_parent` is deprecated (#831) and goes at 5e; the workspace builds its frames with the `#[doc(hidden)]` `child_frame`, on #622's list; `for_temporaries` is hidden too; `namespace_root`, the nearest namespace, is raw as `root` is (#835); `frame_kind`, which names a frame's kind for the VM's refusal and answers `None` for a namespace, is hidden and raw (#835) |
-| `Procedure` | raw | a heap payload no promised signature names; 4f changes its `CpsLambda` arm |
+| `Procedure` | raw | a heap payload no promised signature names; it holds only primitives since #990, when tree-walker closures became `HeapObjectData::Closure` host payloads, read through `Heap::closure_parts` |
 | `Prim`, `ApplyContext`, `CallArgs`, `HostPrimitives`, `PrimClass`, `ResumableStart`, `ResumableResume`, `Step` | inside | `Prim` is `CxHandler`, and `CallArgs` a `smallvec::SmallVec`. `Step` is exhaustive: its four cases, `Done`, `Call`, `Eval` and `Collect`, are all it has, so a host may match it with no wildcard arm. A case is added only by a successor type beside it, the old one deprecated, at a stage that changes the API (Q2 (b) on #782, the owner's ruling of 2026-11-28) |
 | `VmBackend` (vm); `TreeWalker`, `Evaluator` (tree-walker) | type and setup inside, other members raw | setup: `new`, `with_fs`, `TreeWalker::from_evaluator`, `Default`, `add_library_search_path`, `prepend_library_search_path`, `bootstrap_error`; raw: the other inherent methods, `#[doc(hidden)]` ones included, and `Evaluator`'s pub fields |
 | `VmBackendError` (vm) | inside | |
@@ -165,7 +165,7 @@ types promised signatures name, and the raw types a host reaches from them:
 
 | Item | Side | Note |
 |------|------|------|
-| `patina_core::Cx` | inside, by its method rule | a method is inside unless its signature names a raw type (`get_object`'s `HeapObjectData`, `register_root`'s `RootProvider`, `get_procedure`'s `Procedure`, …), which makes it raw; an `Environment` or a `Library` keeps it inside. `hold_environment` and `track_environment` are deprecated (#831) |
+| `patina_core::Cx` | inside, by its method rule | a method is inside unless its signature names a raw type (`get_object`'s `HeapObjectData`, `register_root`'s `RootProvider`, `get_procedure`'s `Procedure`, a primitive, …), which makes it raw; an `Environment` or a `Library` keeps it inside. `hold_environment` and `track_environment` are deprecated (#831) |
 | `patina_core::Value` | inside | through `with`, `Prim` and `ApplyContext` |
 | `patina_core::FileSystem` | inside | through the `with_fs` constructors |
 | `patina_runtime::{HasDiagnostic, Diagnostic, DiagnosticKind}` | inside | through `Backend::Error`'s bound |

@@ -59,7 +59,9 @@ HeapObjectData::Foreign {
 ```
 
 The Rust object (`Box<dyn Any>`, with an optional finalizer) is a host payload. It lives in the heap's
-`HostPayloadTable`, which stage 4f builds, and is registered in the finalization registry as `FinalKind::Foreign`.
+`HostPayloadTable` (`crates/patina-core/src/heap/host_payloads.rs`, built at stage 4f, #987, whose first kind is the
+tree-walker's capture), and is registered in the finalization registry as `FinalKind::Foreign`, beside the
+`FinalKind::HostPayload` that 4f added for payloads dropped without a finalizer.
 Under the new heap no heap object owns a Rust value (`PRD/GC_PRD.md` §7, §9.6, §14). Its finalizer follows the rules
 in [Garbage Collection](#garbage-collection).
 

@@ -123,8 +123,10 @@ The architecture is designed to support future exploration:
   not). `(gc)` and `(gc-stats)` in `(patina debug)`
   give manual control; `(gc-stats)` reports `live-bytes`,
   `bytes-allocated`, `bytes-reclaimed`, `committed-bytes`,
-  `external-bytes`, descriptor pressure and `ports`, its port objects'
-  entries in the port table, `namespaces`, `binding-records` and
+  `host-frame-bytes` (the part of `committed-bytes` that is the
+  tree-walker's captured frames, 0 on the VM), `external-bytes`,
+  descriptor pressure and `ports`, its port objects' entries in the
+  port table, `namespaces`, `binding-records` and
   `cells`, what the live namespaces hold, host namespaces among them
   (#835), and on the VM the placeholders a loaded unit links for names not
   yet bound, until no code links one (#836), `code-units`, the code

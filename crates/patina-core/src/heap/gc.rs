@@ -4,7 +4,9 @@
 //! lives in side bit-vectors (no `TaggedValue` or object-header changes);
 //! sweep pushes dead slots onto the existing free lists that `alloc_*` already
 //! drains, and tombstones each slot so `Rc` payloads drop at sweep time —
-//! that eager drop is what breaks closure ↔ environment cycles (design §8).
+//! that eager drop is what breaks most cycles through `Rc` payloads (design
+//! §8). A tree-walker closure's environment, as a capture's, is a host
+//! payload since #990, and drops in the drain after the collection.
 //!
 //! Pluggability is split across two seams:
 //! - [`RootProvider`] — implemented by anything that owns live values (backend
@@ -76,7 +78,7 @@ use super::{GC_CHECK, Heap, HeapObjectData, IdentifierData, PromiseState, Shared
 use crate::cont_value::ContEnv;
 use crate::continuation::CpsContinuation;
 use crate::cps_expr::CpsExpr;
-use crate::environment::Environment;
+use crate::environment::{Environment, next_epoch};
 use crate::procedure::Procedure;
 use crate::tagged_value::{HeapIndex, TaggedValue};
 
@@ -150,10 +152,28 @@ pub struct MarkBits {
     /// string's characters when it is marked, an object's payload when it
     /// is traced, an interned symbol's name when the visitor roots it.
     pub(crate) live_payload: usize,
-    /// The part of `live_payload` that is tree-walker closures'
-    /// (`account::cps_lambda_payload`), from which sweep credits the dead
-    /// closures' in one sum.
-    pub(crate) live_closures: usize,
+    /// The frames payloads captured that marking reached, at
+    /// `Environment::frame_bytes`, and their levels' links (#991, ruling 6
+    /// (iii)): counted at each frame's first visit
+    /// (`Environment::count_at_mark`). Apart from `live_payload`, so that a
+    /// reading can tell it apart; the sweep settles the frame account
+    /// against it.
+    pub(crate) frame_bytes: usize,
+    /// The frame epoch these bits were marked in, which the sweep checks is
+    /// its own (#991), in a check build.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(crate) frame_epoch: u32,
+    /// Which marking of the heap made these bits (`ByteAccount`'s
+    /// `markings`), in a check build: the sweep checks that no marking began
+    /// since, since each re-stamps frames for the epoch its own sweep starts.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(crate) marking: u64,
+    /// Whether these bits are a heap's teardown's, which marks nothing and
+    /// is no collection, in a check build: its sweep checks nothing of the
+    /// frame account and only rolls the recount's ledger over (#991,
+    /// `SharedCounts::check_frame_settlement`).
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(crate) teardown: bool,
 }
 
 impl MarkBits {
@@ -190,13 +210,19 @@ impl MarkBits {
             scope_sets,
             sources: BitSet::new(heap.documents.entries()),
             live_payload: 0,
-            live_closures: 0,
+            frame_bytes: 0,
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            frame_epoch: heap.account.frame_epoch,
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            marking: heap.account.markings.get(),
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            teardown: false,
         }
     }
 
-    /// The bytes marking found live: each marked slot, and the payloads of
-    /// the marked objects. Read it before `Heap::sweep`, as
-    /// [`MarkBits::marked`].
+    /// The bytes marking found live: each marked slot, the payloads of the
+    /// marked objects, and the captured frames it reached (#991). Read it
+    /// before `Heap::sweep`, as [`MarkBits::marked`].
     pub fn live_bytes(&self) -> usize {
         let marked = self.marked();
         marked.pairs * PAIR_SLOT_BYTES
@@ -204,6 +230,7 @@ impl MarkBits {
             + marked.strings * STRING_SLOT_BYTES
             + marked.objects * OBJECT_SLOT_BYTES
             + self.live_payload
+            + self.frame_bytes
     }
 
     /// Live slots per arena. Read this before `Heap::sweep`, which reuses the
@@ -1387,10 +1414,21 @@ pub struct GcVisitor<'h> {
     /// [`run_mark_phase`]. An entry leaves when its key turns out to be
     /// reachable; whatever is left at the end has a dead key and is broken.
     pending_ephemerons: Vec<TaggedValue>,
+    /// The frame epoch this collection counts in, and the one its sweep
+    /// starts, which a counted frame is re-stamped for (#991,
+    /// `Environment::count_at_mark`).
+    frame_epoch: u32,
+    next_epoch: u32,
 }
 
 impl<'h> GcVisitor<'h> {
-    pub fn new(heap: &'h Heap) -> Self {
+    /// A marking of `heap`. Crate-private, as [`GcVisitor::finish`] is:
+    /// marking re-stamps the frames it counts for the epoch its sweep starts
+    /// (#991), so it is run only by [`run_mark_phase`], which a sweep
+    /// follows, and a check build counts it (`ByteAccount`'s `markings`).
+    pub(crate) fn new(heap: &'h Heap) -> Self {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        heap.account.markings.set(heap.account.markings.get() + 1);
         let mut marks = MarkBits::for_heap(heap);
         // Interned symbols are roots in v1 (design §9.2). Rooted here rather
         // than by the collector because a dangling intern-table index would
@@ -1421,6 +1459,8 @@ impl<'h> GcVisitor<'h> {
             seen_shared: FxHashSet::default(),
             last_link_table: 0,
             pending_ephemerons: Vec::new(),
+            frame_epoch: heap.account.frame_epoch,
+            next_epoch: next_epoch(heap.account.frame_epoch),
         };
         // A host's handles are roots on the same terms, whichever backend
         // collects (`heap/handles.rs`, #605): a handle whose value was freed
@@ -1521,6 +1561,15 @@ impl<'h> GcVisitor<'h> {
                 marker: self,
                 pending,
             });
+            // The frame account (#991): counted at the first visit, the
+            // only one, once the trace has let go of the frame's tables, and
+            // checked against the recount's ledger in a check build (4f.6b).
+            let counted = env.count_at_mark(self.frame_epoch, self.next_epoch);
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            if counted != 0 {
+                (self.heap.account.shared).ledger_count(env.env_id(), self.frame_epoch, counted);
+            }
+            self.marks.frame_bytes += counted;
             current = env.parent().map(|parent| parent.as_ref());
         }
     }
@@ -1531,6 +1580,16 @@ impl<'h> GcVisitor<'h> {
     pub(crate) fn visit_continuation(&mut self, k: &Rc<CpsContinuation>) {
         if self.seen_conts.insert(Rc::as_ptr(k) as usize) {
             self.cont_worklist.push(k.clone());
+        }
+    }
+
+    /// [`Self::visit_continuation`], for an `Rc` the caller owns: a capture
+    /// object's payload, cloned out of the host payload table. Deduplicated
+    /// by `Rc` identity, as every continuation is, since the tree-walker's
+    /// parked escape holds the same `Rc` bare.
+    fn push_continuation(&mut self, k: Rc<CpsContinuation>) {
+        if self.seen_conts.insert(Rc::as_ptr(&k) as usize) {
+            self.cont_worklist.push(k);
         }
     }
 
@@ -1553,22 +1612,6 @@ impl<'h> GcVisitor<'h> {
         match *promise.borrow() {
             PromiseState::Delayed(tv) | PromiseState::Forced(tv) => self.visit(tv),
         }
-    }
-
-    /// Count a live tree-walker closure's payload (`heap/account.rs`): into
-    /// the live bytes, and into the closures' part of them, from which sweep
-    /// credits the dead closures'. Out of line, so that the marking loop,
-    /// which every collection on either backend runs, carries a call in the
-    /// closure's arm rather than the measuring.
-    #[inline(never)]
-    fn count_closure_payload(
-        &mut self,
-        params: &Vec<crate::core_expr::ScopedParam>,
-        variadic: &Option<crate::core_expr::ScopedParam>,
-    ) {
-        let payload = account::cps_lambda_payload(params, variadic);
-        self.marks.live_payload += payload;
-        self.marks.live_closures += payload;
     }
 
     /// Trace the literals of live code, through the expression's derived
@@ -1614,7 +1657,7 @@ impl<'h> GcVisitor<'h> {
 
     /// Finish marking: drain the worklists to a fixed point and return the
     /// mark bits, ready for `Heap::sweep`.
-    pub fn finish(mut self) -> MarkBits {
+    pub(crate) fn finish(mut self) -> MarkBits {
         self.drain();
         self.marks
     }
@@ -1628,10 +1671,32 @@ impl<'h> GcVisitor<'h> {
                 // The continuation itself: an `Rc<CpsContinuation>`'s own
                 // trace would hand it back to this visitor, which has seen it.
                 k.as_ref().trace(self);
+                // Its levels' links (#991), once the trace has visited their
+                // frames.
+                let next = self.next_epoch;
+                let mut links = 0;
+                k.for_each_level(|env| links += env.count_level_at_mark(next));
+                #[cfg(any(debug_assertions, feature = "gc-check"))]
+                if links != 0 {
+                    self.heap.account.shared.ledger_count_links(links);
+                }
+                self.marks.frame_bytes += links;
             } else if let Some(env) = self.cont_env_worklist.pop() {
-                // Each entry is a continuation variable's name and its value.
+                // Each entry is a continuation variable's name and its value,
+                // whose level's links count (#991) once its trace has visited
+                // the level's frame.
                 for (_, value) in env.iter() {
                     value.trace(self);
+                    // The level's frame; the continuation environment it
+                    // resumes under is walked by the trace above, queued.
+                    if let Some((frame, _)) = value.level() {
+                        let links = frame.count_level_at_mark(self.next_epoch);
+                        #[cfg(any(debug_assertions, feature = "gc-check"))]
+                        if links != 0 {
+                            self.heap.account.shared.ledger_count_links(links);
+                        }
+                        self.marks.frame_bytes += links;
+                    }
                 }
             } else {
                 break;
@@ -1765,8 +1830,8 @@ impl<'h> GcVisitor<'h> {
                     self.visit(irritant);
                 }
             }
-            HeapObjectData::Procedure(p) => match p.as_ref() {
-                Procedure::Primitive {
+            HeapObjectData::Procedure(p) => {
+                let Procedure::Primitive {
                     // A string.
                     name: _,
                     // Argument counts.
@@ -1775,27 +1840,8 @@ impl<'h> GcVisitor<'h> {
                     qualified_name: _,
                     // An index into the primitive registry.
                     registry_index: _,
-                } => {}
-                Procedure::CpsLambda {
-                    // Names and scope ids: measured below, not traced.
-                    params,
-                    // A name and scope ids, as above.
-                    variadic,
-                    // A name.
-                    cont_param: _,
-                    body,
-                    env,
-                    // Scope ids.
-                    binding_scopes: _,
-                } => {
-                    // The byte account: a tree-walker closure's payload is
-                    // counted here, not by `payload_bytes` above, which keeps
-                    // the allocation path's match a leaf (`heap/account.rs`).
-                    self.count_closure_payload(params, variadic);
-                    self.visit_expr_literals(body);
-                    self.visit_env(env);
-                }
-            },
+                } = p.as_ref();
+            }
             HeapObjectData::Macro {
                 body,
                 literals,
@@ -1891,11 +1937,33 @@ impl<'h> GcVisitor<'h> {
                 }
             }
             HeapObjectData::Continuation {
-                k,
+                id,
                 // What the account holds for the capture (#656): a number.
                 bytes: _,
             } => {
-                self.visit_continuation(k);
+                // The payload edge (#987, #988): the capture's `Rc`, cloned
+                // out of the host payload table under one short access and
+                // traced with the table closed. Traced here, in the owner's
+                // arm, it is traced inside `drain`, which `run_mark_phase`
+                // calls after the roots and in every ephemeron round: so
+                // payloads are inside the one fixpoint (`PRD/GC_PRD.md`
+                // §9.5), and a payload that only an ephemeron's datum
+                // reaches, or that alone reaches an ephemeron's key, is
+                // traced before the round that resolves the key.
+                let k = self.heap.handles.payloads().continuation(*id);
+                self.push_continuation(k);
+            }
+            HeapObjectData::Closure { id } => {
+                // The payload edge (#990), as a capture's (#988): the
+                // shape's and the frame's `Rc`s, cloned out of the host
+                // payload table under one short access and traced with the
+                // table closed, here in the owner's arm, so inside `drain`
+                // and the mark phase's one fixpoint (`PRD/GC_PRD.md` §9.5).
+                // The shape's derived trace walks its body's literals once
+                // however many closures share it (#989).
+                let (shape, env) = self.heap.handles.payloads().closure(*id);
+                shape.trace(self);
+                self.visit_env(&env);
             }
         }
     }
@@ -1986,8 +2054,10 @@ fn free_slot_reached_by_marking(arena: &str, idx: HeapIndex) -> ! {
 impl Heap {
     /// Reclaim every unmarked slot: push its index onto the arena's free list
     /// and tombstone the slot. Tombstoning drops `Rc` payloads eagerly, which
-    /// is what breaks closure ↔ environment cycles (design §8) — it is
-    /// load-bearing for objects (`Rc` payloads) and vectors/strings (element
+    /// is what breaks cycles through them (design §8; a tree-walker closure's
+    /// or capture's environment is a host payload, which the drain after the
+    /// collection drops, #988, #990) — it is load-bearing for objects (`Rc`
+    /// payloads) and vectors/strings (element
     /// buffers). A dead port's `PortTable` entry is taken out here too,
     /// except a file port's, which the drain after the collection takes
     /// (`heap/finalize.rs`, #785), and so is every namespace's placeholder
@@ -2019,6 +2089,17 @@ impl Heap {
     ///
     /// Crate-private with the rest of the collector (#624).
     pub(crate) fn sweep(&mut self, marks: &mut MarkBits) -> (ArenaCounts, usize) {
+        // A marking and its sweep are a pair (#991): the bits are of this
+        // epoch, and no marking began after the one that made them.
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            assert_eq!(marks.frame_epoch, self.account.frame_epoch);
+            assert_eq!(
+                marks.marking,
+                self.account.markings.get(),
+                "a marking began between these mark bits and their sweep"
+            );
+        }
         // Before the arenas are swept: `sweep_arena` sets the free slots'
         // bits, which are not live.
         let live = marks.live_bytes();
@@ -2060,16 +2141,6 @@ impl Heap {
         self.handles
             .code()
             .take_dead(|object| marks.objects.get(object as usize));
-        // What the account holds for the tree-walker closures, which a check
-        // build compares with the live ones' and the dead ones' once the
-        // object arena's sweep has measured those.
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        let charged_closures = self.account.closures;
-        let freed_closure_payloads = self.settle_closure_payloads(marks);
-        // A check build measures each dead tree-walker closure as the object
-        // arena's sweep drops it.
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        let mut measured_dead_closures = 0usize;
         // Provenance is not a root. The scope sets (#788): every set no
         // marked identifier carries is freed, and its id reused.
         self.scope_sets.sweep(&marks.scope_sets);
@@ -2092,6 +2163,11 @@ impl Heap {
         // took out (#942): each one's word and entry.
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         let mut dead_code = Vec::new();
+        // And of the dead owners of host payloads (#987): each one's slot
+        // and the id it held, whose entry classification queued and the
+        // drain takes out. Tombstoning the slot drops no payload.
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        let mut dead_payloads = Vec::new();
         // The descriptors' own free list (`Heap::alloc_code_object`): the
         // object arena's sweep passes over its slots as over the main
         // list's, and gives it the descriptors' slots it frees.
@@ -2152,12 +2228,14 @@ impl Heap {
                 |index, old| {
                     freed_payload += old.payload_bytes();
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
-                    if let HeapObjectData::Procedure(procedure) = old {
-                        measured_dead_closures += account::procedure_payload(procedure);
-                    }
-                    #[cfg(any(debug_assertions, feature = "gc-check"))]
                     if let HeapObjectData::Port(id) = old {
                         dead_ports.push(*id);
+                    }
+                    #[cfg(any(debug_assertions, feature = "gc-check"))]
+                    if let HeapObjectData::Continuation { id, bytes: _ }
+                    | HeapObjectData::Closure { id } = old
+                    {
+                        dead_payloads.push((index, *id));
                     }
                     // A descriptor's slot goes to the descriptors' own list,
                     // its link table to the code store's pending list, and a
@@ -2197,21 +2275,47 @@ impl Heap {
             self.assert_finals_queued(&finalized);
             self.handles.placeholders().check_swept(self);
             self.handles.code().check_swept(&dead_code);
+            self.handles.payloads().assert_queued(&dead_payloads);
         }
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        assert_eq!(
-            charged_closures,
-            marks.live_closures + measured_dead_closures,
-            "the tree-walker closures charged are not the live ones and the dead ones"
-        );
         let freed_bytes = swept.pairs * PAIR_SLOT_BYTES
             + swept.vectors * VECTOR_SLOT_BYTES
             + swept.strings * STRING_SLOT_BYTES
             + swept.objects * OBJECT_SLOT_BYTES
-            + freed_payload
-            + freed_closure_payloads;
+            + freed_payload;
         let account = &mut self.account;
         account.reclaimed += freed_bytes as u64;
+        // The frame account (#991): what it held at the last collection and
+        // has charged since, captures and growth, against what this marking
+        // found. The excess is the frames only dead payloads reached, or no
+        // payload — reclaimed. A shortfall is unreachable in a correct run
+        // since 4f.6b charges a charged frame's growth at the define, and a
+        // check build asserts so, with the per-frame recount
+        // (`SharedCounts::check_frame_settlement`). Release keeps the branch
+        // for the one documented exemption, a stale stamp that aliases the
+        // epoch after a whole wrap (`Environment::count_at_mark`): it books
+        // the shortfall as allocated before this collection — in
+        // `through_last_gc`, not `since_gc`, since the next interval is set
+        // from L, which holds it already — so allocated = reclaimed + L
+        // exactly.
+        let counted = marks.frame_bytes;
+        let grown = account.shared.frames_grown.replace(0);
+        let before = account.frames_held + account.frames_charged + grown;
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        account.shared.check_frame_settlement(
+            before,
+            counted,
+            next_epoch(account.frame_epoch),
+            marks.teardown,
+        );
+        if before >= counted {
+            account.reclaimed += (before - counted) as u64;
+        } else {
+            account.through_last_gc = account
+                .through_last_gc
+                .saturating_add((counted - before) as u64);
+        }
+        account.frames_held = counted;
+        account.frames_charged = 0;
         account.through_last_gc = account
             .through_last_gc
             .saturating_add(account.shared.since_gc.get() as u64);
@@ -2234,6 +2338,20 @@ impl Heap {
         self.allocs_since_gc = 0;
         self.mutator.collected();
         self.gc_collections += 1;
+        // The marking that preceded this sweep re-stamped every frame it
+        // counted for the next epoch (#991); this starts it, and mirrors it
+        // for a frame's growth charge, which has no heap (4f.6b).
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        assert_eq!(
+            self.account.shared.frame_epoch.get(),
+            self.account.frame_epoch,
+            "the frame epoch's mirror"
+        );
+        self.account.frame_epoch = next_epoch(self.account.frame_epoch);
+        self.account
+            .shared
+            .frame_epoch
+            .set(self.account.frame_epoch);
         self.gc_last_swept = swept.total();
         (swept, external)
     }
@@ -2260,8 +2378,8 @@ impl Heap {
     /// later allocation finds a slot whose generation has moved on. The
     /// hosts' handles go with their table (#605): one kept past it holds a
     /// dead reference, which the heap refuses to read. The heap's
-    /// `PortTable` and `FinalRegistry` do not: the new handle table takes
-    /// them over (#785). Nor does its `PlaceholderList` (#836), so the
+    /// `PortTable`, `FinalRegistry` and `HostPayloadTable` do not: the new
+    /// handle table takes them over (#785, #987). Nor does its `PlaceholderList` (#836), so the
     /// sweep's pass, which marks nothing live here, empties the placeholder
     /// store of every namespace that outlives the heap before the pair
     /// arena's sweep frees what each held. A second teardown frees nothing.
@@ -2273,7 +2391,10 @@ impl Heap {
     /// frees, and the file ports it names are written out and closed by the
     /// drain that follows, once the borrow is released (F5, #785). So the
     /// sweep drops every port but a file's, whose entry the drain takes.
-    /// Crate-private, so that no owner skips the drain.
+    /// Crate-private, so that no owner skips the drain. Its marks are empty,
+    /// so the frame account's settlement reclaims all of it (#991), and the
+    /// epoch advances, so that a surviving frame's stamp reads as out of the
+    /// account.
     pub(crate) fn teardown(&mut self) {
         self.queue_every_final();
         self.instance.reset_current_ports();
@@ -2288,25 +2409,12 @@ impl Heap {
         self.close_unfinished_record();
         let collections = self.gc_collections;
         let mut marks = MarkBits::for_heap(self);
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            marks.teardown = true;
+        }
         self.sweep(&mut marks);
         self.gc_collections = collections;
-    }
-
-    /// Sweep's part of a tree-walker closure's own path through the byte
-    /// account (`heap/account.rs`): the dead closures' payloads, credited in
-    /// one sum with no work per slot. Every closure in the arena was charged
-    /// by `alloc_procedure`, and marking counted the live ones', so the dead
-    /// ones' are the account's sum less those; the live ones' are the sum
-    /// from here on. A check build also measures each dead closure in the
-    /// object arena's sweep, and asserts in `sweep` that the charge is the
-    /// live ones' and those together, so that a closure which bypassed the
-    /// charge fails the first collection after it; the measuring rides the
-    /// sweep's own walk, and a build without the check compiles none of it.
-    fn settle_closure_payloads(&mut self, marks: &MarkBits) -> usize {
-        let live = marks.live_closures;
-        let dead = self.account.closures.saturating_sub(live);
-        self.account.closures = live;
-        dead
     }
 }
 
@@ -2373,6 +2481,18 @@ impl Default for MarkSweepCollector {
 /// One function so a collector composes *around* it (triggering, sweep
 /// strategy) without being able to mis-order its interior. Crate-private,
 /// like every other way to run a collection (#624).
+///
+/// Every call is followed by `Heap::sweep` (`collect_accounted` is the one
+/// caller): marking re-stamps each frame it counts for the epoch the sweep
+/// starts (#991, `Environment::count_at_mark`), so the two are a pair. A
+/// mark with no sweep after it would leave those frames stamped for an
+/// epoch that has not begun, to read as uncharged and be charged twice.
+/// So `GcVisitor::new` and `finish` are crate-private, and a check build
+/// numbers each marking and refuses a sweep of bits another marking began
+/// after (`a_check_build_refuses_a_sweep_after_another_marking`). The check
+/// build's recount of the frame account (4f.6b, `FrameLedger`) recounts
+/// without marking again: a ledger the environments keep, checked at the
+/// one marking and its sweep.
 ///
 /// Until 4e.5 the fixpoint had a second kind, the VM's continuation ids,
 /// whose payloads lived in weak side tables on `VmState`: a round
@@ -2610,7 +2730,7 @@ impl SlotVisitor for EnvEdges<'_, '_> {
 mod tests {
     use super::*;
     use crate::binding_record::{BindingCell, Record};
-    use crate::cps_expr::{CpsExpr, CpsExprKind};
+    use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, LambdaShape};
     use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
     use std::cell::RefCell;
     use std::mem::size_of;
@@ -2878,15 +2998,14 @@ mod tests {
             .alloc_pair(TaggedValue::fixnum(42), TaggedValue::NULL);
 
         let env = Rc::new(Environment::with_heap(&shared));
-        let proc = Rc::new(Procedure::CpsLambda {
+        let shape = Rc::new(LambdaShape {
             params: vec![],
             variadic: None,
             cont_param: Rc::from("k"),
             body: CpsExpr::rc(CpsExprKind::Literal(literal)),
-            env,
             binding_scopes: Rc::new(crate::ScopeSet::new()),
         });
-        let proc_tv = shared.borrow_mut().alloc_procedure(proc);
+        let proc_tv = shared.borrow_mut().alloc_closure(shape, env);
 
         let roots = TestRoots {
             values: vec![proc_tv],
@@ -3023,33 +3142,28 @@ mod tests {
             h.alloc_vm_delimited_continuation(vec![TaggedValue::NULL; 9]);
         });
         assert_eq!(continuation, OBJECT_SLOT_BYTES + 9 * value);
-        // A tree-walker closure (#637): its `Rc<Procedure>`, its parameters
-        // and their spilled scope sets, its rest parameter's too, and the
-        // frame it is assumed to capture. A primitive, its slot.
-        let closure = tree_walker_closure(&env, &["x", "y"], Some("rest"));
-        let Procedure::CpsLambda {
-            params, variadic, ..
-        } = &*closure
-        else {
-            unreachable!()
-        };
-        let scopes = params
-            .iter()
-            .chain(variadic)
-            .map(|param| param.scopes.heap_bytes())
-            .sum::<usize>();
-        assert!(scopes >= 3 * 9 * size_of::<crate::ScopeId>());
+        // A tree-walker closure: its slot alone over a namespace, and over a
+        // frame its slot and the frame, charged to the frame account at the
+        // frame's first capture (#991). Its parameters, with their spilled
+        // scope sets, are its lambda's shape, code every closure of it
+        // shares, and not charged (#989): the charge below names no
+        // parameter. Its slab entry is the host payload table's capacity, an
+        // external charge, which `bytes_since_gc` counts too: the table
+        // charged its first growth before these closures.
+        let shape = lambda_shape(&["x", "y"], Some("rest"));
+        heap.alloc_closure(Rc::clone(&shape), Rc::clone(&env));
         let lambda = charged(heap, |h| {
-            h.alloc_procedure(closure);
+            h.alloc_closure(Rc::clone(&shape), Rc::clone(&env));
         });
-        assert_eq!(
-            lambda,
-            OBJECT_SLOT_BYTES
-                + 2 * size_of::<usize>()
-                + size_of::<Procedure>()
-                + 2 * size_of::<crate::core_expr::ScopedParam>()
-                + scopes
-                + account::CAPTURED_FRAME_BYTES
+        assert_eq!(lambda, OBJECT_SLOT_BYTES);
+        let frame = Rc::new(Environment::child_frame(Rc::clone(&env)));
+        frame.bind("v", TaggedValue::NULL);
+        let lambda = charged(heap, |h| {
+            h.alloc_closure(shape, Rc::clone(&frame));
+        });
+        assert_eq!(lambda, OBJECT_SLOT_BYTES + frame.frame_bytes());
+        assert!(
+            heap.handles.payloads().capacity_bytes() >= 2 * crate::heap::host_payloads::SLOT_BYTES
         );
         let primitive = charged(heap, |h| {
             h.alloc_procedure(Procedure::primitive(
@@ -3060,42 +3174,729 @@ mod tests {
             ));
         });
         assert_eq!(primitive, OBJECT_SLOT_BYTES);
-        // A closure's payload is charged with its slot, as one allocation:
-        // twelve objects, each continuation kind's among them (#945).
-        assert_eq!(heap.allocs_since_gc(), 12);
+        // A closure's payload is charged with its slot, as one allocation,
+        // and its frame as none: fourteen objects, each continuation kind's
+        // among them (#945), and three closures.
+        assert_eq!(heap.allocs_since_gc(), 14);
     }
 
-    /// A tree-walker closure over `env` with parameters `params` and the
-    /// rest parameter `variadic`, each bound under a scope set of nine
-    /// scopes, which spills.
-    fn tree_walker_closure(
-        env: &Rc<Environment>,
-        params: &[&str],
-        variadic: Option<&str>,
-    ) -> Rc<Procedure> {
+    /// A lambda's shape with parameters `params` and the rest parameter
+    /// `variadic`, each under nine scopes, which spill, and a body of `()`.
+    fn lambda_shape(params: &[&str], variadic: Option<&str>) -> Rc<LambdaShape> {
         let mut scopes = crate::ScopeSet::new();
         for id in 0..9 {
             scopes.add_scope(crate::ScopeId(2000 + id));
         }
-        let param = |name: &str| crate::core_expr::ScopedParam {
-            name: Rc::from(name),
-            scopes: scopes.clone(),
-        };
-        Rc::new(Procedure::CpsLambda {
+        let param = |name: &str| CpsParam::with_scopes(name, scopes.clone());
+        Rc::new(LambdaShape {
             params: params.iter().map(|name| param(name)).collect(),
             variadic: variadic.map(param),
             cont_param: Rc::from("k"),
             body: CpsExpr::rc(CpsExprKind::Literal(TaggedValue::NULL)),
-            env: env.clone(),
             binding_scopes: Rc::new(crate::ScopeSet::new()),
         })
     }
 
+    /// A tree-walker closure of `shape` over `env`: the shape shared.
+    fn closure_over(heap: &mut Heap, shape: &Rc<LambdaShape>, env: Rc<Environment>) -> TaggedValue {
+        heap.alloc_closure(Rc::clone(shape), env)
+    }
+
+    /// Closures of one lambda share its shape, and each is charged the same
+    /// bytes whatever its lambda's parameters: making one allocates nothing
+    /// for them (#989). The three close over one frame, a call's binding one
+    /// parameter under its scopes, which the first is charged for and the
+    /// others not (#991). The figures are pinned in numbers, not only in
+    /// `size_of` expressions: a closure's slot is 72 B, and with that frame
+    /// 644 B, as #637's estimate charged every closure until #991; its slab
+    /// entry is charged apart by the host payload table's capacity.
+    /// `Procedure` stays 72 B, set by its one `Primitive` variant.
+    #[test]
+    fn closures_of_one_lambda_share_its_shape_and_charge_no_parameters() {
+        assert_eq!(size_of::<Procedure>(), 72);
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let env = Rc::new(one_parameter_frame(&global));
+        let frame = env.frame_bytes();
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(OBJECT_SLOT_BYTES + frame, 644);
+        let heap = &mut *shared.borrow_mut();
+        let shape = lambda_shape(&["a", "b", "c"], Some("rest"));
+        let other = lambda_shape(&[], None);
+        let before = Rc::strong_count(&shape);
+        // The slab's first growth charged ahead, so that the charges below
+        // are the closures' own.
+        closure_over(heap, &other, Rc::clone(&global));
+        let mut charges = Vec::new();
+        let mut closures = Vec::new();
+        for shape in [&shape, &shape, &other] {
+            let before = heap.bytes_since_gc();
+            closures.push(closure_over(heap, shape, Rc::clone(&env)));
+            charges.push(heap.bytes_since_gc() - before);
+        }
+        assert_eq!(Rc::strong_count(&shape), before + 2);
+        let shape_of = |v: TaggedValue| heap.closure_parts(v).unwrap().0;
+        assert!(Rc::ptr_eq(&shape_of(closures[0]), &shape_of(closures[1])));
+        assert!(Rc::ptr_eq(&shape_of(closures[0]), &shape));
+        assert!(!Rc::ptr_eq(&shape_of(closures[2]), &shape));
+        assert_ne!(closures[0], closures[1], "a slot each");
+        assert_eq!(
+            charges,
+            vec![
+                OBJECT_SLOT_BYTES + frame,
+                OBJECT_SLOT_BYTES,
+                OBJECT_SLOT_BYTES
+            ]
+        );
+    }
+
+    /// A call's frame under `global`: one parameter bound under its scopes,
+    /// as the tree-walker binds a call's.
+    fn one_parameter_frame(global: &Rc<Environment>) -> Environment {
+        let frame = Environment::child_frame(Rc::clone(global));
+        frame.bind_scoped_definition(
+            "x",
+            crate::ScopeSet::singleton(crate::ScopeId(3)),
+            TaggedValue::fixnum(1),
+        );
+        frame
+    }
+
+    /// A capture made in `env` with nothing pending: its own frame is the
+    /// one level it holds.
+    fn capture_in(env: &Rc<Environment>) -> Rc<CpsContinuation> {
+        Rc::new(CpsContinuation {
+            body: CpsExpr::rc(CpsExprKind::Literal(TaggedValue::NULL)),
+            param: Rc::from("v"),
+            env: Rc::clone(env),
+            boundary: None,
+            trampoline: 0,
+            crosses_callback: false,
+            dynamic_winds: vec![],
+            prompt_stack: vec![],
+            exception_handlers: vec![],
+            captured_cont_env: ContEnv::new(),
+            resume: None,
+        })
+    }
+
+    /// After a collection, what the account says is still allocated is L
+    /// (#991): for a test that releases no external bytes.
+    fn assert_balances(heap: &Heap) {
+        assert_eq!(
+            heap.bytes_allocated() - heap.bytes_reclaimed(),
+            heap.live_bytes() as u64,
+            "allocated = reclaimed + L"
+        );
+    }
+
+    /// Ten closures over one frame: the first is charged for it and the nine
+    /// others their slots alone; a collection holds it in L once (#637's
+    /// remainder in core form, #991; the Scheme-level row is 4f.6b's).
+    #[test]
+    fn a_frame_ten_closures_share_is_charged_once() {
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        let fb = frame.frame_bytes();
+        let heap = &mut *shared.borrow_mut();
+        let shape = lambda_shape(&["a"], None);
+        closure_over(heap, &shape, Rc::clone(&global));
+        let mut charges = Vec::new();
+        let mut roots = TestRoots::default();
+        // Less the slab's growth, which the host payload table charges as
+        // external bytes (#990).
+        let charged = |heap: &Heap| heap.bytes_since_gc() - heap.host_payload_bytes();
+        for _ in 0..10 {
+            let before = charged(heap);
+            roots
+                .values
+                .push(closure_over(heap, &shape, Rc::clone(&frame)));
+            charges.push(charged(heap) - before);
+        }
+        let mut expected = vec![OBJECT_SLOT_BYTES; 10];
+        expected[0] += fb;
+        assert_eq!(charges, expected);
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_account(), (fb, 0));
+        assert_balances(heap);
+    }
+
+    /// A closure over a frame that dies takes the frame out of L at the
+    /// settlement (#991, ruling 6 (iv)): its payload is never traced, so the
+    /// frame is not counted, and the sweep reclaims what it was charged. The
+    /// live one's frame stays in L, and is not charged again.
+    #[test]
+    fn frames_only_dead_payloads_reached_leave_l_at_the_settlement() {
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let kept = Rc::new(one_parameter_frame(&global));
+        let dropped = Rc::new(one_parameter_frame(&global));
+        dropped.bind("y", TaggedValue::NULL);
+        let (kept_bytes, dropped_bytes) = (kept.frame_bytes(), dropped.frame_bytes());
+        let heap = &mut *shared.borrow_mut();
+        let shape = lambda_shape(&["a"], None);
+        let roots = TestRoots {
+            values: vec![closure_over(heap, &shape, Rc::clone(&kept))],
+            ..Default::default()
+        };
+        closure_over(heap, &shape, dropped);
+        assert_eq!(heap.frame_account(), (0, kept_bytes + dropped_bytes));
+
+        let reclaimed = heap.bytes_reclaimed();
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(
+            heap.bytes_reclaimed() - reclaimed,
+            (OBJECT_SLOT_BYTES + dropped_bytes) as u64
+        );
+        assert_eq!(heap.frame_account(), (kept_bytes, 0));
+        assert_balances(heap);
+
+        let (live, allocated) = (heap.live_bytes(), heap.bytes_allocated());
+        closure_over(heap, &shape, Rc::clone(&kept));
+        assert_eq!(heap.frame_account(), (kept_bytes, 0), "charged once");
+        let reclaimed = heap.bytes_reclaimed();
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.live_bytes(), live);
+        assert_eq!(heap.frame_account(), (kept_bytes, 0), "held once");
+        assert_eq!(heap.bytes_allocated(), allocated + OBJECT_SLOT_BYTES as u64);
+        assert_eq!(heap.bytes_reclaimed() - reclaimed, OBJECT_SLOT_BYTES as u64);
+        assert_balances(heap);
+    }
+
+    /// A level frame that outlives its capture through a closure (#991):
+    /// the capture's links are dead with it, so marking, which reaches the
+    /// frame through the closure and not as a live continuation's level,
+    /// counts the frame alone, and the links leave L at the settlement, at
+    /// this collection and every one after. The frame keeps no level flag,
+    /// so a later capture in it takes the level afresh; and while that
+    /// capture lives, its links are counted.
+    #[test]
+    fn a_level_outlived_by_a_closure_leaves_its_links_out_of_l() {
+        use crate::cont_value::LEVEL_LINK_BYTES;
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        let fb = frame.frame_bytes();
+        let heap = &mut *shared.borrow_mut();
+        let shape = lambda_shape(&["a"], None);
+        let mut roots = TestRoots {
+            values: vec![closure_over(heap, &shape, Rc::clone(&frame))],
+            ..Default::default()
+        };
+        heap.alloc_continuation(capture_in(&frame));
+        assert_eq!(heap.frame_account(), (0, fb + LEVEL_LINK_BYTES));
+
+        for _ in 0..2 {
+            MarkSweepCollector::new().collect(heap, &[&roots]);
+            assert_eq!(heap.frame_account(), (fb, 0), "the links are dead");
+            assert_balances(heap);
+        }
+
+        // A capture in it now takes the level, and holds its links.
+        let k = heap.alloc_continuation(capture_in(&frame));
+        assert_eq!(heap.frame_account(), (fb, LEVEL_LINK_BYTES));
+        roots.values.push(k);
+        for _ in 0..2 {
+            MarkSweepCollector::new().collect(heap, &[&roots]);
+            assert_eq!(heap.frame_account(), (fb + LEVEL_LINK_BYTES, 0));
+            assert_balances(heap);
+        }
+    }
+
+    /// A marking and its sweep are a pair (#991): a marking re-stamps the
+    /// frames it counts for the epoch its sweep starts, so a check build
+    /// refuses to sweep bits that another marking has begun after.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    #[test]
+    #[should_panic(expected = "a marking began between these mark bits and their sweep")]
+    fn a_check_build_refuses_a_sweep_after_another_marking() {
+        let mut heap = Heap::new();
+        let mut marks = GcVisitor::new(&heap).finish();
+        drop(GcVisitor::new(&heap).finish());
+        heap.sweep(&mut marks);
+    }
+
+    /// The forced wrap (#991, D9): at `EPOCH_MAX` a collection's marking
+    /// re-stamps every frame it counts for epoch 1, and clears a stale
+    /// stamp, so no reachable stamp is left to alias a later epoch; and the
+    /// account still balances. Frame A is captured by a closure and by a
+    /// continuation, a level; frame B by a closure, its stamp then made
+    /// stale by hand.
+    #[test]
+    fn the_frame_epoch_wraps_and_marking_clears_every_stamp() {
+        use crate::environment::{EPOCH_MAX, STAMP_CHARGED, STAMP_LEVEL, STAMP_SHIFT};
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let a = Rc::new(one_parameter_frame(&global));
+        let b = Rc::new(one_parameter_frame(&global));
+        let heap = &mut *shared.borrow_mut();
+        heap.set_frame_epoch_for_test(EPOCH_MAX);
+        let shape = lambda_shape(&["a"], None);
+        let roots = TestRoots {
+            values: vec![
+                closure_over(heap, &shape, Rc::clone(&a)),
+                closure_over(heap, &shape, Rc::clone(&b)),
+                heap.alloc_continuation(capture_in(&a)),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            a.stamp(),
+            EPOCH_MAX << STAMP_SHIFT | STAMP_CHARGED | STAMP_LEVEL
+        );
+        b.set_stamp_for_test((EPOCH_MAX - 1) << STAMP_SHIFT | STAMP_CHARGED);
+
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_epoch(), 1);
+        assert_eq!(a.stamp(), 1 << STAMP_SHIFT | STAMP_CHARGED | STAMP_LEVEL);
+        assert_eq!(b.stamp(), 0);
+        assert_balances(heap);
+        assert_eq!(a.charge_captured(heap.frame_epoch()), 0);
+        assert_eq!(b.charge_captured(heap.frame_epoch()), b.frame_bytes());
+    }
+
+    /// The account and the interval after `f` against what `frame`'s
+    /// `frame_bytes` grew by in it (#991, 4f.6b): the same, and no more.
+    fn charged_as_it_grows(heap: &RefCell<Heap>, frame: &Environment, f: impl FnOnce()) -> usize {
+        let read = |heap: &RefCell<Heap>| {
+            let heap = heap.borrow();
+            (heap.frame_account().1, heap.bytes_since_gc())
+        };
+        let (account, since) = read(heap);
+        let before = frame.frame_bytes();
+        f();
+        let growth = frame.frame_bytes() - before;
+        let (account_after, since_after) = read(heap);
+        assert_eq!(account_after - account, growth, "the account's growth");
+        assert_eq!(since_after - since, growth, "the interval's growth");
+        growth
+    }
+
+    /// A frame a closure charged this epoch grows at a define, and is charged
+    /// the growth there (#991, 4f.6b): the fourth slot spills the slots, the
+    /// ninth builds the index, and each define in between is charged what
+    /// it moved, so that the account holds the frame at what it holds.
+    #[test]
+    fn growth_into_a_frame_charged_this_epoch_is_charged_at_the_define() {
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(Environment::child_frame(Rc::clone(&global)));
+        for name in ["a", "b", "c"] {
+            frame.bind(name, TaggedValue::NULL);
+        }
+        let roots = TestRoots {
+            values: vec![closure_over(
+                &mut shared.borrow_mut(),
+                &lambda_shape(&[], None),
+                Rc::clone(&frame),
+            )],
+            ..Default::default()
+        };
+        let mut grown = Vec::new();
+        for i in 3..12 {
+            grown.push(charged_as_it_grows(&shared, &frame, || {
+                frame.bind(format!("v{i}"), TaggedValue::NULL)
+            }));
+        }
+        assert!(grown[0] > 0, "the fourth slot spills");
+        assert!(grown[5] > 0, "the ninth builds the index");
+        let heap = &mut *shared.borrow_mut();
+        assert_eq!(heap.frame_account(), (0, frame.frame_bytes()));
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
+        assert_balances(heap);
+    }
+
+    /// A frame no payload captured, and one whose stamp names an earlier
+    /// epoch, are charged nothing as they grow (#991, 4f.6b): neither is in
+    /// the account, and the next capture charges either whole.
+    #[test]
+    fn growth_into_an_uncaptured_or_stale_frame_charges_nothing() {
+        use crate::environment::{STAMP_CHARGED, STAMP_SHIFT};
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        shared.borrow_mut().set_frame_epoch_for_test(5);
+        let uncaptured = Environment::child_frame(Rc::clone(&global));
+        let stale = Environment::child_frame(Rc::clone(&global));
+        stale.set_stamp_for_test(4 << STAMP_SHIFT | STAMP_CHARGED);
+        let read = || {
+            let heap = shared.borrow();
+            (heap.frame_account(), heap.bytes_since_gc())
+        };
+        let before = read();
+        for frame in [&uncaptured, &stale] {
+            let bytes = frame.frame_bytes();
+            for i in 0..12 {
+                frame.bind(format!("v{i}"), TaggedValue::NULL);
+            }
+            assert!(frame.frame_bytes() > bytes, "the frame grew");
+        }
+        assert_eq!(read(), before);
+    }
+
+    /// Scoped growth into a captured frame is charged exactly what it moves
+    /// in `frame_bytes` (#991, 4f.6b): a vacant spelling bound under a scope
+    /// set that has spilled, a second binding of one spelling, which spills
+    /// its list, and bindings of one spelling past `FRAME_INDEX_ABOVE`,
+    /// whose index makes the rare tables.
+    #[test]
+    fn scoped_growth_is_charged_exactly() {
+        use crate::scope_index::FRAME_INDEX_ABOVE;
+        let scopes_of = |ids: &[usize]| {
+            let mut scopes = crate::ScopeSet::new();
+            for &id in ids {
+                scopes.add_scope(crate::ScopeId(id));
+            }
+            scopes
+        };
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(Environment::child_frame(Rc::clone(&global)));
+        let roots = TestRoots {
+            values: vec![closure_over(
+                &mut shared.borrow_mut(),
+                &lambda_shape(&[], None),
+                Rc::clone(&frame),
+            )],
+            ..Default::default()
+        };
+        let wide = scopes_of(&[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert!(wide.heap_bytes() > 0, "the set has spilled");
+        let vacant = charged_as_it_grows(&shared, &frame, || {
+            frame.bind_scoped_definition("s", wide.clone(), TaggedValue::NULL)
+        });
+        assert!(vacant > wide.heap_bytes(), "the table and the set");
+        let pushed = charged_as_it_grows(&shared, &frame, || {
+            frame.bind_with_scopes("s", scopes_of(&[11, 12, 13, 14, 15]), TaggedValue::NULL)
+        });
+        assert!(pushed > 0, "the list spills");
+        for k in 0..=FRAME_INDEX_ABOVE {
+            charged_as_it_grows(&shared, &frame, || {
+                frame.bind_with_scopes("t", scopes_of(&[100 + k]), TaggedValue::NULL)
+            });
+        }
+        assert!(
+            frame.has_rare_tables_for_test(),
+            "the index made the rare tables"
+        );
+        let heap = &mut *shared.borrow_mut();
+        assert_eq!(heap.frame_account(), (0, frame.frame_bytes()));
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
+        assert_balances(heap);
+    }
+
+    /// Imports into a captured frame are charged as they grow it (#991,
+    /// 4f.6b): the first makes the rare tables and the import vector, and
+    /// later ones grow the vector past its capacity, beside their slots.
+    #[test]
+    fn a_frame_import_into_a_captured_frame_is_charged() {
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(Environment::child_frame(Rc::clone(&global)));
+        let roots = TestRoots {
+            values: vec![closure_over(
+                &mut shared.borrow_mut(),
+                &lambda_shape(&[], None),
+                Rc::clone(&frame),
+            )],
+            ..Default::default()
+        };
+        let cell = BindingCell::new_own(&mut shared.borrow_mut(), TaggedValue::fixnum(7), 1);
+        let mut grown = Vec::new();
+        for i in 0..6 {
+            grown.push(charged_as_it_grows(&shared, &frame, || {
+                frame.import_cell(&shared, format!("i{i}"), cell)
+            }));
+        }
+        assert!(
+            grown[0] > size_of::<Option<BindingCell>>(),
+            "the rare tables"
+        );
+        assert!(grown[1..].iter().any(|&g| g > 0), "the vector grows");
+        let heap = &mut *shared.borrow_mut();
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
+        assert_balances(heap);
+    }
+
+    /// A frame marking re-stamped is in the account, although the closure
+    /// that captured it has since died, so its growth is charged (#991,
+    /// 4f.6b), against the epoch mirrored at the sweep; and the collection
+    /// after reclaims it whole, growth and all.
+    #[test]
+    fn growth_of_a_frame_marking_restamped_is_charged() {
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        {
+            let heap = &mut *shared.borrow_mut();
+            let roots = TestRoots {
+                values: vec![closure_over(
+                    heap,
+                    &lambda_shape(&[], None),
+                    Rc::clone(&frame),
+                )],
+                ..Default::default()
+            };
+            MarkSweepCollector::new().collect(heap, &[&roots]);
+            assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
+        }
+        // The closure is dead, unrooted; the frame is held by this test.
+        let growth = charged_as_it_grows(&shared, &frame, || {
+            for i in 0..4 {
+                frame.bind(format!("v{i}"), TaggedValue::NULL);
+            }
+        });
+        assert!(growth > 0);
+        let heap = &mut *shared.borrow_mut();
+        let held = frame.frame_bytes();
+        assert_eq!(heap.frame_account(), (held - growth, growth));
+        let reclaimed = heap.bytes_reclaimed();
+        MarkSweepCollector::new().collect(heap, &[&TestRoots::default()]);
+        assert_eq!(heap.frame_account(), (0, 0));
+        assert!(heap.bytes_reclaimed() - reclaimed >= held as u64);
+        assert_balances(heap);
+    }
+
+    /// The frame epoch's mirror, which a frame's growth charge reads, follows
+    /// the sweep, through the wrap too (#991, 4f.6b).
+    #[test]
+    fn the_epoch_mirror_follows_the_sweep_and_the_wrap() {
+        use crate::environment::EPOCH_MAX;
+        let mut heap = Heap::new();
+        assert_eq!(heap.account.shared.frame_epoch.get(), 1);
+        collect(&mut heap, &TestRoots::default());
+        assert_eq!(heap.frame_epoch(), 2);
+        assert_eq!(heap.account.shared.frame_epoch.get(), 2);
+        heap.set_frame_epoch_for_test(EPOCH_MAX);
+        assert_eq!(heap.account.shared.frame_epoch.get(), EPOCH_MAX);
+        collect(&mut heap, &TestRoots::default());
+        assert_eq!(heap.frame_epoch(), 1);
+        assert_eq!(heap.account.shared.frame_epoch.get(), 1);
+    }
+
+    /// The positive controls of the frame account's recount (#991, 4f.6b;
+    /// ruling 6): a check build refuses a frame grown without its charge, a
+    /// settlement that would be negative, and a capture stamped and not
+    /// booked. Each charge is dropped deliberately, through a test-only
+    /// path; CI runs them in the release `gc-check` build.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    mod frame_recount {
+        use super::*;
+
+        /// A heap with a frame under its global namespace that a rooted
+        /// closure captured, charged and booked.
+        fn captured() -> (
+            crate::heap::SharedHeap,
+            Rc<Environment>,
+            Rc<Environment>,
+            TestRoots,
+        ) {
+            let shared = crate::heap::new_shared_heap();
+            let global = Rc::new(Environment::with_heap(&shared));
+            let frame = Rc::new(one_parameter_frame(&global));
+            let roots = TestRoots {
+                values: vec![closure_over(
+                    &mut shared.borrow_mut(),
+                    &lambda_shape(&[], None),
+                    Rc::clone(&frame),
+                )],
+                ..Default::default()
+            };
+            (shared, global, frame, roots)
+        }
+
+        /// The captured frame grows by four slots with nothing charged or
+        /// recorded: the marking counts it at more than the ledger holds.
+        #[test]
+        #[should_panic(expected = "the frame account's recount: frame")]
+        fn a_check_build_refuses_a_frame_grown_without_its_charge() {
+            let (shared, _global, frame, roots) = captured();
+            for name in ["g0", "g1", "g2", "g3"] {
+                frame.bind_uncharged_for_test(name, TaggedValue::NULL);
+            }
+            MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[&roots]);
+        }
+
+        /// The captured frame grows by four slots recorded in the ledger and
+        /// not charged, with nothing else in the account: the settlement
+        /// would be negative.
+        #[test]
+        #[should_panic(expected = "a negative frame settlement")]
+        fn a_check_build_refuses_a_negative_frame_settlement() {
+            let (shared, _global, frame, roots) = captured();
+            for name in ["g0", "g1", "g2", "g3"] {
+                frame.bind_unbooked_for_test(name, TaggedValue::NULL);
+            }
+            MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[&roots]);
+        }
+
+        /// A second frame stamped by a bare capture's charge, which writes
+        /// the ledger and books nothing, and then dropped: the dead frame is
+        /// not counted and nets nothing, so (N) holds, and the account falls
+        /// short of the ledger.
+        #[test]
+        #[should_panic(expected = "the frame account's recount: the account holds")]
+        fn a_check_build_refuses_a_capture_stamped_and_not_booked() {
+            let (shared, global, _frame, roots) = captured();
+            let other = one_parameter_frame(&global);
+            let epoch = shared.borrow().frame_epoch();
+            assert_eq!(other.charge_captured(epoch), other.frame_bytes());
+            drop(other);
+            MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[&roots]);
+        }
+
+        /// The captured frame spills its slots with nothing charged or
+        /// recorded, and then grows again through an ordinary define, which
+        /// is charged: the growth's own check (G) measures the frame at more
+        /// than the ledger holds, before any collection.
+        #[test]
+        #[should_panic(expected = "after growing")]
+        fn a_check_build_refuses_a_charged_growth_after_one_dropped() {
+            let (_shared, _global, frame, _roots) = captured();
+            for name in ["g0", "g1", "g2", "g3"] {
+                frame.bind_uncharged_for_test(name, TaggedValue::NULL);
+            }
+            frame.bind("g4", TaggedValue::NULL);
+        }
+
+        /// A frame charged by a capture, its stamp then cleared behind the
+        /// account's back, and charged again in the same epoch: the ledger
+        /// refuses the second booking.
+        #[test]
+        #[should_panic(expected = "charged twice in epoch")]
+        fn a_check_build_refuses_a_frame_charged_twice_in_one_epoch() {
+            let (shared, global, _frame, _roots) = captured();
+            let other = one_parameter_frame(&global);
+            let epoch = shared.borrow().frame_epoch();
+            assert_eq!(other.charge_captured(epoch), other.frame_bytes());
+            other.set_stamp_for_test(0);
+            other.charge_captured(epoch);
+        }
+    }
+
+    /// Release keeps the settlement's shortfall branch for the frame
+    /// account's one exemption, a stale stamp that aliases the epoch after a
+    /// whole wrap (#991, 4f.6b; `Environment::count_at_mark`), which a check
+    /// build's recount refuses, so this runs only without the checks. A
+    /// rooted frame stamped for the current epoch with nothing charged
+    /// stands in for it: a closure over it charges nothing, and the marking
+    /// counts it. The sweep books the shortfall as allocated before this
+    /// collection, in `through_last_gc`, so the next interval starts at 0
+    /// and allocated = reclaimed + L.
+    #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+    #[test]
+    fn release_books_a_frame_settlement_shortfall_as_allocated() {
+        use crate::environment::{STAMP_CHARGED, STAMP_SHIFT};
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        let heap = &mut *shared.borrow_mut();
+        frame.set_stamp_for_test(heap.frame_epoch() << STAMP_SHIFT | STAMP_CHARGED);
+        let since = heap.bytes_since_gc();
+        let roots = TestRoots {
+            values: vec![closure_over(
+                heap,
+                &lambda_shape(&[], None),
+                Rc::clone(&frame),
+            )],
+            ..Default::default()
+        };
+        let slot = heap.bytes_since_gc() - since;
+        assert_eq!(heap.frame_account(), (0, 0), "the closure charged no frame");
+        let allocated = heap.bytes_allocated();
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
+        assert_eq!(
+            heap.bytes_allocated(),
+            allocated + frame.frame_bytes() as u64,
+            "the shortfall booked as allocated, beside the closure's {slot} B"
+        );
+        assert_eq!(heap.bytes_since_gc(), 0);
+        assert_balances(heap);
+    }
+
+    /// A closure under a 100,000-deep chain of frames (#991, D9; AGENTS.md,
+    /// "A walk of code grows its stack"): the leaf's charge stamps every
+    /// frame in a loop, and marking counts them in a loop, on a 2 MiB
+    /// thread. A program's frame chain is bounded by its lexical depth
+    /// (`walk::MAX_FORM_DEPTH`), so this depth is a host's; `Environment`
+    /// has no deep `Drop`, so the test keeps every frame and drops them leaf
+    /// first.
+    #[test]
+    fn a_closure_under_a_100000_deep_frame_chain_is_stamped_in_a_loop() {
+        /// The chain, dropped leaf first once a collection has found the
+        /// closure dead and the drain has dropped its payload, its `Rc` of
+        /// the leaf; on a failed assertion too, so that a failure reports
+        /// rather than overflowing the stack.
+        struct LeafFirst {
+            frames: Vec<Rc<Environment>>,
+            heap: crate::heap::SharedHeap,
+        }
+        impl Drop for LeafFirst {
+            fn drop(&mut self) {
+                if let Ok(mut heap) = self.heap.try_borrow_mut() {
+                    MarkSweepCollector::new().collect(&mut heap, &[&TestRoots::default()]);
+                }
+                crate::heap::finalize::finalize_after_collection(&self.heap);
+                while let Some(frame) = self.frames.pop() {
+                    drop(frame);
+                }
+            }
+        }
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(|| {
+                let shared = crate::heap::new_shared_heap();
+                let global = Rc::new(Environment::with_heap(&shared));
+                let mut chain = LeafFirst {
+                    frames: vec![Rc::new(Environment::child_frame(Rc::clone(&global)))],
+                    heap: Rc::clone(&shared),
+                };
+                let frames = &mut chain.frames;
+                for _ in 1..100_000 {
+                    let parent = Rc::clone(frames.last().unwrap());
+                    frames.push(Rc::new(Environment::child_frame(parent)));
+                }
+                let bytes: usize = frames.iter().map(|f| f.frame_bytes()).sum();
+                #[cfg(target_pointer_width = "64")]
+                assert_eq!(bytes, 100_000 * 200);
+                let heap = &mut *shared.borrow_mut();
+                let epoch = heap.frame_epoch();
+                let closure = closure_over(
+                    heap,
+                    &lambda_shape(&[], None),
+                    Rc::clone(frames.last().unwrap()),
+                );
+                assert_eq!(heap.frame_account(), (0, bytes));
+                assert!(frames.iter().all(|f| f.charged_in(epoch)));
+                let roots = TestRoots {
+                    values: vec![closure],
+                    ..Default::default()
+                };
+                MarkSweepCollector::new().collect(heap, &[&roots]);
+                assert_eq!(heap.frame_account(), (bytes, 0));
+                assert!(heap.live_bytes() >= bytes);
+                assert_balances(heap);
+                MarkSweepCollector::new().collect(heap, &[&TestRoots::default()]);
+                assert_eq!(heap.frame_account(), (0, 0));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     /// Every byte allocation charges is either reclaimed by a sweep or still
     /// occupied, and after a collection what is occupied is L: allocation,
-    /// marking and sweep measure each payload the same way. And
-    /// `committed_bytes`, which takes the tree-walker closures' payloads from
-    /// the account rather than measuring them, agrees with a measurement.
+    /// marking and sweep measure each payload the same way, a tree-walker
+    /// closure's through `payload_bytes` since #990. The frames payloads
+    /// captured are the frame account's (#991), settled at each sweep: the
+    /// garbage's frames reclaimed, and a kept frame's growth after its
+    /// capture charged at the define (4f.6b), in the interval it grew in,
+    /// so that the settlement books nothing as allocated. And
+    /// `committed_bytes` agrees with a measurement.
     #[test]
     fn the_byte_account_balances() {
         fn occupied(heap: &Heap) -> u64 {
@@ -3104,23 +3905,29 @@ mod tests {
                 + (heap.strings.len() - heap.free_strings.len()) * STRING_SLOT_BYTES
                 + (heap.objects.len() - heap.free_objects.len() - heap.free_code_objects.len())
                     * OBJECT_SLOT_BYTES;
-            (slots + payloads(heap)) as u64
+            (slots + payloads(heap) + frames(heap)) as u64
+        }
+        // The frame account: what marking counted, which a check build's
+        // recount measures again at every collection (`FrameLedger`),
+        // and what captures and growth charged since.
+        fn frames(heap: &Heap) -> usize {
+            heap.account.frames_held
+                + heap.account.frames_charged
+                + heap.account.shared.frames_grown()
         }
         // What `committed_bytes` should report, measured: every arena's
-        // capacity in slots and the occupied slots' payloads, the tree-walker
-        // closures' among them, which `committed_bytes` reads from the
-        // account instead.
+        // capacity in slots and the occupied slots' payloads.
         fn committed(heap: &Heap) -> usize {
             heap.pairs.capacity() * PAIR_SLOT_BYTES
                 + heap.vectors.capacity() * VECTOR_SLOT_BYTES
                 + heap.strings.capacity() * STRING_SLOT_BYTES
                 + heap.objects.capacity() * OBJECT_SLOT_BYTES
                 + payloads(heap)
+                + frames(heap)
         }
         fn payloads(heap: &Heap) -> usize {
             // A free slot holds a tombstone, whose payload is zero.
-            heap
-                .vectors
+            heap.vectors
                 .iter()
                 .map(account::vector_payload)
                 .sum::<usize>()
@@ -3134,26 +3941,18 @@ mod tests {
                     .iter()
                     .map(HeapObjectData::payload_bytes)
                     .sum::<usize>()
-                // The tree-walker closures', which `payload_bytes` leaves to
-                // a path of their own (`heap/account.rs`).
-                + heap
-                    .objects
-                    .iter()
-                    .map(|data| match data {
-                        HeapObjectData::Procedure(procedure) => {
-                            account::procedure_payload(procedure)
-                        }
-                        _ => 0,
-                    })
-                    .sum::<usize>()
         }
 
         let shared = crate::heap::new_shared_heap();
         let env = Rc::new(Environment::with_heap(&shared));
         let mut heap = shared.borrow_mut();
         let mut roots = TestRoots::default();
+        let mut kept_frame = None;
+        let mut kept_captured_in = None;
         // Each kind twice: one kept, one garbage.
         for keep in [true, false] {
+            let frame = Rc::new(one_parameter_frame(&env));
+            let captured_in = Rc::new(one_parameter_frame(&frame));
             let mut scopes = crate::ScopeSet::new();
             for id in 0..5 {
                 scopes.add_scope(crate::ScopeId(1000 + id));
@@ -3184,7 +3983,9 @@ mod tests {
                 heap.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::NULL; 6]),
                 heap.alloc_vm_continuation(vec![TaggedValue::NULL; 512]),
                 heap.alloc_vm_delimited_continuation(vec![TaggedValue::NULL; 256]),
-                heap.alloc_procedure(tree_walker_closure(&env, &["p", "q", "r"], Some("s"))),
+                heap.alloc_closure(lambda_shape(&["p", "q", "r"], Some("s")), Rc::clone(&env)),
+                heap.alloc_closure(lambda_shape(&["p"], None), Rc::clone(&frame)),
+                heap.alloc_continuation(capture_in(&captured_in)),
                 heap.alloc_procedure(Procedure::primitive(
                     "car",
                     crate::procedure::Arity::Exact(1),
@@ -3194,24 +3995,82 @@ mod tests {
             ];
             if keep {
                 roots.values.extend(made);
+                kept_frame = Some(frame);
+                kept_captured_in = Some(captured_in);
             }
         }
+        assert!(frames(&heap) > 0);
         heap.intern_symbol("a-symbol-the-table-roots");
         // The tree-walker closures' namespace, charged once however many
         // name it: in the bytes allocated and in L, and never reclaimed
         // while it lives. Beside it, the scope-set table's charge for the
         // identifiers' one set, spilled, which both identifiers share
-        // (#788).
+        // (#788), and the host payload table's for its slab, which holds
+        // the closures' entries (#990).
         let external = heap.external_bytes() as u64;
         let sets = heap.scope_sets.charged() as u64;
+        let slab = heap.handles.payloads().capacity_bytes() as u64;
         assert!(sets > 0, "the table charges the identifiers' set");
-        assert_eq!(Some((external - sets) as usize), env.charged_bytes());
+        assert!(slab > 0, "the host payload table charges its slab");
+        assert_eq!(Some((external - sets - slab) as usize), env.charged_bytes());
         assert_eq!(heap.bytes_allocated(), occupied(&heap) + external);
         assert_eq!(heap.bytes_reclaimed(), 0);
         assert_eq!(heap.committed_bytes(), committed(&heap));
 
         MarkSweepCollector::new().collect(&mut heap, &[&roots]);
         assert!(heap.bytes_reclaimed() > 0);
+        assert_eq!(
+            heap.bytes_allocated() - heap.bytes_reclaimed(),
+            occupied(&heap) + external
+        );
+        assert_eq!(heap.live_bytes() as u64, occupied(&heap) + external);
+        assert_eq!(heap.committed_bytes(), committed(&heap));
+        // The frame account, against the frames built rather than read back
+        // from it (the balance above holds whatever marking counts, since
+        // release's settlement books an over-count as allocated): the kept closure's
+        // frame, and the kept capture's own frame under it with its level's
+        // links.
+        let (kept_frame, kept_captured_in) = (kept_frame.unwrap(), kept_captured_in.unwrap());
+        let held = |frame: &Environment, captured_in: &Environment| {
+            frame.frame_bytes() + captured_in.frame_bytes() + crate::cont_value::LEVEL_LINK_BYTES
+        };
+        assert_eq!(
+            heap.frame_account(),
+            (held(&kept_frame, &kept_captured_in), 0)
+        );
+
+        // A kept frame grows after its capture: four slots spill. Marking
+        // re-stamped it, so it is charged this epoch, and the define charges
+        // the growth at once (4f.6b): in the interval, and in the account's
+        // figure charged since the sweep.
+        let before = kept_frame.frame_bytes();
+        let (allocated, reclaimed) = (heap.bytes_allocated(), heap.bytes_reclaimed());
+        let since = heap.bytes_since_gc();
+        for name in ["g0", "g1", "g2", "g3"] {
+            kept_frame.bind(name, TaggedValue::NULL);
+        }
+        let growth = kept_frame.frame_bytes() - before;
+        assert!(growth > 0);
+        assert_eq!(heap.bytes_since_gc(), since + growth);
+        assert_eq!(heap.bytes_allocated(), allocated + growth as u64);
+        assert_eq!(
+            heap.frame_account(),
+            (held(&kept_frame, &kept_captured_in) - growth, growth)
+        );
+        // `committed-bytes` holds it at once, through `host-frame-bytes`.
+        assert_eq!(heap.committed_bytes(), committed(&heap));
+        // The next marking counts the frame at its size, what the account
+        // holds, so the settlement books nothing as allocated and reclaims
+        // nothing of it.
+        let allocated = heap.bytes_allocated();
+        MarkSweepCollector::new().collect(&mut heap, &[&roots]);
+        assert_eq!(heap.bytes_allocated(), allocated);
+        assert_eq!(heap.bytes_reclaimed(), reclaimed);
+        assert_eq!(heap.bytes_since_gc(), 0);
+        assert_eq!(
+            heap.frame_account(),
+            (held(&kept_frame, &kept_captured_in), 0)
+        );
         assert_eq!(
             heap.bytes_allocated() - heap.bytes_reclaimed(),
             occupied(&heap) + external
@@ -3233,26 +4092,6 @@ mod tests {
         );
         assert_eq!(heap.live_bytes() as u64, occupied(&heap) + external - sets);
         assert_eq!(heap.committed_bytes(), committed(&heap));
-    }
-
-    /// Sweep credits the dead tree-walker closures' payloads in one sum
-    /// (#637), and a check build holds the sum to a measurement of each dead
-    /// closure: one that entered the heap without `alloc_procedure`'s charge
-    /// fails the first collection after it, rather than leaving the account
-    /// short.
-    #[test]
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    #[should_panic(expected = "the tree-walker closures charged")]
-    fn an_uncharged_closure_fails_the_sweep_check() {
-        let shared = crate::heap::new_shared_heap();
-        let env = Rc::new(Environment::with_heap(&shared));
-        let mut heap = shared.borrow_mut();
-        heap.alloc_object(HeapObjectData::Procedure(tree_walker_closure(
-            &env,
-            &["x"],
-            None,
-        )));
-        MarkSweepCollector::new().collect(&mut heap, &[&TestRoots::default()]);
     }
 
     /// #606's first program in miniature: large vectors, each garbage at
@@ -3582,8 +4421,9 @@ mod tests {
     }
 
     /// With the external bytes as the sweep read them, the finish writes
-    /// nothing: the tree-walker's case, which drops nothing after its
-    /// sweep. A threshold installed since the collection stands, which it
+    /// nothing: the tree-walker's case when its drain gave nothing back
+    /// (since #987 the drain drops dead captures' payloads after the sweep,
+    /// and a namespace one held alone gives its charge back then). A threshold installed since the collection stands, which it
     /// would not had the finish armed one.
     #[test]
     fn finishing_a_collection_whose_external_bytes_stand_writes_nothing() {

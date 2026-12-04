@@ -447,6 +447,73 @@ mod tests {
         backend.eval_global(expr)
     }
 
+    /// A capture's `CpsContinuation` is a host payload (#988): the sweep
+    /// that frees a dead capture's object drops nothing of it, and the drain
+    /// after the next collection that runs one drops it, with no heap
+    /// borrow open. Here the first collection is a test's, which never
+    /// drains, and the second `(gc)`'s, whose drain takes what both queued.
+    #[test]
+    fn a_dead_captures_continuation_is_dropped_by_the_drain() {
+        use patina_core::heap::gc::collect_for_tests;
+
+        let backend = TreeWalker::new();
+        eval_str(&backend, "(define k (call/cc (lambda (c) c)))").unwrap();
+        let k = eval_str(&backend, "k").unwrap();
+        let capture = backend.heap().borrow().get_continuation(k);
+        let weak = Rc::downgrade(&capture.expect("a capture"));
+        eval_str(&backend, "(set! k #f)").unwrap();
+        collect_for_tests(&mut backend.heap().borrow_mut(), &[backend.evaluator()]);
+        assert!(
+            weak.upgrade().is_some(),
+            "the sweep dropped the dead capture's continuation"
+        );
+        eval_str(&backend, "(gc)").unwrap();
+        assert!(
+            weak.upgrade().is_none(),
+            "the drain left the dead capture's continuation"
+        );
+    }
+
+    /// #987's burst through `(gc)`: captures die, `(gc)`'s collection
+    /// queues them and its drain (`collect_at_call`'s) drops them, and the
+    /// host payload table's slab gives back what the burst charged, at the
+    /// collection after it: the first keeps the room the burst's interval
+    /// spanned, and the second, whose interval needed less, lets it go
+    /// (#990). A hundred thousand, where core's burst test drops a million:
+    /// a million captures held a debug test at 1.6 GB resident.
+    #[test]
+    fn a_burst_of_dead_captures_gives_the_slabs_charge_back_through_gc() {
+        const BURST: usize = 100_000;
+        let backend = TreeWalker::new();
+        eval_str(&backend, "(define v #f)").unwrap();
+        eval_str(&backend, "(gc)").unwrap();
+        let before = backend.heap().borrow().external_bytes();
+        eval_str(
+            &backend,
+            &format!(
+                "(begin (set! v (make-vector {BURST} #f)) \
+                   (do ((i 0 (+ i 1))) ((= i {BURST})) \
+                     (vector-set! v i (call/cc (lambda (c) c)))))"
+            ),
+        )
+        .unwrap();
+        let burst = backend.heap().borrow().external_bytes();
+        assert!(burst >= before + BURST * 4, "{before} -> {burst}");
+        eval_str(&backend, "(set! v #f)").unwrap();
+        eval_str(&backend, "(gc)").unwrap();
+        let kept = backend.heap().borrow().external_bytes();
+        assert!(
+            kept >= before + BURST * 4,
+            "the burst's interval's room is kept for one interval: {before} -> {burst} -> {kept}"
+        );
+        eval_str(&backend, "(gc)").unwrap();
+        let after = backend.heap().borrow().external_bytes();
+        assert!(
+            after <= before + 1024,
+            "the slab kept the burst's charge: {before} -> {burst} -> {after}"
+        );
+    }
+
     #[test]
     fn test_tree_walker_creation() {
         let backend = TreeWalker::new();
