@@ -2726,11 +2726,11 @@ retention a sub-stage can move gets a **pin**, its cost per cycle,
 to 1.05× (`pin`, beside SS1; K17, and the owner's ruling R9 on #782):
 `hidden-define`'s from its re-baseline, 225 bytes on the VM and 97 on the
 tree-walker since #833, re-pinned by the owner at 257 and 129 for the
-binding records' 32 bytes a cycle (#834, its question 2), and the
-tree-walker's at 151 on 2026-12-04 (#1009): the host-payload slab's
-capacity, charged as external bytes, doubled inside the window when 4f.6a's
-exact frame charging moved the collection schedule, and 4f.7 widened its
-slot, while L less the slab still grows 128.5 bytes a cycle;
+binding records' 32 bytes a cycle (#834, its question 2); the
+tree-walker's, raised to 151 on 2026-12-04 for the host-payload slab's
+capacity stepping inside the window (#1009), set back to 129 the same day
+once #1015's slab, which after two `(gc)`s keeps at most twice its span,
+read 119.16;
 and `unbound-ref`'s from the 4b PR that first moves it
 (R9), #836's linking at load: 84.35 bytes on the tree-walker, 1.00× its
 reading before (84.4), since the placeholder a compiled reference to an

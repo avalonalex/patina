@@ -682,7 +682,14 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   its survivors after each drain regrew through every doubling in the next
   interval, about 1 MB of growth a collection in a debug build counted as
   allocated and never reclaimed. A burst's room goes back at the collection
-  after it. The owner's trace arm clones the payload's `Rc`s out (a
+  after it. A registration takes the lowest free slot, so survivors stay at
+  the slab's bottom and the top a burst left is truncated, and a collection
+  whose interval registered nothing keeps at most twice the slab's span, its
+  slots up to the highest one held (#1015): after two `(gc)`s its charge
+  follows that span, where before it read anywhere from one to four times
+  it, by the intervals before, and moved the steady-state lane's readings
+  by a capacity step. No entry moves, so a survivor registered while no
+  lower slot was free still sets the span. The owner's trace arm clones the payload's `Rc`s out (a
   capture's one, a closure's two, a specifier's one)
   under one short access and traces it with the table closed, in `drain`,
   which the mark phase runs in every ephemeron round, so payloads are inside
