@@ -154,8 +154,10 @@ There is no call stack to display. `ContEnv` is a lexical map of continuation bi
 (reset to just `cont_param` on lambda entry,
 `crates/patina-tree-walker/src/eval/cps_eval/application.rs:127–131`), not a dynamic
 frame chain; `CpsContinuation` (`patina-core/src/continuation.rs:24`) captures what a
-*continuation* needs, not what a *backtrace* needs. The session synthesizes a **shadow
-stack** from hook events.
+*continuation* needs, not what a *backtrace* needs. Since #988 a first-class capture is
+`HeapObjectData::Continuation { id, bytes }`, and its `Rc<CpsContinuation>` is a host
+payload in the heap's `HostPayloadTable`; a closure is `HeapObjectData::Closure { id }`
+the same way (#990). The session synthesizes a **shadow stack** from hook events.
 
 ### 4.1 Continuation identity is a prerequisite
 
@@ -171,6 +173,15 @@ pointers as well is closer but still incidental.
 `DynamicWindRecord.id`, and expose it through the `Return`/`Apply` events. Nothing in
 the runtime has one today (`CpsContinuation`, `continuation.rs:21–63`). This is small
 but it is a prerequisite, not an optional fallback.
+
+Two things look like identities; neither is D0's. A first-class capture is one heap object
+with one `Rc<CpsContinuation>` of its own (true before 4f too; since #988 the `Rc` is a
+host payload), so `Unwind`'s target, when it is a capture, can be named by `Rc::ptr_eq`,
+as `eq?` names the object by its slot (hook doc §5.1). An abort's or `exit`'s landing is
+not a heap object, and D0 is still needed for the `ContValue::Local` a call is given. A
+frame carries a `u32` charging stamp (`Environment::stamp`, #991), but
+that is an epoch and flags for the frame account, rewritten as epochs pass and
+crate-private, not an identity.
 
 ### 4.2 The shadow stack
 
@@ -229,14 +240,15 @@ The design instead uses the event's payload (hook doc §5.3: the escape carries
 `return_cont_id` matches the target**, which is the correct answer for the common
 `guard`/early-return shape, and only fall back to a `[stack unwound]` marker when the
 target matches no live frame (re-entering a continuation captured in an extent that has
-already returned — the genuinely exotic case). Re-entering a captured continuation also
-resets `prompt_stack` and `exception_handlers` to empty (hook doc §4c), so the debugger
-must not assume those recover.
+already returned — the genuinely exotic case). Re-entering a captured continuation
+restores `prompt_stack` and `exception_handlers` from the capture, as it restores the
+winds (hook doc §4c); at `13e68a40` it reset both to empty.
 
 `dynamic-wind` thunks appear as ordinary applies, since the wind trampoline delegates
 to the hooked step functions (hook doc §4b). Delimited continuations are **out of
-scope**: `make_delimited_continuation` is an explicit TODO stub
-(`cps_eval/wind.rs:124`).
+scope**. The tree-walker has them now (`cps_eval/prompts.rs`: a composable capture is a
+`CpsContinuation` with a `boundary`, a host payload like a full one); at `13e68a40`
+`make_delimited_continuation` was a TODO stub (`cps_eval/wind.rs:124`).
 
 One teardown caveat inherited from the hook layer: `DebugDecision::Abort` unwinds
 without running `dynamic-wind` after-thunks (hook doc §5.1), so quit/restart leaves

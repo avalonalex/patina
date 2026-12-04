@@ -231,9 +231,22 @@ into a resumed `invoke_continuation_step`, taking `(TaggedValue, Rc<CpsContinuat
 from the thread-local (`mod.rs:281`). **A hook observing step results must treat this
 error as a control event, not a failure**, and the `Unwind` event should carry that
 pair, since clients need the target continuation to do anything better than truncate
-their stack view. (Re-entering a captured continuation also resets `prompt_stack` and
+their stack view. (At `13e68a40`, re-entering a captured continuation also reset `prompt_stack` and
 `exception_handlers` to empty — `cps_eval/mod.rs:312`, a known, quarantined divergence
 from the VM — so clients must not assume those recover.)
+
+Four things have changed here since `13e68a40`. A jump whose target's chain ends in the
+trampoline it is made on now resumes in place, as a step, and only a jump to an
+enclosing trampoline parks the escape (`jump_to_continuation`, `cps_eval/wind.rs`), so
+an `Unwind` site needs both places. The escape is parked on the evaluator
+(`Evaluator::pending_escape`, a traced root), not in a thread-local. And re-entry
+restores `prompt_stack` and `exception_handlers` from the `CpsContinuation`, as it
+restores the winds (`continuation::resume_step`). A first-class capture's
+`Rc<CpsContinuation>` is a host payload since #988: a capture is
+`HeapObjectData::Continuation { id, bytes }`, the heap's `HostPayloadTable` holds the `Rc`
+under `id`, and `Heap::get_continuation` clones it out when the capture is applied; an
+abort's or `exit`'s landing is a `CpsContinuation` made for the jump, outside the heap
+(`cps_eval/prompts.rs`, `cps_eval/wind.rs`).
 
 **(d) Operands never reach the dispatch match.** `eval_trivial_tagged`
 (`cps_eval/environment.rs:22`) is called from 14 sites in `step.rs` to consume trivial
@@ -278,7 +291,7 @@ pub enum DebugEvent<'a> {
     /// one; `error` is set when a Rust-side error is being converted.
     Raise     { object: Option<TaggedValue>, error: Option<&'a EvalError>,
                 handled: bool },
-    /// A captured-continuation escape was caught by the driver (mod.rs:279).
+    /// A continuation jump arrived (in place, or caught by the driver; §4c).
     Unwind    { value: TaggedValue, target: &'a Rc<CpsContinuation> },
 }
 
@@ -314,6 +327,15 @@ Design decisions, with rationale:
   this is acceptable; a client that keeps evaluating after an abort must unwind the
   wind stack itself — `jump_to_continuation` (`cps_eval/wind.rs`) towards a
   continuation with no winds does it, one `ContValue::Jump` step per thunk.
+- **`Unwind`'s target is borrowed for the event.** When the target is a first-class
+  capture, it is a clone of that capture's host payload (§4c, #988). Each capture
+  registers an `Rc` of its own, so `Rc::ptr_eq` on `target` names the capture, as `eq?`
+  names the heap value by its slot. An abort's or `exit`'s landing (`prompts.rs`,
+  `wind.rs`) is a fresh `CpsContinuation` that is neither a heap object nor a host
+  payload, so it matches nothing a client has seen. The table
+  drops its own `Rc` in the drain after the collection that finds the capture dead
+  (#987). A hook that keeps a clone past the event keeps the chain, with its frames and
+  the values they hold, outside the heap, and must trace them (§5.2).
 - **One hook, not a handler list.** The archived design's `HookManager` with handler
   vectors is speculative generality; the VM tracer takes one handle and has needed
   nothing more. Composition, if ever needed, is a hook that fans out.
@@ -396,7 +418,7 @@ The sites exist; several of the payloads do not. This table is the actual work l
 | `SetVar` | `cps_eval/environment.rs:91` (`set_var_tagged`) | **Needs plumbing.** No location parameter (the `Set` arm at `step.rs:163` has `current_expr.source` and discards it), and no previous value (`Environment::set` overwrites without reading, `patina-core/src/environment.rs:271`) — an `old` value costs an extra `get` under the watch flag. Carries `scopes`, which the event must pass through (`CpsExprKind::Set` pairs the symbol with a `ScopeSet`, `cps_expr.rs:327`) since two macro-introduced bindings can share a name. |
 | `Define` | `cps_eval/step.rs:167` (the `Define` arm) | **Ready** apart from `scopes` threading. |
 | `Raise` | `cps_eval/exceptions.rs:29` **plus** `apply_raise`/`apply_error` (`cps_eval/application.rs:518`, `:~630`) **plus** `continuation.rs:394` | **Needs three sites, not one.** `apply_raise` dispatches to `exception_handlers.last()` inline and synthesizes `EvalError::SchemeException` itself when no handler exists; it never routes through `maybe_route_error_through_cps`. Hooking only the latter makes break-on-exception silent for `(raise 'oops)` and `(error "boom")` — the ordinary way Scheme signals. The payload must be `Option<TaggedValue>`, since a raised object is an arbitrary value, not an `EvalError`. |
-| `Unwind` | `cps_eval/mod.rs:279` (escape catch) | **Ready**, and should carry the `(value, target continuation)` pair already in hand at `:281`. |
+| `Unwind` | `cps_eval/mod.rs:279` (escape catch) | **Ready**, and should carry the `(value, target continuation)` pair already in hand at `:281`. Since `13e68a40` a jump whose target ends in the current trampoline resumes in place (§4c), so `Unwind` also fires at `jump_to_continuation`'s arrival in `cps_eval/wind.rs`, before `resume_step`; the driver catch sees only jumps to an enclosing trampoline. |
 
 **Why mutation events fire at the CPS arms and never at the `Environment` layer:**
 `Environment::define` is *hot* — it runs on every `LetVal` binding (`step.rs:117`),
