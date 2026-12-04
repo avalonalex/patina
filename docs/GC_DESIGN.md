@@ -642,7 +642,11 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   a queued closure holds, whose `Rc` the frame holds; and one a dead
   macro's `definition_env` also holds, which the sweep drops after the
   count. Each still leaves exactly once, at its drop, before the finish
-  settles L.
+  settles L. One goes the other way: a namespace a host tracks
+  (`Heap::track_environment`, deprecated, #831) that only a dead
+  specifier holds gives up its charge one collection early, since the
+  tracked list holds a `Weak`, which the count does not see (#992's PR,
+  #1004, R3); the result is still correct.
   The whole `NamespaceCharge` goes: its bytes, and the namespace with its
   records and cells from the heap's sums. The store of a namespace that
   holds placeholders keeps its own charge until it drops in the drain.
