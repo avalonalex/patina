@@ -345,7 +345,9 @@ mod tests {
     use super::*;
     use crate::cont_value::{ContValue, ExceptionHandler};
 
-    /// Counts the values it is given, and is given nothing else.
+    /// Counts the values it is given, and is given nothing else: the
+    /// trait's four tree-walker walks, declared on core's `SlotVisitor`
+    /// until 5a (#993), are stubs a chain of these handlers never reaches.
     #[derive(Default)]
     struct Count(usize);
 
