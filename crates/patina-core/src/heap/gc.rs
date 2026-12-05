@@ -2502,7 +2502,10 @@ impl Default for MarkSweepCollector {
 
 /// The complete mark phase: root tracing, the ephemeron fixpoint (SRFI
 /// 124), and breaking the ephemerons it left unretained, in the one order
-/// that is sound. A unit's link table is no such kind since #943: the code
+/// that is sound. The breaking runs once the visitor, and its borrow of the
+/// heap, are done: an ephemeron's pair is a plain field, written through
+/// `&mut Heap` (4g.1, #1019), and a pair is broken only after the whole
+/// transitive closure, since a later round could still mark its key. A unit's link table is no such kind since #943: the code
 /// descriptors that hold it trace it as an edge, in `drain`
 /// (`visit_link_table`). Nor is a VM continuation since #945: its payload is
 /// the object's own, traced as an edge too.
@@ -2528,7 +2531,10 @@ impl Default for MarkSweepCollector {
 /// broadcast each id marking had reached to the providers, which traced
 /// the payloads it keyed, and a prune after marking dropped the entries
 /// whose handle had died (`trace_weak_ids`, `sweep_weak`).
-pub(crate) fn run_mark_phase(heap: &Heap, roots: &[&dyn RootProvider]) -> (MarkBits, PhaseTimes) {
+pub(crate) fn run_mark_phase(
+    heap: &mut Heap,
+    roots: &[&dyn RootProvider],
+) -> (MarkBits, PhaseTimes) {
     let mut phases = PhaseTimes::default();
     let mut clock = Instant::now();
     let mut lap = |phase: &mut std::time::Duration| {
@@ -2536,7 +2542,7 @@ pub(crate) fn run_mark_phase(heap: &Heap, roots: &[&dyn RootProvider]) -> (MarkB
         *phase = now - clock;
         clock = now;
     };
-    let mut visitor = GcVisitor::new(heap);
+    let mut visitor = GcVisitor::new(&*heap);
     for provider in roots {
         provider.trace_roots(&mut visitor);
     }
@@ -2587,13 +2593,18 @@ pub(crate) fn run_mark_phase(heap: &Heap, roots: &[&dyn RootProvider]) -> (MarkB
     }
 
     // Whatever is still pending has an unreachable key: break it, so its datum
-    // stops being a root and `ephemeron-broken?` answers #t.
-    for &tv in &visitor.pending_ephemerons {
+    // stops being a root and `ephemeron-broken?` answers #t. The fixpoint is
+    // over, so nothing marks again: the marks are final, and the visitor's
+    // borrow of the heap ends here. The sweep, which frees the keys, comes
+    // after this returns.
+    let unretained = std::mem::take(&mut visitor.pending_ephemerons);
+    let marks = visitor.finish();
+    for tv in unretained {
         heap.break_ephemeron(tv);
     }
     lap(&mut phases.weak);
 
-    (visitor.finish(), phases)
+    (marks, phases)
 }
 
 impl Collector for MarkSweepCollector {
@@ -2813,6 +2824,50 @@ mod tests {
         let reused = heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::fixnum(6));
         assert_eq!(reused.heap_index(), dead.heap_index());
         assert!(heap.free_pairs.is_empty());
+    }
+
+    /// An ephemeron whose key only it reaches is broken by the collection,
+    /// through `&mut Heap` after the fixpoint (4g.1, #1019): its pair reads
+    /// `None`, and the key and the datum are swept, so the broken pair holds
+    /// no word of a freed slot. One whose key is rooted keeps both. The
+    /// third pair's key is reached only through the second's datum, a pair
+    /// that the drain after the first round traces, so only the fixpoint's
+    /// second round retains it, and the break must wait for that round.
+    #[test]
+    fn a_dead_keys_ephemeron_is_broken_and_its_key_and_datum_swept() {
+        let mut heap = Heap::new();
+        let dead_key = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+        let dead_datum = heap.alloc_vector(vec![TaggedValue::fixnum(2)]);
+        let broken = heap.alloc_ephemeron(dead_key, dead_datum);
+        let live_key = heap.alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL);
+        let chained_key = heap.alloc_pair(TaggedValue::fixnum(4), TaggedValue::NULL);
+        let holder = heap.alloc_pair(chained_key, TaggedValue::NULL);
+        let kept = heap.alloc_ephemeron(live_key, holder);
+        let chained_datum = heap.alloc_vector(vec![TaggedValue::fixnum(5)]);
+        let chained = heap.alloc_ephemeron(chained_key, chained_datum);
+
+        let roots = TestRoots {
+            values: vec![broken, chained, kept, live_key],
+            ..Default::default()
+        };
+        collect(&mut heap, &roots);
+
+        assert_eq!(heap.ephemeron_state(broken), Some(None), "broken");
+        assert!(
+            heap.free_pairs.contains(&dead_key.heap_index()),
+            "the dead key is swept"
+        );
+        assert!(
+            heap.free_vectors.contains(&dead_datum.heap_index()),
+            "the dead key's datum is swept"
+        );
+        assert_eq!(heap.ephemeron_state(kept), Some(Some((live_key, holder))));
+        assert_eq!(
+            heap.ephemeron_state(chained),
+            Some(Some((chained_key, chained_datum))),
+            "retained in the fixpoint's second round"
+        );
+        assert_eq!(heap.vector_ref(chained_datum, 0), TaggedValue::fixnum(5));
     }
 
     /// A provider registered with the heap is traced by every collection,
