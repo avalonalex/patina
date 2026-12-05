@@ -408,7 +408,7 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | Variant | Children |
 |---------|----------|
 | `BigInt`, `Rational`, `Real`, `Symbol`, `Bytevector`, `Port` (its `PortTable` entry's number, #785), `RecordType`, `Library`*, `LabelPlaceholder` | leaf |
-| `PromptTag` | `name`, the symbol it was made with (4g.2, #1020): interned, so a root until 5c, but traced as any value field is; `id` numbers its written form. Identity is the word, on both backends: a VM prompt holds the tag's word, and so does a tree-walker `PromptFrame`, whose derived trace visits it |
+| `PromptTag` | `name`, a symbol of the name it was made with (4g.2, #1020), which the intern table does not hold, so this edge alone keeps it and a dead tag's name is swept with it; `id` numbers its written form. Identity is the word, on both backends: a VM prompt holds the tag's word, and so does a tree-walker `PromptFrame`, whose derived trace visits it |
 | `Identifier` | `name`, its spelling's symbol (§9.1, #790): interned, and so a root until 5c's weak table, for every identifier but a relinked one, whose symbol no table holds and only this edge keeps; and no value besides: `scopes` sets its set's bit in `MarkBits::scope_sets` (§4.2, §9.9, #788) and `source` its location entry's bit (§9.1, #791), which the sweep reads; `written` and `relinked` are flags |
 | `Complex` | `real`, `imag` |
 | `Exception` | each of `irritants` |
