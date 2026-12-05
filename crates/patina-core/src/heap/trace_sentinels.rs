@@ -1323,6 +1323,20 @@ fn prompt_tag_name() {
     s.assert_survived(&heap);
 }
 
+/// A tag made by `alloc_prompt_tag` keeps its name, and a dead tag's name is
+/// swept with it: the name is a symbol no table holds (the review of 4g's
+/// stack S), where an interned one stayed a root after its tag was gone.
+#[test]
+fn a_dead_prompt_tags_name_is_swept_with_it() {
+    let mut heap = Heap::new();
+    let kept = heap.alloc_prompt_tag("kept-tag");
+    let dead = heap.alloc_prompt_tag("a-name-no-program-interns");
+    let (_, dead_name) = heap.prompt_tag_parts(dead).expect("a prompt tag");
+    collect_from(&mut heap, &[kept]);
+    super::sentinels::assert_freed(&heap, dead_name, "a dead prompt tag's name");
+    assert!(heap.prompt_tag_text(kept).is_some_and(|text| text.starts_with("#<prompt-tag:kept-tag/")));
+}
+
 // ----------------------------------------------------------------------------
 // The scope-set table (#788): an identifier's set lives while the identifier
 // does, and an entry no marked identifier holds is recycled. A set's id
