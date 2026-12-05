@@ -56,7 +56,6 @@ TRACE_FUNCTIONS = {
     "crates/patina-core/src/heap/gc.rs": [
         "visit_env",
         "visit_env_chain",
-        "visit_promise",
         "drain",
         "trace_children",
         "trace_object_children",

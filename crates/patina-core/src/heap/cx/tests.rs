@@ -126,7 +126,7 @@ fn the_heap_stores_through_the_funnel() {
     h.store(ParamValue(param_v), Value::fixnum(4));
     assert_eq!(
         h.parameter_parts(param),
-        Some((Some(TaggedValue::fixnum(4)), None))
+        Some((TaggedValue::fixnum(4), None))
     );
 }
 

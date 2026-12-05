@@ -366,14 +366,16 @@ Notes:
   single `borrow_mut()` for the whole collection — which is exactly why safe
   points must be borrow-free (§7). But `visit_env` and object-variant tracing
   read interiors: environments' binding maps, which are `RefCell`s, and
-  `Record.fields` and `Promise` state, each an `Rc<Interior<…>>` (#708).
+  `Record.fields`, an `Rc<Interior<…>>` (#708).
   Those are *separate* cells from the heap's, so tracing them under the heap
   borrow is fine. A cell's value and a parameter's are plain fields
   (#930): the mark phase reads them as it reads any field, and the funnel
   writes them through `&mut Heap`. So is an ephemeron's pair (4g.1, #1019):
   `run_mark_phase` reads it under its visitor's `&Heap` and breaks the
   unretained pairs through `&mut Heap` once the visitor is done, after the
-  fixpoint and before the sweep. The rest leave `Interior` at 4g.
+  fixpoint and before the sweep. So is a promise's state since 4g.3 (#1021),
+  in a `PromiseBox` the promise points to, and a record's fields leave
+  `Interior` later in 4g.
 
 ### 4.2 Mark state
 
@@ -407,30 +409,26 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 
 | Variant | Children |
 |---------|----------|
-| `BigInt`, `Rational`, `Real`, `Symbol`, `Bytevector`, `Port` (its `PortTable` entry's number, #785), `RecordType`, `Library`*, `LabelPlaceholder` | leaf |
+| `BigInt`, `Rational`, `Real`, `Symbol`, `Bytevector`, `Port` (its `PortTable` entry's number, #785), `RecordType`, `LabelPlaceholder` | leaf |
 | `PromptTag` | `name`, a symbol of the name it was made with (4g.2, #1020), which the intern table does not hold, so this edge alone keeps it and a dead tag's name is swept with it; `id` numbers its written form. Identity is the word, on both backends: a VM prompt holds the tag's word, and so does a tree-walker `PromptFrame`, whose derived trace visits it |
 | `Identifier` | `name`, its spelling's symbol (§9.1, #790): interned, and so a root until 5c's weak table, for every identifier but a relinked one, whose symbol no table holds and only this edge keeps; and no value besides: `scopes` sets its set's bit in `MarkBits::scope_sets` (§4.2, §9.9, #788) and `source` its location entry's bit (§9.1, #791), which the sweep reads; `written` and `relinked` are flags |
 | `Complex` | `real`, `imag` |
 | `Exception` | each of `irritants` |
 | `Record` | each of `fields` (through the `Rc<Interior<Vec<_>>>`); `record_type`, an `Rc`'d descriptor rather than a value, is not traced |
-| `Parameter` | each of `values` + `converter` |
-| `Promise` | delayed thunk / forced value (through `Rc<Interior<PromiseState>>`) |
+| `Parameter` | `value` + `converter` (one value since #930) |
+| `Promise` | its box, a `PromiseBox` (4g.3, #1021): promises that SRFI 45's iterative forcing joins share one box: `Heap::promise_update` copies the inner box's state into the outer promise's box and re-points the inner promise at the outer's box, both through the funnel |
+| `PromiseBox` | delayed thunk / forced value, a plain field written through the funnel |
 | `Values` | each element |
 | `MutableCell` | inner value |
 | `VmClosure` | each of `free_vars` + its code's descriptor (#942); no environment: its unit's link table holds the namespace, which the descriptor traces (#836, #943) |
 | `VmCode` | each of its `constants`, nested descriptors among them, and its unit's link table, once a collection however many of the unit's descriptors are marked (`GcVisitor::visit_link_table`, #943); its entry and its unit are numbers. A check build refuses a released descriptor that marking reaches (#943, "Code descriptors" in §5.2) |
 | `Procedure` | nothing: a primitive, its name, arity and registry index (a tree-walker closure is `Closure` since #990) |
 | `Macro` | each of its `literals`, which its patterns and templates name by index (#718, §9.6); each of its `relinks`' records (#837, §9.6: `CarriedRelink`'s derived trace, its spellings and scope id skipped by name); no value but its `scopes`, the id of its template scopes' set, whose bit it sets in `MarkBits::scope_sets` as an identifier does (§9.9, #789); and its body, `CompiledMacro`: `definition_env` and each `foreign_expansions` environment (`visit_env`) — the latter traced since #623; the registry also roots each while its library is registered, and since #834 nothing else need once a redefinition replaces it, since an importer holds the library's cells and not its environment (`CompiledMacro`'s derived trace, #686) |
-| `Continuation` | its host payload (#988), the `Rc<CpsContinuation>` the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): env (`visit_env`), `dynamic_winds` — each record's before/after thunks and the handler stack it captured at its `dynamic-wind` call (`WindRecord`'s derived trace, the one tracing point for a record wherever it sits: a stack, a continuation, a prompt frame, or a `DynamicWindSetup`/`Jump` cont value), `exception_handlers`, `prompt_stack` — each frame's handler and the continuation below it (derived; the tag is a plain `Rc` struct), `captured_cont_env` (deduplicated worklist), `resume` (`ContValue`'s derived trace), body literals (§4.4) |
+| `Continuation` | its host payload (#988), the `Rc<CpsContinuation>` the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): env (`visit_env`), `dynamic_winds` — each record's before/after thunks and the handler stack it captured at its `dynamic-wind` call (`WindRecord`'s derived trace, the one tracing point for a record wherever it sits: a stack, a continuation, a prompt frame, or a `DynamicWindSetup`/`Jump` cont value), `exception_handlers`, `prompt_stack` — each frame's handler and the continuation below it (derived; the tag is a word, 4g.2), `captured_cont_env` (deduplicated worklist), `resume` (`ContValue`'s derived trace), body literals (§4.4) |
 | `Closure` | its host payload (#990), the shape's and the frame's `Rc`s the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): the shape's derived trace, its **body-expression literals** (§4.4), walked once however many closures share the shape (#989), and the captured env (`visit_env`) |
 | `EnvironmentSpecifier` | its environment, a host payload (#992), the `Rc` the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): `visit_env`; `mutable` is a flag |
 | `VmContinuation`, `VmDelimitedContinuation` | every word of `words`, the payload (#945): the VM's head — its three extents, each a heap vector or `()` (#944), and fixnums — a full one's re-entry boundary ids, and its copy of the register stack, frames' code words and closures and registers among fixnums; a retired register (`DEAD_SLOT` in a check build) is no reference, and `visit` passes over it as over a fixnum. Until 4e.5 these were `VmContinuationRef`/`VmDelimitedContinuationRef`, **weak keys** whose payload in `VmState`'s side tables was traced only for the ids marking reached, through the `RootProvider::trace_weak_ids` fixpoint (§9.5). A unit's link table is not traced by id since #943: the code descriptors that hold it (`HeapObjectData::VmCode`) trace it as an edge, in the drain that marks them (`visit_link_table`) |
 | `Ephemeron` | **weak key** — neither field is traced on arrival; the pair is recorded, and its key *and* datum are traced only once the key is marked by some other path. Unretained pairs are broken (both fields cleared) before the sweep, so a dead key's datum stops being a root: once the fixpoint is over and the visitor's borrow has ended, through `&mut Heap`, since the pair is a plain field (4g.1, #1019). Stage 5 writes `BWP` into both instead (PRD §9.9); until its tag map, a broken pair is `None`. The fixpoint in `run_mark_phase` is the ephemerons' alone since 4e.5 (#945): until then it shared its rounds with the continuation ids of the row above, since separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124); a continuation is now an ordinary edge, which a retention's drain reaches. A closure only an ephemeron's datum reaches has its descriptor, and the unit's table, traced in the drain that follows the retention |
-
-\* `Library` heap objects wrap `Rc<Library>` whose `exports` map and `env` are
-also reachable via `LibraryRegistry`; tracing them from the registry root
-(§5.3) suffices, but tracing from the heap variant too is harmless and more
-robust — do both.
 
 ### 4.4 Expression-tree literals
 
@@ -1413,7 +1411,7 @@ a traced struct, or a root provider meets two rules:
    A new field is then error E0027 until someone decides.
    `scripts/check_gc_trace_names.py` enforces both in CI's Clippy job, over
    the functions it lists: `trace_object_children`, `trace_children` and the
-   marker's walks (`visit_env`, `visit_env_chain`, `visit_promise`, `drain`)
+   marker's walks (`visit_env`, `visit_env_chain`, `drain`)
    and `run_mark_phase` in `heap/gc.rs`, with the walk of a unit's link
    table (`visit_link_table`, #943), and a VM continuation's words in
    `trace_object_children` since 4e.5 (#945), whose weak tables had a
@@ -3072,7 +3070,7 @@ acyclic trees. When a closure cluster becomes unreachable from roots:
 pins steps 1–3 for a macro's `foreign_expansions` environment.
 
 The same argument covers `set-cdr!` pair cycles trivially (pairs own nothing)
-and `Rc`-payload variants like `Promise`/`Record` (their `Rc<Interior<…>>`
+and `Rc`-payload variants like `Record` (its `Rc<Interior<…>>`
 payloads drop at tombstone time unless shared with a live holder — and a live
 holder means they were correctly marked).
 
@@ -3731,7 +3729,8 @@ from growing.
   `&mut Heap`, through the funnel or `Heap::promise_update`, so such a
   payload can be a plain field, as `VmClosure.free_vars` is. So can the
   ephemeron, which the mark phase breaks through `&mut Heap` once its visitor
-  is done (4g.1, #1019). The scan reads
+  is done (4g.1, #1019), and the promise's box, which `Heap::promise_update`
+  re-points through the funnel (4g.3, #1021). The scan reads
   each payload's type as written, so a type that wraps one in a struct of its
   own is beyond it unless the scan is told of the struct (`SHARED_WRAPPERS`),
   as it is of `CarriedRelink`, whose two spellings put `Macro.relinks` on the

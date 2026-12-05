@@ -269,7 +269,6 @@ const SHARED_PAYLOADS: &[&str] = &[
     // as a wrapper (`SHARED_WRAPPERS`).
     "Macro.relinks",
     "Procedure.0",
-    "Promise.0",
     "Record.fields",
     "Record.record_type",
     "RecordType.0",

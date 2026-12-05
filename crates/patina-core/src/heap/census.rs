@@ -59,6 +59,7 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         H::Closure { id } => nd(id),
         H::Parameter { value, converter } => nd(value) || nd(converter),
         H::Promise(p) => nd(p),
+        H::PromiseBox(b) => nd(b),
         H::Values(v) => nd(v),
         H::EnvironmentSpecifier { id, mutable } => nd(id) || nd(mutable),
         H::PromptTag { id, name } => nd(id) || nd(name),
@@ -120,7 +121,10 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         H::Identifier(_) => (12, 0, 24),
         H::Continuation { .. } => (13, 0, 16),
         H::Parameter { .. } => (14, 0, 24),
-        H::Promise(_) => (15, 0, 24),
+        // The promise and its box (4g.3, #1021), as PRD §6 lays them out:
+        // a header and the box's word, and the box's header, flag and value.
+        H::Promise(_) => (15, 0, 16),
+        H::PromiseBox(_) => (30, 0, 32),
         // 16 was `Library`, a variant nothing allocated (#930): reserved,
         // so that the others keep the numbers the study gave them.
         H::Values(v) => (17, v.len(), 8 + 8 * v.len() as u64),
