@@ -144,10 +144,9 @@ impl Site {
 pub enum IdentityHash {
     /// An immediate, hashed by its bits.
     Immediate,
-    /// A heap value, hashed by its slot number.
+    /// A heap value, hashed by its slot number: every one since 4g.7
+    /// (#1025), which removed the third kind, by the address of an `Rc`.
     Index,
-    /// A heap value hashed by the address of its `Rc` payload.
-    Rc,
 }
 
 /// Record a store of `value` at `site` into `target`, the heap object that
@@ -613,7 +612,7 @@ pub(crate) mod imp {
         skip_env_define: bool,
         vm_instructions: u64,
         // Hashing.
-        identity_hash: [u64; 3],
+        identity_hash: [u64; 2],
         equal_hash_calls: u64,
         equal_hash_fallbacks: u64,
         // Continuations: captures, restores, delimited captures.
@@ -1101,12 +1100,8 @@ pub(crate) mod imp {
         );
         let _ = writeln!(
             w,
-            "idhash imm {} index {} rc {} equal_hash_calls {} equal_hash_fallback {}",
-            s.identity_hash[0],
-            s.identity_hash[1],
-            s.identity_hash[2],
-            s.equal_hash_calls,
-            s.equal_hash_fallbacks
+            "idhash imm {} index {} equal_hash_calls {} equal_hash_fallback {}",
+            s.identity_hash[0], s.identity_hash[1], s.equal_hash_calls, s.equal_hash_fallbacks
         );
         let [capture, restore, delimited] = &s.continuations;
         let _ = writeln!(
