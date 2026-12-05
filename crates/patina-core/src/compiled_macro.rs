@@ -652,6 +652,114 @@ pub struct CompiledMacro {
     pub foreign_expansions: Vec<(ScopeId, Rc<Environment>)>,
 }
 
+impl Pattern {
+    /// The bytes this pattern's tree owns beyond its own node: each `Vec` at
+    /// its capacity and each `Box`'s node, walked as deep as the pattern
+    /// (#1026). As deep as the program wrote it: grown as it goes (#617).
+    fn owned_bytes(&self) -> usize {
+        crate::walk::ensure_sufficient_stack_if(self.is_nested(), || match self {
+            Pattern::Wildcard | Pattern::Literal(_) | Pattern::Var(_) => 0,
+            Pattern::List(items) | Pattern::Vector(items) => {
+                nodes_bytes(items, Pattern::owned_bytes)
+            }
+            Pattern::DottedList { patterns, tail } => {
+                nodes_bytes(patterns, Pattern::owned_bytes)
+                    + size_of::<Pattern>()
+                    + tail.owned_bytes()
+            }
+            Pattern::Ellipsis {
+                subpattern,
+                level: _,
+                num_following: _,
+                vars,
+            } => {
+                size_of::<Pattern>()
+                    + subpattern.owned_bytes()
+                    + vars.capacity() * size_of::<PVRef>()
+            }
+        })
+    }
+}
+
+impl Template {
+    /// [`Pattern::owned_bytes`] for a template: an identifier's own
+    /// definition scopes are its, its name is shared and not counted.
+    fn owned_bytes(&self) -> usize {
+        crate::walk::ensure_sufficient_stack_if(self.is_nested(), || match self {
+            Template::Literal(_) | Template::Var(_) => 0,
+            Template::Symbol(id) => id
+                .definition_scopes
+                .as_ref()
+                .map_or(0, ScopeSet::heap_bytes),
+            Template::List(items) | Template::Vector(items) => {
+                nodes_bytes(items, Template::owned_bytes)
+            }
+            Template::DottedList { templates, tail } => {
+                nodes_bytes(templates, Template::owned_bytes)
+                    + size_of::<Template>()
+                    + tail.owned_bytes()
+            }
+            Template::Ellipsis {
+                subtemplate,
+                level: _,
+                nesting: _,
+                vars,
+            } => {
+                size_of::<Template>()
+                    + subtemplate.owned_bytes()
+                    + vars.capacity() * size_of::<PVRef>()
+            }
+        })
+    }
+}
+
+/// A `Vec` of tree nodes' bytes: its buffer at capacity, and what each node
+/// owns.
+fn nodes_bytes<T>(nodes: &Vec<T>, owned: fn(&T) -> usize) -> usize {
+    nodes.capacity() * size_of::<T>() + nodes.iter().map(owned).sum::<usize>()
+}
+
+impl CompiledMacro {
+    /// The bytes the body holds in Rust (#1026), what a macro's payload
+    /// charges as external bytes (`PRD/GC_PRD.md` §15, "macro bodies"; the
+    /// owner's ruling of 2026-12-04, Q4 (a)): its `Rc` allocation, each
+    /// rule's pattern and template trees and pattern variables' table, its
+    /// scope sets and its tables of names, each at capacity. The names
+    /// themselves, `Rc<str>`s the symbol table and the source share, are
+    /// not counted, as a frame's are not (`Environment::frame_bytes`), nor
+    /// are the environments it holds, which the frame account charges.
+    /// Fixed once the body is made: nothing changes a body behind its `Rc`.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        use crate::environment::{RC_COUNTS, hash_table_bytes};
+        let rules: usize = self
+            .rules
+            .iter()
+            .map(|rule| {
+                rule.pattern.owned_bytes()
+                    + rule.template.owned_bytes()
+                    + hash_table_bytes::<PVRef, Rc<str>>(rule.pvar_names.capacity())
+            })
+            .sum();
+        let inherited: usize = self
+            .inherited_identifiers
+            .values()
+            .map(|sets| {
+                sets.capacity() * size_of::<ScopeSet>()
+                    + sets.iter().map(ScopeSet::heap_bytes).sum::<usize>()
+            })
+            .sum();
+        RC_COUNTS
+            + size_of::<CompiledMacro>()
+            + self.rules.capacity() * size_of::<CompiledRule>()
+            + rules
+            + self.definition_scopes.heap_bytes()
+            + hash_table_bytes::<Rc<str>, ()>(self.template_symbols.capacity())
+            + hash_table_bytes::<Rc<str>, Vec<ScopeSet>>(self.inherited_identifiers.capacity())
+            + inherited
+            + self.foreign_expansions.capacity() * size_of::<(ScopeId, Rc<Environment>)>()
+    }
+}
+
 /// Traced wherever it is reached, which is from its macro's host payload
 /// alone (`MacroPayload`, #1026): each macro object is made with a body of
 /// its own, and the other holders of its `Rc`, an expansion's, are not

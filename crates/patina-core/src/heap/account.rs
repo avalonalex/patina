@@ -1443,14 +1443,16 @@ mod tests {
         let mut heap = Heap::new();
         let relinks = vec![relink(&mut heap), relink(&mut heap)];
         // What an allocation charged, less the host payload slab's growth,
-        // which its first registrations make (#1026).
+        // which its first registrations make, and the macro body's external
+        // bytes (#1026).
+        let payloads = |heap: &Heap| {
+            let table = heap.handles.payloads();
+            table.capacity_bytes() + table.macro_bytes()
+        };
         let charged = |heap: &mut Heap, alloc: &mut dyn FnMut(&mut Heap) -> TaggedValue| {
-            let (before, slab) = (
-                heap.bytes_allocated(),
-                heap.handles.payloads().capacity_bytes(),
-            );
+            let (before, held) = (heap.bytes_allocated(), payloads(heap));
             let object = alloc(heap);
-            let grown = heap.handles.payloads().capacity_bytes() - slab;
+            let grown = payloads(heap) - held;
             (object, heap.bytes_allocated() - before - grown as u64)
         };
         let (plain, plain_bytes) = charged(&mut heap, &mut |h| h.alloc_macro(compiled(), vec![]));
@@ -1467,12 +1469,68 @@ mod tests {
 
         collect_from(&mut heap, &[plain, carrying]);
         let both = heap.live_bytes();
+        let bodies = heap.handles.payloads().macro_bytes();
         collect_from(&mut heap, &[plain]);
+        let body = bodies - heap.handles.payloads().macro_bytes();
         assert_eq!(
             both - heap.live_bytes(),
-            OBJECT_SLOT_BYTES + 2 * relink_bytes + 4 * PAIR_SLOT_BYTES,
-            "the macro, its relinks, and their two records and two cells"
+            OBJECT_SLOT_BYTES + 2 * relink_bytes + 4 * PAIR_SLOT_BYTES + body,
+            "the macro, its relinks, their two records and two cells, and its body's \
+             external bytes (#1026)"
         );
+    }
+
+    /// A macro's body is charged as external bytes, what its payload
+    /// measured, while the macro lives, and given back when classification
+    /// queues its payload, before the drain drops it (#1026; PRD §15; Q4
+    /// (a), the owner's ruling of 2026-12-04).
+    #[test]
+    fn a_macros_body_is_charged_as_external_bytes_until_classification() {
+        use crate::compiled_macro::CompiledMacro;
+        use crate::heap::trace_sentinels::collect_from;
+        use crate::scope::ScopeSet;
+        use std::collections::{HashMap, HashSet};
+
+        let body = Rc::new(CompiledMacro {
+            name: Rc::from("m"),
+            rules: vec![],
+            max_pvars: 0,
+            definition_scopes: ScopeSet::new(),
+            template_symbols: HashSet::new(),
+            inherited_identifiers: HashMap::new(),
+            definition_env: None,
+            foreign_expansions: vec![],
+        });
+        let measured = crate::environment::RC_COUNTS
+            + size_of::<crate::heap::host_payloads::MacroPayload>()
+            + body.heap_bytes();
+        assert!(body.heap_bytes() >= size_of::<CompiledMacro>());
+        let mut heap = Heap::new();
+        let slab = |heap: &Heap| heap.handles.payloads().capacity_bytes();
+        let (external, held) = (heap.external_bytes(), slab(&heap));
+        let mac = heap.alloc_macro(body, vec![]);
+        assert_eq!(heap.handles.payloads().macro_bytes(), measured);
+        assert_eq!(
+            heap.external_bytes() - external,
+            measured + slab(&heap) - held,
+            "the body and the slab's growth"
+        );
+        collect_from(&mut heap, &[mac]);
+        assert_eq!(
+            heap.handles.payloads().macro_bytes(),
+            measured,
+            "live, still charged"
+        );
+        let (external, held) = (heap.external_bytes(), slab(&heap));
+        collect_from(&mut heap, &[]);
+        assert_eq!(heap.handles.payloads().macro_bytes(), 0);
+        assert_eq!(
+            external - heap.external_bytes(),
+            measured + held - slab(&heap),
+            "given back at classification, the drain not yet run"
+        );
+        heap.finalize_queued();
+        assert_eq!(heap.handles.payloads().macro_bytes(), 0);
     }
 
     /// The per-owner counts (#834) move only with the events that name

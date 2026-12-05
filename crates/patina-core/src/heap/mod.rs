@@ -1825,11 +1825,19 @@ impl Heap {
         // are in the table: id 0, with no lookup, where they are none.
         let scopes = self.scope_sets.intern(body.template_scopes());
         let carried = u32::try_from(relinks.len()).expect("more than 2^32 relinks in one macro");
+        // A frame the body holds, its definition frame or a foreign
+        // expansion's, is charged once in the epoch, as a closure's frame
+        // is (ruling 6 on #782; Q4 (a), the owner's ruling of 2026-12-04):
+        // a namespace, as every top-level and library macro's is, charges
+        // nothing, and the mark counts what lives (#1026).
+        let epoch = self.account.frame_epoch;
+        let frames: usize = (body.definition_env.iter())
+            .chain(body.foreign_expansions.iter().map(|(_, env)| env))
+            .map(|env| env.charge_captured(epoch))
+            .sum();
+        self.note_frames(frames);
         let owner = self.next_object_slot();
-        let payload = host_payloads::MacroPayload {
-            body,
-            relinks: relinks.into_boxed_slice(),
-        };
+        let payload = host_payloads::MacroPayload::new(body, relinks.into_boxed_slice());
         let id = (self.handles.payloads()).register(owner, HostPayload::Macro(Rc::new(payload)));
         let object = self.alloc_object(HeapObjectData::Macro {
             id,
