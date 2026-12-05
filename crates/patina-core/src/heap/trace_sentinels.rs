@@ -596,6 +596,7 @@ fn cps_continuation_fields() {
         "CpsContinuation.prompt_stack: PromptFrame.handler",
     );
     let prompt_cont = sentinels.vector(&mut heap, "CpsContinuation.prompt_stack: PromptFrame.cont");
+    let prompt_tag = sentinels.object(&mut heap, "CpsContinuation.prompt_stack: PromptFrame.tag");
     let handler = sentinels.string(&mut heap, "CpsContinuation.exception_handlers");
     let cont_env = sentinels.object(&mut heap, "CpsContinuation.captured_cont_env");
     let resume = sentinels.pair(&mut heap, "CpsContinuation.resume");
@@ -618,7 +619,7 @@ fn cps_continuation_fields() {
         }],
         prompt_stack: vec![PromptFrame {
             id: 0,
-            tag: None,
+            tag: Some(prompt_tag),
             handler: prompt_handler,
             cont: ContValue::ForceCache {
                 promise: prompt_cont,
@@ -1283,6 +1284,18 @@ fn ephemeron_datum_under_a_live_key() {
     let datum = s.vector(&mut heap, "HeapObjectData::Ephemeron datum");
     let ephemeron = heap.alloc_object(HeapObjectData::Ephemeron(Some((key, datum))));
     collect_from(&mut heap, &[ephemeron, key]);
+    s.assert_survived(&heap);
+}
+
+/// A prompt tag's name (4g.2, #1020), built by a literal with a pair in the
+/// field, since an interned symbol, a root until 5c, would survive untraced.
+#[test]
+fn prompt_tag_name() {
+    let mut heap = Heap::new();
+    let mut s = Sentinels::new(&mut heap);
+    let name = s.pair(&mut heap, "HeapObjectData::PromptTag.name");
+    let tag = heap.alloc_object(HeapObjectData::PromptTag { id: 0, name });
+    collect_from(&mut heap, &[tag]);
     s.assert_survived(&heap);
 }
 

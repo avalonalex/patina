@@ -525,7 +525,10 @@ fn format_object(obj: &HeapObjectData, heap: &Heap, buf: &mut String, printer: &
             }
         }
         HeapObjectData::EnvironmentSpecifier { .. } => buf.push_str("#<environment>"),
-        HeapObjectData::PromptTag(tag) => write!(buf, "{}", tag).unwrap(),
+        HeapObjectData::PromptTag { id, name } => {
+            let name = heap.get_symbol_name(*name).unwrap_or("?");
+            write!(buf, "#<prompt-tag:{name}/{id}>").unwrap()
+        }
         HeapObjectData::LabelPlaceholder(n) => write!(buf, "#<label-placeholder:{}>", n).unwrap(),
         HeapObjectData::VmClosure { code, .. } => {
             // The VM's `CodeObjectId`, its descriptor's unit (#942): its slot

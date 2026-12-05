@@ -58,7 +58,7 @@ fn stacks(heap: &mut Heap, s: &mut Sentinels, step: &'static str) -> Stacks {
     Stacks {
         prompt_stack: vec![PromptFrame {
             id: 0,
-            tag: None,
+            tag: Some(s.object(heap, label("prompt_stack: PromptFrame.tag"))),
             handler: s.pair(heap, label("prompt_stack: PromptFrame.handler")),
             cont: ContValue::CallWithValuesConsumer {
                 consumer: s.vector(heap, label("prompt_stack: PromptFrame.cont")),

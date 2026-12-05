@@ -19,7 +19,7 @@ pub use patina_core::{
 };
 
 // Re-export CPS types from patina-core
-pub use patina_core::{CpsExpr, CpsExprKind, CpsParam, CpsPrimitive, PromptTag};
+pub use patina_core::{CpsExpr, CpsExprKind, CpsParam, CpsPrimitive};
 
 // Local types
 pub use cps_transform::CpsTransformer;

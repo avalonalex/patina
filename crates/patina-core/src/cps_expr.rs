@@ -48,47 +48,12 @@ use crate::error::SourceLocation;
 use crate::scope::ScopeSet;
 use crate::tagged_value::TaggedValue;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Symbol type (interned string)
 pub type Symbol = Rc<str>;
 
 /// Continuation variable - names a continuation in scope
 pub type ContVar = Symbol;
-
-/// Unique identifier for prompt tags
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct PromptTag {
-    /// Human-readable name for debugging
-    pub name: Symbol,
-    /// Unique identifier (globally unique across all tags)
-    pub id: u64,
-}
-
-impl PromptTag {
-    /// Create a new prompt tag with a unique ID
-    pub fn new(name: impl Into<Symbol>) -> Self {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        Self {
-            name: name.into(),
-            id: COUNTER.fetch_add(1, Ordering::SeqCst),
-        }
-    }
-
-    /// Create a prompt tag with a specific ID (for testing)
-    pub fn with_id(name: impl Into<Symbol>, id: u64) -> Self {
-        Self {
-            name: name.into(),
-            id,
-        }
-    }
-}
-
-impl std::fmt::Display for PromptTag {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "#<prompt-tag:{}/{}>", self.name, self.id)
-    }
-}
 
 /// CPS Expression wrapper with optional source location
 ///
@@ -899,17 +864,6 @@ mod tests {
             )
         });
         assert!(unscoped.is_err(), "a linked assignment needs scopes");
-    }
-
-    #[test]
-    fn test_prompt_tag_uniqueness() {
-        let tag1 = PromptTag::new("test");
-        let tag2 = PromptTag::new("test");
-
-        // Same name but different IDs
-        assert_eq!(tag1.name, tag2.name);
-        assert_ne!(tag1.id, tag2.id);
-        assert_ne!(tag1, tag2);
     }
 
     #[test]

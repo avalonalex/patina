@@ -564,7 +564,15 @@ pub enum HeapObjectData {
         id: HostId,
         mutable: bool,
     },
-    PromptTag(Rc<crate::cps_expr::PromptTag>),
+    /// A continuation prompt tag. Its identity is its word: `abort-current-
+    /// continuation` finds the innermost prompt whose tag is `eq?` to its
+    /// argument, on both backends. Plain fields (4g.2, #1020): `name` is
+    /// the symbol the tag was made with, which only `write` reads, and `id`
+    /// numbers it in that output, nothing else.
+    PromptTag {
+        id: u64,
+        name: TaggedValue,
+    },
     LabelPlaceholder(usize),
     /// A mutable cell used to box variables that are `set!` after being captured
     /// by a VM closure. The cell holds the current value and is shared by
@@ -685,7 +693,7 @@ impl HeapObjectData {
             HeapObjectData::Promise(_) => HeapObjectType::Promise,
             HeapObjectData::Values(_) => HeapObjectType::Values,
             HeapObjectData::EnvironmentSpecifier { .. } => HeapObjectType::Environment,
-            HeapObjectData::PromptTag(_) => HeapObjectType::PromptTag,
+            HeapObjectData::PromptTag { .. } => HeapObjectType::PromptTag,
             HeapObjectData::LabelPlaceholder(_) => HeapObjectType::LabelPlaceholder,
             HeapObjectData::VmClosure { .. } => HeapObjectType::VmClosure,
             HeapObjectData::VmCode { .. } => HeapObjectType::VmCode,
@@ -2554,18 +2562,32 @@ impl Heap {
         }
     }
 
-    /// Allocate a native PromptTag object
-    pub fn alloc_prompt_tag(&mut self, tag: Rc<crate::cps_expr::PromptTag>) -> TaggedValue {
-        self.alloc_object(HeapObjectData::PromptTag(tag))
+    /// Allocate a continuation prompt tag named `name`, which is interned.
+    /// Each call answers a new tag, `eq?` to no other.
+    pub fn alloc_prompt_tag(&mut self, name: &str) -> TaggedValue {
+        // Numbers a tag in its written form only: identity is the word. One
+        // counter for the process, as the written form needs no more.
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = self.intern_symbol(name);
+        self.alloc_object(HeapObjectData::PromptTag { id, name })
     }
 
-    /// Get the PromptTag from a TaggedValue, if it is one
-    pub fn get_prompt_tag(&self, tv: TaggedValue) -> Option<&Rc<crate::cps_expr::PromptTag>> {
+    /// A prompt tag's written form, `#<prompt-tag:NAME/NUMBER>`, if `tv` is
+    /// a prompt tag.
+    pub fn prompt_tag_text(&self, tv: TaggedValue) -> Option<String> {
+        let (id, name) = self.prompt_tag_parts(tv)?;
+        let name = self.get_symbol_name(name).unwrap_or("?");
+        Some(format!("#<prompt-tag:{name}/{id}>"))
+    }
+
+    /// A prompt tag's number and name symbol, if `tv` is a prompt tag.
+    pub fn prompt_tag_parts(&self, tv: TaggedValue) -> Option<(u64, TaggedValue)> {
         if !tv.is_object() {
             return None;
         }
         match self.get_object(tv) {
-            HeapObjectData::PromptTag(tag) => Some(tag),
+            HeapObjectData::PromptTag { id, name } => Some((*id, *name)),
             _ => None,
         }
     }
@@ -3424,7 +3446,7 @@ impl Heap {
     /// Check if value is a continuation prompt tag
     #[inline]
     pub fn is_prompt_tag(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::PromptTag(_))
+        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::PromptTag { .. })
     }
 
     /// Check if value is a parameter
@@ -3792,7 +3814,7 @@ impl Heap {
                 HeapObjectData::Promise(_) => "promise",
                 HeapObjectData::Values(_) => "values",
                 HeapObjectData::EnvironmentSpecifier { .. } => "environment",
-                HeapObjectData::PromptTag(_) => "continuation-prompt-tag",
+                HeapObjectData::PromptTag { .. } => "continuation-prompt-tag",
                 HeapObjectData::LabelPlaceholder(_) => "label-placeholder",
                 HeapObjectData::VmClosure { .. } => "procedure",
                 HeapObjectData::VmCode { .. } => "code",

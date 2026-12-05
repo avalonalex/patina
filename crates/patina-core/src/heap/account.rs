@@ -341,7 +341,7 @@ impl HeapObjectData {
             | HeapObjectData::RecordType(_)
             | HeapObjectData::Parameter { .. }
             | HeapObjectData::Promise(_)
-            | HeapObjectData::PromptTag(_) => 0,
+            | HeapObjectData::PromptTag { .. } => 0,
         }
     }
 }

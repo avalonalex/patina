@@ -16,7 +16,7 @@
 //! Nothing here depends on the tree-walker: every payload is a `patina-core`
 //! type, which is why the original circular-dependency concern did not hold.
 
-use crate::cps_expr::{CpsExpr, PromptTag};
+use crate::cps_expr::CpsExpr;
 use crate::environment::{Environment, RC_COUNTS};
 use crate::tagged_value::TaggedValue;
 use crate::{CpsContinuation, DynamicWindRecord, Trace};
@@ -469,8 +469,8 @@ pub struct PromptFrame {
     /// continuation does not include its prompt (Racket, Guile and the VM
     /// agree), so an abort inside the resumed computation must find the
     /// enclosing prompt with that tag at the invoke site, or none.
-    #[trace(skip, reason = "a plain Rust struct shared by `Rc`, a name and an id")]
-    pub tag: Option<Rc<PromptTag>>,
+    /// The tag object's word, compared by `eq?` (4g.2, #1020).
+    pub tag: Option<TaggedValue>,
     /// The prompt's handler, called as `(handler value k)` on an abort.
     /// `#f` when the call gave none, and for an invoke's frame.
     pub handler: TaggedValue,
