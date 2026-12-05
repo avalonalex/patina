@@ -73,7 +73,6 @@ use super::types::{
     ContEnv, ContValue, ExceptionHandler, PromptFrame, StepResult, current_trampoline,
 };
 use crate::eval::error::EvalError;
-use patina_core::cps_expr::PromptTag;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{CpsContinuation, DynamicWindRecord, ExceptionKind, next_prompt_id};
 use std::rc::Rc;
@@ -116,21 +115,24 @@ impl<'a> CpsEvaluator<'a> {
         // `maybe_route_error_through_cps` allocates the exception object, so
         // it takes `borrow_mut()` and would panic against a live `borrow()`.
         let heap = &self.evaluator.heap;
-        let checked: Result<Rc<PromptTag>, &'static str> = {
+        let checked: Result<Option<TaggedValue>, &'static str> = {
             let heap_ref = heap.borrow();
             if !heap_ref.is_callable(body) {
                 Err("call-with-continuation-prompt: first argument must be a procedure")
             } else {
                 match args.get(1) {
-                    Some(&tag) => heap_ref.get_prompt_tag(tag).cloned().ok_or(
-                        "call-with-continuation-prompt: second argument must be a prompt tag",
-                    ),
-                    None => Ok(Rc::new(PromptTag::new("default"))),
+                    Some(&tag) if heap_ref.is_prompt_tag(tag) => Ok(Some(tag)),
+                    Some(_) => {
+                        Err("call-with-continuation-prompt: second argument must be a prompt tag")
+                    }
+                    None => Ok(None),
                 }
             }
         };
         let tag = match checked {
-            Ok(tag) => tag,
+            Ok(Some(tag)) => tag,
+            // No tag: a fresh one, made once the borrow above has ended.
+            Ok(None) => heap.borrow_mut().alloc_prompt_tag("default"),
             Err(message) => {
                 return self.maybe_route_error_through_cps(
                     EvalError::TypeError(message.to_string()),
@@ -195,8 +197,9 @@ impl<'a> CpsEvaluator<'a> {
             );
         }
         let heap = &self.evaluator.heap;
-        let tag = heap.borrow().get_prompt_tag(args[0]).cloned();
-        let Some(tag) = tag else {
+        let tag = args[0];
+        let is_tag = heap.borrow().is_prompt_tag(tag);
+        if !is_tag {
             return self.maybe_route_error_through_cps(
                 EvalError::TypeError(
                     "abort-current-continuation: first argument must be a prompt tag".to_string(),
@@ -207,12 +210,12 @@ impl<'a> CpsEvaluator<'a> {
                 dynamic_winds,
                 exception_handlers,
             );
-        };
+        }
         let value = args.get(1).copied().unwrap_or(TaggedValue::UNSPECIFIED);
 
-        // The innermost prompt carrying `tag`. An invoke's frame carries none
-        // and so is passed over, as it should be.
-        let matching = |frame: &PromptFrame| frame.tag.as_ref().is_some_and(|t| t.id == tag.id);
+        // The innermost prompt carrying `tag`, by its word. An invoke's frame
+        // carries none and so is passed over, as it should be.
+        let matching = |frame: &PromptFrame| frame.tag == Some(tag);
         let Some(idx) = prompt_stack.iter().rposition(matching) else {
             return self.maybe_route_error_through_cps(
                 EvalError::SchemeException {

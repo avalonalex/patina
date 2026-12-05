@@ -417,7 +417,9 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
         HeapObjectData::Continuation { .. }
         | HeapObjectData::VmContinuation { .. }
         | HeapObjectData::VmDelimitedContinuation { .. } => out.push_str("#<continuation>"),
-        HeapObjectData::PromptTag(tag) => write!(out, "{}", tag).unwrap(),
+        HeapObjectData::PromptTag { .. } => {
+            out.push_str(&cx.prompt_tag_text(tv).unwrap_or_default())
+        }
         // The rest are internal and should reach no program's output — a
         // freed slot is a use-after-free that `get_object` refuses in a check
         // build, so that arm only renders in a plain release one. They are

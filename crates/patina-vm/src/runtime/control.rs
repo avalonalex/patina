@@ -613,11 +613,7 @@ fn handle_control_primitive(
                 args[1]
             } else {
                 // No tag: use a fresh default tag (not ideal but functional for A6)
-                use patina_core::cps_expr::PromptTag;
-                state
-                    .heap()
-                    .borrow_mut()
-                    .alloc_prompt_tag(std::rc::Rc::new(PromptTag::new("default")))
+                state.heap().borrow_mut().alloc_prompt_tag("default")
             };
             let handler = if args.len() > 2 {
                 args[2]

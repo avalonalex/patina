@@ -185,8 +185,8 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::alloc_prompt_tag`](crate::Heap::alloc_prompt_tag) on this context's heap.
     #[inline]
-    pub fn alloc_prompt_tag(&mut self, tag: Rc<crate::cps_expr::PromptTag>) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_prompt_tag(tag);
+    pub fn alloc_prompt_tag(&mut self, name: &str) -> Value<'gc> {
+        let r = self.heap.borrow_mut().alloc_prompt_tag(name);
         self.brand(r)
     }
 
@@ -668,6 +668,12 @@ impl<'gc> Cx<'gc> {
     #[inline]
     pub fn is_promise(&self, tv: Value<'gc>) -> bool {
         self.heap.borrow().is_promise(tv.tagged())
+    }
+
+    /// [`Heap::prompt_tag_text`](crate::Heap::prompt_tag_text) on this context's heap.
+    #[inline]
+    pub fn prompt_tag_text(&self, tv: Value<'gc>) -> Option<String> {
+        self.heap.borrow().prompt_tag_text(tv.tagged())
     }
 
     /// [`Heap::is_prompt_tag`](crate::Heap::is_prompt_tag) on this context's heap.

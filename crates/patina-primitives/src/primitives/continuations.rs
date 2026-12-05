@@ -10,10 +10,8 @@
 //! handled directly by the CPS evaluator via special CpsExpr forms, not as
 //! primitives. This module only provides supporting predicates and constructors.
 use crate::registry::PrimitiveRegistry;
-use patina_core::cps_expr::PromptTag;
 use patina_core::{Cx, Value};
 use patina_runtime::EvalError;
-use std::rc::Rc;
 
 /// Register continuation helper primitives
 pub(super) fn register(registry: &mut PrimitiveRegistry) {
@@ -93,7 +91,7 @@ fn make_continuation_prompt_tag<'gc>(
         });
     };
 
-    Ok(cx.alloc_prompt_tag(Rc::new(PromptTag::new(name))))
+    Ok(cx.alloc_prompt_tag(&name))
 }
 
 /// Check if a value is a continuation prompt tag
@@ -121,5 +119,5 @@ fn default_continuation_prompt_tag<'gc>(
     cx: &mut Cx<'gc>,
     _args: &[Value<'gc>],
 ) -> Result<Value<'gc>, EvalError> {
-    Ok(cx.alloc_prompt_tag(Rc::new(PromptTag::new("default"))))
+    Ok(cx.alloc_prompt_tag("default"))
 }
