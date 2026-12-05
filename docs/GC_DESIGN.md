@@ -3761,7 +3761,10 @@ from growing.
   ones.** The ones `HeapObjectData` holds are listed by variant and
   field (`SHARED_PAYLOADS`). Rule 3 of §18.2 takes them out by stage 5, and
   each comes off the list as its payload goes. A new one fails the test
-  until it is listed, so it is added on purpose. A payload that changes after
+  until it is listed, so it is added on purpose. Beside it, `DROP_PAYLOADS` holds
+  every payload field whose type still needs `Drop`, each with the stage-5
+  sub-stage that takes it out, and its test holds it to the compiler's
+  `needs_drop` both ways (GC stage 4g's gate, #1027). A payload that changes after
   the object is made needs none of them: every mutator store arrives with
   `&mut Heap`, through the funnel or `Heap::promise_update`, so such a
   payload can be a plain field, as `VmClosure.free_vars` is. So can the
