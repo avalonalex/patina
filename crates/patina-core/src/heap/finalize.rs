@@ -14,7 +14,8 @@
 //!   holds in Rust out of its slot, in the heap's `HostPayloadTable`
 //!   (`heap/host_payloads.rs`): a tree-walker capture's
 //!   `Rc<CpsContinuation>`, a tree-walker closure's shape and frame
-//!   (#990), or an environment specifier's environment (#992). Its drop can reach a recursion-deep chain, a
+//!   (#990), an environment specifier's environment (#992), or a macro's
+//!   compiled body and carried relinks (#1026). Its drop can reach a recursion-deep chain, a
 //!   namespace's charge and the placeholder list's own table, so it drops in
 //!   the drain too. It registers nothing here: classification reads the
 //!   payload table's own list, and queues the dead ones' entries here, so
@@ -201,7 +202,8 @@ impl Heap {
     /// theirs moves or drops before the drain. A capture's charge is its
     /// object's payload bytes, which marking counted only for live objects,
     /// so it is out of L already; so is a closure's, a constant payload of
-    /// its object (#990).
+    /// its object (#990), and a macro's relinks, which its object's
+    /// `carried` charges (#1026).
     ///
     /// A specifier's namespace follows the ports' every-`Rc` rule (ruling 6
     /// (iv) on #782, #992): a namespace whose every `Rc` the queued entries
@@ -216,7 +218,8 @@ impl Heap {
     /// closures hold, with no queued specifier's entry, since the candidates
     /// come from specifier entries alone; the parent of a frame a queued
     /// closure holds, whose `Rc` the frame holds; and one a dead macro's
-    /// `definition_env` also holds, which the sweep drops after this count.
+    /// `definition_env` or `foreign_expansions` also holds, through its
+    /// queued payload's `CompiledMacro`, which the drain drops (#1026).
     /// The give-up is idempotent, so the namespace's drop gives nothing back
     /// a second time.
     pub(crate) fn queue_dead_finals(&mut self, marks: &MarkBits) {
@@ -313,6 +316,7 @@ fn check_payload_slot(objects: &[HeapObjectData], owner: HeapIndex, id: HostId) 
     match objects.get(owner as usize) {
         Some(HeapObjectData::Continuation { id: held, bytes: _ }) if *held == id => {}
         Some(HeapObjectData::Closure { id: held }) if *held == id => {}
+        Some(HeapObjectData::Macro { id: held, .. }) if *held == id => {}
         Some(HeapObjectData::EnvironmentSpecifier {
             id: held,
             mutable: _,

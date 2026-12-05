@@ -64,10 +64,11 @@ fn env_holding_on(held: &mut Heap, value: TaggedValue) -> Rc<Environment> {
 }
 
 /// A macro object, every edge: each literal of the vector its patterns and
-/// templates name by index (#718), its body's `definition_env` (#38), each
-/// of two `foreign_expansions` environments (#462), and a carried relink's
-/// record (#837), in no slot and reachable only through the object: a
-/// record over a free cell that holds the sentinel.
+/// templates name by index (#718), and through its host payload (#1026)
+/// its body's `definition_env` (#38), each of two `foreign_expansions`
+/// environments (#462), and a carried relink's record (#837), in no slot
+/// and reachable only through the object: a record over a free cell that
+/// holds the sentinel.
 #[test]
 fn compiled_macro_fields() {
     let shared = new_shared_heap();
@@ -80,13 +81,10 @@ fn compiled_macro_fields() {
         s.string(h, "HeapObjectData::Macro.literals[2]: rule 2's pattern's"),
         s.object(h, "HeapObjectData::Macro.literals[3]: rule 2's template's"),
     ];
-    let definition_value = s.pair(h, "CompiledMacro.definition_env");
-    let foreign_first = s.vector(h, "CompiledMacro.foreign_expansions[0]");
-    let foreign_second = s.string(h, "CompiledMacro.foreign_expansions[1]");
-    let carried = s.pair(
-        h,
-        "HeapObjectData::Macro.relinks[0].link: a carried relink's",
-    );
+    let definition_value = s.pair(h, "MacroPayload.body: CompiledMacro.definition_env");
+    let foreign_first = s.vector(h, "MacroPayload.body: CompiledMacro.foreign_expansions[0]");
+    let foreign_second = s.string(h, "MacroPayload.body: CompiledMacro.foreign_expansions[1]");
+    let carried = s.pair(h, "MacroPayload.relinks[0].link: a carried relink's");
     let relinks = vec![carried_relink(h, carried)];
     drop(heap);
 
@@ -325,9 +323,11 @@ fn a_macros_relinks_cross_a_context_and_a_collection() {
 }
 
 /// Tracing `foreign_expansions` keeps an environment no longer than its
-/// macro: once the macro is unreachable, the sweep frees its slot, and that
-/// drops the environment's last `Rc`. So the edge cannot keep a replaced
-/// library's environment alive past the last macro it generated (#614).
+/// macro: once the macro is unreachable, the collection queues its host
+/// payload and the drain drops it, and with it the environment's last `Rc`
+/// (#1026), where the sweep that freed the slot dropped it before. So the
+/// edge cannot keep a replaced library's environment alive past the last
+/// macro it generated (#614).
 #[test]
 fn a_foreign_expansion_environment_dies_with_its_macro() {
     let shared = new_shared_heap();
@@ -356,8 +356,13 @@ fn a_foreign_expansion_environment_dies_with_its_macro() {
     );
     collect_from(&mut heap, &[]);
     assert!(
+        weak.upgrade().is_some(),
+        "the macro was swept, but its payload waits for the drain"
+    );
+    heap.finalize_queued();
+    assert!(
         weak.upgrade().is_none(),
-        "the macro was swept, and its foreign expansion environment is still alive"
+        "the drain dropped the macro's payload, and its foreign expansion environment is still alive"
     );
 }
 

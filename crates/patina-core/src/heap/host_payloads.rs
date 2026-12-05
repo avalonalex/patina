@@ -9,7 +9,8 @@
 //! closure's shape and frame, two `Rc`s (`HeapObjectData::Closure`, 4f.5,
 //! #990), and an environment specifier's environment, a namespace's or a
 //! host's frame's `Rc` (`HeapObjectData::EnvironmentSpecifier`, 4f.7,
-//! #992). Before the table the object held the `Rc` itself, and the sweep
+//! #992), and a macro's compiled body and the relinks it carries, behind
+//! one `Rc` (`HeapObjectData::Macro`, 4g.8, #1026). Before the table the object held the `Rc` itself, and the sweep
 //! that freed the object dropped it under the heap's mutable borrow, with
 //! whatever the last `Rc` held: a `ContEnv` chain as deep as a recursion,
 //! namespaces, placeholder stores. Now no payload of any kind drops in the
@@ -41,7 +42,7 @@
 //!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
 //!   owner's trace arm (`GcVisitor::trace_object_children`) clones the
 //!   payload's `Rc`s out (a capture's one, a closure's two, a specifier's
-//!   one) under one short
+//!   one, a macro's one) under one short
 //!   access and traces it with the table
 //!   closed, so a payload is traced inside the mark phase's one fixpoint
 //!   (§9.5) whatever reaches its owner, an ephemeron's datum included.
@@ -76,6 +77,9 @@ use std::rc::Rc;
 
 use super::ExternalBytes;
 use super::table::HeapTable;
+use crate::Trace;
+use crate::binding_record::CarriedRelink;
+use crate::compiled_macro::CompiledMacro;
 use crate::continuation::CpsContinuation;
 use crate::cps_expr::LambdaShape;
 use crate::environment::Environment;
@@ -122,7 +126,26 @@ pub(crate) enum HostPayload {
     /// ([`HostPayloadTable::last_holder_namespaces`]); a frame has nothing
     /// to give up.
     Environment(Rc<Environment>),
+    /// A macro's body and the relinks it carries (`HeapObjectData::Macro`,
+    /// 4g.8, #1026), behind one `Rc`, so that the arm is one word and the
+    /// slot stays four (`a_slot_is_four_words_in_release`).
+    Macro(Rc<MacroPayload>),
 }
+
+/// What a macro object holds in Rust (4g.8, #1026): its compiled rules, and
+/// the relinked identifiers among its literals, each with the record a
+/// generator's expansion relinked it to (#837). The literals and the
+/// template scopes' set stay in the object (#718, #789). Made once, when
+/// the object is, and never changed.
+#[derive(Trace)]
+pub(crate) struct MacroPayload {
+    pub(crate) body: Rc<CompiledMacro>,
+    pub(crate) relinks: Box<[CarriedRelink]>,
+}
+
+/// Traced wherever it is reached, which is from its entry alone: each macro
+/// object registers a payload of its own.
+impl crate::heap::trace::TraceThroughRc for MacroPayload {}
 
 /// What one slot of the slab is, for tests that read the slab's charge.
 #[cfg(test)]
@@ -352,9 +375,9 @@ impl HostPayloadTable {
     pub(crate) fn continuation(&self, id: HostId) -> Rc<CpsContinuation> {
         self.slab.with(|slab| match slab.slot(id) {
             HostPayload::Continuation(k) => Rc::clone(k),
-            HostPayload::Closure { shape: _, env: _ } | HostPayload::Environment(_) => {
-                wrong_kind(id)
-            }
+            HostPayload::Closure { shape: _, env: _ }
+            | HostPayload::Environment(_)
+            | HostPayload::Macro(_) => wrong_kind(id),
         })
     }
 
@@ -369,7 +392,9 @@ impl HostPayloadTable {
         unsafe {
             self.slab.with_unguarded(|slab| match slab.slot(id) {
                 HostPayload::Closure { shape, env } => (Rc::clone(shape), Rc::clone(env)),
-                HostPayload::Continuation(_) | HostPayload::Environment(_) => wrong_kind(id),
+                HostPayload::Continuation(_)
+                | HostPayload::Environment(_)
+                | HostPayload::Macro(_) => wrong_kind(id),
             })
         }
     }
@@ -381,9 +406,22 @@ impl HostPayloadTable {
     pub(crate) fn environment(&self, id: HostId) -> Rc<Environment> {
         self.slab.with(|slab| match slab.slot(id) {
             HostPayload::Environment(env) => Rc::clone(env),
-            HostPayload::Continuation(_) | HostPayload::Closure { shape: _, env: _ } => {
-                wrong_kind(id)
-            }
+            HostPayload::Continuation(_)
+            | HostPayload::Closure { shape: _, env: _ }
+            | HostPayload::Macro(_) => wrong_kind(id),
+        })
+    }
+
+    /// The macro `id` names: its payload's `Rc`, cloned out under one short
+    /// access (#1026), for an expansion to read or a mark to trace with the
+    /// table closed.
+    #[track_caller]
+    pub(crate) fn macro_payload(&self, id: HostId) -> Rc<MacroPayload> {
+        self.slab.with(|slab| match slab.slot(id) {
+            HostPayload::Macro(m) => Rc::clone(m),
+            HostPayload::Continuation(_)
+            | HostPayload::Closure { shape: _, env: _ }
+            | HostPayload::Environment(_) => wrong_kind(id),
         })
     }
 
@@ -395,8 +433,9 @@ impl HostPayloadTable {
     /// number of specifiers and by closures over it; counted are the `Rc`s
     /// an entry holds itself, the queued specifiers' environments and the
     /// queued closures' frames. A dead capture's frame is reached through
-    /// its `CpsContinuation`, uncounted, so a namespace one also holds keeps
-    /// its charge until its `Drop`, in the drain. Every queued entry is
+    /// its `CpsContinuation`, and a dead macro's definition and foreign
+    /// frames through its `CompiledMacro`, uncounted, so a namespace one
+    /// also holds keeps its charge until its `Drop`, in the drain. Every queued entry is
     /// counted, not only this classification's: a heap collected with no
     /// drain can hold an earlier one's, and a second give-up does nothing.
     ///
@@ -428,7 +467,8 @@ impl HostPayloadTable {
                     Some(
                         HostPayload::Environment(_)
                         | HostPayload::Continuation(_)
-                        | HostPayload::Closure { shape: _, env: _ },
+                        | HostPayload::Closure { shape: _, env: _ }
+                        | HostPayload::Macro(_),
                     )
                     | None => None,
                 })
@@ -452,7 +492,8 @@ impl HostPayloadTable {
                     Some(
                         HostPayload::Closure { shape: _, env: _ }
                         | HostPayload::Continuation(_)
-                        | HostPayload::Environment(_),
+                        | HostPayload::Environment(_)
+                        | HostPayload::Macro(_),
                     )
                     | None => {}
                 }
@@ -624,8 +665,8 @@ fn stale_id(id: HostId) -> ! {
 #[track_caller]
 fn wrong_kind(id: HostId) -> ! {
     panic!(
-        "host payload {id:?} read as a kind it is not: a capture, a closure or a specifier's \
-         environment read as another of the three (#990, #992)"
+        "host payload {id:?} read as a kind it is not: a capture, a closure, a specifier's \
+         environment or a macro read as another of the four (#990, #992, #1026)"
     )
 }
 
@@ -919,6 +960,69 @@ pub(crate) mod tests {
         assert_eq!(table.counts(), (2, 0));
     }
 
+    /// A body with no rules, over `definition_env` if it has one.
+    fn compiled_macro(definition_env: Option<Rc<Environment>>) -> Rc<CompiledMacro> {
+        Rc::new(CompiledMacro {
+            name: Rc::from("m"),
+            rules: vec![],
+            max_pvars: 0,
+            definition_scopes: crate::scope::ScopeSet::new(),
+            template_symbols: std::collections::HashSet::new(),
+            inherited_identifiers: std::collections::HashMap::new(),
+            definition_env,
+            foreign_expansions: vec![],
+        })
+    }
+
+    /// A macro's entry (#1026), as a closure's: registered, read back,
+    /// queued, taken out by the drain and dropped by its caller, its
+    /// definition frame with it, and its slot reused by the next
+    /// registration.
+    #[test]
+    fn a_macro_entry_registers_drains_and_is_reused() {
+        let shared = new_shared_heap();
+        let env = global(&shared);
+        let weak = Rc::downgrade(&env);
+        let body = compiled_macro(Some(env));
+        let table = table();
+        let payload = |body| {
+            HostPayload::Macro(Rc::new(MacroPayload {
+                body,
+                relinks: Box::new([]),
+            }))
+        };
+        let dead = table.register(10, payload(Rc::clone(&body)));
+        let live = table.register(11, payload(compiled_macro(None)));
+        assert!(Rc::ptr_eq(&table.macro_payload(dead).body, &body));
+        drop(body);
+        assert_eq!(table.queue_dead(|owner, _| owner == 11), vec![dead.index()]);
+        let taken = table.take_queued();
+        assert_eq!(taken.len(), 1);
+        assert!(weak.upgrade().is_some(), "taken out, not dropped");
+        drop(taken);
+        assert!(weak.upgrade().is_none(), "the frame dropped with the entry");
+        let next = table.register(12, payload(compiled_macro(None)));
+        assert_eq!(next.index(), dead.index(), "the free slot is reused");
+        assert_ne!(next.index(), live.index());
+        assert_eq!(table.counts(), (2, 0));
+    }
+
+    /// A macro's id read as a closure's is refused, and a closure's read
+    /// as a macro's (#1026).
+    #[test]
+    #[should_panic(expected = "#1026")]
+    fn a_macro_read_as_a_closure_panics() {
+        let table = table();
+        let id = table.register(
+            1,
+            HostPayload::Macro(Rc::new(MacroPayload {
+                body: compiled_macro(None),
+                relinks: Box::new([]),
+            })),
+        );
+        let _ = table.closure(id);
+    }
+
     /// A closure's id read as a capture's is refused (#990).
     #[test]
     #[should_panic(expected = "#990")]
@@ -1103,6 +1207,34 @@ pub(crate) mod tests {
         // A second object naming the first's entry: its death queues
         // nothing, since the entry's owner lives.
         heap.alloc_object(HeapObjectData::Closure { id });
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
+    }
+
+    /// The sweep's assertion reaches macros (#1026): a macro object whose
+    /// entry is owned by another slot dies, and classification, which reads
+    /// the owners, leaves it unqueued.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "needs a check build"
+    )]
+    #[should_panic(expected = "the collection did not queue")]
+    fn a_check_build_refuses_a_macro_left_unqueued() {
+        let shared = new_shared_heap();
+        let mut heap = shared.borrow_mut();
+        let owner = heap.alloc_macro(compiled_macro(None), vec![]);
+        let id = match heap.get_object(owner) {
+            HeapObjectData::Macro { id, .. } => *id,
+            _ => unreachable!(),
+        };
+        // A second object naming the first's entry: its death queues
+        // nothing, since the entry's owner lives.
+        heap.alloc_object(HeapObjectData::Macro {
+            id,
+            literals: Box::new([]),
+            scopes: crate::heap::scope_sets::ScopeSetId::EMPTY,
+            carried: 0,
+        });
         crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
     }
 

@@ -378,8 +378,8 @@ impl PlaceholderList {
 /// In a namespace's `RareTables`: its store, and the hook that takes the
 /// store off its heap's list the moment the namespace drops (M2, exactly).
 /// It runs borrow-free, wherever the namespace drops: in the drain, under
-/// F4, for a host payload's (a specifier's namespace, #992), inside a
-/// sweep's tombstoning (a dead macro's definition environment), at teardown
+/// F4, for a host payload's (a specifier's namespace, #992, or a dead
+/// macro's definition environment, #1026), at teardown
 /// as the old handle table goes, or wherever a host lets go of its last
 /// `Rc`. Never inside the
 /// pass's access, which drops names alone.

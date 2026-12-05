@@ -38,11 +38,11 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         H::Procedure(p) => nd(p),
         H::Port(p) => nd(p),
         H::Macro {
-            body,
+            id,
             literals,
             scopes,
-            relinks,
-        } => nd(body) || nd(literals) || nd(scopes) || nd(relinks),
+            carried,
+        } => nd(id) || nd(literals) || nd(scopes) || nd(carried),
         H::RecordType { name, fields } => nd(name) || nd(fields),
         H::Record {
             record_type,
@@ -108,9 +108,9 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         // generator's expansion relinked (#837's second PR); this module's
         // test holds the term, whatever the lane's programs reach.
         H::Macro {
-            literals, relinks, ..
+            literals, carried, ..
         } => {
-            let n = literals.len() + relinks.len();
+            let n = literals.len() + *carried as usize;
             (9, n, 16 + 8 * n as u64)
         }
         // §6's record type, 64 B whatever its field count, whose field names
@@ -270,10 +270,6 @@ impl Heap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::binding_record::{BindingCell, BindingLink, CarriedRelink, Record};
-    use crate::compiled_macro::CompiledMacro;
-    use crate::scope::{ScopeId, ScopeSet};
-    use std::collections::{HashMap, HashSet};
     use std::rc::Rc;
 
     /// The census sizes a macro object by its header and a word for each
@@ -381,37 +377,17 @@ mod tests {
 
     #[test]
     fn a_macros_relinks_are_words_of_the_object() {
-        let body = || {
-            Rc::new(CompiledMacro {
-                name: Rc::from("m"),
-                rules: vec![],
-                max_pvars: 0,
-                definition_scopes: ScopeSet::new(),
-                template_symbols: HashSet::new(),
-                inherited_identifiers: HashMap::new(),
-                definition_env: None,
-                foreign_expansions: vec![],
-            })
-        };
-        let mut heap = Heap::new();
-        let cell = BindingCell::free(&mut heap, TaggedValue::fixnum(1));
-        let record = Record::new(&mut heap, cell);
-        let relink = CarriedRelink::new(
-            Rc::from("secret.1"),
-            ScopeId(1),
-            Rc::from("secret"),
-            BindingLink::new(record),
-        );
-        let sized = |literals: Vec<TaggedValue>, relinks: Vec<CarriedRelink>| {
+        // The relinks are the payload's (#1026), counted by the object.
+        let sized = |literals: Vec<TaggedValue>, carried: u32| {
             let (_, len, bytes) = object_info(&HeapObjectData::Macro {
-                body: body(),
+                id: crate::heap::host_payloads::tests::any_id(),
                 literals: literals.into_boxed_slice(),
                 scopes: crate::heap::scope_sets::ScopeSetId::EMPTY,
-                relinks: relinks.into_boxed_slice(),
+                carried,
             });
             (len, bytes)
         };
-        assert_eq!(sized(vec![], vec![]), (0, 16));
-        assert_eq!(sized(vec![TaggedValue::fixnum(7)], vec![relink]), (2, 32));
+        assert_eq!(sized(vec![], 0), (0, 16));
+        assert_eq!(sized(vec![TaggedValue::fixnum(7)], 1), (2, 32));
     }
 }

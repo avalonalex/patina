@@ -492,19 +492,22 @@ impl std::fmt::Debug for Linkable<'_> {
 
 /// A relinked identifier a generated macro carries (#837's second PR): an
 /// identifier a generator's expansion relinked and this macro's patterns or
-/// templates kept, with the record it was relinked to. A macro object holds
-/// them (`HeapObjectData::Macro.relinks`), key and record together, so that
-/// a `CompiledMacro` holds no word (#718) and nothing has to keep two
-/// halves in step. The record is the one edge: the collector traces it
-/// through the macro object, for as long as the macro lives.
+/// templates kept, with the record it was relinked to. A macro's host
+/// payload holds them (`MacroPayload.relinks`, 4g.8, #1026; the object held
+/// them until then, and keeps their count, `HeapObjectData::Macro.carried`),
+/// key and record together, so that a `CompiledMacro` holds no word (#718)
+/// and nothing has to keep two halves in step. The record is the one edge:
+/// the collector traces it through the macro object's payload, for as long
+/// as the macro lives, and the drain drops it with a dead macro's payload.
 ///
 /// Opaque outside this crate, as [`BindingLink`] is, and stored only by
 /// it: a safe crate makes one from a [`Carried`] a context branded
 /// (`Cx::alloc_macro_with_relinks`, the one way into a macro object from
 /// outside core), and reads one back as a `Carried` (`Cx::macro_relinks`).
-/// The raw layer can clone one out of a live macro object's payload
-/// (`HeapObjectData::Macro`), as it can any word, and can do nothing with
-/// it. Raw: the desugarer's link plumbing.
+/// The raw layer could clone one out of a live macro object's payload
+/// (`HeapObjectData::Macro`), as it can any word, and do nothing with it,
+/// until 4g.8 moved them into the host payload table, which only core
+/// reads (#1026). Raw: the desugarer's link plumbing.
 #[derive(Clone, Debug, Trace)]
 pub struct CarriedRelink {
     /// The spelling the identifier has in this macro.

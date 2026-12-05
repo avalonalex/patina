@@ -427,10 +427,10 @@ impl<'gc> Cx<'gc> {
         Some((Rc::clone(name), scopes.clone()))
     }
 
-    /// [`Heap::get_macro`], cloned.
+    /// [`Heap::get_macro`]: the body, cloned out of the macro's payload.
     #[inline]
     pub fn get_macro(&self, v: Value<'gc>) -> Option<Rc<CompiledMacro>> {
-        self.heap.borrow().get_macro(v.tagged()).cloned()
+        self.heap.borrow().get_macro(v.tagged())
     }
 
     /// The literal `id` of the macro `mac` ([`Heap::macro_literal`]): `None`
