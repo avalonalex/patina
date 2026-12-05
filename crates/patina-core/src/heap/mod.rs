@@ -517,7 +517,11 @@ pub enum HeapObjectData {
     },
     RecordType(Rc<crate::record_type::RecordTypeDescriptor>),
     Record {
-        record_type: Rc<crate::record_type::RecordTypeDescriptor>,
+        /// Its type's word, a `RecordType` object (4g.4, #1022): traced, and
+        /// what `%record-type-of` answers, so a type read from a record is
+        /// the one object, `eq?` to the binding and canonical for an
+        /// ephemeron's key (PRD §9.5, §6's word 0).
+        record_type: TaggedValue,
         fields: Rc<Interior<Vec<TaggedValue>>>,
     },
     Identifier(IdentifierData),
@@ -1843,13 +1847,24 @@ impl Heap {
         self.alloc_object(HeapObjectData::RecordType(rtd))
     }
 
-    /// Allocate a native record instance, its fields taken by value: only
-    /// core writes them afterwards ([`Interior`], #708).
+    /// Allocate a native record instance of the type `record_type`, a
+    /// `RecordType` object, its fields taken by value: only core writes them
+    /// afterwards ([`Interior`], #708).
+    ///
+    /// # Panics
+    ///
+    /// In a check build, if `record_type` is no record type.
     pub fn alloc_record(
         &mut self,
-        record_type: Rc<crate::record_type::RecordTypeDescriptor>,
+        record_type: TaggedValue,
         fields: Vec<TaggedValue>,
     ) -> TaggedValue {
+        if GC_CHECK {
+            assert!(
+                self.get_record_type(record_type).is_some(),
+                "alloc_record: {record_type:?} is no record type"
+            );
+        }
         self.alloc_object(HeapObjectData::Record {
             record_type,
             fields: Rc::new(Interior::new(fields)),
@@ -3589,7 +3604,7 @@ impl Heap {
         }
     }
 
-    /// Get the record type and fields from a TaggedValue, if it is a Record.
+    /// The record `tv`'s type word and its fields, if it is a record.
     /// Crate-private, as the funnel's: a record's field is written through
     /// [`RecordField`](crate::RecordField) (#708).
     #[inline]
@@ -3597,10 +3612,7 @@ impl Heap {
     pub(crate) fn get_record(
         &self,
         tv: TaggedValue,
-    ) -> Option<(
-        &Rc<crate::record_type::RecordTypeDescriptor>,
-        &Rc<Interior<Vec<TaggedValue>>>,
-    )> {
+    ) -> Option<(TaggedValue, &Rc<Interior<Vec<TaggedValue>>>)> {
         if !tv.is_object() {
             return None;
         }
@@ -3608,7 +3620,7 @@ impl Heap {
             HeapObjectData::Record {
                 record_type,
                 fields,
-            } => Some((record_type, fields)),
+            } => Some((*record_type, fields)),
             _ => None,
         }
     }
@@ -4028,7 +4040,7 @@ impl Heap {
                         record_type: rt_b,
                         fields: f_b,
                     },
-                ) => Rc::ptr_eq(rt_a, rt_b) && Rc::ptr_eq(f_a, f_b),
+                ) => rt_a == rt_b && Rc::ptr_eq(f_a, f_b),
                 _ => false,
             }
         } else {
@@ -4142,7 +4154,7 @@ impl Heap {
                     record_type: rt_b,
                     fields: f_b,
                 },
-            ) => Rc::ptr_eq(rt_a, rt_b) && Rc::ptr_eq(f_a, f_b),
+            ) => rt_a == rt_b && Rc::ptr_eq(f_a, f_b),
             _ => false,
         }
     }
@@ -4226,7 +4238,7 @@ impl Heap {
                     fields: f_b,
                 },
             ) => {
-                if !Rc::ptr_eq(rt_a, rt_b) {
+                if rt_a != rt_b {
                     return false;
                 }
                 let fa = f_a.borrow();
@@ -4363,7 +4375,7 @@ impl Heap {
         (a.is_vector() && b.is_vector())
             || matches!(
                 (self.get_record(a), self.get_record(b)),
-                (Some((ra, _)), Some((rb, _))) if Rc::ptr_eq(ra, rb)
+                (Some((ra, _)), Some((rb, _))) if ra == rb
             )
     }
 

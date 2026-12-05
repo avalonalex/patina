@@ -1879,10 +1879,11 @@ impl<'h> GcVisitor<'h> {
                 }
             }
             HeapObjectData::Record {
-                // An `Rc`'d descriptor: an id, a name and field names.
-                record_type: _,
+                record_type,
                 fields,
             } => {
+                // Its type's object (4g.4, #1022), which a record keeps alive.
+                self.visit(*record_type);
                 for &field in fields.borrow().iter() {
                     self.visit(field);
                 }
@@ -4346,7 +4347,10 @@ mod tests {
                     num_bigint::BigInt::from(1) << 100,
                     num_bigint::BigInt::from(3),
                 )),
-                heap.alloc_record(rtd, vec![TaggedValue::NULL; 2]),
+                {
+                    let record_type = heap.alloc_record_type(rtd);
+                    heap.alloc_record(record_type, vec![TaggedValue::NULL; 2])
+                },
                 heap.alloc_exception(
                     crate::error::ExceptionKind::Custom("kind".into()),
                     "message".into(),
@@ -5884,7 +5888,8 @@ mod tests {
             name: Rc::from("point"),
             fields: vec![Rc::from("x")],
         });
-        let record = heap.alloc_record(rtd, fields);
+        let record_type = heap.alloc_record_type(rtd);
+        let record = heap.alloc_record(record_type, fields);
 
         let roots = TestRoots {
             values: vec![record],

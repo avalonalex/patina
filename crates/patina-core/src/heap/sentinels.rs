@@ -80,6 +80,16 @@ impl Sentinels {
         self.keep(field, value)
     }
 
+    /// A fresh record type for `field`, named for its number (4g.4, #1022).
+    pub fn record_type(&mut self, heap: &mut Heap, field: impl Into<String>) -> TaggedValue {
+        let rtd = crate::record_type::RecordTypeDescriptor::new(
+            &format!("sentinel {}", self.next()),
+            Vec::new(),
+        );
+        let value = heap.alloc_record_type(std::rc::Rc::new(rtd));
+        self.keep(field, value)
+    }
+
     /// Assert, after a collection, that the decoy was swept and that every
     /// sentinel survived with its contents, naming the field of the first one
     /// that did not.
@@ -108,6 +118,13 @@ impl Sentinels {
             } else {
                 match heap.get_object(*value) {
                     HeapObjectData::Values(values) => values[0],
+                    HeapObjectData::RecordType(rtd) => {
+                        assert_eq!(
+                            &*rtd.name,
+                            format!("sentinel {}", number.as_fixnum().unwrap())
+                        );
+                        number
+                    }
                     other => panic!("{field}: its sentinel became {other:?}"),
                 }
             };

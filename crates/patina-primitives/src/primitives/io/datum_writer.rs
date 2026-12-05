@@ -393,8 +393,15 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
         // A VM code descriptor, which a program never holds (#942).
         HeapObjectData::VmCode { .. } => out.push_str("#<code>"),
         HeapObjectData::RecordType(rtd) => write!(out, "#<record-type {}>", rtd.name).unwrap(),
-        HeapObjectData::Record { record_type, .. } => {
-            write!(out, "#<record {}>", record_type.name).unwrap()
+        // Its type's name, read through the type's object (4g.4, #1022).
+        HeapObjectData::Record { .. } => {
+            let rtd = cx.record_descriptor_of(tv);
+            write!(
+                out,
+                "#<record {}>",
+                rtd.as_ref().map_or("", |rtd| &*rtd.name)
+            )
+            .unwrap()
         }
         // Opaque, see the `HeapObjectData::Ephemeron` doc.
         HeapObjectData::Ephemeron(_) => out.push_str("#<ephemeron>"),

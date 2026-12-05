@@ -232,6 +232,28 @@ fn a_pair_with_an_immediate_key_never_breaks() {
     );
 }
 
+/// A record's type, read with `%record-type-of`, is the object the record
+/// was made with, so an ephemeron keyed by it holds while the record lives
+/// (4g.4, #1022). It allocated a new type object over the same descriptor on
+/// every call, which only the ephemeron then held, and the pair broke at the
+/// next collection. An `eq?` hash table keyed by it finds it after one too.
+#[test]
+fn a_record_types_ephemeron_holds_while_its_record_lives() {
+    assert_program_eval_to(
+        "(import (scheme base) (scheme ephemeron) (srfi 69) (patina debug))
+         (define-record-type point (make-point x y) point? (x px) (y py))
+         (define p (make-point 1 2))
+         (define e (make-ephemeron (%record-type-of p) 'datum))
+         (define t (make-hash-table eq?))
+         (hash-table-set! t (%record-type-of p) 'found)
+         (gc)
+         (list (ephemeron-broken? e)
+               (eq? (ephemeron-key e) point)
+               (hash-table-ref/default t (%record-type-of p) 'missing))",
+        "(#f #t found)",
+    );
+}
+
 /// `#f` is a legal key, and such a pair is not broken — which is why "broken"
 /// is a state of its own rather than a pair of `#f`s.
 #[test]
