@@ -4340,7 +4340,7 @@ mod tests {
                 )),
                 {
                     let record_type = heap.alloc_record_type("point", &["x", "y"]);
-                    heap.alloc_record(record_type, Box::new([TaggedValue::NULL; 2]))
+                    heap.alloc_record(record_type, &[TaggedValue::NULL; 2])
                 },
                 heap.alloc_exception(
                     crate::error::ExceptionKind::Custom("kind".into()),
@@ -5875,7 +5875,7 @@ mod tests {
         let field_val = heap.alloc_pair(TaggedValue::fixnum(7), TaggedValue::NULL);
         let fields = vec![field_val];
         let record_type = heap.alloc_record_type("point", &["x"]);
-        let record = heap.alloc_record(record_type, fields.into_boxed_slice());
+        let record = heap.alloc_record(record_type, &fields);
 
         let roots = TestRoots {
             values: vec![record],

@@ -989,8 +989,8 @@ impl<'gc> Cx<'gc> {
     /// # Panics
     ///
     /// In a check build, if `record_type` is no record type.
-    pub fn alloc_record(&mut self, record_type: Value<'gc>, fields: Vec<Value<'gc>>) -> Value<'gc> {
-        let words = fields.into_iter().map(Value::tagged).collect();
+    pub fn alloc_record(&mut self, record_type: Value<'gc>, fields: &[Value<'gc>]) -> Value<'gc> {
+        let words = Value::tagged_slice(fields);
         let r = self
             .heap
             .borrow_mut()

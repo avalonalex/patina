@@ -19,6 +19,12 @@ use crate::registry::{PrimitiveFn, PrimitiveRegistry};
 use patina_core::Arity;
 use patina_core::{Cx, RecordField, Value};
 use patina_runtime::EvalError;
+use smallvec::SmallVec;
+
+/// A record's fields while a primitive gathers them: on the stack for a
+/// record of up to eight, so the record's own allocation is the only one
+/// (4g.6, #1024).
+type Fields<'gc> = SmallVec<[Value<'gc>; 8]>;
 
 /// Extract a symbol name from a value
 fn extract_symbol_name<'gc>(cx: &Cx<'gc>, tv: Value<'gc>) -> Result<String, EvalError> {
@@ -195,7 +201,7 @@ fn make_record_from<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<
         )));
     }
     let values = &args[2..];
-    let mut fields = vec![Value::UNSPECIFIED; field_count];
+    let mut fields: Fields<'gc> = SmallVec::from_elem(Value::UNSPECIFIED, field_count);
     {
         let indices = cx.vector_slice(args[1]);
         if indices.len() != values.len() {
@@ -220,7 +226,7 @@ fn make_record_from<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<
             *slot = *value;
         }
     }
-    Ok(cx.alloc_record(args[0], fields))
+    Ok(cx.alloc_record(args[0], &fields))
 }
 
 /// The type and the index an accessor's or modifier's key pairs, `(rtd . index)`:
@@ -313,8 +319,8 @@ fn make_record<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>,
     };
 
     // Get field values from vector as values
-    let fields: Vec<Value<'gc>> = if args[1].is_vector() {
-        cx.vector_slice(args[1]).to_vec()
+    let fields: Fields<'gc> = if args[1].is_vector() {
+        SmallVec::from_slice(&cx.vector_slice(args[1]))
     } else {
         return Err(EvalError::TypeError(format!(
             "%make-record: expected vector of field values, got {}",
@@ -330,7 +336,7 @@ fn make_record<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>,
         )));
     }
 
-    Ok(cx.alloc_record(args[0], fields))
+    Ok(cx.alloc_record(args[0], &fields))
 }
 
 /// %record-ref: Read a field from a record by index

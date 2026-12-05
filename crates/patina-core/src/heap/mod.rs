@@ -1832,8 +1832,8 @@ impl Heap {
     }
 
     /// Allocate a native record instance of the type `record_type`, a
-    /// `RecordType` object, its fields taken by value: only the funnel writes
-    /// them afterwards, through `&mut Heap` (#708, #1024).
+    /// `RecordType` object, its fields copied from `fields`: only the funnel
+    /// writes them afterwards, through `&mut Heap` (#708, #1024).
     ///
     /// # Panics
     ///
@@ -1841,7 +1841,7 @@ impl Heap {
     pub fn alloc_record(
         &mut self,
         record_type: TaggedValue,
-        fields: Box<[TaggedValue]>,
+        fields: &[TaggedValue],
     ) -> TaggedValue {
         if GC_CHECK {
             assert!(
@@ -1851,7 +1851,7 @@ impl Heap {
         }
         self.alloc_object(HeapObjectData::Record {
             record_type,
-            fields,
+            fields: fields.into(),
         })
     }
 
