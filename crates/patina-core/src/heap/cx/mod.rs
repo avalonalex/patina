@@ -973,8 +973,7 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::get_object`], borrowed: for the datum writer, which matches on
     /// the object's kind. Its words are raw, and a payload that changes is
-    /// in an [`Interior`](crate::heap::Interior), which a match can name but
-    /// not borrow (#708).
+    /// a plain field, which a match can read but not assign (#708, #1024).
     #[inline]
     pub fn get_object(&self, v: Value<'gc>) -> Ref<'_, HeapObjectData> {
         Ref::map(self.heap.borrow(), |h| h.get_object(v.tagged()))
@@ -1024,7 +1023,7 @@ impl<'gc> Cx<'gc> {
         self.heap
             .borrow()
             .get_record(v.tagged())
-            .map(|(_, fields)| fields.borrow().len())
+            .map(|(_, fields)| fields.len())
     }
 
     /// Field `index` of the record `v`, or `None` if `v` is no record or has
@@ -1034,7 +1033,7 @@ impl<'gc> Cx<'gc> {
     pub fn record_ref(&self, v: Value<'gc>, index: usize) -> Option<Value<'gc>> {
         let heap = self.heap.borrow();
         let (_, fields) = heap.get_record(v.tagged())?;
-        let word = fields.borrow().get(index).copied()?;
+        let word = fields.get(index).copied()?;
         Some(self.brand(word))
     }
 

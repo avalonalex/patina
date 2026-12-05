@@ -1889,7 +1889,7 @@ impl<'h> GcVisitor<'h> {
             } => {
                 // Its type's object (4g.4, #1022), which a record keeps alive.
                 self.visit(*record_type);
-                for &field in fields.borrow().iter() {
+                for &field in fields.iter() {
                     self.visit(field);
                 }
             }
@@ -4340,7 +4340,7 @@ mod tests {
                 )),
                 {
                     let record_type = heap.alloc_record_type("point", &["x", "y"]);
-                    heap.alloc_record(record_type, vec![TaggedValue::NULL; 2])
+                    heap.alloc_record(record_type, Box::new([TaggedValue::NULL; 2]))
                 },
                 heap.alloc_exception(
                     crate::error::ExceptionKind::Custom("kind".into()),
@@ -5875,7 +5875,7 @@ mod tests {
         let field_val = heap.alloc_pair(TaggedValue::fixnum(7), TaggedValue::NULL);
         let fields = vec![field_val];
         let record_type = heap.alloc_record_type("point", &["x"]);
-        let record = heap.alloc_record(record_type, fields);
+        let record = heap.alloc_record(record_type, fields.into_boxed_slice());
 
         let roots = TestRoots {
             values: vec![record],
