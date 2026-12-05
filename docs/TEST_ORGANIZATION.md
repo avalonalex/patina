@@ -2869,7 +2869,8 @@ stage is judged by (`PRD/GC_PRD.md` §16). The sets:
   from #941 `reenter1000`, `compose100` and `capture-extents1000`), deep
   stacks (`deep-unwind`, `deep-descent`, a 10 M-deep recursion),
   fragmentation, small heaps, ports, `parameterize`, the two loops that must
-  poll every iteration under stress, #606's 500 large vectors, #609's
+  poll every iteration under stress, #606's 500 large vectors, promises in
+  bulk (`promises`, #1043), #609's
   ephemeron chain in both orders, and `many-heaps`, 300 interpreters in one
   process (the `many_heaps` example of `patina-interpreter`). And
   `libload-point-c`, on both backends: libload's libraries imported inside a
