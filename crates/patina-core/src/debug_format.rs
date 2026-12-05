@@ -509,11 +509,14 @@ fn format_object(obj: &HeapObjectData, heap: &Heap, buf: &mut String, printer: &
         // spelling, not the name it was reached by, so a `begin` imported as
         // `blk` is still visibly `begin`.
         HeapObjectData::CoreSyntax(form) => write!(buf, "#<syntax:{}>", form).unwrap(),
-        HeapObjectData::RecordType(rtd) => write!(buf, "#<record-type {}>", rtd.name).unwrap(),
+        HeapObjectData::RecordType { name, .. } => {
+            let name = heap.get_symbol_name(*name).unwrap_or("");
+            write!(buf, "#<record-type {name}>").unwrap()
+        }
         // Its type's name, read through the type's object (4g.4, #1022).
         HeapObjectData::Record { record_type, .. } => {
-            let rtd = heap.get_record_type(*record_type);
-            write!(buf, "#<record {}>", rtd.map_or("", |rtd| &*rtd.name)).unwrap()
+            let name = heap.record_type_name(*record_type).unwrap_or("");
+            write!(buf, "#<record {name}>").unwrap()
         }
         HeapObjectData::Continuation { .. } => buf.push_str("#<continuation>"),
         HeapObjectData::Parameter { .. } => buf.push_str("#<parameter>"),

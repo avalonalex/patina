@@ -206,11 +206,8 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::alloc_record_type`](crate::Heap::alloc_record_type) on this context's heap.
     #[inline]
-    pub fn alloc_record_type(
-        &mut self,
-        rtd: Rc<crate::record_type::RecordTypeDescriptor>,
-    ) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_record_type(rtd);
+    pub fn alloc_record_type(&mut self, name: &str, fields: &[&str]) -> Value<'gc> {
+        let r = self.heap.borrow_mut().alloc_record_type(name, fields);
         self.brand(r)
     }
 
