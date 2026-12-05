@@ -2580,14 +2580,17 @@ impl Heap {
         }
     }
 
-    /// Allocate a continuation prompt tag named `name`, which is interned.
-    /// Each call answers a new tag, `eq?` to no other.
+    /// Allocate a continuation prompt tag named `name`. Each call answers a
+    /// new tag, `eq?` to no other. Its name is a symbol object the intern
+    /// table does not hold, which only the tag's trace keeps: interned, every
+    /// distinct name a program gave a tag would stay a root until 5c, after
+    /// its tag was swept (the review of 4g's stack S).
     pub fn alloc_prompt_tag(&mut self, name: &str) -> TaggedValue {
         // Numbers a tag in its written form only: identity is the word. One
         // counter for the process, as the written form needs no more.
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = self.intern_symbol(name);
+        let name = self.alloc_object(HeapObjectData::Symbol(Rc::from(name)));
         self.alloc_object(HeapObjectData::PromptTag { id, name })
     }
 
