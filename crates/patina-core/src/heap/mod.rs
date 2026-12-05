@@ -1777,6 +1777,13 @@ impl Heap {
     /// templates name by index (#718), with the set of the scopes `body`
     /// holds interned in the scope-set table (#789). It carries no relinks,
     /// whatever its body: `Cx::alloc_macro_with_relinks` makes one that does.
+    ///
+    /// The body and its relinks go into the host payload table, which
+    /// charges the body as external bytes until classification queues it
+    /// (`CompiledMacro::heap_bytes`), and the frames the body holds, its
+    /// definition frame and each foreign expansion's, are charged once in
+    /// the epoch, a namespace not at all (#1026; Q4 (a), the owner's ruling
+    /// of 2026-12-04; ruling 6 on #782).
     pub fn alloc_macro(
         &mut self,
         body: Rc<crate::compiled_macro::CompiledMacro>,
@@ -3227,6 +3234,10 @@ impl Heap {
     /// every `let` among them, so a reading that holds the namespaces'
     /// charge to the byte takes this out of it, as it takes
     /// [`Heap::document_bytes`]; so does a test of a capture's own charge.
+    /// The slab's capacity alone: a macro entry's body, which the table
+    /// also charges as external bytes (#1026), is not in it, so such a
+    /// reading also counts the bodies of the macros made or freed between
+    /// its readings.
     pub fn host_payload_bytes(&self) -> usize {
         self.handles.payloads().capacity_bytes()
     }

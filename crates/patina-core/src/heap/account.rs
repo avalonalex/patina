@@ -30,14 +30,17 @@
 //! saves and restores it through `%parameterize-swap!`, in its own frames.
 //!
 //! **Shared `Rc` payloads are not charged to their slot** — a procedure's
-//! body and environment, a macro, a library, an environment specifier's
-//! environment (a host payload since #992), a tree-walker closure's frame
-//! and a tree-walker capture's
+//! body and environment, a macro's body and frames, a library, an
+//! environment specifier's environment (a host payload since #992), a
+//! tree-walker closure's frame and a tree-walker capture's
 //! frames and levels, which are `Rc` links shared with every other capture.
 //! Attributing them to one slot would charge the same memory once per
 //! object that names it. What a namespace holds GC_PRD §15 charges as
-//! **external bytes**, once per holder; a frame a tree-walker payload
-//! captured, the frame account charges once an epoch (below). A namespace —
+//! **external bytes**, once per holder; so is a macro's body, once, by its
+//! host payload, from its registration until classification queues it
+//! (`CompiledMacro::heap_bytes`; #1026, Q4 (a), the owner's ruling of
+//! 2026-12-04). A frame a tree-walker payload or a macro captured, the
+//! frame account charges once an epoch (below). A namespace —
 //! an environment made without a parent (the global environment, a
 //! library's, and those `environment` and the R5RS constructors build) or a
 //! host namespace, whose parent is the global one (#835) — charges its own
@@ -52,7 +55,8 @@
 //! one without: the handle needs no heap borrow, because such a holder
 //! usually dies when the last `Rc` naming it drops, and that can be inside
 //! a sweep, which holds the heap's `RefCell` mutably while it drops the
-//! tombstoned slots' payloads (a macro's), or at classification, under the
+//! tombstoned slots' payloads, or in the drain, where a macro's body drops
+//! (#1026), or at classification, under the
 //! same borrow, where a namespace only dead host payload entries hold gives
 //! its charge up (ruling 6 (iv) on #782, #992), and a namespace's tables
 //! grow wherever a definition lands. The sweep settles L after the arenas are swept, so what
@@ -92,7 +96,10 @@
 //! its slab entry the host payload table's capacity (#990). A capture's is
 //! its `Rc<CpsContinuation>` allocation and the three stacks it copies
 //! ([`cps_continuation_payload`]). What they hold beside that, the frames
-//! they captured, is the **frame account**'s. A frame is charged once, at
+//! they captured, is the **frame account**'s, and so, on either backend,
+//! are a macro's definition frame and each foreign expansion's frame
+//! (`Heap::alloc_macro_with_relinks`, #1026), and a raw frame a host's
+//! environment specifier holds (#1003). A frame is charged once, at
 //! its first capture in an epoch, at what it holds
 //! (`Environment::frame_bytes`), parent-first with every ancestor not yet
 //! charged (`Environment::charge_captured`), into `bytes-allocated` and the
@@ -1298,7 +1305,7 @@ impl Heap {
 
     /// The frames a payload holds (#991, ruling 6): the tree-walker's that
     /// its closures and captures hold, and on either backend a raw frame a
-    /// host's environment specifier holds (#1003):
+    /// host's environment specifier holds (#1003) or a macro holds (#1026):
     /// `(gc-stats)`'s `host-frame-bytes`, a component of
     /// [`Heap::committed_bytes`]. The frame account: what the last marking
     /// counted, and what has been charged since, by a capture
@@ -1307,7 +1314,9 @@ impl Heap {
     /// continuation levels' links. Between collections an upper figure: a
     /// frame that died since the last collection is in it until the next.
     /// 0 on the VM unless a host has built a specifier over a raw frame
-    /// (`Cx::alloc_environment_specifier`), since the VM captures no frame.
+    /// (`Cx::alloc_environment_specifier`) or a macro is defined over one, a
+    /// definition frame or a foreign expansion's that is not a namespace
+    /// (#1026), since the VM captures no frame.
     /// Not external bytes: ruling 6
     /// reports them here until stage 5c or 5e moves them into
     /// `external-bytes`.

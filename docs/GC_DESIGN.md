@@ -629,7 +629,9 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   ports, which the `Instance` keeps, are never registered. Host payloads
   take the same rule for a capture's own charge (#990): its object's payload
   bytes, which marking counts only while the object lives, so a dead one's
-  is out of L before the sweep settles it (ruling 6 (iv) on #782). And for
+  is out of L before the sweep settles it (ruling 6 (iv) on #782); and a
+  macro's body, whose external bytes its entry gives back when it is
+  queued (#1026). And for
   a specifier's namespace (#992), by the ruling's own words: "A namespace
   payload gives up its NamespaceCharge at classification only when queued
   entries hold every Rc of its namespace." The count is per namespace,
@@ -694,7 +696,14 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   follows that span, where before it read anywhere from one to four times
   it, by the intervals before, and moved the steady-state lane's readings
   by a capacity step. No entry moves, so a survivor registered while no
-  lower slot was free still sets the span. The owner's trace arm clones the payload's `Rc`s out (a
+  lower slot was free still sets the span. A macro entry also charges its
+  body as external bytes, measured once when its payload is made
+  (`CompiledMacro::heap_bytes`: the rules' pattern and template trees, the
+  pattern variables' tables, the scope sets and the tables of names, each
+  at capacity), from its registration until classification queues it,
+  when it gives them back, before the sweep settles L (#1026; Q4 (a), the
+  owner's ruling of 2026-12-04); they are part of `external-bytes` and not
+  of `host-payload-bytes`. The owner's trace arm clones the payload's `Rc`s out (a
   capture's one, a closure's two, a specifier's one, a macro's one)
   under one short access and traces it with the table closed, in `drain`,
   which the mark phase runs in every ephemeron round, so payloads are inside
@@ -1565,8 +1574,8 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   swept if no backend finished it (§6.2). Payloads cannot grow after
   allocation: vectors, strings and bytevectors hand out slices, never
   their `Vec`.
-  **The frames a tree-walker payload captured (#991, ruling 6 on #782)**
-  are the **frame account**'s. A closure's `Closure` object is charged its
+  **The frames a tree-walker payload or a macro captured (#991, ruling 6
+  on #782)** are the **frame account**'s. A closure's `Closure` object is charged its
   slot alone (a constant arm of `payload_bytes`, a leaf; its parameters,
   body and scopes are its lambda's shape, shared since 4f.4, #989), and a
   capture's `Continuation { id, bytes }` its `Rc<CpsContinuation>` and the
@@ -1593,7 +1602,13 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   `charge_captured` at its maker, as `alloc_closure` does, so the frame is
   charged once in the epoch however many closures and specifiers hold it,
   and marking counts it through the specifier's entry (#1003, fixed by its
-  own PR after 4f.8). A raw frame's cached mutable specifier
+  own PR after 4f.8). A macro charges its frames the same way, on either
+  backend: `alloc_macro_with_relinks` calls `charge_captured` for its
+  definition frame and each foreign expansion's frame, so marking counts
+  them through the macro's entry while it lives and the settlement
+  reclaims them once it dies; the definition frame of every top-level and
+  library macro is a namespace, which charges none (#1026). A raw frame's
+  cached mutable specifier
   (`Environment::mutable_specifier`) is forgotten at the classification
   that finds it dead (`Environment::forget_specifier`), since a frame a host
   holds only by its `Rc` outlives it; a specifier over a namespace charges none, a
@@ -1662,8 +1677,9 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   account saw 1.03 to 1.71 times what the footprint grew by (#656's PR has
   the table).
 
-  Other shared `Rc` payloads (macros' bodies, libraries, primitives) are
-  not charged, and a port has none: its slot
+  Other shared `Rc` payloads (libraries, primitives) are not charged; a
+  macro's body is charged as external bytes by its host payload (§4.6,
+  #1026), and a port has none: its slot
   holds only its `PortTable` entry's number (#785), and an open file port's
   buffer is charged as external bytes (below); GC_PRD §15 charges what they
   hold as **external bytes**, through `Heap::charge_external_bytes`, which
@@ -1817,8 +1833,8 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   itself, not the forms a body expands.
 
   The rest of what sits behind those `Rc`s is still charged only as
-  slots: a string port's buffer. A tree-walker frame a closure, capture or
-  specifier has captured is the frame account's, charged once an epoch at
+  slots: a string port's buffer. A frame a tree-walker closure or capture,
+  a specifier or a macro has captured is the frame account's, charged once an epoch at
   what it holds, with its uncharged ancestors (#991, above); one no payload
   captured charges nothing. The
   8 MiB floor is more slots than the 65,536 objects that bounded it before
@@ -1904,14 +1920,16 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   the tree-walker's frames: what the arenas hold now, live or not),
   `host-frame-bytes` (the part of `committed-bytes` that is the
   tree-walker's frames, the frame account above, and on either backend
-  the raw frames a host's environment specifiers hold, #1003; 0 on the VM
-  unless a host has built a specifier over a raw frame) and
+  the raw frames a host's environment specifiers hold, #1003, and the
+  frames macros hold that are not namespaces, #1026; 0 on the VM unless a
+  host has built a specifier over a raw frame or a macro is defined over
+  one) and
   `external-bytes` (what holders
   outside the arenas have charged and not given back: the live
   namespaces' tables, #615, the open file ports' buffers, #607, and the
   syntax tables', the scope-set table's beyond the empty set, #788, the
-  document tables', #791, and the host payload table's slab, #990, reported
-  as `host-payload-bytes`).
+  document tables', #791, the host payload table's slab, #990, reported
+  as `host-payload-bytes`, and the live macros' bodies, #1026).
   GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
   `host-frame-bytes` is a part of the first and `host-payload-bytes` of the
   second, so the two never overlap. The key set is diagnostic: a key may be

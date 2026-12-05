@@ -189,8 +189,10 @@ fn a_specifier_namespace_is_given_back_once_whatever_else_holds_it() {
     // entry is queued then); (e) the specifier dies with a capture made in
     // its namespace, a holder the count does not see, given back in the
     // drain. Each reading two `(gc)`s after: the namespace count back where
-    // it started, and the external bytes less the slab's within 4 KB of it,
-    // where a namespace weighs about 32 KB, so that a charge kept reads
+    // it started, and the external bytes less the slab's within 4 KB of it
+    // (the macros' bodies in them, #1026, the same at every reading: the
+    // program defines no macro after its import), where a namespace weighs
+    // about 32 KB, so that a charge kept reads
     // about +32 KB and one given back twice -32 KB (or a debug build's
     // panic). Under zeal too.
     assert_gc_and_zeal_eval_to(

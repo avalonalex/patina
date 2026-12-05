@@ -37,7 +37,12 @@
 //!   it by the intervals before, which moved the steady-state lane's
 //!   readings. No entry moves, so a survivor registered while no lower slot
 //!   was free still sets the span, and the span still depends on the order
-//!   payloads were registered in, less than before.
+//!   payloads were registered in, less than before. A macro entry charges
+//!   its body's bytes as external bytes too, measured once when the payload
+//!   is made ([`MacroPayload::new`], `CompiledMacro::heap_bytes`), from its
+//!   registration until classification queues it (#1026; Q4 (a), the
+//!   owner's ruling of 2026-12-04); they are not the slab's capacity, and
+//!   `(gc-stats)`'s `host-payload-bytes` leaves them out.
 //! - **Tracing**: each entry records its owner, the object's slot index,
 //!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
 //!   owner's trace arm (`GcVisitor::trace_object_children`) clones the
@@ -53,7 +58,9 @@
 //!   dropped there. A namespace whose every `Rc` the queued entries hold
 //!   gives its `NamespaceCharge` up there (ruling 6 (iv) on #782, #992;
 //!   [`HostPayloadTable::last_holder_namespaces`]), so that the sweep's
-//!   figures leave it out; its `Rc`s still drop in the drain. A check build asserts, in the object arena's sweep, that
+//!   figures leave it out; its `Rc`s still drop in the drain. A queued
+//!   macro entry gives its body's external bytes back there, after the
+//!   access, for the same reason (#1026). A check build asserts, in the object arena's sweep, that
 //!   every dead owner's entry was queued ([`HostPayloadTable::assert_queued`]).
 //! - **The drain** takes the queued payloads out ([`HostPayloadTable::take_queued`])
 //!   and drops them after the access, with no heap borrow and no heap
