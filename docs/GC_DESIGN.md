@@ -416,7 +416,7 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | `Exception` | each of `irritants` |
 | `Record` | each of `fields` (through the `Rc<Interior<Vec<_>>>`); `record_type`, an `Rc`'d descriptor rather than a value, is not traced |
 | `Parameter` | `value` + `converter` (one value since #930) |
-| `Promise` | its box, a `PromiseBox` (4g.3, #1021): promises that SRFI 45's iterative forcing joins share one box, and `Heap::promise_update` re-points the outer promise at the inner one's box through the funnel |
+| `Promise` | its box, a `PromiseBox` (4g.3, #1021): promises that SRFI 45's iterative forcing joins share one box: `Heap::promise_update` copies the inner box's state into the outer promise's box and re-points the inner promise at the outer's box, both through the funnel |
 | `PromiseBox` | delayed thunk / forced value, a plain field written through the funnel |
 | `Values` | each element |
 | `MutableCell` | inner value |

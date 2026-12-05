@@ -577,14 +577,14 @@ pub(crate) mod imp {
         vector_len_bytes: [u64; NLEN],
         string_len: [u64; NLEN],
         string_len_bytes: [u64; NLEN],
-        by_variant: [u64; 30],
-        variant_bytes: [u64; 30],
+        by_variant: [u64; VARIANT_NAMES.len()],
+        variant_bytes: [u64; VARIANT_NAMES.len()],
         /// Each variant's payload has `Drop` glue (#931), by its payload's
         /// types (`heap::census::payload_needs_drop`): written at each
         /// object allocated, with the same answer for every object of a
         /// variant. A variant never allocated reads `false`, and its count
         /// is 0.
-        variant_drop: [bool; 30],
+        variant_drop: [bool; VARIANT_NAMES.len()],
         closure_free_vars: [u64; NLEN],
         record_fields: [u64; NLEN],
         values_len: [u64; NLEN],

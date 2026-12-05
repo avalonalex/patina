@@ -345,7 +345,6 @@ impl HeapObjectData {
             // `Procedure` is a primitive, charged its slot alone.
             HeapObjectData::Procedure(_)
             | HeapObjectData::RecordType(_)
-            | HeapObjectData::Parameter { .. }
             | HeapObjectData::Parameter { .. } => 0,
         }
     }
