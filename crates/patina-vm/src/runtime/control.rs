@@ -612,8 +612,9 @@ fn handle_control_primitive(
             let tag = if args.len() > 1 {
                 args[1]
             } else {
-                // No tag: use a fresh default tag (not ideal but functional for A6)
-                state.heap().borrow_mut().alloc_prompt_tag("default")
+                // No tag: the heap's default tag, which
+                // `(default-continuation-prompt-tag)` answers too (#957).
+                state.heap().borrow_mut().default_prompt_tag()
             };
             let handler = if args.len() > 2 {
                 args[2]

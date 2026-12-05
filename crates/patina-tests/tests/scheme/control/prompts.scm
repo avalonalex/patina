@@ -64,6 +64,36 @@
     (lambda () (abort-current-continuation t-api 'ab))
     t-api (lambda (v k) (list 'handler v))))
 
+;; The default tag is one tag (#957): `(default-continuation-prompt-tag)`
+;; answers the same tag on every call, and a prompt installed with no tag
+;; uses it, as Racket 9's reference documents ("a constant prompt tag"). Until
+;; #957 each call made a new tag, and an abort to the default tag found no
+;; prompt. The handler here takes Patina's `(value k)`; Racket passes the
+;; abort's values alone.
+(test-equal "the default tag is the same tag on every call" #t
+  (eq? (default-continuation-prompt-tag) (default-continuation-prompt-tag)))
+
+(test-equal "an abort to the default tag reaches a prompt installed with it"
+  '(handled 42)
+  (call-with-continuation-prompt
+    (lambda () (abort-current-continuation (default-continuation-prompt-tag) 42))
+    (default-continuation-prompt-tag)
+    (lambda (v k) (list 'handled v))))
+
+;; A prompt installed with no tag is the default tag's, so the inner prompt
+;; below, not the outer, receives the abort. It has no handler either, and
+;; Patina has no default handler (Racket's calls a thunk), so the abort ends
+;; in an error at the inner prompt; were the inner prompt's tag a fresh one,
+;; the outer handler would answer `(outer 43)`.
+(test-equal "a prompt installed with no tag is the default tag's" 'inner
+  (guard (e (#t 'inner))
+    (call-with-continuation-prompt
+      (lambda ()
+        (call-with-continuation-prompt
+          (lambda () (abort-current-continuation (default-continuation-prompt-tag) 43))))
+      (default-continuation-prompt-tag)
+      (lambda (v k) (list 'outer v)))))
+
 ;; An abort with no prompt to go to is an ordinary raised error, so a program
 ;; can catch it — the property the #170 error had and its replacement had to
 ;; keep. The VM raises `NoMatchingPrompt` through the same route as any

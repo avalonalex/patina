@@ -1488,6 +1488,12 @@ impl<'h> GcVisitor<'h> {
         // holds any more is forgotten first.
         heap.handles.forget_dropped_environments();
         heap.handles.as_ref().trace(&mut visitor);
+        // The default prompt tag, a root while the heap lives (#957).
+        // Visited, not only marked: its name is a symbol no table holds,
+        // which only the tag's trace keeps (4g.2).
+        if let Some(tag) = heap.default_prompt_tag {
+            visitor.visit(tag);
+        }
         visitor
     }
 
@@ -2436,6 +2442,7 @@ impl Heap {
         self.instance.reset_current_ports();
         self.symbol_table.clear();
         self.core_syntax_table.clear();
+        self.default_prompt_tag = None;
         self.handles = self.handles.after_teardown();
         // A collection no backend finished is counted now, as the next
         // collection's record would count it: this sweep sets L with no
@@ -2875,6 +2882,33 @@ mod tests {
             "retained in the fixpoint's second round"
         );
         assert_eq!(heap.vector_ref(chained_datum, 0), TaggedValue::fixnum(5));
+    }
+
+    /// The heap's default prompt tag is a root (#957): a collection with no
+    /// roots keeps it, and the next use answers the same tag, which an abort
+    /// to the first must find.
+    #[test]
+    fn the_default_prompt_tag_survives_a_collection_with_no_roots() {
+        let mut heap = Heap::new();
+        let tag = heap.default_prompt_tag();
+        // A garbage tag beside it, which goes.
+        let other = heap.alloc_prompt_tag("other");
+        collect(&mut heap, &TestRoots::default());
+        assert!(heap.is_prompt_tag(tag), "the default tag is kept");
+        let (_, name) = heap.prompt_tag_parts(tag).expect("a prompt tag");
+        assert!(
+            !heap.free_objects.contains(&name.heap_index()),
+            "and its name, which no table holds"
+        );
+        assert!(
+            heap.prompt_tag_text(tag)
+                .is_some_and(|text| text.starts_with("#<prompt-tag:default/"))
+        );
+        assert_eq!(heap.default_prompt_tag(), tag, "and is the same tag");
+        assert!(
+            heap.free_objects.contains(&other.heap_index()),
+            "an unrooted tag is swept"
+        );
     }
 
     /// A provider registered with the heap is traced by every collection,
