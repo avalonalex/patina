@@ -31,8 +31,7 @@
 //!
 //! **Shared `Rc` payloads are not charged to their slot** — a procedure's
 //! body and environment, a macro, a library, an environment specifier's
-//! environment (a host payload since #992), a
-//! prompt tag, a promise's state (which `promise_update` shares between two
+//! environment (a host payload since #992), a promise's state (which `promise_update` shares between two
 //! promises), a tree-walker closure's frame and a tree-walker capture's
 //! frames and levels, which are `Rc` links shared with every other capture.
 //! Attributing them to one slot would charge the same memory once per
@@ -332,6 +331,9 @@ impl HeapObjectData {
             | HeapObjectData::LabelPlaceholder(_)
             | HeapObjectData::MutableCell(_)
             | HeapObjectData::Ephemeron(_)
+            // A number and its name's symbol, a word, which is charged its
+            // spelling (4g.2, #1020).
+            | HeapObjectData::PromptTag { .. }
             | HeapObjectData::CoreSyntax(_)
             | HeapObjectData::Free => 0,
             // Shared `Rc` payloads, or ones that change size after
@@ -340,8 +342,7 @@ impl HeapObjectData {
             HeapObjectData::Procedure(_)
             | HeapObjectData::RecordType(_)
             | HeapObjectData::Parameter { .. }
-            | HeapObjectData::Promise(_)
-            | HeapObjectData::PromptTag(_) => 0,
+            | HeapObjectData::Promise(_) => 0,
         }
     }
 }

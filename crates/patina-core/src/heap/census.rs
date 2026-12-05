@@ -61,7 +61,7 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         H::Promise(p) => nd(p),
         H::Values(v) => nd(v),
         H::EnvironmentSpecifier { id, mutable } => nd(id) || nd(mutable),
-        H::PromptTag(t) => nd(t),
+        H::PromptTag { id, name } => nd(id) || nd(name),
         H::LabelPlaceholder(n) => nd(n),
         H::MutableCell(c) => nd(c),
         H::Ephemeron(e) => nd(e),
@@ -125,7 +125,7 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         // so that the others keep the numbers the study gave them.
         H::Values(v) => (17, v.len(), 8 + 8 * v.len() as u64),
         H::EnvironmentSpecifier { .. } => (18, 0, 16),
-        H::PromptTag(_) => (19, 0, 16),
+        H::PromptTag { .. } => (19, 0, 16),
         H::LabelPlaceholder(_) => (20, 0, 16),
         H::MutableCell(_) => (21, 0, 16),
         H::Ephemeron(_) => (22, 0, 24),

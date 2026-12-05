@@ -270,7 +270,6 @@ const SHARED_PAYLOADS: &[&str] = &[
     "Macro.relinks",
     "Procedure.0",
     "Promise.0",
-    "PromptTag.0",
     "Record.fields",
     "Record.record_type",
     "RecordType.0",

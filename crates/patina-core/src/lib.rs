@@ -94,7 +94,7 @@ pub use core_expr::{
     Symbol,
 };
 pub use core_syntax::{ALL_CORE_FORMS, CoreForm};
-pub use cps_expr::{CpsExpr, CpsExprKind, CpsParam, CpsPrimitive, PromptTag};
+pub use cps_expr::{CpsExpr, CpsExprKind, CpsParam, CpsPrimitive};
 pub use environment::{
     BindingLocation, Environment, IntroducedDefinition, IntroducedRecord, RelinkTarget,
     ScopedBinding, ScopedSetError,

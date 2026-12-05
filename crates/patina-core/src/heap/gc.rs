@@ -1780,8 +1780,6 @@ impl<'h> GcVisitor<'h> {
             | HeapObjectData::Port(_)
             // An id, a name and field names.
             | HeapObjectData::RecordType(_)
-            // A name and an id.
-            | HeapObjectData::PromptTag(_)
             // A datum label's number.
             | HeapObjectData::LabelPlaceholder(_)
             // Which syntactic keyword.
@@ -1915,6 +1913,15 @@ impl<'h> GcVisitor<'h> {
             }
             HeapObjectData::MutableCell(value) => {
                 self.visit(*value);
+            }
+            // The name, a symbol: interned, and so a root until 5c's weak
+            // table, but traced here as every value field is (4g.2, #1020).
+            HeapObjectData::PromptTag {
+                // A number for the written form.
+                id: _,
+                name,
+            } => {
+                self.visit(*name);
             }
             HeapObjectData::VmClosure {
                 // The code's descriptor (#942), whose trace reports its

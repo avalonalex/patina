@@ -596,6 +596,7 @@ fn cps_continuation_fields() {
         "CpsContinuation.prompt_stack: PromptFrame.handler",
     );
     let prompt_cont = sentinels.vector(&mut heap, "CpsContinuation.prompt_stack: PromptFrame.cont");
+    let prompt_tag = sentinels.object(&mut heap, "CpsContinuation.prompt_stack: PromptFrame.tag");
     let handler = sentinels.string(&mut heap, "CpsContinuation.exception_handlers");
     let cont_env = sentinels.object(&mut heap, "CpsContinuation.captured_cont_env");
     let resume = sentinels.pair(&mut heap, "CpsContinuation.resume");
@@ -618,7 +619,7 @@ fn cps_continuation_fields() {
         }],
         prompt_stack: vec![PromptFrame {
             id: 0,
-            tag: None,
+            tag: Some(prompt_tag),
             handler: prompt_handler,
             cont: ContValue::ForceCache {
                 promise: prompt_cont,
@@ -1284,6 +1285,35 @@ fn ephemeron_datum_under_a_live_key() {
     let ephemeron = heap.alloc_object(HeapObjectData::Ephemeron(Some((key, datum))));
     collect_from(&mut heap, &[ephemeron, key]);
     s.assert_survived(&heap);
+}
+
+/// A prompt tag's name (4g.2, #1020), built by a literal with a pair in the
+/// field, since an interned symbol, a root until 5c, would survive untraced.
+#[test]
+fn prompt_tag_name() {
+    let mut heap = Heap::new();
+    let mut s = Sentinels::new(&mut heap);
+    let name = s.pair(&mut heap, "HeapObjectData::PromptTag.name");
+    let tag = heap.alloc_object(HeapObjectData::PromptTag { id: 0, name });
+    collect_from(&mut heap, &[tag]);
+    s.assert_survived(&heap);
+}
+
+/// A tag made by `alloc_prompt_tag` keeps its name, and a dead tag's name is
+/// swept with it: the name is a symbol no table holds (the review of 4g's
+/// stack S), where an interned one stayed a root after its tag was gone.
+#[test]
+fn a_dead_prompt_tags_name_is_swept_with_it() {
+    let mut heap = Heap::new();
+    let kept = heap.alloc_prompt_tag("kept-tag");
+    let dead = heap.alloc_prompt_tag("a-name-no-program-interns");
+    let (_, dead_name) = heap.prompt_tag_parts(dead).expect("a prompt tag");
+    collect_from(&mut heap, &[kept]);
+    super::sentinels::assert_freed(&heap, dead_name, "a dead prompt tag's name");
+    assert!(
+        heap.prompt_tag_text(kept)
+            .is_some_and(|text| text.starts_with("#<prompt-tag:kept-tag/"))
+    );
 }
 
 // ----------------------------------------------------------------------------
