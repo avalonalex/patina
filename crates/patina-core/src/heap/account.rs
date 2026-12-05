@@ -278,7 +278,13 @@ impl HeapObjectData {
             HeapObjectData::Record {
                 record_type: _,
                 fields,
-            } => fields.len() * VALUE_BYTES,
+            } => {
+                if fields.is_boxed() {
+                    fields.len() * VALUE_BYTES
+                } else {
+                    0
+                }
+            }
             HeapObjectData::Values(values) => values.capacity() * VALUE_BYTES,
             HeapObjectData::VmClosure { code: _, free_vars } => free_vars.capacity() * VALUE_BYTES,
             // The constants are the descriptor's own; the body is the code

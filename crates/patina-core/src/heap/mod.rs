@@ -361,6 +361,68 @@ pub enum PromiseState {
     Forced(TaggedValue),
 }
 
+/// How many fields a record holds in its slot (4g.6, #1024): six fit in the
+/// slot `HeapObjectData` already takes.
+pub const INLINE_RECORD_FIELDS: usize = 6;
+
+/// A record's fields (4g.6, #1024): up to [`INLINE_RECORD_FIELDS`] in the
+/// object's slot, and more in a box.
+#[derive(Debug)]
+pub enum RecordFields {
+    Inline {
+        len: u8,
+        words: [TaggedValue; INLINE_RECORD_FIELDS],
+    },
+    Boxed(Box<[TaggedValue]>),
+}
+
+impl RecordFields {
+    /// Whether the fields are in a box, which the account charges.
+    #[inline]
+    pub fn is_boxed(&self) -> bool {
+        matches!(self, RecordFields::Boxed(_))
+    }
+}
+
+impl From<&[TaggedValue]> for RecordFields {
+    #[inline]
+    fn from(fields: &[TaggedValue]) -> Self {
+        if fields.len() <= INLINE_RECORD_FIELDS {
+            let mut words = [TaggedValue::UNSPECIFIED; INLINE_RECORD_FIELDS];
+            words[..fields.len()].copy_from_slice(fields);
+            RecordFields::Inline {
+                len: fields.len() as u8,
+                words,
+            }
+        } else {
+            RecordFields::Boxed(fields.into())
+        }
+    }
+}
+
+impl std::ops::Deref for RecordFields {
+    type Target = [TaggedValue];
+    #[inline]
+    fn deref(&self) -> &[TaggedValue] {
+        match self {
+            RecordFields::Inline { len, words } => &words[..*len as usize],
+            RecordFields::Boxed(words) => words,
+        }
+    }
+}
+
+impl std::ops::DerefMut for RecordFields {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [TaggedValue] {
+        match self {
+            RecordFields::Inline { len, words } => &mut words[..*len as usize],
+            RecordFields::Boxed(words) => words,
+        }
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<HeapObjectData>() == 72);
+
 /// An identifier's payload (#791): a symbol, two ids and two flags, so it
 /// is `Copy`, owns nothing, and has no `Drop`. The ids are core's alone: no
 /// code outside `patina-core` can name a [`ScopeSetId`] or a [`SourceId`].
@@ -502,7 +564,7 @@ pub enum HeapObjectData {
         record_type: TaggedValue,
         /// Its fields, a plain field (4g.6, #1024) that only the funnel
         /// writes, through `&mut Heap` ([`Heap::write_record_field`]).
-        fields: Box<[TaggedValue]>,
+        fields: RecordFields,
     },
     Identifier(IdentifierData),
     /// A tree-walker capture: a first-class continuation. Its

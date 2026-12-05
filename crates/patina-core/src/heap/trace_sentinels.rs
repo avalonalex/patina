@@ -895,10 +895,12 @@ fn record_fields() {
     objects_keep_their_sentinels(|_, heap, s| {
         vec![HeapObjectData::Record {
             record_type: s.record_type(heap, "HeapObjectData::Record.record_type"),
-            fields: Box::new([
-                s.pair(heap, "HeapObjectData::Record.fields"),
-                s.object(heap, "HeapObjectData::Record.fields"),
-            ]),
+            fields: super::RecordFields::from(
+                &[
+                    s.pair(heap, "HeapObjectData::Record.fields"),
+                    s.object(heap, "HeapObjectData::Record.fields"),
+                ][..],
+            ),
         }]
     });
 }
