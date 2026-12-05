@@ -187,6 +187,9 @@ From POST_CPS_TECH_DEBT.md Item 3:
    ```
    - Each call creates new tag instead of singleton
    - Should be addressed as part of this work
+   - **Done (#957, 2026-12):** one default tag per heap, rooted by the heap,
+     which `(default-continuation-prompt-tag)` answers on every call and a
+     prompt installed with no tag uses, on both backends.
 
 ---
 

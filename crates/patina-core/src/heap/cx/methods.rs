@@ -670,6 +670,13 @@ impl<'gc> Cx<'gc> {
         self.heap.borrow().is_promise(tv.tagged())
     }
 
+    /// [`Heap::default_prompt_tag`](crate::Heap::default_prompt_tag) on this context's heap.
+    #[inline]
+    pub fn default_prompt_tag(&mut self) -> Value<'gc> {
+        let r = self.heap.borrow_mut().default_prompt_tag();
+        self.brand(r)
+    }
+
     /// [`Heap::prompt_tag_text`](crate::Heap::prompt_tag_text) on this context's heap.
     #[inline]
     pub fn prompt_tag_text(&self, tv: Value<'gc>) -> Option<String> {

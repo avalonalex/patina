@@ -792,6 +792,14 @@ pub struct Heap {
     /// [`CoreForm`]: crate::core_syntax::CoreForm
     core_syntax_table: std::collections::HashMap<crate::core_syntax::CoreForm, HeapIndex>,
 
+    /// The heap's default continuation prompt tag, made on first use: what
+    /// `(default-continuation-prompt-tag)` answers on every call, and the
+    /// tag of a prompt installed with none, on both backends (#957), as
+    /// Racket keeps one constant default tag. Rooted in `GcVisitor::new`, as
+    /// `core_syntax_table` is: collecting it would let the next use make a
+    /// different tag, which an abort to the first could not find.
+    default_prompt_tag: Option<TaggedValue>,
+
     /// The interpreter's metadata: its feature set, command line, file
     /// system and library query (#703). Not heap storage. It needs to reach
     /// three places that never see each other — the desugarer's
@@ -1023,6 +1031,7 @@ impl Heap {
             scope_sets,
             documents,
             core_syntax_table: std::collections::HashMap::new(),
+            default_prompt_tag: None,
             free_pairs: Vec::new(),
             free_vectors: Vec::new(),
             free_strings: Vec::new(),
@@ -2574,6 +2583,17 @@ impl Heap {
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = self.alloc_object(HeapObjectData::Symbol(Rc::from(name)));
         self.alloc_object(HeapObjectData::PromptTag { id, name })
+    }
+
+    /// The heap's default prompt tag, made on first use and the same tag on
+    /// every call after (#957).
+    pub fn default_prompt_tag(&mut self) -> TaggedValue {
+        if let Some(tag) = self.default_prompt_tag {
+            return tag;
+        }
+        let tag = self.alloc_prompt_tag("default");
+        self.default_prompt_tag = Some(tag);
+        tag
     }
 
     /// A prompt tag's written form, `#<prompt-tag:NAME/NUMBER>`, if `tv` is
