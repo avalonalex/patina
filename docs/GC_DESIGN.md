@@ -118,10 +118,10 @@ the heap:
 - **env → heap:** bindings hold `TaggedValue`s (bare arena indices, no ownership).
 - **heap → env:** through the heap's host payload table,
   `EnvironmentSpecifier` (its environment, since #992), `Closure` (a
-  tree-walker closure's env, since #990) and `CpsContinuation.env` (a
-  capture's, since #988); and `Macro`
-  (`CompiledMacro.definition_env` and each `foreign_expansions` environment)
-  all hold owning `Rc<Environment>`. A VM closure holds none since #836: its
+  tree-walker closure's env, since #990), `CpsContinuation.env` (a
+  capture's, since #988) and `Macro` (its body's
+  `CompiledMacro.definition_env` and each `foreign_expansions` environment,
+  since #1026) all hold owning `Rc<Environment>`. A VM closure holds none since #836: its
   code's namespace is held by its unit's link table (`LinkTable.namespace`),
   outside the heap, which the closure reaches through its code's
   descriptor, which holds and traces the table (§5.2, §8; #942, #943).
@@ -138,7 +138,8 @@ a macro expansion's sake since #837's second PR: **relinking installs
 nothing in an environment.** A relinked identifier's target is a binding
 record that travels with the syntax: in the literal pool of the form that
 expanded it (§9.7), in the code that form emits, and, for a generated macro
-that keeps the identifier, in the macro object's `relinks` (§5.3, §9.6),
+that keeps the identifier, in the macro's relinks, its host payload's
+since #1026 (§5.3, §9.6),
 each traced as the record it is. Until then an expansion left a
 macro-expansion alias in the use site's namespace, in a side table. A
 variable's named the environment the macro was defined in, by `Rc`, and was
@@ -424,7 +425,7 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | `VmClosure` | each of `free_vars` + its code's descriptor (#942); no environment: its unit's link table holds the namespace, which the descriptor traces (#836, #943) |
 | `VmCode` | each of its `constants`, nested descriptors among them, and its unit's link table, once a collection however many of the unit's descriptors are marked (`GcVisitor::visit_link_table`, #943); its entry and its unit are numbers. A check build refuses a released descriptor that marking reaches (#943, "Code descriptors" in §5.2) |
 | `Procedure` | nothing: a primitive, its name, arity and registry index (a tree-walker closure is `Closure` since #990) |
-| `Macro` | each of its `literals`, which its patterns and templates name by index (#718, §9.6); each of its `relinks`' records (#837, §9.6: `CarriedRelink`'s derived trace, its spellings and scope id skipped by name); no value but its `scopes`, the id of its template scopes' set, whose bit it sets in `MarkBits::scope_sets` as an identifier does (§9.9, #789); and its body, `CompiledMacro`: `definition_env` and each `foreign_expansions` environment (`visit_env`) — the latter traced since #623; the registry also roots each while its library is registered, and since #834 nothing else need once a redefinition replaces it, since an importer holds the library's cells and not its environment (`CompiledMacro`'s derived trace, #686) |
+| `Macro` | each of its `literals`, which its patterns and templates name by index (#718, §9.6); no value but its `scopes`, the id of its template scopes' set, whose bit it sets in `MarkBits::scope_sets` as an identifier does (§9.9, #789), and `carried`, a count; and its host payload (4g.8, #1026), the `Rc<MacroPayload>` the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6), by its derived trace: its body, `CompiledMacro`, with `definition_env` and each `foreign_expansions` environment (`visit_env`) — the latter traced since #623; the registry also roots each while its library is registered, and since #834 nothing else need once a redefinition replaces it, since an importer holds the library's cells and not its environment (`CompiledMacro`'s derived trace, #686) — and each of its relinks' records (#837, §9.6: `CarriedRelink`'s derived trace, its spellings and scope id skipped by name) |
 | `Continuation` | its host payload (#988), the `Rc<CpsContinuation>` the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): env (`visit_env`), `dynamic_winds` — each record's before/after thunks and the handler stack it captured at its `dynamic-wind` call (`WindRecord`'s derived trace, the one tracing point for a record wherever it sits: a stack, a continuation, a prompt frame, or a `DynamicWindSetup`/`Jump` cont value), `exception_handlers`, `prompt_stack` — each frame's handler and the continuation below it (derived; the tag is a word, 4g.2), `captured_cont_env` (deduplicated worklist), `resume` (`ContValue`'s derived trace), body literals (§4.4) |
 | `Closure` | its host payload (#990), the shape's and the frame's `Rc`s the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): the shape's derived trace, its **body-expression literals** (§4.4), walked once however many closures share the shape (#989), and the captured env (`visit_env`) |
 | `EnvironmentSpecifier` | its environment, a host payload (#992), the `Rc` the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): `visit_env`; `mutable` is a flag |
@@ -469,14 +470,15 @@ already-free set):
    (`TaggedValue::GC_POISON`) instead.
 
 Tombstoning is not just hygiene: dropping the old `HeapObjectData` releases its
-`Rc` payloads (primitives, macros) at sweep time rather than at
+`Rc` payloads (primitives) at sweep time rather than at
 some future reuse of the slot; a host payload (a specifier's environment, a
-tree-walker closure's or capture's, #987–#992) drops in the drain instead
-(§4.6). A tree-walker frame a macro holds (`Macro.body`'s `definition_env`
-and `foreign_expansions`) still drops with the body in the sweep: it is the
-one tree-walker frame a sweep can still free, the exception `PRD/GC_PRD.md`
-row 4f names until 4g moves the body into the table (Q1 (a), the owner's
-ruling of 2026-12-04 on #782). §8 shows this is what makes cycle reclamation
+tree-walker closure's or capture's, #987–#992, a macro's body and relinks,
+#1026) drops in the drain instead (§4.6). A tree-walker frame a macro holds
+(its body's `definition_env` and `foreign_expansions`) dropped with the
+body in the sweep until 4g.8 moved the body into the table (#1026): it was
+the one tree-walker frame a sweep could still free, the exception
+`PRD/GC_PRD.md` row 4f named (Q1 (a), the owner's ruling of 2026-12-04 on
+#782), and it now drops with the macro's payload in the drain. §8 shows this is what makes cycle reclamation
 work. A port's slot holds only the number of its entry in the heap's
 `PortTable` (#785). A port whose drop does no I/O — a string, bytevector or
 standard port — leaves the table in the sweep, as the sweep starts: each entry
@@ -640,8 +642,9 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   candidates come from specifier entries alone, so that a collection with
   dead closures and no dead specifier sorts nothing); the parent of a frame
   a queued closure holds, whose `Rc` the frame holds; and one a dead
-  macro's `definition_env` also holds, which the sweep drops after the
-  count. Each still leaves exactly once, at its drop, before the finish
+  macro's `definition_env` or `foreign_expansions` also holds, reached
+  through its queued payload's `CompiledMacro` and dropped in the drain
+  (#1026; the sweep dropped it after the count before). Each still leaves exactly once, at its drop, before the finish
   settles L. One goes the other way: a namespace a host tracks
   (`Heap::track_environment`, deprecated, #831) that only a dead
   specifier holds gives up its charge one collection early, since the
@@ -664,10 +667,12 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   whose re-read (`settle_live_bytes`) takes it out; an entry that finished
   first would count it live and push the next collection out, #836's
   growth (#987).
-- **Host payloads** (#987, #988, #990, #992). What a heap object holds in
-  Rust that the arenas cannot lay out, a tree-walker capture's
-  `Rc<CpsContinuation>`, a tree-walker closure's shape and frame, and an
-  environment specifier's environment, is kept out of its slot, in the heap's `HostPayloadTable` (the frames they hold
+- **Host payloads** (#987, #988, #990, #992, #1026). What a heap object
+  holds in Rust that the arenas cannot lay out, a tree-walker capture's
+  `Rc<CpsContinuation>`, a tree-walker closure's shape and frame, an
+  environment specifier's environment, and a macro's compiled body and the
+  relinks it carries (`MacroPayload`, behind one `Rc` so that the slot
+  stays four words, 4g.8), is kept out of its slot, in the heap's `HostPayloadTable` (the frames they hold
   are payload bytes, the frame account's, not external bytes: §6's frame
   account, #991)
   (`heap/host_payloads.rs`): a typed slab behind one `HeapTable`, each entry
@@ -690,7 +695,7 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   it, by the intervals before, and moved the steady-state lane's readings
   by a capacity step. No entry moves, so a survivor registered while no
   lower slot was free still sets the span. The owner's trace arm clones the payload's `Rc`s out (a
-  capture's one, a closure's two, a specifier's one)
+  capture's one, a closure's two, a specifier's one, a macro's one)
   under one short access and traces it with the table closed, in `drain`,
   which the mark phase runs in every ephemeron round, so payloads are inside
   the one fixpoint (`PRD/GC_PRD.md` §9.5). Classification reads the table's
@@ -700,8 +705,9 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   object arena's sweep, that each dead owner's entry was queued, owned by
   that slot (`HostPayloadTable::assert_queued`, with its positive control
   `heap::host_payloads::tests::a_check_build_refuses_a_payload_left_unqueued`,
-  `a_check_build_refuses_a_closure_left_unqueued` for closures and
-  `a_check_build_refuses_a_specifier_left_unqueued` for specifiers).
+  `a_check_build_refuses_a_closure_left_unqueued` for closures,
+  `a_check_build_refuses_a_specifier_left_unqueued` for specifiers and
+  `a_check_build_refuses_a_macro_left_unqueued` for macros).
   The sweep that frees an owner drops nothing of its payload.
 - **The drain** (`finalize_after_collection`) is one out-of-line function
   that both collection entries call once a collection ran and `with_roots`
@@ -1372,13 +1378,13 @@ expansion runs in (§7; point C of `PRD/GC_PRD.md` §11.3).
 | `HandleTable.ports` | `heap/port_table.rs` | Not a root: the heap's `PortTable` (#785), the `Rc<Port>` each port object's slot names by number, which hold Rust state and no value, so the derived trace skips the field. The table also records each entry's owner word, by which the sweep's pass finds a dead entry by its object's mark bit (#818) and which a check build's read compares by its bits; it must stay untraced, or every port object would live for ever. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason and so that exit's registry of tables can hold it weakly (§4.6, #786); the table teardown starts takes it over, so a heap keeps one for its life. The sweep's pass takes a dead plain port's entry out as the sweep starts, and the drain after the collection a file port's (§4.5, §4.6). A read, on every port operation, does not mark the table borrowed (`HeapTable::with_unguarded`, #818): it clones an `Rc` and reaches nothing. An entry need not hold its port's last `Rc`: the `Instance` holds the standard ports and caches the current ones, and a host may keep one |
 | `HandleTable.code` | `heap/code_store.rs` | Not a root: the heap's `CodeStore` (#942, §5.2's "Code descriptors"), the bodies of the VM's code descriptors, one entry a descriptor, each holding the body's box, as the pointer `Box::into_raw` made, and its owner's word, by which the sweep's pass finds a dead descriptor's entry by its mark bit, as the `PortTable` does a port's; traced, it would keep every descriptor alive. The pass moves a dead descriptor's body to a pending list, which the VM drains after the collection and `heap::teardown` after its sweep, so that no body drops in the sweep; the VM's release of a unit takes a body out first where its form has finished. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown |
 | `HandleTable.finals` | `heap/finalize.rs` | Not a root: the heap's `FinalRegistry` (#785, §4.6), whose entries name their objects by slot index so that a collection can find them dead, weak by design, so the derived trace skips the field. On the `HandleTable`, by its own `Rc`, beside the `PortTable` whose entries it names, and carried across teardown with it |
-| `HandleTable.payloads` | `heap/host_payloads.rs` | Not a root: the heap's `HostPayloadTable` (#987, §4.6), the tree-walker's captures and closures, and environment specifiers' environments (#988, #990, #992), each entry a payload and its owner's slot index, never traced: the owner's trace arm traces the payload, so tracing the table would keep every payload alive. The closure read, on every tree-walker call and in marking, does not mark the table borrowed (`HeapTable::with_unguarded`, as the port table's read, #818); the capture and specifier reads and every write do. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown with the registry, whose queue names its entries |
+| `HandleTable.payloads` | `heap/host_payloads.rs` | Not a root: the heap's `HostPayloadTable` (#987, §4.6), the tree-walker's captures and closures, environment specifiers' environments and macros' bodies with their relinks (#988, #990, #992, #1026), each entry a payload and its owner's slot index, never traced: the owner's trace arm traces the payload, so tracing the table would keep every payload alive. The closure read, on every tree-walker call and in marking, does not mark the table borrowed (`HeapTable::with_unguarded`, as the port table's read, #818); the capture, specifier and macro reads and every write do. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown with the registry, whose queue names its entries |
 | `HandleTable.placeholders` | `placeholder_store.rs` | Not a root: the heap's `PlaceholderList` (#836), its namespaces' placeholder stores keyed by `env_id`, which the sweep's pass walks to drop every placeholder and weak read-through record no traced link table marked (§4.5, §4.7). Weak by design, so the derived trace skips the field: traced, it would keep every listed namespace's placeholders. It holds stores, never a namespace, by `Rc` or `Weak`; a namespace's drop takes its store off at once (`PlaceholderHandle`). On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown, so the teardown sweep's pass empties the store of every namespace that outlives the heap |
 | `HandleTable.by_name` | `heap/handles.rs` | The heap's by-name record (#836, `Heap::by_name_record`): the record a VM unit's link table links for a name its namespace reaches by a visible scoped definition, read by name (§4.7; or by a macro-expansion alias, until #837's second PR deleted them; the record outlives that stack for the shape that remains, which on a VM heap only the raw `Environment::define_scoped_definition` makes, and #892 owns it, #837's D5). Made once, the first time a link needs it, and rooted here for the heap's life, so that an entry naming it never names a freed pair whatever the tables traced; `None` on a heap no such link was made on, as on every tree-walker heap. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason. Uncounted. Pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown |
 | `Heap.core_syntax_table` | `heap/mod.rs` | Syntactic-keyword markers (`begin`, `if`, `else`, …). Rooted on the same terms as `symbol_table` and marked beside it in `GcVisitor::new`: a marker *is* the identity of a form, so collecting one would let the next intern mint a different object for the same keyword. Leaves, so mark-only. Should join the immortal set with the symbol table (§9.2) |
 | `Heap.default_prompt_tag` | `heap/mod.rs` | The default continuation prompt tag (#957), made on first use: `(default-continuation-prompt-tag)` answers it and a prompt with no tag installs for it, so an abort to it must find the same object after any collection. Visited from `GcVisitor::new`, not only marked, since its name is a symbol no table holds, which only the tag's trace keeps (4g.2). Cleared at teardown |
 | A compilation's `LiteralPool` | `crates/patina-core/src/literal_pool.rs` | The heap literals of the form being compiled, from its expansion until the code that holds them is traced in its own right (§9.7, #705, #869): registered with the heap's root set for the pool's life, its entries reported as slots. The VM's `load_unit` takes the pool and drops it once the unit's descriptors hold its constants (#942), before the form runs; the tree-walker's `eval_in_env_with` once the form's run returns; and a `Step::Eval`'s is retired to a slot on the heap's `Instance` (`Evaluator::retire_pool`, at most one), released by the next retirement, the start of the driver's next collection, before it marks, or a run's return (§7). So it never holds more than one form's quoted text |
-| Macro literals, relinks and environments | `heap/mod.rs`, `binding_record.rs`, `compiled_macro.rs` | Reached via the `Macro` heap-variant trace rule when the macro binding is live: the literals the object holds (§9.6); the record of each relinked identifier it carries (`HeapObjectData::Macro.relinks`, #837, §9.6), with the record's cell and the value the cell holds; and its body's `definition_env` and each `foreign_expansions` environment (§4.3). Pinned by the sentinel test `compiled_macro_fields`, whose carried record is in no slot and reachable only through the object, shown failing with the arm's `relinks` line deleted and again with `CarriedRelink::link` marked `skip`; `a_macros_relinks_die_with_the_macro` pins that the edge lasts exactly as long as the macro |
+| Macro literals, relinks and environments | `heap/mod.rs`, `heap/host_payloads.rs`, `binding_record.rs`, `compiled_macro.rs` | Reached via the `Macro` heap-variant trace rule when the macro binding is live: the literals the object holds (§9.6); and through its host payload (`MacroPayload`, #1026) the record of each relinked identifier it carries (`MacroPayload.relinks`, #837, §9.6), with the record's cell and the value the cell holds, and its body's `definition_env` and each `foreign_expansions` environment (§4.3). Pinned by the sentinel test `compiled_macro_fields`, whose carried record is in no slot and reachable only through the object, shown failing with the arm's `relinks` line deleted, when the object held them (#837), and again with `CarriedRelink::link` marked `skip`; `a_macros_relinks_die_with_the_macro` pins that the edge lasts exactly as long as the macro |
 | In-flight `ExceptionObject.irritants` | `crates/patina-core/src/error.rs:44` | Lives in a propagating `Err` on the Rust stack; covered by deferral (GC never runs during unwinding — safe points are at loop tops, not in error paths) |
 
 ### 5.4 A new field, variant or root provider (#623)
@@ -1438,7 +1444,8 @@ a traced struct, or a root provider meets two rules:
    judges it. A walk that recurses gets a sentinel down each of its
    branches, not only one. The tests live beside the code:
    `heap/trace_sentinels.rs` for heap kinds, the macro object with each
-   of its literals and its body's environments, `CpsContinuation`, `ContValue`
+   of its literals and, through its host payload, its body's environments
+   and a carried relink's record, `CpsContinuation`, `ContValue`
    and each branch of the expression-literal walk, and a code descriptor's
    constants and link table (#943); the
    `gc_edge_tests` modules of `environment.rs` and `library.rs`;
@@ -3044,9 +3051,9 @@ No, because the two edge directions have asymmetric ownership:
   ownership, invisible to `Rc`.
 - **heap → env** edges are owning `Rc<Environment>` held **inside heap slots**
   or in host payloads the slot names (a tree-walker closure's captured env,
-  `CpsContinuation.env` and an environment specifier's environment, #992),
-  and a `Macro`'s `CompiledMacro.definition_env` and `foreign_expansions`
-  environments). A VM closure's cycle runs through
+  `CpsContinuation.env`, an environment specifier's environment, #992, and
+  a `Macro`'s `CompiledMacro.definition_env` and `foreign_expansions`
+  environments, #1026). A VM closure's cycle runs through
   its unit's link table, outside the heap (below).
 
 Every environment cycle must route through a heap slot, because binding maps
@@ -3056,24 +3063,27 @@ acyclic trees. When a closure cluster becomes unreachable from roots:
 1. the tracer never marks the `Closure`/`Continuation`/`Macro` slot;
 2. sweep tombstones the slot, dropping its `HeapObjectData` — including the
    `Rc<Environment>`;
-   A tree-walker capture or closure and an environment specifier are the
-   exception: the slot holds only a `HostId`, and its payload (a capture's
-   `Rc<CpsContinuation>`, a closure's shape and frame, a specifier's
-   environment), the environment with it, drops in the drain after the
-   collection, before Scheme resumes, with no heap borrow held (§4.6, #987,
-   #990, #992). The cycle is still broken in the same collection;
+   A tree-walker capture or closure, an environment specifier and a macro
+   are the exception: the slot holds only a `HostId`, and its payload (a
+   capture's `Rc<CpsContinuation>`, a closure's shape and frame, a
+   specifier's environment, a macro's body and relinks), the environment
+   with it, drops in the drain after the collection, before Scheme resumes,
+   with no heap borrow held (§4.6, #987, #990, #992, #1026). The cycle is
+   still broken in the same collection;
 3. the environment's refcount falls; if that was the last strong ref, the env
    drops, dropping its binding maps (which held only non-owning indices);
 4. anything those bindings pointed at was likewise unmarked and swept in the
    same collection (reachability is transitive).
 
 `heap::trace_sentinels::a_foreign_expansion_environment_dies_with_its_macro`
-pins steps 1–3 for a macro's `foreign_expansions` environment.
+pins steps 1–3 for a macro's `foreign_expansions` environment: it lives
+past the sweep and dies in the drain (`finalize_queued`, #1026).
 
 The same argument covers `set-cdr!` pair cycles trivially (pairs own nothing)
-and `Rc`-payload variants like `Macro` (their `Rc` payloads drop at
+and `Rc`-payload variants like `Procedure` (their `Rc` payloads drop at
 tombstone time unless shared with a live holder — and a live holder means
-they were correctly marked).
+they were correctly marked); a host payload, a `Macro`'s since #1026, drops
+in the drain on the same terms.
 
 **Consequence:** tombstoning at sweep (§4.5) is load-bearing, not cosmetic.
 Deferring payload drop to slot reuse would keep env cycles alive indefinitely
@@ -3122,8 +3132,9 @@ left of the old library is a cycle only the collector reaches: on the VM,
 a slot's record → its cell → a closure → its descriptor → its unit's link
 table → the namespace (above); on the tree-walker, a slot's record → its
 cell → a closure → its environment; for a macro, a slot's record → its
-cell → the `Macro` → `CompiledMacro.definition_env`. The sweep tombstones
-the unmarked closures and macros, and on the VM the code release then lets
+cell → the `Macro` → its host payload → `CompiledMacro.definition_env`.
+The sweep tombstones the unmarked closures and macros, the drain drops the
+macros' and the tree-walker closures' payloads (#1026), and on the VM the code release then lets
 the unit go with the namespace's last `Rc`. #838's audit holds every
 holder of a replaced namespace to SD3's two criteria, one for the
 namespace and one for its records and cells. A namespace may be kept only
@@ -3141,7 +3152,8 @@ continuation, or a structure, promise or parameter that holds one): a
 cell's owner word is the fixnum `env_id << 4`, which names no namespace,
 so a record and a cell over plain data keep nothing but themselves (§3.3,
 §4.7). A live generated macro's **carried relinks** are holders of the same
-kind (`HeapObjectData::Macro.relinks`, #837's second PR): each is the
+kind (`MacroPayload.relinks`, #837's second PR, in the macro's host
+payload since #1026): each is the
 record of a binding of the old library's, and keeps the namespace where
 the record's value reaches its code. For an identifier in the macro's
 template that adds nothing to what `foreign_expansions` already holds; for
@@ -3576,7 +3588,7 @@ load stub's instruction starts (Q3 on #782, #948).
 ### 9.6 Macro literals
 
 A macro object holds the literals of its patterns and templates
-(`HeapObjectData::Macro { body, literals }`) and traces them as any value
+(`HeapObjectData::Macro { id, literals, .. }`) and traces them as any value
 field; a pattern or template names one by index (`LiteralId`), and the
 matcher and expander read it through the macro's value
 (`Heap::macro_literal`, `Cx::macro_literal`, #718). Until then the
@@ -3586,15 +3598,21 @@ heap, so one held anywhere, cloned or outliving its object, names nothing a
 collection can free, and a context can read a literal as a `Value` without
 the raw-word API.
 
-The object holds a second vector for the same reason (#837):
+A macro carries a second vector for the same reason (#837):
 `relinks: Box<[CarriedRelink]>`, the relinked identifiers among its
 literals, each the identifier's key (its spelling in the macro, the scope of
 the expansion that relinked it, the spelling its generator's template wrote)
 with the binding record it was relinked to. Key and record are one
-structure in the object, so there are no two halves to keep in step and a
-`CompiledMacro` gains no field. The record is the one word; the object's
-trace reaches it through `CarriedRelink`'s derived trace, and it lives
-exactly as long as the macro. A context writes them with
+structure, so there are no two halves to keep in step and a
+`CompiledMacro` gains no field. The object held the vector until 4g.8
+moved it, with the body, into the macro's host payload
+(`MacroPayload { body, relinks }`, #1026, §4.6); the object keeps
+`carried`, their count, so that the byte account still charges them as its
+own and a macro that carries none answers none without reading the table
+(`Heap::macro_relinks`, which clones them out). The record is the one word;
+the object's trace reaches it through the payload's and `CarriedRelink`'s
+derived traces, and it lives exactly as long as the macro, until the drain
+drops the dead macro's payload. A context writes them with
 `Cx::alloc_macro_with_relinks` and reads them back branded with
 `Cx::macro_relinks`; `alloc_macro` makes an object with none, and an empty
 vector allocates nothing. The context's is the one way in from outside
@@ -3602,8 +3620,8 @@ core: `Heap`'s allocator for one is core's own, since a `CarriedRelink` is
 an unbranded record. A check build refuses a carried record that is a
 placeholder, a read-through record or the by-name record
 (`Record::refused_as_a_link`), as `LinkTable::link_in` refuses a pinned
-one, and a `Carried` whose handle early binding branded. The byte account charges a relink its 48 bytes, and the object's slot
-is 72 bytes as before (`the_object_slots_size_is_watched`). The desugarer
+one, and a `Carried` whose handle early binding branded. The byte account charges a relink its 48 bytes, `carried` of them since
+#1026, and the object's slot is 72 bytes as before (`the_object_slots_size_is_watched`). The desugarer
 makes one for each relinked identifier among the literals of a macro it
 compiles (`Desugarer::relinks_carried_by`), which only a generated macro
 has, and puts each back in the table of a form that expands the macro,
@@ -3735,8 +3753,12 @@ from growing.
   re-points through the funnel (4g.3, #1021). The scan reads
   each payload's type as written, so a type that wraps one in a struct of its
   own is beyond it unless the scan is told of the struct (`SHARED_WRAPPERS`),
-  as it is of `CarriedRelink`, whose two spellings put `Macro.relinks` on the
-  list (#837).
+  as it was of `CarriedRelink`, whose two spellings put `Macro.relinks` on
+  the list (#837). 4g.8 moved a macro's body and relinks into its host
+  payload (#1026), which took `Macro.body` and `Macro.relinks` off the list,
+  now `Procedure.0`, `Symbol.0` and `VmCode.links`, and left
+  `SHARED_WRAPPERS` empty; the scan takes the wrappers as a parameter, and
+  its positive control passes `CarriedRelink` to it.
 
 The last two are tests in
 `crates/patina-interpreter/src/reentry_lint_control.rs`, each with a positive
@@ -3768,7 +3790,8 @@ id 0 with no lookup.
   `CoreExpr`, `CpsExpr` and its linked references (#872), `Environment`'s
   scoped bindings, `CompiledMacro`, the VM's `alpha_rename`, and #837's
   `EarlyBinding.relinked` (keyed by `ScopeId`), `RelinkedEmit.scopes` and
-  `CarriedRelink.guard`, a `ScopeId` in the heap's `Macro.relinks`.
+  `CarriedRelink.guard`, a `ScopeId` in a macro's host payload's
+  `MacroPayload.relinks` (#1026).
 - **A `ScopeId` is never reused; a set's id is.** Scopes are still minted by
   `ScopeId::fresh`, in increasing order, and #788 calls it nowhere:
   `ScopeSet::introducing_scope`, #613's scoped index and #837's relinked
@@ -3843,8 +3866,9 @@ needs no free-list test), so no collection pays for it. 5c is its consumer.
   `CompiledMacro::template_scopes` takes their union, and
   `Heap::alloc_macro_with_relinks`, which every allocator of a macro object
   reaches, interns it once. Its id is `HeapObjectData::Macro.scopes`,
-  beside `literals` and not in the body, so that 4g's item can move the body
-  into 4f's `HostPayloadTable` without touching it. The `Macro` arm of
+  beside `literals` and not in the body, so that 4g's item could move the
+  body into 4f's `HostPayloadTable` without touching it, as 4g.8 did
+  (#1026). The `Macro` arm of
   `trace_object_children` sets its bit as the identifier's arm does (§4.3),
   so the set lives exactly as long as the macro. A macro whose templates hold
   no scope, as one written at top level, takes id 0 and costs nothing; the

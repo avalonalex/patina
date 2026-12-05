@@ -468,24 +468,25 @@ pub enum HeapObjectData {
     /// A port: its entry in the heap's `PortTable`, which holds the port
     /// itself (#785).
     Port(PortId),
-    /// A `syntax-rules` transformer: its compiled rules, and the literals
-    /// they name by index (`LiteralId`), which this object holds and traces
-    /// so that no `CompiledMacro` holds a word (#718).
+    /// A `syntax-rules` transformer. Its compiled rules and the relinks it
+    /// carries are a host payload under `id` (`MacroPayload`, 4g.8, #1026),
+    /// traced from here and dropped in the drain, as a closure's are. The
+    /// literals the rules name by index (`LiteralId`) are this object's,
+    /// held and traced here so that no `CompiledMacro` holds a word (#718).
     Macro {
-        body: Rc<crate::compiled_macro::CompiledMacro>,
+        id: HostId,
         literals: Box<[TaggedValue]>,
-        /// The id of the set of every scope `body` holds off the heap
+        /// The id of the set of every scope the body holds off the heap
         /// (`CompiledMacro::template_scopes`), interned in the heap's
         /// scope-set table when the object is made and marked when it is
         /// traced, as an identifier's set is, so that the table's report
-        /// counts those scopes while the macro lives (#789). Here, not in
-        /// `body`, so that the body can move without it. The empty set's
-        /// id, 0, for a macro whose templates hold no scope.
+        /// counts those scopes while the macro lives (#789). The empty
+        /// set's id, 0, for a macro whose templates hold no scope.
         scopes: ScopeSetId,
-        /// The relinked identifiers among `literals`, each with the record
-        /// it was relinked to (#837): held and traced here for the same
-        /// reason. Empty, and no allocation, for a macro that carries none.
-        relinks: Box<[crate::binding_record::CarriedRelink]>,
+        /// How many relinked identifiers the payload carries (#837): so
+        /// that the account charges them as the object's own, and a macro
+        /// that carries none answers none without reading the table.
+        carried: u32,
     },
     /// A record type (4g.5, #1023): its name and its fields' names, each a
     /// symbol's word, traced. Its identity is its word: `define-record-type`
@@ -1823,12 +1824,21 @@ impl Heap {
         // Every macro object is made here, so every one's template scopes
         // are in the table: id 0, with no lookup, where they are none.
         let scopes = self.scope_sets.intern(body.template_scopes());
-        self.alloc_object(HeapObjectData::Macro {
+        let carried = u32::try_from(relinks.len()).expect("more than 2^32 relinks in one macro");
+        let owner = self.next_object_slot();
+        let payload = host_payloads::MacroPayload {
             body,
+            relinks: relinks.into_boxed_slice(),
+        };
+        let id = (self.handles.payloads()).register(owner, HostPayload::Macro(Rc::new(payload)));
+        let object = self.alloc_object(HeapObjectData::Macro {
+            id,
             literals: literals.into_boxed_slice(),
             scopes,
-            relinks: relinks.into_boxed_slice(),
-        })
+            carried,
+        });
+        debug_assert_eq!(object.heap_index(), owner);
+        object
     }
 
     /// A new record type named `name` with the fields `fields`, each
@@ -3567,16 +3577,22 @@ impl Heap {
         self.handles.ports().len()
     }
 
-    /// Get the CompiledMacro from a TaggedValue, if it is one
+    /// The compiled body of the macro `tv`, cloned out of its host payload
+    /// (#1026), or `None` if `tv` is no macro.
     #[inline]
-    pub fn get_macro(&self, tv: TaggedValue) -> Option<&Rc<crate::compiled_macro::CompiledMacro>> {
+    pub fn get_macro(&self, tv: TaggedValue) -> Option<Rc<crate::compiled_macro::CompiledMacro>> {
         if !tv.is_object() {
             return None;
         }
         match self.get_object(tv) {
-            HeapObjectData::Macro { body, .. } => Some(body),
+            HeapObjectData::Macro { id, .. } => Some(self.macro_body(*id)),
             _ => None,
         }
+    }
+
+    /// The compiled body of the macro whose payload `id` names (#1026).
+    pub(crate) fn macro_body(&self, id: HostId) -> Rc<crate::compiled_macro::CompiledMacro> {
+        Rc::clone(&self.handles.payloads().macro_payload(id).body)
     }
 
     /// The literal `id` of the macro object `mac`: `None` if `mac` is no
@@ -3596,19 +3612,23 @@ impl Heap {
         }
     }
 
-    /// The relinked identifiers the macro object `mac` carries (#837):
-    /// empty if `mac` is no macro or carries none.
+    /// The relinked identifiers the macro object `mac` carries (#837),
+    /// cloned out of its payload (#1026): empty, without allocating or
+    /// reading the table, if `mac` is no macro or carries none.
     #[inline]
     pub(crate) fn macro_relinks(
         &self,
         mac: TaggedValue,
-    ) -> &[crate::binding_record::CarriedRelink] {
+    ) -> Vec<crate::binding_record::CarriedRelink> {
         if !mac.is_object() {
-            return &[];
+            return Vec::new();
         }
         match self.get_object(mac) {
-            HeapObjectData::Macro { relinks, .. } => relinks,
-            _ => &[],
+            HeapObjectData::Macro { carried: 0, .. } => Vec::new(),
+            HeapObjectData::Macro { id, .. } => {
+                self.handles.payloads().macro_payload(*id).relinks.to_vec()
+            }
+            _ => Vec::new(),
         }
     }
 

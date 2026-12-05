@@ -502,7 +502,11 @@ fn format_object(obj: &HeapObjectData, heap: &Heap, buf: &mut String, printer: &
         // Cloned out of the heap's `PortTable`, and formatted after the
         // table's access has ended.
         HeapObjectData::Port(id) => write!(buf, "{}", heap.port_of(*id)).unwrap(),
-        HeapObjectData::Macro { body, .. } => write!(buf, "#<macro:{}>", body.name).unwrap(),
+        // Its body cloned out of the host payload table (#1026), and
+        // formatted after the table's access has ended.
+        HeapObjectData::Macro { id, .. } => {
+            write!(buf, "#<macro:{}>", heap.macro_body(*id).name).unwrap()
+        }
         // Reachable from macro-debug output and from the residual cases in
         // `patina-tests/tests/syntax_as_a_value.rs` — a marker no longer
         // survives an ordinary variable reference. Prints its canonical

@@ -529,10 +529,13 @@ pub struct CompiledRule {
 ///
 /// Contains all rules for a syntax-rules macro in compiled form: the body
 /// of a macro object, which holds the literals its rules name
-/// (`HeapObjectData::Macro`, #718).
+/// (`HeapObjectData::Macro`, #718). The object holds the body in its host
+/// payload (`MacroPayload`, 4g.8, #1026), beside the relinks it carries,
+/// and the payload drops in the drain after the collection that finds the
+/// object dead, not in the sweep.
 ///
-/// Its trace (derived, #686) reports the environments it keeps live; the
-/// object traces the literals. Pinned by the sentinel test
+/// Its trace (derived, #686) reports the environments it keeps live,
+/// reached through the payload; the object traces the literals. Pinned by the sentinel test
 /// `compiled_macro_fields`.
 ///
 /// It also holds scopes off the heap: `definition_scopes`, each
@@ -648,6 +651,12 @@ pub struct CompiledMacro {
     /// two environments the walk has nearly always seen already.
     pub foreign_expansions: Vec<(ScopeId, Rc<Environment>)>,
 }
+
+/// Traced wherever it is reached, which is from its macro's host payload
+/// alone (`MacroPayload`, #1026): each macro object is made with a body of
+/// its own, and the other holders of its `Rc`, an expansion's, are not
+/// traced. Its traced fields are environments, which the visitor walks once.
+impl crate::heap::trace::TraceThroughRc for CompiledMacro {}
 
 impl CompiledMacro {
     /// Collect the free identifier names mentioned by every rule's template.
