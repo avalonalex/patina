@@ -272,17 +272,14 @@ mod tests {
     use super::*;
     use std::rc::Rc;
 
-    /// The census sizes a macro object by its header and a word for each
-    /// literal and each carried relink's record (#837): a plain macro is 16
-    /// bytes and no length, and one with a literal and a relink is 32 and
-    /// 2. A program makes a relink only in a generated macro that keeps a
-    /// relinked identifier, which the census's own lane, which runs
-    /// programs, need not reach.
     /// A variant's `Drop` flag is its payload's types' (#931): owning a
     /// buffer or an `Rc` needs `Drop`, words, ids and flags do not. Each
     /// kind here is built by a literal; the rest follow from the same
     /// function, which names every field of every variant. A payload made
-    /// plain flips its row here, which is the point of reading it.
+    /// plain flips its row here, which is the point of reading it. Each
+    /// row also agrees with the field list GC stage 4g's gate holds
+    /// (`payload_fields_needing_drop`, #1027), and the kinds 4g made plain
+    /// or left owning have rows of their own.
     #[test]
     fn a_variants_drop_flag_is_its_payloads_types() {
         let rows: Vec<(&str, HeapObjectData, bool)> = vec![
@@ -369,12 +366,69 @@ mod tests {
                 false,
             ),
             ("Free", HeapObjectData::Free, false),
+            // 4g's kinds: plain since 4g.1, 4g.2 and 4g.3 (#1019, #1020,
+            // #1021), and owning a `Box` of words still (4g.5, 4g.6, 4g.8).
+            (
+                "Ephemeron",
+                HeapObjectData::Ephemeron(Some((TaggedValue::NULL, TaggedValue::NULL))),
+                false,
+            ),
+            (
+                "PromptTag",
+                HeapObjectData::PromptTag {
+                    id: 1,
+                    name: TaggedValue::FALSE,
+                },
+                false,
+            ),
+            ("Promise", HeapObjectData::Promise(TaggedValue::NULL), false),
+            (
+                "PromiseBox",
+                HeapObjectData::PromiseBox(crate::heap::PromiseState::Forced(TaggedValue::NULL)),
+                false,
+            ),
+            (
+                "RecordType",
+                HeapObjectData::RecordType {
+                    name: TaggedValue::FALSE,
+                    fields: Box::new([]),
+                },
+                true,
+            ),
+            (
+                "Record",
+                HeapObjectData::Record {
+                    record_type: TaggedValue::FALSE,
+                    fields: Box::new([]),
+                },
+                true,
+            ),
+            (
+                "Macro",
+                HeapObjectData::Macro {
+                    id: crate::heap::host_payloads::tests::any_id(),
+                    literals: Box::new([]),
+                    scopes: crate::heap::scope_sets::ScopeSetId::EMPTY,
+                    carried: 0,
+                },
+                true,
+            ),
         ];
+        let listed = crate::heap::payload_fields_needing_drop();
         for (name, data, drops) in &rows {
             assert_eq!(payload_needs_drop(data), *drops, "{name}");
+            let prefix = format!("{name}.");
+            let in_list = listed.iter().any(|field| field.starts_with(&prefix));
+            assert_eq!(in_list, *drops, "{name}: the gate's field list");
         }
     }
 
+    /// The census sizes a macro object by its header and a word for each
+    /// literal and each carried relink's record (#837): a plain macro is 16
+    /// bytes and no length, and one with a literal and a relink is 32 and
+    /// 2. A program makes a relink only in a generated macro that keeps a
+    /// relinked identifier, which the census's own lane, which runs
+    /// programs, need not reach.
     #[test]
     fn a_macros_relinks_are_words_of_the_object() {
         // The relinks are the payload's (#1026), counted by the object.

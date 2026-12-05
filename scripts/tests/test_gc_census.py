@@ -1,6 +1,6 @@
 """The census script's payload shares (#931): what it reads of
-SHARED_PAYLOADS, and the shares it computes from a summary's variant counts
-and Drop flags."""
+SHARED_PAYLOADS and DROP_PAYLOADS (#1027), and the shares it computes from a
+summary's variant counts and Drop flags, in all and by kind."""
 import sys
 import unittest
 from pathlib import Path
@@ -28,6 +28,41 @@ const SHARED_PAYLOADS: &[&str] = &[
         self.assertIn('Procedure', names)
         self.assertNotIn('Identifier', names)
 
+    def test_the_real_list_is_gc_stage_4gs_end_state(self):
+        # The owner's ruling Q1 (a) of 2026-12-04 (#1027): at most these
+        # three, so stage 5 can take each off without editing this test.
+        self.assertLessEqual(set(gc_census.shared_variants()), {'Procedure', 'Symbol', 'VmCode'})
+
+
+class DropListed(unittest.TestCase):
+    def test_the_list_is_read_by_variant_with_owners_and_comments_skipped(self):
+        text = '''
+const DROP_PAYLOADS: &[(&str, &str)] = &[
+    ("BigInt.0", "5d"),
+    // ("Commented.out", "5c"),
+    ("Exception.kind", "5c"),
+    ("Exception.message", "5c"), // trailing ("Trailing.x", "5c")
+];
+'''
+        self.assertEqual(gc_census.drop_listed_variants(text), ['BigInt', 'Exception'])
+
+    def test_a_checkout_without_the_list_reads_none(self):
+        self.assertIsNone(gc_census.drop_listed_variants('const SHARED_PAYLOADS: &[&str] = &[];'))
+
+    def test_a_reshaped_head_still_parses(self):
+        text = 'pub(crate) const DROP_PAYLOADS: &[(&str, Owner)] =\n    &[\n    ("BigInt.0", Owner::S5d),\n];'
+        self.assertEqual(gc_census.drop_listed_variants(text), ['BigInt'])
+
+    def test_a_list_named_but_not_parsed_is_an_error(self):
+        with self.assertRaises(ValueError):
+            gc_census.drop_listed_variants('static DROP_PAYLOADS: Vec<Owner> = vec![];')
+
+    def test_the_real_list_is_read(self):
+        self.assertIn('BigInt', gc_census.drop_listed_variants())
+
+    def test_the_real_list_holds_every_shared_variant(self):
+        self.assertLessEqual(set(gc_census.shared_variants()), set(gc_census.drop_listed_variants()))
+
 
 def summary(obj_variant, drops, vectors=0, strings=0, pairs=0):
     names = ['Real', 'Symbol', 'Procedure', 'Identifier']
@@ -47,6 +82,11 @@ class Shares(unittest.TestCase):
         self.assertAlmostEqual(shares['drop_share_slots'], 17 / 40)
         self.assertAlmostEqual(shares['shared_share_objects'], 7 / 40)
         self.assertEqual(shares['drop_variants'], ['Symbol', 'Procedure'])
+        self.assertEqual([n for n, _ in shares['drop_by_variant']], ['Procedure', 'Symbol'])
+        self.assertAlmostEqual(shares['drop_by_variant'][0][1], 4 / 40)
+        self.assertEqual([n for n, _ in shares['shared_by_variant']], ['Procedure', 'Symbol'])
+        # Both are in the checkout's DROP_PAYLOADS.
+        self.assertEqual(shares['drop_unlisted'], [])
 
     def test_a_flag_seen_in_any_workload_counts(self):
         a = summary([1, 0, 0, 0], [0, 0, 0, 0])
