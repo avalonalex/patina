@@ -130,11 +130,13 @@
       (srfi-69:alist->hash-table alist equal (as-srfi-69-hash-function hash)))
 
     ;; Deviation 2. Keyed by identity, and hashed by it too: SRFI 69's
-    ;; `hash-by-identity` has no branch for a record, so every table would land
-    ;; in one bucket and each lookup would scan every immutable table ever
-    ;; made. `equal-hash` separates them and is stable under mutation.
+    ;; `hash-by-identity` is `eq?`'s own hash, a heap object's index, which
+    ;; separates the tables and does not move when one's contents change.
+    ;; `equal-hash` hashed a table by its slot until it walked a record's
+    ;; fields (#1018); after that a mutation of a key or value an immutable
+    ;; table shares moved its hash, and the table read as mutable.
     (define immutable-tables
-      (%make-hash-table eq? equal-hash))
+      (%make-hash-table eq? hash-by-identity))
 
     (define (immutable? ht)
       (hash-table-ref/default immutable-tables ht #f))
