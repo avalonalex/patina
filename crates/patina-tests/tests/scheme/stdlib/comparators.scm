@@ -61,4 +61,14 @@
         (sc:comparator? sc:default-comparator)
         (sc:=? sc:equal-comparator '(1 #(2)) '(1 #(2)))))
 
+;; SRFI 128: a comparator's hash answers alike for two objects its equality
+;; accepts. Two records with the same fields are `equal?` (field by field, as
+;; chibi compares them), so `default-hash` of lists holding them agrees
+;; (#1018). chibi and Gauche answer #t.
+(test-assert "two records with the same fields hash alike under default-hash"
+  (let ()
+    (define-record-type point (make-point x y) point? (x point-x) (y point-y))
+    (= (default-hash (list (make-point 1 2)))
+       (default-hash (list (make-point 1 2))))))
+
 (test-end)
