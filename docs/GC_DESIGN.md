@@ -365,17 +365,17 @@ Notes:
 - Borrow discipline: `collect` needs `&mut Heap`, so the caller must hold the
   single `borrow_mut()` for the whole collection — which is exactly why safe
   points must be borrow-free (§7). But `visit_env` and object-variant tracing
-  read interiors: environments' binding maps, which are `RefCell`s, and
-  `Record.fields`, an `Rc<Interior<…>>` (#708).
-  Those are *separate* cells from the heap's, so tracing them under the heap
+  read interiors: environments' binding maps, which are `RefCell`s. Those
+  are *separate* cells from the heap's, so tracing them under the heap
   borrow is fine. A cell's value and a parameter's are plain fields
   (#930): the mark phase reads them as it reads any field, and the funnel
   writes them through `&mut Heap`. So is an ephemeron's pair (4g.1, #1019):
   `run_mark_phase` reads it under its visitor's `&Heap` and breaks the
   unretained pairs through `&mut Heap` once the visitor is done, after the
-  fixpoint and before the sweep. So is a promise's state since 4g.3 (#1021),
-  in a `PromiseBox` the promise points to, and a record's fields leave
-  `Interior` later in 4g.
+  fixpoint and before the sweep. So are a promise's state since 4g.3
+  (#1021), in a `PromiseBox` the promise points to, and a record's fields
+  since 4g.6 (#1024), which `Heap::write_record_field` writes. No payload
+  holds an `Interior` since 4g.6, and the type is gone.
 
 ### 4.2 Mark state
 
@@ -415,7 +415,7 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | `Complex` | `real`, `imag` |
 | `Exception` | each of `irritants` |
 | `RecordType` | `name` and each of `fields`, symbols (4g.5, #1023): interned, and so roots until 5c, but traced as any value field is; its identity is its word, which `define-record-type`'s generativity needs |
-| `Record` | `record_type`, its type's `RecordType` object (4g.4, #1022), which `%record-type-of` answers, so the type a program reads from a record is one object and an ephemeron keyed by it holds while the record lives; each of `fields` (through the `Rc<Interior<Vec<_>>>`) |
+| `Record` | `record_type`, its type's `RecordType` object (4g.4, #1022), which `%record-type-of` answers, so the type a program reads from a record is one object and an ephemeron keyed by it holds while the record lives; each of `fields`, a plain `Box<[TaggedValue]>` since 4g.6 (#1024) |
 | `Parameter` | `value` + `converter` (one value since #930) |
 | `Promise` | its box, a `PromiseBox` (4g.3, #1021): promises that SRFI 45's iterative forcing joins share one box: `Heap::promise_update` copies the inner box's state into the outer promise's box and re-points the inner promise at the outer's box, both through the funnel |
 | `PromiseBox` | delayed thunk / forced value, a plain field written through the funnel |
@@ -2472,9 +2472,9 @@ beside today's `SharedHeap` surface until they do.
   - reads that handed out a reference into the heap answer owned
     (`get_bigint`, `get_exception`, `get_port`) or borrowed
     (`get_string_chars`, `vector_slice`, `get_symbol_name`);
-  - records, parameters and promises are read and written as values, not
-    through their `Rc` payloads, which only core can borrow: a payload that
-    changes is in an `Interior` (#708);
+  - records, parameters and promises are read and written as values: a
+    payload that changes is a plain field, which only core writes, through
+    `&mut Heap` (#708; an `Interior` held records' fields until 4g.6, #1024);
   - `string_fill` and `string_copy_chars` write a string in place: the
     heap hands out no `&mut` into a vector, string or bytevector, and
     `vector_slice_mut`, `get_string_chars_mut` and `get_bytevector_mut`
@@ -3071,9 +3071,9 @@ acyclic trees. When a closure cluster becomes unreachable from roots:
 pins steps 1–3 for a macro's `foreign_expansions` environment.
 
 The same argument covers `set-cdr!` pair cycles trivially (pairs own nothing)
-and `Rc`-payload variants like `Record` (its `Rc<Interior<…>>`
-payloads drop at tombstone time unless shared with a live holder — and a live
-holder means they were correctly marked).
+and `Rc`-payload variants like `Macro` (their `Rc` payloads drop at
+tombstone time unless shared with a live holder — and a live holder means
+they were correctly marked).
 
 **Consequence:** tombstoning at sweep (§4.5) is load-bearing, not cosmetic.
 Deferring payload drop to slot reuse would keep env cycles alive indefinitely
@@ -3721,8 +3721,8 @@ from growing.
 - **No new `thread_local!`**, by #622's clippy rule and its listed statics
   (§7).
 - **No `static mut`** in any crate. Nothing is listed.
-- **No `Rc`, `RefCell`, `Cell` or `Interior` in a heap payload but the
-  listed ones.** The ones `HeapObjectData` holds are listed by variant and
+- **No `Rc`, `RefCell` or `Cell` in a heap payload but the listed
+  ones.** The ones `HeapObjectData` holds are listed by variant and
   field (`SHARED_PAYLOADS`). Rule 3 of §18.2 takes them out by stage 5, and
   each comes off the list as its payload goes. A new one fails the test
   until it is listed, so it is added on purpose. A payload that changes after
@@ -3730,7 +3730,8 @@ from growing.
   `&mut Heap`, through the funnel or `Heap::promise_update`, so such a
   payload can be a plain field, as `VmClosure.free_vars` is. So can the
   ephemeron, which the mark phase breaks through `&mut Heap` once its visitor
-  is done (4g.1, #1019), and the promise's box, which `Heap::promise_update`
+  is done (4g.1, #1019), the record's fields (4g.6, #1024), and the
+  promise's box, which `Heap::promise_update`
   re-points through the funnel (4g.3, #1021). The scan reads
   each payload's type as written, so a type that wraps one in a struct of its
   own is beyond it unless the scan is told of the struct (`SHARED_WRAPPERS`),

@@ -278,7 +278,7 @@ impl HeapObjectData {
             HeapObjectData::Record {
                 record_type: _,
                 fields,
-            } => fields.borrow().capacity() * VALUE_BYTES,
+            } => fields.len() * VALUE_BYTES,
             HeapObjectData::Values(values) => values.capacity() * VALUE_BYTES,
             HeapObjectData::VmClosure { code: _, free_vars } => free_vars.capacity() * VALUE_BYTES,
             // The constants are the descriptor's own; the body is the code

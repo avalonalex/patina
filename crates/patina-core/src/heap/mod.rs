@@ -361,75 +361,6 @@ pub enum PromiseState {
     Forced(TaggedValue),
 }
 
-/// A payload of a heap object that changes after the object is made: a
-/// record's fields. Only core reaches inside. A store goes through the
-/// funnel ([`Cx::store`](crate::Cx::store), [`Heap::store`]), and a read
-/// through an accessor that answers by value.
-///
-/// A cell's value and a parameter's are plain fields instead (#930), and
-/// so are an ephemeron's pair (4g.1, #1019) and a promise's box (4g.3,
-/// #1021); the records follow at GC stage 4g: a payload only the funnel
-/// writes is written through `&mut Heap`, and what keeps code outside core
-/// from writing it is that nothing answers a `&mut HeapObjectData`.
-///
-/// Code outside core can match a [`HeapObjectData`] on its kind, as the
-/// datum writer does, but cannot borrow a record's fields (#708):
-///
-/// ```compile_fail,E0624
-/// use patina_core::TaggedValue;
-/// use patina_core::heap::{Heap, HeapObjectData};
-///
-/// fn set_by_hand(heap: &Heap, record: TaggedValue, value: TaggedValue) {
-///     if let HeapObjectData::Record { fields, .. } = heap.get_object(record) {
-///         fields.borrow_mut()[0] = value;
-///     }
-/// }
-/// ```
-///
-/// Nor assign a plain payload, a parameter's value or a cell's (#930), or
-/// a promise box's state (4g.3), even with the heap borrowed mutably:
-///
-/// ```compile_fail,E0594
-/// use patina_core::TaggedValue;
-/// use patina_core::heap::{Heap, HeapObjectData};
-///
-/// fn install_by_hand(heap: &mut Heap, parameter: TaggedValue, value: TaggedValue) {
-///     if let HeapObjectData::Parameter { value: held, .. } = heap.get_object(parameter) {
-///         *held = value;
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0594
-/// use patina_core::TaggedValue;
-/// use patina_core::heap::{Heap, HeapObjectData, PromiseState};
-///
-/// fn force_by_hand(heap: &mut Heap, promise_box: TaggedValue, value: TaggedValue) {
-///     if let HeapObjectData::PromiseBox(state) = heap.get_object(promise_box) {
-///         *state = PromiseState::Forced(value);
-///     }
-/// }
-/// ```
-#[derive(Debug, Clone)]
-pub struct Interior<T>(RefCell<T>);
-
-impl<T> Interior<T> {
-    #[inline]
-    pub(crate) fn new(value: T) -> Self {
-        Interior(RefCell::new(value))
-    }
-
-    #[inline]
-    pub(crate) fn borrow(&self) -> std::cell::Ref<'_, T> {
-        self.0.borrow()
-    }
-
-    #[inline]
-    pub(crate) fn borrow_mut(&self) -> std::cell::RefMut<'_, T> {
-        self.0.borrow_mut()
-    }
-}
-
 /// An identifier's payload (#791): a symbol, two ids and two flags, so it
 /// is `Copy`, owns nothing, and has no `Drop`. The ids are core's alone: no
 /// code outside `patina-core` can name a [`ScopeSetId`] or a [`SourceId`].
@@ -462,8 +393,49 @@ pub struct IdentifierData {
 /// Generic heap object data
 ///
 /// This enum holds the actual data for objects that use TAG_OBJECT. A
-/// payload that changes after the object is made goes in an [`Interior`],
-/// which only core can borrow (#708).
+/// payload that changes after the object is made is a plain field that only
+/// the funnel writes ([`Cx::store`](crate::Cx::store), [`Heap::store`]),
+/// through `&mut Heap`, and a read goes through an accessor that answers by
+/// value (#708): a cell's value and a parameter's (#930), an ephemeron's
+/// pair (4g.1, #1019), a promise box's state (4g.3, #1021) and a record's
+/// fields (4g.6, #1024), which held theirs in an `Interior`, a `RefCell`
+/// only core could borrow, until GC stage 4g. What keeps code outside core
+/// from writing one is that nothing answers a `&mut HeapObjectData`: code
+/// outside core can match a value on its kind, as the datum writer does, but
+/// cannot assign a payload, even with the heap borrowed mutably:
+///
+/// ```compile_fail,E0594
+/// use patina_core::TaggedValue;
+/// use patina_core::heap::{Heap, HeapObjectData};
+///
+/// fn set_by_hand(heap: &mut Heap, record: TaggedValue, value: TaggedValue) {
+///     if let HeapObjectData::Record { fields, .. } = heap.get_object(record) {
+///         fields[0] = value;
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0594
+/// use patina_core::TaggedValue;
+/// use patina_core::heap::{Heap, HeapObjectData};
+///
+/// fn install_by_hand(heap: &mut Heap, parameter: TaggedValue, value: TaggedValue) {
+///     if let HeapObjectData::Parameter { value: held, .. } = heap.get_object(parameter) {
+///         *held = value;
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0594
+/// use patina_core::TaggedValue;
+/// use patina_core::heap::{Heap, HeapObjectData, PromiseState};
+///
+/// fn force_by_hand(heap: &mut Heap, promise_box: TaggedValue, value: TaggedValue) {
+///     if let HeapObjectData::PromiseBox(state) = heap.get_object(promise_box) {
+///         *state = PromiseState::Forced(value);
+///     }
+/// }
+/// ```
 ///
 /// Adding a variant? The GC tracer's exhaustive match in
 /// `heap/gc.rs::trace_object_children` will fail to compile until you add an
@@ -528,7 +500,9 @@ pub enum HeapObjectData {
         /// the one object, `eq?` to the binding and canonical for an
         /// ephemeron's key (PRD §9.5, §6's word 0).
         record_type: TaggedValue,
-        fields: Rc<Interior<Vec<TaggedValue>>>,
+        /// Its fields, a plain field (4g.6, #1024) that only the funnel
+        /// writes, through `&mut Heap` ([`Heap::write_record_field`]).
+        fields: Box<[TaggedValue]>,
     },
     Identifier(IdentifierData),
     /// A tree-walker capture: a first-class continuation. Its
@@ -1858,8 +1832,8 @@ impl Heap {
     }
 
     /// Allocate a native record instance of the type `record_type`, a
-    /// `RecordType` object, its fields taken by value: only core writes them
-    /// afterwards ([`Interior`], #708).
+    /// `RecordType` object, its fields copied from `fields`: only the funnel
+    /// writes them afterwards, through `&mut Heap` (#708, #1024).
     ///
     /// # Panics
     ///
@@ -1867,7 +1841,7 @@ impl Heap {
     pub fn alloc_record(
         &mut self,
         record_type: TaggedValue,
-        fields: Vec<TaggedValue>,
+        fields: &[TaggedValue],
     ) -> TaggedValue {
         if GC_CHECK {
             assert!(
@@ -1877,8 +1851,34 @@ impl Heap {
         }
         self.alloc_object(HeapObjectData::Record {
             record_type,
-            fields: Rc::new(Interior::new(fields)),
+            fields: fields.into(),
         })
+    }
+
+    /// The funnel's write of the record `record`'s field `index` (4g.6,
+    /// #1024), as [`Self::write_mutable_cell`] writes a cell's value: through
+    /// `&mut Heap`, since nothing answers a `&mut HeapObjectData`.
+    pub(crate) fn write_record_field(
+        &mut self,
+        record: TaggedValue,
+        index: usize,
+        value: TaggedValue,
+    ) -> Result<(), &'static str> {
+        if !record.is_object() {
+            return Err("a record's field of a non-record");
+        }
+        self.object_checks.check("object", record);
+        let HeapObjectData::Record { fields, .. } = &mut self.objects[record.heap_index() as usize]
+        else {
+            return Err("a record's field of a non-record");
+        };
+        let Some(field) = fields.get_mut(index) else {
+            return Err("a record's field past its last");
+        };
+        check_storable(value, "record");
+        crate::census::store(crate::census::Site::RecordSet, Some(record), value);
+        *field = value;
+        Ok(())
     }
 
     /// Get exception data from a TaggedValue (if it's an Exception object)
@@ -3244,9 +3244,10 @@ impl Heap {
         object
     }
 
-    /// Get object data reference. A payload that changes is in an
-    /// [`Interior`], which only core can borrow: outside core a match names
-    /// the kind, and the accessors read the payload by value (#708).
+    /// Get object data reference. A payload that changes is a plain field
+    /// that only the funnel writes, through `&mut Heap`: outside core a match
+    /// names the kind and reads it, and the accessors read the payload by
+    /// value (#708, #930).
     #[inline(always)]
     pub fn get_object(&self, ptr: TaggedValue) -> &HeapObjectData {
         debug_assert!(ptr.is_object());
@@ -3624,10 +3625,7 @@ impl Heap {
     /// [`RecordField`](crate::RecordField) (#708).
     #[inline]
     #[allow(clippy::type_complexity)]
-    pub(crate) fn get_record(
-        &self,
-        tv: TaggedValue,
-    ) -> Option<(TaggedValue, &Rc<Interior<Vec<TaggedValue>>>)> {
+    pub(crate) fn get_record(&self, tv: TaggedValue) -> Option<(TaggedValue, &[TaggedValue])> {
         if !tv.is_object() {
             return None;
         }
@@ -4045,16 +4043,8 @@ impl Heap {
                 // A primitive by its `Rc`; a tree-walker closure (`Closure`) is its slot,
                 // which the raw compare above answers (#990).
                 (HeapObjectData::Procedure(a), HeapObjectData::Procedure(b)) => Rc::ptr_eq(a, b),
-                (
-                    HeapObjectData::Record {
-                        record_type: rt_a,
-                        fields: f_a,
-                    },
-                    HeapObjectData::Record {
-                        record_type: rt_b,
-                        fields: f_b,
-                    },
-                ) => rt_a == rt_b && Rc::ptr_eq(f_a, f_b),
+                // A record is its slot since 4g.6 (#1024), which the raw
+                // compare above answers.
                 _ => false,
             }
         } else {
@@ -4156,17 +4146,8 @@ impl Heap {
             // A primitive by its `Rc`; a tree-walker closure (`Closure`) is its slot,
             // which the raw compare above answers (#990).
             (HeapObjectData::Procedure(a), HeapObjectData::Procedure(b)) => Rc::ptr_eq(a, b),
-            // Record - pointer equality for eqv?
-            (
-                HeapObjectData::Record {
-                    record_type: rt_a,
-                    fields: f_a,
-                },
-                HeapObjectData::Record {
-                    record_type: rt_b,
-                    fields: f_b,
-                },
-            ) => rt_a == rt_b && Rc::ptr_eq(f_a, f_b),
+            // A record is its slot since 4g.6 (#1024), which the raw
+            // compare above answers.
             _ => false,
         }
     }
@@ -4251,8 +4232,7 @@ impl Heap {
                 if rt_a != rt_b {
                     return false;
                 }
-                let fa = f_a.borrow();
-                let fb = f_b.borrow();
+                let (fa, fb) = (f_a, f_b);
                 if fa.len() != fb.len() {
                     return false;
                 }
@@ -4393,7 +4373,7 @@ impl Heap {
         if tv.is_vector() {
             self.vector_slice(tv).len()
         } else {
-            self.get_record(tv).map_or(0, |(_, f)| f.borrow().len())
+            self.get_record(tv).map_or(0, |(_, f)| f.len())
         }
     }
 
@@ -4401,7 +4381,7 @@ impl Heap {
         if tv.is_vector() {
             self.vector_slice(tv)[i]
         } else {
-            self.get_record(tv).expect("record").1.borrow()[i]
+            self.get_record(tv).expect("record").1[i]
         }
     }
 
@@ -4472,10 +4452,11 @@ impl Heap {
     ///
     /// The heap index is a sound identity because the collector does not move
     /// objects — the same property [`Self::tagged_value_hash`] already relies
-    /// on for its own fallback. Two heap types need more than the index:
-    /// [`Self::values_eq`] compares primitives and records by the `Rc` behind
-    /// them, so two indices can be `eq?` and must hash alike. A record type
-    /// is its word since 4g.5 (#1023), and hashes by index.
+    /// on for its own fallback. One heap type needs more than the index:
+    /// [`Self::values_eq`] compares primitives by the `Rc` behind them, so two
+    /// indices can be `eq?` and must hash alike. A record type is its word
+    /// since 4g.5 (#1023), and a record its slot since 4g.6 (#1024): each
+    /// hashes by index.
     /// A tree-walker closure is its slot since #990, and hashes by index.
     ///
     /// Immediates fall through to the structural hash, which for a fixnum,
@@ -4491,7 +4472,6 @@ impl Heap {
         if tv.is_object() {
             let by_rc = match self.get_object(tv) {
                 HeapObjectData::Procedure(p) => Rc::as_ptr(p) as *const u8 as usize,
-                HeapObjectData::Record { fields, .. } => Rc::as_ptr(fields) as *const u8 as usize,
                 _ => {
                     crate::census::identity_hash(crate::census::IdentityHash::Index);
                     return mix(tv.heap_index() as u64);

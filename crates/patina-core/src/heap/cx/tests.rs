@@ -65,7 +65,7 @@ fn every_slot_kind_stores_through_the_funnel() {
             cx.record_type_spelling(record_type).as_deref(),
             Some("point")
         );
-        let record = cx.alloc_record(record_type, vec![Value::fixnum(0), Value::fixnum(0)]);
+        let record = cx.alloc_record(record_type, &[Value::fixnum(0), Value::fixnum(0)]);
         assert_eq!(cx.record_type_of(record), Some(record_type));
         cx.store(RecordField(record, 1), Value::fixnum(4));
         assert_eq!(cx.record_ref(record, 1), Some(Value::fixnum(4)));

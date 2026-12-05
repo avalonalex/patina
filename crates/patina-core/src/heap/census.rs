@@ -122,7 +122,7 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
             (10, 1 + n, 64 + 8 + 8 * n as u64)
         }
         H::Record { fields, .. } => {
-            let n = fields.borrow().len();
+            let n = fields.len();
             (11, n, 8 + 8 * n as u64)
         }
         H::Identifier(_) => (12, 0, 24),

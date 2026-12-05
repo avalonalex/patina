@@ -13,7 +13,7 @@ use std::rc::Rc;
 use super::gc::{Collector, MarkSweepCollector, RootProvider, SlotVisitor};
 use super::sentinels::Sentinels;
 use super::trace::Trace;
-use super::{Heap, HeapObjectData, Interior, PromiseState, SharedHeap, new_shared_heap};
+use super::{Heap, HeapObjectData, PromiseState, SharedHeap, new_shared_heap};
 use crate::compiled_macro::{CompiledMacro, CompiledRule, LiteralId, Pattern, Template};
 use crate::cont_value::{ContEnv, ContValue, ExceptionHandler, PromptFrame};
 use crate::continuation::{CpsContinuation, WindRecord};
@@ -895,10 +895,10 @@ fn record_fields() {
     objects_keep_their_sentinels(|_, heap, s| {
         vec![HeapObjectData::Record {
             record_type: s.record_type(heap, "HeapObjectData::Record.record_type"),
-            fields: Rc::new(Interior::new(vec![
+            fields: Box::new([
                 s.pair(heap, "HeapObjectData::Record.fields"),
                 s.object(heap, "HeapObjectData::Record.fields"),
-            ])),
+            ]),
         }]
     });
 }
