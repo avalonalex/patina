@@ -62,6 +62,25 @@
          (r (%make-record rtd (vector 10 20))))
     (eq? (%record-type-of r) rtd)))
 
+;; The type read from a record is one object (4g.4, #1022): the same each
+;; time, and the one `define-record-type` bound, so `eq?` and `eqv?` agree
+;; and an `eq?` table or an ephemeron keyed by it finds it again. chibi,
+;; Gauche and Chez answer the same of their own record-type accessors.
+(cond-expand (patina) (else (test-skip 1)))
+(test-equal "the type read from a record twice is one object, the binding's" '(#t #t #t)
+  (let ()
+    (define-record-type point (make-point x y) point? (x point-x) (y point-y))
+    (let ((p (make-point 1 2)))
+      (list (eq? (%record-type-of p) (%record-type-of p))
+            (eqv? (%record-type-of p) (%record-type-of p))
+            (eq? (%record-type-of p) point)))))
+
+(cond-expand (patina) (else (test-skip 1)))
+(test-equal "two records of one type answer one type object" #t
+  (let ()
+    (define-record-type point (make-point x y) point? (x point-x) (y point-y))
+    (eq? (%record-type-of (make-point 1 2)) (%record-type-of (make-point 3 4)))))
+
 (cond-expand (patina) (else (test-skip 1)))
 (test-equal "a descriptor knows its name and its fields" '(point (x y z))
   (let ((rtd (%make-record-type 'point '(x y z))))

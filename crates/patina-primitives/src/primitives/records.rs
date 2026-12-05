@@ -114,8 +114,9 @@ fn record_type_of<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'g
         });
     }
 
-    if let Some(rtd) = cx.record_type_of(args[0]) {
-        Ok(cx.alloc_record_type(rtd))
+    // The type the record was made with, the one object (4g.4, #1022).
+    if let Some(record_type) = cx.record_type_of(args[0]) {
+        Ok(record_type)
     } else {
         Err(EvalError::TypeError(format!(
             "%record-type-of: expected record, got {}",
@@ -133,7 +134,7 @@ fn not_of_type<'gc>(cx: &Cx<'gc>, who: &str, v: Value<'gc>, rtd: Value<'gc>) -> 
             cx.type_name(rtd)
         ));
     };
-    let got = match cx.record_type_of(v) {
+    let got = match cx.record_descriptor_of(v) {
         Some(actual) => format!("a {} record", actual.name),
         None => cx.type_name(v).to_string(),
     };
@@ -214,7 +215,7 @@ fn make_record_from<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<
             *slot = *value;
         }
     }
-    Ok(cx.alloc_record(rtd, fields))
+    Ok(cx.alloc_record(args[0], fields))
 }
 
 /// The type and the index an accessor's or modifier's key pairs, `(rtd . index)`:
@@ -326,7 +327,7 @@ fn make_record<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>,
         )));
     }
 
-    Ok(cx.alloc_record(rtd, fields))
+    Ok(cx.alloc_record(args[0], fields))
 }
 
 /// %record-ref: Read a field from a record by index
@@ -354,7 +355,7 @@ fn record_ref<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, 
         return Ok(value);
     }
     // No such field, or no record: say which.
-    if let Some(record_type) = cx.record_type_of(args[0]) {
+    if let Some(record_type) = cx.record_descriptor_of(args[0]) {
         Err(EvalError::InvalidSyntax(format!(
             "%record-ref: index {} out of bounds for record type {} with {} fields",
             index,
@@ -397,7 +398,7 @@ fn record_set<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, 
         )));
     };
     if index >= len {
-        let record_type = cx.record_type_of(args[0]);
+        let record_type = cx.record_descriptor_of(args[0]);
         return Err(EvalError::InvalidSyntax(format!(
             "%record-set!: index {} out of bounds for record type {} with {} fields",
             index,
