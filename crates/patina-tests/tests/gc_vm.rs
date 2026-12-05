@@ -542,7 +542,9 @@ fn a_specifier_namespace_a_unit_also_holds_is_given_back_once_whichever_lets_go_
     // dies after, as (a). Each
     // reading two `(gc)`s after, in a form of the same shape (#839): the
     // namespace count back where it started, and the external bytes less
-    // the slab's within 4 KB of it, where a namespace weighs about 32 KB, so
+    // the slab's within 4 KB of it (the macros' bodies in them, #1026, the
+    // same at every reading: the program defines no macro after its
+    // import), where a namespace weighs about 32 KB, so
     // that a charge kept reads about +32 KB and one given back twice -32
     // KB (or a check build's panic). Under zeal too, which collects at
     // every entry, in other orders.

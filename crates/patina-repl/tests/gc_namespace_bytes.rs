@@ -37,7 +37,11 @@ const IMPORTS: &str = "(import (scheme base) (scheme write) (scheme eval) (schem
 /// follows the closures made in the last interval, not the namespaces, so the
 /// readings that hold the namespaces' charge to the byte take it out, as
 /// [`a_replaced_library_with_a_procedure_is_released`] takes out the
-/// document tables'.
+/// document tables'. It also holds the live macros' bodies, which each
+/// macro's payload charges as external bytes (#1026): the imports above
+/// make the libraries' macros before any reading, and the programs that
+/// read it define no macro, so a difference of two readings leaves them
+/// out.
 ///
 /// Run `program` after [`IMPORTS`] on `backend`, in the default GC mode, and
 /// parse the list of counts it writes.

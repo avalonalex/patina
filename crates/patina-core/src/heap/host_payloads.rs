@@ -37,7 +37,12 @@
 //!   it by the intervals before, which moved the steady-state lane's
 //!   readings. No entry moves, so a survivor registered while no lower slot
 //!   was free still sets the span, and the span still depends on the order
-//!   payloads were registered in, less than before.
+//!   payloads were registered in, less than before. A macro entry charges
+//!   its body's bytes as external bytes too, measured once when the payload
+//!   is made ([`MacroPayload::new`], `CompiledMacro::heap_bytes`), from its
+//!   registration until classification queues it (#1026; Q4 (a), the
+//!   owner's ruling of 2026-12-04); they are not the slab's capacity, and
+//!   `(gc-stats)`'s `host-payload-bytes` leaves them out.
 //! - **Tracing**: each entry records its owner, the object's slot index,
 //!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
 //!   owner's trace arm (`GcVisitor::trace_object_children`) clones the
@@ -53,7 +58,9 @@
 //!   dropped there. A namespace whose every `Rc` the queued entries hold
 //!   gives its `NamespaceCharge` up there (ruling 6 (iv) on #782, #992;
 //!   [`HostPayloadTable::last_holder_namespaces`]), so that the sweep's
-//!   figures leave it out; its `Rc`s still drop in the drain. A check build asserts, in the object arena's sweep, that
+//!   figures leave it out; its `Rc`s still drop in the drain. A queued
+//!   macro entry gives its body's external bytes back there, after the
+//!   access, for the same reason (#1026). A check build asserts, in the object arena's sweep, that
 //!   every dead owner's entry was queued ([`HostPayloadTable::assert_queued`]).
 //! - **The drain** takes the queued payloads out ([`HostPayloadTable::take_queued`])
 //!   and drops them after the access, with no heap borrow and no heap
@@ -141,6 +148,23 @@ pub(crate) enum HostPayload {
 pub(crate) struct MacroPayload {
     pub(crate) body: Rc<CompiledMacro>,
     pub(crate) relinks: Box<[CarriedRelink]>,
+    /// What the payload charges as external bytes (#1026): its own `Rc`
+    /// allocation and the body's ([`CompiledMacro::heap_bytes`]), charged
+    /// when it registers and given back when classification queues it.
+    #[trace(skip, reason = "a byte count")]
+    pub(crate) bytes: usize,
+}
+
+impl MacroPayload {
+    /// A payload of `body` and `relinks`, its charge measured.
+    pub(crate) fn new(body: Rc<CompiledMacro>, relinks: Box<[CarriedRelink]>) -> Self {
+        let bytes = crate::environment::RC_COUNTS + size_of::<MacroPayload>() + body.heap_bytes();
+        MacroPayload {
+            body,
+            relinks,
+            bytes,
+        }
+    }
 }
 
 /// Traced wherever it is reached, which is from its entry alone: each macro
@@ -187,6 +211,9 @@ struct Slab {
     /// The external bytes charged for the slab ([`Slab::bytes`] when last
     /// measured).
     charged: usize,
+    /// The external bytes the held macro entries' bodies charge, queued ones
+    /// excepted (#1026): what classification has not yet given back.
+    macro_bytes: usize,
     /// The most entries the slab has spanned since the last drain settled
     /// it ([`Slab::shrink`]): the room this interval needed, which the next
     /// shrink keeps.
@@ -309,6 +336,7 @@ impl HostPayloadTable {
                 queued: Vec::new(),
                 environments_queued: 0,
                 charged: 0,
+                macro_bytes: 0,
                 peak: 0,
                 registered: false,
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -331,6 +359,14 @@ impl HostPayloadTable {
     /// is about to be allocated holding the id answered. Only an
     /// allocator calls it.
     pub(crate) fn register(&self, owner: HeapIndex, payload: HostPayload) -> HostId {
+        // A macro's body is charged as external bytes while its entry is
+        // held (#1026), and given back when classification queues it.
+        let body_bytes = match &payload {
+            HostPayload::Macro(m) => m.bytes,
+            HostPayload::Continuation(_)
+            | HostPayload::Closure { shape: _, env: _ }
+            | HostPayload::Environment(_) => 0,
+        };
         let (id, change) = self.slab.with_mut(|slab| {
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             let generation = {
@@ -364,9 +400,13 @@ impl HostPayloadTable {
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
                 generation,
             };
+            slab.macro_bytes += body_bytes;
             (id, slab.recharge())
         });
         self.apply(change);
+        if body_bytes > 0 {
+            self.account.charge(body_bytes);
+        }
         id
     }
 
@@ -514,14 +554,16 @@ impl HostPayloadTable {
     /// specifier (`Environment::forget_specifier`), before the sweep frees
     /// its slot.
     pub(crate) fn queue_dead(&self, mut live: impl FnMut(HeapIndex, HostId) -> bool) -> Vec<u32> {
-        self.slab.with_mut(|slab| {
+        let (indices, released) = self.slab.with_mut(|slab| {
             let Slab {
                 entries,
                 queued,
                 environments_queued,
+                macro_bytes,
                 ..
             } = slab;
             let start = queued.len();
+            let mut released = 0;
             for (index, slot) in entries.iter_mut().enumerate() {
                 let Slot::Occupied {
                     owner,
@@ -544,16 +586,33 @@ impl HostPayloadTable {
                 if !live(*owner, id) {
                     *is_queued = true;
                     queued.push(id);
-                    if let HostPayload::Environment(env) = payload {
-                        *environments_queued += 1;
-                        // A raw frame a host holds by its `Rc` outlives its
-                        // cached mutable specifier: forget the dead word.
-                        env.forget_specifier(*owner);
+                    match payload {
+                        HostPayload::Environment(env) => {
+                            *environments_queued += 1;
+                            // A raw frame a host holds by its `Rc` outlives
+                            // its cached mutable specifier: forget the dead
+                            // word.
+                            env.forget_specifier(*owner);
+                        }
+                        // What a queued entry holds outside the arenas
+                        // leaves the external bytes at classification,
+                        // before the sweep settles L (#1026).
+                        HostPayload::Macro(m) => released += m.bytes,
+                        HostPayload::Continuation(_)
+                        | HostPayload::Closure { shape: _, env: _ } => {}
                     }
                 }
             }
-            queued[start..].iter().map(|id| id.index).collect()
-        })
+            *macro_bytes -= released;
+            (
+                queued[start..].iter().map(|id| id.index).collect(),
+                released,
+            )
+        });
+        if released > 0 {
+            self.account.release(released);
+        }
+        indices
     }
 
     /// Teardown's classification: queue every entry not yet queued, and
@@ -639,6 +698,13 @@ impl HostPayloadTable {
     /// The external bytes the slab charges now.
     pub(crate) fn capacity_bytes(&self) -> usize {
         self.slab.with(|slab| slab.charged)
+    }
+
+    /// The external bytes the held macro bodies charge now (#1026), for
+    /// tests.
+    #[cfg(test)]
+    pub(crate) fn macro_bytes(&self) -> usize {
+        self.slab.with(|slab| slab.macro_bytes)
     }
 
     /// The entries held, queued ones included, and the queued ones, for
@@ -985,12 +1051,7 @@ pub(crate) mod tests {
         let weak = Rc::downgrade(&env);
         let body = compiled_macro(Some(env));
         let table = table();
-        let payload = |body| {
-            HostPayload::Macro(Rc::new(MacroPayload {
-                body,
-                relinks: Box::new([]),
-            }))
-        };
+        let payload = |body| HostPayload::Macro(Rc::new(MacroPayload::new(body, Box::new([]))));
         let dead = table.register(10, payload(Rc::clone(&body)));
         let live = table.register(11, payload(compiled_macro(None)));
         assert!(Rc::ptr_eq(&table.macro_payload(dead).body, &body));
@@ -1015,10 +1076,10 @@ pub(crate) mod tests {
         let table = table();
         let id = table.register(
             1,
-            HostPayload::Macro(Rc::new(MacroPayload {
-                body: compiled_macro(None),
-                relinks: Box::new([]),
-            })),
+            HostPayload::Macro(Rc::new(MacroPayload::new(
+                compiled_macro(None),
+                Box::new([]),
+            ))),
         );
         let _ = table.closure(id);
     }

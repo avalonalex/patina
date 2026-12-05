@@ -30,14 +30,17 @@
 //! saves and restores it through `%parameterize-swap!`, in its own frames.
 //!
 //! **Shared `Rc` payloads are not charged to their slot** — a procedure's
-//! body and environment, a macro, a library, an environment specifier's
-//! environment (a host payload since #992), a tree-walker closure's frame
-//! and a tree-walker capture's
+//! body and environment, a macro's body and frames, a library, an
+//! environment specifier's environment (a host payload since #992), a
+//! tree-walker closure's frame and a tree-walker capture's
 //! frames and levels, which are `Rc` links shared with every other capture.
 //! Attributing them to one slot would charge the same memory once per
 //! object that names it. What a namespace holds GC_PRD §15 charges as
-//! **external bytes**, once per holder; a frame a tree-walker payload
-//! captured, the frame account charges once an epoch (below). A namespace —
+//! **external bytes**, once per holder; so is a macro's body, once, by its
+//! host payload, from its registration until classification queues it
+//! (`CompiledMacro::heap_bytes`; #1026, Q4 (a), the owner's ruling of
+//! 2026-12-04). A frame a tree-walker payload or a macro captured, the
+//! frame account charges once an epoch (below). A namespace —
 //! an environment made without a parent (the global environment, a
 //! library's, and those `environment` and the R5RS constructors build) or a
 //! host namespace, whose parent is the global one (#835) — charges its own
@@ -52,7 +55,8 @@
 //! one without: the handle needs no heap borrow, because such a holder
 //! usually dies when the last `Rc` naming it drops, and that can be inside
 //! a sweep, which holds the heap's `RefCell` mutably while it drops the
-//! tombstoned slots' payloads (a macro's), or at classification, under the
+//! tombstoned slots' payloads, or in the drain, where a macro's body drops
+//! (#1026), or at classification, under the
 //! same borrow, where a namespace only dead host payload entries hold gives
 //! its charge up (ruling 6 (iv) on #782, #992), and a namespace's tables
 //! grow wherever a definition lands. The sweep settles L after the arenas are swept, so what
@@ -92,7 +96,10 @@
 //! its slab entry the host payload table's capacity (#990). A capture's is
 //! its `Rc<CpsContinuation>` allocation and the three stacks it copies
 //! ([`cps_continuation_payload`]). What they hold beside that, the frames
-//! they captured, is the **frame account**'s. A frame is charged once, at
+//! they captured, is the **frame account**'s, and so, on either backend,
+//! are a macro's definition frame and each foreign expansion's frame
+//! (`Heap::alloc_macro_with_relinks`, #1026), and a raw frame a host's
+//! environment specifier holds (#1003). A frame is charged once, at
 //! its first capture in an epoch, at what it holds
 //! (`Environment::frame_bytes`), parent-first with every ancestor not yet
 //! charged (`Environment::charge_captured`), into `bytes-allocated` and the
@@ -1298,7 +1305,7 @@ impl Heap {
 
     /// The frames a payload holds (#991, ruling 6): the tree-walker's that
     /// its closures and captures hold, and on either backend a raw frame a
-    /// host's environment specifier holds (#1003):
+    /// host's environment specifier holds (#1003) or a macro holds (#1026):
     /// `(gc-stats)`'s `host-frame-bytes`, a component of
     /// [`Heap::committed_bytes`]. The frame account: what the last marking
     /// counted, and what has been charged since, by a capture
@@ -1307,7 +1314,9 @@ impl Heap {
     /// continuation levels' links. Between collections an upper figure: a
     /// frame that died since the last collection is in it until the next.
     /// 0 on the VM unless a host has built a specifier over a raw frame
-    /// (`Cx::alloc_environment_specifier`), since the VM captures no frame.
+    /// (`Cx::alloc_environment_specifier`) or a macro is defined over one, a
+    /// definition frame or a foreign expansion's that is not a namespace
+    /// (#1026), since the VM captures no frame.
     /// Not external bytes: ruling 6
     /// reports them here until stage 5c or 5e moves them into
     /// `external-bytes`.
@@ -1443,14 +1452,16 @@ mod tests {
         let mut heap = Heap::new();
         let relinks = vec![relink(&mut heap), relink(&mut heap)];
         // What an allocation charged, less the host payload slab's growth,
-        // which its first registrations make (#1026).
+        // which its first registrations make, and the macro body's external
+        // bytes (#1026).
+        let payloads = |heap: &Heap| {
+            let table = heap.handles.payloads();
+            table.capacity_bytes() + table.macro_bytes()
+        };
         let charged = |heap: &mut Heap, alloc: &mut dyn FnMut(&mut Heap) -> TaggedValue| {
-            let (before, slab) = (
-                heap.bytes_allocated(),
-                heap.handles.payloads().capacity_bytes(),
-            );
+            let (before, held) = (heap.bytes_allocated(), payloads(heap));
             let object = alloc(heap);
-            let grown = heap.handles.payloads().capacity_bytes() - slab;
+            let grown = payloads(heap) - held;
             (object, heap.bytes_allocated() - before - grown as u64)
         };
         let (plain, plain_bytes) = charged(&mut heap, &mut |h| h.alloc_macro(compiled(), vec![]));
@@ -1467,12 +1478,68 @@ mod tests {
 
         collect_from(&mut heap, &[plain, carrying]);
         let both = heap.live_bytes();
+        let bodies = heap.handles.payloads().macro_bytes();
         collect_from(&mut heap, &[plain]);
+        let body = bodies - heap.handles.payloads().macro_bytes();
         assert_eq!(
             both - heap.live_bytes(),
-            OBJECT_SLOT_BYTES + 2 * relink_bytes + 4 * PAIR_SLOT_BYTES,
-            "the macro, its relinks, and their two records and two cells"
+            OBJECT_SLOT_BYTES + 2 * relink_bytes + 4 * PAIR_SLOT_BYTES + body,
+            "the macro, its relinks, their two records and two cells, and its body's \
+             external bytes (#1026)"
         );
+    }
+
+    /// A macro's body is charged as external bytes, what its payload
+    /// measured, while the macro lives, and given back when classification
+    /// queues its payload, before the drain drops it (#1026; PRD §15; Q4
+    /// (a), the owner's ruling of 2026-12-04).
+    #[test]
+    fn a_macros_body_is_charged_as_external_bytes_until_classification() {
+        use crate::compiled_macro::CompiledMacro;
+        use crate::heap::trace_sentinels::collect_from;
+        use crate::scope::ScopeSet;
+        use std::collections::{HashMap, HashSet};
+
+        let body = Rc::new(CompiledMacro {
+            name: Rc::from("m"),
+            rules: vec![],
+            max_pvars: 0,
+            definition_scopes: ScopeSet::new(),
+            template_symbols: HashSet::new(),
+            inherited_identifiers: HashMap::new(),
+            definition_env: None,
+            foreign_expansions: vec![],
+        });
+        let measured = crate::environment::RC_COUNTS
+            + size_of::<crate::heap::host_payloads::MacroPayload>()
+            + body.heap_bytes();
+        assert!(body.heap_bytes() >= size_of::<CompiledMacro>());
+        let mut heap = Heap::new();
+        let slab = |heap: &Heap| heap.handles.payloads().capacity_bytes();
+        let (external, held) = (heap.external_bytes(), slab(&heap));
+        let mac = heap.alloc_macro(body, vec![]);
+        assert_eq!(heap.handles.payloads().macro_bytes(), measured);
+        assert_eq!(
+            heap.external_bytes() - external,
+            measured + slab(&heap) - held,
+            "the body and the slab's growth"
+        );
+        collect_from(&mut heap, &[mac]);
+        assert_eq!(
+            heap.handles.payloads().macro_bytes(),
+            measured,
+            "live, still charged"
+        );
+        let (external, held) = (heap.external_bytes(), slab(&heap));
+        collect_from(&mut heap, &[]);
+        assert_eq!(heap.handles.payloads().macro_bytes(), 0);
+        assert_eq!(
+            external - heap.external_bytes(),
+            measured + held - slab(&heap),
+            "given back at classification, the drain not yet run"
+        );
+        heap.finalize_queued();
+        assert_eq!(heap.handles.payloads().macro_bytes(), 0);
     }
 
     /// The per-owner counts (#834) move only with the events that name
