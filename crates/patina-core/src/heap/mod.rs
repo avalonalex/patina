@@ -32,8 +32,11 @@ mod code_store;
 pub mod config;
 pub mod cx;
 mod documents;
+mod drop_fields;
 mod finalize;
 pub mod gc;
+#[doc(hidden)]
+pub use drop_fields::payload_fields_needing_drop;
 pub mod handles;
 mod host_payloads;
 pub mod interrupt;

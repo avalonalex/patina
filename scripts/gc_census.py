@@ -50,8 +50,10 @@ HEAP_SITES = ['set_car', 'set_cdr', 'vector_set', 'vm_vector_set', 'write_mutabl
 V_REAL, V_CELL, V_CLOSURE = 2, 21, 23
 V_TW_CLOSURE = 29
 # Where `SHARED_PAYLOADS` lives: the heap payloads that hold an `Rc`, a
-# `RefCell`, a `Cell` or an `Interior` (C9, #711), as `Variant.field`. The
-# census reads the variants from it, so that the list has one home (#931).
+# `RefCell` or a `Cell` (C9, #711), as `Variant.field`. The census reads the
+# variants from it, so that the list has one home (#931). `DROP_PAYLOADS`,
+# the payload fields that need `Drop` with their stage-5 owners, lives
+# beside it (GC stage 4g's gate, #1027).
 SHARED_LIST = ROOT / 'crates/patina-interpreter/src/reentry_lint_control.rs'
 
 
@@ -63,6 +65,20 @@ def shared_variants(text=None):
     body = text[start:text.index('];', start)]
     lines = (line.split('//', 1)[0] for line in body.splitlines()[1:])
     return sorted({entry.split('.')[0] for line in lines for entry in re.findall(r'"([^"]+)"', line)})
+
+
+def drop_listed_variants(text=None):
+    """The variants `DROP_PAYLOADS` names (#1027): each field's part before
+    the dot, owners and comments skipped. Empty where the list is absent (a
+    checkout before 4g.9)."""
+    text = SHARED_LIST.read_text() if text is None else text
+    head = 'const DROP_PAYLOADS: &[(&str, &str)] = &['
+    if head not in text:
+        return []
+    start = text.index(head)
+    body = text[start:text.index('];', start)]
+    lines = (line.split('//', 1)[0] for line in body.splitlines()[1:])
+    return sorted({m.split('.')[0] for line in lines for m in re.findall(r'\(\s*"([^"]+)"', line)})
 # A tree-walker run's name: the workload's, with this after it.
 TW_SUFFIX = '-tw'
 # A representative length per length bucket, for the study's estimator.
@@ -201,7 +217,8 @@ def payload_shares(default):
     flags = [d['variant_drop'] for d in default.values() if 'variant_drop' in d]
     if not flags or not names or not allocations:
         return dict.fromkeys(('drop_share_objects', 'drop_share_slots', 'shared_share_objects',
-                              'drop_variants'))
+                              'drop_variants', 'drop_by_variant', 'shared_by_variant',
+                              'drop_unlisted'))
     shared = set(shared_variants())
     drops = [any(f[i] for f in flags) for i in range(len(names))]
 
@@ -210,11 +227,26 @@ def payload_shares(default):
 
     slots = sum(d['alloc_by_arena'][1] + d['alloc_by_arena'][2] for d in default.values())
     drop_objects = objects(lambda i: drops[i])
+
+    def by_variant(pick):
+        # GC stage 4g's residual by kind (#1027): each allocated variant's
+        # share, largest first.
+        shares = [(n, objects(lambda i, j=j: i == j) / allocations) for j, n in enumerate(names) if pick(j)]
+        return [[n, s] for n, s in sorted(shares, key=lambda kv: -kv[1]) if s > 0]
+
+    listed = set(drop_listed_variants())
+    drop_variants = [n for i, n in enumerate(names) if drops[i]]
     return {
         'drop_share_objects': drop_objects / allocations,
         'drop_share_slots': (drop_objects + slots) / allocations,
         'shared_share_objects': objects(lambda i: names[i] in shared) / allocations,
-        'drop_variants': [n for i, n in enumerate(names) if drops[i]],
+        'drop_variants': drop_variants,
+        'drop_by_variant': by_variant(lambda i: drops[i]),
+        'shared_by_variant': by_variant(lambda i: names[i] in shared),
+        # A variant the binary flags and the list does not name: a field
+        # that came to need `Drop` without its owner (the Rust test fails
+        # first; a stale binary or checkout shows here).
+        'drop_unlisted': [n for n in drop_variants if listed and n not in listed],
     }
 
 
@@ -331,13 +363,18 @@ def report_lines(r):
         f'cells {pct(r["mix_cells"])}',
         f'payloads: {pct(r.get("drop_share_objects"))} of allocations need Drop in object variants, '
         f'{pct(r.get("drop_share_slots"))} with vector and string slots; '
-        f'{pct(r.get("shared_share_objects"))} hold shared state (SHARED_PAYLOADS)',
+        # GC stage 4g's gate holds this at or below 0.05% on the VM (#1027).
+        f'{pct(r.get("shared_share_objects"), 3)} hold shared state (SHARED_PAYLOADS)',
+        'payloads needing Drop by kind: ' + (', '.join(
+            f'{n} {s:.3%}' for n, s in (r.get('drop_by_variant') or []) if s >= 1e-5) or 'none'),
         f'survival at 64 K: <= 1.5% on {r["survival_64k_at_most_1_5"]} of {r["survival_64k_measured"]}; {pick}',
         f'store mix: the immediate filter removes {pct(r["store_immediate"], 0)} of heap stores; the median '
         f'workload sends {pct(r["store_young_holder_median_64k"])} to young holders; old-to-young '
         f'{pct(r["store_old_to_young_64k"])} at 64 K',
         'live heaps (headered): ' + ', '.join(f'{n} {v / 2**20:.0f} MB' for n, v in peaks),
     ]
+    if r.get('drop_unlisted'):
+        lines.append('payloads needing Drop that DROP_PAYLOADS does not list: ' + ', '.join(r['drop_unlisted']))
     if deep:
         rate = r['rates'].get('deeprec', {})
         mean = rate.get('deep_mark_mean_us')
