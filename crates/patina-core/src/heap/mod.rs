@@ -1777,6 +1777,13 @@ impl Heap {
     /// templates name by index (#718), with the set of the scopes `body`
     /// holds interned in the scope-set table (#789). It carries no relinks,
     /// whatever its body: `Cx::alloc_macro_with_relinks` makes one that does.
+    ///
+    /// The body and its relinks go into the host payload table, which
+    /// charges the body as external bytes until classification queues it
+    /// (`CompiledMacro::heap_bytes`), and the frames the body holds, its
+    /// definition frame and each foreign expansion's, are charged once in
+    /// the epoch, a namespace not at all (#1026; Q4 (a), the owner's ruling
+    /// of 2026-12-04; ruling 6 on #782).
     pub fn alloc_macro(
         &mut self,
         body: Rc<crate::compiled_macro::CompiledMacro>,
@@ -1788,7 +1795,8 @@ impl Heap {
     /// [`alloc_macro`](Self::alloc_macro) for a generated macro that
     /// carries relinked identifiers (#837): `relinks` are the ones among
     /// `literals`, each with the record a generator's expansion relinked it
-    /// to, which the object holds and traces from here on.
+    /// to, which the object's host payload holds from here on, traced
+    /// through the object (#1026).
     ///
     /// A check build refuses a relink whose record is a placeholder, a
     /// read-through record or the heap's by-name record
@@ -1825,11 +1833,19 @@ impl Heap {
         // are in the table: id 0, with no lookup, where they are none.
         let scopes = self.scope_sets.intern(body.template_scopes());
         let carried = u32::try_from(relinks.len()).expect("more than 2^32 relinks in one macro");
+        // A frame the body holds, its definition frame or a foreign
+        // expansion's, is charged once in the epoch, as a closure's frame
+        // is (ruling 6 on #782; Q4 (a), the owner's ruling of 2026-12-04):
+        // a namespace, as every top-level and library macro's is, charges
+        // nothing, and the mark counts what lives (#1026).
+        let epoch = self.account.frame_epoch;
+        let frames: usize = (body.definition_env.iter())
+            .chain(body.foreign_expansions.iter().map(|(_, env)| env))
+            .map(|env| env.charge_captured(epoch))
+            .sum();
+        self.note_frames(frames);
         let owner = self.next_object_slot();
-        let payload = host_payloads::MacroPayload {
-            body,
-            relinks: relinks.into_boxed_slice(),
-        };
+        let payload = host_payloads::MacroPayload::new(body, relinks.into_boxed_slice());
         let id = (self.handles.payloads()).register(owner, HostPayload::Macro(Rc::new(payload)));
         let object = self.alloc_object(HeapObjectData::Macro {
             id,
@@ -3219,6 +3235,10 @@ impl Heap {
     /// every `let` among them, so a reading that holds the namespaces'
     /// charge to the byte takes this out of it, as it takes
     /// [`Heap::document_bytes`]; so does a test of a capture's own charge.
+    /// The slab's capacity alone: a macro entry's body, which the table
+    /// also charges as external bytes (#1026), is not in it, so such a
+    /// reading also counts the bodies of the macros made or freed between
+    /// its readings.
     pub fn host_payload_bytes(&self) -> usize {
         self.handles.payloads().capacity_bytes()
     }

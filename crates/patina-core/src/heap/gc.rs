@@ -3607,6 +3607,117 @@ mod tests {
         assert_balances(heap);
     }
 
+    /// A macro over `definition_env`, with a foreign expansion over each of
+    /// `foreign`, and no rules.
+    fn macro_over(
+        heap: &mut Heap,
+        definition_env: Option<Rc<Environment>>,
+        foreign: &[Rc<Environment>],
+    ) -> TaggedValue {
+        let body = crate::compiled_macro::CompiledMacro {
+            name: Rc::from("m"),
+            rules: vec![],
+            max_pvars: 0,
+            definition_scopes: crate::scope::ScopeSet::new(),
+            template_symbols: std::collections::HashSet::new(),
+            inherited_identifiers: std::collections::HashMap::new(),
+            definition_env,
+            foreign_expansions: (foreign.iter())
+                .enumerate()
+                .map(|(i, env)| (crate::scope::ScopeId(i + 1), Rc::clone(env)))
+                .collect(),
+        };
+        heap.alloc_macro(Rc::new(body), vec![])
+    }
+
+    /// A macro's frames are charged as a closure's are (ruling 6 on #782;
+    /// Q4 (a), the owner's ruling of 2026-12-04; #1026): its definition
+    /// frame once in the epoch, whichever of a macro and a closure holds it
+    /// first, a foreign expansion's frame too, and a namespace not at all.
+    /// Marking counts each through the macro while it lives, and the
+    /// settlement lets them go once it dies.
+    #[test]
+    fn a_macros_frames_are_charged_once_and_counted_at_mark() {
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        let foreign = Rc::new(one_parameter_frame(&global));
+        let (fb, ffb) = (frame.frame_bytes(), foreign.frame_bytes());
+        let heap = &mut *shared.borrow_mut();
+        let over_frame = macro_over(heap, Some(Rc::clone(&frame)), &[]);
+        assert_eq!(heap.frame_account(), (0, fb), "the definition frame");
+        closure_over(heap, &lambda_shape(&["a"], None), Rc::clone(&frame));
+        macro_over(heap, Some(Rc::clone(&frame)), &[]);
+        macro_over(heap, Some(Rc::clone(&global)), &[Rc::clone(&global)]);
+        assert_eq!(
+            heap.frame_account(),
+            (0, fb),
+            "charged once; a namespace not at all"
+        );
+        let over_foreign = macro_over(heap, None, &[Rc::clone(&foreign)]);
+        assert_eq!(
+            heap.frame_account(),
+            (0, fb + ffb),
+            "a foreign expansion's frame"
+        );
+        assert_eq!(heap.host_frame_bytes(), fb + ffb);
+        // `assert_balances`, less the external bytes given back since: the
+        // macros' bodies at classification (#1026), and what dropping them
+        // gives back. Nothing is allocated from here on. A release before
+        // the sweep settles L moves both sides alike, so this holds with or
+        // without the bodies' release: the first collection checks that
+        // apart, and `a_macros_body_is_charged_as_external_bytes_until_\
+        // classification` checks its amount.
+        let bodies = heap.handles.payloads().macro_bytes();
+        let external = heap.external_bytes();
+        let balances = |heap: &Heap| {
+            let released = external - heap.external_bytes();
+            assert_eq!(
+                heap.bytes_allocated() - heap.bytes_reclaimed(),
+                (heap.live_bytes() + released) as u64,
+                "allocated = reclaimed + L + the external bytes given back"
+            );
+        };
+
+        let mut roots = TestRoots {
+            values: vec![over_frame, over_foreign],
+            ..Default::default()
+        };
+        for round in 0..2 {
+            MarkSweepCollector::new().collect(heap, &[&roots]);
+            if round == 0 {
+                let kept = heap.handles.payloads().macro_bytes();
+                assert!(kept < bodies, "the two dead macros' bodies given back");
+                assert_eq!(
+                    heap.external_bytes(),
+                    external - (bodies - kept),
+                    "at classification"
+                );
+            }
+            heap.finalize_queued();
+            assert_eq!(
+                heap.frame_account(),
+                (fb + ffb, 0),
+                "counted through the macros"
+            );
+            balances(heap);
+        }
+        roots.values.pop();
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        heap.finalize_queued();
+        assert_eq!(
+            heap.frame_account(),
+            (fb, 0),
+            "the foreign frame out with its macro"
+        );
+        balances(heap);
+        roots.values.clear();
+        MarkSweepCollector::new().collect(heap, &[&roots]);
+        heap.finalize_queued();
+        assert_eq!(heap.frame_account(), (0, 0), "out with its holder");
+        balances(heap);
+    }
+
     /// The forced wrap (#991, D9) with a raw frame's specifier as the
     /// frame's one holder (#1003): marking at `EPOCH_MAX` re-stamps the
     /// frame for epoch 1 through the specifier's entry, the account still

@@ -35,14 +35,18 @@
 //!   that sees it above 0 cannot have passed without collecting.
 //! - `committed-bytes`: what the arenas hold now, live or not: every arena's
 //!   capacity in slots and the payloads of the occupied slots, and the
-//!   frames the tree-walker's payloads captured (below).
+//!   frames the tree-walker's payloads, specifiers and macros captured
+//!   (below).
 //! - `host-frame-bytes`: the part of `committed-bytes` that is the
 //!   tree-walker's frames (#991): every frame a closure or capture holds,
 //!   and on either backend a raw frame a host's environment specifier holds
-//!   (#1003), counted at the last marking or charged since, by a capture, a
-//!   specifier or a define that grew a frame charged this epoch, with the
-//!   continuation levels' links. Between collections an upper figure; 0 on
-//!   the VM unless a host has built a specifier over a raw frame. Not
+//!   (#1003) and a frame a macro holds that is not a namespace, its
+//!   definition frame or a foreign expansion's (#1026), counted at the last
+//!   marking or charged since, by a capture, a specifier, a macro or a
+//!   define that grew a frame charged this epoch, with the continuation
+//!   levels' links. Between collections an upper figure; 0 on the VM unless
+//!   a host has built a specifier over a raw frame or a macro is defined
+//!   over one. Not
 //!   external bytes: ruling 6 reports them here until 5c or 5e moves them
 //!   into `external-bytes`.
 //! - `external-bytes`: what is held outside the arenas on heap objects'
@@ -51,8 +55,11 @@
 //!   `environment` and the R5RS constructors build (#615) — the buffers of
 //!   the open file ports, 8 KiB each (#607), the scope-set table's sets
 //!   beyond the empty one (#788), the document tables (`document-bytes`,
-//!   #791), and on the tree-walker the host payload table's slab, which
-//!   holds its captures and closures (`host-payload-bytes`, #987, #990).
+//!   #791), the host payload table's slab, which holds the tree-walker's
+//!   captures and closures, the environment specifiers and, on either
+//!   backend, the macros (`host-payload-bytes`, #987, #990, #1026), and the
+//!   live macros' bodies, which each macro's payload charges once
+//!   (#1026; Q4 (a), the owner's ruling of 2026-12-04).
 //!   GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
 //!
 //! The frames a tree-walker closure or capture holds are charged exactly
@@ -185,13 +192,16 @@
 //!   change, so a reading that holds another charge to the byte takes it
 //!   out of `external-bytes`.
 //! - `host-payload-bytes` (#990): what the heap's host payload table
-//!   charges, the part of `external-bytes` that is its slab's: the room for
-//!   the tree-walker's captures and closures, at capacity, kept for what the
-//!   last collection's interval spanned. On the tree-walker every `let`
-//!   makes a closure, so it follows the closures a program makes between
-//!   two readings, and a reading that holds another charge to the byte
-//!   takes it out of `external-bytes`, as it takes `document-bytes`. 0 on
-//!   the VM, whose closures are heap objects of their own.
+//!   charges for its slab, the part of `external-bytes` that is its slab's:
+//!   the room for the tree-walker's captures and closures, the environment
+//!   specifiers and the macros, at capacity, kept for what the last
+//!   collection's interval spanned. On the tree-walker every `let` makes a
+//!   closure, so it follows the closures a program makes between two
+//!   readings, and a reading that holds another charge to the byte takes it
+//!   out of `external-bytes`, as it takes `document-bytes`. Nonzero on the
+//!   VM too, whose macros are entries since #1026, though its closures are
+//!   heap objects of their own. The macros' bodies, which the table also
+//!   charges, are not in it: they stay in `external-bytes`.
 //!
 //! `binding-records` and `cells` are running sums: raised as a namespace
 //! makes a record or a cell, `cells` lowered as a record is re-pointed away

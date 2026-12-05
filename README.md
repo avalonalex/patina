@@ -124,7 +124,9 @@ The architecture is designed to support future exploration:
   give manual control; `(gc-stats)` reports `live-bytes`,
   `bytes-allocated`, `bytes-reclaimed`, `committed-bytes`,
   `host-frame-bytes` (the part of `committed-bytes` that is the
-  tree-walker's captured frames, 0 on the VM), `external-bytes`,
+  tree-walker's captured frames, and on either backend the frames a host's
+  environment specifier or a macro holds that are not namespaces, #1003,
+  #1026), `external-bytes`,
   descriptor pressure and `ports`, its port objects' entries in the
   port table, `namespaces`, `binding-records` and
   `cells`, what the live namespaces hold, host namespaces among them
@@ -136,7 +138,7 @@ The architecture is designed to support future exploration:
   `documents`, the documents the live identifiers' locations are in
   (#791), `document-bytes`, the part of `external-bytes` their tables
   charge (#791), `host-payload-bytes`, the part of `external-bytes` the
-  host payload table's slab charges (0 on the VM, #990), and
+  host payload table's slab charges (#990, #1026), and
   `stack-limit`, the VM's stack cap in bytes (0 on the tree-walker, #907),
   and `committed-stack-bytes`, the bytes of its stack the VM holds
   committed, which `committed-bytes` does not count (0 on the tree-walker,

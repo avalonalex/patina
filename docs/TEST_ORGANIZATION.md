@@ -1766,7 +1766,10 @@ read while they are alive. Those readings, and the ones below that hold the
 charge to the byte, read `external-bytes` less `host-payload-bytes`, from
 one `(gc-stats)`: on the tree-walker every `let` makes a closure, whose slab
 entry the host payload table charges to `external-bytes` (#990), as is a
-specifier's since #992. A dead specifier's namespace that nothing else holds
+specifier's since #992. The difference also holds the live macros' bodies,
+which each macro's payload charges as external bytes since #1026; the
+imports make the libraries' macros before the first reading and the loops
+define none, so the differences between readings leave them out. A dead specifier's namespace that nothing else holds
 gives its charge up at the classification of the collection that finds it
 dead (ruling 6 (iv) on #782, #992), one a unit or a live closure also holds
 at its last `Rc`'s drop. 200 closures, each `eval`'d in a fresh specifier

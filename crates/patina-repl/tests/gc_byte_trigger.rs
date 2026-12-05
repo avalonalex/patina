@@ -336,7 +336,8 @@ fn tree_walker_captures_over_one_tail_are_charged_for_it_once() {
 /// stage 4f): `fib` is a closure over the global namespace, and no closure
 /// or capture is made under a call, so no frame is charged, and
 /// `host-frame-bytes` reads 0 before and after (0 on the VM unless a host
-/// builds a specifier over a raw frame, #1003, which this program cannot).
+/// builds a specifier over a raw frame, #1003, or a macro is defined over
+/// one, #1026, neither of which this program does).
 /// Measured 0 collections and 0 frame bytes on both, allocating about 9 KB
 /// (debug, 2026-12-03).
 ///
