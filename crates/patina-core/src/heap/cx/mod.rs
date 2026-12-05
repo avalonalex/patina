@@ -168,7 +168,6 @@ use crate::library::Library;
 use crate::literal_pool::{Link, LinkKind, LiteralPool};
 use crate::namespace_view::NamespaceView;
 use crate::port::Port;
-use crate::record_type::RecordTypeDescriptor;
 use crate::scope::{ScopeId, ScopeSet};
 use crate::scope_resolve::AmbiguousReference;
 use crate::tagged_value::TaggedValue;
@@ -460,10 +459,45 @@ impl<'gc> Cx<'gc> {
         self.heap.borrow().is_port(v.tagged())
     }
 
-    /// [`Heap::get_record_type`], cloned.
+    /// The record type `v`'s name, a symbol, or `None` if `v` is no record
+    /// type (4g.5, #1023).
     #[inline]
-    pub fn get_record_type(&self, v: Value<'gc>) -> Option<Rc<RecordTypeDescriptor>> {
-        self.heap.borrow().get_record_type(v.tagged()).cloned()
+    pub fn record_type_name(&self, v: Value<'gc>) -> Option<Value<'gc>> {
+        let (name, _) = self.heap.borrow().record_type_parts(v.tagged())?;
+        Some(self.brand(name))
+    }
+
+    /// [`Heap::record_type_name`]: the spelling of the record type `v`'s
+    /// name, as a borrow tied to `&self`.
+    #[inline]
+    pub fn record_type_spelling(&self, v: Value<'gc>) -> Option<Ref<'_, str>> {
+        Ref::filter_map(self.heap.borrow(), |h| h.record_type_name(v.tagged())).ok()
+    }
+
+    /// The record type `v`'s fields' names, symbols in declaration order, or
+    /// `None` if `v` is no record type.
+    pub fn record_type_fields(&self, v: Value<'gc>) -> Option<Vec<Value<'gc>>> {
+        let heap = self.heap.borrow();
+        let (_, fields) = heap.record_type_parts(v.tagged())?;
+        Some(fields.iter().map(|&field| self.brand(field)).collect())
+    }
+
+    /// How many fields the record type `v` has, or `None` if `v` is no
+    /// record type.
+    #[inline]
+    pub fn record_type_field_count(&self, v: Value<'gc>) -> Option<usize> {
+        let heap = self.heap.borrow();
+        let (_, fields) = heap.record_type_parts(v.tagged())?;
+        Some(fields.len())
+    }
+
+    /// The index of the field named `field`, a symbol, in the record type
+    /// `v`: compared by word, since both are interned. `None` if `v` is no
+    /// record type or has no such field.
+    pub fn record_type_field_index(&self, v: Value<'gc>, field: Value<'gc>) -> Option<usize> {
+        let heap = self.heap.borrow();
+        let (_, fields) = heap.record_type_parts(v.tagged())?;
+        fields.iter().position(|&name| name == field.tagged())
     }
 
     /// [`Heap::get_environment_specifier`]: its environment's `Rc`, cloned
@@ -971,15 +1005,6 @@ impl<'gc> Cx<'gc> {
     pub fn record_type_of(&self, v: Value<'gc>) -> Option<Value<'gc>> {
         let record_type = self.heap.borrow().get_record(v.tagged())?.0;
         Some(self.brand(record_type))
-    }
-
-    /// The descriptor of the record `v`'s type, or `None` if `v` is no
-    /// record.
-    #[inline]
-    pub fn record_descriptor_of(&self, v: Value<'gc>) -> Option<Rc<RecordTypeDescriptor>> {
-        let heap = self.heap.borrow();
-        let (record_type, _) = heap.get_record(v.tagged())?;
-        heap.get_record_type(record_type).cloned()
     }
 
     /// Whether `v` is a record of the type `rtd`, a record-type object: the

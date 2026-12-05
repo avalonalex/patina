@@ -16,10 +16,9 @@
 //! `RecordField` for `%record-set!`), never through the record's `Rc`
 //! payload (#708).
 use crate::registry::{PrimitiveFn, PrimitiveRegistry};
-use patina_core::{Arity, RecordTypeDescriptor};
+use patina_core::Arity;
 use patina_core::{Cx, RecordField, Value};
 use patina_runtime::EvalError;
-use std::rc::Rc;
 
 /// Extract a symbol name from a value
 fn extract_symbol_name<'gc>(cx: &Cx<'gc>, tv: Value<'gc>) -> Result<String, EvalError> {
@@ -63,7 +62,8 @@ fn extract_symbol_list<'gc>(cx: &Cx<'gc>, tv: Value<'gc>) -> Result<Vec<String>,
 ///
 /// (define rtd (%make-record-type 'name '(field1 field2 ...)))
 ///
-/// Returns a new RecordTypeDescriptor with a unique ID (generative semantics).
+/// Returns a new record type, which no other is `eq?` to (generative
+/// semantics): its name and its fields' names are symbols (4g.5, #1023).
 fn make_record_type<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::WrongArity {
@@ -75,8 +75,8 @@ fn make_record_type<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<
     let name = extract_symbol_name(cx, args[0])?;
     let fields = extract_symbol_list(cx, args[1])?;
 
-    let rtd = RecordTypeDescriptor::new(&name, fields);
-    Ok(cx.alloc_record_type(Rc::new(rtd)))
+    let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+    Ok(cx.alloc_record_type(&name, &fields))
 }
 
 /// %record-type?: Check if value is a record type descriptor
@@ -128,20 +128,25 @@ fn record_type_of<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'g
 /// The error for `v`, given where a record of the type `rtd` was asked for:
 /// an accessor's, a modifier's or a predicate's argument (#736).
 fn not_of_type<'gc>(cx: &Cx<'gc>, who: &str, v: Value<'gc>, rtd: Value<'gc>) -> EvalError {
-    let Some(expected) = cx.get_record_type(rtd) else {
+    let Some(expected) = cx.record_type_spelling(rtd).map(|name| name.to_string()) else {
         return EvalError::TypeError(format!(
             "{who}: expected record-type, got {}",
             cx.type_name(rtd)
         ));
     };
-    let got = match cx.record_descriptor_of(v) {
-        Some(actual) => format!("a {} record", actual.name),
+    let got = match record_type_spelling_of(cx, v) {
+        Some(actual) => format!("a {actual} record"),
         None => cx.type_name(v).to_string(),
     };
-    EvalError::TypeError(format!(
-        "{who}: expected a {} record, got {got}",
-        expected.name
-    ))
+    EvalError::TypeError(format!("{who}: expected a {expected} record, got {got}"))
+}
+
+/// The spelling of the record `v`'s type's name, or `None` if `v` is no
+/// record.
+fn record_type_spelling_of<'gc>(cx: &Cx<'gc>, v: Value<'gc>) -> Option<String> {
+    let record_type = cx.record_type_of(v)?;
+    cx.record_type_spelling(record_type)
+        .map(|name| name.to_string())
 }
 
 /// %record-of?: Whether obj is a record of the type rtd, compared by
@@ -177,7 +182,7 @@ fn make_record_from<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<
             actual: args.len(),
         });
     }
-    let Some(rtd) = cx.get_record_type(args[0]) else {
+    let Some(field_count) = cx.record_type_field_count(args[0]) else {
         return Err(EvalError::TypeError(format!(
             "%make-record-from: expected record-type, got {}",
             cx.type_name(args[0])
@@ -190,7 +195,7 @@ fn make_record_from<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<
         )));
     }
     let values = &args[2..];
-    let mut fields = vec![Value::UNSPECIFIED; rtd.fields.len()];
+    let mut fields = vec![Value::UNSPECIFIED; field_count];
     {
         let indices = cx.vector_slice(args[1]);
         if indices.len() != values.len() {
@@ -209,7 +214,7 @@ fn make_record_from<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<
             let Some(slot) = slot else {
                 return Err(EvalError::InvalidSyntax(format!(
                     "%make-record-from: index {position} names no field of record type {}",
-                    rtd.name
+                    cx.record_type_spelling(args[0]).as_deref().unwrap_or("")
                 )));
             };
             *slot = *value;
@@ -300,9 +305,7 @@ fn make_record<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>,
     }
 
     // Get the record type descriptor
-    let rtd = if let Some(rtd) = cx.get_record_type(args[0]) {
-        rtd
-    } else {
+    let Some(field_count) = cx.record_type_field_count(args[0]) else {
         return Err(EvalError::TypeError(format!(
             "%make-record: expected record-type, got {}",
             cx.type_name(args[0])
@@ -319,10 +322,10 @@ fn make_record<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>,
         )));
     };
 
-    if fields.len() != rtd.fields.len() {
+    if fields.len() != field_count {
         return Err(EvalError::InvalidSyntax(format!(
             "%make-record: expected {} fields, got {}",
-            rtd.fields.len(),
+            field_count,
             fields.len()
         )));
     }
@@ -355,11 +358,11 @@ fn record_ref<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, 
         return Ok(value);
     }
     // No such field, or no record: say which.
-    if let Some(record_type) = cx.record_descriptor_of(args[0]) {
+    if let Some(record_type) = record_type_spelling_of(cx, args[0]) {
         Err(EvalError::InvalidSyntax(format!(
             "%record-ref: index {} out of bounds for record type {} with {} fields",
             index,
-            record_type.name,
+            record_type,
             cx.record_len(args[0]).unwrap_or_default()
         )))
     } else {
@@ -398,11 +401,11 @@ fn record_set<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, 
         )));
     };
     if index >= len {
-        let record_type = cx.record_descriptor_of(args[0]);
+        let record_type = record_type_spelling_of(cx, args[0]);
         return Err(EvalError::InvalidSyntax(format!(
             "%record-set!: index {} out of bounds for record type {} with {} fields",
             index,
-            record_type.as_ref().map_or("", |rtd| &*rtd.name),
+            record_type.as_deref().unwrap_or(""),
             len
         )));
     }
@@ -423,8 +426,9 @@ fn record_type_name<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<
         });
     }
 
-    if let Some(rtd) = cx.get_record_type(args[0]) {
-        Ok(cx.intern_symbol(&rtd.name))
+    // The symbol it was made with (4g.5, #1023).
+    if let Some(name) = cx.record_type_name(args[0]) {
+        Ok(name)
     } else {
         Err(EvalError::TypeError(format!(
             "%record-type-name: expected record-type, got {}",
@@ -444,8 +448,8 @@ fn record_type_fields<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Valu
         });
     }
 
-    let fields: Vec<Rc<str>> = if let Some(rtd) = cx.get_record_type(args[0]) {
-        rtd.fields.clone()
+    let fields = if let Some(fields) = cx.record_type_fields(args[0]) {
+        fields
     } else {
         return Err(EvalError::TypeError(format!(
             "%record-type-fields: expected record-type, got {}",
@@ -453,11 +457,10 @@ fn record_type_fields<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Valu
         )));
     };
 
-    // Build a proper list of symbols from the field names
+    // A proper list of the field names' symbols, as the type holds them
     let mut result = Value::NULL;
-    for field in fields.iter().rev() {
-        let sym = cx.intern_symbol(field);
-        result = cx.alloc_pair(sym, result);
+    for &field in fields.iter().rev() {
+        result = cx.alloc_pair(field, result);
     }
 
     Ok(result)
@@ -477,18 +480,19 @@ fn record_type_field_index<'gc>(
         });
     }
 
+    // An identifier's spelling is interned first, so the names compare by
+    // word (4g.5, #1023).
     let field_name = extract_symbol_name(cx, args[1])?;
+    let field_name = cx.intern_symbol(&field_name);
 
-    let rtd = if let Some(rtd) = cx.get_record_type(args[0]) {
-        rtd
-    } else {
+    if !cx.is_record_type(args[0]) {
         return Err(EvalError::TypeError(format!(
             "%record-type-field-index: expected record-type, got {}",
             cx.type_name(args[0])
         )));
-    };
+    }
 
-    match rtd.field_index(&field_name) {
+    match cx.record_type_field_index(args[0], field_name) {
         Some(index) => Ok(Value::fixnum(index as i64)),
         None => Ok(Value::boolean(false)),
     }

@@ -515,7 +515,13 @@ pub enum HeapObjectData {
         /// reason. Empty, and no allocation, for a macro that carries none.
         relinks: Box<[crate::binding_record::CarriedRelink]>,
     },
-    RecordType(Rc<crate::record_type::RecordTypeDescriptor>),
+    /// A record type (4g.5, #1023): its name and its fields' names, each a
+    /// symbol's word, traced. Its identity is its word: `define-record-type`
+    /// is generative, and each `%make-record-type` allocates a new one.
+    RecordType {
+        name: TaggedValue,
+        fields: Box<[TaggedValue]>,
+    },
     Record {
         /// Its type's word, a `RecordType` object (4g.4, #1022): traced, and
         /// what `%record-type-of` answers, so a type read from a record is
@@ -696,7 +702,7 @@ impl HeapObjectData {
             HeapObjectData::Procedure(_) => HeapObjectType::Procedure,
             HeapObjectData::Port(_) => HeapObjectType::Port,
             HeapObjectData::Macro { .. } => HeapObjectType::Macro,
-            HeapObjectData::RecordType(_) => HeapObjectType::RecordType,
+            HeapObjectData::RecordType { .. } => HeapObjectType::RecordType,
             HeapObjectData::Record { .. } => HeapObjectType::Record,
             HeapObjectData::Identifier(_) => HeapObjectType::Identifier,
             HeapObjectData::Continuation { .. } => HeapObjectType::Continuation,
@@ -1839,12 +1845,16 @@ impl Heap {
         })
     }
 
-    /// Allocate a native record type descriptor
-    pub fn alloc_record_type(
-        &mut self,
-        rtd: Rc<crate::record_type::RecordTypeDescriptor>,
-    ) -> TaggedValue {
-        self.alloc_object(HeapObjectData::RecordType(rtd))
+    /// A new record type named `name` with the fields `fields`, each
+    /// interned as a symbol (4g.5, #1023). Generative: each call answers a
+    /// type no other is `eq?` to, whatever its name and fields.
+    pub fn alloc_record_type(&mut self, name: &str, fields: &[&str]) -> TaggedValue {
+        let name = self.intern_symbol(name);
+        let fields = fields
+            .iter()
+            .map(|field| self.intern_symbol(field))
+            .collect();
+        self.alloc_object(HeapObjectData::RecordType { name, fields })
     }
 
     /// Allocate a native record instance of the type `record_type`, a
@@ -1861,7 +1871,7 @@ impl Heap {
     ) -> TaggedValue {
         if GC_CHECK {
             assert!(
-                self.get_record_type(record_type).is_some(),
+                self.is_record_type(record_type),
                 "alloc_record: {record_type:?} is no record type"
             );
         }
@@ -3414,7 +3424,7 @@ impl Heap {
     /// Check if value is a record type
     #[inline]
     pub fn is_record_type(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::RecordType(_))
+        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::RecordType { .. })
     }
 
     /// Check if value is an environment specifier
@@ -3589,19 +3599,24 @@ impl Heap {
         }
     }
 
-    /// Get the RecordTypeDescriptor from a TaggedValue, if it is one
+    /// The record type `tv`'s name and its fields' names, each a symbol's
+    /// word, or `None` if `tv` is no record type (4g.5, #1023).
     #[inline]
-    pub fn get_record_type(
-        &self,
-        tv: TaggedValue,
-    ) -> Option<&Rc<crate::record_type::RecordTypeDescriptor>> {
+    pub fn record_type_parts(&self, tv: TaggedValue) -> Option<(TaggedValue, &[TaggedValue])> {
         if !tv.is_object() {
             return None;
         }
         match self.get_object(tv) {
-            HeapObjectData::RecordType(rtd) => Some(rtd),
+            HeapObjectData::RecordType { name, fields } => Some((*name, fields)),
             _ => None,
         }
+    }
+
+    /// The spelling of the record type `tv`'s name, or `None` if `tv` is no
+    /// record type.
+    pub fn record_type_name(&self, tv: TaggedValue) -> Option<&str> {
+        let (name, _) = self.record_type_parts(tv)?;
+        self.get_symbol_name(name)
     }
 
     /// The record `tv`'s type word and its fields, if it is a record.
@@ -3847,7 +3862,7 @@ impl Heap {
                 HeapObjectData::Ephemeron(_) => "ephemeron",
                 HeapObjectData::Macro { .. } => "macro",
                 HeapObjectData::CoreSyntax(_) => "syntax",
-                HeapObjectData::RecordType(_) => "record-type",
+                HeapObjectData::RecordType { .. } => "record-type",
                 HeapObjectData::Record { .. } => "record",
                 HeapObjectData::Identifier(_) => "identifier",
                 HeapObjectData::Continuation { .. } => "continuation",
@@ -4030,7 +4045,6 @@ impl Heap {
                 // A primitive by its `Rc`; a tree-walker closure (`Closure`) is its slot,
                 // which the raw compare above answers (#990).
                 (HeapObjectData::Procedure(a), HeapObjectData::Procedure(b)) => Rc::ptr_eq(a, b),
-                (HeapObjectData::RecordType(a), HeapObjectData::RecordType(b)) => Rc::ptr_eq(a, b),
                 (
                     HeapObjectData::Record {
                         record_type: rt_a,
@@ -4142,8 +4156,6 @@ impl Heap {
             // A primitive by its `Rc`; a tree-walker closure (`Closure`) is its slot,
             // which the raw compare above answers (#990).
             (HeapObjectData::Procedure(a), HeapObjectData::Procedure(b)) => Rc::ptr_eq(a, b),
-            // RecordType - pointer equality for eqv?
-            (HeapObjectData::RecordType(a), HeapObjectData::RecordType(b)) => Rc::ptr_eq(a, b),
             // Record - pointer equality for eqv?
             (
                 HeapObjectData::Record {
@@ -4225,8 +4237,6 @@ impl Heap {
             // A primitive by its `Rc`; a tree-walker closure (`Closure`) is its slot,
             // which the raw compare above answers (#990).
             (HeapObjectData::Procedure(a), HeapObjectData::Procedure(b)) => Rc::ptr_eq(a, b),
-            // Native RecordType - pointer equality for equal?
-            (HeapObjectData::RecordType(a), HeapObjectData::RecordType(b)) => Rc::ptr_eq(a, b),
             // Native Record - deep structural comparison for equal?
             (
                 HeapObjectData::Record {
@@ -4462,9 +4472,10 @@ impl Heap {
     ///
     /// The heap index is a sound identity because the collector does not move
     /// objects — the same property [`Self::tagged_value_hash`] already relies
-    /// on for its own fallback. Three heap types need more than the index:
-    /// [`Self::values_eq`] compares primitives, record types and records by
-    /// the `Rc` behind them, so two indices can be `eq?` and must hash alike.
+    /// on for its own fallback. Two heap types need more than the index:
+    /// [`Self::values_eq`] compares primitives and records by the `Rc` behind
+    /// them, so two indices can be `eq?` and must hash alike. A record type
+    /// is its word since 4g.5 (#1023), and hashes by index.
     /// A tree-walker closure is its slot since #990, and hashes by index.
     ///
     /// Immediates fall through to the structural hash, which for a fixnum,
@@ -4480,7 +4491,6 @@ impl Heap {
         if tv.is_object() {
             let by_rc = match self.get_object(tv) {
                 HeapObjectData::Procedure(p) => Rc::as_ptr(p) as *const u8 as usize,
-                HeapObjectData::RecordType(t) => Rc::as_ptr(t) as *const u8 as usize,
                 HeapObjectData::Record { fields, .. } => Rc::as_ptr(fields) as *const u8 as usize,
                 _ => {
                     crate::census::identity_hash(crate::census::IdentityHash::Index);

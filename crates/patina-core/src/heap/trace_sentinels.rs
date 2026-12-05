@@ -873,6 +873,23 @@ fn a_shared_shape_keeps_its_body_for_each_closure() {
     super::sentinels::assert_freed(&heap, held, "a shape no closure reaches");
 }
 
+/// A record type's name and fields' names (4g.5, #1023). They are interned
+/// symbols, roots until 5c, so the sentinels stand in values no table holds,
+/// as a prompt tag's name does: the trace must reach each.
+#[test]
+fn record_type_name_and_fields() {
+    objects_keep_their_sentinels(|_, heap, s| {
+        vec![HeapObjectData::RecordType {
+            name: s.pair(heap, "HeapObjectData::RecordType.name"),
+            fields: vec![
+                s.pair(heap, "HeapObjectData::RecordType.fields"),
+                s.vector(heap, "HeapObjectData::RecordType.fields"),
+            ]
+            .into_boxed_slice(),
+        }]
+    });
+}
+
 #[test]
 fn record_fields() {
     objects_keep_their_sentinels(|_, heap, s| {

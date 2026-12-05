@@ -69,7 +69,6 @@ mod placeholder_store;
 pub mod port;
 pub mod procedure;
 pub mod pvref;
-pub mod record_type;
 pub mod scope;
 mod scope_index;
 pub mod scope_resolve;
@@ -114,7 +113,6 @@ pub use namespace_view::NamespaceView;
 pub use port::{Port, PortData, PortDirection, PortKind, StdioKind, StringPortData};
 pub use procedure::{Arity, Procedure};
 pub use pvref::{MatchEnv, MatchValue, PVRef};
-pub use record_type::{RecordTypeDescriptor, next_record_type_id};
 pub use scope::{ScopeId, ScopeSet};
 pub use source_map::SourceMap;
 // Deprecated no-op, kept until stage 5e (#643).

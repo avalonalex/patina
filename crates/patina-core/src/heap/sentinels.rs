@@ -82,11 +82,7 @@ impl Sentinels {
 
     /// A fresh record type for `field`, named for its number (4g.4, #1022).
     pub fn record_type(&mut self, heap: &mut Heap, field: impl Into<String>) -> TaggedValue {
-        let rtd = crate::record_type::RecordTypeDescriptor::new(
-            &format!("sentinel {}", self.next()),
-            Vec::new(),
-        );
-        let value = heap.alloc_record_type(std::rc::Rc::new(rtd));
+        let value = heap.alloc_record_type(&format!("sentinel {}", self.next()), &[]);
         self.keep(field, value)
     }
 
@@ -118,10 +114,10 @@ impl Sentinels {
             } else {
                 match heap.get_object(*value) {
                     HeapObjectData::Values(values) => values[0],
-                    HeapObjectData::RecordType(rtd) => {
+                    HeapObjectData::RecordType { name, .. } => {
                         assert_eq!(
-                            &*rtd.name,
-                            format!("sentinel {}", number.as_fixnum().unwrap())
+                            heap.get_symbol_name(*name),
+                            Some(&*format!("sentinel {}", number.as_fixnum().unwrap()))
                         );
                         number
                     }

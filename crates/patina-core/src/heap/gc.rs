@@ -1777,8 +1777,6 @@ impl<'h> GcVisitor<'h> {
             // check build's read compares by its bits, and which nothing
             // traces: tracing it would keep every port object alive.
             | HeapObjectData::Port(_)
-            // An id, a name and field names.
-            | HeapObjectData::RecordType(_)
             // A datum label's number.
             | HeapObjectData::LabelPlaceholder(_)
             // Which syntactic keyword.
@@ -1876,6 +1874,14 @@ impl<'h> GcVisitor<'h> {
                 // trace, which names its wordless fields as skipped.
                 for relink in relinks.iter() {
                     relink.trace(self);
+                }
+            }
+            // Its name and its fields' names, symbols (4g.5, #1023):
+            // interned, and so roots until 5c, but traced as any value is.
+            HeapObjectData::RecordType { name, fields } => {
+                self.visit(*name);
+                for &field in fields.iter() {
+                    self.visit(field);
                 }
             }
             HeapObjectData::Record {
@@ -4332,11 +4338,6 @@ mod tests {
             for id in 0..5 {
                 scopes.add_scope(crate::ScopeId(1000 + id));
             }
-            let rtd = Rc::new(crate::record_type::RecordTypeDescriptor {
-                id: 0,
-                name: Rc::from("point"),
-                fields: vec![Rc::from("x"), Rc::from("y")],
-            });
             let made = [
                 heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL),
                 heap.alloc_vector_fill(300, TaggedValue::NULL),
@@ -4348,7 +4349,7 @@ mod tests {
                     num_bigint::BigInt::from(3),
                 )),
                 {
-                    let record_type = heap.alloc_record_type(rtd);
+                    let record_type = heap.alloc_record_type("point", &["x", "y"]);
                     heap.alloc_record(record_type, vec![TaggedValue::NULL; 2])
                 },
                 heap.alloc_exception(
@@ -5883,12 +5884,7 @@ mod tests {
         let mut heap = Heap::new();
         let field_val = heap.alloc_pair(TaggedValue::fixnum(7), TaggedValue::NULL);
         let fields = vec![field_val];
-        let rtd = Rc::new(crate::record_type::RecordTypeDescriptor {
-            id: 0,
-            name: Rc::from("point"),
-            fields: vec![Rc::from("x")],
-        });
-        let record_type = heap.alloc_record_type(rtd);
+        let record_type = heap.alloc_record_type("point", &["x"]);
         let record = heap.alloc_record(record_type, fields);
 
         let roots = TestRoots {

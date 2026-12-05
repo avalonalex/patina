@@ -43,7 +43,7 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
             scopes,
             relinks,
         } => nd(body) || nd(literals) || nd(scopes) || nd(relinks),
-        H::RecordType(t) => nd(t),
+        H::RecordType { name, fields } => nd(name) || nd(fields),
         H::Record {
             record_type,
             fields,
@@ -113,7 +113,14 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
             let n = literals.len() + relinks.len();
             (9, n, 16 + 8 * n as u64)
         }
-        H::RecordType(_) => (10, 0, 16),
+        // §6's record type, 64 B whatever its field count, whose field names
+        // are a vector of their own, 8 + 8n: the model's two objects, counted
+        // here as one. Its slots are its name and its fields' names, the
+        // words 4g.5 holds (#1023).
+        H::RecordType { fields, .. } => {
+            let n = fields.len();
+            (10, 1 + n, 64 + 8 + 8 * n as u64)
+        }
         H::Record { fields, .. } => {
             let n = fields.borrow().len();
             (11, n, 8 + 8 * n as u64)
