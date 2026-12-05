@@ -1,6 +1,5 @@
 //! The context, the funnel and the reshaped reads (#703).
 
-use std::rc::Rc;
 
 use super::*;
 use crate::heap::new_shared_heap;
