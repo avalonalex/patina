@@ -1465,11 +1465,6 @@ impl<'h> GcVisitor<'h> {
         for &idx in heap.core_syntax_table.values() {
             marks.objects.set(idx as usize);
         }
-        // The default prompt tag, on the same terms (#957). Its name is an
-        // interned symbol, marked above, so marking the tag is all it needs.
-        if let Some(tag) = heap.default_prompt_tag {
-            marks.objects.set(tag.heap_index() as usize);
-        }
         let mut visitor = Self {
             heap,
             marks,
@@ -1493,6 +1488,12 @@ impl<'h> GcVisitor<'h> {
         // holds any more is forgotten first.
         heap.handles.forget_dropped_environments();
         heap.handles.as_ref().trace(&mut visitor);
+        // The default prompt tag, a root while the heap lives (#957).
+        // Visited, not only marked: its name is a symbol no table holds,
+        // which only the tag's trace keeps (4g.2).
+        if let Some(tag) = heap.default_prompt_tag {
+            visitor.visit(tag);
+        }
         visitor
     }
 
@@ -2893,6 +2894,15 @@ mod tests {
         let other = heap.alloc_prompt_tag("other");
         collect(&mut heap, &TestRoots::default());
         assert!(heap.is_prompt_tag(tag), "the default tag is kept");
+        let (_, name) = heap.prompt_tag_parts(tag).expect("a prompt tag");
+        assert!(
+            !heap.free_objects.contains(&name.heap_index()),
+            "and its name, which no table holds"
+        );
+        assert!(
+            heap.prompt_tag_text(tag)
+                .is_some_and(|text| text.starts_with("#<prompt-tag:default/"))
+        );
         assert_eq!(heap.default_prompt_tag(), tag, "and is the same tag");
         assert!(
             heap.free_objects.contains(&other.heap_index()),

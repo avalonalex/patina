@@ -31,8 +31,8 @@
 //!
 //! **Shared `Rc` payloads are not charged to their slot** — a procedure's
 //! body and environment, a macro, a library, an environment specifier's
-//! environment (a host payload since #992), a
-//! prompt tag, a tree-walker closure's frame and a tree-walker capture's
+//! environment (a host payload since #992), a tree-walker closure's frame
+//! and a tree-walker capture's
 //! frames and levels, which are `Rc` links shared with every other capture.
 //! Attributing them to one slot would charge the same memory once per
 //! object that names it. What a namespace holds GC_PRD §15 charges as
@@ -335,6 +335,9 @@ impl HeapObjectData {
             // each slot (4g.3, #1021).
             | HeapObjectData::Promise(_)
             | HeapObjectData::PromiseBox(_)
+            // A number and its name's symbol, a word, which is charged its
+            // spelling (4g.2, #1020).
+            | HeapObjectData::PromptTag { .. }
             | HeapObjectData::CoreSyntax(_)
             | HeapObjectData::Free => 0,
             // Shared `Rc` payloads, or ones that change size after
@@ -342,8 +345,7 @@ impl HeapObjectData {
             // `Procedure` is a primitive, charged its slot alone.
             HeapObjectData::Procedure(_)
             | HeapObjectData::RecordType(_)
-            | HeapObjectData::Parameter { .. }
-            | HeapObjectData::PromptTag { .. } => 0,
+            | HeapObjectData::Parameter { .. } => 0,
         }
     }
 }
