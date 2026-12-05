@@ -34,6 +34,23 @@
 
 ;; ── SRFI 125 ───────────────────────────────────────────────────────────────
 
+;; A copy's mutability does not change when the program mutates a value the
+;; copy shares with its source. Whether the copy is immutable is the
+;; implementation's choice: chibi's is, Gauche's is not (SRFI 125: immutable
+;; "provided that the implementation supports immutable hash tables"). This
+;; library keeps its immutable tables in an `eq?` table, which hashed each by
+;; `equal-hash`; once `equal-hash` walked a record's fields (#1018), it walked
+;; the table's buckets into the shared vector, the vector's mutation moved the
+;; table's hash, and the copy read as mutable.
+(test-equal "a copy's mutability holds when a shared value changes" #t
+  (let ((h (make-hash-table (make-equal-comparator)))
+        (shared (make-vector 4 0)))
+    (do ((i 0 (+ i 1))) ((= i 64)) (hash-table-set! h i shared))
+    (let* ((copy (hash-table-copy h))
+           (before (hash-table-mutable? copy)))
+      (vector-fill! shared 1)
+      (eq? before (hash-table-mutable? copy)))))
+
 ;; A hash function handed straight to the constructor — which the upstream
 ;; suite does at its `ht-symbol` fixture, extracting
 ;; `(comparator-hash-function default-comparator)` and passing it along. It

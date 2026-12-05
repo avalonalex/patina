@@ -4593,6 +4593,25 @@ impl Heap {
                     }
                     return h;
                 }
+                // As `equal?` compares it (#1018): its type, by the type's
+                // slot, then its fields, the first eight, as a vector's
+                // elements are hashed.
+                HeapObjectData::Record {
+                    record_type,
+                    fields,
+                } => {
+                    let mut h = (record_type.heap_index() as u64).wrapping_mul(0x9e3779b97f4a7c15);
+                    if depth == 0 {
+                        return h;
+                    }
+                    h = h.wrapping_add(fields.len() as u64);
+                    for &field in fields.iter().take(8) {
+                        h = h
+                            .wrapping_mul(31)
+                            .wrapping_add(self.tagged_value_hash_depth(field, depth - 1));
+                    }
+                    return h;
+                }
                 _ => {
                     crate::census::equal_hash_fallback();
                     return tv.heap_index() as u64;
