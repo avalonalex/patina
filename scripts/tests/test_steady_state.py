@@ -220,9 +220,10 @@ class Clauses(unittest.TestCase):
             # once no code links it (#836).
             for key in ('namespaces', 'cells', 'binding-records'):
                 self.assertIsNone(rows['unbound-ref'].red_reason(f'SS5:{key}', backend), (key, backend))
-        # The owner's re-pin for the records (question 2 on #834), and the
-        # tree-walker's for the host-payload slab's capacity (#1009).
-        self.assertEqual(hidden.pin, {'vm': 257, 'tree-walker': 151})
+        # The owner's re-pin for the records (question 2 on #834); the
+        # tree-walker's raise for the slab's capacity (#1009) was set back
+        # once #1015's slab read under it.
+        self.assertEqual(hidden.pin, {'vm': 257, 'tree-walker': 129})
         # `unbound-ref`'s readings at its N with the linking (#836; R9), the
         # VM's from CI's runner, where the placeholder store's table steps
         # once more inside the window than on an Apple M4 Pro (84.48 B).

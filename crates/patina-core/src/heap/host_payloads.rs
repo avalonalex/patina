@@ -28,6 +28,15 @@
 //!   `docs/GC_DESIGN.md` §6). A burst's room is given back at the
 //!   collection after it, once an interval has needed less, so a slab a
 //!   burst left large is charged, and held for one interval, not for good.
+//!   A registration takes the lowest free slot, so survivors stay at the
+//!   bottom and a burst's top is truncated, and a collection whose interval
+//!   registered nothing keeps at most twice the slab's span, its slots up
+//!   to the highest one held (#1015): so after a program's two `(gc)`s the
+//!   charge follows that span, where it read anywhere from one to four times
+//!   it by the intervals before, which moved the steady-state lane's
+//!   readings. No entry moves, so a survivor registered while no lower slot
+//!   was free still sets the span, and the span still depends on the order
+//!   payloads were registered in, less than before.
 //! - **Tracing**: each entry records its owner, the object's slot index,
 //!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
 //!   owner's trace arm (`GcVisitor::trace_object_children`) clones the
@@ -137,7 +146,13 @@ enum Slot {
 /// The table's state, behind its one `HeapTable`.
 struct Slab {
     entries: Vec<Slot>,
-    /// The vacant slots below `entries.len()`, reused before the slab grows.
+    /// The vacant slots below `entries.len()`, reused before the slab grows,
+    /// kept in descending order so that `pop` answers the lowest (#1015):
+    /// live entries stay packed at the slab's bottom, and the slots a
+    /// burst left at its top fall vacant and are truncated away by the next
+    /// shrink, rather than a survivor in the burst's room keeping the slab
+    /// as long as the burst made it. Only the drain frees slots, and it
+    /// sorts the list once after freeing them.
     free: Vec<u32>,
     /// The entries the classifications since the last drain queued.
     queued: Vec<HostId>,
@@ -153,6 +168,11 @@ struct Slab {
     /// it ([`Slab::shrink`]): the room this interval needed, which the next
     /// shrink keeps.
     peak: usize,
+    /// Whether anything registered since the last shrink. An interval that
+    /// registered nothing, as between a program's two `(gc)`s, gives the
+    /// slab no reason to keep room for a churn, so its shrink keeps only
+    /// twice the slab's span (#1015).
+    registered: bool,
     /// The generation the next registration takes: one count for the whole
     /// table, so no two registrations share one, whatever slot each takes.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -209,6 +229,10 @@ impl Slab {
     /// after an interval that registered nothing and kept nothing, or at
     /// teardown, to nothing. So a churn of payloads that die each interval
     /// finds its room again, and a burst's is given back one interval later.
+    /// After an interval that registered nothing it shrinks below half, not
+    /// a quarter, so a collection that follows another with no registration
+    /// between leaves the slab at most twice its span, whatever room the
+    /// intervals before kept (#1015).
     fn shrink(&mut self) {
         let mut len = self.entries.len();
         while len > 0 && matches!(self.entries[len - 1], Slot::Vacant) {
@@ -220,7 +244,12 @@ impl Slab {
         }
         let need = len.max(self.peak);
         self.peak = len;
-        if need == 0 || self.entries.capacity() > 4 * need.max(FLOOR) {
+        let slack = if std::mem::take(&mut self.registered) {
+            4
+        } else {
+            2
+        };
+        if need == 0 || self.entries.capacity() > slack * need.max(FLOOR) {
             self.entries.shrink_to(2 * need);
             self.free.shrink_to(2 * self.free.len());
         }
@@ -258,6 +287,7 @@ impl HostPayloadTable {
                 environments_queued: 0,
                 charged: 0,
                 peak: 0,
+                registered: false,
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
                 next_generation: 0,
             }),
@@ -292,6 +322,7 @@ impl HostPayloadTable {
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
                 generation,
             };
+            slab.registered = true;
             let index = match slab.free.pop() {
                 Some(index) => {
                     slab.entries[index as usize] = slot;
@@ -517,6 +548,8 @@ impl HostPayloadTable {
                 }
                 slab.free.push(id.index);
             }
+            // Lowest slot first for the registrations to come (#1015).
+            slab.free.sort_unstable_by(|a, b| b.cmp(a));
             slab.shrink();
             (payloads, slab.recharge())
         });
@@ -674,6 +707,83 @@ pub(crate) mod tests {
         assert_eq!(next.index(), dead.index(), "the free slot is reused");
         assert_ne!(next.index(), live.index());
         assert_eq!(table.counts(), (2, 0));
+    }
+
+    /// The lowest free slot is taken first, whatever order the drain freed
+    /// them in (#1015): with slots 1 and 2 free, a free list kept as a stack
+    /// answered 2, the slot freed last.
+    #[test]
+    fn the_lowest_free_slot_is_reused_first() {
+        let shared = new_shared_heap();
+        let k = capture(global(&shared), ContEnv::new());
+        let table = table();
+        let ids: Vec<HostId> = (0..4)
+            .map(|owner| table.register(owner, HostPayload::Continuation(Rc::clone(&k))))
+            .collect();
+        let dead = table.queue_dead(|owner, _| owner == 0 || owner == 3);
+        assert_eq!(dead, vec![ids[1].index(), ids[2].index()]);
+        assert_eq!(table.take_queued().len(), 2);
+        let next = table.register(10, HostPayload::Continuation(Rc::clone(&k)));
+        assert_eq!(next.index(), ids[1].index(), "the lowest free slot");
+        let after = table.register(11, HostPayload::Continuation(Rc::clone(&k)));
+        assert_eq!(after.index(), ids[2].index());
+    }
+
+    /// Survivors stay at the slab's bottom, so a burst's slots at its top
+    /// fall vacant and the shrink truncates them, though survivors were
+    /// registered after the burst began (#1015). Here every fourth of 256
+    /// entries lives across a drain; the next 64 registrations fill the
+    /// lowest holes, and once the rest of the burst dies the slab spans no
+    /// further than its survivors.
+    #[test]
+    fn survivors_pack_at_the_bottom_and_a_bursts_top_is_truncated() {
+        let shared = new_shared_heap();
+        let k = capture(global(&shared), ContEnv::new());
+        let table = table();
+        for owner in 0..256 {
+            table.register(owner, HostPayload::Continuation(Rc::clone(&k)));
+        }
+        table.queue_dead(|owner, _| owner % 4 == 0);
+        drop(table.take_queued());
+        let refill: Vec<u32> = (1000..1064)
+            .map(|owner| {
+                table
+                    .register(owner, HostPayload::Continuation(Rc::clone(&k)))
+                    .index()
+            })
+            .collect();
+        assert!(refill.iter().all(|&index| index < 86), "{refill:?}");
+        // Every first-burst entry dies but the refill's and slot 0's owner.
+        table.queue_dead(|owner, _| owner == 0 || owner >= 1000);
+        drop(table.take_queued());
+        table.settle();
+        let span = table.slab.with(|slab| slab.entries.len());
+        assert!(span <= 86, "the slab spans {span} slots for 65 entries");
+        assert_eq!(table.counts(), (65, 0));
+    }
+
+    /// A shrink after an interval that registered nothing keeps at most
+    /// twice the slab's span, where one after a churn keeps up to four
+    /// times its need (#1015): 40 entries in slots 0..40, in room for 128,
+    /// which a busy interval keeps, go to room for 80 at the next
+    /// collection with no registration between.
+    #[test]
+    fn an_idle_intervals_shrink_keeps_twice_what_the_slab_holds() {
+        let shared = new_shared_heap();
+        let k = capture(global(&shared), ContEnv::new());
+        let table = table();
+        for owner in 0..128 {
+            table.register(owner, HostPayload::Continuation(Rc::clone(&k)));
+        }
+        let room = |table: &HostPayloadTable| table.capacity_bytes() / SLOT_BYTES;
+        assert_eq!(room(&table), 128);
+        table.queue_dead(|owner, _| owner < 40);
+        drop(table.take_queued());
+        assert_eq!(room(&table), 128, "a busy interval's room is kept");
+        table.settle();
+        assert!(room(&table) <= 80, "room for {} slots", room(&table));
+        assert!(room(&table) >= 40);
+        assert_eq!(table.counts(), (40, 0));
     }
 
     /// Classification queues and moves nothing; the drain takes the payload

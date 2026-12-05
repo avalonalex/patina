@@ -201,15 +201,17 @@ ROWS = [
     # VM and 128.53 B on the tree-walker, re-pinned by the owner (question 2
     # on #834, 2026-11-06) from #833's 225 and 97: the record and its cell.
     # N stays 2,000, since a capacity charge steps with N, and only the owner
-    # raises a pin (K17). The tree-walker's was raised to 151 by the owner on
-    # 2026-12-04 (#1009): 150.35 B at `1cad50eb`, where L less the
-    # host-payload slab's capacity still grows 128.5 B a cycle. 4f.6a's exact
-    # frame charging moved the collection schedule, so the slab, which keeps
-    # one to four times the room the last interval spanned, doubled inside
-    # the window (+16.7 B), and 4f.7 widened its slot from 24 to 32 B (+5.5).
+    # raises a pin (K17). The tree-walker's read 150.35 B at `1cad50eb`, where
+    # L less the host-payload slab's capacity still grew 128.5 B a cycle:
+    # 4f.6a's exact frame charging moved the collection schedule, so the
+    # slab, which kept one to four times the room the last interval spanned,
+    # doubled inside the window (+16.7 B), and 4f.7 widened its slot from 24
+    # to 32 B (+5.5). The owner raised it to 151 (#1009), then set it back to
+    # 129 once #1015's slab, which after two `(gc)`s keeps at most twice its
+    # span, read 119.16 (2026-12-04).
     Row('hidden-define', 'REPL', 'hidden-define.scm', {'vm': 2000, 'tree-walker': 2000}, clauses=REPL,
         red={'SS1': 'stage 5c', 'SS5:cells': 'stage 5c', 'SS5:binding-records': 'stage 5c'},
-        pin={'vm': 257, 'tree-walker': 151}),
+        pin={'vm': 257, 'tree-walker': 129}),
     # Each cycle compiles a procedure that names a fresh unbound variable and
     # never calls it. Since #836 the VM links the reference at load to a
     # placeholder, dropped once no code links it, so `SS5:cells` and
