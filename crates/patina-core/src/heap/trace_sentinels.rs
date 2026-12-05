@@ -1332,7 +1332,10 @@ fn a_dead_prompt_tags_name_is_swept_with_it() {
     let (_, dead_name) = heap.prompt_tag_parts(dead).expect("a prompt tag");
     collect_from(&mut heap, &[kept]);
     super::sentinels::assert_freed(&heap, dead_name, "a dead prompt tag's name");
-    assert!(heap.prompt_tag_text(kept).is_some_and(|text| text.starts_with("#<prompt-tag:kept-tag/")));
+    assert!(
+        heap.prompt_tag_text(kept)
+            .is_some_and(|text| text.starts_with("#<prompt-tag:kept-tag/"))
+    );
 }
 
 // ----------------------------------------------------------------------------
