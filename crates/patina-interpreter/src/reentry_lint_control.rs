@@ -24,9 +24,11 @@
 //!
 //! The rest of the threading-readiness check (C9, #711; `PRD/GC_PRD.md`
 //! §18.6) reads the sources the same way: no crate declares a `static mut`,
-//! and no `HeapObjectData` payload holds an `Rc`, a `RefCell`, a `Cell` or an
-//! `Interior` beyond the ones `SHARED_PAYLOADS` lists. Each scan has a
-//! positive control.
+//! and no `HeapObjectData` payload holds an `Rc`, a `RefCell` or a `Cell`
+//! beyond the ones `SHARED_PAYLOADS` lists. Each scan has a positive
+//! control. Beside it, `DROP_PAYLOADS` holds the payload fields that still
+//! need `Drop`, each with the stage-5 sub-stage that takes it out: GC stage
+//! 4g's gate (#1027).
 //!
 //! The re-entry reasons are scanned too (#948, 4e.8a). Every
 //! `#[expect(clippy::disallowed_methods, reason = …)]` outside this file
@@ -257,9 +259,9 @@ fn no_crate_declares_a_static_mut() {
     assert!(scanned >= 300, "scanned {scanned} files");
 }
 
-/// The `HeapObjectData` payloads that hold an `Rc`, a `RefCell`, a `Cell` or
-/// an `Interior` (a `RefCell` inside), as `Variant.field`, or `Variant.0` for
-/// a tuple variant's. Rule 3 (`PRD/GC_PRD.md` §18.2) takes them out of the
+/// The `HeapObjectData` payloads that hold an `Rc`, a `RefCell` or a `Cell`,
+/// as `Variant.field`, or `Variant.0` for a tuple variant's (an `Interior`,
+/// a `RefCell` only core could borrow, until 4g.6 deleted it, #1024). Rule 3 (`PRD/GC_PRD.md` §18.2) takes them out of the
 /// heap by stage 5 (§18.3), and an entry comes off as its payload goes. A new
 /// one is added on purpose: the test below fails until it is listed (C9).
 const SHARED_PAYLOADS: &[&str] = &[
@@ -271,8 +273,8 @@ const SHARED_PAYLOADS: &[&str] = &[
     "VmCode.links",
 ];
 
-/// The payloads of `HeapObjectData` holding an `Rc`, a `RefCell`, a `Cell`
-/// or an `Interior` are the ones `SHARED_PAYLOADS` lists (C9). The scan reads
+/// The payloads of `HeapObjectData` holding an `Rc`, a `RefCell` or a
+/// `Cell` are the ones `SHARED_PAYLOADS` lists (C9). The scan reads
 /// each payload's type as written, so a type that wraps one inside a struct
 /// of its own is beyond it unless `SHARED_WRAPPERS` names the struct.
 #[test]
@@ -285,11 +287,76 @@ fn heap_payloads_hold_no_new_shared_state() {
     let listed: BTreeSet<String> = SHARED_PAYLOADS.iter().map(|s| s.to_string()).collect();
     assert_eq!(
         found, listed,
-        "the payloads of `HeapObjectData` holding an `Rc`, `RefCell`, `Cell` or `Interior` \
+        "the payloads of `HeapObjectData` holding an `Rc`, `RefCell` or `Cell` \
          (left) and `SHARED_PAYLOADS` (right) differ. A new one is shared state that rule 3 \
          (`PRD/GC_PRD.md` §18.2) takes out by stage 5 (C9, #711): keep it out of the payload \
          where it can be, and list it where not. One that has gone comes off the list"
     );
+}
+
+/// The `HeapObjectData` payload fields whose type needs `Drop`, each with
+/// the stage-5 sub-stage that takes it out of the payload (`PRD/GC_PRD.md`
+/// §19 row 5): GC stage 4g's gate, the owner's ruling Q1 (a) of 2026-12-04
+/// (#1027). A sweep that frees such an object runs Rust code, and stage 5's
+/// blocks hold none (§6). 5c moves procedures and the fixed-size kinds
+/// (§6's condition, host handle, record type and descriptors), 5d vectors,
+/// bytevectors, bignums, records, values and 4e's continuation objects. The
+/// census reports the share of allocations these variants take (K9;
+/// `scripts/gc_census.py`). A field that comes to need `Drop` is added on
+/// purpose, with its owner: the test below fails until it is listed.
+const DROP_PAYLOADS: &[(&str, &str)] = &[
+    ("BigInt.0", "5d"),
+    // A ratnum is a fixed-size kind, but what needs `Drop` is its bignum
+    // limbs, which move with the bignums.
+    ("Rational.0", "5d"),
+    ("Symbol.0", "5c"),
+    ("Bytevector.0", "5d"),
+    // §6's condition: header(kind), message, irritants, extra.
+    ("Exception.kind", "5c"),
+    ("Exception.message", "5c"),
+    ("Exception.irritants", "5c"),
+    ("Procedure.0", "5c"),
+    // §6's host handle: header(kind), host id, optional literal vector.
+    ("Macro.literals", "5c"),
+    ("RecordType.fields", "5c"),
+    ("Record.fields", "5d"),
+    ("Values.0", "5d"),
+    ("VmClosure.free_vars", "5c"),
+    // The descriptors (§11.2): its constants, and the unit's link table.
+    ("VmCode.constants", "5c"),
+    ("VmCode.links", "5c"),
+    ("VmContinuation.words", "5d"),
+    ("VmDelimitedContinuation.words", "5d"),
+];
+
+/// GC stage 4g's gate (#1027): the payload fields that need `Drop`, as the
+/// compiler answers for each field's type
+/// (`patina_core::heap::payload_fields_needing_drop`), are the ones
+/// `DROP_PAYLOADS` lists, each owned by 5c or 5d; and every shared payload
+/// is among them, since an `Rc` needs `Drop`.
+#[test]
+fn heap_payloads_needing_drop_are_listed_with_their_owners() {
+    let found: BTreeSet<&str> = patina_core::heap::payload_fields_needing_drop()
+        .into_iter()
+        .collect();
+    let listed: BTreeSet<&str> = DROP_PAYLOADS.iter().map(|(field, _)| *field).collect();
+    assert_eq!(
+        found, listed,
+        "the payload fields of `HeapObjectData` that need `Drop` (left) and `DROP_PAYLOADS` \
+         (right) differ. A new one owns a Rust value that stage 5 has to take out (#1027): \
+         keep it plain where it can be, and list it with its stage-5 owner where not. One \
+         made plain comes off the list"
+    );
+    assert_eq!(listed.len(), DROP_PAYLOADS.len(), "each field listed once");
+    for (field, owner) in DROP_PAYLOADS {
+        assert!(matches!(*owner, "5c" | "5d"), "{field}: owner {owner}");
+    }
+    for shared in SHARED_PAYLOADS {
+        assert!(
+            listed.contains(shared),
+            "{shared} is shared, so it needs `Drop`"
+        );
+    }
 }
 
 /// Positive control: the scan finds a `static mut` declared outside a
@@ -1052,7 +1119,7 @@ fn static_muts(text: &str) -> Vec<String> {
 }
 
 /// Each payload of the `HeapObjectData` enum in `text` whose type names
-/// `Rc`, `RefCell`, `Cell` or `Interior`, or one of `wrappers`, as
+/// `Rc`, `RefCell` or `Cell`, or one of `wrappers`, as
 /// `Variant.field`, or `Variant.0` and on for a tuple variant's, in order.
 fn shared_payloads(text: &str, wrappers: &[&str]) -> Vec<String> {
     const HEAD: &str = "pub enum HeapObjectData {";
@@ -1127,20 +1194,18 @@ fn top_level_pieces(text: &str) -> Vec<&str> {
     pieces
 }
 
-/// Core's structs that hold an `Rc`, a `RefCell`, a `Cell` or an `Interior`
-/// in a field of their own, and that a payload names: the scan reads a
+/// Core's structs that hold an `Rc`, a `RefCell` or a `Cell` in a field of
+/// their own, and that a payload names: the scan reads a
 /// payload's type as written and not into the types it names, so each is
 /// told to it here. None since 4g.8 (#1026): `CarriedRelink` (#837), which
 /// holds two `Rc<str>` spellings, is a macro's host payload's, not a
 /// payload's of `HeapObjectData`.
 const SHARED_WRAPPERS: &[&str] = &[];
 
-/// Whether a type, as written, names `Rc`, `RefCell`, `Cell` or `Interior`,
-/// or one of `wrappers`: a whole word, so neither `Arc` nor `RefCellCount`
+/// Whether a type, as written, names `Rc`, `RefCell` or `Cell`, or one of
+/// `wrappers`: a whole word, so neither `Arc` nor `RefCellCount`
 /// does.
 fn names_shared_state(ty: &str, wrappers: &[&str]) -> bool {
     ty.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .any(|word| {
-            matches!(word, "Rc" | "RefCell" | "Cell" | "Interior") || wrappers.contains(&word)
-        })
+        .any(|word| matches!(word, "Rc" | "RefCell" | "Cell") || wrappers.contains(&word))
 }

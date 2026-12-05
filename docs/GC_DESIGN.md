@@ -3762,7 +3762,7 @@ from growing.
   field (`SHARED_PAYLOADS`). Rule 3 of §18.2 takes them out by stage 5, and
   each comes off the list as its payload goes. A new one fails the test
   until it is listed, so it is added on purpose. A payload that changes after
-  the object is made needs none of them: every mutator store arrives with
+  the object is made needs no `Rc`, `RefCell` or `Cell`: every mutator store arrives with
   `&mut Heap`, through the funnel or `Heap::promise_update`, so such a
   payload can be a plain field, as `VmClosure.free_vars` is. So can the
   ephemeron, which the mark phase breaks through `&mut Heap` once its visitor
@@ -3773,10 +3773,14 @@ from growing.
   own is beyond it unless the scan is told of the struct (`SHARED_WRAPPERS`),
   as it was of `CarriedRelink`, whose two spellings put `Macro.relinks` on
   the list (#837). 4g.8 moved a macro's body and relinks into its host
-  payload (#1026), which took `Macro.body` and `Macro.relinks` off the list,
-  now `Procedure.0`, `Symbol.0` and `VmCode.links`, and left
-  `SHARED_WRAPPERS` empty; the scan takes the wrappers as a parameter, and
-  its positive control passes `CarriedRelink` to it.
+  payload (#1026), which took `Macro.body` and `Macro.relinks` off
+  `SHARED_PAYLOADS`, now `Procedure.0`, `Symbol.0` and `VmCode.links`, and
+  left `SHARED_WRAPPERS` empty; the scan takes the wrappers as a parameter,
+  and its positive control passes `CarriedRelink` to it. Beside
+  `SHARED_PAYLOADS`, `DROP_PAYLOADS` holds every payload field whose type
+  still needs `Drop`, plain fields such as `VmClosure.free_vars` among them,
+  each with the stage-5 sub-stage that takes it out, and its test holds it
+  to the compiler's `needs_drop` both ways (GC stage 4g's gate, #1027).
 
 The last two are tests in
 `crates/patina-interpreter/src/reentry_lint_control.rs`, each with a positive
