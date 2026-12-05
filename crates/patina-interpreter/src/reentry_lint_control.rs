@@ -270,7 +270,6 @@ const SHARED_PAYLOADS: &[&str] = &[
     "Macro.relinks",
     "Procedure.0",
     "Record.fields",
-    "Record.record_type",
     "RecordType.0",
     "Symbol.0",
     // The unit's link table, which every member's descriptor holds and

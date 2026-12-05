@@ -21,7 +21,6 @@ use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, CpsPrimitive, LambdaShape}
 use crate::environment::Environment;
 use crate::error::ExceptionKind;
 use crate::link_table::LinkTable;
-use crate::record_type::RecordTypeDescriptor;
 use crate::scope::{ScopeId, ScopeSet};
 use crate::tagged_value::TaggedValue;
 
@@ -878,7 +877,7 @@ fn a_shared_shape_keeps_its_body_for_each_closure() {
 fn record_fields() {
     objects_keep_their_sentinels(|_, heap, s| {
         vec![HeapObjectData::Record {
-            record_type: Rc::new(RecordTypeDescriptor::new("r", vec!["a".into(), "b".into()])),
+            record_type: s.record_type(heap, "HeapObjectData::Record.record_type"),
             fields: Rc::new(Interior::new(vec![
                 s.pair(heap, "HeapObjectData::Record.fields"),
                 s.object(heap, "HeapObjectData::Record.fields"),

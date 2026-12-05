@@ -950,39 +950,47 @@ impl<'gc> Cx<'gc> {
     // Records, parameters and promises, by value rather than by `Rc` payload
     // ------------------------------------------------------------------------
 
-    /// A record of type `rtd` with `fields`.
-    pub fn alloc_record(
-        &mut self,
-        rtd: Rc<RecordTypeDescriptor>,
-        fields: Vec<Value<'gc>>,
-    ) -> Value<'gc> {
+    /// A record of the type `record_type`, a record-type object, with
+    /// `fields`.
+    ///
+    /// # Panics
+    ///
+    /// In a check build, if `record_type` is no record type.
+    pub fn alloc_record(&mut self, record_type: Value<'gc>, fields: Vec<Value<'gc>>) -> Value<'gc> {
         let words = fields.into_iter().map(Value::tagged).collect();
-        let r = self.heap.borrow_mut().alloc_record(rtd, words);
+        let r = self
+            .heap
+            .borrow_mut()
+            .alloc_record(record_type.tagged(), words);
         self.brand(r)
     }
 
-    /// The type of the record `v`, or `None` if `v` is no record.
+    /// The type of the record `v`, the record-type object it was made with
+    /// (4g.4, #1022), or `None` if `v` is no record.
     #[inline]
-    pub fn record_type_of(&self, v: Value<'gc>) -> Option<Rc<RecordTypeDescriptor>> {
-        self.heap
-            .borrow()
-            .get_record(v.tagged())
-            .map(|(rtd, _)| Rc::clone(rtd))
+    pub fn record_type_of(&self, v: Value<'gc>) -> Option<Value<'gc>> {
+        let record_type = self.heap.borrow().get_record(v.tagged())?.0;
+        Some(self.brand(record_type))
+    }
+
+    /// The descriptor of the record `v`'s type, or `None` if `v` is no
+    /// record.
+    #[inline]
+    pub fn record_descriptor_of(&self, v: Value<'gc>) -> Option<Rc<RecordTypeDescriptor>> {
+        let heap = self.heap.borrow();
+        let (record_type, _) = heap.get_record(v.tagged())?;
+        heap.get_record_type(record_type).cloned()
     }
 
     /// Whether `v` is a record of the type `rtd`, a record-type object: the
-    /// two descriptors compared by identity, with no allocation (#736). An
-    /// `rtd` that is no record type answers `false`.
+    /// two compared by word, with no allocation (#736, #1022). An `rtd` that
+    /// is no record type answers `false`, since no record's type is it.
     #[inline]
     pub fn is_record_of(&self, v: Value<'gc>, rtd: Value<'gc>) -> bool {
-        let heap = self.heap.borrow();
-        match (
-            heap.get_record(v.tagged()),
-            heap.get_record_type(rtd.tagged()),
-        ) {
-            (Some((record_type, _)), Some(expected)) => Rc::ptr_eq(record_type, expected),
-            _ => false,
-        }
+        self.heap
+            .borrow()
+            .get_record(v.tagged())
+            .is_some_and(|(record_type, _)| record_type == rtd.tagged())
     }
 
     /// How many fields the record `v` has, or `None` if `v` is no record.
