@@ -81,8 +81,9 @@ impl<'a> CpsEvaluator<'a> {
     /// `(call-with-continuation-prompt body [tag [handler] arg ...])`
     ///
     /// Push a frame and run `body` with the boundary as its continuation.
-    /// The same defaults as the VM: a fresh tag when none is given — nothing
-    /// can abort to it, which is the point of a fresh one — and `#f` for a
+    /// The same defaults as the VM: the heap's default tag when none is
+    /// given, which `(default-continuation-prompt-tag)` answers (#957), as
+    /// Racket's does — and `#f` for a
     /// missing handler, which an abort then reports as not a procedure. Any
     /// further arguments are passed to `body`, as Racket's are; until the
     /// review of #175 this backend rejected them and the VM dropped them.
@@ -131,8 +132,10 @@ impl<'a> CpsEvaluator<'a> {
         };
         let tag = match checked {
             Ok(Some(tag)) => tag,
-            // No tag: a fresh one, made once the borrow above has ended.
-            Ok(None) => heap.borrow_mut().alloc_prompt_tag("default"),
+            // No tag: the heap's default tag, which
+            // `(default-continuation-prompt-tag)` answers too (#957). Made
+            // once the borrow above has ended.
+            Ok(None) => heap.borrow_mut().default_prompt_tag(),
             Err(message) => {
                 return self.maybe_route_error_through_cps(
                     EvalError::TypeError(message.to_string()),

@@ -1465,6 +1465,11 @@ impl<'h> GcVisitor<'h> {
         for &idx in heap.core_syntax_table.values() {
             marks.objects.set(idx as usize);
         }
+        // The default prompt tag, on the same terms (#957). Its name is an
+        // interned symbol, marked above, so marking the tag is all it needs.
+        if let Some(tag) = heap.default_prompt_tag {
+            marks.objects.set(tag.heap_index() as usize);
+        }
         let mut visitor = Self {
             heap,
             marks,
@@ -2436,6 +2441,7 @@ impl Heap {
         self.instance.reset_current_ports();
         self.symbol_table.clear();
         self.core_syntax_table.clear();
+        self.default_prompt_tag = None;
         self.handles = self.handles.after_teardown();
         // A collection no backend finished is counted now, as the next
         // collection's record would count it: this sweep sets L with no
@@ -2875,6 +2881,24 @@ mod tests {
             "retained in the fixpoint's second round"
         );
         assert_eq!(heap.vector_ref(chained_datum, 0), TaggedValue::fixnum(5));
+    }
+
+    /// The heap's default prompt tag is a root (#957): a collection with no
+    /// roots keeps it, and the next use answers the same tag, which an abort
+    /// to the first must find.
+    #[test]
+    fn the_default_prompt_tag_survives_a_collection_with_no_roots() {
+        let mut heap = Heap::new();
+        let tag = heap.default_prompt_tag();
+        // A garbage tag beside it, which goes.
+        let other = heap.alloc_prompt_tag("other");
+        collect(&mut heap, &TestRoots::default());
+        assert!(heap.is_prompt_tag(tag), "the default tag is kept");
+        assert_eq!(heap.default_prompt_tag(), tag, "and is the same tag");
+        assert!(
+            heap.free_objects.contains(&other.heap_index()),
+            "an unrooted tag is swept"
+        );
     }
 
     /// A provider registered with the heap is traced by every collection,

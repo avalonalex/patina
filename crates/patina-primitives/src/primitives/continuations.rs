@@ -109,15 +109,11 @@ fn continuation_prompt_tag_p<'gc>(
     Ok(Value::boolean(cx.is_prompt_tag(args[0])))
 }
 
-/// Get the default continuation prompt tag
-///
-/// The default prompt tag is used when no explicit tag is provided.
-/// Each call creates a new tag with the same name but unique ID.
-/// Note: For full delimited continuation support, this should be a
-/// thread-local singleton. See DELIMITED_CONTINUATIONS_DESIGN.md.
+/// The heap's default continuation prompt tag: the same tag on every call,
+/// and the tag of a prompt installed with none (#957).
 fn default_continuation_prompt_tag<'gc>(
     cx: &mut Cx<'gc>,
     _args: &[Value<'gc>],
 ) -> Result<Value<'gc>, EvalError> {
-    Ok(cx.alloc_prompt_tag("default"))
+    Ok(cx.default_prompt_tag())
 }
