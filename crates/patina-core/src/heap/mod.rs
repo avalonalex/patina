@@ -1731,7 +1731,19 @@ impl Heap {
 
     /// Allocate a primitive procedure, charged its slot alone (#637). A
     /// tree-walker closure is [`Self::alloc_closure`]'s since #990.
+    ///
+    /// # Panics
+    ///
+    /// In a check build, if `proc` is shared: a procedure is its slot, which
+    /// `eq?` compares (4g.7, #1025), so no two slots may hold one `Rc`.
     pub fn alloc_procedure(&mut self, proc: Rc<crate::procedure::Procedure>) -> TaggedValue {
+        if GC_CHECK {
+            assert_eq!(
+                Rc::strong_count(&proc),
+                1,
+                "alloc_procedure: a shared `Rc`, which another slot may hold"
+            );
+        }
         self.alloc_object(HeapObjectData::Procedure(proc))
     }
 
@@ -4026,37 +4038,20 @@ impl Heap {
     // Equality Methods (eq?, eqv?, equal?)
     // =========================================================================
 
-    /// R7RS eq? - pointer/identity equality
-    /// Returns true if the two values are the same object
+    /// R7RS eq? - identity: the two words compared (4g.7, #1025). Every
+    /// heap value is its slot: a record type since 4g.5, a record since
+    /// 4g.6, and a primitive since each `alloc_procedure` takes a fresh `Rc`
+    /// ([`Self::alloc_procedure`] asserts it in a check build), so no heap is
+    /// read. The VM's inline `eq?` compares the words the same way.
     #[inline]
     pub fn values_eq(&self, a: TaggedValue, b: TaggedValue) -> bool {
-        use std::rc::Rc;
-
-        // For immediate values, raw equality is correct
-        if a.raw() == b.raw() {
-            return true;
-        }
-
-        // For heap object types, compare by Rc pointer equality
-        if a.is_object() && b.is_object() {
-            match (self.get_object(a), self.get_object(b)) {
-                // A primitive by its `Rc`; a tree-walker closure (`Closure`) is its slot,
-                // which the raw compare above answers (#990).
-                (HeapObjectData::Procedure(a), HeapObjectData::Procedure(b)) => Rc::ptr_eq(a, b),
-                // A record is its slot since 4g.6 (#1024), which the raw
-                // compare above answers.
-                _ => false,
-            }
-        } else {
-            false
-        }
+        a.raw() == b.raw()
     }
 
     /// R7RS eqv? - value equality for numbers, pointer equality otherwise
     #[inline]
     pub fn values_eqv(&self, a: TaggedValue, b: TaggedValue) -> bool {
         use num_bigint::BigInt;
-        use std::rc::Rc;
 
         // Fast path: identical raw values
         if a.raw() == b.raw() {
@@ -4142,12 +4137,8 @@ impl Heap {
             ) => {
                 *name == b || (*relinked && self.symbol_spelling(*name) == self.symbol_spelling(b))
             }
-            // Procedure - pointer equality for eqv?
-            // A primitive by its `Rc`; a tree-walker closure (`Closure`) is its slot,
-            // which the raw compare above answers (#990).
-            (HeapObjectData::Procedure(a), HeapObjectData::Procedure(b)) => Rc::ptr_eq(a, b),
-            // A record is its slot since 4g.6 (#1024), which the raw
-            // compare above answers.
+            // A procedure, a record type and a record are their slots
+            // (4g.7, #1025), which the raw compare above answers.
             _ => false,
         }
     }
@@ -4156,7 +4147,6 @@ impl Heap {
     /// Compares pairs, vectors, strings, and bytevectors recursively
     pub fn values_equal(&self, a: TaggedValue, b: TaggedValue) -> bool {
         use num_bigint::BigInt;
-        use std::rc::Rc;
 
         // Fast path: identical raw values
         if a.raw() == b.raw() {
@@ -4214,10 +4204,6 @@ impl Heap {
             (HeapObjectData::Bytevector(a_bytes), HeapObjectData::Bytevector(b_bytes)) => {
                 a_bytes == b_bytes
             }
-            // Native Procedure - pointer equality for equal?
-            // A primitive by its `Rc`; a tree-walker closure (`Closure`) is its slot,
-            // which the raw compare above answers (#990).
-            (HeapObjectData::Procedure(a), HeapObjectData::Procedure(b)) => Rc::ptr_eq(a, b),
             // Native Record - deep structural comparison for equal?
             (
                 HeapObjectData::Record {
@@ -4452,11 +4438,10 @@ impl Heap {
     ///
     /// The heap index is a sound identity because the collector does not move
     /// objects — the same property [`Self::tagged_value_hash`] already relies
-    /// on for its own fallback. One heap type needs more than the index:
-    /// [`Self::values_eq`] compares primitives by the `Rc` behind them, so two
-    /// indices can be `eq?` and must hash alike. A record type is its word
-    /// since 4g.5 (#1023), and a record its slot since 4g.6 (#1024): each
-    /// hashes by index.
+    /// on for its own fallback. Every heap value hashes by its index, since
+    /// [`Self::values_eq`] compares words (4g.7, #1025): a primitive, a record
+    /// type and a record, which it compared by the `Rc` behind them until
+    /// 4g, are each their slot.
     /// A tree-walker closure is its slot since #990, and hashes by index.
     ///
     /// Immediates fall through to the structural hash, which for a fixnum,
@@ -4469,18 +4454,7 @@ impl Heap {
             h ^= h >> 32;
             h
         }
-        if tv.is_object() {
-            let by_rc = match self.get_object(tv) {
-                HeapObjectData::Procedure(p) => Rc::as_ptr(p) as *const u8 as usize,
-                _ => {
-                    crate::census::identity_hash(crate::census::IdentityHash::Index);
-                    return mix(tv.heap_index() as u64);
-                }
-            };
-            crate::census::identity_hash(crate::census::IdentityHash::Rc);
-            return mix(by_rc as u64);
-        }
-        if tv.is_heap_pointer() {
+        if tv.is_object() || tv.is_heap_pointer() {
             crate::census::identity_hash(crate::census::IdentityHash::Index);
             return mix(tv.heap_index() as u64);
         }
