@@ -37,6 +37,8 @@ macro_rules! payload_fields {
             }
         }
 
+        // One item per field, each with its own comma, so a variant with
+        // no fields adds nothing wherever it stands in the list.
         const FIELDS: &[(&str, fn() -> bool)] = &[$($({
             fn needs_drop() -> bool {
                 needs_drop_of(|data| match data {
@@ -45,7 +47,7 @@ macro_rules! payload_fields {
                 })
             }
             (concat!(stringify!($variant), ".", stringify!($field)), needs_drop)
-        }),*),*];
+        },)*)*];
     };
 }
 

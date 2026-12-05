@@ -3145,9 +3145,11 @@ and it records:
   `Drop`, by object variants and counting every vector and string slot,
   which owns a buffer; and whose payload is shared state, to three
   decimals. Since GC stage 4g.9 (#1027) it also reports each kind's share
-  of both (`drop_by_variant`, `shared_by_variant`, printed as the line
-  "payloads needing Drop by kind: …"), and names any variant the binary
-  flags that `DROP_PAYLOADS` does not list (`drop_unlisted`). K9 reads the
+  of both (`drop_by_variant` and `shared_by_variant`, printed as the lines
+  "payloads needing Drop by kind: …" and "payloads holding shared state by
+  kind: …"), and names any variant the binary flags that `DROP_PAYLOADS`
+  does not list (`drop_unlisted`; `null`, printed as "not read", in a
+  checkout without the list). K9 reads the
   share by slots (decision 25 on #782).
 - **`DROP_PAYLOADS`** (#1027), beside `SHARED_PAYLOADS` in
   `reentry_lint_control.rs`: each payload field whose type still needs

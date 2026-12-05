@@ -29,8 +29,9 @@ const SHARED_PAYLOADS: &[&str] = &[
         self.assertNotIn('Identifier', names)
 
     def test_the_real_list_is_gc_stage_4gs_end_state(self):
-        # The owner's ruling Q1 (a) of 2026-12-04 (#1027).
-        self.assertEqual(gc_census.shared_variants(), ['Procedure', 'Symbol', 'VmCode'])
+        # The owner's ruling Q1 (a) of 2026-12-04 (#1027): at most these
+        # three, so stage 5 can take each off without editing this test.
+        self.assertLessEqual(set(gc_census.shared_variants()), {'Procedure', 'Symbol', 'VmCode'})
 
 
 class DropListed(unittest.TestCase):
@@ -46,7 +47,18 @@ const DROP_PAYLOADS: &[(&str, &str)] = &[
         self.assertEqual(gc_census.drop_listed_variants(text), ['BigInt', 'Exception'])
 
     def test_a_checkout_without_the_list_reads_none(self):
-        self.assertEqual(gc_census.drop_listed_variants('const SHARED_PAYLOADS: &[&str] = &[];'), [])
+        self.assertIsNone(gc_census.drop_listed_variants('const SHARED_PAYLOADS: &[&str] = &[];'))
+
+    def test_a_reshaped_head_still_parses(self):
+        text = 'pub(crate) const DROP_PAYLOADS: &[(&str, Owner)] =\n    &[\n    ("BigInt.0", Owner::S5d),\n];'
+        self.assertEqual(gc_census.drop_listed_variants(text), ['BigInt'])
+
+    def test_a_list_named_but_not_parsed_is_an_error(self):
+        with self.assertRaises(ValueError):
+            gc_census.drop_listed_variants('static DROP_PAYLOADS: Vec<Owner> = vec![];')
+
+    def test_the_real_list_is_read(self):
+        self.assertIn('BigInt', gc_census.drop_listed_variants())
 
     def test_the_real_list_holds_every_shared_variant(self):
         self.assertLessEqual(set(gc_census.shared_variants()), set(gc_census.drop_listed_variants()))
