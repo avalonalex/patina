@@ -1857,12 +1857,19 @@ impl<'h> GcVisitor<'h> {
                 } = p.as_ref();
             }
             HeapObjectData::Macro {
-                body,
+                id,
                 literals,
                 scopes,
-                relinks,
+                // A count: the relinks are the payload's, traced below.
+                carried: _,
             } => {
-                body.as_ref().trace(self);
+                // The payload edge (#1026): its body and its carried
+                // relinks' records (#837), cloned out of the host payload
+                // table under one short access and traced with the table
+                // closed, inside `drain` and the one fixpoint (§9.5), as a
+                // closure's are.
+                let payload = self.heap.handles.payloads().macro_payload(*id);
+                payload.trace(self);
                 for &literal in literals.iter() {
                     self.visit(literal);
                 }
@@ -1870,11 +1877,6 @@ impl<'h> GcVisitor<'h> {
                 // templates hold, recorded as an identifier's is so that the
                 // sweep keeps it while the macro lives (#789).
                 self.marks.scope_sets.set(scopes.index());
-                // Each carried relink's record (#837), through its derived
-                // trace, which names its wordless fields as skipped.
-                for relink in relinks.iter() {
-                    relink.trace(self);
-                }
             }
             // Its name and its fields' names, symbols (4g.5, #1023):
             // interned, and so roots until 5c, but traced as any value is.
@@ -2275,7 +2277,13 @@ impl Heap {
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
                     if let HeapObjectData::Continuation { id, bytes: _ }
                     | HeapObjectData::Closure { id }
-                    | HeapObjectData::EnvironmentSpecifier { id, mutable: _ } = old
+                    | HeapObjectData::EnvironmentSpecifier { id, mutable: _ }
+                    | HeapObjectData::Macro {
+                        id,
+                        literals: _,
+                        scopes: _,
+                        carried: _,
+                    } = old
                     {
                         dead_payloads.push((index, *id));
                     }
@@ -2374,7 +2382,7 @@ impl Heap {
         // #992). Those given back after the sweep are still in this figure:
         // a namespace the dead hold but that count does not see (one a dead
         // capture also holds, one only queued closures hold, the parent of a
-        // queued closure's frame, one a macro this sweep drops also held;
+        // queued closure's frame, one a dead macro's body also holds, #1026;
         // `Heap::queue_dead_finals`), which the drain drops, and on the VM
         // one whose last holder is a dead unit's link table, which code
         // release drops (#836). The collection's finish

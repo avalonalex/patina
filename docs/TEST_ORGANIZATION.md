@@ -1575,15 +1575,18 @@ sweep frees whose entry is the registry's but was never queued, as a
 constructor that did not register it would leave; and the host payload
 table's (`heap::host_payloads::tests::a_check_build_refuses_…`, #987): a
 capture object a sweep frees whose payload classification left unqueued,
-its entry owned by another slot, and a closure object and a specifier
-object likewise (`a_check_build_refuses_a_closure_left_unqueued`, #990;
-`a_check_build_refuses_a_specifier_left_unqueued`, #992), a dead entry whose
+its entry owned by another slot, and a closure object, a specifier
+object and a macro object likewise
+(`a_check_build_refuses_a_closure_left_unqueued`, #990;
+`a_check_build_refuses_a_specifier_left_unqueued`, #992;
+`a_check_build_refuses_a_macro_left_unqueued`, #1026), a dead entry whose
 owner slot holds an object of another kind, and an id read after the drain
 took its entry and another registration took the slot (in every build, a
 payload read as another kind panics too:
 `a_closure_read_as_a_capture_panics`, `a_capture_read_as_a_closure_panics`,
 #990; `an_environment_read_as_a_closure_panics`,
-`a_closure_read_as_an_environment_panics`, #992); beside them four
+`a_closure_read_as_an_environment_panics`, #992;
+`a_macro_read_as_a_closure_panics`, #1026); beside them four
 drain tests the step runs in the check build,
 whose `finalizing` asserts F4:
 `heap::finalize::tests::a_dead_captures_payload_is_dropped_by_the_drain_not_the_sweep`,
@@ -1806,8 +1809,10 @@ chain charged and counted in a loop; `environment`'s tests pin a
 ten-parameter frame at 1,640 bytes (`frame_bytes_of_a_ten_parameter_frame`)
 and charge a stale stamp afresh
 (`a_stale_stamp_is_charged_afresh_and_loses_its_level_flag`). The host payload
-table's (#987, #988, #990, #992), in `heap::host_payloads::tests`: each
-kind's entry registered, queued, drained and its slot reused, with
+table's (#987, #988, #990, #992, #1026), in `heap::host_payloads::tests`: each
+kind's entry registered, queued, drained and its slot reused (a macro's,
+`a_macro_entry_registers_drains_and_is_reused`, with its definition frame
+dropped by the drain's caller), with
 classification moving nothing; a payload only an ephemeron's datum reaches
 traced, and an ephemeron's key only a payload reaches kept, inside the one
 fixpoint; the slab's capacity charged and given back, and a slot four words
@@ -1823,7 +1828,10 @@ dead specifier and a dead closure, a namespace a live closure keeps, which
 gives nothing up, one only dead closures hold, given back in the drain, and
 one another holder keeps, given back once whichever lets go last.
 `heap::trace_sentinels` has a closure's payload sentinel
-(`closure_shape_and_environment`) and a shape two closures share. In
+(`closure_shape_and_environment`) and a shape two closures share, and
+`a_foreign_expansion_environment_dies_with_its_macro` finds a dead macro's
+`foreign_expansions` environment alive after the sweep and dropped by the
+drain (`finalize_queued`, #1026). In
 `patina-tree-walker`, `backend.rs`'s tests drop a dead capture's
 continuation in a `(gc)`'s drain and give a burst's slab charge back through `(gc)`, and
 `cps_eval`'s hold that closures of one lambda node share its shape (#989).
@@ -2290,7 +2298,9 @@ by-name record in a check build. The macro object's carried relinks:
 `trace_sentinels.rs`'s `compiled_macro_fields` gains a carried record in no
 slot, reachable only through the object, shown failing with the trace
 arm's `relinks` line deleted and again with `CarriedRelink::link` marked
-`skip`; `a_macros_relinks_die_with_the_macro` (the record, its cell and
+`skip` (since 4g.8 the relinks are the macro's host payload's,
+`MacroPayload.relinks`, which the arm traces whole, and the sentinel
+reaches the record through it, #1026); `a_macros_relinks_die_with_the_macro` (the record, its cell and
 its value are kept while the macro is rooted and swept with it);
 `a_macros_relinks_cross_a_context_and_a_collection` (the same edge as a
 safe crate stores and reads it: a frame keyword's snapshot and a library's

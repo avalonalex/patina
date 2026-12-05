@@ -291,16 +291,17 @@ impl HeapObjectData {
                 links: _,
             } => constants.len() * VALUE_BYTES,
             // The literals and the carried relinks (#837) are the object's
-            // own; the body is a shared `Rc`; the template scopes' set is the
-            // scope-set table's, which charges it as external bytes (#789).
+            // own, the relinks counted here though the payload holds them
+            // (#1026); the body is the payload's; the template scopes' set is
+            // the scope-set table's, which charges it as external bytes (#789).
             HeapObjectData::Macro {
-                body: _,
+                id: _,
                 literals,
                 scopes: _,
-                relinks,
+                carried,
             } => {
                 literals.len() * VALUE_BYTES
-                    + relinks.len() * size_of::<crate::binding_record::CarriedRelink>()
+                    + *carried as usize * size_of::<crate::binding_record::CarriedRelink>()
             }
             // A VM continuation's words, its head and its copy of the
             // stack (#945): boxed at their length, so the box holds no
@@ -1441,14 +1442,25 @@ mod tests {
 
         let mut heap = Heap::new();
         let relinks = vec![relink(&mut heap), relink(&mut heap)];
-        let before = heap.bytes_allocated();
-        let plain = heap.alloc_macro(compiled(), vec![]);
-        let plain_bytes = heap.bytes_allocated() - before;
+        // What an allocation charged, less the host payload slab's growth,
+        // which its first registrations make (#1026).
+        let charged = |heap: &mut Heap, alloc: &mut dyn FnMut(&mut Heap) -> TaggedValue| {
+            let (before, slab) = (
+                heap.bytes_allocated(),
+                heap.handles.payloads().capacity_bytes(),
+            );
+            let object = alloc(heap);
+            let grown = heap.handles.payloads().capacity_bytes() - slab;
+            (object, heap.bytes_allocated() - before - grown as u64)
+        };
+        let (plain, plain_bytes) = charged(&mut heap, &mut |h| h.alloc_macro(compiled(), vec![]));
         assert_eq!(plain_bytes, OBJECT_SLOT_BYTES as u64, "a slot and no more");
-        let before = heap.bytes_allocated();
-        let carrying = heap.alloc_macro_with_relinks(compiled(), vec![], relinks);
+        let mut relinks = Some(relinks);
+        let (carrying, carrying_bytes) = charged(&mut heap, &mut |h| {
+            h.alloc_macro_with_relinks(compiled(), vec![], relinks.take().unwrap())
+        });
         assert_eq!(
-            heap.bytes_allocated() - before,
+            carrying_bytes,
             plain_bytes + 2 * relink_bytes as u64,
             "each relink is charged its size"
         );

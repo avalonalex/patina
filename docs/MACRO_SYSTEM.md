@@ -576,8 +576,9 @@ such name.
   macro object's literals: a generated macro's template or pattern. When
   such a macro is compiled, the table's entries for the relinked
   identifiers among its literals go into the macro object
-  (`relinks_carried_by`, `HeapObjectData::Macro.relinks`: guard, spelling,
-  written name and record), and each later expansion of it puts them back
+  (`relinks_carried_by`; guard, spelling, written name and record, held in
+  the object's host payload, `MacroPayload.relinks`, since 4g.8, #1026),
+  and each later expansion of it puts them back
   into its form's table before matching (`put_back_carried`). A mention the
   macro carries is not relinked again by its name.
 - **The literal matcher** asks the table before any name

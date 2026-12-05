@@ -263,11 +263,6 @@ fn no_crate_declares_a_static_mut() {
 /// heap by stage 5 (§18.3), and an entry comes off as its payload goes. A new
 /// one is added on purpose: the test below fails until it is listed (C9).
 const SHARED_PAYLOADS: &[&str] = &[
-    "Macro.body",
-    // Shared, immutable state (#837): each `CarriedRelink` holds two
-    // `Rc<str>` spellings inside a struct of its own, which the scan reads
-    // as a wrapper (`SHARED_WRAPPERS`).
-    "Macro.relinks",
     "Procedure.0",
     "Symbol.0",
     // The unit's link table, which every member's descriptor holds and
@@ -284,7 +279,9 @@ const SHARED_PAYLOADS: &[&str] = &[
 fn heap_payloads_hold_no_new_shared_state() {
     let heap = Path::new(env!("CARGO_MANIFEST_DIR")).join("../patina-core/src/heap/mod.rs");
     let text = std::fs::read_to_string(heap).expect("read the heap's source");
-    let found: BTreeSet<String> = shared_payloads(&text).into_iter().collect();
+    let found: BTreeSet<String> = shared_payloads(&text, SHARED_WRAPPERS)
+        .into_iter()
+        .collect();
     let listed: BTreeSet<String> = SHARED_PAYLOADS.iter().map(|s| s.to_string()).collect();
     assert_eq!(
         found, listed,
@@ -339,8 +336,10 @@ fn the_payload_scan_finds_new_shared_state() {
     Free,
 }
 ";
+    // The wrapper the list held until a macro's relinks moved to its host
+    // payload (4g.8, #1026), told to the scan here.
     assert_eq!(
-        shared_payloads(text),
+        shared_payloads(text, &["CarriedRelink"]),
         ["Counter.hits", "Shared.1", "Split.0", "Carrying.relinks"]
     );
 }
@@ -1053,9 +1052,9 @@ fn static_muts(text: &str) -> Vec<String> {
 }
 
 /// Each payload of the `HeapObjectData` enum in `text` whose type names
-/// `Rc`, `RefCell`, `Cell` or `Interior`, as `Variant.field`, or `Variant.0`
-/// and on for a tuple variant's, in order.
-fn shared_payloads(text: &str) -> Vec<String> {
+/// `Rc`, `RefCell`, `Cell` or `Interior`, or one of `wrappers`, as
+/// `Variant.field`, or `Variant.0` and on for a tuple variant's, in order.
+fn shared_payloads(text: &str, wrappers: &[&str]) -> Vec<String> {
     const HEAD: &str = "pub enum HeapObjectData {";
     let start = text.find(HEAD).expect("the HeapObjectData enum") + HEAD.len();
     // The rest of the text on one line, without comments or attributes, and
@@ -1090,14 +1089,14 @@ fn shared_payloads(text: &str) -> Vec<String> {
         let payload = variant[name.len()..].trim();
         if let Some(fields) = payload.strip_prefix('(').and_then(|p| p.strip_suffix(')')) {
             for (index, ty) in top_level_pieces(fields).into_iter().enumerate() {
-                if names_shared_state(ty) {
+                if names_shared_state(ty, wrappers) {
                     found.push(format!("{name}.{index}"));
                 }
             }
         } else if let Some(fields) = payload.strip_prefix('{').and_then(|p| p.strip_suffix('}')) {
             for field in top_level_pieces(fields) {
                 let (field, ty) = field.split_once(':').expect("a named field and its type");
-                if names_shared_state(ty) {
+                if names_shared_state(ty, wrappers) {
                     found.push(format!("{name}.{}", field.trim()));
                 }
             }
@@ -1131,16 +1130,17 @@ fn top_level_pieces(text: &str) -> Vec<&str> {
 /// Core's structs that hold an `Rc`, a `RefCell`, a `Cell` or an `Interior`
 /// in a field of their own, and that a payload names: the scan reads a
 /// payload's type as written and not into the types it names, so each is
-/// told to it here. `CarriedRelink` (#837) holds two `Rc<str>` spellings.
-const SHARED_WRAPPERS: &[&str] = &["CarriedRelink"];
+/// told to it here. None since 4g.8 (#1026): `CarriedRelink` (#837), which
+/// holds two `Rc<str>` spellings, is a macro's host payload's, not a
+/// payload's of `HeapObjectData`.
+const SHARED_WRAPPERS: &[&str] = &[];
 
 /// Whether a type, as written, names `Rc`, `RefCell`, `Cell` or `Interior`,
-/// or one of the [`SHARED_WRAPPERS`]: a whole word, so neither `Arc` nor
-/// `RefCellCount` does.
-fn names_shared_state(ty: &str) -> bool {
+/// or one of `wrappers`: a whole word, so neither `Arc` nor `RefCellCount`
+/// does.
+fn names_shared_state(ty: &str, wrappers: &[&str]) -> bool {
     ty.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .any(|word| {
-            matches!(word, "Rc" | "RefCell" | "Cell" | "Interior")
-                || SHARED_WRAPPERS.contains(&word)
+            matches!(word, "Rc" | "RefCell" | "Cell" | "Interior") || wrappers.contains(&word)
         })
 }

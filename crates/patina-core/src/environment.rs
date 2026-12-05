@@ -3394,7 +3394,7 @@ impl Environment {
     /// value, a frame's variable's.
     fn snapshot_of_syntax(&self, heap: &RefCell<Heap>, value: TaggedValue) -> Option<BindingLink> {
         let mut heap = self.borrow_write(heap);
-        if heap.get_macro(value).is_none() && heap.get_core_syntax(value).is_none() {
+        if !heap.is_macro(value) && heap.get_core_syntax(value).is_none() {
             return None;
         }
         let cell = BindingCell::free(&mut heap, value);
@@ -4711,7 +4711,7 @@ impl Environment {
         let mut home = self.clone();
         loop {
             if let Some(value) = home.scoped_definition_value(heap, name, &identity) {
-                let is_macro = heap.borrow().get_macro(value).is_some();
+                let is_macro = heap.borrow().is_macro(value);
                 return is_macro.then_some((home, identity));
             }
             home = home.parent.clone()?;
@@ -5018,7 +5018,7 @@ impl Environment {
             for binding in list.iter().filter(|binding| !binding.visible_by_name) {
                 let record = Record::from_word(binding.tagged_value);
                 let value = record.value(&step);
-                if step.get_macro(value).is_none() {
+                if !step.is_macro(value) {
                     out.push(entry(&binding.scopes, record, value));
                 }
             }
