@@ -324,7 +324,7 @@ arity; all other shapes use `CallPrimitive`. Every opcode carries the same
 |---|---|---|
 | `Add` / `Sub` / `Mul` | both fixnums, no overflow → machine op | non-fixnum, overflow (handler promotes to bignum), type error |
 | `Lt` / `NumEq` | both fixnums → machine compare | non-fixnum operand |
-| `Eq` | always (`values_eq`) | rebound name only |
+| `Eq` | always (the words compared, no heap read, #1025) | rebound name only |
 | `Cons` | always (`alloc_pair`) | rebound name only |
 | `Car` / `Cdr` | native pair | non-pair (handler raises the type error) |
 | `Not` | always (truthiness test) | rebound name only |

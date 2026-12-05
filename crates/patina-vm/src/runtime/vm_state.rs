@@ -3698,7 +3698,8 @@ fn dispatch_one_instruction(
         } => {
             let (x, y) = (state.reg_at(base, a), state.reg_at(base, b));
             inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, y], {
-                Some(TaggedValue::boolean(state.heap.borrow().values_eq(x, y)))
+                // The words compared, with no heap read (4g.7, #1025).
+                Some(TaggedValue::boolean(x.raw() == y.raw()))
             });
         }
 
@@ -3790,10 +3791,8 @@ fn dispatch_one_instruction(
                     TestOp::NullP => Some(x.is_null()),
                     TestOp::PairP => Some(x.is_pair()),
                     TestOp::VectorP => Some(x.is_vector()),
-                    TestOp::Eq => {
-                        let y = state.reg_at(base, b);
-                        Some(state.heap.borrow().values_eq(x, y))
-                    }
+                    // The words compared, with no heap read (4g.7, #1025).
+                    TestOp::Eq => Some(x.raw() == state.reg_at(base, b).raw()),
                     TestOp::Lt => {
                         let y = state.reg_at(base, b);
                         (x.is_fixnum() && y.is_fixnum()).then(|| x.fixnum_lt(y))

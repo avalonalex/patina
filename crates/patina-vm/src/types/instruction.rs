@@ -325,7 +325,8 @@ pub enum Instruction {
         func_id: PrimitiveFnId,
         link: LinkIdx,
     },
-    /// 2-arg `eq?` — total, one `values_eq` heap call.
+    /// 2-arg `eq?` — total, the two words compared, with no heap read
+    /// (4g.7, #1025).
     Eq {
         a: Reg,
         b: Reg,
