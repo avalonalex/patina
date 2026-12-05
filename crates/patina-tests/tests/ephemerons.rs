@@ -232,8 +232,6 @@ fn a_pair_with_an_immediate_key_never_breaks() {
     );
 }
 
-/// `#f` is a legal key, and such a pair is not broken — which is why "broken"
-/// is a state of its own rather than a pair of `#f`s.
 /// A record's type, read with `%record-type-of`, is the object the record
 /// was made with, so an ephemeron keyed by it holds while the record lives
 /// (4g.4, #1022). It allocated a new type object over the same descriptor on
@@ -256,6 +254,8 @@ fn a_record_types_ephemeron_holds_while_its_record_lives() {
     );
 }
 
+/// `#f` is a legal key, and such a pair is not broken — which is why "broken"
+/// is a state of its own rather than a pair of `#f`s.
 #[test]
 fn a_false_key_is_not_a_broken_pair() {
     assert_program_eval_to(

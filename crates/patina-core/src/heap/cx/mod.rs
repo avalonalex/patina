@@ -980,7 +980,7 @@ impl<'gc> Cx<'gc> {
     }
 
     // ------------------------------------------------------------------------
-    // Records, parameters and promises, by value rather than by `Rc` payload
+    // Records, parameters and promises, read and written by value
     // ------------------------------------------------------------------------
 
     /// A record of the type `record_type`, a record-type object, with
