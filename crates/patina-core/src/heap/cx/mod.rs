@@ -1030,7 +1030,7 @@ impl<'gc> Cx<'gc> {
     #[inline]
     pub fn parameter_value(&self, v: Value<'gc>) -> Option<Value<'gc>> {
         let (value, _) = self.heap.borrow().parameter_parts(v.tagged())?;
-        Some(self.brand(value.unwrap_or(TaggedValue::UNSPECIFIED)))
+        Some(self.brand(value))
     }
 
     /// The converter of the parameter object `v`: `None` if `v` is none,
@@ -1076,8 +1076,7 @@ impl<'gc> Cx<'gc> {
     /// value is stored through the funnel ([`PromiseBox`]).
     #[inline]
     pub fn promise_state(&self, v: Value<'gc>) -> Option<PromiseView<'gc>> {
-        let cell = self.heap.borrow().get_promise(v.tagged())?;
-        let state = *cell.borrow();
+        let state = self.heap.borrow().promise_state(v.tagged())?;
         Some(match state {
             PromiseState::Delayed(thunk) => PromiseView::Delayed(self.brand(thunk)),
             PromiseState::Forced(value) => PromiseView::Forced(self.brand(value)),

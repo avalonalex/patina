@@ -252,6 +252,9 @@ pub enum HeapObjectType {
     VmCode = 28,
     /// A tree-walker closure (#990)
     Closure = 29,
+    /// A promise's box, which `delay-force` shares between promises
+    /// (SRFI 45, 4g.3, #1021). Internal: no program value has this type.
+    PromiseBox = 30,
 }
 
 /// What [`Heap::vm_code_parts`] answers: raw pointers to what a VM code
@@ -359,31 +362,18 @@ pub enum PromiseState {
 }
 
 /// A payload of a heap object that changes after the object is made: a
-/// record's fields, a promise's state and an ephemeron's pair. Only core
-/// reaches inside. A store goes through the funnel
-/// ([`Cx::store`](crate::Cx::store), [`Heap::store`]), and a read through
-/// an accessor that answers by value ([`Heap::promise_state`]).
+/// record's fields. Only core reaches inside. A store goes through the
+/// funnel ([`Cx::store`](crate::Cx::store), [`Heap::store`]), and a read
+/// through an accessor that answers by value.
 ///
 /// A cell's value and a parameter's are plain fields instead (#930), and
-/// the three above follow at GC stage 4g: a payload only the funnel writes
-/// is written through `&mut Heap`, and what keeps code outside core from
-/// writing it is that nothing answers a `&mut HeapObjectData`.
+/// so are an ephemeron's pair (4g.1, #1019) and a promise's box (4g.3,
+/// #1021); the records follow at GC stage 4g: a payload only the funnel
+/// writes is written through `&mut Heap`, and what keeps code outside core
+/// from writing it is that nothing answers a `&mut HeapObjectData`.
 ///
 /// Code outside core can match a [`HeapObjectData`] on its kind, as the
-/// datum writer does, but cannot borrow its payload (#708):
-///
-/// ```compile_fail,E0624
-/// use patina_core::TaggedValue;
-/// use patina_core::heap::{Heap, HeapObjectData, PromiseState};
-///
-/// fn force_by_hand(heap: &Heap, promise: TaggedValue, value: TaggedValue) {
-///     if let HeapObjectData::Promise(state) = heap.get_object(promise) {
-///         *state.borrow_mut() = PromiseState::Forced(value);
-///     }
-/// }
-/// ```
-///
-/// Nor a record's fields:
+/// datum writer does, but cannot borrow a record's fields (#708):
 ///
 /// ```compile_fail,E0624
 /// use patina_core::TaggedValue;
@@ -396,8 +386,8 @@ pub enum PromiseState {
 /// }
 /// ```
 ///
-/// Nor assign a plain payload, a parameter's value or a cell's (#930),
-/// even with the heap borrowed mutably:
+/// Nor assign a plain payload, a parameter's value or a cell's (#930), or
+/// a promise box's state (4g.3), even with the heap borrowed mutably:
 ///
 /// ```compile_fail,E0594
 /// use patina_core::TaggedValue;
@@ -406,6 +396,17 @@ pub enum PromiseState {
 /// fn install_by_hand(heap: &mut Heap, parameter: TaggedValue, value: TaggedValue) {
 ///     if let HeapObjectData::Parameter { value: held, .. } = heap.get_object(parameter) {
 ///         *held = value;
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0594
+/// use patina_core::TaggedValue;
+/// use patina_core::heap::{Heap, HeapObjectData, PromiseState};
+///
+/// fn force_by_hand(heap: &mut Heap, promise_box: TaggedValue, value: TaggedValue) {
+///     if let HeapObjectData::PromiseBox(state) = heap.get_object(promise_box) {
+///         *state = PromiseState::Forced(value);
 ///     }
 /// }
 /// ```
@@ -553,7 +554,14 @@ pub enum HeapObjectData {
         value: TaggedValue,
         converter: Option<TaggedValue>,
     },
-    Promise(Rc<Interior<PromiseState>>),
+    /// A promise: the word of its box (SRFI 45, 4g.3, #1021). Forcing a
+    /// `delay-force` chain re-points the inner promise at the outer's box
+    /// (`Heap::promise_update`), so the two share one memoized value.
+    Promise(TaggedValue),
+    /// A promise's box: its state, a thunk or a value. Reached only through
+    /// a promise's word; no program holds a box. Written through `&mut Heap`
+    /// by the funnel's promise slots and by `Heap::promise_update`.
+    PromiseBox(PromiseState),
     Values(Vec<TaggedValue>),
     /// An environment specifier (`environment`, `interaction-environment`,
     /// …): its environment is a host payload (#992, GC stage 4f.7), which
@@ -691,6 +699,7 @@ impl HeapObjectData {
             HeapObjectData::Closure { .. } => HeapObjectType::Closure,
             HeapObjectData::Parameter { .. } => HeapObjectType::Parameter,
             HeapObjectData::Promise(_) => HeapObjectType::Promise,
+            HeapObjectData::PromiseBox(_) => HeapObjectType::PromiseBox,
             HeapObjectData::Values(_) => HeapObjectType::Values,
             HeapObjectData::EnvironmentSpecifier { .. } => HeapObjectType::Environment,
             HeapObjectData::PromptTag { .. } => HeapObjectType::PromptTag,
@@ -2432,10 +2441,14 @@ impl Heap {
         self.handles.standard_port_parameter(value)
     }
 
-    /// Allocate a native Promise object in `state`. Only core writes its
-    /// state afterwards ([`Interior`], #708).
+    /// Allocate a promise in `state`, with a box of its own. Only core
+    /// writes the box afterwards (#708). Allocation does not collect, so
+    /// the box, held only in a local between the two, cannot be freed.
     pub fn alloc_promise(&mut self, state: PromiseState) -> TaggedValue {
-        self.alloc_object(HeapObjectData::Promise(Rc::new(Interior::new(state))))
+        let (PromiseState::Delayed(value) | PromiseState::Forced(value)) = state;
+        check_storable(value, "promise");
+        let promise_box = self.alloc_object(HeapObjectData::PromiseBox(state));
+        self.alloc_object(HeapObjectData::Promise(promise_box))
     }
 
     /// R7RS 7.3's `promise-update!`: forcing the `delay-force` promise
@@ -2446,22 +2459,18 @@ impl Heap {
     /// a force nested inside the thunk may already have re-pointed either
     /// promise, and a box captured before the thunk ran can be stale.
     ///
-    /// The one store into a heap object that is not a funnel slot's, so it
-    /// stays public for the machines' `force`, beside `Heap::store` (#708).
+    /// Public for the machines' `force`, beside `Heap::store` (#708). Both
+    /// its writes go through the funnel's promise writers in
+    /// `heap/cx/funnel.rs`, counted at `Site::PromiseUpdate` (4g.3, #1021).
     pub fn promise_update(&mut self, outer: TaggedValue, inner: TaggedValue) {
-        let (outer_cell, inner_state) = match (self.get_promise(outer), self.get_promise(inner)) {
-            (Some(o), Some(i)) => (o, *i.borrow()),
-            _ => return,
+        let (Some(outer_box), Some(inner_box)) = (self.promise_box(outer), self.promise_box(inner))
+        else {
+            return;
         };
-        if !Rc::ptr_eq(&outer_cell, &self.get_promise(inner).expect("checked")) {
-            let (PromiseState::Delayed(value) | PromiseState::Forced(value)) = inner_state;
-            crate::census::store(crate::census::Site::PromiseUpdate, Some(outer), value);
-            *outer_cell.borrow_mut() = inner_state;
-            // The write indexes the arena directly, but needs no check of
-            // its own in a check build (#621): `get_promise(inner)` above
-            // runs `get_object`'s on this same value before anything is
-            // written, and nothing since has freed or reused a slot.
-            self.objects[inner.heap_index() as usize] = HeapObjectData::Promise(outer_cell);
+        if outer_box != inner_box {
+            let inner_state = self.promise_box_state(inner_box);
+            cx::funnel::write_promise_box_state(self, outer, outer_box, inner_state);
+            cx::funnel::write_promise_box_word(self, inner, outer_box);
         }
     }
 
@@ -3672,49 +3681,47 @@ impl Heap {
         }
     }
 
-    /// Get the Promise from a TaggedValue, if it is one. Crate-private, as
-    /// the funnel's: outside core a promise is read by value
-    /// ([`Self::promise_state`]) and written through
+    /// The word of the promise `tv`'s box, if `tv` is a promise.
+    /// Crate-private, as the funnel's: outside core a promise is read by
+    /// value ([`Self::promise_state`]) and written through
     /// [`PromiseBox`](crate::PromiseBox) or
     /// [`MachinePromiseBox`](crate::MachinePromiseBox) (#708).
     #[inline]
-    pub(crate) fn get_promise(&self, tv: TaggedValue) -> Option<Rc<Interior<PromiseState>>> {
+    pub(crate) fn promise_box(&self, tv: TaggedValue) -> Option<TaggedValue> {
         if !tv.is_object() {
             return None;
         }
         match self.get_object(tv) {
-            HeapObjectData::Promise(p) => Some(p.clone()),
+            HeapObjectData::Promise(promise_box) => Some(*promise_box),
             _ => None,
+        }
+    }
+
+    /// The state a promise's box holds. `promise_box` is a box's word.
+    #[inline]
+    pub(crate) fn promise_box_state(&self, promise_box: TaggedValue) -> PromiseState {
+        match self.get_object(promise_box) {
+            HeapObjectData::PromiseBox(state) => *state,
+            _ => unreachable!("a promise's word names its box"),
         }
     }
 
     /// The state of the promise `tv`, copied out, or `None` if `tv` is none.
     #[inline]
     pub fn promise_state(&self, tv: TaggedValue) -> Option<PromiseState> {
-        if !tv.is_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Promise(p) => Some(*p.borrow()),
-            _ => None,
-        }
+        let promise_box = self.promise_box(tv)?;
+        Some(self.promise_box_state(promise_box))
     }
 
     /// The parameter object `tv`'s current value and its converter, or
-    /// `None` if `tv` is none. The value is always `Some`: the `Option` is
-    /// from when a parameter held a stack of values, which could be empty
-    /// in principle, and stays so that this accessor's callers need not
-    /// change (#930).
+    /// `None` if `tv` is none. A parameter holds one value since #930.
     #[inline]
-    pub fn parameter_parts(
-        &self,
-        tv: TaggedValue,
-    ) -> Option<(Option<TaggedValue>, Option<TaggedValue>)> {
+    pub fn parameter_parts(&self, tv: TaggedValue) -> Option<(TaggedValue, Option<TaggedValue>)> {
         if !tv.is_object() {
             return None;
         }
         match self.get_object(tv) {
-            HeapObjectData::Parameter { value, converter } => Some((Some(*value), *converter)),
+            HeapObjectData::Parameter { value, converter } => Some((*value, *converter)),
             _ => None,
         }
     }
@@ -3832,6 +3839,7 @@ impl Heap {
                 HeapObjectData::Closure { .. } => "procedure",
                 HeapObjectData::Parameter { .. } => "parameter",
                 HeapObjectData::Promise(_) => "promise",
+                HeapObjectData::PromiseBox(_) => "promise-box",
                 HeapObjectData::Values(_) => "values",
                 HeapObjectData::EnvironmentSpecifier { .. } => "environment",
                 HeapObjectData::PromptTag { .. } => "continuation-prompt-tag",

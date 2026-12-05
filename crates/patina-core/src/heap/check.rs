@@ -289,7 +289,7 @@ const _: () = assert!(super::GC_CHECK || std::mem::size_of::<CheckCell<u64>>() =
 mod tests {
     use crate::error::ExceptionKind;
     use crate::heap::gc::{Collector, MarkSweepCollector};
-    use crate::heap::{Heap, PromiseState};
+    use crate::heap::{Heap, HeapObjectData, PromiseState};
     use crate::tagged_value::TaggedValue;
     use crate::{RootProvider, SlotVisitor};
     use std::cell::Cell;
@@ -509,11 +509,13 @@ mod tests {
     );
 
     control!(
-        /// `inner` is read through `get_promise` before anything is written,
+        /// `inner` is read through `promise_box` before anything is written,
         /// so this is `get_object`'s check; without it a freed `inner` reads
-        /// as no promise at all and the update silently does nothing.
+        /// as no promise at all and the update silently does nothing. Each
+        /// promise takes two slots, its box's first (4g.3, #1021), so
+        /// `inner` is slot 3.
         promise_update_of_a_freed_promise,
-        "use-after-free: object slot 1 was reclaimed by the GC",
+        "use-after-free: object slot 3 was reclaimed by the GC",
         {
             let mut heap = Heap::new();
             let mut promise = || {
@@ -527,12 +529,14 @@ mod tests {
 
     control!(
         /// The write into `inner`'s slot. With that slot reused by another
-        /// promise, an unchecked `get_promise(inner)` would hand back the
+        /// promise, an unchecked `promise_box(inner)` would hand back the
         /// tenant's box and the write would re-point the tenant. The write
-        /// has no check of its own: `get_object`'s, which `get_promise(inner)`
-        /// runs on the same value before anything is written, refuses it.
+        /// checks too, but `get_object`'s, which `promise_box(inner)` runs on
+        /// the same value before anything is written, refuses it first. The
+        /// tenant is made directly over `outer`'s box, so that it, and not a
+        /// box, takes `inner`'s slot 3 (4g.3, #1021).
         promise_update_of_a_stale_promise,
-        "stale object reference, slot 1 generation 0 (now 1): freed and reused since this value was made",
+        "stale object reference, slot 3 generation 0 (now 1): freed and reused since this value was made",
         {
             let promise = |heap: &mut Heap| {
                 heap.alloc_promise(PromiseState::Forced(TaggedValue::NULL))
@@ -540,7 +544,8 @@ mod tests {
             let mut heap = Heap::new();
             let (outer, inner) = (promise(&mut heap), promise(&mut heap));
             collect(&mut heap, &[outer]);
-            let tenant = promise(&mut heap);
+            let outer_box = heap.promise_box(outer).expect("a promise");
+            let tenant = heap.alloc_object(HeapObjectData::Promise(outer_box));
             assert_eq!(tenant.heap_index(), inner.heap_index());
             heap.promise_update(outer, inner);
         }

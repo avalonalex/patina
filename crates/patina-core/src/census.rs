@@ -385,7 +385,7 @@ pub(crate) mod imp {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) struct Variant(pub usize);
 
-    pub(crate) const VARIANT_NAMES: [&str; 30] = [
+    pub(crate) const VARIANT_NAMES: [&str; 31] = [
         "BigInt",
         "Rational",
         "Real",
@@ -428,6 +428,10 @@ pub(crate) mod imp {
         // `bytes_ratio_account` rises, and `drop_share_objects` and `idhash`'s
         // `rc` fall, by the closures' share.
         "Closure",
+        // A promise's box, a variant of its own since 4g.3 (#1021), where
+        // the state was the promise's `Rc`: a promise's count is now two
+        // objects, `Promise` and `PromiseBox`.
+        "PromiseBox",
     ];
     pub(crate) const V_REAL: usize = 2;
     pub(crate) const V_RECORD: usize = 11;

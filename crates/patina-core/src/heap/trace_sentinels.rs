@@ -897,15 +897,21 @@ fn parameter_value_and_converter() {
     });
 }
 
-/// Both states: the thunk of a delayed promise and the value of a forced one.
+/// Both states: the thunk of a delayed promise and the value of a forced one,
+/// each in a box only its promise reaches (4g.3, #1021), so the promise's
+/// edge to its box and the box's to its state are both under test.
 #[test]
 fn promise_states() {
     objects_keep_their_sentinels(|_, heap, s| {
-        let delayed = s.pair(heap, "HeapObjectData::Promise: PromiseState::Delayed");
-        let forced = s.string(heap, "HeapObjectData::Promise: PromiseState::Forced");
+        let delayed = s.pair(heap, "HeapObjectData::PromiseBox: PromiseState::Delayed");
+        let forced = s.string(heap, "HeapObjectData::PromiseBox: PromiseState::Forced");
+        let delayed_box =
+            heap.alloc_object(HeapObjectData::PromiseBox(PromiseState::Delayed(delayed)));
+        let forced_box =
+            heap.alloc_object(HeapObjectData::PromiseBox(PromiseState::Forced(forced)));
         vec![
-            HeapObjectData::Promise(Rc::new(Interior::new(PromiseState::Delayed(delayed)))),
-            HeapObjectData::Promise(Rc::new(Interior::new(PromiseState::Forced(forced)))),
+            HeapObjectData::Promise(delayed_box),
+            HeapObjectData::Promise(forced_box),
         ]
     });
 }

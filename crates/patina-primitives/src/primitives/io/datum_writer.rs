@@ -426,6 +426,7 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
         // spelled out anyway, because the point of the match is that the next
         // variant added cannot quietly become `#<unknown>`.
         HeapObjectData::MutableCell(_) => out.push_str("#<cell>"),
+        HeapObjectData::PromiseBox(_) => out.push_str("#<promise-box>"),
         HeapObjectData::LabelPlaceholder(n) => write!(out, "#<label-placeholder:{}>", n).unwrap(),
         HeapObjectData::Free => out.push_str("#<gc-freed-slot>"),
     }
