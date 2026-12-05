@@ -273,6 +273,8 @@ impl HeapObjectData {
                 };
                 custom + message.capacity() + irritants.capacity() * VALUE_BYTES
             }
+            // Its fields' names, a word each (4g.5, #1023).
+            HeapObjectData::RecordType { name: _, fields } => fields.len() * VALUE_BYTES,
             HeapObjectData::Record {
                 record_type: _,
                 fields,
@@ -341,7 +343,6 @@ impl HeapObjectData {
             // allocation: not charged (the module comment says why). A
             // `Procedure` is a primitive, charged its slot alone.
             HeapObjectData::Procedure(_)
-            | HeapObjectData::RecordType(_)
             | HeapObjectData::Parameter { .. }
             | HeapObjectData::PromptTag { .. } => 0,
         }

@@ -60,11 +60,13 @@ fn every_slot_kind_stores_through_the_funnel() {
             Some(TaggedValue::fixnum(3))
         );
 
-        let rtd = Rc::new(crate::record_type::RecordTypeDescriptor::new(
-            "point",
-            vec!["x".into(), "y".into()],
-        ));
-        let record_type = cx.alloc_record_type(rtd);
+        let record_type = cx.alloc_record_type("point", &["x", "y"]);
+        let y = cx.intern_symbol("y");
+        assert_eq!(cx.record_type_field_index(record_type, y), Some(1));
+        assert_eq!(
+            cx.record_type_spelling(record_type).as_deref(),
+            Some("point")
+        );
         let record = cx.alloc_record(record_type, vec![Value::fixnum(0), Value::fixnum(0)]);
         assert_eq!(cx.record_type_of(record), Some(record_type));
         cx.store(RecordField(record, 1), Value::fixnum(4));
