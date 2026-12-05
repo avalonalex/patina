@@ -217,17 +217,7 @@ impl<'gc> Slot<'gc> for RecordField<'gc> {
     #[inline]
     fn write(self, heap: &mut Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
         let RecordField(record, index) = self;
-        let Some((_, fields)) = heap.get_record(record.tagged()) else {
-            return Err("a record's field of a non-record");
-        };
-        let mut fields = fields.borrow_mut();
-        let Some(field) = fields.get_mut(index) else {
-            return Err("a record's field past its last");
-        };
-        check_storable(v, "record");
-        census::store(Site::RecordSet, Some(record.tagged()), v);
-        *field = v;
-        Ok(())
+        heap.write_record_field(record.tagged(), index, v)
     }
 }
 
