@@ -582,9 +582,11 @@ pub enum HeapObjectData {
     /// `None` once the collector has *broken* the pair. That is a distinct
     /// state rather than a pair of `#f`s, because SRFI 124 lets a key
     /// legitimately be `#f` and such a pair is not broken until collected.
-    /// Behind a `RefCell` because breaking happens during a collection, when
-    /// the heap is otherwise immutable to the mutator.
-    Ephemeron(Interior<Option<(TaggedValue, TaggedValue)>>),
+    /// A plain field (4g.1, #1019): the collector breaks a pair after its
+    /// mark phase, through `&mut Heap` (`break_ephemeron`), and nothing else
+    /// writes it. PRD §9.9's form, `BWP` in key and datum, waits for stage
+    /// 5's tag map.
+    Ephemeron(Option<(TaggedValue, TaggedValue)>),
     /// A VM bytecode closure: its code's descriptor + captured free
     /// variables. It holds no environment: the namespace its code reads,
     /// writes and defines in is its unit's link table's, set when the VM
@@ -2580,7 +2582,7 @@ impl Heap {
     /// *broken* — both fields are cleared, so the datum cannot keep anything
     /// alive through a dead key.
     pub fn alloc_ephemeron(&mut self, key: TaggedValue, datum: TaggedValue) -> TaggedValue {
-        self.alloc_object(HeapObjectData::Ephemeron(Interior::new(Some((key, datum)))))
+        self.alloc_object(HeapObjectData::Ephemeron(Some((key, datum))))
     }
 
     /// What `tv` is, as an ephemeron, in one lookup.
@@ -2597,7 +2599,7 @@ impl Heap {
             return None;
         }
         match self.get_object(tv) {
-            HeapObjectData::Ephemeron(cell) => Some(*cell.borrow()),
+            HeapObjectData::Ephemeron(pair) => Some(*pair),
             _ => None,
         }
     }
@@ -2609,18 +2611,19 @@ impl Heap {
 
     /// Break an ephemeron: clear both fields.
     ///
-    /// Called by the collector for a pair whose key it found unreachable.
-    /// Takes `&self` because it runs inside the mark phase, which borrows the
-    /// heap immutably; the `RefCell` is what makes that sound.
-    pub fn break_ephemeron(&self, tv: TaggedValue) {
-        match self.get_object(tv) {
-            HeapObjectData::Ephemeron(cell) => {
+    /// Called by the collector for a pair whose key its mark phase found
+    /// unreachable, once the fixpoint has finished and before the sweep
+    /// frees the key (`run_mark_phase`, 4g.1, #1019).
+    pub(crate) fn break_ephemeron(&mut self, tv: TaggedValue) {
+        self.object_checks.check("object", tv);
+        match &mut self.objects[tv.heap_index() as usize] {
+            HeapObjectData::Ephemeron(pair) => {
                 crate::census::store(
                     crate::census::Site::BreakEphemeron,
                     Some(tv),
                     TaggedValue::FALSE,
                 );
-                *cell.borrow_mut() = None;
+                *pair = None;
             }
             // The collector only hands back a value it recorded while tracing
             // an ephemeron, so anything else is a bookkeeping error — and a

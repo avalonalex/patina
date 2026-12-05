@@ -1281,7 +1281,7 @@ fn ephemeron_datum_under_a_live_key() {
     let mut s = Sentinels::new(&mut heap);
     let key = s.pair(&mut heap, "HeapObjectData::Ephemeron key, rooted elsewhere");
     let datum = s.vector(&mut heap, "HeapObjectData::Ephemeron datum");
-    let ephemeron = heap.alloc_object(HeapObjectData::Ephemeron(Interior::new(Some((key, datum)))));
+    let ephemeron = heap.alloc_object(HeapObjectData::Ephemeron(Some((key, datum))));
     collect_from(&mut heap, &[ephemeron, key]);
     s.assert_survived(&heap);
 }
