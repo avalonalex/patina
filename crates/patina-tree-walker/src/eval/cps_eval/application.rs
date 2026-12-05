@@ -1343,7 +1343,7 @@ impl<'a> CpsEvaluator<'a> {
     #[allow(clippy::too_many_arguments)]
     fn apply_parameter(
         &self,
-        current: Option<TaggedValue>,
+        current: TaggedValue,
         args: Vec<TaggedValue>,
         cont: ContValue,
         cont_env: ContEnv,
@@ -1352,15 +1352,11 @@ impl<'a> CpsEvaluator<'a> {
         exception_handlers: Vec<ExceptionHandler>,
     ) -> Result<StepResult, EvalError> {
         // Parameters can be called with 0 or 1 arguments:
-        // (param)      => get current value (top of stack)
+        // (param)      => get its current value
         // (param val)  => `%parameter-set!`, dispatched before this is reached
         let result_tagged = match args.len() {
-            0 => {
-                // The current value (top of stack), read by value (#708)
-                current.ok_or_else(|| {
-                    EvalError::InvalidSyntax("parameter stack is empty".to_string())
-                })?
-            }
+            // The current value, read by value (#708)
+            0 => current,
             // Setting it, `(p v)`, never reaches here: `apply_cps_step` sends
             // that to `%parameter-set!` first, whose converter is a call this
             // machine makes (#478). It ran the converter from Rust here, on a

@@ -458,7 +458,7 @@ fn try_call_parameter(
             got: args.len(),
         }));
     }
-    Some(Ok(current.unwrap_or(TaggedValue::UNSPECIFIED)))
+    Some(Ok(current))
 }
 
 /// Outlined error constructor — `#[cold]` keeps the formatting machinery

@@ -516,6 +516,8 @@ fn format_object(obj: &HeapObjectData, heap: &Heap, buf: &mut String, printer: &
         HeapObjectData::Continuation { .. } => buf.push_str("#<continuation>"),
         HeapObjectData::Parameter { .. } => buf.push_str("#<parameter>"),
         HeapObjectData::Promise(_) => buf.push_str("#<promise>"),
+        // Internal: a promise's box, which no program holds.
+        HeapObjectData::PromiseBox(_) => buf.push_str("#<promise-box>"),
         HeapObjectData::Values(vals) => {
             for (i, val) in vals.iter().enumerate() {
                 if i > 0 {

@@ -251,6 +251,43 @@
 (test-equal "a long delay-force chain runs in bounded space" 'done
   (force (count-down 100000)))
 
+;; SRFI 45's leak tests, at finite sizes (4g.3, #1021). Each is a stream
+;; whose forcing iterates through `delay-force`, and SRFI 45 runs each forever
+;; to show that memory stays bounded; here each stops at a hundred thousand
+;; and checks the value. They are the shapes for which a promise's box is
+;; shared: each step re-points a promise at the box of the one before it.
+;; The bounded memory is measured outside the suite, at N and 4N.
+(define (srfi45-from n) (delay (cons n (srfi45-from (+ n 1)))))
+(define (srfi45-drop s index)
+  (delay-force (if (zero? index) s (srfi45-drop (cdr (force s)) (- index 1)))))
+(define (srfi45-filter p? s)
+  (delay-force
+    (let ((m (force s)))
+      (if (null? m)
+          (delay '())
+          (let ((h (car m)) (t (cdr m)))
+            (if (p? h)
+                (delay (cons h (srfi45-filter p? t)))
+                (srfi45-filter p? t)))))))
+(define (srfi45-ref s index)
+  (delay-force
+    (let ((m (force s)))
+      (if (null? m)
+          (delay m)
+          (if (zero? index)
+              (delay (car m))
+              (srfi45-ref (cdr m) (- index 1)))))))
+(define (srfi45-times3 n)
+  (srfi45-ref (srfi45-filter (lambda (x) (zero? (modulo x n))) (srfi45-from 0)) 3))
+(test-equal "SRFI 45: stream-drop of a hundred thousand" 100000
+  (car (force (srfi45-drop (srfi45-from 0) 100000))))
+(test-equal "SRFI 45: stream-filter past a hundred thousand misses" 100000
+  (car (force (srfi45-filter (lambda (n) (= n 100000)) (srfi45-from 0)))))
+(test-equal "SRFI 45: stream-ref of a hundred thousand" 100000
+  (force (srfi45-ref (srfi45-from 0) 100000)))
+(test-equal "SRFI 45: times3, small and large" '(21 300000)
+  (list (force (srfi45-times3 7)) (force (srfi45-times3 100000))))
+
 ;; **From `larceny_families.rs`'s "Review of #112" section**, moved here
 ;; because this is the file about promises.
 ;;

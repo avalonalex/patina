@@ -1632,13 +1632,6 @@ impl<'h> GcVisitor<'h> {
         self.seen_shared.insert(identity)
     }
 
-    /// Trace a promise's payload, forced or not.
-    pub(crate) fn visit_promise(&mut self, promise: &super::Interior<PromiseState>) {
-        match *promise.borrow() {
-            PromiseState::Delayed(tv) | PromiseState::Forced(tv) => self.visit(tv),
-        }
-    }
-
     /// Trace the literals of live code, through the expression's derived
     /// trace (#686), whose shared children come back here through
     /// `expr_literals`. Root providers need this for expression trees reached
@@ -1900,7 +1893,12 @@ impl<'h> GcVisitor<'h> {
                     self.visit(*converter);
                 }
             }
-            HeapObjectData::Promise(state) => self.visit_promise(state),
+            // Its box (4g.3, #1021), which a `delay-force` chain shares.
+            HeapObjectData::Promise(promise_box) => self.visit(*promise_box),
+            // The thunk, or the value once forced.
+            HeapObjectData::PromiseBox(PromiseState::Delayed(value) | PromiseState::Forced(value)) => {
+                self.visit(*value);
+            }
             HeapObjectData::Values(values) => {
                 for &value in values {
                     self.visit(value);

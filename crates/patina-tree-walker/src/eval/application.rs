@@ -83,15 +83,9 @@ impl Evaluator {
                     let param_opt = heap.borrow().parameter_parts(proc);
                     if let Some((current, converter)) = param_opt {
                         match args.len() {
-                            0 => {
-                                // Get current value (top of stack)
-                                let current_tagged = current.ok_or_else(|| {
-                                    EvalError::InvalidSyntax("parameter stack is empty".to_string())
-                                })?;
-                                Ok(super::EvalResult::Tagged(current_tagged))
-                            }
+                            0 => Ok(super::EvalResult::Tagged(current)),
                             1 => {
-                                // Set value (replace top of stack after applying converter)
+                                // Set its value, after applying the converter
                                 let new_val = if let Some(conv) = converter {
                                     // Apply converter — conv and args[0] are already TaggedValue
                                     #[expect(
