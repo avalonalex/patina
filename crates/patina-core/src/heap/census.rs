@@ -113,10 +113,13 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
             let n = literals.len() + relinks.len();
             (9, n, 16 + 8 * n as u64)
         }
-        // Its name and its fields' names, a word each (4g.5, #1023).
+        // §6's record type, 64 B whatever its field count, whose field names
+        // are a vector of their own, 8 + 8n: the model's two objects, counted
+        // here as one. Its slots are its name and its fields' names, the
+        // words 4g.5 holds (#1023).
         H::RecordType { fields, .. } => {
-            let n = 1 + fields.len();
-            (10, n, 8 + 8 * n as u64)
+            let n = fields.len();
+            (10, 1 + n, 64 + 8 + 8 * n as u64)
         }
         H::Record { fields, .. } => {
             let n = fields.borrow().len();
