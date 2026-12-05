@@ -552,12 +552,13 @@ impl CarriedRelink {
 
     /// This relink beneath a context, its record branded `'gc`: the caller
     /// holds a context of that brand and the macro object that holds this
-    /// is live in it.
-    pub(crate) fn branded<'gc>(&self) -> Carried<'gc> {
+    /// is live in it. It takes the relink by value, a copy out of the
+    /// macro's payload (#1026), and moves its names.
+    pub(crate) fn into_branded<'gc>(self) -> Carried<'gc> {
         Carried {
-            spelling: Rc::clone(&self.spelling),
+            spelling: self.spelling,
             guard: self.guard,
-            written: Rc::clone(&self.written),
+            written: self.written,
             link: Linkable::new(self.link, LinkKind::Relinked),
         }
     }

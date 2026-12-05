@@ -852,6 +852,72 @@ mod tests {
         assert_eq!(id.name().as_ref(), "x");
     }
 
+    /// A body of `rules` and nothing else.
+    fn body_of(rules: Vec<CompiledRule>) -> CompiledMacro {
+        CompiledMacro {
+            name: Rc::from("m"),
+            rules,
+            max_pvars: 1,
+            definition_scopes: ScopeSet::new(),
+            template_symbols: HashSet::new(),
+            inherited_identifiers: HashMap::new(),
+            definition_env: None,
+            foreign_expansions: vec![],
+        }
+    }
+
+    /// `heap_bytes` walks each rule's trees (#1026): a rule of
+    /// `(_ x ...)` => `(f . (x ...))`, with `f`'s definition scopes its own,
+    /// adds the rule, its pattern's and template's buffers and boxed nodes,
+    /// the ellipses' variable lists and the pattern variables' table to the
+    /// same body without it.
+    #[test]
+    fn a_bodys_bytes_walk_its_rules_trees() {
+        use crate::environment::hash_table_bytes;
+        let x = PVRef::new(0, 0);
+        let scopes = ScopeSet::singleton(ScopeId(7));
+        let rule = CompiledRule {
+            pattern: Pattern::List(vec![
+                Pattern::Wildcard,
+                Pattern::Ellipsis {
+                    subpattern: Box::new(Pattern::Var(x)),
+                    level: 1,
+                    num_following: 0,
+                    vars: vec![x],
+                },
+            ]),
+            template: Template::DottedList {
+                templates: vec![Template::Symbol(Identifier::with_scopes(
+                    "f",
+                    scopes.clone(),
+                ))],
+                tail: Box::new(Template::Ellipsis {
+                    subtemplate: Box::new(Template::Var(x)),
+                    level: 1,
+                    nesting: 1,
+                    vars: vec![x],
+                }),
+            },
+            num_pvars: 1,
+            max_level: 1,
+            pvar_names: HashMap::from([(x, Rc::from("x"))]),
+        };
+        let table = hash_table_bytes::<PVRef, Rc<str>>(rule.pvar_names.capacity());
+        // The list's two nodes, the ellipsis' boxed node and its one variable.
+        let pattern = 2 * size_of::<Pattern>() + size_of::<Pattern>() + size_of::<PVRef>();
+        // The list's one node and `f`'s scopes, the tail's boxed node, the
+        // ellipsis' boxed node and its one variable.
+        let template = size_of::<Template>()
+            + scopes.heap_bytes()
+            + size_of::<Template>()
+            + size_of::<Template>()
+            + size_of::<PVRef>();
+        assert_eq!(
+            body_of(vec![rule]).heap_bytes() - body_of(vec![]).heap_bytes(),
+            size_of::<CompiledRule>() + pattern + template + table
+        );
+    }
+
     #[test]
     fn test_identifier_introduced() {
         let id = Identifier::new("y");

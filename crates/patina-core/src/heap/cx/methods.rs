@@ -160,9 +160,11 @@ impl<'gc> Cx<'gc> {
     #[inline]
     pub fn macro_relinks(&self, mac: Value<'gc>) -> Vec<crate::Carried<'gc>> {
         let heap = self.heap.borrow();
+        // `macro_relinks` answers a copy out of the payload (#1026): brand
+        // it by value, one pass.
         heap.macro_relinks(mac.tagged())
-            .iter()
-            .map(crate::CarriedRelink::branded)
+            .into_iter()
+            .map(crate::CarriedRelink::into_branded)
             .collect()
     }
 

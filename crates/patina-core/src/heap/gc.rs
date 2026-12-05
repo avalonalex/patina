@@ -3663,7 +3663,12 @@ mod tests {
         assert_eq!(heap.host_frame_bytes(), fb + ffb);
         // `assert_balances`, less the external bytes given back since: the
         // macros' bodies at classification (#1026), and what dropping them
-        // gives back. Nothing is allocated from here on.
+        // gives back. Nothing is allocated from here on. A release before
+        // the sweep settles L moves both sides alike, so this holds with or
+        // without the bodies' release: the first collection checks that
+        // apart, and `a_macros_body_is_charged_as_external_bytes_until_\
+        // classification` checks its amount.
+        let bodies = heap.handles.payloads().macro_bytes();
         let external = heap.external_bytes();
         let balances = |heap: &Heap| {
             let released = external - heap.external_bytes();
@@ -3678,8 +3683,17 @@ mod tests {
             values: vec![over_frame, over_foreign],
             ..Default::default()
         };
-        for _ in 0..2 {
+        for round in 0..2 {
             MarkSweepCollector::new().collect(heap, &[&roots]);
+            if round == 0 {
+                let kept = heap.handles.payloads().macro_bytes();
+                assert!(kept < bodies, "the two dead macros' bodies given back");
+                assert_eq!(
+                    heap.external_bytes(),
+                    external - (bodies - kept),
+                    "at classification"
+                );
+            }
             heap.finalize_queued();
             assert_eq!(
                 heap.frame_account(),

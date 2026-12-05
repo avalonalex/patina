@@ -1795,7 +1795,8 @@ impl Heap {
     /// [`alloc_macro`](Self::alloc_macro) for a generated macro that
     /// carries relinked identifiers (#837): `relinks` are the ones among
     /// `literals`, each with the record a generator's expansion relinked it
-    /// to, which the object holds and traces from here on.
+    /// to, which the object's host payload holds from here on, traced
+    /// through the object (#1026).
     ///
     /// A check build refuses a relink whose record is a placeholder, a
     /// read-through record or the heap's by-name record
