@@ -263,7 +263,6 @@ fn no_crate_declares_a_static_mut() {
 /// heap by stage 5 (§18.3), and an entry comes off as its payload goes. A new
 /// one is added on purpose: the test below fails until it is listed (C9).
 const SHARED_PAYLOADS: &[&str] = &[
-    "Ephemeron.0",
     "Macro.body",
     // Shared, immutable state (#837): each `CarriedRelink` holds two
     // `Rc<str>` spellings inside a struct of its own, which the scan reads

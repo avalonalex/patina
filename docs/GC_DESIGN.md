@@ -368,12 +368,12 @@ Notes:
   read interiors: environments' binding maps, which are `RefCell`s, and
   `Record.fields` and `Promise` state, each an `Rc<Interior<…>>` (#708).
   Those are *separate* cells from the heap's, so tracing them under the heap
-  borrow is fine. `Ephemeron` holds its `Interior` *inside* the object
-  arena: the mark phase borrows it under the `&Heap` that `run_mark_phase`
-  takes, a borrow of the cell, not a second borrow of the heap. A cell's
-  value and a parameter's are plain fields (#930): the mark phase reads
-  them as it reads any field, and the funnel writes them through
-  `&mut Heap`. The rest leave `Interior` at 4g.
+  borrow is fine. A cell's value and a parameter's are plain fields
+  (#930): the mark phase reads them as it reads any field, and the funnel
+  writes them through `&mut Heap`. So is an ephemeron's pair (4g.1, #1019):
+  `run_mark_phase` reads it under its visitor's `&Heap` and breaks the
+  unretained pairs through `&mut Heap` once the visitor is done, after the
+  fixpoint and before the sweep. The rest leave `Interior` at 4g.
 
 ### 4.2 Mark state
 
@@ -424,7 +424,7 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | `Closure` | its host payload (#990), the shape's and the frame's `Rc`s the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): the shape's derived trace, its **body-expression literals** (§4.4), walked once however many closures share the shape (#989), and the captured env (`visit_env`) |
 | `EnvironmentSpecifier` | its environment, a host payload (#992), the `Rc` the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): `visit_env`; `mutable` is a flag |
 | `VmContinuation`, `VmDelimitedContinuation` | every word of `words`, the payload (#945): the VM's head — its three extents, each a heap vector or `()` (#944), and fixnums — a full one's re-entry boundary ids, and its copy of the register stack, frames' code words and closures and registers among fixnums; a retired register (`DEAD_SLOT` in a check build) is no reference, and `visit` passes over it as over a fixnum. Until 4e.5 these were `VmContinuationRef`/`VmDelimitedContinuationRef`, **weak keys** whose payload in `VmState`'s side tables was traced only for the ids marking reached, through the `RootProvider::trace_weak_ids` fixpoint (§9.5). A unit's link table is not traced by id since #943: the code descriptors that hold it (`HeapObjectData::VmCode`) trace it as an edge, in the drain that marks them (`visit_link_table`) |
-| `Ephemeron` | **weak key** — neither field is traced on arrival; the pair is recorded, and its key *and* datum are traced only once the key is marked by some other path. Unretained pairs are broken (both fields cleared) before the sweep, so a dead key's datum stops being a root. The fixpoint in `run_mark_phase` is the ephemerons' alone since 4e.5 (#945): until then it shared its rounds with the continuation ids of the row above, since separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124); a continuation is now an ordinary edge, which a retention's drain reaches. A closure only an ephemeron's datum reaches has its descriptor, and the unit's table, traced in the drain that follows the retention |
+| `Ephemeron` | **weak key** — neither field is traced on arrival; the pair is recorded, and its key *and* datum are traced only once the key is marked by some other path. Unretained pairs are broken (both fields cleared) before the sweep, so a dead key's datum stops being a root: once the fixpoint is over and the visitor's borrow has ended, through `&mut Heap`, since the pair is a plain field (4g.1, #1019). Stage 5 writes `BWP` into both instead (PRD §9.9); until its tag map, a broken pair is `None`. The fixpoint in `run_mark_phase` is the ephemerons' alone since 4e.5 (#945): until then it shared its rounds with the continuation ids of the row above, since separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124); a continuation is now an ordinary edge, which a retention's drain reaches. A closure only an ephemeron's datum reaches has its descriptor, and the unit's table, traced in the drain that follows the retention |
 
 \* `Library` heap objects wrap `Rc<Library>` whose `exports` map and `env` are
 also reachable via `LibraryRegistry`; tracing them from the registry root
@@ -3727,8 +3727,9 @@ from growing.
   until it is listed, so it is added on purpose. A payload that changes after
   the object is made needs none of them: every mutator store arrives with
   `&mut Heap`, through the funnel or `Heap::promise_update`, so such a
-  payload can be a plain field, as `VmClosure.free_vars` is. The ephemeron is
-  the exception, while the mark phase breaks it under `&Heap`. The scan reads
+  payload can be a plain field, as `VmClosure.free_vars` is. So can the
+  ephemeron, which the mark phase breaks through `&mut Heap` once its visitor
+  is done (4g.1, #1019). The scan reads
   each payload's type as written, so a type that wraps one in a struct of its
   own is beyond it unless the scan is told of the struct (`SHARED_WRAPPERS`),
   as it is of `CarriedRelink`, whose two spellings put `Macro.relinks` on the
