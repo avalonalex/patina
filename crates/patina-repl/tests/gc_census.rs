@@ -21,7 +21,7 @@ use tempfile::TempDir;
 /// with `set-car!` and the pair with `vector-set!` into a vector the program
 /// keeps: so at least 100,000 of each, and nothing the loop allocated
 /// survives longer than eight iterations.
-const CHURN: &str = "(import (scheme base) (scheme write))
+const CHURN: &str = "(import (scheme base) (scheme lazy) (scheme write))
 (define keep (make-vector 8 #f))
 (define (churn n)
   (when (> n 0)
@@ -30,6 +30,7 @@ const CHURN: &str = "(import (scheme base) (scheme write))
       (vector-set! keep (modulo n 8) p))
     (churn (- n 1))))
 (churn 100000)
+(force (delay-force (delay 1)))
 (display \"done\")
 ";
 
@@ -191,6 +192,10 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
         // bootstrap allocates; a variant nothing allocated reads 0.
         let drops = c.list("variant_drop");
         assert_eq!(drops.len(), c.list("obj_variant").len(), "{backend:?}");
+        // The last variant, a promise's box (4g.3), which the program's
+        // promises allocate: the per-variant tables have a row for it (the
+        // review of 4g's stack S found them a row short, which panicked).
+        assert!(c.list("obj_variant")[30] >= 1, "{backend:?}: PromiseBox");
         assert_eq!(drops[2], 0, "{backend:?}: Real");
         assert_eq!(drops[4], 1, "{backend:?}: Symbol");
         for (i, (&flag, &count)) in drops.iter().zip(c.list("obj_variant")).enumerate() {
