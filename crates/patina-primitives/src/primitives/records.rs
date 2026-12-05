@@ -13,8 +13,8 @@
 //!
 //! Each takes the context (#706). A record's fields are read and written by
 //! value through the `Cx` (`Cx::record_ref`, and the funnel's
-//! `RecordField` for `%record-set!`), never through the record's `Rc`
-//! payload (#708).
+//! `RecordField` for `%record-set!`), never through a reference into the
+//! record (#708).
 use crate::registry::{PrimitiveFn, PrimitiveRegistry};
 use patina_core::Arity;
 use patina_core::{Cx, RecordField, Value};

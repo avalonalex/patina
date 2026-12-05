@@ -2472,9 +2472,9 @@ beside today's `SharedHeap` surface until they do.
   - reads that handed out a reference into the heap answer owned
     (`get_bigint`, `get_exception`, `get_port`) or borrowed
     (`get_string_chars`, `vector_slice`, `get_symbol_name`);
-  - records, parameters and promises are read and written as values, not
-    through their `Rc` payloads, which only core can borrow: a payload that
-    changes is in an `Interior` (#708);
+  - records, parameters and promises are read and written as values: a
+    payload that changes is a plain field, which only core writes, through
+    `&mut Heap` (#708; an `Interior` held records' fields until 4g.6, #1024);
   - `string_fill` and `string_copy_chars` write a string in place: the
     heap hands out no `&mut` into a vector, string or bytevector, and
     `vector_slice_mut`, `get_string_chars_mut` and `get_bytevector_mut`
@@ -3721,8 +3721,8 @@ from growing.
 - **No new `thread_local!`**, by #622's clippy rule and its listed statics
   (§7).
 - **No `static mut`** in any crate. Nothing is listed.
-- **No `Rc`, `RefCell`, `Cell` or `Interior` in a heap payload but the
-  listed ones.** The ones `HeapObjectData` holds are listed by variant and
+- **No `Rc`, `RefCell` or `Cell` in a heap payload but the listed
+  ones.** The ones `HeapObjectData` holds are listed by variant and
   field (`SHARED_PAYLOADS`). Rule 3 of §18.2 takes them out by stage 5, and
   each comes off the list as its payload goes. A new one fails the test
   until it is listed, so it is added on purpose. A payload that changes after
