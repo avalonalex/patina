@@ -3,7 +3,11 @@
 This document covers the design for implementing full delimited continuation support (shift/reset, prompts).
 
 **Status**: **Done on both backends.** VM: PRs #158–#172 (2026-09-02/03).
-Tree-walker: issue #169, closed 2026-09-04.
+Tree-walker: issue #169, closed 2026-09-04. The handler protocol is Racket's
+and SRFI 226's since #1029 (2026-12): a handler receives the abort's values
+alone, a `#f` handler is the default handler, which calls one thunk under a
+prompt of the same tag, and `call-with-composable-continuation` captures
+without aborting. Until then a handler was called as `(handler value k)`.
 
 Written December 2025, when neither backend had prompts. Everything below the
 next section is a *design sketch from then*, and neither implementation

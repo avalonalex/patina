@@ -108,7 +108,7 @@
 //! `wind_jump_stub` resumes replacement travel; `invoke_step_stub` resumes
 //! extension; `value_wind_stub` completes ordinary dynamic-wind;
 //! `value_cwv_stub` applies a value-form `call-with-values`' consumer;
-//! `abort_handler_stub` delivers the landing's result; `raise_step_stub`
+//! `abort_handler_stub` tail-calls the landing's handler; `raise_step_stub`
 //! reinstalls a continuable handler or raises a secondary exception;
 //! `force_stub` settles a promise once its thunk has returned. Their
 //! register layouts are shared with the existing `Resume*` instruction arms.
@@ -608,7 +608,6 @@ fn handle_control_primitive(
                     got: 0,
                 });
             }
-            let body = args[0];
             let tag = if args.len() > 1 {
                 args[1]
             } else {
@@ -616,37 +615,41 @@ fn handle_control_primitive(
                 // `(default-continuation-prompt-tag)` answers too (#957).
                 state.heap().borrow_mut().default_prompt_tag()
             };
+            // No handler, or `#f`: the default handler, which takes one
+            // thunk and calls it under a prompt of the same tag (#1029).
+            // Stored as `#f`; the abort supplies the handler
+            // (`abort_to_prompt`).
             let handler = if args.len() > 2 {
                 args[2]
             } else {
                 TaggedValue::FALSE
             };
-            let prompt_idx = state.execution.push_prompt(tag, handler, dst);
-            // Anything past the handler goes to the body, as Racket's does.
-            // These were dropped on the floor until the review of #175 — a
-            // one-argument body was called with none.
-            //
-            // `call_any`, not `call_closure`: the body is any procedure, which
-            // is what Racket, Guile and the tree-walker all take — a
-            // primitive, a parameter object, a continuation. `call_closure`
-            // took a compiled closure and nothing else (issue #179).
-            // `Some` is a body that needed no frame and has already finished —
-            // a primitive, a parameter object, a delimited continuation that
-            // was the identity. No `Return` is coming to carry the prompt off
-            // by depth, so this is the one call site that closes its own
-            // prompt. `None` means a frame was pushed and the ordinary sweep
-            // will do it.
-            if let Some(result) = call_any(state, body, args.get(3..).unwrap_or(&[]), dst)? {
-                // `truncate(prompt_idx)`, not `pop()`: the top of the stack is
-                // not necessarily the frame this call pushed. A no-frame body
-                // can still re-enter the VM — `assoc` with a comparator that
-                // opens a prompt of its own, a parameter converter that does —
-                // and a prompt left above ours is what `pop()` would take,
-                // closing someone else's and leaving this one live for the
-                // next abort to land on.
-                state.execution.close_prompts(prompt_idx);
-                state.execution.return_into(ReturnFrame::Top, dst, result);
+            call_with_prompt(
+                state,
+                args[0],
+                tag,
+                handler,
+                args.get(3..).unwrap_or(&[]),
+                dst,
+            )?;
+        }
+
+        VmControlPrimitive::DefaultPromptHandler => {
+            // (%default-prompt-handler tag thunk): the handler of a prompt
+            // installed with none or `#f`, which an abort to it supplies in
+            // the handler's place (`abort_to_prompt`), with the prompt's tag
+            // in front of the abort's values. Racket's and SRFI 226's: it
+            // accepts one thunk and calls it under a prompt of the same tag
+            // whose handler is the default again, in tail position (#1029).
+            // Any other count is the handler's arity error, raised where the
+            // handler runs, after the abort has left every extent.
+            if args.len() != 2 {
+                return Err(VmError::ArityMismatch {
+                    expected: "1".into(),
+                    got: args.len().saturating_sub(1),
+                });
             }
+            call_with_prompt(state, args[1], args[0], TaggedValue::FALSE, &[], dst)?;
         }
 
         VmControlPrimitive::AbortCurrentContinuation => {
@@ -657,15 +660,11 @@ fn handle_control_primitive(
                     got: 0,
                 });
             }
+            // Every value after the tag goes to the handler, as Racket's
+            // and SRFI 226's do (#1029); until then only the first did.
             let tag = args[0];
-            let val = if args.len() > 1 {
-                args[1]
-            } else {
-                TaggedValue::UNSPECIFIED
-            };
-
             let prompt_idx = find_prompt(state, tag)?;
-            return Err(abort_to_prompt(state, prompt_idx, val, dst));
+            return Err(abort_to_prompt(state, prompt_idx, &args[1..]));
         }
 
         VmControlPrimitive::CallWithCurrentContinuation => {
@@ -3371,6 +3370,7 @@ pub(crate) enum VmControlPrimitive {
     AbortCurrentContinuation,
     CallWithCurrentContinuation,
     CallWithComposableContinuation,
+    DefaultPromptHandler,
     CallWithValues,
     Values,
     Apply,
@@ -3389,7 +3389,7 @@ pub(crate) enum VmControlPrimitive {
 /// `compiler/primitive_calls.rs`).
 ///
 /// The predicate is "the registry cannot implement this — it needs the VM's
-/// own call machinery". For fourteen of the fifteen the reason is control
+/// own call machinery". For fifteen of the sixteen the reason is control
 /// flow: a directly dispatched registry handler would bypass the VM's
 /// continuation/exception cooperation. `apply` is the exception and is why the
 /// predicate is worded that way rather than as "control primitives": spreading
@@ -3444,7 +3444,19 @@ pub(crate) const VM_INTERCEPTED_PRIMITIVES: &[(&str, VmControlPrimitive)] = &[
         "patina.internal.control/call-with-composable-continuation",
         VmControlPrimitive::CallWithComposableContinuation,
     ),
+    // Bound nowhere: the procedure an abort supplies as the handler of a
+    // prompt installed with none or `#f` (`abort_to_prompt`, #1029).
+    (
+        DEFAULT_PROMPT_HANDLER,
+        VmControlPrimitive::DefaultPromptHandler,
+    ),
 ];
+
+/// The qualified name of the default prompt handler, which no library
+/// exports: `abort_to_prompt` makes a primitive of this name to call in
+/// the place of a prompt's `#f` handler, and the VM intercepts it
+/// (`VmControlPrimitive::DefaultPromptHandler`, #1029).
+pub(crate) const DEFAULT_PROMPT_HANDLER: &str = "patina.internal.control/%default-prompt-handler";
 
 /// If `func_val` is a VM-intercepted control primitive, return which one.
 ///
@@ -3527,6 +3539,52 @@ fn try_invoke_full_continuation(
     Ok(Some(deliver_val))
 }
 
+/// Push a prompt for `tag` with `handler` and call `body` with `body_args`
+/// under it, delivering into `dst` — `call-with-continuation-prompt`, and
+/// the default handler's re-installed prompt (#1029).
+///
+/// # State contract
+///
+/// Requires a live caller and valid caller-relative dst. Pushes one prompt
+/// entry; Ok leaves the body's frame scheduled, or delivers a no-frame
+/// body's value and closes the prompt. On Err, propagate.
+fn call_with_prompt(
+    state: &mut VmState,
+    body: TaggedValue,
+    tag: TaggedValue,
+    handler: TaggedValue,
+    body_args: &[TaggedValue],
+    dst: u16,
+) -> Result<(), VmError> {
+    let prompt_idx = state.execution.push_prompt(tag, handler, dst);
+    // Anything past the handler goes to the body, as Racket's does.
+    // These were dropped on the floor until the review of #175 — a
+    // one-argument body was called with none.
+    //
+    // `call_any`, not `call_closure`: the body is any procedure, which
+    // is what Racket, Guile and the tree-walker all take — a
+    // primitive, a parameter object, a continuation. `call_closure`
+    // took a compiled closure and nothing else (issue #179).
+    // `Some` is a body that needed no frame and has already finished —
+    // a primitive, a parameter object, a delimited continuation that
+    // was the identity. No `Return` is coming to carry the prompt off
+    // by depth, so this is the one call site that closes its own
+    // prompt. `None` means a frame was pushed and the ordinary sweep
+    // will do it.
+    if let Some(result) = call_any(state, body, body_args, dst)? {
+        // `truncate(prompt_idx)`, not `pop()`: the top of the stack is
+        // not necessarily the frame this call pushed. A no-frame body
+        // can still re-enter the VM — `assoc` with a comparator that
+        // opens a prompt of its own, a parameter converter that does —
+        // and a prompt left above ours is what `pop()` would take,
+        // closing someone else's and leaving this one live for the
+        // next abort to land on.
+        state.execution.close_prompts(prompt_idx);
+        state.execution.return_into(ReturnFrame::Top, dst, result);
+    }
+    Ok(())
+}
+
 /// The innermost prompt carrying `tag`.
 ///
 /// # State contract
@@ -3542,9 +3600,13 @@ pub(super) fn find_prompt(state: &VmState, tag: TaggedValue) -> Result<usize, Vm
         .ok_or(VmError::NoMatchingPrompt)
 }
 
-/// `abort-current-continuation`: capture the delimited continuation, leave
-/// every extent between here and the prompt, and call the prompt's handler
-/// with `(val, k)`.
+/// `abort-current-continuation`: leave every extent between here and the
+/// prompt, and call the prompt's handler with the abort's `values`, in tail
+/// position of the prompt's call (#1029). A prompt whose handler is `#f`
+/// has the default handler called instead, with the prompt's tag in front
+/// of the values ([`DEFAULT_PROMPT_HANDLER`]). Nothing is captured: a
+/// handler that wants the continuation is handed it by an abort made inside
+/// `call-with-composable-continuation`, as Racket's and SRFI 226's are.
 ///
 /// One copy, two callers — the control primitive, and the `AbortToPrompt`
 /// instruction no pass emits. They were two copies of forty lines, and both
@@ -3557,22 +3619,20 @@ pub(super) fn find_prompt(state: &VmState, tag: TaggedValue) -> Result<usize, Vm
 ///
 /// # State contract
 ///
-/// Requires a current prompt index and a valid capture-hole register if
-/// frames lie above the prompt. May change every dynamic component and
+/// Requires a current prompt index. May change every dynamic component and
 /// continuation/code stores. Always return its error immediately; a parked
 /// transfer belongs to the driver, not to a handler for ordinary Rust errors.
 pub(super) fn abort_to_prompt(
     state: &mut VmState,
     prompt_idx: usize,
-    val: TaggedValue,
-    dst: u16,
+    values: &[TaggedValue],
 ) -> VmError {
     let prompt = state.execution.prompts()[prompt_idx];
     // Where the abort lands is the stack under the prompt with the
     // handler's stub on it, and a stub can be larger than the frames the
     // abort drops: a prompt whose frames end within a stub's bytes of the
     // cap has a landing past it. Refused here, as the stack's exhaustion at
-    // this call, before anything is captured, cut or left, so that the two
+    // this call, before anything is cut or left, so that the two
     // paths below agree and each has room for what it builds (#907, #908's
     // 7c).
     let under_prompt = prompt.stack_depth.min(state.execution.depth());
@@ -3581,21 +3641,23 @@ pub(super) fn abort_to_prompt(
     if let Err(exhausted) = state.check_stack_landing(under_prompt.bytes() + stub_bytes) {
         return exhausted;
     }
-    // From the capture until the stub or the landing's object holds it,
-    // `cont_tv` (and then `target_tv`) is in Rust locals alone, and so are
-    // the landing's extents until its object holds them: no safe point in
-    // between, asserted (#624). The window ends at the stub write on the
-    // fast path and is handed to the jump on the other.
+    // From here until the stub or the landing's object holds them, what the
+    // stub is given — the handler (the default handler's procedure, made
+    // here, for a `#f` one), and a list of the values where there are
+    // neither one nor two, or the handler is the default — is in Rust
+    // locals alone (the values themselves are
+    // still the abort call's arguments), and so are the landing's extents
+    // until its object holds them: no safe point in between, asserted
+    // (#624). The window ends at the stub write on the fast path and is
+    // handed to the jump on the other.
     let window = AssertNoGc::new(state.heap());
-    // `dst` is this abort call's own destination — dead as a result slot, and
-    // for that reason the hole the captured continuation resumes into.
-    let cont_tv = capture_delimited(state, prompt_idx, dst);
+    let (handler, val, val2, shape) = abort_handler_call(state, &prompt, values);
 
     // Build the machine as it will be once the abort has landed — every stack
-    // cut back to the prompt — and put one stub frame on top of it whose two
-    // instructions call the prompt's handler and return its value to
-    // `prompt.dst`, in the frame that called `call-with-continuation-prompt`.
-    // Then *jump* to it.
+    // cut back to the prompt — and put one stub frame on top of it, returning
+    // to `prompt.dst` in the frame that called
+    // `call-with-continuation-prompt`, whose instructions tail-call the
+    // prompt's handler. Then *jump* to it.
     //
     // Reusing the jump is the whole point (issue #165). An abort has to leave
     // every extent between here and the prompt, which is what a jump's travel
@@ -3608,7 +3670,7 @@ pub(super) fn abort_to_prompt(
     // ran wind thunks. Travelling to a continuation gets both right, and the
     // handler call becomes a frame along with them: a continuation captured
     // in the *handler* is now an ordinary capture too.
-    let stub = match abort_handler_stub(state) {
+    let stub = match abort_handler_stub(state, shape) {
         Ok(code) => code,
         Err(e) => return e,
     };
@@ -3632,10 +3694,9 @@ pub(super) fn abort_to_prompt(
         // The landing is within the cap (checked above), so the stack's
         // reservation has room for the stub; were it refused, the stack is
         // at its cap (#908's 7c).
-        if let Err(refused) =
-            state
-                .execution
-                .push_abort_stub(stub, prompt.dst, prompt.handler, val, cont_tv)
+        if let Err(refused) = state
+            .execution
+            .push_abort_stub(stub, prompt.dst, handler, val, val2)
         {
             drop(window);
             return state.no_stack_room(refused);
@@ -3656,7 +3717,7 @@ pub(super) fn abort_to_prompt(
     let stack_reserve_open = state.stack_reserve_open_over(stack.bytes());
     // Onto a copy, whose buffer grows: the push is not refused. The
     // landing is within the cap (checked above), so its arrival has room.
-    let _ = push_abort_stub(&mut stack, stub, prompt.dst, prompt.handler, val, cont_tv);
+    let _ = push_abort_stub(&mut stack, stub, prompt.dst, handler, val, val2);
     let (dynamic_winds, prompt_stack, exception_handlers) = {
         let (heap, execution) = state.heap_and_execution();
         let heap = &mut heap.borrow_mut();
@@ -3673,9 +3734,8 @@ pub(super) fn abort_to_prompt(
         prompt_stack,
         exception_handlers,
         // The jump delivers its value into the top frame's `deliver_reg` on
-        // arrival. Nothing reads this one — the stub's `Call` overwrites it —
-        // and the abort's value reaches the handler as an argument instead.
-        deliver_reg: abort_step::RESULT,
+        // arrival: the stub's `VAL`, which already holds that value, `val`.
+        deliver_reg: abort_step::VAL,
         exit_status: None,
         abort_landing: true,
         stack_reserve_open,
@@ -3846,52 +3906,134 @@ pub(super) fn push_invoke_step(
     Ok(())
 }
 
-/// The registers of the stub frame an abort's prompt handler is called in.
+/// The registers of the stub frame an abort's prompt handler is called from.
 /// See [`abort_handler_stub`].
 pub(super) mod abort_step {
-    /// The prompt's handler procedure.
+    /// The procedure called: the prompt's handler, or the default handler
+    /// for a prompt whose handler is `#f`.
     pub(in crate::runtime) const HANDLER: u16 = 0;
-    /// The value the abort carries.
+    /// The handler's first argument where it has one or two, otherwise the
+    /// list of them.
     pub(in crate::runtime) const VAL: u16 = 1;
-    /// The delimited continuation the handler is given.
-    pub(in crate::runtime) const CONT: u16 = 2;
-    /// The handler's result, which the stub returns to `prompt.dst`.
-    pub(in crate::runtime) const RESULT: u16 = 3;
+    /// The handler's second argument where it has exactly two; unspecified
+    /// otherwise.
+    pub(in crate::runtime) const VAL2: u16 = 2;
     /// Window size of the stub frame.
-    pub(in crate::runtime) const NUM_REGS: u16 = 4;
+    pub(in crate::runtime) const NUM_REGS: u16 = 3;
+    /// The shapes of the handler's call, each a stub of its own and an index
+    /// into `VmState::abort_handler_codes`: one argument, two, or a list.
+    /// One stub per shape rather than one that branches on a flag, so that
+    /// a stub runs one instruction and is no wider for the second value.
+    pub(in crate::runtime) const ONE: usize = 0;
+    pub(in crate::runtime) const TWO: usize = 1;
+    pub(in crate::runtime) const LIST: usize = 2;
+    /// How many shapes there are.
+    pub(in crate::runtime) const SHAPES: usize = 3;
 }
 
-/// `(handler val k)`, then return its value — the two instructions an abort
-/// lands on.
+/// What an abort's stub calls, and with what: `(handler, val, val2, shape)`
+/// for [`abort_step`]'s registers and its stub. One or two values go to the
+/// handler as they are, and no list is made for them; any other count goes
+/// as a list. Two are inline because an abort carrying a value and the
+/// continuation `call-with-composable-continuation` captured is the
+/// protocol's usual way to hand a handler both: with a list for it, the
+/// capture probe `abort100` read +3.86% instructions an abort against the
+/// capture targets' basis and failed their gate; inline, about 500 fewer an
+/// abort, it read -1.31% (#1029).
+/// A prompt whose handler is `#f` has the default handler called with the
+/// prompt's tag in front of the values: a primitive of the name the VM
+/// intercepts, made here, since nothing binds it ([`DEFAULT_PROMPT_HANDLER`]).
+///
+/// # State contract
+///
+/// Allocates the list and the default handler's procedure, if needed, and
+/// nothing else. Polls nothing: the caller holds an `AssertNoGc` until the
+/// stub holds what this answers.
+fn abort_handler_call(
+    state: &mut VmState,
+    prompt: &crate::types::continuation::PromptFrame,
+    values: &[TaggedValue],
+) -> (TaggedValue, TaggedValue, TaggedValue, usize) {
+    if prompt.handler == TaggedValue::FALSE {
+        let mut heap = state.heap().borrow_mut();
+        let handler = heap.alloc_procedure(Procedure::primitive(
+            "%default-prompt-handler",
+            patina_core::procedure::Arity::Min(1),
+            std::rc::Rc::from(DEFAULT_PROMPT_HANDLER),
+            None,
+        ));
+        let args = heap.list_from_iter(std::iter::once(prompt.tag).chain(values.iter().copied()));
+        return (handler, args, TaggedValue::UNSPECIFIED, abort_step::LIST);
+    }
+    match values {
+        [one] => (
+            prompt.handler,
+            *one,
+            TaggedValue::UNSPECIFIED,
+            abort_step::ONE,
+        ),
+        [first, second] => (prompt.handler, *first, *second, abort_step::TWO),
+        _ => {
+            let args = state
+                .heap()
+                .borrow_mut()
+                .list_from_iter(values.iter().copied());
+            (
+                prompt.handler,
+                args,
+                TaggedValue::UNSPECIFIED,
+                abort_step::LIST,
+            )
+        }
+    }
+}
+
+/// The instruction an abort lands on, for its `shape` ([`abort_step`]): a
+/// tail call of the handler with the abort's one value or two, or a tail
+/// application of it to a list of the values (#1029).
 ///
 /// A frame rather than a `call_any`, for the reason the value form of
 /// `dynamic-wind` became a frame in #158: what the abort still owes once its
-/// thunks have run is then a **pc**, which a continuation captured in the
-/// handler restores along with it.
+/// thunks have run is then a **pc**, which a continuation captured on the
+/// way restores along with it. A tail call rather than a call, as Racket's
+/// and the tree-walker's are: the handler's frame replaces the stub's and
+/// returns to the prompt's caller, so a handler that aborts again, or loops
+/// through its prompt, does not grow the stack.
 ///
 /// # State contract
 ///
 /// Returns loaded/cached stub code via runtime_stub. Changes only the code
 /// store/cache; no frame is pushed and no Scheme code runs.
-fn abort_handler_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
-    let instructions = || {
-        vec![
-            Instruction::Call {
+fn abort_handler_stub(state: &mut VmState, shape: usize) -> Result<CodeRef, VmError> {
+    let (name, instruction) = match shape {
+        abort_step::ONE => (
+            "abort-handler",
+            Instruction::TailCall {
                 func: abort_step::HANDLER,
-                args: vec![abort_step::VAL, abort_step::CONT],
-                dst: abort_step::RESULT,
+                args: vec![abort_step::VAL],
             },
-            Instruction::Return {
-                val: abort_step::RESULT,
+        ),
+        abort_step::TWO => (
+            "abort-handler-2",
+            Instruction::TailCall {
+                func: abort_step::HANDLER,
+                args: vec![abort_step::VAL, abort_step::VAL2],
             },
-        ]
+        ),
+        _ => (
+            "abort-handler-list",
+            Instruction::TailApply {
+                func: abort_step::HANDLER,
+                args: vec![abort_step::VAL],
+            },
+        ),
     };
     runtime_stub(
         state,
-        |s| s.abort_handler_code,
-        |s, id| s.abort_handler_code = Some(id),
-        "abort-handler",
-        instructions,
+        move |s| s.abort_handler_codes[shape],
+        move |s, id| s.abort_handler_codes[shape] = Some(id),
+        name,
+        || vec![instruction],
         abort_step::NUM_REGS,
     )
 }
@@ -3901,9 +4043,9 @@ fn abort_handler_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
 ///
 /// `hole` is where the capturing call would have written its own result —
 /// what this continuation resumes into, in the innermost frame it captures.
-/// Recorded only when there *is* an innermost frame: an
-/// `abort-current-continuation` in tail position of the prompt body has
-/// already popped that frame, and `hole` then names a register in a frame
+/// Recorded only when there *is* an innermost frame: a
+/// `call-with-composable-continuation` in tail position of the prompt body
+/// has already popped that frame, and `hole` then names a register in a frame
 /// below the prompt, which this continuation does not own.
 ///
 /// Answers the continuation's object (#945), its extents' vectors and its
@@ -4826,7 +4968,9 @@ mod stub_map_tests {
             force_stub(&mut state),
             raise_step_stub(&mut state),
             invoke_step_stub(&mut state),
-            abort_handler_stub(&mut state),
+            abort_handler_stub(&mut state, abort_step::ONE),
+            abort_handler_stub(&mut state, abort_step::TWO),
+            abort_handler_stub(&mut state, abort_step::LIST),
             load_stub(&mut state),
         ];
         stubs.extend((0..=resume_step::INLINE_ARGS + 1).map(|argc| resume_stub(&mut state, argc)));

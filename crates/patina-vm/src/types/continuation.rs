@@ -28,7 +28,9 @@ pub struct PromptFrame {
     #[trace(skip, reason = "a frame depth")]
     pub(crate) stack_depth: Depth,
 
-    /// The handler procedure: called as `(handler abort-val captured-cont)`.
+    /// The handler procedure, called with the abort's values in tail
+    /// position (#1029); `#f` for the default handler, which the abort
+    /// supplies (`abort_to_prompt`).
     pub handler: TaggedValue,
 
     /// Register in the prompt-establishing frame where the normal return value

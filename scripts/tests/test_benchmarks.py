@@ -174,12 +174,14 @@ print({'empty': '', 'nan': 'BENCH_OK nan', 'zero': 'BENCH_OK 0', 'negative': 'BE
 
     # ------------------------------------------------------------ gc mode
 
-    def fake_checkout(self, root, answer='42'):
+    def fake_checkout(self, root, answer='42', feature='yes'):
         """A checkout at root: a workspace manifest, a lib/, and a release
         binary at target/release/patina that writes a GC log (two paced
         collections, then the epilogue's two forced ones) and the epilogue's
         final readings. The binary logs the checkout it was made in, where it
-        ran from, and whether a lib/ sat at that root."""
+        ran from, whether a lib/ sat at that root, and its program's first
+        line. A feature check it answers with `feature` ('fail': it exits 3),
+        logged apart."""
         (root / 'lib/scheme').mkdir(parents=True, exist_ok=True)
         (root / 'lib/scheme/base.sld').write_text('(define-library (scheme base))\n')
         (root / 'Cargo.toml').write_text('[workspace]\n')
@@ -188,10 +190,12 @@ print({'empty': '', 'nan': 'BENCH_OK nan', 'zero': 'BENCH_OK 0', 'negative': 'BE
         binary.write_text(f'''#!/usr/bin/env python3
 {recording('gc run')}import json, os, pathlib, sys
 exe = pathlib.Path(__file__).absolute()
+{self.feature_answer(root, feature)}
 with pathlib.Path(os.environ['FAKE_ROOT'], 'gc-calls.jsonl').open('a') as log:
     log.write(json.dumps({{'root': {str(root)!r}, 'argv': sys.argv[1:], 'pad': len(os.environ['PATINA_BENCH_PAD']),
                           'isolated': os.environ.get('PATINA_ISOLATED_LIBRARIES'), 'exe': str(exe),
-                          'lib': (exe.parents[2] / 'lib/scheme/base.sld').is_file()}}) + '\\n')
+                          'lib': (exe.parents[2] / 'lib/scheme/base.sld').is_file(),
+                          'head': pathlib.Path(sys.argv[-1]).read_text().splitlines()[0]}}) + '\\n')
 assert '(gc-stats)' in pathlib.Path(sys.argv[-1]).read_text()
 pathlib.Path(os.environ['PATINA_GC_LOG']).write_text(
     'heap,number,start_us,reason,pause_us,mark_us\\n1,1,1000,bytes,300,200\\n1,2,50000,bytes,700,600\\n'
@@ -201,6 +205,29 @@ print('GC_FINAL live-bytes=1000 committed-bytes=4096 external-bytes=0 resident-b
       'wait-max-bytes=0 wait-site=#f deferral-max-bytes=854658 deferral-site=crates/x.rs:212:25')
 ''')
         binary.chmod(0o755)
+
+    @staticmethod
+    def feature_answer(root, feature):
+        """A fake binary's answer to a feature check: `feature` printed, or
+        with 'fail' an exit with status 3. It logs the check, its isolation
+        and the root of the checkout it was made in to feature-calls.jsonl."""
+        return f'''if '/features/' in sys.argv[-1]:
+    with pathlib.Path(os.environ['FAKE_ROOT'], 'feature-calls.jsonl').open('a') as log:
+        log.write(json.dumps({{'root': {str(root)!r}, 'program': pathlib.Path(sys.argv[-1]).name,
+                              'isolated': os.environ.get('PATINA_ISOLATED_LIBRARIES')}}) + '\\n')
+    if {feature!r} == 'fail':
+        print('injected feature-check failure', file=sys.stderr)
+        sys.exit(3)
+    print({feature!r})
+    sys.exit(0)'''
+
+    def feature_calls(self):
+        path = self.root / 'feature-calls.jsonl'
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    @staticmethod
+    def first_line(program):
+        return (SOURCE / 'crates/patina-tests/bench_programs/gc' / program).read_text().splitlines()[0]
 
     def gc_setup(self):
         # A perf that cannot count, as on GitHub's Ubuntu runners: the mode
@@ -288,18 +315,66 @@ sys.exit(status)
         failed = list((self.root / 'target/benchmark-runs').glob('*/failed-report.json'))
         self.assertEqual(len(failed), 1)
 
+    def test_gc_runs_the_earlier_program_on_a_side_without_its_feature(self):
+        # #1029 Q1 (i): a base binary from before the handler protocol runs
+        # the workload as written before it; the branch, the current text.
+        self.gc_setup()
+        self.fake_checkout(self.base, feature='no')
+        result = self.run_script('run_gc_benchmarks.sh', '--workload', 'abort100', '--workload', 'escape1000',
+                                 '--rounds', '2', '--base', str(self.base))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        heads = {(c['root'], c['head']) for c in self.gc_calls() if 'abort100' in c['argv'][-1]}
+        self.assertEqual(heads, {(str(self.base), self.first_line('probes/abort100.before.scm')),
+                                 (str(self.root), self.first_line('probes/abort100.scm'))})
+        # Asked once per side, isolated as a run is; escape1000 asks nothing.
+        self.assertEqual(sorted(c['root'] for c in self.feature_calls()), sorted([str(self.base), str(self.root)]))
+        self.assertTrue(all(c['program'] == 'prompt-handler-values.scm' and c['isolated'] == '1'
+                            for c in self.feature_calls()))
+        report = json.loads(self.reports()[0].read_text())
+        self.assertEqual(report['earlier_programs'],
+                         {'abort100': {'base': 'probes/abort100.before.scm', 'branch': 'probes/abort100.scm'}})
+        self.assertIn('EARLIER PROGRAM abort100: base ran probes/abort100.before.scm, branch ran '
+                      'probes/abort100.scm', result.stdout)
+
+    def test_gc_runs_the_current_program_on_a_side_with_its_feature(self):
+        self.gc_setup()
+        result = self.run_script('run_gc_benchmarks.sh', '--workload', 'compose100', '--rounds', '1',
+                                 '--base', str(self.base))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual({c['head'] for c in self.gc_calls()}, {self.first_line('probes/compose100.scm')})
+        self.assertEqual(json.loads(self.reports()[0].read_text())['earlier_programs'], {})
+        self.assertNotIn('EARLIER PROGRAM', result.stdout)
+
+    def test_gc_fails_when_a_feature_check_fails_or_answers_neither(self):
+        for feature, diagnostic in (('fail', 'exited 3: injected feature-check failure'),
+                                    ('maybe', "printed 'maybe', neither yes nor no")):
+            with self.subTest(feature=feature):
+                self.gc_setup()
+                self.fake_checkout(self.base, feature=feature)
+                result = self.run_script('run_gc_benchmarks.sh', '--workload', 'abort100', '--rounds', '1',
+                                         '--base', str(self.base))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('FAILED abort100: base vm: the check of feature prompt-handler-values on base',
+                              result.stdout)
+                self.assertIn(diagnostic, result.stdout)
+                self.assertEqual(self.reports(), [])
+                shutil.rmtree(self.root / 'target/benchmark-runs')
+
     # ------------------------------------------------------------ targets mode
 
-    def targets_setup(self, factor='1.0', rounds=2, basis=True):
+    def targets_setup(self, factor='1.0', rounds=2, basis=True, probes=('samedepth1000', 'retained-continuations'),
+                      base_feature='yes'):
         """The targets mode over two probes, samedepth1000 and the retention
         probe, with a fake checkout whose binary prints each program's
         expected answer and a charge, and a fake time(1) that counts a
         probe's instructions as its twin's plus 1,000 a capture, times
         FAKE_FACTOR on the branch side. The basis, when there is one, is
-        archived where the mode looks for it, so nothing is built."""
+        archived where the mode looks for it, so nothing is built. The
+        basis's binary answers a feature check with `base_feature`, the
+        checkout's with yes; each logs its program's first line."""
         targets = self.root / 'crates/patina-tests/bench_programs/gc/targets.json'
         table = json.loads(targets.read_text())
-        table['probes'] = [p for p in table['probes'] if p['name'] in ('samedepth1000', 'retained-continuations')]
+        table['probes'] = [p for p in table['probes'] if p['name'] in probes]
         table['rounds'] = rounds
         cpu = 'test CPU' if sys.platform == 'darwin' else (platform.processor() or platform.machine())
         table['machine'] = cpu
@@ -352,11 +427,13 @@ sys.exit(status)
             binary.parent.mkdir(parents=True, exist_ok=True)
             binary.write_text(f'''#!/usr/bin/env python3
 import json, os, pathlib, sys
+{self.feature_answer(root, 'yes' if root == self.root else base_feature)}
 table = json.loads(pathlib.Path({str(targets)!r}).read_text())
 program = pathlib.Path(sys.argv[-1])
 name, which = program.name[:-len('.scm')].rsplit('.', 1)
 with pathlib.Path(os.environ['FAKE_ROOT'], 'targets-calls.jsonl').open('a') as log:
-    log.write(json.dumps({{'exe': sys.argv[0], 'program': program.name}}) + '\\n')
+    log.write(json.dumps({{'exe': sys.argv[0], 'program': program.name,
+                          'head': program.read_text().splitlines()[0]}}) + '\\n')
 probe = {{p['name']: p for p in table['probes']}}[name]
 print(probe['output' if which == 'probe' else 'twin_output'])
 if '(gc)' in program.read_text():
@@ -461,6 +538,58 @@ else:
         self.assertEqual(table['retention']['basis'], {'live_bytes_per_kept': 100.0})
         # Only the checkout ran, base side or none.
         self.assertTrue(all('/roots/b/' in c['exe'] for c in self.targets_calls()))
+
+    def test_targets_run_the_earlier_probe_on_a_basis_without_its_feature(self):
+        # The stored basis predates #1029's handler protocol: it runs the
+        # probe as written before it, and both sides run the one twin.
+        env = self.targets_setup(probes=('abort100', 'retained-continuations'), base_feature='no')
+        result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '2', env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        heads = {('b' if '/roots/b/' in c['exe'] else 'a', c['program'], c['head']) for c in self.targets_calls()
+                 if c['program'].startswith('abort100.')}
+        self.assertEqual(heads, {('a', 'abort100.probe.scm', self.first_line('probes/abort100.before.scm')),
+                                 ('b', 'abort100.probe.scm', self.first_line('probes/abort100.scm')),
+                                 ('a', 'abort100.twin.scm', self.first_line('targets/abort100.twin.scm')),
+                                 ('b', 'abort100.twin.scm', self.first_line('targets/abort100.twin.scm'))})
+        self.assertEqual(len(self.feature_calls()), 2)
+        report = json.loads(self.reports()[0].read_text())
+        self.assertEqual(report['earlier_programs'],
+                         {'abort100': {'base': ['probes/abort100.before.scm', 'targets/abort100.twin.scm'],
+                                       'branch': ['probes/abort100.scm', 'targets/abort100.twin.scm']}})
+        self.assertIn('EARLIER PROGRAM abort100: base ran probes/abort100.before.scm and targets/abort100.twin.scm',
+                      result.stdout)
+
+    def test_targets_run_an_earlier_twin_where_the_probe_names_one(self):
+        # compose100's twin captures as its probe does, so a basis without
+        # the feature runs both programs as written before it.
+        env = self.targets_setup(probes=('compose100', 'retained-continuations'), base_feature='no')
+        result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '2', env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        heads = {('b' if '/roots/b/' in c['exe'] else 'a', c['program'], c['head']) for c in self.targets_calls()
+                 if c['program'].startswith('compose100.')}
+        self.assertEqual(heads, {('a', 'compose100.probe.scm', self.first_line('probes/compose100.before.scm')),
+                                 ('b', 'compose100.probe.scm', self.first_line('probes/compose100.scm')),
+                                 ('a', 'compose100.twin.scm', self.first_line('targets/compose100.twin.before.scm')),
+                                 ('b', 'compose100.twin.scm', self.first_line('targets/compose100.twin.scm'))})
+        report = json.loads(self.reports()[0].read_text())
+        self.assertEqual(report['earlier_programs']['compose100']['base'],
+                         ['probes/compose100.before.scm', 'targets/compose100.twin.before.scm'])
+
+    def test_targets_run_the_current_probe_on_a_basis_with_its_feature(self):
+        env = self.targets_setup(probes=('compose100', 'retained-continuations'))
+        result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '2', env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual({c['head'] for c in self.targets_calls() if c['program'] == 'compose100.probe.scm'},
+                         {self.first_line('probes/compose100.scm')})
+        self.assertEqual(json.loads(self.reports()[0].read_text())['earlier_programs'], {})
+
+    def test_targets_fail_when_a_feature_check_fails(self):
+        env = self.targets_setup(probes=('compose100', 'retained-continuations'), base_feature='fail')
+        result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '2', env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('FAILED compose100: base probe: the check of feature prompt-handler-values on base',
+                      result.stdout)
+        self.assertEqual(self.reports(), [])
 
     def census_binary(self):
         """A fake census binary: it logs its arguments, environment and
@@ -829,6 +958,15 @@ class GcArithmetic(unittest.TestCase):
                 self.assertIn('entry', w)
             for d in w.get('libraries', []):
                 self.assertTrue((self.gc.GC / d).is_dir(), w['name'])
+            if 'before' in w:
+                self.assertEqual(w['kind'], 'patina', w['name'])
+                self.assertTrue((self.gc.GC / w['before']['source']).is_file(), w['name'])
+                self.assertTrue(self.gc.feature_program(w['before']['feature']).is_file(), w['name'])
+        # #1029 Q1 (i): the two probes of the prompt protocol, for a binary
+        # before its handler protocol.
+        self.assertEqual({w['name']: w['before'] for w in table if 'before' in w},
+                         {name: {'feature': 'prompt-handler-values', 'source': f'probes/{name}.before.scm'}
+                          for name in ('abort100', 'compose100')})
         with self.assertRaises(ValueError):
             self.gc.load_workloads([], ['no-such-workload'])
 
@@ -887,6 +1025,26 @@ class CaptureTargets(unittest.TestCase):
                                          gates or {'ratios': True, 'basis': True})
         return summary[0], verdict, retention, failures
 
+    def test_a_non_positive_cycle_reading_drops_its_round_not_the_run(self):
+        # #969: a short probe's cycles per op are noise-sized, and one
+        # negative reading in a reported column used to fail the report.
+        rows = self.rows([(100, 100, 100)] * 10)
+        for row in rows:
+            if row['round'] == 3 and row['side'] == 'base' and row['which'] == 'probe' and row['kind'] == 'ops':
+                row['metrics']['cycles'] = 0
+        entry, verdict, _, failures = self.verdicts(rows)
+        self.assertEqual(entry['cycles_dropped_rounds'], [3])
+        self.assertIsNotNone(entry['cycles_ratio'])
+        self.assertFalse(failures)
+
+    def test_a_non_positive_instruction_reading_still_fails_the_run(self):
+        rows = self.rows([(100, 100, 100)] * 10)
+        for row in rows:
+            if row['round'] == 3 and row['side'] == 'branch' and row['which'] == 'probe' and row['kind'] == 'ops':
+                row['metrics']['instructions'] = 0
+        with self.assertRaisesRegex(self.t.TargetsError, 'instructions per op is not positive'):
+            self.verdicts(rows)
+
     def test_the_targets_table(self):
         table = self.t.load_targets()
         names = [p['name'] for p in table['probes']]
@@ -903,6 +1061,15 @@ class CaptureTargets(unittest.TestCase):
             if probe['probe'].startswith('probes/'):
                 self.assertIn(probe['name'], gbs)
             self.assertTrue(probe['twin'].startswith('targets/'), probe['name'])
+            if 'before' in probe:
+                for key in ('probe', 'twin'):
+                    if key in probe['before']:
+                        self.assertTrue((self.t.GC / probe['before'][key]).is_file(), probe['name'])
+                self.assertTrue(self.t.gc_bench.feature_program(probe['before']['feature']).is_file())
+        self.assertEqual({p['name']: p['before'] for p in table['probes'] if 'before' in p},
+                         {'abort100': {'feature': 'prompt-handler-values', 'probe': 'probes/abort100.before.scm'},
+                          'compose100': {'feature': 'prompt-handler-values', 'probe': 'probes/compose100.before.scm',
+                                         'twin': 'targets/compose100.twin.before.scm'}})
 
     def test_a_probe_fails_only_when_its_whole_interval_clears_the_limit(self):
         # About +3%, every round: the interval clears 1.02.

@@ -669,15 +669,50 @@ impl<'a> CpsEvaluator<'a> {
 
             ContValue::AbortLanding {
                 handler,
-                delimited,
+                tag,
+                one,
                 cont,
             } => {
                 // The abort has arrived, with every stack cut back to its
-                // prompt: `(handler value k)`, and the handler's value goes
-                // where the prompt's would have.
+                // prompt: the handler is called with the abort's values, in
+                // tail position, and its value goes where the prompt's would
+                // have (#1029).
+                let values = if one {
+                    vec![value]
+                } else {
+                    let listed = self.evaluator.heap.borrow().list_to_vec(value);
+                    listed.expect("an abort's values travel as a proper list")
+                };
+                if handler == TaggedValue::FALSE {
+                    // The default handler, Racket's and SRFI 226's: one
+                    // thunk, called under a prompt of the same tag whose
+                    // handler is the default again. Any other count is its
+                    // arity error, raised here, where the handler runs.
+                    let [thunk] = values[..] else {
+                        return self.maybe_route_error_through_cps(
+                            EvalError::WrongArity {
+                                expected: "1".to_string(),
+                                actual: values.len(),
+                            },
+                            *cont,
+                            cont_env,
+                            prompt_stack,
+                            dynamic_winds,
+                            exception_handlers,
+                        );
+                    };
+                    return self.apply_call_with_prompt(
+                        vec![thunk, tag, TaggedValue::FALSE],
+                        *cont,
+                        cont_env,
+                        prompt_stack,
+                        dynamic_winds,
+                        exception_handlers,
+                    );
+                }
                 Ok(StepResult::ApplyProc {
                     proc: handler,
-                    args: vec![value, delimited],
+                    args: values,
                     cont: *cont,
                     env: self.evaluator.global_env.clone(),
                     cont_env,

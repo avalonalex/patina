@@ -581,9 +581,9 @@ buffer, so the depth at which the cap is met has not moved.
   the hard cap where the reserve is open.
 - **An abort's landing is held to the cap where the abort is made**
   (`check_stack_landing`, 4d.7c). It lands on the stack under its prompt
-  with the handler's stub on it, 72 bytes, which can be more than the
-  frames it drops. A landing that would end past the cap is refused before
-  anything is captured, cut or left, as an exhaustion at the abort's call,
+  with the handler's stub on it, 64 bytes (72 until #1029), which can be
+  more than the frames it drops. A landing that would end past the cap is
+  refused before anything is cut or left, as an exhaustion at the abort's call,
   so its two paths agree and each has room for what it builds.
 - **Inside a primitive's callback** (a nested loop) nothing differs: the
   handler stack is the machine's, so the condition raised there reaches a
@@ -951,9 +951,10 @@ intercepted at call dispatch time.
 |---|---|---|
 | `DynamicWind` | `dynamic-wind` | Push wind record, run body, pop on return |
 | `CallWithContinuationPrompt` | `call-with-continuation-prompt` | Push prompt, call the body through `call_any` — any procedure a `Call` instruction accepts, control primitives included (§5.5) |
-| `AbortCurrentContinuation` | `abort-current-continuation` | Find prompt, capture delimited cont, unwind, call handler |
+| `AbortCurrentContinuation` | `abort-current-continuation` | Find prompt, unwind, tail-call the handler with the abort's values; a `#f` handler is the default handler, which calls one thunk under a prompt of the same tag (#1029). Nothing is captured |
 | `CallWithCurrentContinuation` | `call/cc` | Snapshot full stack, deliver to proc |
-| `CallWithComposableContinuation` | `call-with-composable-continuation` | Find the prompt of the tag (default tag if none), capture the delimited continuation as an abort does (`capture_delimited`) without leaving anything, deliver it to proc (#1029) |
+| `CallWithComposableContinuation` | `call-with-composable-continuation` | Find the prompt of the tag (default tag if none), capture the delimited continuation (`capture_delimited`) without leaving anything, deliver it to proc (#1029) |
+| `DefaultPromptHandler` | none: `%default-prompt-handler`, bound nowhere | What an abort calls in place of a prompt's `#f` handler, with the prompt's tag before the values: takes one thunk and calls it under a prompt of that tag whose handler is `#f` again; another count is its arity error, raised where the handler runs (#1029) |
 | `Values` | `values` | Store in `value_buffer`, return primary value |
 | `CallWithValues` | `call-with-values` | Push a `value_cwv_stub` frame: call the producer, then tail-call the consumer with its values |
 | `WithExceptionHandler` | `with-exception-handler` | Push handler, run thunk, pop on return |
@@ -1070,8 +1071,9 @@ intercepted at call dispatch time.
   because the prompt it was captured returning to is not where `(k v)` was
   called and, after an abort, is not on the stack at all. The append on its
   own delivered nothing and returned nowhere (issue #160)
-- A capture with no frames in it — an `abort-current-continuation` in tail
-  position of the prompt body pops the body's frame before the abort runs —
+- A capture with no frames in it — a `call-with-composable-continuation` in
+  tail position of the prompt body pops the body's frame before it runs
+  (before #1029, an abort's capture likewise) —
   is the identity continuation, and `(k v)` is `v`. That is what
   `deliver_reg: None` means, and the invoke hands the value straight back to
   its caller instead of appending anything
@@ -1131,19 +1133,32 @@ intercepted at call dispatch time.
    `ResumeWindJump` stub frame, then restore the entire snapshot
 3. Deliver value to `deliver_reg`
 
-**Delimited (abort/prompt):**
+**Delimited capture (`call-with-composable-continuation`):** find the
+matching prompt by tag, and capture frames `[prompt.stack_depth..]`,
+registers, winds, and the dynamic environment above the prompt — the prompts
+nested inside it and the handlers installed inside it — leaving nothing.
+
+**Abort:** the handler protocol is Racket's and SRFI 226's (#1029): the
+handler receives the abort's values and no continuation, and a handler that
+wants one is handed it by an abort made inside
+`call-with-composable-continuation`. Until #1029 every abort captured, to call
+the handler as `(handler value k)` with its first value only.
 1. Find matching prompt by tag
-2. Capture frames `[prompt.stack_depth..]`, registers, winds, and the dynamic
-   environment above the prompt — the prompts nested inside it and the handlers
-   installed inside it
-3. Build the machine as it will be once the abort lands — every stack cut back
-   to the prompt — with one stub frame on top whose two instructions call the
-   prompt's handler and return its value to `prompt.dst`
-4. **Jump** to it. The travel runs the after-thunks of every extent between
+2. Build the machine as it will be once the abort lands — every stack cut back
+   to the prompt — with one stub frame on top, returning to `prompt.dst`,
+   whose one instruction tail-calls the handler: with the one value or the
+   two as they are, or applied to a list of the values for any other count,
+   each shape a stub of its own. Two are inline because an abort of a value
+   and the continuation `call-with-composable-continuation` captured is the
+   protocol's usual way to hand a handler both: a list for it failed the
+   capture targets' instruction gate on `abort100`. A `#f` handler is
+   replaced by the default handler, `%default-prompt-handler`, applied to the
+   prompt's tag and the values
+3. **Jump** to it. The travel runs the after-thunks of every extent between
    here and the prompt, each under its own record's handler stack and in a
    frame of its own; arrival installs the rest
 
-Step 4 is why the abort has no unwinding code of its own: leaving every extent
+Step 3 is why the abort has no unwinding code of its own: leaving every extent
 between here and a target is exactly a jump's travel, and the version that did
 it by hand got the thunks' handler stack wrong and lost the abort's value when
 a continuation captured in a thunk was re-entered (#165).
@@ -1473,7 +1488,7 @@ analogue — the row read `✗` until the fix, and this is what it showed:
         (with-exception-handler (lambda (e) (list 'INNER e))
           (lambda () (list 'got (abort-current-continuation t 'ab)))))
       t
-      (lambda (v k) (raise-continuable 'boom)))))
+      (lambda (v) (raise-continuable 'boom)))))
 
 ;; before => (INNER boom)            ← the abandoned handler catches
 ;; now    => (ESCAPED-TO-TOP boom)   = Racket

@@ -1141,10 +1141,10 @@ impl ExecutionState {
         return_reg: u16,
         handler: TaggedValue,
         val: TaggedValue,
-        cont: TaggedValue,
+        val2: TaggedValue,
     ) -> Result<(), NoRoom> {
         self.debug_assert_file_ends_at_top();
-        push_abort_stub(&mut self.stack, code, return_reg, handler, val, cont)
+        push_abort_stub(&mut self.stack, code, return_reg, handler, val, val2)
     }
 
     /// Abandon an uncaught form: drop every component without running winds.
@@ -1380,7 +1380,7 @@ pub(super) fn push_abort_stub<B: Buffer>(
     return_reg: u16,
     handler: TaggedValue,
     val: TaggedValue,
-    cont: TaggedValue,
+    val2: TaggedValue,
 ) -> Result<(), NoRoom> {
     let base = stack.push(
         code,
@@ -1392,6 +1392,6 @@ pub(super) fn push_abort_stub<B: Buffer>(
     let words = stack.words();
     words[base + abort_step::HANDLER as usize].set(handler);
     words[base + abort_step::VAL as usize].set(val);
-    words[base + abort_step::CONT as usize].set(cont);
+    words[base + abort_step::VAL2 as usize].set(val2);
     Ok(())
 }

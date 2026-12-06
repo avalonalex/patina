@@ -44,6 +44,13 @@ Only the instruction ratios need the targets' rounds; the stored-basis
 gates judge any run on the basis's machine. A basis is taken only over
 the targets' rounds, on the machine targets.json names.
 
+A probe may name its program as written before a feature it uses
+(`before`, #1029 Q1 (i)), as a workload of the gc mode may, and its twin's
+too where the twin uses the feature: a side whose binary lacks the feature
+runs those in their places, so that the stored basis, a binary older than
+the feature, stays measurable. The report notes each probe a side ran an
+earlier program of.
+
 `--update-basis` measures one side, the checkout or `--base`'s revision,
 and writes its figures into targets.json as the basis. Nothing else
 changes them.
@@ -88,8 +95,9 @@ class TargetsError(Exception):
 
 
 def load_targets(path=TARGETS):
-    """targets.json, checked: each probe's programs exist, its ops are a
-    positive count, and the retention probe is one of the probes."""
+    """targets.json, checked: each probe's programs exist, an earlier one
+    and its feature's check included, its ops are a positive count, and
+    the retention probe is one of the probes."""
     table = json.loads(Path(path).read_text())
     names = [p['name'] for p in table['probes']]
     if len(names) != len(set(names)):
@@ -98,6 +106,12 @@ def load_targets(path=TARGETS):
         for key in ('probe', 'twin'):
             if not (GC / probe[key]).is_file():
                 raise TargetsError(f'{probe["name"]}: no {key} program at {probe[key]}')
+        before = probe.get('before')
+        for key in ('probe', 'twin'):
+            if before and key in before and not (GC / before[key]).is_file():
+                raise TargetsError(f'{probe["name"]}: no earlier {key} program at {before[key]}')
+        if before and not gc_bench.feature_program(before['feature']).is_file():
+            raise TargetsError(f'{probe["name"]}: no check of the feature {before["feature"]}')
         if probe['probe'] == probe['twin']:
             raise TargetsError(f'{probe["name"]}: the twin is the probe')
         if not isinstance(probe['ops'], int) or probe['ops'] <= 0:
@@ -166,9 +180,36 @@ def basis_side(revision, env, keep_worktree=False):
     return {'label': 'base', 'root': str(archive), 'binary': str(binary), 'example': None}, sha
 
 
-def program(probe, which):
-    """A probe's program or its twin's, as gc_bench runs a workload."""
-    return {'name': f'{probe["name"]}.{which}', 'kind': 'patina', 'source': probe[which]}
+def program(probe, which, side):
+    """A probe's program or its twin's, as gc_bench runs a workload on
+    `side`: a side whose binary lacks the feature a probe's `before` names
+    runs the probe, and the twin where `before` names one, as written
+    before it (gc_bench.for_side)."""
+    source = probe[which]
+    before = probe.get('before')
+    if before and which in before and not gc_bench.has_feature(side, before['feature']):
+        source = before[which]
+    return {'name': f'{probe["name"]}.{which}', 'kind': 'patina', 'source': source}
+
+
+def earlier_programs(table, sides, failed=()):
+    """{probe: {side: [probe program, twin program]}} for each probe a
+    side ran an earlier program of, the failed ones left out; and one line
+    printed for each."""
+    notes = {}
+    for probe in table['probes']:
+        before = probe.get('before')
+        if not before or probe['name'] in failed:
+            continue
+        ran = {label: [program(probe, which, side)['source'] for which in ('probe', 'twin')]
+               for label, side in sides.items()}
+        earlier = [before[which] for which in ('probe', 'twin') if which in before]
+        if any(source in earlier for sources in ran.values() for source in sources):
+            notes[probe['name']] = ran
+            print(f'EARLIER PROGRAM {probe["name"]}: '
+                  + ', '.join(f'{label} ran {" and ".join(sources)}' for label, sources in sorted(ran.items()))
+                  + f' (a binary without {before["feature"]} runs {" and ".join(earlier)})')
+    return notes
 
 
 def measure(args, table, sides, order, scratch):
@@ -190,7 +231,7 @@ def measure(args, table, sides, order, scratch):
             for position, side in enumerate(order):
                 for which in pair:
                     try:
-                        metrics = gc_bench.run_one(sides[side], program(probe, which), 'vm', scratch, pad,
+                        metrics = gc_bench.run_one(sides[side], program(probe, which, sides[side]), 'vm', scratch, pad,
                                                    args.timeout, epilogue)
                     except RuntimeError as error:
                         failed[name] = f'{side} {which}: {error}'
@@ -241,8 +282,14 @@ def per_op(rows, ops):
     return out
 
 
-def round_ratios(figures, probe, metric, order):
-    """Per round: branch over the mean of the round's base runs."""
+def round_ratios(figures, probe, metric, order, dropped=None):
+    """Per round: branch over the mean of the round's base runs.
+
+    A non-positive per-op figure means the probe measured nothing, and
+    fails the run, for a gated metric. For a metric only reported, where
+    `dropped` is a list, it is noise on a short probe (poll-callcc's cycles
+    per op are tens, #969): that round is left out of the metric's ratios
+    and its number appended to `dropped`, for the report to say."""
     rounds = {}
     for (name, round_number, side, _), f in figures.items():
         if name == probe and f.get(metric) is not None:
@@ -253,6 +300,9 @@ def round_ratios(figures, probe, metric, order):
         if 'base' in order and base and branch:
             mean = statistics.mean(base)
             if mean <= 0 or branch[0] <= 0:
+                if dropped is not None:
+                    dropped.append(round_number)
+                    continue
                 raise TargetsError(f'{probe}: {metric} per op is not positive ({branch[0]} over {mean})')
             ratios[round_number] = branch[0] / mean
     return ratios
@@ -309,7 +359,9 @@ def summarize(rows, table, order):
             instructions = round_ratios(figures, name, 'instructions', order)
             ratios_by_probe[name] = instructions
             entry['instructions_ratio'] = interval(instructions)
-            entry['cycles_ratio'] = interval(round_ratios(figures, name, 'cycles', order))
+            dropped = []
+            entry['cycles_ratio'] = interval(round_ratios(figures, name, 'cycles', order, dropped))
+            entry['cycles_dropped_rounds'] = dropped
             entry['twin_instructions_ratio'] = interval(round_ratios(figures, name, 'twin_instructions', order))
         summary.append(entry)
     geomean = None
@@ -478,7 +530,11 @@ def print_table(summary, geomean, geomean_verdict, retention, order):
         line = f'{e["probe"]:24} {ins or 0:>11,.0f} instr/op'
         if 'base' in order and 'branch' in order:
             line += f' {pct(e.get("instructions_ratio"))} {v.get("instructions", "")}'
-            line += f' | cycles {pct(e.get("cycles_ratio"))} (toy {e.get("toy")})'
+            dropped = e.get('cycles_dropped_rounds')
+            line += f' | cycles {pct(e.get("cycles_ratio"))}'
+            if dropped:
+                line += f' ({len(dropped)} round{"s" if len(dropped) != 1 else ""} dropped, not positive)'
+            line += f' (toy {e.get("toy")})'
             line += f' | {user_time(e, "branch")}, oracles {oracles(e.get("oracle"))}'
             line += f' | twin {pct(e.get("twin_instructions_ratio"))}'
         else:
@@ -521,19 +577,21 @@ def targets_mode(args, directory, env):
         sides = {label: gc_bench.stage_side(side, scratch) for label, side in sides.items()}
         binaries = {label: sha256(side['binary']) for label, side in sides.items()}
         rows, failed = measure(args, table, sides, order, scratch)
+        # Asked while the staged binaries are there; each side has answered.
+        programs = earlier_programs(table, sides, failed)
     finally:
         shutil.rmtree(scratch / 'roots', ignore_errors=True)
     for name, reason in failed.items():
         print(f'FAILED {name}: {reason}')
     if failed:
-        return dict(kind='targets', failed=failed, runs=rows, measurements=[]), True
+        return dict(kind='targets', failed=failed, earlier_programs=programs, runs=rows, measurements=[]), True
     summary, geomean, retention = summarize(rows, table, order)
     gates = ({'ratios': 'updating the basis', 'basis': 'updating the basis'} if args.update_basis
              else gates_for(table, base_sha, cpu, args.rounds))
     geomean_verdict, failures = judge(summary, geomean, retention, table, gates)
     print_table(summary, geomean, geomean_verdict, retention, order)
     report = dict(kind='targets', base=base_sha, basis=basis, cpu=cpu, sdk=sdk_name(), rounds=args.rounds,
-                  seed=args.seed, binaries=binaries, gates=gates,
+                  seed=args.seed, binaries=binaries, gates=gates, earlier_programs=programs,
                   targets_sha256=sha256(TARGETS), geomean=geomean, geomean_verdict=geomean_verdict,
                   retention=retention, failed=failures, measurements=summary, runs=rows)
     if args.update_basis:

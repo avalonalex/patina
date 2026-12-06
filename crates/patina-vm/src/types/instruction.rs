@@ -660,14 +660,13 @@ pub enum Instruction {
     // ── Continuations (SRFI-226) ──────────────────────────────────────────────
     /// Maps to `abort-current-continuation`.
     ///
-    /// Searches prompt stack for nearest frame matching `tag`, clones the
-    /// intervening frames as a `VmDelimitedContinuation`, unwinds the stack,
-    /// then calls the prompt's handler with `(val, captured_continuation)`.
+    /// Searches prompt stack for nearest frame matching `tag`, unwinds to it,
+    /// then calls the prompt's handler with `val` alone, in tail position
+    /// (#1029; the default handler for a `#f` one). No pass emits it.
     ///
-    /// `dst` is the register this call's own result would have landed in. The
-    /// abort never returns one, which is exactly why the operand is needed:
-    /// that register is the hole the captured continuation delivers into if
-    /// the handler invokes it.
+    /// `dst` was the hole of the delimited continuation the abort captured
+    /// until #1029, which handed the handler `(val, k)`. Nothing is captured
+    /// now, and the operand is unused.
     AbortToPrompt { tag: Reg, val: Reg, dst: Reg },
 
     /// Maps to `call-with-composable-continuation`.

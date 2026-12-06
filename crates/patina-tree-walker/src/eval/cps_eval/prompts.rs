@@ -1,6 +1,7 @@
 //! The prompt API on the tree-walker: `call-with-continuation-prompt`,
-//! `abort-current-continuation`, and invoking the composable continuation an
-//! abort hands its handler. Issue #169.
+//! `abort-current-continuation`, `call-with-composable-continuation`, and
+//! invoking the composable continuation it captures. Issue #169; the
+//! handler protocol is Racket's and SRFI 226's since #1029.
 //!
 //! # A prompt is a boundary in the continuation
 //!
@@ -16,10 +17,11 @@
 //!   frame and delivers to the caller. Winds and handlers installed inside
 //!   the body have already popped themselves through their own cleanup
 //!   continuations, so there is no depth sweep and nothing to get wrong.
-//! - **Abort.** The delimited continuation is the aborting call's own
+//! - **Capture.** The delimited continuation is the capturing call's own
 //!   continuation chain — it ends at the boundary — plus the winds, handlers
-//!   and prompts *above* the frame. The abort then *jumps* to a landing whose
-//!   stacks are cut back to the frame and whose `resume` calls the handler:
+//!   and prompts *above* the frame (`call-with-composable-continuation`).
+//! - **Abort.** The abort *jumps* to a landing whose stacks are cut back to
+//!   the frame and whose `resume` calls the handler with the abort's values:
 //!   the jump's travel runs every after-thunk between here and the prompt
 //!   under its own record's handler stack, which is what the VM arrived at in
 //!   #165 and what A1 in §5.6 measures.
@@ -83,8 +85,8 @@ impl<'a> CpsEvaluator<'a> {
     /// Push a frame and run `body` with the boundary as its continuation.
     /// The same defaults as the VM: the heap's default tag when none is
     /// given, which `(default-continuation-prompt-tag)` answers (#957), as
-    /// Racket's does — and `#f` for a
-    /// missing handler, which an abort then reports as not a procedure. Any
+    /// Racket's does — and `#f` for a missing handler, the default handler,
+    /// which an abort to the prompt calls instead (#1029). Any
     /// further arguments are passed to `body`, as Racket's are; until the
     /// review of #175 this backend rejected them and the VM dropped them.
     pub(super) fn apply_call_with_prompt(
@@ -170,12 +172,14 @@ impl<'a> CpsEvaluator<'a> {
         })
     }
 
-    /// `(abort-current-continuation tag [value])`
+    /// `(abort-current-continuation tag value ...)`
     ///
-    /// Capture the delimited continuation, then jump to the prompt: the
-    /// travel leaves every extent between here and it, and the arrival calls
-    /// the handler with `(value k)` under the prompt's own dynamic
-    /// environment. Never returns normally to this step's caller — the
+    /// Jump to the prompt: the travel leaves every extent between here and
+    /// it, and the arrival calls the handler with the values under the
+    /// prompt's own dynamic environment, in tail position (#1029). Nothing is
+    /// captured: a handler that wants the continuation is handed it by an
+    /// abort made inside `call-with-composable-continuation`, as Racket's and
+    /// SRFI 226's are. Never returns normally to this step's caller — the
     /// result is the travel's first thunk step, or the parked escape.
     pub(super) fn apply_abort_current_continuation(
         &self,
@@ -214,7 +218,15 @@ impl<'a> CpsEvaluator<'a> {
                 exception_handlers,
             );
         }
-        let value = args.get(1).copied().unwrap_or(TaggedValue::UNSPECIFIED);
+        // The values travel as the jump's value: the one value itself, the
+        // common case, which makes no list; otherwise a list of them.
+        let (value, one) = match &args[1..] {
+            [one] => (*one, true),
+            values => {
+                let list = heap.borrow_mut().list_from_iter(values.iter().copied());
+                (list, false)
+            }
+        };
 
         // The innermost prompt carrying `tag`, by its word. An invoke's frame
         // carries none and so is passed over, as it should be.
@@ -243,15 +255,6 @@ impl<'a> CpsEvaluator<'a> {
         let wind_depth = frame.wind_depth.min(dynamic_winds.len());
         let handler_depth = frame.handler_depth.min(exception_handlers.len());
 
-        let delimited = self.capture_delimited(
-            idx,
-            &cont,
-            &cont_env,
-            &prompt_stack,
-            &dynamic_winds,
-            &exception_handlers,
-        );
-
         // The landing: the machine as it will be once the abort has arrived —
         // every stack cut back to the prompt — with the handler call as what
         // it resumes into. Travelling there is what runs the after-thunks of
@@ -265,7 +268,8 @@ impl<'a> CpsEvaluator<'a> {
         let landing = self.capture(
             &ContValue::AbortLanding {
                 handler: frame.handler,
-                delimited,
+                tag,
+                one,
                 cont: Box::new(frame.cont),
             },
             &cont_env,
@@ -363,8 +367,9 @@ impl<'a> CpsEvaluator<'a> {
     }
 
     /// The delimited continuation from `cont` to the prompt at `idx`: the
-    /// capture an abort makes before it travels, and the whole of
-    /// `call-with-composable-continuation` (#1029). Nothing is left or cut.
+    /// whole of `call-with-composable-continuation` (#1029), and until then
+    /// the capture every abort made before it travelled. Nothing is left or
+    /// cut.
     fn capture_delimited(
         &self,
         idx: usize,

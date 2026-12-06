@@ -26,6 +26,12 @@ walks its root's path in every library lookup, and run from its worktree, four
 components deeper than the checkout, a base of the same sources counted
 `startup` 1.1% more instructions.
 
+A workload may name the program as written before a feature it uses
+(`before`, #1029 Q1 (i)): a side whose binary lacks the feature runs that
+one, so that an older binary stays measurable. Each side's binary answers
+once whether it has the feature, by running features/<feature>.scm, and
+the report notes each workload a side ran the earlier program of.
+
 The Larceny-derived workloads are LGPL and are not vendored: they run from
 the Larceny checkout (LARCENY_DIR, by default ~/Project/reference/larceny),
 as scripts/run_larceny_tests.sh does, and are reported as skipped without it.
@@ -87,6 +93,10 @@ def load_workloads(sets, names=()):
     if names and len(chosen) != len(set(names)):
         known = {w['name'] for w in table}
         raise ValueError(f'unknown workloads: {sorted(set(names) - known)}')
+    for workload in chosen:
+        before = workload.get('before')
+        if before and not ((GC / before['source']).is_file() and feature_program(before['feature']).is_file()):
+            raise ValueError(f'{workload["name"]}: no program {before["source"]} or no check of {before["feature"]}')
     return chosen
 
 
@@ -401,10 +411,78 @@ def run_environment():
     return {k: v for k, v in os.environ.items() if not k.startswith(('PATINA_', ALLOCATOR_SETTINGS))}
 
 
+FEATURE_TIMEOUT = 60
+
+
+def feature_program(feature):
+    """The program that prints whether a binary has `feature`."""
+    return GC / 'features' / f'{feature}.scm'
+
+
+def has_feature(side, feature):
+    """Whether `side`'s binary has `feature`: its program, run as a
+    workload is (isolated, from the side's root), prints `yes` or `no`.
+    Asked once per side and kept on the side; a check that fails, or
+    prints neither, raises RuntimeError, then and at each later ask."""
+    known = side.setdefault('features', {})
+    if feature not in known:
+        env = run_environment()
+        env.update(PATINA_ISOLATED_LIBRARIES='1')
+        command = interpreter_command(side['binary'], 'vm', feature_program(feature), [])
+        try:
+            result = subprocess.run(command, cwd=side['root'], env=env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, timeout=FEATURE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            result = None
+        answer = result.stdout.strip() if result else None
+        if result is None:
+            known[feature] = f'timed out after {FEATURE_TIMEOUT} s'
+        elif result.returncode != 0:
+            known[feature] = f'exited {result.returncode}: {result.stderr.strip()[-300:]}'
+        elif answer not in ('yes', 'no'):
+            known[feature] = f'printed {answer[-100:]!r}, neither yes nor no'
+        else:
+            known[feature] = answer == 'yes'
+    if isinstance(known[feature], str):
+        raise RuntimeError(f'the check of feature {feature} on {side["label"]} ({side["binary"]}) '
+                           f'{known[feature]}')
+    return known[feature]
+
+
+def for_side(side, workload):
+    """`workload` as `side` runs it: a patina workload whose `before`
+    names a feature the side's binary lacks runs the program written
+    before the feature; any other, its own."""
+    before = workload.get('before')
+    if workload['kind'] != 'patina' or not before or has_feature(side, before['feature']):
+        return workload
+    return dict(workload, source=before['source'])
+
+
+def earlier_programs(workloads, sides, failed=()):
+    """{workload: {side: program}} for each workload a side ran the
+    earlier program of (`for_side`), the failed ones left out; and one
+    line printed for each, so a reader of the comparison knows which
+    spelling each side ran."""
+    notes = {}
+    for workload in workloads:
+        if not workload.get('before') or workload['name'] in failed:
+            continue
+        ran = {label: for_side(side, workload)['source'] for label, side in sides.items()}
+        if workload['before']['source'] in ran.values():
+            notes[workload['name']] = ran
+            print(f'EARLIER PROGRAM {workload["name"]}: '
+                  + ', '.join(f'{label} ran {source}' for label, source in sorted(ran.items()))
+                  + f' (a binary without {workload["before"]["feature"]} runs {workload["before"]["source"]})')
+    return notes
+
+
 def run_one(side, workload, backend, scratch, pad, timeout, epilogue=EPILOGUE):
     """One run of `workload` on `side` ({'binary', 'root', 'example'}),
     its program followed by `epilogue`: its metrics, or an exception
-    describing the failure."""
+    describing the failure. A side whose binary lacks a feature runs the
+    program written before it (`for_side`)."""
+    workload = for_side(side, workload)
     program, args, stdin, cwd, check = prepare(workload, scratch, epilogue)
     log = scratch / f'gc-{workload["name"]}-{backend}-{side["label"]}.csv'
     if log.exists():
@@ -647,6 +725,8 @@ def gc_mode(args, directory, env):
             sides['base'] = build_side('base', root, env)
             sides = {label: stage_side(side, scratch) for label, side in sides.items()}
         rows, skipped, failed = measure(args, workloads, sides, scratch)
+        # Asked while the staged binaries are there; each side has answered.
+        programs = earlier_programs(workloads, sides, failed)
     finally:
         shutil.rmtree(scratch / 'roots', ignore_errors=True)
         # A base worktree builds its own target/, a gigabyte or more.
@@ -664,6 +744,7 @@ def gc_mode(args, directory, env):
                     if comparing and overall(summary, backend, key)}
     report = dict(kind='gc', base=base_sha or args.base, sets=sets, rounds=args.rounds, seed=args.seed,
                   gbs_sha256=hashlib.sha256((GC / 'gbs.json').read_bytes()).hexdigest(),
-                  larceny=str(larceny_dir()), skipped=skipped, failed=failed, geomeans=overall_rows,
+                  larceny=str(larceny_dir()), skipped=skipped, failed=failed, earlier_programs=programs,
+                  geomeans=overall_rows,
                   measurements=summary, runs=rows)
     return report, bool(failed)
