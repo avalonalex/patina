@@ -103,3 +103,50 @@ fn an_unknown_zeal_mode_is_refused() {
         );
     }
 }
+
+/// So is a `PATINA_GC` value that names no mode, alone or beside a mode that
+/// wins over it (#1053): a lane that asks for `null` before the collector has
+/// it must not run as a collecting one. `0`, `1` and the empty string are
+/// the values it takes.
+#[test]
+fn an_unknown_gc_value_is_refused() {
+    let dir = TempDir::new().unwrap();
+    for backend in BOTH_BACKENDS {
+        let mut args = backend.to_vec();
+        args.extend(["-p", "(+ 1 2)"]);
+        let run = |env: &[(&str, &str)]| {
+            let mut command = patina_command(dir.path(), &args, &[]);
+            for var in ["PATINA_GC", "PATINA_GC_STRESS", "PATINA_GC_ZEAL"] {
+                command.env_remove(var);
+            }
+            command.envs(env.iter().copied());
+            let output = command.output().expect("spawn patina");
+            (
+                output.status.success(),
+                String::from_utf8_lossy(&output.stdout).trim().to_string(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            )
+        };
+        for value in ["null", "bogus", "off", "00", " 0"] {
+            for beside in [
+                &[][..],
+                &[("PATINA_GC_STRESS", "1")],
+                &[("PATINA_GC_ZEAL", "entry")],
+            ] {
+                let mut env = vec![("PATINA_GC", value)];
+                env.extend_from_slice(beside);
+                let (ok, _, stderr) = run(&env);
+                assert!(!ok, "{backend:?} accepted {env:?}");
+                assert!(
+                    stderr.contains(&format!("PATINA_GC={value}:")) && stderr.contains("`0`"),
+                    "{backend:?} under {env:?}: {stderr}"
+                );
+            }
+        }
+        for value in ["0", "1", ""] {
+            let (ok, stdout, stderr) = run(&[("PATINA_GC", value)]);
+            assert!(ok, "{backend:?} refused PATINA_GC={value:?}: {stderr}");
+            assert_eq!(stdout, "3", "{backend:?} under PATINA_GC={value:?}");
+        }
+    }
+}
