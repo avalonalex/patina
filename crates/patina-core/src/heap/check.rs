@@ -10,7 +10,7 @@
 //! - the reuse branch of the arena's `alloc_*` clears `FREED`
 //!   ([`SlotChecks::reuse`]);
 //! - every reference built from an index carries the slot's generation in
-//!   `TaggedValue` payload bits 40–55, which `heap_index` does not read.
+//!   `TaggedValue` bits 48–63, which `heap_index` does not read.
 //!
 //! So a reference matches its slot's word exactly while the slot still holds
 //! the object it was made for, and one comparison tells an accessor all it

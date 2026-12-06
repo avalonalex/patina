@@ -92,7 +92,7 @@ Heap references are **arena indices** (`HeapIndex = u32`, `tagged_value.rs:28`),
 e.g. a pair is `(index << 3) | 0b011`, the index in bits 3–34 of the word. A
 non-moving collector requires no handle rewriting. In a plain release build
 index reuse is invisible to holders. In a check build (debug, or release with
-`patina-core`'s `gc-check` feature; #621) bits 40–55 of the word also carry the
+`patina-core`'s `gc-check` feature; #621) bits 48–63 of the word also carry the
 slot's 16-bit allocation generation, which `heap_index()` does not read: the
 heap stamps it into every reference it makes, bumps a slot's generation when
 sweep frees it, and refuses a reference whose stamp no longer matches its slot
