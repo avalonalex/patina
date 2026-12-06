@@ -43,8 +43,10 @@
 //! clause that crosses the limit again; a handler that aborts to a prompt
 //! outside it, and to one of its own inside the reserve, directly and
 //! through a wind; a `guard` that declines, whose re-entry of its handler
-//! finds the reserve open again; after thunks on a `guard`'s escape and on the hard-cap path;
-//! and a delimited continuation's re-entry.
+//! finds the reserve open again; after thunks on a `guard`'s escape and on
+//! the hard-cap path; and a delimited continuation's re-entry. Beside it,
+//! #1029's: a prompt handler that aborts through its prompt again, called in
+//! tail position, so that 20,000 rounds fit under the cap.
 
 mod common;
 
@@ -226,12 +228,33 @@ const ROWS: &[Row] = &[
         free: "20000",
     },
     Row {
+        name: "a handler that aborts through its prompt again runs in tail position",
+        // 20,000 aborts, each handled by a call that makes the next prompt.
+        // The handler is called in tail position of its prompt's call
+        // (#1029), so the stack does not grow; until then the VM called it
+        // from a frame that waited for its value, and this loop met the soft
+        // limit (measured on the stage-4 exit build, 2026-12-06).
+        program: "(define tag (make-continuation-prompt-tag 'p))
+(define (loop i)
+  (if (= i 0)
+      'ok
+      (call-with-continuation-prompt
+        (lambda () (abort-current-continuation tag i))
+        tag
+        (lambda (v) (loop (- v 1))))))
+(guard (e ((stack-exhausted? e) 'exhausted)) (loop 20000))",
+        capped: "ok",
+        free: "ok",
+    },
+    Row {
         name: "a delimited continuation re-entered past the soft limit",
         program: "(define tag (make-continuation-prompt-tag 'p))
-;; The handler below takes the abort's value and its composable continuation;
-;; the abort that reaches it is spelled `abort/k` so that it delivers both
-;; under either prompt protocol (#1029): the primitive itself for now.
-(define abort/k abort-current-continuation)
+;; The handler below takes the abort's value and its composable continuation,
+;; which `abort/k` captures and carries as a second abort value (#1029).
+(define (abort/k tag v)
+  (call-with-composable-continuation
+    (lambda (k) (abort-current-continuation tag v k))
+    tag))
 (define (deep-abort n)
   (if (= n 0) (abort/k tag 0) (+ 1 (deep-abort (- n 1)))))
 (define k (call-with-continuation-prompt
@@ -435,10 +458,12 @@ fn a_reentry_that_would_not_fit_raises_the_condition() {
     let caught = answer(
         &interp,
         "(define tag (make-continuation-prompt-tag 'p))
-;; The handler below takes the abort's value and its composable continuation;
-;; the abort that reaches it is spelled `abort/k` so that it delivers both
-;; under either prompt protocol (#1029): the primitive itself for now.
-(define abort/k abort-current-continuation)
+;; The handler below takes the abort's value and its composable continuation,
+;; which `abort/k` captures and carries as a second abort value (#1029).
+(define (abort/k tag v)
+  (call-with-composable-continuation
+    (lambda (k) (abort-current-continuation tag v k))
+    tag))
 (define (deep-abort n)
   (if (= n 0) (abort/k tag 0) (+ 1 (deep-abort (- n 1)))))
 (define k (call-with-continuation-prompt
@@ -461,10 +486,12 @@ fn a_reentry_refused_under_the_soft_limit_leaves_it_armed() {
     let got = answer(
         &interp,
         "(define tag (make-continuation-prompt-tag 'p))
-;; The handler below takes the abort's value and its composable continuation;
-;; the abort that reaches it is spelled `abort/k` so that it delivers both
-;; under either prompt protocol (#1029): the primitive itself for now.
-(define abort/k abort-current-continuation)
+;; The handler below takes the abort's value and its composable continuation,
+;; which `abort/k` captures and carries as a second abort value (#1029).
+(define (abort/k tag v)
+  (call-with-composable-continuation
+    (lambda (k) (abort-current-continuation tag v k))
+    tag))
 (define (deep-abort n)
   (if (= n 0) (abort/k tag 0) (+ 1 (deep-abort (- n 1)))))
 (define k (call-with-continuation-prompt

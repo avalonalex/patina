@@ -176,9 +176,12 @@ fn a_delimited_snapshot_retires_dead_temps_and_keeps_pending_operands() {
          (define saved #f)
          (define tag (make-continuation-prompt-tag))
          ;; The handler takes the abort's value and its composable
-         ;; continuation; the abort is spelled `abort/k` so that it delivers
-         ;; both under either prompt protocol (#1029): the primitive for now.
-         (define abort/k abort-current-continuation)
+         ;; continuation, which `abort/k` captures and carries as a second
+         ;; abort value (#1029).
+         (define (abort/k tag v)
+           (call-with-composable-continuation
+             (lambda (k) (abort-current-continuation tag v k))
+             tag))
          (call-with-continuation-prompt
            (lambda ()
              (set! keys (reverse (reverse (cdr keys))))
@@ -624,10 +627,12 @@ fn gc_as_the_before_thunk_of_a_resumed_extent_breaks_a_dead_key() {
                 "(define (as-value procedure) procedure)
                  (define t (make-continuation-prompt-tag 'p))
                  ;; The handler takes the abort's value and its composable
-                 ;; continuation; the abort is spelled `abort/k` so that it
-                 ;; delivers both under either prompt protocol (#1029): the
-                 ;; primitive for now.
-                 (define abort/k abort-current-continuation)
+                 ;; continuation, which `abort/k` captures and carries as a
+                 ;; second abort value (#1029).
+                 (define (abort/k tag v)
+                   (call-with-composable-continuation
+                     (lambda (k) (abort-current-continuation tag v k))
+                     tag))
                  (define resume #f)
                  (define seen '())
                  (call-with-continuation-prompt

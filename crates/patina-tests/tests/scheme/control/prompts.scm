@@ -32,11 +32,12 @@
 ;; argument order unspecified, and a right-to-left evaluator would run the
 ;; probe first and prove nothing.
 ;;
-;; The rows are written to pass under both handler protocols (#1029): today's,
-;; where a handler is called as `(handler value k)`, and Racket's, where it
-;; receives the abort's values alone. A handler an abort reaches that
-;; ignores `k` takes `(v . _)`; one that uses `k` is reached by `abort/k`,
-;; defined below, which delivers `(v k)` under either.
+;; A handler receives the abort's values alone, as Racket's and SRFI 226's do
+;; (#1029); until then it was called as `(handler value k)`. The rows were
+;; rewritten to pass under both protocols before the switch, so that it
+;; changed no expected answer: a handler an abort reaches that ignores `k`
+;; takes `(v . _)`, and one that uses `k` is reached by `abort/k`, defined
+;; below, which captures `k` and aborts carrying it.
 
 (import (scheme base) (scheme write) (scheme lazy) (srfi 64))
 
@@ -51,15 +52,15 @@
         (define prim-assoc assoc)))
 
 ;; `abort/k` aborts to `tag` so that the handler receives `(v k)`, `k` the
-;; composable continuation from the abort to the prompt. Under today's protocol
-;; that is what `abort-current-continuation` delivers, so the two are the same
-;; procedure. Under Racket's (#1029), where the handler gets only the abort's
-;; values, it becomes
-;;   (define (abort/k tag v)
-;;     (call-with-composable-continuation
-;;       (lambda (k) (abort-current-continuation tag v k)) tag))
-;; Each row calls it where it called the abort, so the capture point stays put.
-(define abort/k abort-current-continuation)
+;; composable continuation from the abort to the prompt: captured with
+;; `call-with-composable-continuation` and carried as a second abort value.
+;; Until #1029 the abort delivered `k` itself, and `abort/k` was
+;; `abort-current-continuation`. Each row calls it where it called the abort,
+;; so the capture point stays put.
+(define (abort/k tag v)
+  (call-with-composable-continuation
+    (lambda (k) (abort-current-continuation tag v k))
+    tag))
 
 (test-begin "prompts")
 
@@ -1346,5 +1347,99 @@
     (call-with-continuation-prompt
       (lambda () (call-with-composable-continuation (lambda (k) 'not-reached) 'not-a-tag))
       t-ccc (lambda (v . _) 'handler))))
+
+;; ── The handler protocol (#1029) ──────────────────────────────────────────
+;;
+;; A handler receives the abort's values and nothing else, and a prompt
+;; installed with no handler, or `#f`, has the default handler: it takes one
+;; thunk and calls it under a prompt of the same tag whose handler is the
+;; default again. Every expected answer is the one Racket 9's reference
+;; documents (https://docs.racket-lang.org/reference/cont.html), which SRFI
+;; 226 specifies too, and Gauche 0.9.15 gives each of them with its prompt
+;; procedures imported from `(gauche base)` (measured 2026-12-06; see this
+;; file's row in `DIVERGENCES.tsv`). Until #1029 both backends called a handler as
+;; `(handler value k)` with the first value only, and had no default handler:
+;; nine of these ten rows failed on both, measured on the stage-4 exit build
+;; (2026-12-06). The arity row passed by accident, since applying `#f` failed
+;; there once the extents were left too.
+
+(define t-hp (make-continuation-prompt-tag 'handler-protocol))
+
+(test-equal "a handler of one argument receives the abort's value" '(handled 42)
+  (call-with-continuation-prompt
+    (lambda () (abort-current-continuation t-hp 42))
+    t-hp (lambda (v) (list 'handled v))))
+
+(test-equal "every abort value goes to the handler" '(1 2 3)
+  (call-with-continuation-prompt
+    (lambda () (abort-current-continuation t-hp 1 2 3))
+    t-hp (lambda (a b c) (list a b c))))
+
+(test-equal "an abort with no value calls the handler with none" '(none)
+  (call-with-continuation-prompt
+    (lambda () (abort-current-continuation t-hp))
+    t-hp (lambda args (cons 'none args))))
+
+(test-equal "a prompt with no handler calls the abort's thunk" 7
+  (call-with-continuation-prompt
+    (lambda () (+ 1 (abort-current-continuation t-hp (lambda () 7))))
+    t-hp))
+
+(test-equal "a #f handler is the default handler" 7
+  (call-with-continuation-prompt
+    (lambda () (+ 1 (abort-current-continuation t-hp (lambda () 7))))
+    t-hp #f))
+
+;; With no tag either: the default tag's prompt, and its default handler.
+(test-equal "the default tag's prompt with no handler calls the thunk" 10
+  (call-with-continuation-prompt
+    (lambda ()
+      (+ 1 (abort-current-continuation (default-continuation-prompt-tag)
+                                       (lambda () 10))))))
+
+;; Racket's default handler calls the thunk under
+;; `(call-with-continuation-prompt thunk tag #f)`: the thunk can abort to the
+;; same tag again, and the default handler takes that abort too.
+(test-equal "the default handler's thunk runs under a prompt of the same tag" '(again 1)
+  (let ((n 0))
+    (call-with-continuation-prompt
+      (lambda ()
+        (abort-current-continuation t-hp
+          (lambda ()
+            (set! n (+ n 1))
+            (abort-current-continuation t-hp (lambda () (list 'again n))))))
+      t-hp)))
+
+;; The default handler takes one thunk, so an abort with another count fails
+;; on its arity: where the handler runs, once the abort has left every extent
+;; — the after thunk has run — and as an error a program can catch.
+(test-equal "the default handler given two values fails once the extents are left"
+  '(caught (after))
+  (let ((log '()))
+    (guard (e ((error-object? e) (list 'caught (reverse log))))
+      (call-with-continuation-prompt
+        (lambda ()
+          (dynamic-wind
+            (lambda () #f)
+            (lambda () (abort-current-continuation t-hp 1 2))
+            (lambda () (set! log (cons 'after log)))))
+        t-hp))))
+
+(test-equal "a handler receives no continuation it was not given" '(v)
+  (call-with-continuation-prompt
+    (lambda () (abort-current-continuation t-hp 'v))
+    t-hp (lambda args args)))
+
+;; The values reach the handler under the prompt's own dynamic environment,
+;; after the after thunks of the extents the abort left.
+(test-equal "several values reach the handler after the after thunk" '(a b (out))
+  (let ((log '()))
+    (call-with-continuation-prompt
+      (lambda ()
+        (dynamic-wind
+          (lambda () #f)
+          (lambda () (abort-current-continuation t-hp 'a 'b))
+          (lambda () (set! log (cons 'out log)))))
+      t-hp (lambda (x y) (list x y log)))))
 
 (test-end)

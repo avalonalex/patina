@@ -685,7 +685,7 @@ fn cont_value_variants() {
     let original_exception = s.vector(h, "ContValue::RaiseHandlerReturn.original_exception");
     let popped_handler = s.string(h, "ContValue::RaiseHandlerReturn.popped_handler");
     let abort_handler = s.object(h, "ContValue::AbortLanding.handler");
-    let delimited = s.pair(h, "ContValue::AbortLanding.delimited");
+    let abort_tag = s.pair(h, "ContValue::AbortLanding.tag");
     let invoke_target = s.vector(h, "ContValue::ComposableInvokeStep.target");
     let invoke_value = s.string(h, "ContValue::ComposableInvokeStep.value");
     let local_body = s.object(h, "ContValue::Local.body");
@@ -720,7 +720,8 @@ fn cont_value_variants() {
     };
     let abort = ContValue::AbortLanding {
         handler: abort_handler,
-        delimited,
+        tag: abort_tag,
+        one: true,
         cont: Box::new(invoke),
     };
     let raise = ContValue::RaiseHandlerReturn {

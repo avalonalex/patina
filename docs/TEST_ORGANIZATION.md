@@ -800,7 +800,7 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   backends, on default and zeal interpreters, each row naming the oracles
   behind its answer (chibi, Gauche, Chez)
 - `stack_cap_matrix.rs` — the VM's stack cap and `&stack-exhausted` (#907):
-  fifteen rows, each a recursion of 20,000 frames run on the VM under a
+  sixteen rows, fifteen of them a recursion of 20,000 frames, run on the VM under a
   2 MiB cap, on the VM with room and on the tree-walker, which keeps no cap.
   A row records the capped answer and the free one, which is also what
   chibi, Gauche and Chez answer, none of which stops at that depth. The
@@ -811,7 +811,8 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   to a prompt, twice, and to a prompt of its own inside the reserve,
   directly and through a wind; a `guard` that declines, which raises the
   same condition again; an after thunk on the escape; a delimited continuation's
-  re-entry. Eleven more tests: three rows under zeal; the depth the limit is
+  re-entry; and 20,000 aborts whose handler makes the next prompt, which fit
+  because the handler is called in tail position (#1029). Eleven more tests: three rows under zeal; the depth the limit is
   met at against the bytes; the interpreter going on after the hard cap; no
   after thunk on that path (#776); a re-entry that would not fit, and one
   refused under the soft limit, which leaves it armed; the condition
@@ -2993,6 +2994,24 @@ the environment's size at random, the same for all its runs (#653): the
 VM's cycles depend on where the stack lands. Ten rounds is the default.
 The whole default set, 78 measurements, takes about 2 minutes a round on
 one build here; a comparison takes three times that.
+
+A workload can name the program as it was written before a feature it
+uses, so that a binary older than the feature stays measurable (the
+owner's ruling on #1029, Q1 (i)). Its `before` entry in `gbs.json` names
+the feature and that program (`source`); in `targets.json` it names the
+feature and the earlier probe (`probe`), and the twin runs on both. Each
+side's binary is asked once whether it has the feature, by running
+`features/<feature>.scm`, which prints `yes` or `no`; a side without it
+runs the earlier program. A check that fails or prints anything else fails
+the workload. The choice follows the binary, not the side, so a `--base`
+run against a build after the change gives both sides the current text.
+The report's `earlier_programs` and an `EARLIER PROGRAM` line name each
+workload that a side ran the earlier program of. Today `abort100` and
+`compose100` have one, for the prompt handler that receives the abort's
+values alone (#1029): the stored targets basis and the archived stage-4
+exit build predate it. A `before` entry and its program are deleted once
+no compared binary predates the feature, for example when the targets
+basis is taken again at or after the change.
 
 A run inherits the caller's environment without `PATINA_*` and without
 macOS's allocator settings, every variable named `Malloc…` (#862); the

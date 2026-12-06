@@ -157,12 +157,14 @@
 (test-equal "a parameter prints as a parameter" "#<parameter>"
   (written (make-parameter 1)))
 
-;; The handlers below take the abort's value and its composable continuation;
-;; the aborts that reach them are spelled `abort/k` so that each delivers both
-;; under either prompt protocol (#1029): the primitive for now. The prompt
-;; procedures are Patina's, so the definition is too.
+;; The handlers below take the abort's value and its composable continuation,
+;; which `abort/k` captures and carries as a second abort value (#1029). The
+;; prompt procedures are Patina's, so the definition is too.
 (cond-expand
-  (patina (define abort/k abort-current-continuation))
+  (patina (define (abort/k tag v)
+            (call-with-composable-continuation
+              (lambda (k) (abort-current-continuation tag v k))
+              tag)))
   (else (define abort/k #f)))
 
 ;; One spelling on both backends for three different captures: the

@@ -1,9 +1,10 @@
-;; One delimited continuation of 100 frames, taken once by an abort, then
+;; One delimited continuation of 100 frames, captured once by
+;; call-with-composable-continuation and carried out by an abort, then
 ;; applied 20,000 times: each application appends its 100 frames to the
 ;; live stack and returns through them (append_delimited; 4e.4, 4e.5).
 (import (scheme base) (scheme write))
 (define tag (make-continuation-prompt-tag 'p))
-(define (deep d) (if (= d 0) (abort-current-continuation tag 1) (+ 1 (deep (- d 1)))))
-(define k (call-with-continuation-prompt (lambda () (deep 100)) tag (lambda (v k) k)))
+(define (deep d) (if (= d 0) (call-with-composable-continuation (lambda (k) (abort-current-continuation tag k)) tag) (+ 1 (deep (- d 1)))))
+(define k (call-with-continuation-prompt (lambda () (deep 100)) tag (lambda (k) k)))
 (define (run n acc) (if (= n 0) acc (run (- n 1) (+ acc (k 1)))))
 (display (run 20000 0))

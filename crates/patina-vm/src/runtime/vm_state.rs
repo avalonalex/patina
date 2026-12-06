@@ -198,9 +198,9 @@ pub struct VmState {
     /// The two-instruction stub the *value* form of `call-with-values`
     /// runs in (`value_cwv_stub`). Built on the first such call.
     pub(super) value_cwv_code: Option<TaggedValue>,
-    /// The two-instruction stub an abort's prompt handler is called in
-    /// (`abort_handler_stub`). Built on the first abort; a program with no
-    /// prompts never builds one.
+    /// The three-instruction stub an abort's prompt handler is tail-called
+    /// from (`abort_handler_stub`, #1029). Built on the first abort; a
+    /// program with no prompts never builds one.
     pub(super) abort_handler_code: Option<TaggedValue>,
     /// The one-instruction stub each step of a composable invoke's
     /// extent re-entry runs in (`invoke_step_stub`). Built on the first
@@ -3521,10 +3521,13 @@ fn dispatch_one_instruction(
             let tag_val = state.reg_at(base, tag);
             let abort_val = state.reg_at(base, val);
             let prompt_idx = find_prompt(state, tag_val)?;
+            // `dst` was the hole of the capture an abort made until #1029;
+            // nothing is captured now.
+            let _ = dst;
             // Never returns: the travel either pushed a thunk's frames or
             // landed, and either way the loop that owns what is on the stack
             // decides, as for every other continuation invoke.
-            return Err(abort_to_prompt(state, prompt_idx, abort_val, dst));
+            return Err(abort_to_prompt(state, prompt_idx, &[abort_val]));
         }
 
         Instruction::CaptureComposable { dst, tag } => {
@@ -5389,7 +5392,7 @@ mod tests {
     }
 
     /// An abort lands on the stack under its prompt with the handler's
-    /// stub on it, 72 bytes, which can be more than the frames it drops.
+    /// stub on it, 64 bytes, which can be more than the frames it drops.
     /// A landing that would end past the cap is refused where the abort is
     /// made, as the stack's exhaustion, with nothing cut (#908's 7c): the
     /// catchable condition while the soft limit is armed, and the hard cap
@@ -5400,30 +5403,30 @@ mod tests {
         const CAP: usize = 2 << 20;
 
         // 48 bytes under the cap, and a frame of 48 over the prompt: the
-        // stack is at the cap, and the stub is 24 bytes more than it drops.
+        // stack is at the cap, and the stub is 16 bytes more than it drops.
         let (mut state, prompt) = capped_with_a_prompt(48, 1);
         assert_eq!(state.execution.top_bytes(), CAP);
         let held = |state: &VmState| (state.execution.top_bytes(), state.execution.prompts().len());
         let before = held(&state);
-        let refused = abort_to_prompt(&mut state, prompt, TaggedValue::NULL, 0);
+        let refused = abort_to_prompt(&mut state, prompt, &[TaggedValue::NULL]);
         assert!(
             matches!(refused, VmError::StackExhausted { .. }),
             "{refused:?}"
         );
         assert_eq!(held(&state), before, "nothing was cut");
         assert!(state.stack_reserve_open(), "the first exhaustion");
-        let refused = abort_to_prompt(&mut state, prompt, TaggedValue::NULL, 0);
+        let refused = abort_to_prompt(&mut state, prompt, &[TaggedValue::NULL]);
         assert!(
             matches!(refused, VmError::StackOverflow { .. }),
             "{refused:?}"
         );
         assert_eq!(held(&state), before);
 
-        // 72 bytes under the cap: the landing ends at the cap, and the
+        // 64 bytes under the cap: the landing ends at the cap, and the
         // abort is made.
-        let (mut state, prompt) = capped_with_a_prompt(72, 4);
+        let (mut state, prompt) = capped_with_a_prompt(64, 3);
         assert_eq!(state.execution.top_bytes(), CAP);
-        let parked = abort_to_prompt(&mut state, prompt, TaggedValue::NULL, 0);
+        let parked = abort_to_prompt(&mut state, prompt, &[TaggedValue::NULL]);
         assert!(
             !matches!(
                 parked,

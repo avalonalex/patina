@@ -435,19 +435,20 @@ fn positioned(shape: &Shape, expr: &str) -> String {
 /// What Patina needs in front of every program: `abort/k`, the abort a row
 /// uses where its handler takes the continuation (#1029).
 ///
-/// A prompt handler is called today as `(handler v k)`, `k` the composable
-/// continuation up to the prompt, so `abort/k` is plain
-/// `abort-current-continuation`. When the handler takes the abort's values
-/// only, as Racket's does, it becomes
-/// `(define (abort/k tag v) (call-with-composable-continuation (lambda (k)
-/// (abort-current-continuation tag v k)) tag))`, which hands the handler
-/// `(v k)` again, capturing at the same point. A row whose handler ignores
-/// `k` aborts with `abort-current-continuation` itself and takes `(v . _)`,
-/// which reads the same under either protocol.
+/// A prompt handler takes the abort's values alone, as Racket's does
+/// (#1029), so `abort/k` captures the composable continuation up to the
+/// prompt with `call-with-composable-continuation` and aborts carrying it as
+/// a second value: the handler gets `(v k)`, captured where the abort is, as
+/// it was when the abort captured `k` itself. That is the definition
+/// Racket's shim has always given its abort. A row whose handler ignores `k`
+/// aborts with `abort-current-continuation` itself and takes `(v . _)`.
 ///
 /// A prelude rather than program text, as each oracle's shim is: Racket and
 /// Guile define `abort/k` their own way (see [`dump_programs`]).
-const PATINA_PRELUDE: &str = "(define abort/k abort-current-continuation)\n";
+const PATINA_PRELUDE: &str = "(define (abort/k tag v)\n\
+     \x20 (call-with-composable-continuation\n\
+     \x20   (lambda (k) (abort-current-continuation tag v k))\n\
+     \x20   tag))\n";
 
 /// The program for one shape, as Patina runs it: [`PATINA_PRELUDE`] in front
 /// of [`program`]'s text.

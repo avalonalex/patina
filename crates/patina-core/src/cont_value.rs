@@ -253,7 +253,8 @@ impl ContValue {
                 } => cleanup_cont,
                 ContValue::AbortLanding {
                     handler: _,
-                    delimited: _,
+                    tag: _,
+                    one: _,
                     cont,
                 }
                 | ContValue::ComposableInvokeStep {
@@ -471,7 +472,8 @@ pub struct PromptFrame {
     /// enclosing prompt with that tag at the invoke site, or none.
     /// The tag object's word, compared by `eq?` (4g.2, #1020).
     pub tag: Option<TaggedValue>,
-    /// The prompt's handler, called as `(handler value k)` on an abort.
+    /// The prompt's handler, called with an abort's values (#1029), or `#f`
+    /// for the default handler.
     /// `#f` when the call gave none, and for an invoke's frame.
     pub handler: TaggedValue,
     /// Where the body's value goes on normal return, and where the handler's
@@ -668,9 +670,13 @@ pub enum ContValue {
         #[trace(skip, reason = "a prompt id")]
         id: u64,
     },
-    /// Where an abort lands: call the prompt's handler with the abort's value
-    /// and the delimited continuation, then deliver its result to the
-    /// prompt's own continuation.
+    /// Where an abort lands: call the prompt's handler with the abort's
+    /// values, in tail position, its result going to the prompt's own
+    /// continuation (#1029). The values travel as the jump's value: the one
+    /// value itself when `one`, otherwise a list of them. A `#f` handler is
+    /// the default handler, which takes one thunk and calls it under a prompt
+    /// of `tag` whose handler is the default again, as Racket's and SRFI
+    /// 226's do.
     ///
     /// The abort *travels* here through `jump_to_continuation`, which is what
     /// runs the after-thunks of every extent between the abort and its
@@ -678,11 +684,14 @@ pub enum ContValue {
     /// The arrival restores the dynamic environment below the prompt, so the
     /// handler runs there — which is A1 in `docs/VM_RUNTIME.md` §5.6.
     AbortLanding {
-        /// The prompt's handler.
+        /// The prompt's handler, or `#f` for the default handler.
         handler: TaggedValue,
-        /// The delimited continuation the handler receives as its second
-        /// argument.
-        delimited: TaggedValue,
+        /// The prompt's tag, which the default handler's prompt carries.
+        tag: TaggedValue,
+        /// Whether the jump's value is the abort's one value, or a list of
+        /// its values.
+        #[trace(skip, reason = "a flag")]
+        one: bool,
         /// The prompt's continuation, which the handler's value goes to.
         #[trace(tail)]
         cont: Box<ContValue>,
@@ -969,7 +978,8 @@ mod level_tests {
             },
             |cont| ContValue::AbortLanding {
                 handler: TaggedValue::NULL,
-                delimited: TaggedValue::NULL,
+                tag: TaggedValue::NULL,
+                one: true,
                 cont,
             },
         ];

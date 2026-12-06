@@ -435,9 +435,11 @@ same way.
 
 **Ten** instruction sequences are likewise never emitted by the compiler but
 built by the runtime as whole code objects: the two one-instruction stubs
-above (`wind_jump_stub`, `invoke_step_stub`), the two-instruction stub an
-**abort** lands on (`abort_handler_stub` — `Call handler(val, k)` / `Return`,
-which is what makes the handler call a frame), the three-instruction stub a
+above (`wind_jump_stub`, `invoke_step_stub`), the three-instruction stub an
+**abort** lands on (`abort_handler_stub` — `JumpUnless one` / `TailCall
+handler(val)` / `TailApply handler(vals)`, the handler called in tail position
+of its prompt's call with the abort's values, #1029; until then `Call
+handler(val, k)` / `Return`), the three-instruction stub a
 **raise** runs its handler in (`raise_step_stub` — `Call handler(exception)` /
 `ResumeRaise` / `Return`, which is what makes everything the raise still owes
 a pc), the three-instruction stub `force` runs a delayed promise's thunk in
