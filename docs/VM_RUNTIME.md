@@ -953,6 +953,7 @@ intercepted at call dispatch time.
 | `CallWithContinuationPrompt` | `call-with-continuation-prompt` | Push prompt, call the body through `call_any` — any procedure a `Call` instruction accepts, control primitives included (§5.5) |
 | `AbortCurrentContinuation` | `abort-current-continuation` | Find prompt, capture delimited cont, unwind, call handler |
 | `CallWithCurrentContinuation` | `call/cc` | Snapshot full stack, deliver to proc |
+| `CallWithComposableContinuation` | `call-with-composable-continuation` | Find the prompt of the tag (default tag if none), capture the delimited continuation as an abort does (`capture_delimited`) without leaving anything, deliver it to proc (#1029) |
 | `Values` | `values` | Store in `value_buffer`, return primary value |
 | `CallWithValues` | `call-with-values` | Push a `value_cwv_stub` frame: call the producer, then tail-call the consumer with its values |
 | `WithExceptionHandler` | `with-exception-handler` | Push handler, run thunk, pop on return |

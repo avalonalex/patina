@@ -715,6 +715,57 @@ fn handle_control_primitive(
             }
         }
 
+        VmControlPrimitive::CallWithComposableContinuation => {
+            // (call-with-composable-continuation proc [tag]) — Racket's and
+            // SRFI 226's: capture the continuation up to the innermost prompt
+            // carrying `tag`, without leaving it, and call `proc` with it
+            // (#1029). The same capture an abort makes before it travels;
+            // here nothing travels, and the body goes on in `proc`.
+            if args.is_empty() || args.len() > 2 {
+                return Err(VmError::ArityMismatch {
+                    expected: "1 to 2".into(),
+                    got: args.len(),
+                });
+            }
+            let proc = args[0];
+            let tag = if args.len() > 1 {
+                args[1]
+            } else {
+                state.heap().borrow_mut().default_prompt_tag()
+            };
+            // A tag is checked as a tag, as the tree-walker checks it and as
+            // Racket's contract does: a non-tag would otherwise read as a
+            // tag no prompt carries.
+            let is_tag = state.heap().borrow().is_prompt_tag(tag);
+            if !is_tag {
+                return Err(VmError::TypeError {
+                    message:
+                        "call-with-composable-continuation: second argument must be a prompt tag"
+                            .into(),
+                });
+            }
+            let prompt_idx = find_prompt(state, tag)?;
+            // `dst` is the capture's hole, dead until this call answers or
+            // the continuation delivers into it: cleared in the live frame
+            // before the capture, as `call/cc` clears it, so that what it
+            // held is neither in the copy nor kept by the waiting frame.
+            state
+                .execution
+                .return_into(ReturnFrame::Top, dst, TaggedValue::NULL);
+            // From the capture to the object nothing polls, asserted (#624).
+            // From there `cont_tv` is in Rust alone until `call_any` writes
+            // it into `proc`'s frame or a primitive `proc` returns; a poll on
+            // the way, in a higher-order primitive's nested loop, cannot
+            // collect, by the deferral rule, as for `call/cc` above.
+            let cont_tv = {
+                let _window = AssertNoGc::new(state.heap());
+                capture_delimited(state, prompt_idx, dst)
+            };
+            if let Some(result) = call_any(state, proc, &[cont_tv], dst)? {
+                state.execution.return_into(ReturnFrame::Top, dst, result);
+            }
+        }
+
         VmControlPrimitive::Exit => {
             // R7RS 6.14: run the after thunk of every outstanding
             // `dynamic-wind`, then end the process. That is a jump to a
@@ -3319,6 +3370,7 @@ pub(crate) enum VmControlPrimitive {
     CallWithContinuationPrompt,
     AbortCurrentContinuation,
     CallWithCurrentContinuation,
+    CallWithComposableContinuation,
     CallWithValues,
     Values,
     Apply,
@@ -3337,7 +3389,7 @@ pub(crate) enum VmControlPrimitive {
 /// `compiler/primitive_calls.rs`).
 ///
 /// The predicate is "the registry cannot implement this — it needs the VM's
-/// own call machinery". For thirteen of the fourteen the reason is control
+/// own call machinery". For fourteen of the fifteen the reason is control
 /// flow: a directly dispatched registry handler would bypass the VM's
 /// continuation/exception cooperation. `apply` is the exception and is why the
 /// predicate is worded that way rather than as "control primitives": spreading
@@ -3388,6 +3440,10 @@ pub(crate) const VM_INTERCEPTED_PRIMITIVES: &[(&str, VmControlPrimitive)] = &[
     // machine (`force_stub`, #476); the registry's `force` ran it across a
     // re-entry boundary.
     ("patina.internal.lazy/force", VmControlPrimitive::Force),
+    (
+        "patina.internal.control/call-with-composable-continuation",
+        VmControlPrimitive::CallWithComposableContinuation,
+    ),
 ];
 
 /// If `func_val` is a VM-intercepted control primitive, return which one.

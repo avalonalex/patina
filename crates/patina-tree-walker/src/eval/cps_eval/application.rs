@@ -333,6 +333,19 @@ impl<'a> CpsEvaluator<'a> {
                     )
                 }
 
+                "call-with-composable-continuation"
+                    if bound("patina.internal.control/call-with-composable-continuation") =>
+                {
+                    self.apply_call_with_composable_continuation(
+                        args,
+                        cont,
+                        cont_env,
+                        prompt_stack,
+                        dynamic_winds,
+                        exception_handlers,
+                    )
+                }
+
                 _ => {
                     // For other primitives, delegate to direct evaluator
                     self.apply_other_primitive(

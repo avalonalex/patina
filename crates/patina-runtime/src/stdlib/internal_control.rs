@@ -40,6 +40,9 @@ pub fn build_internal_control(
         ("default-continuation-prompt-tag", Arity::Exact(0)),
         ("call-with-continuation-prompt", Arity::Min(1)),
         ("abort-current-continuation", Arity::Min(1)),
+        // Racket's and SRFI 226's composable capture (#1029); last, so that
+        // no name declared before it moves.
+        ("call-with-composable-continuation", Arity::Range(1, 2)),
     ];
 
     let mut exports = Vec::new();

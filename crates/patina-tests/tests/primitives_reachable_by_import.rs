@@ -141,16 +141,17 @@ fn every_exported_primitive_can_be_dispatched() {
     /// the binding it excuses rather than every export sharing a short name.
     ///
     /// Per backend, because the sets can genuinely differ — and a difference
-    /// is what this test is for. Today they are the same six names: the VM
+    /// is what this test is for. Today they are the same seven names: the VM
     /// matches them in `vm_control_primitive`, the tree-walker in
     /// `cps_eval/application.rs`. Until 2026-09-04 the
     /// tree-walker claimed four and *registered* the two prompt names with a
     /// deliberate not-implemented error (#170); issue #169 gave it the
     /// implementation and deleted the registration, and the two moved here.
+    /// `call-with-composable-continuation` joined them on both with #1029.
     ///
     /// Being on a list means "not undispatchable", not "works everywhere":
     ///
-    /// - All six are claimed at **apply** time, by a match on
+    /// - All seven are claimed at **apply** time, by a match on
     ///   `Procedure::Primitive` (the qualified name in the VM's
     ///   `vm_control_primitive`, the short name in the tree-walker's
     ///   `cps_eval/application.rs`), so they work in head *and* value
@@ -169,6 +170,7 @@ fn every_exported_primitive_can_be_dispatched() {
             &[
                 "patina.internal.control/abort-current-continuation",
                 "patina.internal.control/apply",
+                "patina.internal.control/call-with-composable-continuation",
                 "patina.internal.control/call-with-continuation-prompt",
                 "patina.internal.control/call-with-current-continuation",
                 "patina.internal.control/call/cc",
@@ -180,6 +182,7 @@ fn every_exported_primitive_can_be_dispatched() {
             &[
                 "patina.internal.control/abort-current-continuation",
                 "patina.internal.control/apply",
+                "patina.internal.control/call-with-composable-continuation",
                 "patina.internal.control/call-with-continuation-prompt",
                 "patina.internal.control/call-with-current-continuation",
                 "patina.internal.control/call/cc",

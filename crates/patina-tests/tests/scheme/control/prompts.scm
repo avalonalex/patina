@@ -31,6 +31,12 @@
 ;; and the probe with `let*`, never as two arguments of `list`: R7RS leaves
 ;; argument order unspecified, and a right-to-left evaluator would run the
 ;; probe first and prove nothing.
+;;
+;; The rows are written to pass under both handler protocols (#1029): today's,
+;; where a handler is called as `(handler value k)`, and Racket's, where it
+;; receives the abort's values alone. A handler an abort reaches that
+;; ignores `k` takes `(v . _)`; one that uses `k` is reached by `abort/k`,
+;; defined below, which delivers `(v k)` under either.
 
 (import (scheme base) (scheme write) (scheme lazy) (srfi 64))
 
@@ -43,6 +49,17 @@
                           (member prim-member) (assoc prim-assoc))))
   (else (define prim-member member)
         (define prim-assoc assoc)))
+
+;; `abort/k` aborts to `tag` so that the handler receives `(v k)`, `k` the
+;; composable continuation from the abort to the prompt. Under today's protocol
+;; that is what `abort-current-continuation` delivers, so the two are the same
+;; procedure. Under Racket's (#1029), where the handler gets only the abort's
+;; values, it becomes
+;;   (define (abort/k tag v)
+;;     (call-with-composable-continuation
+;;       (lambda (k) (abort-current-continuation tag v k)) tag))
+;; Each row calls it where it called the abort, so the capture point stays put.
+(define abort/k abort-current-continuation)
 
 (test-begin "prompts")
 
@@ -62,14 +79,14 @@
 (test-equal "an abort reaches the prompt's handler" '(handler ab)
   (call-with-continuation-prompt
     (lambda () (abort-current-continuation t-api 'ab))
-    t-api (lambda (v k) (list 'handler v))))
+    t-api (lambda (v . _) (list 'handler v))))
 
 ;; The default tag is one tag (#957): `(default-continuation-prompt-tag)`
 ;; answers the same tag on every call, and a prompt installed with no tag
 ;; uses it, as Racket 9's reference documents ("a constant prompt tag"). Until
 ;; #957 each call made a new tag, and an abort to the default tag found no
-;; prompt. The handler here takes Patina's `(value k)`; Racket passes the
-;; abort's values alone.
+;; prompt. The handler takes `(v . _)`, which reads the value under Patina's
+;; `(value k)` and under Racket's values alone.
 (test-equal "the default tag is the same tag on every call" #t
   (eq? (default-continuation-prompt-tag) (default-continuation-prompt-tag)))
 
@@ -78,7 +95,7 @@
   (call-with-continuation-prompt
     (lambda () (abort-current-continuation (default-continuation-prompt-tag) 42))
     (default-continuation-prompt-tag)
-    (lambda (v k) (list 'handled v))))
+    (lambda (v . _) (list 'handled v))))
 
 ;; A prompt installed with no tag is the default tag's, so the inner prompt
 ;; below, not the outer, receives the abort. It has no handler either, and
@@ -115,7 +132,7 @@
 
 (test-equal "the handler's k is a continuation" '(#t #t)
   (call-with-continuation-prompt
-    (lambda () (abort-current-continuation t-api 'x))
+    (lambda () (abort/k t-api 'x))
     t-api (lambda (v k) (list (procedure? k) (continuation? k)))))
 
 (test-equal "so is call/cc's" '(#t #t)
@@ -175,7 +192,7 @@
     (let* ((r (call-with-continuation-prompt
                 (lambda () (body (lambda (x) (set! log (cons x log)))))
                 t-vf
-                (lambda (v k) (list 'handler v))))
+                (lambda (v . _) (list 'handler v))))
            (l (reverse log)))
       (list r l))))
 
@@ -241,18 +258,18 @@
 
 (test-equal "a handler's k resumes the computation with the value in the hole"
   '(handler ab resumed-to (got 10))
-  (ck-probe (lambda () (list 'got (abort-current-continuation t-ck 'ab)))
+  (ck-probe (lambda () (list 'got (abort/k t-ck 'ab)))
             (lambda (v k) (list 'handler v 'resumed-to (k 10)))))
 
 ;; The delivered value is read, not merely dropped: this used to reach `+`
 ;; with the NULL an untouched register holds.
 (test-equal "the value delivered to the hole is the value the computation reads"
   '(ab 11)
-  (ck-probe (lambda () (+ 1 (abort-current-continuation t-ck 'ab)))
+  (ck-probe (lambda () (+ 1 (abort/k t-ck 'ab)))
             (lambda (v k) (list v (k 10)))))
 
 (test-equal "a composable continuation invoked twice runs twice" '((got 1) (got 2))
-  (ck-probe (lambda () (list 'got (abort-current-continuation t-ck 'ab)))
+  (ck-probe (lambda () (list 'got (abort/k t-ck 'ab)))
             (lambda (v k) (let* ((a (k 1)) (b (k 2))) (list a b)))))
 
 ;; More than one frame between the prompt and the abort: the relocation has
@@ -261,13 +278,13 @@
 (test-equal "a capture of several frames resumes all of them"
   '(handler ab (a (b zz 10)))
   (ck-probe (lambda ()
-              (list 'a ((lambda (z) (list 'b z (abort-current-continuation t-ck 'ab))) 'zz)))
+              (list 'a ((lambda (z) (list 'b z (abort/k t-ck 'ab))) 'zz)))
             (lambda (v k) (list 'handler v (k 10)))))
 
 ;; `k` in tail position of the handler: the invoking frame is popped before
 ;; the append, so the resumed computation returns past it.
 (test-equal "k in tail position of the handler" '(got 10)
-  (ck-probe (lambda () (list 'got (abort-current-continuation t-ck 'ab)))
+  (ck-probe (lambda () (list 'got (abort/k t-ck 'ab)))
             (lambda (v k) (k 10))))
 
 ;; Nothing between the abort and its prompt — the abort is in tail position
@@ -275,9 +292,9 @@
 ;; makes `k` the identity. Both positions, because the tail one returns
 ;; through the handler's own frame.
 (test-equal "an empty capture is the identity" '((ab 10) 10)
-  (list (ck-probe (lambda () (abort-current-continuation t-ck 'ab))
+  (list (ck-probe (lambda () (abort/k t-ck 'ab))
                   (lambda (v k) (list v (k 10))))
-        (ck-probe (lambda () (abort-current-continuation t-ck 'ab))
+        (ck-probe (lambda () (abort/k t-ck 'ab))
                   (lambda (v k) (k 10)))))
 
 ;; Reached through `call_any` rather than an instruction. The value form of
@@ -295,9 +312,9 @@
                      (write x port)
                      (get-output-string port))))
         (cwv call-with-values))
-    (list (written (ck-probe (lambda () (list 'got (abort-current-continuation t-ck 'ab)))
+    (list (written (ck-probe (lambda () (list 'got (abort/k t-ck 'ab)))
                              (lambda (v k) (list 'handler (call-with-values k list)))))
-          (written (ck-probe (lambda () (list 'got (abort-current-continuation t-ck 'ab)))
+          (written (ck-probe (lambda () (list 'got (abort/k t-ck 'ab)))
                              (lambda (v k) (list 'handler (cwv k list))))))))
 
 ;; `k` as the exception handler itself, with *two* frames captured: the raise
@@ -308,7 +325,7 @@
 (test-equal "k can be the exception handler, over a capture of two frames"
   '(handler (a (b zz boom)))
   (ck-probe (lambda ()
-              (list 'a ((lambda (z) (list 'b z (abort-current-continuation t-ck 'ab))) 'zz)))
+              (list 'a ((lambda (z) (list 'b z (abort/k t-ck 'ab))) 'zz)))
             (lambda (v k)
               (list 'handler (with-exception-handler k (lambda () (raise-continuable 'boom)))))))
 
@@ -322,7 +339,7 @@
     (let* ((r (ck-probe (lambda ()
                           (dynamic-wind
                             (lambda () (set! log (cons 'in log)))
-                            (lambda () (list 'got (abort-current-continuation t-ck 'ab)))
+                            (lambda () (list 'got (abort/k t-ck 'ab)))
                             (lambda () (set! log (cons 'out log)))))
                         (lambda (v k) (list 'handler v (k 10)))))
            (l (reverse log)))
@@ -369,7 +386,7 @@
             (lambda (e) (list 'INNER e))
             (lambda () (list 'got (abort-current-continuation t-env 'ab)))))
         t-env
-        (lambda (v k) (raise-continuable 'boom))))))
+        (lambda (v . _) (raise-continuable 'boom))))))
 
 ;; The mirror shape: the enclosing handler has a depth of its own, and the
 ;; *inner* one shares the prompt's. Same answer, for the opposite reason —
@@ -387,7 +404,7 @@
               (lambda (e) (list 'INNER e))
               (lambda () (list 'got (abort-current-continuation t-env 'ab)))))
           t-env
-          (lambda (v k) (raise-continuable 'boom)))))))
+          (lambda (v . _) (raise-continuable 'boom)))))))
 
 ;; A composable continuation carries the handlers it was captured under.
 ;; Escaping it out of the prompt first is what makes this independent of the
@@ -405,7 +422,7 @@
                          (lambda (e) (list 'INNER e))
                          (lambda ()
                            (list 'got (raise-continuable
-                                        (abort-current-continuation t-env 'ab))))))
+                                        (abort/k t-env 'ab))))))
                      t-env
                      (lambda (v k) (set! k* k) 'captured)))
          (resumed (k* 'boom))
@@ -423,10 +440,10 @@
     (lambda ()
       (list 'outer
         (call-with-continuation-prompt
-          (lambda () (list 'inner (abort-current-continuation t-env 'ab)
+          (lambda () (list 'inner (abort/k t-env 'ab)
                                   (abort-current-continuation u-env 'ab2)))
           u-env
-          (lambda (v2 k2) (list 'inner-handler v2)))))
+          (lambda (v2 . _) (list 'inner-handler v2)))))
     t-env
     (lambda (v k) (list 'handler v (k 10)))))
 
@@ -461,9 +478,9 @@
     (lambda ()
       (list 'outer
         (call-with-continuation-prompt
-          (lambda () (list 'inner (abort-current-continuation t-rel 'ab)
+          (lambda () (list 'inner (abort/k t-rel 'ab)
                                   (abort-current-continuation u-rel 'ab2)))
-          u-rel (lambda (v2 k2) (list 'inner-handler v2)))))
+          u-rel (lambda (v2 . _) (list 'inner-handler v2)))))
     t-rel (lambda (v k) (set! k-rel k) 'captured)))
 
 ;; Resumed inside a `dynamic-wind`: the abort to the carried prompt must
@@ -520,7 +537,7 @@
                             (lambda () (abort-current-continuation t-rel 'ab))))
                         (lambda () (raise-continuable 'from-after))))
                     t-rel
-                    (lambda (v k) (list 'prompt-handler v))))))
+                    (lambda (v . _) (list 'prompt-handler v))))))
            (l (reverse log)))
       (list r l))))
 
@@ -535,7 +552,7 @@
       (call-with-continuation-prompt
         (lambda () (raise-continuable 'x))
         t-rel
-        (lambda (v k) (list 'handler v))))))
+        (lambda (v . _) (list 'handler v))))))
 
 ;; ─ An abort's after thunks run as frames (Guile)
 ;;
@@ -576,7 +593,7 @@
                             (lambda () (abort-current-continuation t-aft 'ab))
                             (lambda () (raise-continuable 'from-after))))))
                     t-aft
-                    (lambda (v k) (list 'prompt-handler v))))))
+                    (lambda (v . _) (list 'prompt-handler v))))))
            (l (reverse log)))
       (list r l))))
 
@@ -595,7 +612,7 @@
                                  (set! log (cons 'after-1 log))
                                  (call/cc (lambda (c) (set! k c)))
                                  (set! log (cons 'after-2 log)))))
-               t-aft (lambda (v k2) (list 'prompt-handler v)))))
+               t-aft (lambda (v . _) (list 'prompt-handler v)))))
       (if (< n 1) (begin (set! n 1) (k 'again)))
       (list r (reverse log)))))
 
@@ -642,7 +659,7 @@
          (cap (call-with-continuation-prompt
                 (lambda ()
                   (dynamic-wind (lambda () (note 'in) (if k* (raise 'boom-in)))
-                                (lambda () (list 'got (abort-current-continuation t-re 'ab)))
+                                (lambda () (list 'got (abort/k t-re 'ab)))
                                 (lambda () (note 'out))))
                 t-re (lambda (v k) (set! k* k) 'cap)))
          (r (guard (e (#t (note (list 'G e)) 'guarded)) (k* 5))))
@@ -660,7 +677,7 @@
                   (call-with-continuation-prompt
                     (lambda ()
                       (dynamic-wind (lambda () (if k* (raise-continuable 'boom-in)))
-                                    (lambda () (list 'got (abort-current-continuation t-re 'ab)))
+                                    (lambda () (list 'got (abort/k t-re 'ab)))
                                     (lambda () #f)))
                     t-re (lambda (v k) (set! k* k) 'cap)))))
          (r (with-exception-handler
@@ -691,11 +708,11 @@
                 (lambda ()
                   (dynamic-wind
                     (lambda () (note 'in) (if k* (abort-current-continuation t2-re 'esc) #f))
-                    (lambda () (list 'got (abort-current-continuation t-re 'ab)))
+                    (lambda () (list 'got (abort/k t-re 'ab)))
                     (lambda () (note 'out))))
                 t-re (lambda (v k) (set! k* k) 'cap)))
          (r (call-with-continuation-prompt
-              (lambda () (k* 5)) t2-re (lambda (v k) (list 'outer v)))))
+              (lambda () (k* 5)) t2-re (lambda (v . _) (list 'outer v)))))
     (list cap r (reverse log))))
 
 ;; Two nested captured extents, with the *outer* before thunk capturing a
@@ -714,7 +731,7 @@
                   (dynamic-wind
                     (lambda () (note 'A-in1) (call/cc (lambda (c) (set! kt c))) (note 'A-in2))
                     (lambda () (dynamic-wind (lambda () (note 'B-in))
-                                             (lambda () (list 'got (abort-current-continuation t-re 'ab)))
+                                             (lambda () (list 'got (abort/k t-re 'ab)))
                                              (lambda () (note 'B-out))))
                     (lambda () (note 'A-out))))
                 t-re (lambda (v k) (set! k* k) 'cap))))
@@ -753,7 +770,7 @@
   (let* ((t (make-continuation-prompt-tag 'raise-remainder))
          (k* #f)
          (handler (lambda (e) (if (eq? e 'rc)
-                                  (abort-current-continuation t 'ab)
+                                  (abort/k t 'ab)
                                   (list 'INNER e))))
          (nested (lambda (n thunk)
                    (let loop ((n n))
@@ -879,7 +896,7 @@
 (test-equal "a tail-position prompt is still live" '(h x)
   (call-with-continuation-prompt
     (lambda () (call/cc (lambda (c) (abort-current-continuation t-176 'x))))
-    t-176 (lambda (v k) (list 'h v))))
+    t-176 (lambda (v . _) (list 'h v))))
 
 ;; An abort out of a Rust primitive's callback reaches its prompt — issue
 ;; #177, fixed 2026-09-05.
@@ -904,12 +921,12 @@
 (test-equal "an abort out of a promise's thunk reaches its prompt: tail" '(h a1)
   (call-with-continuation-prompt
     (lambda () (force (delay (abort-current-continuation t-177 'a1))))
-    t-177 (lambda (v k) (list 'h v))))
+    t-177 (lambda (v . _) (list 'h v))))
 
 (test-equal "an abort out of a promise's thunk reaches its prompt: non-tail" '(h a3)
   (call-with-continuation-prompt
     (lambda () (list 'y (force (delay (abort-current-continuation t-177 'a3)))))
-    t-177 (lambda (v k) (list 'h v))))
+    t-177 (lambda (v . _) (list 'h v))))
 
 ;; `force` is not that primitive on the VM since #476: a delayed promise's
 ;; thunk runs in a stub frame of the machine (`force_stub`), so the two rows
@@ -919,13 +936,13 @@
 (test-equal "an abort out of a Rust primitive's callback reaches its prompt: tail" '(h a1)
   (call-with-continuation-prompt
     (lambda () (prim-member 1 '(1) (lambda (a b) (abort-current-continuation t-177 'a1))))
-    t-177 (lambda (v k) (list 'h v))))
+    t-177 (lambda (v . _) (list 'h v))))
 
 (test-equal "an abort out of a Rust primitive's callback reaches its prompt: non-tail" '(h a3)
   (call-with-continuation-prompt
     (lambda ()
       (list 'y (prim-member 1 '(1) (lambda (a b) (abort-current-continuation t-177 'a3)))))
-    t-177 (lambda (v k) (list 'h v))))
+    t-177 (lambda (v . _) (list 'h v))))
 
 ;; An abort out of a callback reached through a *nested trampoline* — the
 ;; one a Rust primitive's callback runs on, on the tree-walker — finds its
@@ -944,7 +961,7 @@
   (guard (e (#t (list 'caught (error-object? e))))
     (call-with-continuation-prompt
       (lambda () (prim-assoc 1 '((1 . a)) (lambda (a b) (abort-current-continuation t-177 'x))))
-      t-177 (lambda (v k) (list 'h v)))))
+      t-177 (lambda (v . _) (list 'h v)))))
 
 ;; A composable continuation captured from inside an exception handler
 ;; carries the handler with it — issue #178, fixed 2026-09-05.
@@ -965,7 +982,7 @@
       (lambda ()
         (with-exception-handler
           (lambda (e) (if (eq? e 'rc)
-                          (abort-current-continuation t-178 (list 'aborted e))
+                          (abort/k t-178 (list 'aborted e))
                           (list 'handled-again e)))
           (lambda () (list 'body (raise-continuable 'rc) (raise-continuable 'rc2)))))
       t-178 (lambda (v k) (list 'h (k 'resumed))))))
@@ -976,7 +993,7 @@
     (call-with-continuation-prompt
       (lambda ()
         (with-exception-handler
-          (lambda (e) (abort-current-continuation t-178 (list 'aborted e)))
+          (lambda (e) (abort/k t-178 (list 'aborted e)))
           (lambda () (list 'body (raise 'nc)))))
       t-178 (lambda (v k) (list 'h (k 'resumed))))))
 
@@ -1040,10 +1057,10 @@
                      (lambda ()
                        (call-with-continuation-prompt
                          (lambda ()
-                           (+ 100 (let ((v (abort-current-continuation t-reloc-outer 'up)))
+                           (+ 100 (let ((v (abort/k t-reloc-outer 'up)))
                                     (abort-current-continuation t-reloc-inner
                                                                 (list 'resumed-with v)))))
-                         t-reloc-inner (lambda (v k) (list 'inner v))))
+                         t-reloc-inner (lambda (v . _) (list 'inner v))))
                      t-reloc-outer (lambda (v k) (set! kk k) v))))))
       (list first (kk 42)))))
 
@@ -1077,7 +1094,7 @@
 ;; path that does get a frame.
 (test-equal "a closure body still reaches its handler through an abort" '(h ab)
   (call-with-continuation-prompt
-    (lambda () (abort-current-continuation t-179 'ab)) t-179 (lambda (v k) (list 'h v))))
+    (lambda () (abort-current-continuation t-179 'ab)) t-179 (lambda (v . _) (list 'h v))))
 
 ;; A VM-intercepted **control** primitive as the prompt body — issue #186,
 ;; closed 2026-09-05.
@@ -1123,7 +1140,7 @@
 (test-equal "a control primitive can be the prompt body: abort-current-continuation itself"
   '(h ab)
   (call-with-continuation-prompt abort-current-continuation t-186
-    (lambda (v k) (list 'h v)) t-186 'ab))
+    (lambda (v . _) (list 'h v)) t-186 'ab))
 
 ;; #469 — a primitive body whose callback escapes through a full continuation
 ;; captured outside the prompt. In tail position the calling frame is popped
@@ -1169,7 +1186,7 @@
   (let ((kk #f) (log '()))
     (let ((r (call-with-continuation-prompt
                (lambda () (list 1 (guard (e (#t 'caught))
-                                    (abort-current-continuation t-guard 'x)
+                                    (abort/k t-guard 'x)
                                     10)))
                t-guard (lambda (v k) (set! kk k) v))))
       (set! log (cons (list 'r r) log))
@@ -1189,7 +1206,7 @@
   (let ((kk #f) (log '()))
     (let ((r (call-with-continuation-prompt
                (lambda () (list 1 (guard (e (#t 'caught))
-                                    (abort-current-continuation t-guard 'x)
+                                    (abort/k t-guard 'x)
                                     (raise 'boom))))
                t-guard (lambda (v k) (set! kk k) v))))
       (set! log (cons (list 'r r) log))
@@ -1209,13 +1226,125 @@
         (call-with-continuation-prompt
           (lambda ()
             (if tail?
-                (abort-current-continuation tag 'capture)
-                (begin (abort-current-continuation tag 'capture) 7)))
+                (abort/k tag 'capture)
+                (begin (abort/k tag 'capture) 7)))
           tag (lambda (v k) (set! saved k)))
         (with-exception-handler (lambda (e) (list 'outer e))
           (lambda ()
             (with-exception-handler (lambda (e) (list 'leaked e)) saved)
             (raise-continuable 'boom))))))
   '(#t #f))
+
+;; ── call-with-composable-continuation (#1029) ─────────────────────────────
+;;
+;; `(call-with-composable-continuation proc [tag])` captures the continuation
+;; up to the innermost prompt of `tag` — the default tag when none is given —
+;; without aborting, and calls `proc` with it. Every expected answer here is
+;; the one Racket 9's reference documents
+;; (https://docs.racket-lang.org/reference/cont.html); both backends give it.
+
+(define t-ccc (make-continuation-prompt-tag 'composable-capture))
+
+;; Racket 9's reference: the capture does not abort, so `proc`'s value returns
+;; to the capture point.
+(test-equal "call-with-composable-continuation captures without aborting" 11
+  (call-with-continuation-prompt
+    (lambda () (+ 1 (call-with-composable-continuation (lambda (k) 10) t-ccc)))
+    t-ccc (lambda (v . _) (list 'handler v))))
+
+;; Racket 9's reference: applying a composable continuation extends the
+;; caller's continuation with the captured one, so `(k 7)` returns `(* 2 7)`
+;; to the `+`.
+(test-equal "a captured k composes with its caller" '(2 114)
+  (let ((k* #f))
+    (let ((r (call-with-continuation-prompt
+               (lambda ()
+                 (* 2 (call-with-composable-continuation (lambda (k) (set! k* k) 1) t-ccc)))
+               t-ccc (lambda (v . _) (list 'handler v)))))
+      (list r (+ 100 (k* 7))))))
+
+;; Racket 9's reference: the tag defaults to the default prompt tag, which a
+;; prompt installed without one uses; and `k` applied inside its own prompt
+;; runs the captured `(list 'a _)` and returns to the capture point.
+(test-equal "the tag defaults to the default tag, and k applies inside its prompt"
+  '(a (a b))
+  (call-with-continuation-prompt
+    (lambda () (list 'a (call-with-composable-continuation (lambda (k) (k 'b)))))))
+
+;; Racket 9's reference: a capture in tail position of the prompt body has
+;; nothing between it and the prompt, so `k` is the identity.
+(test-equal "a capture in tail position of the prompt body is the identity" 5
+  (let ((k* #f))
+    (call-with-continuation-prompt
+      (lambda () (call-with-composable-continuation (lambda (k) (set! k* k) 'cap) t-ccc))
+      t-ccc (lambda (v . _) 'handler))
+    (k* 5)))
+
+;; Racket 9's reference: with no prompt of the tag in the continuation, the
+;; capture raises an exception, which a program can catch.
+(test-equal "call-with-composable-continuation with no matching prompt is catchable" 'caught
+  (guard (e (#t 'caught))
+    (call-with-composable-continuation (lambda (k) 'not-reached) t-ccc)))
+
+;; Racket 9's reference: the capture is not a jump, so it leaves no
+;; `dynamic-wind` extent; before and after each run once, around the body.
+(test-equal "the capture does not leave a dynamic-wind extent"
+  '((got v) (before after))
+  (let ((log '()))
+    (let* ((r (call-with-continuation-prompt
+                (lambda ()
+                  (dynamic-wind
+                    (lambda () (set! log (cons 'before log)))
+                    (lambda () (list 'got (call-with-composable-continuation (lambda (k) 'v) t-ccc)))
+                    (lambda () (set! log (cons 'after log)))))
+                t-ccc (lambda (v . _) 'handler)))
+           (l (reverse log)))
+      (list r l))))
+
+;; Racket 9's reference: applying `k` re-enters the `dynamic-wind` extents it
+;; captured, so before and after run again around the invocation.
+(test-equal "invoking a captured k re-enters the extents it captured"
+  '((got first) (got second) (before after invoke before after))
+  (let ((log '()) (k* #f))
+    (let* ((r (call-with-continuation-prompt
+                (lambda ()
+                  (dynamic-wind
+                    (lambda () (set! log (cons 'before log)))
+                    (lambda ()
+                      (list 'got (call-with-composable-continuation
+                                   (lambda (k) (set! k* k) 'first) t-ccc)))
+                    (lambda () (set! log (cons 'after log)))))
+                t-ccc (lambda (v . _) 'handler)))
+           (r2 (begin (set! log (cons 'invoke log)) (k* 'second)))
+           (l (reverse log)))
+      (list r r2 l))))
+
+;; Racket 9's reference: exception handlers are part of the continuation (as
+;; continuation marks there), so one installed inside the captured region is
+;; part of `k`, and a raise inside the resumed region reaches it rather than
+;; the handler around the invocation.
+(test-equal "an exception handler inside the captured region is part of k"
+  '(first (INNER boom))
+  (let ((k* #f))
+    (let* ((r (call-with-continuation-prompt
+                (lambda ()
+                  (with-exception-handler
+                    (lambda (e) (list 'INNER e))
+                    (lambda ()
+                      (let ((v (call-with-composable-continuation
+                                 (lambda (k) (set! k* k) #f) t-ccc)))
+                        (if v (raise-continuable v) 'first)))))
+                t-ccc (lambda (v . _) 'handler)))
+           (r2 (with-exception-handler (lambda (e) (list 'OUTER e))
+                 (lambda () (k* 'boom)))))
+      (list r r2))))
+
+;; Racket 9's reference: the second argument must be a prompt tag; anything
+;; else is a contract error, which a program can catch.
+(test-equal "call-with-composable-continuation's tag must be a prompt tag" 'caught
+  (guard (e (#t 'caught))
+    (call-with-continuation-prompt
+      (lambda () (call-with-composable-continuation (lambda (k) 'not-reached) 'not-a-tag))
+      t-ccc (lambda (v . _) 'handler))))
 
 (test-end)
