@@ -800,7 +800,7 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   backends, on default and zeal interpreters, each row naming the oracles
   behind its answer (chibi, Gauche, Chez)
 - `stack_cap_matrix.rs` — the VM's stack cap and `&stack-exhausted` (#907):
-  sixteen rows, fifteen of them a recursion of 20,000 frames, run on the VM under a
+  eighteen rows, fifteen of them a recursion of 20,000 frames, run on the VM under a
   2 MiB cap, on the VM with room and on the tree-walker, which keeps no cap.
   A row records the capped answer and the free one, which is also what
   chibi, Gauche and Chez answer, none of which stops at that depth. The
@@ -811,8 +811,9 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   to a prompt, twice, and to a prompt of its own inside the reserve,
   directly and through a wind; a `guard` that declines, which raises the
   same condition again; an after thunk on the escape; a delimited continuation's
-  re-entry; and 20,000 aborts whose handler makes the next prompt, which fit
-  because the handler is called in tail position (#1029). Eleven more tests: three rows under zeal; the depth the limit is
+  re-entry; and 20,000 aborts whose handler makes the next prompt, with one
+  value, two and three, which fit because the handler is called in tail
+  position (#1029). Eleven more tests: three rows under zeal; the depth the limit is
   met at against the bytes; the interpreter going on after the hard cap; no
   after thunk on that path (#776); a re-entry that would not fit, and one
   refused under the soft limit, which leaves it armed; the condition

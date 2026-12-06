@@ -1362,9 +1362,10 @@
 ;; procedures imported from `(gauche base)` (measured 2026-12-06; see this
 ;; file's row in `DIVERGENCES.tsv`). Until #1029 both backends called a handler as
 ;; `(handler value k)` with the first value only, and had no default handler:
-;; nine of these ten rows failed on both, measured on the stage-4 exit build
-;; (2026-12-06). The arity row passed by accident, since applying `#f` failed
-;; there once the extents were left too.
+;; nine of these eleven rows failed on both, measured on the stage-4 exit
+;; build (2026-12-06). The two arity rows passed there by accident: applying
+;; `#f`, or a one-argument handler to a value and a continuation, failed once
+;; the extents were left too.
 
 (define t-hp (make-continuation-prompt-tag 'handler-protocol))
 
@@ -1427,6 +1428,21 @@
             (lambda () (abort-current-continuation t-hp 1 2))
             (lambda () (set! log (cons 'after log)))))
         t-hp))))
+
+;; Two values go to the handler as they are, by a call of their own on the
+;; VM (#1029), so a handler of another arity fails there: once the extents are
+;; left, as an error a program can catch, as the default handler's does.
+(test-equal "a handler of one argument given two values fails once the extents are left"
+  '(caught (after))
+  (let ((log '()))
+    (guard (e ((error-object? e) (list 'caught (reverse log))))
+      (call-with-continuation-prompt
+        (lambda ()
+          (dynamic-wind
+            (lambda () #f)
+            (lambda () (abort-current-continuation t-hp 1 2))
+            (lambda () (set! log (cons 'after log)))))
+        t-hp (lambda (v) v)))))
 
 (test-equal "a handler receives no continuation it was not given" '(v)
   (call-with-continuation-prompt

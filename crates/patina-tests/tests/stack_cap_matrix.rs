@@ -46,7 +46,8 @@
 //! finds the reserve open again; after thunks on a `guard`'s escape and on
 //! the hard-cap path; and a delimited continuation's re-entry. Beside it,
 //! #1029's: a prompt handler that aborts through its prompt again, called in
-//! tail position, so that 20,000 rounds fit under the cap.
+//! tail position, so that 20,000 rounds fit under the cap, with one value,
+//! two and three, one row for each of the VM's abort stubs.
 
 mod common;
 
@@ -242,6 +243,37 @@ const ROWS: &[Row] = &[
         (lambda () (abort-current-continuation tag i))
         tag
         (lambda (v) (loop (- v 1))))))
+(guard (e ((stack-exhausted? e) 'exhausted)) (loop 20000))",
+        capped: "ok",
+        free: "ok",
+    },
+    Row {
+        name: "a handler given two values that aborts again runs in tail position",
+        // The same loop through the VM's two-value stub, a `TailCall` of two
+        // arguments (#1029).
+        program: "(define tag (make-continuation-prompt-tag 'p))
+(define (loop i)
+  (if (= i 0)
+      'ok
+      (call-with-continuation-prompt
+        (lambda () (abort-current-continuation tag i 'two))
+        tag
+        (lambda (v w) (loop (- v 1))))))
+(guard (e ((stack-exhausted? e) 'exhausted)) (loop 20000))",
+        capped: "ok",
+        free: "ok",
+    },
+    Row {
+        name: "a handler given three values that aborts again runs in tail position",
+        // And through the list stub, a `TailApply` (#1029).
+        program: "(define tag (make-continuation-prompt-tag 'p))
+(define (loop i)
+  (if (= i 0)
+      'ok
+      (call-with-continuation-prompt
+        (lambda () (abort-current-continuation tag i 'two 'three))
+        tag
+        (lambda (v w x) (loop (- v 1))))))
 (guard (e ((stack-exhausted? e) 'exhausted)) (loop 20000))",
         capped: "ok",
         free: "ok",

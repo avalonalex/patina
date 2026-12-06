@@ -3642,8 +3642,10 @@ pub(super) fn abort_to_prompt(
         return exhausted;
     }
     // From here until the stub or the landing's object holds them, what the
-    // stub is given — the handler, and a list of the values where there is
-    // not exactly one — is in Rust locals alone (the values themselves are
+    // stub is given — the handler (the default handler's procedure, made
+    // here, for a `#f` one), and a list of the values where there are
+    // neither one nor two, or the handler is the default — is in Rust
+    // locals alone (the values themselves are
     // still the abort call's arguments), and so are the landing's extents
     // until its object holds them: no safe point in between, asserted
     // (#624). The window ends at the stub write on the fast path and is

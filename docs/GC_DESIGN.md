@@ -2746,8 +2746,10 @@ these checks except the defer balance, which every build checks.
     and `exit`'s target, built with `alloc_vm_continuation`), to the write
     of the object where the capture site writes it or hands it to a jump
     (`CaptureComposable`, `abort_to_prompt`, `exit`). An abort captures
-    nothing since #1029: its window holds the handler it calls and a list of
-    the values, which it allocates, until its stub frame holds them. `call/cc` and
+    nothing since #1029: its window holds the handler it calls, the default
+    handler's procedure where it allocates one for a `#f` handler, and the
+    values, or a list of them that it allocates where there are neither one
+    nor two or the handler is the default, until its stub frame holds them. `call/cc` and
     `call-with-composable-continuation` (#1029) hand the object to their
     procedure instead, and a higher-order primitive may poll
     in a nested loop before it stores it, so from the allocation on the
