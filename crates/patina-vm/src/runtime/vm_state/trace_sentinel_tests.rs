@@ -343,10 +343,16 @@ fn every_vm_state_root_is_traced() {
     // nothing below may capture or push a wind record; the test only
     // collects.
     state.execution.keep_handlers_extent(kept_extent);
-    // A value a frame returned into nothing, which only the cell holds
-    // (`CallFrame::NO_RETURN`, #714).
+    // A value a callback answered to a call with no destination, taken
+    // where the stack is this deep, which only the cell holds until it is
+    // taken (`CallFrame::NO_RETURN`, #714).
     state.execution.mark_awaiting();
-    (state.execution).return_into(ReturnFrame::Top, CallFrame::NO_RETURN, answered);
+    state
+        .execution
+        .set_answer_floor(state.execution.depth().bytes());
+    (state.execution)
+        .return_into(ReturnFrame::Top, CallFrame::NO_RETURN, answered)
+        .expect("a value delivered at the answer floor is taken");
 
     collect(&state);
     s.assert_survived(&state.heap.borrow());

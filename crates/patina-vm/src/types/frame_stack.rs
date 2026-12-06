@@ -807,6 +807,12 @@ impl<B: Buffer> FrameStack<B> {
         (caller != 0).then_some(caller)
     }
 
+    /// The stack's bytes below the top frame's header: its depth once the
+    /// top frame is popped.
+    pub(crate) fn bytes_below_top(&self) -> usize {
+        self.base.saturating_sub(HEADER_WORDS) * WORD_BYTES
+    }
+
     /// The top frame, as a view.
     pub(crate) fn top(&self) -> Option<CallFrame<'_>> {
         self.frames().next()

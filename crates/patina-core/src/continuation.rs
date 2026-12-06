@@ -76,8 +76,9 @@ pub struct CpsContinuation {
     /// primitive, which then continues" between the two is Rust stack, not
     /// a continuation. Resuming it would run the rest of the callback and
     /// then end whatever run it was resumed in. The tree-walker refuses it
-    /// instead; the VM, whose callbacks run on the same machine, does not
-    /// have the limit.
+    /// instead. The VM, whose callbacks run on the same machine, resumes
+    /// such a region, and refuses where the callback returns with no
+    /// primitive to take its value (#1048).
     #[trace(skip, reason = "a flag")]
     pub crosses_callback: bool,
 

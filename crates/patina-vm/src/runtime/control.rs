@@ -390,7 +390,7 @@ fn spread_apply_tail(state: &VmState, last: TaggedValue) -> Result<Vec<TaggedVal
 ///
 /// `return_reg` may be [`CallFrame::NO_RETURN`], a call with no destination
 /// (a higher-order primitive's callback, [`run_apply_proc`], #714): a frame
-/// the call pushes returns into nothing, and the value of a callee that
+/// the call pushes writes no register when it returns, and the value of a callee that
 /// answers here and now comes back through `return_into`'s no-destination
 /// form rather than a register ([`answered`]).
 ///
@@ -689,7 +689,7 @@ fn handle_control_primitive(
             // kept with it.
             state
                 .execution
-                .return_into(ReturnFrame::Top, dst, TaggedValue::NULL);
+                .return_into(ReturnFrame::Top, dst, TaggedValue::NULL)?;
             // Capture a full continuation: one heap object of the whole
             // machine's words (#945). No safe point from the extents'
             // vectors to the object that holds them: they are in Rust alone
@@ -710,7 +710,7 @@ fn handle_control_primitive(
             // Call proc with the continuation object.
             // Proc could be a primitive or a VM closure.
             if let Some(result) = call_any(state, proc, &[cont_tv], dst)? {
-                state.execution.return_into(ReturnFrame::Top, dst, result);
+                state.execution.return_into(ReturnFrame::Top, dst, result)?;
             }
         }
 
@@ -750,7 +750,7 @@ fn handle_control_primitive(
             // held is neither in the copy nor kept by the waiting frame.
             state
                 .execution
-                .return_into(ReturnFrame::Top, dst, TaggedValue::NULL);
+                .return_into(ReturnFrame::Top, dst, TaggedValue::NULL)?;
             // From the capture to the object nothing polls, asserted (#624).
             // From there `cont_tv` is in Rust alone until `call_any` writes
             // it into `proc`'s frame or a primitive `proc` returns; a poll on
@@ -761,7 +761,7 @@ fn handle_control_primitive(
                 capture_delimited(state, prompt_idx, dst)
             };
             if let Some(result) = call_any(state, proc, &[cont_tv], dst)? {
-                state.execution.return_into(ReturnFrame::Top, dst, result);
+                state.execution.return_into(ReturnFrame::Top, dst, result)?;
             }
         }
 
@@ -812,7 +812,7 @@ fn handle_control_primitive(
             // channel: a register-only protocol cannot go stale when a
             // `values` call is discarded.
             let packed = state.heap().borrow_mut().values_from(args.to_vec());
-            state.execution.return_into(ReturnFrame::Top, dst, packed);
+            state.execution.return_into(ReturnFrame::Top, dst, packed)?;
         }
 
         VmControlPrimitive::Force => {
@@ -830,9 +830,9 @@ fn handle_control_primitive(
             let obj = args[0];
             let state_now = state.heap().borrow().promise_state(obj);
             match state_now {
-                None => state.execution.return_into(ReturnFrame::Top, dst, obj),
+                None => state.execution.return_into(ReturnFrame::Top, dst, obj)?,
                 Some(PromiseState::Forced(value)) => {
-                    state.execution.return_into(ReturnFrame::Top, dst, value)
+                    state.execution.return_into(ReturnFrame::Top, dst, value)?
                 }
                 Some(PromiseState::Delayed(thunk)) => {
                     let code = force_stub(state)?;
@@ -927,7 +927,7 @@ fn handle_control_primitive(
             // On an error/transfer, leave cleanup to the owning dispatch loop.
             if let Some(result) = call_any(state, thunk, &[], dst)? {
                 state.execution.close_handlers(handler_index);
-                state.execution.return_into(ReturnFrame::Top, dst, result);
+                state.execution.return_into(ReturnFrame::Top, dst, result)?;
             }
         }
 
@@ -1477,7 +1477,8 @@ pub(super) fn step_wind_jump_with(
     // where it resumes, as they did before continuations carried these:
     // a later form of the same `load` resumes the earlier one's remainder
     // and carries on (`escape_from_primitive.rs`). Nothing can make
-    // returning into a primitive that is done right, which is why the
+    // returning into a primitive that is done right: such a return is
+    // refused where it happens (`DeadReturn`, #972), which is why the
     // procedures that call back into the program are Scheme (#471) or run
     // the callee as a frame (`force`, #476; a resumable primitive's call or
     // `eval`'s code, #478 and #477).
@@ -1523,7 +1524,7 @@ pub(super) fn step_wind_jump_with(
     if !state.execution.is_empty() {
         state
             .execution
-            .return_into(ReturnFrame::Top, cc.deliver_reg, value);
+            .return_into(ReturnFrame::Top, cc.deliver_reg, value)?;
     }
     drop(window);
     Ok(())
@@ -2218,7 +2219,10 @@ pub(super) fn deliver_before_collecting(state: &mut VmState, exit_depth: Depth) 
         return;
     };
     let return_reg = stub.return_reg;
-    state
+    // A stub with no destination has no register to clear, and one whose
+    // callback's primitive is gone is refused where its own value is
+    // delivered (`DeadReturn`), not here.
+    let _ = state
         .execution
         .return_into(ReturnFrame::Caller, return_reg, TaggedValue::UNSPECIFIED);
 }
@@ -2405,7 +2409,7 @@ fn start_resumable(
         state: state as *mut VmState,
     };
     match vm_step(state, registry.start(index, args, &ctx))? {
-        VmStep::Done(value) => state.execution.return_into(ReturnFrame::Top, dst, value),
+        VmStep::Done(value) => state.execution.return_into(ReturnFrame::Top, dst, value)?,
         VmStep::Suspend(suspension) => push_resume_frame(state, index, suspension, dst)?,
     }
     Ok(())
@@ -2445,7 +2449,7 @@ fn tail_start_resumable(
             }
             state
                 .execution
-                .return_into(ReturnFrame::Top, return_reg, value);
+                .return_into(ReturnFrame::Top, return_reg, value)?;
             // The popped frame's extents close now, as after `Return`.
             pop_resolved_extents(state, exit_depth);
         }
@@ -2562,7 +2566,7 @@ fn take_step(
         VmStep::Done(value) => {
             state
                 .execution
-                .return_into(ReturnFrame::TopAt(base), resume_step::RESULT, value);
+                .return_into(ReturnFrame::TopAt(base), resume_step::RESULT, value)?;
             Ok(true)
         }
         VmStep::Suspend(suspension) => {
@@ -2742,7 +2746,7 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
         ReturnFrame::TopAt(base),
         resume_step::EVAL,
         TaggedValue::fixnum(resume_step::LOAD_RETURNED),
-    );
+    )?;
     Ok(())
 }
 
@@ -2837,7 +2841,9 @@ fn finish_displaced_load(
         let deliver = below
             .is_some_and(|frame| Some(frame.register_base) == caller_base && dst < frame.num_regs);
         if deliver {
-            state.execution.return_into(ReturnFrame::Caller, dst, value);
+            state
+                .execution
+                .return_into(ReturnFrame::Caller, dst, value)?;
         }
     }
     Err(park_escape(state, TaggedValue::UNSPECIFIED))
@@ -2894,7 +2900,7 @@ fn reenter_after_the_load(state: &mut VmState, base: usize) -> Result<(), VmErro
     state.execution.mark_awaiting();
     state
         .execution
-        .return_into(ReturnFrame::TopAt(base), resume_step::RESULT, returned);
+        .return_into(ReturnFrame::TopAt(base), resume_step::RESULT, returned)?;
     Ok(())
 }
 
@@ -3091,7 +3097,14 @@ pub(super) fn across_reentry<T>(
     let level = state.reentry.len();
     state.reentry.push(state.next_reentry);
     state.next_reentry += 1;
+    // No callback's value is taken inside this boundary until a callback of
+    // its own says where (`run_apply_proc`): a frame brought back in here
+    // that returns to a call with no destination has nobody to take it.
+    let floor = state
+        .execution
+        .set_answer_floor(super::execution_state::NO_ANSWER_FLOOR);
     let result = body(state);
+    state.execution.set_answer_floor(floor);
     state.reentry.pop();
     // A transfer has abandoned this call whatever the depths say, and the
     // depths cannot say: an abort cuts every stack back to its prompt and
@@ -3319,14 +3332,38 @@ impl patina_primitives::ApplyContext for VmApplyContext {
 /// closure's frame, which this loop runs to its `Return` at `depth_before`,
 /// hands it back from there, writing no register. So no word is kept past
 /// the caller's window, where a scratch slot for the callee's value was
-/// until then, and a continuation that re-enters the callback after the
-/// primitive has returned returns into nothing.
+/// until then. A continuation that re-enters the callback after the
+/// primitive has returned brings back a frame whose value nobody takes:
+/// this function says where a value is taken while it runs
+/// (`ExecutionState::set_answer_floor`), and a return to no destination
+/// anywhere else is an error a program can catch (`DeadReturn`, #972,
+/// #1048).
 ///
 /// # State contract
 ///
 /// Requires a live caller under across_reentry. Writes no register of the
 /// caller, and may run a nested loop, changing all dynamic state. Its caller
 /// must interpret transfer flags before accepting the returned value.
+fn run_apply_proc(
+    state: &mut VmState,
+    proc: TaggedValue,
+    args: &[TaggedValue],
+) -> Result<TaggedValue, VmError> {
+    let depth_before = state.execution.depth();
+    // Where this callback's value is taken: here, at this depth, and nowhere
+    // else while it runs (`DeadReturn`, #972). Put back on every way out.
+    let outer = state.execution.set_answer_floor(depth_before.bytes());
+    let result = run_callback(state, proc, args, depth_before);
+    state.execution.set_answer_floor(outer);
+    result
+}
+
+/// [`run_apply_proc`]'s call and loop, between its two writes of the answer
+/// floor.
+///
+/// # State contract
+///
+/// As `run_apply_proc`'s.
 #[expect(
     clippy::disallowed_methods,
     reason = "[machine][no-driver] the state is in the machine: `call_any` put `proc`'s arguments \
@@ -3336,13 +3373,12 @@ impl patina_primitives::ApplyContext for VmApplyContext {
               stub frame's load instruction there included, which finds no driver to lend (Q3 on \
               #782, #948)"
 )]
-fn run_apply_proc(
+fn run_callback(
     state: &mut VmState,
     proc: TaggedValue,
     args: &[TaggedValue],
+    depth_before: Depth,
 ) -> Result<TaggedValue, VmError> {
-    let depth_before = state.execution.depth();
-
     if let Some(result) = call_any(state, proc, args, CallFrame::NO_RETURN)? {
         // Primitive — returned immediately.
         state.execution.debug_assert_windows_tile();
@@ -3582,7 +3618,7 @@ fn call_with_prompt(
         // closing someone else's and leaving this one live for the
         // next abort to land on.
         state.execution.close_prompts(prompt_idx);
-        state.execution.return_into(ReturnFrame::Top, dst, result);
+        state.execution.return_into(ReturnFrame::Top, dst, result)?;
     }
     Ok(())
 }
@@ -4328,7 +4364,7 @@ pub(super) fn tail_invoke_delimited(
             }
             state
                 .execution
-                .return_into(ReturnFrame::Top, return_reg, value);
+                .return_into(ReturnFrame::Top, return_reg, value)?;
             drop(window);
             pop_resolved_extents(state, exit_depth);
             Ok(None)
@@ -4472,14 +4508,18 @@ pub(super) fn call_value_with_probe(
                 return start_resumable(state, index, arg_vals, dst);
             }
             let result = call_primitive_proc(state, &prim, arg_vals);
-            state.execution.return_into(ReturnFrame::Top, dst, result?);
+            state
+                .execution
+                .return_into(ReturnFrame::Top, dst, result?)?;
             return Ok(());
         }
         if let Some(index) = parameter_set_call(state, func_val, arg_vals) {
             return start_resumable(state, index, &[func_val, arg_vals[0]], dst);
         }
         if let Some(result) = try_call_parameter(state, func_val, arg_vals) {
-            state.execution.return_into(ReturnFrame::Top, dst, result?);
+            state
+                .execution
+                .return_into(ReturnFrame::Top, dst, result?)?;
             return Ok(());
         }
         if let Some(delivered) = try_invoke_full_continuation(state, func_val, arg_vals)? {
@@ -4493,7 +4533,7 @@ pub(super) fn call_value_with_probe(
             {
                 // The identity continuation resumes nothing, so nothing will
                 // deliver `value` but this.
-                state.execution.return_into(ReturnFrame::Top, dst, value);
+                state.execution.return_into(ReturnFrame::Top, dst, value)?;
             }
             return Ok(());
         }
@@ -4645,7 +4685,7 @@ pub(super) fn tail_call_value_with_probe(
             let return_reg = frame.return_reg;
             state
                 .execution
-                .return_into(ReturnFrame::Top, return_reg, result);
+                .return_into(ReturnFrame::Top, return_reg, result)?;
 
             // The popped frame's extents close now, as after `Return`.
             pop_resolved_extents(state, exit_depth);
@@ -4679,7 +4719,7 @@ pub(super) fn tail_call_value_with_probe(
             let return_reg = frame.return_reg;
             state
                 .execution
-                .return_into(ReturnFrame::Top, return_reg, result);
+                .return_into(ReturnFrame::Top, return_reg, result)?;
 
             pop_resolved_extents(state, exit_depth);
             return Ok(None);
@@ -4912,9 +4952,11 @@ pub(super) fn exec_call_primitive_direct(
     match step {
         // Into the frame the call started in: a callback's frames may have
         // run above it, and returned.
-        VmStep::Done(result) => state
-            .execution
-            .return_into(ReturnFrame::TopAt(base), dst, result),
+        VmStep::Done(result) => {
+            state
+                .execution
+                .return_into(ReturnFrame::TopAt(base), dst, result)?
+        }
         // A resumable primitive's call or collection runs in `resume_stub`'s
         // frame, which returns the primitive's value to `dst` (#477, #478,
         // #639).

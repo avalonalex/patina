@@ -3303,7 +3303,7 @@ fn dispatch_one_instruction(
             let return_reg = frame.return_reg;
             state
                 .execution
-                .return_into(ReturnFrame::Top, return_reg, result);
+                .return_into(ReturnFrame::Top, return_reg, result)?;
             pop_resolved_extents(state, exit_depth);
         }
 
@@ -3316,7 +3316,7 @@ fn dispatch_one_instruction(
             let consumer_val = state.reg_at(base, consumer);
             let produced_vals = unpack_values(state, state.reg_at(base, producer_result));
             if let Some(result) = call_any(state, consumer_val, &produced_vals, dst)? {
-                state.execution.return_into(ReturnFrame::Top, dst, result);
+                state.execution.return_into(ReturnFrame::Top, dst, result)?;
             }
             poll(state)?;
         }
