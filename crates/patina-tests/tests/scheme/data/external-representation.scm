@@ -157,6 +157,14 @@
 (test-equal "a parameter prints as a parameter" "#<parameter>"
   (written (make-parameter 1)))
 
+;; The handlers below take the abort's value and its composable continuation;
+;; the aborts that reach them are spelled `abort/k` so that each delivers both
+;; under either prompt protocol (#1029): the primitive for now. The prompt
+;; procedures are Patina's, so the definition is too.
+(cond-expand
+  (patina (define abort/k abort-current-continuation))
+  (else (define abort/k #f)))
+
 ;; One spelling on both backends for three different captures: the
 ;; tree-walker's heap continuation, the VM's handle into its store, and a
 ;; *delimited* continuation, the one an abort hands its prompt's handler.
@@ -168,7 +176,7 @@
   (let ((tag (make-continuation-prompt-tag)))
     (list (written (call-with-current-continuation (lambda (k) k)))
           (written (call-with-continuation-prompt
-                     (lambda () (abort-current-continuation tag 1))
+                     (lambda () (abort/k tag 1))
                      tag
                      (lambda (v k) k))))))
 
@@ -195,7 +203,7 @@
                 (case-lambda ((x) x))
                 (call-with-current-continuation (lambda (k) k))
                 (call-with-continuation-prompt
-                  (lambda () (abort-current-continuation tag 1)) tag (lambda (v k) k))
+                  (lambda () (abort/k tag 1)) tag (lambda (v k) k))
                 tag
                 (make-parameter 1)
                 (delay 1)

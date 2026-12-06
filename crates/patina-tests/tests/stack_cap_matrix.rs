@@ -163,7 +163,7 @@ const ROWS: &[Row] = &[
         (lambda (e) (abort-current-continuation tag 'aborted))
         (lambda () (deep 20000))))
     tag
-    (lambda (v k) v)))
+    (lambda (v . _) v)))
 (list (once) (once))",
         capped: "(aborted aborted)",
         free: "(20000 20000)",
@@ -179,7 +179,7 @@ const ROWS: &[Row] = &[
           (out (call-with-continuation-prompt
                  (lambda () (abort-current-continuation tag 'aborted))
                  tag
-                 (lambda (v k) (deep 2000) v))))
+                 (lambda (v . _) (deep 2000) v))))
         (lambda () (deep 20000))))))",
         capped: "aborted",
         free: "20000",
@@ -199,7 +199,7 @@ const ROWS: &[Row] = &[
                      (lambda () (abort-current-continuation tag 'aborted))
                      (lambda () #f)))
                  tag
-                 (lambda (v k) (deep 2000) v))))
+                 (lambda (v . _) (deep 2000) v))))
         (lambda () (deep 20000))))))",
         capped: "aborted",
         free: "20000",
@@ -228,8 +228,12 @@ const ROWS: &[Row] = &[
     Row {
         name: "a delimited continuation re-entered past the soft limit",
         program: "(define tag (make-continuation-prompt-tag 'p))
+;; The handler below takes the abort's value and its composable continuation;
+;; the abort that reaches it is spelled `abort/k` so that it delivers both
+;; under either prompt protocol (#1029): the primitive itself for now.
+(define abort/k abort-current-continuation)
 (define (deep-abort n)
-  (if (= n 0) (abort-current-continuation tag 0) (+ 1 (deep-abort (- n 1)))))
+  (if (= n 0) (abort/k tag 0) (+ 1 (deep-abort (- n 1)))))
 (define k (call-with-continuation-prompt
             (lambda () (deep-abort 5000)) tag (lambda (v k) k)))
 (guard (e ((stack-exhausted? e) 'exhausted))
@@ -431,8 +435,12 @@ fn a_reentry_that_would_not_fit_raises_the_condition() {
     let caught = answer(
         &interp,
         "(define tag (make-continuation-prompt-tag 'p))
+;; The handler below takes the abort's value and its composable continuation;
+;; the abort that reaches it is spelled `abort/k` so that it delivers both
+;; under either prompt protocol (#1029): the primitive itself for now.
+(define abort/k abort-current-continuation)
 (define (deep-abort n)
-  (if (= n 0) (abort-current-continuation tag 0) (+ 1 (deep-abort (- n 1)))))
+  (if (= n 0) (abort/k tag 0) (+ 1 (deep-abort (- n 1)))))
 (define k (call-with-continuation-prompt
             (lambda () (deep-abort 16000)) tag (lambda (v k) k)))
 (list (guard (e ((stack-exhausted? e) 'exhausted))
@@ -453,8 +461,12 @@ fn a_reentry_refused_under_the_soft_limit_leaves_it_armed() {
     let got = answer(
         &interp,
         "(define tag (make-continuation-prompt-tag 'p))
+;; The handler below takes the abort's value and its composable continuation;
+;; the abort that reaches it is spelled `abort/k` so that it delivers both
+;; under either prompt protocol (#1029): the primitive itself for now.
+(define abort/k abort-current-continuation)
 (define (deep-abort n)
-  (if (= n 0) (abort-current-continuation tag 0) (+ 1 (deep-abort (- n 1)))))
+  (if (= n 0) (abort/k tag 0) (+ 1 (deep-abort (- n 1)))))
 (define k (call-with-continuation-prompt
             (lambda () (deep-abort 16000)) tag (lambda (v k) k)))
 (guard (outer ((stack-exhausted? outer) 'a-second-condition))

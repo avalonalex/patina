@@ -58,8 +58,21 @@
 //! deliberately excluded from those rows' `oracles`, not counted as agreement.
 //!
 //! Every oracle runs the **same program text**. What differs is a prelude:
-//! an import line, a `write` around the final expression, and for Guile and
-//! Racket a shim spelling Patina's prompt API in terms of theirs. A matrix
+//! an import line, a `write` around the final expression, for Patina, Guile
+//! and Racket a definition of `abort/k`, and for Guile a shim spelling Patina's prompt API in terms of
+//! its own. `abort/k` is the abort of a row whose handler takes the
+//! continuation, `(lambda (v k) …)`; it delivers `(v k)` to the handler
+//! whichever protocol the implementation's prompts follow, so the program
+//! does not depend on that (#1029). A row whose handler ignores the
+//! continuation aborts with `abort-current-continuation` and takes
+//! `(lambda (v . _) …)`, which every protocol here accepts. Racket's prelude
+//! is the shim its answers were measured with (2026-09-03 and 2026-09-11):
+//! its `abort-current-continuation` captures and aborts with `v` and the
+//! continuation, and its `abort/k` is that procedure, so Racket runs the
+//! same program it ran then. Guile's `abort/k` is `abort-to-prompt`, which
+//! its shimmed `abort-current-continuation` already was. Neither was re-run
+//! for the rename (not installed where #1029's PR 1 was made). chibi and
+//! Gauche get no definition of `abort/k`: they run no prompt program. A matrix
 //! whose oracle ran a *different* program would be measuring the
 //! transcription, so where a construct is not portable the generator changes —
 //! `when` rather than a one-armed `if`, because Racket rejects the latter.
@@ -419,6 +432,29 @@ fn positioned(shape: &Shape, expr: &str) -> String {
     }
 }
 
+/// What Patina needs in front of every program: `abort/k`, the abort a row
+/// uses where its handler takes the continuation (#1029).
+///
+/// A prompt handler is called today as `(handler v k)`, `k` the composable
+/// continuation up to the prompt, so `abort/k` is plain
+/// `abort-current-continuation`. When the handler takes the abort's values
+/// only, as Racket's does, it becomes
+/// `(define (abort/k tag v) (call-with-composable-continuation (lambda (k)
+/// (abort-current-continuation tag v k)) tag))`, which hands the handler
+/// `(v k)` again, capturing at the same point. A row whose handler ignores
+/// `k` aborts with `abort-current-continuation` itself and takes `(v . _)`,
+/// which reads the same under either protocol.
+///
+/// A prelude rather than program text, as each oracle's shim is: Racket and
+/// Guile define `abort/k` their own way (see [`dump_programs`]).
+const PATINA_PRELUDE: &str = "(define abort/k abort-current-continuation)\n";
+
+/// The program for one shape, as Patina runs it: [`PATINA_PRELUDE`] in front
+/// of [`program`]'s text.
+fn patina_program(shape: &Shape) -> String {
+    format!("{PATINA_PRELUDE}{}", program(shape))
+}
+
 /// The program for one shape.
 ///
 /// Every program ends in `(list r (reverse log))`: the value the transfer
@@ -447,11 +483,9 @@ fn program(shape: &Shape) -> String {
         | Transfer::ResumeFromBefore
         | Transfer::ResumeFromAfter => "'body",
         Transfer::Resume | Transfer::ResumeThenReenterThunk | Transfer::ResumeThenReenterAfter => {
-            "(list 'got (abort-current-continuation t 'ab))"
+            "(list 'got (abort/k t 'ab))"
         }
-        Transfer::ResumeUnderOtherHandler => {
-            "(list 'got (abort-current-continuation t 'ab) (raise-continuable 'c))"
-        }
+        Transfer::ResumeUnderOtherHandler => "(list 'got (abort/k t 'ab) (raise-continuable 'c))",
     };
     // Thunk-capture transfers log both sides of the capture, distinguishing
     // resuming its remainder from incorrectly restarting the whole thunk.
@@ -460,9 +494,8 @@ fn program(shape: &Shape) -> String {
         Transfer::JumpThenReenterBefore => {
             "(note 'in-1) (when (= n 1) (call/cc (lambda (c) (set! kt c)))) (note 'in-2)"
         }
-        Transfer::AbortFromBefore | Transfer::ResumeFromBefore => {
-            "(note 'in-1) (abort-current-continuation t 'ab) (note 'in-2)"
-        }
+        Transfer::AbortFromBefore => "(note 'in-1) (abort-current-continuation t 'ab) (note 'in-2)",
+        Transfer::ResumeFromBefore => "(note 'in-1) (abort/k t 'ab) (note 'in-2)",
         Transfer::ReenterBefore => "(note 'in-1) (call/cc (lambda (c) (set! k c))) (note 'in-2)",
         Transfer::ResumeThenReenterThunk => {
             "(note 'in-1) (call/cc (lambda (c) (set! kt c))) (note 'in-2)"
@@ -478,9 +511,10 @@ fn program(shape: &Shape) -> String {
         Transfer::ResumeThenReenterAfter => {
             "(note 'out-1) (when (= n 1) (call/cc (lambda (c) (set! kt c)))) (note 'out-2)"
         }
-        Transfer::AbortFromAfter | Transfer::ResumeFromAfter => {
+        Transfer::AbortFromAfter => {
             "(note 'out-1) (abort-current-continuation t 'ab) (note 'out-2)"
         }
+        Transfer::ResumeFromAfter => "(note 'out-1) (abort/k t 'ab) (note 'out-2)",
         _ => out,
     };
     let core = positioned(shape, &extent(shape, before, body, after));
@@ -495,7 +529,7 @@ fn program(shape: &Shape) -> String {
         ),
         Transfer::Abort | Transfer::AbortFromBefore | Transfer::AbortFromAfter => format!(
             "{prelude}\n(define t (make-continuation-prompt-tag 'p))\n\
-             (define r (call-with-continuation-prompt (lambda () {core}) t (lambda (v k) (list 'h v))))\n\
+             (define r (call-with-continuation-prompt (lambda () {core}) t (lambda (v . _) (list 'h v))))\n\
              (list r (reverse log))"
         ),
         Transfer::Resume | Transfer::ResumeFromBefore | Transfer::ResumeFromAfter => format!(
@@ -516,7 +550,7 @@ fn program(shape: &Shape) -> String {
         Transfer::AbortThenReenterAfter => format!(
             "{prelude}\n(define kt #f)\n(define n 0)\n\
              (define t (make-continuation-prompt-tag 'p))\n\
-             (define r (call-with-continuation-prompt (lambda () {core}) t (lambda (v k) (list 'h v))))\n\
+             (define r (call-with-continuation-prompt (lambda () {core}) t (lambda (v . _) (list 'h v))))\n\
              (when (= n 0) (set! n 1) (kt 'thunk))\n(list r (reverse log))"
         ),
         Transfer::ResumeThenReenterAfter => format!(
@@ -809,11 +843,17 @@ const MATRIX: &[Shape] = &[
 ///
 /// Each file is the program plus two things it needs to be a script: the
 /// oracle's import or `#lang` line, and a `write` around the final expression,
-/// which every implementation here evaluates silently otherwise. For the
-/// prompt-using oracles it also carries a shim spelling Patina's prompt API in
-/// terms of theirs — Guile's handler takes `(k v)` where Patina's takes
-/// `(v k)`, and Racket's abort passes values only, so the continuation has to
-/// be captured and carried. **The program text itself is never edited**: a
+/// which every implementation here evaluates silently otherwise. Patina's,
+/// Guile's and Racket's also define `abort/k`, which hands a handler that
+/// takes the continuation `(v k)`: Patina's is [`PATINA_PRELUDE`], the one
+/// `shapes_score_as_recorded` runs; Guile's is `abort-to-prompt`, under a shim
+/// spelling Patina's prompt API in Guile's, whose handler takes `(k v)`; and
+/// Racket's is its shimmed `abort-current-continuation`, which captures the
+/// continuation with `call-with-composable-continuation` and passes it as a
+/// second abort value, since Racket's abort passes the values only: the shim
+/// its answers were measured with, used by every prompt row as before #1029.
+/// Racket's `call-with-continuation-prompt` is its own. **The program text itself is
+/// never edited**: a
 /// matrix whose oracle ran a different program would be measuring the
 /// transcription.
 ///
@@ -844,7 +884,8 @@ fn dump_programs() {
              (define (make-continuation-prompt-tag . n) (apply make-prompt-tag n))\n\
              (define (call-with-continuation-prompt body tag handler)\n\
              \x20 (call-with-prompt tag body (lambda (k v) (handler v k))))\n\
-             (define (abort-current-continuation tag . vals) (apply abort-to-prompt tag vals))\n",
+             (define (abort-current-continuation tag . vals) (apply abort-to-prompt tag vals))\n\
+             (define abort/k abort-to-prompt)\n",
         ),
         (
             "racket",
@@ -852,7 +893,8 @@ fn dump_programs() {
             "#lang racket/base\n\
              (require (only-in racket/base [abort-current-continuation racket:abort]))\n\
              (define (abort-current-continuation tag v)\n\
-             \x20 (call-with-composable-continuation (lambda (k) (racket:abort tag v k)) tag))\n",
+             \x20 (call-with-composable-continuation (lambda (k) (racket:abort tag v k)) tag))\n\
+             (define abort/k abort-current-continuation)\n",
         ),
     ];
     let dir = std::env::var("CONTROL_FLOW_MATRIX_DUMP")
@@ -873,7 +915,13 @@ fn dump_programs() {
             if shape.transfer == Transfer::ResumeUnderOtherHandler && *oracle == "racket" {
                 continue;
             }
-            let code = program(shape);
+            // Patina's file is what `shapes_score_as_recorded` runs, its
+            // `abort/k` included.
+            let code = if *oracle == "patina" {
+                patina_program(shape)
+            } else {
+                program(shape)
+            };
             let (body, last) = code
                 .rsplit_once('\n')
                 .expect("every program has more than one line");
@@ -906,7 +954,7 @@ fn answer(code: &str, vm: bool) -> String {
 fn shapes_score_as_recorded() {
     let mut moved = Vec::new();
     for shape in MATRIX {
-        let code = program(shape);
+        let code = patina_program(shape);
         for (backend, recorded) in [("vm", shape.vm), ("tree-walker", shape.tw)] {
             let got = answer(&code, backend == "vm");
             if got != recorded {

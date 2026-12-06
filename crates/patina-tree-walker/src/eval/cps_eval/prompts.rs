@@ -243,32 +243,14 @@ impl<'a> CpsEvaluator<'a> {
         let wind_depth = frame.wind_depth.min(dynamic_winds.len());
         let handler_depth = frame.handler_depth.min(exception_handlers.len());
 
-        // The delimited continuation: this call's own continuation, which
-        // ends at the frame's boundary, with the dynamic state above the
-        // frame. The carried prompts' depths become relative to that base, so
-        // that an invoke can put them on stacks of any length.
-        let inner_prompts: Vec<PromptFrame> = prompt_stack[idx + 1..]
-            .iter()
-            .map(|inner| PromptFrame {
-                wind_depth: inner.wind_depth.saturating_sub(wind_depth),
-                handler_depth: inner.handler_depth.saturating_sub(handler_depth),
-                ..inner.clone()
-            })
-            .collect();
-        // A prompt in another trampoline means the region between here and
-        // it crosses a primitive's callback, and the chain cannot reach the
-        // boundary (`CpsContinuation::crosses_callback`).
-        let delimited = self.capture(
+        let delimited = self.capture_delimited(
+            idx,
             &cont,
             &cont_env,
-            Some(frame.id),
-            current_trampoline(),
-            frame.trampoline != current_trampoline(),
-            &dynamic_winds[wind_depth..],
-            &exception_handlers[handler_depth..],
-            &inner_prompts,
+            &prompt_stack,
+            &dynamic_winds,
+            &exception_handlers,
         );
-        let delimited = heap.borrow_mut().alloc_continuation(delimited);
 
         // The landing: the machine as it will be once the abort has arrived —
         // every stack cut back to the prompt — with the handler call as what
@@ -295,6 +277,136 @@ impl<'a> CpsEvaluator<'a> {
             &prompt_stack[..idx],
         );
         self.jump_to_continuation(value, landing, cont_env, prompt_stack, dynamic_winds)
+    }
+
+    /// `(call-with-composable-continuation proc [tag])`, Racket's and SRFI
+    /// 226's (#1029): the delimited continuation to the innermost prompt
+    /// carrying `tag` (the default tag when none is given), handed to `proc`
+    /// in this call's own continuation. Nothing is left: the body goes on.
+    pub(super) fn apply_call_with_composable_continuation(
+        &self,
+        args: Vec<TaggedValue>,
+        cont: ContValue,
+        cont_env: ContEnv,
+        prompt_stack: Vec<PromptFrame>,
+        dynamic_winds: Vec<DynamicWindRecord>,
+        exception_handlers: Vec<ExceptionHandler>,
+    ) -> Result<StepResult, EvalError> {
+        if args.is_empty() || args.len() > 2 {
+            return self.maybe_route_error_through_cps(
+                EvalError::WrongArity {
+                    expected: "1 to 2".to_string(),
+                    actual: args.len(),
+                },
+                cont,
+                cont_env,
+                prompt_stack,
+                dynamic_winds,
+                exception_handlers,
+            );
+        }
+        let heap = &self.evaluator.heap;
+        let tag = match args.get(1) {
+            Some(&tag) => tag,
+            None => heap.borrow_mut().default_prompt_tag(),
+        };
+        let is_tag = heap.borrow().is_prompt_tag(tag);
+        if !is_tag {
+            return self.maybe_route_error_through_cps(
+                EvalError::TypeError(
+                    "call-with-composable-continuation: second argument must be a prompt tag"
+                        .to_string(),
+                ),
+                cont,
+                cont_env,
+                prompt_stack,
+                dynamic_winds,
+                exception_handlers,
+            );
+        }
+        let Some(idx) = prompt_stack
+            .iter()
+            .rposition(|frame| frame.tag == Some(tag))
+        else {
+            return self.maybe_route_error_through_cps(
+                EvalError::SchemeException {
+                    kind: ExceptionKind::Error,
+                    message: "call-with-composable-continuation: no matching prompt tag"
+                        .to_string(),
+                    irritants_display: String::new(),
+                },
+                cont,
+                cont_env,
+                prompt_stack,
+                dynamic_winds,
+                exception_handlers,
+            );
+        };
+        let captured = self.capture_delimited(
+            idx,
+            &cont,
+            &cont_env,
+            &prompt_stack,
+            &dynamic_winds,
+            &exception_handlers,
+        );
+        Ok(StepResult::ApplyProc {
+            proc: args[0],
+            args: vec![captured],
+            cont,
+            env: self.evaluator.global_env.clone(),
+            cont_env,
+            prompt_stack,
+            dynamic_winds,
+            exception_handlers,
+        })
+    }
+
+    /// The delimited continuation from `cont` to the prompt at `idx`: the
+    /// capture an abort makes before it travels, and the whole of
+    /// `call-with-composable-continuation` (#1029). Nothing is left or cut.
+    fn capture_delimited(
+        &self,
+        idx: usize,
+        cont: &ContValue,
+        cont_env: &ContEnv,
+        prompt_stack: &[PromptFrame],
+        dynamic_winds: &[DynamicWindRecord],
+        exception_handlers: &[ExceptionHandler],
+    ) -> TaggedValue {
+        let frame = &prompt_stack[idx];
+        // Clamped, as the abort's are (see there).
+        let wind_depth = frame.wind_depth.min(dynamic_winds.len());
+        let handler_depth = frame.handler_depth.min(exception_handlers.len());
+        // The delimited continuation: this call's own continuation, which
+        // ends at the frame's boundary, with the dynamic state above the
+        // frame. The carried prompts' depths become relative to that base, so
+        // that an invoke can put them on stacks of any length.
+        let inner_prompts: Vec<PromptFrame> = prompt_stack[idx + 1..]
+            .iter()
+            .map(|inner| PromptFrame {
+                wind_depth: inner.wind_depth.saturating_sub(wind_depth),
+                handler_depth: inner.handler_depth.saturating_sub(handler_depth),
+                ..inner.clone()
+            })
+            .collect();
+        // A prompt in another trampoline means the region between here and
+        // it crosses a primitive's callback, and the chain cannot reach the
+        // boundary (`CpsContinuation::crosses_callback`).
+        let delimited = self.capture(
+            cont,
+            cont_env,
+            Some(frame.id),
+            current_trampoline(),
+            frame.trampoline != current_trampoline(),
+            &dynamic_winds[wind_depth..],
+            &exception_handlers[handler_depth..],
+            &inner_prompts,
+        );
+        self.evaluator
+            .heap
+            .borrow_mut()
+            .alloc_continuation(delimited)
     }
 
     /// `(k value)` for a composable continuation `k`.

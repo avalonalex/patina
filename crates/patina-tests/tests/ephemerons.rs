@@ -175,11 +175,15 @@ fn a_delimited_snapshot_retires_dead_temps_and_keeps_pending_operands() {
          (define e (make-ephemeron (car keys) 'datum))
          (define saved #f)
          (define tag (make-continuation-prompt-tag))
+         ;; The handler takes the abort's value and its composable
+         ;; continuation; the abort is spelled `abort/k` so that it delivers
+         ;; both under either prompt protocol (#1029): the primitive for now.
+         (define abort/k abort-current-continuation)
          (call-with-continuation-prompt
            (lambda ()
              (set! keys (reverse (reverse (cdr keys))))
              (list (list 'alive)
-                   (abort-current-continuation tag 'first)))
+                   (abort/k tag 'first)))
            tag (lambda (value k) (set! saved k) value))
          (gc)
          (list (ephemeron-broken? e)
@@ -563,7 +567,7 @@ fn gc_as_both_dynamic_wind_thunks_breaks_a_dead_key() {
         calls.push(format!(
             "(call-with-continuation-prompt (lambda () ({wind} gc {aborts} gc))
                                             t
-                                            (lambda (v k) v))"
+                                            (lambda (v . _) v))"
         ));
     }
     for call in calls {
@@ -619,13 +623,18 @@ fn gc_as_the_before_thunk_of_a_resumed_extent_breaks_a_dead_key() {
             &format!(
                 "(define (as-value procedure) procedure)
                  (define t (make-continuation-prompt-tag 'p))
+                 ;; The handler takes the abort's value and its composable
+                 ;; continuation; the abort is spelled `abort/k` so that it
+                 ;; delivers both under either prompt protocol (#1029): the
+                 ;; primitive for now.
+                 (define abort/k abort-current-continuation)
                  (define resume #f)
                  (define seen '())
                  (call-with-continuation-prompt
                    (lambda ()
                      ({wind} gc
                              (lambda ()
-                               (abort-current-continuation t 'captured)
+                               (abort/k t 'captured)
                                (set! seen (cons (ephemeron-broken? e) seen)))
                              (lambda () #f)))
                    t

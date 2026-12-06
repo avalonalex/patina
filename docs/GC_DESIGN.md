@@ -2745,8 +2745,9 @@ these checks except the defer balance, which every build checks.
     (`VmState::capture_full`, `capture_delimited`, and the abort's landing
     and `exit`'s target, built with `alloc_vm_continuation`), to the write
     of the object where the capture site writes it or hands it to a jump
-    (`CaptureComposable`, `abort_to_prompt`, `exit`). `call/cc` hands the
-    object to its procedure instead, and a higher-order primitive may poll
+    (`CaptureComposable`, `abort_to_prompt`, `exit`). `call/cc` and
+    `call-with-composable-continuation` (#1029) hand the object to their
+    procedure instead, and a higher-order primitive may poll
     in a nested loop before it stores it, so from the allocation on the
     object is covered by the deferral rule (no *collecting* safe point), not
     by a window. Allocation itself polls nowhere. Until 4e.5 (#945) two

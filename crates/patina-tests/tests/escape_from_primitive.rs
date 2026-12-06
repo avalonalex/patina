@@ -417,7 +417,7 @@ fn test_every_re_entrant_primitive_can_be_left_by_escape_and_by_abort() {
             // The handler's answer is not the abort's value, so a callback
             // that returned `'x` cannot pass for a handled abort — which is
             // how #342 got past this sweep when the handler returned `v`.
-            "(call-with-continuation-prompt (lambda () BODY) t (lambda (v k2) (list 'handled v)))",
+            "(call-with-continuation-prompt (lambda () BODY) t (lambda (v . _) (list 'handled v)))",
             "(abort-current-continuation t 'x)",
             "(handled x)",
             // Both backends since 2026-09-10. Until then the tree-walker ran
@@ -459,6 +459,173 @@ fn test_every_re_entrant_primitive_can_be_left_by_escape_and_by_abort() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// The same primitives, with a composable continuation captured inside the
+/// callback by `call-with-composable-continuation` and invoked once the
+/// primitive has returned (#1029). The owner's ruling Q2 (i) of 2026-12-05
+/// keeps each backend's behaviour: the tree-walker refuses to resume a
+/// region that crosses a primitive's callback (`crosses_callback` in
+/// `patina-core/src/continuation.rs`), and the VM, whose callbacks run on
+/// the same machine, does not refuse it. Only the primitives that still call
+/// back from Rust on a nested loop — the comparator `member` and `assoc` of
+/// `(patina internal lists)` and `(patina internal io)`'s `call-with-port` —
+/// differ. Their Rust frame is not part of the region on either backend, so
+/// on the VM the resumed region does not finish the primitive either: it
+/// reads a retired register (#1048), where the Scheme `member` of
+/// `(scheme base)` answers `(1 2 3)` and its `call-with-port` the callback's
+/// value. Only the first answer is asserted on the VM for those three. They
+/// are #471's residue, the Rust originals reachable only through the
+/// internal libraries (AGENTS.md, "A procedure that calls back into the
+/// program"). An abort's `k`, captured at the same point, does the same
+/// today, and did at the stage-4 exit build, so it is not
+/// `call-with-composable-continuation`'s. Measured 2026-12-05. Every other row is a call the machine makes (a promise's thunk,
+/// a converter, `eval`'s code, the file variants' procedure since #607), and
+/// both backends resume it alike: `force` keeps the value its promise was
+/// first forced with (R7RS §4.2.5), and the parameter rows reach `grab`
+/// because R7RS applies a converter to the initial value.
+#[test]
+fn a_composable_continuation_captured_in_a_callback_is_refused_only_by_the_tree_walker() {
+    let dir = TempDir::new().expect("temp dir");
+    let input = scratch_path(&dir, "in.txt");
+    std::fs::write(&input, "seed\n").expect("seed file");
+    let output = scratch_path(&dir, "out.txt");
+
+    // `grab` captures up to `t`'s prompt the first time it runs and answers
+    // its argument. The first answer is the prompt's; the second invokes the
+    // capture with `'again` under a fresh prompt, a refusal answering
+    // `refused`.
+    const PRELUDE: &str = "(import (scheme base) (scheme lazy) (scheme file) \
+                           (scheme eval) (scheme repl) \
+                           (rename (only (patina internal lists) member assoc) \
+                                   (member prim-member) (assoc prim-assoc)) \
+                           (rename (only (patina internal io) call-with-port \
+                                         call-with-input-file call-with-output-file) \
+                                   (call-with-port prim-call-with-port) \
+                                   (call-with-input-file prim-call-with-input-file) \
+                                   (call-with-output-file prim-call-with-output-file))) \
+                           (define t (make-continuation-prompt-tag 'p)) \
+                           (define kk #f) \
+                           (define (grab v) \
+                             (call-with-composable-continuation \
+                               (lambda (k) (if (not kk) (set! kk k)) v) t)) \
+                           (define (refusal? e) \
+                             (and (error-object? e) \
+                                  (let ((m (error-object-message e))) \
+                                    (and (>= (string-length m) 13) \
+                                         (string=? (substring m 0 13) \"cannot resume\")))))";
+
+    // The VM's second answer for the primitives that call back from Rust:
+    // not asserted. Invoking the capture reads a retired register (#1048),
+    // which a debug or `gc-check` build panics on and the plain release
+    // build answers `()` for, so only the first answer is checked there.
+    const UNASSERTED_1048: &str = "#1048";
+
+    // (body, first answer, the VM's second, the tree-walker's second)
+    let rows = [
+        (
+            "(prim-member 2 '(1 2 3) (lambda (a b) (grab (= a b))))".to_string(),
+            "(2 3)",
+            UNASSERTED_1048,
+            "refused",
+        ),
+        (
+            "(prim-assoc 2 '((1 . a) (2 . b)) (lambda (a b) (grab (= a b))))".to_string(),
+            "(2 . b)",
+            UNASSERTED_1048,
+            "refused",
+        ),
+        ("(force (delay (grab 'v)))".to_string(), "v", "v", "v"),
+        (
+            "((make-parameter 1 (lambda (v) (grab v))))".to_string(),
+            "1",
+            "again",
+            "again",
+        ),
+        (
+            "(let ((q (make-parameter 0 (lambda (v) (if (= v 5) (grab v) v))))) (q 5) (q))"
+                .to_string(),
+            "5",
+            "again",
+            "again",
+        ),
+        (
+            "(eval '(grab 'v) (interaction-environment))".to_string(),
+            "v",
+            "again",
+            "again",
+        ),
+        (
+            "(prim-call-with-port (open-output-string) (lambda (p) (grab 'v)))".to_string(),
+            "v",
+            UNASSERTED_1048,
+            "refused",
+        ),
+        (
+            format!(r#"(prim-call-with-input-file "{input}" (lambda (p) (grab 'v)))"#),
+            "v",
+            "again",
+            "again",
+        ),
+        (
+            format!(r#"(prim-call-with-output-file "{output}" (lambda (p) (grab 'v)))"#),
+            "v",
+            "again",
+            "again",
+        ),
+    ];
+
+    for (body, first, vm_again, tw_again) in &rows {
+        // In non-tail position the region holds a frame of the prompt's body
+        // as well as the callback's.
+        for (position, place, wrap) in [
+            ("tail", "BODY", "VALUE"),
+            ("non-tail", "(list 'x BODY)", "(x VALUE)"),
+        ] {
+            let program = format!(
+                "{PRELUDE} \
+                 (define first (call-with-continuation-prompt (lambda () {}) t \
+                                 (lambda (v . _) (list 'handled v)))) \
+                 (define again (guard (e ((refusal? e) 'refused)) \
+                                 (call-with-continuation-prompt (lambda () (kk 'again)) t \
+                                   (lambda (v . _) (list 'handled v))))) \
+                 (list first again)",
+                place.replace("BODY", body)
+            );
+            let shape = |v: &str| wrap.replace("VALUE", v);
+            let again = |v: &str| {
+                if v == "refused" {
+                    v.to_string()
+                } else {
+                    shape(v)
+                }
+            };
+            if *vm_again == UNASSERTED_1048 {
+                let first_only = format!(
+                    "{PRELUDE} \
+                     (call-with-continuation-prompt (lambda () {}) t \
+                       (lambda (v . _) (list 'handled v)))",
+                    place.replace("BODY", body)
+                );
+                assert_eq!(
+                    common::eval_program_vm(&first_only),
+                    shape(first),
+                    "VM, {position}: {body}"
+                );
+            } else {
+                assert_eq!(
+                    common::eval_program_vm(&program),
+                    format!("({} {})", shape(first), again(vm_again)),
+                    "VM, {position}: {body}"
+                );
+            }
+            assert_eq!(
+                common::eval_program_tree_walker(&program),
+                format!("({} {})", shape(first), again(tw_again)),
+                "tree-walker, {position}: {body}"
+            );
         }
     }
 }

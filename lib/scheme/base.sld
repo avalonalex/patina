@@ -126,6 +126,7 @@
     make-continuation-prompt-tag continuation-prompt-tag?
     default-continuation-prompt-tag
     call-with-continuation-prompt abort-current-continuation
+    call-with-composable-continuation
 
     ;; === Exceptions (§6.11) ===
     error
