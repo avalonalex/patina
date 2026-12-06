@@ -13,7 +13,7 @@
 //! This makes it clear which identifiers came from the macro template (have S3)
 //! versus which came from the use site (have S1,S2 but not S3).
 
-use crate::heap::{Heap, HeapObjectData};
+use crate::heap::{Heap, HeapObjectType};
 use crate::tagged_value::TaggedValue;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::fmt::Write;
@@ -259,21 +259,16 @@ impl CycleSearch {
                     }
                 }
             } else {
-                match heap.get_object(current) {
-                    HeapObjectData::Values(vals) => {
-                        for val in vals.iter() {
-                            if !Self::finishes_within(*val, heap, budget) {
-                                return false;
-                            }
-                        }
-                    }
-                    HeapObjectData::MutableCell(content) => {
-                        let content = *content;
-                        if !Self::finishes_within(content, heap, budget) {
+                if let Some(vals) = heap.get_values(current) {
+                    for val in vals.iter() {
+                        if !Self::finishes_within(*val, heap, budget) {
                             return false;
                         }
                     }
-                    _ => {}
+                } else if let Some(content) = heap.read_mutable_cell(current)
+                    && !Self::finishes_within(content, heap, budget)
+                {
+                    return false;
                 }
             }
             return true;
@@ -288,8 +283,8 @@ impl CycleSearch {
             || tv.is_vector()
             || (tv.is_object()
                 && matches!(
-                    heap.get_object(tv),
-                    HeapObjectData::Values(_) | HeapObjectData::MutableCell(_)
+                    heap.get_object_type(tv),
+                    HeapObjectType::Values | HeapObjectType::MutableCell
                 ))
     }
 
@@ -349,17 +344,12 @@ impl CycleSearch {
                 self.visit(heap.vector_ref(tv, i), heap);
             }
         } else {
-            match heap.get_object(tv) {
-                HeapObjectData::Values(vals) => {
-                    for val in vals.iter() {
-                        self.visit(*val, heap);
-                    }
+            if let Some(vals) = heap.get_values(tv) {
+                for val in vals.iter() {
+                    self.visit(*val, heap);
                 }
-                HeapObjectData::MutableCell(content) => {
-                    let content = *content;
-                    self.visit(content, heap);
-                }
-                _ => {}
+            } else if let Some(content) = heap.read_mutable_cell(tv) {
+                self.visit(content, heap);
             }
         }
         self.leave(tv);
@@ -445,18 +435,25 @@ fn format_complex(real: TaggedValue, imag: TaggedValue, heap: &Heap, buf: &mut S
     }
 }
 
-/// Format a HeapObjectData value
-fn format_object(obj: &HeapObjectData, heap: &Heap, buf: &mut String, printer: &mut Printer) {
-    match obj {
-        HeapObjectData::BigInt(n) => write!(buf, "{}", n).unwrap(),
-        HeapObjectData::Rational(r) => write!(buf, "{}", r).unwrap(),
-        HeapObjectData::Real(r) => format_real(*r, buf),
-        HeapObjectData::Complex { real, imag } => format_complex(*real, *imag, heap, buf),
-        HeapObjectData::Symbol(s) => buf.push_str(s),
-        HeapObjectData::Ephemeron(_) => buf.push_str("#<ephemeron>"),
-        HeapObjectData::Identifier(identifier) => {
-            buf.push_str(heap.symbol_spelling(identifier.name));
-            let scopes = heap.scope_set(identifier.scopes);
+/// Format the heap object `tv` names, by its kind (`HeapObjectType`, which
+/// the heap answers from an exhaustive match of its own), each kind read
+/// through its accessor. It matched on the object itself, lent by the heap,
+/// until 5a.0.5 (#1053): a kind laid out in a block has no enum to lend.
+fn format_object(tv: TaggedValue, heap: &Heap, buf: &mut String, printer: &mut Printer) {
+    const READ: &str = "an object of the kind the heap said it is";
+    match heap.get_object_type(tv) {
+        HeapObjectType::BigInt => write!(buf, "{}", heap.get_bigint(tv).expect(READ)).unwrap(),
+        HeapObjectType::Rational => write!(buf, "{}", heap.get_rational(tv).expect(READ)).unwrap(),
+        HeapObjectType::Real => format_real(heap.get_real(tv).expect(READ), buf),
+        HeapObjectType::Complex => {
+            let (real, imag) = heap.get_complex(tv).expect(READ);
+            format_complex(real, imag, heap, buf)
+        }
+        HeapObjectType::Symbol => buf.push_str(heap.get_symbol_name(tv).expect(READ)),
+        HeapObjectType::Ephemeron => buf.push_str("#<ephemeron>"),
+        HeapObjectType::Identifier => {
+            let (name, scopes) = heap.get_identifier_data(tv).expect(READ);
+            buf.push_str(name);
             if printer.with_scopes && !scopes.is_empty() {
                 write!(buf, "{}", scopes).unwrap();
             }
@@ -464,13 +461,13 @@ fn format_object(obj: &HeapObjectData, heap: &Heap, buf: &mut String, printer: &
         // Space-separated, not Rust's `{:?}` — that printed `#u8([1, 2])`,
         // which is not Scheme, in the one place this formatter is
         // user-facing: the REPL echoes results through `format_tagged`.
-        HeapObjectData::Bytevector(bv) => {
+        HeapObjectType::Bytevector => {
             buf.push_str("#u8(");
-            for (i, b) in bv.iter().enumerate() {
+            for i in 0..heap.bytevector_len(tv).expect(READ) {
                 if i > 0 {
                     buf.push(' ');
                 }
-                write!(buf, "{}", b).unwrap();
+                write!(buf, "{}", heap.bytevector_u8_ref(tv, i).expect(READ)).unwrap();
             }
             buf.push(')');
         }
@@ -479,11 +476,13 @@ fn format_object(obj: &HeapObjectData, heap: &Heap, buf: &mut String, printer: &
         // that `(error "cycle" xs)` with a circular `xs` could not hang it;
         // it has labels now (#457), and the choice stands on its own — an
         // irritant list can be long, and this is a one-line summary.
-        HeapObjectData::Exception { message, .. } => {
+        HeapObjectType::Exception => {
+            let (_kind, message, _irritants) = heap.get_exception(tv).expect(READ);
             write!(buf, "#<error-object: {}>", message).unwrap()
         }
-        HeapObjectData::Procedure(p) => {
+        HeapObjectType::Procedure => {
             use crate::procedure::Procedure;
+            let p = heap.get_procedure(tv).expect(READ);
             let Procedure::Primitive { qualified_name, .. } = p.as_ref();
             // qualified_name is "library/name", display as "library:name"
             if let Some(pos) = qualified_name.find('/') {
@@ -498,62 +497,69 @@ fn format_object(obj: &HeapObjectData, heap: &Heap, buf: &mut String, printer: &
                 write!(buf, "#<procedure:{}>", qualified_name).unwrap()
             }
         }
-        HeapObjectData::Closure { .. } => buf.push_str("#<procedure>"),
+        HeapObjectType::Closure => buf.push_str("#<procedure>"),
         // Cloned out of the heap's `PortTable`, and formatted after the
         // table's access has ended.
-        HeapObjectData::Port(id) => write!(buf, "{}", heap.port_of(*id)).unwrap(),
+        HeapObjectType::Port => write!(buf, "{}", heap.get_port(tv).expect(READ)).unwrap(),
         // Its body cloned out of the host payload table (#1026), and
         // formatted after the table's access has ended.
-        HeapObjectData::Macro { id, .. } => {
-            write!(buf, "#<macro:{}>", heap.macro_body(*id).name).unwrap()
+        HeapObjectType::Macro => {
+            write!(buf, "#<macro:{}>", heap.get_macro(tv).expect(READ).name).unwrap()
         }
         // Reachable from macro-debug output and from the residual cases in
         // `patina-tests/tests/syntax_as_a_value.rs` — a marker no longer
         // survives an ordinary variable reference. Prints its canonical
         // spelling, not the name it was reached by, so a `begin` imported as
         // `blk` is still visibly `begin`.
-        HeapObjectData::CoreSyntax(form) => write!(buf, "#<syntax:{}>", form).unwrap(),
-        HeapObjectData::RecordType { name, .. } => {
-            let name = heap.get_symbol_name(*name).unwrap_or("");
+        HeapObjectType::CoreSyntax => {
+            write!(buf, "#<syntax:{}>", heap.get_core_syntax(tv).expect(READ)).unwrap()
+        }
+        HeapObjectType::RecordType => {
+            let name = heap.record_type_name(tv).unwrap_or("");
             write!(buf, "#<record-type {name}>").unwrap()
         }
         // Its type's name, read through the type's object (4g.4, #1022).
-        HeapObjectData::Record { record_type, .. } => {
-            let name = heap.record_type_name(*record_type).unwrap_or("");
+        HeapObjectType::Record => {
+            let (record_type, _fields) = heap.get_record(tv).expect(READ);
+            let name = heap.record_type_name(record_type).unwrap_or("");
             write!(buf, "#<record {name}>").unwrap()
         }
-        HeapObjectData::Continuation { .. } => buf.push_str("#<continuation>"),
-        HeapObjectData::Parameter { .. } => buf.push_str("#<parameter>"),
-        HeapObjectData::Promise(_) => buf.push_str("#<promise>"),
+        HeapObjectType::Continuation => buf.push_str("#<continuation>"),
+        HeapObjectType::Parameter => buf.push_str("#<parameter>"),
+        HeapObjectType::Promise => buf.push_str("#<promise>"),
         // Internal: a promise's box, which no program holds.
-        HeapObjectData::PromiseBox(_) => buf.push_str("#<promise-box>"),
-        HeapObjectData::Values(vals) => {
-            for (i, val) in vals.iter().enumerate() {
+        HeapObjectType::PromiseBox => buf.push_str("#<promise-box>"),
+        HeapObjectType::Values => {
+            let count = heap.get_values(tv).expect(READ).len();
+            for i in 0..count {
                 if i > 0 {
                     buf.push('\n');
                 }
-                format_tagged_impl(*val, heap, buf, printer);
+                let val = heap.get_values(tv).expect(READ)[i];
+                format_tagged_impl(val, heap, buf, printer);
             }
         }
-        HeapObjectData::EnvironmentSpecifier { .. } => buf.push_str("#<environment>"),
-        HeapObjectData::PromptTag { id, name } => {
-            let name = heap.get_symbol_name(*name).unwrap_or("?");
+        HeapObjectType::Environment => buf.push_str("#<environment>"),
+        HeapObjectType::PromptTag => {
+            let (id, name) = heap.prompt_tag_parts(tv).expect(READ);
+            let name = heap.get_symbol_name(name).unwrap_or("?");
             write!(buf, "#<prompt-tag:{name}/{id}>").unwrap()
         }
-        HeapObjectData::LabelPlaceholder(n) => write!(buf, "#<label-placeholder:{}>", n).unwrap(),
-        HeapObjectData::VmClosure { code, .. } => {
+        HeapObjectType::LabelPlaceholder => write!(
+            buf,
+            "#<label-placeholder:{}>",
+            heap.label_placeholder(tv).expect(READ)
+        )
+        .unwrap(),
+        HeapObjectType::VmClosure => {
             // The VM's `CodeObjectId`, its descriptor's unit (#942): its slot
             // in the low half and its generation in the high, printed as the
             // VM's traces print it. Read from the descriptor, which the
             // closure keeps alive (#943).
-            let unit = match code.is_object().then(|| heap.get_object(*code)) {
-                Some(HeapObjectData::VmCode { unit, .. })
-                    if *unit != Heap::RELEASED_VM_CODE_UNIT =>
-                {
-                    Some(*unit)
-                }
-                _ => None,
-            };
+            let unit = heap
+                .get_vm_closure_code(tv)
+                .and_then(|code| heap.vm_code_unit(code))
+                .filter(|&unit| unit != Heap::RELEASED_VM_CODE_UNIT);
             match unit.map(|unit| (unit as u32, (unit >> 32) as u32)) {
                 Some((slot, 0)) => write!(buf, "#<procedure:{slot}>").unwrap(),
                 Some((slot, generation)) => {
@@ -562,18 +568,22 @@ fn format_object(obj: &HeapObjectData, heap: &Heap, buf: &mut String, printer: &
                 None => buf.push_str("#<procedure>"),
             }
         }
-        HeapObjectData::VmCode { unit, .. } => write!(buf, "#<code:{}>", *unit as u32).unwrap(),
-        HeapObjectData::MutableCell(content) => {
+        HeapObjectType::VmCode => {
+            write!(buf, "#<code:{}>", heap.vm_code_unit(tv).expect(READ) as u32).unwrap()
+        }
+        HeapObjectType::MutableCell => {
             buf.push_str("#<cell:");
-            let content = *content;
+            let content = heap.read_mutable_cell(tv).expect(READ);
             format_tagged_impl(content, heap, buf, printer);
             buf.push('>');
         }
         // Unnumbered, as the tree-walker's is: until 4e.5 (#945) the number
         // was the key of the VM's side table, which went with the tables.
-        HeapObjectData::VmContinuation { .. } => buf.push_str("#<continuation>"),
-        HeapObjectData::VmDelimitedContinuation { .. } => buf.push_str("#<delimited-continuation>"),
-        HeapObjectData::Free => buf.push_str("#<gc-freed-slot>"),
+        HeapObjectType::VmContinuation => buf.push_str("#<continuation>"),
+        HeapObjectType::VmDelimitedContinuation => buf.push_str("#<delimited-continuation>"),
+        HeapObjectType::Free => buf.push_str("#<gc-freed-slot>"),
+        // Reserved: no object has this type (#930).
+        HeapObjectType::Library => buf.push_str("#<object>"),
     }
 }
 
@@ -659,8 +669,7 @@ fn format_tagged_node(tv: TaggedValue, heap: &Heap, buf: &mut String, printer: &
 
     // Object types
     if tv.is_object() {
-        let obj = heap.get_object(tv);
-        format_object(obj, heap, buf, printer);
+        format_object(tv, heap, buf, printer);
         return;
     }
 

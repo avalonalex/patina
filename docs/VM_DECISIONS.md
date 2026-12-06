@@ -269,8 +269,9 @@ pub type CxHandler =
   no port of its own.
 - **Stores** go through the funnel (`Cx::store`, the ranges), and a record's
   field through its `RecordField`.
-- **The datum writer** reads an object's kind through `Cx::get_object` and
-  its values through the context's accessors. Its `_tagged` entry points
+- **The datum writer** reads an object's kind through `Cx::object_type`
+  and each kind through the context's accessors; it is lent no object
+  (#1053). Its `_tagged` entry points
   cross a word in for a host (`NoGcScope::cross`).
 - **A resumable primitive** starts and resumes with the context, and answers
   a `Step<'gc>` of its values. The step leaves the context as words

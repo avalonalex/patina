@@ -793,7 +793,9 @@ fn procedure_freed_with_its_environment<B: Backend>(interp: Interpreter<B>) {
     interp.eval_program_owned("(gc)").unwrap();
     let heap = interp.backend().heap().clone();
     let message = panic_message(|| {
-        heap.borrow().get_object(raw);
+        // Any reader of the object reaches the check; `get_object` itself
+        // is the heap module's own since 5a.0.5 (#1053).
+        heap.borrow().get_object_type(raw);
     });
     assert!(message.contains("use-after-free"), "{message}");
 }

@@ -1,7 +1,7 @@
 //! The context, the funnel and the reshaped reads (#703).
 
 use super::*;
-use crate::heap::new_shared_heap;
+use crate::heap::{HeapObjectData, new_shared_heap};
 use crate::{GcDriver, Instance, NoGcScope, SharedHeap};
 
 /// Run `f` with the driver's context over a fresh heap.

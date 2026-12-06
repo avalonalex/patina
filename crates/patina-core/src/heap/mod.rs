@@ -402,12 +402,15 @@ pub struct IdentifierData {
 /// value (#708): a cell's value and a parameter's (#930), an ephemeron's
 /// pair (4g.1, #1019), a promise box's state (4g.3, #1021) and a record's
 /// fields (4g.6, #1024), which held theirs in an `Interior`, a `RefCell`
-/// only core could borrow, until GC stage 4g. What keeps code outside core
-/// from writing one is that nothing answers a `&mut HeapObjectData`: code
-/// outside core can match a value on its kind, as the datum writer does, but
-/// cannot assign a payload, even with the heap borrowed mutably:
+/// only core could borrow, until GC stage 4g. What keeps code outside the
+/// heap module from writing one is that it is lent no object at all: since
+/// 5a.0.5 (#1053) `Heap::get_object` is the heap module's own, and code
+/// outside it asks an object's kind ([`Heap::get_object_type`]) and reads
+/// each kind through its accessor, as the datum writer and `debug_format`
+/// do. Until then it could match a lent object on its kind, and could not
+/// assign through the match (`E0594`); now the read itself is refused:
 ///
-/// ```compile_fail,E0594
+/// ```compile_fail,E0624
 /// use patina_core::TaggedValue;
 /// use patina_core::heap::{Heap, HeapObjectData};
 ///
@@ -418,24 +421,14 @@ pub struct IdentifierData {
 /// }
 /// ```
 ///
-/// ```compile_fail,E0594
+/// ```compile_fail,E0624
 /// use patina_core::TaggedValue;
 /// use patina_core::heap::{Heap, HeapObjectData};
 ///
-/// fn install_by_hand(heap: &mut Heap, parameter: TaggedValue, value: TaggedValue) {
-///     if let HeapObjectData::Parameter { value: held, .. } = heap.get_object(parameter) {
-///         *held = value;
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0594
-/// use patina_core::TaggedValue;
-/// use patina_core::heap::{Heap, HeapObjectData, PromiseState};
-///
-/// fn force_by_hand(heap: &mut Heap, promise_box: TaggedValue, value: TaggedValue) {
-///     if let HeapObjectData::PromiseBox(state) = heap.get_object(promise_box) {
-///         *state = PromiseState::Forced(value);
+/// fn read_by_hand(heap: &Heap, parameter: TaggedValue) -> Option<TaggedValue> {
+///     match heap.get_object(parameter) {
+///         HeapObjectData::Parameter { value, .. } => Some(*value),
+///         _ => None,
 ///     }
 /// }
 /// ```
@@ -668,6 +661,7 @@ pub enum HeapObjectData {
 
 impl HeapObjectData {
     /// Get the type tag for this object
+    #[inline]
     pub fn object_type(&self) -> HeapObjectType {
         match self {
             HeapObjectData::BigInt(_) => HeapObjectType::BigInt,
@@ -2115,8 +2109,8 @@ impl Heap {
         }))
     }
 
-    /// The scope set at `id` in the heap's table (#788).
-    #[inline]
+    /// The scope set at `id` in the heap's table (#788), for the tests.
+    #[cfg(test)]
     pub(crate) fn scope_set(&self, id: ScopeSetId) -> &crate::scope::ScopeSet {
         self.scope_sets.get(id)
     }
@@ -2975,6 +2969,20 @@ impl Heap {
         }
     }
 
+    /// The unit a code descriptor was made with, the number the VM gives its
+    /// code, or [`Heap::RELEASED_VM_CODE_UNIT`] for one that was released;
+    /// `None` for anything but a descriptor. For a formatter, which prints
+    /// the number and reads nothing else of the descriptor (#1053).
+    pub fn vm_code_unit(&self, desc: TaggedValue) -> Option<u64> {
+        if !desc.is_object() {
+            return None;
+        }
+        match self.get_object(desc) {
+            HeapObjectData::VmCode { unit, .. } => Some(*unit),
+            _ => None,
+        }
+    }
+
     /// A VM code descriptor's parts, for the dispatch loop's cache (#942):
     /// its body's address, its constants' buffer and their number, and its
     /// unit. `None` if `desc` is not a descriptor, or is one whose body has
@@ -3302,18 +3310,20 @@ impl Heap {
         object
     }
 
-    /// Get object data reference. A payload that changes is a plain field
-    /// that only the funnel writes, through `&mut Heap`: outside core a match
-    /// names the kind and reads it, and the accessors read the payload by
-    /// value (#708, #930).
+    /// Get object data reference, for the heap module alone (#1053): a
+    /// kind laid out in a block has no `HeapObjectData` to lend, so nothing
+    /// outside this module matches on one. Code outside asks the kind
+    /// ([`Heap::get_object_type`]) and reads through the accessors, which
+    /// answer by value (#708, #930).
     #[inline(always)]
-    pub fn get_object(&self, ptr: TaggedValue) -> &HeapObjectData {
+    pub(in crate::heap) fn get_object(&self, ptr: TaggedValue) -> &HeapObjectData {
         debug_assert!(ptr.is_object());
         self.object_checks.check("object", ptr);
         &self.objects[ptr.heap_index() as usize]
     }
 
     /// Get object type
+    #[inline]
     pub fn get_object_type(&self, ptr: TaggedValue) -> HeapObjectType {
         self.get_object(ptr).object_type()
     }
@@ -3599,12 +3609,6 @@ impl Heap {
             HeapObjectData::Port(id) => Some(self.handles.ports().get(*id, tv)),
             _ => None,
         }
-    }
-
-    /// The port of the entry `id`, for a reader that holds an object's
-    /// payload but not its word (`debug_format`).
-    pub(crate) fn port_of(&self, id: PortId) -> Rc<crate::port::Port> {
-        self.handles.ports().port(id)
     }
 
     /// The heap's port objects' entries in its `PortTable`, string ports

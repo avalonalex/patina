@@ -5,9 +5,9 @@
 //!
 //! The write path walks values through the context (#706): `write_tagged`
 //! and `find_circular_tagged` for the compound types (pairs, vectors,
-//! strings), and the leaf object types (BigInt, Symbol, etc.) through
-//! `Cx::get_object`'s view of the object, or a value accessor where a part
-//! is a value. `format_write` and its siblings take the context. A host that
+//! strings), and the leaf object types (BigInt, Symbol, etc.) by their kind
+//! (`Cx::object_type`), each read through its own accessor: the writer is
+//! lent no object (#1053). `format_write` and its siblings take the context. A host that
 //! holds a word crosses it in first (`NoGcScope::cross`), as the interpreter's
 //! `format_write_tagged` does.
 
@@ -293,9 +293,12 @@ const ERROR_OBJECT_OPEN: &str = "#<error-object: ";
 /// Format a heap value that the datum writer treats as a leaf — one whose
 /// parts, if any, it does not descend into.
 ///
-/// Dispatches on the `HeapObjectData` variant rather than probing accessors in
-/// turn, so that a heap variant with no rendering here is a non-exhaustive
-/// `match` at compile time instead of `#<unknown>` in a user's output. It was
+/// Dispatches on the object's kind (`HeapObjectType`, which the heap answers
+/// from an exhaustive match of its own) rather than probing accessors in
+/// turn, so that a kind with no rendering here is a non-exhaustive `match`
+/// at compile time instead of `#<unknown>` in a user's output. The match was
+/// on the object itself, lent by the heap, until 5a.0.5 (#1053): a kind laid
+/// out in a block has no enum to lend. It was
 /// a probe chain until issue #181, and the chain had lost three kinds of value
 /// an ordinary program can hold: an error object (`(guard (e (#t e)) (error
 /// "boom"))`), a continuation, and — on the VM, where a `lambda` allocates
@@ -304,7 +307,7 @@ const ERROR_OBJECT_OPEN: &str = "#<error-object: ";
 /// (procedures in record fields, then environment specifiers), which is the
 /// argument for dispatching instead.
 ///
-/// This is not the only formatter over `HeapObjectData`:
+/// This is not the only formatter over the heap's kinds:
 /// `patina_core::debug_format` has its own match, and the two deliberately
 /// differ — that one names things for a person debugging the interpreter
 /// (`#<procedure:{code_id}>`, `#<macro:{name}>`, `#<delimited-continuation>`, a
@@ -314,7 +317,7 @@ const ERROR_OBJECT_OPEN: &str = "#<error-object: ";
 /// means teaching both. Nothing here is `read`-able syntax; R7RS gives these
 /// types no external representation.
 fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out: &mut String) {
-    use patina_core::heap::HeapObjectData;
+    use patina_core::heap::HeapObjectType;
     use std::fmt::Write;
 
     // A closure has its own tag, so it never reaches the object dispatch.
@@ -335,29 +338,38 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
         return;
     }
 
-    match &*cx.get_object(tv) {
-        HeapObjectData::Symbol(name) => write_symbol_name(name, display_mode, out),
+    match cx.object_type(tv) {
+        HeapObjectType::Symbol => {
+            let name = cx.get_symbol_name(tv).expect("a symbol");
+            write_symbol_name(&name, display_mode, out)
+        }
         // Its name's spelling, read through its symbol (#790).
-        HeapObjectData::Identifier(_) => {
+        HeapObjectType::Identifier => {
             let name = cx
                 .get_symbol_or_identifier_name(tv)
                 .expect("an identifier's name is a symbol");
             write_symbol_name(&name, display_mode, out)
         }
-        HeapObjectData::BigInt(n) => out.push_str(&n.to_string()),
-        HeapObjectData::Rational(r) => out.push_str(&r.to_string()),
-        HeapObjectData::Real(f) => format_real_number(*f, out),
+        HeapObjectType::BigInt => out.push_str(&cx.get_bigint(tv).expect("a bignum").to_string()),
+        HeapObjectType::Rational => {
+            out.push_str(&cx.get_rational(tv).expect("a rational").to_string())
+        }
+        HeapObjectType::Real => format_real_number(cx.get_real(tv).expect("a flonum"), out),
         // The parts are values, so they are read as values.
-        HeapObjectData::Complex { .. } => {
+        HeapObjectType::Complex => {
             let (real, imag) = cx.get_complex(tv).expect("a complex number");
             format_complex(cx, real, imag, out)
         }
-        HeapObjectData::Bytevector(bytes) => {
+        // Each byte by value: the writer holds no slice of the object.
+        HeapObjectType::Bytevector => {
             out.push_str("#u8(");
-            for (i, b) in bytes.iter().enumerate() {
+            for i in 0..cx.bytevector_len(tv).expect("a bytevector") {
                 if i > 0 {
                     out.push(' ');
                 }
+                let b = cx
+                    .bytevector_u8_ref(tv, i)
+                    .expect("an index below the length");
                 out.push_str(&b.to_string());
             }
             out.push(')');
@@ -373,69 +385,77 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
         // the assertion is how that is found in a debug build, and the lossy
         // rendering below is what a release build degrades to rather than
         // panicking inside a formatter.
-        HeapObjectData::Exception { message, .. } => {
+        HeapObjectType::Exception => {
             debug_assert!(
                 false,
                 "an error object reached the leaf formatter, which cannot \
                  render its irritants: intercept it in the caller"
             );
             out.push_str(ERROR_OBJECT_OPEN);
-            out.push_str(message);
+            if let Some((_kind, message, _irritants)) = cx.get_exception(tv) {
+                out.push_str(&message);
+            }
             out.push('>');
         }
         // Every kind of procedure prints alike, so the two backends agree:
         // `Procedure` is both backends' primitives, `Closure` a `lambda` the
         // tree-walker made (#990), `VmClosure` one compiled by the VM.
-        HeapObjectData::Procedure(_)
-        | HeapObjectData::Closure { .. }
-        | HeapObjectData::VmClosure { .. } => out.push_str("#<procedure>"),
-        HeapObjectData::Port(_) => out.push_str("#<port>"),
+        HeapObjectType::Procedure | HeapObjectType::Closure | HeapObjectType::VmClosure => {
+            out.push_str("#<procedure>")
+        }
+        HeapObjectType::Port => out.push_str("#<port>"),
         // A VM code descriptor, which a program never holds (#942).
-        HeapObjectData::VmCode { .. } => out.push_str("#<code>"),
-        HeapObjectData::RecordType { .. } => {
+        HeapObjectType::VmCode => out.push_str("#<code>"),
+        HeapObjectType::RecordType => {
             let name = cx.record_type_spelling(tv);
             write!(out, "#<record-type {}>", name.as_deref().unwrap_or("")).unwrap()
         }
         // Its type's name, read through the type's object (4g.4, #1022).
-        HeapObjectData::Record { .. } => {
+        HeapObjectType::Record => {
             let name = cx
                 .record_type_of(tv)
                 .and_then(|t| cx.record_type_spelling(t).map(|n| n.to_string()));
             write!(out, "#<record {}>", name.as_deref().unwrap_or("")).unwrap()
         }
-        // Opaque, see the `HeapObjectData::Ephemeron` doc.
-        HeapObjectData::Ephemeron(_) => out.push_str("#<ephemeron>"),
-        HeapObjectData::Promise(_) => out.push_str("#<promise>"),
-        HeapObjectData::Macro { .. } => out.push_str("#<macro>"),
+        // Opaque, see the doc of the heap's `Ephemeron` variant.
+        HeapObjectType::Ephemeron => out.push_str("#<ephemeron>"),
+        HeapObjectType::Promise => out.push_str("#<promise>"),
+        HeapObjectType::Macro => out.push_str("#<macro>"),
         // Syntactic keyword. Not dead, though it is hard to reach: a variable
         // reference to syntax is refused at desugar time, so this formats the
         // residual cases pinned in `patina-tests/tests/syntax_as_a_value.rs`
         // (a forward reference, a shadowed spelling). Names the form rather
         // than the binding it arrived through, so `blk` still writes
         // `#<syntax:begin>`.
-        HeapObjectData::CoreSyntax(form) => write!(out, "#<syntax:{}>", form).unwrap(),
-        HeapObjectData::Values(_) => out.push_str("#<values>"),
+        HeapObjectType::CoreSyntax => {
+            let form = cx.get_core_syntax(tv).expect("a syntactic keyword");
+            write!(out, "#<syntax:{}>", form).unwrap()
+        }
+        HeapObjectType::Values => out.push_str("#<values>"),
         // A procedure per R7RS §4.2.6, named for what it is.
-        HeapObjectData::Parameter { .. } => out.push_str("#<parameter>"),
-        HeapObjectData::EnvironmentSpecifier { .. } => out.push_str("#<environment>"),
+        HeapObjectType::Parameter => out.push_str("#<parameter>"),
+        HeapObjectType::Environment => out.push_str("#<environment>"),
         // One spelling for all three: the tree-walker captures into
         // `Continuation`, the VM into an object of words of its own, and a
         // program cannot tell which backend it is running on.
-        HeapObjectData::Continuation { .. }
-        | HeapObjectData::VmContinuation { .. }
-        | HeapObjectData::VmDelimitedContinuation { .. } => out.push_str("#<continuation>"),
-        HeapObjectData::PromptTag { .. } => {
-            out.push_str(&cx.prompt_tag_text(tv).unwrap_or_default())
-        }
+        HeapObjectType::Continuation
+        | HeapObjectType::VmContinuation
+        | HeapObjectType::VmDelimitedContinuation => out.push_str("#<continuation>"),
+        HeapObjectType::PromptTag => out.push_str(&cx.prompt_tag_text(tv).unwrap_or_default()),
         // The rest are internal and should reach no program's output — a
-        // freed slot is a use-after-free that `get_object` refuses in a check
+        // freed slot is a use-after-free that the heap's readers refuse in a check
         // build, so that arm only renders in a plain release one. They are
         // spelled out anyway, because the point of the match is that the next
         // variant added cannot quietly become `#<unknown>`.
-        HeapObjectData::MutableCell(_) => out.push_str("#<cell>"),
-        HeapObjectData::PromiseBox(_) => out.push_str("#<promise-box>"),
-        HeapObjectData::LabelPlaceholder(n) => write!(out, "#<label-placeholder:{}>", n).unwrap(),
-        HeapObjectData::Free => out.push_str("#<gc-freed-slot>"),
+        HeapObjectType::MutableCell => out.push_str("#<cell>"),
+        HeapObjectType::PromiseBox => out.push_str("#<promise-box>"),
+        HeapObjectType::LabelPlaceholder => {
+            let n = cx.label_placeholder(tv).expect("a label placeholder");
+            write!(out, "#<label-placeholder:{}>", n).unwrap()
+        }
+        HeapObjectType::Free => out.push_str("#<gc-freed-slot>"),
+        // Reserved: no object has this type (#930).
+        HeapObjectType::Library => out.push_str("#<unknown>"),
     }
 }
 

@@ -25,9 +25,9 @@
 //! read, a [`Ref`] tied to the `&Cx` borrow, cannot be held across an
 //! allocation, which needs `&mut`: the borrow checker refuses what was a
 //! `BorrowMutError` at run time. No method returns `&BigInt`, `&mut [char]`
-//! or `&mut [TaggedValue]` into the heap. [`Cx::get_object`] hands the datum
-//! writer an object to match on, whose changing payloads it cannot borrow
-//! (#708).
+//! or `&mut [TaggedValue]` into the heap, and none lends an object: the
+//! datum writer asks an object's kind ([`Cx::object_type`]) and reads each
+//! kind through its accessor (#708, #1053).
 //!
 //! **Coverage.** The methods are what `patina-frontend`, `patina-macros`,
 //! `patina-primitives`, `patina-runtime` and the hosts call on `Heap` today,
@@ -159,7 +159,7 @@ use num_rational::BigRational;
 
 use super::mutator::Mutator;
 use super::scope_sets::ScopeSetMemo;
-use super::{Heap, HeapObjectData, PromiseState};
+use super::{Heap, HeapObjectType, PromiseState};
 use crate::compiled_macro::{CompiledMacro, LiteralId};
 use crate::environment::{BindingLocation, Environment, IntroducedDefinition, RelinkTarget};
 use crate::error::{ExceptionKind, SourceLocation};
@@ -188,7 +188,7 @@ pub use funnel::{
 /// embedding API"): a host primitive is written against it, through
 /// `Interpreter::with` and `Prim`. One rule sorts its methods. A method is
 /// inside, changing only by #601's convention, unless its signature names a
-/// raw type. Such a method is raw: `get_object`'s `HeapObjectData`,
+/// raw type. Such a method is raw: `object_type`'s `HeapObjectType`,
 /// `register_root`'s `RootProvider`, `get_procedure`'s `Procedure`, and the
 /// rest. An `Environment` or a `Library` keeps a method inside, since their
 /// names are promised and only their members raw.
@@ -971,12 +971,14 @@ impl<'gc> Cx<'gc> {
         self.heap.borrow().host_frame_bytes()
     }
 
-    /// [`Heap::get_object`], borrowed: for the datum writer, which matches on
-    /// the object's kind. Its words are raw, and a payload that changes is
-    /// a plain field, which a match can read but not assign (#708, #1024).
+    /// [`Heap::get_object_type`]: which kind of object `v` is, for the datum
+    /// writer's dispatch. `v` must be an object (`Value::is_object`). The
+    /// kinds are the heap's own and change with it, so this method is raw
+    /// (`docs/README.md`). It took the place of `get_object`, which lent the
+    /// object itself (#1053).
     #[inline]
-    pub fn get_object(&self, v: Value<'gc>) -> Ref<'_, HeapObjectData> {
-        Ref::map(self.heap.borrow(), |h| h.get_object(v.tagged()))
+    pub fn object_type(&self, v: Value<'gc>) -> HeapObjectType {
+        self.heap.borrow().get_object_type(v.tagged())
     }
 
     // ------------------------------------------------------------------------
