@@ -781,7 +781,12 @@ On `Return { val }`:
    (`ExecutionState::answer_floor`, which `run_apply_proc` sets and every
    other re-entry boundary clears), and the delivering site raises it as an
    error a program can catch, in the frame that called the primitive (#972,
-   #1048). The re-entered callback's remainder has run by then; a
+   #1048), after the returned frame's handlers and prompts have closed
+   (`route_error`). A full continuation whose own delivery is the
+   callback's return (the callback tail-called `call/cc`) is judged where
+   it arrives by whether its boundaries are all still live
+   (`deliver_arrival`), since a jump out of a nested boundary arrives
+   before the floor is the callback's again. The re-entered callback's remainder has run by then; a
    continuation that leaves again before the return, as `guard`'s does to
    raise a declined condition again, is never refused. One case is not
    told apart (#1066): a dead callback's frame that returns at the

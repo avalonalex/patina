@@ -689,7 +689,7 @@ fn handle_control_primitive(
             // kept with it.
             state
                 .execution
-                .return_into(ReturnFrame::Top, dst, TaggedValue::NULL)?;
+                .clear_destination(ReturnFrame::Top, dst, TaggedValue::NULL);
             // Capture a full continuation: one heap object of the whole
             // machine's words (#945). No safe point from the extents'
             // vectors to the object that holds them: they are in Rust alone
@@ -750,7 +750,7 @@ fn handle_control_primitive(
             // held is neither in the copy nor kept by the waiting frame.
             state
                 .execution
-                .return_into(ReturnFrame::Top, dst, TaggedValue::NULL)?;
+                .clear_destination(ReturnFrame::Top, dst, TaggedValue::NULL);
             // From the capture to the object nothing polls, asserted (#624).
             // From there `cont_tv` is in Rust alone until `call_any` writes
             // it into `proc`'s frame or a primitive `proc` returns; a poll on
@@ -1524,7 +1524,7 @@ pub(super) fn step_wind_jump_with(
     if !state.execution.is_empty() {
         state
             .execution
-            .return_into(ReturnFrame::Top, cc.deliver_reg, value)?;
+            .deliver_arrival(cc.deliver_reg, value, kept == inside)?;
     }
     drop(window);
     Ok(())
@@ -2222,9 +2222,9 @@ pub(super) fn deliver_before_collecting(state: &mut VmState, exit_depth: Depth) 
     // A stub with no destination has no register to clear, and one whose
     // callback's primitive is gone is refused where its own value is
     // delivered (`DeadReturn`), not here.
-    let _ = state
+    state
         .execution
-        .return_into(ReturnFrame::Caller, return_reg, TaggedValue::UNSPECIFIED);
+        .clear_destination(ReturnFrame::Caller, return_reg, TaggedValue::UNSPECIFIED);
 }
 
 /// The registry index of `prim`, if it is a resumable primitive

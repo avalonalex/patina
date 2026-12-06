@@ -74,6 +74,10 @@ pub(super) struct ExecutionState {
     /// else has nobody to take it ([`DeadReturn`]).
     #[trace(skip, reason = "a stack depth")]
     answer_floor: Cell<usize>,
+    /// Set where a delivery is refused ([`DeadReturn`]) and taken by the
+    /// loop that routes the error ([`ExecutionState::take_dead_return`]).
+    #[trace(skip, reason = "a flag")]
+    dead_return: Cell<bool>,
 }
 
 /// [`ExecutionState::set_answer_floor`]'s value for "no callback delivers
@@ -385,6 +389,7 @@ impl ExecutionState {
             awaiting: Awaiting::default(),
             answer: Cell::new(None),
             answer_floor: Cell::new(NO_ANSWER_FLOOR),
+            dead_return: Cell::new(false),
         }
     }
 
@@ -453,6 +458,7 @@ impl ExecutionState {
             awaiting: Awaiting::default(),
             answer: Cell::new(None),
             answer_floor: Cell::new(NO_ANSWER_FLOOR),
+            dead_return: Cell::new(false),
         }
     }
 
@@ -749,10 +755,54 @@ impl ExecutionState {
             ReturnFrame::Caller => self.stack.bytes_below_top(),
         };
         if receiving != self.answer_floor.get() {
+            self.dead_return.set(true);
             return Err(DeadReturn);
         }
         self.answer.set(Some(value));
         Ok(())
+    }
+
+    /// Whether a delivery has been refused ([`DeadReturn`]) since this was
+    /// last asked. For the dispatch loop that routes the error: the frame
+    /// whose value it was has returned, so the handlers and prompts of its
+    /// extent close before the error is raised, as they do after any return.
+    pub(super) fn take_dead_return(&self) -> bool {
+        self.dead_return.replace(false)
+    }
+
+    /// [`Self::return_into`] for a write that is housekeeping and no return:
+    /// a destination cleared before a capture or a collection, so that what
+    /// it held is not kept. A call with no destination has no register to
+    /// clear, and whether anybody is there to take its value is not this
+    /// write's to say.
+    pub(super) fn clear_destination(&mut self, frame: ReturnFrame, reg: u16, value: TaggedValue) {
+        if self.return_into(frame, reg, value).is_err() {
+            self.dead_return.set(false);
+        }
+    }
+
+    /// A full continuation's delivery where it arrives: [`Self::return_into`]
+    /// of the top frame, except that a continuation whose own delivery is a
+    /// callback's return (`reg` is [`CallFrame::NO_RETURN`]: the callback
+    /// tail-called `call/cc`) is judged by `callback_live`, whether every
+    /// boundary it was captured inside is still on the Rust stack, and not by
+    /// the floor. The floor is the innermost boundary's, and a jump out of
+    /// a boundary nested in the callback arrives before that one has put the
+    /// callback's back.
+    pub(super) fn deliver_arrival(
+        &mut self,
+        reg: u16,
+        value: TaggedValue,
+        callback_live: bool,
+    ) -> Result<(), DeadReturn> {
+        match self.return_into(ReturnFrame::Top, reg, value) {
+            Err(DeadReturn) if callback_live => {
+                self.dead_return.set(false);
+                self.answer.set(Some(value));
+                Ok(())
+            }
+            delivered => delivered,
+        }
     }
 
     /// Say where a callback's value is taken, and answer what was there

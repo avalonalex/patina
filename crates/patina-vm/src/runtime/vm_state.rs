@@ -2573,7 +2573,7 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
     // few calls the form makes. An interrupt posted since is raised here,
     // as at any poll (#701).
     if let Err(e) = poll(state) {
-        route_error(state, e)?;
+        route_error(state, e, exit_depth)?;
     }
 
     loop {
@@ -2629,12 +2629,12 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
                     // A continuation reinstated: a poll site (§12), since the
                     // frame it landed in resumes at a pc no entry poll sees.
                     if let Err(e) = poll(state) {
-                        route_error(state, e)?;
+                        route_error(state, e, exit_depth)?;
                     }
                     continue;
                 }
 
-                route_error(state, e)?;
+                route_error(state, e, exit_depth)?;
             }
         }
     }
@@ -2644,7 +2644,16 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
 /// raised non-continuably in the innermost, after which the loop goes on
 /// with the handler's call, or answered when it is not catchable or no
 /// handler is installed, for the loop to return.
-fn route_error(state: &mut VmState, e: VmError) -> Result<(), VmError> {
+///
+/// A refused return ([`DeadReturn`](super::execution_state::DeadReturn)) is
+/// raised after the returned frame's handlers and prompts have closed, as
+/// they close after any return: the delivering site left before its own
+/// close-out, and a handler the callback installed in tail position is not
+/// the one the error is for.
+fn route_error(state: &mut VmState, e: VmError, exit_depth: Depth) -> Result<(), VmError> {
+    if state.execution.take_dead_return() {
+        pop_resolved_extents(state, exit_depth);
+    }
     // Attach source location from the current frame's code object if available.
     let e = attach_source_location(state, e);
 

@@ -518,25 +518,27 @@ fn a_composable_continuation_captured_in_a_rust_callback_is_refused_by_both_back
                              (let ((n (string-length prefix))) \
                                (and (>= (string-length m) n) \
                                     (string=? (substring m 0 n) prefix)))) \
-                           (define (refusal? e) \
+                           (define (refusal e) \
                              (and (error-object? e) \
                                   (let ((m (error-object-message e))) \
-                                    (or (starts? m \"cannot resume\") \
-                                        (starts? m \"a procedure called by a primitive returned\")))))";
+                                    (cond ((starts? m \"cannot resume\") 'at-invoke) \
+                                          ((starts? m \"a procedure called by a primitive returned\") \
+                                           'at-return) \
+                                          (else #f)))))";
 
     // (body, first answer, the VM's second, the tree-walker's second)
     let rows = [
         (
             "(prim-member 2 '(1 2 3) (lambda (a b) (grab (= a b))))".to_string(),
             "(2 3)",
-            "refused",
-            "refused",
+            "at-return",
+            "at-invoke",
         ),
         (
             "(prim-assoc 2 '((1 . a) (2 . b)) (lambda (a b) (grab (= a b))))".to_string(),
             "(2 . b)",
-            "refused",
-            "refused",
+            "at-return",
+            "at-invoke",
         ),
         ("(force (delay (grab 'v)))".to_string(), "v", "v", "v"),
         (
@@ -561,8 +563,8 @@ fn a_composable_continuation_captured_in_a_rust_callback_is_refused_by_both_back
         (
             "(prim-call-with-port (open-output-string) (lambda (p) (grab 'v)))".to_string(),
             "v",
-            "refused",
-            "refused",
+            "at-return",
+            "at-invoke",
         ),
         (
             format!(r#"(prim-call-with-input-file "{input}" (lambda (p) (grab 'v)))"#),
@@ -589,7 +591,7 @@ fn a_composable_continuation_captured_in_a_rust_callback_is_refused_by_both_back
                 "{PRELUDE} \
                  (define first (call-with-continuation-prompt (lambda () {}) t \
                                  (lambda (v . _) (list 'handled v)))) \
-                 (define again (guard (e ((refusal? e) 'refused)) \
+                 (define again (guard (e ((refusal e) => values)) \
                                  (call-with-continuation-prompt (lambda () (kk 'again)) t \
                                    (lambda (v . _) (list 'handled v))))) \
                  (list first again)",
@@ -597,7 +599,7 @@ fn a_composable_continuation_captured_in_a_rust_callback_is_refused_by_both_back
             );
             let shape = |v: &str| wrap.replace("VALUE", v);
             let again = |v: &str| {
-                if v == "refused" {
+                if v == "at-return" || v == "at-invoke" {
                     v.to_string()
                 } else {
                     shape(v)
@@ -694,6 +696,15 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
             "(dynamic-wind (lambda () #f) (lambda () (save!) (= a b)) (lambda () #f))",
             "((r (2 3)) (r refused))",
         ),
+        // A handler the callback installed in tail position closed when its
+        // thunk returned: the refusal is not for it.
+        (
+            direct,
+            "(with-exception-handler \
+               (lambda (e) (note 'the-callbacks-handler) #f) \
+               (lambda () (save!) (= a b)))",
+            "((r (2 3)) (r refused))",
+        ),
         // Reached through the general call's path rather than
         // `CallPrimitive`'s.
         (
@@ -704,6 +715,36 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
     ];
     for (call, comparator, expected) in cases {
         assert_eq!(run(call, comparator), expected, "{call} {comparator}");
+    }
+
+    // The other two primitives that call back from Rust.
+    for (call, expected) in [
+        (
+            "(prim-assoc 2 '((1 . a) (2 . b)) (lambda (a b) (save!) (= a b)))",
+            "((r (2 . b)) (r refused))",
+        ),
+        (
+            "(prim-call-with-port (open-input-string \"x\") (lambda (port) (save!) 'v))",
+            "((r v) (r refused))",
+        ),
+    ] {
+        assert_eq!(
+            common::eval_program_vm(&format!(
+                "{PRELUDE} \
+                 (import (rename (only (patina internal lists) assoc) (assoc prim-assoc)) \
+                         (rename (only (patina internal io) call-with-port) \
+                                 (call-with-port prim-call-with-port))) \
+                 (let ((kin #f) (n 0)) \
+                   (define (save!) (call/cc (lambda (c) (if (not kin) (set! kin c))))) \
+                   (let ((r (guard (e ((refusal? e) 'refused)) {call}))) \
+                     (note (list 'r r)) \
+                     (set! n (+ n 1)) \
+                     (if (= n 1) (kin #f)) \
+                     (reverse log)))"
+            )),
+            expected,
+            "{call}"
+        );
     }
 }
 
@@ -734,6 +775,32 @@ fn a_continuation_that_never_returns_into_a_finished_callback_still_resumes() {
                      (= a b))))) \
              (reverse log)",
             "((2 1 1) (2 1 2) (2 2 1) (2 2 2))",
+        ),
+        // A capture in the callback's tail position, whose delivery is the
+        // callback's return, invoked beneath a second primitive's callback
+        // while the first primitive waits: every comparison answers #f.
+        (
+            "(prim-member 1 '(1 2) \
+               (lambda (a b) \
+                 (call/cc (lambda (k) \
+                   (prim-member 5 '(5) (lambda (c d) (k #f))) \
+                   #t))))",
+            "#f",
+        ),
+        // A callback that is over, re-entered, tail-calls `call/cc` and
+        // leaves from its receiver: nothing returned.
+        (
+            "(let ((kin #f) (n 0)) \
+               (let ((r (call/cc (lambda (leave) \
+                          (prim-member 2 '(1 2 3) \
+                            (lambda (a b) \
+                              (call/cc (lambda (c) (if (not kin) (set! kin c)))) \
+                              (call/cc (lambda (c) \
+                                (if (> n 0) (leave 'left) (= a b)))))))))) \
+                 (set! n (+ n 1)) \
+                 (if (= n 1) (kin #f)) \
+                 (list r n)))",
+            "(left 2)",
         ),
         // A declining guard: the condition reaches the outer one.
         (
