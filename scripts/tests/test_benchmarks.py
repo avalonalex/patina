@@ -554,8 +554,26 @@ else:
         self.assertEqual(len(self.feature_calls()), 2)
         report = json.loads(self.reports()[0].read_text())
         self.assertEqual(report['earlier_programs'],
-                         {'abort100': {'base': 'probes/abort100.before.scm', 'branch': 'probes/abort100.scm'}})
-        self.assertIn('EARLIER PROGRAM abort100: base ran probes/abort100.before.scm', result.stdout)
+                         {'abort100': {'base': ['probes/abort100.before.scm', 'targets/abort100.twin.scm'],
+                                       'branch': ['probes/abort100.scm', 'targets/abort100.twin.scm']}})
+        self.assertIn('EARLIER PROGRAM abort100: base ran probes/abort100.before.scm and targets/abort100.twin.scm',
+                      result.stdout)
+
+    def test_targets_run_an_earlier_twin_where_the_probe_names_one(self):
+        # compose100's twin captures as its probe does, so a basis without
+        # the feature runs both programs as written before it.
+        env = self.targets_setup(probes=('compose100', 'retained-continuations'), base_feature='no')
+        result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '2', env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        heads = {('b' if '/roots/b/' in c['exe'] else 'a', c['program'], c['head']) for c in self.targets_calls()
+                 if c['program'].startswith('compose100.')}
+        self.assertEqual(heads, {('a', 'compose100.probe.scm', self.first_line('probes/compose100.before.scm')),
+                                 ('b', 'compose100.probe.scm', self.first_line('probes/compose100.scm')),
+                                 ('a', 'compose100.twin.scm', self.first_line('targets/compose100.twin.before.scm')),
+                                 ('b', 'compose100.twin.scm', self.first_line('targets/compose100.twin.scm'))})
+        report = json.loads(self.reports()[0].read_text())
+        self.assertEqual(report['earlier_programs']['compose100']['base'],
+                         ['probes/compose100.before.scm', 'targets/compose100.twin.before.scm'])
 
     def test_targets_run_the_current_probe_on_a_basis_with_its_feature(self):
         env = self.targets_setup(probes=('compose100', 'retained-continuations'))
@@ -1007,6 +1025,26 @@ class CaptureTargets(unittest.TestCase):
                                          gates or {'ratios': True, 'basis': True})
         return summary[0], verdict, retention, failures
 
+    def test_a_non_positive_cycle_reading_drops_its_round_not_the_run(self):
+        # #969: a short probe's cycles per op are noise-sized, and one
+        # negative reading in a reported column used to fail the report.
+        rows = self.rows([(100, 100, 100)] * 10)
+        for row in rows:
+            if row['round'] == 3 and row['side'] == 'base' and row['which'] == 'probe' and row['kind'] == 'ops':
+                row['metrics']['cycles'] = 0
+        entry, verdict, _, failures = self.verdicts(rows)
+        self.assertEqual(entry['cycles_dropped_rounds'], [3])
+        self.assertIsNotNone(entry['cycles_ratio'])
+        self.assertFalse(failures)
+
+    def test_a_non_positive_instruction_reading_still_fails_the_run(self):
+        rows = self.rows([(100, 100, 100)] * 10)
+        for row in rows:
+            if row['round'] == 3 and row['side'] == 'branch' and row['which'] == 'probe' and row['kind'] == 'ops':
+                row['metrics']['instructions'] = 0
+        with self.assertRaisesRegex(self.t.TargetsError, 'instructions per op is not positive'):
+            self.verdicts(rows)
+
     def test_the_targets_table(self):
         table = self.t.load_targets()
         names = [p['name'] for p in table['probes']]
@@ -1024,11 +1062,14 @@ class CaptureTargets(unittest.TestCase):
                 self.assertIn(probe['name'], gbs)
             self.assertTrue(probe['twin'].startswith('targets/'), probe['name'])
             if 'before' in probe:
-                self.assertTrue((self.t.GC / probe['before']['probe']).is_file(), probe['name'])
+                for key in ('probe', 'twin'):
+                    if key in probe['before']:
+                        self.assertTrue((self.t.GC / probe['before'][key]).is_file(), probe['name'])
                 self.assertTrue(self.t.gc_bench.feature_program(probe['before']['feature']).is_file())
         self.assertEqual({p['name']: p['before'] for p in table['probes'] if 'before' in p},
-                         {name: {'feature': 'prompt-handler-values', 'probe': f'probes/{name}.before.scm'}
-                          for name in ('abort100', 'compose100')})
+                         {'abort100': {'feature': 'prompt-handler-values', 'probe': 'probes/abort100.before.scm'},
+                          'compose100': {'feature': 'prompt-handler-values', 'probe': 'probes/compose100.before.scm',
+                                         'twin': 'targets/compose100.twin.before.scm'}})
 
     def test_a_probe_fails_only_when_its_whole_interval_clears_the_limit(self):
         # About +3%, every round: the interval clears 1.02.

@@ -169,7 +169,8 @@
 
 ;; One spelling on both backends for three different captures: the
 ;; tree-walker's heap continuation, the VM's handle into its store, and a
-;; *delimited* continuation, the one an abort hands its prompt's handler.
+;; *delimited* continuation, the one `call-with-composable-continuation`
+;; captures and the abort below carries to its prompt's handler.
 ;; Anything else would let a program read its backend, or the capture's
 ;; flavour, out of its output.
 (cond-expand (patina) (else (test-skip 1)))

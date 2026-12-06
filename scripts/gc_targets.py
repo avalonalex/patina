@@ -45,10 +45,10 @@ gates judge any run on the basis's machine. A basis is taken only over
 the targets' rounds, on the machine targets.json names.
 
 A probe may name its program as written before a feature it uses
-(`before`, #1029 Q1 (i)), as a workload of the gc mode may: a side whose
-binary lacks the feature runs that one in the probe's place, the twin
-running on both, so that the stored basis, a binary older than the
-feature, stays measurable. The report notes each probe a side ran the
+(`before`, #1029 Q1 (i)), as a workload of the gc mode may, and its twin's
+too where the twin uses the feature: a side whose binary lacks the feature
+runs those in their places, so that the stored basis, a binary older than
+the feature, stays measurable. The report notes each probe a side ran an
 earlier program of.
 
 `--update-basis` measures one side, the checkout or `--base`'s revision,
@@ -107,8 +107,9 @@ def load_targets(path=TARGETS):
             if not (GC / probe[key]).is_file():
                 raise TargetsError(f'{probe["name"]}: no {key} program at {probe[key]}')
         before = probe.get('before')
-        if before and not (GC / before['probe']).is_file():
-            raise TargetsError(f'{probe["name"]}: no earlier program at {before["probe"]}')
+        for key in ('probe', 'twin'):
+            if before and key in before and not (GC / before[key]).is_file():
+                raise TargetsError(f'{probe["name"]}: no earlier {key} program at {before[key]}')
         if before and not gc_bench.feature_program(before['feature']).is_file():
             raise TargetsError(f'{probe["name"]}: no check of the feature {before["feature"]}')
         if probe['probe'] == probe['twin']:
@@ -182,28 +183,32 @@ def basis_side(revision, env, keep_worktree=False):
 def program(probe, which, side):
     """A probe's program or its twin's, as gc_bench runs a workload on
     `side`: a side whose binary lacks the feature a probe's `before` names
-    runs the probe as written before it (gc_bench.for_side)."""
+    runs the probe, and the twin where `before` names one, as written
+    before it (gc_bench.for_side)."""
     source = probe[which]
     before = probe.get('before')
-    if which == 'probe' and before and not gc_bench.has_feature(side, before['feature']):
-        source = before['probe']
+    if before and which in before and not gc_bench.has_feature(side, before['feature']):
+        source = before[which]
     return {'name': f'{probe["name"]}.{which}', 'kind': 'patina', 'source': source}
 
 
 def earlier_programs(table, sides, failed=()):
-    """{probe: {side: program}} for each probe a side ran the earlier
-    program of, the failed ones left out; and one line printed for each."""
+    """{probe: {side: [probe program, twin program]}} for each probe a
+    side ran an earlier program of, the failed ones left out; and one line
+    printed for each."""
     notes = {}
     for probe in table['probes']:
         before = probe.get('before')
         if not before or probe['name'] in failed:
             continue
-        ran = {label: program(probe, 'probe', side)['source'] for label, side in sides.items()}
-        if before['probe'] in ran.values():
+        ran = {label: [program(probe, which, side)['source'] for which in ('probe', 'twin')]
+               for label, side in sides.items()}
+        earlier = [before[which] for which in ('probe', 'twin') if which in before]
+        if any(source in earlier for sources in ran.values() for source in sources):
             notes[probe['name']] = ran
             print(f'EARLIER PROGRAM {probe["name"]}: '
-                  + ', '.join(f'{label} ran {source}' for label, source in sorted(ran.items()))
-                  + f' (a binary without {before["feature"]} runs {before["probe"]})')
+                  + ', '.join(f'{label} ran {" and ".join(sources)}' for label, sources in sorted(ran.items()))
+                  + f' (a binary without {before["feature"]} runs {" and ".join(earlier)})')
     return notes
 
 
@@ -277,8 +282,14 @@ def per_op(rows, ops):
     return out
 
 
-def round_ratios(figures, probe, metric, order):
-    """Per round: branch over the mean of the round's base runs."""
+def round_ratios(figures, probe, metric, order, dropped=None):
+    """Per round: branch over the mean of the round's base runs.
+
+    A non-positive per-op figure means the probe measured nothing, and
+    fails the run, for a gated metric. For a metric only reported, where
+    `dropped` is a list, it is noise on a short probe (poll-callcc's cycles
+    per op are tens, #969): that round is left out of the metric's ratios
+    and its number appended to `dropped`, for the report to say."""
     rounds = {}
     for (name, round_number, side, _), f in figures.items():
         if name == probe and f.get(metric) is not None:
@@ -289,6 +300,9 @@ def round_ratios(figures, probe, metric, order):
         if 'base' in order and base and branch:
             mean = statistics.mean(base)
             if mean <= 0 or branch[0] <= 0:
+                if dropped is not None:
+                    dropped.append(round_number)
+                    continue
                 raise TargetsError(f'{probe}: {metric} per op is not positive ({branch[0]} over {mean})')
             ratios[round_number] = branch[0] / mean
     return ratios
@@ -345,7 +359,9 @@ def summarize(rows, table, order):
             instructions = round_ratios(figures, name, 'instructions', order)
             ratios_by_probe[name] = instructions
             entry['instructions_ratio'] = interval(instructions)
-            entry['cycles_ratio'] = interval(round_ratios(figures, name, 'cycles', order))
+            dropped = []
+            entry['cycles_ratio'] = interval(round_ratios(figures, name, 'cycles', order, dropped))
+            entry['cycles_dropped_rounds'] = dropped
             entry['twin_instructions_ratio'] = interval(round_ratios(figures, name, 'twin_instructions', order))
         summary.append(entry)
     geomean = None
@@ -514,7 +530,11 @@ def print_table(summary, geomean, geomean_verdict, retention, order):
         line = f'{e["probe"]:24} {ins or 0:>11,.0f} instr/op'
         if 'base' in order and 'branch' in order:
             line += f' {pct(e.get("instructions_ratio"))} {v.get("instructions", "")}'
-            line += f' | cycles {pct(e.get("cycles_ratio"))} (toy {e.get("toy")})'
+            dropped = e.get('cycles_dropped_rounds')
+            line += f' | cycles {pct(e.get("cycles_ratio"))}'
+            if dropped:
+                line += f' ({len(dropped)} round{"s" if len(dropped) != 1 else ""} dropped, not positive)'
+            line += f' (toy {e.get("toy")})'
             line += f' | {user_time(e, "branch")}, oracles {oracles(e.get("oracle"))}'
             line += f' | twin {pct(e.get("twin_instructions_ratio"))}'
         else:

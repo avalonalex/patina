@@ -163,7 +163,7 @@
 //! | Context | Body | Before | After |
 //! |---|---|---|---|
 //! | Ordinary full capture and later re-entry | Reenter | ReenterBefore | ReenterAfter |
-//! | Abort's composable capture | Abort | AbortFromBefore | AbortFromAfter |
+//! | Abort (its composable capture, by `abort/k`) | Abort | AbortFromBefore | AbortFromAfter |
 //! | Resume that composable capture | Resume | ResumeFromBefore | ResumeFromAfter |
 //! | Full capture during a full jump's travel | — | JumpThenReenterBefore | EscapeThenReenterAfter |
 //! | Full capture during abort travel | — | — | AbortThenReenterAfter |
@@ -260,15 +260,15 @@ enum Transfer {
     AbortThenReenterAfter,
     /// Capture in the after thunk of a resumed composable region.
     ResumeThenReenterAfter,
-    /// Abort captures the composable continuation inside the before thunk.
+    /// Abort inside the before thunk.
     AbortFromBefore,
-    /// Abort captures the composable continuation inside the after thunk.
+    /// Abort inside the after thunk.
     AbortFromAfter,
     /// Resume the composable continuation captured inside the before thunk.
     ResumeFromBefore,
     /// Resume the composable continuation captured inside the after thunk.
     ResumeFromAfter,
-    /// Resume the composable continuation abort captured under a handler
+    /// Resume the composable continuation `abort/k` captured under a handler
     /// installed *outside* its prompt, from under another handler, and raise
     /// continuably in the resumed body (D7 on #782, #944): a delimited
     /// capture carries only the handlers inside its own extent, so the

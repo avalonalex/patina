@@ -30,7 +30,7 @@ use patina_core::{GcController, GcMode, Heap, LinkTable};
 use patina_primitives::PrimitiveRegistry;
 use rustc_hash::FxHashMap;
 
-use super::super::control::resume_step;
+use super::super::control::{abort_step, resume_step};
 use super::super::execution_state::{ExecutionState, ReturnFrame};
 use super::{CaptureFrames, LoopDriver, LoopExit, VmState, execute, run_loop_until_outcome};
 use crate::tracer::StepTracer;
@@ -253,7 +253,6 @@ fn every_vm_state_root_is_traced() {
         "VmState.wind_jump_code",
         "VmState.value_wind_code",
         "VmState.value_cwv_code",
-        "VmState.abort_handler_code",
         "VmState.invoke_step_code",
         "VmState.raise_step_code",
         "VmState.force_code",
@@ -261,6 +260,9 @@ fn every_vm_state_root_is_traced() {
     .into_iter()
     .map(|name| s.object(h, name))
     .collect();
+    let aborts: Vec<TaggedValue> = (0..abort_step::SHAPES)
+        .map(|i| s.object(h, format!("VmState.abort_handler_codes[{i}]")))
+        .collect();
     let resume: Vec<TaggedValue> = (0..resume_step::VARIANTS)
         .map(|i| s.object(h, format!("VmState.resume_codes[{i}]")))
         .collect();
@@ -306,10 +308,10 @@ fn every_vm_state_root_is_traced() {
         wind_jump_code: Some(stubs[0]),
         value_wind_code: Some(stubs[1]),
         value_cwv_code: Some(stubs[2]),
-        abort_handler_code: Some(stubs[3]),
-        invoke_step_code: Some(stubs[4]),
-        raise_step_code: Some(stubs[5]),
-        force_code: Some(stubs[6]),
+        abort_handler_codes: std::array::from_fn(|i| Some(aborts[i])),
+        invoke_step_code: Some(stubs[3]),
+        raise_step_code: Some(stubs[4]),
+        force_code: Some(stubs[5]),
         resume_codes: std::array::from_fn(|i| Some(resume[i])),
         parameter_set: None,
         globals,

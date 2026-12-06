@@ -624,7 +624,14 @@ fn handle_control_primitive(
             } else {
                 TaggedValue::FALSE
             };
-            call_with_prompt(state, args[0], tag, handler, args.get(3..).unwrap_or(&[]), dst)?;
+            call_with_prompt(
+                state,
+                args[0],
+                tag,
+                handler,
+                args.get(3..).unwrap_or(&[]),
+                dst,
+            )?;
         }
 
         VmControlPrimitive::DefaultPromptHandler => {
@@ -3625,7 +3632,7 @@ pub(super) fn abort_to_prompt(
     // handler's stub on it, and a stub can be larger than the frames the
     // abort drops: a prompt whose frames end within a stub's bytes of the
     // cap has a landing past it. Refused here, as the stack's exhaustion at
-    // this call, before anything is captured, cut or left, so that the two
+    // this call, before anything is cut or left, so that the two
     // paths below agree and each has room for what it builds (#907, #908's
     // 7c).
     let under_prompt = prompt.stack_depth.min(state.execution.depth());
@@ -3642,7 +3649,7 @@ pub(super) fn abort_to_prompt(
     // (#624). The window ends at the stub write on the fast path and is
     // handed to the jump on the other.
     let window = AssertNoGc::new(state.heap());
-    let (handler, val, one) = abort_handler_call(state, &prompt, values);
+    let (handler, val, val2, shape) = abort_handler_call(state, &prompt, values);
 
     // Build the machine as it will be once the abort has landed — every stack
     // cut back to the prompt — and put one stub frame on top of it, returning
@@ -3661,7 +3668,7 @@ pub(super) fn abort_to_prompt(
     // ran wind thunks. Travelling to a continuation gets both right, and the
     // handler call becomes a frame along with them: a continuation captured
     // in the *handler* is now an ordinary capture too.
-    let stub = match abort_handler_stub(state) {
+    let stub = match abort_handler_stub(state, shape) {
         Ok(code) => code,
         Err(e) => return e,
     };
@@ -3687,7 +3694,7 @@ pub(super) fn abort_to_prompt(
         // at its cap (#908's 7c).
         if let Err(refused) = state
             .execution
-            .push_abort_stub(stub, prompt.dst, handler, val, one)
+            .push_abort_stub(stub, prompt.dst, handler, val, val2)
         {
             drop(window);
             return state.no_stack_room(refused);
@@ -3708,7 +3715,7 @@ pub(super) fn abort_to_prompt(
     let stack_reserve_open = state.stack_reserve_open_over(stack.bytes());
     // Onto a copy, whose buffer grows: the push is not refused. The
     // landing is within the cap (checked above), so its arrival has room.
-    let _ = push_abort_stub(&mut stack, stub, prompt.dst, handler, val, one);
+    let _ = push_abort_stub(&mut stack, stub, prompt.dst, handler, val, val2);
     let (dynamic_winds, prompt_stack, exception_handlers) = {
         let (heap, execution) = state.heap_and_execution();
         let heap = &mut heap.borrow_mut();
@@ -3903,18 +3910,33 @@ pub(super) mod abort_step {
     /// The procedure called: the prompt's handler, or the default handler
     /// for a prompt whose handler is `#f`.
     pub(in crate::runtime) const HANDLER: u16 = 0;
-    /// The abort's one value when `ONE` is true; otherwise the list of the
-    /// handler's arguments.
+    /// The handler's first argument where it has one or two, otherwise the
+    /// list of them.
     pub(in crate::runtime) const VAL: u16 = 1;
-    /// Whether `VAL` is the one argument (`#t`) or a list of them (`#f`).
-    pub(in crate::runtime) const ONE: u16 = 2;
+    /// The handler's second argument where it has exactly two; unspecified
+    /// otherwise.
+    pub(in crate::runtime) const VAL2: u16 = 2;
     /// Window size of the stub frame.
     pub(in crate::runtime) const NUM_REGS: u16 = 3;
+    /// The shapes of the handler's call, each a stub of its own and an index
+    /// into `VmState::abort_handler_codes`: one argument, two, or a list.
+    /// One stub per shape rather than one that branches on a flag, so that
+    /// a stub runs one instruction and is no wider for the second value.
+    pub(in crate::runtime) const ONE: usize = 0;
+    pub(in crate::runtime) const TWO: usize = 1;
+    pub(in crate::runtime) const LIST: usize = 2;
+    /// How many shapes there are.
+    pub(in crate::runtime) const SHAPES: usize = 3;
 }
 
-/// What an abort's stub calls, and with what: `(handler, val, one)` for
-/// [`abort_step`]'s registers. One value goes to the handler as it is, and
-/// no list is made for it, the common case; any other count goes as a list.
+/// What an abort's stub calls, and with what: `(handler, val, val2, shape)`
+/// for [`abort_step`]'s registers and its stub. One or two values go to the
+/// handler as they are, and no list is made for them; any other count goes
+/// as a list. Two are inline because an abort carrying a value and the
+/// continuation `call-with-composable-continuation` captured is the
+/// protocol's usual way to hand a handler both: a list for it cost the
+/// capture probe `abort100` about 1,650 instructions an abort, which
+/// failed the capture targets' gate (#1029).
 /// A prompt whose handler is `#f` has the default handler called with the
 /// prompt's tag in front of the values: a primitive of the name the VM
 /// intercepts, made here, since nothing binds it ([`DEFAULT_PROMPT_HANDLER`]).
@@ -3928,7 +3950,7 @@ fn abort_handler_call(
     state: &mut VmState,
     prompt: &crate::types::continuation::PromptFrame,
     values: &[TaggedValue],
-) -> (TaggedValue, TaggedValue, bool) {
+) -> (TaggedValue, TaggedValue, TaggedValue, usize) {
     if prompt.handler == TaggedValue::FALSE {
         let mut heap = state.heap().borrow_mut();
         let handler = heap.alloc_procedure(Procedure::primitive(
@@ -3938,23 +3960,34 @@ fn abort_handler_call(
             None,
         ));
         let args = heap.list_from_iter(std::iter::once(prompt.tag).chain(values.iter().copied()));
-        return (handler, args, false);
+        return (handler, args, TaggedValue::UNSPECIFIED, abort_step::LIST);
     }
     match values {
-        [one] => (prompt.handler, *one, true),
+        [one] => (
+            prompt.handler,
+            *one,
+            TaggedValue::UNSPECIFIED,
+            abort_step::ONE,
+        ),
+        [first, second] => (prompt.handler, *first, *second, abort_step::TWO),
         _ => {
             let args = state
                 .heap()
                 .borrow_mut()
                 .list_from_iter(values.iter().copied());
-            (prompt.handler, args, false)
+            (
+                prompt.handler,
+                args,
+                TaggedValue::UNSPECIFIED,
+                abort_step::LIST,
+            )
         }
     }
 }
 
-/// The instructions an abort lands on: a tail call of the handler with the
-/// abort's one value, or a tail application of it to a list of the values
-/// (#1029).
+/// The instruction an abort lands on, for its `shape` ([`abort_step`]): a
+/// tail call of the handler with the abort's one value or two, or a tail
+/// application of it to a list of the values (#1029).
 ///
 /// A frame rather than a `call_any`, for the reason the value form of
 /// `dynamic-wind` became a frame in #158: what the abort still owes once its
@@ -3968,29 +4001,36 @@ fn abort_handler_call(
 ///
 /// Returns loaded/cached stub code via runtime_stub. Changes only the code
 /// store/cache; no frame is pushed and no Scheme code runs.
-fn abort_handler_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
-    let instructions = || {
-        vec![
-            Instruction::JumpUnless {
-                cond: abort_step::ONE,
-                target: 2,
-            },
+fn abort_handler_stub(state: &mut VmState, shape: usize) -> Result<CodeRef, VmError> {
+    let (name, instruction) = match shape {
+        abort_step::ONE => (
+            "abort-handler",
             Instruction::TailCall {
                 func: abort_step::HANDLER,
                 args: vec![abort_step::VAL],
             },
+        ),
+        abort_step::TWO => (
+            "abort-handler-2",
+            Instruction::TailCall {
+                func: abort_step::HANDLER,
+                args: vec![abort_step::VAL, abort_step::VAL2],
+            },
+        ),
+        _ => (
+            "abort-handler-list",
             Instruction::TailApply {
                 func: abort_step::HANDLER,
                 args: vec![abort_step::VAL],
             },
-        ]
+        ),
     };
     runtime_stub(
         state,
-        |s| s.abort_handler_code,
-        |s, id| s.abort_handler_code = Some(id),
-        "abort-handler",
-        instructions,
+        move |s| s.abort_handler_codes[shape],
+        move |s, id| s.abort_handler_codes[shape] = Some(id),
+        name,
+        || vec![instruction],
         abort_step::NUM_REGS,
     )
 }
@@ -4000,9 +4040,9 @@ fn abort_handler_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
 ///
 /// `hole` is where the capturing call would have written its own result —
 /// what this continuation resumes into, in the innermost frame it captures.
-/// Recorded only when there *is* an innermost frame: an
-/// `abort-current-continuation` in tail position of the prompt body has
-/// already popped that frame, and `hole` then names a register in a frame
+/// Recorded only when there *is* an innermost frame: a
+/// `call-with-composable-continuation` in tail position of the prompt body
+/// has already popped that frame, and `hole` then names a register in a frame
 /// below the prompt, which this continuation does not own.
 ///
 /// Answers the continuation's object (#945), its extents' vectors and its
@@ -4925,7 +4965,9 @@ mod stub_map_tests {
             force_stub(&mut state),
             raise_step_stub(&mut state),
             invoke_step_stub(&mut state),
-            abort_handler_stub(&mut state),
+            abort_handler_stub(&mut state, abort_step::ONE),
+            abort_handler_stub(&mut state, abort_step::TWO),
+            abort_handler_stub(&mut state, abort_step::LIST),
             load_stub(&mut state),
         ];
         stubs.extend((0..=resume_step::INLINE_ARGS + 1).map(|argc| resume_stub(&mut state, argc)));

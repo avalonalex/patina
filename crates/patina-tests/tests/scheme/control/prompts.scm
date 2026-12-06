@@ -3,8 +3,11 @@
 ;; backends.
 ;;
 ;; This file has no oracle, and is registered `*` on both in `DIVERGENCES.tsv`:
-;; measured 2026-09-07, all three procedures are absent from chibi and Gauche,
-;; so the top-level tag below kills the file before its first row on either.
+;; measured 2026-09-07, all three procedures are absent from chibi and from
+;; Gauche's R7RS environment, so the top-level tag below kills the file before
+;; its first row on either. Gauche has them in `(gauche base)`, but not
+;; `call-with-composable-continuation`; run with them imported, it gives the
+;; handler-protocol section's answers (its row in the register).
 ;; That is deliberate. `control/cps-features.scm` keeps its prompt rows out for
 ;; exactly this reason — rows that can never be arbitrated do not belong beside
 ;; rows that can — and the same applies to the rows here, which came from
@@ -86,8 +89,8 @@
 ;; answers the same tag on every call, and a prompt installed with no tag
 ;; uses it, as Racket 9's reference documents ("a constant prompt tag"). Until
 ;; #957 each call made a new tag, and an abort to the default tag found no
-;; prompt. The handler takes `(v . _)`, which reads the value under Patina's
-;; `(value k)` and under Racket's values alone.
+;; prompt. The handler takes `(v . _)`, written so before #1029 to read the
+;; value under the old protocol's `(value k)` too.
 (test-equal "the default tag is the same tag on every call" #t
   (eq? (default-continuation-prompt-tag) (default-continuation-prompt-tag)))
 

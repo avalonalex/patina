@@ -478,9 +478,10 @@ fn test_every_re_entrant_primitive_can_be_left_by_escape_and_by_abort() {
 /// answers `(1 2 3)` and its `call-with-port` the callback's value. Only the
 /// first answer is asserted on the VM for those three. They are #471's residue,
 /// the Rust originals reachable only through the internal libraries (AGENTS.md,
-/// "A procedure that calls back into the program"). An abort's `k`, captured at
-/// the same point, does the same today, and did at the stage-4 exit build, so
-/// it is not `call-with-composable-continuation`'s. Measured 2026-12-05. Every
+/// "A procedure that calls back into the program"). The `k` an abort handed its
+/// handler until #1029, captured at the same point, did the same, on this
+/// branch and at the stage-4 exit build, so it is not
+/// `call-with-composable-continuation`'s. Measured 2026-12-05. Every
 /// other row is a call the machine makes (a promise's thunk, a converter,
 /// `eval`'s code, the file variants' procedure since #607), and both backends
 /// resume it alike: `force` keeps the value its promise was first forced with

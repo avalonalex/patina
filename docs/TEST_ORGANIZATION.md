@@ -2999,7 +2999,8 @@ A workload can name the program as it was written before a feature it
 uses, so that a binary older than the feature stays measurable (the
 owner's ruling on #1029, Q1 (i)). Its `before` entry in `gbs.json` names
 the feature and that program (`source`); in `targets.json` it names the
-feature and the earlier probe (`probe`), and the twin runs on both. Each
+feature, the earlier probe (`probe`) and, where the twin uses the feature
+too, the earlier twin (`twin`). Each
 side's binary is asked once whether it has the feature, by running
 `features/<feature>.scm`, which prints `yes` or `no`; a side without it
 runs the earlier program. A check that fails or prints anything else fails
@@ -3009,7 +3010,11 @@ The report's `earlier_programs` and an `EARLIER PROGRAM` line name each
 workload that a side ran the earlier program of. Today `abort100` and
 `compose100` have one, for the prompt handler that receives the abort's
 values alone (#1029): the stored targets basis and the archived stage-4
-exit build predate it. A `before` entry and its program are deleted once
+exit build predate it. Both probes now capture with
+`call-with-composable-continuation` and carry the continuation out with the
+abort, the work the earlier abort did itself, so a side does the same work
+in either spelling; `compose100`'s twin captures once as its probe does, so
+it has an earlier program too. A `before` entry and its program are deleted once
 no compared binary predates the feature, for example when the targets
 basis is taken again at or after the change.
 

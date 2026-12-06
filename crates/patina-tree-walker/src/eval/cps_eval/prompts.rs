@@ -367,8 +367,9 @@ impl<'a> CpsEvaluator<'a> {
     }
 
     /// The delimited continuation from `cont` to the prompt at `idx`: the
-    /// capture an abort makes before it travels, and the whole of
-    /// `call-with-composable-continuation` (#1029). Nothing is left or cut.
+    /// whole of `call-with-composable-continuation` (#1029), and until then
+    /// the capture every abort made before it travelled. Nothing is left or
+    /// cut.
     fn capture_delimited(
         &self,
         idx: usize,

@@ -198,10 +198,11 @@ pub struct VmState {
     /// The two-instruction stub the *value* form of `call-with-values`
     /// runs in (`value_cwv_stub`). Built on the first such call.
     pub(super) value_cwv_code: Option<TaggedValue>,
-    /// The three-instruction stub an abort's prompt handler is tail-called
-    /// from (`abort_handler_stub`, #1029). Built on the first abort; a
-    /// program with no prompts never builds one.
-    pub(super) abort_handler_code: Option<TaggedValue>,
+    /// The one-instruction stubs an abort's prompt handler is tail-called
+    /// from (`abort_handler_stub`, #1029), one per shape of its call
+    /// (`abort_step::ONE`, `TWO` and `LIST`). Each is built on the first
+    /// abort of its shape; a program with no prompts builds none.
+    pub(super) abort_handler_codes: [Option<TaggedValue>; super::control::abort_step::SHAPES],
     /// The one-instruction stub each step of a composable invoke's
     /// extent re-entry runs in (`invoke_step_stub`). Built on the first
     /// invoke that has a `before` thunk to run.
@@ -596,7 +597,7 @@ impl VmState {
             wind_jump_code: None,
             value_wind_code: None,
             value_cwv_code: None,
-            abort_handler_code: None,
+            abort_handler_codes: [None; super::control::abort_step::SHAPES],
             invoke_step_code: None,
             raise_step_code: None,
             force_code: None,

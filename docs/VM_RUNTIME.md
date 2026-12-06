@@ -1071,8 +1071,9 @@ intercepted at call dispatch time.
   because the prompt it was captured returning to is not where `(k v)` was
   called and, after an abort, is not on the stack at all. The append on its
   own delivered nothing and returned nowhere (issue #160)
-- A capture with no frames in it — an `abort-current-continuation` in tail
-  position of the prompt body pops the body's frame before the abort runs —
+- A capture with no frames in it — a `call-with-composable-continuation` in
+  tail position of the prompt body pops the body's frame before it runs
+  (before #1029, an abort's capture likewise) —
   is the identity continuation, and `(k v)` is `v`. That is what
   `deliver_reg: None` means, and the invoke hands the value straight back to
   its caller instead of appending anything
@@ -1145,8 +1146,12 @@ the handler as `(handler value k)` with its first value only.
 1. Find matching prompt by tag
 2. Build the machine as it will be once the abort lands — every stack cut back
    to the prompt — with one stub frame on top, returning to `prompt.dst`,
-   whose instructions tail-call the handler: with the one value as it is, or
-   applied to a list of the values for any other count. A `#f` handler is
+   whose one instruction tail-calls the handler: with the one value or the
+   two as they are, or applied to a list of the values for any other count,
+   each shape a stub of its own. Two are inline because an abort of a value
+   and the continuation `call-with-composable-continuation` captured is the
+   protocol's usual way to hand a handler both: a list for it failed the
+   capture targets' instruction gate on `abort100`. A `#f` handler is
    replaced by the default handler, `%default-prompt-handler`, applied to the
    prompt's tag and the values
 3. **Jump** to it. The travel runs the after-thunks of every extent between
