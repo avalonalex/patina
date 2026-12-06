@@ -466,26 +466,26 @@ fn test_every_re_entrant_primitive_can_be_left_by_escape_and_by_abort() {
 /// The same primitives, with a composable continuation captured inside the
 /// callback by `call-with-composable-continuation` and invoked once the
 /// primitive has returned (#1029). The owner's ruling Q2 (i) of 2026-12-05
-/// keeps each backend's behaviour: the tree-walker refuses to resume a
-/// region that crosses a primitive's callback (`crosses_callback` in
-/// `patina-core/src/continuation.rs`), and the VM, whose callbacks run on
-/// the same machine, does not refuse it. Only the primitives that still call
-/// back from Rust on a nested loop — the comparator `member` and `assoc` of
+/// keeps each backend's behaviour: the tree-walker refuses to resume a region
+/// that crosses a primitive's callback (`crosses_callback` in
+/// `patina-core/src/continuation.rs`), and the VM, whose callbacks run on the
+/// same machine, does not refuse it. Only the primitives that still call back
+/// from Rust on a nested loop — the comparator `member` and `assoc` of
 /// `(patina internal lists)` and `(patina internal io)`'s `call-with-port` —
-/// differ. Their Rust frame is not part of the region on either backend, so
-/// on the VM the resumed region does not finish the primitive either: it
-/// reads a retired register (#1048), where the Scheme `member` of
-/// `(scheme base)` answers `(1 2 3)` and its `call-with-port` the callback's
-/// value. Only the first answer is asserted on the VM for those three. They
-/// are #471's residue, the Rust originals reachable only through the
-/// internal libraries (AGENTS.md, "A procedure that calls back into the
-/// program"). An abort's `k`, captured at the same point, does the same
-/// today, and did at the stage-4 exit build, so it is not
-/// `call-with-composable-continuation`'s. Measured 2026-12-05. Every other row is a call the machine makes (a promise's thunk,
-/// a converter, `eval`'s code, the file variants' procedure since #607), and
-/// both backends resume it alike: `force` keeps the value its promise was
-/// first forced with (R7RS §4.2.5), and the parameter rows reach `grab`
-/// because R7RS applies a converter to the initial value.
+/// differ. Their Rust frame is not part of the region on either backend, so on
+/// the VM the resumed region does not finish the primitive either: it reads a
+/// retired register (#1048), where the Scheme `member` of `(scheme base)`
+/// answers `(1 2 3)` and its `call-with-port` the callback's value. Only the
+/// first answer is asserted on the VM for those three. They are #471's residue,
+/// the Rust originals reachable only through the internal libraries (AGENTS.md,
+/// "A procedure that calls back into the program"). An abort's `k`, captured at
+/// the same point, does the same today, and did at the stage-4 exit build, so
+/// it is not `call-with-composable-continuation`'s. Measured 2026-12-05. Every
+/// other row is a call the machine makes (a promise's thunk, a converter,
+/// `eval`'s code, the file variants' procedure since #607), and both backends
+/// resume it alike: `force` keeps the value its promise was first forced with
+/// (R7RS §4.2.5), and the parameter rows reach `grab` because R7RS applies a
+/// converter to the initial value.
 #[test]
 fn a_composable_continuation_captured_in_a_callback_is_refused_only_by_the_tree_walker() {
     let dir = TempDir::new().expect("temp dir");

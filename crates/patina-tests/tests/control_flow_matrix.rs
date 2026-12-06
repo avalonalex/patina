@@ -57,25 +57,25 @@
 //! resuming that thunk's remainder does not re-enter the extent. Chibi is
 //! deliberately excluded from those rows' `oracles`, not counted as agreement.
 //!
-//! Every oracle runs the **same program text**. What differs is a prelude:
-//! an import line, a `write` around the final expression, for Patina, Guile
-//! and Racket a definition of `abort/k`, and for Guile a shim spelling Patina's prompt API in terms of
-//! its own. `abort/k` is the abort of a row whose handler takes the
-//! continuation, `(lambda (v k) …)`; it delivers `(v k)` to the handler
-//! whichever protocol the implementation's prompts follow, so the program
-//! does not depend on that (#1029). A row whose handler ignores the
+//! Every oracle runs the **same program text**. What differs is a prelude: an
+//! import line, a `write` around the final expression, for Patina, Guile and
+//! Racket a definition of `abort/k`, and for Guile a shim spelling Patina's
+//! prompt API in terms of its own. `abort/k` is the abort of a row whose
+//! handler takes the continuation, `(lambda (v k) …)`; it delivers `(v k)` to
+//! the handler whichever protocol the implementation's prompts follow, so the
+//! program does not depend on that (#1029). A row whose handler ignores the
 //! continuation aborts with `abort-current-continuation` and takes
-//! `(lambda (v . _) …)`, which every protocol here accepts. Racket's prelude
-//! is the shim its answers were measured with (2026-09-03 and 2026-09-11):
-//! its `abort-current-continuation` captures and aborts with `v` and the
-//! continuation, and its `abort/k` is that procedure, so Racket runs the
-//! same program it ran then. Guile's `abort/k` is `abort-to-prompt`, which
-//! its shimmed `abort-current-continuation` already was. Neither was re-run
-//! for the rename (not installed where #1029's PR 1 was made). chibi and
-//! Gauche get no definition of `abort/k`: they run no prompt program. A matrix
-//! whose oracle ran a *different* program would be measuring the
-//! transcription, so where a construct is not portable the generator changes —
-//! `when` rather than a one-armed `if`, because Racket rejects the latter.
+//! `(lambda (v . _) …)`, which every protocol here accepts. Racket's prelude is
+//! the shim its answers were measured with (2026-09-03 and 2026-09-11): its
+//! `abort-current-continuation` captures and aborts with `v` and the
+//! continuation, and its `abort/k` is that procedure, so Racket runs the same
+//! program it ran then. Guile's `abort/k` is `abort-to-prompt`, which its
+//! shimmed `abort-current-continuation` already was. Neither was re-run for the
+//! rename (not installed where #1029's PR 1 was made). chibi and Gauche get no
+//! definition of `abort/k`: they run no prompt program. A matrix whose oracle
+//! ran a *different* program would be measuring the transcription, so where a
+//! construct is not portable the generator changes — `when` rather than a
+//! one-armed `if`, because Racket rejects the latter.
 //!
 //! **The `resume+outer-handler` rows (2026-11-30, #944)** pin decision 18's
 //! second condition (D7 on #782) before 4e.5 changes the continuation object:
@@ -844,18 +844,17 @@ const MATRIX: &[Shape] = &[
 /// Each file is the program plus two things it needs to be a script: the
 /// oracle's import or `#lang` line, and a `write` around the final expression,
 /// which every implementation here evaluates silently otherwise. Patina's,
-/// Guile's and Racket's also define `abort/k`, which hands a handler that
-/// takes the continuation `(v k)`: Patina's is [`PATINA_PRELUDE`], the one
+/// Guile's and Racket's also define `abort/k`, which hands a handler that takes
+/// the continuation `(v k)`: Patina's is [`PATINA_PRELUDE`], the one
 /// `shapes_score_as_recorded` runs; Guile's is `abort-to-prompt`, under a shim
 /// spelling Patina's prompt API in Guile's, whose handler takes `(k v)`; and
 /// Racket's is its shimmed `abort-current-continuation`, which captures the
 /// continuation with `call-with-composable-continuation` and passes it as a
 /// second abort value, since Racket's abort passes the values only: the shim
 /// its answers were measured with, used by every prompt row as before #1029.
-/// Racket's `call-with-continuation-prompt` is its own. **The program text itself is
-/// never edited**: a
-/// matrix whose oracle ran a different program would be measuring the
-/// transcription.
+/// Racket's `call-with-continuation-prompt` is its own. **The program text
+/// itself is never edited**: a matrix whose oracle ran a different program
+/// would be measuring the transcription.
 ///
 /// ```text
 /// CONTROL_FLOW_MATRIX_DUMP=/tmp/cfm cargo test -p patina-tests \
