@@ -3934,9 +3934,10 @@ pub(super) mod abort_step {
 /// handler as they are, and no list is made for them; any other count goes
 /// as a list. Two are inline because an abort carrying a value and the
 /// continuation `call-with-composable-continuation` captured is the
-/// protocol's usual way to hand a handler both: a list for it cost the
-/// capture probe `abort100` about 1,650 instructions an abort, which
-/// failed the capture targets' gate (#1029).
+/// protocol's usual way to hand a handler both: with a list for it, the
+/// capture probe `abort100` read +3.86% instructions an abort against the
+/// capture targets' basis and failed their gate; inline, about 500 fewer an
+/// abort, it read -1.31% (#1029).
 /// A prompt whose handler is `#f` has the default handler called with the
 /// prompt's tag in front of the values: a primitive of the name the VM
 /// intercepts, made here, since nothing binds it ([`DEFAULT_PROMPT_HANDLER`]).
