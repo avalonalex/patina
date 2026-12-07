@@ -597,7 +597,10 @@ mod tests {
     /// got 2 GiB), and each is as large as the first.
     #[test]
     #[cfg(unix)]
-    #[cfg_attr(miri, ignore = "Miri emulates neither decommit of Mmap's, nor mincore")]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri emulates no decommit of Mmap's, and backs a mapping with memory of its own"
+    )]
     fn a_dropped_reservation_gives_its_address_space_back() {
         let first = mapped(CEILING, FLOOR).size();
         for round in 0..65_536 {
