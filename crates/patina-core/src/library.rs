@@ -6,9 +6,8 @@
 use crate::Trace;
 use crate::binding_record::BindingCell;
 use crate::environment::Environment;
-use crate::heap::Heap;
+use crate::heap::{Heap, HeapCell};
 use crate::tagged_value::TaggedValue;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -80,7 +79,7 @@ impl Library {
     /// Export `value` as `name` with no binding behind it: a free cell,
     /// which every importer shares and which no namespace counts among its
     /// cells. For a library assembled by hand, as the registry's tests do.
-    pub fn export_value(&mut self, heap: &RefCell<Heap>, name: String, value: TaggedValue) {
+    pub fn export_value(&mut self, heap: &HeapCell, name: String, value: TaggedValue) {
         self.export_free(&mut heap.borrow_mut(), name, value);
     }
 
@@ -110,7 +109,7 @@ impl Library {
     /// namespace's step borrows mutably to write `env`'s record (#834).
     pub fn import_into(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         env: &Environment,
         name: impl Into<Rc<str>>,
         export: &str,
@@ -140,7 +139,7 @@ impl Library {
 
     /// What the export `name` holds now: its cell's value, read under a
     /// shared borrow of `heap`.
-    pub fn get_export_tagged(&self, heap: &RefCell<Heap>, name: &str) -> Option<TaggedValue> {
+    pub fn get_export_tagged(&self, heap: &HeapCell, name: &str) -> Option<TaggedValue> {
         let cell = *self.exports.get(name)?;
         Some(cell.value(&heap.borrow()))
     }
@@ -154,7 +153,7 @@ impl Library {
     /// read under a shared borrow of `heap` taken for that item alone.
     pub fn exports_iter_tagged<'a>(
         &'a self,
-        heap: &'a RefCell<Heap>,
+        heap: &'a HeapCell,
     ) -> impl Iterator<Item = (&'a String, TaggedValue)> + 'a {
         self.exports
             .iter()

@@ -99,10 +99,114 @@ use std::rc::Rc;
 /// **In the embedding API's promise as a name** (#831, `docs/README.md`,
 /// "Changing the embedding API"): `SharedHeap` and [`new_shared_heap`] are
 /// inside, so a signature that names them changes only by #601's convention.
-/// What the alias stands for is not promised: that it is an
-/// `Rc<RefCell<Heap>>`, and what its `borrow()` reaches, [`Heap`]'s methods,
-/// are the raw layer. Stage 5e deletes the `RefCell` (`PRD/GC_PRD.md` §19).
-pub type SharedHeap = Rc<RefCell<Heap>>;
+/// What the handle holds is not promised: it is a type of its own since
+/// 5a.0.6 (#1053), so that stage 5e can change its inside, and what its
+/// `borrow()` reaches, [`Heap`]'s methods, are the raw layer, as
+/// [`HeapCell`] and [`WeakHeap`] are. Stage 5e deletes the `RefCell`
+/// (`PRD/GC_PRD.md` §19).
+#[derive(Clone)]
+pub struct SharedHeap(Rc<HeapCell>);
+
+impl std::ops::Deref for SharedHeap {
+    type Target = HeapCell;
+
+    #[inline(always)]
+    fn deref(&self) -> &HeapCell {
+        &self.0
+    }
+}
+
+impl SharedHeap {
+    /// A handle that does not keep the heap alive: for an observer of the
+    /// heap's teardown. Raw, as [`WeakHeap`] is.
+    #[doc(hidden)]
+    pub fn downgrade(&self) -> WeakHeap {
+        WeakHeap(Rc::downgrade(&self.0))
+    }
+}
+
+/// The cell a [`SharedHeap`] points to: the heap behind today's dynamic
+/// borrow check, with a `RefCell`'s `borrow` and `borrow_mut` and no other
+/// way in (5a.0.6, #1053). A function that borrows the heap for a call
+/// takes `&HeapCell`, to which a `&SharedHeap` coerces. Raw: outside the
+/// embedding API's promise.
+#[repr(transparent)]
+pub struct HeapCell(RefCell<Heap>);
+
+impl HeapCell {
+    /// [`RefCell::borrow`].
+    #[inline(always)]
+    #[track_caller]
+    pub fn borrow(&self) -> std::cell::Ref<'_, Heap> {
+        self.0.borrow()
+    }
+
+    /// [`RefCell::borrow_mut`].
+    #[inline(always)]
+    #[track_caller]
+    pub fn borrow_mut(&self) -> std::cell::RefMut<'_, Heap> {
+        self.0.borrow_mut()
+    }
+
+    /// [`RefCell::try_borrow`].
+    #[inline(always)]
+    pub fn try_borrow(&self) -> Result<std::cell::Ref<'_, Heap>, std::cell::BorrowError> {
+        self.0.try_borrow()
+    }
+
+    /// [`RefCell::try_borrow_mut`].
+    #[inline(always)]
+    pub fn try_borrow_mut(&self) -> Result<std::cell::RefMut<'_, Heap>, std::cell::BorrowMutError> {
+        self.0.try_borrow_mut()
+    }
+
+    /// [`RefCell::try_borrow_unguarded`].
+    ///
+    /// # Safety
+    ///
+    /// As `RefCell::try_borrow_unguarded`: the heap must not be borrowed
+    /// mutably while the reference this answers is alive.
+    #[inline(always)]
+    pub unsafe fn try_borrow_unguarded(&self) -> Result<&Heap, std::cell::BorrowError> {
+        // SAFETY: the caller's contract is `RefCell::try_borrow_unguarded`'s.
+        unsafe { self.0.try_borrow_unguarded() }
+    }
+}
+
+/// A [`SharedHeap`] that does not keep the heap alive
+/// ([`SharedHeap::downgrade`]). Raw: outside the embedding API's promise.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct WeakHeap(std::rc::Weak<HeapCell>);
+
+impl WeakHeap {
+    /// A handle to no heap.
+    pub const fn new() -> Self {
+        Self(std::rc::Weak::new())
+    }
+
+    /// The heap, while something else keeps it alive.
+    pub fn upgrade(&self) -> Option<SharedHeap> {
+        self.0.upgrade().map(SharedHeap)
+    }
+
+    /// How many [`SharedHeap`]s keep the heap alive.
+    pub fn strong_count(&self) -> usize {
+        self.0.strong_count()
+    }
+}
+
+impl Default for WeakHeap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for WeakHeap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WeakHeap")
+    }
+}
 
 /// Whether the stale-reference checks are compiled in (#621): every debug
 /// build, and a release build with `patina-core`'s `gc-check` feature, which
@@ -199,7 +303,7 @@ fn store_word(word: &mut TaggedValue, value: TaggedValue) {
 /// Create a new shared heap, inside the embedding API's promise as
 /// [`SharedHeap`] is (#831).
 pub fn new_shared_heap() -> SharedHeap {
-    Rc::new(RefCell::new(Heap::new()))
+    SharedHeap(Rc::new(HeapCell(RefCell::new(Heap::new()))))
 }
 
 // ============================================================================
