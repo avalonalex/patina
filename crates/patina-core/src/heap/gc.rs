@@ -3800,10 +3800,27 @@ mod tests {
             values: vec![second],
             ..Default::default()
         };
-        let heap = &mut *shared.borrow_mut();
-        MarkSweepCollector::new().collect(heap, &[&roots]);
-        assert_eq!(heap.frame_account(), (fb, 0));
-        assert_balances(heap);
+        {
+            let heap = &mut *shared.borrow_mut();
+            MarkSweepCollector::new().collect(heap, &[&roots]);
+            assert_eq!(heap.frame_account(), (fb, 0));
+            assert_balances(heap);
+        }
+
+        // The second took the first's slot, so a check build's word for it
+        // carries a stamp: it is forgotten by that word when it dies in its
+        // turn (5a.0.7b, #1053), and the third is made and charged anew.
+        assert_eq!(
+            second.heap_index(),
+            first.heap_index(),
+            "the slot is reused"
+        );
+        MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[&TestRoots::default()]);
+        assert_eq!(shared.borrow().frame_account(), (0, 0));
+        let third = frame.mutable_specifier(&shared);
+        let heap = shared.borrow();
+        assert!(heap.get_environment_specifier(third).is_some());
+        assert_eq!(heap.frame_account(), (0, fb), "charged again");
     }
 
     /// A level frame that outlives its capture through a closure (#991):

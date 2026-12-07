@@ -460,6 +460,13 @@ impl HostPayloadTable {
                     if *generation != id.generation {
                         stale_id(id);
                     }
+                    // Once, and before any classification: a second call
+                    // would take the entry's queued flag with the old word.
+                    #[cfg(any(debug_assertions, feature = "gc-check"))]
+                    assert!(
+                        recorded.word() == TaggedValue::DEAD_SLOT && !recorded.queued(),
+                        "host payload {id:?} told its owner twice (#1053)"
+                    );
                     *recorded = Owner::new(owner);
                 }
                 Some(Slot::Vacant) | None => stale_id(id),
@@ -657,6 +664,14 @@ impl HostPayloadTable {
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
                     generation: *generation,
                 };
+                // An entry never told its owner would be asked about no
+                // object, and so never queued.
+                #[cfg(any(debug_assertions, feature = "gc-check"))]
+                assert!(
+                    owner.word().is_object(),
+                    "host payload {id:?} reached a classification with no owner: its allocator \
+                     registered it and never called `set_owner` (#1053)"
+                );
                 if !live(owner.word(), id) {
                     owner.queue();
                     queued.push(id);
@@ -1064,8 +1079,9 @@ pub(crate) mod tests {
 
     /// An entry's owner is the word its object was allocated as, stamp and
     /// all, and classification asks about that word (5a.0.7b, #1053): the
-    /// flag the owner's word carries in the slab never reaches `live`, nor
-    /// the specifier's environment, which forgets the word it cached.
+    /// flag the owner's word carries in the slab never reaches `live`.
+    /// (`a_raw_frames_mutable_specifier_is_forgotten_when_it_dies` has the
+    /// environment that forgets its specifier by the same word.)
     #[test]
     fn classification_asks_about_the_owners_word() {
         let shared = new_shared_heap();
