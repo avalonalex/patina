@@ -3042,7 +3042,9 @@ crate root names. The rest of C9 is in §9.8.
 
 **Where `unsafe` code may be (#698).** Unsafe heap access is confined to
 `patina-core`, `patina-vm` and `patina-tree-walker`, the trusted island of
-`PRD/GC_PRD.md` §11.3, and later to `patina-gc` and the JIT crate. Core's
+`PRD/GC_PRD.md` §11.3, and to `patina-gc` (5a.2, #1053), whose `unsafe`
+is `HeapSlot`'s: a slice of words viewed as slots, and a slot made at an
+address against the reservation's base; and later the JIT crate. Core's
 `unsafe` blocks are libc calls (the reservation's mappings, the OS readings,
 the interrupt's signal), the branding of a raw word or slice as a `Value`,
 the code store's boxed bodies, the unguarded table reads and the unchecked

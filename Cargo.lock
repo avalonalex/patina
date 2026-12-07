@@ -576,6 +576,7 @@ dependencies = [
  "num-complex",
  "num-rational",
  "num-traits",
+ "patina-gc",
  "patina-trace-derive",
  "proptest",
  "rustc-hash",
@@ -599,6 +600,10 @@ dependencies = [
  "thiserror",
  "unicode-casefold",
 ]
+
+[[package]]
+name = "patina-gc"
+version = "0.1.0"
 
 [[package]]
 name = "patina-interpreter"

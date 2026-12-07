@@ -66,7 +66,7 @@ jobs:
     # the interpreter's doctests, below.
     # docs/TEST_ORGANIZATION.md, "Compile-time refusals", lists every case.
     - name: Compile-time checks
-      run: cargo test -p patina-core -p patina-macros -p patina-primitives -p patina-frontend --doc
+      run: cargo test -p patina-gc -p patina-core -p patina-macros -p patina-primitives -p patina-frontend --doc
 
     # The per-PR GC stress lane (#626; docs/TEST_ORGANIZATION.md, "GC
     # lanes"): sixteen targets that drive the collector, control flow and

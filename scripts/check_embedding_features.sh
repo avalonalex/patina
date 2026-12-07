@@ -48,6 +48,7 @@ import sys
 features = sys.argv[1].split(',')
 names = {line.split()[0] for line in Path(sys.argv[2]).read_text().splitlines()}
 expected = {
+    'patina-gc': True,
     'patina-vm': 'vm' in features or 'defaults' in features,
     'patina-tree-walker': bool({'tree-walker', 'legacy-pipeline', 'defaults'} & set(features)),
     'patina-pipeline': 'legacy-pipeline' in features,

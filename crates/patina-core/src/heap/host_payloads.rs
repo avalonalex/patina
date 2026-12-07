@@ -94,26 +94,12 @@ use crate::environment::Environment;
 #[cfg(any(test, debug_assertions, feature = "gc-check"))]
 use crate::tagged_value::HeapIndex;
 use crate::tagged_value::TaggedValue;
+use patina_gc::Generation;
 
-/// The key of a host payload: its slot in the table, and in a check build
-/// the generation it was registered under, so that an id kept past its
-/// entry's drain panics where it is used rather than reading the entry's
-/// next tenant. Opaque outside core: only the table answers one, and only
-/// it reads one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HostId {
-    index: u32,
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    generation: u32,
-}
-
-impl HostId {
-    /// The id's slot, the number the `FinalRegistry` queues it by.
-    #[cfg(test)]
-    pub(crate) fn index(self) -> u32 {
-        self.index
-    }
-}
+/// The key of a host payload, defined in `patina-gc` since 5a.2 (#1053)
+/// with the [`Generation`] it carries in a check build, and re-exported at
+/// this path. Only this table makes one and reads one.
+pub use patina_gc::HostId;
 
 /// What a host payload is: a closed enum, one arm a kind. Every kind since
 /// #992; 5a's trait replaces the enum (§14). Every match names its arms.
@@ -185,8 +171,8 @@ enum Slot {
     Occupied {
         owner: Owner,
         payload: HostPayload,
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        generation: u32,
+        /// The registration's generation: nothing in a release build.
+        generation: Generation,
     },
     /// On the free list.
     Vacant,
@@ -260,8 +246,7 @@ struct Slab {
     registered: bool,
     /// The generation the next registration takes: one count for the whole
     /// table, so no two registrations share one, whatever slot each takes.
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    next_generation: u32,
+    next_generation: Generation,
 }
 
 impl Slab {
@@ -290,15 +275,14 @@ impl Slab {
     /// another table.
     #[track_caller]
     fn slot(&self, id: HostId) -> &HostPayload {
-        match self.entries.get(id.index as usize) {
+        match self.entries.get(id.index() as usize) {
             Some(Slot::Occupied {
                 payload,
-                #[cfg(any(debug_assertions, feature = "gc-check"))]
                 generation,
                 ..
             }) => {
-                #[cfg(any(debug_assertions, feature = "gc-check"))]
-                if *generation != id.generation {
+                // No code in a release build, where a generation is empty.
+                if *generation != id.generation() {
                     stale_id(id);
                 }
                 payload
@@ -374,8 +358,7 @@ impl HostPayloadTable {
                 macro_bytes: 0,
                 peak: 0,
                 registered: false,
-                #[cfg(any(debug_assertions, feature = "gc-check"))]
-                next_generation: 0,
+                next_generation: Generation::default(),
             }),
             account,
         })
@@ -403,16 +386,10 @@ impl HostPayloadTable {
             | HostPayload::Environment(_) => 0,
         };
         let (id, change) = self.slab.with_mut(|slab| {
-            #[cfg(any(debug_assertions, feature = "gc-check"))]
-            let generation = {
-                let generation = slab.next_generation;
-                slab.next_generation = generation.wrapping_add(1);
-                generation
-            };
+            let generation = slab.next_generation.advance();
             let slot = Slot::Occupied {
                 owner: Owner::pending(),
                 payload,
-                #[cfg(any(debug_assertions, feature = "gc-check"))]
                 generation,
             };
             slab.registered = true;
@@ -429,11 +406,7 @@ impl HostPayloadTable {
                     index
                 }
             };
-            let id = HostId {
-                index,
-                #[cfg(any(debug_assertions, feature = "gc-check"))]
-                generation,
-            };
+            let id = HostId::from_parts(index, generation);
             slab.macro_bytes += body_bytes;
             (id, slab.recharge())
         });
@@ -449,15 +422,13 @@ impl HostPayloadTable {
     /// calls it once, before anything can collect.
     pub(crate) fn set_owner(&self, id: HostId, owner: TaggedValue) {
         self.slab
-            .with_mut(|slab| match slab.entries.get_mut(id.index as usize) {
+            .with_mut(|slab| match slab.entries.get_mut(id.index() as usize) {
                 Some(Slot::Occupied {
                     owner: recorded,
                     payload: _,
-                    #[cfg(any(debug_assertions, feature = "gc-check"))]
                     generation,
                 }) => {
-                    #[cfg(any(debug_assertions, feature = "gc-check"))]
-                    if *generation != id.generation {
+                    if *generation != id.generation() {
                         stale_id(id);
                     }
                     // Once, and before any classification: a second call
@@ -577,7 +548,7 @@ impl HostPayloadTable {
             if slab.environments_queued == 0 {
                 return Vec::new();
             }
-            let payload = |id: &HostId| match slab.entries.get(id.index as usize) {
+            let payload = |id: &HostId| match slab.entries.get(id.index() as usize) {
                 Some(Slot::Occupied { payload, .. }) => Some(payload),
                 Some(Slot::Vacant) | None => None,
             };
@@ -650,7 +621,6 @@ impl HostPayloadTable {
                 let Slot::Occupied {
                     owner,
                     payload,
-                    #[cfg(any(debug_assertions, feature = "gc-check"))]
                     generation,
                 } = slot
                 else {
@@ -659,11 +629,7 @@ impl HostPayloadTable {
                 if owner.queued() {
                     continue;
                 }
-                let id = HostId {
-                    index: index as u32,
-                    #[cfg(any(debug_assertions, feature = "gc-check"))]
-                    generation: *generation,
-                };
+                let id = HostId::from_parts(index as u32, *generation);
                 // An entry never told its owner would be asked about no
                 // object, and so never queued.
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -694,7 +660,7 @@ impl HostPayloadTable {
             }
             *macro_bytes -= released;
             (
-                queued[start..].iter().map(|id| id.index).collect(),
+                queued[start..].iter().map(|id| id.index()).collect(),
                 released,
             )
         });
@@ -723,17 +689,17 @@ impl HostPayloadTable {
         let (payloads, change) = self.slab.with_mut(|slab| {
             let mut queued = std::mem::take(&mut slab.queued);
             slab.environments_queued = 0;
-            queued.sort_unstable_by_key(|id| id.index);
+            queued.sort_unstable_by_key(|id| id.index());
             let mut payloads = Vec::with_capacity(queued.len());
             for id in queued {
-                let index = id.index as usize;
+                let index = id.index() as usize;
                 match std::mem::replace(&mut slab.entries[index], Slot::Vacant) {
                     Slot::Occupied { owner, payload, .. } if owner.queued() => {
-                        payloads.push((id.index, payload));
+                        payloads.push((id.index(), payload));
                     }
                     Slot::Occupied { .. } | Slot::Vacant => not_queued_entry(id),
                 }
-                slab.free.push(id.index);
+                slab.free.push(id.index());
             }
             // Lowest slot first for the registrations to come (#1015).
             slab.free.sort_unstable_by(|a, b| b.cmp(a));
@@ -766,7 +732,7 @@ impl HostPayloadTable {
         }
         self.slab.with(|slab| {
             for &(object, id) in dead {
-                let held = match slab.entries.get(id.index as usize) {
+                let held = match slab.entries.get(id.index() as usize) {
                     Some(Slot::Occupied {
                         owner,
                         payload: _,
@@ -774,7 +740,7 @@ impl HostPayloadTable {
                     }) => {
                         // By index: the sweep names the slot it freed, and
                         // has no word for it.
-                        *generation == id.generation
+                        *generation == id.generation()
                             && owner.word().is_object()
                             && owner.word().heap_index() == object
                             && owner.queued()
@@ -875,11 +841,7 @@ pub(crate) mod tests {
     /// census's rows).
     #[cfg_attr(not(feature = "gc-census"), allow(dead_code))]
     pub(crate) fn any_id() -> HostId {
-        HostId {
-            index: 0,
-            #[cfg(any(debug_assertions, feature = "gc-check"))]
-            generation: 0,
-        }
+        HostId::from_parts(0, Generation::default())
     }
 
     fn table() -> Rc<HostPayloadTable> {

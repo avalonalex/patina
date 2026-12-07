@@ -1,6 +1,7 @@
 # Workspace configuration
 [workspace]
 members = [
+    "crates/patina-gc",
     "crates/patina-core",
     "crates/patina-trace-derive",
     "crates/patina-runtime",
@@ -121,6 +122,11 @@ opt-level = 1
 # either way (about 7.3 s here); the cost is a debugger session inside
 # patina-core, where some locals are optimized out, as under `cargo test`.
 [profile.dev.package.patina-core]
+opt-level = 1
+
+# patina-gc too, for the same reason: from GC stage 5a its slot and word
+# accessors are on every step of either backend, behind core's (#1053).
+[profile.dev.package.patina-gc]
 opt-level = 1
 
 # No main package anymore - workspace only

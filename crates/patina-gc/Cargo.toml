@@ -1,0 +1,30 @@
+[package]
+name = "patina-gc"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+description = "The collector's crate for Patina: heap words, slots and host payload ids, below core"
+publish = false
+
+# No dependency on patina-core or a backend: core depends on this crate, not
+# the reverse (GC stage 5a.2, #1053). Its one dependency, libc, arrives with
+# the reservation (5a.2's second PR); nothing here needs it yet.
+
+[features]
+# The stale-reference checks in a release build (#621), as core's feature of
+# the same name, which forwards to this one: a debug build has them already.
+# Every shape that differs with the checks, `Generation` among them, is
+# decided by this crate's cfg alone, so that core and this crate cannot
+# disagree on it under a host's per-package profile.
+gc-check = []
+# The threaded build's bodies (#711; `PRD/GC_PRD.md` §18.1): `HeapSlot`'s
+# word as a relaxed atomic. Bodies only, as core's feature, which forwards to
+# this one; `--all-features` clippy lints them.
+threaded = []
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
