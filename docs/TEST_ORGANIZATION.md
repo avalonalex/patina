@@ -1694,13 +1694,17 @@ half of those bytes reclaimed and `committed-bytes` under a quarter of them
 (an object-count trigger collected nothing there: 20,000 allocations were
 under its floor of 65,536). In the shared GC tests (`gc_shared_tests!` in
 `crates/patina-tests/tests/common/mod.rs`, run by `gc_vm` and
-`gc_tree_walker`), the pair, cycle and arena-plateau proofs measure
+`gc_tree_walker`), the pair, cycle and plateau proofs measure
 `bytes-reclaimed` across their churn, after a `(gc)` that takes the garbage
 the libraries left (the default mode does not collect while they load, and
 the 940 KB it frees would satisfy a bound of thousands of pairs on its own);
-the cycle proof also requires the pairs in use not to grow by the cycles,
-since each iteration's other garbage outweighs its pair, and the arena
-comparison requires `bytes-reclaimed` to grow in the run it measures. One
+the cycle proof also requires `live-bytes` not to grow by the cycles' pairs,
+since each iteration's other garbage outweighs its pair, and the plateau
+proof `committed-bytes` and `live-bytes` to grow by less than a round's
+pairs; `collecting_commits_less_than_not_collecting` requires the run with
+its `(gc)`s to commit less than the same workload without them by half the
+extra pairs' bytes, `bytes-reclaimed` to grow in it and not in the other.
+Since 5a.0.8a (#1053) none of them reads an arena's slot counts. One
 of them pins identity rather than bytes: `closure_identity_survives_a_collection`
 holds `eq?`, `eqv?`, `equal?` and an `eq?` table's answers for closures
 unchanged across a collection that frees 2,000 garbage closures, whose slots
