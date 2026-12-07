@@ -10,6 +10,10 @@
 # Bumping: raise `channel`, then run the full local gate
 # (`cargo test --all --lib --tests`, both chibi scripts, clippy, fmt) and fix
 # whatever the newer lints find in the same PR.
+#
+# One exception: `scripts/run_miri_core_subset.sh` names a nightly of its own
+# (`cargo +nightly-…`), because Miri ships only with nightly. Nothing it builds
+# is shipped, gated or measured, and its pin lives in that script.
 [toolchain]
 channel = "1.97.1"
 components = ["clippy", "rustfmt"]

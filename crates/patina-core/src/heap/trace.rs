@@ -380,7 +380,9 @@ mod tests {
     /// test overflows if the `tail` is taken off.
     #[test]
     fn a_continuation_chain_is_traced_in_a_loop() {
-        const LINKS: usize = 100_000;
+        // Miri gives a thread no stack to overflow, so there the test only
+        // walks the chain, and 100,000 links take it 107 s (2026-12-06).
+        const LINKS: usize = if cfg!(miri) { 2_000 } else { 100_000 };
         let traced = std::thread::Builder::new()
             .stack_size(128 * 1024)
             .spawn(|| {
@@ -440,7 +442,10 @@ mod tests {
     /// is taken off.
     #[test]
     fn a_deep_tree_is_traced_on_a_small_stack() {
-        const DEPTH: usize = 100_000;
+        // Miri gives a thread no stack to overflow and `has_stack_room`
+        // answers true under it, so there the trace recurses a frame of the
+        // interpreter's per level: 100,000 levels held 16 GiB (2026-12-06).
+        const DEPTH: usize = if cfg!(miri) { 1_000 } else { 100_000 };
         let traced = std::thread::Builder::new()
             .stack_size(128 * 1024)
             .spawn(|| {
