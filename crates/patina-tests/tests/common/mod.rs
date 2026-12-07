@@ -1027,10 +1027,11 @@ macro_rules! gc_shared_tests {
             // freed was the cycles: bytes alone would not, since each
             // iteration's other garbage is several times a pair's size.
             // `live-bytes` is what the last collection found live, so it
-            // grows only by `before`'s alist, made after it was read, which
-            // is subtracted, and by a few KiB of the program's own; were the
-            // cycles kept, it would grow by 5000 pairs' bytes more. Neither
-            // reading names an arena (5a.0.8, #1053).
+            // grows only by `before`'s alist, made after it was read, whose
+            // pairs are subtracted, and by a few KiB of the program's own
+            // (the alist's flonum, the symbols the first `(gc-stats)`
+            // interns); were the cycles kept, it would grow by 5000 pairs'
+            // bytes more. Neither reading names an arena (5a.0.8, #1053).
             //
             // The second collection on each side settles the tree-walker's
             // host payload table: a burst of closures leaves the slab one
@@ -1070,9 +1071,11 @@ macro_rules! gc_shared_tests {
                 "the collections freed {freed} bytes, under the 5000 cycles' pairs"
             );
             // 4601 B on the VM and 5081 on the tree-walker, and 164601 and
-            // 165081 with the cycles kept in a list (2026-12-06).
+            // 165081 with the cycles kept in a list (2026-12-06). The bound
+            // is an eighth of the cycles, as the slot count it replaced held
+            // them to a tenth.
             assert!(
-                grown < 5000 * PAIR_BYTES / 2,
+                grown < 5000 * PAIR_BYTES / 8,
                 "live-bytes grew by {grown} across 5000 cycles and their collection"
             );
         }
@@ -1289,38 +1292,44 @@ macro_rules! gc_shared_tests {
             // holds more than twice the pairs the side with them ever does:
             // 50,000 against at most 5,000 above a start of about 15,500,
             // which no doubling can put in one bracket. At 2,000 pairs the
-            // two differed only where the start sat near a doubling.
+            // two differed only where the start sat near a doubling. The
+            // two must differ by half the extra pairs' bytes, not just by
+            // something: a collection that freed and never reused would
+            // still commit a little less, the payloads of the slots it
+            // freed. 1.71 MB against 3.29 MB on either backend, and 436 KB
+            // on the collecting side under stress 16 (2026-12-06).
+            // The two programs are the same but for the collection, a no-op
+            // on the side without it, so that what each commits besides the
+            // workload's pairs (its code, its identifiers) is the same.
             let workload = |collect: &str| {
                 format!(
-                    r#"(define (round n)
+                    r#"(import (patina debug))
+                       (define (stat key) (cdr (assq key (gc-stats))))
+                       (define reclaimed (stat 'bytes-reclaimed))
+                       (define (round n)
                          (if (> n 0)
                              (begin
                                (let loop ((i 0) (acc '()))
                                  (if (< i 5000) (loop (+ i 1) (cons i acc)) acc))
                                {collect}
                                (round (- n 1)))))
-                       (round 10)"#
+                       (round 10)
+                       (list (stat 'committed-bytes) (- (stat 'bytes-reclaimed) reclaimed))"#
                 )
             };
-            // The side with them also reports what its collections freed
-            // across the workload: only a collection that freed something
-            // reclaims a byte (#606).
-            let [with_gc, reclaimed] = integers(
-                $eval,
-                &format!(
-                    r#"(import (patina debug))
-                       (define (stat key) (cdr (assq key (gc-stats))))
-                       (define reclaimed (stat 'bytes-reclaimed))
-                       {}
-                       (list (stat 'committed-bytes) (- (stat 'bytes-reclaimed) reclaimed))"#,
-                    workload("(gc)")
-                ),
-            )[..] else {
+            // Each also reports what its collections freed across the
+            // workload: only a collection that freed something reclaims a
+            // byte (#606).
+            let [with_gc, reclaimed] = integers($eval, &workload("(gc)"))[..] else {
                 panic!("expected a committed size and a byte count")
             };
-            let without_gc = stat_on($eval_gc_off, &workload(""), "committed-bytes");
+            let [without_gc, unreclaimed] = integers($eval_gc_off, &workload("(if #f #f)"))[..]
+            else {
+                panic!("expected a committed size and a byte count")
+            };
+            assert_eq!(unreclaimed, 0, "the side without (gc) collected");
             assert!(
-                with_gc < without_gc,
+                without_gc - with_gc >= 25_000 * PAIR_BYTES,
                 "collecting did not commit less: {with_gc} bytes with gc vs {without_gc} without"
             );
             assert!(reclaimed > 0, "the side with (gc) reclaimed nothing");
@@ -1351,9 +1360,14 @@ macro_rules! gc_shared_tests {
             // freed rather than grow — `committed-bytes` after 100k churned
             // conses grows by less than one round's pairs — and the
             // collections must have reclaimed the rounds' bytes (#606).
-            // Read in bytes, which name no arena (5a.0.8, #1053): 605 B on
-            // the VM and 605 KB without the collections (2026-12-06).
-            let [delta, reclaimed] = integers(
+            // Read in bytes, which name no arena (5a.0.8, #1053): 600 B on
+            // either backend, and 1.57 MB without the collections
+            // (2026-12-06). `committed-bytes` grows by doubling, so it shows
+            // that no doubling was needed, not that nothing was kept, and
+            // `live-bytes` across the rounds shows the second: 4.7 KB, and
+            // 64 KB with 99 pairs a round kept, which the slot count this
+            // replaced, held under 5,000, did not see.
+            let [delta, kept, reclaimed] = integers(
                 $eval,
                 r#"(import (patina debug))
                    (define (churn n) (if (> n 0) (begin (cons n n) (churn (- n 1)))))
@@ -1363,16 +1377,22 @@ macro_rules! gc_shared_tests {
                    (gc)
                    (define (stat key) (cdr (assq key (gc-stats))))
                    (define baseline (stat 'committed-bytes))
+                   (define live (stat 'live-bytes))
                    (define reclaimed (stat 'bytes-reclaimed))
                    (rounds 20)
                    (list (- (stat 'committed-bytes) baseline)
+                         (- (stat 'live-bytes) live)
                          (- (stat 'bytes-reclaimed) reclaimed))"#,
             )[..] else {
-                panic!("expected a committed delta and a byte count")
+                panic!("expected a committed delta, a live delta and a byte count")
             };
             assert!(
                 delta < 5000 * PAIR_BYTES,
                 "committed-bytes grew by {delta} across 20 collected churn rounds"
+            );
+            assert!(
+                kept < 1000 * PAIR_BYTES,
+                "live-bytes grew by {kept} across 20 collected churn rounds"
             );
             assert!(
                 reclaimed >= 19 * 5000 * PAIR_BYTES,

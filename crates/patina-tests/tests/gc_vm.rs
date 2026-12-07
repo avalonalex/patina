@@ -86,9 +86,10 @@ fn dead_captures_are_collected() {
     // dead captures must leave no more than noise behind after a
     // collection; since #945 each is one heap object, which nothing roots.
     //
-    // Read in bytes, which name no arena (5a.0.8, #1053): the bytes in use,
-    // `bytes-allocated` less `bytes-reclaimed`, rise with every allocation
-    // and fall only at a collection, so they also catch the collection
+    // Read in bytes, which name no arena (5a.0.8, #1053): `bytes-allocated`
+    // less `bytes-reclaimed` rises with every allocation and falls only at
+    // a collection (and where an external charge is given back, which no
+    // capture holds), so they also catch the collection
     // gone, where `live-bytes`, fixed between collections, would read the
     // last automatic one's figure. 2,172 B, against 8.0 MB with the last
     // `(gc)` removed and 6.9 MB with the captures kept (2026-12-06). The
@@ -110,14 +111,8 @@ fn dead_captures_are_collected() {
               (- (stat 'bytes-reclaimed) reclaimed)
               (- (in-use) before))
         "#;
-    let written = eval_program_vm(code);
-    let [ran, freed, grown] = written
-        .trim_matches(|c| c == '(' || c == ')')
-        .split_whitespace()
-        .map(|n| n.parse::<i64>().expect("a count"))
-        .collect::<Vec<_>>()[..]
-    else {
-        panic!("expected three counts, got {written}")
+    let [ran, freed, grown] = integers(eval_program_vm, code)[..] else {
+        panic!("expected three counts from\n{code}")
     };
     assert!(ran >= 1, "no collection ran across the captures");
     assert!(
@@ -126,7 +121,7 @@ fn dead_captures_are_collected() {
     );
     assert!(
         grown < 200 * object_bytes,
-        "the bytes in use grew by {grown} across 20,000 dead captures and a collection"
+        "allocated less reclaimed grew by {grown} across 20,000 dead captures and a collection"
     );
 }
 
