@@ -321,19 +321,19 @@ impl<'gc> Cx<'gc> {
     }
 
     // ------------------------------------------------------------------------
-    // Reads whose `Heap` form handed out a reference into the heap
+    // Reads whose `Heap` form hands, or handed, out a reference into the heap
     // ------------------------------------------------------------------------
 
     /// [`Heap::get_bigint`], owned: no `&BigInt` into the heap.
     #[inline]
     pub fn get_bigint(&self, v: Value<'gc>) -> Option<BigInt> {
-        self.heap.borrow().get_bigint(v.tagged()).cloned()
+        self.heap.borrow().get_bigint(v.tagged())
     }
 
     /// [`Heap::get_rational`], owned.
     #[inline]
     pub fn get_rational(&self, v: Value<'gc>) -> Option<BigRational> {
-        self.heap.borrow().get_rational(v.tagged()).cloned()
+        self.heap.borrow().get_rational(v.tagged())
     }
 
     /// [`Heap::get_string_chars`], as a borrow tied to `&self`.

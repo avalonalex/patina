@@ -4861,10 +4861,8 @@ pub(super) fn exec_call_primitive(
         );
         // The frame's unit's table, its descriptor's (#946): a count, on
         // the deopt path alone.
-        let links = Rc::clone(
-            (state.heap().borrow().vm_code_links(frame.desc))
-                .expect("a running descriptor holds its unit's table"),
-        );
+        let links = (state.heap().borrow().vm_code_links(frame.desc))
+            .expect("a running descriptor holds its unit's table");
         let func_val = {
             let heap = state.heap().borrow();
             links.get(&heap, link)
