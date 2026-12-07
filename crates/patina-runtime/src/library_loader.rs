@@ -27,7 +27,7 @@
 //! until it drops (#677; see [`ParsedLibrary::new`]).
 
 use crate::Environment;
-use crate::heap::{Heap, SharedHeap};
+use crate::heap::{HeapCell, SharedHeap};
 use crate::library::Library;
 use crate::library_registry::{LibraryError, Loading};
 use patina_core::TaggedValue;
@@ -87,7 +87,7 @@ pub enum ExportSpec {
 /// must agree on what a valid export is. `heap` is the one `lib_env`'s values
 /// live on, which reading each export borrows (#834).
 pub fn build_library(
-    heap: &RefCell<Heap>,
+    heap: &HeapCell,
     declarations: LibraryDeclarations,
     lib_env: Rc<Environment>,
 ) -> Result<Library, LibraryError> {

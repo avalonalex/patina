@@ -132,7 +132,8 @@ pub use heap::gc::{
     GcMode, GcStats, GcVisitor, MarkBits, NoGcScope, RootProvider, RootSet, RootToken, SlotVisitor,
 };
 pub use heap::{
-    CheckCell, ExpansionStamp, GC_CHECK, Heap, SharedHeap, SpineEnd, VmCodeParts,
+    CheckCell, ExpansionStamp, GC_CHECK, Heap, HeapCell, SharedHeap, SpineEnd, VmCodeParts,
+    WeakHeap,
     attrs::{AllocAttrs, BarrierKind, GcAttrs, PollKind, Publication, WatermarkKind},
     config::HeapConfig,
     handles::{Owned, OwnedEnvironment},

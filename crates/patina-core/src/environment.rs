@@ -1,7 +1,7 @@
 use crate::Trace;
 use crate::binding_record::{BindingCell, BindingLink, Record};
 use crate::census::Site;
-use crate::heap::{ExternalBytes, Heap, SharedHeap};
+use crate::heap::{ExternalBytes, Heap, HeapCell, SharedHeap};
 use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
 use crate::scope::{ScopeId, ScopeSet};
 use crate::scope_index::{FRAME_INDEX_ABOVE, INDEX_ABOVE, ScopeIndex};
@@ -554,7 +554,7 @@ impl BindingHit {
     /// environment whose walk found the hit, on the same heap as the
     /// namespace that holds the record); a frame's import's cell; a frame's
     /// own place, neither of which borrows the heap.
-    fn location(self, env: &Environment, heap: &RefCell<Heap>) -> BindingLocation {
+    fn location(self, env: &Environment, heap: &HeapCell) -> BindingLocation {
         match self {
             BindingHit::Record(record) => record.cell(&env.borrow_read(heap)).location(),
             BindingHit::FrameImport(cell) => cell.location(),
@@ -1199,7 +1199,7 @@ fn fresh_env_id() -> u64 {
 ///
 /// ## The heap a namespace's binding takes (#834)
 ///
-/// Each read or write of a namespace's binding takes `heap: &RefCell<Heap>`,
+/// Each read or write of a namespace's binding takes `heap: &HeapCell`,
 /// the first parameter after the receiver, and borrows it at the
 /// **namespace step**: shared where a hit is read, mutable where a binding
 /// is written. The borrow covers the binding's record, which is the word in
@@ -1893,7 +1893,7 @@ impl Environment {
     /// and reads the value through the slot's record and its cell; a frame
     /// borrows it only for an import, to read the import's cell.
     #[inline]
-    pub fn slot_value(&self, heap: &RefCell<Heap>, slot: u32) -> TaggedValue {
+    pub fn slot_value(&self, heap: &HeapCell, slot: u32) -> TaggedValue {
         if let Some(step) = self.read_step(heap) {
             return self.slot_value_in(&step, slot);
         }
@@ -1903,7 +1903,7 @@ impl Environment {
     /// [`slot_value`](Self::slot_value) for a frame, out of line: nearly
     /// every slot a caller reads is a namespace's.
     #[inline(never)]
-    fn frame_slot_value(&self, heap: &RefCell<Heap>, slot: u32) -> TaggedValue {
+    fn frame_slot_value(&self, heap: &HeapCell, slot: u32) -> TaggedValue {
         let tv = self.bindings.borrow().read_slot(slot);
         if tv == TaggedValue::IMPORTED {
             return self.frame_import_value(heap, slot);
@@ -1940,7 +1940,7 @@ impl Environment {
     /// mutably, and stores into the cell the slot's record names; a frame
     /// borrows it only for an import, to store into the import's cell.
     #[inline]
-    pub fn set_slot_value(&self, heap: &RefCell<Heap>, slot: u32, value: TaggedValue) {
+    pub fn set_slot_value(&self, heap: &HeapCell, slot: u32, value: TaggedValue) {
         if let Some(mut step) = self.write_step(heap) {
             self.set_slot_value_in(&mut step, slot, value);
             return;
@@ -1953,7 +1953,7 @@ impl Environment {
     /// written with no borrow; an import borrows `heap` mutably before
     /// anything is recorded, and stores into its cell.
     #[inline(never)]
-    fn frame_set_slot_value(&self, heap: &RefCell<Heap>, slot: u32, value: TaggedValue) {
+    fn frame_set_slot_value(&self, heap: &HeapCell, slot: u32, value: TaggedValue) {
         let imported = {
             let mut bindings = self.bindings.borrow_mut();
             let imported = bindings.read_slot(slot) == TaggedValue::IMPORTED;
@@ -2016,7 +2016,7 @@ impl Environment {
 
     /// A frame's import, read: it borrows `heap` shared, to read the cell.
     #[inline(never)]
-    fn frame_import_value(&self, heap: &RefCell<Heap>, slot: u32) -> TaggedValue {
+    fn frame_import_value(&self, heap: &HeapCell, slot: u32) -> TaggedValue {
         let cell = self.frame_import_cell(slot);
         cell.value(&self.borrow_read(heap))
     }
@@ -2119,7 +2119,7 @@ impl Environment {
     /// a frame, whose own bindings take no borrow.
     #[inline(always)]
     #[must_use = "the step's borrow must span the access"]
-    fn read_step<'h>(&self, heap: &'h RefCell<Heap>) -> Option<Ref<'h, Heap>> {
+    fn read_step<'h>(&self, heap: &'h HeapCell) -> Option<Ref<'h, Heap>> {
         if !self.is_namespace() {
             return None;
         }
@@ -2130,7 +2130,7 @@ impl Environment {
     /// binding is written, before anything is. `None` for a frame.
     #[inline(always)]
     #[must_use = "the step's borrow must span the access"]
-    fn write_step<'h>(&self, heap: &'h RefCell<Heap>) -> Option<RefMut<'h, Heap>> {
+    fn write_step<'h>(&self, heap: &'h HeapCell) -> Option<RefMut<'h, Heap>> {
         if !self.is_namespace() {
             return None;
         }
@@ -2140,7 +2140,7 @@ impl Environment {
     /// The step's shared borrow whatever the kind, with the debug identity
     /// check: for a frame's import, which reads its cell.
     #[inline(always)]
-    fn borrow_read<'h>(&self, heap: &'h RefCell<Heap>) -> Ref<'h, Heap> {
+    fn borrow_read<'h>(&self, heap: &'h HeapCell) -> Ref<'h, Heap> {
         let heap = heap.borrow();
         self.check_heap(&heap);
         heap
@@ -2149,7 +2149,7 @@ impl Environment {
     /// The step's mutable borrow whatever the kind, with the debug identity
     /// check.
     #[inline(always)]
-    fn borrow_write<'h>(&self, heap: &'h RefCell<Heap>) -> RefMut<'h, Heap> {
+    fn borrow_write<'h>(&self, heap: &'h HeapCell) -> RefMut<'h, Heap> {
         let heap = heap.borrow_mut();
         self.check_heap(&heap);
         heap
@@ -2391,7 +2391,7 @@ impl Environment {
     /// and classification forgets it ([`Environment::forget_specifier`]), so
     /// the next call makes a new one, charging the frame again, and never
     /// answers the dead word.
-    pub fn mutable_specifier(self: &Rc<Self>, heap: &RefCell<Heap>) -> TaggedValue {
+    pub fn mutable_specifier(self: &Rc<Self>, heap: &HeapCell) -> TaggedValue {
         let (rare, created) = self.rare_or_init();
         // A frame's specifier is legal, over a raw frame
         // (`Cx::alloc_environment_specifier`): a frame charged this epoch is
@@ -2434,7 +2434,7 @@ impl Environment {
     /// A namespace borrows `heap` mutably on entry, for an insert, a store
     /// or a re-point alike (#834), each a write of the name's record
     /// (`define_record`); a frame takes no borrow.
-    pub fn define(&self, heap: &RefCell<Heap>, name: impl Into<Rc<str>>, value: TaggedValue) {
+    pub fn define(&self, heap: &HeapCell, name: impl Into<Rc<str>>, value: TaggedValue) {
         if let Some(mut step) = self.write_step(heap) {
             self.define_record(&mut step, name.into(), value);
             return;
@@ -2597,7 +2597,7 @@ impl Environment {
     /// shares instead of copying the spelling.
     pub(crate) fn link_record<N: Spelling + ?Sized>(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &N,
     ) -> Option<Record> {
         let mut step = self.write_step(heap)?;
@@ -2904,7 +2904,7 @@ impl Environment {
     /// (`frame_imports`): no borrow of the heap and no allocation.
     ///
     /// See [`BindingCell`] for why every import shares, primitives included.
-    pub fn import_cell(&self, heap: &RefCell<Heap>, name: impl Into<Rc<str>>, cell: BindingCell) {
+    pub fn import_cell(&self, heap: &HeapCell, name: impl Into<Rc<str>>, cell: BindingCell) {
         match self.write_step(heap) {
             Some(mut step) => self.bind_cell(&mut step, name.into(), cell),
             None => self.frame_import(name.into(), cell),
@@ -2972,7 +2972,7 @@ impl Environment {
     /// What a library exports (`build_library`), and what a test hands
     /// [`import_cell`](Self::import_cell). A namespace borrows `heap`
     /// shared at its step.
-    pub fn cell_of(&self, heap: &RefCell<Heap>, name: &str) -> Option<BindingCell> {
+    pub fn cell_of(&self, heap: &HeapCell, name: &str) -> Option<BindingCell> {
         if let Some(slot) = self.local_slot(name) {
             let word = self.bindings.borrow().read_slot(slot);
             if let Some(step) = self.read_step(heap) {
@@ -2990,7 +2990,7 @@ impl Environment {
     /// Each name [`local_names`](Self::local_names) lists, with its cell:
     /// the tree-walker's export of a Rust-built library. A namespace; a
     /// frame answers its imports alone.
-    pub fn cells(&self, heap: &RefCell<Heap>) -> Vec<(String, BindingCell)> {
+    pub fn cells(&self, heap: &HeapCell) -> Vec<(String, BindingCell)> {
         let slots = self.named_slots();
         let step = self.read_step(heap);
         let bindings = self.bindings.borrow();
@@ -3020,7 +3020,7 @@ impl Environment {
     /// environment about to be dropped.
     pub fn copy_binding(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: impl Into<Rc<str>>,
         staging: &Rc<Environment>,
         staged_name: &str,
@@ -3084,7 +3084,7 @@ impl Environment {
     /// A frame's import borrows it shared. Both branches stay inline: the
     /// tree-walker's frames are hot.
     #[inline(always)]
-    fn local_value(&self, heap: &RefCell<Heap>, name: &str) -> Option<TaggedValue> {
+    fn local_value(&self, heap: &HeapCell, name: &str) -> Option<TaggedValue> {
         let (slot, tv) = {
             let bindings = self.bindings.borrow();
             let slot = bindings.slot_of(name)?;
@@ -3128,7 +3128,7 @@ impl Environment {
     /// `format!()` allocations on every primitive call.
     pub fn define_primitive(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &'static str,
         arity: crate::procedure::Arity,
         library: Vec<String>,
@@ -3141,7 +3141,7 @@ impl Environment {
     ///
     /// The binding it writes, in a namespace, is written at that
     /// namespace's step, under a mutable borrow of `heap` (#834).
-    pub fn set(&self, heap: &RefCell<Heap>, name: &str, value: TaggedValue) -> Result<(), String> {
+    pub fn set(&self, heap: &HeapCell, name: &str, value: TaggedValue) -> Result<(), String> {
         // A loop up the chain, not a call per parent: a chain is as long as
         // the code is nested, and recursing on it overflowed the native stack
         // (#617).
@@ -3181,7 +3181,7 @@ impl Environment {
     ///
     /// A hit in a namespace is read at that namespace's step, under a shared
     /// borrow of `heap`; a miss, and a frame's own binding, take none (#834).
-    pub fn get(&self, heap: &RefCell<Heap>, name: &str) -> Option<TaggedValue> {
+    pub fn get(&self, heap: &HeapCell, name: &str) -> Option<TaggedValue> {
         // Walked iteratively rather than by recursing into the parent: the
         // tree-walker builds a frame per `let`-bound temporary, so this chain
         // is the hottest loop in the backend.
@@ -3211,7 +3211,7 @@ impl Environment {
     /// record names, own or imported (#834). A frame's hit takes none: a
     /// frame's import names its cell, and a frame's own binding is its
     /// slot, and neither reads the heap.
-    pub fn binding_location(&self, heap: &RefCell<Heap>, name: &str) -> Option<BindingLocation> {
+    pub fn binding_location(&self, heap: &HeapCell, name: &str) -> Option<BindingLocation> {
         Some(self.binding_hit(name)?.location(self, heap))
     }
 
@@ -3272,7 +3272,7 @@ impl Environment {
     /// record's cell, and mutably for the fallback's record.
     pub(crate) fn early_link(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
     ) -> Option<(BindingLocation, BindingLink)> {
         match self.binding_hit(name)? {
@@ -3340,7 +3340,7 @@ impl Environment {
     /// frame's keyword, and mutably for a fresh record.
     pub(crate) fn relink_record(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         target: RelinkTarget<'_>,
     ) -> Option<BindingLink> {
@@ -3392,7 +3392,7 @@ impl Environment {
     /// core-syntax marker: a fresh record over a fresh free cell holding
     /// it ([`relink_record`](Self::relink_record)). `None` for any other
     /// value, a frame's variable's.
-    fn snapshot_of_syntax(&self, heap: &RefCell<Heap>, value: TaggedValue) -> Option<BindingLink> {
+    fn snapshot_of_syntax(&self, heap: &HeapCell, value: TaggedValue) -> Option<BindingLink> {
         let mut heap = self.borrow_write(heap);
         if !heap.is_macro(value) && heap.get_core_syntax(value).is_none() {
             return None;
@@ -3411,7 +3411,7 @@ impl Environment {
     /// name defined over since its import. Borrows `heap` shared.
     pub(crate) fn imports_location(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         location: &BindingLocation,
     ) -> bool {
@@ -3517,7 +3517,7 @@ impl Environment {
     /// it at its step, under a shared borrow of `heap`.
     fn scoped_definition_location(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
     ) -> Option<BindingLocation> {
@@ -3548,7 +3548,7 @@ impl Environment {
     /// [`scoped_definition_location`]: Self::scoped_definition_location
     fn scoped_definition_value(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
     ) -> Option<TaggedValue> {
@@ -3616,7 +3616,7 @@ impl Environment {
     /// [`define_introduced_global`]: Self::define_introduced_global
     pub fn introduced_definition(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
     ) -> Option<IntroducedDefinition> {
@@ -3840,7 +3840,7 @@ impl Environment {
     /// nearly every scoped binding is made, takes no borrow.
     pub fn define_with_scopes(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: impl Into<Rc<str>>,
         scopes: ScopeSet,
         value: TaggedValue,
@@ -3876,7 +3876,7 @@ impl Environment {
     /// position filed in it as it is pushed.
     fn insert_scoped(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: Rc<str>,
         scopes: ScopeSet,
         value: TaggedValue,
@@ -4201,7 +4201,7 @@ impl Environment {
     /// does.
     pub fn define_scoped_definition(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: impl Into<Rc<str>>,
         scopes: ScopeSet,
         value: TaggedValue,
@@ -4260,7 +4260,7 @@ impl Environment {
     /// [`get_with_scopes`]: Self::get_with_scopes
     pub fn set_with_scopes(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
         value: TaggedValue,
@@ -4400,7 +4400,7 @@ impl Environment {
     /// [`get`]: Self::get
     fn set_scoped_fallback(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
         value: TaggedValue,
@@ -4481,7 +4481,7 @@ impl Environment {
     /// `heap` (#834).
     pub fn get_with_scopes(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
     ) -> Result<Option<TaggedValue>, Box<AmbiguousReference>> {
@@ -4504,7 +4504,7 @@ impl Environment {
     /// [`get_with_scopes`]: Self::get_with_scopes
     pub fn resolve_with_scopes(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
     ) -> Result<(Option<TaggedValue>, bool), Box<AmbiguousReference>> {
@@ -4609,7 +4609,7 @@ impl Environment {
     /// [`get`]: Self::get
     fn get_scoped_fallback(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
     ) -> Option<TaggedValue> {
@@ -4681,7 +4681,7 @@ impl Environment {
     /// [`get_with_scopes`]: Self::get_with_scopes
     pub fn scoped_binding_of(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
     ) -> Result<Option<ScopeSet>, Box<AmbiguousReference>> {
@@ -4703,7 +4703,7 @@ impl Environment {
     /// which each namespace's step borrows shared (#834).
     pub fn scoped_macro_binding(
         self: &Rc<Self>,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
     ) -> Option<(Rc<Self>, ScopeSet)> {
@@ -4752,7 +4752,7 @@ impl Environment {
     /// [`scoped_binding_of`]: Self::scoped_binding_of
     pub fn name_reaches_binding_of(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
     ) -> Result<bool, Box<AmbiguousReference>> {
@@ -4807,7 +4807,7 @@ impl Environment {
     /// [`define_introduced_global`]: Self::define_introduced_global
     fn collect_scoped_candidates(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         ref_scopes: &ScopeSet,
         candidates: &mut Vec<(ScopeSet, TaggedValue)>,
@@ -4864,7 +4864,7 @@ impl Environment {
     /// [`collect_scoped_candidates`]: Self::collect_scoped_candidates
     fn collect_introduced_globals(
         &self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         ref_scopes: &ScopeSet,
         candidates: &mut Vec<(ScopeSet, TaggedValue)>,
@@ -4925,7 +4925,7 @@ impl Environment {
     ///
     /// Borrows `heap` as [`local_names`](Self::local_names) does, at each
     /// namespace on the chain.
-    pub fn get_all_names(&self, heap: &RefCell<Heap>) -> Vec<String> {
+    pub fn get_all_names(&self, heap: &HeapCell) -> Vec<String> {
         let mut names = Vec::new();
         let mut env = Some(self);
         while let Some(current) = env {
@@ -4954,7 +4954,7 @@ impl Environment {
     /// binding's record now and names nothing here (#837), and so, since
     /// #837's second PR, does relinking, of a variable or a keyword.
     /// `heap` is read no more, and kept for the raw layer's callers.
-    pub fn local_names(&self, _heap: &RefCell<Heap>) -> Vec<String> {
+    pub fn local_names(&self, _heap: &HeapCell) -> Vec<String> {
         self.bindings
             .borrow()
             .names()
@@ -4979,7 +4979,7 @@ impl Environment {
     ///
     /// Each value is read as [`slot_value`](Self::slot_value) reads it, at
     /// a namespace's step (#834).
-    pub fn bindings(&self, heap: &RefCell<Heap>) -> Vec<(String, TaggedValue)> {
+    pub fn bindings(&self, heap: &HeapCell) -> Vec<(String, TaggedValue)> {
         // Names first and values after: an imported binding's value is read
         // from its cell, and that read must not happen under this borrow.
         self.named_slots()
@@ -4994,7 +4994,7 @@ impl Environment {
     /// scoped list's entries that are not name-visible and hold no macro,
     /// which leaves the splicing keywords out). Empty for a frame. Reads at
     /// the namespace's step. Raw, for 5c and the tests.
-    pub fn introduced_records(&self, heap: &RefCell<Heap>, name: &str) -> Vec<IntroducedRecord> {
+    pub fn introduced_records(&self, heap: &HeapCell, name: &str) -> Vec<IntroducedRecord> {
         let Some(step) = self.read_step(heap) else {
             return Vec::new();
         };
@@ -5075,11 +5075,7 @@ impl Environment {
     /// the value its record's cell holds, read at the step; in a frame, its
     /// word. For the tests that walk the scoped table.
     #[cfg(test)]
-    pub(crate) fn scoped_entry_value(
-        &self,
-        heap: &RefCell<Heap>,
-        entry: &ScopedBinding,
-    ) -> TaggedValue {
+    pub(crate) fn scoped_entry_value(&self, heap: &HeapCell, entry: &ScopedBinding) -> TaggedValue {
         resolve(self.read_step(heap).as_deref(), entry.tagged_value)
     }
 
