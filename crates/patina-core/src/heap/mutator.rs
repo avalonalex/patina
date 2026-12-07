@@ -494,6 +494,18 @@ impl Default for Mutator {
 pub struct Carrier {
     mutator: Mutator,
     interrupt: Arc<InterruptCell>,
+    /// Makes the carrier `!Unpin`, so that a `&mut Carrier` claims no unique
+    /// access to it (#1072): the teardown runs in `drop`, under the
+    /// `&mut Carrier` of the drop glue, while it waits for a poster on
+    /// another thread to finish writing the mutator's two atomic words
+    /// ([`Mutator::post_remote_at`]). The compiler marks no `&mut` to a
+    /// `!Unpin` type `noalias`, and Miri's two borrow models take it for a
+    /// shared pointer; without the field both report the poster's write as
+    /// undefined behaviour. This is what the compiler does today, not a
+    /// guarantee of the language: once `UnsafePinned` is stable the two
+    /// words go in one, and `scripts/run_miri_core_subset.sh` says when
+    /// this stops holding.
+    _pin: std::marker::PhantomPinned,
     /// What the poll word holds while nothing is posted: the stack's limit,
     /// as the address the stack's top has there. The owner's alone.
     stack_limit: Cell<usize>,
@@ -517,6 +529,7 @@ impl Carrier {
         let carrier = Rc::new(Self {
             mutator: Mutator::new(),
             interrupt: Arc::new(InterruptCell::new()),
+            _pin: std::marker::PhantomPinned,
             stack_limit: Cell::new(Mutator::NO_LIMIT),
             stack_cap: Cell::new(0),
             stack_committed: Cell::new(0),
