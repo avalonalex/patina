@@ -78,7 +78,9 @@ The free lists are **drained** by `alloc_pair` (:307), `alloc_vector` (:357),
 sweep phase slots directly into this: reclaimed indices go onto the free lists
 and the allocation path needs zero changes.
 
-`SharedHeap = Rc<RefCell<Heap>>` (`mod.rs:48`). One heap instance is shared by
+`SharedHeap`, a handle of its own type over `Rc<HeapCell>`, the cell a
+`RefCell<Heap>` until stage 5e (`heap/mod.rs`; an alias of
+`Rc<RefCell<Heap>>` until 5a.0.6, #1053). One heap instance is shared by
 the parser, macro expander, environments, and both backends. Primitives take
 short-lived `borrow()`/`borrow_mut()` guards constantly — any GC entry point
 must hold no outstanding borrow.

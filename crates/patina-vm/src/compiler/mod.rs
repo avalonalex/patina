@@ -315,15 +315,13 @@ mod depth_tests {
 mod quasiquote_lowering_tests {
     use super::*;
     use patina_core::core_expr::{CoreExpr, CoreExprKind};
-    use patina_core::heap::Heap;
     use patina_core::procedure::Procedure;
     use patina_core::tagged_value::TaggedValue;
     use patina_core::{QuasiConstructor, QuasiTemplate};
     use patina_frontend::lower_quasiquotes;
-    use std::cell::RefCell;
 
     fn make_heap() -> SharedHeap {
-        Rc::new(RefCell::new(Heap::new()))
+        patina_core::new_shared_heap()
     }
 
     fn make_registry() -> PrimitiveRegistry {

@@ -188,7 +188,7 @@ pub struct GcCounts {
 /// needs it.
 #[doc(hidden)]
 #[derive(Clone, Debug)]
-pub struct HeapProbe(std::rc::Weak<RefCell<patina_core::Heap>>);
+pub struct HeapProbe(patina_core::WeakHeap);
 
 impl HeapProbe {
     /// Whether the heap has been torn down: nothing holds it any longer.
@@ -1558,7 +1558,7 @@ impl<B: Backend> Interpreter<B> {
     /// which `heap()`'s deprecation took their `Rc::downgrade` from (#831).
     #[doc(hidden)]
     pub fn heap_probe(&self) -> HeapProbe {
-        HeapProbe(Rc::downgrade(self.backend.heap()))
+        HeapProbe(self.backend.heap().downgrade())
     }
 
     /// A handle that interrupts this interpreter from anywhere: another

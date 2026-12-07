@@ -467,7 +467,6 @@ mod tests {
     use crate::heap::gc::{MarkSweepCollector, RootProvider, SlotVisitor};
     use crate::port::Port;
     use crate::tagged_value::TaggedValue;
-    use std::cell::RefCell;
     use std::path::Path;
 
     #[derive(Default)]
@@ -569,7 +568,7 @@ mod tests {
         use crate::heap::FILE_PORT_BYTES;
 
         let fs = crate::vfs::MemoryFs::new();
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let mut controller = crate::GcController::new(crate::GcMode::On);
         let kept = shared
             .borrow_mut()
@@ -665,7 +664,7 @@ mod tests {
     #[test]
     fn teardown_finalizes_every_entry_once() {
         let fs = crate::vfs::MemoryFs::new();
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let kept = {
             let mut heap = shared.borrow_mut();
             let port = Port::open_output_file("/live", &fs).unwrap();
@@ -694,7 +693,7 @@ mod tests {
     #[test]
     fn teardown_leaves_a_borrowed_heap_alone() {
         let fs = crate::vfs::MemoryFs::new();
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         shared
             .borrow_mut()
             .alloc_port(Port::open_output_file("/out", &fs).unwrap());
@@ -766,7 +765,7 @@ mod tests {
     /// nothing.
     #[test]
     fn a_dead_captures_payload_is_dropped_by_the_drain_not_the_sweep() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let (k, env) = lone_capture(&shared);
         let weak = Rc::downgrade(&k);
         let (live_k, _) = lone_capture(&shared);
@@ -805,7 +804,7 @@ mod tests {
     /// sweep, its namespace's charge given back then.
     #[test]
     fn a_dead_closures_payload_is_dropped_by_the_drain_not_the_sweep() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let env = Rc::new(Environment::with_heap(&shared));
         let env_weak = Rc::downgrade(&env);
         let shape = empty_shape();
@@ -843,7 +842,7 @@ mod tests {
     /// by everything the namespace and its store charged.
     #[test]
     fn the_drain_drops_a_payload_whose_namespace_holds_rare_tables() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let external = shared.borrow().external_bytes();
         let (k, env) = lone_capture(&shared);
         {
@@ -907,7 +906,7 @@ mod tests {
     /// off the list.
     #[test]
     fn the_drain_drops_a_specifiers_namespace_that_holds_rare_tables() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let external = shared.borrow().external_bytes();
         let ns = Rc::new(Environment::with_heap(&shared));
         ns.define(&shared, "x", TaggedValue::fixnum(1));
@@ -954,7 +953,7 @@ mod tests {
     /// or in the drain, and the namespace, alive, is charged its growth.
     #[test]
     fn a_specifier_whose_namespace_a_live_closure_keeps_gives_nothing_up() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let base = external_less_slab(&shared);
         let ns = namespace_with(&shared, 10);
         let charge = ns.charged_bytes().unwrap();
@@ -989,7 +988,7 @@ mod tests {
     #[test]
     fn a_dead_specifier_and_a_dead_closure_over_one_namespace_give_its_charge_up_at_classification()
     {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let base = external_less_slab(&shared);
         let ns = namespace_with(&shared, 10);
         let weak = Rc::downgrade(&ns);
@@ -1013,7 +1012,7 @@ mod tests {
     /// its charge is given up at classification, and once (#992).
     #[test]
     fn two_dead_specifiers_over_one_namespace_give_its_charge_up_once() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let base = external_less_slab(&shared);
         let ns = namespace_with(&shared, 10);
         {
@@ -1038,7 +1037,7 @@ mod tests {
     /// gives it back, once.
     #[test]
     fn a_namespace_only_dead_closures_hold_gives_its_charge_back_in_the_drain() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let base = external_less_slab(&shared);
         let ns = namespace_with(&shared, 10);
         let charge = ns.charged_bytes().unwrap();
@@ -1081,7 +1080,7 @@ mod tests {
     #[test]
     fn a_namespace_another_holder_keeps_is_given_back_once_whichever_lets_go_last() {
         // (a)
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let base = external_less_slab(&shared);
         let ns = namespace_with(&shared, 10);
         let charge = ns.charged_bytes().unwrap();
@@ -1099,7 +1098,7 @@ mod tests {
         assert_eq!(shared.borrow().namespaces(), namespaces - 1);
 
         // (b)
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let base = external_less_slab(&shared);
         let ns = namespace_with(&shared, 10);
         let holder = Rc::clone(&ns);
@@ -1121,7 +1120,7 @@ mod tests {
     #[test]
     fn the_drain_takes_ports_and_payloads_together() {
         let fs = crate::vfs::MemoryFs::new();
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let (k, env) = lone_capture(&shared);
         let closure_env = Rc::new(Environment::with_heap(&shared));
         let closure_weak = Rc::downgrade(&closure_env);
@@ -1156,7 +1155,7 @@ mod tests {
     /// released, and the slab gives its charge back.
     #[test]
     fn teardown_drains_every_payload() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let (live, live_env) = lone_capture(&shared);
         let (dead, dead_env) = lone_capture(&shared);
         let closure_env = Rc::new(Environment::with_heap(&shared));
@@ -1196,7 +1195,7 @@ mod tests {
     /// (#990).
     #[test]
     fn a_burst_of_dead_payloads_gives_the_slabs_charge_back() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let (k, _) = lone_capture(&shared);
         {
             let mut heap = shared.borrow_mut();
@@ -1233,7 +1232,7 @@ mod tests {
     /// at every interval.
     #[test]
     fn a_churn_of_dead_payloads_charges_the_slabs_growth_once() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let env = Rc::new(Environment::with_heap(&shared));
         let interval = |shared: &SharedHeap| {
             {
@@ -1269,7 +1268,7 @@ mod tests {
     /// heap and reaches no poll.
     #[test]
     fn the_drain_drops_a_recursion_deep_payload_under_f4() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let global = Rc::new(Environment::with_heap(&shared));
         let frame = Rc::new(Environment::for_temporaries(Rc::clone(&global)));
         let mut chain = ContEnv::new();

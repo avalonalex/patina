@@ -820,7 +820,7 @@ mod tests {
         let shared = new_shared_heap();
         let env = Rc::new(Environment::with_heap(&shared));
         let handle = shared.borrow().hold_namespace(env);
-        let weak = Rc::downgrade(&shared);
+        let weak = shared.downgrade();
         drop(shared);
         assert!(
             weak.upgrade().is_none(),

@@ -2075,8 +2075,8 @@ fn a_dead_file_port_is_written_out_after_its_collection() {
 thread_local! {
     /// The heap a [`WatchFs`] writer reports on when it drops: the test's
     /// interpreter's, held weakly so that it is dropped with it.
-    static WATCHED: std::cell::RefCell<std::rc::Weak<std::cell::RefCell<patina_core::Heap>>> =
-        const { std::cell::RefCell::new(std::rc::Weak::new()) };
+    static WATCHED: std::cell::RefCell<patina_core::WeakHeap> =
+        const { std::cell::RefCell::new(patina_core::WeakHeap::new()) };
 }
 
 /// The native filesystem, whose writers note, as they drop, whether the
@@ -2105,7 +2105,7 @@ impl WatchFs {
     }
 
     fn watch(heap: &patina_core::SharedHeap) {
-        WATCHED.with(|watched| *watched.borrow_mut() = std::rc::Rc::downgrade(heap));
+        WATCHED.with(|watched| *watched.borrow_mut() = heap.downgrade());
     }
 }
 

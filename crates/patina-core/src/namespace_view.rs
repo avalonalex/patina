@@ -25,7 +25,7 @@
 //! (4b's start decision 4 on #782).
 //!
 //! Every read or write of a binding takes the heap its values live on,
-//! `heap: &RefCell<Heap>`, which the environment borrows at the namespace
+//! `heap: &HeapCell`, which the environment borrows at the namespace
 //! step (#834): shared for a lookup's hit, mutable for an insert, a
 //! re-point or a store. A frame's own binding takes no borrow; a frame's
 //! import borrows it to read or write its cell, and installing one takes
@@ -66,12 +66,11 @@
 
 use crate::binding_record::BindingCell;
 use crate::environment::{BindingLocation, Environment, IntroducedDefinition};
-use crate::heap::Heap;
+use crate::heap::{Heap, HeapCell};
 use crate::procedure::{Arity, Procedure};
 use crate::scope::ScopeSet;
 use crate::scope_resolve::AmbiguousReference;
 use crate::tagged_value::TaggedValue;
-use std::cell::RefCell;
 use std::rc::Rc;
 
 /// A top-level environment's own bindings, as the one API the sites in the
@@ -113,7 +112,7 @@ impl<'e> NamespaceView<'e> {
     /// name bound nowhere on the chain, which inserts nothing. A hit in a
     /// namespace borrows `heap` shared.
     #[inline]
-    pub fn get(self, heap: &RefCell<Heap>, name: &str) -> Option<TaggedValue> {
+    pub fn get(self, heap: &HeapCell, name: &str) -> Option<TaggedValue> {
         self.env.get(heap, name)
     }
 
@@ -130,7 +129,7 @@ impl<'e> NamespaceView<'e> {
     /// through an import to the library's location
     /// ([`Environment::slot_value`]). A namespace borrows `heap` shared.
     #[inline(always)]
-    pub fn slot_value(self, heap: &RefCell<Heap>, slot: u32) -> TaggedValue {
+    pub fn slot_value(self, heap: &HeapCell, slot: u32) -> TaggedValue {
         self.env.slot_value(heap, slot)
     }
 
@@ -145,7 +144,7 @@ impl<'e> NamespaceView<'e> {
     /// `None` where it finds nothing ([`Environment::binding_location`]). A
     /// hit in a namespace borrows `heap` shared.
     #[inline]
-    pub fn binding_location(self, heap: &RefCell<Heap>, name: &str) -> Option<BindingLocation> {
+    pub fn binding_location(self, heap: &HeapCell, name: &str) -> Option<BindingLocation> {
         self.env.binding_location(heap, name)
     }
 
@@ -156,7 +155,7 @@ impl<'e> NamespaceView<'e> {
     #[inline]
     pub fn scoped_binding_of(
         self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
     ) -> Result<Option<ScopeSet>, Box<AmbiguousReference>> {
@@ -169,7 +168,7 @@ impl<'e> NamespaceView<'e> {
     #[inline]
     pub fn name_reaches_binding_of(
         self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
     ) -> Result<bool, Box<AmbiguousReference>> {
@@ -183,7 +182,7 @@ impl<'e> NamespaceView<'e> {
     #[inline]
     pub fn introduced_definition(
         self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
     ) -> Option<IntroducedDefinition> {
@@ -196,14 +195,14 @@ impl<'e> NamespaceView<'e> {
     /// parent, or one not bound. A namespace borrows `heap`
     /// shared.
     #[inline]
-    pub fn cell_of(self, heap: &RefCell<Heap>, name: &str) -> Option<BindingCell> {
+    pub fn cell_of(self, heap: &HeapCell, name: &str) -> Option<BindingCell> {
         self.env.cell_of(heap, name)
     }
 
     /// The names a program bound in this environment only, in slot order
     /// ([`Environment::local_names`]). Borrows nothing.
     #[inline]
-    pub fn local_names(self, heap: &RefCell<Heap>) -> Vec<String> {
+    pub fn local_names(self, heap: &HeapCell) -> Vec<String> {
         self.env.local_names(heap)
     }
 
@@ -225,7 +224,7 @@ impl<'e> NamespaceView<'e> {
     ///
     /// A namespace borrows `heap` mutably for each.
     #[inline]
-    pub fn define(self, heap: &RefCell<Heap>, name: impl Into<Rc<str>>, value: TaggedValue) {
+    pub fn define(self, heap: &HeapCell, name: impl Into<Rc<str>>, value: TaggedValue) {
         self.env.define(heap, name, value);
     }
 
@@ -240,7 +239,7 @@ impl<'e> NamespaceView<'e> {
     #[inline]
     pub fn define_with_scopes(
         self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: impl Into<Rc<str>>,
         scopes: ScopeSet,
         value: TaggedValue,
@@ -259,7 +258,7 @@ impl<'e> NamespaceView<'e> {
     /// namespace borrows `heap` mutably; a frame's import takes no borrow
     /// and allocates nothing.
     #[inline]
-    pub fn import_cell(self, heap: &RefCell<Heap>, name: impl Into<Rc<str>>, cell: BindingCell) {
+    pub fn import_cell(self, heap: &HeapCell, name: impl Into<Rc<str>>, cell: BindingCell) {
         self.env.import_cell(heap, name, cell);
     }
 
@@ -272,7 +271,7 @@ impl<'e> NamespaceView<'e> {
     #[inline]
     pub fn copy_binding(
         self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: impl Into<Rc<str>>,
         staging: &Rc<Environment>,
         staged_name: &str,
@@ -291,7 +290,7 @@ impl<'e> NamespaceView<'e> {
     /// would. The qualified name is made once here, not on each call.
     pub fn define_primitive(
         self,
-        heap: &RefCell<Heap>,
+        heap: &HeapCell,
         name: &'static str,
         arity: Arity,
         library: Vec<String>,
@@ -324,7 +323,7 @@ impl<'e> NamespaceView<'e> {
     /// having written nothing. The namespace whose binding it writes borrows
     /// `heap` mutably.
     #[inline]
-    pub fn set(self, heap: &RefCell<Heap>, name: &str, value: TaggedValue) -> Result<(), String> {
+    pub fn set(self, heap: &HeapCell, name: &str, value: TaggedValue) -> Result<(), String> {
         self.env.set(heap, name, value)
     }
 
@@ -333,7 +332,7 @@ impl<'e> NamespaceView<'e> {
     /// ([`Environment::set_slot_value`]). A namespace borrows `heap`
     /// mutably.
     #[inline(always)]
-    pub fn set_slot_value(self, heap: &RefCell<Heap>, slot: u32, value: TaggedValue) {
+    pub fn set_slot_value(self, heap: &HeapCell, slot: u32, value: TaggedValue) {
         self.env.set_slot_value(heap, slot, value);
     }
 

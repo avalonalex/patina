@@ -150,7 +150,7 @@
 //! });
 //! ```
 
-use std::cell::{Ref, RefCell};
+use std::cell::Ref;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
@@ -159,7 +159,7 @@ use num_rational::BigRational;
 
 use super::mutator::Mutator;
 use super::scope_sets::ScopeSetMemo;
-use super::{Heap, HeapObjectType, PromiseState};
+use super::{Heap, HeapCell, HeapObjectType, PromiseState};
 use crate::compiled_macro::{CompiledMacro, LiteralId};
 use crate::environment::{BindingLocation, Environment, IntroducedDefinition, RelinkTarget};
 use crate::error::{ExceptionKind, SourceLocation};
@@ -193,7 +193,7 @@ pub use funnel::{
 /// rest. An `Environment` or a `Library` keeps a method inside, since their
 /// names are promised and only their members raw.
 pub struct Cx<'gc> {
-    heap: &'gc RefCell<Heap>,
+    heap: &'gc HeapCell,
     mutator: &'gc Mutator,
     instance: &'gc Instance,
     /// Invariant in `'gc`, so a context's brand is exactly its own.
@@ -204,7 +204,7 @@ pub struct Cx<'gc> {
 /// made by the driver or beneath a scope, which vouch that no collection
 /// runs while it lives.
 pub(crate) fn enter<R>(
-    heap: &RefCell<Heap>,
+    heap: &HeapCell,
     mutator: &Mutator,
     instance: &Instance,
     f: impl for<'gc> FnOnce(&mut Cx<'gc>) -> R,
@@ -234,7 +234,7 @@ pub(crate) fn enter<R>(
 /// - Each word of `args` is live, on this heap: the machine read it from its
 ///   registers or its step as it made the call.
 pub unsafe fn enter_call<R>(
-    heap: &RefCell<Heap>,
+    heap: &HeapCell,
     mutator: &Mutator,
     instance: &Instance,
     args: &[TaggedValue],

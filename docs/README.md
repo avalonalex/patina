@@ -144,7 +144,7 @@ What `patina-interpreter` exports, at its root unless a module is named:
 | `AsValue` | inside, sealed | its `#[doc(hidden)]` `value_in` names `Heap`, so is raw, as is its `#[doc(hidden)]` `with_owned`, kept off the vtable (`Self: Sized`) so that the trait stays dyn-compatible (#839) |
 | `format_write_tagged`, `format_display_tagged`, `format_interpreter_error`, `format_parse_error_with_source`, `format_error_with_source`, `format_backend_error_with_source`, `HasSourceLocation` | inside | the first two take `&SharedHeap`; `Interpreter`'s `display_tagged()` and `display_notation()` take a handle instead |
 | `Owned`, `OwnedEnvironment` | inside, opaque | `new_environment()`'s holds a host namespace, a namespace whose parent is the global one (#835); the deprecated holders hold any of the heap's until 5e |
-| `SharedHeap`, `new_shared_heap` | inside as names | the alias's definition, `Rc<RefCell<Heap>>`, and what its `borrow()` reaches are raw; 5e deletes the `RefCell` |
+| `SharedHeap`, `new_shared_heap` | inside as names | a type of its own since 5a.0.6 (#1053), where it was an alias of `Rc<RefCell<Heap>>`: what it holds, the `HeapCell` it derefs to with that cell's `borrow()` and `borrow_mut()`, what they reach, and `SharedHeap::downgrade`'s `WeakHeap` are raw; 5e deletes the `RefCell` |
 | `TaggedValue`, `SourceLocation`, `SourceMap`, `CoreExpr`, `Arity`, `EvalError`, `RegisterError` | inside | |
 | `InterruptHandle`, `event` | inside | |
 | `ExternalAccounter` | inside, `new` raw | `new` takes the raw `ExternalBytes`; a host's accounter comes from `external_bytes()` |
