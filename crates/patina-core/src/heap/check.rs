@@ -41,8 +41,8 @@
 //!
 //! Nothing builds a reference from raw bits: the one way, `TaggedValue`'s
 //! `from_raw`, went with the raw-bits provenance table's prune (#793). The
-//! index constructors (`TaggedValue::pair` and the rest) are crate-private,
-//! so no other crate can mint a reference. Every copy of a value carries the
+//! index constructors (`TaggedValue::pair` and the rest) are crate-private
+//! and `unsafe` (5a.0.8c), so no other crate can mint a reference. Every copy of a value carries the
 //! same stamp, so the consumers of raw bits — `eq?`/`eqv?`/`equal?`'s fast
 //! paths, identity hashing (which hashes the index), the datum writer's
 //! labels, the desugarer's and parser's `seen` sets and the VM's primitive
@@ -762,7 +762,10 @@ mod tests {
         // table.
         let mut heap = Heap::new();
         let _ = vm_closure(&mut heap);
-        let past = TaggedValue::object(5);
+        // SAFETY: deliberately outside the contract: no slot 5 exists, and
+        // the test is that the accessors refuse the word by bounds checking,
+        // as every accessor but `vm_code_parts_unchecked` does until 5b.
+        let past = unsafe { TaggedValue::object(5) };
         assert_eq!(heap.get_vm_closure_free_var(past, 0), None);
         assert!(!heap.set_vm_closure_free_var(past, 0, TaggedValue::NULL));
     }

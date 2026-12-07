@@ -478,7 +478,7 @@ impl HostPayloadTable {
     #[cfg(test)]
     pub(crate) fn register_at(&self, slot: HeapIndex, payload: HostPayload) -> HostId {
         let id = self.register(payload);
-        self.set_owner(id, TaggedValue::object(slot));
+        self.set_owner(id, TaggedValue::test_word(TaggedValue::object, slot));
         id
     }
 

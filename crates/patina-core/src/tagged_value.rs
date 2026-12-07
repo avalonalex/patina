@@ -387,42 +387,97 @@ impl TaggedValue {
     // Heap Pointer Operations
     // =========================================================================
     //
-    // The index constructors are crate-private: a heap reference comes from
-    // the heap that owns the slot, which stamps it with the slot's generation
-    // in a check build (`heap/check.rs`). A reference minted anywhere else
-    // would carry no stamp, so it would be refused as stale once its slot had
-    // been reused, and would not be `eq?` to the heap's own reference.
+    // The index constructors are crate-private and `unsafe` (5a.0.8c,
+    // #1053): a heap reference comes from the heap that owns the slot, which
+    // stamps it with the slot's generation in a check build
+    // (`heap/check.rs`). A reference minted anywhere else would carry no
+    // stamp, so it would be refused as stale once its slot had been reused,
+    // and would not be `eq?` to the heap's own reference.
+    //
+    // Their contract, the same for each: `index` is a slot of the tag's
+    // arena, in the heap the word will be read through, that holds the
+    // object the word is to name — one the heap has just written (the
+    // allocators), or one it is freeing (the sweep, which hands the word
+    // only to its slot checks). A word made from any other index names no
+    // object, or another one. Today that is a logic error every accessor
+    // refuses by bounds checking, but for `Heap::vm_code_parts_unchecked`,
+    // which is `unsafe` and reads its slot unchecked; once stage 5b makes a
+    // word an address, a read through such a word is undefined behaviour.
+    // The contract is stated now, while every caller is in this crate.
+    // A test that only compares words builds them with [`Self::test_word`].
 
-    /// Create a pair pointer from a heap index
+    /// Create a pair pointer from a heap index.
+    ///
+    /// # Safety
+    ///
+    /// `index` is a slot of the pair arena that holds the pair the word is
+    /// to name, in the heap the word will be read through: the contract
+    /// above.
     #[inline(always)]
-    pub(crate) fn pair(index: HeapIndex) -> Self {
+    pub(crate) unsafe fn pair(index: HeapIndex) -> Self {
         Self(((index as u64) << Self::TAG_BITS) | Self::TAG_PAIR)
     }
 
-    /// Create a vector pointer from a heap index
+    /// Create a vector pointer from a heap index.
+    ///
+    /// # Safety
+    ///
+    /// `index` is a slot of the vector arena that holds the vector the word
+    /// is to name, in the heap the word will be read through: the contract
+    /// above.
     #[inline(always)]
-    pub(crate) fn vector(index: HeapIndex) -> Self {
+    pub(crate) unsafe fn vector(index: HeapIndex) -> Self {
         Self(((index as u64) << Self::TAG_BITS) | Self::TAG_VECTOR)
     }
 
-    /// Create a string pointer from a heap index
+    /// Create a string pointer from a heap index.
+    ///
+    /// # Safety
+    ///
+    /// `index` is a slot of the string arena that holds the string the word
+    /// is to name, in the heap the word will be read through: the contract
+    /// above.
     #[inline(always)]
-    pub(crate) fn string(index: HeapIndex) -> Self {
+    pub(crate) unsafe fn string(index: HeapIndex) -> Self {
         Self(((index as u64) << Self::TAG_BITS) | Self::TAG_STRING)
     }
 
     /// Create a closure pointer from a heap index. No arena allocates a
-    /// `TAG_CLOSURE` value today; the tag is reserved.
+    /// `TAG_CLOSURE` value; the tag is reserved, and only the encoding's
+    /// tests build one.
+    ///
+    /// # Safety
+    ///
+    /// No arena holds a `TAG_CLOSURE` object, so no index meets the
+    /// contract above: the word may be compared and taken apart, never read
+    /// through a heap.
+    #[cfg(test)]
     #[inline(always)]
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn closure(index: HeapIndex) -> Self {
+    pub(crate) unsafe fn closure(index: HeapIndex) -> Self {
         Self(((index as u64) << Self::TAG_BITS) | Self::TAG_CLOSURE)
     }
 
-    /// Create a generic object pointer from a heap index
+    /// Create a generic object pointer from a heap index.
+    ///
+    /// # Safety
+    ///
+    /// `index` is a slot of the object arena that holds the object the word
+    /// is to name, in the heap the word will be read through: the contract
+    /// above.
     #[inline(always)]
-    pub(crate) fn object(index: HeapIndex) -> Self {
+    pub(crate) unsafe fn object(index: HeapIndex) -> Self {
         Self(((index as u64) << Self::TAG_BITS) | Self::TAG_OBJECT)
+    }
+
+    /// The word `make` builds from `index`, for a test that compares words
+    /// and takes them apart but never reads one through a heap: a table
+    /// keyed by its owners' words (the port, code, host-payload and
+    /// finalization tables), or the encoding itself.
+    #[cfg(test)]
+    pub(crate) fn test_word(make: unsafe fn(HeapIndex) -> Self, index: HeapIndex) -> Self {
+        // SAFETY: the caller only compares the word and takes it apart, as
+        // this function's contract says, so nothing reads the slot it names.
+        unsafe { make(index) }
     }
 
     /// Where a check build keeps a heap reference's allocation generation:
@@ -874,7 +929,7 @@ mod tests {
 
     #[test]
     fn test_pair_pointer() {
-        let v = TaggedValue::pair(42);
+        let v = TaggedValue::test_word(TaggedValue::pair, 42);
         assert!(v.is_pair());
         assert!(v.is_heap_pointer());
         assert!(!v.is_immediate());
@@ -883,7 +938,7 @@ mod tests {
 
     #[test]
     fn test_vector_pointer() {
-        let v = TaggedValue::vector(123);
+        let v = TaggedValue::test_word(TaggedValue::vector, 123);
         assert!(v.is_vector());
         assert!(v.is_heap_pointer());
         assert_eq!(v.heap_index(), 123);
@@ -891,7 +946,7 @@ mod tests {
 
     #[test]
     fn test_string_pointer() {
-        let v = TaggedValue::string(456);
+        let v = TaggedValue::test_word(TaggedValue::string, 456);
         assert!(v.is_string());
         assert!(v.is_heap_pointer());
         assert_eq!(v.heap_index(), 456);
@@ -899,7 +954,7 @@ mod tests {
 
     #[test]
     fn test_closure_pointer() {
-        let v = TaggedValue::closure(789);
+        let v = TaggedValue::test_word(TaggedValue::closure, 789);
         assert!(v.is_closure());
         assert!(v.is_heap_pointer());
         assert_eq!(v.heap_index(), 789);
@@ -907,7 +962,7 @@ mod tests {
 
     #[test]
     fn test_object_pointer() {
-        let v = TaggedValue::object(999);
+        let v = TaggedValue::test_word(TaggedValue::object, 999);
         assert!(v.is_object());
         assert!(v.is_heap_pointer());
         assert_eq!(v.heap_index(), 999);
@@ -923,11 +978,11 @@ mod tests {
         let boolean = TaggedValue::TRUE;
         let null = TaggedValue::NULL;
         let char = TaggedValue::character('x');
-        let pair = TaggedValue::pair(0);
-        let vector = TaggedValue::vector(0);
-        let string = TaggedValue::string(0);
-        let closure = TaggedValue::closure(0);
-        let object = TaggedValue::object(0);
+        let pair = TaggedValue::test_word(TaggedValue::pair, 0);
+        let vector = TaggedValue::test_word(TaggedValue::vector, 0);
+        let string = TaggedValue::test_word(TaggedValue::string, 0);
+        let closure = TaggedValue::test_word(TaggedValue::closure, 0);
+        let object = TaggedValue::test_word(TaggedValue::object, 0);
 
         // Each type should only match its own predicate
         assert!(fixnum.is_fixnum() && !fixnum.is_char() && !fixnum.is_pair());
@@ -963,7 +1018,10 @@ mod tests {
         } else {
             "TaggedValue::pair(5)"
         };
-        assert_eq!(format!("{:?}", TaggedValue::pair(5)), expected);
+        assert_eq!(
+            format!("{:?}", TaggedValue::test_word(TaggedValue::pair, 5)),
+            expected
+        );
         assert_eq!(
             format!("{:?}", TaggedValue::DEAD_SLOT),
             "TaggedValue::DEAD_SLOT"
@@ -1019,10 +1077,14 @@ mod tests {
     /// `DEAD_SLOT`, which a table keeps where it has no reference yet.
     #[test]
     fn a_table_flag_splits_back_out_of_the_word() {
-        let object = TaggedValue::object(0xFFFF_FFFF);
+        let object = TaggedValue::test_word(TaggedValue::object, 0xFFFF_FFFF);
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         let object = object.with_generation(0xFFFF);
-        for word in [object, TaggedValue::object(0), TaggedValue::DEAD_SLOT] {
+        for word in [
+            object,
+            TaggedValue::test_word(TaggedValue::object, 0),
+            TaggedValue::DEAD_SLOT,
+        ] {
             assert_eq!(
                 TaggedValue::split_flag(word.with_flag(false)),
                 (word, false)
@@ -1035,7 +1097,7 @@ mod tests {
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     #[test]
     fn generation_stamp_leaves_the_index_and_tag_alone() {
-        let max_index = TaggedValue::object(HeapIndex::MAX);
+        let max_index = TaggedValue::test_word(TaggedValue::object, HeapIndex::MAX);
         let stamped = max_index.with_generation(u16::MAX);
         assert_eq!(stamped.heap_index(), HeapIndex::MAX);
         assert!(stamped.is_object());
@@ -1043,7 +1105,10 @@ mod tests {
         assert_eq!(stamped.with_generation(3).generation(), 3);
         assert_ne!(stamped, max_index, "the stamp is part of identity");
         assert_eq!(
-            format!("{:?}", TaggedValue::pair(7).with_generation(2)),
+            format!(
+                "{:?}",
+                TaggedValue::test_word(TaggedValue::pair, 7).with_generation(2)
+            ),
             "TaggedValue::pair(7, gen 2)"
         );
         // The stamp is the word's top 16 bits and leaves bits 35–47 alone.
@@ -1063,11 +1128,11 @@ mod tests {
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         {
             let references = [
-                TaggedValue::pair(7),
-                TaggedValue::vector(7),
-                TaggedValue::string(7),
-                TaggedValue::closure(7),
-                TaggedValue::object(7),
+                TaggedValue::test_word(TaggedValue::pair, 7),
+                TaggedValue::test_word(TaggedValue::vector, 7),
+                TaggedValue::test_word(TaggedValue::string, 7),
+                TaggedValue::test_word(TaggedValue::closure, 7),
+                TaggedValue::test_word(TaggedValue::object, 7),
             ];
             for reference in references {
                 assert_eq!(reference.with_generation(u16::MAX).heap_index(), 7);

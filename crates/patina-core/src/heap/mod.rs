@@ -1525,12 +1525,16 @@ impl Heap {
         self.note_alloc(PAIR_SLOT_BYTES);
         let pair = if let Some(free) = self.free_pairs.pop() {
             self.pairs[free as usize] = (car, cdr);
-            self.pair_checks.reuse(TaggedValue::pair(free))
+            // SAFETY: `free` is the pair arena's slot just written with
+            // the new pair, in this heap.
+            self.pair_checks.reuse(unsafe { TaggedValue::pair(free) })
         } else {
             let index = self.pairs.len() as HeapIndex;
             self.pairs.push((car, cdr));
             self.pair_checks.push();
-            TaggedValue::pair(index)
+            // SAFETY: `index` is the pair arena's slot just pushed with
+            // the new pair, in this heap.
+            unsafe { TaggedValue::pair(index) }
         };
         #[cfg(feature = "gc-census")]
         self.census_alloc(pair);
@@ -1647,12 +1651,17 @@ impl Heap {
         self.note_alloc(VECTOR_SLOT_BYTES + account::vector_payload(&elements));
         let vector = if let Some(free) = self.free_vectors.pop() {
             self.vectors[free as usize] = elements;
-            self.vector_checks.reuse(TaggedValue::vector(free))
+            // SAFETY: `free` is the vector arena's slot just written with
+            // the new vector, in this heap.
+            self.vector_checks
+                .reuse(unsafe { TaggedValue::vector(free) })
         } else {
             let index = self.vectors.len() as HeapIndex;
             self.vectors.push(elements);
             self.vector_checks.push();
-            TaggedValue::vector(index)
+            // SAFETY: `index` is the vector arena's slot just pushed with
+            // the new vector, in this heap.
+            unsafe { TaggedValue::vector(index) }
         };
         #[cfg(feature = "gc-census")]
         self.census_alloc(vector);
@@ -1747,12 +1756,17 @@ impl Heap {
         self.note_alloc(STRING_SLOT_BYTES + account::string_payload(&chars));
         let string = if let Some(free) = self.free_strings.pop() {
             self.strings[free as usize] = chars;
-            self.string_checks.reuse(TaggedValue::string(free))
+            // SAFETY: `free` is the string arena's slot just written with
+            // the new string, in this heap.
+            self.string_checks
+                .reuse(unsafe { TaggedValue::string(free) })
         } else {
             let index = self.strings.len() as HeapIndex;
             self.strings.push(chars);
             self.string_checks.push();
-            TaggedValue::string(index)
+            // SAFETY: `index` is the string arena's slot just pushed with
+            // the new string, in this heap.
+            unsafe { TaggedValue::string(index) }
         };
         #[cfg(feature = "gc-census")]
         self.census_alloc(string);
@@ -3403,12 +3417,17 @@ impl Heap {
         };
         let object = if let Some(free) = free {
             self.objects[free as usize] = data;
-            self.object_checks.reuse(TaggedValue::object(free))
+            // SAFETY: `free` is the object arena's slot just written with
+            // the new object, in this heap.
+            self.object_checks
+                .reuse(unsafe { TaggedValue::object(free) })
         } else {
             let index = self.objects.len() as HeapIndex;
             self.objects.push(data);
             self.object_checks.push();
-            TaggedValue::object(index)
+            // SAFETY: `index` is the object arena's slot just pushed with
+            // the new object, in this heap.
+            unsafe { TaggedValue::object(index) }
         };
         #[cfg(feature = "gc-census")]
         self.census_alloc_object(object, census, payload);

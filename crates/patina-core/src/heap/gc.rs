@@ -2246,7 +2246,10 @@ impl Heap {
                 &mut self.free_pairs,
                 &mut marks.pairs,
                 &mut self.pair_checks,
-                TaggedValue::pair,
+                // SAFETY: `sweep_arena` passes only an index of this arena
+                // that it is freeing, and the word goes only to the slot
+                // checks, which unstamp it.
+                |index| unsafe { TaggedValue::pair(index) },
                 super::GC_CHECK,
                 || (TaggedValue::GC_POISON, TaggedValue::GC_POISON),
                 |_, _| true,
@@ -2257,7 +2260,10 @@ impl Heap {
                 &mut self.free_vectors,
                 &mut marks.vectors,
                 &mut self.vector_checks,
-                TaggedValue::vector,
+                // SAFETY: `sweep_arena` passes only an index of this arena
+                // that it is freeing, and the word goes only to the slot
+                // checks, which unstamp it.
+                |index| unsafe { TaggedValue::vector(index) },
                 true,
                 Vec::new,
                 |_, elements| {
@@ -2271,7 +2277,10 @@ impl Heap {
                 &mut self.free_strings,
                 &mut marks.strings,
                 &mut self.string_checks,
-                TaggedValue::string,
+                // SAFETY: `sweep_arena` passes only an index of this arena
+                // that it is freeing, and the word goes only to the slot
+                // checks, which unstamp it.
+                |index| unsafe { TaggedValue::string(index) },
                 true,
                 Vec::new,
                 |_, chars| {
@@ -2285,7 +2294,10 @@ impl Heap {
                 &mut self.free_objects,
                 &mut marks.objects,
                 &mut self.object_checks,
-                TaggedValue::object,
+                // SAFETY: `sweep_arena` passes only an index of this arena
+                // that it is freeing, and the word goes only to the slot
+                // checks, which unstamp it.
+                |index| unsafe { TaggedValue::object(index) },
                 true,
                 || HeapObjectData::Free,
                 |index, old| {
