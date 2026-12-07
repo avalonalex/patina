@@ -15,9 +15,26 @@ use std::ptr::NonNull;
 /// The calls a reservation makes of the memory under it. An implementation
 /// is shared state of the process, not of one heap, so it is `Send + Sync`:
 /// the two shipped are unit structs.
-pub trait VirtualMemory: Send + Sync + Debug {
+///
+/// # Safety
+///
+/// A [`crate::reservation::Reservation`] is safe to make from any
+/// implementation, and unsafe code reads and writes through its base on the
+/// strength of what the implementation promises, so implementing the trait
+/// is the unsafe act. An implementation promises:
+///
+/// - `page_size` answers the same power of two on every call;
+/// - a region `reserve` answers is page-aligned and is `size` bytes,
+///   readable and writable from end to end and zero until written, live
+///   until it is released, and the caller's alone: nothing else in the
+///   process reads or writes it, or is handed it, while it is live;
+/// - `decommit` leaves the pages of its range in the region, reading as
+///   zero (or, after an error, each as it was or zero), and touches no
+///   other byte;
+/// - `release` gives the region back, and touches nothing else.
+pub unsafe trait VirtualMemory: Send + Sync + Debug {
     /// The size in bytes of the pages a region is reserved and given back
-    /// in: a power of two.
+    /// in: a power of two, the same on every call.
     fn page_size(&self) -> usize;
 
     /// One region of `size` bytes, a positive whole number of pages,
@@ -50,14 +67,19 @@ pub trait VirtualMemory: Send + Sync + Debug {
     fn honours_hints(&self) -> bool;
 
     /// Whether a region takes physical memory only as it is written: a
-    /// mapping does, and an allocation is counted as committed whole, since
-    /// nothing says it is not.
+    /// mapping does, and an allocation is taken not to, since it may commit
+    /// its bytes when it is made. Nothing reads it yet: the heap's
+    /// reservation (5a.2's third PR) asks a memory that is not lazy only for
+    /// its floor, and the register stack counts its committed bytes by the
+    /// end it has granted, whatever the memory.
     fn lazy(&self) -> bool;
 }
 
 /// The virtual memory this build reserves with: [`Mmap`] on unix, and
-/// [`VecBacked`] under Miri, which has no `mmap` with `MAP_FIXED`, and on
-/// a target other than unix, which CI does not build.
+/// [`VecBacked`] on a target other than unix, which CI does not build, and
+/// under Miri, which emulates neither of `Mmap`'s decommits
+/// (`mmap(MAP_FIXED)` on macOS, `madvise` on Linux) and backs a mapping with
+/// memory of its own, so that a stack's 8 GiB would be 8 GiB to it.
 pub fn default_vm() -> Box<dyn VirtualMemory> {
     #[cfg(all(unix, not(miri)))]
     {
@@ -112,8 +134,14 @@ const MAPPING: libc::c_int = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 const MAPPING: libc::c_int = libc::MAP_PRIVATE | libc::MAP_ANON;
 
+// SAFETY: a private anonymous mapping is page-aligned, readable and writable
+// as `PROTECTION` asks, zero until written, and the process's own until it
+// is unmapped; a hint without `MAP_FIXED` never replaces another mapping.
+// `decommit` replaces or drops whole pages of the range alone, which read as
+// zero afterwards, and `release` unmaps the region alone. `page_size` is
+// `sysconf`'s constant, checked a power of two.
 #[cfg(unix)]
-impl VirtualMemory for Mmap {
+unsafe impl VirtualMemory for Mmap {
     fn page_size(&self) -> usize {
         page_size()
     }
@@ -209,7 +237,11 @@ impl VecBacked {
     }
 }
 
-impl VirtualMemory for VecBacked {
+// SAFETY: `alloc_zeroed` answers zeroed memory of the layout, aligned to
+// the page and the caller's alone until it is freed; `decommit` zeroes the
+// range's bytes alone, and `release` frees the allocation with the layout it
+// was made with. `page_size` is `page_size()`, a constant power of two.
+unsafe impl VirtualMemory for VecBacked {
     fn page_size(&self) -> usize {
         page_size()
     }
@@ -273,6 +305,51 @@ mod tests {
         assert_eq!(vm.lazy(), cfg!(all(unix, not(miri))));
         assert_eq!(vm.honours_hints(), cfg!(all(unix, not(miri))));
         assert!(vm.page_size().is_power_of_two());
+    }
+
+    /// A hint is advice: where the range is free the region is made there,
+    /// and where it is mapped already the region goes elsewhere, and the
+    /// mapping there is left as it was.
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "Miri does not place a mapping at a hint")]
+    fn a_hint_places_a_mapping_and_replaces_none() {
+        let page = page_size();
+        let size = 16 * page;
+        // A range known to be free: the middle of a mapping four times the
+        // size, just made and given back, where the kernel would not put a
+        // mapping unasked (it would take the hole's start). Another test's
+        // mapping may take it between the two calls, so the pair is tried a
+        // few times, and once must place it.
+        let placed = (0..8).any(|_| {
+            let free = Mmap.reserve(4 * size, None).unwrap();
+            // SAFETY: the region just made, of `4 * size` bytes, used by
+            // nothing.
+            unsafe { Mmap.release(free, 4 * size) };
+            let hint = NonZeroUsize::new(free.addr().get() + 2 * size);
+            let base = Mmap.reserve(size, hint).unwrap();
+            // SAFETY: a region `reserve` just made, `size` bytes, zero.
+            let zero = unsafe { base.read() } == 0;
+            // SAFETY: as above, used by nothing else.
+            unsafe { Mmap.release(base, size) };
+            zero && Some(base.addr()) == hint
+        });
+        assert!(placed, "no hint was honoured in eight tries");
+
+        // A hint at a live mapping does not replace it.
+        let held = Mmap.reserve(size, None).unwrap();
+        // SAFETY: the region just made, this test's alone.
+        unsafe { held.write(0x5A) };
+        let other = Mmap
+            .reserve(size, NonZeroUsize::new(held.addr().get()))
+            .unwrap();
+        assert_ne!(other, held);
+        // SAFETY: both regions are this test's, live, and released once.
+        unsafe {
+            assert_eq!(held.read(), 0x5A);
+            Mmap.release(other, size);
+            Mmap.release(held, size);
+        }
     }
 
     #[test]

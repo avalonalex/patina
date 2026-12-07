@@ -64,7 +64,8 @@ use std::ptr::NonNull;
 /// where it has not been written since it was reserved or decommitted.
 ///
 /// It hands out no reference: a user reads and writes through
-/// [`Self::base`], in unsafe code that keeps to [`Self::size`].
+/// [`Self::base`], in unsafe code that keeps to [`Self::size`], and that
+/// holds no reference into a range across a [`Self::decommit`] of it.
 #[derive(Debug)]
 pub struct Reservation {
     base: NonNull<u8>,
@@ -84,7 +85,8 @@ impl Reservation {
     }
 
     /// [`Self::new`] from `vm`, at the first of [`sizes`] it does not
-    /// refuse.
+    /// refuse. Safe for any `vm`: [`VirtualMemory`] is an unsafe trait,
+    /// whose implementations promise what a reservation's users rely on.
     pub fn new_in(vm: Box<dyn VirtualMemory>, wanted: usize, floor: usize) -> io::Result<Self> {
         let mut refusal = None;
         for size in sizes(wanted, floor, vm.page_size()) {
@@ -97,7 +99,9 @@ impl Reservation {
     }
 
     /// The first byte: page-aligned, and the same for the reservation's
-    /// life.
+    /// life. The pointer is tied to no borrow of the reservation: a user who
+    /// makes a reference from it ends it before a [`Self::decommit`] of a
+    /// range it covers, and before the reservation is dropped.
     #[inline]
     pub fn base(&self) -> NonNull<u8> {
         self.base
@@ -135,6 +139,7 @@ impl Reservation {
             self.size
         );
         let page = self.vm.page_size();
+        debug_assert!(page.is_power_of_two(), "a page of {page} bytes");
         let start = range.start.next_multiple_of(page);
         let end = range.end & !(page - 1);
         if start >= end {
@@ -143,11 +148,13 @@ impl Reservation {
         // SAFETY: `start < end <= self.size`, so the address is inside the
         // reservation.
         let first = unsafe { self.base.add(start) };
-        // SAFETY: `start` and `end` are page multiples inside the region
-        // `self.vm` reserved, which is live while `self` is, and `&mut self`
-        // says nothing references it: the reservation hands out no
-        // reference, and its users' raw reads and writes do not overlap the
-        // call.
+        // SAFETY: `start` and `end` are multiples of the page, the same on
+        // every call by `VirtualMemory`'s contract, inside the region
+        // `self.vm` reserved, which is live while `self` is. No reference
+        // into the range is live: the reservation hands out none, a user
+        // who made one from `base` ended it first (`base`'s contract), and
+        // `&mut self` keeps this call from overlapping a read or write
+        // through `&self`.
         unsafe { self.vm.decommit(first, end - start) }
     }
 }
@@ -193,6 +200,10 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     const KIB: usize = 1 << 10;
+    /// The fake memory's page: 16 KiB, a multiple of every system page
+    /// these tests run on, as the sizes the tests expect are reckoned in.
+    #[cfg(unix)]
+    const UNDER_PAGE: usize = 16 * KIB;
     const MIB: usize = 1 << 20;
     const GIB: usize = 1 << 30;
 
@@ -280,6 +291,9 @@ mod tests {
 
     /// A memory that refuses every size above `limit`, as an address-space
     /// limit does, and notes each size it was asked for and each release.
+    /// What it does not refuse is a mapping, so that it keeps
+    /// `VirtualMemory`'s contract: its 8 GiB cost nothing until written.
+    #[cfg(unix)]
     #[derive(Debug, Default)]
     struct Under {
         limit: usize,
@@ -287,6 +301,7 @@ mod tests {
         released: Arc<AtomicUsize>,
     }
 
+    #[cfg(unix)]
     impl Under {
         fn new(limit: usize) -> Self {
             Self {
@@ -305,9 +320,14 @@ mod tests {
         }
     }
 
-    impl VirtualMemory for Under {
+    // SAFETY: every region it answers is `Mmap`'s, and it decommits and
+    // releases through `Mmap`; its page is a constant power of two, a
+    // multiple of the system's, so `Mmap`'s calls see whole pages of their
+    // own.
+    #[cfg(unix)]
+    unsafe impl VirtualMemory for Under {
         fn page_size(&self) -> usize {
-            16 * KIB
+            UNDER_PAGE
         }
 
         fn reserve(&self, size: usize, hint: Option<NonZeroUsize>) -> io::Result<NonNull<u8>> {
@@ -316,16 +336,19 @@ mod tests {
             if size > self.limit {
                 Err(io::Error::other(format!("{size} refused")))
             } else {
-                Ok(NonNull::dangling())
+                Mmap.reserve(size, None)
             }
         }
 
-        unsafe fn decommit(&self, _: NonNull<u8>, _: usize) -> io::Result<()> {
-            unreachable!("nothing is decommitted from a fake region")
+        unsafe fn decommit(&self, first: NonNull<u8>, len: usize) -> io::Result<()> {
+            // SAFETY: the caller's contract, for a region `Mmap` made.
+            unsafe { Mmap.decommit(first, len) }
         }
 
-        unsafe fn release(&self, _: NonNull<u8>, _: usize) {
+        unsafe fn release(&self, base: NonNull<u8>, size: usize) {
             self.released.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: the caller's contract, for a region `Mmap` made.
+            unsafe { Mmap.release(base, size) }
         }
 
         fn honours_hints(&self) -> bool {
@@ -338,8 +361,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "the fake memory maps")]
     fn a_refused_size_is_tried_again_at_half() {
-        let page = 16 * KIB;
+        let page = UNDER_PAGE;
         for (limit, got, attempts) in [
             (usize::MAX, 8 * GIB, 1),
             (8 * GIB, 8 * GIB, 1),
@@ -358,8 +383,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "the fake memory maps")]
     fn a_refusal_of_the_floor_is_the_error() {
-        let page = 16 * KIB;
+        let page = UNDER_PAGE;
         let (size, asked) = Under::new(FLOOR - 1).reserve();
         let error = size.expect_err("nothing fits");
         assert_eq!(asked, tried(CEILING, FLOOR, page), "every size was tried");
@@ -437,7 +464,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    #[cfg_attr(miri, ignore = "Miri has no mmap with MAP_FIXED")]
+    #[cfg_attr(miri, ignore = "Miri emulates neither decommit of Mmap's, nor mincore")]
     fn decommitted_pages_are_zero_and_out_of_memory() {
         let page = page_size();
         let mut reservation = mapped(CEILING, FLOOR);
@@ -533,7 +560,7 @@ mod tests {
     /// got 2 GiB), and each is as large as the first.
     #[test]
     #[cfg(unix)]
-    #[cfg_attr(miri, ignore = "Miri has no mmap with MAP_FIXED")]
+    #[cfg_attr(miri, ignore = "Miri emulates neither decommit of Mmap's, nor mincore")]
     fn a_dropped_reservation_gives_its_address_space_back() {
         let first = mapped(CEILING, FLOOR).size();
         for round in 0..65_536 {
@@ -566,6 +593,8 @@ mod tests {
     /// A reservation gives its region back to the memory it came from,
     /// once, when it is dropped, and not on a refusal.
     #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "the fake memory maps")]
     fn a_reservation_is_released_once_where_it_was_made() {
         let under = Under::new(usize::MAX);
         let released = Arc::clone(&under.released);
@@ -613,6 +642,7 @@ mod tests {
     /// and writes the size where the parent asked. Run with the rest
     /// (`--include-ignored`) it has nothing to do.
     #[test]
+    #[cfg(unix)]
     #[ignore = "the child process of a_reservation_fits_under_a_real_address_space_limit"]
     fn reserve_under_the_parent_s_limit() {
         let Some(report) = std::env::var_os(CHILD_REPORT) else {
@@ -638,6 +668,7 @@ mod tests {
     /// Linux only: macOS refuses to set `RLIMIT_AS`.
     #[test]
     #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore = "Miri cannot run a process or set RLIMIT_AS")]
     fn a_reservation_fits_under_a_real_address_space_limit() {
         let report = std::env::temp_dir().join(format!(
             "patina-reservation-test-{}-report",

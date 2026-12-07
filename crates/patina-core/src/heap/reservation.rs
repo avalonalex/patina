@@ -7,13 +7,14 @@
 //! are core's (`heap::budget`).
 
 pub use patina_gc::reservation::*;
+pub use patina_gc::vm::page_size;
 
 // The size it asks for is a 64-bit address space's.
 #[cfg(all(test, unix, target_pointer_width = "64"))]
 mod tests {
     use super::*;
     use crate::heap::budget::MemoryLimits;
-    use patina_gc::vm::{Mmap, page_size};
+    use patina_gc::vm::Mmap;
 
     const MIB: usize = 1 << 20;
     const GIB: usize = 1 << 30;
