@@ -759,7 +759,7 @@ pub struct Heap {
     objects: Vec<HeapObjectData>,
 
     /// Symbol intern table (name -> object index)
-    symbol_table: std::collections::HashMap<String, HeapIndex>,
+    symbol_table: std::collections::HashMap<String, TaggedValue>,
 
     /// Every scope set an identifier carries, once, by the id the identifier
     /// holds (`heap/scope_sets.rs`, #788). A plain field under the heap's
@@ -784,7 +784,7 @@ pub struct Heap {
     /// heap invariant rather than collector policy.
     ///
     /// [`CoreForm`]: crate::core_syntax::CoreForm
-    core_syntax_table: std::collections::HashMap<crate::core_syntax::CoreForm, HeapIndex>,
+    core_syntax_table: std::collections::HashMap<crate::core_syntax::CoreForm, TaggedValue>,
 
     /// The heap's default continuation prompt tag, made on first use: what
     /// `(default-continuation-prompt-tag)` answers on every call, and the
@@ -1952,12 +1952,14 @@ impl Heap {
 
     /// Intern a symbol (returns existing if already interned)
     pub fn intern_symbol(&mut self, name: &str) -> TaggedValue {
-        if let Some(&index) = self.symbol_table.get(name) {
-            self.object_checks.stamp(TaggedValue::object(index))
+        // The table holds the word the allocation answered (5a.0.7,
+        // #1053): a symbol is never freed, so that word is the symbol's for
+        // the heap's life, and no index is turned back into a reference.
+        if let Some(&symbol) = self.symbol_table.get(name) {
+            symbol
         } else {
             let tagged = self.alloc_object(HeapObjectData::Symbol(Rc::from(name)));
-            self.symbol_table
-                .insert(name.to_string(), tagged.heap_index());
+            self.symbol_table.insert(name.to_string(), tagged);
             tagged
         }
     }
@@ -1968,11 +1970,11 @@ impl Heap {
     /// to the same keyword however they were imported — which is what lets a
     /// renamed `blk` and the original `begin` still be one form.
     pub fn core_syntax(&mut self, form: crate::core_syntax::CoreForm) -> TaggedValue {
-        if let Some(&index) = self.core_syntax_table.get(&form) {
-            self.object_checks.stamp(TaggedValue::object(index))
+        if let Some(&marker) = self.core_syntax_table.get(&form) {
+            marker
         } else {
             let tagged = self.alloc_object(HeapObjectData::CoreSyntax(form));
-            self.core_syntax_table.insert(form, tagged.heap_index());
+            self.core_syntax_table.insert(form, tagged);
             tagged
         }
     }
@@ -1981,9 +1983,7 @@ impl Heap {
     /// without interning it: for a comparison by identity, which no marker
     /// not yet made can pass (#704).
     pub fn interned_core_syntax(&self, form: crate::core_syntax::CoreForm) -> Option<TaggedValue> {
-        self.core_syntax_table
-            .get(&form)
-            .map(|&index| self.object_checks.stamp(TaggedValue::object(index)))
+        self.core_syntax_table.get(&form).copied()
     }
 
     /// The form this value denotes, if it is a syntactic-keyword marker.
@@ -2053,7 +2053,7 @@ impl Heap {
         self.get_symbol_name(value).is_some_and(|name| {
             self.symbol_table
                 .get(name)
-                .is_some_and(|&index| index == value.heap_index())
+                .is_some_and(|&symbol| symbol == value)
         })
     }
 

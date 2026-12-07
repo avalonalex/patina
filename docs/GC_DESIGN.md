@@ -69,7 +69,7 @@ pairs:   Vec<(TaggedValue, TaggedValue)>,
 vectors: Vec<Vec<TaggedValue>>,
 strings: Vec<Vec<char>>,
 objects: Vec<HeapObjectData>,            // 26 variants, mod.rs:119-180
-symbol_table: HashMap<String, HeapIndex>, // intern table, mod.rs:255
+symbol_table: HashMap<String, TaggedValue>, // intern table; the symbol's word since 5a.0.7 (#1053)
 free_pairs / free_vectors / free_strings / free_objects: Vec<HeapIndex>,
 ```
 
@@ -200,7 +200,8 @@ trace or it is skipped with its reason.
 Raw indices escape `TaggedValue` into places a relocator cannot see or would
 have to be taught about:
 
-1. `Heap::symbol_table` maps names to bare `HeapIndex` (`heap/mod.rs:255`).
+1. `Heap::symbol_table` mapped names to bare `HeapIndex` until 5a.0.7
+   (#1053); it holds each symbol's word, as `core_syntax_table` does.
 2. Syntax provenance in `Heap` keyed the locations of lists, vectors and
    strings by `tv.raw_bits()` until #793 deleted it. An identifier holds its
    location's id since #791 (`heap/documents.rs`), and a list is located by
@@ -391,7 +392,7 @@ made: marking an identifier sets its set's bit, as marking a macro object sets
 its template scopes' (#789), and the sweep frees every entry whose bit is
 clear (§4.5, §9.9, #788). It was never the weak-id seam, which
 4e.5 deleted (#945). The visitor also roots the intern table at construction (a dangling
-`symbol_table` index would break *any* collector — heap invariant, not
+`symbol_table` word would break *any* collector — heap invariant, not
 policy), marking symbols without a worklist round-trip since they are leaves
 by construction. It visits the hosts' handles there too (§5.3), on the same
 terms; their values can be anything, so they take the worklist.

@@ -191,11 +191,14 @@ impl PortTable {
 
     /// The sweep's pass, as it starts, while the mark bits are complete:
     /// take out and free every entry that is not the `FinalRegistry`'s and
-    /// whose object `live` says is dead, `live` asked the object's slot
-    /// index. Their ports are answered, for the caller to drop once the
+    /// whose object `live` says is dead, `live` asked the object's word
+    /// (5a.0.7, #1053). Their ports are answered, for the caller to drop once the
     /// access has ended (`HeapTable`'s rule). The drain takes out the
     /// registry's.
-    pub(crate) fn take_dead_plain(&self, mut live: impl FnMut(u32) -> bool) -> Vec<Rc<Port>> {
+    pub(crate) fn take_dead_plain(
+        &self,
+        mut live: impl FnMut(TaggedValue) -> bool,
+    ) -> Vec<Rc<Port>> {
         self.entries.with_mut(|entries| {
             let Entries {
                 ports,
@@ -212,7 +215,7 @@ impl PortTable {
                 .zip(owners.iter_mut())
                 .enumerate()
             {
-                if !finalized && port.is_some() && !live(owner.heap_index()) {
+                if !finalized && port.is_some() && !live(*owner) {
                     dead.extend(port.take());
                     free.push(index as u32);
                     *owner = TaggedValue::DEAD_SLOT;
@@ -607,7 +610,7 @@ mod tests {
     }
 
     /// The sweep's pass takes out the plain entries whose objects are dead,
-    /// asked by each object's slot index, and leaves the live ones and the
+    /// asked by each object's word, and leaves the live ones and the
     /// registry's (#818).
     #[test]
     fn the_sweep_s_pass_takes_out_only_the_dead_plain_entries() {
@@ -623,18 +626,22 @@ mod tests {
         let mut asked = Vec::new();
         let dead = table.take_dead_plain(|object| {
             asked.push(object);
-            object == 6
+            object == TaggedValue::object(6)
         });
         assert_eq!(dead.len(), 2, "the entries of objects 5 and 7");
         assert_eq!(
             asked,
-            vec![5, 6, 7],
+            [5, 6, 7].map(TaggedValue::object).to_vec(),
             "the registry's entry is not asked about"
         );
         drop(dead);
         assert_eq!(table.len(), 2);
         assert!(table.port(ids[1].0).is_output(), "object 6's entry stays");
-        assert!(table.take_dead_plain(|object| object == 6).is_empty());
+        assert!(
+            table
+                .take_dead_plain(|object| object == TaggedValue::object(6))
+                .is_empty()
+        );
     }
 
     /// A check build's sweep refuses a dead plain port whose entry the pass

@@ -449,6 +449,23 @@ impl TaggedValue {
         Self((self.0 & !MASK) | (u64::from(generation) << Self::GENERATION_SHIFT))
     }
 
+    /// This word's bits less a check build's generation stamp (#621): the
+    /// same in every build for one slot, whoever its tenant is. For a key
+    /// that must not tell a slot's tenants apart (a binding record's, by
+    /// the rulings of 2026-11-03), taken from the word itself and not
+    /// rebuilt from an index (5a.0.7, #1053).
+    #[inline(always)]
+    pub(crate) fn stamp_free_bits(self) -> u64 {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            self.with_generation(0).0
+        }
+        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+        {
+            self.0
+        }
+    }
+
     /// The generation a check build stamped into this heap reference: that of
     /// its slot when the reference was made.
     #[cfg(any(debug_assertions, feature = "gc-check"))]

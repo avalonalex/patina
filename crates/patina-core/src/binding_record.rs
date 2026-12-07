@@ -72,7 +72,7 @@ fn owner_tag(env_id: u64) -> TaggedValue {
 /// in every build.
 #[inline(always)]
 fn stamp_free(word: TaggedValue) -> u64 {
-    TaggedValue::pair(word.heap_index()).raw()
+    word.stamp_free_bits()
 }
 
 /// A namespace's binding record (#834, 4b.6, home (a′)): the pair
