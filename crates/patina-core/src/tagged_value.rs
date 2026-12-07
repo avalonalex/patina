@@ -426,10 +426,19 @@ impl TaggedValue {
     }
 
     /// Where a check build keeps a heap reference's allocation generation:
-    /// payload bits 40–55, above the 32-bit index in bits 3–34 that
-    /// [`Self::heap_index`] reads, so the index needs no masking.
+    /// bits 48–63 of the word, above the 32-bit index in bits 3–34 that
+    /// [`Self::heap_index`] reads, so the index needs no masking. Bits 35–47
+    /// stay zero in an arena reference ([`Self::BETWEEN_INDEX_AND_STAMP`]):
+    /// stage 5's block addresses are told from arena indices by a bit set
+    /// there, and a stamp at bits 40–55, where it sat until #1053, would
+    /// have read as one.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
-    const GENERATION_SHIFT: u32 = 40;
+    const GENERATION_SHIFT: u32 = 48;
+
+    /// Bits 35–47 of the word: above an arena index, below a check build's
+    /// stamp. No arena reference sets one.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    const BETWEEN_INDEX_AND_STAMP: u64 = ((1 << 13) - 1) << 35;
 
     /// This reference with its generation stamp set to `generation` (#621).
     /// Only the heap stamps, with the generation of the slot it names.
@@ -456,6 +465,16 @@ impl TaggedValue {
     #[inline(always)]
     pub fn heap_index(self) -> HeapIndex {
         debug_assert!(self.is_heap_pointer());
+        // The cast below would drop these bits and index an arena with what
+        // is left, so a word that is not an arena index is refused first
+        // (#1053). Until stage 5 moves a kind into blocks no heap makes one.
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        assert!(
+            self.is_immediate() || self.0 & Self::BETWEEN_INDEX_AND_STAMP == 0,
+            "a heap reference with a bit set between its index and its stamp \
+             is not an arena index: {:#018x}",
+            self.0
+        );
         (self.0 >> Self::TAG_BITS) as HeapIndex
     }
 
@@ -968,5 +987,39 @@ mod tests {
             format!("{:?}", TaggedValue::pair(7).with_generation(2)),
             "TaggedValue::pair(7, gen 2)"
         );
+        // The stamp is the word's top 16 bits and leaves bits 35–47 alone.
+        assert_eq!(stamped.raw() >> 48, u64::from(u16::MAX));
+        assert_eq!(stamped.raw() & TaggedValue::BETWEEN_INDEX_AND_STAMP, 0);
+    }
+
+    /// A positive control (#1053): each bit between the index and the stamp
+    /// makes `heap_index` refuse the word, under each heap tag. A plain
+    /// release build has no check and reports this ignored.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "needs a check build"
+    )]
+    fn a_check_build_refuses_an_index_with_a_bit_between_it_and_the_stamp() {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            let references = [
+                TaggedValue::pair(7),
+                TaggedValue::vector(7),
+                TaggedValue::string(7),
+                TaggedValue::closure(7),
+                TaggedValue::object(7),
+            ];
+            for reference in references {
+                assert_eq!(reference.with_generation(u16::MAX).heap_index(), 7);
+                for bit in 35..48 {
+                    let word = TaggedValue(reference.0 | 1 << bit);
+                    let refused = std::panic::catch_unwind(|| word.heap_index());
+                    let message = refused.expect_err("heap_index accepted the word");
+                    let message = message.downcast_ref::<String>().expect("a message");
+                    assert!(message.contains("is not an arena index"), "{message}");
+                }
+            }
+        }
     }
 }
