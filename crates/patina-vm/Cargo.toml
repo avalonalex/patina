@@ -43,3 +43,9 @@ test-support = ["patina-core/test-support"]
 [lib]
 name = "patina_vm"
 path = "src/lib.rs"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

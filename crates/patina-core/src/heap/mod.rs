@@ -2954,6 +2954,8 @@ impl Heap {
                     None if GC_CHECK => {
                         panic!("{desc:?} holds no link table: released, or its table taken")
                     }
+                    // SAFETY: as above: the caller's contract says the
+                    // descriptor owns its entry, so it holds its table.
                     None => unsafe { std::hint::unreachable_unchecked() },
                 },
             },

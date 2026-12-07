@@ -3212,6 +3212,7 @@ impl patina_primitives::ApplyContext for VmApplyContext {
         expr: TaggedValue,
         env: &Rc<patina_core::environment::Environment>,
     ) -> Result<TaggedValue, patina_primitives::EvalError> {
+        // SAFETY: we have exclusive access (see struct doc comment).
         let state = unsafe { &mut *self.state };
         let depth_before = state.execution.depth();
         across_reentry(state, depth_before, |s| vm_eval_expr(s, expr, env), |v| *v)
@@ -3232,6 +3233,7 @@ impl patina_primitives::ApplyContext for VmApplyContext {
         _cx: &mut patina_core::Cx<'_>,
         name: &[String],
     ) -> Result<Rc<patina_core::library::Library>, patina_primitives::EvalError> {
+        // SAFETY: we have exclusive access (see struct doc comment).
         let state = unsafe { &mut *self.state };
         // A library is not a `TaggedValue`; an escape out of a load resumes
         // with whatever the continuation carried, not with the library.
