@@ -1628,17 +1628,14 @@ macro_rules! gc_shared_tests {
             (import (tmp steady))\n(m 1)\n";
 
         /// The keys [`release_readings`] reads, in the order it writes them.
-        const RELEASE_KEYS: [&str; 13] = [
-            "live objects",
+        const RELEASE_KEYS: [&str; 10] = [
+            "live-objects",
             "namespaces",
             "cells",
             "binding-records",
             "code-units",
             "symbols",
             "external-bytes",
-            "live pairs",
-            "live vectors",
-            "live strings",
             "live-bytes",
             "bytes-allocated",
             "scope-sets",
@@ -1652,8 +1649,14 @@ macro_rules! gc_shared_tests {
         /// `(gc-stats)` interns the keys' symbols before either reading,
         /// and each reading writes fixnums into one vector made before the
         /// first (a vector made at each would show at the second as one
-        /// more vector and 112 bytes). Each reading's `(gc) (gc)` is
-        /// written where it runs, outside `keys!`.
+        /// more object and 112 bytes). Each reading's `(gc) (gc)` is
+        /// written where it runs, outside `keys!`. `live-objects` and
+        /// `live-bytes` are the second collection's, so what `keys!`
+        /// allocates is in neither (5a.0.8b, #1053). They move only at a
+        /// collection, so each reading also counts the collections from
+        /// just before its `(gc) (gc)` (`count!`) to it, and fails under 2:
+        /// a reading that no collection follows the cycles to would answer
+        /// an older collection's, and pass whatever the cycles kept.
         fn release_readings(
             eval: fn(&str) -> String,
             prelude: &str,
@@ -1667,28 +1670,35 @@ macro_rules! gc_shared_tests {
                    (define (keys! at)
                      (let ((s (gc-stats)))
                        (define (key k) (cdr (assq k s)))
-                       (define (live all free) (- (key all) (key free)))
-                       (vector-set! r at (live 'objects 'free-objects))
+                       (vector-set! r at (key 'live-objects))
                        (vector-set! r (+ at 1) (key 'namespaces))
                        (vector-set! r (+ at 2) (key 'cells))
                        (vector-set! r (+ at 3) (key 'binding-records))
                        (vector-set! r (+ at 4) (key 'code-units))
                        (vector-set! r (+ at 5) (key 'symbols))
                        (vector-set! r (+ at 6) (key 'external-bytes))
-                       (vector-set! r (+ at 7) (live 'pairs 'free-pairs))
-                       (vector-set! r (+ at 8) (live 'vectors 'free-vectors))
-                       (vector-set! r (+ at 9) (live 'strings 'free-strings))
-                       (vector-set! r (+ at 10) (key 'live-bytes))
-                       (vector-set! r (+ at 11) (key 'bytes-allocated))
-                       (vector-set! r (+ at 12) (key 'scope-sets))))
-                   {first}(gc) (gc) (keys! 0)
-                   {rest}(gc) (gc) (keys! 16)
+                       (vector-set! r (+ at 7) (key 'live-bytes))
+                       (vector-set! r (+ at 8) (key 'bytes-allocated))
+                       (vector-set! r (+ at 9) (key 'scope-sets))
+                       (vector-set! r (+ at 15) (key 'collections))))
+                   (define (count! at)
+                     (vector-set! r (+ at 14) (cdr (assq 'collections (gc-stats)))))
+                   {first}(count! 0) (gc) (gc) (keys! 0)
+                   {rest}(count! 16) (gc) (gc) (keys! 16)
                    (append (vector->list r) (list (cdr (assq 'collections (gc-stats)))))"#,
                 first = form.repeat(200),
                 rest = form.repeat(600),
             );
             let all = integers(eval, &program);
             assert_eq!(all.len(), 33, "expected 32 slots and a count, got {all:?}");
+            for at in [0, 16] {
+                let ran = all[at + 15] - all[at + 14];
+                assert!(
+                    ran >= 2,
+                    "{ran} collections before the reading at slot {at}, so it \
+                     reads an older collection's counts"
+                );
+            }
             (
                 all[0..RELEASE_KEYS.len()].to_vec(),
                 all[16..16 + RELEASE_KEYS.len()].to_vec(),
@@ -1775,14 +1785,16 @@ macro_rules! gc_shared_tests {
         fn a_redefined_library_is_released() {
             // #614's program 1 and its macro variant, each redefining the
             // library 800 times: between the readings at 200 and at 800,
-            // every count of what lives — objects, namespaces, cells,
-            // binding records, code units, symbols, scope sets (#788), and
-            // the pair, vector and string arenas — is exactly where it was,
-            // and the external bytes within 16 KiB, where one kept
-            // namespace a cycle would read 600 namespaces and about 19 MB
-            // more. The arena counts
-            // see a record or a cell that outlived its namespace, which
-            // `binding-records` and `cells` do not count (GC_DESIGN §3.3).
+            // every count of what lives — the objects the last collection
+            // found live, of every kind, namespaces, cells, binding
+            // records, code units, symbols and scope sets (#788) — is
+            // exactly where it was, and the external bytes within 16 KiB,
+            // where one kept namespace a cycle would read 600 namespaces
+            // and about 19 MB more. `live-objects` sees a record or a cell
+            // that outlived its namespace, which `binding-records` and
+            // `cells` do not count (GC_DESIGN §3.3); until 5a.0.8b (#1053)
+            // the arenas' slot counts did, which a heap without them
+            // cannot read.
             // Each backend is compared with itself. Under zeal too, which
             // collects at every outermost safe point. The macro variant's
             // release rests on #872's early links (4b.10 PR-1b, merged

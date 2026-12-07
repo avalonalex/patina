@@ -996,6 +996,10 @@ pub struct Heap {
     /// reaching into a backend-private collector.
     gc_collections: u64,
     gc_last_swept: usize,
+    /// The objects the last collection found live, of every kind, by count
+    /// (5a.0.8b, #1053): `live-bytes`' count, which like it moves only at a
+    /// collection, and which no arena's layout decides.
+    gc_live_objects: usize,
 
     /// Collections a primitive asked for at its call (`(gc)`, through
     /// `patina_primitives::Step::Collect`) where collection is deferred, and
@@ -1162,6 +1166,7 @@ impl Heap {
             open_assert_no_gc: Rc::new(Cell::new(0)),
             gc_collections: 0,
             gc_last_swept: 0,
+            gc_live_objects: 0,
             gc_deferred_collections: 0,
             descriptor_collections: 0,
             #[cfg(feature = "test-support")]
@@ -1485,6 +1490,12 @@ impl Heap {
     /// Slots reclaimed by the most recent collection.
     pub fn gc_last_swept(&self) -> usize {
         self.gc_last_swept
+    }
+
+    /// The objects the most recent collection found live, of every kind:
+    /// 0 before the first.
+    pub fn gc_live_objects(&self) -> usize {
+        self.gc_live_objects
     }
 
     /// Collections asked for at a call that were posted instead, because
@@ -5220,6 +5231,7 @@ impl Heap {
             allocs_since_gc: self.allocs_since_gc,
             gc_collections: self.gc_collections,
             gc_last_swept: self.gc_last_swept,
+            gc_live_objects: self.gc_live_objects,
             gc_deferred_collections: self.gc_deferred_collections,
             descriptors_since_gc: self.descriptors_since_gc(),
             descriptor_collections: self.descriptor_collections,
@@ -5253,6 +5265,9 @@ pub struct HeapStats {
     pub allocs_since_gc: usize,
     pub gc_collections: u64,
     pub gc_last_swept: usize,
+    /// [`Heap::gc_live_objects`]: the objects the last collection found
+    /// live, of every kind.
+    pub gc_live_objects: usize,
     /// [`Heap::gc_deferred_collections`]: collections asked for at a call
     /// and posted instead, where collection was deferred.
     pub gc_deferred_collections: u64,

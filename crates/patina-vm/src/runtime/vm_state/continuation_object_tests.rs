@@ -16,9 +16,12 @@
 //!
 //! These tests drive the collector directly against a hand-built `VmState`,
 //! through `patina-core`'s test-only entry (`collect_for_tests`; the
-//! collector itself is crate-private, #624), so they can assert on the
-//! arenas' free lists — the Scheme-level behavior is covered in
-//! `patina-tests/tests/gc_vm.rs`.
+//! collector itself is crate-private, #624), so they can count exactly
+//! what a collection found live (`HeapStats::gc_live_objects`) against a
+//! collection of the same state before the test's allocations — the
+//! Scheme-level behavior is covered in `patina-tests/tests/gc_vm.rs`. Until
+//! 5a.0.8b (#1053) they read the arenas' free lists, which a heap without
+//! them cannot.
 
 use super::{CaptureFrames, VmState};
 use crate::types::{
@@ -108,9 +111,25 @@ fn collect(state: &VmState) {
     collect_for_tests(&mut heap, &[state]);
 }
 
-/// The object arena's free slots.
-fn free_objects(state: &VmState) -> usize {
-    state.heap.borrow().stats().free_objects
+/// Collect, and answer the objects the collection found live, of every
+/// kind.
+fn live_after_collecting(state: &VmState) -> usize {
+    collect(state);
+    state.heap.borrow().stats().gc_live_objects
+}
+
+/// The objects live in `state` before a test allocates: its one frame
+/// pushed (the frame's code is a descriptor object, loaded once), so that
+/// what the test pins later changes a register and allocates nothing.
+fn baseline(state: &mut VmState) -> usize {
+    pin_in_register(state, TaggedValue::NULL);
+    let before = live_after_collecting(state);
+    assert_eq!(
+        live_after_collecting(state),
+        before,
+        "a second collection of the same state finds what the first did"
+    );
+    before
 }
 
 /// The dynamic environment a delimited continuation carries is traced, not
@@ -127,6 +146,7 @@ fn free_objects(state: &VmState) -> usize {
 #[test]
 fn a_carried_prompt_and_handler_are_traced() {
     let mut state = bare_state();
+    let before = baseline(&mut state);
     let (tag, prompt_handler, exception_handler, prompt_stack, exception_handlers) = {
         let mut heap = state.heap.borrow_mut();
         let tag = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
@@ -169,18 +189,16 @@ fn a_carried_prompt_and_handler_are_traced() {
         state.alloc_vm_delimited_continuation(head, CaptureFrames::Copy(&FrameStack::default()));
     pin_in_register(&mut state, cont_ref);
 
-    collect(&state);
-
-    let heap = state.heap.borrow();
+    // The continuation, its two extents' vectors and the three pairs.
     assert_eq!(
-        heap.stats().free_pairs,
-        0,
-        "nothing the continuation holds is free"
+        live_after_collecting(&state),
+        before + 6,
+        "nothing the continuation holds is freed"
     );
+    let heap = state.heap.borrow();
     assert_eq!(heap.car(tag), TaggedValue::fixnum(1));
     assert_eq!(heap.car(prompt_handler), TaggedValue::fixnum(2));
     assert_eq!(heap.car(exception_handler), TaggedValue::fixnum(3));
-    assert_eq!(heap.stats().free_vectors, 0, "nor either extent's vector");
 }
 
 /// An unreachable continuation is freed, and so is what only its words
@@ -188,6 +206,7 @@ fn a_carried_prompt_and_handler_are_traced() {
 #[test]
 fn a_dead_continuation_is_freed_and_a_live_one_kept() {
     let mut state = bare_state();
+    let before = baseline(&mut state);
 
     let live_pin = state
         .heap
@@ -202,16 +221,12 @@ fn a_dead_continuation_is_freed_and_a_live_one_kept() {
     let _dead_ref = continuation_pinning(&mut state, dead_pin);
     // Only the live one is rooted (register file); the dead one is dropped.
     pin_in_register(&mut state, live_ref);
-    let free_before = free_objects(&state);
 
-    collect(&state);
-
-    // The dead object is freed, and the pair only its words held (the sole
-    // free pair — the live continuation's survived).
-    assert_eq!(free_objects(&state), free_before + 1);
+    // The dead object is freed, and the pair only its words held: the live
+    // continuation and its pair are all that is left.
+    assert_eq!(live_after_collecting(&state), before + 2);
     assert!(state.full_continuation(live_ref).is_some());
     let heap = state.heap.borrow();
-    assert_eq!(heap.stats().free_pairs, 1);
     assert_eq!(heap.car(live_pin), TaggedValue::fixnum(1));
 }
 
@@ -221,6 +236,7 @@ fn a_dead_continuation_is_freed_and_a_live_one_kept() {
 #[test]
 fn a_continuation_reachable_only_through_another_lives() {
     let mut state = bare_state();
+    let before = baseline(&mut state);
 
     let inner_pin = state
         .heap
@@ -229,14 +245,11 @@ fn a_continuation_reachable_only_through_another_lives() {
     let inner_ref = continuation_pinning(&mut state, inner_pin);
     let outer_ref = continuation_pinning(&mut state, inner_ref);
     pin_in_register(&mut state, outer_ref);
-    let free_before = free_objects(&state);
 
-    collect(&state);
-
-    assert_eq!(free_objects(&state), free_before);
+    // Both continuations and the pair.
+    assert_eq!(live_after_collecting(&state), before + 3);
     assert!(state.full_continuation(inner_ref).is_some());
     let heap = state.heap.borrow();
-    assert_eq!(heap.stats().free_pairs, 0);
     assert_eq!(heap.car(inner_pin), TaggedValue::fixnum(7));
 }
 
@@ -246,22 +259,25 @@ fn a_continuation_reachable_only_through_another_lives() {
 #[test]
 fn a_dead_chain_is_freed_in_one_collection() {
     let mut state = bare_state();
-    let free_before = free_objects(&state);
+    let before = baseline(&mut state);
 
     let mut prev = TaggedValue::NULL;
     for _ in 0..10 {
         prev = continuation_pinning(&mut state, prev);
     }
+    // Rooted, the chain is counted whole; so its going is no vacuous pass.
+    pin_in_register(&mut state, prev);
+    assert_eq!(live_after_collecting(&state), before + 10);
 
-    collect(&state);
-
-    assert_eq!(free_objects(&state), free_before + 10);
+    pin_in_register(&mut state, TaggedValue::NULL);
+    assert_eq!(live_after_collecting(&state), before);
 }
 
 /// The same for delimited continuations.
 #[test]
 fn a_dead_delimited_continuation_is_freed_too() {
     let mut state = bare_state();
+    let before = baseline(&mut state);
 
     let live_pin = state
         .heap
@@ -275,14 +291,10 @@ fn a_dead_delimited_continuation_is_freed_too() {
     let live_ref = delimited_continuation_pinning(&mut state, live_pin);
     let _dead_ref = delimited_continuation_pinning(&mut state, dead_pin);
     pin_in_register(&mut state, live_ref);
-    let free_before = free_objects(&state);
 
-    collect(&state);
-
-    assert_eq!(free_objects(&state), free_before + 1);
+    assert_eq!(live_after_collecting(&state), before + 2);
     assert!(state.delimited_continuation(live_ref).is_some());
     let heap = state.heap.borrow();
-    assert_eq!(heap.stats().free_pairs, 1);
     assert_eq!(heap.car(live_pin), TaggedValue::fixnum(3));
 }
 
@@ -291,6 +303,7 @@ fn a_dead_delimited_continuation_is_freed_too() {
 #[test]
 fn full_and_delimited_continuations_reach_each_other() {
     let mut state = bare_state();
+    let before = baseline(&mut state);
 
     let pin = state
         .heap
@@ -300,11 +313,9 @@ fn full_and_delimited_continuations_reach_each_other() {
     let full_ref = continuation_pinning(&mut state, delim_ref);
     let outer_ref = delimited_continuation_pinning(&mut state, full_ref);
     pin_in_register(&mut state, outer_ref);
-    let free_before = free_objects(&state);
 
-    collect(&state);
-
-    assert_eq!(free_objects(&state), free_before);
+    // The three continuations and the pair.
+    assert_eq!(live_after_collecting(&state), before + 4);
     assert!(state.full_continuation(full_ref).is_some());
     assert!(state.delimited_continuation(delim_ref).is_some());
     let heap = state.heap.borrow();
@@ -312,13 +323,15 @@ fn full_and_delimited_continuations_reach_each_other() {
 }
 
 /// The §9.5 blowup in miniature: repeated capture-and-drop cycles with
-/// periodic collections grow neither the object arena nor the pair arena.
+/// periodic collections leave nothing live, and commit no more after the
+/// tenth round than after the first.
 #[test]
 fn capture_churn_stays_bounded() {
     let mut state = bare_state();
-    let objects_before = state.heap.borrow().stats().objects;
+    let before = baseline(&mut state);
 
-    for _ in 0..10 {
+    let mut committed_after_first = None;
+    for round in 0..10 {
         for i in 0..100 {
             let pin = state
                 .heap
@@ -326,13 +339,15 @@ fn capture_churn_stays_bounded() {
                 .alloc_pair(TaggedValue::fixnum(i), TaggedValue::NULL);
             let _ = continuation_pinning(&mut state, pin);
         }
-        collect(&state);
+        // Every round's continuations and their pins were reclaimed.
+        assert_eq!(live_after_collecting(&state), before, "round {round}");
+        let committed = state.heap.borrow().committed_bytes();
+        let first = *committed_after_first.get_or_insert(committed);
+        assert!(
+            committed <= first,
+            "round {round} committed {committed} bytes, the first {first}"
+        );
     }
-    // Every round's continuations and their pins were reclaimed: neither
-    // arena grows past one round's worth.
-    let stats = state.heap.borrow().stats();
-    assert!(stats.pairs <= 100);
-    assert!(stats.objects <= objects_before + 100);
 }
 
 /// A continuation's words are charged as heap bytes where it is made, and

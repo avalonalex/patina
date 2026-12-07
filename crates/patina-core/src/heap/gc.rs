@@ -2166,6 +2166,7 @@ impl Heap {
         // Before the arenas are swept: `sweep_arena` sets the free slots'
         // bits, which are not live.
         let live = marks.live_bytes();
+        let live_objects = marks.marked().total();
         // The dead objects' ports, taken out of the table by their objects'
         // marks while the bits are complete, rather than by testing every
         // object the arena's sweep frees for a port, which cost 8–9
@@ -2428,6 +2429,7 @@ impl Heap {
             .frame_epoch
             .set(self.account.frame_epoch);
         self.gc_last_swept = swept.total();
+        self.gc_live_objects = live_objects;
         (swept, external)
     }
 
@@ -2866,6 +2868,9 @@ mod tests {
         assert_eq!(heap.free_pairs, vec![dead.heap_index()]);
         assert_eq!(heap.car(live), TaggedValue::fixnum(1));
         assert_eq!(heap.cdr(live), TaggedValue::fixnum(2));
+        // `live-objects` is the marking's count of every kind (5a.0.8b).
+        assert_eq!(heap.gc_live_objects(), stats.last_marked.total());
+        assert_eq!(heap.stats().gc_live_objects, 1);
 
         // The freed slot is reused in place by the existing allocation path.
         let reused = heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::fixnum(6));

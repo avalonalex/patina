@@ -1845,17 +1845,24 @@ continuation in a `(gc)`'s drain and give a burst's slab charge back through `(g
 `gc_shared_tests!`, on both backends and under zeal.
 `a_redefined_library_is_released` redefines #614's program 1 and its
 macro variant 800 times each and reads, at 200 and at 800, every count of
-what lives (objects, `namespaces`, `cells`, `binding-records`,
-`code-units`, `symbols`, `scope-sets` (#788), and the pair, vector and
-string arenas, which see a record or cell that outlived its namespace),
-each exactly where it was, and `external-bytes` within 16 KiB, where one
-kept namespace a cycle would read 600 more namespaces; each reading also
-has every key but `code-units` and `scope-sets` above 0 (every variant
-reads `scope-sets` 0 on both backends: after its `(gc)`s no live identifier
-carries a scope), and `bytes-allocated` grow by at least 600 × 16 KiB
-between them, so a reading that lost a key, or two that do not straddle
-the redefinitions, fails rather than reading every delta 0; under zeal it
-also asserts more collections than one a cycle. `a_value_from_a_replaced_library_still_runs` keeps the old
+what lives (`live-objects`, the objects of every kind the reading's
+`(gc)` found live, which sees a record or cell that outlived its
+namespace, `namespaces`, `cells`, `binding-records`, `code-units`,
+`symbols` and `scope-sets` (#788)), each exactly where it was, and
+`external-bytes` within 16 KiB, where one kept namespace a cycle would
+read 600 more namespaces; each reading also has every key but
+`code-units` and `scope-sets` above 0 (every variant reads `scope-sets` 0
+on both backends: after its `(gc)`s no live identifier carries a scope),
+at least two collections between the cycles and it, since `live-objects`
+moves only at a collection, and `bytes-allocated` grow by at least
+600 × 16 KiB between them, so a reading that lost a key, read an older
+collection's counts, or two that do not straddle the redefinitions, fails
+rather than reading every delta 0; under zeal it also asserts more
+collections than one a cycle. Until 5a.0.8b (#1053) it read the pair,
+vector, string and object arenas' slot counts in place of `live-objects`;
+mutation-checked when it moved, a pair kept each cycle reads
+`live-objects` 600 more on both backends, and readings with their `(gc)`s
+removed fail the collection count. `a_value_from_a_replaced_library_still_runs` keeps the old
 `f` and a procedure that expanded the old macro across a redefinition and
 two `(gc)`s: both run the old code, in the debug-poison build where a
 freed record, cell or closure panics; the namespace is counted while they
