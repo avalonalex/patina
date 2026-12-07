@@ -3900,8 +3900,8 @@ mod tests {
 
     /// The account and the interval after `f` against what `frame`'s
     /// `frame_bytes` grew by in it (#991, 4f.6b): the same, and no more.
-    fn charged_as_it_grows(heap: &RefCell<Heap>, frame: &Environment, f: impl FnOnce()) -> usize {
-        let read = |heap: &RefCell<Heap>| {
+    fn charged_as_it_grows(heap: &crate::HeapCell, frame: &Environment, f: impl FnOnce()) -> usize {
+        let read = |heap: &crate::HeapCell| {
             let heap = heap.borrow();
             (heap.frame_account().1, heap.bytes_since_gc())
         };
@@ -4373,7 +4373,7 @@ mod tests {
                 let global = Rc::new(Environment::with_heap(&shared));
                 let mut chain = LeafFirst {
                     frames: vec![Rc::new(Environment::child_frame(Rc::clone(&global)))],
-                    heap: Rc::clone(&shared),
+                    heap: shared.clone(),
                 };
                 let frames = &mut chain.frames;
                 for _ in 1..100_000 {
@@ -4784,7 +4784,7 @@ mod tests {
             }
         }
 
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let handle = shared.borrow().external_bytes_handle();
         shared.borrow_mut().charge_external_bytes(3 << 20);
         {
@@ -5134,7 +5134,7 @@ mod tests {
     /// namespace charges as its tables grow, wherever a definition lands.
     #[test]
     fn an_external_charge_through_the_handle_raises_the_pending_flag() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let handle = shared.borrow().external_bytes_handle();
         let mutator = Rc::clone(shared.borrow().mutator());
         shared
@@ -5157,7 +5157,7 @@ mod tests {
     /// no collection, and frees nothing a second time (#604).
     #[test]
     fn teardown_frees_every_slot_and_the_heap_with_them() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let env = Rc::new(Environment::with_heap(&shared));
         let kept = {
             let mut heap = shared.borrow_mut();
@@ -5167,7 +5167,7 @@ mod tests {
             heap.alloc_environment_specifier(env, false);
             heap.alloc_pair(symbol, vector)
         };
-        let heap = Rc::downgrade(&shared);
+        let heap = shared.downgrade();
         assert_eq!(shared.borrow().namespaces(), 1);
 
         crate::heap::teardown(&shared);
@@ -5212,7 +5212,7 @@ mod tests {
     /// itself drops in the drain (D4), which gives nothing back again.
     #[test]
     fn a_dead_specifiers_namespace_gives_its_charge_up_at_classification() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let kept = Rc::new(Environment::with_heap(&shared));
         let dead = Rc::new(Environment::with_heap(&shared));
         for i in 0..100 {
@@ -5274,7 +5274,7 @@ mod tests {
     /// (S11). `check_swept` walks the emptied store inside the collection.
     #[test]
     fn a_dead_specifiers_namespace_leaves_its_store_listed_until_the_drain() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let kept = Rc::new(Environment::with_heap(&shared));
         let dead = Rc::new(Environment::with_heap(&shared));
         for i in 0..100 {
@@ -5337,7 +5337,7 @@ mod tests {
     /// charge until the drain drops it; the record, rooted, outlives it.
     #[test]
     fn a_dead_specifiers_namespace_keeps_a_marked_placeholder_until_the_drain() {
-        let shared: SharedHeap = Rc::new(RefCell::new(Heap::new()));
+        let shared: SharedHeap = crate::new_shared_heap();
         let kept = Rc::new(Environment::with_heap(&shared));
         let dead = Rc::new(Environment::with_heap(&shared));
         for i in 0..100 {

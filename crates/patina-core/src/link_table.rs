@@ -58,14 +58,14 @@
 //! and its form's literal pool roots the record (#869), which a reader of an
 //! unloaded table keeps alive while it reads.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 use crate::Trace;
 use crate::binding_record::{BindingCell, BindingLink, Record};
 use crate::census::Site;
 use crate::environment::Environment;
-use crate::heap::Heap;
+use crate::heap::{Heap, HeapCell};
 use crate::tagged_value::TaggedValue;
 
 /// An index into a unit's [`LinkTable`]: the global operand of `LoadGlobal`,
@@ -236,7 +236,7 @@ impl LinkTable {
     /// `UNBOUND` through those, and the cold paths refuse a pinned entry,
     /// so it would answer unbound for good instead of following an
     /// adoption.
-    pub fn link_in(&self, heap: &RefCell<Heap>, namespace: &Rc<Environment>) {
+    pub fn link_in(&self, heap: &HeapCell, namespace: &Rc<Environment>) {
         debug_assert!(
             namespace.is_namespace(),
             "a unit is compiled and linked in a namespace, never a frame (#853, #854)"
@@ -330,7 +330,7 @@ impl LinkTable {
     /// namespace's read of a parent's binding, which comes here every time,
     /// pays one call's frame and not two.
     #[inline(always)]
-    pub fn read_cold(&self, heap: &RefCell<Heap>, k: LinkIdx) -> Option<TaggedValue> {
+    pub fn read_cold(&self, heap: &HeapCell, k: LinkIdx) -> Option<TaggedValue> {
         if self.is_pinned(k) {
             return None;
         }

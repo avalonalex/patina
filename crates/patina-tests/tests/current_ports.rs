@@ -22,7 +22,6 @@ use common::{tree_walker_interpreter, vm_interpreter};
 use patina_interpreter::{Backend, Interpreter};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::rc::Rc;
 
 /// Set when this test binary runs itself as the host, naming the directory
 /// it writes files into.
@@ -160,7 +159,7 @@ fn pair<A: Backend, B: Backend>(
              (display \"left current {pair}\")"
         ),
     );
-    let heap = Rc::clone(a.backend().heap());
+    let heap = a.backend().heap().clone();
     drop(a);
     let written = std::fs::read_to_string(&path).unwrap_or_default();
     report("dropped", pair, &format!("{written:?}"));
