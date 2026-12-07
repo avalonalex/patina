@@ -62,7 +62,7 @@ use std::time::Instant;
 use super::gc::{AssertNoGc, MarkBits};
 use super::table::HeapTable;
 use super::{GC_CHECK, Heap, HeapObjectData, HostId, PortId, SharedHeap};
-use crate::tagged_value::HeapIndex;
+use crate::tagged_value::{HeapIndex, TaggedValue};
 
 /// What an entry finalizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -74,12 +74,13 @@ pub(crate) enum FinalKind {
     HostPayload,
 }
 
-/// A registered object: its slot in the object arena, which classification
-/// reads the mark bit of, and what to finalize when it dies. By index, not
-/// by word, so the registry holds no reference (`heap/check.rs`).
+/// A registered object: its word, which classification asks the marks
+/// about, and what to finalize when it dies. A word the collector does not
+/// trace, so the entry keeps nothing alive; it is read only as a key to the
+/// marks, never through an accessor (`heap/check.rs`).
 #[derive(Debug, Clone, Copy)]
 struct Entry {
-    object: HeapIndex,
+    object: TaggedValue,
     kind: FinalKind,
     id: u32,
 }
@@ -105,9 +106,9 @@ impl FinalRegistry {
         })
     }
 
-    /// Register the object in slot `object`, to be finalized as `kind`'s
-    /// `id` once a collection finds it dead. Only a constructor calls it.
-    pub(crate) fn register(&self, object: HeapIndex, kind: FinalKind, id: u32) {
+    /// Register `object`, to be finalized as `kind`'s `id` once a
+    /// collection finds it dead. Only a constructor calls it.
+    pub(crate) fn register(&self, object: TaggedValue, kind: FinalKind, id: u32) {
         self.lists
             .with_mut(|lists| lists.registered.push(Entry { object, kind, id }));
     }
@@ -116,7 +117,7 @@ impl FinalRegistry {
     /// and answer those it queued.
     fn queue_dead(
         &self,
-        mut live: impl FnMut(HeapIndex, FinalKind, u32) -> bool,
+        mut live: impl FnMut(TaggedValue, FinalKind, u32) -> bool,
     ) -> Vec<(FinalKind, u32)> {
         self.lists.with_mut(|lists| {
             let Lists { registered, queued } = lists;
@@ -225,16 +226,16 @@ impl Heap {
     pub(crate) fn queue_dead_finals(&mut self, marks: &MarkBits) {
         let objects = &self.objects;
         let queued = self.handles.finals().queue_dead(|object, kind, id| {
-            let live = marks.objects.get(object as usize);
+            let live = marks.is_marked(object).unwrap_or(true);
             if GC_CHECK && !live {
-                check_final_slot(objects, object, kind, id);
+                check_final_slot(objects, object.heap_index(), kind, id);
             }
             live
         });
         let payloads = self.handles.payloads().queue_dead(|owner, id| {
-            let live = marks.objects.get(owner as usize);
+            let live = marks.is_marked(owner).unwrap_or(true);
             if GC_CHECK && !live {
-                check_payload_slot(objects, owner, id);
+                check_payload_slot(objects, owner.heap_index(), id);
             }
             live
         });
@@ -466,7 +467,6 @@ mod tests {
     use super::*;
     use crate::heap::gc::{MarkSweepCollector, RootProvider, SlotVisitor};
     use crate::port::Port;
-    use crate::tagged_value::TaggedValue;
     use std::path::Path;
 
     #[derive(Default)]
@@ -648,9 +648,9 @@ mod tests {
     fn the_drain_answers_in_id_order() {
         let registry = FinalRegistry::new();
         for (object, id) in [(10, 3), (11, 1), (12, 2), (13, 0)] {
-            registry.register(object, FinalKind::Port, id);
+            registry.register(TaggedValue::object(object), FinalKind::Port, id);
         }
-        let queued = registry.queue_dead(|object, _, _| object == 13);
+        let queued = registry.queue_dead(|object, _, _| object.heap_index() == 13);
         assert_eq!(queued.len(), 3);
         let ids: Vec<u32> = registry.drain().into_iter().map(|(_, id)| id).collect();
         assert_eq!(ids, vec![1, 2, 3]);
@@ -717,9 +717,7 @@ mod tests {
         // A string port is not registered: its slot is freed with no entry.
         let freed = heap.alloc_port(Port::new_output_string());
         collect(&mut heap, &[]);
-        heap.handles
-            .finals()
-            .register(freed.heap_index(), FinalKind::Port, 0);
+        heap.handles.finals().register(freed, FinalKind::Port, 0);
         collect(&mut heap, &[]);
     }
 

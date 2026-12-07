@@ -118,7 +118,7 @@ pub struct HandleTable {
     /// `root_set`'s reason.
     #[trace(
         skip,
-        reason = "weak by design: each entry names its object by slot index, so that a collection can find it dead"
+        reason = "weak by design: each entry names its object by its word, never traced, so that a collection can find it dead"
     )]
     finals: Rc<FinalRegistry>,
     /// The heap's host payloads (#987): what its tree-walker captures hold
@@ -127,7 +127,7 @@ pub struct HandleTable {
     /// `root_set`'s reason.
     #[trace(
         skip,
-        reason = "weak by design: each entry names its owner by slot index, never traced, and the owner's trace arm traces the payload, inside the mark phase's one fixpoint (`heap/host_payloads.rs`); tracing it here would keep every payload alive"
+        reason = "weak by design: each entry names its owner by its word, never traced, and the owner's trace arm traces the payload, inside the mark phase's one fixpoint (`heap/host_payloads.rs`); tracing it here would keep every payload alive"
     )]
     payloads: Rc<HostPayloadTable>,
     /// The placeholder stores of the heap's namespaces, by `env_id` (#836):

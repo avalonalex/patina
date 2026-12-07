@@ -449,6 +449,30 @@ impl TaggedValue {
         Self((self.0 & !MASK) | (u64::from(generation) << Self::GENERATION_SHIFT))
     }
 
+    /// The bit a table sets in a heap reference's word to keep a flag of its
+    /// own beside the reference ([`Self::with_flag`]): bit 47, the highest
+    /// of those no arena reference sets (`BETWEEN_INDEX_AND_STAMP`), and
+    /// clear in every immediate a table keeps in a reference's place.
+    const TABLE_FLAG: u64 = 1 << 47;
+
+    /// This word's bits with `flag` beside them, for a table that keeps a
+    /// reference and one flag in a word (the host payload table's owner and
+    /// its `queued`, 5a.0.7b, #1053). Not a value: nothing reads the bits
+    /// as a reference before [`Self::split_flag`] has taken the flag out.
+    /// Stage 5's block addresses use the bits between the index and the
+    /// stamp, so a table whose references become addresses moves its flag.
+    #[inline(always)]
+    pub(crate) fn with_flag(self, flag: bool) -> u64 {
+        debug_assert!(self.0 & Self::TABLE_FLAG == 0);
+        self.0 | if flag { Self::TABLE_FLAG } else { 0 }
+    }
+
+    /// The word and the flag [`Self::with_flag`] packed into `bits`.
+    #[inline(always)]
+    pub(crate) fn split_flag(bits: u64) -> (Self, bool) {
+        (Self(bits & !Self::TABLE_FLAG), bits & Self::TABLE_FLAG != 0)
+    }
+
     /// This word's bits less a check build's generation stamp (#621): the
     /// same in every build for one slot, whoever its tenant is. For a key
     /// that must not tell a slot's tenants apart (a binding record's, by
@@ -987,6 +1011,24 @@ mod tests {
             TaggedValue::DEAD_SLOT,
         ] {
             assert_ne!(unbound, other, "{other:?}");
+        }
+    }
+
+    /// A table's flag rides in a reference's word and comes out again,
+    /// leaving the word as it was, a check build's stamp included, and
+    /// `DEAD_SLOT`, which a table keeps where it has no reference yet.
+    #[test]
+    fn a_table_flag_splits_back_out_of_the_word() {
+        let object = TaggedValue::object(0xFFFF_FFFF);
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        let object = object.with_generation(0xFFFF);
+        for word in [object, TaggedValue::object(0), TaggedValue::DEAD_SLOT] {
+            assert_eq!(
+                TaggedValue::split_flag(word.with_flag(false)),
+                (word, false)
+            );
+            assert_eq!(TaggedValue::split_flag(word.with_flag(true)), (word, true));
+            assert_ne!(word.with_flag(true), word.with_flag(false));
         }
     }
 
