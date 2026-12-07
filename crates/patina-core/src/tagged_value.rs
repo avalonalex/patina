@@ -399,12 +399,15 @@ impl TaggedValue {
     // object the word is to name — one the heap has just written (the
     // allocators), or one it is freeing (the sweep, which hands the word
     // only to its slot checks). A word made from any other index names no
-    // object, or another one. Today that is a logic error every accessor
-    // refuses by bounds checking, but for `Heap::vm_code_parts_unchecked`,
-    // which is `unsafe` and reads its slot unchecked; once stage 5b makes a
-    // word an address, a read through such a word is undefined behaviour.
-    // The contract is stated now, while every caller is in this crate.
-    // A test that only compares words builds them with [`Self::test_word`].
+    // object, or another one. Today such a word is a logic error but not
+    // undefined behaviour: every read through it is bounds-checked, so it
+    // panics or reads the wrong object, but for
+    // `Heap::vm_code_parts_unchecked`, which is `unsafe` and reads its slot
+    // unchecked. Once stage 5b makes a word an address, a read through such
+    // a word is undefined behaviour. The contract is stated now, while every
+    // caller is in this crate. A test that only compares words builds them
+    // with `Self::test_word`; the one other way to build a word from bits,
+    // [`Self::split_flag`], is `unsafe` too.
 
     /// Create a pair pointer from a heap index.
     ///
@@ -473,10 +476,16 @@ impl TaggedValue {
     /// and takes them apart but never reads one through a heap: a table
     /// keyed by its owners' words (the port, code, host-payload and
     /// finalization tables), or the encoding itself.
+    ///
+    /// Test-only, and safe to call because a word outside the constructors'
+    /// contract is memory-safe until stage 5b (the contract above): read
+    /// through a heap, it panics or reads the wrong object. Stage 5b, which
+    /// makes a word an address, turns this into an `unsafe fn`.
     #[cfg(test)]
     pub(crate) fn test_word(make: unsafe fn(HeapIndex) -> Self, index: HeapIndex) -> Self {
-        // SAFETY: the caller only compares the word and takes it apart, as
-        // this function's contract says, so nothing reads the slot it names.
+        // SAFETY: test-only; every caller compares the word or takes it
+        // apart, and a read through a word outside the contract is
+        // bounds-checked until 5b.
         unsafe { make(index) }
     }
 
@@ -523,8 +532,15 @@ impl TaggedValue {
     }
 
     /// The word and the flag [`Self::with_flag`] packed into `bits`.
+    ///
+    /// # Safety
+    ///
+    /// `bits` came from [`Self::with_flag`] on a word that is still a
+    /// reference of this heap, or an immediate: this rebuilds a word from
+    /// bits, as the index constructors build one from an index, and the
+    /// answer is read as a reference (5a.0.8c, #1053).
     #[inline(always)]
-    pub(crate) fn split_flag(bits: u64) -> (Self, bool) {
+    pub(crate) unsafe fn split_flag(bits: u64) -> (Self, bool) {
         (Self(bits & !Self::TABLE_FLAG), bits & Self::TABLE_FLAG != 0)
     }
 
@@ -1086,10 +1102,14 @@ mod tests {
             TaggedValue::DEAD_SLOT,
         ] {
             assert_eq!(
-                TaggedValue::split_flag(word.with_flag(false)),
+                // SAFETY: the bits are `with_flag`'s, of a word the test
+                // only compares.
+                unsafe { TaggedValue::split_flag(word.with_flag(false)) },
                 (word, false)
             );
-            assert_eq!(TaggedValue::split_flag(word.with_flag(true)), (word, true));
+            // SAFETY: as above.
+            let flagged = unsafe { TaggedValue::split_flag(word.with_flag(true)) };
+            assert_eq!(flagged, (word, true));
             assert_ne!(word.with_flag(true), word.with_flag(false));
         }
     }

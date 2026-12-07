@@ -35,14 +35,19 @@
 //! `TaggedValue` from an index or raw bits found these, all in `heap/`:
 //! - the four `alloc_*` returns, stamped by [`SlotChecks::reuse`] (a fresh
 //!   slot's generation is 0, the unstamped value);
-//! - the symbol and core-syntax lookups, stamped by [`SlotChecks::stamp`];
 //! - the reference sweep builds for each freed slot, which only
-//!   [`SlotChecks::free`] reads, and only for its index.
+//!   [`SlotChecks::free`] reads, and only for its index;
+//! - `TaggedValue::split_flag`, which rebuilds a word that a table packed
+//!   with its flag (`with_flag`, the host payload table's owners), stamp
+//!   and all.
 //!
-//! Nothing builds a reference from raw bits: the one way, `TaggedValue`'s
-//! `from_raw`, went with the raw-bits provenance table's prune (#793). The
-//! index constructors (`TaggedValue::pair` and the rest) are crate-private
-//! and `unsafe` (5a.0.8c), so no other crate can mint a reference. Every copy of a value carries the
+//! The symbol and core-syntax lookups answer the word their intern table
+//! holds, the allocator's (5a.0.7a). The one general way to build a
+//! reference from raw bits, `TaggedValue`'s `from_raw`, went with the
+//! raw-bits provenance table's prune (#793). The index constructors
+//! (`TaggedValue::pair` and the rest) and `split_flag` are crate-private and
+//! `unsafe` (5a.0.8c), so no other crate can mint a reference, and a site in
+//! this one says why its word names its object. Every copy of a value carries the
 //! same stamp, so the consumers of raw bits — `eq?`/`eqv?`/`equal?`'s fast
 //! paths, identity hashing (which hashes the index), the datum writer's
 //! labels, the desugarer's and parser's `seen` sets and the VM's primitive

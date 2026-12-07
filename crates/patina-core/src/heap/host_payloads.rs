@@ -213,11 +213,15 @@ impl Owner {
 
     /// The owner's word.
     fn word(self) -> TaggedValue {
-        TaggedValue::split_flag(self.0).0
+        // SAFETY: an `Owner`'s bits are only ever `with_flag`'s (`new`,
+        // `queue`), of `DEAD_SLOT` or of the word `set_owner` recorded, which
+        // `queue_dead` reads only while its object is in the heap.
+        unsafe { TaggedValue::split_flag(self.0) }.0
     }
 
     fn queued(self) -> bool {
-        TaggedValue::split_flag(self.0).1
+        // SAFETY: as `word`'s; only the flag is read.
+        unsafe { TaggedValue::split_flag(self.0) }.1
     }
 
     fn queue(&mut self) {
