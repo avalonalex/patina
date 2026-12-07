@@ -177,8 +177,9 @@ impl PortTable {
         }
     }
 
-    /// The port of the entry `id`, for a reader that has the object's
-    /// payload but not its word (`debug_format`).
+    /// The port of the entry `id`, for the tests, which hold an id and no
+    /// object.
+    #[cfg(test)]
     pub(crate) fn port(&self, id: PortId) -> Rc<Port> {
         self.entries.with(|entries| {
             match entries.ports.get(id.0 as usize).and_then(Option::as_ref) {
