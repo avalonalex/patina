@@ -858,12 +858,32 @@ impl GcMode {
     /// the PRD's others (`major`, `minor`, `alternate`, `move-all`) come with
     /// the redesign. Any other value panics rather than run a torture lane
     /// that is quietly not torturing anything.
+    ///
+    /// `PATINA_GC` takes `0`, and `1` for the default; unset or empty is the
+    /// default too. Any other value panics, whatever the other two say, so
+    /// that a lane asking for a mode this build does not have (GC_PRD §14's
+    /// `null` until stage 5a builds it, or a misspelling) does not run as an
+    /// ordinary collecting one (#1053).
     pub fn from_env() -> Self {
         fn flag(name: &str) -> Option<String> {
             std::env::var(name)
                 .ok()
                 .filter(|v| !v.is_empty() && v != "0")
         }
+
+        let off = match std::env::var("PATINA_GC").as_deref() {
+            Ok("0") => true,
+            Ok("" | "1") | Err(std::env::VarError::NotPresent) => false,
+            Ok(other) => panic!(
+                "PATINA_GC={other}: the values are `0` (collect only on request) \
+                 and `1` or unset (the default)"
+            ),
+            Err(std::env::VarError::NotUnicode(other)) => panic!(
+                "PATINA_GC={}: the values are `0` (collect only on request) \
+                 and `1` or unset (the default)",
+                other.to_string_lossy()
+            ),
+        };
 
         if let Some(v) = flag("PATINA_GC_ZEAL") {
             match v.as_str() {
@@ -876,7 +896,7 @@ impl GcMode {
             }
         } else if let Some(v) = flag("PATINA_GC_STRESS") {
             GcMode::Stress(v.parse().unwrap_or(1).max(1))
-        } else if matches!(std::env::var("PATINA_GC").as_deref(), Ok("0")) {
+        } else if off {
             GcMode::Off
         } else {
             GcMode::On

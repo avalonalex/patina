@@ -1873,7 +1873,8 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   **testing-lane hooks**, not supported user configuration; the grammar lives
   in `patina-core` (`GcMode::from_env`) because the variables are
   process-global and both backends must agree on them. Zeal wins over stress,
-  and stress over `PATINA_GC=0`:
+  and stress over `PATINA_GC=0`; a `PATINA_GC` value other than `0`, `1` or
+  the empty string panics in every mode (#1053):
   | Mode | Selected by | Behavior |
   |------|-------------|----------|
   | On (default) | — | adaptive threshold above: `max(8 MiB, 2·L)` bytes |
