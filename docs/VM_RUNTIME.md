@@ -774,8 +774,24 @@ On `Return { val }`:
    whose value the loop it runs on hands back at its exit depth. No window
    reaches `NO_RETURN`, so `return_into` finds it past the end of the
    register stack with the bounds check it makes anyway, and writes no
-   register; a continuation that re-enters the callback after the
-   primitive has returned returns into nothing. A callee that answers such
+   register. A continuation that re-enters the callback after the
+   primitive has returned brings back a frame whose value nobody takes:
+   `return_into` answers `DeadReturn` for a delivery to `NO_RETURN` made
+   anywhere but at the depth a live callback's primitive waits at
+   (`ExecutionState::answer_floor`, which `run_apply_proc` sets and every
+   other re-entry boundary clears), and the delivering site raises it as an
+   error a program can catch, in the frame that called the primitive (#972,
+   #1048), after the returned frame's handlers and prompts have closed
+   (`route_error`). A full continuation whose own delivery is the
+   callback's return (the callback tail-called `call/cc`) is judged where
+   it arrives by whether its boundaries are all still live
+   (`deliver_arrival`), since a jump out of a nested boundary arrives
+   before the floor is the callback's again. The re-entered callback's remainder has run by then; a
+   continuation that leaves again before the return, as `guard`'s does to
+   raise a declined condition again, is never refused. One case is not
+   told apart (#1066): a dead callback's frame that returns at the
+   depth a live callback of the same or another primitive waits at answers
+   for it. A callee that answers such
    a call here and now (a primitive, `values`, a parameter) hands its value
    to `ExecutionState::answer`, which `call_any` takes back at once
 5. Run cleanup: `pop_resolved_prompts()`, `pop_exception_handlers()`. Wind

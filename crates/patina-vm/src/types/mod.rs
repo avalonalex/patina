@@ -86,7 +86,8 @@ impl CallFrame<'_> {
     /// reaches it, since a window's registers number at most `u16::MAX`,
     /// so it is past the end of the register stack, and `return_into` writes
     /// no register for it. A continuation that re-enters the callback after
-    /// the primitive has returned then returns into nothing.
+    /// the primitive has returned brings back a frame with nobody to take
+    /// its value: its return is refused (`DeadReturn`, #972).
     pub(crate) const NO_RETURN: Reg = Reg::MAX;
 
     /// The closure this frame runs, if it runs one.

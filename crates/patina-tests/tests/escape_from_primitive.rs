@@ -465,30 +465,32 @@ fn test_every_re_entrant_primitive_can_be_left_by_escape_and_by_abort() {
 
 /// The same primitives, with a composable continuation captured inside the
 /// callback by `call-with-composable-continuation` and invoked once the
-/// primitive has returned (#1029). The owner's ruling Q2 (i) of 2026-12-05
-/// keeps each backend's behaviour: the tree-walker refuses to resume a region
-/// that crosses a primitive's callback (`crosses_callback` in
-/// `patina-core/src/continuation.rs`), and the VM, whose callbacks run on the
-/// same machine, does not refuse it. Only the primitives that still call back
+/// primitive has returned (#1029). Only the primitives that still call back
 /// from Rust on a nested loop — the comparator `member` and `assoc` of
 /// `(patina internal lists)` and `(patina internal io)`'s `call-with-port` —
-/// differ. Their Rust frame is not part of the region on either backend, so on
-/// the VM the resumed region does not finish the primitive either: it reads a
-/// retired register (#1048), where the Scheme `member` of `(scheme base)`
-/// answers `(1 2 3)` and its `call-with-port` the callback's value. Only the
-/// first answer is asserted on the VM for those three. They are #471's residue,
-/// the Rust originals reachable only through the internal libraries (AGENTS.md,
-/// "A procedure that calls back into the program"). The `k` an abort handed its
-/// handler until #1029, captured at the same point, did the same, on this
-/// branch and at the stage-4 exit build, so it is not
-/// `call-with-composable-continuation`'s. Measured 2026-12-05. Every
-/// other row is a call the machine makes (a promise's thunk, a converter,
-/// `eval`'s code, the file variants' procedure since #607), and both backends
-/// resume it alike: `force` keeps the value its promise was first forced with
-/// (R7RS §4.2.5), and the parameter rows reach `grab` because R7RS applies a
-/// converter to the initial value.
+/// differ from the rest: their Rust frame is not part of the region on either
+/// backend, so nothing can finish the primitive a second time, where the
+/// Scheme `member` of `(scheme base)` answers `(1 2 3)` and its
+/// `call-with-port` the callback's value. They are #471's residue, the Rust
+/// originals reachable only through the internal libraries (AGENTS.md, "A
+/// procedure that calls back into the program").
+///
+/// Both backends answer those three with an error a program can catch, at
+/// different places. The tree-walker refuses the invoke of a region that
+/// crosses a primitive's callback (`crosses_callback` in
+/// `patina-core/src/continuation.rs`). The VM, whose callbacks run on the
+/// same machine, resumes the region and refuses where the callback returns
+/// with no primitive to take its value (`DeadReturn`, #1048; the owner's
+/// second ruling of 2026-12-06 on #1053). Until then the frame below read a
+/// register nothing had written, which a check build panicked on.
+///
+/// Every other row is a call the machine makes (a promise's thunk, a
+/// converter, `eval`'s code, the file variants' procedure since #607), and
+/// both backends resume it alike: `force` keeps the value its promise was
+/// first forced with (R7RS §4.2.5), and the parameter rows reach `grab`
+/// because R7RS applies a converter to the initial value.
 #[test]
-fn a_composable_continuation_captured_in_a_callback_is_refused_only_by_the_tree_walker() {
+fn a_composable_continuation_captured_in_a_rust_callback_is_refused_by_both_backends() {
     let dir = TempDir::new().expect("temp dir");
     let input = scratch_path(&dir, "in.txt");
     std::fs::write(&input, "seed\n").expect("seed file");
@@ -512,31 +514,31 @@ fn a_composable_continuation_captured_in_a_callback_is_refused_only_by_the_tree_
                            (define (grab v) \
                              (call-with-composable-continuation \
                                (lambda (k) (if (not kk) (set! kk k)) v) t)) \
-                           (define (refusal? e) \
+                           (define (starts? m prefix) \
+                             (let ((n (string-length prefix))) \
+                               (and (>= (string-length m) n) \
+                                    (string=? (substring m 0 n) prefix)))) \
+                           (define (refusal e) \
                              (and (error-object? e) \
                                   (let ((m (error-object-message e))) \
-                                    (and (>= (string-length m) 13) \
-                                         (string=? (substring m 0 13) \"cannot resume\")))))";
-
-    // The VM's second answer for the primitives that call back from Rust:
-    // not asserted. Invoking the capture reads a retired register (#1048),
-    // which a debug or `gc-check` build panics on and the plain release
-    // build answers `()` for, so only the first answer is checked there.
-    const UNASSERTED_1048: &str = "#1048";
+                                    (cond ((starts? m \"cannot resume\") 'at-invoke) \
+                                          ((starts? m \"a procedure called by a primitive returned\") \
+                                           'at-return) \
+                                          (else #f)))))";
 
     // (body, first answer, the VM's second, the tree-walker's second)
     let rows = [
         (
             "(prim-member 2 '(1 2 3) (lambda (a b) (grab (= a b))))".to_string(),
             "(2 3)",
-            UNASSERTED_1048,
-            "refused",
+            "at-return",
+            "at-invoke",
         ),
         (
             "(prim-assoc 2 '((1 . a) (2 . b)) (lambda (a b) (grab (= a b))))".to_string(),
             "(2 . b)",
-            UNASSERTED_1048,
-            "refused",
+            "at-return",
+            "at-invoke",
         ),
         ("(force (delay (grab 'v)))".to_string(), "v", "v", "v"),
         (
@@ -561,8 +563,8 @@ fn a_composable_continuation_captured_in_a_callback_is_refused_only_by_the_tree_
         (
             "(prim-call-with-port (open-output-string) (lambda (p) (grab 'v)))".to_string(),
             "v",
-            UNASSERTED_1048,
-            "refused",
+            "at-return",
+            "at-invoke",
         ),
         (
             format!(r#"(prim-call-with-input-file "{input}" (lambda (p) (grab 'v)))"#),
@@ -589,7 +591,7 @@ fn a_composable_continuation_captured_in_a_callback_is_refused_only_by_the_tree_
                 "{PRELUDE} \
                  (define first (call-with-continuation-prompt (lambda () {}) t \
                                  (lambda (v . _) (list 'handled v)))) \
-                 (define again (guard (e ((refusal? e) 'refused)) \
+                 (define again (guard (e ((refusal e) => values)) \
                                  (call-with-continuation-prompt (lambda () (kk 'again)) t \
                                    (lambda (v . _) (list 'handled v))))) \
                  (list first again)",
@@ -597,37 +599,239 @@ fn a_composable_continuation_captured_in_a_callback_is_refused_only_by_the_tree_
             );
             let shape = |v: &str| wrap.replace("VALUE", v);
             let again = |v: &str| {
-                if v == "refused" {
+                if v == "at-return" || v == "at-invoke" {
                     v.to_string()
                 } else {
                     shape(v)
                 }
             };
-            if *vm_again == UNASSERTED_1048 {
-                let first_only = format!(
-                    "{PRELUDE} \
-                     (call-with-continuation-prompt (lambda () {}) t \
-                       (lambda (v . _) (list 'handled v)))",
-                    place.replace("BODY", body)
-                );
-                assert_eq!(
-                    common::eval_program_vm(&first_only),
-                    shape(first),
-                    "VM, {position}: {body}"
-                );
-            } else {
-                assert_eq!(
-                    common::eval_program_vm(&program),
-                    format!("({} {})", shape(first), again(vm_again)),
-                    "VM, {position}: {body}"
-                );
-            }
+            assert_eq!(
+                common::eval_program_vm(&program),
+                format!("({} {})", shape(first), again(vm_again)),
+                "VM, {position}: {body}"
+            );
             assert_eq!(
                 common::eval_program_tree_walker(&program),
                 format!("({} {})", shape(first), again(tw_again)),
                 "tree-walker, {position}: {body}"
             );
         }
+    }
+}
+
+/// A full continuation captured in a Rust primitive's callback and resumed
+/// once that call of the callback is over (#972). The callback's frame
+/// returns into the primitive that called it, and that Rust frame is gone:
+/// until 5a.0.9 the value went nowhere and the frame that had called the
+/// primitive read a register nothing had written, a panic in a check build
+/// and `()` or a stale word in the plain release one. The VM now lets the
+/// callback's remainder run and raises an error a program can catch where it
+/// returns, in the frame that called the primitive (`DeadReturn`), so a
+/// `guard` around that call takes it, and one around the invoke does not:
+/// the invoke replaced its stack.
+///
+/// Every way a value reaches the callback's caller is a row: the callback's
+/// own `Return`, a tail call of a primitive, of `values`, of a parameter and
+/// of `call/cc` (whose continuation delivers to the caller itself), and the
+/// stub frame of a value-form `dynamic-wind`, which inherits the callback's
+/// destination.
+///
+/// The tree-walker abandons the form (#972's table) and is not asked.
+#[test]
+fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
+    const PRELUDE: &str = "(import (scheme base) \
+         (rename (only (patina internal lists) member) (member prim-member))) \
+         (define log '()) \
+         (define (note x) (set! log (cons x log))) \
+         (define p (make-parameter 7)) \
+         (define (refusal? e) \
+           (and (error-object? e) \
+                (let ((m (error-object-message e)) \
+                      (prefix \"a procedure called by a primitive returned\")) \
+                  (and (>= (string-length m) (string-length prefix)) \
+                       (string=? (substring m 0 (string-length prefix)) prefix)))))";
+    // Each body is the comparator's, after it has saved its continuation in
+    // `kin` the first time through; `CALL` is how `prim-member` is called.
+    let run = |call: &str, comparator: &str| {
+        common::eval_program_vm(&format!(
+            "{PRELUDE} \
+             (let ((kin #f) (n 0)) \
+               (define (save!) (call/cc (lambda (c) (if (not kin) (set! kin c))))) \
+               (let ((r (guard (e ((refusal? e) 'refused)) \
+                          ({call} (lambda (a b) {comparator}))))) \
+                 (note (list 'r r)) \
+                 (set! n (+ n 1)) \
+                 (if (= n 1) (kin #f)) \
+                 (reverse log)))"
+        ))
+    };
+    let direct = "prim-member 2 '(1 2 3)";
+    let cases = [
+        // #972's program: the remainder runs, then its return is refused.
+        (
+            direct,
+            "(save!) (note (list a b)) (= a b)",
+            "((2 1) (2 2) (r (2 3)) (2 1) (r refused))",
+        ),
+        (
+            direct,
+            "(save!) (car (list (= a b)))",
+            "((r (2 3)) (r refused))",
+        ),
+        (
+            direct,
+            "(save!) (values (= a b))",
+            "((r (2 3)) (r refused))",
+        ),
+        (direct, "(save!) (p)", "((r (1 2 3)) (r refused))"),
+        // The capture in tail position: the continuation's own delivery is
+        // the return.
+        (
+            direct,
+            "(call/cc (lambda (c) (if (not kin) (set! kin c)) (= a b)))",
+            "((r (2 3)) (r refused))",
+        ),
+        (
+            direct,
+            "(dynamic-wind (lambda () #f) (lambda () (save!) (= a b)) (lambda () #f))",
+            "((r (2 3)) (r refused))",
+        ),
+        // A handler the callback installed in tail position closed when its
+        // thunk returned: the refusal is not for it.
+        (
+            direct,
+            "(with-exception-handler \
+               (lambda (e) (note 'the-callbacks-handler) #f) \
+               (lambda () (save!) (= a b)))",
+            "((r (2 3)) (r refused))",
+        ),
+        // Reached through the general call's path rather than
+        // `CallPrimitive`'s.
+        (
+            "(lambda (f) (apply prim-member (list 2 '(1 2 3) f)))",
+            "(save!) (= a b)",
+            "((r (2 3)) (r refused))",
+        ),
+    ];
+    for (call, comparator, expected) in cases {
+        assert_eq!(run(call, comparator), expected, "{call} {comparator}");
+    }
+
+    // The other two primitives that call back from Rust.
+    for (call, expected) in [
+        (
+            "(prim-assoc 2 '((1 . a) (2 . b)) (lambda (a b) (save!) (= a b)))",
+            "((r (2 . b)) (r refused))",
+        ),
+        (
+            "(prim-call-with-port (open-input-string \"x\") (lambda (port) (save!) 'v))",
+            "((r v) (r refused))",
+        ),
+    ] {
+        assert_eq!(
+            common::eval_program_vm(&format!(
+                "{PRELUDE} \
+                 (import (rename (only (patina internal lists) assoc) (assoc prim-assoc)) \
+                         (rename (only (patina internal io) call-with-port) \
+                                 (call-with-port prim-call-with-port))) \
+                 (let ((kin #f) (n 0)) \
+                   (define (save!) (call/cc (lambda (c) (if (not kin) (set! kin c))))) \
+                   (let ((r (guard (e ((refusal? e) 'refused)) {call}))) \
+                     (note (list 'r r)) \
+                     (set! n (+ n 1)) \
+                     (if (= n 1) (kin #f)) \
+                     (reverse log)))"
+            )),
+            expected,
+            "{call}"
+        );
+    }
+}
+
+/// What the refusal must not take: a continuation used inside the callback
+/// it was captured in, whose return the primitive is there to take, and one
+/// that re-enters a callback that is over and leaves again before it returns.
+/// `guard` does the second when no clause takes a condition (it re-enters its
+/// handler to raise the condition again), and so does a capture in an `after`
+/// thunk that runs during a jump out of the callback; both are rows of
+/// `control/cps-features.scm` too. A refusal at the invoke, 5a.0.9's first
+/// form, took both.
+#[test]
+fn a_continuation_that_never_returns_into_a_finished_callback_still_resumes() {
+    const PRELUDE: &str = "(import (scheme base) \
+         (rename (only (patina internal lists) member) (member prim-member))) \
+         (define log '()) \
+         (define (note x) (set! log (cons x log)))";
+    let cases = [
+        // Captured and invoked in the same call of the callback.
+        (
+            "(prim-member 2 '(1 2 3) \
+               (lambda (a b) \
+                 (let ((n 0)) \
+                   (let ((k (call/cc (lambda (c) c)))) \
+                     (set! n (+ n 1)) \
+                     (note (list a b n)) \
+                     (if (< n 2) (k k)) \
+                     (= a b))))) \
+             (reverse log)",
+            "((2 1 1) (2 1 2) (2 2 1) (2 2 2))",
+        ),
+        // A capture in the callback's tail position, whose delivery is the
+        // callback's return, invoked beneath a second primitive's callback
+        // while the first primitive waits: every comparison answers #f.
+        (
+            "(prim-member 1 '(1 2) \
+               (lambda (a b) \
+                 (call/cc (lambda (k) \
+                   (prim-member 5 '(5) (lambda (c d) (k #f))) \
+                   #t))))",
+            "#f",
+        ),
+        // A callback that is over, re-entered, tail-calls `call/cc` and
+        // leaves from its receiver: nothing returned.
+        (
+            "(let ((kin #f) (n 0)) \
+               (let ((r (call/cc (lambda (leave) \
+                          (prim-member 2 '(1 2 3) \
+                            (lambda (a b) \
+                              (call/cc (lambda (c) (if (not kin) (set! kin c)))) \
+                              (call/cc (lambda (c) \
+                                (if (> n 0) (leave 'left) (= a b)))))))))) \
+                 (set! n (+ n 1)) \
+                 (if (= n 1) (kin #f)) \
+                 (list r n)))",
+            "(left 2)",
+        ),
+        // A declining guard: the condition reaches the outer one.
+        (
+            "(guard (e ((symbol? e) (list 'outer e))) \
+               (guard (e ((string? e) 'inner)) \
+                 (prim-member 1 '(1 2) (lambda (a b) (raise 'sym)))))",
+            "(outer sym)",
+        ),
+        // A capture in an after thunk, during a jump out of the callback.
+        (
+            "(let ((n 0) (saved #f)) \
+               (let ((r (call/cc (lambda (out) \
+                          (prim-member 1 '(1) \
+                            (lambda (a b) \
+                              (dynamic-wind \
+                                (lambda () #f) \
+                                (lambda () (out 'escaped)) \
+                                (lambda () (call/cc (lambda (k) (set! saved k))) \
+                                           (note 'after))))))))) \
+                 (set! n (+ n 1)) \
+                 (if (= n 1) (saved 'again)) \
+                 (list r n (reverse log))))",
+            "(escaped 2 (after after))",
+        ),
+    ];
+    for (body, expected) in cases {
+        assert_eq!(
+            common::eval_program_vm(&format!("{PRELUDE} {body}")),
+            expected,
+            "{body}"
+        );
     }
 }
 
