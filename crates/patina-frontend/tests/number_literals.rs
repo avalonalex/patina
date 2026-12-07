@@ -214,22 +214,22 @@ fn exact_decimals_and_integer_limits_never_pass_through_a_float() {
         let value = read(text, &heap);
         assert_eq!(
             heap.borrow().get_rational(value),
-            Some(&BigRational::new(1.into(), 10.into()))
+            Some(BigRational::new(1.into(), 10.into()))
         );
     }
     let large = read("#e1e400", &heap);
     assert_eq!(
         heap.borrow().get_bigint(large),
-        Some(&BigInt::from(10).pow(400))
+        Some(BigInt::from(10).pow(400))
     );
     for n in [i64::MIN, i64::MAX] {
         let value = read(&n.to_string(), &heap);
-        assert_eq!(heap.borrow().get_bigint(value), Some(&BigInt::from(n)));
+        assert_eq!(heap.borrow().get_bigint(value), Some(BigInt::from(n)));
         let complex = read(&format!("{n}+{n}i").replace("+-", "-"), &heap);
         let h = heap.borrow();
         let (re, im) = h.get_complex(complex).unwrap();
-        assert_eq!(h.get_bigint(re), Some(&BigInt::from(n)));
-        assert_eq!(h.get_bigint(im), Some(&BigInt::from(n)));
+        assert_eq!(h.get_bigint(re), Some(BigInt::from(n)));
+        assert_eq!(h.get_bigint(im), Some(BigInt::from(n)));
     }
     for text in [
         "#e1e20001",

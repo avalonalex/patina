@@ -1409,10 +1409,8 @@ impl VmState {
     pub(super) fn code_links(&self, id: CodeObjectId) -> Rc<LinkTable> {
         let desc = self.code_desc(id).expect("loaded");
         let heap = self.heap.borrow();
-        Rc::clone(
-            heap.vm_code_links(desc)
-                .expect("a loaded descriptor holds its table"),
-        )
+        heap.vm_code_links(desc)
+            .expect("a loaded descriptor holds its table")
     }
 
     // ── Register helpers ───────────────────────────────────────────────────

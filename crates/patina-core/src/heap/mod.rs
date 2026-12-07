@@ -3018,13 +3018,14 @@ impl Heap {
     /// `None` if `desc` is not a descriptor, or is one whose body has been
     /// released. For the VM's cold paths, which read a table by the code
     /// word they hold; the dispatch loop reads the running code's through
-    /// [`VmCodeParts::links`] (#946).
-    pub fn vm_code_links(&self, desc: TaggedValue) -> Option<&Rc<crate::link_table::LinkTable>> {
+    /// [`VmCodeParts::links`] (#946). It answers a count of the table, not
+    /// a borrow of the descriptor (5a.0.5, #1053).
+    pub fn vm_code_links(&self, desc: TaggedValue) -> Option<Rc<crate::link_table::LinkTable>> {
         if !desc.is_object() {
             return None;
         }
         match self.get_object(desc) {
-            HeapObjectData::VmCode { entry, links, .. } if entry.is_owned() => links.as_ref(),
+            HeapObjectData::VmCode { entry, links, .. } if entry.is_owned() => links.clone(),
             _ => None,
         }
     }
@@ -3317,9 +3318,11 @@ impl Heap {
     /// kind laid out in a block has no `HeapObjectData` to lend, so nothing
     /// outside this module matches on one. Code outside asks the kind
     /// ([`Heap::get_object_type`]) and reads through the accessors: a
-    /// payload that changes is answered by value (#708, #930), and one that
-    /// does not may still be lent by its own accessor (a values object's
-    /// slice, a bignum, a symbol's name), which 5a.0.5 goes on to narrow.
+    /// payload that changes is answered by value (#708, #930), and a bignum,
+    /// a rational and a descriptor's link table as a copy or a count. A
+    /// slice or a string that does not change is still lent by its own
+    /// accessor (a values object's elements, a symbol's name, a
+    /// bytevector's bytes) until its kind moves to a block (stage 5d).
     #[inline(always)]
     pub(in crate::heap) fn get_object(&self, ptr: TaggedValue) -> &HeapObjectData {
         debug_assert!(ptr.is_object());
@@ -3351,9 +3354,10 @@ impl Heap {
         }
     }
 
-    /// The spelling of `symbol`, an identifier's name (#790).
+    /// The spelling of `symbol`, an identifier's name (#790). It lends the
+    /// symbol's payload, so it is the heap module's own (5a.0.5, #1053).
     #[inline]
-    pub(crate) fn symbol_spelling(&self, symbol: TaggedValue) -> &Rc<str> {
+    pub(in crate::heap) fn symbol_spelling(&self, symbol: TaggedValue) -> &Rc<str> {
         match self.get_object(symbol) {
             HeapObjectData::Symbol(spelling) => spelling,
             _ => unreachable!("an identifier's name is a symbol"),
@@ -4127,7 +4131,7 @@ impl Heap {
         // If one is fixnum and other isn't, check for BigInt equivalence
         if a.is_fixnum() {
             if b.is_object()
-                && let Some(b_big) = self.get_bigint(b)
+                && let Some(b_big) = self.bigint_ref(b)
             {
                 return BigInt::from(a.as_fixnum_unchecked()) == *b_big;
             }
@@ -4135,7 +4139,7 @@ impl Heap {
         }
         if b.is_fixnum() {
             if a.is_object()
-                && let Some(a_big) = self.get_bigint(a)
+                && let Some(a_big) = self.bigint_ref(a)
             {
                 return *a_big == BigInt::from(b.as_fixnum_unchecked());
             }
@@ -4226,7 +4230,7 @@ impl Heap {
         // Handle fixnum vs BigInt
         if a.is_fixnum() {
             if b.is_object()
-                && let Some(b_big) = self.get_bigint(b)
+                && let Some(b_big) = self.bigint_ref(b)
             {
                 return BigInt::from(a.as_fixnum_unchecked()) == *b_big;
             }
@@ -4234,7 +4238,7 @@ impl Heap {
         }
         if b.is_fixnum() {
             if a.is_object()
-                && let Some(a_big) = self.get_bigint(a)
+                && let Some(a_big) = self.bigint_ref(a)
             {
                 return *a_big == BigInt::from(b.as_fixnum_unchecked());
             }
@@ -4751,9 +4755,15 @@ impl Heap {
         }
     }
 
-    /// Get BigInt value (if value is a bigint)
+    /// Get BigInt value (if value is a bigint), as a copy: nothing outside
+    /// the heap module is lent the object's payload (5a.0.5, #1053).
+    pub fn get_bigint(&self, tv: TaggedValue) -> Option<BigInt> {
+        self.bigint_ref(tv).cloned()
+    }
+
+    /// A bigint's payload, lent to the heap module's own comparisons.
     #[inline]
-    pub fn get_bigint(&self, tv: TaggedValue) -> Option<&BigInt> {
+    fn bigint_ref(&self, tv: TaggedValue) -> Option<&BigInt> {
         if !tv.is_object() {
             return None;
         }
@@ -4763,14 +4773,14 @@ impl Heap {
         }
     }
 
-    /// Get Rational value (if value is a rational)
-    #[inline]
-    pub fn get_rational(&self, tv: TaggedValue) -> Option<&BigRational> {
+    /// Get Rational value (if value is a rational), as a copy, as
+    /// [`Heap::get_bigint`] answers.
+    pub fn get_rational(&self, tv: TaggedValue) -> Option<BigRational> {
         if !tv.is_object() {
             return None;
         }
         match self.get_object(tv) {
-            HeapObjectData::Rational(r) => Some(r),
+            HeapObjectData::Rational(r) => Some(r.clone()),
             _ => None,
         }
     }
