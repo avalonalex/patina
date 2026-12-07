@@ -116,6 +116,20 @@ impl std::ops::Deref for SharedHeap {
     }
 }
 
+/// Opaque: the alias was `Debug` through [`Heap`]'s derive, and a host that
+/// derives `Debug` over a handle still compiles.
+impl std::fmt::Debug for SharedHeap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedHeap")
+    }
+}
+
+impl std::fmt::Debug for HeapCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HeapCell")
+    }
+}
+
 impl SharedHeap {
     /// A handle that does not keep the heap alive: for an observer of the
     /// heap's teardown. Raw, as [`WeakHeap`] is.
