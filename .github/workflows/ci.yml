@@ -218,6 +218,8 @@ jobs:
     # the activation never wrote, read after a tail call, a self tail call
     # and a stub's next round, which a push's fill makes DEAD_SLOT (#714,
     # also in retired_registers);
+    # a heap word with a bit set between its index and its generation
+    # stamp, which heap_index refuses (#1053, tagged_value::tests::);
     # the port table's (#785), a port id read through another object, at
     # the table and through Heap::get_port; and the finalization registry's
     # (#785), a dead entry whose object's slot was freed under it and a port

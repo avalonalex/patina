@@ -3951,7 +3951,7 @@ fn dispatch_one_instruction(
                 (vec.is_vector() && idx.is_fixnum())
                     .then(|| {
                         let i = usize::try_from(idx.as_fixnum_unchecked()).ok()?;
-                        state.heap.borrow().vector_slice(vec).get(i).copied()
+                        state.heap.borrow().vector_get(vec, i)
                     })
                     .flatten()
             });

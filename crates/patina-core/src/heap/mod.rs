@@ -1565,6 +1565,17 @@ impl Heap {
         self.vectors[ptr.heap_index() as usize][index]
     }
 
+    /// The element at `index`, or `None` past the end: one element by
+    /// value, where [`Self::vector_slice`] lends the whole payload. The VM's
+    /// inline `vector-ref` reads through it, so that the instruction needs
+    /// no slice once stage 5 lays a vector out in a block (#1053).
+    #[inline(always)]
+    pub fn vector_get(&self, ptr: TaggedValue, index: usize) -> Option<TaggedValue> {
+        debug_assert!(ptr.is_vector());
+        self.vector_checks.check("vector", ptr);
+        self.vectors[ptr.heap_index() as usize].get(index).copied()
+    }
+
     /// Set vector element (for vector-set!)
     #[inline(always)]
     pub(crate) fn vector_set(&mut self, ptr: TaggedValue, index: usize, value: TaggedValue) {
@@ -4402,7 +4413,7 @@ impl Heap {
 
     fn indexed_len(&self, tv: TaggedValue) -> usize {
         if tv.is_vector() {
-            self.vector_slice(tv).len()
+            self.vector_len(tv)
         } else {
             self.get_record(tv).map_or(0, |(_, f)| f.len())
         }
@@ -4410,7 +4421,7 @@ impl Heap {
 
     fn indexed_ref(&self, tv: TaggedValue, i: usize) -> TaggedValue {
         if tv.is_vector() {
-            self.vector_slice(tv)[i]
+            self.vector_ref(tv, i)
         } else {
             self.get_record(tv).expect("record").1[i]
         }
