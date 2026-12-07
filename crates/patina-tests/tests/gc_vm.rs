@@ -85,21 +85,48 @@ fn dead_captures_are_collected() {
     // objects and snapshots forever through a strong side table. 20 000
     // dead captures must leave no more than noise behind after a
     // collection; since #945 each is one heap object, which nothing roots.
-    assert_gc_eval_to(
-        r#"
+    //
+    // Read in bytes, which name no arena (5a.0.8, #1053): the bytes in use,
+    // `bytes-allocated` less `bytes-reclaimed`, rise with every allocation
+    // and fall only at a collection, so they also catch the collection
+    // gone, where `live-bytes`, fixed between collections, would read the
+    // last automatic one's figure. 2,172 B, against 8.0 MB with the last
+    // `(gc)` removed and 6.9 MB with the captures kept (2026-12-06). The
+    // collections must have run and reclaimed the captures' slots.
+    let object_bytes = patina_core::heap::OBJECT_SLOT_BYTES as i64;
+    let code = r#"
         (import (patina debug))
-        (define (live-objects)
-          (let ((s (gc-stats)))
-            (- (cdr (assq 'objects s)) (cdr (assq 'free-objects s)))))
+        (define (stat key) (cdr (assq key (gc-stats))))
+        (define (in-use) (- (stat 'bytes-allocated) (stat 'bytes-reclaimed)))
         (define (churn n)
           (if (> n 0) (begin (call/cc (lambda (k) 1)) (churn (- n 1)))))
         (gc)
-        (define before (live-objects))
+        (define collections (stat 'collections))
+        (define reclaimed (stat 'bytes-reclaimed))
+        (define before (in-use))
         (churn 20000)
         (gc)
-        (< (- (live-objects) before) 200)
-        "#,
-        "#t",
+        (list (- (stat 'collections) collections)
+              (- (stat 'bytes-reclaimed) reclaimed)
+              (- (in-use) before))
+        "#;
+    let written = eval_program_vm(code);
+    let [ran, freed, grown] = written
+        .trim_matches(|c| c == '(' || c == ')')
+        .split_whitespace()
+        .map(|n| n.parse::<i64>().expect("a count"))
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("expected three counts, got {written}")
+    };
+    assert!(ran >= 1, "no collection ran across the captures");
+    assert!(
+        freed >= 20_000 * object_bytes,
+        "the collections freed {freed} bytes, under 20,000 captures' slots"
+    );
+    assert!(
+        grown < 200 * object_bytes,
+        "the bytes in use grew by {grown} across 20,000 dead captures and a collection"
     );
 }
 
