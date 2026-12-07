@@ -124,8 +124,9 @@ opt-level = 1
 [profile.dev.package.patina-core]
 opt-level = 1
 
-# patina-gc too, for the same reason: from GC stage 5a its slot and word
-# accessors are on every step of either backend, behind core's (#1053).
+# patina-gc too, for the same reason: today `HostId`'s readers are on every
+# tree-walker call, and as stage 5a moves the heap's slots and words here
+# its accessors join core's on every step of either backend (#1053).
 [profile.dev.package.patina-gc]
 opt-level = 1
 

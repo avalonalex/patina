@@ -98,7 +98,8 @@ use patina_gc::Generation;
 
 /// The key of a host payload, defined in `patina-gc` since 5a.2 (#1053)
 /// with the [`Generation`] it carries in a check build, and re-exported at
-/// this path. Only this table makes one and reads one.
+/// this path. Only core makes and reads one: its constructor and readers
+/// are hidden, and every function that takes or answers one is core's own.
 pub use patina_gc::HostId;
 
 /// What a host payload is: a closed enum, one arm a kind. Every kind since
@@ -975,6 +976,8 @@ pub(crate) mod tests {
     /// A check build refuses an id kept past the drain of its entry, though
     /// the slot was taken again.
     #[test]
+    // The generation is `patina-gc`'s (5a.2), whose `gc-check` core's
+    // forwards to, so the two cfgs agree.
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
         ignore = "needs a check build"
@@ -1033,10 +1036,9 @@ pub(crate) mod tests {
     #[test]
     fn a_slot_is_four_words_in_release() {
         assert_eq!(size_of::<HostPayload>(), 24);
-        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
-        assert_eq!(size_of::<Slot>(), 32);
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        assert_eq!(size_of::<Slot>(), 40);
+        // The generation is `patina-gc`'s, so its cfg decides (5a.2).
+        let expected = if patina_gc::GC_CHECK { 40 } else { 32 };
+        assert_eq!(size_of::<Slot>(), expected);
     }
 
     /// An entry's owner is the word its object was allocated as, stamp and

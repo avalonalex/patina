@@ -98,11 +98,21 @@ impl HeapSlot {
     ///
     /// # Safety
     ///
-    /// `address` is 8-aligned, and the 8 bytes from it lie inside the live
-    /// allocation `base` was derived from (the heap's reservation). For `'s`
-    /// those bytes are neither decommitted nor released, and no `&mut`
-    /// covers them. The pointer is made as `base.with_addr(address)`, so it
-    /// carries `base`'s provenance; nothing is cast from an integer.
+    /// - `address` is 8-aligned, and `base`'s provenance covers the 8 bytes
+    ///   from it with write permission: `base` is the pointer the heap's
+    ///   reservation was mapped or allocated as, not a reference narrowed
+    ///   to part of it, nor one derived from a shared reference.
+    /// - For `'s` those bytes are neither decommitted nor released.
+    /// - For `'s` every other access to them is through a `HeapSlot`: no
+    ///   `&mut`, and no shared reference to a type without interior
+    ///   mutability (a `&u64`, a `&[Word]`), covers them.
+    /// - In the plain build, for `'s` no other thread reaches them: a
+    ///   `HeapSlot` there is a `Cell`, and each call makes a new reference
+    ///   from `base`, which `!Sync` cannot police. In the threaded build,
+    ///   no other thread reads or writes them except through a `HeapSlot`.
+    ///
+    /// The pointer is made as `base.with_addr(address)`, so it carries
+    /// `base`'s provenance; nothing is cast from an integer.
     #[inline(always)]
     pub unsafe fn at<'s>(base: NonNull<u8>, address: Address) -> &'s HeapSlot {
         debug_assert!(address.is_aligned(8), "a slot at an unaligned address");
@@ -114,10 +124,11 @@ impl HeapSlot {
             panic!("a slot at address 0");
         };
         let slot = base.with_addr(addr).cast::<HeapSlot>();
-        // SAFETY: the caller's contract: the pointer is aligned, inside a
-        // live allocation `base`'s provenance covers, not decommitted or
-        // released for `'s` and not exclusively borrowed, and a `HeapSlot`
-        // is valid for any 8 bytes of a word.
+        // SAFETY: the caller's contract: the pointer is aligned and inside
+        // what `base`'s provenance covers, with write permission; for `'s`
+        // the bytes stay mapped and are reached only through slots, from
+        // one thread in the plain build; and a `HeapSlot` is valid for any
+        // 8 bytes of a word.
         unsafe { slot.as_ref() }
     }
 

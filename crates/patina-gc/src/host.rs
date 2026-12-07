@@ -24,9 +24,9 @@ impl Generation {
 }
 
 /// The key of a host payload: its slot in the table, and in a check build
-/// the [`Generation`] it was registered under. Opaque outside core: only
-/// core's host payload table makes one and reads one, through the hidden
-/// methods below.
+/// the [`Generation`] it was registered under. Only core makes and reads
+/// one, through the hidden methods below: every function that takes or
+/// answers an id is core's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostId {
     index: u32,
