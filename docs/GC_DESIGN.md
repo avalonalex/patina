@@ -2209,13 +2209,17 @@ set (macOS refuses to set `RLIMIT_AS`).
 
 ### 6.4 A reservation of address space (#908)
 
-`crates/patina-core/src/heap/reservation.rs` reserves a range of address
-space that never moves, takes physical pages as they are written and gives
-them back a range at a time (`Reservation`; `PRD/GC_PRD.md` §11.1, §17.3
-and K13). The register stack is to live in one, and the heap's own follows
-at stage 5.
+`crates/patina-gc/src/reservation.rs` reserves a range of address space
+that never moves, takes physical pages as they are written and gives them
+back a range at a time (`Reservation`; `PRD/GC_PRD.md` §11.1, §17.3 and
+K13). The register stack is to live in one, and the heap's own follows at
+stage 5. It moved from core's `heap/reservation.rs`, which re-exports it,
+at 5a.2 (#1053), and makes its calls of the system through a
+`VirtualMemory` (`patina-gc`'s `vm.rs`) since: `Mmap`, the first two
+columns below, or `VecBacked`, the third, as `default_vm` picks for the
+build.
 
-| | Linux | macOS, other unix | elsewhere (CI builds none) |
+| | Linux | macOS, other unix | elsewhere (CI builds none), and Miri |
 |---|---|---|---|
 | reserving | one `mmap`: private, anonymous, read-write, `MAP_NORESERVE` | the same without the flag | one zeroed allocation |
 | a page is the process's | from its first write | from its first write | from the start |
