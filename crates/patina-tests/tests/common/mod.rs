@@ -1019,16 +1019,25 @@ macro_rules! gc_shared_tests {
             // any of them, so a collection freeing their bytes is only
             // possible if cycles are collected.
             //
-            // With collection off but for `(gc)`, so that exactly one
-            // collection runs across the cycles: a first `(gc)` takes the
-            // garbage the program made before them, and the second must
-            // free them. Its count says it ran once, `bytes-reclaimed` that
-            // it freed something (#606), and the pairs in use that what it
+            // With collection off but for `(gc)`, so that only the program's
+            // collections run: two before the cycles take the garbage the
+            // program made before them, and the first of the two after must
+            // free them. Their count says they ran, `bytes-reclaimed` that
+            // they freed something (#606), and `live-bytes` that what they
             // freed was the cycles: bytes alone would not, since each
             // iteration's other garbage is several times a pair's size.
-            // The pairs in use grow only by `before`'s alist, allocated
-            // after its counts were taken, which is subtracted; were the
-            // cycles kept, they would grow by 1000 more.
+            // `live-bytes` is what the last collection found live, so it
+            // grows only by `before`'s alist, made after it was read, whose
+            // pairs are subtracted, and by a few KiB of the program's own
+            // (the alist's flonum, the symbols the first `(gc-stats)`
+            // interns); were the cycles kept, it would grow by 5000 pairs'
+            // bytes more. Neither reading names an arena (5a.0.8, #1053).
+            //
+            // The second collection on each side settles the tree-walker's
+            // host payload table: a burst of closures leaves the slab one
+            // interval's room, charged as external bytes and so in
+            // `live-bytes`, which the next collection's drain gives back
+            // (#1015): 260 KiB for 5000 iterations, measured 2026-12-06.
             let code = r#"
                 (import (patina debug))
                 (define (make-cycles n)
@@ -1037,29 +1046,37 @@ macro_rules! gc_shared_tests {
                         (set-cdr! x x)
                         (make-cycles (- n 1)))))
                 (define (stat stats key) (cdr (assq key stats)))
-                (define (in-use stats) (- (stat stats 'pairs) (stat stats 'free-pairs)))
+                (gc)
                 (gc)
                 (define before (gc-stats))
-                (make-cycles 1000)
+                (make-cycles 5000)
+                (gc)
                 (gc)
                 (define after (gc-stats))
                 (list (stat before 'collections)
                       (- (stat after 'collections) (stat before 'collections))
                       (- (stat after 'bytes-reclaimed) (stat before 'bytes-reclaimed))
-                      (- (in-use after) (in-use before) (* 2 (length before))))
-                "#;
-            let [before, ran, freed, grown] = integers($eval_gc_off, code)[..] else {
+                      (- (stat after 'live-bytes)
+                         (stat before 'live-bytes)
+                         (* 2 (length before) PAIR-BYTES)))
+                "#
+            .replace("PAIR-BYTES", &PAIR_BYTES.to_string());
+            let [before, ran, freed, grown] = integers($eval_gc_off, &code)[..] else {
                 panic!("expected four counts from\n{code}")
             };
-            assert!(before >= 1, "the first (gc) had not run: {before}");
-            assert_eq!(ran, 1, "collections across the cycles");
+            assert!(before >= 2, "the first two (gc)s had not run: {before}");
+            assert_eq!(ran, 2, "collections across the cycles");
             assert!(
-                freed >= 1000 * PAIR_BYTES,
-                "the collection freed {freed} bytes, under the 1000 cycles' pairs"
+                freed >= 5000 * PAIR_BYTES,
+                "the collections freed {freed} bytes, under the 5000 cycles' pairs"
             );
+            // 4601 B on the VM and 5081 on the tree-walker, and 164601 and
+            // 165081 with the cycles kept in a list (2026-12-06). The bound
+            // is an eighth of the cycles, as the slot count it replaced held
+            // them to a tenth.
             assert!(
-                grown < 100,
-                "the pairs in use grew by {grown} across 1000 cycles and a collection"
+                grown < 5000 * PAIR_BYTES / 8,
+                "live-bytes grew by {grown} across 5000 cycles and their collection"
             );
         }
 
@@ -1261,45 +1278,59 @@ macro_rules! gc_shared_tests {
         }
 
         #[test]
-        fn collecting_keeps_the_arena_smaller_than_not_collecting() {
+        fn collecting_commits_less_than_not_collecting() {
             // Compared against the same workload with the collections removed,
-            // so it can only pass if slots are actually reclaimed and reused —
-            // a fixed bound would pass vacuously with zero collections. The
+            // so it can only pass if what is freed is actually reused — a
+            // fixed bound would pass vacuously with zero collections. The
             // side without them runs with collection off but for `(gc)`, so
             // that a stress lane does not collect there either; the side with
             // them runs in whatever mode the environment selects.
+            //
+            // Read in `committed-bytes`, what the heap holds live or not,
+            // which names no arena (5a.0.8, #1053). It grows by doubling, so
+            // the workload is large enough that the side without collections
+            // holds more than twice the pairs the side with them ever does:
+            // 50,000 against at most 5,000 above a start of about 15,500,
+            // which no doubling can put in one bracket. At 2,000 pairs the
+            // two differed only where the start sat near a doubling. The
+            // two must differ by half the extra pairs' bytes, not just by
+            // something: a collection that freed and never reused would
+            // still commit a little less, the payloads of the slots it
+            // freed. 1.71 MB against 3.29 MB on either backend, and 436 KB
+            // on the collecting side under stress 16 (2026-12-06).
+            // The two programs are the same but for the collection, a no-op
+            // on the side without it, so that what each commits besides the
+            // workload's pairs (its code, its identifiers) is the same.
             let workload = |collect: &str| {
                 format!(
-                    r#"(define (round n)
-                         (if (> n 0)
-                             (begin
-                               (let loop ((i 0) (acc '()))
-                                 (if (< i 200) (loop (+ i 1) (cons i acc)) acc))
-                               {collect}
-                               (round (- n 1)))))
-                       (round 10)"#
-                )
-            };
-            // The side with them also reports what its collections freed
-            // across the workload: only a collection that freed something
-            // reclaims a byte (#606).
-            let [with_gc, reclaimed] = integers(
-                $eval,
-                &format!(
                     r#"(import (patina debug))
                        (define (stat key) (cdr (assq key (gc-stats))))
                        (define reclaimed (stat 'bytes-reclaimed))
-                       {}
-                       (list (stat 'pairs) (- (stat 'bytes-reclaimed) reclaimed))"#,
-                    workload("(gc)")
-                ),
-            )[..] else {
-                panic!("expected an arena size and a byte count")
+                       (define (round n)
+                         (if (> n 0)
+                             (begin
+                               (let loop ((i 0) (acc '()))
+                                 (if (< i 5000) (loop (+ i 1) (cons i acc)) acc))
+                               {collect}
+                               (round (- n 1)))))
+                       (round 10)
+                       (list (stat 'committed-bytes) (- (stat 'bytes-reclaimed) reclaimed))"#
+                )
             };
-            let without_gc = stat_on($eval_gc_off, &workload(""), "pairs");
+            // Each also reports what its collections freed across the
+            // workload: only a collection that freed something reclaims a
+            // byte (#606).
+            let [with_gc, reclaimed] = integers($eval, &workload("(gc)"))[..] else {
+                panic!("expected a committed size and a byte count")
+            };
+            let [without_gc, unreclaimed] = integers($eval_gc_off, &workload("(if #f #f)"))[..]
+            else {
+                panic!("expected a committed size and a byte count")
+            };
+            assert_eq!(unreclaimed, 0, "the side without (gc) collected");
             assert!(
-                with_gc < without_gc,
-                "collecting did not shrink the arena: {with_gc} with gc vs {without_gc} without"
+                without_gc - with_gc >= 25_000 * PAIR_BYTES,
+                "collecting did not commit less: {with_gc} bytes with gc vs {without_gc} without"
             );
             assert!(reclaimed > 0, "the side with (gc) reclaimed nothing");
         }
@@ -1323,13 +1354,20 @@ macro_rules! gc_shared_tests {
         }
 
         #[test]
-        fn arena_plateaus_under_repeated_churn_with_gc() {
-            // The arena-reuse proof from #10's GC groundwork: across 20 churn
-            // rounds with a collection each, the pairs arena must reuse freed
-            // slots rather than grow — the delta after 100k churned conses
-            // stays under one round's worth — and the collections must have
-            // reclaimed the rounds' bytes (#606).
-            let [delta, reclaimed] = integers(
+        fn committed_bytes_plateau_under_repeated_churn_with_gc() {
+            // The reuse proof from #10's GC groundwork: across 20 churn
+            // rounds with a collection each, the heap must reuse what it
+            // freed rather than grow — `committed-bytes` after 100k churned
+            // conses grows by less than one round's pairs — and the
+            // collections must have reclaimed the rounds' bytes (#606).
+            // Read in bytes, which name no arena (5a.0.8, #1053): 600 B on
+            // either backend, and 1.57 MB without the collections
+            // (2026-12-06). `committed-bytes` grows by doubling, so it shows
+            // that no doubling was needed, not that nothing was kept, and
+            // `live-bytes` across the rounds shows the second: 4.7 KB, and
+            // 64 KB with 99 pairs a round kept, which the slot count this
+            // replaced, held under 5,000, did not see.
+            let [delta, kept, reclaimed] = integers(
                 $eval,
                 r#"(import (patina debug))
                    (define (churn n) (if (> n 0) (begin (cons n n) (churn (- n 1)))))
@@ -1338,16 +1376,23 @@ macro_rules! gc_shared_tests {
                    (churn 5000)
                    (gc)
                    (define (stat key) (cdr (assq key (gc-stats))))
-                   (define baseline (stat 'pairs))
+                   (define baseline (stat 'committed-bytes))
+                   (define live (stat 'live-bytes))
                    (define reclaimed (stat 'bytes-reclaimed))
                    (rounds 20)
-                   (list (- (stat 'pairs) baseline) (- (stat 'bytes-reclaimed) reclaimed))"#,
+                   (list (- (stat 'committed-bytes) baseline)
+                         (- (stat 'live-bytes) live)
+                         (- (stat 'bytes-reclaimed) reclaimed))"#,
             )[..] else {
-                panic!("expected an arena delta and a byte count")
+                panic!("expected a committed delta, a live delta and a byte count")
             };
             assert!(
-                delta < 5000,
-                "pairs arena grew by {delta} slots across 20 collected churn rounds"
+                delta < 5000 * PAIR_BYTES,
+                "committed-bytes grew by {delta} across 20 collected churn rounds"
+            );
+            assert!(
+                kept < 1000 * PAIR_BYTES,
+                "live-bytes grew by {kept} across 20 collected churn rounds"
             );
             assert!(
                 reclaimed >= 19 * 5000 * PAIR_BYTES,

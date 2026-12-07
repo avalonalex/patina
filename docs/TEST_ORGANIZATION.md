@@ -3363,7 +3363,7 @@ at 256. The whole target took 20 s without stress, 27 s at 4096, 47 s at
 Four tests compare collecting with not collecting, and under a stress lane's
 variable a backend made from the environment collects on the side that must
 not. They name their mode instead: `gc_shared_tests!`'s
-`collecting_keeps_the_arena_smaller_than_not_collecting` and
+`collecting_commits_less_than_not_collecting` and
 `unreachable_cycles_are_reclaimed`, on each backend, use
 `vm_interpreter_gc_off` and `tree_walker_interpreter_gc_off`, where only
 `(gc)` collects. #626 named a fifth,
