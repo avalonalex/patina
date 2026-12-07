@@ -11,13 +11,27 @@
 #   rustup toolchain install nightly-2026-12-01 --profile minimal \
 #       --component miri --component rust-src
 #
-# The subset is the modules whose tests reach an `unsafe` block of core
-# without running a Scheme program, which Miri is too slow for: the value
-# word, the mutator and its interrupt cell, the heap's tables and handles,
-# the context, the tracer and its sentinels, the literal pool and the code
-# store. Tests Miri cannot run are marked `#[cfg_attr(miri, ignore = "…")]`
-# where they are defined, each with its reason, and are counted below so that
-# one more does not go unnoticed.
+# The subset is the modules whose tests reach an `unsafe` block of core, or
+# a table's unguarded read, in minutes: the value word and its slices, the
+# mutator and its interrupt cell, the heap's tables, handles, host payloads,
+# ports and reservations, the context, the tracer and its sentinels, the
+# literal pool, the code store, the placeholder stores and the binding
+# records. Left out: the modules whose tests run Scheme programs or walk
+# structures 100,000 deep (the finalization registry's burst, the
+# environments, the continuation levels), which Miri takes hours over; the
+# whole crate did 21 tests in half an hour (2026-12-06).
+#
+# Tests Miri cannot run are marked `#[cfg_attr(miri, ignore = "…")]` where
+# they are defined, each with its reason: SIGINT's forwarding (no
+# `sigaction`) and the reservations' mapped backing (no `mmap` with
+# `MAP_FIXED`, no `sysctlbyname`), whose allocated backing it does check;
+# and a reservation test's child half, ignored in every build.
+# The passed and ignored counts are pinned below, so that a filter that stops
+# matching, or one more ignore, does not go unnoticed. Tests that are only
+# slow there run smaller under `cfg(miri)`.
+#
+# A `MIRIFLAGS` in the environment is appended to the script's flags, and the
+# summary line prints the flags Miri ran with.
 #
 # What it found when it first ran is #1072.
 #
@@ -27,12 +41,13 @@
 set -euo pipefail
 
 TOOLCHAIN="nightly-2026-12-01"
-# The tests of the subset marked `ignore` under Miri. Raise it with the
-# test's reason in the same change.
-EXPECTED_IGNORED=1
+# The subset's counts on macOS (`#[cfg(unix)]` tests included). Change them
+# with the tests that change them; `ignored` with the test's reason.
+EXPECTED_PASSED=198
+EXPECTED_IGNORED=6
 
 SUBSET=(
-    tagged_value::tests::
+    value::tests:: # also tagged_value::tests::
     heap::mutator::tests::
     heap::table::tests::
     heap::cx::tests::
@@ -42,20 +57,30 @@ SUBSET=(
     heap::trace::tests::
     literal_pool::tests::
     heap::code_store::tests::
+    heap::host_payloads::tests::
+    heap::port_table::tests::
+    heap::reservation::tests::
+    placeholder_store::tests::
+    binding_record::tests::
 )
 
 cd "$(dirname "$0")/.."
 
 flags="-Zmiri-strict-provenance"
-if [[ "${1:-}" == "--tree-borrows" ]]; then
-    flags="$flags -Zmiri-tree-borrows"
-    shift
-fi
+filters=()
+for arg in "$@"; do
+    case "$arg" in
+        --tree-borrows) flags="$flags -Zmiri-tree-borrows" ;;
+        -*) echo "error: unknown option $arg" >&2; exit 2 ;;
+        *) filters+=("$arg") ;;
+    esac
+done
 custom=0
-if [[ $# -gt 0 ]]; then
-    SUBSET=("$@")
+if [[ ${#filters[@]} -gt 0 ]]; then
+    SUBSET=("${filters[@]}")
     custom=1
 fi
+flags="$flags${MIRIFLAGS:+ $MIRIFLAGS}"
 
 if ! cargo "+$TOOLCHAIN" miri --version >/dev/null 2>&1; then
     echo "error: $TOOLCHAIN with its miri component is not installed." >&2
@@ -69,18 +94,26 @@ trap 'rm -f "$log"' EXIT
 
 start=$SECONDS
 status=0
-MIRIFLAGS="$flags${MIRIFLAGS:+ $MIRIFLAGS}" \
+MIRIFLAGS="$flags" \
     cargo "+$TOOLCHAIN" miri test -p patina-core --lib -- "${SUBSET[@]}" 2>&1 | tee "$log" || status=$?
 if [[ $status -ne 0 ]]; then
     echo "Miri FAILED (exit $status) after $((SECONDS - start)) s" >&2
     exit "$status"
 fi
 
-result="$(grep -E '^test result: ' "$log" | tail -1)"
+result="$(grep -E '^test result: ' "$log" | tail -1 || true)"
+if [[ -z "$result" ]]; then
+    echo "Miri printed no test result line" >&2
+    exit 1
+fi
 passed="$(sed -E 's/.* ([0-9]+) passed.*/\1/' <<<"$result")"
 ignored="$(sed -E 's/.* ([0-9]+) ignored.*/\1/' <<<"$result")"
 if [[ -z "$passed" || "$passed" -eq 0 ]]; then
     echo "Miri ran no test: the filters match nothing" >&2
+    exit 1
+fi
+if [[ $custom -eq 0 && "$passed" -ne "$EXPECTED_PASSED" ]]; then
+    echo "Miri passed $passed tests of the subset, expected $EXPECTED_PASSED" >&2
     exit 1
 fi
 if [[ $custom -eq 0 && "$ignored" -ne "$EXPECTED_IGNORED" ]]; then

@@ -217,6 +217,19 @@ See the [cargo-fuzz tutorial](https://rust-fuzz.github.io/book/cargo-fuzz/tutori
 for running and reducing targets. There is no scheduled fuzz CI job; ordinary
 properties run in CI and this command is the bounded fuzz smoke lane.
 
+### Miri over core's unsafe code (5a.0.4, #1053)
+
+`scripts/run_miri_core_subset.sh` interprets the unit tests of the
+`patina-core` modules that hold `unsafe` code under Miri, with strict
+provenance, in Stacked Borrows or, with `--tree-borrows`, Tree Borrows. It
+pins its own nightly, which its header says how to install, and holds the
+subset to a pinned count of tests passed and ignored. Run it after touching
+an `unsafe` block of `patina-core`, and when `rust-toolchain.toml` is bumped
+(raise its nightly to the same release). It is local only: a CI lane is
+5a.10's. The modules whose tests run Scheme programs or deep structures are
+left out, as too slow there; the header lists them, and each test Miri cannot
+run carries its reason in an `ignore`. Its first run found #1072.
+
 ### Scheme test files (`tests/scheme/`, driven by `scheme_suite.rs`)
 
 **Prefer these for new tests of the language.** They are ordinary, portable

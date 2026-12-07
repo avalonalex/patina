@@ -503,8 +503,9 @@ pub struct Carrier {
     /// shared pointer; without the field both report the poster's write as
     /// undefined behaviour. This is what the compiler does today, not a
     /// guarantee of the language: once `UnsafePinned` is stable the two
-    /// words go in one, and `scripts/run_miri_core_subset.sh` says when
-    /// this stops holding.
+    /// words go in one. Miri checks the rule only as its pinned nightly
+    /// has it (`scripts/run_miri_core_subset.sh`), so a bump of
+    /// `rust-toolchain.toml` bumps that pin too and runs it again.
     _pin: std::marker::PhantomPinned,
     /// What the poll word holds while nothing is posted: the stack's limit,
     /// as the address the stack's top has there. The owner's alone.
