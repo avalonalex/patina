@@ -43,7 +43,8 @@
 //!   registration until classification queues it (#1026; Q4 (a), the
 //!   owner's ruling of 2026-12-04); they are not the slab's capacity, and
 //!   `(gc-stats)`'s `host-payload-bytes` leaves them out.
-//! - **Tracing**: each entry records its owner, the object's slot index,
+//! - **Tracing**: each entry records its owner, the word its object was
+//!   allocated as (5a.0.7b, #1053),
 //!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
 //!   owner's trace arm (`GcVisitor::trace_object_children`) clones the
 //!   payload's `Rc`s out (a capture's one, a closure's two, a specifier's
@@ -90,7 +91,9 @@ use crate::compiled_macro::CompiledMacro;
 use crate::continuation::CpsContinuation;
 use crate::cps_expr::LambdaShape;
 use crate::environment::Environment;
+#[cfg(any(test, debug_assertions, feature = "gc-check"))]
 use crate::tagged_value::HeapIndex;
+use crate::tagged_value::TaggedValue;
 
 /// The key of a host payload: its slot in the table, and in a check build
 /// the generation it was registered under, so that an id kept past its
@@ -177,17 +180,49 @@ pub(crate) const SLOT_BYTES: usize = size_of::<Slot>();
 
 /// One slot of the slab.
 enum Slot {
-    /// A payload, its owner's object slot, and whether the last
-    /// classification found the owner dead and queued it for the drain.
+    /// A payload, and its owner beside whether the last classification
+    /// found the owner dead and queued it for the drain.
     Occupied {
-        owner: HeapIndex,
+        owner: Owner,
         payload: HostPayload,
-        queued: bool,
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         generation: u32,
     },
     /// On the free list.
     Vacant,
+}
+
+/// An entry's owner, the word its object was allocated as, and whether
+/// classification has queued the entry, in one word
+/// (`TaggedValue::with_flag`): a word and a flag apart would make the slot
+/// five words in a release build, which the slab charges for every closure
+/// (5a.0.7b, #1053). The word is `DEAD_SLOT` between an entry's
+/// registration and its allocator's [`HostPayloadTable::set_owner`].
+#[derive(Clone, Copy)]
+struct Owner(u64);
+
+impl Owner {
+    /// The owner of an entry whose object is not allocated yet.
+    fn pending() -> Self {
+        Self::new(TaggedValue::DEAD_SLOT)
+    }
+
+    fn new(word: TaggedValue) -> Self {
+        Self(word.with_flag(false))
+    }
+
+    /// The owner's word.
+    fn word(self) -> TaggedValue {
+        TaggedValue::split_flag(self.0).0
+    }
+
+    fn queued(self) -> bool {
+        TaggedValue::split_flag(self.0).1
+    }
+
+    fn queue(&mut self) {
+        *self = Self(self.word().with_flag(true));
+    }
 }
 
 /// The table's state, behind its one `HeapTable`.
@@ -355,10 +390,10 @@ impl HostPayloadTable {
         }
     }
 
-    /// An entry for `payload`, owned by the object in slot `owner`, which
-    /// is about to be allocated holding the id answered. Only an
-    /// allocator calls it.
-    pub(crate) fn register(&self, owner: HeapIndex, payload: HostPayload) -> HostId {
+    /// An entry for `payload`, owned by the object about to be allocated
+    /// holding the id answered, whose word its allocator records next
+    /// ([`Self::set_owner`]). Only an allocator calls it.
+    pub(crate) fn register(&self, payload: HostPayload) -> HostId {
         // A macro's body is charged as external bytes while its entry is
         // held (#1026), and given back when classification queues it.
         let body_bytes = match &payload {
@@ -375,9 +410,8 @@ impl HostPayloadTable {
                 generation
             };
             let slot = Slot::Occupied {
-                owner,
+                owner: Owner::pending(),
                 payload,
-                queued: false,
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
                 generation,
             };
@@ -408,6 +442,47 @@ impl HostPayloadTable {
             self.account.charge(body_bytes);
         }
         id
+    }
+
+    /// Record `owner`, the word the object naming `id` was allocated as:
+    /// what classification asks the marks about, by word. Its allocator
+    /// calls it once, before anything can collect.
+    pub(crate) fn set_owner(&self, id: HostId, owner: TaggedValue) {
+        self.slab
+            .with_mut(|slab| match slab.entries.get_mut(id.index as usize) {
+                Some(Slot::Occupied {
+                    owner: recorded,
+                    payload: _,
+                    #[cfg(any(debug_assertions, feature = "gc-check"))]
+                    generation,
+                }) => {
+                    #[cfg(any(debug_assertions, feature = "gc-check"))]
+                    if *generation != id.generation {
+                        stale_id(id);
+                    }
+                    *recorded = Owner::new(owner);
+                }
+                Some(Slot::Vacant) | None => stale_id(id),
+            });
+    }
+
+    /// [`Self::register`] and [`Self::set_owner`] at once, for a test of
+    /// the table alone: an entry owned by the object slot `slot`.
+    #[cfg(test)]
+    pub(crate) fn register_at(&self, slot: HeapIndex, payload: HostPayload) -> HostId {
+        let id = self.register(payload);
+        self.set_owner(id, TaggedValue::object(slot));
+        id
+    }
+
+    /// [`Self::queue_dead`] with `live` asked the owner's slot index, for
+    /// a test of the table alone, whose owners are slots no heap holds.
+    #[cfg(test)]
+    pub(crate) fn queue_dead_slots(
+        &self,
+        mut live: impl FnMut(HeapIndex, HostId) -> bool,
+    ) -> Vec<u32> {
+        self.queue_dead(|owner, id| live(owner.heap_index(), id))
     }
 
     /// The capture `id` names, its `Rc` cloned out under one short access.
@@ -547,13 +622,13 @@ impl HostPayloadTable {
     }
 
     /// Classification: queue every entry not yet queued whose owner `live`
-    /// says is dead, asked the owner's slot index and the entry's id, and
+    /// says is dead, asked the owner's word and the entry's id, and
     /// answer the indices queued, for the `FinalRegistry`'s queue. Under the
     /// heap's mutable borrow: it moves no payload and drops nothing. A
     /// queued specifier's environment forgets it as its cached mutable
     /// specifier (`Environment::forget_specifier`), before the sweep frees
     /// its slot.
-    pub(crate) fn queue_dead(&self, mut live: impl FnMut(HeapIndex, HostId) -> bool) -> Vec<u32> {
+    pub(crate) fn queue_dead(&self, mut live: impl FnMut(TaggedValue, HostId) -> bool) -> Vec<u32> {
         let (indices, released) = self.slab.with_mut(|slab| {
             let Slab {
                 entries,
@@ -568,14 +643,13 @@ impl HostPayloadTable {
                 let Slot::Occupied {
                     owner,
                     payload,
-                    queued: is_queued,
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
                     generation,
                 } = slot
                 else {
                     continue;
                 };
-                if *is_queued {
+                if owner.queued() {
                     continue;
                 }
                 let id = HostId {
@@ -583,8 +657,8 @@ impl HostPayloadTable {
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
                     generation: *generation,
                 };
-                if !live(*owner, id) {
-                    *is_queued = true;
+                if !live(owner.word(), id) {
+                    owner.queue();
                     queued.push(id);
                     match payload {
                         HostPayload::Environment(env) => {
@@ -592,7 +666,7 @@ impl HostPayloadTable {
                             // A raw frame a host holds by its `Rc` outlives
                             // its cached mutable specifier: forget the dead
                             // word.
-                            env.forget_specifier(*owner);
+                            env.forget_specifier(owner.word());
                         }
                         // What a queued entry holds outside the arenas
                         // leaves the external bytes at classification,
@@ -639,12 +713,10 @@ impl HostPayloadTable {
             for id in queued {
                 let index = id.index as usize;
                 match std::mem::replace(&mut slab.entries[index], Slot::Vacant) {
-                    Slot::Occupied {
-                        payload,
-                        queued: true,
-                        ..
-                    } => payloads.push((id.index, payload)),
-                    Slot::Occupied { queued: false, .. } | Slot::Vacant => not_queued_entry(id),
+                    Slot::Occupied { owner, payload, .. } if owner.queued() => {
+                        payloads.push((id.index, payload));
+                    }
+                    Slot::Occupied { .. } | Slot::Vacant => not_queued_entry(id),
                 }
                 slab.free.push(id.index);
             }
@@ -683,9 +755,15 @@ impl HostPayloadTable {
                     Some(Slot::Occupied {
                         owner,
                         payload: _,
-                        queued,
                         generation,
-                    }) => *generation == id.generation && *owner == object && *queued,
+                    }) => {
+                        // By index: the sweep names the slot it freed, and
+                        // has no word for it.
+                        *generation == id.generation
+                            && owner.word().is_object()
+                            && owner.word().heap_index() == object
+                            && owner.queued()
+                    }
                     Some(Slot::Vacant) | None => false,
                 };
                 if !held {
@@ -806,11 +884,14 @@ pub(crate) mod tests {
         let shared = new_shared_heap();
         let k = capture(global(&shared), ContEnv::new());
         let table = table();
-        let dead = table.register(10, HostPayload::Continuation(Rc::clone(&k)));
-        let live = table.register(11, HostPayload::Continuation(Rc::clone(&k)));
-        assert_eq!(table.queue_dead(|owner, _| owner == 11), vec![dead.index()]);
+        let dead = table.register_at(10, HostPayload::Continuation(Rc::clone(&k)));
+        let live = table.register_at(11, HostPayload::Continuation(Rc::clone(&k)));
+        assert_eq!(
+            table.queue_dead_slots(|owner, _| owner == 11),
+            vec![dead.index()]
+        );
         assert_eq!(table.take_queued().len(), 1);
-        let next = table.register(12, HostPayload::Continuation(Rc::clone(&k)));
+        let next = table.register_at(12, HostPayload::Continuation(Rc::clone(&k)));
         assert_eq!(next.index(), dead.index(), "the free slot is reused");
         assert_ne!(next.index(), live.index());
         assert_eq!(table.counts(), (2, 0));
@@ -825,14 +906,14 @@ pub(crate) mod tests {
         let k = capture(global(&shared), ContEnv::new());
         let table = table();
         let ids: Vec<HostId> = (0..4)
-            .map(|owner| table.register(owner, HostPayload::Continuation(Rc::clone(&k))))
+            .map(|owner| table.register_at(owner, HostPayload::Continuation(Rc::clone(&k))))
             .collect();
-        let dead = table.queue_dead(|owner, _| owner == 0 || owner == 3);
+        let dead = table.queue_dead_slots(|owner, _| owner == 0 || owner == 3);
         assert_eq!(dead, vec![ids[1].index(), ids[2].index()]);
         assert_eq!(table.take_queued().len(), 2);
-        let next = table.register(10, HostPayload::Continuation(Rc::clone(&k)));
+        let next = table.register_at(10, HostPayload::Continuation(Rc::clone(&k)));
         assert_eq!(next.index(), ids[1].index(), "the lowest free slot");
-        let after = table.register(11, HostPayload::Continuation(Rc::clone(&k)));
+        let after = table.register_at(11, HostPayload::Continuation(Rc::clone(&k)));
         assert_eq!(after.index(), ids[2].index());
     }
 
@@ -848,20 +929,20 @@ pub(crate) mod tests {
         let k = capture(global(&shared), ContEnv::new());
         let table = table();
         for owner in 0..256 {
-            table.register(owner, HostPayload::Continuation(Rc::clone(&k)));
+            table.register_at(owner, HostPayload::Continuation(Rc::clone(&k)));
         }
-        table.queue_dead(|owner, _| owner % 4 == 0);
+        table.queue_dead_slots(|owner, _| owner % 4 == 0);
         drop(table.take_queued());
         let refill: Vec<u32> = (1000..1064)
             .map(|owner| {
                 table
-                    .register(owner, HostPayload::Continuation(Rc::clone(&k)))
+                    .register_at(owner, HostPayload::Continuation(Rc::clone(&k)))
                     .index()
             })
             .collect();
         assert!(refill.iter().all(|&index| index < 86), "{refill:?}");
         // Every first-burst entry dies but the refill's and slot 0's owner.
-        table.queue_dead(|owner, _| owner == 0 || owner >= 1000);
+        table.queue_dead_slots(|owner, _| owner == 0 || owner >= 1000);
         drop(table.take_queued());
         table.settle();
         let span = table.slab.with(|slab| slab.entries.len());
@@ -880,11 +961,11 @@ pub(crate) mod tests {
         let k = capture(global(&shared), ContEnv::new());
         let table = table();
         for owner in 0..128 {
-            table.register(owner, HostPayload::Continuation(Rc::clone(&k)));
+            table.register_at(owner, HostPayload::Continuation(Rc::clone(&k)));
         }
         let room = |table: &HostPayloadTable| table.capacity_bytes() / SLOT_BYTES;
         assert_eq!(room(&table), 128);
-        table.queue_dead(|owner, _| owner < 40);
+        table.queue_dead_slots(|owner, _| owner < 40);
         drop(table.take_queued());
         assert_eq!(room(&table), 128, "a busy interval's room is kept");
         table.settle();
@@ -902,9 +983,9 @@ pub(crate) mod tests {
         let k = capture(global(&shared), ContEnv::new());
         let weak = Rc::downgrade(&k);
         let table = table();
-        let id = table.register(3, HostPayload::Continuation(k));
-        assert_eq!(table.queue_dead(|_, _| false), vec![id.index()]);
-        assert_eq!(table.queue_dead(|_, _| false), Vec::<u32>::new());
+        let id = table.register_at(3, HostPayload::Continuation(k));
+        assert_eq!(table.queue_dead_slots(|_, _| false), vec![id.index()]);
+        assert_eq!(table.queue_dead_slots(|_, _| false), Vec::<u32>::new());
         assert!(weak.upgrade().is_some(), "classification dropped nothing");
         assert_eq!(table.counts(), (1, 1));
         let taken = table.take_queued();
@@ -926,11 +1007,11 @@ pub(crate) mod tests {
         let shared = new_shared_heap();
         let k = capture(global(&shared), ContEnv::new());
         let table = table();
-        let stale = table.register(1, HostPayload::Continuation(Rc::clone(&k)));
-        table.register(2, HostPayload::Continuation(Rc::clone(&k)));
-        table.queue_dead(|owner, _| owner == 2);
+        let stale = table.register_at(1, HostPayload::Continuation(Rc::clone(&k)));
+        table.register_at(2, HostPayload::Continuation(Rc::clone(&k)));
+        table.queue_dead_slots(|owner, _| owner == 2);
         drop(table.take_queued());
-        table.register(3, HostPayload::Continuation(k));
+        table.register_at(3, HostPayload::Continuation(k));
         table.continuation(stale);
     }
 
@@ -943,7 +1024,7 @@ pub(crate) mod tests {
         let heap = Heap::new();
         let table = HostPayloadTable::new(heap.external_bytes_handle());
         for owner in 0..1000 {
-            table.register(owner, HostPayload::Continuation(Rc::clone(&k)));
+            table.register_at(owner, HostPayload::Continuation(Rc::clone(&k)));
         }
         let charged = table.capacity_bytes();
         assert!(charged >= 1000 * size_of::<Slot>(), "{charged}");
@@ -981,6 +1062,47 @@ pub(crate) mod tests {
         assert_eq!(size_of::<Slot>(), 40);
     }
 
+    /// An entry's owner is the word its object was allocated as, stamp and
+    /// all, and classification asks about that word (5a.0.7b, #1053): the
+    /// flag the owner's word carries in the slab never reaches `live`, nor
+    /// the specifier's environment, which forgets the word it cached.
+    #[test]
+    fn classification_asks_about_the_owners_word() {
+        let shared = new_shared_heap();
+        let env = global(&shared);
+        let mut heap = shared.borrow_mut();
+        // A slot freed and reused, so that a check build's word is stamped.
+        let first = heap.alloc_environment_specifier(Rc::clone(&env), false);
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[]);
+        let owner = heap.alloc_environment_specifier(Rc::clone(&env), false);
+        assert_eq!(owner.heap_index(), first.heap_index(), "the slot is reused");
+        let mut asked = Vec::new();
+        let table = Rc::clone(heap.handles.payloads());
+        assert!(
+            table
+                .queue_dead(|word, _| {
+                    asked.push(word);
+                    true
+                })
+                .is_empty()
+        );
+        assert_eq!(asked, [owner]);
+        // Queued, the entry is not asked about again, and its slot still
+        // names the same owner for the sweep's check.
+        assert_eq!(table.queue_dead(|word, _| word != owner).len(), 1);
+        assert!(table.queue_dead(|_, _| panic!("asked twice")).is_empty());
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            let HeapObjectData::EnvironmentSpecifier { id, mutable: _ } = heap.get_object(owner)
+            else {
+                panic!("not a specifier")
+            };
+            table.assert_queued(&[(owner.heap_index(), *id)]);
+        }
+        drop(heap);
+        drop(table.take_queued());
+    }
+
     /// A closure's entry (#990), as a capture's: registered, queued, taken
     /// out by the drain and dropped by its caller, frame and all, and its
     /// slot reused by the next registration.
@@ -991,14 +1113,14 @@ pub(crate) mod tests {
         let weak = Rc::downgrade(&env);
         let shape = shape(crate::tagged_value::TaggedValue::NULL);
         let table = table();
-        let dead = table.register(
+        let dead = table.register_at(
             10,
             HostPayload::Closure {
                 shape: Rc::clone(&shape),
                 env,
             },
         );
-        let live = table.register(
+        let live = table.register_at(
             11,
             HostPayload::Closure {
                 shape: Rc::clone(&shape),
@@ -1008,13 +1130,16 @@ pub(crate) mod tests {
         let (read, frame) = table.closure(dead);
         assert!(Rc::ptr_eq(&read, &shape));
         drop((read, frame));
-        assert_eq!(table.queue_dead(|owner, _| owner == 11), vec![dead.index()]);
+        assert_eq!(
+            table.queue_dead_slots(|owner, _| owner == 11),
+            vec![dead.index()]
+        );
         let taken = table.take_queued();
         assert_eq!(taken.len(), 1);
         assert!(weak.upgrade().is_some(), "taken out, not dropped");
         drop(taken);
         assert!(weak.upgrade().is_none(), "the frame dropped with the entry");
-        let next = table.register(
+        let next = table.register_at(
             12,
             HostPayload::Closure {
                 shape,
@@ -1052,17 +1177,20 @@ pub(crate) mod tests {
         let body = compiled_macro(Some(env));
         let table = table();
         let payload = |body| HostPayload::Macro(Rc::new(MacroPayload::new(body, Box::new([]))));
-        let dead = table.register(10, payload(Rc::clone(&body)));
-        let live = table.register(11, payload(compiled_macro(None)));
+        let dead = table.register_at(10, payload(Rc::clone(&body)));
+        let live = table.register_at(11, payload(compiled_macro(None)));
         assert!(Rc::ptr_eq(&table.macro_payload(dead).body, &body));
         drop(body);
-        assert_eq!(table.queue_dead(|owner, _| owner == 11), vec![dead.index()]);
+        assert_eq!(
+            table.queue_dead_slots(|owner, _| owner == 11),
+            vec![dead.index()]
+        );
         let taken = table.take_queued();
         assert_eq!(taken.len(), 1);
         assert!(weak.upgrade().is_some(), "taken out, not dropped");
         drop(taken);
         assert!(weak.upgrade().is_none(), "the frame dropped with the entry");
-        let next = table.register(12, payload(compiled_macro(None)));
+        let next = table.register_at(12, payload(compiled_macro(None)));
         assert_eq!(next.index(), dead.index(), "the free slot is reused");
         assert_ne!(next.index(), live.index());
         assert_eq!(table.counts(), (2, 0));
@@ -1074,7 +1202,7 @@ pub(crate) mod tests {
     #[should_panic(expected = "#1026")]
     fn a_macro_read_as_a_closure_panics() {
         let table = table();
-        let id = table.register(
+        let id = table.register_at(
             1,
             HostPayload::Macro(Rc::new(MacroPayload::new(
                 compiled_macro(None),
@@ -1090,7 +1218,7 @@ pub(crate) mod tests {
     fn a_closure_read_as_a_capture_panics() {
         let shared = new_shared_heap();
         let table = table();
-        let id = table.register(
+        let id = table.register_at(
             1,
             HostPayload::Closure {
                 shape: shape(crate::tagged_value::TaggedValue::NULL),
@@ -1106,7 +1234,7 @@ pub(crate) mod tests {
     fn a_capture_read_as_a_closure_panics() {
         let shared = new_shared_heap();
         let table = table();
-        let id = table.register(
+        let id = table.register_at(
             1,
             HostPayload::Continuation(capture(global(&shared), ContEnv::new())),
         );
@@ -1122,13 +1250,16 @@ pub(crate) mod tests {
         let env = global(&shared);
         let weak = Rc::downgrade(&env);
         let table = table();
-        let dead = table.register(10, HostPayload::Environment(env));
-        let live = table.register(11, HostPayload::Environment(global(&shared)));
+        let dead = table.register_at(10, HostPayload::Environment(env));
+        let live = table.register_at(11, HostPayload::Environment(global(&shared)));
         assert!(Rc::ptr_eq(
             &table.environment(dead),
             &weak.upgrade().unwrap()
         ));
-        assert_eq!(table.queue_dead(|owner, _| owner == 11), vec![dead.index()]);
+        assert_eq!(
+            table.queue_dead_slots(|owner, _| owner == 11),
+            vec![dead.index()]
+        );
         let taken = table.take_queued();
         assert_eq!(taken.len(), 1);
         assert!(weak.upgrade().is_some(), "taken out, not dropped");
@@ -1137,7 +1268,7 @@ pub(crate) mod tests {
             weak.upgrade().is_none(),
             "the environment dropped with the entry"
         );
-        let next = table.register(12, HostPayload::Environment(global(&shared)));
+        let next = table.register_at(12, HostPayload::Environment(global(&shared)));
         assert_eq!(next.index(), dead.index(), "the free slot is reused");
         assert_ne!(next.index(), live.index());
         assert_eq!(table.counts(), (2, 0));
@@ -1149,7 +1280,7 @@ pub(crate) mod tests {
     fn an_environment_read_as_a_closure_panics() {
         let shared = new_shared_heap();
         let table = table();
-        let id = table.register(1, HostPayload::Environment(global(&shared)));
+        let id = table.register_at(1, HostPayload::Environment(global(&shared)));
         let _ = table.closure(id);
     }
 
@@ -1159,7 +1290,7 @@ pub(crate) mod tests {
     fn a_closure_read_as_an_environment_panics() {
         let shared = new_shared_heap();
         let table = table();
-        let id = table.register(
+        let id = table.register_at(
             1,
             HostPayload::Closure {
                 shape: shape(crate::tagged_value::TaggedValue::NULL),
@@ -1203,9 +1334,9 @@ pub(crate) mod tests {
         let table = table();
         let a = global(&shared);
         for owner in 0..3 {
-            table.register(owner, HostPayload::Environment(Rc::clone(&a)));
+            table.register_at(owner, HostPayload::Environment(Rc::clone(&a)));
         }
-        table.register(
+        table.register_at(
             3,
             HostPayload::Closure {
                 shape: shape(crate::tagged_value::TaggedValue::NULL),
@@ -1215,7 +1346,7 @@ pub(crate) mod tests {
         let a_ptr = Rc::as_ptr(&a);
         let a_weak = Rc::downgrade(&a);
         drop(a);
-        table.queue_dead(|owner, _| owner >= 4);
+        table.queue_dead_slots(|owner, _| owner >= 4);
         let answered = table.last_holder_namespaces();
         assert_eq!(answered.len(), 1, "the four entries hold every Rc of A");
         assert_eq!(Rc::as_ptr(&answered[0]), a_ptr);
@@ -1229,9 +1360,9 @@ pub(crate) mod tests {
 
         // B: one queued entry and one unqueued.
         let b = global(&shared);
-        table.register(10, HostPayload::Environment(Rc::clone(&b)));
-        table.register(11, HostPayload::Environment(b));
-        table.queue_dead(|owner, _| owner == 11 || owner < 10);
+        table.register_at(10, HostPayload::Environment(Rc::clone(&b)));
+        table.register_at(11, HostPayload::Environment(b));
+        table.queue_dead_slots(|owner, _| owner == 11 || owner < 10);
         assert_eq!(
             table.last_holder_namespaces().len(),
             1,
@@ -1240,8 +1371,8 @@ pub(crate) mod tests {
 
         // A frame held by one queued entry: not a namespace.
         let frame = Rc::new(Environment::child_frame(global(&shared)));
-        table.register(20, HostPayload::Environment(frame));
-        table.queue_dead(|owner, _| owner == 11 || owner < 10);
+        table.register_at(20, HostPayload::Environment(frame));
+        table.queue_dead_slots(|owner, _| owner == 11 || owner < 10);
         assert_eq!(table.last_holder_namespaces().len(), 1, "A alone");
         drop(table.take_queued());
         assert!(table.last_holder_namespaces().is_empty(), "nothing queued");
@@ -1341,7 +1472,7 @@ pub(crate) mod tests {
         let reused = heap.alloc_port(crate::port::Port::new_output_string());
         heap.handles
             .payloads()
-            .register(reused.heap_index(), HostPayload::Continuation(k));
+            .register_at(reused.heap_index(), HostPayload::Continuation(k));
         crate::heap::trace_sentinels::collect_from(&mut heap, &[]);
     }
 

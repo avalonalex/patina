@@ -1775,11 +1775,7 @@ impl Heap {
         let object = self.alloc_object(HeapObjectData::Port(id));
         self.handles.ports().set_owner(id, object);
         if file {
-            (self.handles.finals()).register(
-                object.heap_index(),
-                finalize::FinalKind::Port,
-                id.number(),
-            );
+            (self.handles.finals()).register(object, finalize::FinalKind::Port, id.number());
         }
         object
     }
@@ -1855,16 +1851,15 @@ impl Heap {
             .map(|env| env.charge_captured(epoch))
             .sum();
         self.note_frames(frames);
-        let owner = self.next_object_slot();
         let payload = host_payloads::MacroPayload::new(body, relinks.into_boxed_slice());
-        let id = (self.handles.payloads()).register(owner, HostPayload::Macro(Rc::new(payload)));
+        let id = (self.handles.payloads()).register(HostPayload::Macro(Rc::new(payload)));
         let object = self.alloc_object(HeapObjectData::Macro {
             id,
             literals: literals.into_boxed_slice(),
             scopes,
             carried,
         });
-        debug_assert_eq!(object.heap_index(), owner);
+        self.handles.payloads().set_owner(id, object);
         object
     }
 
@@ -2386,17 +2381,17 @@ impl Heap {
         let bytes = account::cps_continuation_payload(&k);
         let levels = k.charge_levels(self.account.frame_epoch);
         self.note_frames(levels.bytes);
-        // The entry first, owned by the slot the object is about to take.
-        let owner = self.next_object_slot();
-        let id = (self.handles.payloads()).register(owner, HostPayload::Continuation(k));
+        // The entry first, then the object naming it, whose word the entry
+        // records as its owner.
+        let id = (self.handles.payloads()).register(HostPayload::Continuation(k));
         let object = self.alloc_object(HeapObjectData::Continuation { id, bytes });
-        debug_assert_eq!(object.heap_index(), owner);
+        self.handles.payloads().set_owner(id, object);
         object
     }
 
     /// Allocate a tree-walker closure of `shape` over `env` (#990): an entry
-    /// in the host payload table, owned by the slot the object is about to
-    /// take, and the object naming it. The only way a closure enters the
+    /// in the host payload table, and the object naming it, whose word the
+    /// entry records as its owner. The only way a closure enters the
     /// heap, so the one place a closure's frame is charged: at its first
     /// capture in the epoch, with every ancestor not yet charged
     /// (`Environment::charge_captured`, #991); a closure over a namespace
@@ -2408,10 +2403,9 @@ impl Heap {
     ) -> TaggedValue {
         let frames = env.charge_captured(self.account.frame_epoch);
         self.note_frames(frames);
-        let owner = self.next_object_slot();
-        let id = (self.handles.payloads()).register(owner, HostPayload::Closure { shape, env });
+        let id = (self.handles.payloads()).register(HostPayload::Closure { shape, env });
         let object = self.alloc_object(HeapObjectData::Closure { id });
-        debug_assert_eq!(object.heap_index(), owner);
+        self.handles.payloads().set_owner(id, object);
         object
     }
 
@@ -2615,7 +2609,7 @@ impl Heap {
     /// Every specifier the workspace makes holds a namespace.
     ///
     /// The environment is a host payload (#992): an entry in the host
-    /// payload table, owned by the slot the object is about to take. A
+    /// payload table, whose owner is the specifier's word. A
     /// specifier over a frame charges the frame as a closure's capture does
     /// ([`Heap::alloc_closure`]): at its first capture in the epoch, with
     /// every ancestor not yet charged (`Environment::charge_captured`,
@@ -2629,10 +2623,9 @@ impl Heap {
     ) -> TaggedValue {
         let frames = env.charge_captured(self.account.frame_epoch);
         self.note_frames(frames);
-        let owner = self.next_object_slot();
-        let id = (self.handles.payloads()).register(owner, HostPayload::Environment(env));
+        let id = (self.handles.payloads()).register(HostPayload::Environment(env));
         let object = self.alloc_object(HeapObjectData::EnvironmentSpecifier { id, mutable });
-        debug_assert_eq!(object.heap_index(), owner);
+        self.handles.payloads().set_owner(id, object);
         object
     }
 
@@ -3275,16 +3268,6 @@ impl Heap {
     #[cfg(test)]
     pub(crate) fn host_payload_counts(&self) -> (usize, usize) {
         self.handles.payloads().counts()
-    }
-
-    /// The slot [`Self::alloc_object`]'s next allocation takes: the last
-    /// slot freed, or a new one.
-    #[inline]
-    fn next_object_slot(&self) -> HeapIndex {
-        match self.free_objects.last() {
-            Some(&free) => free,
-            None => self.objects.len() as HeapIndex,
-        }
     }
 
     /// [`Self::alloc_object`]: a slot from the object free list, or from

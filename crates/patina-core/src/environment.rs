@@ -2410,17 +2410,17 @@ impl Environment {
         specifier
     }
 
-    /// Forget the cached mutable specifier when it is the object in slot
-    /// `owner`, which classification has found dead
+    /// Forget the cached mutable specifier when it is `owner`, the word of
+    /// an object classification has found dead
     /// (`HostPayloadTable::queue_dead`): a frame a host holds only by its
     /// `Rc` outlives its specifier, and must not hand out the dead word.
     /// Clears a `Cell` and borrows no heap.
-    pub(crate) fn forget_specifier(&self, owner: crate::tagged_value::HeapIndex) {
+    pub(crate) fn forget_specifier(&self, owner: TaggedValue) {
         if let Some(rare) = self.rare.get()
             && rare
                 .specifier
                 .get()
-                .is_some_and(|specifier| specifier.heap_index() == owner)
+                .is_some_and(|specifier| specifier == owner)
         {
             rare.specifier.set(None);
         }
