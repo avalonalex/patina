@@ -1475,15 +1475,15 @@ impl<'h> GcVisitor<'h> {
         // symbol_table entries are Symbol leaves by construction, so the
         // worklist round-trip would be pure overhead. Never traced, so their
         // payload, the name, is counted here: the key is the same name.
-        for (name, &idx) in &heap.symbol_table {
-            marks.objects.set(idx as usize);
+        for (name, &symbol) in &heap.symbol_table {
+            marks.objects.set(symbol.heap_index() as usize);
             marks.live_payload += name.len();
         }
         // Syntactic-keyword markers are roots on the same terms: a marker is
         // the identity of a form, so collecting one would let the next intern
         // mint a different object for the same keyword. Leaves too.
-        for &idx in heap.core_syntax_table.values() {
-            marks.objects.set(idx as usize);
+        for &marker in heap.core_syntax_table.values() {
+            marks.objects.set(marker.heap_index() as usize);
         }
         let mut visitor = Self {
             heap,
@@ -2177,7 +2177,7 @@ impl Heap {
         let dead_ports = self
             .handles
             .ports()
-            .take_dead_plain(|object| marks.objects.get(object as usize));
+            .take_dead_plain(|object| marks.is_marked(object).unwrap_or(true));
         drop(dead_ports);
         // The namespaces' weak entries (§9.9 step 6, as built; #836): every
         // placeholder, and every host read-through record over one, that no
@@ -2191,7 +2191,7 @@ impl Heap {
         let dead_placeholders = self
             .handles
             .placeholders()
-            .take_dead(|record| marks.pairs.get(record.heap_index() as usize));
+            .take_dead(|record| marks.is_marked(record).unwrap_or(true));
         drop(dead_placeholders);
         // The dead VM code descriptors' entries in the code store (#942),
         // taken out by their owners' marks while the bits are complete and
@@ -2203,7 +2203,7 @@ impl Heap {
         // entry, and this takes nothing for it.
         self.handles
             .code()
-            .take_dead(|object| marks.objects.get(object as usize));
+            .take_dead(|object| marks.is_marked(object).unwrap_or(true));
         // Provenance is not a root. The scope sets (#788): every set no
         // marked identifier carries is freed, and its id reused.
         self.scope_sets.sweep(&marks.scope_sets);

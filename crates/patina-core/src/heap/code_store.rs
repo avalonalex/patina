@@ -225,13 +225,13 @@ impl CodeStore {
 
     /// The sweep's pass, as it starts, while the mark bits are complete:
     /// free every entry whose owner `live` says is dead, asked the owner's
-    /// object slot index, and move its body to the pending list with its
+    /// word (5a.0.7, #1053), and move its body to the pending list with its
     /// unit. Nothing is dropped here. Answers how many entries it freed.
-    pub(crate) fn take_dead(&self, mut live: impl FnMut(u32) -> bool) -> usize {
+    pub(crate) fn take_dead(&self, mut live: impl FnMut(TaggedValue) -> bool) -> usize {
         self.entries.with_mut(|entries| {
             let before = entries.pending.bodies.len();
             for index in 0..entries.bodies.len() {
-                if entries.bodies[index].is_some() && !live(entries.owners[index].heap_index()) {
+                if entries.bodies[index].is_some() && !live(entries.owners[index]) {
                     let unit = entries.units[index];
                     let body = entries.take(index);
                     entries.pending.bodies.extend(body.map(|body| (unit, body)));
@@ -327,7 +327,11 @@ mod tests {
         let (body, alive) = body(1);
         let (index, _) = store.insert(body, 41);
         store.set_owner(index, TaggedValue::object(5));
-        assert_eq!(store.take_dead(|object| object == 5), 0, "a live owner");
+        assert_eq!(
+            store.take_dead(|object| object == TaggedValue::object(5)),
+            0,
+            "a live owner"
+        );
         assert_eq!(store.take_dead(|_| false), 1, "a dead owner");
         assert_eq!(Rc::strong_count(&alive), 2, "the pass dropped nothing");
         assert_eq!(store.counts(), (0, 1));
