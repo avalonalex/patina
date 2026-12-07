@@ -87,19 +87,23 @@ impl Reservation {
     /// [`Self::new`] from `vm`, at the first of [`sizes`] it does not
     /// refuse. Safe for any `vm`: [`VirtualMemory`] is an unsafe trait,
     /// whose implementations promise what a reservation's users rely on.
+    ///
+    /// # Panics
+    ///
+    /// If `vm`'s page is outside [`VirtualMemory`]'s bounds, which no
+    /// implementation keeping its contract answers.
     pub fn new_in(vm: Box<dyn VirtualMemory>, wanted: usize, floor: usize) -> io::Result<Self> {
-        let mut refusal = None;
-        for size in sizes(wanted, floor, vm.page_size()) {
-            match vm.reserve(size, None) {
-                Ok(base) => return Ok(Self { base, size, vm }),
-                Err(error) => refusal = Some(error),
-            }
-        }
-        Err(refusal.expect("at least the floor is tried"))
+        let page = vm.page_size();
+        assert!(
+            page.is_power_of_two() && (MIN_PAGE..=MAX_PAGE).contains(&page),
+            "a page of {page} bytes"
+        );
+        let (base, size) = reserve_with(wanted, floor, page, |size| vm.reserve(size, None))?;
+        Ok(Self { base, size, vm })
     }
 
-    /// The first byte: page-aligned, and the same for the reservation's
-    /// life. The pointer is tied to no borrow of the reservation: a user who
+    /// The first byte: aligned to its memory's page, so at least to a word
+    /// ([`MIN_PAGE`]), and the same for the reservation's life. The pointer is tied to no borrow of the reservation: a user who
     /// makes a reference from it ends it before a [`Self::decommit`] of a
     /// range it covers, and before the reservation is dropped.
     #[inline]
@@ -167,6 +171,34 @@ impl Drop for Reservation {
     }
 }
 
+/// The least page a [`VirtualMemory`] may answer: a word's alignment, so
+/// that a page-aligned base is aligned for the words its users keep there.
+pub const MIN_PAGE: usize = align_of::<u64>();
+
+/// The greatest page a [`VirtualMemory`] may answer: 1 GiB, the largest
+/// page any system maps, and far below the size past which [`sizes`] would
+/// have no positive size to try.
+pub const MAX_PAGE: usize = 1 << 30;
+
+/// Reserve through `map`, which answers the address of a size or the
+/// system's refusal of it, at the first of [`sizes`] it does not refuse.
+/// The address and the size it was given at, or the refusal of the floor.
+fn reserve_with(
+    wanted: usize,
+    floor: usize,
+    page: usize,
+    mut map: impl FnMut(usize) -> io::Result<NonNull<u8>>,
+) -> io::Result<(NonNull<u8>, usize)> {
+    let mut refusal = None;
+    for size in sizes(wanted, floor, page) {
+        match map(size) {
+            Ok(base) => return Ok((base, size)),
+            Err(error) => refusal = Some(error),
+        }
+    }
+    Err(refusal.expect("at least the floor is tried"))
+}
+
 /// The sizes a reservation is tried at, in order: `wanted`, then half of
 /// the size before while that is above `floor`, then `floor`. Each is a
 /// positive whole number of pages of `page` bytes, a power of two, and at
@@ -200,10 +232,6 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     const KIB: usize = 1 << 10;
-    /// The fake memory's page: 16 KiB, a multiple of every system page
-    /// these tests run on, as the sizes the tests expect are reckoned in.
-    #[cfg(unix)]
-    const UNDER_PAGE: usize = 16 * KIB;
     const MIB: usize = 1 << 20;
     const GIB: usize = 1 << 30;
 
@@ -289,82 +317,25 @@ mod tests {
         }
     }
 
-    /// A memory that refuses every size above `limit`, as an address-space
-    /// limit does, and notes each size it was asked for and each release.
-    /// What it does not refuse is a mapping, so that it keeps
-    /// `VirtualMemory`'s contract: its 8 GiB cost nothing until written.
-    #[cfg(unix)]
-    #[derive(Debug, Default)]
-    struct Under {
+    /// A mapper that refuses every size above `limit`, as an address-space
+    /// limit does, and notes each size it was asked for.
+    fn under(
         limit: usize,
-        asked: Arc<Mutex<Vec<usize>>>,
-        released: Arc<AtomicUsize>,
-    }
-
-    #[cfg(unix)]
-    impl Under {
-        fn new(limit: usize) -> Self {
-            Self {
-                limit,
-                ..Self::default()
-            }
-        }
-
-        /// A reservation of the main stack's bounds from this memory, and
-        /// the sizes it asked for.
-        fn reserve(self) -> (io::Result<usize>, Vec<usize>) {
-            let asked = Arc::clone(&self.asked);
-            let size = Reservation::new_in(Box::new(self), CEILING, FLOOR).map(|r| r.size());
-            let asked = asked.lock().unwrap().clone();
-            (size, asked)
-        }
-    }
-
-    // SAFETY: every region it answers is `Mmap`'s, and it decommits and
-    // releases through `Mmap`; its page is a constant power of two, a
-    // multiple of the system's, so `Mmap`'s calls see whole pages of their
-    // own.
-    #[cfg(unix)]
-    unsafe impl VirtualMemory for Under {
-        fn page_size(&self) -> usize {
-            UNDER_PAGE
-        }
-
-        fn reserve(&self, size: usize, hint: Option<NonZeroUsize>) -> io::Result<NonNull<u8>> {
-            assert_eq!(hint, None, "a reservation of the stack's asks for no place");
-            self.asked.lock().unwrap().push(size);
-            if size > self.limit {
+        asked: &mut Vec<usize>,
+    ) -> impl FnMut(usize) -> io::Result<NonNull<u8>> + '_ {
+        move |size| {
+            asked.push(size);
+            if size > limit {
                 Err(io::Error::other(format!("{size} refused")))
             } else {
-                Mmap.reserve(size, None)
+                Ok(NonNull::dangling())
             }
-        }
-
-        unsafe fn decommit(&self, first: NonNull<u8>, len: usize) -> io::Result<()> {
-            // SAFETY: the caller's contract, for a region `Mmap` made.
-            unsafe { Mmap.decommit(first, len) }
-        }
-
-        unsafe fn release(&self, base: NonNull<u8>, size: usize) {
-            self.released.fetch_add(1, Ordering::Relaxed);
-            // SAFETY: the caller's contract, for a region `Mmap` made.
-            unsafe { Mmap.release(base, size) }
-        }
-
-        fn honours_hints(&self) -> bool {
-            false
-        }
-
-        fn lazy(&self) -> bool {
-            true
         }
     }
 
     #[test]
-    #[cfg(unix)]
-    #[cfg_attr(miri, ignore = "the fake memory maps")]
     fn a_refused_size_is_tried_again_at_half() {
-        let page = UNDER_PAGE;
+        let page = 16 * KIB;
         for (limit, got, attempts) in [
             (usize::MAX, 8 * GIB, 1),
             (8 * GIB, 8 * GIB, 1),
@@ -375,26 +346,92 @@ mod tests {
             (100 * MIB, 64 * MIB, 8),
             (FLOOR, FLOOR, 13),
         ] {
-            let (size, asked) = Under::new(limit).reserve();
-            assert_eq!(size.expect("a size fits"), got, "under {limit:#x}");
+            let mut asked = Vec::new();
+            let (_, size) =
+                reserve_with(CEILING, FLOOR, page, under(limit, &mut asked)).expect("a size fits");
+            assert_eq!(size, got, "under {limit:#x}");
             assert_eq!(asked.len(), attempts, "under {limit:#x}: {asked:x?}");
             assert_eq!(asked, tried(CEILING, FLOOR, page)[..attempts]);
         }
     }
 
     #[test]
-    #[cfg(unix)]
-    #[cfg_attr(miri, ignore = "the fake memory maps")]
     fn a_refusal_of_the_floor_is_the_error() {
-        let page = UNDER_PAGE;
-        let (size, asked) = Under::new(FLOOR - 1).reserve();
-        let error = size.expect_err("nothing fits");
+        let page = 16 * KIB;
+        let mut asked = Vec::new();
+        let error = reserve_with(CEILING, FLOOR, page, under(FLOOR - 1, &mut asked))
+            .expect_err("nothing fits");
         assert_eq!(asked, tried(CEILING, FLOOR, page), "every size was tried");
         assert_eq!(
             error.to_string(),
             format!("{FLOOR} refused"),
             "the last refusal"
         );
+    }
+
+    /// The build's memory, refusing every size above `limit` and counting
+    /// the regions it gives back; and, where `page` is set, answering that
+    /// as its page.
+    #[derive(Debug)]
+    struct Counted {
+        inner: Box<dyn VirtualMemory>,
+        limit: usize,
+        page: Option<usize>,
+        asked: Arc<Mutex<Vec<usize>>>,
+        released: Arc<AtomicUsize>,
+    }
+
+    impl Counted {
+        fn new(limit: usize) -> Self {
+            Self {
+                inner: default_vm(),
+                limit,
+                page: None,
+                asked: Arc::default(),
+                released: Arc::default(),
+            }
+        }
+    }
+
+    // SAFETY: every region it answers is its inner memory's, which it
+    // decommits and releases through that memory, so the inner memory's
+    // promises are its own. Its page is the inner memory's, except in the
+    // test that sets one out of bounds to see it refused before any region
+    // is made.
+    unsafe impl VirtualMemory for Counted {
+        fn page_size(&self) -> usize {
+            self.page.unwrap_or_else(|| self.inner.page_size())
+        }
+
+        fn reserve(&self, size: usize, hint: Option<NonZeroUsize>) -> io::Result<NonNull<u8>> {
+            assert_eq!(hint, None, "a reservation of the stack's asks for no place");
+            self.asked.lock().unwrap().push(size);
+            if size > self.limit {
+                return Err(io::Error::other(format!("{size} refused")));
+            }
+            self.inner.reserve(size, None)
+        }
+
+        unsafe fn decommit(&self, first: NonNull<u8>, len: usize) -> io::Result<()> {
+            // SAFETY: the caller's contract, for a region the inner memory
+            // reserved.
+            unsafe { self.inner.decommit(first, len) }
+        }
+
+        unsafe fn release(&self, base: NonNull<u8>, size: usize) {
+            self.released.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: the caller's contract, for a region the inner memory
+            // reserved.
+            unsafe { self.inner.release(base, size) }
+        }
+
+        fn honours_hints(&self) -> bool {
+            self.inner.honours_hints()
+        }
+
+        fn lazy(&self) -> bool {
+            self.inner.lazy()
+        }
     }
 
     fn read(reservation: &Reservation, at: usize) -> u8 {
@@ -591,22 +628,41 @@ mod tests {
     }
 
     /// A reservation gives its region back to the memory it came from,
-    /// once, when it is dropped, and not on a refusal.
+    /// once, when it is dropped, and not on a refusal; it asks the memory
+    /// by halves, as `reserve_with` does.
     #[test]
-    #[cfg(unix)]
-    #[cfg_attr(miri, ignore = "the fake memory maps")]
     fn a_reservation_is_released_once_where_it_was_made() {
-        let under = Under::new(usize::MAX);
-        let released = Arc::clone(&under.released);
-        let reservation = Reservation::new_in(Box::new(under), CEILING, FLOOR).unwrap();
+        let counted = Counted::new(4 * FLOOR);
+        let (asked, released) = (Arc::clone(&counted.asked), Arc::clone(&counted.released));
+        let reservation = Reservation::new_in(Box::new(counted), 16 * FLOOR, FLOOR).unwrap();
+        assert_eq!(reservation.size(), 4 * FLOOR);
+        assert_eq!(*asked.lock().unwrap(), [16 * FLOOR, 8 * FLOOR, 4 * FLOOR]);
         assert_eq!(released.load(Ordering::Relaxed), 0);
         drop(reservation);
         assert_eq!(released.load(Ordering::Relaxed), 1);
 
-        let under = Under::new(0);
-        let released = Arc::clone(&under.released);
-        assert!(Reservation::new_in(Box::new(under), CEILING, FLOOR).is_err());
+        let counted = Counted::new(0);
+        let released = Arc::clone(&counted.released);
+        let error = Reservation::new_in(Box::new(counted), 16 * FLOOR, FLOOR).unwrap_err();
+        assert_eq!(error.to_string(), format!("{FLOOR} refused"));
         assert_eq!(released.load(Ordering::Relaxed), 0);
+    }
+
+    /// A page out of bounds is refused before any region is made: one
+    /// below a word would leave a base unaligned for words, one past
+    /// [`MAX_PAGE`] could leave [`sizes`] nothing positive to try.
+    #[test]
+    fn a_page_out_of_bounds_is_refused() {
+        for page in [1, 4, 3 * MIN_PAGE, 2 * MAX_PAGE, 1 << 63] {
+            let mut counted = Counted::new(usize::MAX);
+            counted.page = Some(page);
+            let asked = Arc::clone(&counted.asked);
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Reservation::new_in(Box::new(counted), FLOOR, FLOOR)
+            }));
+            assert!(made.is_err(), "a page of {page} bytes was taken");
+            assert!(asked.lock().unwrap().is_empty(), "page {page}");
+        }
     }
 
     #[test]
@@ -634,6 +690,7 @@ mod tests {
     /// The environment variable through which
     /// `a_reservation_fits_under_a_real_address_space_limit` tells its child
     /// where to write the size it got. Test code reads it, never the module.
+    #[cfg(unix)]
     const CHILD_REPORT: &str = "PATINA_RESERVATION_TEST_REPORT";
 
     /// The child of `a_reservation_fits_under_a_real_address_space_limit`:

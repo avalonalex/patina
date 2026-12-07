@@ -23,8 +23,10 @@ use std::ptr::NonNull;
 /// strength of what the implementation promises, so implementing the trait
 /// is the unsafe act. An implementation promises:
 ///
-/// - `page_size` answers the same power of two on every call;
-/// - a region `reserve` answers is page-aligned and is `size` bytes,
+/// - `page_size` answers the same power of two on every call, from
+///   [`crate::reservation::MIN_PAGE`] to [`crate::reservation::MAX_PAGE`]
+///   (a reservation refuses one outside them);
+/// - a region `reserve` answers is aligned to `page_size()` and is `size` bytes,
 ///   readable and writable from end to end and zero until written, live
 ///   until it is released, and the caller's alone: nothing else in the
 ///   process reads or writes it, or is handed it, while it is live;
@@ -34,7 +36,7 @@ use std::ptr::NonNull;
 /// - `release` gives the region back, and touches nothing else.
 pub unsafe trait VirtualMemory: Send + Sync + Debug {
     /// The size in bytes of the pages a region is reserved and given back
-    /// in: a power of two, the same on every call.
+    /// in: a power of two, the same on every call, within the bounds above.
     fn page_size(&self) -> usize;
 
     /// One region of `size` bytes, a positive whole number of pages,
@@ -51,15 +53,18 @@ pub unsafe trait VirtualMemory: Send + Sync + Debug {
     /// # Safety
     ///
     /// `first` and `len` are whole pages inside one live region this object
-    /// reserved, and no reference into them is live.
+    /// reserved (or, for a type that holds no state, as [`Mmap`] and
+    /// [`VecBacked`], any value of the type), and no reference into them is
+    /// live.
     unsafe fn decommit(&self, first: NonNull<u8>, len: usize) -> io::Result<()>;
 
     /// Give back the region at `base`, of `size` bytes.
     ///
     /// # Safety
     ///
-    /// `base` and `size` are one live region as this object's `reserve`
-    /// answered and was asked, released once and not used afterwards.
+    /// `base` and `size` are one live region as this object's `reserve` (or,
+    /// for a type that holds no state, any value of the type's) answered and
+    /// was asked, released once and not used afterwards.
     unsafe fn release(&self, base: NonNull<u8>, size: usize);
 
     /// Whether `reserve` places a region at its hint where the range there
@@ -111,14 +116,15 @@ pub fn page_size() -> usize {
 /// One private anonymous mapping a region, read-write, with `MAP_NORESERVE`
 /// on Linux, where the kernel's heuristic would refuse a mapping larger
 /// than memory and swap that asked to be accounted. Nothing is committed:
-/// a page becomes the process's when it is first written. Compiled under
-/// Miri too, so that the tests that name it build there, where they are
-/// ignored.
+/// a page becomes the process's when it is first written.
 ///
 /// A decommit is `madvise(MADV_DONTNEED)` on Linux, which splits no
 /// mapping, and elsewhere a fresh mapping placed over the range,
 /// `mmap(MAP_FIXED)`, the one call that returns the pages on macOS (the
 /// measurement is in [`crate::reservation`]'s text).
+///
+/// Compiled under Miri too, so that the tests that name it build there:
+/// those that map are ignored there.
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Mmap;
@@ -317,10 +323,11 @@ mod tests {
         let page = page_size();
         let size = 16 * page;
         // A range known to be free: the middle of a mapping four times the
-        // size, just made and given back, where the kernel would not put a
-        // mapping unasked (it would take the hole's start). Another test's
-        // mapping may take it between the two calls, so the pair is tried a
-        // few times, and once must place it.
+        // size, just made and given back. An unasked mapping fills a hole
+        // from one end, its start on macOS, its top on Linux, so it is not
+        // put in the middle by chance (a mutation that drops the hint fails
+        // here). Another test's mapping may take the range between the two
+        // calls, so the pair is tried a few times, and once must place it.
         let placed = (0..8).any(|_| {
             let free = Mmap.reserve(4 * size, None).unwrap();
             // SAFETY: the region just made, of `4 * size` bytes, used by

@@ -53,7 +53,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "Miri has no sysctlbyname on macOS")]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri emulates no mincore, and backs a mapping with memory of its own"
+    )]
     fn a_reservation_larger_than_memory_is_made_whole() {
         let page = page_size();
         let limits = MemoryLimits::detect();
