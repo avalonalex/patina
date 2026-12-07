@@ -792,7 +792,7 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
             return;
         }
 
-        // HeapObjectData leaf types — format from the object's view
+        // Leaf kinds: format by the object's type, through its accessors
         format_leaf_object(self.cx, tv, self.display_mode, out);
     }
 
@@ -1098,7 +1098,7 @@ fn format_simple_recursive_tagged<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display: bo
         return result;
     }
 
-    // HeapObjectData leaf types
+    // Leaf kinds
     // See `write_tagged` for why the error object is rendered here. This is
     // `write-simple`'s path, so its irritants get no datum labels — R7RS
     // §6.13.3 lets `write-simple` diverge on a cycle, and a circular irritant

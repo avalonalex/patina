@@ -994,7 +994,7 @@ and `raw_environment` sit on each, beside a twin calling `lookup` or
 | core | `heap::cx` module | a value leaving the call that made it | a lifetime error, no code |
 | core | `heap::cx` module | a value used after a call that may collect: a safe point while a context lives | E0499 |
 | core | `heap::cx` module | a slice held across an allocation | E0502 |
-| core | `heap::HeapObjectData` | an object read outside the heap module: `Heap::get_object` is the module's own since 5a.0.5 (#1053), so a match on a lent object, to assign a record's field or to read a parameter's value, does not compile. Until then the read was allowed and the assignment refused (E0594; #708, #930, 4g.3, 4g.6) | E0624 |
+| core | `heap::HeapObjectData` | an object read outside the heap module: `Heap::get_object` is the module's own since 5a.0.5 (#1053), so a match on a lent object, to read a parameter's value, does not compile; the twin asks the kind and reads through the accessor. Until then the read was allowed and the assignment refused (E0594; #708, #930, 4g.3, 4g.6) | E0624 |
 | core | `Trace` | a field whose type has no `Trace` (#686) | not pinned |
 | core | `Trace` | a `skip` without its reason (#686) | a derive error, no code |
 | primitives | `ApplyContext::apply_in` | a slice held across the call | E0502 |

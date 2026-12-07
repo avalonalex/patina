@@ -414,20 +414,23 @@ pub struct IdentifierData {
 /// use patina_core::TaggedValue;
 /// use patina_core::heap::{Heap, HeapObjectData};
 ///
-/// fn set_by_hand(heap: &mut Heap, record: TaggedValue, value: TaggedValue) {
-///     if let HeapObjectData::Record { fields, .. } = heap.get_object(record) {
-///         fields[0] = value;
+/// fn read_by_hand(heap: &Heap, parameter: TaggedValue) -> Option<TaggedValue> {
+///     match heap.get_object(parameter) {
+///         HeapObjectData::Parameter { value, .. } => Some(*value),
+///         _ => None,
 ///     }
 /// }
 /// ```
 ///
-/// ```compile_fail,E0624
-/// use patina_core::TaggedValue;
-/// use patina_core::heap::{Heap, HeapObjectData};
+/// Its twin asks the kind and reads through the accessor, and compiles:
 ///
-/// fn read_by_hand(heap: &Heap, parameter: TaggedValue) -> Option<TaggedValue> {
-///     match heap.get_object(parameter) {
-///         HeapObjectData::Parameter { value, .. } => Some(*value),
+/// ```
+/// use patina_core::TaggedValue;
+/// use patina_core::heap::{Heap, HeapObjectType};
+///
+/// fn read_by_accessor(heap: &Heap, parameter: TaggedValue) -> Option<TaggedValue> {
+///     match heap.get_object_type(parameter) {
+///         HeapObjectType::Parameter => heap.parameter_parts(parameter).map(|(value, _)| value),
 ///         _ => None,
 ///     }
 /// }
@@ -3313,8 +3316,10 @@ impl Heap {
     /// Get object data reference, for the heap module alone (#1053): a
     /// kind laid out in a block has no `HeapObjectData` to lend, so nothing
     /// outside this module matches on one. Code outside asks the kind
-    /// ([`Heap::get_object_type`]) and reads through the accessors, which
-    /// answer by value (#708, #930).
+    /// ([`Heap::get_object_type`]) and reads through the accessors: a
+    /// payload that changes is answered by value (#708, #930), and one that
+    /// does not may still be lent by its own accessor (a values object's
+    /// slice, a bignum, a symbol's name), which 5a.0.5 goes on to narrow.
     #[inline(always)]
     pub(in crate::heap) fn get_object(&self, ptr: TaggedValue) -> &HeapObjectData {
         debug_assert!(ptr.is_object());
