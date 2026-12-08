@@ -14,7 +14,7 @@
 # The subset is the modules whose tests reach an `unsafe` block of core, or
 # a table's unguarded read, in minutes: the value word and its slices, the
 # mutator and its interrupt cell, the heap's tables, handles, host payloads,
-# ports and reservations, the context, the tracer and its sentinels, the
+# ports and reservation, the context, the tracer and its sentinels, the
 # literal pool, the code store, the placeholder stores and the binding
 # records. Left out: the modules whose tests run Scheme programs or walk
 # structures 100,000 deep (the finalization registry's burst, the
@@ -23,9 +23,11 @@
 #
 # Tests Miri cannot run are marked `#[cfg_attr(miri, ignore = "…")]` where
 # they are defined, each with its reason: SIGINT's forwarding (no
-# `sigaction`) and the reservations' mapped backing (no `mmap` with
-# `MAP_FIXED`, no `sysctlbyname`), whose allocated backing it does check;
-# and a reservation test's child half, ignored in every build.
+# `sigaction`) and the one reservation test left in core (no `sysctlbyname`,
+# no `mincore`). The reservation itself moved to `patina-gc` at 5a.2
+# (#1053), with its tests: `cargo +nightly-2026-12-01 miri test -p
+# patina-gc` runs them, its allocated backing among them, until 5a.10's
+# lane does.
 # The passed and ignored counts are pinned below, so that a filter that stops
 # matching, or one more ignore, does not go unnoticed. Tests that are only
 # slow there run smaller under `cfg(miri)`.
@@ -43,8 +45,8 @@ set -euo pipefail
 TOOLCHAIN="nightly-2026-12-01"
 # The subset's counts on macOS (`#[cfg(unix)]` tests included). Change them
 # with the tests that change them; `ignored` with the test's reason.
-EXPECTED_PASSED=198
-EXPECTED_IGNORED=6
+EXPECTED_PASSED=193
+EXPECTED_IGNORED=2
 
 SUBSET=(
     value::tests:: # also tagged_value::tests::
