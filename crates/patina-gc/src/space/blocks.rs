@@ -87,8 +87,11 @@ pub const fn carve(base: usize, size: usize) -> Option<Carve> {
     // Each block costs at least `BLOCK + METADATA_PER_BLOCK`, so this is an
     // upper bound, at most a block or two above the answer.
     let most = size / (BLOCK + METADATA_PER_BLOCK);
-    let mut n = if most > u32::MAX as usize {
-        u32::MAX
+    // One below `u32::MAX`, so that a carve of the most blocks is still
+    // maximal, and `blocks + 1` counts (a reservation that large, over
+    // 136 TiB, is not made: the heap's is at most 16 GiB).
+    let mut n = if most >= u32::MAX as usize {
+        u32::MAX - 1
     } else {
         most as u32
     };
@@ -217,7 +220,7 @@ impl BlockEntry {
         live_granules,
         set_live_granules,
         u16,
-        "The granules marked live under `counted_epoch` (5a.6). A count under a stale stamp may exceed 2048, since the marker adds to it without zeroing it first, so a reader clamps it."
+        "The granules marked live under `counted_epoch` (5a.6). The marker zeroes it as it re-stamps a block last counted in an earlier major, but a stamp exactly 256 majors old reads as the current one, so the count may exceed 2048, and a reader clamps it."
     );
     entry_field!(
         owner,
@@ -387,8 +390,9 @@ impl Regions {
         let at = self.reservation.base().addr().get()
             + self.carve.table_off
             + block.0 as usize * BLOCK_ENTRY;
-        // SAFETY: the entry is inside the table, 16-aligned since the table
-        // starts at a multiple of 2048 from a page-aligned base; every field
+        // SAFETY: the entry is inside the table, at a multiple of 16 from
+        // the base, which is aligned to its page, so to at least 8, more than
+        // an entry's alignment of 4 (`U32`'s); every field
         // is a cell valid for any bits, all zero included; the reference is
         // made from the reservation's base and lives no longer than `&self`.
         unsafe { self.at::<BlockEntry>(at) }
@@ -408,16 +412,19 @@ impl Regions {
         // SAFETY: `address` is an aligned word of the data, inside the
         // reservation, which stays mapped and committed while `&self`
         // lives; `base` is the pointer the reservation was made as, with
-        // write permission over it; every access to the data is through a
-        // `HeapSlot` or through [`Self::ptr`]'s raw pointer, never a `&mut`
-        // or a reference to a type without interior mutability; and
-        // `Regions` is `!Sync`, so in the plain build no other thread
-        // reaches it.
+        // write permission over it; every other access to the data is
+        // through a `HeapSlot` or through [`Self::ptr`]'s pointer, derived
+        // from `base`, which the contract admits, never a `&mut` or a
+        // reference to a type without interior mutability; and `Regions` is
+        // `!Sync`, so no other thread reaches it.
         unsafe { HeapSlot::at(self.reservation.base(), address) }
     }
 
     /// A pointer to `address` in the data, with the reservation's
-    /// provenance, for writing an object's words as it is made.
+    /// provenance, for writing an object's words as it is made. A write
+    /// through it is not atomic: in the threaded build it happens before
+    /// the object is published to another thread (`HeapSlot::at`'s
+    /// contract).
     ///
     /// # Panics
     ///
@@ -641,13 +648,26 @@ mod tests {
     #[test]
     fn a_decommit_run_s_metadata_starts_on_its_own_pages() {
         // Run k of 128 blocks: data at `data_base + k · 4 MiB`, metadata at
-        // `base + k · 256 KiB`, whole pages of either on any page up to 32 KiB.
-        let c = carve(1 << 40, 64 << 20).unwrap();
-        for k in 0..(c.blocks as usize / 128) {
-            let meta = k * 128 * GRANULES_PER_BLOCK;
-            let data = c.data_off + k * 128 * BLOCK;
-            assert_eq!(meta % BLOCK, 0);
-            assert_eq!((data - c.data_off) % (4 << 20), 0);
+        // `base + k · 256 KiB`, whole pages of either on any page up to
+        // 32 KiB. Read from a carved 5 MiB allocation, 129 blocks or more.
+        let size = 5 << 20;
+        let reservation = Reservation::new_in(Box::new(VecBacked), size, size).unwrap();
+        let base = reservation.base().addr().get();
+        let regions = Regions::new(reservation).unwrap();
+        assert!(regions.blocks() > 128);
+        let data_base = regions.data_base().get();
+        assert_eq!(data_base % BLOCK, 0);
+        for k in [0, 1] {
+            let first = BlockIndex::new(128 * k as u32);
+            let meta = regions.block_meta(first).as_ptr().addr();
+            assert_eq!(meta - base, k * (256 << 10));
+            let data = regions.block_addr(first).get();
+            assert_eq!(data - data_base, k * (4 << 20));
+            assert_eq!(
+                std::ptr::from_ref(regions.meta(Address::new(data))).addr(),
+                meta,
+                "the bias reaches the run's first metadata byte"
+            );
         }
     }
 

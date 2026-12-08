@@ -103,13 +103,17 @@ impl HeapSlot {
     ///   reservation was mapped or allocated as, not a reference narrowed
     ///   to part of it, nor one derived from a shared reference.
     /// - For `'s` those bytes are neither decommitted nor released.
-    /// - For `'s` every other access to them is through a `HeapSlot`: no
-    ///   `&mut`, and no shared reference to a type without interior
-    ///   mutability (a `&u64`, a `&[Word]`), covers them.
+    /// - For `'s` every other access to them is through a `HeapSlot`, or
+    ///   through a raw pointer derived from `base` (an object's words
+    ///   written as it is made): no `&mut`, and no shared reference to a
+    ///   type without interior mutability (a `&u64`, a `&[Word]`), covers
+    ///   them.
     /// - In the plain build, for `'s` no other thread reaches them: a
     ///   `HeapSlot` there is a `Cell`, and each call makes a new reference
     ///   from `base`, which `!Sync` cannot police. In the threaded build,
-    ///   no other thread reads or writes them except through a `HeapSlot`.
+    ///   no other thread reads or writes them except through a `HeapSlot`,
+    ///   and a raw access, which is not atomic, races no other thread's:
+    ///   it happens before the object is published to one.
     ///
     /// The pointer is made as `base.with_addr(address)`, so it carries
     /// `base`'s provenance; nothing is cast from an integer.
