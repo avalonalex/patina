@@ -40,6 +40,10 @@ pub use drop_fields::payload_fields_needing_drop;
 pub mod handles;
 mod host_payloads;
 pub mod interrupt;
+// `CoreModel`, the production layout table, which nothing reads until the
+// pair moves into blocks (5a.4, #1054).
+#[doc(hidden)]
+pub mod layouts;
 pub mod mutator;
 mod numeric;
 mod port_table;

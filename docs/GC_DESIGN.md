@@ -1476,6 +1476,13 @@ a traced struct, or a root provider meets two rules:
 This is detection on today's collector. `PRD/GC_PRD.md` replaces it with
 generated tracing: `declare_layouts!` for heap kinds (stage 5a) and a `Trace`
 derive for the Rust structures that stay off-heap (§14, stage 2).
+`declare_layouts!` exists since 5a.4 (#1053), in `patina-gc`: it makes each
+kind's `#[repr(C)]` structure and a layout table checked where it compiles
+(a kind's roles, tag and tail, Invariant W, no `Drop`). It generates no
+trace yet; that comes at 5a.6. Core declares `CoreModel`
+(`heap/layouts.rs`) with the pair alone, which nothing reads until the pair
+moves into blocks (#1054); the collector's own tests run on `patina-gc`'s
+`TestModel`, behind its `test-model` feature.
 
 ---
 
@@ -3104,7 +3111,14 @@ mappings behind `VirtualMemory` (`vm.rs`: `mmap`, `madvise`, `munmap`,
 `sysconf`), the allocator calls of its `VecBacked`, and `Reservation`'s
 address arithmetic, decommit and release; and later to the JIT crate.
 `VirtualMemory` is an unsafe trait, since unsafe code relies on what a
-region is. Core's `unsafe` blocks are libc calls (the OS readings, the
+region is, and so are the layout's `ObjectModel`, whose table the
+collector will trust to describe every object of a heap, and `RawBits`,
+whose types never hold a heap value (5a.4). `declare_layouts!` writes a
+model's `unsafe impl ObjectModel` after the checks it emits, and the
+`unsafe_code` lint does not report inside another crate's macro, so a
+crate that forbids `unsafe` code can still declare a model (measured on
+the pinned toolchain): the impl rests on the macro's checks, not on the
+crate that invokes it. Core's `unsafe` blocks are libc calls (the OS readings, the
 interrupt's signal), the branding of a raw word or slice as a `Value`,
 the code store's boxed bodies, the unguarded table reads and the unchecked
 read of a descriptor's parts; the VM's reach `VmState` through
