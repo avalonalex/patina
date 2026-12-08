@@ -29,7 +29,8 @@ pub const STATE_FREE: u8 = 0;
 /// `STATE` 4: the object has moved, and its first word is the forwarding
 /// address (stage 8).
 pub const STATE_FORWARDED: u8 = 4;
-/// `STATE` 5: reserved for a parallel evacuation's claim (stage P).
+/// `STATE` 5: reserved for a future parallel evacuation's claim (§7); no
+/// stage plans one.
 pub const STATE_BUSY: u8 = 5;
 /// Bit 3: the last granule of a marked object.
 pub const END: u8 = 1 << 3;
@@ -206,6 +207,15 @@ mod tests {
             seen |= field;
         }
         assert_eq!(seen, u8::MAX);
+        // §7's values, which JIT code and the barrier will read as numbers.
+        assert_eq!(
+            (STATE, STATE_FREE, STATE_FORWARDED, STATE_BUSY),
+            (0b111, 0, 4, 5)
+        );
+        assert_eq!(
+            [END, KEYHINT, HASHED, LOG, HASH_MOVED],
+            [1 << 3, 1 << 4, 1 << 5, 1 << 6, 1 << 7]
+        );
         assert_eq!(KEPT_BY_MARK, 0b1011_0000);
         for state in [STATE_FREE, STATE_FORWARDED, STATE_BUSY] {
             assert_eq!(state & !STATE, 0);
@@ -255,11 +265,37 @@ mod tests {
         let mut bytes = [0u8];
         let meta = &MetaByte::from_mut_slice(&mut bytes)[0];
         for rest in [0, END, END | LOG, !STATE] {
-            for state in [STATE_FREE, 1, 2, 3, STATE_FORWARDED, STATE_BUSY] {
-                meta.store(rest | 0b010);
-                assert_eq!(meta.set_state(state), rest | 0b010);
-                assert_eq!(meta.load(), rest | state);
+            for old in 0..=STATE {
+                for state in [STATE_FREE, 1, 2, 3, STATE_FORWARDED, STATE_BUSY] {
+                    meta.store(rest | old);
+                    assert_eq!(meta.set_state(state), rest | old);
+                    assert_eq!(meta.load(), rest | state, "{rest:#b} {old} {state}");
+                }
             }
+        }
+    }
+
+    /// The threaded body's reason: a `fetch_or` racing `set_state` is not
+    /// lost. Run by `cargo test -p patina-gc --features threaded`, and by
+    /// Miri there, whose scheduler interleaves the two threads.
+    #[cfg(feature = "threaded")]
+    #[test]
+    fn a_racing_fetch_or_survives_set_state() {
+        let rounds = if cfg!(miri) { 20 } else { 2_000 };
+        for _ in 0..rounds {
+            let mut bytes = [0u8];
+            let meta = &MetaByte::from_mut_slice(&mut bytes)[0];
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for state in [1, 2, 3, 1, 2, 3] {
+                        meta.set_state(state);
+                    }
+                });
+                scope.spawn(|| {
+                    meta.fetch_or(HASHED);
+                });
+            });
+            assert_eq!(meta.load(), HASHED | 3);
         }
     }
 
