@@ -23,6 +23,11 @@
 //!   them) and the external bytes held once the collection was finished,
 //!   after the VM's code release (#836). 0 before the first collection.
 //!   The adaptive trigger collects again after `max(8 MiB, 2 × live-bytes)`.
+//! - `live-objects`: the objects the last collection found live, of every
+//!   kind, symbols and code included: `live-bytes`' count, which moves only
+//!   at a collection, and 0 before the first (5a.0.8b, #1053). An exact leak
+//!   proof reads it after `(gc)`, where the arenas' slot counts below would
+//!   tie it to their layout.
 //! - `bytes-allocated`: every byte charged since the heap was made: each
 //!   object's slot and payload, and the external bytes charged, a
 //!   namespace's tables and their growth among them. External bytes are
@@ -317,6 +322,7 @@ fn gc_stats<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, E
             n(stats.descriptor_collections as usize),
         ),
         ("last-swept", n(stats.gc_last_swept)),
+        ("live-objects", n(stats.gc_live_objects)),
         ("live-bytes", n(stats.live_bytes)),
         ("bytes-since-gc", n(cx.bytes_since_gc())),
         ("bytes-trigger", limit(threshold.bytes)),
