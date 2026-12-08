@@ -36,12 +36,12 @@
 //! collector traces word by word (§13), since Invariant W makes each a
 //! value or a fixnum.
 //!
-//! [`init_headered`] and [`init_pair`] write an object's words where the
-//! spaces allocated it (5a.5): every word, a header and fixnum 0 for the
-//! rest (§8). They are the model's own; production constructors come with
-//! the kinds' moves.
+//! [`init_headered`] and [`init_pair`] write every word of an object where
+//! the spaces allocated it (5a.5, §8): a headered kind's header, then
+//! fixnum 0; a pair's car and cdr. They are the model's own; production
+//! constructors come with the kinds' moves.
 
-use crate::layout::KindId;
+use crate::layout::{GRANULE, KindId};
 use crate::word::Word;
 use std::ptr::NonNull;
 
@@ -122,11 +122,15 @@ crate::declare_layouts! {
 ///
 /// # Safety
 ///
-/// `at` is the first of `size_for(len)` bytes a [`Spaces`](crate::space::Spaces)
-/// allocated, as its allocation answered them, so with the reservation's
-/// provenance; until this returns nothing else reads or writes them, and no
-/// other thread reaches them (`HeapSlot::at`'s contract for a raw access).
+/// `at` is 16-aligned and the first of `size_for(len)` bytes a
+/// [`Spaces`](crate::space::Spaces) allocated, as its allocation answered
+/// them, so with the reservation's provenance; until this returns nothing
+/// else reads or writes them, and no other thread reaches them
+/// (`HeapSlot::at`'s contract for a raw access). An allocation is 16-aligned
+/// where every request was a multiple of 16, which `alloc_slow` asserts and
+/// `alloc_small` only debug-asserts: the alignment is the caller's to know.
 pub unsafe fn init_headered(at: NonNull<u8>, kind: KindId, len: usize) {
+    debug_assert!(at.addr().get().is_multiple_of(GRANULE), "{at:?} unaligned");
     let layout = TABLE.kind(kind);
     let size = layout
         .size_for(len)
@@ -137,9 +141,8 @@ pub unsafe fn init_headered(at: NonNull<u8>, kind: KindId, len: usize) {
     let words = at.cast::<Word>();
     for k in 0..size / 8 {
         let word = if k == 0 { header } else { Word::from_raw(0) };
-        // SAFETY: word `k` is inside the object's bytes, 8-aligned since an
-        // allocation is 16-aligned, written raw as the caller's contract
-        // allows.
+        // SAFETY: word `k` is inside the object's bytes, 8-aligned since
+        // `at` is 16-aligned, written raw: the caller's contract.
         unsafe { words.add(k).write(word) };
     }
 }
@@ -150,9 +153,10 @@ pub unsafe fn init_headered(at: NonNull<u8>, kind: KindId, len: usize) {
 ///
 /// As [`init_headered`]'s, of 16 bytes.
 pub unsafe fn init_pair(at: NonNull<u8>, car: Word, cdr: Word) {
+    debug_assert!(at.addr().get().is_multiple_of(GRANULE), "{at:?} unaligned");
     let words = at.cast::<Word>();
-    // SAFETY: both words are inside the pair's 16 bytes, 8-aligned, written
-    // raw as the caller's contract allows.
+    // SAFETY: both words are inside the pair's 16 bytes, 8-aligned since
+    // `at` is 16-aligned, written raw: the caller's contract.
     unsafe {
         words.write(car);
         words.add(1).write(cdr);

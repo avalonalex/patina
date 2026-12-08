@@ -21,9 +21,11 @@
 //! crosses a block.
 //!
 //! **Stamps.** A block taken is stamped with the current major in
-//! `counted_epoch` and `swept_epoch`; one allocated to its end is `FULL`,
-//! stamped swept. What a collection reads them for comes with the
-//! collector (5a.6).
+//! `counted_epoch` and `swept_epoch`. One that no more allocation goes to
+//! this cycle is `FULL`, stamped swept, whatever tail it has left: less
+//! than the request that missed it, up to 8 KiB less 16 B for an overflow
+//! block. The tail is free again at the next cycle. What a collection reads
+//! the stamps for comes with the collector (5a.6).
 
 use crate::cells::{U16, U32, Usize};
 use crate::layout::GRANULE;
@@ -290,7 +292,7 @@ impl Spaces {
         let regions = pool.regions();
         let block = match pool.pop_free() {
             Some(block) => {
-                // Per byte, through the cells (decision D11 on #1053).
+                // Per byte, through the cells (decision D10 on #1053).
                 for meta in regions.block_meta(block) {
                     meta.store(0);
                 }
@@ -313,7 +315,8 @@ impl Spaces {
         block
     }
 
-    /// A block allocated into to its end: `FULL`, swept this major.
+    /// A block no more allocation goes to this cycle: `FULL`, swept this
+    /// major; its tail, if any, is left for the next cycle.
     fn finish(&self, block: BlockIndex) {
         let entry = self.regions().entry(block);
         entry.set_state(block_state::FULL);
@@ -418,6 +421,10 @@ mod tests {
         let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
         // Five fit in a block, with 2 KiB left that the sixth does not fit.
         let first = spaces.alloc_slow(&buf, &l, 6144);
+        // A stamp the finish must overwrite: the major is 0 until 5a.6
+        // flips, as a fresh entry's stamps are.
+        let entry = spaces.regions().entry(block_of(&spaces, first));
+        entry.set_swept_epoch(9);
         for k in 1..5 {
             let p = spaces.alloc_slow(&buf, &l, 6144);
             assert_eq!(offset(&spaces, p), offset(&spaces, first) + 6144 * k);
@@ -426,7 +433,6 @@ mod tests {
         let (old, new) = (block_of(&spaces, first), block_of(&spaces, sixth));
         assert_ne!(old, new);
         assert_eq!(offset(&spaces, sixth) % BLOCK, 0);
-        let entry = spaces.regions().entry(old);
         assert_eq!(entry.state(), block_state::FULL);
         assert_eq!(entry.swept_epoch(), spaces.major());
         assert_eq!(buf.ap(), 0, "the small buffer is untouched");
@@ -507,14 +513,30 @@ mod tests {
         let meta = spaces.regions().block_meta(b);
         meta[0].store(1 | LOG);
         meta[GRANULES_PER_BLOCK - 1].store(END);
+        // An entry as a used block leaves it, which the take must reset.
+        let entry = spaces.regions().entry(b);
+        entry.set_live_granules(99);
+        entry.set_flags(0xff);
+        entry.set_counted_epoch(7);
+        entry.set_swept_epoch(7);
+        entry.set_empty_majors(3);
         pool.push_free(b);
         let p = spaces.alloc_small(&buf, &l, 16);
         assert_eq!(block_of(&spaces, p), b);
         assert!(meta.iter().all(|m| m.load() == 0), "cleared on take");
-        let entry = spaces.regions().entry(b);
         assert_eq!(
-            (entry.space(), entry.state(), entry.counted_epoch()),
-            (space_id::SOS, block_state::SOS_ACTIVE, spaces.major())
+            (entry.space(), entry.state(), entry.flags()),
+            (space_id::SOS, block_state::SOS_ACTIVE, 0)
+        );
+        assert_eq!(
+            (entry.live_granules(), entry.empty_majors()),
+            (0, 0),
+            "reset on take"
+        );
+        assert_eq!(
+            (entry.counted_epoch(), entry.swept_epoch()),
+            (spaces.major(), spaces.major()),
+            "stamped on take"
         );
         // Then fresh blocks, past the frontier.
         for _ in 1..GRANULES_PER_BLOCK {
