@@ -22,9 +22,12 @@
 //! pass, and its pages are touched only as blocks are.
 //!
 //! **The pool** hands blocks out: the free list first, then fresh blocks
-//! from the frontier, the committed prefix of the data. The lists are FIFO
-//! over the entries' `next`, so blocks go out in the order they came in,
-//! and two runs of one program use the same blocks.
+//! from the frontier, the committed prefix of the data. It keeps the
+//! small-object space's recyclable list beside the free list, and the
+//! cycle's scan: a cursor over the blocks claimed before the last flip,
+//! which each block passes once a cycle to be classified. The lists are
+//! FIFO over the entries' `next`, so blocks go out in the order they came
+//! in, and two runs of one program use the same blocks.
 
 use crate::cells::{Guarded, U8, U16, U32};
 use crate::layout::GRANULE;
@@ -499,11 +502,18 @@ struct PoolState {
     /// The blocks claimed so far, the prefix of the data a space has used.
     frontier: u32,
     free: BlockList,
+    recyclable: BlockList,
+    /// The next block the cycle's scan classifies.
+    scan: u32,
+    /// The frontier at the last flip, where the scan stops: a block claimed
+    /// since is never classified this cycle.
+    scan_end: u32,
 }
 
 /// The blocks of a reservation, and which are claimed: the free list, then
-/// fresh blocks from the frontier. Spaces take their blocks here; the small-
-/// object space's recyclable list and classifier come with it.
+/// fresh blocks from the frontier; the small-object space's recyclable
+/// list; and the cycle's scan, which hands each block claimed before the
+/// last flip to the classifier once.
 #[derive(Debug)]
 pub struct BlockPool {
     regions: Regions,
@@ -564,35 +574,81 @@ impl BlockPool {
     /// If `block` is past the frontier.
     pub fn push_free(&self, block: BlockIndex) {
         self.state.with(|state| {
-            assert!(
-                block.0 < state.frontier,
-                "block {} past the frontier",
-                block.0
-            );
+            self.push(state.frontier, &mut state.free, block);
             let entry = self.regions.entry(block);
             entry.set_state(block_state::FREE);
             entry.set_space(space_id::NONE);
-            entry.set_next(None);
-            match state.free.tail {
-                Some(tail) => self.regions.entry(tail).set_next(Some(block)),
-                None => state.free.head = Some(block),
-            }
-            state.free.tail = Some(block);
         });
     }
 
     /// Take the block at the head of the free list, if any.
     pub fn pop_free(&self) -> Option<BlockIndex> {
+        self.state.with(|state| self.pop(&mut state.free))
+    }
+
+    /// Put `block` at the end of the recyclable list, its state
+    /// [`block_state::RECYCLABLE`]; its space stays the small-object space's.
+    ///
+    /// # Panics
+    ///
+    /// If `block` is past the frontier.
+    pub fn push_recyclable(&self, block: BlockIndex) {
         self.state.with(|state| {
-            let block = state.free.head?;
-            let entry = self.regions.entry(block);
-            state.free.head = entry.next();
-            if state.free.head.is_none() {
-                state.free.tail = None;
-            }
-            entry.set_next(None);
-            Some(block)
+            self.push(state.frontier, &mut state.recyclable, block);
+            self.regions.entry(block).set_state(block_state::RECYCLABLE);
+        });
+    }
+
+    /// Take the block at the head of the recyclable list, if any.
+    pub fn pop_recyclable(&self) -> Option<BlockIndex> {
+        self.state.with(|state| self.pop(&mut state.recyclable))
+    }
+
+    /// The next block of the cycle's scan, which it passes: each block
+    /// claimed before the last flip once, in index order, whichever caller
+    /// asks. `None` once the scan is through.
+    pub fn next_unclassified(&self) -> Option<BlockIndex> {
+        self.state.with(|state| {
+            (state.scan < state.scan_end).then(|| {
+                state.scan += 1;
+                BlockIndex(state.scan - 1)
+            })
         })
+    }
+
+    /// Start a cycle, at a flip: the scan restarts over every block claimed
+    /// so far, and the recyclable list is emptied, since each of its blocks
+    /// is classified again. The free list is kept: its blocks belong to no
+    /// space, and the scan counts each a major more empty as it passes.
+    pub fn begin_cycle(&mut self) {
+        self.state.with(|state| {
+            state.scan = 0;
+            state.scan_end = state.frontier;
+            state.recyclable = BlockList::default();
+        });
+    }
+
+    /// Append `block` to `list`, under the lock.
+    fn push(&self, frontier: u32, list: &mut BlockList, block: BlockIndex) {
+        assert!(block.0 < frontier, "block {} past the frontier", block.0);
+        self.regions.entry(block).set_next(None);
+        match list.tail {
+            Some(tail) => self.regions.entry(tail).set_next(Some(block)),
+            None => list.head = Some(block),
+        }
+        list.tail = Some(block);
+    }
+
+    /// Take the head of `list`, under the lock.
+    fn pop(&self, list: &mut BlockList) -> Option<BlockIndex> {
+        let block = list.head?;
+        let entry = self.regions.entry(block);
+        list.head = entry.next();
+        if list.head.is_none() {
+            list.tail = None;
+        }
+        entry.set_next(None);
+        Some(block)
     }
 }
 

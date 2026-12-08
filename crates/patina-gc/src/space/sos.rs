@@ -14,28 +14,125 @@
 //! **The slow path** never collects and never runs Scheme (§8). It takes,
 //! in order: over 8 KiB, nothing yet (the large-object space, #1056); over
 //! 256 B, the overflow allocator; otherwise the next hole of the current
-//! block, then a block from the free list, then a fresh block from the
-//! frontier, and then it stops the process. A block taken empty or fresh
-//! is one hole, so until the lazy sweep and the recyclable blocks come
-//! (5a.5's next PR) a block is allocated into once, to its end. No object
-//! crosses a block.
+//! block (step 3), then a recyclable block, then an empty one, then a fresh
+//! block from the frontier (step 4), and then it stops the process. No
+//! object crosses a block.
 //!
-//! **Stamps.** A block taken is stamped with the current major in
-//! `counted_epoch` and `swept_epoch`. One that no more allocation goes to
-//! this cycle is `FULL`, stamped swept, whatever tail it has left: less
-//! than the request that missed it, up to 8 KiB less 16 B for an overflow
-//! block. The tail is free again at the next cycle. What a collection reads
-//! the stamps for comes with the collector (5a.6).
+//! **The lazy sweep** (§8 step 3, §9.3) runs per block, on demand, from the
+//! block's cursor, at most once a cycle, and reads only metadata
+//! (`next_hole`). A granule whose `STATE` is the current epoch starts a
+//! live object, which it skips to the first `END` at or after it; any other
+//! run is a hole. That `END` is the object's own because allocation writes
+//! no metadata: every byte an object was allocated over was zeroed, on a
+//! fresh page, on an empty block's take or by the sweep. The sweep zeroes
+//! every hole it passes, one too small for the request too, which it skips
+//! (decision D7 on #1053), so a block stamped swept holds no stale byte.
+//!
+//! **Classification** (§8 step 4; DESIGN H.2, step 8) has one rule and one
+//! cursor, the pool's scan, which each block claimed before the last flip
+//! passes once a cycle (decision D6). A small-object block marking did not
+//! count this major (a stale `counted_epoch`) is empty and goes on the free
+//! list, its metadata cleared when it is taken; one with at least 512 of
+//! 2048 granules free is recyclable; the rest are full. Step 4 classifies
+//! lazily, until it finds what it wants; [`Spaces::classify_rest`] drains
+//! the scan for the collector's pause (5a.6, #1052 decision 10). A block
+//! taken this cycle, which the overflow allocator can take off the free
+//! list before the scan reaches it, is skipped, so a block in use is never
+//! classified (H.2's "the slices skip blocks stamped this cycle").
+//!
+//! **Stamps.** A block taken empty or fresh is stamped with the current
+//! major in `counted_epoch` and `swept_epoch`; one swept to its end, in
+//! `swept_epoch`. One that no more allocation goes to this cycle is
+//! `FULL`, whatever tail it has left: less than the request that missed it,
+//! up to 8 KiB less 16 B for an overflow block. The tail is free again at
+//! the next cycle. A block a retired buffer leaves partly swept stays
+//! unstamped, which is the collector's catch-up sweep's case (5a.6): a
+//! block left unswept could hold an epoch that aliases two flips later.
 
 use crate::cells::{U16, U32, Usize};
 use crate::layout::GRANULE;
+use crate::meta::{END, Epoch, MetaByte, STATE};
 use crate::reservation::Reservation;
 use crate::space::blocks::{
-    BLOCK, BlockIndex, BlockPool, GRANULES_PER_BLOCK, MEDIUM_MAX, Regions, SMALL_MAX, block_state,
-    space_id,
+    BLOCK, BlockIndex, BlockPool, GRANULES_PER_BLOCK, MEDIUM_MAX, RECYCLABLE_MIN_FREE, Regions,
+    SMALL_MAX, block_state, space_id,
 };
 use crate::word::Address;
 use std::ptr::NonNull;
+
+/// A hole of a block, in granules: `start..end`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Hole {
+    pub(crate) start: u16,
+    pub(crate) end: u16,
+}
+
+/// The lazy sweep of one block's metadata from granule `from`: the first
+/// hole of at least `min` granules, and the cursor after it, 2048 where
+/// the block has no more. A granule whose `STATE` is `epoch` starts a live
+/// object, skipped to the first `END` at or after it; any other run is a
+/// hole, and every hole passed is zeroed, one shorter than `min` too
+/// (decision D7 on #1053). It reads nothing but `meta`.
+///
+/// # Panics
+///
+/// In check builds, if a live object has no `END` before the block's end;
+/// in others the rest of the block is taken as live.
+pub(crate) fn next_hole(
+    meta: &[MetaByte],
+    from: u16,
+    epoch: Epoch,
+    min: u16,
+) -> (Option<Hole>, u16) {
+    debug_assert_eq!(meta.len(), GRANULES_PER_BLOCK);
+    let n = meta.len();
+    let live = |i: usize| meta[i].load() & STATE == epoch.get();
+    let mut i = from as usize;
+    while i < n {
+        if live(i) {
+            match meta[i..].iter().position(|m| m.load() & END != 0) {
+                Some(k) => i += k + 1,
+                None => {
+                    if cfg!(any(debug_assertions, feature = "gc-check")) {
+                        panic!("a live object at granule {i} with no END in its block");
+                    }
+                    i = n;
+                }
+            }
+            continue;
+        }
+        let start = i;
+        while i < n && !live(i) {
+            meta[i].store(0);
+            i += 1;
+        }
+        if i - start >= min as usize {
+            let hole = Hole {
+                start: start as u16,
+                end: i as u16,
+            };
+            return (Some(hole), i as u16);
+        }
+    }
+    (None, n as u16)
+}
+
+/// What the classifier found a block to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    /// A small-object block with nothing live: for the free list.
+    Empty,
+    /// A small-object block with at least 512 granules free.
+    Recyclable,
+    /// A small-object block with fewer free.
+    Full,
+    /// Already on the free list, a major more empty.
+    Free,
+    /// Taken this cycle, so in use or finished since: not classified.
+    Taken,
+    /// Another space's.
+    Other,
+}
 
 /// An allocation buffer: the next free byte and the end of the bytes a
 /// mutator may bump into. `(0, 0)`, the value it starts with, is retired:
@@ -144,6 +241,9 @@ fn index(plus_one: u32) -> Option<BlockIndex> {
 #[derive(Debug)]
 pub struct Spaces {
     pool: BlockPool,
+    /// The mark epoch: a granule whose `STATE` holds it starts an object
+    /// the last major marked.
+    epoch: Epoch,
     /// The majors completed, mod 256: what a block's stamps are compared
     /// with.
     major: u8,
@@ -155,8 +255,15 @@ impl Spaces {
     pub fn new(reservation: Reservation) -> Option<Self> {
         Some(Self {
             pool: BlockPool::new(reservation)?,
+            epoch: Epoch::FIRST,
             major: 0,
         })
+    }
+
+    /// The mark epoch.
+    #[inline]
+    pub fn epoch(&self) -> Epoch {
+        self.epoch
     }
 
     /// The block pool.
@@ -180,6 +287,43 @@ impl Spaces {
     /// The `metadata-bytes` key: the claimed blocks' metadata and entries.
     pub fn metadata_bytes(&self) -> usize {
         self.pool.metadata_bytes()
+    }
+
+    /// Start a major (§9.1): the next mark epoch, the major count up one,
+    /// and the pool's cycle restarted, so every block claimed so far is
+    /// classified again. The collector calls it from `collect`, with every
+    /// mutator's buffers retired first ([`Self::retire`]): a buffer still
+    /// live would allocate into a block the scan may classify (5a.6).
+    pub fn flip(&mut self) {
+        self.epoch = self.epoch.next();
+        self.major = self.major.wrapping_add(1);
+        self.pool.begin_cycle();
+    }
+
+    /// Retire a mutator's buffers (§9.1): `buf` and the overflow buffer to
+    /// `(0, 0)`, and the blocks they held `FULL`, the rest of each left for
+    /// the next cycle. A block left partly swept stays unstamped.
+    pub fn retire(&self, buf: &BumpBuffer, l: &LocalAllocator) {
+        buf.set(0, 0);
+        if let Some(block) = l.block() {
+            self.regions().entry(block).set_state(block_state::FULL);
+            l.block.set(0);
+            l.cursor.set(0);
+        }
+        if let Some(block) = l.overflow_block() {
+            self.regions().entry(block).set_state(block_state::FULL);
+            l.over_block.set(0);
+        }
+        l.over.set(0, 0);
+    }
+
+    /// Classify every block the cycle's scan has not reached (decision D6):
+    /// the collector's classification in its pause, through stage 5d
+    /// (#1052 decision 10).
+    pub fn classify_rest(&self) {
+        while let Some(block) = self.pool.next_unclassified() {
+            self.file(block, self.classify(block));
+        }
     }
 
     /// The first byte of `bytes` new bytes for a small object, bumped from
@@ -246,12 +390,25 @@ impl Spaces {
                 buf.set(ap + bytes, ap + bytes);
                 return regions.ptr(Address::new(ap));
             }
-            // The current block has no hole past its cursor (§8 step 3: the
-            // lazy sweep, which looks for one, comes with 5a.5's next PR).
+            // §8 step 3: the next hole of the current block.
+            if let Some(start) = self.refill(block, buf, l, bytes) {
+                return start;
+            }
             self.finish(block);
             l.block.set(0);
         }
-        // §8 step 4: a free block, then a fresh one. Either is one hole.
+        // §8 step 4: a recyclable block, swept from its start; a block with
+        // no hole that fits is finished, and the next one tried.
+        while let Some(block) = self.take_recyclable() {
+            l.block.set(block.get() + 1);
+            l.cursor.set(0);
+            if let Some(start) = self.refill(block, buf, l, bytes) {
+                return start;
+            }
+            self.finish(block);
+            l.block.set(0);
+        }
+        // Then an empty block, or a fresh one: either is one hole.
         let block = self.take_empty();
         let start = regions.block_addr(block).get();
         l.block.set(block.get() + 1);
@@ -259,6 +416,120 @@ impl Spaces {
         l.refilled.set(l.refilled.get() + BLOCK);
         buf.set(start + bytes, start + BLOCK);
         regions.ptr(Address::new(start))
+    }
+
+    /// Refill `buf` from the next hole of `block` at least `bytes` long,
+    /// sweeping from the cursor, and answer the request's first byte; or
+    /// `None` where the block has no such hole. A block swept to its end is
+    /// stamped swept.
+    fn refill(
+        &self,
+        block: BlockIndex,
+        buf: &BumpBuffer,
+        l: &LocalAllocator,
+        bytes: usize,
+    ) -> Option<NonNull<u8>> {
+        let regions = self.regions();
+        let min = (bytes / GRANULE) as u16;
+        let (hole, cursor) = next_hole(regions.block_meta(block), l.cursor.get(), self.epoch, min);
+        l.cursor.set(cursor);
+        if cursor as usize == GRANULES_PER_BLOCK {
+            regions.entry(block).set_swept_epoch(self.major);
+        }
+        let hole = hole?;
+        let base = regions.block_addr(block).get();
+        let (start, end) = (
+            base + hole.start as usize * GRANULE,
+            base + hole.end as usize * GRANULE,
+        );
+        l.refilled.set(l.refilled.get() + (end - start));
+        buf.set(start + bytes, end);
+        Some(regions.ptr(Address::new(start)))
+    }
+
+    /// A recyclable block for a mutator, `SOS_ACTIVE`: off the recyclable
+    /// list, or the first the cycle's scan finds, the empty ones it passes
+    /// going on the free list.
+    fn take_recyclable(&self) -> Option<BlockIndex> {
+        let block = self
+            .pool
+            .pop_recyclable()
+            .or_else(|| self.scan_for(Class::Recyclable))?;
+        self.regions()
+            .entry(block)
+            .set_state(block_state::SOS_ACTIVE);
+        Some(block)
+    }
+
+    /// Classify blocks of the cycle's scan until one is `want`, filing the
+    /// others ([`Self::file`]), and answer it unfiled; `None` once the scan
+    /// is through.
+    fn scan_for(&self, want: Class) -> Option<BlockIndex> {
+        while let Some(block) = self.pool.next_unclassified() {
+            let class = self.classify(block);
+            if class == want {
+                return Some(block);
+            }
+            self.file(block, class);
+        }
+        None
+    }
+
+    /// Put a classified block on its list: an empty one on the free list, a
+    /// recyclable one on the recyclable list. The rest stay where they are.
+    fn file(&self, block: BlockIndex, class: Class) {
+        match class {
+            Class::Empty => self.pool.push_free(block),
+            Class::Recyclable => self.pool.push_recyclable(block),
+            Class::Full | Class::Free | Class::Taken | Class::Other => {}
+        }
+    }
+
+    /// The one classification rule (decisions D6 and D8 on #1053), which
+    /// also writes the entry: an empty block's state, live count and stamp,
+    /// and every block's run of empty majors. It does not file the block.
+    fn classify(&self, block: BlockIndex) -> Class {
+        let entry = self.regions().entry(block);
+        match entry.space() {
+            space_id::SOS => {}
+            space_id::NONE => {
+                // On the free list since an earlier cycle.
+                entry.set_empty_majors(entry.empty_majors().saturating_add(1));
+                return Class::Free;
+            }
+            _ => return Class::Other,
+        }
+        // Taken this cycle: stamped swept at its take, and swept by no
+        // allocation since, since the scan has not reached it. Before the
+        // scan, `swept_epoch` is an earlier major's (or one 256 majors old,
+        // which skips the block for a cycle: it stays as it is).
+        if entry.swept_epoch() == self.major {
+            return Class::Taken;
+        }
+        debug_assert_ne!(
+            entry.state(),
+            block_state::SOS_ACTIVE,
+            "block {} in use at its classification",
+            block.get()
+        );
+        if entry.counted_epoch() != self.major {
+            // Marking counted nothing in it: nothing is live. Re-stamped, so
+            // its stamp never ages toward the wrap at 256.
+            entry.set_state(block_state::FREE);
+            entry.set_live_granules(0);
+            entry.set_counted_epoch(self.major);
+            entry.set_empty_majors(entry.empty_majors().saturating_add(1));
+            return Class::Empty;
+        }
+        entry.set_empty_majors(0);
+        // A count over 2048 is one aliased past the wrap: none free (D8).
+        let live = entry.live_granules().min(GRANULES_PER_BLOCK as u16);
+        if GRANULES_PER_BLOCK as u16 - live >= RECYCLABLE_MIN_FREE {
+            Class::Recyclable
+        } else {
+            entry.set_state(block_state::FULL);
+            Class::Full
+        }
     }
 
     /// An object over 256 B, bumped into the overflow block, or into a new
@@ -282,15 +553,17 @@ impl Spaces {
         self.regions().ptr(Address::new(start))
     }
 
-    /// A block taken empty, for allocation: off the free list, its 2048
-    /// metadata bytes cleared, or fresh from the frontier, whose bytes the
-    /// reservation made zero. Its entry is stamped with this major, and
-    /// its live count, flags and run of empty majors are reset; its pins
-    /// are 0, since it holds no object.
+    /// A block taken empty, for allocation: off the free list, or the first
+    /// empty block the cycle's scan finds, the recyclable ones it passes
+    /// going on the recyclable list, either with its 2048 metadata bytes
+    /// cleared; or fresh from the frontier, whose bytes the reservation made
+    /// zero. Its entry is stamped with this major, and its live count, flags
+    /// and run of empty majors are reset; its pins are 0, since it holds no
+    /// object.
     fn take_empty(&self) -> BlockIndex {
         let pool = &self.pool;
         let regions = pool.regions();
-        let block = match pool.pop_free() {
+        let block = match pool.pop_free().or_else(|| self.scan_for(Class::Empty)) {
             Some(block) => {
                 // Per byte, through the cells (decision D10 on #1053).
                 for meta in regions.block_meta(block) {
@@ -321,6 +594,24 @@ impl Spaces {
         let entry = self.regions().entry(block);
         entry.set_state(block_state::FULL);
         entry.set_swept_epoch(self.major);
+    }
+
+    /// Mark the object of `granules` granules at `address` as the marker
+    /// will (5a.6, §9.1): its start byte's `STATE` the epoch, `END` on its
+    /// last granule, and its granules added to its block's live count,
+    /// zeroed and re-stamped first where the count is an earlier major's.
+    #[cfg(test)]
+    pub(crate) fn mark_for_test(&self, address: Address, granules: u16) {
+        let regions = self.regions();
+        regions.meta(address).set_state(self.epoch.get());
+        let last = Address::new(address.get() + (granules as usize - 1) * GRANULE);
+        regions.meta(last).fetch_or(END);
+        let entry = regions.entry(regions.block_of(address).unwrap());
+        if entry.counted_epoch() != self.major {
+            entry.set_live_granules(0);
+            entry.set_counted_epoch(self.major);
+        }
+        entry.set_live_granules(entry.live_granules().saturating_add(granules));
     }
 }
 
@@ -577,5 +868,356 @@ mod tests {
         assert_eq!(Some(word(s, 0)), Str::LAYOUT.header_word(1));
         assert_eq!(word(s, 1), Word::from_raw(0));
         assert_eq!(word(s, 2), Word::from_raw(!0));
+    }
+
+    // The sweep, classification, the flip and retire.
+
+    /// One block's metadata over `bytes`, and the epoch the sweep reads.
+    fn sweep(bytes: &mut [u8; GRANULES_PER_BLOCK], from: u16, min: u16) -> (Option<Hole>, u16) {
+        next_hole(MetaByte::from_mut_slice(bytes), from, Epoch::FIRST, min)
+    }
+
+    fn hole(start: u16, end: u16) -> Option<Hole> {
+        Some(Hole { start, end })
+    }
+
+    /// A start byte of an object [`sweep`]'s epoch marked.
+    const LIVE: u8 = Epoch::FIRST.get();
+
+    #[test]
+    fn the_sweep_skips_one_granule_and_longer_live_objects() {
+        let mut bytes = [0u8; GRANULES_PER_BLOCK];
+        // One-granule objects at 3 and 10, a three-granule one at 20..23.
+        bytes[3] = LIVE | END;
+        bytes[10] = LIVE | END;
+        bytes[20] = LIVE;
+        bytes[22] = END;
+        assert_eq!(sweep(&mut bytes, 0, 1), (hole(0, 3), 3));
+        assert_eq!(sweep(&mut bytes, 3, 1), (hole(4, 10), 10));
+        assert_eq!(sweep(&mut bytes, 10, 1), (hole(11, 20), 20));
+        assert_eq!(sweep(&mut bytes, 20, 1), (hole(23, 2048), 2048));
+        assert_eq!(sweep(&mut bytes, 2048, 1), (None, 2048));
+        // The live objects' bytes are as they were.
+        assert_eq!(
+            (bytes[3], bytes[10], bytes[20], bytes[21], bytes[22]),
+            (LIVE | END, LIVE | END, LIVE, 0, END)
+        );
+    }
+
+    #[test]
+    fn the_sweep_handles_objects_at_the_block_s_edges_and_side_by_side() {
+        // One object over the whole block: no hole.
+        let mut bytes = [0u8; GRANULES_PER_BLOCK];
+        bytes[0] = LIVE;
+        bytes[2047] = END;
+        assert_eq!(sweep(&mut bytes, 0, 1), (None, 2048));
+        // One from granule 0, one ending at 2047, and two side by side.
+        let mut bytes = [0u8; GRANULES_PER_BLOCK];
+        bytes[0] = LIVE | END;
+        bytes[1] = LIVE;
+        bytes[2] = END;
+        bytes[3] = LIVE | END;
+        bytes[2040] = LIVE;
+        bytes[2047] = END;
+        assert_eq!(sweep(&mut bytes, 0, 1), (hole(4, 2040), 2040));
+        assert_eq!(sweep(&mut bytes, 2040, 1), (None, 2048));
+    }
+
+    #[test]
+    fn a_hole_too_small_is_skipped_and_zeroed() {
+        let mut bytes = [0u8; GRANULES_PER_BLOCK];
+        bytes[0] = LIVE | END;
+        bytes[1] = LOG; // a two-granule hole, 1..3, with stale bits
+        bytes[2] = END;
+        bytes[3] = LIVE | END;
+        assert_eq!(sweep(&mut bytes, 0, 4), (hole(4, 2048), 2048));
+        assert_eq!((bytes[1], bytes[2]), (0, 0), "the skipped hole is zeroed");
+        assert!(bytes[4..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn stale_bits_inside_a_hole_are_the_hole_s_and_zeroed() {
+        let mut bytes = [0u8; GRANULES_PER_BLOCK];
+        // Another epoch's start, a stale `END`, a dead object's `HASHED`.
+        bytes[5] = 2 | crate::meta::HASHED;
+        bytes[6] = END;
+        bytes[7] = 3 | END | LOG;
+        bytes[9] = LIVE | END;
+        assert_eq!(sweep(&mut bytes, 0, 1), (hole(0, 9), 9));
+        assert!(bytes[..9].iter().all(|&b| b == 0));
+        assert_eq!(bytes[9], LIVE | END);
+    }
+
+    #[test]
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    #[should_panic(expected = "with no END")]
+    fn a_live_object_with_no_end_panics_in_check_builds() {
+        let mut bytes = [0u8; GRANULES_PER_BLOCK];
+        bytes[100] = LIVE;
+        sweep(&mut bytes, 0, 200);
+    }
+
+    /// `n` objects of 8 KiB, four a block, through one overflow buffer:
+    /// whole blocks in index order.
+    fn fill_blocks(spaces: &Spaces, l: &LocalAllocator, blocks: usize) -> Vec<NonNull<u8>> {
+        let buf = BumpBuffer::default();
+        (0..4 * blocks)
+            .map(|_| spaces.alloc_slow(&buf, l, SMALL_MAX))
+            .collect()
+    }
+
+    fn at(p: NonNull<u8>) -> Address {
+        Address::new(p.addr().get())
+    }
+
+    #[test]
+    fn a_survivor_s_words_and_metadata_are_untouched_after_its_block_is_refilled() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let pairs: Vec<_> = (0..4)
+            .map(|k| {
+                let p = spaces.alloc_small(&buf, &l, 16);
+                // SAFETY: 16 new bytes of the spaces' data, unread.
+                unsafe { init_pair(p, Word::from_raw(0x100 + k), Word::from_raw(0x200 + k)) };
+                p
+            })
+            .collect();
+        spaces.retire(&buf, &l);
+        spaces.flip();
+        spaces.mark_for_test(at(pairs[1]), 1);
+        spaces.mark_for_test(at(pairs[3]), 1);
+        // The block is recyclable, its holes 0..1, 2..3 and 4..2048.
+        let got: Vec<_> = (0..3)
+            .map(|_| offset(&spaces, spaces.alloc_small(&buf, &l, 16)))
+            .collect();
+        assert_eq!(got, [0, 32, 64]);
+        let regions = spaces.regions();
+        for k in [1, 3] {
+            let a = at(pairs[k]).get();
+            assert_eq!(
+                regions.slot(Address::new(a)).load(),
+                Word::from_raw(0x100 + k as u64)
+            );
+            assert_eq!(
+                regions.slot(Address::new(a + 8)).load(),
+                Word::from_raw(0x200 + k as u64)
+            );
+            let marked = spaces.epoch().get() | END;
+            assert_eq!(
+                regions.meta(Address::new(a)).load(),
+                marked,
+                "pair {k}'s metadata"
+            );
+        }
+    }
+
+    #[test]
+    fn step_4_takes_a_recyclable_block_then_an_empty_one_then_a_fresh_one() {
+        let mut spaces = spaces();
+        let l = LocalAllocator::default();
+        let objects = fill_blocks(&spaces, &l, 3);
+        let buf = BumpBuffer::default();
+        spaces.retire(&buf, &l);
+        spaces.flip();
+        // Block 1 keeps one 8 KiB object: 512 granules live, 1536 free.
+        spaces.mark_for_test(at(objects[4]), 512);
+        let mut blocks = Vec::new();
+        for _ in 0..1536 / 16 + 2 * 128 + 1 {
+            let block = block_of(&spaces, spaces.alloc_small(&buf, &l, 256));
+            if blocks.last() != Some(&block) {
+                blocks.push(block);
+            }
+        }
+        // Block 1's holes, then the empty blocks the scan put on the free
+        // list in order, then the frontier's next.
+        let index = |k: u32| BlockIndex::new(k);
+        assert_eq!(blocks, [index(1), index(0), index(2), index(3)]);
+        assert_eq!(spaces.pool().committed_blocks(), 4);
+    }
+
+    /// One block taken and finished at major 0, then a flip: what the
+    /// classifier reads, with its live count set to `live`.
+    fn classified_with(live: u16) -> (Class, u8) {
+        let mut spaces = spaces();
+        let l = LocalAllocator::default();
+        let objects = fill_blocks(&spaces, &l, 1);
+        spaces.retire(&BumpBuffer::default(), &l);
+        spaces.flip();
+        let block = block_of(&spaces, objects[0]);
+        let entry = spaces.regions().entry(block);
+        entry.set_counted_epoch(spaces.major());
+        entry.set_live_granules(live);
+        (spaces.classify(block), entry.state())
+    }
+
+    #[test]
+    fn a_block_with_512_granules_free_is_recyclable_and_with_511_full() {
+        assert_eq!(classified_with(1535).0, Class::Recyclable, "513 free");
+        assert_eq!(classified_with(1536).0, Class::Recyclable, "512 free");
+        assert_eq!(
+            classified_with(1537),
+            (Class::Full, block_state::FULL),
+            "511 free"
+        );
+        // A count past 2048, aliased under the wrap, is a full block.
+        assert_eq!(classified_with(3000), (Class::Full, block_state::FULL));
+        assert_eq!(classified_with(u16::MAX), (Class::Full, block_state::FULL));
+    }
+
+    #[test]
+    fn a_free_block_counts_its_empty_majors_to_saturation() {
+        let mut spaces = spaces();
+        let l = LocalAllocator::default();
+        let objects = fill_blocks(&spaces, &l, 1);
+        let block = block_of(&spaces, objects[0]);
+        spaces.retire(&BumpBuffer::default(), &l);
+        for majors in 1..=3 {
+            spaces.flip();
+            spaces.classify_rest();
+            let entry = spaces.regions().entry(block);
+            assert_eq!(entry.empty_majors(), majors, "empty and then free");
+            assert_eq!(
+                (entry.space(), entry.state()),
+                (space_id::NONE, block_state::FREE)
+            );
+        }
+        spaces.regions().entry(block).set_empty_majors(254);
+        for _ in 0..2 {
+            spaces.flip();
+            spaces.classify_rest();
+            assert_eq!(spaces.regions().entry(block).empty_majors(), 255);
+        }
+    }
+
+    #[test]
+    fn a_block_is_stamped_swept_at_its_end_and_not_when_retired_partly_swept() {
+        for to_the_end in [false, true] {
+            let mut spaces = spaces();
+            let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+            let pairs: Vec<_> = (0..8).map(|_| spaces.alloc_small(&buf, &l, 16)).collect();
+            let block = block_of(&spaces, pairs[0]);
+            spaces.retire(&buf, &l);
+            spaces.flip();
+            for k in [1, 3, 5] {
+                spaces.mark_for_test(at(pairs[k]), 1);
+            }
+            // Holes 0..1, 2..3, 4..5 and 6..2048: the first refill takes 0..1.
+            spaces.alloc_small(&buf, &l, 16);
+            assert_eq!(l.block(), Some(block));
+            let entry = spaces.regions().entry(block);
+            if to_the_end {
+                for _ in 0..3 {
+                    spaces.alloc_small(&buf, &l, 16);
+                }
+                assert_eq!(entry.swept_epoch(), spaces.major(), "stamped at its end");
+            } else {
+                spaces.retire(&buf, &l);
+                assert_eq!((buf.ap(), buf.limit(), l.block()), (0, 0, None));
+                assert_eq!(entry.state(), block_state::FULL);
+                assert_eq!(entry.swept_epoch(), 0, "partly swept: unstamped");
+            }
+        }
+    }
+
+    #[test]
+    fn an_overflow_only_program_reuses_its_blocks_across_flips() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        for _ in 0..4 {
+            fill_blocks(&spaces, &l, 3);
+            spaces.retire(&buf, &l);
+            spaces.flip();
+        }
+        assert_eq!(spaces.pool().committed_blocks(), 3);
+    }
+
+    #[test]
+    fn classify_rest_then_allocation_classifies_each_block_once() {
+        let mut spaces = spaces();
+        let l = LocalAllocator::default();
+        let objects = fill_blocks(&spaces, &l, 3);
+        let buf = BumpBuffer::default();
+        spaces.retire(&buf, &l);
+        spaces.flip();
+        spaces.mark_for_test(at(objects[4]), 512);
+        spaces.classify_rest();
+        assert_eq!(spaces.pool().next_unclassified(), None);
+        let entry = |k| spaces.regions().entry(BlockIndex::new(k));
+        let majors = || (0..3).map(|k| entry(k).empty_majors()).collect::<Vec<_>>();
+        assert_eq!(majors(), [1, 0, 1]);
+        // Allocation takes from the lists the drain filled: block 1's
+        // holes, then the free blocks 0 and 2, with no second count.
+        let mut blocks = Vec::new();
+        for _ in 0..1536 / 16 + 128 + 1 {
+            let block = block_of(&spaces, spaces.alloc_small(&buf, &l, 256));
+            if blocks.last() != Some(&block) {
+                blocks.push(block);
+            }
+        }
+        assert_eq!(
+            blocks,
+            [BlockIndex::new(1), BlockIndex::new(0), BlockIndex::new(2)]
+        );
+        assert_eq!(
+            majors(),
+            [0, 0, 0],
+            "each reset as it is taken, counted once"
+        );
+    }
+
+    #[test]
+    fn allocation_after_a_flip_goes_to_the_same_offsets() {
+        let run = || {
+            let mut spaces = spaces();
+            let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+            let size = |k: usize| 16 * (k % 16 + 1);
+            let first: Vec<_> = (0..600)
+                .map(|k| spaces.alloc_small(&buf, &l, size(k)))
+                .collect();
+            spaces.retire(&buf, &l);
+            spaces.flip();
+            for (k, &p) in first.iter().enumerate().filter(|(k, _)| k % 3 == 0) {
+                spaces.mark_for_test(at(p), (size(k) / 16) as u16);
+            }
+            (0..600)
+                .map(|k| offset(&spaces, spaces.alloc_small(&buf, &l, size(7 * k))))
+                .collect::<Vec<_>>()
+        };
+        let (a, b) = (run(), run());
+        assert_eq!(a, b);
+        assert!(
+            a.iter().any(|&o| o < BLOCK),
+            "the survivors' block was reused"
+        );
+    }
+
+    #[test]
+    fn a_block_taken_off_the_free_list_before_the_scan_is_never_classified() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        fill_blocks(&spaces, &l, 3);
+        spaces.retire(&buf, &l);
+        spaces.flip();
+        spaces.classify_rest();
+        // All three are free, and stay on the free list across the flip.
+        spaces.flip();
+        // The overflow allocator takes block 0 off the free list ahead of
+        // the scan; the small allocator's scan must pass it by.
+        let over = block_of(&spaces, spaces.alloc_slow(&buf, &l, 512));
+        assert_eq!(over, BlockIndex::new(0));
+        let small = block_of(&spaces, spaces.alloc_small(&buf, &l, 16));
+        assert_eq!(
+            small,
+            BlockIndex::new(1),
+            "never the overflow allocator's block"
+        );
+        let entry = |k| spaces.regions().entry(BlockIndex::new(k));
+        assert_eq!(entry(0).state(), block_state::SOS_ACTIVE);
+        assert_eq!(
+            entry(2).empty_majors(),
+            2,
+            "free across the flip, a major more empty"
+        );
+        assert_eq!(spaces.pool().committed_blocks(), 3);
     }
 }

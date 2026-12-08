@@ -2295,6 +2295,28 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   initialising pass. The block pool claims blocks past a frontier, each
   claim checked with `ensure_within` as above, and keeps a FIFO free list.
   The heap's reservation is not carved yet: its spaces come with #1054.
+- **The small-object space** (5a.5, #1053; `patina_gc::space::sos`),
+  tested on `TestModel` only until #1054 builds it over the heap's
+  reservation. A mutator allocates through a `BumpBuffer`, the 16 B
+  `ap` and `limit` a `Mutator` embeds at offsets 0 and 8, and a
+  `LocalAllocator`, what only Rust reads (decision D2). `alloc_slow` never
+  collects. Over 8 KiB it panics until #1056. Over 256 B it goes to the
+  overflow allocator, empty blocks only. Otherwise it takes, in order:
+  the current block's next hole; a recyclable block; an empty block, its
+  metadata cleared; a fresh block; and then it stops the process. The lazy
+  sweep reads only metadata and zeroes every hole it passes, one too small
+  for the request too (D7), so a block stamped swept holds no stale byte.
+  Classification has one rule and one cursor (D6), the pool's scan over
+  the blocks claimed before the last flip, which step 4 advances lazily
+  and `classify_rest` drains for the collector's pause. The flip keeps the
+  free list, whose blocks belong to no space, and the scan counts each a
+  major more empty. A block taken this cycle, which the overflow
+  allocator can take off the free list ahead of the scan, carries this
+  major in `swept_epoch`, and the scan skips it, so a block in use is
+  never classified. Still to come: the marker that sets `STATE`, `END`
+  and the live counts (5a.6), and with it the catch-up sweep of blocks
+  left unswept, whose stale epochs alias two flips later; the poison fill
+  of holes (#1054, D5).
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
   unhinted try, the window's edges); 10,000 placed 16 GiB reservations,
   each the full size and in the window, which a leak would exhaust;
