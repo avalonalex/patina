@@ -24,10 +24,11 @@
 //! - [`MetaByte`], one granule's metadata byte, with its eight bits named in
 //!   [`meta`] (5a.5);
 //! - the carve of a heap's reservation into metadata, a block table and
-//!   blocks, and the pool that hands blocks out ([`space`], 5a.5).
+//!   blocks, the pool that hands blocks out, and the small-object space
+//!   that allocates in them ([`space`], 5a.5).
 //!
-//! The spaces, the collector and its contract come in the items after these
-//! (5a.3 to 5a.7). Unsafe code here
+//! The rest of the spaces, the collector and its contract come in the items
+//! after these (5a.3 to 5a.7). Unsafe code here
 //! follows core's rules: `unsafe_op_in_unsafe_fn` is denied, and every
 //! `unsafe` block says why it is sound (`undocumented_unsafe_blocks`).
 

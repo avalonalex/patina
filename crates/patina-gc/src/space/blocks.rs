@@ -448,7 +448,6 @@ impl Regions {
     /// the large-object space and 5e's limits come later). One block more
     /// than the carve's would need more than the reservation has, by the
     /// carve's maximality, so the check cannot pass.
-    #[expect(dead_code, reason = "`alloc_slow`'s last resort, 5a.5 PR 3")]
     pub(crate) fn exhausted(&self) -> ! {
         let base = self.reservation.base().addr().get();
         self.reservation
