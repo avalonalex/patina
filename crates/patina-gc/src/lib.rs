@@ -2,27 +2,34 @@
 //!
 //! It sits below `patina-core` and names nothing above it: core depends on
 //! this crate, and a backend reaches it through core. Stage 5a builds it up
-//! in steps. This first one holds the representation's words and slots and
-//! the host payload id:
+//! in steps. So far it holds the representation's words and slots, the host
+//! payload id and the reservation of address space:
 //!
 //! - [`Word`]: a heap word's bits, and [`Address`], the byte address a block
 //!   reference names once stage 5b makes words addresses;
 //! - [`HeapSlot`]: one word of the heap as a cell, the slot a root provider
 //!   reports and the funnel writes;
 //! - [`HostId`] and its [`Generation`], which core's host payload table
-//!   keys its entries by.
+//!   keys its entries by;
+//! - [`Reservation`], a range of address space that never moves, which the
+//!   VM's register stack lives in, over a [`VirtualMemory`]: the system's
+//!   mappings ([`vm::Mmap`]), or one allocation ([`vm::VecBacked`]).
 //!
-//! The reservation, the spaces, the collector and its contract come in the
-//! items after this one (5a.2's later PRs, 5a.3 to 5a.7). Unsafe code here
+//! The heap's own reservation, the spaces, the collector and its contract
+//! come in the items after these (the rest of 5a.2, then 5a.3 to 5a.7). Unsafe code here
 //! follows core's rules: `unsafe_op_in_unsafe_fn` is denied, and every
 //! `unsafe` block says why it is sound (`undocumented_unsafe_blocks`).
 
 mod host;
+pub mod reservation;
 mod slot;
+pub mod vm;
 mod word;
 
 pub use host::{Generation, HostId};
+pub use reservation::Reservation;
 pub use slot::HeapSlot;
+pub use vm::{VirtualMemory, default_vm};
 pub use word::{Address, STAMP_SHIFT, Word};
 
 /// Whether the stale-reference checks are compiled in (#621): in a debug

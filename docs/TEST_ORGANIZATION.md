@@ -229,6 +229,9 @@ an `unsafe` block of `patina-core`, and when `rust-toolchain.toml` is bumped
 5a.10's. The modules whose tests run Scheme programs or deep structures are
 left out, as too slow there; the header lists them, and each test Miri cannot
 run carries its reason in an `ignore`. Its first run found #1072.
+`patina-gc`'s tests, the reservation's among them since 5a.2, are not in the
+script: run `cargo +nightly-2026-12-01 miri test -p patina-gc`, under
+`MIRIFLAGS=-Zmiri-strict-provenance`, until 5a.10's lane runs them.
 
 ### Scheme test files (`tests/scheme/`, driven by `scheme_suite.rs`)
 

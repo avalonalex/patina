@@ -33,10 +33,10 @@ patina-gc = { path = "../patina-gc" }
 # (`heap/account.rs`, #607), and `sigaction`, which forwards SIGINT to a
 # heap's interrupt handle (`heap/interrupt.rs`, #701). Since then also the
 # process's footprint and CPU time (`heap/telemetry.rs`), the census's
-# `atexit` (`census.rs`), the memory budget's readings (`heap/budget.rs`,
-# #907: `sysctlbyname`, `sysconf`, `getrlimit(RLIMIT_AS)`) and a
-# reservation's `mmap`, `madvise` and `munmap` (`heap/reservation.rs`,
-# #908). The binary had it already, through rustyline.
+# `atexit` (`census.rs`) and the memory budget's readings (`heap/budget.rs`,
+# #907: `sysctlbyname`, `sysconf`, `getrlimit(RLIMIT_AS)`); a reservation's
+# `mmap`, `madvise` and `munmap` until they moved to `patina-gc` with it
+# (#908, 5a.2). The binary had it already, through rustyline.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

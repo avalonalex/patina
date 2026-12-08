@@ -2209,13 +2209,17 @@ set (macOS refuses to set `RLIMIT_AS`).
 
 ### 6.4 A reservation of address space (#908)
 
-`crates/patina-core/src/heap/reservation.rs` reserves a range of address
-space that never moves, takes physical pages as they are written and gives
-them back a range at a time (`Reservation`; `PRD/GC_PRD.md` §11.1, §17.3
-and K13). The register stack is to live in one, and the heap's own follows
-at stage 5.
+`crates/patina-gc/src/reservation.rs` reserves a range of address space
+that never moves, takes physical pages as they are written and gives them
+back a range at a time (`Reservation`; `PRD/GC_PRD.md` §11.1, §17.3 and
+K13). The VM's register stack lives in one since #908's 7c, and the heap's
+own follows at stage 5. It moved from core's `heap/reservation.rs`, which re-exports it,
+at 5a.2 (#1053), and since then makes its calls of the system through a
+`VirtualMemory` (`patina-gc`'s `vm.rs`), an unsafe trait whose
+implementations promise what a region is: `Mmap`, the first two columns
+below, or `VecBacked`, the third, as `default_vm` picks for the build.
 
-| | Linux | macOS, other unix | elsewhere (CI builds none) |
+| | Linux | macOS, other unix | elsewhere (CI builds none), and Miri |
 |---|---|---|---|
 | reserving | one `mmap`: private, anonymous, read-write, `MAP_NORESERVE` | the same without the flag | one zeroed allocation |
 | a page is the process's | from its first write | from its first write | from the start |
@@ -2284,9 +2288,9 @@ which no deterministic reading saw.
   twenty times over, whose collections come one to a cycle.
 - **Giving pages back is outside the pause's record, and not free:** the
   1.3 GiB of a 10 M-frame recursion cost 112 M instructions and about
-  10 ms, once. On a target with no mapping calls the reservation is one
-  allocation (`Reservation`'s fallback), a decommit zeroes it, and the key
-  falls though nothing went back.
+  10 ms, once. Where `default_vm` picks `VecBacked` (a target other than
+  unix, and Miri) the reservation is one allocation, a decommit zeroes it,
+  and the key falls though nothing went back.
 - **`(gc-stats)`'s `committed-stack-bytes`** is the committed end: what was
   granted and not given back, so within 256 KiB above what was written.
   The buffer publishes it on the heap's carrier where it moves
@@ -3043,10 +3047,14 @@ crate root names. The rest of C9 is in §9.8.
 **Where `unsafe` code may be (#698).** Unsafe heap access is confined to
 `patina-core`, `patina-vm` and `patina-tree-walker`, the trusted island of
 `PRD/GC_PRD.md` §11.3, and to `patina-gc` (5a.2, #1053), whose `unsafe`
-is `HeapSlot`'s: a slice of words viewed as slots, and a slot made at an
-address against the reservation's base; and later the JIT crate. Core's
-`unsafe` blocks are libc calls (the reservation's mappings, the OS readings,
-the interrupt's signal), the branding of a raw word or slice as a `Value`,
+is `HeapSlot`'s (a slice of words viewed as slots, and a slot made at an
+address against the reservation's base) and the reservation's: the libc
+mappings behind `VirtualMemory` (`vm.rs`: `mmap`, `madvise`, `munmap`,
+`sysconf`), the allocator calls of its `VecBacked`, and `Reservation`'s
+address arithmetic, decommit and release; and later to the JIT crate.
+`VirtualMemory` is an unsafe trait, since unsafe code relies on what a
+region is. Core's `unsafe` blocks are libc calls (the OS readings, the
+interrupt's signal), the branding of a raw word or slice as a `Value`,
 the code store's boxed bodies, the unguarded table reads and the unchecked
 read of a descriptor's parts; the VM's reach `VmState` through
 `VmApplyContext`'s raw pointer, read code bodies, constants and link tables

@@ -77,8 +77,8 @@ fp+40  r0 … rₙ₋₁
   return); a push and a pop now touch the buffer alone.
 - **The live stack is a reservation** (4d.7c, #908). The machine's own
   stack, `LiveStack`, keeps its words in a range of address space the size
-  of its cap, rounded up to a page (`Reserved`, over `patina-core`'s
-  `heap/reservation.rs`; `docs/GC_DESIGN.md` §6.4), mapped when the machine
+  of its cap, rounded up to a page (`Reserved`, over `patina-gc`'s
+  `reservation.rs`; `docs/GC_DESIGN.md` §6.4), mapped when the machine
   is built.
   - **It never moves.** A frame's address holds from its push to its pop,
     which JIT code and a frame pointer held in a register need, and the
