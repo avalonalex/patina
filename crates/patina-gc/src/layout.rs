@@ -160,7 +160,7 @@ impl FieldLayout {
     /// Its displacement from a reference with `tag`: `offset − tag`, what a
     /// load through the reference's word adds (§5's last column: a pair's
     /// car at `w − 4`, its cdr at `w + 4`).
-    pub const fn from_word(&self, tag: Tag) -> i32 {
+    pub const fn displacement(&self, tag: Tag) -> i32 {
         self.offset as i32 - tag.0 as i32
     }
 }
@@ -220,25 +220,18 @@ impl KindLayout {
     /// Its size in bytes with a tail of `len` units, rounded up to the
     /// granule (§6: "sizes round up to 16 B", so a three-word kind is 32).
     /// `len` is the tail's length, never a payload in the header's bits,
-    /// and 0 for a kind with no tail. `None` where it is not, where it is
-    /// past what a header holds, or where the size does not fit a `usize`.
+    /// and 0 for a kind with no tail. `None` where it is not, or where it
+    /// is past what a header holds.
     pub const fn size_for(&self, len: usize) -> Option<usize> {
         let bytes = match self.tail {
             None if len == 0 => self.fixed as usize,
             None => return None,
             Some(_) if len as u64 > MAX_HEADER_LENGTH => return None,
-            Some(tail) => match len.checked_mul(tail.unit as usize) {
-                Some(units) => match units.checked_add(self.fixed as usize) {
-                    Some(bytes) => bytes,
-                    None => return None,
-                },
-                None => return None,
-            },
+            // At most 2^48 units of 255 bytes past a `u16`: well inside the
+            // 64-bit `usize` this crate requires (`slot.rs`).
+            Some(tail) => len * tail.unit as usize + self.fixed as usize,
         };
-        match bytes.checked_add(GRANULE - 1) {
-            Some(up) => Some(up & !(GRANULE - 1)),
-            None => None,
-        }
+        Some((bytes + GRANULE - 1) & !(GRANULE - 1))
     }
 
     /// The header of an object of this kind: `bits << 16 | code << 8 |
@@ -301,21 +294,21 @@ pub enum TagDispatch {
     ByHeaderType,
 }
 
-/// The sentinel of [`LayoutTable::by_type`]: no kind has the type code.
-pub const NO_KIND: u8 = u8::MAX;
+/// The sentinel of `LayoutTable::by_type`: no kind has the type code.
+const NO_KIND: u8 = u8::MAX;
 
-/// A heap's kinds, checked as the table is made ([`Self::new`]), and the
-/// arrays that find a kind from a tag and a header's type code.
+/// A heap's kinds, checked as the table is made: [`Self::new`] is the only
+/// way to make one, so every table is a checked one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LayoutTable {
     /// The model's name.
-    pub name: &'static str,
+    name: &'static str,
     /// Its kinds, each at its [`KindId`]'s index.
-    pub kinds: &'static [KindLayout],
+    kinds: &'static [KindLayout],
     /// What each of the sixteen tags names.
-    pub by_tag: [TagDispatch; 16],
+    by_tag: [TagDispatch; 16],
     /// The kind each type code names, or [`NO_KIND`].
-    pub by_type: [u8; 256],
+    by_type: [u8; 256],
 }
 
 impl LayoutTable {
@@ -327,8 +320,11 @@ impl LayoutTable {
     ///
     /// # Panics
     ///
-    /// Where a rule of the module's is broken, with the rule's message: in a
-    /// `const`, the build fails.
+    /// Where a rule of the module's is broken, with the rule's message. In a
+    /// `const` the build fails, where the compiler evaluates it: always for
+    /// a free `const` item, but for an associated `const` only where code
+    /// the build compiles uses it. So a table is made in a free `const`, as
+    /// `declare_layouts!` makes it, and the [`ObjectModel`] refers to that.
     pub const fn new(name: &'static str, kinds: &'static [KindLayout]) -> Self {
         // Each index fits a `u8` below the sentinel.
         assert!(
@@ -394,6 +390,21 @@ impl LayoutTable {
         }
     }
 
+    /// The model's name.
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Its kinds, each at its [`KindId`]'s index.
+    pub const fn kinds(&self) -> &'static [KindLayout] {
+        self.kinds
+    }
+
+    /// What `tag` names.
+    pub const fn dispatch(&self, tag: Tag) -> TagDispatch {
+        self.by_tag[tag.bits() as usize]
+    }
+
     /// The kind `id` names.
     ///
     /// # Panics
@@ -452,6 +463,22 @@ const fn check_kind(kind: &KindLayout) {
         !kind.tag.is_pointer_free() || kind.is_pointer_free(),
         "layout: a kind on a pointer-free tag is pointer-free (PRD/GC_PRD.md sections 5 and 6)"
     );
+    // The tags whose loads §5 gives without a header load: element i of a
+    // `0110` object at `w + 2 + 8i`, unit i of a `1100` one at
+    // `w − 4 + 4i`, byte i of a `1110` one at `w − 6 + i`.
+    let shape = match kind.tag.bits() {
+        0b0110 => Some((8, TailRole::Values)),
+        0b1100 => Some((4, TailRole::Units)),
+        0b1110 => Some((1, TailRole::Units)),
+        _ => None,
+    };
+    if let Some((unit, role)) = shape {
+        assert!(
+            kind.fixed == 8
+                && matches!(kind.tail, Some(tail) if tail.unit == unit && tail.role as u8 == role as u8),
+            "layout: a kind on the vector, string or bytevector tag is its header and the tail section 5 loads (PRD/GC_PRD.md section 5)"
+        );
+    }
     if let Some(tail) = kind.tail {
         assert!(
             headered,
@@ -485,7 +512,9 @@ const fn check_kind(kind: &KindLayout) {
 /// [`Self::LAYOUT`] describes every object a heap over the model holds: the
 /// collector reads an object's words, and finds the references among them,
 /// by the table alone. `declare_layouts!` implements it, from the Rust
-/// structures whose offsets the table holds. The methods §6 and §14 add
+/// structures whose offsets the table holds, with [`Self::LAYOUT`]
+/// referring to a free `const`, which the build evaluates, and so checks,
+/// whether or not anything uses the model ([`LayoutTable::new`]). The methods §6 and §14 add
 /// (`size`, `trace`, `copy`, `verify`) answer from the same table.
 pub unsafe trait ObjectModel: 'static {
     /// The model's kinds.
@@ -654,6 +683,22 @@ mod tests {
         never_barrier: true,
     };
 
+    /// Not in the table: a `1111` kind with a tail, for the tail's rules.
+    const BIGNUM: KindLayout = KindLayout {
+        name: "Bignum",
+        id: KindId(9),
+        tag: Tag::new(0b1111),
+        header: HeaderRule::Typed { code: 40 },
+        fixed: 8,
+        fields: &[word("header", 0, FieldRole::Header)],
+        tail: Some(Tail {
+            offset: 8,
+            unit: 8,
+            role: TailRole::Units,
+        }),
+        never_barrier: false,
+    };
+
     const HOST: KindLayout = KindLayout {
         name: "HostHandle",
         id: KindId(8),
@@ -733,9 +778,12 @@ mod tests {
 
     #[test]
     fn a_kind_is_found_by_its_tag_and_header_type() {
-        assert_eq!(TABLE.by_tag[0b0100], TagDispatch::Kind(KindId(0)));
-        assert_eq!(TABLE.by_tag[0b0101], TagDispatch::Unused);
-        assert_eq!(TABLE.by_tag[0b1111], TagDispatch::ByHeaderType);
+        assert_eq!(
+            TABLE.dispatch(Tag::new(0b0100)),
+            TagDispatch::Kind(KindId(0))
+        );
+        assert_eq!(TABLE.dispatch(Tag::new(0b0101)), TagDispatch::Unused);
+        assert_eq!(TABLE.dispatch(Tag::new(0b1111)), TagDispatch::ByHeaderType);
         for kind in KINDS {
             let code = match kind.header {
                 HeaderRule::Headerless => None,
@@ -770,16 +818,18 @@ mod tests {
         assert_eq!(STRING.size_for(3), Some(32));
         assert_eq!(BYTES.size_for(9), Some(32));
         assert_eq!(CODE.size_for(2), Some(48));
-        // No tail to have a length; one past a header's; one too long for
-        // a size.
+        // No tail to have a length, and lengths past a header's.
         assert_eq!(PAIR.size_for(1), None);
         assert_eq!(
             BYTES.size_for(MAX_HEADER_LENGTH as usize),
             Some((MAX_HEADER_LENGTH as usize + 8 + 15) & !15)
         );
         assert_eq!(BYTES.size_for(MAX_HEADER_LENGTH as usize + 1), None);
-        assert_eq!(BYTES.size_for(usize::MAX - 4), None);
-        assert_eq!(VECTOR.size_for(usize::MAX / 4), None);
+        assert_eq!(BYTES.size_for(usize::MAX), None);
+        assert_eq!(
+            VECTOR.size_for(MAX_HEADER_LENGTH as usize),
+            Some(1 << 51) // the header and 2^48 − 1 words
+        );
     }
 
     #[test]
@@ -804,11 +854,11 @@ mod tests {
 
     #[test]
     fn displacements_are_section_5_s_loads() {
-        let at = |kind: &KindLayout, i: usize| kind.fields[i].from_word(kind.tag);
+        let at = |kind: &KindLayout, i: usize| kind.fields[i].displacement(kind.tag);
         assert_eq!((at(&PAIR, 0), at(&PAIR, 1)), (-4, 4));
         // Word k of a `1111` object at `w − 15 + 8k`.
         for (k, field) in IDENTIFIER.fields.iter().enumerate() {
-            assert_eq!(field.from_word(IDENTIFIER.tag), 8 * k as i32 - 15);
+            assert_eq!(field.displacement(IDENTIFIER.tag), 8 * k as i32 - 15);
         }
         // A vector's element 0, and a string's and a bytevector's unit 0,
         // just past the header.
@@ -968,7 +1018,7 @@ mod tests {
             ],
             ..CODE
         });
-        assert_eq!(table.kinds.len(), 2);
+        assert_eq!(table.kinds().len(), 2);
     }
 
     #[test]
@@ -1109,7 +1159,7 @@ mod tests {
                 unit: 3,
                 role: TailRole::Units,
             }),
-            ..BYTES
+            ..BIGNUM
         });
     }
 
@@ -1122,7 +1172,47 @@ mod tests {
                 unit: 4,
                 role: TailRole::Values,
             }),
+            ..BIGNUM
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "the tail section 5 loads")]
+    fn a_vector_with_a_fixed_word_past_its_header_is_refused() {
+        let _ = with_pair!(KindLayout {
+            fixed: 16,
+            fields: &[
+                word("header", 0, FieldRole::Header),
+                word("extra", 1, FieldRole::Value),
+            ],
+            tail: Some(Tail {
+                offset: 16,
+                unit: 8,
+                role: TailRole::Values,
+            }),
             ..VECTOR
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "the tail section 5 loads")]
+    fn a_string_of_bytes_is_refused() {
+        let _ = with_pair!(KindLayout {
+            tail: Some(Tail {
+                offset: 8,
+                unit: 1,
+                role: TailRole::Units,
+            }),
+            ..STRING
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "the tail section 5 loads")]
+    fn a_bytevector_without_a_tail_is_refused() {
+        let _ = with_pair!(KindLayout {
+            tail: None,
+            ..BYTES
         });
     }
 
