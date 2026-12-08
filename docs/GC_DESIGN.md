@@ -2282,9 +2282,8 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   program left open (#786). Nothing claims from the heap's reservation
   before pairs move into blocks (#1054), so the abort first binds there;
   until stage 5e (#1057) fits `max_heap` to the reservation it is the
-  heap's limit. Unit tests run their binary again as a child that claims a
-  byte past the end of a reservation, and check for `SIGABRT` after the
-  diagnostic, and with stderr a pipe that has no reader.
+  heap's limit. The line gives the bytes needed and reserved; how the size
+  was chosen is the "Size" bullet's.
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
   unhinted try, the window's edges); 10,000 placed 16 GiB reservations,
   each the full size and in the window, which a leak would exhaust;
@@ -2293,8 +2292,11 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   each range's first and last pages are unmapped, and on Linux
   `/proc/self/maps`; `many_heaps` on both CI legs, which fails on a heap
   short of the budget's size or a refused size and prints where the
-  reservations were placed; and on the Linux leg a child under `ulimit -v`
-  of 4 GiB whose heap gets its quarter whole.
+  reservations were placed; on the Linux leg a child under `ulimit -v`
+  of 4 GiB whose heap gets its quarter whole; and for the abort, the unit
+  tests' binary run again as a child that claims a byte past the end of a
+  reservation, which ends by `SIGABRT` after the diagnostic, and with
+  stderr a pipe that has no reader.
 
 **The VM's register stack is in one** since #908's 7c (`VM_RUNTIME.md`
 §2.1): the machine reserves its stack's cap when it is built, every write

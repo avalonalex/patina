@@ -189,8 +189,8 @@ impl Reservation {
         address.get().wrapping_sub(self.base.addr().get()) < self.size
     }
 
-    /// Return if `end`, in bytes from the base, is within the reservation;
-    /// past it, stop the process with one line on stderr (ruling T2-5 (a)
+    /// Returns where `end`, in bytes from the base, is within the
+    /// reservation; past it, stops the process with one line on stderr (ruling T2-5 (a)
     /// on #1052: filling the heap's reservation aborts with a diagnostic
     /// until stage 5e fits it). Whatever claims room in the heap's
     /// reservation checks the claim's end here first (5a.5's frontier);
@@ -274,9 +274,9 @@ fn checked_page(vm: &dyn VirtualMemory) -> usize {
 }
 
 /// The diagnostic [`Reservation::ensure_within`] stops the process with:
-/// `end` bytes from the base asked for, in a reservation of `size`. The
-/// size is the heap's budget (core's `heap_reservation_bytes`), or less
-/// where the system refused that.
+/// `end` bytes from the base asked for, in a reservation of `size`. How the
+/// size was chosen is core's (`heap::reservation::heap_reservation`), and
+/// differs with the memory, so the line gives the two numbers alone.
 struct Full {
     size: usize,
     end: usize,
@@ -288,9 +288,8 @@ impl std::fmt::Display for Full {
         write!(
             f,
             "patina: the heap's address-space reservation is full: {end} bytes \
-             needed, {size} reserved (min(16 GiB, 75% of memory, a quarter of \
-             RLIMIT_AS), not below 64 MiB, halved where the system refused it) \
-             until stage 5e (#1057)"
+             needed, {size} reserved; the heap cannot grow past it until stage \
+             5e (#1057)"
         )
     }
 }
