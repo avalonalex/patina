@@ -3,7 +3,7 @@
 //! It sits below `patina-core` and names nothing above it: core depends on
 //! this crate, and a backend reaches it through core. Stage 5a builds it up
 //! in steps. So far it holds the representation's words and slots, the host
-//! payload id and the reservation of address space:
+//! payload id, the reservation of address space and the layout table:
 //!
 //! - [`Word`]: a heap word's bits, and [`Address`], the byte address a block
 //!   reference names once stage 5b makes words addresses;
