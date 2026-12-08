@@ -19,7 +19,9 @@ env:
 # that file for each cargo invocation, so CI and local development cannot
 # drift apart. `rustup show` materializes it; there is deliberately no
 # toolchain version anywhere in this file, because a second copy is a second
-# thing to forget when bumping.
+# thing to forget when bumping. The one exception is the `miri` job, which
+# runs the nightly that scripts/run_miri_core_subset.sh pins, and reads its
+# name from the script, so that file holds that version's only copy.
 
 jobs:
   test:
@@ -467,7 +469,7 @@ jobs:
       || github.event.pull_request.stack.position == github.event.pull_request.stack.size
       || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
     runs-on: ubuntu-latest
-    # Measured locally (M4 Pro, 2026-12-08): core's subset in 131 s and
+    # Measured locally (M4 Pro, 2026-12-07): core's subset in 131 s and
     # patina-gc in 11 s, after a warm build; the runner was about 2.2x
     # slower than that Mac on the interpreter lanes. The limit stops a test
     # that a change makes crawl under the interpreter.
@@ -483,6 +485,10 @@ jobs:
       run: |
         toolchain="$(scripts/run_miri_core_subset.sh --print-toolchain)"
         echo "MIRI_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+        # Every later step's rustc and cargo are the nightly's, rust-cache's
+        # key included, so that rust-toolchain.toml's stable is not
+        # installed for a job that never builds with it.
+        echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
         rustup toolchain install "$toolchain" --profile minimal --component miri --component rust-src
     - name: Cache Miri's standard library
       uses: actions/cache@v4

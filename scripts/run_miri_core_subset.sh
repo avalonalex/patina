@@ -50,25 +50,6 @@ set -euo pipefail
 
 TOOLCHAIN="nightly-2026-12-01"
 
-# Each part's counts (`#[cfg(unix)]` tests included). Change them with the
-# tests that change them; `ignored` with the test's reason. Linux has one
-# more `patina-gc` test than macOS, which Miri ignores: the reservation under
-# a real `RLIMIT_AS`, which macOS refuses to set.
-case "$(uname -s)" in
-    Darwin)
-        CORE_PASSED=193 CORE_IGNORED=2
-        GC_PASSED=35 GC_IGNORED=10
-        ;;
-    Linux)
-        CORE_PASSED=193 CORE_IGNORED=2
-        GC_PASSED=35 GC_IGNORED=11
-        ;;
-    *)
-        echo "error: no pinned counts for $(uname -s); add them to $0" >&2
-        exit 2
-        ;;
-esac
-
 SUBSET=(
     value::tests:: # also tagged_value::tests::
     heap::mutator::tests::
@@ -103,6 +84,34 @@ custom=0
 if [[ ${#filters[@]} -gt 0 ]]; then
     SUBSET=("${filters[@]}")
     custom=1
+fi
+
+# Each part's counts (`#[cfg(unix)]` tests included), read only where the
+# subset runs whole. Change them with the tests that change them; `ignored`
+# with the test's reason. Linux has one more `patina-gc` test than macOS,
+# which Miri ignores: the reservation under a real `RLIMIT_AS`, which macOS
+# refuses to set. They are the host's: Miri interprets for the host here, so
+# a run for another target (`--target`, `CARGO_BUILD_TARGET`) is refused.
+if [[ $custom -eq 0 ]]; then
+    if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
+        echo "error: CARGO_BUILD_TARGET is set; the pinned counts are the host's" >&2
+        exit 2
+    fi
+    case "$(uname -s)" in
+        Darwin)
+            CORE_PASSED=193 CORE_IGNORED=2
+            GC_PASSED=35 GC_IGNORED=10
+            ;;
+        Linux)
+            CORE_PASSED=193 CORE_IGNORED=2
+            GC_PASSED=35 GC_IGNORED=11
+            ;;
+        *)
+            echo "error: no pinned counts for $(uname -s); add them to $0," >&2
+            echo "  or pass filters, which are not held to counts" >&2
+            exit 2
+            ;;
+    esac
 fi
 flags="$flags${MIRIFLAGS:+ $MIRIFLAGS}"
 
