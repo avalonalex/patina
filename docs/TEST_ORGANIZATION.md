@@ -1002,8 +1002,9 @@ and `raw_environment` sit on each, beside a twin calling `lookup` or
 
 **Purpose:** pin what the compiler must refuse. That covers the brand of
 `PRD/GC_PRD.md` §11.3 (#703, #709), the store funnel's seal (#708), the
-`Trace` derive's checks (#686) and the deprecations #831 and #839 made by
-#601's convention, and what an implementor of `Backend` sees of the latter.
+`Trace` derive's checks (#686), `declare_layouts!`'s (§6, 5a.4) and the
+deprecations #831 and #839 made by #601's convention, and what an
+implementor of `Backend` sees of the latter.
 - **Each case** is a `compile_fail` doctest with its error code pinned,
   beside a positive twin: the same code with the violation removed, which
   compiles.
@@ -1018,6 +1019,9 @@ and `raw_environment` sit on each, beside a twin calling `lookup` or
 
 | Crate | Item | Case | Error |
 |-------|------|------|-------|
+| gc | `declare_layouts!` | a kind whose structure needs `Drop`, by a raw field's type (5a.4, #1053); the twin's type has no `Drop` | E0080 |
+| gc | `declare_layouts!` | a raw field that may hold a value: a `HeapSlot` is not `RawBits` (5a.4); the twin's is a `u64` | E0277 |
+| gc | `declare_layouts!` | a table that breaks a rule of `LayoutTable::new`'s, a raw word beside a value, in a module nothing uses (5a.4); the twin marks the kind never barriered | E0080 |
 | core | `value` module | a value in a `static` (its twin is a `const`) | E0277 |
 | core | `heap::cx` module | a value leaving the call that made it | a lifetime error, no code |
 | core | `heap::cx` module | a value used after a call that may collect: a safe point while a context lives | E0499 |
@@ -1055,7 +1059,7 @@ and `raw_environment` sit on each, beside a twin calling `lookup` or
 **Run with** (CI runs the same, as "Compile-time checks", and the
 interpreter's in "Embedding examples and feature combinations"):
 ```bash
-cargo test -p patina-core -p patina-macros -p patina-primitives -p patina-frontend --doc
+cargo test -p patina-gc -p patina-core -p patina-macros -p patina-primitives -p patina-frontend --doc
 cargo test -p patina-interpreter --doc
 ```
 

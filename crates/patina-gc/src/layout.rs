@@ -30,11 +30,12 @@
 //! (#1055), records at 5d (#1056). Until then the table refuses a second
 //! headerless kind on a tag, and a tail with no header.
 //!
-//! Nothing here reads or writes the heap: the data alone. `declare_layouts!`
-//! makes a table from Rust structures, so that a field's offset is the
-//! compiler's (the next PR of 5a.4); the methods §6 and §14 give an
-//! `ObjectModel` (`size`, `trace`, `copy`, `verify`) come with the items
-//! that use them.
+//! Nothing here reads or writes the heap: the data alone.
+//! [`declare_layouts!`](crate::declare_layouts) declares a model: it makes
+//! the table from Rust structures, so that a field's offset is the
+//! compiler's, and refuses a structure that needs `Drop` or a raw field
+//! that may hold a value. The methods §6 and §14 give an `ObjectModel`
+//! (`size`, `trace`, `copy`, `verify`) come with the items that use them.
 
 /// A heap reference's tag, the low four bits of its word (§5): bit 2 is set
 /// in every one.
@@ -324,7 +325,8 @@ impl LayoutTable {
     /// `const` the build fails, where the compiler evaluates it: always for
     /// a free `const` item, but for an associated `const` only where code
     /// the build compiles uses it. So a table is made in a free `const`, as
-    /// `declare_layouts!` makes it, and the [`ObjectModel`] refers to that.
+    /// [`declare_layouts!`](crate::declare_layouts) makes it, and the
+    /// [`ObjectModel`] refers to that.
     pub const fn new(name: &'static str, kinds: &'static [KindLayout]) -> Self {
         // Each index fits a `u8` below the sentinel.
         assert!(
@@ -511,11 +513,12 @@ const fn check_kind(kind: &KindLayout) {
 ///
 /// [`Self::LAYOUT`] describes every object a heap over the model holds: the
 /// collector reads an object's words, and finds the references among them,
-/// by the table alone. `declare_layouts!` implements it, from the Rust
-/// structures whose offsets the table holds, with [`Self::LAYOUT`]
-/// referring to a free `const`, which the build evaluates, and so checks,
-/// whether or not anything uses the model ([`LayoutTable::new`]). The methods §6 and §14 add
-/// (`size`, `trace`, `copy`, `verify`) answer from the same table.
+/// by the table alone. [`declare_layouts!`](crate::declare_layouts)
+/// implements it, from the Rust structures whose offsets the table holds,
+/// with [`Self::LAYOUT`] referring to a free `const`, which the build
+/// evaluates, and so checks, whether or not anything uses the model
+/// ([`LayoutTable::new`]). The methods §6 and §14 add (`size`, `trace`,
+/// `copy`, `verify`) answer from the same table.
 pub unsafe trait ObjectModel: 'static {
     /// The model's kinds.
     const LAYOUT: &'static LayoutTable;
@@ -547,6 +550,324 @@ unsafe impl RawBits for f64 {}
 // SAFETY: a pointer to code or to a Rust structure outside the heap (a code
 // descriptor's entry, §6), which the collector never follows.
 unsafe impl RawBits for *const () {}
+
+/// Fails to compile unless `T` is [`RawBits`]: `declare_layouts!`'s check
+/// of a raw field's type and of a tail's unit.
+#[doc(hidden)]
+pub const fn assert_raw_bits<T: RawBits>() {}
+
+/// Declares an object model (§6, "One layout specification"): for each
+/// kind a `#[repr(C)]` structure of its fixed words and its [`KindLayout`],
+/// with the compiler's offsets (`offset_of!`); the model's [`LayoutTable`],
+/// in a free `const` that the build evaluates, and so checks, whether or
+/// not anything uses it; and its [`ObjectModel`].
+///
+/// ```
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Pair = 0 {
+///         tag: 0b0100,
+///         fields { car: value, cdr: value }
+///     }
+///     kind Flonum = 1 {
+///         tag: 0b1111,
+///         header: 33,
+///         fields { bits: raw(f64) }
+///     }
+///     kind Vector = 2 {
+///         tag: 0b0110,
+///         header: 1,
+///         fields {},
+///         tail: values
+///     }
+/// }
+/// use patina_gc::ObjectModel;
+/// use patina_gc::layout::FieldRole;
+/// assert_eq!(Pair::LAYOUT.fields[1].offset, 8);
+/// assert_eq!(Flonum::LAYOUT.fields[1].role, FieldRole::Raw);
+/// assert_eq!(Vector::LAYOUT.size_for(3), Some(32));
+/// assert_eq!(Model::LAYOUT.kinds().len(), 3);
+/// ```
+///
+/// **The grammar.** A model's name and its table's come first, then each
+/// kind:
+///
+/// ```text
+/// kind NAME = ID {
+///     tag: BITS,
+///     [header: CODE,]
+///     [never_barrier: true,]
+///     fields { FIELD: ROLE, ... }
+///     [, tail: values | units(U)]
+/// }
+/// ```
+///
+/// - `ID` is the kind's index in the table, which [`LayoutTable::new`]
+///   checks.
+/// - A `ROLE` is `value`, `fixnum`, `host`, `key`, `datum`, `link` or
+///   `raw(T)`, for [`FieldRole`]'s `Value`, `Fixnum`, `Host`,
+///   `EphemeronKey`, `EphemeronDatum`, `Link` and `Raw`.
+/// - A kind's structure holds its fixed words: `header: Word` first where
+///   it has a header, then each field, a [`HeapSlot`](crate::HeapSlot) for
+///   every role but `raw(T)`, whose field is a `T`. Its tail follows the
+///   structure in memory, as long as the header says, and is not a field
+///   of it. The structure is public, with public fields, and has
+///   associated `KIND` and `LAYOUT` constants.
+///
+/// **The checks.** The build fails where the table breaks a rule of
+/// [`LayoutTable::new`]'s, and:
+///
+/// - where a kind's structure needs `Drop`: no heap object owns a Rust
+///   value (§6), and the collector never runs a destructor;
+/// - where a raw field's type, or a tail's unit, is not [`RawBits`], or a
+///   raw field is not one word.
+///
+/// A raw field that needs `Drop` fails the build:
+///
+/// ```compile_fail,E0080
+/// struct Owns(u64);
+/// impl Drop for Owns {
+///     fn drop(&mut self) {}
+/// }
+/// // SAFETY: only for the test: its bits are never a heap reference.
+/// unsafe impl patina_gc::layout::RawBits for Owns {}
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Boxed = 0 {
+///         tag: 0b1111,
+///         header: 40,
+///         fields { owned: raw(Owns) }
+///     }
+/// }
+/// ```
+///
+/// Its twin, the same with no `Drop`, compiles:
+///
+/// ```
+/// struct Owns(u64);
+/// // SAFETY: only for the test: its bits are never a heap reference.
+/// unsafe impl patina_gc::layout::RawBits for Owns {}
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Boxed = 0 {
+///         tag: 0b1111,
+///         header: 40,
+///         fields { owned: raw(Owns) }
+///     }
+/// }
+/// ```
+///
+/// A raw field that may hold a value fails the build:
+///
+/// ```compile_fail,E0277
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Hidden = 0 {
+///         tag: 0b1111,
+///         header: 40,
+///         fields { slot: raw(patina_gc::HeapSlot) }
+///     }
+/// }
+/// ```
+///
+/// Its twin, a raw `u64`, compiles:
+///
+/// ```
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Hidden = 0 {
+///         tag: 0b1111,
+///         header: 40,
+///         fields { slot: raw(u64) }
+///     }
+/// }
+/// ```
+///
+/// And a table that breaks a rule of [`LayoutTable::new`]'s fails the
+/// build, here a raw word beside a value (Invariant W), even in a module
+/// that nothing uses:
+///
+/// ```compile_fail,E0080
+/// mod unused {
+///     patina_gc::declare_layouts! {
+///         model Model;
+///         table TABLE;
+///         kind Mixed = 0 {
+///             tag: 0b1111,
+///             header: 40,
+///             fields { bits: raw(f64), v: value }
+///         }
+///     }
+/// }
+/// ```
+///
+/// Its twin, with the kind marked never barriered, compiles:
+///
+/// ```
+/// mod unused {
+///     patina_gc::declare_layouts! {
+///         model Model;
+///         table TABLE;
+///         kind Mixed = 0 {
+///             tag: 0b1111,
+///             header: 40,
+///             never_barrier: true,
+///             fields { bits: raw(f64), v: value }
+///         }
+///     }
+/// }
+/// ```
+#[macro_export]
+macro_rules! declare_layouts {
+    // A kind's structure, with its header where it has one.
+    (@struct $kind:ident [] { $($field:ident : $ty:ty,)* }) => {
+        #[doc = ::core::concat!("The fixed words of a `", ::core::stringify!($kind), "`.")]
+        #[repr(C)]
+        pub struct $kind {
+            $(
+                #[doc = ::core::concat!("Its `", ::core::stringify!($field), "`.")]
+                pub $field: $ty,
+            )*
+        }
+    };
+    (@struct $kind:ident [$code:expr] { $($field:ident : $ty:ty,)* }) => {
+        #[doc = ::core::concat!("The fixed words of a `", ::core::stringify!($kind), "`.")]
+        #[repr(C)]
+        pub struct $kind {
+            /// Its header, an immediate.
+            pub header: $crate::Word,
+            $(
+                #[doc = ::core::concat!("Its `", ::core::stringify!($field), "`.")]
+                pub $field: $ty,
+            )*
+        }
+    };
+
+    // A field's type, and its role.
+    (@ty raw($raw:ty)) => { $raw };
+    (@ty $role:ident) => { $crate::HeapSlot };
+    (@role value) => { $crate::layout::FieldRole::Value };
+    (@role fixnum) => { $crate::layout::FieldRole::Fixnum };
+    (@role host) => { $crate::layout::FieldRole::Host };
+    (@role key) => { $crate::layout::FieldRole::EphemeronKey };
+    (@role datum) => { $crate::layout::FieldRole::EphemeronDatum };
+    (@role link) => { $crate::layout::FieldRole::Link };
+    (@role raw) => { $crate::layout::FieldRole::Raw };
+
+    // A kind's header rule, and its header's field.
+    (@header []) => { $crate::layout::HeaderRule::Headerless };
+    (@header [$code:expr]) => { $crate::layout::HeaderRule::Typed { code: $code } };
+    (@header_field $kind:ident $code:expr) => {
+        $crate::layout::FieldLayout {
+            name: "header",
+            offset: ::core::mem::offset_of!($kind, header) as u16,
+            role: $crate::layout::FieldRole::Header,
+        }
+    };
+
+    // A kind's tail, after its structure.
+    (@tail $kind:ident []) => { ::core::option::Option::None };
+    (@tail $kind:ident [values]) => {
+        ::core::option::Option::Some($crate::layout::Tail {
+            offset: ::core::mem::size_of::<$kind>() as u16,
+            unit: 8,
+            role: $crate::layout::TailRole::Values,
+        })
+    };
+    (@tail $kind:ident [units($unit:ty)]) => {
+        ::core::option::Option::Some($crate::layout::Tail {
+            offset: ::core::mem::size_of::<$kind>() as u16,
+            unit: {
+                $crate::layout::assert_raw_bits::<$unit>();
+                ::core::mem::size_of::<$unit>() as u8
+            },
+            role: $crate::layout::TailRole::Units,
+        })
+    };
+
+    (
+        $mvis:vis model $model:ident;
+        $tvis:vis table $table:ident;
+        $(
+            kind $kind:ident = $id:literal {
+                tag: $tag:expr,
+                $(header: $code:expr,)?
+                $(never_barrier: $nb:literal,)?
+                fields { $($field:ident : $role:ident $(($raw:ty))?),* $(,)? }
+                $(, tail: $trole:ident $(($unit:ty))?)?
+                $(,)?
+            }
+        )*
+    ) => {
+        $(
+            $crate::declare_layouts!(@struct $kind [$($code)?] {
+                $($field : $crate::declare_layouts!(@ty $role $(($raw))?),)*
+            });
+
+            const _: () = ::core::assert!(
+                !::core::mem::needs_drop::<$kind>(),
+                ::core::concat!(
+                    "layout: kind ",
+                    ::core::stringify!($kind),
+                    " needs Drop; no heap object owns a Rust value (PRD/GC_PRD.md section 6)"
+                )
+            );
+            $($(
+                const _: () = {
+                    $crate::layout::assert_raw_bits::<$raw>();
+                    ::core::assert!(
+                        ::core::mem::size_of::<$raw>() == 8 && ::core::mem::align_of::<$raw>() <= 8,
+                        "layout: a raw field is one word"
+                    );
+                };
+            )?)*
+
+            impl $kind {
+                /// The kind's id in its model's table.
+                pub const KIND: $crate::layout::KindId = $crate::layout::KindId::new($id);
+                /// The kind's layout, with the compiler's offsets.
+                pub const LAYOUT: $crate::layout::KindLayout = $crate::layout::KindLayout {
+                    name: ::core::stringify!($kind),
+                    id: Self::KIND,
+                    tag: $crate::layout::Tag::new($tag),
+                    header: $crate::declare_layouts!(@header [$($code)?]),
+                    fixed: ::core::mem::size_of::<$kind>() as u16,
+                    fields: &[
+                        $($crate::declare_layouts!(@header_field $kind $code),)?
+                        $(
+                            $crate::layout::FieldLayout {
+                                name: ::core::stringify!($field),
+                                offset: ::core::mem::offset_of!($kind, $field) as u16,
+                                role: $crate::declare_layouts!(@role $role),
+                            },
+                        )*
+                    ],
+                    tail: $crate::declare_layouts!(@tail $kind [$($trole $(($unit))?)?]),
+                    never_barrier: false $(|| $nb)?,
+                };
+            }
+        )*
+
+        #[doc = ::core::concat!("The object model of `", ::core::stringify!($table), "`'s kinds.")]
+        $mvis enum $model {}
+
+        #[doc = ::core::concat!("The kinds of `", ::core::stringify!($model), "`, checked.")]
+        $tvis const $table: $crate::layout::LayoutTable =
+            $crate::layout::LayoutTable::new(::core::stringify!($model), &[$($kind::LAYOUT),*]);
+
+        // SAFETY: the table is made from the structures above, with the
+        // compiler's offsets, and checked as it is made, in the free `const`
+        // above, which the build evaluates.
+        unsafe impl $crate::layout::ObjectModel for $model {
+            const LAYOUT: &'static $crate::layout::LayoutTable = &$table;
+        }
+    };
+}
 
 #[cfg(test)]
 mod tests {
@@ -1228,5 +1549,134 @@ mod tests {
             }),
             ..PAIR
         });
+    }
+
+    mod declared {
+        crate::declare_layouts! {
+            pub model Model;
+            pub table TABLE;
+            kind Pair = 0 {
+                tag: 0b0100,
+                fields { car: value, cdr: value }
+            }
+            kind Vector = 1 {
+                tag: 0b0110,
+                header: 1,
+                fields {},
+                tail: values
+            }
+            kind Str = 2 {
+                tag: 0b1100,
+                header: 3,
+                fields {},
+                tail: units(u32)
+            }
+            kind Ephemeron = 3 {
+                tag: 0b1111,
+                header: 35,
+                fields { key: key, datum: datum, link: link }
+            }
+            kind HostHandle = 4 {
+                tag: 0b1111,
+                header: 36,
+                fields { id: host, }
+            }
+            kind CodeDesc = 5 {
+                tag: 0b1111,
+                header: 37,
+                never_barrier: true,
+                fields { entry: raw(*const ()), meta: fixnum },
+                tail: values,
+            }
+        }
+    }
+
+    #[test]
+    fn a_declared_kind_has_the_compiler_s_offsets() {
+        use core::mem::{offset_of, size_of};
+        use declared::*;
+        assert_eq!(size_of::<Pair>(), 16);
+        assert_eq!(
+            Pair::LAYOUT.fields[1].offset as usize,
+            offset_of!(Pair, cdr)
+        );
+        assert_eq!(Pair::LAYOUT.header, HeaderRule::Headerless);
+        assert_eq!(Pair::LAYOUT.size_for(0), Some(16));
+        // The header is word 0 of a headered kind's structure.
+        assert_eq!(Ephemeron::LAYOUT.fixed, 32);
+        let roles: Vec<(&str, u16, FieldRole)> = Ephemeron::LAYOUT
+            .fields
+            .iter()
+            .map(|field| (field.name, field.offset, field.role))
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                ("header", 0, FieldRole::Header),
+                ("key", 8, FieldRole::EphemeronKey),
+                ("datum", 16, FieldRole::EphemeronDatum),
+                ("link", 24, FieldRole::Link),
+            ]
+        );
+        assert_eq!(Ephemeron::LAYOUT.header, HeaderRule::Typed { code: 35 });
+    }
+
+    #[test]
+    fn a_declared_tail_follows_the_structure() {
+        use declared::*;
+        assert_eq!(
+            Vector::LAYOUT.tail,
+            Some(Tail {
+                offset: 8,
+                unit: 8,
+                role: TailRole::Values
+            })
+        );
+        assert_eq!(
+            Str::LAYOUT.tail,
+            Some(Tail {
+                offset: 8,
+                unit: 4,
+                role: TailRole::Units
+            })
+        );
+        assert_eq!(Str::LAYOUT.size_for(3), Some(32));
+        assert_eq!(CodeDesc::LAYOUT.tail.unwrap().offset, 24);
+        assert_eq!(Pair::LAYOUT.tail, None);
+    }
+
+    #[test]
+    fn a_declared_model_names_its_checked_table() {
+        use declared::*;
+        let table = <Model as ObjectModel>::LAYOUT;
+        // By value: two references to a `const` need not share an address,
+        // and under Miri they do not.
+        assert_eq!(*table, TABLE);
+        assert_eq!(table.name(), "Model");
+        let names: Vec<&str> = table.kinds().iter().map(|kind| kind.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Pair",
+                "Vector",
+                "Str",
+                "Ephemeron",
+                "HostHandle",
+                "CodeDesc"
+            ]
+        );
+        for (i, kind) in table.kinds().iter().enumerate() {
+            assert_eq!(kind.id.index(), i);
+        }
+        assert_eq!(CodeDesc::KIND, KindId::new(5));
+        const { assert!(CodeDesc::LAYOUT.never_barrier && !Ephemeron::LAYOUT.never_barrier) };
+        assert_eq!(CodeDesc::LAYOUT.fields[1].role, FieldRole::Raw);
+        assert_eq!(HostHandle::LAYOUT.fields[1].role, FieldRole::Host);
+        assert!(!HostHandle::LAYOUT.is_pointer_free());
+        assert_eq!(
+            table.kind_of(Tag::new(0b1111), Some(37)),
+            Some(CodeDesc::KIND)
+        );
+        assert_eq!(table.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
     }
 }
