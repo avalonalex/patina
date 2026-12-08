@@ -3,11 +3,41 @@
 //! stage 5a.2 (#1053), where its text and tests are
 //! (`patina_gc::reservation`).
 //!
-//! One test stays here, since it reads the memory budget's limits, which
-//! are core's (`heap::budget`).
+//! The heap's own reservation is made here ([`heap_reservation`]), since
+//! its size reads the memory budget, which is core's (`heap::budget`); so is
+//! the one test that reads the budget's limits.
 
 pub use patina_gc::reservation::*;
 pub use patina_gc::vm::page_size;
+
+use crate::heap::budget::{HEAP_RESERVATION_FLOOR, MemoryLimits};
+use patina_gc::vm::default_vm;
+
+/// The heap's reservation of address space (5a.2, #1053), made with the
+/// heap: [`MemoryLimits::heap_reservation_bytes`] of the build's memory,
+/// placed between 2³⁶ and 2⁴⁸ ([`Reservation::placed`]), or its floor alone
+/// where the memory commits what it reserves (an allocation: under Miri,
+/// which has no budget to read either). Nothing is allocated from it before
+/// stage 5a's spaces (#1054); the heap's teardown gives it back.
+///
+/// # Panics
+///
+/// Where the system refuses the floor or places it outside the window:
+/// the heap refuses to be made, as DESIGN Appendix E.5 rules, with the
+/// diagnostic.
+pub(crate) fn heap_reservation() -> Reservation {
+    let vm = default_vm();
+    let wanted = if vm.lazy() {
+        MemoryLimits::detect().heap_reservation_bytes()
+    } else {
+        HEAP_RESERVATION_FLOOR
+    };
+    let bytes = |size: u64| usize::try_from(size).unwrap_or(usize::MAX);
+    let (wanted, floor) = (bytes(wanted), bytes(HEAP_RESERVATION_FLOOR));
+    Reservation::placed(vm, wanted, floor).unwrap_or_else(|error| {
+        panic!("patina: the heap's address-space reservation of {wanted} bytes: {error} (#1053)")
+    })
+}
 
 // The size it asks for is a 64-bit address space's.
 #[cfg(all(test, unix, target_pointer_width = "64"))]

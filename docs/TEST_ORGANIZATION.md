@@ -1193,6 +1193,15 @@ the interpreters it does not drop (#786). It checks seven things:
   which the release GC lane's "Teardown under posting" step runs again in
   the `gc-check` build.
 
+`patina-tests/tests/heap_reservation_teardown.rs` holds dropping an
+interpreter to unmapping its heap's reservation of address space (GC stage
+5a.2, #1053). It makes 64 interpreters of each backend, checks each heap's
+range is the memory budget's full size and mapped, drops them all, and checks
+that the process's count of live reservations is back where it was and that
+each range's first and last pages are unmapped (`msync`), and on Linux that
+`/proc/self/maps` lists nothing over them. It is the binary's one test, so
+that no mapping made in parallel can take a freed range.
+
 The drop and exit cases run the test binary again as the embedding host, in a
 child process, so that nothing but the drop, or the exit, can write the port:
 a host that returns does not go through the CLI's exit path, which writes out

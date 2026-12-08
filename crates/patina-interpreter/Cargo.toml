@@ -29,6 +29,10 @@ patina-macros = { path = "../patina-macros", optional = true }
 # Error handling
 thiserror = { workspace = true }
 
+[dev-dependencies]
+# The placement counts the `many_heaps` example prints (GC stage 5a.2, #1053).
+patina-gc = { path = "../patina-gc" }
+
 [lib]
 name = "patina_interpreter"
 path = "src/lib.rs"

@@ -614,6 +614,7 @@ version = "0.1.0"
 dependencies = [
  "patina-core",
  "patina-frontend",
+ "patina-gc",
  "patina-ir",
  "patina-macros",
  "patina-primitives",
@@ -709,6 +710,7 @@ dependencies = [
  "criterion",
  "patina-core",
  "patina-frontend",
+ "patina-gc",
  "patina-interpreter",
  "patina-ir",
  "patina-primitives",

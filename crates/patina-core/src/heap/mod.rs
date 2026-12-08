@@ -1028,6 +1028,12 @@ pub struct Heap {
     /// process's heaps, and measured when it is the first.
     #[cfg(feature = "gc-census")]
     census: crate::census::imp::HeapCensus,
+    /// The heap's reservation of address space (5a.2, #1053;
+    /// `reservation::heap_reservation`), from which stage 5a's spaces will
+    /// allocate (#1054). Nothing reads it before then but the teardown
+    /// tests; dropped with the heap, it is unmapped. Last, so that it goes
+    /// after everything else the heap holds.
+    reservation: reservation::Reservation,
 }
 
 /// `eqv?` on two inexact reals: identical bit patterns, not IEEE `==`.
@@ -1173,7 +1179,17 @@ impl Heap {
             skip_safe_points: false,
             #[cfg(feature = "gc-census")]
             census: crate::census::imp::HeapCensus::new(),
+            reservation: reservation::heap_reservation(),
         }
+    }
+
+    /// The heap's reservation of address space, in bytes of the address
+    /// space (5a.2, #1053): nothing is allocated from it before stage 5a's
+    /// spaces (#1054). For the teardown tests and the `many_heaps` probe.
+    #[doc(hidden)]
+    pub fn reservation_range(&self) -> std::ops::Range<usize> {
+        let base = self.reservation.base().addr().get();
+        base..base + self.reservation.size()
     }
 
     /// The pair slots the next allocations take, the last first: a test's

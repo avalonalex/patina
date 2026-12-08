@@ -20,7 +20,10 @@
 //! lower. [`MemoryLimits::default_stack_cap`] is the main stack's default
 //! from it, min(8 GiB, 25%·B), and under `RLIMIT_AS` a quarter of that
 //! too, since the stack is one of several reservations the limit has to
-//! hold (the heap's is fitted at stage 5e).
+//! hold. [`MemoryLimits::heap_reservation_bytes`] is the heap's
+//! reservation, min(16 GiB, 75%·B) (T2-5 on #1053), and a quarter of
+//! `RLIMIT_AS` too (T2-20, 2026-12-07), until stage 5e fits the heap's
+//! ceiling and `max_heap` to it.
 //!
 //! A cap a configuration sets is held to B too
 //! ([`MemoryLimits::stack_cap_for`], #929): a cap is a bound on memory, and
@@ -51,6 +54,20 @@ pub const STACK_CAP_FLOOR: u64 = 2 << 20;
 
 /// The main stack's share of B, and of `RLIMIT_AS`: one part in four.
 const STACK_SHARE: u64 = 4;
+
+/// The heap's reservation however much memory there is: 16 GiB (T2-5 on
+/// #1053), `PRD/GC_PRD.md` §17.3's default hard heap.
+pub const HEAP_RESERVATION_CEILING: u64 = 16 << 30;
+
+/// The least the heap's reservation is asked for, and what a memory that
+/// commits what it reserves (an allocation, `VirtualMemory::lazy`) is asked
+/// for alone: 64 MiB, and 4 MiB under Miri, which zeroes each one and in
+/// whose runs every heap of core's tests makes one.
+pub const HEAP_RESERVATION_FLOOR: u64 = if cfg!(miri) { 4 << 20 } else { 64 << 20 };
+
+/// The heap's share of `RLIMIT_AS`, as the stack's: one part in four
+/// (T2-20). The two leave half the limit for what the process allocates.
+const HEAP_ADDRESS_SHARE: u64 = 4;
 
 /// A cgroup limit file's value from which it means "no limit": cgroup v1
 /// writes its largest page count in bytes there, `LONG_MAX` rounded down to
@@ -112,6 +129,27 @@ impl MemoryLimits {
             cap = cap.min(address_space / STACK_SHARE);
         }
         cap.max(STACK_CAP_FLOOR)
+    }
+
+    /// The size the heap's reservation is asked for (5a.2, #1053): min(16
+    /// GiB, 75%·B), and at most a quarter of `RLIMIT_AS` where one is set
+    /// (T2-20, 2026-12-07), never below [`HEAP_RESERVATION_FLOOR`]. Unknown
+    /// memory leaves the 16 GiB. A size the system refuses is halved where
+    /// it is reserved, down to the floor (`Reservation`).
+    ///
+    /// Nothing is allocated from the reservation before stage 5a's spaces
+    /// (#1054). Until stage 5e fits `max_heap` to it, it is the heap's
+    /// address space and no bound on its memory, which the arenas take
+    /// from `malloc`.
+    pub fn heap_reservation_bytes(&self) -> u64 {
+        let mut size = HEAP_RESERVATION_CEILING;
+        if let Some(budget) = self.budget() {
+            size = size.min(budget / 4 * 3);
+        }
+        if let Some(address_space) = self.address_space {
+            size = size.min(address_space / HEAP_ADDRESS_SHARE);
+        }
+        size.max(HEAP_RESERVATION_FLOOR)
     }
 
     /// The main stack's cap where a configuration asked for `asked` bytes
@@ -620,6 +658,108 @@ mod tests {
         }
     }
 
+    /// The heap's reservation, row by row: min(16 GiB, 75%·B), a quarter of
+    /// `RLIMIT_AS` where one is set, and the floor.
+    #[test]
+    fn the_heap_reservation_fits_the_budget_and_the_address_space() {
+        let rows: &[(&str, MemoryLimits, u64)] = &[
+            ("nothing known", limits(None, None, None), 16 * GIB),
+            (
+                "24 GiB of memory",
+                limits(Some(24 * GIB), None, None),
+                16 * GIB,
+            ),
+            (
+                "16 GiB, the Linux runner's: three quarters",
+                limits(Some(16 * GIB), None, None),
+                12 * GIB,
+            ),
+            (
+                "the 7 GB macOS runner",
+                limits(Some(7_000_000_000), None, None),
+                5_250_000_000,
+            ),
+            (
+                "a 512 MiB container on a 64 GiB host",
+                limits(Some(64 * GIB), Some(512 * MIB), None),
+                384 * MIB,
+            ),
+            (
+                "ulimit -v 4 GiB on a 64 GiB host",
+                limits(Some(64 * GIB), None, Some(4 * GIB)),
+                GIB,
+            ),
+            (
+                "an address-space limit above what B allows",
+                limits(Some(4 * GIB), None, Some(64 * GIB)),
+                3 * GIB,
+            ),
+            (
+                "only an address-space limit",
+                limits(None, None, Some(16 * GIB)),
+                4 * GIB,
+            ),
+            (
+                "a budget under the floor",
+                limits(Some(64 * MIB), None, None),
+                HEAP_RESERVATION_FLOOR,
+            ),
+            (
+                "an address-space limit too small for the floor",
+                limits(Some(64 * GIB), None, Some(64 * MIB)),
+                HEAP_RESERVATION_FLOOR,
+            ),
+            (
+                "no overflow at the top",
+                limits(Some(u64::MAX), Some(u64::MAX), Some(u64::MAX)),
+                16 * GIB,
+            ),
+        ];
+        for (what, limits, size) in rows {
+            assert_eq!(limits.heap_reservation_bytes(), *size, "{what}: {limits:?}");
+        }
+    }
+
+    /// Over the same sweep as the stack's: the heap's reservation is never
+    /// below its floor nor above its ceiling, and is the least of the
+    /// ceiling, three quarters of B and a quarter of the address space, or
+    /// the floor where that is less.
+    #[test]
+    fn the_heap_reservation_stays_within_its_bounds() {
+        let mut sizes = vec![None, Some(0), Some(1), Some(u64::MAX)];
+        for shift in [10, 20, 22, 26, 27, 30, 32, 34, 35, 36, 40, 62, 63] {
+            let size = 1u64 << shift;
+            sizes.extend([
+                Some(size - 1),
+                Some(size),
+                Some(size + 1),
+                Some(size / 3 * 5),
+            ]);
+        }
+        for &physical in &sizes {
+            for &cgroup in &sizes {
+                for &address_space in &sizes {
+                    let limits = limits(physical, cgroup, address_space);
+                    let size = limits.heap_reservation_bytes();
+                    assert!(
+                        (HEAP_RESERVATION_FLOOR..=HEAP_RESERVATION_CEILING).contains(&size),
+                        "{limits:?}: {size}"
+                    );
+                    let shares = [
+                        limits.budget().map(|b| b / 4 * 3),
+                        address_space.map(|a| a / 4),
+                    ];
+                    let expected = shares
+                        .into_iter()
+                        .flatten()
+                        .fold(HEAP_RESERVATION_CEILING, u64::min)
+                        .max(HEAP_RESERVATION_FLOOR);
+                    assert_eq!(size, expected, "{limits:?}");
+                }
+            }
+        }
+    }
+
     /// What this machine answers: its physical memory is known on the two
     /// systems the detection reads it on, and is at least the 64 MiB no
     /// machine that builds this has less than; the default cap is within
@@ -930,12 +1070,19 @@ mod tests {
         };
         let limits = MemoryLimits::read(Some(Path::new(&proc)));
         let field = |size: Option<u64>| size.map_or("-".to_string(), |n| n.to_string());
+        // A heap made under the limit, which sizes its reservation by the
+        // real cgroup files, not the injected ones: what that detection
+        // asks for, and what the heap got.
+        let heap = crate::heap::Heap::new();
         let text = format!(
-            "{} {} {} {}\n",
+            "{} {} {} {} {} {} {}\n",
             field(limits.physical),
             field(limits.cgroup),
             field(limits.address_space),
-            limits.default_stack_cap()
+            limits.default_stack_cap(),
+            limits.heap_reservation_bytes(),
+            MemoryLimits::detect().heap_reservation_bytes(),
+            heap.reservation_range().len(),
         );
         std::fs::write(report, text).unwrap();
     }
@@ -951,7 +1098,8 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn detection_reads_a_real_address_space_limit_and_a_cgroup_file() {
-        let run = |name: &str, max: &str| -> (Option<u64>, Option<u64>, Option<u64>, u64) {
+        type Report = (Option<u64>, Option<u64>, Option<u64>, u64, u64, (u64, u64));
+        let run = |name: &str, max: &str| -> Report {
             let tree = Tree::new(name, "0::/job\n", V2_MOUNTS);
             tree.write("cg/job/memory.max", max);
             let report = tree.dir.join("report");
@@ -975,21 +1123,40 @@ mod tests {
                 .split_whitespace()
                 .map(|field| field.parse().ok())
                 .collect();
-            assert_eq!(fields.len(), 4, "{name}: {text:?}");
-            (fields[0], fields[1], fields[2], fields[3].expect("the cap"))
+            assert_eq!(fields.len(), 7, "{name}: {text:?}");
+            let [physical, cgroup, address_space, cap, heap, real, made] = fields[..] else {
+                unreachable!()
+            };
+            let (cap, heap) = (cap.expect("the cap"), heap.expect("the heap's"));
+            let made = (
+                real.expect("the real size"),
+                made.expect("the heap's reservation"),
+            );
+            (physical, cgroup, address_space, cap, heap, made)
         };
 
-        let (physical, cgroup, address_space, cap) = run("child-max", "max\n");
+        let (physical, cgroup, address_space, cap, heap, made) = run("child-max", "max\n");
         let physical = physical.expect("physical memory");
         assert_eq!(cgroup, None);
         assert_eq!(address_space, Some(4 * GIB), "ulimit -v counts KiB");
         assert_eq!(cap, GIB.min(physical / 4).max(STACK_CAP_FLOOR));
         assert!(cap <= GIB, "under a quarter of the address space");
+        // The heap's reservation is a quarter of the address space too
+        // (T2-20), and a heap made under the limit gets it whole, with no
+        // halving, beside the stack's quarter.
+        assert_eq!(heap, GIB.min(physical / 4 * 3).max(HEAP_RESERVATION_FLOOR));
+        let (real, made) = made;
+        assert!(real <= GIB, "the real detection's size, {real}");
+        assert_eq!(
+            made, real,
+            "a heap's reservation made whole under ulimit -v"
+        );
 
-        let (physical, cgroup, address_space, cap) = run("child-512m", "536870912\n");
+        let (physical, cgroup, address_space, cap, heap, _) = run("child-512m", "536870912\n");
         assert_eq!(cgroup, Some(512 * MIB));
         assert_eq!(address_space, Some(4 * GIB));
         let budget = physical.expect("physical memory").min(512 * MIB);
         assert_eq!(cap, (budget / 4).max(STACK_CAP_FLOOR));
+        assert_eq!(heap, (budget / 4 * 3).max(HEAP_RESERVATION_FLOOR));
     }
 }
