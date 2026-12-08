@@ -1,36 +1,39 @@
 #!/usr/bin/env bash
-# Miri over patina-core's unsafe code (5a.0.4, #1053): the unit tests of the
-# modules that hold it, interpreted under Stacked Borrows with strict
-# provenance. Local only: a CI lane is 5a.10's, with its run time measured.
+# Miri over the collector's unsafe code (5a.0.4 and 5a.10, #1053): the unit
+# tests of `patina-gc`, all of them, and of the `patina-core` modules that
+# hold core's, interpreted under Stacked Borrows with strict provenance. The
+# CI job `miri` runs it on every pull request (5a.10, ruling Q2 (a) on
+# #1053), on ubuntu-latest.
 #
-# The nightly is pinned here and nowhere else. `rust-toolchain.toml` stays the
-# one compiler everything is built and gated with; this script names its own
-# with `cargo +…`, and nothing it builds is shipped or measured. Install it
-# once (the owner approved the install, 2026-12-06):
+# The nightly is pinned here and nowhere else: the CI job installs the one
+# `--print-toolchain` names. `rust-toolchain.toml` stays the one compiler
+# everything is built and gated with; this script names its own with
+# `cargo +…`, and nothing it builds is shipped or measured. Install it once
+# (the owner approved the install, 2026-12-06):
 #
 #   rustup toolchain install nightly-2026-12-01 --profile minimal \
 #       --component miri --component rust-src
 #
-# The subset is the modules whose tests reach an `unsafe` block of core, or
-# a table's unguarded read, in minutes: the value word and its slices, the
+# Core's subset is the modules whose tests reach an `unsafe` block of core,
+# or a table's unguarded read, in minutes: the value word and its slices, the
 # mutator and its interrupt cell, the heap's tables, handles, host payloads,
 # ports and reservation, the context, the tracer and its sentinels, the
 # literal pool, the code store, the placeholder stores and the binding
 # records. Left out: the modules whose tests run Scheme programs or walk
 # structures 100,000 deep (the finalization registry's burst, the
 # environments, the continuation levels), which Miri takes hours over; the
-# whole crate did 21 tests in half an hour (2026-12-06).
+# whole crate did 21 tests in half an hour (2026-12-06). `patina-gc` runs
+# whole: the reservation and its `VirtualMemory`, moved there at 5a.2, and
+# the words and slots.
 #
 # Tests Miri cannot run are marked `#[cfg_attr(miri, ignore = "…")]` where
 # they are defined, each with its reason: SIGINT's forwarding (no
-# `sigaction`) and the one reservation test left in core (no `sysctlbyname`,
-# no `mincore`). The reservation itself moved to `patina-gc` at 5a.2
-# (#1053), with its tests: `cargo +nightly-2026-12-01 miri test -p
-# patina-gc` runs them, its allocated backing among them, until 5a.10's
-# lane does.
-# The passed and ignored counts are pinned below, so that a filter that stops
-# matching, or one more ignore, does not go unnoticed. Tests that are only
-# slow there run smaller under `cfg(miri)`.
+# `sigaction`), the reservation tests that need a real mapping, a hint, a
+# process or `msync`, and the one reservation test left in core (no
+# `sysctlbyname`, no `mincore`). The passed and ignored counts of each part
+# are pinned below, for each system the script runs on, so that a filter
+# that stops matching, or one more ignore, does not go unnoticed. Tests that
+# are only slow there run smaller under `cfg(miri)`.
 #
 # A `MIRIFLAGS` in the environment is appended to the script's flags, and the
 # summary line prints the flags Miri ran with.
@@ -38,15 +41,33 @@
 # What it found when it first ran is #1072.
 #
 # Usage: scripts/run_miri_core_subset.sh [--tree-borrows] [FILTER...]
-#   --tree-borrows  check under Tree Borrows instead of Stacked Borrows
-#   FILTER...       test-name filters in place of the subset
+#        scripts/run_miri_core_subset.sh --print-toolchain
+#   --tree-borrows     check under Tree Borrows instead of Stacked Borrows
+#   FILTER...          test-name filters for core in place of the subset;
+#                      `patina-gc` is not run then
+#   --print-toolchain  print the pinned nightly and exit (for the CI job)
 set -euo pipefail
 
 TOOLCHAIN="nightly-2026-12-01"
-# The subset's counts on macOS (`#[cfg(unix)]` tests included). Change them
-# with the tests that change them; `ignored` with the test's reason.
-EXPECTED_PASSED=193
-EXPECTED_IGNORED=2
+
+# Each part's counts (`#[cfg(unix)]` tests included). Change them with the
+# tests that change them; `ignored` with the test's reason. Linux has one
+# more `patina-gc` test than macOS, which Miri ignores: the reservation under
+# a real `RLIMIT_AS`, which macOS refuses to set.
+case "$(uname -s)" in
+    Darwin)
+        CORE_PASSED=193 CORE_IGNORED=2
+        GC_PASSED=35 GC_IGNORED=10
+        ;;
+    Linux)
+        CORE_PASSED=193 CORE_IGNORED=2
+        GC_PASSED=35 GC_IGNORED=11
+        ;;
+    *)
+        echo "error: no pinned counts for $(uname -s); add them to $0" >&2
+        exit 2
+        ;;
+esac
 
 SUBSET=(
     value::tests:: # also tagged_value::tests::
@@ -72,6 +93,7 @@ flags="-Zmiri-strict-provenance"
 filters=()
 for arg in "$@"; do
     case "$arg" in
+        --print-toolchain) echo "$TOOLCHAIN"; exit 0 ;;
         --tree-borrows) flags="$flags -Zmiri-tree-borrows" ;;
         -*) echo "error: unknown option $arg" >&2; exit 2 ;;
         *) filters+=("$arg") ;;
@@ -94,33 +116,50 @@ fi
 log="$(mktemp -t patina-miri.XXXXXX)"
 trap 'rm -f "$log"' EXIT
 
-start=$SECONDS
-status=0
-MIRIFLAGS="$flags" \
-    cargo "+$TOOLCHAIN" miri test -p patina-core --lib -- "${SUBSET[@]}" 2>&1 | tee "$log" || status=$?
-if [[ $status -ne 0 ]]; then
-    echo "Miri FAILED (exit $status) after $((SECONDS - start)) s" >&2
-    exit "$status"
-fi
+# run_part NAME EXPECTED_PASSED EXPECTED_IGNORED CARGO_ARGS... -- TEST_ARGS...
+# Runs one crate's tests under Miri and holds them to their counts, which a
+# custom filter (EXPECTED_PASSED empty) checks only for a test run at all.
+summary=()
+run_part() {
+    local name=$1 want_passed=$2 want_ignored=$3
+    shift 3
+    local start=$SECONDS status=0
+    MIRIFLAGS="$flags" cargo "+$TOOLCHAIN" miri test "$@" 2>&1 | tee "$log" || status=$?
+    if [[ $status -ne 0 ]]; then
+        echo "Miri FAILED on $name (exit $status) after $((SECONDS - start)) s" >&2
+        exit "$status"
+    fi
+    local result passed ignored
+    result="$(grep -E '^test result: ' "$log" | tail -1 || true)"
+    if [[ -z "$result" ]]; then
+        echo "Miri printed no test result line for $name" >&2
+        exit 1
+    fi
+    passed="$(sed -E 's/.* ([0-9]+) passed.*/\1/' <<<"$result")"
+    ignored="$(sed -E 's/.* ([0-9]+) ignored.*/\1/' <<<"$result")"
+    if [[ -z "$passed" || "$passed" -eq 0 ]]; then
+        echo "Miri ran no test of $name: the filters match nothing" >&2
+        exit 1
+    fi
+    if [[ -n "$want_passed" && "$passed" -ne "$want_passed" ]]; then
+        echo "Miri passed $passed tests of $name, expected $want_passed" >&2
+        exit 1
+    fi
+    if [[ -n "$want_ignored" && "$ignored" -ne "$want_ignored" ]]; then
+        echo "Miri ignored $ignored tests of $name, expected $want_ignored:" >&2
+        grep -E '^test .* \.\.\. ignored' "$log" >&2 || true
+        exit 1
+    fi
+    summary+=("$name: $passed passed, $ignored ignored, $((SECONDS - start)) s")
+}
 
-result="$(grep -E '^test result: ' "$log" | tail -1 || true)"
-if [[ -z "$result" ]]; then
-    echo "Miri printed no test result line" >&2
-    exit 1
+if [[ $custom -eq 1 ]]; then
+    run_part "patina-core (filtered)" "" "" -p patina-core --lib -- "${SUBSET[@]}"
+else
+    run_part "patina-core's subset" "$CORE_PASSED" "$CORE_IGNORED" \
+        -p patina-core --lib -- "${SUBSET[@]}"
+    run_part "patina-gc" "$GC_PASSED" "$GC_IGNORED" -p patina-gc --lib
 fi
-passed="$(sed -E 's/.* ([0-9]+) passed.*/\1/' <<<"$result")"
-ignored="$(sed -E 's/.* ([0-9]+) ignored.*/\1/' <<<"$result")"
-if [[ -z "$passed" || "$passed" -eq 0 ]]; then
-    echo "Miri ran no test: the filters match nothing" >&2
-    exit 1
-fi
-if [[ $custom -eq 0 && "$passed" -ne "$EXPECTED_PASSED" ]]; then
-    echo "Miri passed $passed tests of the subset, expected $EXPECTED_PASSED" >&2
-    exit 1
-fi
-if [[ $custom -eq 0 && "$ignored" -ne "$EXPECTED_IGNORED" ]]; then
-    echo "Miri ignored $ignored tests of the subset, expected $EXPECTED_IGNORED:" >&2
-    grep -E '^test .* \.\.\. ignored' "$log" >&2 || true
-    exit 1
-fi
-echo "Miri: $passed tests passed, $ignored ignored, $((SECONDS - start)) s ($flags)"
+for line in "${summary[@]}"; do
+    echo "Miri: $line ($flags)"
+done

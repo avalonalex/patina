@@ -808,19 +808,42 @@ mod tests {
         pages.iter().filter(|page| *page & 1 != 0).count()
     }
 
+    /// The offsets below `len` a test writes and reads back: every one, or
+    /// under Miri, which took minutes over them a byte at a time (16 KiB
+    /// pages on macOS), those within two bytes of a page's edge or of one of
+    /// `edges`, and every 97th.
+    fn offsets(len: usize, edges: &[usize]) -> Vec<usize> {
+        if cfg!(not(miri)) {
+            return (0..len).collect();
+        }
+        let page = page_size();
+        let near = |at: usize| at.saturating_sub(2)..(at + 3).min(len);
+        let mut offsets: Vec<usize> = (0..=len)
+            .step_by(page)
+            .chain(edges.iter().copied())
+            .flat_map(near)
+            .chain((0..len).step_by(97))
+            .collect();
+        offsets.sort_unstable();
+        offsets.dedup();
+        offsets
+    }
+
     /// Write every byte of sixteen pages, decommit a range that starts and
     /// ends inside a page, and read all sixteen back: the whole pages
     /// inside the range are zero, and every byte outside them is as
-    /// written, the rest of the two pages the range cuts among them.
+    /// written, the rest of the two pages the range cuts among them. Under
+    /// Miri, the bytes of [`offsets`] alone.
     fn decommit_inside(reservation: &mut Reservation) {
         let page = page_size();
         let byte = |at: usize| u8::try_from(at % 251).unwrap() + 1;
-        for at in 0..16 * page {
+        let range = 3 * page + 100..11 * page + page / 2;
+        let offsets = offsets(16 * page, &[range.start, range.end]);
+        for &at in &offsets {
             write(reservation, at, byte(at));
         }
-        let range = 3 * page + 100..11 * page + page / 2;
         reservation.decommit(range.clone()).unwrap();
-        for at in 0..16 * page {
+        for &at in &offsets {
             let expected = if (4 * page..11 * page).contains(&at) {
                 0
             } else {
@@ -871,11 +894,13 @@ mod tests {
         assert_eq!(read(&reservation, 0), 0);
     }
 
+    /// Under Miri, the bytes of [`offsets`] alone.
     #[test]
     fn a_range_with_no_whole_page_gives_nothing_back() {
         let page = page_size();
         let mut reservation = Reservation::new(FLOOR, FLOOR).unwrap();
-        for at in 0..3 * page {
+        let offsets = offsets(3 * page, &[]);
+        for &at in &offsets {
             write(&mut reservation, at, 0x5A);
         }
         for range in [
@@ -887,7 +912,7 @@ mod tests {
             3 * page..3 * page,
         ] {
             reservation.decommit(range.clone()).unwrap();
-            for at in 0..3 * page {
+            for &at in &offsets {
                 assert_eq!(read(&reservation, at), 0x5A, "byte {at} after {range:?}");
             }
         }
