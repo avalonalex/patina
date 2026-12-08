@@ -18,7 +18,8 @@ use patina_gc::vm::default_vm;
 /// placed between 2³⁶ and 2⁴⁸ ([`Reservation::placed`]), or its floor alone
 /// where the memory commits what it reserves (an allocation: under Miri,
 /// which has no budget to read either). Nothing is allocated from it before
-/// stage 5a's spaces (#1054); the heap's teardown gives it back.
+/// pairs move into blocks at stage 5b (#1054); the heap's teardown gives it
+/// back.
 ///
 /// # Panics
 ///

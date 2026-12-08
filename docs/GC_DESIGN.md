@@ -2249,7 +2249,8 @@ below, or `VecBacked`, the third, as `default_vm` picks for the build.
 
 **Each heap holds one** since 5a.2's third PR (#1053), made with the heap
 (`heap::reservation::heap_reservation`) and unmapped at its teardown, the
-field last in `Heap`. Nothing allocates from it before 5a's spaces (#1054).
+field last in `Heap`. Nothing allocates from it before pairs move into
+blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
 
 - **Size.** `MemoryLimits::heap_reservation_bytes` (`heap/budget.rs`):
   min(16 GiB, 75%·B) (T2-5), and at most a quarter of a soft `RLIMIT_AS`, as
@@ -2258,9 +2259,9 @@ field last in `Heap`. Nothing allocates from it before 5a's spaces (#1054).
   64 MiB (4 MiB under Miri). A refused size halves to the floor, as above. A
   memory that commits what it reserves, `VecBacked`, is asked for the floor
   alone, so that a Miri run neither zeroes 16 GiB nor reads a budget it
-  cannot. Until 5a's spaces allocate from it (#1054) and 5e fits
-  `max_heap` to it, the reservation bounds nothing: the arenas take their
-  memory, and its address space, from `malloc`.
+  cannot. Until objects are allocated from it (#1054) and 5e fits
+  `max_heap` to it, the reservation bounds nothing yet: the arenas take
+  their memory, and its address space, from `malloc`.
 - **Placement** (DESIGN Appendix E.5). An arena reference is below 2³⁵, and
   stages 5b–5e tell a block address from one by `raw ≥ 2³⁶`, while unasked
   2 MiB and 64 MiB mappings landed below 2³⁵ on macOS (DESIGN's probe). So `Reservation::placed` asks
