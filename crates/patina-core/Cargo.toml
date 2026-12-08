@@ -25,6 +25,10 @@ stacker.workspace = true
 # `#[derive(Trace)]`, re-exported beside the trait it implements (#686)
 patina-trace-derive = { path = "../patina-trace-derive" }
 
+# The collector's crate, below core (GC stage 5a, #1053): the heap's words,
+# slots and host payload ids, and, as stage 5a goes on, the collector.
+patina-gc = { path = "../patina-gc" }
+
 # `getrlimit(RLIMIT_NOFILE)`, which sets descriptor pressure's threshold
 # (`heap/account.rs`, #607), and `sigaction`, which forwards SIGINT to a
 # heap's interrupt handle (`heap/interrupt.rs`, #701). Since then also the
@@ -44,7 +48,9 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 # build. Every debug build has them already; this feature exists for the
 # release GC lane, which needs the checks in optimized code. Additive: the
 # shipped binary does not enable it and compiles none of the checks.
-gc-check = []
+# patina-gc decides the shapes that differ with the checks, so it is enabled
+# there too.
+gc-check = ["patina-gc/gc-check"]
 # Compile the GC census (#651, `census`): allocation by kind and size,
 # survival per collection, and the store mix, read through the
 # PATINA_GC_CENSUS variables. A measuring build only: every hook is an empty
@@ -67,7 +73,8 @@ test-support = []
 # Mutator's own words as atomics, the funnel's word stores as relaxed atomic
 # ones, and `HeapTable` behind a lock. Bodies only: nothing runs it before
 # stage 9, enabling it needs decision 7, and `--all-features` clippy lints it.
-threaded = []
+# patina-gc's `HeapSlot` has threaded bodies of its own.
+threaded = ["patina-gc/threaded"]
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

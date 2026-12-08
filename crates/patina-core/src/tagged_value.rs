@@ -731,6 +731,13 @@ impl fmt::Display for TaggedValue {
 // Tests
 // =========================================================================
 
+// A word of `patina-gc` is this type's bits (5a.2, #1053), and its stamp is
+// where a check build stamps an arena index (T2-1 (a) on #1052), so that
+// `patina_gc::Address::of_word` masks both forms.
+const _: () = assert!(size_of::<TaggedValue>() == size_of::<patina_gc::Word>());
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+const _: () = assert!(TaggedValue::GENERATION_SHIFT == patina_gc::STAMP_SHIFT);
+
 #[cfg(test)]
 mod tests {
     use super::*;

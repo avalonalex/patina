@@ -1,0 +1,32 @@
+//! The collector's crate (GC stage 5a, #1053; `PRD/GC_PRD.md` §11, §14).
+//!
+//! It sits below `patina-core` and names nothing above it: core depends on
+//! this crate, and a backend reaches it through core. Stage 5a builds it up
+//! in steps. This first one holds the representation's words and slots and
+//! the host payload id:
+//!
+//! - [`Word`]: a heap word's bits, and [`Address`], the byte address a block
+//!   reference names once stage 5b makes words addresses;
+//! - [`HeapSlot`]: one word of the heap as a cell, the slot a root provider
+//!   reports and the funnel writes;
+//! - [`HostId`] and its [`Generation`], which core's host payload table
+//!   keys its entries by.
+//!
+//! The reservation, the spaces, the collector and its contract come in the
+//! items after this one (5a.2's later PRs, 5a.3 to 5a.7). Unsafe code here
+//! follows core's rules: `unsafe_op_in_unsafe_fn` is denied, and every
+//! `unsafe` block says why it is sound (`undocumented_unsafe_blocks`).
+
+mod host;
+mod slot;
+mod word;
+
+pub use host::{Generation, HostId};
+pub use slot::HeapSlot;
+pub use word::{Address, STAMP_SHIFT, Word};
+
+/// Whether the stale-reference checks are compiled in (#621): in a debug
+/// build, and in a release build with the `gc-check` feature. Core's
+/// `heap::GC_CHECK` reads its own cfg; every shape that crosses into core and
+/// differs with the checks is decided by this one.
+pub const GC_CHECK: bool = cfg!(any(debug_assertions, feature = "gc-check"));
