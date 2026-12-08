@@ -620,8 +620,10 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///
 /// - where a kind's structure needs `Drop`: no heap object owns a Rust
 ///   value (§6), and the collector never runs a destructor;
-/// - where a raw field's type, or a tail's unit, is not [`RawBits`], or a
-///   raw field is not one word.
+/// - where a tail's unit needs `Drop`, for the same reason;
+/// - where a raw field's type, or a tail's unit, is not [`RawBits`], where
+///   a raw field is not one word, or a unit not 1, 2, 4 or 8 bytes, and
+///   where a raw field names no type.
 ///
 /// A raw field that needs `Drop` fails the build:
 ///
@@ -688,6 +690,112 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 /// }
 /// ```
 ///
+/// A raw field that names no type fails the build, rather than becoming a
+/// `HeapSlot` the collector never reads:
+///
+/// ```compile_fail
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Hidden = 0 {
+///         tag: 0b1111,
+///         header: 40,
+///         fields { slot: raw }
+///     }
+/// }
+/// ```
+///
+/// (Its twin is the `raw(u64)` above.) So does a raw field that is not one
+/// word:
+///
+/// ```compile_fail,E0080
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Narrow = 0 {
+///         tag: 0b1111,
+///         header: 40,
+///         fields { half: raw(u32) }
+///     }
+/// }
+/// ```
+///
+/// A tail's unit is held as a raw field is: to [`RawBits`], here refusing
+/// a `Word`, which may be a value,
+///
+/// ```compile_fail,E0277
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Blob = 0 {
+///         tag: 0b1111,
+///         header: 40,
+///         fields {},
+///         tail: units(patina_gc::Word)
+///     }
+/// }
+/// ```
+///
+/// to no `Drop`,
+///
+/// ```compile_fail,E0080
+/// struct Owns(u8);
+/// impl Drop for Owns {
+///     fn drop(&mut self) {}
+/// }
+/// // SAFETY: only for the test: its bits are never a heap reference.
+/// unsafe impl patina_gc::layout::RawBits for Owns {}
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Blob = 0 {
+///         tag: 0b1111,
+///         header: 40,
+///         fields {},
+///         tail: units(Owns)
+///     }
+/// }
+/// ```
+///
+/// and to 1, 2, 4 or 8 bytes, here refusing 257, which a table's `u8`
+/// would have read as 1:
+///
+/// ```compile_fail,E0080
+/// struct Wide([u8; 257]);
+/// // SAFETY: only for the test: its bits are never a heap reference.
+/// unsafe impl patina_gc::layout::RawBits for Wide {}
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Blob = 0 {
+///         tag: 0b1111,
+///         header: 40,
+///         fields {},
+///         tail: units(Wide)
+///     }
+/// }
+/// ```
+///
+/// Their twin, a unit of the same shape as each but a `RawBits` type of one
+/// byte with no `Drop`, and a raw field of one word, compiles:
+///
+/// ```
+/// struct Byte(u8);
+/// // SAFETY: only for the test: its bits are never a heap reference.
+/// unsafe impl patina_gc::layout::RawBits for Byte {}
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Blob = 0 {
+///         tag: 0b1111,
+///         header: 40,
+///         fields { whole: raw(u64) },
+///         tail: units(Byte)
+///     }
+/// }
+/// assert_eq!(Blob::LAYOUT.tail.map(|tail| tail.unit), Some(1));
+/// ```
+///
 /// And a table that breaks a rule of [`LayoutTable::new`]'s fails the
 /// build, here a raw word beside a value (Invariant W), even in a module
 /// that nothing uses:
@@ -750,7 +858,15 @@ macro_rules! declare_layouts {
 
     // A field's type, and its role.
     (@ty raw($raw:ty)) => { $raw };
-    (@ty $role:ident) => { $crate::HeapSlot };
+    (@ty raw) => {
+        ::core::compile_error!("layout: a raw field names its type, `raw(T)`, a `RawBits` type")
+    };
+    (@ty value) => { $crate::HeapSlot };
+    (@ty fixnum) => { $crate::HeapSlot };
+    (@ty host) => { $crate::HeapSlot };
+    (@ty key) => { $crate::HeapSlot };
+    (@ty datum) => { $crate::HeapSlot };
+    (@ty link) => { $crate::HeapSlot };
     (@role value) => { $crate::layout::FieldRole::Value };
     (@role fixnum) => { $crate::layout::FieldRole::Fixnum };
     (@role host) => { $crate::layout::FieldRole::Host };
@@ -782,10 +898,9 @@ macro_rules! declare_layouts {
     (@tail $kind:ident [units($unit:ty)]) => {
         ::core::option::Option::Some($crate::layout::Tail {
             offset: ::core::mem::size_of::<$kind>() as u16,
-            unit: {
-                $crate::layout::assert_raw_bits::<$unit>();
-                ::core::mem::size_of::<$unit>() as u8
-            },
+            // The unit's checks, a free `const` beside the kind, hold its
+            // size to 1, 2, 4 or 8 before this narrows it.
+            unit: ::core::mem::size_of::<$unit>() as u8,
             role: $crate::layout::TailRole::Units,
         })
     };
@@ -826,6 +941,19 @@ macro_rules! declare_layouts {
                     );
                 };
             )?)*
+            $($(
+                const _: () = {
+                    $crate::layout::assert_raw_bits::<$unit>();
+                    ::core::assert!(
+                        !::core::mem::needs_drop::<$unit>(),
+                        "layout: a tail's unit needs Drop; no heap object owns a Rust value (PRD/GC_PRD.md section 6)"
+                    );
+                    ::core::assert!(
+                        ::core::matches!(::core::mem::size_of::<$unit>(), 1 | 2 | 4 | 8),
+                        "layout: a tail's unit is 1, 2, 4 or 8 bytes"
+                    );
+                };
+            )?)?
 
             impl $kind {
                 /// The kind's id in its model's table.
