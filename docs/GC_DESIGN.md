@@ -2272,6 +2272,16 @@ field last in `Heap`. Nothing allocates from it before 5a's spaces (#1054).
   with no hint, under the same check. A refusal moves to the next size. A
   memory that ignores hints is not placed. Where the unhinted try also
   falls outside, the heap refuses to be made, with the diagnostic.
+- **Full** (T2-5, 5a.2's fourth PR). Whatever claims room in it checks the
+  claim's end first with `Reservation::ensure_within`, which past the end
+  writes one line to stderr and aborts the process: an abort, not a panic,
+  since a `catch_unwind` above the claim would go on with the claim half
+  made, and like any abort it skips the exit flush of the ports a program
+  left open (#786). Nothing claims before 5a.5's frontier, so the abort
+  first binds at #1054; until stage 5e fits `max_heap` to the reservation it
+  is the heap's limit. A unit test runs its binary again as a child, claims
+  a byte past the end of a reservation and checks for `SIGABRT` after the
+  diagnostic.
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
   unhinted try, the window's edges); 10,000 placed 16 GiB reservations,
   each the full size and in the window, which a leak would exhaust;

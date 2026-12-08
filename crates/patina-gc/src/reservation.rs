@@ -166,8 +166,9 @@ impl Reservation {
     }
 
     /// The first byte: aligned to its memory's page, so at least to a word
-    /// ([`MIN_PAGE`]), and the same for the reservation's life. The pointer is tied to no borrow of the reservation: a user who
-    /// makes a reference from it ends it before a [`Self::decommit`] of a
+    /// ([`MIN_PAGE`]), and the same for the reservation's life. The pointer
+    /// is tied to no borrow of the reservation: a user who makes a
+    /// reference from it ends it before a [`Self::decommit`] of a
     /// range it covers, and before the reservation is dropped.
     #[inline]
     pub fn base(&self) -> NonNull<u8> {
@@ -185,6 +186,25 @@ impl Reservation {
     #[inline]
     pub fn contains(&self, address: Address) -> bool {
         address.get().wrapping_sub(self.base.addr().get()) < self.size
+    }
+
+    /// Return if `end`, in bytes from the base, is within the reservation;
+    /// past it, stop the process with one line on stderr (ruling T2-5 (a)
+    /// on #1052: filling the heap's reservation aborts with a diagnostic
+    /// until stage 5e fits it). Whatever claims room in the heap's
+    /// reservation checks the claim's end here first (5a.5's frontier);
+    /// the diagnostic names the heap's. The VM's register stack does not
+    /// call it: a frame past its cap is refused with a catchable
+    /// `StackOverflow`.
+    ///
+    /// An abort, not a panic: a `catch_unwind` above the claim would go on
+    /// with the claim half made. It skips the exit flush of the file ports
+    /// a program left open (#786), as any abort does.
+    #[inline]
+    pub fn ensure_within(&self, end: usize) {
+        if end > self.size {
+            reservation_full(self.size, end)
+        }
     }
 
     /// Give back the whole pages inside `range`, which is in bytes from
@@ -248,6 +268,24 @@ fn checked_page(vm: &dyn VirtualMemory) -> usize {
         "a page of {page} bytes"
     );
     page
+}
+
+/// The diagnostic [`Reservation::ensure_within`] stops the process with.
+fn full_message(size: usize, end: usize) -> String {
+    format!(
+        "patina: the heap's address-space reservation is full: {size} bytes \
+         reserved, {end} needed; the limit is min(16 GiB, 75% of memory, \
+         a quarter of RLIMIT_AS) until stage 5e (#1053)"
+    )
+}
+
+/// Out of line and cold, so that the check inlined at every claim is a
+/// compare and a branch.
+#[cold]
+#[inline(never)]
+fn reservation_full(size: usize, end: usize) -> ! {
+    eprintln!("{}", full_message(size, end));
+    std::process::abort()
 }
 
 /// The least page a [`VirtualMemory`] may answer: a word's alignment, so
@@ -951,6 +989,69 @@ mod tests {
             assert!(made.is_err(), "a page of {page} bytes was taken");
             assert!(asked.lock().unwrap().is_empty(), "page {page}");
         }
+    }
+
+    #[test]
+    fn a_claim_to_the_end_is_within() {
+        let reservation = Reservation::new_in(Box::new(VecBacked), FLOOR, FLOOR).unwrap();
+        for end in [0, 1, reservation.size() - 1, reservation.size()] {
+            reservation.ensure_within(end);
+        }
+    }
+
+    /// The environment variable that tells
+    /// `a_claim_past_the_end_aborts_with_the_diagnostic`'s child to claim.
+    #[cfg(unix)]
+    const ABORT_CHILD: &str = "PATINA_RESERVATION_TEST_ABORT";
+
+    /// The child of `a_claim_past_the_end_aborts_with_the_diagnostic`: run
+    /// by name in a process of its own, it claims a byte past the end of a
+    /// floor-sized reservation. Run with the rest (`--include-ignored`) it
+    /// has nothing to do.
+    #[test]
+    #[cfg(unix)]
+    #[ignore = "the child process of a_claim_past_the_end_aborts_with_the_diagnostic"]
+    fn claim_past_the_end() {
+        if std::env::var_os(ABORT_CHILD).is_none() {
+            return;
+        }
+        let reservation = Reservation::new_in(Box::new(VecBacked), FLOOR, FLOOR).unwrap();
+        reservation.ensure_within(reservation.size() + 1);
+        unreachable!("a claim past the end returned");
+    }
+
+    /// A claim past the end stops the process by `SIGABRT`, after one line
+    /// on stderr: the test binary, run again as a child on the test above.
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "Miri cannot run a process")]
+    fn a_claim_past_the_end_aborts_with_the_diagnostic() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let path = concat!(module_path!(), "::claim_past_the_end");
+        let (_crate, name) = path.split_once("::").expect("a path in a crate");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                name,
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(ABORT_CHILD, "1")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let size = (FLOOR).next_multiple_of(page_size());
+        assert!(
+            stderr.contains(&full_message(size, size + 1)),
+            "the diagnostic, in {stderr:?}"
+        );
+        assert!(
+            !stderr.contains("panicked"),
+            "an abort, not a panic: {stderr:?}"
+        );
     }
 
     #[test]
