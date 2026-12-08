@@ -326,9 +326,9 @@ mod tests {
         let store = CodeStore::new();
         let (body, alive) = body(1);
         let (index, _) = store.insert(body, 41);
-        store.set_owner(index, TaggedValue::object(5));
+        store.set_owner(index, TaggedValue::test_word(TaggedValue::object, 5));
         assert_eq!(
-            store.take_dead(|object| object == TaggedValue::object(5)),
+            store.take_dead(|object| object == TaggedValue::test_word(TaggedValue::object, 5)),
             0,
             "a live owner"
         );
@@ -356,10 +356,12 @@ mod tests {
     fn a_released_body_leaves_nothing_for_the_pass() {
         let store = CodeStore::new();
         let (index, at) = store.insert(Box::new(Body(1)), 0);
-        let owner = TaggedValue::object(5);
+        let owner = TaggedValue::test_word(TaggedValue::object, 5);
         store.set_owner(index, owner);
         assert!(
-            store.release(index, TaggedValue::object(6), at).is_none(),
+            store
+                .release(index, TaggedValue::test_word(TaggedValue::object, 6), at)
+                .is_none(),
             "not its owner"
         );
         let other: Box<dyn Any> = Box::new(Body(9));
@@ -383,7 +385,7 @@ mod tests {
     fn a_release_after_the_pass_takes_nothing() {
         let store = CodeStore::new();
         let (index, at) = store.insert(Box::new(Body(1)), 0);
-        let owner = TaggedValue::object(5);
+        let owner = TaggedValue::test_word(TaggedValue::object, 5);
         store.set_owner(index, owner);
         assert_eq!(store.take_dead(|_| false), 1);
         assert!(
@@ -392,7 +394,7 @@ mod tests {
         );
         let (next, _) = store.insert(Box::new(Body(2)), 0);
         assert_eq!(next, index, "the entry reused");
-        store.set_owner(next, TaggedValue::object(7));
+        store.set_owner(next, TaggedValue::test_word(TaggedValue::object, 7));
         assert!(store.release(index, owner, at).is_none(), "another owns it");
         assert_eq!(store.drain_dead().bodies.len(), 1, "the pass's body, once");
     }
@@ -402,7 +404,7 @@ mod tests {
     fn check_swept_refuses_a_kept_entry() {
         let store = CodeStore::new();
         let (index, _) = store.insert(Box::new(Body(1)), 0);
-        store.set_owner(index, TaggedValue::object(5));
+        store.set_owner(index, TaggedValue::test_word(TaggedValue::object, 5));
         store.check_swept(&[(5, index)]);
     }
 }

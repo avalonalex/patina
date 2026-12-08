@@ -525,7 +525,7 @@ mod tests {
         let table = PortTable::new();
         let first = Port::new_output_string();
         let id = table.insert(Rc::clone(&first), false);
-        let owner = TaggedValue::object(7);
+        let owner = TaggedValue::test_word(TaggedValue::object, 7);
         table.set_owner(id, owner);
         assert!(Rc::ptr_eq(&table.get(id, owner), &first));
         assert_eq!(table.len(), 1);
@@ -540,7 +540,7 @@ mod tests {
         let second = Port::new_output_string();
         let again = table.insert(Rc::clone(&second), false);
         assert_eq!(again, id, "a freed entry is reused before the list grows");
-        table.set_owner(again, TaggedValue::object(9));
+        table.set_owner(again, TaggedValue::test_word(TaggedValue::object, 9));
         assert!(Rc::ptr_eq(&table.port(again), &second));
     }
 
@@ -553,8 +553,8 @@ mod tests {
     fn a_check_build_refuses_an_id_read_through_another_object() {
         let table = PortTable::new();
         let id = table.insert(Port::new_output_string(), false);
-        table.set_owner(id, TaggedValue::object(1));
-        let _ = table.get(id, TaggedValue::object(2));
+        table.set_owner(id, TaggedValue::test_word(TaggedValue::object, 1));
+        let _ = table.get(id, TaggedValue::test_word(TaggedValue::object, 2));
     }
 
     /// The heap's read of a port goes through the check: a second object
@@ -589,7 +589,7 @@ mod tests {
         let other = table.insert(Port::new_output_string(), true);
         let plain = table.insert(Port::new_output_string(), false);
         for (id, object) in [(finalized, 1), (other, 2), (plain, 3)] {
-            table.set_owner(id, TaggedValue::object(object));
+            table.set_owner(id, TaggedValue::test_word(TaggedValue::object, object));
         }
 
         let ports = table.take_dead_plain(|_| false);
@@ -605,7 +605,7 @@ mod tests {
         assert_eq!(Rc::strong_count(&file), 1);
         // A freed entry reused for another port is not the registry's.
         let again = table.insert(Port::new_output_string(), false);
-        table.set_owner(again, TaggedValue::object(4));
+        table.set_owner(again, TaggedValue::test_word(TaggedValue::object, 4));
         assert_eq!(table.take_dead_plain(|_| false).len(), 1);
     }
 
@@ -619,19 +619,21 @@ mod tests {
             .into_iter()
             .map(|(object, finalized)| {
                 let id = table.insert(Port::new_output_string(), finalized);
-                table.set_owner(id, TaggedValue::object(object));
+                table.set_owner(id, TaggedValue::test_word(TaggedValue::object, object));
                 (id, object, finalized)
             })
             .collect();
         let mut asked = Vec::new();
         let dead = table.take_dead_plain(|object| {
             asked.push(object);
-            object == TaggedValue::object(6)
+            object == TaggedValue::test_word(TaggedValue::object, 6)
         });
         assert_eq!(dead.len(), 2, "the entries of objects 5 and 7");
         assert_eq!(
             asked,
-            [5, 6, 7].map(TaggedValue::object).to_vec(),
+            [5, 6, 7]
+                .map(|object| TaggedValue::test_word(TaggedValue::object, object))
+                .to_vec(),
             "the registry's entry is not asked about"
         );
         drop(dead);
@@ -639,7 +641,7 @@ mod tests {
         assert!(table.port(ids[1].0).is_output(), "object 6's entry stays");
         assert!(
             table
-                .take_dead_plain(|object| object == TaggedValue::object(6))
+                .take_dead_plain(|object| object == TaggedValue::test_word(TaggedValue::object, 6))
                 .is_empty()
         );
     }
@@ -655,7 +657,7 @@ mod tests {
     fn a_check_build_refuses_a_dead_port_the_pass_left() {
         let table = PortTable::new();
         let id = table.insert(Port::new_output_string(), false);
-        table.set_owner(id, TaggedValue::object(1));
+        table.set_owner(id, TaggedValue::test_word(TaggedValue::object, 1));
         let _ = table.check_swept(&[id]);
     }
 
@@ -784,7 +786,7 @@ mod tests {
     fn reading_a_freed_entry_panics() {
         let table = PortTable::new();
         let id = table.insert(Port::new_output_string(), false);
-        table.set_owner(id, TaggedValue::object(1));
+        table.set_owner(id, TaggedValue::test_word(TaggedValue::object, 1));
         drop(table.take_dead_plain(|_| false));
         let _ = table.port(id);
     }

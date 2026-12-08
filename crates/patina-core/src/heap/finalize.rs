@@ -648,7 +648,11 @@ mod tests {
     fn the_drain_answers_in_id_order() {
         let registry = FinalRegistry::new();
         for (object, id) in [(10, 3), (11, 1), (12, 2), (13, 0)] {
-            registry.register(TaggedValue::object(object), FinalKind::Port, id);
+            registry.register(
+                TaggedValue::test_word(TaggedValue::object, object),
+                FinalKind::Port,
+                id,
+            );
         }
         let queued = registry.queue_dead(|object, _, _| object.heap_index() == 13);
         assert_eq!(queued.len(), 3);
