@@ -1913,7 +1913,7 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   before #639, and counts it in `(gc-stats)`'s `deferred-collections`. This
   is what makes collection testable without process-global environment
   variables. `(gc-stats)` reports the arenas'
-  slot counts and six byte keys: `live-bytes` (L, 0 before the first
+  slot counts and seven byte keys: `live-bytes` (L, 0 before the first
   collection, and settled when the collection is finished, §6.2),
   `bytes-allocated` (every byte charged, external bytes
   included), `bytes-reclaimed` (every byte a collection freed, and on the
@@ -1937,10 +1937,10 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
   as `host-payload-bytes`, and the live macros' bodies, #1026).
   GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
   `host-frame-bytes` is a part of the first and `host-payload-bytes` of the
-  second, so the two never overlap. `metadata-bytes`, after them, is the
-  metadata and block table of the blocks the spaces have claimed, 2,064 B
-  a block (§6.4; GC_PRD §17.1): outside the footprint, and in the memory
-  budget at stage 5e. It reads 0 until the heap allocates in its
+  second, so the two never overlap. `metadata-bytes`, the seventh, after
+  `external-bytes`, is the metadata and block table of the blocks the
+  spaces have claimed, 2,064 B a block (§6.4; GC_PRD §17.1): outside the
+  footprint, and counted against `max_heap` at stage 5e. It reads 0 until the heap allocates in its
   reservation, since no block is claimed before #1054. The key set is
   diagnostic: a key may be added, renamed or removed between releases
   (owner ruling of 2026-12-03 on #782). Two keys report descriptor
