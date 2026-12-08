@@ -532,6 +532,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "Miri has no sysctlbyname on macOS")]
     fn a_reservation_larger_than_memory_is_made_whole() {
         use crate::heap::budget::MemoryLimits;
 
@@ -570,6 +571,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "Miri has no mmap with MAP_FIXED")]
     fn decommitted_pages_are_zero_and_out_of_memory() {
         let page = page_size();
         let mut reservation = Reservation::new(CEILING, FLOOR).unwrap();
@@ -599,6 +601,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri has no mmap with MAP_FIXED")]
     fn a_range_with_no_whole_page_gives_nothing_back() {
         let page = page_size();
         let mut reservation = Reservation::new(FLOOR, FLOOR).unwrap();
@@ -665,6 +668,7 @@ mod tests {
     /// got 2 GiB), and each is as large as the first.
     #[test]
     #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "Miri has no mmap with MAP_FIXED")]
     fn a_dropped_reservation_gives_its_address_space_back() {
         let first = Reservation::new(CEILING, FLOOR).unwrap().size();
         for round in 0..65_536 {

@@ -92,9 +92,15 @@ pub fn ensure_sufficient_stack_if<R>(nested: bool, f: impl FnOnce() -> R) -> R {
 /// `Drop` of a code tree, which lets its node's drop glue recurse where this
 /// answers yes and hands the node's children to [`drop_deep`] where it does
 /// not.
+///
+/// Under Miri it answers yes always (5a.0.4, #1053). There `stacker` knows
+/// no stack limit and its `grow` runs the callback where it stands, so
+/// `measure_or_move` would panic on the segment it expects to find; and
+/// Miri's interpreted stack is not the thread's, so there is nothing to
+/// move off. `MAX_FORM_DEPTH` still bounds code.
 #[inline(always)]
 pub fn has_stack_room() -> bool {
-    approximate_stack_pointer() > STACK_FLOOR.get()
+    cfg!(miri) || approximate_stack_pointer() > STACK_FLOOR.get()
 }
 
 thread_local! {
