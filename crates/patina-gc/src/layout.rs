@@ -690,8 +690,9 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 /// }
 /// ```
 ///
-/// A raw field that names no type fails the build, rather than becoming a
-/// `HeapSlot` the collector never reads:
+/// A raw field that names no type fails the build. It once fell through to
+/// a catch-all arm and became a `HeapSlot` the table called raw; the
+/// doctest keeps such an arm from coming back:
 ///
 /// ```compile_fail
 /// patina_gc::declare_layouts! {
@@ -705,25 +706,28 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 /// }
 /// ```
 ///
-/// (Its twin is the `raw(u64)` above.) So does a raw field that is not one
-/// word:
+/// So does a raw field that is not one word:
 ///
 /// ```compile_fail,E0080
 /// patina_gc::declare_layouts! {
 ///     pub model Model;
 ///     pub table TABLE;
-///     kind Narrow = 0 {
+///     kind Hidden = 0 {
 ///         tag: 0b1111,
 ///         header: 40,
-///         fields { half: raw(u32) }
+///         fields { slot: raw(u32) }
 ///     }
 /// }
 /// ```
 ///
-/// A tail's unit is held as a raw field is: to [`RawBits`], here refusing
-/// a `Word`, which may be a value,
+/// (The twin of both is the `raw(u64)` above.) A tail's unit is held as a
+/// raw field is: to [`RawBits`], here refusing a `Word`, which may be a
+/// value,
 ///
 /// ```compile_fail,E0277
+/// struct Unit(u8);
+/// // SAFETY: only for the test: its bits are never a heap reference.
+/// unsafe impl patina_gc::layout::RawBits for Unit {}
 /// patina_gc::declare_layouts! {
 ///     pub model Model;
 ///     pub table TABLE;
@@ -739,12 +743,12 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 /// to no `Drop`,
 ///
 /// ```compile_fail,E0080
-/// struct Owns(u8);
-/// impl Drop for Owns {
+/// struct Unit(u8);
+/// // SAFETY: only for the test: its bits are never a heap reference.
+/// unsafe impl patina_gc::layout::RawBits for Unit {}
+/// impl Drop for Unit {
 ///     fn drop(&mut self) {}
 /// }
-/// // SAFETY: only for the test: its bits are never a heap reference.
-/// unsafe impl patina_gc::layout::RawBits for Owns {}
 /// patina_gc::declare_layouts! {
 ///     pub model Model;
 ///     pub table TABLE;
@@ -752,7 +756,7 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         tag: 0b1111,
 ///         header: 40,
 ///         fields {},
-///         tail: units(Owns)
+///         tail: units(Unit)
 ///     }
 /// }
 /// ```
@@ -761,9 +765,9 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 /// would have read as 1:
 ///
 /// ```compile_fail,E0080
-/// struct Wide([u8; 257]);
+/// struct Unit([u8; 257]);
 /// // SAFETY: only for the test: its bits are never a heap reference.
-/// unsafe impl patina_gc::layout::RawBits for Wide {}
+/// unsafe impl patina_gc::layout::RawBits for Unit {}
 /// patina_gc::declare_layouts! {
 ///     pub model Model;
 ///     pub table TABLE;
@@ -771,26 +775,26 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         tag: 0b1111,
 ///         header: 40,
 ///         fields {},
-///         tail: units(Wide)
+///         tail: units(Unit)
 ///     }
 /// }
 /// ```
 ///
-/// Their twin, a unit of the same shape as each but a `RawBits` type of one
-/// byte with no `Drop`, and a raw field of one word, compiles:
+/// Their twin, which each of the three changes in one place (the unit's
+/// type, a `Drop`, the unit's size), compiles:
 ///
 /// ```
-/// struct Byte(u8);
+/// struct Unit(u8);
 /// // SAFETY: only for the test: its bits are never a heap reference.
-/// unsafe impl patina_gc::layout::RawBits for Byte {}
+/// unsafe impl patina_gc::layout::RawBits for Unit {}
 /// patina_gc::declare_layouts! {
 ///     pub model Model;
 ///     pub table TABLE;
 ///     kind Blob = 0 {
 ///         tag: 0b1111,
 ///         header: 40,
-///         fields { whole: raw(u64) },
-///         tail: units(Byte)
+///         fields {},
+///         tail: units(Unit)
 ///     }
 /// }
 /// assert_eq!(Blob::LAYOUT.tail.map(|tail| tail.unit), Some(1));
@@ -1723,22 +1727,32 @@ mod tests {
     fn a_declared_kind_has_the_compiler_s_offsets() {
         use core::mem::{offset_of, size_of};
         use declared::*;
+        let fields = |kind: &KindLayout| -> Vec<(&str, u16, FieldRole)> {
+            kind.fields
+                .iter()
+                .map(|field| (field.name, field.offset, field.role))
+                .collect()
+        };
         assert_eq!(size_of::<Pair>(), 16);
         assert_eq!(
-            Pair::LAYOUT.fields[1].offset as usize,
-            offset_of!(Pair, cdr)
+            fields(&Pair::LAYOUT),
+            [("car", 0, FieldRole::Value), ("cdr", 8, FieldRole::Value)]
         );
+        assert_eq!(
+            fields(&CodeDesc::LAYOUT),
+            [
+                ("header", 0, FieldRole::Header),
+                ("entry", 8, FieldRole::Raw),
+                ("meta", 16, FieldRole::Fixnum),
+            ]
+        );
+        assert_eq!(offset_of!(CodeDesc, meta), 16);
         assert_eq!(Pair::LAYOUT.header, HeaderRule::Headerless);
         assert_eq!(Pair::LAYOUT.size_for(0), Some(16));
         // The header is word 0 of a headered kind's structure.
         assert_eq!(Ephemeron::LAYOUT.fixed, 32);
-        let roles: Vec<(&str, u16, FieldRole)> = Ephemeron::LAYOUT
-            .fields
-            .iter()
-            .map(|field| (field.name, field.offset, field.role))
-            .collect();
         assert_eq!(
-            roles,
+            fields(&Ephemeron::LAYOUT),
             [
                 ("header", 0, FieldRole::Header),
                 ("key", 8, FieldRole::EphemeronKey),

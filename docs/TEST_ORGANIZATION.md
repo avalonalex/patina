@@ -1022,11 +1022,11 @@ implementor of `Backend` sees of the latter.
 | gc | `declare_layouts!` | a kind whose structure needs `Drop`, by a raw field's type (5a.4, #1053); the twin's type has no `Drop` | E0080 |
 | gc | `declare_layouts!` | a raw field that may hold a value: a `HeapSlot` is not `RawBits` (5a.4); the twin's is a `u64` | E0277 |
 | gc | `declare_layouts!` | a table that breaks a rule of `LayoutTable::new`'s, a raw word beside a value, in a module nothing uses (5a.4); the twin marks the kind never barriered | E0080 |
-| gc | `declare_layouts!` | a raw field that names no type, which would otherwise be a `HeapSlot` read as raw (5a.4); the twin is the `raw(u64)` above | a `compile_error!`, no code |
-| gc | `declare_layouts!` | a raw field that is not one word, a `raw(u32)` (5a.4) | E0080 |
+| gc | `declare_layouts!` | a raw field that names no type (5a.4): it guards against a catch-all arm, which made it a `HeapSlot` the table called raw, coming back; the twin is the `raw(u64)` above | a `compile_error!`, no code |
+| gc | `declare_layouts!` | a raw field that is not one word, a `raw(u32)` (5a.4); the twin is the `raw(u64)` above | E0080 |
 | gc | `declare_layouts!` | a tail of `Word` units, not `RawBits` (5a.4) | E0277 |
 | gc | `declare_layouts!` | a tail whose unit needs `Drop` (5a.4) | E0080 |
-| gc | `declare_layouts!` | a tail unit of 257 bytes, which a `u8` would read as 1 (5a.4); one twin, a raw `u64` field beside a tail of one-byte `RawBits` units, serves the last four | E0080 |
+| gc | `declare_layouts!` | a tail unit of 257 bytes, which a `u8` would read as 1 (5a.4); one twin, a tail of one-byte `RawBits` units, serves the last three, each of which changes it in one place | E0080 |
 | core | `value` module | a value in a `static` (its twin is a `const`) | E0277 |
 | core | `heap::cx` module | a value leaving the call that made it | a lifetime error, no code |
 | core | `heap::cx` module | a value used after a call that may collect: a safe point while a context lives | E0499 |
