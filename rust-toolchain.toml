@@ -9,7 +9,16 @@
 #
 # Bumping: raise `channel`, then run the full local gate
 # (`cargo test --all --lib --tests`, both chibi scripts, clippy, fmt) and fix
-# whatever the newer lints find in the same PR.
+# whatever the newer lints find in the same PR. Raise the Miri nightly in
+# `scripts/run_miri_core_subset.sh` to one of the same release and run it too:
+# `Carrier`'s soundness rests on a rule of the compiler's that Miri checks
+# only as its own nightly has it (#1072).
+#
+# Two tools use a nightly beside this pin, because they ship only with one,
+# and nothing either builds is shipped, gated or measured:
+# `scripts/run_miri_core_subset.sh`, which pins its own, and the fuzz smoke
+# test, which takes the latest (`docs/TEST_ORGANIZATION.md`, "Reader
+# properties and fuzzing").
 [toolchain]
 channel = "1.97.1"
 components = ["clippy", "rustfmt"]
