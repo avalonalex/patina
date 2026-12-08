@@ -3,8 +3,8 @@
 //! It sits below `patina-core` and names nothing above it: core depends on
 //! this crate, and a backend reaches it through core. Stage 5a builds it up
 //! in steps. So far it holds the representation's words and slots, the host
-//! payload id, the reservation of address space, the layout table and the
-//! metadata byte:
+//! payload id, the reservation of address space, the layout table, the
+//! metadata byte and the blocks:
 //!
 //! - [`Word`]: a heap word's bits, and [`Address`], the byte address a block
 //!   reference names once stage 5b makes words addresses;
@@ -22,18 +22,22 @@
 //! - `test_model::TestModel`, the model the collector's own tests run on,
 //!   for this crate's tests and the `test-model` feature (5a.4);
 //! - [`MetaByte`], one granule's metadata byte, with its eight bits named in
-//!   [`meta`] (5a.5).
+//!   [`meta`] (5a.5);
+//! - the carve of a heap's reservation into metadata, a block table and
+//!   blocks, and the pool that hands blocks out ([`space`], 5a.5).
 //!
 //! The spaces, the collector and its contract come in the items after these
 //! (5a.3 to 5a.7). Unsafe code here
 //! follows core's rules: `unsafe_op_in_unsafe_fn` is denied, and every
 //! `unsafe` block says why it is sound (`undocumented_unsafe_blocks`).
 
+mod cells;
 mod host;
 pub mod layout;
 pub mod meta;
 pub mod reservation;
 mod slot;
+pub mod space;
 #[cfg(any(test, feature = "test-model"))]
 pub mod test_model;
 pub mod vm;
