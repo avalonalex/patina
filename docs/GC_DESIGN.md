@@ -2277,12 +2277,14 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   claim's end first with `Reservation::ensure_within`, which past the end
   writes one line to stderr and aborts the process: an abort, not a panic,
   since a `catch_unwind` above the claim would go on with the claim half
-  made, and like any abort it skips the exit flush of the ports a program
-  left open (#786). Nothing claims before 5a.5's frontier, so the abort
-  first binds at #1054; until stage 5e fits `max_heap` to the reservation it
-  is the heap's limit. A unit test runs its binary again as a child, claims
-  a byte past the end of a reservation and checks for `SIGABRT` after the
-  diagnostic.
+  made. The line's write error is dropped, where `eprintln!` would panic on
+  a broken pipe. Like any abort it skips the exit flush of the ports a
+  program left open (#786). Nothing claims from the heap's reservation
+  before pairs move into blocks (#1054), so the abort first binds there;
+  until stage 5e (#1057) fits `max_heap` to the reservation it is the
+  heap's limit. Unit tests run their binary again as a child that claims a
+  byte past the end of a reservation, and check for `SIGABRT` after the
+  diagnostic, and with stderr a pipe that has no reader.
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
   unhinted try, the window's edges); 10,000 placed 16 GiB reservations,
   each the full size and in the window, which a leak would exhaust;
