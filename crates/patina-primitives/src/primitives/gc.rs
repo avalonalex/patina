@@ -66,6 +66,10 @@
 //!   live macros' bodies, which each macro's payload charges once
 //!   (#1026; Q4 (a), the owner's ruling of 2026-12-04).
 //!   GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
+//! - `metadata-bytes`: the metadata bytes and block table entries of the
+//!   blocks the spaces have claimed, 2,064 B a block (GC_PRD §17.1; 5a.5,
+//!   #1053). The footprint leaves them out, and the memory budget will count
+//!   them (stage 5e). 0 until the heap allocates in its reservation (#1054).
 //!
 //! The frames a tree-walker closure or capture holds are charged exactly
 //! (#991): each frame once, at its first capture in an epoch, at what it
@@ -331,6 +335,7 @@ fn gc_stats<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, E
         ("committed-bytes", n(stats.committed_bytes)),
         ("host-frame-bytes", n(cx.host_frame_bytes())),
         ("external-bytes", n(stats.external_bytes)),
+        ("metadata-bytes", n(cx.metadata_bytes())),
         ("ports", n(cx.port_entries())),
         ("open-file-ports", n(cx.open_file_ports())),
         (

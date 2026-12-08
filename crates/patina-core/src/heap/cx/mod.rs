@@ -964,6 +964,12 @@ impl<'gc> Cx<'gc> {
         self.heap.borrow().host_payload_bytes()
     }
 
+    /// [`Heap::metadata_bytes`]: `(gc-stats)`'s `metadata-bytes` (#1053).
+    #[inline]
+    pub fn metadata_bytes(&self) -> usize {
+        self.heap.borrow().metadata_bytes()
+    }
+
     /// [`Heap::host_frame_bytes`]: `(gc-stats)`'s `host-frame-bytes`
     /// (#991).
     #[inline]
