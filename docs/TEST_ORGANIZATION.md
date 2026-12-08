@@ -217,6 +217,19 @@ See the [cargo-fuzz tutorial](https://rust-fuzz.github.io/book/cargo-fuzz/tutori
 for running and reducing targets. There is no scheduled fuzz CI job; ordinary
 properties run in CI and this command is the bounded fuzz smoke lane.
 
+### Miri over core's unsafe code (5a.0.4, #1053)
+
+`scripts/run_miri_core_subset.sh` interprets the unit tests of the
+`patina-core` modules that hold `unsafe` code under Miri, with strict
+provenance, in Stacked Borrows or, with `--tree-borrows`, Tree Borrows. It
+pins its own nightly, which its header says how to install, and holds the
+subset to a pinned count of tests passed and ignored. Run it after touching
+an `unsafe` block of `patina-core`, and when `rust-toolchain.toml` is bumped
+(raise its nightly to the same release). It is local only: a CI lane is
+5a.10's. The modules whose tests run Scheme programs or deep structures are
+left out, as too slow there; the header lists them, and each test Miri cannot
+run carries its reason in an `ignore`. Its first run found #1072.
+
 ### Scheme test files (`tests/scheme/`, driven by `scheme_suite.rs`)
 
 **Prefer these for new tests of the language.** They are ordinary, portable
@@ -1694,13 +1707,17 @@ half of those bytes reclaimed and `committed-bytes` under a quarter of them
 (an object-count trigger collected nothing there: 20,000 allocations were
 under its floor of 65,536). In the shared GC tests (`gc_shared_tests!` in
 `crates/patina-tests/tests/common/mod.rs`, run by `gc_vm` and
-`gc_tree_walker`), the pair, cycle and arena-plateau proofs measure
+`gc_tree_walker`), the pair, cycle and plateau proofs measure
 `bytes-reclaimed` across their churn, after a `(gc)` that takes the garbage
 the libraries left (the default mode does not collect while they load, and
 the 940 KB it frees would satisfy a bound of thousands of pairs on its own);
-the cycle proof also requires the pairs in use not to grow by the cycles,
-since each iteration's other garbage outweighs its pair, and the arena
-comparison requires `bytes-reclaimed` to grow in the run it measures. One
+the cycle proof also requires `live-bytes` not to grow by the cycles' pairs,
+since each iteration's other garbage outweighs its pair, and the plateau
+proof `committed-bytes` and `live-bytes` to grow by less than a round's
+pairs; `collecting_commits_less_than_not_collecting` requires the run with
+its `(gc)`s to commit less than the same workload without them by half the
+extra pairs' bytes, `bytes-reclaimed` to grow in it and not in the other.
+Since 5a.0.8a (#1053) none of them reads an arena's slot counts. One
 of them pins identity rather than bytes: `closure_identity_survives_a_collection`
 holds `eq?`, `eqv?`, `equal?` and an `eq?` table's answers for closures
 unchanged across a collection that frees 2,000 garbage closures, whose slots
@@ -1845,17 +1862,24 @@ continuation in a `(gc)`'s drain and give a burst's slab charge back through `(g
 `gc_shared_tests!`, on both backends and under zeal.
 `a_redefined_library_is_released` redefines #614's program 1 and its
 macro variant 800 times each and reads, at 200 and at 800, every count of
-what lives (objects, `namespaces`, `cells`, `binding-records`,
-`code-units`, `symbols`, `scope-sets` (#788), and the pair, vector and
-string arenas, which see a record or cell that outlived its namespace),
-each exactly where it was, and `external-bytes` within 16 KiB, where one
-kept namespace a cycle would read 600 more namespaces; each reading also
-has every key but `code-units` and `scope-sets` above 0 (every variant
-reads `scope-sets` 0 on both backends: after its `(gc)`s no live identifier
-carries a scope), and `bytes-allocated` grow by at least 600 × 16 KiB
-between them, so a reading that lost a key, or two that do not straddle
-the redefinitions, fails rather than reading every delta 0; under zeal it
-also asserts more collections than one a cycle. `a_value_from_a_replaced_library_still_runs` keeps the old
+what lives (`live-objects`, the objects of every kind the reading's
+`(gc)` found live, which sees a record or cell that outlived its
+namespace, `namespaces`, `cells`, `binding-records`, `code-units`,
+`symbols` and `scope-sets` (#788)), each exactly where it was, and
+`external-bytes` within 16 KiB, where one kept namespace a cycle would
+read 600 more namespaces; each reading also has every key but
+`code-units` and `scope-sets` above 0 (every variant reads `scope-sets` 0
+on both backends: after its `(gc)`s no live identifier carries a scope),
+at least two collections between the cycles and it, since `live-objects`
+moves only at a collection, and `bytes-allocated` grow by at least
+600 × 16 KiB between them, so a reading that lost a key, read an older
+collection's counts, or two that do not straddle the redefinitions, fails
+rather than reading every delta 0; under zeal it also asserts more
+collections than one a cycle. Until 5a.0.8b (#1053) it read the pair,
+vector, string and object arenas' slot counts in place of `live-objects`;
+mutation-checked when it moved, a pair kept each cycle reads
+`live-objects` 600 more on both backends, and readings with their `(gc)`s
+removed fail the collection count. `a_value_from_a_replaced_library_still_runs` keeps the old
 `f` and a procedure that expanded the old macro across a redefinition and
 two `(gc)`s: both run the old code, in the debug-poison build where a
 freed record, cell or closure panics; the namespace is counted while they

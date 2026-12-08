@@ -2166,6 +2166,7 @@ impl Heap {
         // Before the arenas are swept: `sweep_arena` sets the free slots'
         // bits, which are not live.
         let live = marks.live_bytes();
+        let live_objects = marks.marked().total();
         // The dead objects' ports, taken out of the table by their objects'
         // marks while the bits are complete, rather than by testing every
         // object the arena's sweep frees for a port, which cost 8–9
@@ -2246,7 +2247,10 @@ impl Heap {
                 &mut self.free_pairs,
                 &mut marks.pairs,
                 &mut self.pair_checks,
-                TaggedValue::pair,
+                // SAFETY: `sweep_arena` passes only an index of this arena
+                // that it is freeing, and the word goes only to the slot
+                // checks, which unstamp it.
+                |index| unsafe { TaggedValue::pair(index) },
                 super::GC_CHECK,
                 || (TaggedValue::GC_POISON, TaggedValue::GC_POISON),
                 |_, _| true,
@@ -2257,7 +2261,10 @@ impl Heap {
                 &mut self.free_vectors,
                 &mut marks.vectors,
                 &mut self.vector_checks,
-                TaggedValue::vector,
+                // SAFETY: `sweep_arena` passes only an index of this arena
+                // that it is freeing, and the word goes only to the slot
+                // checks, which unstamp it.
+                |index| unsafe { TaggedValue::vector(index) },
                 true,
                 Vec::new,
                 |_, elements| {
@@ -2271,7 +2278,10 @@ impl Heap {
                 &mut self.free_strings,
                 &mut marks.strings,
                 &mut self.string_checks,
-                TaggedValue::string,
+                // SAFETY: `sweep_arena` passes only an index of this arena
+                // that it is freeing, and the word goes only to the slot
+                // checks, which unstamp it.
+                |index| unsafe { TaggedValue::string(index) },
                 true,
                 Vec::new,
                 |_, chars| {
@@ -2285,7 +2295,10 @@ impl Heap {
                 &mut self.free_objects,
                 &mut marks.objects,
                 &mut self.object_checks,
-                TaggedValue::object,
+                // SAFETY: `sweep_arena` passes only an index of this arena
+                // that it is freeing, and the word goes only to the slot
+                // checks, which unstamp it.
+                |index| unsafe { TaggedValue::object(index) },
                 true,
                 || HeapObjectData::Free,
                 |index, old| {
@@ -2428,6 +2441,7 @@ impl Heap {
             .frame_epoch
             .set(self.account.frame_epoch);
         self.gc_last_swept = swept.total();
+        self.gc_live_objects = live_objects;
         (swept, external)
     }
 
@@ -2866,6 +2880,9 @@ mod tests {
         assert_eq!(heap.free_pairs, vec![dead.heap_index()]);
         assert_eq!(heap.car(live), TaggedValue::fixnum(1));
         assert_eq!(heap.cdr(live), TaggedValue::fixnum(2));
+        // `live-objects` is the marking's count of every kind (5a.0.8b).
+        assert_eq!(heap.gc_live_objects(), stats.last_marked.total());
+        assert_eq!(heap.stats().gc_live_objects, 1);
 
         // The freed slot is reused in place by the existing allocation path.
         let reused = heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::fixnum(6));

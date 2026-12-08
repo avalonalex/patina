@@ -321,6 +321,7 @@ mod tests {
     /// this thread before it returns.
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(miri, ignore = "Miri has no sigaction or raise")]
     fn sigint_posts_a_signal_while_it_is_forwarded() {
         fn installed() -> libc::sighandler_t {
             // SAFETY: plain data, written by `sigaction`, which only reads
@@ -368,7 +369,8 @@ mod tests {
             std::mem::size_of::<Probe>(),
             128 + std::mem::size_of::<Carrier>()
         );
-        const ROUNDS: usize = 2_000;
+        // Miri runs a round in about 0.1 s (245 s for 2,000, 2026-12-06).
+        const ROUNDS: usize = if cfg!(miri) { 100 } else { 2_000 };
         let (send, receive) = mpsc::channel::<(InterruptHandle, Arc<AtomicBool>)>();
         let done = Arc::new(AtomicBool::new(false));
         let poster = {

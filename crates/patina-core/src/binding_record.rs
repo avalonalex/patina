@@ -642,7 +642,10 @@ mod tests {
         let cell = BindingCell::free(&mut heap, n(1));
         let old = Record::new(&mut heap, cell);
         let key = old.key();
-        assert_eq!(key, TaggedValue::pair(old.0.heap_index()).raw());
+        assert_eq!(
+            key,
+            TaggedValue::test_word(TaggedValue::pair, old.0.heap_index()).raw()
+        );
 
         collect_from(&mut heap, &[cell.0]);
         assert!(

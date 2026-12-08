@@ -78,6 +78,11 @@ cargo test --package patina-tests
 # Specific crate
 cargo test --package patina-frontend
 
+# Miri over core's unsafe code (local only; pins its own nightly, which the
+# script says how to install). Run it after touching an `unsafe` block of
+# patina-core; add `--tree-borrows` for the second borrow model.
+./scripts/run_miri_core_subset.sh
+
 # Lint / format (the release clippy lints the shipped build, without the
 # stale-reference checks that debug and --all-features compile in)
 cargo clippy --all-targets --all-features -- -D warnings
