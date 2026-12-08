@@ -144,8 +144,9 @@ impl MemoryLimits {
     /// GiB. A size the system refuses is halved where it is reserved, down
     /// to the floor (`Reservation`).
     ///
-    /// Nothing is allocated from the reservation before stage 5a's spaces
-    /// (#1054). Until stage 5e fits `max_heap` to it, it is the heap's
+    /// Nothing is allocated from the reservation before pairs move into
+    /// blocks at stage 5b (#1054). Until stage 5e fits `max_heap` to it,
+    /// it is the heap's
     /// address space and no bound on its memory, which the arenas take
     /// from `malloc`.
     pub fn heap_reservation_bytes(&self) -> u64 {

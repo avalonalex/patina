@@ -1029,10 +1029,11 @@ pub struct Heap {
     #[cfg(feature = "gc-census")]
     census: crate::census::imp::HeapCensus,
     /// The heap's reservation of address space (5a.2, #1053;
-    /// `reservation::heap_reservation`), from which stage 5a's spaces will
-    /// allocate (#1054). Nothing reads it before then but
-    /// [`Heap::reservation_range`]; dropped with the heap, it is unmapped. Last, so that it goes
-    /// after everything else the heap holds.
+    /// `reservation::heap_reservation`), from which objects are allocated
+    /// once pairs move into blocks at stage 5b (#1054). Nothing reads it
+    /// before then but [`Heap::reservation_range`]; dropped with the heap,
+    /// it is unmapped. Last, so that it goes after everything else the heap
+    /// holds.
     reservation: reservation::Reservation,
 }
 
@@ -1184,8 +1185,9 @@ impl Heap {
     }
 
     /// The heap's reservation of address space, in bytes of the address
-    /// space (5a.2, #1053): nothing is allocated from it before stage 5a's
-    /// spaces (#1054). For the teardown test, the `many_heaps` probe and
+    /// space (5a.2, #1053): nothing is allocated from it before pairs move
+    /// into blocks at stage 5b (#1054). For the teardown test, the
+    /// `many_heaps` probe and
     /// `heap::budget`'s test under a real address-space limit.
     #[doc(hidden)]
     pub fn reservation_range(&self) -> std::ops::Range<usize> {

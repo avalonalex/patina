@@ -5,8 +5,9 @@
 //! The VM's register stack lives in one, so that a frame's address holds
 //! for the frame's life (#908's 7c: `patina-vm`'s `types/frame_stack.rs`),
 //! and each heap holds one since 5a.2's third PR, placed between 2³⁶ and
-//! 2⁴⁸ ([`Reservation::placed`]), which stage 5a's spaces will allocate
-//! from (#1054). The module moved here
+//! 2⁴⁸ ([`Reservation::placed`]), from which objects are allocated once
+//! pairs move into blocks at stage 5b (#1054; 5a.5's spaces are tested on a
+//! model first). The module moved here
 //! from `patina-core`, which re-exports it at its old path, at 5a.2
 //! (#1053), and makes its calls of the system through
 //! [`VirtualMemory`] since: a mapping, [`crate::vm::Mmap`], or an
