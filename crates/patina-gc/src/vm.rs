@@ -73,10 +73,10 @@ pub unsafe trait VirtualMemory: Send + Sync + Debug {
 
     /// Whether a region takes physical memory only as it is written: a
     /// mapping does, and an allocation is taken not to, since it may commit
-    /// its bytes when it is made. Nothing reads it yet: the heap's
-    /// reservation (5a.2's third PR) asks a memory that is not lazy only for
-    /// its floor, and the register stack counts its committed bytes by the
-    /// end it has granted, whatever the memory.
+    /// its bytes when it is made. The heap's reservation (core's
+    /// `heap::reservation::heap_reservation`) asks a memory that is not lazy
+    /// only for its floor; the register stack counts its committed bytes by
+    /// the end it has granted, whatever the memory.
     fn lazy(&self) -> bool;
 }
 

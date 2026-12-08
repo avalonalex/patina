@@ -2253,7 +2253,8 @@ field last in `Heap`. Nothing allocates from it before 5a's spaces (#1054).
 
 - **Size.** `MemoryLimits::heap_reservation_bytes` (`heap/budget.rs`):
   min(16 GiB, 75%·B) (T2-5), and at most a quarter of a soft `RLIMIT_AS`, as
-  the main stack's default is (T2-20, 2026-12-07), never below a floor of
+  the main stack's default is (T2-20, 2026-12-07), rounded down to 2 MiB so
+  that the size asked is the size made on any page, never below a floor of
   64 MiB (4 MiB under Miri). A refused size halves to the floor, as above. A
   memory that commits what it reserves, `VecBacked`, is asked for the floor
   alone, so that a Miri run neither zeroes 16 GiB nor reads a budget it

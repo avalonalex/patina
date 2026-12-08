@@ -12,11 +12,12 @@
 //! - [`HostId`] and its [`Generation`], which core's host payload table
 //!   keys its entries by;
 //! - [`Reservation`], a range of address space that never moves, which the
-//!   VM's register stack lives in, over a [`VirtualMemory`]: the system's
+//!   VM's register stack lives in, and each heap holds one of, placed
+//!   ([`Reservation::placed`]), over a [`VirtualMemory`]: the system's
 //!   mappings ([`vm::Mmap`]), or one allocation ([`vm::VecBacked`]).
 //!
-//! The heap's own reservation, the spaces, the collector and its contract
-//! come in the items after these (the rest of 5a.2, then 5a.3 to 5a.7). Unsafe code here
+//! The spaces, the collector and its contract come in the items after these
+//! (5a.3 to 5a.7). Unsafe code here
 //! follows core's rules: `unsafe_op_in_unsafe_fn` is denied, and every
 //! `unsafe` block says why it is sound (`undocumented_unsafe_blocks`).
 

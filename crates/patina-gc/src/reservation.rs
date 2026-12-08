@@ -4,7 +4,9 @@
 //!
 //! The VM's register stack lives in one, so that a frame's address holds
 //! for the frame's life (#908's 7c: `patina-vm`'s `types/frame_stack.rs`),
-//! and the heap's own reservation follows at stage 5. The module moved here
+//! and each heap holds one since 5a.2's third PR, placed between 2³⁶ and
+//! 2⁴⁸ ([`Reservation::placed`]), which stage 5a's spaces will allocate
+//! from (#1054). The module moved here
 //! from `patina-core`, which re-exports it at its old path, at 5a.2
 //! (#1053), and makes its calls of the system through
 //! [`VirtualMemory`] since: a mapping, [`crate::vm::Mmap`], or an
@@ -1312,9 +1314,13 @@ mod tests {
     }
 
     /// A placed reservation that was not unmapped would keep its address
-    /// space: 10,000 of 16 GiB are 160 TiB, more than the window holds,
-    /// and each is as large as the first and inside the window, so neither a
-    /// halving nor a misplacement hides a leak.
+    /// space: 10,000 of 16 GiB are 160 TiB, more than the 128 TiB of user
+    /// address space of x86-64 Linux and arm64 macOS, the two systems CI
+    /// runs, and more than the hints' range up to 2⁴⁷. Each is asserted as
+    /// large as asked and inside the window, so neither a halving nor a
+    /// misplacement hides a leak there. (A kernel with a 48-bit user space
+    /// has room for 160 TiB in the window, up to 2⁴⁸, and there a leak would
+    /// pass.)
     #[test]
     #[cfg(unix)]
     #[cfg_attr(
