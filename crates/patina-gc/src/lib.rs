@@ -14,7 +14,9 @@
 //! - [`Reservation`], a range of address space that never moves, which the
 //!   VM's register stack lives in, and each heap holds one of, placed
 //!   ([`Reservation::placed`]), over a [`VirtualMemory`]: the system's
-//!   mappings ([`vm::Mmap`]), or one allocation ([`vm::VecBacked`]).
+//!   mappings ([`vm::Mmap`]), or one allocation ([`vm::VecBacked`]);
+//! - [`LayoutTable`], the layouts of a heap's kinds of object, checked as it
+//!   is made, which an [`ObjectModel`] names (5a.4).
 //!
 //! The spaces, the collector and its contract come in the items after these
 //! (5a.3 to 5a.7). Unsafe code here
@@ -22,12 +24,14 @@
 //! `unsafe` block says why it is sound (`undocumented_unsafe_blocks`).
 
 mod host;
+pub mod layout;
 pub mod reservation;
 mod slot;
 pub mod vm;
 mod word;
 
 pub use host::{Generation, HostId};
+pub use layout::{LayoutTable, ObjectModel, Tag};
 pub use reservation::Reservation;
 pub use slot::HeapSlot;
 pub use vm::{VirtualMemory, default_vm};
