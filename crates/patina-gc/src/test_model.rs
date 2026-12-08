@@ -5,13 +5,16 @@
 //! The block allocator, the sweep and the tracer (5a.5 to 5a.7) are built
 //! and tested on it before any production kind moves into blocks, which
 //! pairs first do at stage 5b (#1054). It is compiled for this crate's
-//! tests, and for a build that names the `test-model` feature, which no
-//! shipped build does: the feature is additive (`PRD/GC_PRD.md` §18.1), and
-//! a crate that tests on the model enables it in its `[dev-dependencies]`.
+//! unit tests, through `cfg(test)`, and for a build that names the
+//! `test-model` feature, which no shipped build does: the feature is
+//! additive (`PRD/GC_PRD.md` §14, decision 24), and a crate that tests on
+//! the model enables it in its `[dev-dependencies]`. This crate's
+//! integration tests are built without `cfg(test)`, so the first of them to
+//! use the model (5a.8's conformance suite) needs the feature too.
 //!
 //! The vector's type code is §6's (`T_VECTOR`, 1). The others are the
-//! model's own, since production codes come with the kinds' moves (#1054,
-//! #1058). Where a kind mirrors a row of §6's layout table, it has that
+//! model's own, since production codes come with the headered kinds' moves
+//! at stages 5c and 5d (#1055, #1056). Where a kind mirrors a row of §6's layout table, it has that
 //! row's words, so its size is the row's:
 //!
 //! | kind | tag | words | bytes |
@@ -107,7 +110,7 @@ crate::declare_layouts! {
 mod tests {
     use super::*;
     use crate::ObjectModel;
-    use crate::layout::{FieldRole, HeaderRule, KindLayout, Tag, TailRole};
+    use crate::layout::{FieldRole, HeaderRule, KindLayout, Tag, TagDispatch, TailRole};
 
     fn kinds() -> &'static [KindLayout] {
         <TestModel as ObjectModel>::LAYOUT.kinds()
@@ -176,10 +179,16 @@ mod tests {
             assert_eq!(table.kind(kind.id), kind);
         }
         // Every headered tag but the symbol's is in use; the procedure's and
-        // the record's are not, until stages 5c and 5d.
-        assert_eq!(table.kind_of(Tag::new(0b0101), None), None);
-        assert_eq!(table.kind_of(Tag::new(0b0111), None), None);
-        assert_eq!(table.kind_of(Tag::new(0b1101), Some(40)), None);
+        // the record's are not, until stages 5c and 5d. Asked of the tag
+        // alone: `kind_of` with a code answers `None` for a kind on another
+        // tag too.
+        for bits in [0b0101, 0b0111, 0b1101] {
+            assert_eq!(
+                table.dispatch(Tag::new(bits)),
+                TagDispatch::Unused,
+                "{bits:04b}"
+            );
+        }
     }
 
     #[test]

@@ -30,7 +30,9 @@ threaded = []
 # `test_model`, the object model the collector's own tests run on (5a.4,
 # #1053), for a crate whose tests use it, from its [dev-dependencies], as
 # core's `test-support` is: resolver 2 keeps it out of every build that
-# ships. This crate's own tests have it through `cfg(test)`.
+# ships. This crate's unit tests have it through `cfg(test)`; its
+# integration tests are built without it, and need the feature when one
+# first uses the model (5a.8).
 test-model = []
 
 [lints.rust]
