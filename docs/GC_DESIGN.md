@@ -3829,8 +3829,11 @@ and `--all-features` clippy lints it.
 - **`HeapTable` is behind a `Mutex`.** A nested access, which the default
   build's `RefCell` panics on, waits on its own lock there, so the default
   build is where a nested one is found.
-- **No metadata accessors exist yet.** The arena heap keeps no metadata
-  bytes; the accessors come with the new heap.
+- **The metadata byte** is `patina-gc`'s `MetaByte` (5a.5, #1053): a
+  `Cell<u8>`, and in this build an `AtomicU8` read and written relaxed, as
+  a `HeapSlot`'s word is, whose `set_state` is a compare-and-swap loop that
+  keeps the other bits, so a mutator's `HASHED` is not lost. The arena heap
+  keeps no metadata bytes; the new heap's spaces use these.
 
 **C9:** three checks keep state that more than one carrier could not share
 from growing.
