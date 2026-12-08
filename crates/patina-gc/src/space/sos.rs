@@ -357,9 +357,12 @@ impl Spaces {
 
     /// The first byte of `bytes` new bytes, where the fast path had no room
     /// or the object is over 256 B (§8's steps 2 to 4). It refills `buf`
-    /// from the current block's next hole, then from a block off the free
-    /// list, then from a fresh block; an object over 256 B goes to the
-    /// overflow allocator instead. It never collects and never runs Scheme.
+    /// from the current block's next hole, then from a recyclable block
+    /// swept from its start, then from an empty block (off the free list,
+    /// or the scan's next empty one), then from a fresh block; the cycle's
+    /// scan classifies and files each block it passes on the way. An object
+    /// over 256 B goes to the overflow allocator instead. It never collects
+    /// and never runs Scheme.
     ///
     /// # Panics
     ///
@@ -487,7 +490,10 @@ impl Spaces {
 
     /// The one classification rule (decisions D6 and D8 on #1053), which
     /// also writes the entry: an empty block's state, live count and stamp,
-    /// and every block's run of empty majors. It does not file the block.
+    /// a full block's state, and the run of empty majors of every block it
+    /// classifies (not one taken this cycle, nor another space's). It does
+    /// not file the block: a recyclable one's state is set as it is filed
+    /// or taken.
     fn classify(&self, block: BlockIndex) -> Class {
         let entry = self.regions().entry(block);
         match entry.space() {
@@ -712,8 +718,8 @@ mod tests {
         let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
         // Five fit in a block, with 2 KiB left that the sixth does not fit.
         let first = spaces.alloc_slow(&buf, &l, 6144);
-        // A stamp the finish must overwrite: the major is 0 until 5a.6
-        // flips, as a fresh entry's stamps are.
+        // A stamp the finish must overwrite: the major is 0 before any
+        // flip, as a fresh entry's stamps are.
         let entry = spaces.regions().entry(block_of(&spaces, first));
         entry.set_swept_epoch(9);
         for k in 1..5 {
@@ -957,7 +963,7 @@ mod tests {
         sweep(&mut bytes, 0, 200);
     }
 
-    /// `n` objects of 8 KiB, four a block, through one overflow buffer:
+    /// Objects of 8 KiB, four a block, through one overflow buffer: `blocks`
     /// whole blocks in index order.
     fn fill_blocks(spaces: &Spaces, l: &LocalAllocator, blocks: usize) -> Vec<NonNull<u8>> {
         let buf = BumpBuffer::default();
@@ -1135,7 +1141,7 @@ mod tests {
     fn classify_rest_then_allocation_classifies_each_block_once() {
         let mut spaces = spaces();
         let l = LocalAllocator::default();
-        let objects = fill_blocks(&spaces, &l, 3);
+        let objects = fill_blocks(&spaces, &l, 4);
         let buf = BumpBuffer::default();
         spaces.retire(&buf, &l);
         spaces.flip();
@@ -1143,10 +1149,10 @@ mod tests {
         spaces.classify_rest();
         assert_eq!(spaces.pool().next_unclassified(), None);
         let entry = |k| spaces.regions().entry(BlockIndex::new(k));
-        let majors = || (0..3).map(|k| entry(k).empty_majors()).collect::<Vec<_>>();
-        assert_eq!(majors(), [1, 0, 1]);
+        let majors = || (0..4).map(|k| entry(k).empty_majors()).collect::<Vec<_>>();
+        assert_eq!(majors(), [1, 0, 1, 1]);
         // Allocation takes from the lists the drain filled: block 1's
-        // holes, then the free blocks 0 and 2, with no second count.
+        // holes, then the free blocks 0 and 2, leaving 3 on the free list.
         let mut blocks = Vec::new();
         for _ in 0..1536 / 16 + 128 + 1 {
             let block = block_of(&spaces, spaces.alloc_small(&buf, &l, 256));
@@ -1158,10 +1164,35 @@ mod tests {
             blocks,
             [BlockIndex::new(1), BlockIndex::new(0), BlockIndex::new(2)]
         );
+        // Taken blocks are reset; the one left free was counted once, as
+        // a second classification would have counted it again.
+        assert_eq!(majors(), [0, 0, 0, 1]);
+        assert_eq!(spaces.pool().next_unclassified(), None);
+    }
+
+    #[test]
+    fn a_flip_empties_the_recyclable_list_for_the_scan_to_refill() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let objects = fill_blocks(&spaces, &l, 2);
+        spaces.retire(&buf, &l);
+        spaces.flip();
+        spaces.mark_for_test(at(objects[4]), 512);
+        spaces.classify_rest();
         assert_eq!(
-            majors(),
-            [0, 0, 0],
-            "each reset as it is taken, counted once"
+            spaces.regions().entry(BlockIndex::new(1)).state(),
+            block_state::RECYCLABLE
+        );
+        // Nothing survives the next major: block 1 is empty, and the list
+        // that held it is gone, so the first refill takes block 0, the free
+        // list's head, and block 1 follows it there.
+        spaces.flip();
+        let first = block_of(&spaces, spaces.alloc_small(&buf, &l, 16));
+        assert_eq!(first, BlockIndex::new(0));
+        let entry = spaces.regions().entry(BlockIndex::new(1));
+        assert_eq!(
+            (entry.space(), entry.state()),
+            (space_id::NONE, block_state::FREE)
         );
     }
 

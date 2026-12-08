@@ -137,10 +137,14 @@ pub mod block_state {
     pub const FREE: u8 = 0;
     /// A mutator allocates into it.
     pub const SOS_ACTIVE: u8 = 1;
-    /// Swept with at least [`RECYCLABLE_MIN_FREE`](super::RECYCLABLE_MIN_FREE)
-    /// granules free, on the recyclable list.
+    /// Classified with at least
+    /// [`RECYCLABLE_MIN_FREE`](super::RECYCLABLE_MIN_FREE) granules free, by
+    /// its live count, and filed on the recyclable list, which holds it
+    /// until it is taken or the next flip; swept when it is taken.
     pub const RECYCLABLE: u8 = 2;
-    /// Allocated into to its end this cycle, or too full to recycle.
+    /// No more allocation goes to it this cycle: allocated into as far as
+    /// a request fits, held by a buffer that was retired, or classified too
+    /// full to recycle.
     pub const FULL: u8 = 3;
     /// The first block of a large object's run (#1056).
     pub const LOS_HEAD: u8 = 4;
