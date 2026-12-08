@@ -2258,8 +2258,9 @@ field last in `Heap`. Nothing allocates from it before 5a's spaces (#1054).
   64 MiB (4 MiB under Miri). A refused size halves to the floor, as above. A
   memory that commits what it reserves, `VecBacked`, is asked for the floor
   alone, so that a Miri run neither zeroes 16 GiB nor reads a budget it
-  cannot. Until 5e fits `max_heap` to it, the reservation bounds the heap's
-  address space and not its memory, which the arenas take from `malloc`.
+  cannot. Until 5a's spaces allocate from it (#1054) and 5e fits
+  `max_heap` to it, the reservation bounds nothing: the arenas take their
+  memory, and its address space, from `malloc`.
 - **Placement** (DESIGN Appendix E.5). An arena reference is below 2³⁵, and
   stages 5b–5e tell a block address from one by `raw ≥ 2³⁶`, while unasked
   2 MiB and 64 MiB mappings landed below 2³⁵ on macOS (DESIGN's probe). So `Reservation::placed` asks

@@ -348,7 +348,8 @@ pub struct PlacementStats {
     pub placed_unhinted: usize,
     /// Regions given back for falling outside the window.
     pub misses: usize,
-    /// Sizes the system refused, each moving to the next smaller size.
+    /// Sizes the system refused: each refusal moves to the next smaller
+    /// size, but for the floor's, which ends the search.
     pub refused: usize,
 }
 
@@ -1314,12 +1315,12 @@ mod tests {
     }
 
     /// A placed reservation that was not unmapped would keep its address
-    /// space: 10,000 of 16 GiB are 160 TiB, more than the 128 TiB of user
+    /// space: 10,000 of 16 GiB are about 156 TiB, more than the 128 TiB of user
     /// address space of x86-64 Linux and arm64 macOS, the two systems CI
     /// runs, and more than the hints' range up to 2⁴⁷. Each is asserted as
     /// large as asked and inside the window, so neither a halving nor a
     /// misplacement hides a leak there. (A kernel with a 48-bit user space
-    /// has room for 160 TiB in the window, up to 2⁴⁸, and there a leak would
+    /// has room for 156 TiB in the window, up to 2⁴⁸, and there a leak would
     /// pass.)
     #[test]
     #[cfg(unix)]

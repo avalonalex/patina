@@ -742,7 +742,8 @@ mod tests {
         }
     }
 
-    /// Over the same sweep as the stack's: the heap's reservation is never
+    /// Over a sweep like the stack's, with the heap's bounds (2²⁶ and 2³⁴)
+    /// among its sizes: the heap's reservation is never
     /// below its floor nor above its ceiling, and is the least of the
     /// ceiling, three quarters of B and a quarter of the address space,
     /// rounded down to 2 MiB, or the floor where that is less.
@@ -1170,7 +1171,9 @@ mod tests {
         assert!(cap <= GIB, "under a quarter of the address space");
         // The heap's reservation is a quarter of the address space too
         // (T2-20), and a heap made under the limit gets it whole, with no
-        // halving, beside the stack's quarter.
+        // halving. (This child makes no VM, so no stack is reserved beside
+        // it; `stack_max_cli.rs` starts the binary, which reserves both,
+        // under the same limit.)
         let whole = |size: u64| size & !(HEAP_RESERVATION_UNIT - 1);
         assert_eq!(
             heap,

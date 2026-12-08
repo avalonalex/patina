@@ -22,9 +22,10 @@ use patina_gc::vm::default_vm;
 ///
 /// # Panics
 ///
-/// Where the system refuses the floor or places it outside the window:
-/// the heap refuses to be made, as DESIGN Appendix E.5 rules, with the
-/// diagnostic.
+/// Where the system refuses every size down to the floor, or puts the
+/// unhinted try at a size outside the window after its 16 hinted tries
+/// missed: the heap refuses to be made, as DESIGN Appendix E.5 rules, with
+/// the diagnostic.
 pub(crate) fn heap_reservation() -> Reservation {
     let vm = default_vm();
     let wanted = if vm.lazy() {

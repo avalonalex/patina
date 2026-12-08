@@ -6,7 +6,9 @@
 //! it runs: a mapping made between the drop and the probe could take a freed
 //! range, and the probe would see it as never given back.
 //! `heap_teardown.rs` is not the place for the same reason: its tests run in
-//! parallel.
+//! parallel. Unix only: the probe is `msync`.
+
+#![cfg(unix)]
 
 mod common;
 use common::{tree_walker_interpreter, vm_interpreter};
