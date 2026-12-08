@@ -17,7 +17,9 @@
 //!   mappings ([`vm::Mmap`]), or one allocation ([`vm::VecBacked`]);
 //! - [`LayoutTable`], the layouts of a heap's kinds of object, checked as it
 //!   is made, which an [`ObjectModel`] names, and [`declare_layouts!`],
-//!   which declares both from Rust structures (5a.4).
+//!   which declares both from Rust structures (5a.4);
+//! - `test_model::TestModel`, the model the collector's own tests run on,
+//!   for this crate's tests and the `test-model` feature (5a.4).
 //!
 //! The spaces, the collector and its contract come in the items after these
 //! (5a.3 to 5a.7). Unsafe code here
@@ -28,6 +30,8 @@ mod host;
 pub mod layout;
 pub mod reservation;
 mod slot;
+#[cfg(any(test, feature = "test-model"))]
+pub mod test_model;
 pub mod vm;
 mod word;
 
