@@ -569,7 +569,17 @@ fi
 # 40156, its explicit (gc)s counted there too) and
 # a_specifier_namespace_is_given_back_once_whatever_else_holds_it:
 # gc_tree_walker's test count from 43 to 44, its count at 16 from 181060 to
-# 183029 and without stress from 147577 to 149457, the minimum left)
+# 183029 and without stress from 147577 to 149457, the minimum left; and
+# 2026-12-08 for 5a.5's fifth PR (#1053), which adds
+# metadata_bytes_reads_zero_until_the_heap_allocates_in_its_reservation to
+# each of gc_tree_walker and gc_vm: gc_tree_walker's test count from 44 to
+# 45, its count at 16 from 185440 to 186729 and without stress from 148849
+# to 148850; gc_vm's test count from 57 to 58, its count at 16 from 70704
+# to 71993 and without stress from 40083 to 40084; the minimums left, each
+# still above its count without stress. The counts before it had moved from
+# the figures above between 4f.7 and that PR, unrecorded then:
+# gc_tree_walker 183029 to 185440 at 16 and 149457 to 148849 without
+# stress, gc_vm 67752 to 70704 and 40156 to 40083)
 TARGETS=(
     "callability 16 31 13"                    # 2201 (0)
     "control_flow_matrix 16 340 3"            # 5146 (0)
@@ -577,8 +587,8 @@ TARGETS=(
     "ephemerons 16 289 30"                    # 5955 (204)
     "escape_from_primitive 16 3669 19"        # 10497 (94)
     "finished_forms_release_code 16 2040 12"  # 4164 (15)
-    "gc_tree_walker 16 160000 44"             # 183029 (149457)
-    "gc_vm 16 44833 57"                       # 67752 (40156)
+    "gc_tree_walker 16 160000 45"             # 186729 (148850)
+    "gc_vm 16 44833 58"                       # 71993 (40084)
     "host_environments 16 83806 36"           # 167968 (766)
     "hygiene_matrix 16 11136 28"              # 23699 (14)
     "interpreter_api 16 138 28"               # 3139 (8)
