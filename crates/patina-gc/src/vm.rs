@@ -234,7 +234,11 @@ unsafe impl VirtualMemory for Mmap {
             return Ok(());
         }
         let error = io::Error::last_os_error();
-        eprintln!(
+        // The write's error is dropped, where `eprintln!` would panic on
+        // one (a broken pipe) and unwind with the range unmapped.
+        use std::io::Write as _;
+        let _ = writeln!(
+            io::stderr(),
             "patina: {len} bytes of a reservation could not be mapped again at {at:p}: {error}"
         );
         std::process::abort()
