@@ -21,8 +21,8 @@
 //!   which declares both from Rust structures (5a.4);
 //! - `test_model::TestModel`, the model the collector's own tests run on,
 //!   for this crate's tests and the `test-model` feature (5a.4);
-//! - [`HeapConfig`], what a host sets before a heap is built, with its
-//!   [`HeapPolicy`], the [`budget`] its limits are fitted to, and
+//! - [`HeapConfig`], what a host sets before a heap is built, with the
+//!   [`budget`] its limits are fitted to, and
 //!   [`GcStats`], what a collection reports (5a.3). Core re-exports each at
 //!   the path it had there.
 //!

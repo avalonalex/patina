@@ -2211,8 +2211,10 @@ stack's default cap from it: min(8 GiB, 25%·B), at most a quarter of
 `RLIMIT_AS` where one is set, and never below 2 MiB; with no memory known it
 is the 8 GiB.
 
-**Nothing reads it yet.** The cap itself, `&stack-exhausted` and the knobs
-that override the default are #907's second half; the heap's ceiling is
+**What reads it.** The VM's stack cap (`HeapConfig::stack_cap`, #907's
+second half, with `&stack-exhausted` and the knobs that override the
+default), and the size of each heap's reservation since 5a.2
+(`MemoryLimits::heap_reservation_bytes`, §6.4); the heap's ceiling is
 fitted at stage 5e. The fitting logic and the cgroup lookup are unit-tested
 on both CI legs, the lookup against a procfs and a hierarchy of the test's
 own; on the Linux leg a child process run under `ulimit -v` reads the limit
@@ -4140,7 +4142,7 @@ visitor exists, and the stress lane is the real safety net.
    proof churns 160 MB of vectors in 20,000 allocations, which a count
    trigger would not have collected on at all.
 4. **Pause/overhead:** interleaved A/B benchmark runs (main / branch / main)
-   per the project's established methodology; record `GcStats.last_pause`
+   per the project's established methodology; record `GcStats.last_pause_micros`
    distribution on allocation-heavy benchmarks.
 5. **Paranoid pre-sweep assertion (debug):** after marking, assert no free-list
    slot is marked and no marked slot is on a free list. Implemented by #621 in

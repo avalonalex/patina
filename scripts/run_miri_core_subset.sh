@@ -23,8 +23,9 @@
 # structures 100,000 deep (the finalization registry's burst, the
 # environments, the continuation levels), which Miri takes hours over; the
 # whole crate did 21 tests in half an hour (2026-12-06). `patina-gc` runs
-# whole: the reservation and its `VirtualMemory`, moved there at 5a.2, and
-# the words and slots.
+# whole: the words and slots, the reservation and its `VirtualMemory`,
+# moved there at 5a.2, the layout table and the test model (5a.4), and the
+# configuration, memory budget and stats (5a.3).
 #
 # Tests Miri cannot run are marked `#[cfg_attr(miri, ignore = "…")]` where
 # they are defined, each with its reason: SIGINT's forwarding (no

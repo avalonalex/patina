@@ -732,17 +732,17 @@ mod tests {
                 limits(None, None, Some(16 * GIB)),
                 4 * GIB,
             ),
-            // The floor is 4 MiB under Miri, where these two are not raised
-            // to it.
+            // Under the floor in every build: it is 64 MiB, and 4 MiB under
+            // Miri.
             (
                 "a budget under the floor",
-                limits(Some(64 * MIB), None, None),
-                (48 * MIB).max(HEAP_RESERVATION_FLOOR),
+                limits(Some(4 * MIB), None, None),
+                HEAP_RESERVATION_FLOOR,
             ),
             (
                 "an address-space limit too small for the floor",
-                limits(Some(64 * GIB), None, Some(64 * MIB)),
-                (16 * MIB).max(HEAP_RESERVATION_FLOOR),
+                limits(Some(64 * GIB), None, Some(4 * MIB)),
+                HEAP_RESERVATION_FLOOR,
             ),
             (
                 "no overflow at the top",
