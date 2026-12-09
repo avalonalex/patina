@@ -1924,7 +1924,7 @@ on `patina-gc`'s `TestModel`.
   before #639, and counts it in `(gc-stats)`'s `deferred-collections`. This
   is what makes collection testable without process-global environment
   variables. `(gc-stats)` reports the arenas'
-  slot counts and six byte keys: `live-bytes` (L, 0 before the first
+  slot counts and seven byte keys: `live-bytes` (L, 0 before the first
   collection, and settled when the collection is finished, §6.2),
   `bytes-allocated` (every byte charged, external bytes
   included), `bytes-reclaimed` (every byte a collection freed, and on the
@@ -1948,9 +1948,13 @@ on `patina-gc`'s `TestModel`.
   as `host-payload-bytes`, and the live macros' bodies, #1026).
   GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
   `host-frame-bytes` is a part of the first and `host-payload-bytes` of the
-  second, so the two never overlap. The key set is diagnostic: a key may be
-  added, renamed or removed between releases (owner ruling of 2026-12-03 on
-  #782). Two keys report descriptor
+  second, so the two never overlap. `metadata-bytes`, the seventh, after
+  `external-bytes`, is the metadata and block table of the blocks the
+  spaces have claimed, 2,064 B a block (§6.4; GC_PRD §17.1): outside the
+  footprint, and counted against `max_heap` at stage 5e. It reads 0 until the heap allocates in its
+  reservation, since no block is claimed before #1054. The key set is
+  diagnostic: a key may be added, renamed or removed between releases
+  (owner ruling of 2026-12-03 on #782). Two keys report descriptor
   pressure (#607): `descriptors-since-gc`, the file ports opened since the
   last collection and not closed since, and `descriptor-collections`, the
   collections it has posted. Each limit sits beside its use (#663):
@@ -2306,6 +2310,39 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   until stage 5e (#1057) fits `max_heap` to the reservation it is the
   heap's limit. The line gives the bytes needed and reserved; how the size
   was chosen is the "Size" bullet's.
+- **The carve** (5a.5, #1053; `patina_gc::space::blocks`). The spaces lay
+  a reservation out as metadata at offset 0 (one byte a granule), then the
+  16 B block table, then data aligned to 32 KiB by the carve itself, with
+  as many blocks as fit; a granule's metadata byte is at
+  `meta_bias + (a >> 4)`. A 128-block decommit run (5e) is then whole pages
+  of data and of metadata on any page up to 32 KiB, counted from
+  `data_base`, with no absolute 4 MiB alignment, which neither memory
+  promises. An all-zero entry is a free block, so the table needs no
+  initialising pass. The block pool claims blocks past a frontier, each
+  claim checked with `ensure_within` as above, and keeps a FIFO free list.
+  The heap's reservation is not carved yet: its spaces come with #1054.
+- **The small-object space** (5a.5, #1053; `patina_gc::space::sos`),
+  tested on `TestModel` only until #1054 builds it over the heap's
+  reservation. A mutator allocates through a `BumpBuffer`, the 16 B
+  `ap` and `limit` a `Mutator` embeds at offsets 0 and 8, and a
+  `LocalAllocator`, what only Rust reads (decision D2). `alloc_slow` never
+  collects. Over 8 KiB it panics until #1056. Over 256 B it goes to the
+  overflow allocator, empty blocks only. Otherwise it takes, in order:
+  the current block's next hole; a recyclable block; an empty block, its
+  metadata cleared; a fresh block; and then it stops the process. The lazy
+  sweep reads only metadata and zeroes every hole it passes, one too small
+  for the request too (D7), so a block stamped swept holds no stale byte.
+  Classification has one rule and one cursor (D6), the pool's scan over
+  the blocks claimed before the last flip, which step 4 advances lazily
+  and `classify_rest` drains for the collector's pause. The flip keeps the
+  free list, whose blocks belong to no space, and the scan counts each a
+  major more empty. A block taken this cycle, which the overflow
+  allocator can take off the free list ahead of the scan, carries this
+  major in `swept_epoch`, and the scan skips it, so a block in use is
+  never classified. Still to come: the marker that sets `STATE`, `END`
+  and the live counts (5a.6), and with it the catch-up sweep of blocks
+  left unswept, whose stale epochs alias two flips later; the poison fill
+  of holes (#1054, D5).
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
   unhinted try, the window's edges); 10,000 placed 16 GiB reservations,
   each the full size and in the window, which a leak would exhaust;
@@ -3124,7 +3161,11 @@ is `HeapSlot`'s (a slice of words viewed as slots, and a slot made at an
 address against the reservation's base) and the reservation's: the libc
 mappings behind `VirtualMemory` (`vm.rs`: `mmap`, `madvise`, `munmap`,
 `sysconf`), the allocator calls of its `VecBacked`, and `Reservation`'s
-address arithmetic, decommit and release; and later to the JIT crate.
+address arithmetic, decommit and release; the views of bytes as
+`MetaByte`s; and the carve's `Regions`, which makes every reference into
+a carved reservation (metadata bytes, block entries, slots), each to a
+cell, after a bounds check, from the reservation's base (5a.5); and later
+to the JIT crate.
 `VirtualMemory` is an unsafe trait, since unsafe code relies on what a
 region is, and so are the layout's `ObjectModel`, whose table the
 collector will trust to describe every object of a heap, and `RawBits`,
@@ -3864,8 +3905,11 @@ and `--all-features` clippy lints it.
 - **`HeapTable` is behind a `Mutex`.** A nested access, which the default
   build's `RefCell` panics on, waits on its own lock there, so the default
   build is where a nested one is found.
-- **No metadata accessors exist yet.** The arena heap keeps no metadata
-  bytes; the accessors come with the new heap.
+- **The metadata byte** is `patina-gc`'s `MetaByte` (5a.5, #1053): a
+  `Cell<u8>`, and in this build an `AtomicU8` read and written relaxed, as
+  a `HeapSlot`'s word is, whose `set_state` is a compare-and-swap loop that
+  keeps the other bits, so a mutator's `HASHED` is not lost. The arena heap
+  keeps no metadata bytes; the new heap's spaces use these.
 
 **C9:** three checks keep state that more than one carrier could not share
 from growing.

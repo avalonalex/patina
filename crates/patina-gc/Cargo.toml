@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license.workspace = true
 repository.workspace = true
-description = "The collector's crate for Patina: heap words, slots, host payload ids, reservations, layouts and the collector's contract, below core"
+description = "The collector's crate for Patina: heap words, slots, host payload ids, reservations, layouts, metadata and blocks, and the collector's contract, below core"
 publish = false
 
 # No dependency on patina-core or a backend: core depends on this crate, not
@@ -26,7 +26,8 @@ libc = "0.2"
 # disagree on it under a host's per-package profile.
 gc-check = []
 # The threaded build's bodies (#711; `PRD/GC_PRD.md` §18.1): `HeapSlot`'s
-# word as a relaxed atomic. Bodies only, as core's feature, which forwards to
+# word and `MetaByte`'s byte as relaxed atomics, `set_state` a
+# compare-and-swap loop. Bodies only, as core's feature, which forwards to
 # this one; `--all-features` clippy lints them.
 threaded = []
 # `test_model`, the object model the collector's own tests run on (5a.4,

@@ -244,3 +244,26 @@ fn a_specifier_namespace_is_given_back_once_whatever_else_holds_it() {
         "(0 0 0 #t #t #t 1 #t 0 #t 0 #t)",
     );
 }
+
+#[test]
+fn metadata_bytes_reads_zero_until_the_heap_allocates_in_its_reservation() {
+    // `metadata-bytes` (5a.5, #1053) is the metadata and block table of the
+    // blocks the spaces have claimed. The heap claims none before #1054, so
+    // the key is there and reads 0: at the start, after allocating, and
+    // after a collection. `gc_vm.rs` has the same test for the VM.
+    let answer = eval_program_tree_walker(
+        r#"
+        (import (scheme base) (patina debug))
+        (define (metadata) (assq 'metadata-bytes (gc-stats)))
+        (define m0 (metadata))
+        (define junk (let loop ((i 0) (acc '())) (if (< i 10000) (loop (+ i 1) (cons (make-vector 4 i) acc)) acc)))
+        (define m1 (metadata))
+        (define m2 (begin (set! junk #f) (gc) (metadata)))
+        (list m0 m1 m2)
+        "#,
+    );
+    assert_eq!(
+        answer,
+        "((metadata-bytes . 0) (metadata-bytes . 0) (metadata-bytes . 0))"
+    );
+}

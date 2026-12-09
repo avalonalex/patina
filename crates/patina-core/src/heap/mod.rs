@@ -3430,6 +3430,16 @@ impl Heap {
         self.handles.payloads().capacity_bytes()
     }
 
+    /// `(gc-stats)`'s `metadata-bytes` (`PRD/GC_PRD.md` §17.1): the
+    /// metadata bytes and block table entries of the blocks the spaces have
+    /// claimed, 2,064 B a block, reported apart from the footprint, which
+    /// leaves them out. 0 until the heap allocates in its reservation: no
+    /// block is claimed before #1054, which builds `patina_gc`'s `Spaces`
+    /// over it and answers their `metadata_bytes()` here.
+    pub fn metadata_bytes(&self) -> usize {
+        0
+    }
+
     /// The host payloads held, queued ones included, and the queued ones.
     #[cfg(test)]
     pub(crate) fn host_payload_counts(&self) -> (usize, usize) {
