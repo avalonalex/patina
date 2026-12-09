@@ -40,6 +40,10 @@ pub use drop_fields::payload_fields_needing_drop;
 pub mod handles;
 mod host_payloads;
 pub mod interrupt;
+// `CoreModel`, the production object model (5a.4, #1053), which nothing
+// reads yet.
+#[doc(hidden)]
+pub mod layouts;
 pub mod mutator;
 mod numeric;
 mod port_table;
