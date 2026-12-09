@@ -576,9 +576,9 @@ mod tests {
     const MIB: usize = 1 << 20;
     const GIB: usize = 1 << 30;
 
-    /// The main stack's bounds (`heap::budget`), as a reservation's.
-    const CEILING: usize = 8 * GIB;
-    const FLOOR: usize = 2 * MIB;
+    /// The main stack's bounds (`crate::budget`), as a reservation's.
+    const CEILING: usize = crate::budget::STACK_CAP_CEILING as usize;
+    const FLOOR: usize = crate::budget::STACK_CAP_FLOOR as usize;
 
     fn tried(wanted: usize, floor: usize, page: usize) -> Vec<usize> {
         sizes(wanted, floor, page).collect()
@@ -1218,8 +1218,8 @@ mod tests {
     const LOWEST: usize = PLACEMENT_LOWEST as usize;
     const END: usize = PLACEMENT_END as usize;
 
-    /// The heap's ceiling (`heap::budget`), as a reservation's.
-    const HEAP: usize = 16 * GIB;
+    /// The heap's ceiling (`crate::budget`), as a reservation's.
+    const HEAP: usize = crate::budget::HEAP_RESERVATION_CEILING as usize;
 
     /// An address no region is at: these tests' fake memory answers it and
     /// never reads or writes through it.
