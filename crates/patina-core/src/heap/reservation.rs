@@ -3,9 +3,10 @@
 //! stage 5a.2 (#1053), where its text and tests are
 //! (`patina_gc::reservation`).
 //!
-//! The heap's own reservation is made here ([`heap_reservation`]), since
-//! its size reads the memory budget, which is core's (`heap::budget`); so is
-//! the one test that reads the budget's limits.
+//! The heap's own reservation is made here ([`heap_reservation`]), with the
+//! heap it serves. Its size reads the memory budget (`heap::budget`, which
+//! moved to `patina-gc` with `HeapConfig` at 5a.3); the budget's test that
+//! reads a real limit stays in core, since its child builds a heap.
 
 pub use patina_gc::reservation::*;
 pub use patina_gc::vm::page_size;

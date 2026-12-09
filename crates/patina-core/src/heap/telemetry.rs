@@ -58,31 +58,9 @@ impl CollectReason {
     }
 }
 
-/// The phases of one collection's pause.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PhaseTimes {
-    /// The root providers' `trace_roots`.
-    pub roots: Duration,
-    /// Marking from the roots (`GcVisitor::drain`).
-    pub mark: Duration,
-    /// The ephemeron fixpoint, and breaking the ephemerons it left. Until
-    /// 4e.5 (#945) the fixpoint took the VM's continuation ids too, and a
-    /// phase of its own, `prune`, followed: the providers' `sweep_weak`,
-    /// which dropped the dead entries of the VM's weak continuation tables.
-    pub weak: Duration,
-    /// The heap's sweep.
-    pub sweep: Duration,
-    /// The work after the collection: the drain of its finalizers (#785),
-    /// then the backend's (the VM's code release).
-    pub after: Duration,
-}
-
-impl PhaseTimes {
-    /// The pause: every phase.
-    pub fn total(&self) -> Duration {
-        self.roots + self.mark + self.weak + self.sweep + self.after
-    }
-}
+// `PhaseTimes` moved to `patina-gc` with `GcStats`, which holds it (5a.3,
+// #1053); its path here is kept.
+pub use patina_gc::stats::PhaseTimes;
 
 /// One collection, as the log writes it.
 #[derive(Debug, Clone)]

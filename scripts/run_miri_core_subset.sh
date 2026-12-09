@@ -29,8 +29,10 @@
 # Tests Miri cannot run are marked `#[cfg_attr(miri, ignore = "…")]` where
 # they are defined, each with its reason: SIGINT's forwarding (no
 # `sigaction`), the reservation tests that need a real mapping, a hint, a
-# process or `msync`, and the one reservation test left in core (no
-# `sysctlbyname`, no `mincore`). The passed and ignored counts of each part
+# process or `msync`, the one reservation test left in core (no
+# `sysctlbyname`, no `mincore`), and the memory budget's and configuration's
+# tests that read this machine's limits or a cgroup tree of their own (no
+# `sysctlbyname`, and no files under isolation). The passed and ignored counts of each part
 # are pinned below, for each system the script runs on, so that a filter
 # that stops matching, or one more ignore, does not go unnoticed. Tests that
 # are only slow there run smaller under `cfg(miri)`.
@@ -100,11 +102,11 @@ if [[ $custom -eq 0 ]]; then
     case "$(uname -s)" in
         Darwin)
             CORE_PASSED=193 CORE_IGNORED=2
-            GC_PASSED=79 GC_IGNORED=10
+            GC_PASSED=89 GC_IGNORED=17
             ;;
         Linux)
             CORE_PASSED=193 CORE_IGNORED=2
-            GC_PASSED=79 GC_IGNORED=11
+            GC_PASSED=89 GC_IGNORED=18
             ;;
         *)
             echo "error: no pinned counts for $(uname -s); add them to $0," >&2

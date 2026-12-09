@@ -316,11 +316,14 @@ pub(crate) trait Collector {
     fn collect(&mut self, heap: &mut Heap, roots: &[&dyn RootProvider]) -> GcStats;
 }
 
+/// In `patina-gc` since 5a.3 (#1053), re-exported by core at its old path.
 pub struct GcStats {
     pub collections: u64,
-    pub last_marked: usize,      // live slots per arena
-    pub last_swept: usize,       // freed slots per arena
-    pub last_pause: Duration,
+    pub last_marked: ArenaCounts,      // live slots per arena
+    pub last_swept: ArenaCounts,       // freed slots per arena
+    pub last_pause_micros: u128,
+    pub last_phases: PhaseTimes,       // §6.2
+    pub complete: bool,                // §14's completeness obligation
 }
 ```
 
@@ -2191,7 +2194,7 @@ writes each record as a CSV line (`docs/TEST_ORGANIZATION.md`, "GC lanes").
 
 ### 6.3 The memory budget, detected (#907)
 
-`crates/patina-core/src/heap/budget.rs` reads what the process can find out
+`crates/patina-gc/src/budget.rs` reads what the process can find out
 about the memory it may use (`MemoryLimits::detect`, `PRD/GC_PRD.md` §17.3),
 each reading `None` where there is nothing to read, so that detection never
 fails startup:
@@ -2214,6 +2217,15 @@ fitted at stage 5e. The fitting logic and the cgroup lookup are unit-tested
 on both CI legs, the lookup against a procfs and a hierarchy of the test's
 own; on the Linux leg a child process run under `ulimit -v` reads the limit
 set (macOS refuses to set `RLIMIT_AS`).
+
+The module moved from core's `heap/budget.rs` to `patina-gc` with
+`HeapConfig`, whose `stack_cap` reads it, and `GcStats` (5a.3, #1053). Core
+re-exports all three at their old paths (`patina_core::heap::budget`,
+`patina_core::HeapConfig`, `patina_core::GcStats`), and keeps the Linux
+test, since its child builds a heap. `HeapConfig` gained the collector's
+policy, `HeapPolicy { generational: false, evacuation: false }`, hidden and
+with no setter until stage 7 (`PRD/GC_PRD.md` §9), and `GcStats` gained
+`complete`, which every arena collection sets.
 
 ### 6.4 A reservation of address space (#908)
 
@@ -2260,7 +2272,7 @@ below, or `VecBacked`, the third, as `default_vm` picks for the build.
 field last in `Heap`. Nothing allocates from it before pairs move into
 blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
 
-- **Size.** `MemoryLimits::heap_reservation_bytes` (`heap/budget.rs`):
+- **Size.** `MemoryLimits::heap_reservation_bytes` (`patina_gc::budget`):
   min(16 GiB, 75%·B) (T2-5), and at most a quarter of a soft `RLIMIT_AS`, as
   the main stack's default is (T2-20, 2026-12-07), rounded down to 2 MiB so
   that the size asked is the size made on any page, never below a floor of

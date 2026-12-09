@@ -4,15 +4,17 @@ version = "0.1.0"
 edition = "2024"
 license.workspace = true
 repository.workspace = true
-description = "The collector's crate for Patina: heap words, slots, host payload ids and reservations, below core"
+description = "The collector's crate for Patina: heap words, slots, host payload ids, reservations, layouts and the collector's contract, below core"
 publish = false
 
 # No dependency on patina-core or a backend: core depends on this crate, not
 # the reverse (GC stage 5a.2, #1053).
 
 # A reservation's `mmap`, `madvise` and `munmap`, and `sysconf` for the page
-# size (`vm.rs`, moved from core with the reservation at 5a.2's second PR).
-# Core and the binary have it already.
+# size (`vm.rs`, moved from core with the reservation at 5a.2's second PR),
+# and the memory budget's readings (`budget.rs`, moved with `HeapConfig` at
+# 5a.3: `sysctlbyname`, `sysconf`, `getrlimit(RLIMIT_AS)`). Core and the
+# binary have it already.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
