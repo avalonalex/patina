@@ -195,6 +195,16 @@ impl HeapProbe {
     pub fn is_gone(&self) -> bool {
         self.0.strong_count() == 0
     }
+
+    /// The range of address space the heap's reservation holds (GC stage
+    /// 5a.2, #1053), while the heap is alive: for the teardown test, which
+    /// checks that the range is unmapped once the interpreter is dropped,
+    /// and the `many_heaps` probe.
+    pub fn reservation_range(&self) -> Option<std::ops::Range<usize>> {
+        let heap = self.0.upgrade()?;
+        let range = heap.borrow().reservation_range();
+        Some(range)
+    }
 }
 
 /// What running a whole program with `-k` has to report back.

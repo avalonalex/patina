@@ -2212,8 +2212,8 @@ set (macOS refuses to set `RLIMIT_AS`).
 `crates/patina-gc/src/reservation.rs` reserves a range of address space
 that never moves, takes physical pages as they are written and gives them
 back a range at a time (`Reservation`; `PRD/GC_PRD.md` §11.1, §17.3 and
-K13). The VM's register stack lives in one since #908's 7c, and the heap's
-own follows at stage 5. It moved from core's `heap/reservation.rs`, which re-exports it,
+K13). The VM's register stack lives in one since #908's 7c, and each heap
+holds one since 5a.2 (below). It moved from core's `heap/reservation.rs`, which re-exports it,
 at 5a.2 (#1053), and since then makes its calls of the system through a
 `VirtualMemory` (`patina-gc`'s `vm.rs`), an unsafe trait whose
 implementations promise what a region is: `Mmap`, the first two columns
@@ -2246,6 +2246,43 @@ below, or `VecBacked`, the third, as `default_vm` picks for the build.
   anyone's would fill: nothing is known to make the call fail there, and if
   it does the process aborts, as it does where memory cannot be allocated.
 - **No guard page**: whoever writes into a reservation checks its end first.
+
+**Each heap holds one** since 5a.2's third PR (#1053), made with the heap
+(`heap::reservation::heap_reservation`) and unmapped at its teardown, the
+field last in `Heap`. Nothing allocates from it before pairs move into
+blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
+
+- **Size.** `MemoryLimits::heap_reservation_bytes` (`heap/budget.rs`):
+  min(16 GiB, 75%·B) (T2-5), and at most a quarter of a soft `RLIMIT_AS`, as
+  the main stack's default is (T2-20, 2026-12-07), rounded down to 2 MiB so
+  that the size asked is the size made on any page, never below a floor of
+  64 MiB (4 MiB under Miri). A refused size halves to the floor, as above. A
+  memory that commits what it reserves, `VecBacked`, is asked for the floor
+  alone, so that a Miri run neither zeroes 16 GiB nor reads a budget it
+  cannot. Until objects are allocated from it (#1054) and 5e fits
+  `max_heap` to it, the reservation bounds nothing yet: the arenas take
+  their memory, and its address space, from `malloc`.
+- **Placement** (DESIGN Appendix E.5). An arena reference is below 2³⁵, and
+  stages 5b–5e tell a block address from one by `raw ≥ 2³⁶`, while unasked
+  2 MiB and 64 MiB mappings landed below 2³⁵ on macOS (DESIGN's probe). So `Reservation::placed` asks
+  for the region at a hint of 2⁴⁰ + k·size, k from a cursor of the
+  process's (heaps are made on many threads in a test binary), each hint
+  ending at or below 2⁴⁷, and takes a region whose base is at least 2³⁶ and
+  whose end is at most 2⁴⁸, at the hint or not; one outside is given back
+  and the next hint tried. After 16 hinted tries at a size it asks once
+  with no hint, under the same check. A refusal moves to the next size. A
+  memory that ignores hints is not placed. Where the unhinted try also
+  falls outside, the heap refuses to be made, with the diagnostic.
+- **Tests.** The search over a fake memory (hints, misses, refusals, the
+  unhinted try, the window's edges); 10,000 placed 16 GiB reservations,
+  each the full size and in the window, which a leak would exhaust;
+  `heap_reservation_teardown.rs`, one test in its binary, which makes 64
+  interpreters of each backend, drops them and checks with `msync` that
+  each range's first and last pages are unmapped, and on Linux
+  `/proc/self/maps`; `many_heaps` on both CI legs, which fails on a heap
+  short of the budget's size or a refused size and prints where the
+  reservations were placed; and on the Linux leg a child under `ulimit -v`
+  of 4 GiB whose heap gets its quarter whole.
 
 **The VM's register stack is in one** since #908's 7c (`VM_RUNTIME.md`
 §2.1): the machine reserves its stack's cap when it is built, every write

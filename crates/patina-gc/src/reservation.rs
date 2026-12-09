@@ -4,7 +4,10 @@
 //!
 //! The VM's register stack lives in one, so that a frame's address holds
 //! for the frame's life (#908's 7c: `patina-vm`'s `types/frame_stack.rs`),
-//! and the heap's own reservation follows at stage 5. The module moved here
+//! and each heap holds one since 5a.2's third PR, placed between 2³⁶ and
+//! 2⁴⁸ ([`Reservation::placed`]), from which objects are allocated once
+//! pairs move into blocks at stage 5b (#1054; 5a.5's spaces are tested on a
+//! model first). The module moved here
 //! from `patina-core`, which re-exports it at its old path, at 5a.2
 //! (#1053), and makes its calls of the system through
 //! [`VirtualMemory`] since: a mapping, [`crate::vm::Mmap`], or an
@@ -56,8 +59,10 @@
 use crate::vm::{VirtualMemory, default_vm};
 use crate::word::Address;
 use std::io;
+use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A range of address space that is this value's until it is dropped: the
 /// same address throughout, readable and writable from end to end, zero
@@ -93,13 +98,72 @@ impl Reservation {
     /// If `vm`'s page is outside [`VirtualMemory`]'s bounds, which no
     /// implementation keeping its contract answers.
     pub fn new_in(vm: Box<dyn VirtualMemory>, wanted: usize, floor: usize) -> io::Result<Self> {
-        let page = vm.page_size();
-        assert!(
-            page.is_power_of_two() && (MIN_PAGE..=MAX_PAGE).contains(&page),
-            "a page of {page} bytes"
-        );
+        let page = checked_page(&*vm);
         let (base, size) = reserve_with(wanted, floor, page, |size| vm.reserve(size, None))?;
-        Ok(Self { base, size, vm })
+        Ok(Self::made(base, size, vm))
+    }
+
+    /// [`Self::new_in`], placed (5a.2, #1053; `PRD/study/gc/design/DESIGN.md`
+    /// Appendix E.5): the heap's reservation, whose base is at least
+    /// [`PLACEMENT_LOWEST`] and whose end is at most [`PLACEMENT_END`].
+    ///
+    /// At each of [`sizes`], it asks for the region at a hint, up to
+    /// [`PLACEMENT_TRIES`] times: [`PLACEMENT_START`] and a whole number of
+    /// sizes past it, below [`PLACEMENT_HINT_END`], the number taken from a
+    /// cursor of the process's, so that heaps made on many threads at once
+    /// ask for different places. A region outside the window is given back
+    /// and the next hint tried. After the hinted tries one region is asked
+    /// for with no hint, and taken if it is inside the window. A refusal of
+    /// a size moves to the next, as [`Self::new_in`] does.
+    ///
+    /// A memory that does not honour hints ([`VirtualMemory::honours_hints`],
+    /// an allocation) is not placed: the region is [`Self::new_in`]'s, where
+    /// the allocator puts it. So is a reservation on a target whose
+    /// addresses are not 64 bits wide.
+    ///
+    /// # Errors
+    ///
+    /// [`ReserveError::Refused`], the system's refusal of the floor;
+    /// [`ReserveError::Misplaced`], where the unhinted try at a size also
+    /// fell outside the window.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::new_in`].
+    pub fn placed(
+        vm: Box<dyn VirtualMemory>,
+        wanted: usize,
+        floor: usize,
+    ) -> Result<Self, ReserveError> {
+        let page = checked_page(&*vm);
+        if !vm.honours_hints() || cfg!(not(target_pointer_width = "64")) {
+            return Self::new_in(vm, wanted, floor).map_err(ReserveError::Refused);
+        }
+        let mut counts = PlacementStats::default();
+        let made = place_with(
+            wanted,
+            floor,
+            page,
+            || CURSOR.fetch_add(1, Ordering::Relaxed),
+            |size, hint| vm.reserve(size, hint),
+            |base, size| {
+                // SAFETY: a region `vm.reserve` just answered for `size`
+                // bytes, outside the window, which nothing has used; it is
+                // given back once, here, and dropped.
+                unsafe { vm.release(base, size) }
+            },
+            &mut counts,
+        );
+        counts.add_to_process();
+        let (base, size) = made?;
+        Ok(Self::made(base, size, vm))
+    }
+
+    /// A reservation of the region `vm` answered, counted live until it is
+    /// dropped.
+    fn made(base: NonNull<u8>, size: usize, vm: Box<dyn VirtualMemory>) -> Self {
+        LIVE.fetch_add(1, Ordering::Relaxed);
+        Self { base, size, vm }
     }
 
     /// The first byte: aligned to its memory's page, so at least to a word
@@ -168,7 +232,23 @@ impl Drop for Reservation {
         // SAFETY: `base` and `size` are the region `self.vm` reserved, given
         // back here once, and nothing reads it after its owner is dropped.
         unsafe { self.vm.release(self.base, self.size) }
+        LIVE.fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+/// `vm`'s page, checked within [`VirtualMemory`]'s bounds.
+///
+/// # Panics
+///
+/// If it is outside them, which no implementation keeping its contract
+/// answers.
+fn checked_page(vm: &dyn VirtualMemory) -> usize {
+    let page = vm.page_size();
+    assert!(
+        page.is_power_of_two() && (MIN_PAGE..=MAX_PAGE).contains(&page),
+        "a page of {page} bytes"
+    );
+    page
 }
 
 /// The least page a [`VirtualMemory`] may answer: a word's alignment, so
@@ -216,6 +296,212 @@ fn sizes(wanted: usize, floor: usize, page: usize) -> impl Iterator<Item = usize
     std::iter::successors(Some(pages(wanted).max(floor)), move |&size| {
         (size > floor).then(|| ((size / 2) & !(page - 1)).max(floor))
     })
+}
+
+/// Where [`Reservation::placed`] asks first: 1 TiB.
+pub const PLACEMENT_START: u64 = 1 << 40;
+
+/// The end of the range the hints walk: 128 TiB, the top of x86-64 Linux's
+/// 47-bit user address space.
+pub const PLACEMENT_HINT_END: u64 = 1 << 47;
+
+/// The least base a placed reservation is taken at: 64 GiB. An arena
+/// reference is `index << 3 | tag`, below 2³⁵, and stages 5b–5e tell a block
+/// address from one by `raw ≥ 2³⁶` (DESIGN Appendix E.5's transitional
+/// encoding), while unasked 2 MiB and 64 MiB mappings landed below 2³⁵ on
+/// macOS (DESIGN's probe). The rule goes with the arenas at 5e.
+pub const PLACEMENT_LOWEST: u64 = 1 << 36;
+
+/// The greatest end a placed reservation is taken at: 256 TiB, a 48-bit
+/// address space.
+pub const PLACEMENT_END: u64 = 1 << 48;
+
+/// The hinted tries at each size before the one unhinted try.
+pub const PLACEMENT_TRIES: u32 = 16;
+
+/// The number of the next hint, shared by every heap of the process: an aid
+/// to placement, not the collector's state. It wraps through the hints'
+/// range ([`hint`]).
+static CURSOR: AtomicUsize = AtomicUsize::new(0);
+
+/// The reservations alive in the process, of every kind: the teardown test's
+/// count ([`live_reservations`]).
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// The process's [`PlacementStats`], each a running total.
+static PLACED_HINTED: AtomicUsize = AtomicUsize::new(0);
+static PLACED_AT_HINT: AtomicUsize = AtomicUsize::new(0);
+static PLACED_UNHINTED: AtomicUsize = AtomicUsize::new(0);
+static MISSES: AtomicUsize = AtomicUsize::new(0);
+static REFUSED: AtomicUsize = AtomicUsize::new(0);
+
+/// How [`Reservation::placed`] has fared in this process: the instrument the
+/// `many_heaps` example prints, which shows whether a system honours the
+/// hints at 2⁴⁰ (#1053). Each field is a total since the process began.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlacementStats {
+    /// Reservations taken from a hinted try.
+    pub placed_hinted: usize,
+    /// Of those, the ones placed at the hint itself.
+    pub placed_at_hint: usize,
+    /// Reservations taken from the unhinted try.
+    pub placed_unhinted: usize,
+    /// Regions given back for falling outside the window.
+    pub misses: usize,
+    /// Sizes the system refused: each refusal moves to the next smaller
+    /// size, but for the floor's, which ends the search.
+    pub refused: usize,
+}
+
+impl PlacementStats {
+    /// Add these counts to the process's.
+    fn add_to_process(&self) {
+        for (total, count) in [
+            (&PLACED_HINTED, self.placed_hinted),
+            (&PLACED_AT_HINT, self.placed_at_hint),
+            (&PLACED_UNHINTED, self.placed_unhinted),
+            (&MISSES, self.misses),
+            (&REFUSED, self.refused),
+        ] {
+            total.fetch_add(count, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The process's placement counts so far.
+#[doc(hidden)]
+pub fn placement_stats() -> PlacementStats {
+    PlacementStats {
+        placed_hinted: PLACED_HINTED.load(Ordering::Relaxed),
+        placed_at_hint: PLACED_AT_HINT.load(Ordering::Relaxed),
+        placed_unhinted: PLACED_UNHINTED.load(Ordering::Relaxed),
+        misses: MISSES.load(Ordering::Relaxed),
+        refused: REFUSED.load(Ordering::Relaxed),
+    }
+}
+
+/// How many reservations of any kind are alive in the process: made and not
+/// yet dropped.
+#[doc(hidden)]
+pub fn live_reservations() -> usize {
+    LIVE.load(Ordering::Relaxed)
+}
+
+/// Why [`Reservation::placed`] made no reservation.
+#[derive(Debug)]
+pub enum ReserveError {
+    /// The system refused the floor: the last refusal.
+    Refused(io::Error),
+    /// The unhinted try at `size` answered `base`, outside the window, after
+    /// every hinted try at that size had too.
+    Misplaced {
+        /// The size tried, in bytes.
+        size: usize,
+        /// Where the system put it.
+        base: usize,
+    },
+}
+
+impl std::fmt::Display for ReserveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(error) => write!(f, "the system refused the reservation: {error}"),
+            Self::Misplaced { size, base } => write!(
+                f,
+                "no place for a reservation of {size} bytes between {PLACEMENT_LOWEST:#x} and \
+                 {PLACEMENT_END:#x}: {PLACEMENT_TRIES} hints were not honoured, and the system \
+                 put it at {base:#x} unasked"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ReserveError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Refused(error) => Some(error),
+            Self::Misplaced { .. } => None,
+        }
+    }
+}
+
+/// The hint of number `k` for a region of `size` bytes: [`PLACEMENT_START`]
+/// and a whole number of sizes past it, so that the hints of one size never
+/// overlap, wrapping so that the region ends at or below
+/// [`PLACEMENT_HINT_END`]. A size larger than the whole range is asked for
+/// at its start.
+fn hint(k: usize, size: usize) -> usize {
+    let (start, end) = (PLACEMENT_START as usize, PLACEMENT_HINT_END as usize);
+    let slots = ((end - start) / size).max(1);
+    start + (k % slots) * size
+}
+
+/// Whether a region at `base` of `size` bytes lies in the window.
+fn in_window(base: usize, size: usize) -> bool {
+    base as u64 >= PLACEMENT_LOWEST
+        && base
+            .checked_add(size)
+            .is_some_and(|end| end as u64 <= PLACEMENT_END)
+}
+
+/// [`Reservation::placed`]'s search, through `map`, which answers a region of
+/// a size near a hint or the system's refusal of the size, and `unmap`, which
+/// gives one back; `next` answers the number of the next hint. The region
+/// and its size, or why there is none. `counts` is told what happened.
+fn place_with(
+    wanted: usize,
+    floor: usize,
+    page: usize,
+    mut next: impl FnMut() -> usize,
+    mut map: impl FnMut(usize, Option<NonZeroUsize>) -> io::Result<NonNull<u8>>,
+    mut unmap: impl FnMut(NonNull<u8>, usize),
+    counts: &mut PlacementStats,
+) -> Result<(NonNull<u8>, usize), ReserveError> {
+    let mut refusal = None;
+    'sizes: for size in sizes(wanted, floor, page) {
+        for _ in 0..PLACEMENT_TRIES {
+            let hint = hint(next(), size);
+            match map(size, NonZeroUsize::new(hint)) {
+                // A mapping that is refused near a hint is refused anywhere:
+                // the hint is advice, so the size is too large to map.
+                Err(error) => {
+                    counts.refused += 1;
+                    refusal = Some(error);
+                    continue 'sizes;
+                }
+                Ok(base) if in_window(base.addr().get(), size) => {
+                    counts.placed_hinted += 1;
+                    counts.placed_at_hint += usize::from(base.addr().get() == hint);
+                    return Ok((base, size));
+                }
+                Ok(base) => {
+                    unmap(base, size);
+                    counts.misses += 1;
+                }
+            }
+        }
+        match map(size, None) {
+            Err(error) => {
+                counts.refused += 1;
+                refusal = Some(error);
+            }
+            Ok(base) if in_window(base.addr().get(), size) => {
+                counts.placed_unhinted += 1;
+                return Ok((base, size));
+            }
+            Ok(base) => {
+                unmap(base, size);
+                return Err(ReserveError::Misplaced {
+                    size,
+                    base: base.addr().get(),
+                });
+            }
+        }
+    }
+    Err(ReserveError::Refused(
+        refusal.expect("at least the floor is tried"),
+    ))
 }
 
 // The sizes these tests ask for and reckon with, the main stack's 8 GiB
@@ -752,5 +1038,303 @@ mod tests {
         let text = std::fs::read_to_string(&report).unwrap();
         let _ = std::fs::remove_file(&report);
         assert_eq!(text.trim().parse(), Ok(2 * GIB), "{text:?}");
+    }
+
+    // Placement (5a.2's third PR, #1053).
+
+    const START: usize = PLACEMENT_START as usize;
+    const HINT_END: usize = PLACEMENT_HINT_END as usize;
+    const LOWEST: usize = PLACEMENT_LOWEST as usize;
+    const END: usize = PLACEMENT_END as usize;
+
+    /// The heap's ceiling (`heap::budget`), as a reservation's.
+    const HEAP: usize = 16 * GIB;
+
+    /// An address no region is at: these tests' fake memory answers it and
+    /// never reads or writes through it.
+    fn at(address: usize) -> NonNull<u8> {
+        NonNull::new(std::ptr::without_provenance_mut(address)).expect("not zero")
+    }
+
+    /// What a fake memory was asked: each call's size and hint, and each
+    /// region given back.
+    #[derive(Debug, Default)]
+    struct Calls {
+        mapped: Vec<(usize, Option<usize>)>,
+        unmapped: Vec<(usize, usize)>,
+    }
+
+    /// Run the search with a cursor counting from `from`, over a fake
+    /// memory whose answer to the `n`th call (`size`, `hint`) is `answer`'s.
+    fn search(
+        wanted: usize,
+        floor: usize,
+        from: usize,
+        mut answer: impl FnMut(usize, usize, Option<usize>) -> io::Result<usize>,
+    ) -> (Result<(usize, usize), ReserveError>, Calls, PlacementStats) {
+        let page = 16 * KIB;
+        let calls = std::cell::RefCell::new(Calls::default());
+        let mut counts = PlacementStats::default();
+        let mut cursor = from;
+        let made = place_with(
+            wanted,
+            floor,
+            page,
+            || {
+                cursor += 1;
+                cursor - 1
+            },
+            |size, hint| {
+                let mut calls = calls.borrow_mut();
+                let n = calls.mapped.len();
+                let hint = hint.map(NonZeroUsize::get);
+                calls.mapped.push((size, hint));
+                answer(n, size, hint).map(at)
+            },
+            |base, size| calls.borrow_mut().unmapped.push((base.addr().get(), size)),
+            &mut counts,
+        );
+        let made = made.map(|(base, size)| (base.addr().get(), size));
+        (made, calls.into_inner(), counts)
+    }
+
+    /// The hints walk the window a size at a time from 1 TiB, aligned to the
+    /// size, each region ending at or below 128 TiB, and wrap there.
+    #[test]
+    fn the_hints_walk_the_window_a_size_at_a_time() {
+        for size in [16 * KIB, FLOOR, GIB, HEAP, 3 * GIB] {
+            let slots = (HINT_END - START) / size;
+            assert_eq!(hint(0, size), START);
+            assert_eq!(hint(1, size), START + size);
+            assert_eq!(hint(slots - 1, size), START + (slots - 1) * size);
+            assert!(hint(slots - 1, size) + size <= HINT_END, "{size:#x}");
+            assert_eq!(hint(slots, size), START, "wraps: {size:#x}");
+            assert_eq!(hint(slots + 2, size), START + 2 * size);
+            for k in [0, 1, 7, slots / 2, slots - 1, slots, usize::MAX] {
+                let at = hint(k, size);
+                assert!(at >= START && at + size <= HINT_END, "{k} {size:#x}");
+                assert!((at - START).is_multiple_of(size), "{k} {size:#x}");
+            }
+        }
+        // A size past the whole window is asked for at its start.
+        for size in [HINT_END - START + 1, HINT_END, isize::MAX.unsigned_abs()] {
+            assert_eq!(hint(0, size), START);
+            assert_eq!(hint(usize::MAX, size), START);
+        }
+    }
+
+    #[test]
+    fn the_window_is_from_64_gib_to_256_tib() {
+        let page = 16 * KIB;
+        for (base, size, inside) in [
+            (LOWEST, page, true),
+            (LOWEST - page, page, false),
+            (LOWEST - 1, page, false),
+            (0x1_0854_c000, 64 * MIB, false),
+            (START, HEAP, true),
+            (END - HEAP, HEAP, true),
+            (END - HEAP + page, HEAP, false),
+            (END, page, false),
+            (usize::MAX - page + 1, page, false),
+            (usize::MAX - page + 1, 2 * page, false),
+        ] {
+            assert_eq!(in_window(base, size), inside, "{base:#x}+{size:#x}");
+        }
+    }
+
+    /// A system that honours every hint: the first region is at the hint,
+    /// and successive searches ask at successive hints.
+    #[test]
+    fn a_placed_reservation_is_at_its_hint() {
+        for from in [0, 1, 5] {
+            let (made, calls, counts) = search(HEAP, FLOOR, from, |_, _, hint| Ok(hint.unwrap()));
+            assert_eq!(made.unwrap(), (START + from * HEAP, HEAP));
+            assert_eq!(calls.mapped, [(HEAP, Some(START + from * HEAP))]);
+            assert!(calls.unmapped.is_empty());
+            let expected = PlacementStats {
+                placed_hinted: 1,
+                placed_at_hint: 1,
+                ..PlacementStats::default()
+            };
+            assert_eq!(counts, expected);
+        }
+    }
+
+    /// A hint the system puts elsewhere, inside the window, is taken: it is
+    /// placed, though not at the hint.
+    #[test]
+    fn a_region_elsewhere_in_the_window_is_taken() {
+        let elsewhere = (1 << 46) + 7 * HEAP;
+        let (made, calls, counts) = search(HEAP, FLOOR, 0, |_, _, _| Ok(elsewhere));
+        assert_eq!(made.unwrap(), (elsewhere, HEAP));
+        assert_eq!(calls.mapped.len(), 1);
+        assert_eq!((counts.placed_hinted, counts.placed_at_hint), (1, 0));
+    }
+
+    /// A region below the window is given back and the next hint tried; so
+    /// is one that ends past it.
+    #[test]
+    fn a_region_outside_the_window_is_given_back_and_the_next_hint_tried() {
+        let low = 0x1_0854_c000;
+        let high = END - HEAP / 2;
+        let (made, calls, counts) = search(HEAP, FLOOR, 0, |n, _, hint| match n {
+            0 | 2 => Ok(low),
+            1 => Ok(high),
+            _ => Ok(hint.unwrap()),
+        });
+        assert_eq!(made.unwrap(), (START + 3 * HEAP, HEAP));
+        let hints: Vec<_> = calls.mapped.iter().map(|&(_, hint)| hint).collect();
+        assert_eq!(
+            hints,
+            [0, 1, 2, 3].map(|k| Some(START + k * HEAP)),
+            "a new hint each try"
+        );
+        assert_eq!(calls.unmapped, [(low, HEAP), (high, HEAP), (low, HEAP)]);
+        assert_eq!((counts.misses, counts.placed_hinted), (3, 1));
+    }
+
+    /// Sixteen hints not honoured: one try with no hint, taken where it is
+    /// inside the window, and the error where it is not, with every region
+    /// given back.
+    #[test]
+    fn after_the_hinted_tries_one_unhinted_try() {
+        let low = 0x1_0854_c000;
+        let unhinted = (1 << 47) - HEAP;
+        let (made, calls, counts) = search(HEAP, FLOOR, 0, |_, _, hint| {
+            Ok(if hint.is_some() { low } else { unhinted })
+        });
+        assert_eq!(made.unwrap(), (unhinted, HEAP));
+        let tries = PLACEMENT_TRIES as usize;
+        assert_eq!(calls.mapped.len(), tries + 1);
+        assert_eq!(calls.mapped[tries], (HEAP, None));
+        assert_eq!(calls.unmapped, vec![(low, HEAP); tries]);
+        let expected = PlacementStats {
+            placed_unhinted: 1,
+            misses: tries,
+            ..PlacementStats::default()
+        };
+        assert_eq!(counts, expected);
+
+        let (made, calls, counts) = search(HEAP, FLOOR, 0, |_, _, _| Ok(low));
+        match made {
+            Err(ReserveError::Misplaced { size, base }) => assert_eq!((size, base), (HEAP, low)),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(calls.mapped.len(), tries + 1, "no smaller size is tried");
+        assert_eq!(calls.unmapped, vec![(low, HEAP); tries + 1]);
+        assert_eq!((counts.misses, counts.placed_unhinted), (tries, 0));
+        let message = ReserveError::Misplaced {
+            size: HEAP,
+            base: low,
+        }
+        .to_string();
+        assert!(
+            message.contains("0x10854c000") && message.contains("16 hints"),
+            "{message}"
+        );
+    }
+
+    /// A size refused at a hint is refused anywhere: the next smaller size
+    /// is tried at once, by halves to the floor, and the floor's refusal is
+    /// the error.
+    #[test]
+    fn a_refused_size_is_placed_at_half() {
+        let limit = 3 * GIB;
+        let (made, calls, counts) = search(HEAP, FLOOR, 0, |_, size, hint| {
+            if size > limit {
+                Err(io::Error::other(format!("{size} refused")))
+            } else {
+                Ok(hint.unwrap())
+            }
+        });
+        let k = 3; // three refusals, each of which took a number
+        assert_eq!(made.unwrap(), (START + k * 2 * GIB, 2 * GIB));
+        let sizes: Vec<_> = calls.mapped.iter().map(|&(size, _)| size).collect();
+        assert_eq!(sizes, [HEAP, 8 * GIB, 4 * GIB, 2 * GIB]);
+        assert_eq!((counts.refused, counts.placed_hinted), (3, 1));
+
+        let (made, calls, counts) = search(HEAP, FLOOR, 0, |_, size, _| {
+            Err(io::Error::other(format!("{size} refused")))
+        });
+        match made {
+            Err(ReserveError::Refused(error)) => {
+                assert_eq!(error.to_string(), format!("{FLOOR} refused"))
+            }
+            other => panic!("{other:?}"),
+        }
+        let sizes: Vec<_> = calls.mapped.iter().map(|&(size, _)| size).collect();
+        assert_eq!(sizes, tried(HEAP, FLOOR, 16 * KIB), "one try at each size");
+        assert_eq!(counts.refused, sizes.len());
+        assert!(calls.unmapped.is_empty());
+    }
+
+    /// A size whose hinted tries all miss and whose unhinted try is refused
+    /// goes on to the next size.
+    #[test]
+    fn a_refused_unhinted_try_moves_to_the_next_size() {
+        let low = 0x1_0854_c000;
+        let (made, calls, counts) = search(HEAP, FLOOR, 0, |_, size, hint| match (size, hint) {
+            (HEAP, Some(_)) => Ok(low),
+            (HEAP, None) => Err(io::Error::other("refused")),
+            (_, hint) => Ok(hint.unwrap()),
+        });
+        let tries = PLACEMENT_TRIES as usize;
+        assert_eq!(made.unwrap(), (START + tries * (HEAP / 2), HEAP / 2));
+        assert_eq!(calls.mapped.len(), tries + 2);
+        assert_eq!(
+            (counts.misses, counts.refused, counts.placed_hinted),
+            (tries, 1, 1)
+        );
+    }
+
+    /// A memory that ignores hints is not placed: the reservation is
+    /// `new_in`'s, wherever the allocator puts it, at the first size it
+    /// does not refuse.
+    #[test]
+    fn an_allocation_is_not_placed() {
+        let reservation = Reservation::placed(Box::new(VecBacked), FLOOR + 1, FLOOR).unwrap();
+        assert_eq!(format!("{:?}", reservation.vm), "VecBacked");
+        assert_eq!(
+            reservation.size(),
+            (FLOOR + 1).next_multiple_of(page_size())
+        );
+    }
+
+    /// The system's own placement of a heap's reservation: inside the
+    /// window, at the size asked.
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "Miri does not place a mapping at a hint")]
+    fn a_mapping_is_placed_in_the_window() {
+        let reservation = Reservation::placed(Box::new(Mmap), HEAP, FLOOR).unwrap();
+        let base = reservation.base().addr().get();
+        assert!(in_window(base, reservation.size()), "{base:#x}");
+        assert_eq!(reservation.size(), HEAP);
+        let mut reservation = reservation;
+        write(&mut reservation, HEAP - 1, 1);
+        assert_eq!(read(&reservation, HEAP - 1), 1);
+    }
+
+    /// A placed reservation that was not unmapped would keep its address
+    /// space: 10,000 of 16 GiB are about 156 TiB, more than the 128 TiB of user
+    /// address space of x86-64 Linux and arm64 macOS, the two systems CI
+    /// runs, and more than the hints' range up to 2⁴⁷. Each is asserted as
+    /// large as asked and inside the window, so neither a halving nor a
+    /// misplacement hides a leak there. (A kernel with a 48-bit user space
+    /// has room for 156 TiB in the window, up to 2⁴⁸, and there a leak would
+    /// pass.)
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri does not place a mapping at a hint, and backs a mapping with memory of its own"
+    )]
+    fn a_dropped_placed_reservation_gives_its_address_space_back() {
+        for round in 0..10_000 {
+            let reservation = Reservation::placed(Box::new(Mmap), HEAP, FLOOR).unwrap();
+            let base = reservation.base().addr().get();
+            assert_eq!(reservation.size(), HEAP, "round {round}");
+            assert!(in_window(base, HEAP), "round {round}: {base:#x}");
+        }
     }
 }

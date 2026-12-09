@@ -90,6 +90,16 @@ jobs:
         cargo run -p patina-interpreter --example embed_tree_walker --no-default-features --features tree-walker
         ./scripts/check_embedding_features.sh
 
+    # 300 interpreters alive at once, each heap with its own reservation of
+    # address space (GC stage 5a.2, #1053; K13): it fails where a heap got
+    # less than the memory budget asks, or the system refused a size. Its
+    # stderr line says where the reservations were placed, which answers
+    # whether the runner's kernel honours a hint at 2^40. In this debug
+    # build it ran in 10 s on an M4 Pro (2026-12-07).
+    - name: Many heaps (the heap's reservation)
+      timeout-minutes: 10
+      run: cargo run -p patina-interpreter --no-default-features --features vm --example many_heaps
+
     - name: Script integrity and failure-path tests (offline)
       run: python3 -B -m unittest discover -s scripts/tests -p 'test_*.py'
 

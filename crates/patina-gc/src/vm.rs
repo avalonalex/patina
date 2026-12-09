@@ -73,10 +73,10 @@ pub unsafe trait VirtualMemory: Send + Sync + Debug {
 
     /// Whether a region takes physical memory only as it is written: a
     /// mapping does, and an allocation is taken not to, since it may commit
-    /// its bytes when it is made. Nothing reads it yet: the heap's
-    /// reservation (5a.2's third PR) asks a memory that is not lazy only for
-    /// its floor, and the register stack counts its committed bytes by the
-    /// end it has granted, whatever the memory.
+    /// its bytes when it is made. The heap's reservation (core's
+    /// `heap::reservation::heap_reservation`) asks a memory that is not lazy
+    /// only for its floor; the register stack counts its committed bytes by
+    /// the end it has granted, whatever the memory.
     fn lazy(&self) -> bool;
 }
 
@@ -110,6 +110,33 @@ pub fn page_size() -> usize {
     #[cfg(not(unix))]
     {
         4096
+    }
+}
+
+/// Whether the page at `address`, a multiple of the page size, is mapped in
+/// the process: `msync`'s answer, which refuses a range with an unmapped page
+/// with `ENOMEM`. The teardown tests' probe that a reservation dropped is
+/// gone from the address space.
+///
+/// # Errors
+///
+/// Any other refusal of `msync`'s, an unaligned address among them.
+#[doc(hidden)]
+#[cfg(unix)]
+pub fn page_is_mapped(address: usize) -> io::Result<bool> {
+    let at = std::ptr::without_provenance_mut::<libc::c_void>(address);
+    // SAFETY: `msync` with `MS_ASYNC` schedules no write of an anonymous
+    // page and reads and writes no memory of the process's; on a range with
+    // an unmapped page it fails.
+    match unsafe { libc::msync(at, page_size(), libc::MS_ASYNC) } {
+        0 => Ok(true),
+        _ => {
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::ENOMEM) => Ok(false),
+                _ => Err(error),
+            }
+        }
     }
 }
 
@@ -357,6 +384,28 @@ mod tests {
             Mmap.release(other, size);
             Mmap.release(held, size);
         }
+    }
+
+    /// The probe sees a live mapping's first and last pages, and no page
+    /// at address zero; a mapping given back is gone, unless another test's
+    /// took its place, so that is tried a few times.
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "Miri has no msync")]
+    fn the_probe_sees_a_mapping_and_its_absence() {
+        let page = page_size();
+        assert!(!page_is_mapped(0).unwrap());
+        assert!(page_is_mapped(page + 1).is_err(), "unaligned");
+        let gone = (0..8).any(|_| {
+            let base = Mmap.reserve(4 * page, None).unwrap();
+            let first = base.addr().get();
+            assert!(page_is_mapped(first).unwrap());
+            assert!(page_is_mapped(first + 3 * page).unwrap());
+            // SAFETY: the region just made, used by nothing.
+            unsafe { Mmap.release(base, 4 * page) };
+            !page_is_mapped(first).unwrap() && !page_is_mapped(first + 3 * page).unwrap()
+        });
+        assert!(gone, "a released mapping still mapped in eight tries");
     }
 
     #[test]

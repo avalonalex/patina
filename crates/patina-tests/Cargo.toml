@@ -34,6 +34,9 @@ patina-vm = { path = "../patina-vm", features = ["test-support"] }
 # The switch that turns every safe point's collection off, which shows that
 # `(gc)` collects at its call (tests/ephemerons.rs, #639). The same.
 patina-core = { path = "../patina-core", features = ["test-support"] }
+# The reservations' live count and the page probe the teardown test of the
+# heap's reservation reads (tests/heap_reservation_teardown.rs, #1053).
+patina-gc = { path = "../patina-gc" }
 
 [features]
 # Run the check-build controls (tests/stale_references.rs, gc_protocol.rs,
