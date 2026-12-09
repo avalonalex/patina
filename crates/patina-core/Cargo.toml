@@ -73,7 +73,7 @@ test-support = []
 # Mutator's own words as atomics, the funnel's word stores as relaxed atomic
 # ones, and `HeapTable` behind a lock. Bodies only: nothing runs it before
 # stage 9, enabling it needs decision 7, and `--all-features` clippy lints it.
-# patina-gc's `HeapSlot` has threaded bodies of its own.
+# patina-gc's `HeapSlot` and `MetaByte` have threaded bodies of their own.
 threaded = ["patina-gc/threaded"]
 
 [lints.rust]
