@@ -217,21 +217,33 @@ See the [cargo-fuzz tutorial](https://rust-fuzz.github.io/book/cargo-fuzz/tutori
 for running and reducing targets. There is no scheduled fuzz CI job; ordinary
 properties run in CI and this command is the bounded fuzz smoke lane.
 
-### Miri over core's unsafe code (5a.0.4, #1053)
+### Miri over the collector's unsafe code (5a.0.4 and 5a.10, #1053)
 
-`scripts/run_miri_core_subset.sh` interprets the unit tests of the
-`patina-core` modules that hold `unsafe` code under Miri, with strict
-provenance, in Stacked Borrows or, with `--tree-borrows`, Tree Borrows. It
-pins its own nightly, which its header says how to install, and holds the
-subset to a pinned count of tests passed and ignored. Run it after touching
-an `unsafe` block of `patina-core`, and when `rust-toolchain.toml` is bumped
-(raise its nightly to the same release). It is local only: a CI lane is
-5a.10's. The modules whose tests run Scheme programs or deep structures are
-left out, as too slow there; the header lists them, and each test Miri cannot
-run carries its reason in an `ignore`. Its first run found #1072.
-`patina-gc`'s tests, the reservation's among them since 5a.2, are not in the
-script: run `cargo +nightly-2026-12-01 miri test -p patina-gc`, under
-`MIRIFLAGS=-Zmiri-strict-provenance`, until 5a.10's lane runs them.
+`scripts/run_miri_core_subset.sh` interprets under Miri, with strict
+provenance, in Stacked Borrows or, with `--tree-borrows`, Tree Borrows, the
+unit tests of `patina-gc`, all of them, and of the `patina-core` modules
+that hold `unsafe` code. It pins its own nightly, which its header says how
+to install, and holds each part to pinned counts of tests passed and
+ignored, for each system it runs on (Linux has one more ignored
+`patina-gc` test than macOS). Run it after touching an `unsafe` block of
+either crate, and when `rust-toolchain.toml` is bumped (raise its nightly to
+the same release). Core's modules whose tests run Scheme programs or deep
+structures are left out, as too slow there; the header lists them, and each
+test Miri cannot run carries its reason in an `ignore`. Its first run found
+#1072.
+
+**CI's `miri` job** runs the script on ubuntu-latest for every pull request
+and push to `main` (5a.10; ruling Q2 (a) on #1053: a nightly pinned by date,
+for this job alone). The job installs the nightly the script prints with
+`--print-toolchain`, so the date has one copy, and caches Miri's standard
+library under that name. Locally, on the M4 Pro (2026-12-07), core's subset
+took 131 s and `patina-gc` 11 s; the job's limit is 45 minutes. Two of
+`patina-gc`'s tests write and read back every byte of up to sixteen pages,
+which took Miri nearly four minutes; under `cfg(miri)` they check the bytes
+near each page's edge and the range's ends, and every 97th. A provenance
+error fails the script: a scratch test in `patina-gc` that read through a
+pointer made from an integer failed a local run with Miri's
+strict-provenance error (shown once, on macOS, in 5a.10's pull request).
 
 ### Scheme test files (`tests/scheme/`, driven by `scheme_suite.rs`)
 

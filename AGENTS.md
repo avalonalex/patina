@@ -78,9 +78,10 @@ cargo test --package patina-tests
 # Specific crate
 cargo test --package patina-frontend
 
-# Miri over core's unsafe code (local only; pins its own nightly, which the
-# script says how to install). Run it after touching an `unsafe` block of
-# patina-core; add `--tree-borrows` for the second borrow model.
+# Miri over patina-gc and core's unsafe code (CI's `miri` job runs it on
+# every PR; it pins its own nightly, which the script says how to install).
+# Run it after touching an `unsafe` block of patina-gc or patina-core; add
+# `--tree-borrows` for the second borrow model.
 ./scripts/run_miri_core_subset.sh
 
 # Lint / format (the release clippy lints the shipped build, without the
@@ -117,6 +118,7 @@ required-check considerations.
 | GC zeal (`gc-zeal.yml`, path-filtered and weekly) | `run_gc_zeal.sh` on the same release `gc-check` build — the control suite files under `PATINA_GC_ZEAL=entry`, both backends — then the lent load (#948), whose values must match GC-off, with on the VM at least `LENT_FLOOR` collections in the load, and `finished_forms_release_code` under zeal, for changes to the VM's runtime, compiler or types, `patina-gc`, the heap or `TaggedValue`, environments with their binding records, link tables, placeholder stores and namespace view, the literal pool and `CpsExpr`, libraries and import sets, the library loader or registry, either backend's `backend.rs`, the tree-walker's evaluator, the toolchain or the lane itself, and weekly on `main` |
 | Rustfmt / Clippy | `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo clippy --release --all-targets -- -D warnings` for the plain release build without the checks; `scripts/check_gc_trace_names.py`, that the trace code names every field (#623); and the GC census's tests, with its feature (#651) |
 | Suite oracles | `run_suite_oracles.sh` under chibi 0.12 and Gauche 0.9.15, pinned and built from source, against `DIVERGENCES.tsv` |
+| Miri | `run_miri_core_subset.sh` on ubuntu, under the nightly the script pins (Q2 (a) on #1053): `patina-gc`'s unit tests and core's subset, under Stacked Borrows with strict provenance, each part held to its pinned counts of tests passed and ignored (5a.10) |
 | Nightly (`nightly.yml`, daily and when its lanes change) | `run_larceny_gc_stress.sh`, R7RS and `(r6rs ...)`, on each backend: Larceny's suites at the pinned commit under stress in the release `gc-check` build, each tally held to `scheme_tests/reports/larceny_gc_stress.tsv` (#626); and every row of the steady-state lane (`run_steady_state.py`, #652), its `stack-returned` row a 10 M-frame recursion whose stack pages go back, read through `committed-stack-bytes` (#910) |
 
 For GC/rooting changes, also run `scripts/run_gc_differential.sh` against release
