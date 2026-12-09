@@ -46,6 +46,7 @@ use patina_runtime::{LibraryLoaderRegistry, LibraryRegistry};
 use rustc_hash::FxHashMap;
 
 use std::cell::RefCell;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -300,7 +301,7 @@ pub struct VmState {
     /// dispatch-loop entry costs no heap borrow and a poll (a frame's entry,
     /// a transfer's return, #700) is a single load of its poll word.
     #[trace(skip, reason = "the carrier's event words: no value")]
-    mutator: Rc<Carrier>,
+    mutator: Pin<Rc<Carrier>>,
     /// The heap's instance (`Heap::instance`, #703), cached at construction
     /// so a call of a primitive that takes the context lends it to the
     /// context with no heap borrow and no count (#706). A heap keeps one
@@ -575,7 +576,7 @@ impl VmState {
         let gc = GcController::new(mode);
         GcController::note_backend("vm");
         heap.borrow_mut().set_gc_threshold(gc.current_threshold());
-        let mutator = Rc::clone(heap.borrow().mutator());
+        let mutator = Pin::clone(heap.borrow().mutator());
         let instance = Rc::clone(heap.borrow().instance());
         let assert_no_gc = AssertNoGcCount::of(&heap);
         let parameter_set = registry.resolve_index("scheme.base/%parameter-set!");
@@ -583,7 +584,7 @@ impl VmState {
             execution: super::execution_state::ExecutionState::with_stack_cap(
                 stack_cap,
                 STACK_FLOOR,
-                Rc::clone(&mutator),
+                Pin::clone(&mutator),
             ),
             pending_escape: None,
             pending_load: None,
@@ -632,7 +633,7 @@ impl VmState {
     pub(crate) fn set_stack_cap(&mut self, cap: u64) {
         let cap = clamp_stack_cap(cap);
         self.execution
-            .reserve_stack(cap, STACK_FLOOR, Rc::clone(&self.mutator));
+            .reserve_stack(cap, STACK_FLOOR, Pin::clone(&self.mutator));
         self.arm_stack_cap(cap);
     }
 

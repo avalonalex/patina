@@ -55,6 +55,7 @@
 
 use std::cell::Cell;
 use std::ops::Deref;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering, fence};
@@ -470,10 +471,18 @@ impl Default for Mutator {
 /// cell that points posters at it (#701, `heap/interrupt.rs`).
 ///
 /// The heap, its byte account, the machines and every driver and
-/// `NoGcScope` share it by `Rc`, and it derefs to its `Mutator`, which is
-/// its first field, so the words are at the carrier's address. It is made
-/// only in its `Rc` ([`Carrier::new`]), so the address the cell records is
-/// the one it keeps.
+/// `NoGcScope` share it by a pinned `Rc`, and it derefs to its `Mutator`,
+/// which is its first field, so the words are at the carrier's address. It
+/// is made only in its `Rc` ([`Carrier::new`]), and the `Rc` is pinned, so
+/// safe code cannot move it out (`Rc::try_unwrap`, `Rc::into_inner`, or
+/// `Rc::get_mut` and a swap): the address the cell records is the one it
+/// keeps until it drops (#1096). The pin holds only while the carrier is
+/// `!Unpin`, which its `_pin` field makes it:
+///
+/// ```compile_fail
+/// // Moves the carrier out of its `Rc`, as would `Rc::try_unwrap`.
+/// let carrier = std::pin::Pin::into_inner(patina_core::Carrier::new());
+/// ```
 ///
 /// **Its drop is the teardown** of `PRD/GC_PRD.md` §12: the cell lets go of
 /// the `Mutator` and waits out any post in flight, and only then is the
@@ -526,8 +535,10 @@ pub struct Carrier {
 
 impl Carrier {
     /// A carrier with nothing posted, its interrupt cell pointing at it.
-    pub fn new() -> Rc<Self> {
-        let carrier = Rc::new(Self {
+    /// Pinned, since the cell holds its address (#1096); the carrier is
+    /// `!Unpin`, so nothing in safe code moves it out of its `Rc`.
+    pub fn new() -> Pin<Rc<Self>> {
+        let carrier = Rc::pin(Self {
             mutator: Mutator::new(),
             interrupt: Arc::new(InterruptCell::new()),
             _pin: std::marker::PhantomPinned,

@@ -72,6 +72,7 @@ use patina_core::tagged_value::TaggedValue;
 use patina_core::{Carrier, Trace};
 use std::cell::Cell;
 use std::ops::Deref;
+use std::pin::Pin;
 use std::rc::Rc;
 
 /// The words in a frame's header.
@@ -272,7 +273,7 @@ pub(crate) struct Reserved {
     committed: usize,
     /// Where the committed end is published for `(gc-stats)`: the heap's
     /// carrier, or nothing for a stack no machine owns, as a test's.
-    account: Option<Rc<Carrier>>,
+    account: Option<Pin<Rc<Carrier>>>,
 }
 
 /// The step the granted end moves in: 256 KiB of words. Small against a
@@ -554,7 +555,7 @@ impl LiveStack {
     /// [`Self::reserved`], with the committed bytes published on
     /// `account` for `(gc-stats)`'s `committed-stack-bytes` (#909): the
     /// machine's own stack, which hands over its heap's carrier.
-    pub(crate) fn reserved_on(cap: usize, floor: usize, account: Rc<Carrier>) -> Self {
+    pub(crate) fn reserved_on(cap: usize, floor: usize, account: Pin<Rc<Carrier>>) -> Self {
         let mut stack = Self::reserved(cap, floor);
         stack.words.account = Some(account);
         stack.words.publish();
@@ -1792,7 +1793,7 @@ mod tests {
     #[test]
     fn the_stack_is_granted_room_in_steps_and_publishes_what_it_holds() {
         let carrier = Carrier::new();
-        let mut stack = LiveStack::reserved_on(8 * MIB, MIB, Rc::clone(&carrier));
+        let mut stack = LiveStack::reserved_on(8 * MIB, MIB, Pin::clone(&carrier));
         assert_eq!((stack.committed_bytes(), carrier.stack_committed()), (0, 0));
         let f = code(1, WIDE);
         fill_to(&mut stack, &f, 1);
@@ -1831,7 +1832,7 @@ mod tests {
     fn an_observation_gives_back_what_the_stack_did_not_reach_since_the_one_before() {
         assert_ne!(TaggedValue::TRUE.raw(), 0);
         let carrier = Carrier::new();
-        let mut stack = LiveStack::reserved_on(8 * MIB, MIB, Rc::clone(&carrier));
+        let mut stack = LiveStack::reserved_on(8 * MIB, MIB, Pin::clone(&carrier));
         let f = code(1, WIDE);
         fill_to(&mut stack, &f, 4 * MIB);
         let deep = stack.bytes().next_multiple_of(STEP);

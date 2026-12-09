@@ -59,6 +59,8 @@
 //! These three are compiled into check builds ([`GC_CHECK`]) only. The
 //! balance of the scopes (`Mutator::exit_no_gc`) is checked in every build.
 
+use std::pin::Pin;
+
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -448,14 +450,14 @@ pub(crate) trait Collector {
 /// `&mut Heap`.
 pub struct GcDriver {
     heap: SharedHeap,
-    mutator: Rc<Carrier>,
+    mutator: Pin<Rc<Carrier>>,
 }
 
 impl GcDriver {
     /// The carrier's driver, or `None` if a driver entry holds it: beneath
     /// another driver's extent the entry is nested.
     pub fn acquire(heap: &SharedHeap) -> Option<Self> {
-        let mutator = Rc::clone(heap.borrow().mutator());
+        let mutator = Pin::clone(heap.borrow().mutator());
         mutator.take_driver().then(|| Self {
             heap: heap.clone(),
             mutator,
@@ -502,7 +504,7 @@ impl Drop for GcDriver {
 #[must_use = "a NoGcScope covers the extent of the binding that holds it"]
 pub struct NoGcScope {
     heap: SharedHeap,
-    mutator: Rc<Carrier>,
+    mutator: Pin<Rc<Carrier>>,
 }
 
 impl NoGcScope {
@@ -511,7 +513,7 @@ impl NoGcScope {
     #[track_caller]
     pub fn enter(heap: &SharedHeap) -> Self {
         let site = std::panic::Location::caller();
-        let mutator = Rc::clone(heap.borrow().mutator());
+        let mutator = Pin::clone(heap.borrow().mutator());
         if mutator.enter_no_gc() == 0 {
             heap.borrow_mut().open_deferral_window(site);
         }
@@ -4652,7 +4654,7 @@ mod tests {
     #[test]
     fn the_adaptive_trigger_counts_bytes() {
         let mut heap = Heap::new();
-        let mutator = Rc::clone(heap.mutator());
+        let mutator = Pin::clone(heap.mutator());
         let controller = GcController::new(GcMode::On);
         heap.set_gc_threshold(controller.current_threshold());
 
@@ -4677,7 +4679,7 @@ mod tests {
     #[test]
     fn stress_counts_allocations_not_bytes() {
         let mut heap = Heap::new();
-        let mutator = Rc::clone(heap.mutator());
+        let mutator = Pin::clone(heap.mutator());
         let controller = GcController::new(GcMode::Stress(3));
         heap.set_gc_threshold(controller.current_threshold());
 
@@ -4765,7 +4767,7 @@ mod tests {
     #[test]
     fn external_bytes_count_toward_the_trigger_and_l() {
         let mut heap = Heap::new();
-        let mutator = Rc::clone(heap.mutator());
+        let mutator = Pin::clone(heap.mutator());
         heap.set_gc_threshold(GcThreshold::bytes(1 << 20));
         heap.charge_external_bytes(1 << 20);
         assert!(mutator.gc_posted());
@@ -4885,7 +4887,7 @@ mod tests {
     #[test]
     fn finishing_a_collection_settles_l_and_the_threshold() {
         let (shared, gc, _roots, handle, marked) = collected_and_unfinished(GcMode::On);
-        let mutator = Rc::clone(shared.borrow().mutator());
+        let mutator = Pin::clone(shared.borrow().mutator());
         let swept = marked + DEAD + KEPT;
         assert_eq!(shared.borrow().gc_threshold().bytes, 2 * swept);
 
@@ -5170,7 +5172,7 @@ mod tests {
     fn an_external_charge_through_the_handle_raises_the_pending_flag() {
         let shared: SharedHeap = crate::new_shared_heap();
         let handle = shared.borrow().external_bytes_handle();
-        let mutator = Rc::clone(shared.borrow().mutator());
+        let mutator = Pin::clone(shared.borrow().mutator());
         shared
             .borrow_mut()
             .set_gc_threshold(GcThreshold::bytes(1 << 20));
@@ -5529,7 +5531,7 @@ mod tests {
         let fs = crate::vfs::MemoryFs::new();
         fs.add_text_file("/f", "hello");
         let mut heap = Heap::new();
-        let mutator = Rc::clone(heap.mutator());
+        let mutator = Pin::clone(heap.mutator());
         heap.set_gc_threshold(GcThreshold::NEVER.with_descriptors(3));
         let open = |heap: &mut Heap| heap.alloc_port(Port::open_input_file("/f", &fs).unwrap());
         let held = |heap: &Heap| (heap.descriptors_since_gc(), heap.external_bytes());
@@ -5680,7 +5682,7 @@ mod tests {
     #[test]
     fn alloc_crossing_threshold_raises_pending_flag() {
         let mut heap = Heap::new();
-        let mutator = Rc::clone(heap.mutator());
+        let mutator = Pin::clone(heap.mutator());
         heap.set_gc_threshold(GcThreshold::allocations(3));
 
         heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
@@ -5702,7 +5704,7 @@ mod tests {
         // A bare heap's threshold is the inert usize::MAX, so only `(gc)`
         // can raise the flag.
         let mut heap = Heap::new();
-        let mutator = Rc::clone(heap.mutator());
+        let mutator = Pin::clone(heap.mutator());
 
         heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
         assert!(!mutator.gc_posted());
@@ -5717,7 +5719,7 @@ mod tests {
     #[test]
     fn lowering_threshold_below_counter_raises_flag_immediately() {
         let mut heap = Heap::new();
-        let mutator = Rc::clone(heap.mutator());
+        let mutator = Pin::clone(heap.mutator());
         for i in 0..5 {
             heap.alloc_pair(TaggedValue::fixnum(i), TaggedValue::NULL);
         }
@@ -5730,7 +5732,7 @@ mod tests {
     #[test]
     fn controller_collect_rearms_adaptive_threshold() {
         let mut heap = Heap::new();
-        let mutator = Rc::clone(heap.mutator());
+        let mutator = Pin::clone(heap.mutator());
         // Simulate GcMode::On with a tiny floor so the adaptive `2·L` term
         // dominates.
         let mut controller = GcController {
@@ -5763,7 +5765,7 @@ mod tests {
     #[test]
     fn safe_point_collects_only_with_the_driver_at_depth_zero() {
         let shared = crate::heap::new_shared_heap();
-        let mutator = Rc::clone(shared.borrow().mutator());
+        let mutator = Pin::clone(shared.borrow().mutator());
         let gc = RefCell::new(GcController::from_env());
         let no_roots = TestRoots::default();
         let mut driver = GcDriver::acquire(&shared).expect("the carrier's driver is free");
@@ -5819,7 +5821,7 @@ mod tests {
             }
         }
         let shared = crate::heap::new_shared_heap();
-        let mutator = Rc::clone(shared.borrow().mutator());
+        let mutator = Pin::clone(shared.borrow().mutator());
         let gc = RefCell::new(GcController::from_env());
         let ready = Rc::new(Cell::new(false));
         let _token = (shared.borrow().root_set()).register(Box::new(Waiting(Rc::clone(&ready))));
@@ -5850,7 +5852,7 @@ mod tests {
     #[test]
     fn zeal_collects_at_every_safe_point_that_may() {
         let shared = crate::heap::new_shared_heap();
-        let mutator = Rc::clone(shared.borrow().mutator());
+        let mutator = Pin::clone(shared.borrow().mutator());
         let gc = RefCell::new(GcController {
             mode: GcMode::Zeal,
             collector: MarkSweepCollector::new(),
@@ -5891,7 +5893,7 @@ mod tests {
     #[test]
     fn collect_at_call_collects_only_with_the_driver_at_depth_zero() {
         let shared = crate::heap::new_shared_heap();
-        let mutator = Rc::clone(shared.borrow().mutator());
+        let mutator = Pin::clone(shared.borrow().mutator());
         // `PATINA_GC=0`'s mode: no automatic trigger, and still a collection.
         let gc = RefCell::new(GcController::new(GcMode::Off));
         let no_roots = TestRoots::default();
@@ -5953,7 +5955,7 @@ mod tests {
     #[test]
     fn skipping_safe_points_leaves_the_collections_at_calls() {
         let shared = crate::heap::new_shared_heap();
-        let mutator = Rc::clone(shared.borrow().mutator());
+        let mutator = Pin::clone(shared.borrow().mutator());
         let gc = RefCell::new(GcController::new(GcMode::Off));
         let no_roots = TestRoots::default();
         let mut driver = GcDriver::acquire(&shared).expect("the carrier's driver is free");

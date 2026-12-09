@@ -248,6 +248,7 @@ pub use sigint::SigintForwarding;
 
 #[cfg(test)]
 mod tests {
+    use std::pin::Pin;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
@@ -307,7 +308,7 @@ mod tests {
             })
         };
         ready.recv().unwrap();
-        drop::<Rc<Carrier>>(carrier);
+        drop::<Pin<Rc<Carrier>>>(carrier);
         assert!(
             wrote.load(Ordering::SeqCst),
             "the teardown returned before the post in flight ended"
@@ -408,7 +409,7 @@ mod tests {
             for _ in 0..64 {
                 std::hint::spin_loop();
             }
-            drop::<Rc<Carrier>>(carrier);
+            drop::<Pin<Rc<Carrier>>>(carrier);
             dropped.store(true, Ordering::SeqCst);
             let probes: Vec<Box<Probe>> = (0..4).map(|_| Box::new(Probe([PATTERN; 48]))).collect();
             for _ in 0..256 {
