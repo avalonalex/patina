@@ -13,13 +13,14 @@ mod plain {
     pub type U8 = std::cell::Cell<u8>;
     pub type U16 = std::cell::Cell<u16>;
     pub type U32 = std::cell::Cell<u32>;
+    pub type Usize = std::cell::Cell<usize>;
 }
 #[cfg(not(feature = "threaded"))]
-pub(crate) use plain::{U8, U16, U32};
+pub(crate) use plain::{U8, U16, U32, Usize};
 
 #[cfg(feature = "threaded")]
 mod atomic {
-    use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicUsize, Ordering};
 
     macro_rules! cell {
         ($name:ident, $atomic:ty, $t:ty) => {
@@ -49,9 +50,10 @@ mod atomic {
     cell!(U8, AtomicU8, u8);
     cell!(U16, AtomicU16, u16);
     cell!(U32, AtomicU32, u32);
+    cell!(Usize, AtomicUsize, usize);
 }
 #[cfg(feature = "threaded")]
-pub(crate) use atomic::{U8, U16, U32};
+pub(crate) use atomic::{U8, U16, U32, Usize};
 
 /// State reached under a lock: a `RefCell` in the plain build, where a
 /// nested access panics, and a `Mutex` under `threaded`, where it would

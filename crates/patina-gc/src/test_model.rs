@@ -36,9 +36,14 @@
 //! collector traces word by word (§13), since Invariant W makes each a
 //! value or a fixnum.
 //!
-//! Nothing here writes an object: the words that initialize one (a header,
-//! padding as fixnum 0) come with 5a.5, the first item that writes into
-//! blocks.
+//! [`init_headered`] and [`init_pair`] write every word of an object where
+//! the spaces allocated it (5a.5, §8): a headered kind's header, then
+//! fixnum 0; a pair's car and cdr. They are the model's own; production
+//! constructors come with the kinds' moves.
+
+use crate::layout::{GRANULE, KindId};
+use crate::word::Word;
+use std::ptr::NonNull;
 
 crate::declare_layouts! {
     pub model TestModel;
@@ -103,6 +108,58 @@ crate::declare_layouts! {
         header: 47,
         fields {},
         tail: values
+    }
+}
+
+/// Write the words of a new object of headered kind `kind` of [`TABLE`],
+/// with a tail of `len` units (0 for a kind with no tail), at `at`: its
+/// header, with `len` in the length bits, then fixnum 0 in every other word
+/// of its [`size_for`](crate::layout::KindLayout::size_for) bytes.
+///
+/// # Panics
+///
+/// If `kind` has no header, or `len` is no length of it.
+///
+/// # Safety
+///
+/// `at` is 16-aligned and the first of `size_for(len)` bytes a
+/// [`Spaces`](crate::space::Spaces) allocated, as its allocation answered
+/// them, so with the reservation's provenance; until this returns nothing
+/// else reads or writes them, and no other thread reaches them
+/// (`HeapSlot::at`'s contract for a raw access). An allocation is 16-aligned
+/// where every request was a multiple of 16, which `alloc_slow` asserts and
+/// `alloc_small` only debug-asserts: the alignment is the caller's to know.
+pub unsafe fn init_headered(at: NonNull<u8>, kind: KindId, len: usize) {
+    debug_assert!(at.addr().get().is_multiple_of(GRANULE), "{at:?} unaligned");
+    let layout = TABLE.kind(kind);
+    let size = layout
+        .size_for(len)
+        .unwrap_or_else(|| panic!("{} has no length {len}", layout.name));
+    let header = layout
+        .header_word(len as u64)
+        .unwrap_or_else(|| panic!("{} has no header", layout.name));
+    let words = at.cast::<Word>();
+    for k in 0..size / 8 {
+        let word = if k == 0 { header } else { Word::from_raw(0) };
+        // SAFETY: word `k` is inside the object's bytes, 8-aligned since
+        // `at` is 16-aligned, written raw: the caller's contract.
+        unsafe { words.add(k).write(word) };
+    }
+}
+
+/// Write a new pair's car and cdr at `at`.
+///
+/// # Safety
+///
+/// As [`init_headered`]'s, of 16 bytes.
+pub unsafe fn init_pair(at: NonNull<u8>, car: Word, cdr: Word) {
+    debug_assert!(at.addr().get().is_multiple_of(GRANULE), "{at:?} unaligned");
+    let words = at.cast::<Word>();
+    // SAFETY: both words are inside the pair's 16 bytes, 8-aligned since
+    // `at` is 16-aligned, written raw: the caller's contract.
+    unsafe {
+        words.write(car);
+        words.add(1).write(cdr);
     }
 }
 
