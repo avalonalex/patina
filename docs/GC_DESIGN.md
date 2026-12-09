@@ -2292,6 +2292,17 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   until stage 5e (#1057) fits `max_heap` to the reservation it is the
   heap's limit. The line gives the bytes needed and reserved; how the size
   was chosen is the "Size" bullet's.
+- **The carve** (5a.5, #1053; `patina_gc::space::blocks`). The spaces lay
+  a reservation out as metadata at offset 0 (one byte a granule), then the
+  16 B block table, then data aligned to 32 KiB by the carve itself, with
+  as many blocks as fit; a granule's metadata byte is at
+  `meta_bias + (a >> 4)`. A 128-block decommit run (5e) is then whole pages
+  of data and of metadata on any page up to 32 KiB, counted from
+  `data_base`, with no absolute 4 MiB alignment, which neither memory
+  promises. An all-zero entry is a free block, so the table needs no
+  initialising pass. The block pool claims blocks past a frontier, each
+  claim checked with `ensure_within` as above, and keeps a FIFO free list.
+  The heap's reservation is not carved yet: its spaces come with #1054.
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
   unhinted try, the window's edges); 10,000 placed 16 GiB reservations,
   each the full size and in the window, which a leak would exhaust;
@@ -3110,7 +3121,11 @@ is `HeapSlot`'s (a slice of words viewed as slots, and a slot made at an
 address against the reservation's base) and the reservation's: the libc
 mappings behind `VirtualMemory` (`vm.rs`: `mmap`, `madvise`, `munmap`,
 `sysconf`), the allocator calls of its `VecBacked`, and `Reservation`'s
-address arithmetic, decommit and release; and later to the JIT crate.
+address arithmetic, decommit and release; the views of bytes as
+`MetaByte`s; and the carve's `Regions`, which makes every reference into
+a carved reservation (metadata bytes, block entries, slots), each to a
+cell, after a bounds check, from the reservation's base (5a.5); and later
+to the JIT crate.
 `VirtualMemory` is an unsafe trait, since unsafe code relies on what a
 region is, and so are the layout's `ObjectModel`, whose table the
 collector will trust to describe every object of a heap, and `RawBits`,
