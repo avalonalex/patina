@@ -173,9 +173,9 @@ pub mod event {
 
 /// One carrier's words, at the offsets of `PRD/GC_PRD.md` §14's table.
 ///
-/// Its address is stable: its [`Carrier`] is made in the `Rc` that the heap
-/// and the machines share, and the heap's interrupt handles point at it
-/// (#701). Every word another thread may write is atomic: `reg_limit`, `event`,
+/// Its address is stable: its [`Carrier`] is made pinned in the `Rc` that the
+/// heap and the machines share, and is `!Unpin`, so safe code cannot move it
+/// out (#1096); the heap's interrupt handles point at it (#701). Every word another thread may write is atomic: `reg_limit`, `event`,
 /// `safepoint_state` and `handshake`. Relaxed loads and stores of those
 /// compile to plain ones, so the atomics cost the owner nothing.
 #[repr(C, align(128))]
@@ -477,11 +477,22 @@ impl Default for Mutator {
 /// safe code cannot move it out (`Rc::try_unwrap`, `Rc::into_inner`, or
 /// `Rc::get_mut` and a swap): the address the cell records is the one it
 /// keeps until it drops (#1096). The pin holds only while the carrier is
-/// `!Unpin`, which its `_pin` field makes it:
+/// `!Unpin`, which its `_pin` field makes it, so moving it out of its `Rc`
+/// does not compile:
 ///
-/// ```compile_fail
-/// // Moves the carrier out of its `Rc`, as would `Rc::try_unwrap`.
+/// ```compile_fail,E0277
 /// let carrier = std::pin::Pin::into_inner(patina_core::Carrier::new());
+/// ```
+///
+/// What does compile: the pinned `Rc`, a handle taken from it, and the
+/// carrier's drop, after which the handle's post does nothing.
+///
+/// ```
+/// let carrier: std::pin::Pin<std::rc::Rc<patina_core::Carrier>> =
+///     patina_core::Carrier::new();
+/// let handle = carrier.interrupt_handle();
+/// drop(carrier);
+/// assert!(!handle.post(patina_core::event::SIGNAL));
 /// ```
 ///
 /// **Its drop is the teardown** of `PRD/GC_PRD.md` §12: the cell lets go of

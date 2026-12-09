@@ -60,7 +60,6 @@
 //! balance of the scopes (`Mutator::exit_no_gc`) is checked in every build.
 
 use std::pin::Pin;
-
 use std::rc::Rc;
 use std::time::Instant;
 

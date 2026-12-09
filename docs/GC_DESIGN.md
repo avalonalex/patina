@@ -1531,11 +1531,17 @@ on `patina-gc`'s `TestModel`.
     beside them on the `Carrier` (`Carrier::set_stack_limit`), which also
     holds the cap for `(gc-stats)`'s `stack-limit`. `docs/VM_RUNTIME.md`
     §3.2 has the machine's side.
-  - **Shared by `Rc`.** The heap, its byte account and both machines share the
-    heap's `Carrier` (`Heap::mutator`), which derefs to its `Mutator`, as
-    they shared the `Rc<Cell<bool>>` flag it replaced. In `Heap` it holds
-    that flag's place, one pointer, so the allocator's hot fields keep
-    theirs.
+  - **Shared by a pinned `Rc`.** The heap, its byte account, the drivers and
+    `NoGcScope`s, both machines and the VM's register stack share the heap's
+    `Carrier` (`Heap::mutator`), which derefs to its `Mutator`, as they
+    shared the `Rc<Cell<bool>>` flag it replaced. In `Heap` it holds that
+    flag's place, one pointer, so the allocator's hot fields keep theirs.
+    The `Rc` is pinned (`Pin<Rc<Carrier>>`, made by `Carrier::new`) and the
+    carrier is `!Unpin`, because the interrupt cell below records its
+    address: safe code cannot move it out of its `Rc` (`Rc::try_unwrap`,
+    `Rc::into_inner`, or `Rc::get_mut` and a swap), which left a handle
+    posting to freed memory until #1096. A holder clones it with
+    `Pin::clone` and keeps the pinned type.
   - **The interrupt handle (#701, `heap/interrupt.rs`).**
     `Heap::interrupt_handle` answers an `InterruptHandle`: an `Arc` of the
     carrier's interrupt cell, which holds a pointer to the `Mutator` and a

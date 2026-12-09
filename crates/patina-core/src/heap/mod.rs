@@ -972,7 +972,7 @@ pub struct Heap {
     /// The carrier's words (`heap/mutator.rs`, #699): `note_alloc` and
     /// `request_gc` post a collection there, zeroing its poll word, and
     /// `sweep` takes the post. It lives outside the heap's `RefCell`, shared
-    /// by `Rc` with the machines ([`Heap::mutator`]), so a backend safe point
+    /// by a pinned `Rc` with the machines ([`Heap::mutator`]), so a backend safe point
     /// is a single load with no borrow: the point of the design §6.1 trigger
     /// redesign, since the safe point used to ask a question whose answer
     /// only changes when something allocates.

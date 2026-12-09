@@ -107,8 +107,9 @@ impl InterruptCell {
         let mutator = self.mutator.load(Ordering::SeqCst);
         let before = (!mutator.is_null()).then(|| {
             // SAFETY: the pointer is non-null only from `attach`, once the
-            // carrier is at the address it keeps, until `detach`, in its
-            // drop, before its memory is freed. This post counted itself in
+            // carrier is at the address it keeps (pinned in its `Rc`, so
+            // nothing moves it, #1096), until `detach`, in its drop, before
+            // its memory is freed. This post counted itself in
             // before it loaded the pointer, and `detach` stores null before
             // it waits for the count to read 0; in the one order of the four
             // `SeqCst` operations, a load that saw the pointer came before
