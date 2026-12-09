@@ -16,7 +16,8 @@
 //!   ([`Reservation::placed`]), over a [`VirtualMemory`]: the system's
 //!   mappings ([`vm::Mmap`]), or one allocation ([`vm::VecBacked`]);
 //! - [`LayoutTable`], the layouts of a heap's kinds of object, checked as it
-//!   is made, which an [`ObjectModel`] names (5a.4).
+//!   is made, which an [`ObjectModel`] names, and [`declare_layouts!`],
+//!   which declares both from Rust structures (5a.4).
 //!
 //! The spaces, the collector and its contract come in the items after these
 //! (5a.3 to 5a.7). Unsafe code here
