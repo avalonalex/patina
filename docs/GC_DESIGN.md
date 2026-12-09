@@ -3161,7 +3161,9 @@ is `HeapSlot`'s (a slice of words viewed as slots, and a slot made at an
 address against the reservation's base) and the reservation's: the libc
 mappings behind `VirtualMemory` (`vm.rs`: `mmap`, `madvise`, `munmap`,
 `sysconf`), the allocator calls of its `VecBacked`, and `Reservation`'s
-address arithmetic, decommit and release; the views of bytes as
+address arithmetic, decommit and release; the memory budget's readings
+of the machine (`budget.rs`: `sysctlbyname`, `sysconf`, `getrlimit`,
+5a.3); the views of bytes as
 `MetaByte`s; and the carve's `Regions`, which makes every reference into
 a carved reservation (metadata bytes, block entries, slots), each to a
 cell, after a bounds check, from the reservation's base (5a.5); and later

@@ -31,8 +31,8 @@
 //!   [`GcStats`], what a collection reports (5a.3). Core re-exports each at
 //!   the path it had there.
 //!
-//! The rest of the spaces, the collector and its contract come in the items
-//! after these (5a.3 to 5a.7). Unsafe code here
+//! The rest of the spaces, the collector and the rest of its contract come
+//! in the items after these (5a.3 to 5a.7). Unsafe code here
 //! follows core's rules: `unsafe_op_in_unsafe_fn` is denied, and every
 //! `unsafe` block says why it is sound (`undocumented_unsafe_blocks`).
 
