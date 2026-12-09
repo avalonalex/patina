@@ -89,8 +89,9 @@ impl Reservation {
         Self::new_in(default_vm(), wanted, floor)
     }
 
-    /// [`Self::new`] from `vm`, at the first of [`sizes`] it does not
-    /// refuse. Safe for any `vm`: [`VirtualMemory`] is an unsafe trait,
+    /// [`Self::new`] from `vm`, at the first size it does not refuse:
+    /// `wanted`, then halves while above `floor`, then `floor`, each a whole
+    /// number of pages. Safe for any `vm`: [`VirtualMemory`] is an unsafe trait,
     /// whose implementations promise what a reservation's users rely on.
     ///
     /// # Panics
@@ -107,7 +108,7 @@ impl Reservation {
     /// Appendix E.5): the heap's reservation, whose base is at least
     /// [`PLACEMENT_LOWEST`] and whose end is at most [`PLACEMENT_END`].
     ///
-    /// At each of [`sizes`], it asks for the region at a hint, up to
+    /// At each size [`Self::new_in`] tries, it asks for the region at a hint, up to
     /// [`PLACEMENT_TRIES`] times: [`PLACEMENT_START`] and a whole number of
     /// sizes past it, below [`PLACEMENT_HINT_END`], the number taken from a
     /// cursor of the process's, so that heaps made on many threads at once
@@ -311,8 +312,8 @@ fn reservation_full(size: usize, end: usize) -> ! {
 pub const MIN_PAGE: usize = align_of::<u64>();
 
 /// The greatest page a [`VirtualMemory`] may answer: 1 GiB, the largest
-/// page any system maps, and far below the size past which [`sizes`] would
-/// have no positive size to try.
+/// page any system maps, and far below the size past which a reservation
+/// would have no positive whole number of pages to try.
 pub const MAX_PAGE: usize = 1 << 30;
 
 /// Reserve through `map`, which answers the address of a size or the

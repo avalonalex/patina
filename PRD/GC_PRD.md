@@ -619,8 +619,9 @@ which bounds how long ports, code and dead-key ephemerons wait.
 A pair pushes its cdr and continues with its car, so the mark stack is bounded by car-nesting depth; large objects push
 range entries processed 256 words per pop; past a cap the marker sets `RESCAN` on the blocks of unscanned objects and
 later rescans them by start bytes, so no heap parsability is needed. **Lazy sweep** runs per block, on demand (§8 step
-3), at most once per cycle; it reads only metadata, writes only the holes it returns, never reads a dead object and
-never runs a destructor. The debug-poison and zeal lanes add an eager poisoning sweep and a quarantine (§16).
+3), at most once per cycle; it reads only metadata, writes only the metadata of the holes it passes, zeroing each, one too
+small for the request too, which it skips (so a block stamped swept holds no stale byte; 5a.5, decision D7 on [#1053]),
+never reads a dead object and never runs a destructor. The debug-poison and zeal lanes add an eager poisoning sweep and a quarantine (§16).
 
 ### 9.4 Evacuation and pinning (stage 8)
 

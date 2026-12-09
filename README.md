@@ -126,7 +126,9 @@ The architecture is designed to support future exploration:
   `host-frame-bytes` (the part of `committed-bytes` that is the
   tree-walker's captured frames, and on either backend the frames a host's
   environment specifier or a macro holds that are not namespaces, #1003,
-  #1026), `external-bytes`,
+  #1026), `external-bytes`, `metadata-bytes` (the metadata and block
+  table of the blocks the collector's spaces have claimed, outside the
+  footprint; 0 until the heap allocates in its reservation, #1053),
   descriptor pressure and `ports`, its port objects' entries in the
   port table, `namespaces`, `binding-records` and
   `cells`, what the live namespaces hold, host namespaces among them
