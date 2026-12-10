@@ -498,7 +498,7 @@ clears its copy by the same walk, with the hole its `deliver_reg` names
 through the REPL's SIGINT handler, or a host's, through
 `Interpreter::interrupt_handle()` from another thread. Every loop services
 it, a nested one beneath a `NoGcScope` too, where a collection stays posted
-(`Mutator::take_signal`). The poll answers `VmError::Interrupt`, which the
+(`Carrier::take_signal`). The poll answers `VmError::Interrupt`, which the
 loop routes as it routes an error an instruction met (`route_error`): raised
 non-continuably in the innermost handler as an `&interrupt` condition, or
 returned when no handler is installed. The condition is not an error object

@@ -157,7 +157,7 @@ use std::rc::Rc;
 use num_bigint::BigInt;
 use num_rational::BigRational;
 
-use super::mutator::Mutator;
+use super::mutator::Carrier;
 use super::scope_sets::ScopeSetMemo;
 use super::{Heap, HeapCell, HeapObjectType, PromiseState};
 use crate::compiled_macro::{CompiledMacro, LiteralId};
@@ -194,7 +194,7 @@ pub use funnel::{
 /// names are promised and only their members raw.
 pub struct Cx<'gc> {
     heap: &'gc HeapCell,
-    mutator: &'gc Mutator,
+    mutator: &'gc Carrier,
     instance: &'gc Instance,
     /// Invariant in `'gc`, so a context's brand is exactly its own.
     brand: PhantomData<fn(&'gc ()) -> &'gc ()>,
@@ -205,7 +205,7 @@ pub struct Cx<'gc> {
 /// runs while it lives.
 pub(crate) fn enter<R>(
     heap: &HeapCell,
-    mutator: &Mutator,
+    mutator: &Carrier,
     instance: &Instance,
     f: impl for<'gc> FnOnce(&mut Cx<'gc>) -> R,
 ) -> R {
@@ -235,7 +235,7 @@ pub(crate) fn enter<R>(
 ///   registers or its step as it made the call.
 pub unsafe fn enter_call<R>(
     heap: &HeapCell,
-    mutator: &Mutator,
+    mutator: &Carrier,
     instance: &Instance,
     args: &[TaggedValue],
     f: impl for<'gc> FnOnce(&mut Cx<'gc>, &[Value<'gc>]) -> R,

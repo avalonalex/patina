@@ -134,7 +134,7 @@ pub use heap::gc::{
 pub use heap::{
     CheckCell, ExpansionStamp, GC_CHECK, Heap, HeapCell, SharedHeap, SpineEnd, VmCodeParts,
     WeakHeap,
-    attrs::{AllocAttrs, BarrierKind, GcAttrs, PollKind, Publication, WatermarkKind},
+    attrs::{AllocAttrs, BarrierCall, BarrierKind, GcAttrs, PollKind, Publication, WatermarkKind},
     config::HeapConfig,
     handles::{Owned, OwnedEnvironment},
     interrupt::InterruptHandle,

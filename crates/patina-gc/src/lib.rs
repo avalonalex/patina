@@ -27,21 +27,27 @@
 //!   blocks, the pool that hands blocks out, and the small-object space
 //!   that allocates in them ([`space`], 5a.5);
 //! - [`HeapConfig`], what a host sets before a heap is built, with the
-//!   [`budget`] its limits are fitted to, and
-//!   [`GcStats`], what a collection reports (5a.3). Core re-exports each at
-//!   the path it had there.
+//!   [`budget`] its limits are fitted to; [`GcStats`], what a collection
+//!   reports; [`Mutator`], one carrier's words at the offsets a JIT reads,
+//!   with the [`event`] bits a poll services; and [`GcAttrs`], what the
+//!   collector asks of the code that runs against it (5a.3). Core
+//!   re-exports each at the path it had there, and keeps the carrier that
+//!   holds the `Mutator`, with the balance protocol over its Rust-only
+//!   words.
 //!
 //! The rest of the spaces, the collector and the rest of its contract come
 //! in the items after these (5a.3 to 5a.7). Unsafe code here
 //! follows core's rules: `unsafe_op_in_unsafe_fn` is denied, and every
 //! `unsafe` block says why it is sound (`undocumented_unsafe_blocks`).
 
+pub mod attrs;
 pub mod budget;
 mod cells;
 pub mod config;
 mod host;
 pub mod layout;
 pub mod meta;
+pub mod mutator;
 pub mod reservation;
 mod slot;
 pub mod space;
@@ -51,10 +57,12 @@ pub mod test_model;
 pub mod vm;
 mod word;
 
+pub use attrs::GcAttrs;
 pub use config::{HeapConfig, HeapPolicy};
 pub use host::{Generation, HostId};
 pub use layout::{LayoutTable, ObjectModel, Tag};
 pub use meta::MetaByte;
+pub use mutator::{Mutator, event};
 pub use reservation::Reservation;
 pub use slot::HeapSlot;
 pub use stats::{ArenaCounts, GcStats, PhaseTimes};

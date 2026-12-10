@@ -1,8 +1,8 @@
-//! The cells the spaces keep their state in (5a.5, #1053): a `Cell` in the
-//! plain build, and under `threaded` an atomic of the same size and
-//! alignment read and written relaxed, with the `Cell`'s methods, so a
-//! structure's layout is the same in either build (core's `heap::mutator`
-//! keeps its words the same way). [`Guarded`] is the one piece of state
+//! The cells the spaces keep their state in (5a.5, #1053), and the
+//! `Mutator`'s owner-only words (`mutator.rs`, 5a.3): a `Cell` in the plain
+//! build, and under `threaded` an atomic of the same size and alignment
+//! read and written relaxed, with the `Cell`'s methods, so a structure's
+//! layout is the same in either build. [`Guarded`] is the one piece of state
 //! behind a lock: a `RefCell`, and a `Mutex` under `threaded`
 //! (`PRD/GC_PRD.md` §18.1: "the block pool behind an uncontended mutex").
 //! No lane runs the threaded build before stage 9, and `--all-features`
@@ -14,13 +14,16 @@ mod plain {
     pub type U16 = std::cell::Cell<u16>;
     pub type U32 = std::cell::Cell<u32>;
     pub type Usize = std::cell::Cell<usize>;
+    pub type I32 = std::cell::Cell<i32>;
+    pub type Bool = std::cell::Cell<bool>;
+    pub type Ptr<T> = std::cell::Cell<*mut T>;
 }
 #[cfg(not(feature = "threaded"))]
-pub(crate) use plain::{U8, U16, U32, Usize};
+pub(crate) use plain::{Bool, I32, Ptr, U8, U16, U32, Usize};
 
 #[cfg(feature = "threaded")]
 mod atomic {
-    use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicUsize, Ordering};
 
     macro_rules! cell {
         ($name:ident, $atomic:ty, $t:ty) => {
@@ -51,9 +54,52 @@ mod atomic {
     cell!(U16, AtomicU16, u16);
     cell!(U32, AtomicU32, u32);
     cell!(Usize, AtomicUsize, usize);
+    cell!(Bool, AtomicBool, bool);
+
+    impl Bool {
+        /// `Cell::replace`: one swap.
+        #[inline(always)]
+        pub fn replace(&self, value: bool) -> bool {
+            self.0.swap(value, Ordering::Relaxed)
+        }
+    }
+
+    pub use reserved::{I32, Ptr};
+
+    /// The types of the `Mutator`'s reserved words, whose accessors nothing
+    /// calls until each word's stage takes it up.
+    #[allow(
+        dead_code,
+        reason = "the reserved words' accessors, used as each word's stage takes it up"
+    )]
+    mod reserved {
+        use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
+
+        cell!(I32, AtomicI32, i32);
+
+        #[derive(Debug)]
+        #[repr(transparent)]
+        pub struct Ptr<T>(AtomicPtr<T>);
+
+        impl<T> Ptr<T> {
+            pub const fn new(value: *mut T) -> Self {
+                Self(AtomicPtr::new(value))
+            }
+
+            #[inline(always)]
+            pub fn get(&self) -> *mut T {
+                self.0.load(Ordering::Relaxed)
+            }
+
+            #[inline(always)]
+            pub fn set(&self, value: *mut T) {
+                self.0.store(value, Ordering::Relaxed);
+            }
+        }
+    }
 }
 #[cfg(feature = "threaded")]
-pub(crate) use atomic::{U8, U16, U32, Usize};
+pub(crate) use atomic::{Bool, I32, Ptr, U8, U16, U32, Usize};
 
 /// State reached under a lock: a `RefCell` in the plain build, where a
 /// nested access panics, and a `Mutex` under `threaded`, where it would

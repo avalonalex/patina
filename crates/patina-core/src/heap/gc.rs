@@ -23,8 +23,8 @@
 //! [`GcController::safe_point`] at a point where every live value is
 //! reachable from the roots it supplies. Whether that collects is decided
 //! *ahead of time*, where the answer changes: `Heap::note_alloc` posts a
-//! collection to the heap's carrier, the `Mutator` (`heap/mutator.rs`, #699),
-//! when allocation crosses the [`GcMode`]-derived threshold — in bytes for
+//! collection to the heap's carrier, in its `Mutator`
+//! (`patina_gc::mutator`, #699), when allocation crosses the [`GcMode`]-derived threshold — in bytes for
 //! the adaptive default, in allocations for stress, never for `Off`
 //! (`heap/account.rs`, #606) — `Heap::request_gc` posts one for a request
 //! from elsewhere, and the safe point itself is a single load of the
@@ -57,7 +57,7 @@
 //!   soundness rests on reaching no safe point.
 //!
 //! These three are compiled into check builds ([`GC_CHECK`]) only. The
-//! balance of the scopes (`Mutator::exit_no_gc`) is checked in every build.
+//! balance of the scopes (`Carrier::exit_no_gc`) is checked in every build.
 
 use std::pin::Pin;
 use std::rc::Rc;
@@ -404,8 +404,8 @@ pub(crate) trait Collector {
 /// [`GcController::safe_point`] and [`GcController::collect_at_call`] take,
 /// so a loop that has none cannot reach a collection (#702).
 ///
-/// One per carrier (addition C2): the carrier's
-/// [`Mutator`](super::mutator::Mutator) marks it held, and
+/// One per carrier (addition C2): the carrier marks it held, in a word of
+/// its [`Mutator`](super::mutator::Mutator), and
 /// [`GcDriver::acquire`] answers `None` while it is. The outermost drivers
 /// take it for their extent:
 /// - the VM's `execute`, which lends it to the loop it runs;
@@ -6275,7 +6275,7 @@ mod tests {
         #[test]
         #[should_panic(expected = "unbalanced GC defer: exit without a matching enter")]
         fn an_unbalanced_defer_exit_panics() {
-            crate::Mutator::new().exit_no_gc();
+            crate::Carrier::new().exit_no_gc();
         }
 
         #[test]

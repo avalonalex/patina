@@ -137,8 +137,8 @@ enum Class {
 /// An allocation buffer: the next free byte and the end of the bytes a
 /// mutator may bump into. `(0, 0)`, the value it starts with, is retired:
 /// every request misses it. `repr(C)`, 16 B, so a `Mutator` embeds it at its
-/// offsets 0 and 8 (§14; core's `Mutator` keeps `ap` and `alloc_limit`
-/// there today).
+/// offsets 0 and 8 (§14; [`Mutator`](crate::Mutator) keeps `ap` and
+/// `alloc_limit` there today, as two words).
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct BumpBuffer {
