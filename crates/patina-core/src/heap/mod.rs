@@ -91,6 +91,7 @@ pub use port_table::registered_port_tables;
 pub(crate) use port_table::{PortTable, open_output_files};
 use scope_sets::{ScopeSetId, ScopeSetTable};
 use std::cell::{Cell, RefCell};
+use std::pin::Pin;
 use std::rc::Rc;
 
 // ============================================================================
@@ -971,11 +972,11 @@ pub struct Heap {
     /// The carrier's words (`heap/mutator.rs`, #699): `note_alloc` and
     /// `request_gc` post a collection there, zeroing its poll word, and
     /// `sweep` takes the post. It lives outside the heap's `RefCell`, shared
-    /// by `Rc` with the machines ([`Heap::mutator`]), so a backend safe point
+    /// by a pinned `Rc` with the machines ([`Heap::mutator`]), so a backend safe point
     /// is a single load with no borrow: the point of the design §6.1 trigger
     /// redesign, since the safe point used to ask a question whose answer
     /// only changes when something allocates.
-    mutator: Rc<mutator::Carrier>,
+    mutator: Pin<Rc<mutator::Carrier>>,
 
     /// What each collection cost and why it ran, the pause and MMU
     /// figures, and K16's high-water marks (`heap/telemetry.rs`, #648).
@@ -1143,7 +1144,7 @@ impl Heap {
     pub fn with_capacity(pairs: usize, vectors: usize, strings: usize) -> Self {
         let mutator = mutator::Carrier::new();
         let telemetry = telemetry::Telemetry::new();
-        let account = ByteAccount::new(Rc::clone(&mutator));
+        let account = ByteAccount::new(Pin::clone(&mutator));
         let handles = HandleTable::new(telemetry.heap_id, account.external_bytes_handle());
         port_table::register(handles.ports());
         let scope_sets = ScopeSetTable::new(account.external_bytes_handle());
@@ -1450,7 +1451,7 @@ impl Heap {
     /// The heap's carrier (`heap/mutator.rs`, #699). A machine clones the
     /// handle once, at its construction, so that its safe point is a single
     /// load of the poll word with no `RefCell` borrow.
-    pub fn mutator(&self) -> &Rc<mutator::Carrier> {
+    pub fn mutator(&self) -> &Pin<Rc<mutator::Carrier>> {
         &self.mutator
     }
 

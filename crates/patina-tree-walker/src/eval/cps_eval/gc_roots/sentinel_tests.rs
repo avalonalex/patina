@@ -8,6 +8,7 @@
 //! not). The collector is driven directly, through `collect_for_tests`.
 
 use std::cell::RefCell;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -214,7 +215,7 @@ fn every_evaluator_root_is_traced() {
     let global = s.pair(&mut heap, "Evaluator.global_env");
     let escaping = s.vector(&mut heap, "Evaluator.pending_escape: the value");
     let held = s.string(&mut heap, "Evaluator.pending_escape: the continuation");
-    let mutator = Rc::clone(heap.mutator());
+    let mutator = Pin::clone(heap.mutator());
     let instance = Rc::clone(heap.instance());
     drop(heap);
     global_env.define(&shared, "global", global);

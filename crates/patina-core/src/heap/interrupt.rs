@@ -107,8 +107,9 @@ impl InterruptCell {
         let mutator = self.mutator.load(Ordering::SeqCst);
         let before = (!mutator.is_null()).then(|| {
             // SAFETY: the pointer is non-null only from `attach`, once the
-            // carrier is at the address it keeps, until `detach`, in its
-            // drop, before its memory is freed. This post counted itself in
+            // carrier is at the address it keeps (pinned in its `Rc`, so
+            // nothing moves it, #1096), until `detach`, in its drop, before
+            // its memory is freed. This post counted itself in
             // before it loaded the pointer, and `detach` stores null before
             // it waits for the count to read 0; in the one order of the four
             // `SeqCst` operations, a load that saw the pointer came before
@@ -248,6 +249,7 @@ pub use sigint::SigintForwarding;
 
 #[cfg(test)]
 mod tests {
+    use std::pin::Pin;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
@@ -307,7 +309,7 @@ mod tests {
             })
         };
         ready.recv().unwrap();
-        drop::<Rc<Carrier>>(carrier);
+        drop::<Pin<Rc<Carrier>>>(carrier);
         assert!(
             wrote.load(Ordering::SeqCst),
             "the teardown returned before the post in flight ended"
@@ -408,7 +410,7 @@ mod tests {
             for _ in 0..64 {
                 std::hint::spin_loop();
             }
-            drop::<Rc<Carrier>>(carrier);
+            drop::<Pin<Rc<Carrier>>>(carrier);
             dropped.store(true, Ordering::SeqCst);
             let probes: Vec<Box<Probe>> = (0..4).map(|_| Box::new(Probe([PATTERN; 48]))).collect();
             for _ in 0..256 {

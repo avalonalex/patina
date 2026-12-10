@@ -27,6 +27,7 @@ use patina_runtime::library_loader::LibraryLoaderRegistry;
 use patina_runtime::library_registry::LibraryRegistry;
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -107,7 +108,7 @@ pub struct Evaluator {
     /// so trampoline entry costs no heap borrow and the per-step safe point
     /// is a single load of its poll word.
     #[trace(skip, reason = "the carrier's event words: no value")]
-    pub(crate) mutator: Rc<patina_core::Carrier>,
+    pub(crate) mutator: Pin<Rc<patina_core::Carrier>>,
     /// The heap's instance (`Heap::instance`, #703), cached at construction
     /// so a call of a primitive that takes the context lends it to the
     /// context with no heap borrow and no count (#706). A heap keeps one
@@ -177,7 +178,7 @@ impl Evaluator {
         let gc = patina_core::GcController::new(mode);
         patina_core::GcController::note_backend("tree-walker");
         heap.borrow_mut().set_gc_threshold(gc.current_threshold());
-        let mutator = Rc::clone(heap.borrow().mutator());
+        let mutator = Pin::clone(heap.borrow().mutator());
         let instance = Rc::clone(heap.borrow().instance());
 
         let mut evaluator = Evaluator {

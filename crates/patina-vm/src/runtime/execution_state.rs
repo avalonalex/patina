@@ -19,6 +19,7 @@ use patina_core::heap::{Heap, SharedHeap};
 use patina_core::{Carrier, CheckCell, GC_CHECK, LinkTable, SlotVisitor, TaggedValue, Trace};
 use std::cell::Cell;
 use std::ops::Range;
+use std::pin::Pin;
 use std::rc::Rc;
 
 /// Its trace is every component and the running code's descriptor, a root of
@@ -379,7 +380,7 @@ impl ExecutionState {
     /// bytes: its reservation is made here, of that size or of as much of
     /// it as the system gives, down to `floor` bytes
     /// ([`Self::stack_capacity`] says which).
-    pub(super) fn with_stack_cap(cap: usize, floor: usize, account: Rc<Carrier>) -> Self {
+    pub(super) fn with_stack_cap(cap: usize, floor: usize, account: Pin<Rc<Carrier>>) -> Self {
         ExecutionState {
             stack: LiveStack::reserved_on(cap, floor, account),
             prompt_stack: Vec::new(),
@@ -397,7 +398,7 @@ impl ExecutionState {
     /// place of the one it has, for a test that wants a small cap. The
     /// stack holds no frame.
     #[cfg(test)]
-    pub(super) fn reserve_stack(&mut self, cap: usize, floor: usize, account: Rc<Carrier>) {
+    pub(super) fn reserve_stack(&mut self, cap: usize, floor: usize, account: Pin<Rc<Carrier>>) {
         assert!(
             self.stack.is_empty(),
             "a stack with frames keeps its reservation"

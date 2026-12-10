@@ -18,6 +18,7 @@
 //! table, and that the code store alone keeps none of them.
 
 use std::cell::{Cell, RefCell};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -276,7 +277,7 @@ fn every_vm_state_root_is_traced() {
     // The extent the handler stack keeps (#944), here one that holds a
     // handler the live stack does not.
     let kept_extent = Extent::capture(h, &[handler(kept)]);
-    let mutator = Rc::clone(h.mutator());
+    let mutator = Pin::clone(h.mutator());
     let instance = Rc::clone(h.instance());
     drop(heap);
     let assert_no_gc = patina_core::AssertNoGcCount::of(&shared);

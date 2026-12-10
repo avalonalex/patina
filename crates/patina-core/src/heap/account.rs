@@ -149,6 +149,7 @@
 
 use std::cell::Cell;
 use std::mem::size_of;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -480,7 +481,7 @@ pub(super) struct ByteAccount {
 impl ByteAccount {
     /// An empty account that posts a collection to `mutator`, the heap's
     /// carrier, when an external charge crosses the byte threshold.
-    pub(super) fn new(mutator: Rc<Carrier>) -> Self {
+    pub(super) fn new(mutator: Pin<Rc<Carrier>>) -> Self {
         Self {
             shared: Rc::new(SharedCounts {
                 since_gc: Cell::new(0),
@@ -541,7 +542,7 @@ pub(super) struct SharedCounts {
     pub(super) threshold: Cell<usize>,
     /// The heap's carrier, where a charge that crosses the threshold posts
     /// the collection (`Heap::mutator`, #699).
-    pub(super) mutator: Rc<Carrier>,
+    pub(super) mutator: Pin<Rc<Carrier>>,
     /// Descriptor pressure (#607): the file ports opened since the last
     /// collection and not closed since. Here rather than on the heap because
     /// a port's charge is given back inside a collection, at classification
