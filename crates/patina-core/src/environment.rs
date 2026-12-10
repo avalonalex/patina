@@ -5958,7 +5958,7 @@ mod shared_binding_tests {
         struct Envs(crate::TreeWalks);
         // SAFETY: test-only. It stores into no slot, answers its own walk
         // state, and lends no heap.
-        unsafe impl crate::SlotVisitor for Envs {
+        unsafe impl patina_gc::SlotVisitor<crate::CoreModel> for Envs {
             fn slot(&mut self, _: &crate::HeapSlot) {}
             fn pinned(&mut self, _: crate::Word) {}
             fn host(&mut self, _: crate::heap::HostId) {
@@ -6191,7 +6191,7 @@ mod shared_binding_tests {
         }
         // SAFETY: test-only. It stores into no slot, answers its own walk
         // state, and lends no heap.
-        unsafe impl crate::SlotVisitor for Shown {
+        unsafe impl patina_gc::SlotVisitor<crate::CoreModel> for Shown {
             fn slot(&mut self, slot: &crate::HeapSlot) {
                 // SAFETY: the word the trace's cell holds, one core made.
                 self.pinned

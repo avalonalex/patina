@@ -490,7 +490,7 @@ struct Rewriter {
 // the machine, whose top frame's cached code word `trace_frames` then
 // reloads from the restored slot. It answers its own walk state, and lends
 // no heap.
-unsafe impl patina_core::SlotVisitor for Rewriter {
+unsafe impl patina_core::GcSlotVisitor<patina_core::CoreModel> for Rewriter {
     fn slot(&mut self, slot: &patina_core::HeapSlot) {
         if self.restoring {
             slot.store(self.slots[&std::ptr::from_ref(slot)].0);

@@ -4,7 +4,8 @@
 //! continuation environments, and code's literals. Each is shared by any
 //! number of paths, so a collection walks it once however many reach it,
 //! keyed by its identity in the visitor's own walk state, [`TreeWalks`],
-//! which every [`SlotVisitor`] answers from [`SlotVisitor::walks`].
+//! `CoreModel`'s walk state, which every [`SlotVisitor`] answers from
+//! `patina_gc::SlotVisitor::walks`.
 //!
 //! Not `crate::walk`, the stack growth and depth limit of the walks of code
 //! (#617): this module is the collector's walk state, and its one deep
@@ -12,8 +13,10 @@
 //!
 //! An environment, a continuation and a continuation environment reported
 //! to a visitor are recorded in its walk state and queued ([`env`],
-//! [`continuation`], [`cont_env`]); only [`drain`], which the marker runs
-//! whenever its heap worklist is empty, walks what is queued. So a visitor
+//! [`continuation`], [`cont_env`]); only [`drain`], `TreeWalks`' drain
+//! (`WalkState::drain`), which the marker runs through
+//! `CoreModel::drain_walks` whenever its heap worklist is empty, walks what
+//! is queued. So a visitor
 //! that marks nothing, a test's, is shown the edge and never what is behind
 //! it. Code's literals are the exception: [`expr_literals`] walks them at
 //! once, for every visitor, since its callers lend a borrowed `CpsExpr`
@@ -25,7 +28,9 @@
 //! is why the drain walks the environments a continuation's trace queued
 //! before it counts the links (`drain`'s inner [`visit_env`]).
 //!
-//! `CoreModel::Walks` at 5a.3's PR 4, when the trait moves to `patina-gc`.
+//! [`TreeWalks`] is `CoreModel::Walks` (5a.3, #1053): the visitor contract
+//! is `patina-gc`'s, generic over the model, and core names its visitors
+//! through the alias [`SlotVisitor`].
 
 use std::rc::Rc;
 
@@ -35,6 +40,7 @@ use super::Heap;
 #[cfg(any(debug_assertions, feature = "gc-check"))]
 use super::account::SharedCounts;
 use super::gc::SlotVisitor;
+use super::layouts::CoreModel;
 use super::trace::Trace;
 use crate::cont_value::ContEnv;
 use crate::continuation::CpsContinuation;
@@ -49,7 +55,17 @@ use crate::environment::{Environment, next_epoch};
 /// the first three (code's literals are walked at once, so only recorded),
 /// and the frame account a marking counts (#991). A default one belongs to
 /// a visitor that marks nothing: it records and queues, and has no account.
-/// Outside this module's tests only the marker drains one.
+/// Outside this module's tests only the marker drains one, through
+/// `CoreModel::drain_walks` (decision 10 on #1053): a check build panics on
+/// a drain entered from inside a drain, which would undercount the frame
+/// account.
+///
+/// It holds no heap pointer or reference (Q1 (d) on #1053): `walks()` lends
+/// it to safe code, which may take, swap or keep it, so nothing here may be
+/// trusted to name a live heap. What a provider reads of the heap comes
+/// through `SlotVisitor::heap`, tied to the visitor's borrow. A check
+/// build's account holds the ledger by `Rc`, so a kept state keeps only the
+/// ledger alive, and a swapped account fails settlement loudly.
 ///
 /// Every environment in its dedup set has been walked or is still queued: a
 /// queued one is recorded when it is queued, and a parent when the chain
@@ -74,6 +90,10 @@ pub struct TreeWalks {
     /// The frame account a marking counts (#991): `None` in a visitor that
     /// marks nothing, which then re-stamps no frame.
     account: Option<FrameCount>,
+    /// Whether a drain of this state is running, in a check build: one
+    /// entered from inside it panics (decision 10 on #1053).
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    draining: bool,
 }
 
 /// What a marking counts of the frame account (#991): the epoch it counts
@@ -264,11 +284,38 @@ pub(crate) fn expr_literals<V: SlotVisitor + ?Sized>(visitor: &mut V, expr: &Cps
     crate::walk::ensure_sufficient_stack_if(expr.kind.is_nested(), || expr.trace(visitor));
 }
 
+/// The walk state's drain (`walks::drain`) for the collector, which calls it
+/// through `CoreModel::drain_walks` whenever its own worklist is empty
+/// (`GcVisitor::drain`). The drain is the collector's alone: a check build
+/// panics on one entered from inside another, from a trace or a visitor's
+/// report during a walk, since the inner one would count a frame the outer
+/// is still walking, and so undercount the frame account (#991).
+impl patina_gc::WalkState<CoreModel> for TreeWalks {
+    #[inline]
+    fn drain<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(visitor: &mut V) -> bool {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            let walks = visitor.walks();
+            assert!(
+                !walks.draining,
+                "a walk state's drain entered from inside its drain: the drain is the collector's alone (decision 10 on #1053)"
+            );
+            walks.draining = true;
+        }
+        let walked = drain(visitor);
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            visitor.walks().draining = false;
+        }
+        walked
+    }
+}
+
 /// Walk queued work: one item, if any is queued, answering whether there
-/// was any. The marker calls it whenever its own worklist is empty, until
-/// it answers false (`GcVisitor::drain`; `ObjectModel::drain_walks` at
-/// PR 4). Environments first, then continuations, then continuation
-/// environments.
+/// was any. The marker calls it, through `TreeWalks`' `WalkState::drain`,
+/// whenever its own worklist is empty, until it answers false
+/// (`GcVisitor::drain`, `CoreModel::drain_walks`). Environments first, then
+/// continuations, then continuation environments.
 pub(crate) fn drain<V: SlotVisitor + ?Sized>(visitor: &mut V) -> bool {
     let walks = visitor.walks();
     if let Some(head) = walks.env_worklist.pop() {
@@ -338,23 +385,36 @@ mod tests {
     use crate::environment::{STAMP_CHARGED, STAMP_SHIFT};
     use crate::heap::HostId;
     use crate::tagged_value::TaggedValue;
+    use patina_gc::ObjectModel;
 
     /// Counts the values it is shown, with a walk state of its own that it
-    /// drains itself: a visitor that is not the marker.
+    /// drains itself: a visitor that is not the marker. With `nested`, it
+    /// drains its walk state again from inside each report, as a trace that
+    /// drained would.
     #[derive(Default)]
     struct Counting {
         values: usize,
         walks: TreeWalks,
+        nested: bool,
+    }
+
+    impl Counting {
+        fn report(&mut self) {
+            self.values += 1;
+            if self.nested {
+                CoreModel::drain_walks(self);
+            }
+        }
     }
 
     // SAFETY: test-only. It stores into no slot, answers its own walk
     // state, and lends no heap.
-    unsafe impl SlotVisitor for Counting {
+    unsafe impl patina_gc::SlotVisitor<crate::CoreModel> for Counting {
         fn slot(&mut self, _: &patina_gc::HeapSlot) {
-            self.values += 1;
+            self.report();
         }
         fn pinned(&mut self, _: patina_gc::Word) {
-            self.values += 1;
+            self.report();
         }
         fn host(&mut self, _: HostId) {
             unreachable!("no heap object is traced here")
@@ -423,5 +483,49 @@ mod tests {
         assert_eq!(counting.walks.seen_cont_envs.len(), DEPTH + 1);
         assert!(counting.walks.queued_envs().is_empty());
         assert_eq!(frame.stamp(), stamp, "a default walk state counts no frame");
+    }
+
+    /// A continuation environment of one entry, whose value reports one
+    /// value: a local continuation's consumer.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    fn one_entry_cont_env() -> ContEnv {
+        let global = Rc::new(Environment::with_heap(&crate::heap::new_shared_heap()));
+        let frame = Rc::new(Environment::for_temporaries(global));
+        let body = Rc::new(CpsExpr::new(CpsExprKind::ContRef(Rc::from("k"))));
+        ContEnv::new().insert(
+            Rc::from("k"),
+            ContValue::CallWithValuesConsumer {
+                consumer: TaggedValue::fixnum(1),
+                original_cont: Box::new(ContValue::Local {
+                    param: Rc::from("v"),
+                    body,
+                    env: frame,
+                    cont_env: ContEnv::new(),
+                }),
+            },
+        )
+    }
+
+    /// The walk state's drain is the collector's alone (decision 10 on
+    /// #1053): drained through the model to a fixpoint, one step at a time,
+    /// it walks what was queued; a drain entered from inside a walk, here a
+    /// visitor's report while the drain traces a continuation environment,
+    /// panics in a check build, since it would count frames the outer walk
+    /// has not finished, and so undercount the frame account.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    #[test]
+    #[should_panic(expected = "the drain is the collector's alone")]
+    fn a_drain_entered_from_inside_a_drain_panics() {
+        let mut sequential = Counting::default();
+        cont_env(&mut sequential, &one_entry_cont_env());
+        while CoreModel::drain_walks(&mut sequential) {}
+        assert!(sequential.values > 0, "the entry's value was reported");
+        assert!(!sequential.walks.draining, "and the flag cleared");
+        let mut nested = Counting {
+            nested: true,
+            ..Counting::default()
+        };
+        cont_env(&mut nested, &one_entry_cont_env());
+        while CoreModel::drain_walks(&mut nested) {}
     }
 }

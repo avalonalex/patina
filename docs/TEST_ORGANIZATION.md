@@ -1004,6 +1004,7 @@ and `raw_environment` sit on each, beside a twin calling `lookup` or
 **Purpose:** pin what the compiler must refuse. That covers the brand of
 `PRD/GC_PRD.md` §11.3 (#703, #709), the store funnel's seal (#708), the
 `Trace` derive's checks (#686), `declare_layouts!`'s (§6, 5a.4), the
+visitor contract's unsafe impl and lent heap (5a.3), the
 carrier's pin (#1096), the carrier's balance protocol (D8 (b), 5a.3)
 and the deprecations #831 and #839 made by #601's convention, and what an
 implementor of `Backend` sees of the latter.
@@ -1029,6 +1030,9 @@ implementor of `Backend` sees of the latter.
 | gc | `declare_layouts!` | a tail of `Word` units, not `RawBits` (5a.4) | E0277 |
 | gc | `declare_layouts!` | a tail whose unit needs `Drop` (5a.4) | E0080 |
 | gc | `declare_layouts!` | a tail unit of 257 bytes, which a `u8` would read as 1 (5a.4); one twin, a tail of one-byte `RawBits` units, serves the last three, each of which changes it in one place | E0080 |
+| gc | `declare_layouts!` | a `walks:` type that is not a `WalkState` of the model (5a.3, #1053); the twin implements it | E0277 |
+| gc | `SlotVisitor<M>` | a visitor implemented without `unsafe` (D3b (a), 5a.3); the twin is the same `unsafe impl` | E0200 |
+| gc | `SlotVisitor<M>` | the heap a visitor lends kept in a `'static` past the visitor's borrow (Q1 (d), 5a.3), which would widen `heap()`; the twin answers it for the borrow | E0521 |
 | core | `value` module | a value in a `static` (its twin is a `const`) | E0277 |
 | core | `heap::cx` module | a value leaving the call that made it | a lifetime error, no code |
 | core | `heap::cx` module | a value used after a call that may collect: a safe point while a context lives | E0499 |

@@ -48,7 +48,7 @@ use patina_gc::HeapSlot;
 ///   `Cell<Option<TaggedValue>>`, pinned;
 /// - `Rc<Environment>`, `Rc<CpsContinuation>`, [`ContEnv`] and `Rc<CpsExpr>`,
 ///   handed to core's walks (`heap/walks.rs`), which record each once in
-///   the visitor's walk state ([`SlotVisitor::walks`]) however many paths
+///   the visitor's walk state ([`SlotVisitor::walks`](patina_gc::SlotVisitor::walks)) however many paths
 ///   reach it; and `Weak<Environment>`, while something else holds it;
 /// - and the containers that hold them: `Option`, `Box`, references,
 ///   slices, arrays, `Vec`, `VecDeque`, `SmallVec`, `RefCell`, `OnceCell`,
@@ -106,7 +106,7 @@ pub trait Trace {
 
     /// Report a run of these, as a slice, a `Vec` or an array holds them: one
     /// at a time, unless the type knows better. A run of slots goes to the
-    /// visitor in one call ([`SlotVisitor::slots`]), as a register file is
+    /// visitor in one call ([`SlotVisitor::slots`](patina_gc::SlotVisitor::slots)), as a register file is
     /// reported, so that a root provider's dynamic dispatch is paid once for
     /// the run rather than once a slot.
     fn trace_slice<V: SlotVisitor + ?Sized>(slice: &[Self], visitor: &mut V)
@@ -424,7 +424,7 @@ mod tests {
 
     // SAFETY: test-only. It stores into no slot, answers its own walk
     // state, and lends no heap.
-    unsafe impl SlotVisitor for Count {
+    unsafe impl patina_gc::SlotVisitor<crate::CoreModel> for Count {
         fn slot(&mut self, _: &HeapSlot) {
             self.0 += 1;
         }
@@ -456,7 +456,7 @@ mod tests {
     // allow; the slots are the test's own cells, which no machine runs and
     // the test reads back only as values. It answers its own walk state,
     // and lends no heap.
-    unsafe impl SlotVisitor for Planting {
+    unsafe impl patina_gc::SlotVisitor<crate::CoreModel> for Planting {
         fn slot(&mut self, slot: &HeapSlot) {
             self.reports.push((std::ptr::from_ref(slot).addr(), 1));
             slot.store(TaggedValue::fixnum(-1).to_word());

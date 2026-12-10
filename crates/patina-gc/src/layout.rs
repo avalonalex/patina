@@ -34,8 +34,14 @@
 //! [`declare_layouts!`](crate::declare_layouts) declares a model: it makes
 //! the table from Rust structures, so that a field's offset is the
 //! compiler's, and refuses a structure that needs `Drop` or a raw field
-//! that may hold a value. The methods §6 and §14 give an `ObjectModel`
-//! (`size`, `trace`, `copy`, `verify`) come with the items that use them.
+//! that may hold a value. An `ObjectModel` also names the walk state its
+//! visitors own and the heap they lend ([`ObjectModel::Walks`],
+//! [`ObjectModel::Heap`]), the visitor contract's ([`crate::visit`], 5a.3),
+//! which the macro's `walks:` and `heap:` clauses declare. The methods §6
+//! and §14 give an `ObjectModel` (`size`, `trace`, `copy`, `verify`) come
+//! with the items that use them.
+
+use crate::visit::{SlotVisitor, WalkState};
 
 /// A heap reference's tag, the low four bits of its word (§5): bit 2 is set
 /// in every one.
@@ -507,7 +513,8 @@ const fn check_kind(kind: &KindLayout) {
     }
 }
 
-/// A heap's object model: the layouts of its kinds (§14).
+/// A heap's object model: the layouts of its kinds, the walk state its
+/// visitors own, and the heap they lend (§14).
 ///
 /// # Safety
 ///
@@ -519,9 +526,36 @@ const fn check_kind(kind: &KindLayout) {
 /// evaluates, and so checks, whether or not anything uses the model
 /// ([`LayoutTable::new`]). The methods §6 and §14 add (`size`, `trace`,
 /// `copy`, `verify`) answer from the same table.
-pub unsafe trait ObjectModel: 'static {
+///
+/// [`Self::drain_walks`] is provided, and delegates to [`Self::Walks`]'s
+/// drain ([`WalkState::drain`]): never override it, so that the drain a
+/// collector runs is the walk state's. `declare_layouts!` never does.
+pub unsafe trait ObjectModel: Sized + 'static {
     /// The model's kinds.
     const LAYOUT: &'static LayoutTable;
+
+    /// The walk state every visitor over this model owns (D1 (b) and Q2 (B)
+    /// on #1053): the dedup sets and queues of the structures the embedder
+    /// shares off the heap, which a collection walks once however many
+    /// paths reach them ([`SlotVisitor::walks`]). `()` for a model with
+    /// none, `declare_layouts!`' default.
+    type Walks: WalkState<Self>;
+
+    /// What a visitor over this model lends a provider to read
+    /// ([`SlotVisitor::heap`], Q1 (d) on #1053): core's arena heap until
+    /// stage 5e, whose code descriptors hold the VM's register maps. `()`
+    /// for a model with none, `declare_layouts!`' default. Stage 5e may
+    /// delete it.
+    type Heap: 'static;
+
+    /// One step of the walk state's drain, for a visitor over this model:
+    /// [`WalkState::drain`] of [`Self::Walks`], answering whether there was
+    /// work. A collector calls it whenever its own worklist is empty, until
+    /// it answers false. Never override it.
+    #[inline]
+    fn drain_walks<V: SlotVisitor<Self> + ?Sized>(visitor: &mut V) -> bool {
+        <Self::Walks as WalkState<Self>>::drain(visitor)
+    }
 }
 
 /// A type whose bits the collector never reads: a raw field's, or a tail
@@ -590,10 +624,12 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 /// assert_eq!(Model::LAYOUT.kinds().len(), 3);
 /// ```
 ///
-/// **The grammar.** A model's name and its table's come first, then each
-/// kind:
+/// **The grammar.** A model's name and its table's come first, then the
+/// model's walk state and heap where it names them, then each kind:
 ///
 /// ```text
+/// [walks: TYPE;]
+/// [heap: TYPE;]
 /// kind NAME = ID {
 ///     tag: BITS,
 ///     [header: CODE,]
@@ -614,6 +650,38 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///   structure in memory, as long as the header says, and is not a field
 ///   of it. The structure is public, with public fields, and has
 ///   associated `KIND` and `LAYOUT` constants.
+/// - `walks: TYPE;` names the model's [`ObjectModel::Walks`], a
+///   [`WalkState`] of the model, and `heap: TYPE;` its
+///   [`ObjectModel::Heap`]; each is `()` where its clause is left out. Both
+///   are data: a type, and nothing the macro implements on it, so the
+///   model's `drain_walks` stays the provided one, and the walk state's
+///   drain is its own `impl WalkState<Model> for TYPE`.
+///
+/// A model with both clauses, whose walk state drains nothing:
+///
+/// ```
+/// #[derive(Default)]
+/// pub struct Walks;
+/// impl patina_gc::WalkState<Model> for Walks {}
+/// pub struct Arena {
+///     pub objects: usize,
+/// }
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     walks: Walks;
+///     heap: Arena;
+///     kind Pair = 0 {
+///         tag: 0b0100,
+///         fields { car: value, cdr: value }
+///     }
+/// }
+/// use patina_gc::ObjectModel;
+/// use std::any::TypeId;
+/// assert_eq!(TypeId::of::<<Model as ObjectModel>::Walks>(), TypeId::of::<Walks>());
+/// assert_eq!(TypeId::of::<<Model as ObjectModel>::Heap>(), TypeId::of::<Arena>());
+/// assert_eq!(Model::LAYOUT.kinds().len(), 1);
+/// ```
 ///
 /// **The checks.** The build fails where the table breaks a rule of
 /// [`LayoutTable::new`]'s, and:
@@ -623,7 +691,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 /// - where a tail's unit needs `Drop`, for the same reason;
 /// - where a raw field's type, or a tail's unit, is not [`RawBits`], where
 ///   a raw field is not one word, or a unit not 1, 2, 4 or 8 bytes, and
-///   where a raw field names no type.
+///   where a raw field names no type;
+/// - where `walks:` names a type that is not a [`WalkState`] of the model.
 ///
 /// A raw field that needs `Drop` fails the build:
 ///
@@ -834,8 +903,37 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///     }
 /// }
 /// ```
+///
+/// A `walks:` type that is not a walk state of the model fails the build:
+///
+/// ```compile_fail,E0277
+/// #[derive(Default)]
+/// pub struct NotState;
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     walks: NotState;
+/// }
+/// ```
+///
+/// Its twin, the same type made one, compiles:
+///
+/// ```
+/// #[derive(Default)]
+/// pub struct NotState;
+/// impl patina_gc::WalkState<Model> for NotState {}
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     walks: NotState;
+/// }
+/// ```
 #[macro_export]
 macro_rules! declare_layouts {
+    // A model's walk state or heap: the type its clause names, or `()`.
+    (@or_unit) => { () };
+    (@or_unit $t:ty) => { $t };
+
     // A kind's structure, with its header where it has one.
     (@struct $kind:ident [] { $($field:ident : $ty:ty,)* }) => {
         #[doc = ::core::concat!("The fixed words of a `", ::core::stringify!($kind), "`.")]
@@ -912,6 +1010,8 @@ macro_rules! declare_layouts {
     (
         $mvis:vis model $model:ident;
         $tvis:vis table $table:ident;
+        $(walks: $walks:ty;)?
+        $(heap: $heap:ty;)?
         $(
             kind $kind:ident = $id:literal {
                 tag: $tag:expr,
@@ -994,9 +1094,12 @@ macro_rules! declare_layouts {
 
         // SAFETY: the table is made from the structures above, with the
         // compiler's offsets, and checked as it is made, in the free `const`
-        // above, which the build evaluates.
+        // above, which the build evaluates; `drain_walks` is the provided
+        // one.
         unsafe impl $crate::layout::ObjectModel for $model {
             const LAYOUT: &'static $crate::layout::LayoutTable = &$table;
+            type Walks = $crate::declare_layouts!(@or_unit $($walks)?);
+            type Heap = $crate::declare_layouts!(@or_unit $($heap)?);
         }
     };
 }

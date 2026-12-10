@@ -33,7 +33,14 @@
 //!   collector asks of the code that runs against it (5a.3). Core
 //!   re-exports each at the path it had there, and keeps the carrier that
 //!   holds the `Mutator`, with the balance protocol over its Rust-only
-//!   words.
+//!   words;
+//! - the visitor contract ([`visit`], 5a.3): [`SlotVisitor`], what a root
+//!   provider and a trace report their values to, an unsafe trait generic
+//!   over the [`ObjectModel`], and [`WalkState`], the walk state every
+//!   visitor over a model owns, which the model names with the heap its
+//!   visitors lend ([`ObjectModel::Walks`], [`ObjectModel::Heap`]). Core
+//!   names the visitor through an alias for its model, and keeps its root
+//!   providers until the next part of the step.
 //!
 //! The rest of the spaces, the collector and the rest of its contract come
 //! in the items after these (5a.3 to 5a.7). Unsafe code here
@@ -54,6 +61,7 @@ pub mod space;
 pub mod stats;
 #[cfg(any(test, feature = "test-model"))]
 pub mod test_model;
+pub mod visit;
 pub mod vm;
 mod word;
 
@@ -66,6 +74,7 @@ pub use mutator::{Mutator, event};
 pub use reservation::Reservation;
 pub use slot::HeapSlot;
 pub use stats::{ArenaCounts, GcStats, PhaseTimes};
+pub use visit::{SlotVisitor, WalkState};
 pub use vm::{VirtualMemory, default_vm};
 pub use word::{Address, STAMP_SHIFT, Word};
 

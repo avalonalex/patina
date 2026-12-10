@@ -129,7 +129,8 @@ pub use debug_format::{
 // `GcController::collect_at_call`, each with the carrier's `GcDriver`.
 pub use heap::gc::{
     ArenaCounts, AssertNoGc, AssertNoGcCount, CollectKind, GcController, GcDeferGuard, GcDriver,
-    GcMode, GcStats, GcVisitor, MarkBits, NoGcScope, RootProvider, RootSet, RootToken, SlotVisitor,
+    GcMode, GcSlotVisitor, GcStats, GcVisitor, MarkBits, NoGcScope, RootProvider, RootSet,
+    RootToken, SlotVisitor,
 };
 pub use heap::{
     CheckCell, ExpansionStamp, GC_CHECK, Heap, HeapCell, SharedHeap, SpineEnd, TreeWalks,
@@ -153,6 +154,9 @@ pub use patina_trace_derive::Trace;
 // (5a.3, #1053), for the crates that implement one and have no patina-gc
 // dependency (the VM).
 pub use patina_gc::{Address, HeapSlot, Word};
+// Core's object model, which a visitor of the contract is generic over
+// (`unsafe impl GcSlotVisitor<CoreModel>`, 5a.3, #1053).
+pub use heap::layouts::CoreModel;
 pub use tagged_value::TaggedValue;
 pub use thread::ThreadId;
 pub use value::Value;
