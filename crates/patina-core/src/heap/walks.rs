@@ -332,8 +332,6 @@ fn visit_env_chain<V: SlotVisitor + ?Sized>(visitor: &mut V, head: Rc<Environmen
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use super::*;
     use crate::cont_value::ContValue;
     use crate::cps_expr::CpsExprKind;
@@ -349,14 +347,24 @@ mod tests {
         walks: TreeWalks,
     }
 
-    impl SlotVisitor for Counting {
-        fn slot(&mut self, _: &Cell<TaggedValue>) {
+    // SAFETY: test-only. It stores into no slot, answers its own walk
+    // state, and lends no heap.
+    unsafe impl SlotVisitor for Counting {
+        fn slot(&mut self, _: &patina_gc::HeapSlot) {
             self.values += 1;
         }
-        fn pinned(&mut self, _: TaggedValue) {
+        fn pinned(&mut self, _: patina_gc::Word) {
             self.values += 1;
         }
         fn host(&mut self, _: HostId) {
+            unreachable!("no heap object is traced here")
+        }
+        fn ephemeron(
+            &mut self,
+            _: patina_gc::Address,
+            _: &patina_gc::HeapSlot,
+            _: &patina_gc::HeapSlot,
+        ) {
             unreachable!("no heap object is traced here")
         }
         fn walks(&mut self) -> &mut TreeWalks {

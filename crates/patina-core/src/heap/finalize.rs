@@ -475,7 +475,7 @@ mod tests {
     impl RootProvider for Roots {
         fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
             for &value in &self.0 {
-                visitor.pinned(value);
+                visitor.pinned(value.to_word());
             }
         }
     }

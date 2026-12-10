@@ -602,6 +602,44 @@ impl TaggedValue {
         self.0
     }
 
+    /// This value as a heap word, for the collector's contract
+    /// (`patina_gc::Word`): what a provider reports pinned
+    /// ([`SlotVisitor::pinned`](crate::SlotVisitor::pinned)), or stores in
+    /// a slot it owns. The same bits, a check build's stamp included; safe,
+    /// as [`Self::raw`] is.
+    #[inline(always)]
+    pub fn to_word(self) -> patina_gc::Word {
+        patina_gc::Word::from_raw(self.0)
+    }
+
+    /// The value a heap word holds: [`Self::to_word`]'s inverse, bits for
+    /// bits, for the visitors of the collector's contract and the slot
+    /// they are lent.
+    ///
+    /// # Safety
+    ///
+    /// The index constructors' contract (above), for a word: `word` is one
+    /// core made — a value's ([`Self::to_word`]), or a slot's that a
+    /// `SlotVisitor` left there under its contract's first clause, the word
+    /// the slot held — or, where the answer goes only to the marker, any
+    /// bits: today the marker accepts any word without undefined behaviour,
+    /// since it bounds-checks every index it reads (`MarkBits::set`, the
+    /// arenas, `check_reached`), and a forged word is a logic error. At
+    /// stage 5b, when a word is an address, only a word core made.
+    #[inline(always)]
+    pub(crate) unsafe fn from_word(word: patina_gc::Word) -> Self {
+        Self(word.raw())
+    }
+
+    /// A fixnum's value from a heap word, or `None` for any other word,
+    /// building no reference: for the backends' test visitors, which are
+    /// shown words where they live and check the fixnums they planted.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn fixnum_of(word: patina_gc::Word) -> Option<i64> {
+        Self(word.raw()).as_fixnum()
+    }
+
     // =========================================================================
     // Type Name (for error messages)
     // =========================================================================
@@ -1119,6 +1157,47 @@ mod tests {
             assert_eq!(flagged, (word, true));
             assert_ne!(word.with_flag(true), word.with_flag(false));
         }
+    }
+
+    /// A value goes to a heap word and back bits for bits, under every tag,
+    /// a check build's stamp and a table's flag bit included: neither
+    /// direction masks. `fixnum_of` reads a fixnum's word and nothing else.
+    #[test]
+    fn a_word_round_trips() {
+        let object = TaggedValue::test_word(TaggedValue::object, 0xFFFF_FFFF);
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        let object = object.with_generation(0xFFFF);
+        let pair = TaggedValue::test_word(TaggedValue::pair, 7);
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        let pair = pair.with_generation(3);
+        let values = [
+            TaggedValue::fixnum(TaggedValue::FIXNUM_MIN),
+            TaggedValue::fixnum(-1),
+            TaggedValue::fixnum(TaggedValue::FIXNUM_MAX),
+            TaggedValue::character('λ'),
+            TaggedValue::TRUE,
+            TaggedValue::NULL,
+            TaggedValue::DEAD_SLOT,
+            pair,
+            TaggedValue::test_word(TaggedValue::vector, 1),
+            TaggedValue::test_word(TaggedValue::string, 2),
+            TaggedValue::test_word(TaggedValue::closure, 3),
+            object,
+            TaggedValue(u64::MAX),
+        ];
+        for value in values {
+            let word = value.to_word();
+            assert_eq!(word.raw(), value.raw(), "{value:?}");
+            // SAFETY: the word is a value's, made by `to_word`; the test
+            // only compares the answer.
+            assert_eq!(unsafe { TaggedValue::from_word(word) }, value);
+        }
+        assert_eq!(
+            TaggedValue::fixnum_of(TaggedValue::fixnum(-5).to_word()),
+            Some(-5)
+        );
+        assert_eq!(TaggedValue::fixnum_of(pair.to_word()), None);
+        assert_eq!(TaggedValue::fixnum_of(TaggedValue::FALSE.to_word()), None);
     }
 
     #[cfg(any(debug_assertions, feature = "gc-check"))]

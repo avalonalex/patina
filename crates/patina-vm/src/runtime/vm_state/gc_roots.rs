@@ -128,12 +128,19 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
         stack.assert_frames_tile();
     }
     let words = stack.words();
-    // The heap being marked, whose descriptors hold the frames' maps. A raw
-    // pointer, so that the visitor can be lent mutably below: the heap
-    // outlives the visitor's borrow of it, and marking changes no object.
+    // The heap being marked, whose descriptors hold the frames' maps, as a
+    // raw pointer: a reference would hold `visitor` borrowed across the
+    // reports below.
     let heap: Option<*const Heap> = visitor.heap().map(|heap| heap as *const Heap);
     let resolve = |desc: TaggedValue| {
-        // SAFETY: the comment above.
+        // SAFETY: `SlotVisitor`'s third clause: the heap a visitor's `heap()`
+        // answers stays alive, and is not mutably borrowed, across all of
+        // that visitor's reports, and its objects are the ones the reported
+        // words name. This pointer is read only within this call, while
+        // `visitor` is lent to it, between its reports. Releasing code needs
+        // `&mut Heap`, which the clause rules out, so no code is released
+        // during the walk, and the body `scan_frames` caches (`last_body`)
+        // stays the one its frame's word names across the later reports.
         let heap = unsafe { &*heap? };
         CodeRef::of(heap, desc).map(CodeRef::body_ptr)
     };
@@ -157,15 +164,17 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
             // which is sound only because descriptors never move in any
             // planned collector (the non-moving space, PRD/GC_PRD.md §7). A
             // collector that moves them reports every frame's word again.
+            // Each report goes through `Trace`, the one way a cell becomes
+            // a slot (D3 (a), #1053), a run in one report.
             let code = &words[base - 3];
             if shown != Some(code.get()) {
-                visitor.slot(code);
+                code.trace(visitor);
                 shown = Some(code.get());
             }
             // The closure, the word below the frame's first register.
-            visitor.slots(&words[base - 1..base]);
+            words[base - 1..base].trace(visitor);
         }
-        Scanned::Live(run) => visitor.slots(run),
+        Scanned::Live(run) => run.trace(visitor),
     });
     // The stack's copy of the top frame's code word, which the dispatch
     // loop compares, taken from the word the visitor was shown.
@@ -632,13 +641,24 @@ mod tests {
             slots: Vec<i64>,
             walks: patina_core::TreeWalks,
         }
-        impl SlotVisitor for Seen {
-            fn slot(&mut self, slot: &Cell<TaggedValue>) {
-                self.slots.push(slot.get().as_fixnum().unwrap());
+        // SAFETY: test-only. It stores into no slot, answers its own walk
+        // state, and lends no heap.
+        unsafe impl SlotVisitor for Seen {
+            fn slot(&mut self, slot: &patina_core::HeapSlot) {
+                self.slots
+                    .push(TaggedValue::fixnum_of(slot.load()).unwrap());
             }
-            fn pinned(&mut self, _value: TaggedValue) {}
+            fn pinned(&mut self, _word: patina_core::Word) {}
             fn host(&mut self, _id: patina_core::heap::HostId) {
                 unreachable!("a frame walk reports no host payload")
+            }
+            fn ephemeron(
+                &mut self,
+                _ephemeron: patina_core::Address,
+                _key: &patina_core::HeapSlot,
+                _datum: &patina_core::HeapSlot,
+            ) {
+                unreachable!("a frame walk reports no ephemeron")
             }
             fn walks(&mut self) -> &mut patina_core::TreeWalks {
                 &mut self.walks
@@ -694,17 +714,31 @@ mod tests {
             rewrite: bool,
             walks: patina_core::TreeWalks,
         }
-        impl SlotVisitor for Codes {
-            fn slot(&mut self, slot: &Cell<TaggedValue>) {
-                let word = slot.get().as_fixnum().unwrap();
+        // SAFETY: test-only. Rewriting, it stores a fixnum core made
+        // (`to_word`) over a frame's code word or closure, which the first
+        // clause's per-slot identity does not allow: the frames are
+        // hand-built over fixnum stand-ins and never dispatched, and the
+        // stack is dropped after the walk, so nothing reads a stored word as
+        // code. It answers its own walk state, and lends no heap.
+        unsafe impl SlotVisitor for Codes {
+            fn slot(&mut self, slot: &patina_core::HeapSlot) {
+                let word = TaggedValue::fixnum_of(slot.load()).unwrap();
                 self.slots.push(word);
                 if self.rewrite {
-                    slot.set(TaggedValue::fixnum(word + 1000));
+                    slot.store(TaggedValue::fixnum(word + 1000).to_word());
                 }
             }
-            fn pinned(&mut self, _value: TaggedValue) {}
+            fn pinned(&mut self, _word: patina_core::Word) {}
             fn host(&mut self, _id: patina_core::heap::HostId) {
                 unreachable!("a frame walk reports no host payload")
+            }
+            fn ephemeron(
+                &mut self,
+                _ephemeron: patina_core::Address,
+                _key: &patina_core::HeapSlot,
+                _datum: &patina_core::HeapSlot,
+            ) {
+                unreachable!("a frame walk reports no ephemeron")
             }
             fn walks(&mut self) -> &mut patina_core::TreeWalks {
                 &mut self.walks

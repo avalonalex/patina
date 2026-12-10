@@ -5956,11 +5956,16 @@ mod shared_binding_tests {
         /// rest.
         #[derive(Default)]
         struct Envs(crate::TreeWalks);
-        impl crate::SlotVisitor for Envs {
-            fn slot(&mut self, _: &Cell<TaggedValue>) {}
-            fn pinned(&mut self, _: TaggedValue) {}
+        // SAFETY: test-only. It stores into no slot, answers its own walk
+        // state, and lends no heap.
+        unsafe impl crate::SlotVisitor for Envs {
+            fn slot(&mut self, _: &crate::HeapSlot) {}
+            fn pinned(&mut self, _: crate::Word) {}
             fn host(&mut self, _: crate::heap::HostId) {
                 unreachable!("an environment's trace reports no host payload")
+            }
+            fn ephemeron(&mut self, _: crate::Address, _: &crate::HeapSlot, _: &crate::HeapSlot) {
+                unreachable!("an environment's trace reports no ephemeron")
             }
             fn walks(&mut self) -> &mut crate::TreeWalks {
                 &mut self.0
@@ -6184,15 +6189,24 @@ mod shared_binding_tests {
             pinned: Vec<TaggedValue>,
             walks: crate::TreeWalks,
         }
-        impl crate::SlotVisitor for Shown {
-            fn slot(&mut self, cell: &Cell<TaggedValue>) {
-                self.pinned.push(cell.get());
+        // SAFETY: test-only. It stores into no slot, answers its own walk
+        // state, and lends no heap.
+        unsafe impl crate::SlotVisitor for Shown {
+            fn slot(&mut self, slot: &crate::HeapSlot) {
+                // SAFETY: the word the trace's cell holds, one core made.
+                self.pinned
+                    .push(unsafe { TaggedValue::from_word(slot.load()) });
             }
-            fn pinned(&mut self, value: TaggedValue) {
-                self.pinned.push(value);
+            fn pinned(&mut self, word: crate::Word) {
+                // SAFETY: a value's word, which the trace made with
+                // `to_word`.
+                self.pinned.push(unsafe { TaggedValue::from_word(word) });
             }
             fn host(&mut self, _: crate::heap::HostId) {
                 unreachable!("an environment's trace reports no host payload")
+            }
+            fn ephemeron(&mut self, _: crate::Address, _: &crate::HeapSlot, _: &crate::HeapSlot) {
+                unreachable!("an environment's trace reports no ephemeron")
             }
             fn walks(&mut self) -> &mut crate::TreeWalks {
                 &mut self.walks

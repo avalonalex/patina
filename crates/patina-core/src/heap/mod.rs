@@ -89,6 +89,8 @@ pub use host_payloads::HostId;
 pub(crate) use host_payloads::{HostPayload, HostPayloadTable};
 use num_bigint::BigInt;
 use num_rational::BigRational;
+// What a `SlotVisitor` takes (5a.3, #1053).
+pub use patina_gc::{Address, HeapSlot, Word};
 pub use port_table::PortId;
 #[cfg(any(test, feature = "test-support"))]
 pub use port_table::registered_port_tables;
