@@ -406,8 +406,9 @@ impl TaggedValue {
     // unchecked. Once stage 5b makes a word an address, a read through such
     // a word is undefined behaviour. The contract is stated now, while every
     // caller is in this crate. A test that only compares words builds them
-    // with `Self::test_word`; the one other way to build a word from bits,
-    // [`Self::split_flag`], is `unsafe` too.
+    // with `Self::test_word`; the two other ways to build a word from bits,
+    // [`Self::split_flag`] and `Self::from_word` (a word a `SlotVisitor`
+    // loaded or left in a slot, 5a.3), are `unsafe` too.
 
     /// Create a pair pointer from a heap index.
     ///

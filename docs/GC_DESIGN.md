@@ -3267,8 +3267,8 @@ of a frame's code word and its frame walk's raw heap pointer rest on: the
 marker and every test visitor are `unsafe impl`s, each with a `// SAFETY:`
 comment, and a test visitor that stores a word other than the one a slot
 held says why nothing reads it. Safe code can still make a word of its own
-bits (`Word::from_raw`, a safe `Trace`, a root provider, which stays a safe
-trait until 4c, and still after it); the marker accepts it without undefined
+bits and report it (`Word::from_raw` and a safe `Trace`; a safe root
+provider too, until 4c makes that trait unsafe); the marker accepts it without undefined
 behaviour, since it bounds-checks every index it reads (`MarkBits::set`,
 the arenas, `check_reached`), so it is a logic error until stage 5b makes
 words addresses. Core's `unsafe` blocks are libc calls (the OS readings, the

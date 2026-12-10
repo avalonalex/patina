@@ -296,9 +296,9 @@ pub use patina_gc::stats::{ArenaCounts, GcStats};
 ///
 /// At 5a.3's PR 4b this trait moves to `patina-gc` as `SlotVisitor<M>`,
 /// with this contract, and `walks()` answers `&mut M::Walks`. Safe code can
-/// still make a word of its own bits (`Word::from_raw`, a safe `Trace`, a
-/// root provider, which stays a safe trait until 4c, and still after it),
-/// and the marker accepts it without undefined behaviour, since it
+/// still make a word of its own bits and report it (`Word::from_raw` and a
+/// safe `Trace`; a safe root provider too, until 4c makes that trait
+/// unsafe), and the marker accepts it without undefined behaviour, since it
 /// bounds-checks every index it reads (`MarkBits::set`, the arenas,
 /// `check_reached`): a logic error until stage 5b makes words addresses.
 ///
@@ -2811,9 +2811,10 @@ mod tests {
         }
         impl RootProvider for Reporting {
             fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
-                // The cells as slots, as `Trace` makes them; no `Trace` of
-                // core reports an ephemeron, so this provider builds its own
-                // over words it holds.
+                // Slots over copies of the cells' words: no `Trace` of core
+                // reports an ephemeron, and core casts a cell in place only
+                // inside `heap/trace.rs`. So this checks what the marker
+                // keeps, not where the slots live.
                 let mut key = self.key.get().to_word();
                 let mut datum = self.datum.get().to_word();
                 visitor.ephemeron(
