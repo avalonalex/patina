@@ -1346,7 +1346,8 @@ emitter switches on is enough.
 // crate patina-gc: depends on libc only; no VM or core dependency; Miri-testable.
 
 /// Implemented by `declare_layouts!` in patina-core (`CoreModel`) and by a test model in the conformance suite.
-/// Every method requires `obj` to be the start of a live object of this heap, which is why each is `unsafe`.
+/// Every method that takes `obj` requires it to be the start of a live object of this heap, which is why each is
+/// `unsafe`; `drain_walks`, provided and never overridden, takes none.
 /// The macro's data-only `walks:` and `heap:` clauses name `Walks` and `Heap` (`()` where left out); `CoreModel`'s
 /// are `TreeWalks` and its arena heap (5a.3's PR 4b).
 pub unsafe trait ObjectModel: Sized + 'static {
@@ -1453,8 +1454,8 @@ pub struct WeakRegistry {           // per heap; lent to `collect`; no collector
 // Not `Send`: tree-walker payloads stay `!Send`; a threaded VM heap needs its own `Send + Sync` payload type (§18.6).
 pub trait HostPayload {                        // tree-walker lambdas and continuations, macro bodies, libraries,
     fn trace(&self, v: &mut dyn SlotVisitor);  // namespaces, FFI; `slot`s, or `pinned` in tree-walker heaps;
-                                               // the visitor's model parameter is 5a.7's to place
-                                               // collecting thread only
+                                               // collecting thread only; the visitor's model
+                                               // parameter is 5a.7's to place
     fn external_bytes(&self) -> usize;         // charged at registration, credited at finalization (§15)
 }
 impl HostPayloadTable {
@@ -1462,7 +1463,7 @@ impl HostPayloadTable {
     pub fn store(&mut self, id: HostId, write: impl FnOnce(&mut dyn HostPayload)); // the one way to write a value
                                                // into a payload: runs `write`, then `dirty(id)` if the payload is old
     pub(crate) fn dirty(&mut self, id: HostId); // called only by `store`: a mutated old payload rejoins `young`
-    pub fn trace_payload(&self, id: HostId, v: &mut dyn SlotVisitor);
+    pub fn trace_payload(&self, id: HostId, v: &mut dyn SlotVisitor); // the model parameter, as on `trace`: 5a.7's
     pub fn take(&mut self, id: HostId) -> Box<dyn HostPayload>;     // by its finalizer only
 }
 pub enum FinalKind { Port, CodeUnit, HostPayload, Thread, Foreign }

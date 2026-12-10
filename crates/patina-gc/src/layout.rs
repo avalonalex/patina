@@ -655,7 +655,9 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///   [`ObjectModel::Heap`]; each is `()` where its clause is left out. Both
 ///   are data: a type, and nothing the macro implements on it, so the
 ///   model's `drain_walks` stays the provided one, and the walk state's
-///   drain is its own `impl WalkState<Model> for TYPE`.
+///   drain is its own `impl WalkState<Model> for TYPE`. Each type is at
+///   least as visible as the model: they are associated types of its
+///   `ObjectModel` impl (E0446 at the invocation otherwise).
 ///
 /// A model with both clauses, whose walk state drains nothing:
 ///

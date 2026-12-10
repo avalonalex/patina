@@ -63,7 +63,7 @@ use crate::environment::{Environment, next_epoch};
 /// It holds no heap pointer or reference (Q1 (d) on #1053): `walks()` lends
 /// it to safe code, which may take, swap or keep it, so nothing here may be
 /// trusted to name a live heap. What a provider reads of the heap comes
-/// through `SlotVisitor::heap`, tied to the visitor's borrow. A check
+/// through `patina_gc::SlotVisitor::heap`, tied to the visitor's borrow. A check
 /// build's account holds the ledger by `Rc`, so a kept state keeps only the
 /// ledger alive, and a swapped account fails settlement loudly.
 ///
@@ -506,21 +506,37 @@ mod tests {
         )
     }
 
+    /// Drained through the model to a fixpoint, one step at a time, the walk
+    /// state walks what was queued, and each step clears the check build's
+    /// flag (decision 10 on #1053): the entry's continuation environment
+    /// queues an empty one, so the fixpoint takes two steps, and a flag left
+    /// set fails the second.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    #[test]
+    fn sequential_drains_clear_the_flag() {
+        let mut sequential = Counting::default();
+        cont_env(&mut sequential, &one_entry_cont_env());
+        let mut steps = 0;
+        while CoreModel::drain_walks(&mut sequential) {
+            steps += 1;
+        }
+        assert!(
+            steps >= 2,
+            "the fixpoint took {steps} steps, not two or more"
+        );
+        assert!(sequential.values > 0, "the entry's value was reported");
+        assert!(!sequential.walks.draining, "and the flag cleared");
+    }
+
     /// The walk state's drain is the collector's alone (decision 10 on
-    /// #1053): drained through the model to a fixpoint, one step at a time,
-    /// it walks what was queued; a drain entered from inside a walk, here a
-    /// visitor's report while the drain traces a continuation environment,
-    /// panics in a check build, since it would count frames the outer walk
-    /// has not finished, and so undercount the frame account.
+    /// #1053): a drain entered from inside a walk, here a visitor's report
+    /// while the drain traces a continuation environment, panics in a check
+    /// build, since it would count frames the outer walk has not finished,
+    /// and so undercount the frame account.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     #[test]
     #[should_panic(expected = "the drain is the collector's alone")]
     fn a_drain_entered_from_inside_a_drain_panics() {
-        let mut sequential = Counting::default();
-        cont_env(&mut sequential, &one_entry_cont_env());
-        while CoreModel::drain_walks(&mut sequential) {}
-        assert!(sequential.values > 0, "the entry's value was reported");
-        assert!(!sequential.walks.draining, "and the flag cleared");
         let mut nested = Counting {
             nested: true,
             ..Counting::default()
