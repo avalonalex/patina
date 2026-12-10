@@ -147,6 +147,7 @@ What `patina-interpreter` exports, at its root unless a module is named:
 | `SharedHeap`, `new_shared_heap` | inside as names | a type of its own since 5a.0.6 (#1053), where it was an alias of `Rc<RefCell<Heap>>`: what it holds, the `HeapCell` it derefs to with that cell's `borrow()` and `borrow_mut()`, what they reach, and `SharedHeap::downgrade`'s `WeakHeap` are raw; 5e deletes the `RefCell` |
 | `TaggedValue`, `SourceLocation`, `SourceMap`, `CoreExpr`, `Arity`, `EvalError`, `RegisterError` | inside | |
 | `InterruptHandle`, `event` | inside | |
+| `HeapConfig` | inside | `new`, `from_env`, `try_from_env`, `max_stack` and `stack_cap`; defined in `patina-gc` since 5a.3 (#1053) and re-exported by core and here at the same names. The `#[doc(hidden)]` `policy()` and the `HeapPolicy` it answers are raw: nothing reads them before stage 7, which may reshape them (`PRD/GC_PRD.md` §9) |
 | `ExternalAccounter` | inside, `new` raw | `new` takes the raw `ExternalBytes`; a host's accounter comes from `external_bytes()` |
 | `LexError`, `ParseError`, `DesugarError`, `Lexer`, `Parser` | inside | |
 | `Desugarer` | raw | |

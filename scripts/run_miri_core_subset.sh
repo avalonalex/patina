@@ -23,14 +23,18 @@
 # structures 100,000 deep (the finalization registry's burst, the
 # environments, the continuation levels), which Miri takes hours over; the
 # whole crate did 21 tests in half an hour (2026-12-06). `patina-gc` runs
-# whole: the reservation and its `VirtualMemory`, moved there at 5a.2, and
-# the words and slots.
+# whole: the words and slots, the reservation and its `VirtualMemory`,
+# moved there at 5a.2, the layout table and the test model (5a.4), the
+# configuration, memory budget and stats (5a.3), and the metadata byte, the
+# carve, the block pool and the small-object space (5a.5).
 #
 # Tests Miri cannot run are marked `#[cfg_attr(miri, ignore = "…")]` where
 # they are defined, each with its reason: SIGINT's forwarding (no
 # `sigaction`), the reservation tests that need a real mapping, a hint, a
-# process or `msync`, and the one reservation test left in core (no
-# `sysctlbyname`, no `mincore`). The passed and ignored counts of each part
+# process or `msync`, the one reservation test left in core (no
+# `sysctlbyname`, no `mincore`), and the memory budget's and configuration's
+# tests that read this machine's limits or a cgroup tree of their own (no
+# `sysctlbyname`, and no files under isolation). The passed and ignored counts of each part
 # are pinned below, for each system the script runs on, so that a filter
 # that stops matching, or one more ignore, does not go unnoticed. Tests that
 # are only slow there run smaller under `cfg(miri)`.
@@ -100,11 +104,11 @@ if [[ $custom -eq 0 ]]; then
     case "$(uname -s)" in
         Darwin)
             CORE_PASSED=193 CORE_IGNORED=2
-            GC_PASSED=121 GC_IGNORED=10
+            GC_PASSED=131 GC_IGNORED=17
             ;;
         Linux)
             CORE_PASSED=193 CORE_IGNORED=2
-            GC_PASSED=121 GC_IGNORED=11
+            GC_PASSED=131 GC_IGNORED=18
             ;;
         *)
             echo "error: no pinned counts for $(uname -s); add them to $0," >&2

@@ -249,38 +249,9 @@ impl MarkBits {
 // Stats
 // ============================================================================
 
-/// Per-arena slot counts.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ArenaCounts {
-    pub pairs: usize,
-    pub vectors: usize,
-    pub strings: usize,
-    pub objects: usize,
-}
-
-impl ArenaCounts {
-    pub fn total(&self) -> usize {
-        self.pairs + self.vectors + self.strings + self.objects
-    }
-}
-
-/// Cumulative collector statistics plus a snapshot of the last collection.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct GcStats {
-    /// Number of collections performed.
-    pub collections: u64,
-    /// Slots found live in the last collection.
-    pub last_marked: ArenaCounts,
-    /// Slots reclaimed in the last collection.
-    pub last_swept: ArenaCounts,
-    /// Duration of the last collection in microseconds: its marking and
-    /// sweep, without the work after it.
-    pub last_pause_micros: u128,
-    /// The phases of the last collection (#648); `after` is the drain's and
-    /// the backend's, which the record adds
-    /// (`GcController::finish_collection`).
-    pub last_phases: PhaseTimes,
-}
+// `ArenaCounts` and `GcStats` moved to `patina-gc` with the contract's other
+// types (5a.3, #1053); their paths here and at the crate root are kept.
+pub use patina_gc::stats::{ArenaCounts, GcStats};
 
 // ============================================================================
 // Traits
@@ -2705,6 +2676,9 @@ impl Collector for MarkSweepCollector {
         self.stats.last_swept = swept;
         self.stats.last_pause_micros = phases.total().as_micros();
         self.stats.last_phases = phases;
+        // Every arena collection marks the whole heap (§14's completeness
+        // obligation).
+        self.stats.complete = true;
         (self.stats, external)
     }
 }
@@ -2888,6 +2862,20 @@ mod tests {
         let reused = heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::fixnum(6));
         assert_eq!(reused.heap_index(), dead.heap_index());
         assert!(heap.free_pairs.is_empty());
+    }
+
+    /// Every collection the arenas run marks the whole heap, so its stats
+    /// say it was complete (`PRD/GC_PRD.md` §14; 5a.3, #1053); none was
+    /// before the first.
+    #[test]
+    fn an_arena_collection_is_complete() {
+        let mut heap = Heap::new();
+        let mut collector = MarkSweepCollector::new();
+        assert!(!collector.stats.complete);
+        let roots = TestRoots::default();
+        let stats = collector.collect(&mut heap, &[&roots]);
+        assert!(stats.complete);
+        assert_eq!(stats.collections, 1);
     }
 
     /// An ephemeron whose key only it reaches is broken by the collection,

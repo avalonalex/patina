@@ -18,7 +18,7 @@ patina/
 ├── test-lib/               # third-party libraries the test lanes supply with
 │                           # `-A`, NOT bundled — see test-lib/README.md
 └── crates/
-    ├── patina-gc/          # the collector's crate, below core: heap words, slots, host payload ids, reservations, layout tables and `declare_layouts!` (GC stage 5a)
+    ├── patina-gc/          # the collector's crate, below core: heap words, slots, host payload ids, reservations, layout tables and `declare_layouts!`, metadata bytes, blocks and the small-object space, `HeapConfig` with the memory budget, and `GcStats` (GC stage 5a)
     ├── patina-core/        # TaggedValue, Heap, Environment, CoreExpr, CpsExpr, scope sets, SourceMap
     ├── patina-trace-derive/ # #[derive(Trace)] for structures outside the heap
     ├── patina-runtime/     # Backend trait, LibraryRegistry, internal stdlib primitives

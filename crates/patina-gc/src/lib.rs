@@ -4,7 +4,7 @@
 //! this crate, and a backend reaches it through core. Stage 5a builds it up
 //! in steps. So far it holds the representation's words and slots, the host
 //! payload id, the reservation of address space, the layout table, the
-//! metadata byte and the blocks:
+//! metadata byte, the blocks and the first of the contract's types:
 //!
 //! - [`Word`]: a heap word's bits, and [`Address`], the byte address a block
 //!   reference names once stage 5b makes words addresses;
@@ -25,30 +25,39 @@
 //!   [`meta`] (5a.5);
 //! - the carve of a heap's reservation into metadata, a block table and
 //!   blocks, the pool that hands blocks out, and the small-object space
-//!   that allocates in them ([`space`], 5a.5).
+//!   that allocates in them ([`space`], 5a.5);
+//! - [`HeapConfig`], what a host sets before a heap is built, with the
+//!   [`budget`] its limits are fitted to, and
+//!   [`GcStats`], what a collection reports (5a.3). Core re-exports each at
+//!   the path it had there.
 //!
-//! The rest of the spaces, the collector and its contract come in the items
-//! after these (5a.3 to 5a.7). Unsafe code here
+//! The rest of the spaces, the collector and the rest of its contract come
+//! in the items after these (5a.3 to 5a.7). Unsafe code here
 //! follows core's rules: `unsafe_op_in_unsafe_fn` is denied, and every
 //! `unsafe` block says why it is sound (`undocumented_unsafe_blocks`).
 
+pub mod budget;
 mod cells;
+pub mod config;
 mod host;
 pub mod layout;
 pub mod meta;
 pub mod reservation;
 mod slot;
 pub mod space;
+pub mod stats;
 #[cfg(any(test, feature = "test-model"))]
 pub mod test_model;
 pub mod vm;
 mod word;
 
+pub use config::{HeapConfig, HeapPolicy};
 pub use host::{Generation, HostId};
 pub use layout::{LayoutTable, ObjectModel, Tag};
 pub use meta::MetaByte;
 pub use reservation::Reservation;
 pub use slot::HeapSlot;
+pub use stats::{ArenaCounts, GcStats, PhaseTimes};
 pub use vm::{VirtualMemory, default_vm};
 pub use word::{Address, STAMP_SHIFT, Word};
 
