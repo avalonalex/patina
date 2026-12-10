@@ -1035,7 +1035,7 @@ implementor of `Backend` sees of the latter.
 | core | `heap::cx` module | a slice held across an allocation | E0502 |
 | core | `heap::HeapObjectData` | an object read outside the heap module: `Heap::get_object` is the module's own since 5a.0.5 (#1053), so a match on a lent object, to read a parameter's value, does not compile; the twin asks the kind and reads through the accessor. Until then the read was allowed and the assignment refused (E0594; #708, #930, 4g.3, 4g.6) | E0624 |
 | core | `Carrier` | moving the carrier out of its pinned `Rc` (`Pin::into_inner`), which compiles only if it is `Unpin` (#1096); the twin takes a handle, drops the carrier and posts | E0277 |
-| core | `Carrier` | giving the driver back from outside core (`return_driver`), which only the carrier's `pub(crate)` protocol may do (D8 (b), 5a.3, #1053); the twin reads `no_gc_depth` through the same carrier | E0624 |
+| core | `Carrier` | giving the driver back (`return_driver`) or closing a scope (`exit_no_gc`) from outside core, the two calls that lower a word of the carrier's `pub(crate)` protocol (D8 (b), 5a.3, #1053); one twin, which reads `no_gc_depth` through the same carrier | E0624 |
 | core | `Trace` | a field whose type has no `Trace` (#686) | not pinned |
 | core | `Trace` | a `skip` without its reason (#686) | a derive error, no code |
 | primitives | `ApplyContext::apply_in` | a slice held across the call | E0502 |

@@ -57,11 +57,17 @@ use super::interrupt::{InterruptCell, InterruptHandle};
 ///
 /// **The balance protocol is core's** (D8 (b) on #1053): a crate above core
 /// cannot lower the carrier's words, so it cannot hand out a second driver
-/// or let a collection run beneath an open scope. Giving the driver back is
-/// refused outside core:
+/// or let a collection run beneath an open scope. The two calls that lower
+/// a word are refused outside core: giving the driver back,
 ///
 /// ```compile_fail,E0624
 /// patina_core::Carrier::new().return_driver();
+/// ```
+///
+/// and closing a scope.
+///
+/// ```compile_fail,E0624
+/// patina_core::Carrier::new().exit_no_gc();
 /// ```
 ///
 /// What does compile: the same carrier, read through its public readers.

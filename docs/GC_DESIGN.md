@@ -3184,10 +3184,10 @@ of the machine (`budget.rs`: `sysctlbyname`, `sysconf`, `getrlimit`,
 5a.3); the remote post's reach through a pointer to the `Mutator`'s two
 atomic words (`Mutator::post_remote_at`, moved from core at 5a.3), and the
 `unsafe fn` that lends the embedder its words (`embedder_words`); the
-views of bytes as `MetaByte`s; and the carve's `Regions`, which makes every reference into
-a carved reservation (metadata bytes, block entries, slots), each to a
-cell, after a bounds check, from the reservation's base (5a.5); and later
-to the JIT crate.
+views of bytes as `MetaByte`s; and the carve's `Regions`, which makes
+every reference into a carved reservation (metadata bytes, block
+entries, slots), each to a cell, after a bounds check, from the
+reservation's base (5a.5); and later to the JIT crate.
 `VirtualMemory` is an unsafe trait, since unsafe code relies on what a
 region is, and so are the layout's `ObjectModel`, whose table the
 collector will trust to describe every object of a heap, and `RawBits`,
@@ -3203,8 +3203,10 @@ traced, yet is a `HeapSlot` that a safe store can fill with a reference),
 crate that forbids `unsafe` code can invoke this one (measured on the
 pinned toolchain). Whether the declaration should carry `unsafe` is
 pending (T2-C on #1053). Core's `unsafe` blocks are libc calls (the OS readings, the
-interrupt's signal), the carrier's one call of `embedder_words` (D8 (b)),
-the branding of a raw word or slice as a `Value`,
+interrupt's signal), the interrupt cell's remote post through the
+carrier's pointer (`InterruptCell::post`, which calls patina-gc's
+`Mutator::post_remote_at`), the carrier's one call of `embedder_words`
+(D8 (b)), the branding of a raw word or slice as a `Value`,
 the code store's boxed bodies, the unguarded table reads and the unchecked
 read of a descriptor's parts; the VM's reach `VmState` through
 `VmApplyContext`'s raw pointer, read code bodies, constants and link tables
@@ -3918,8 +3920,9 @@ more than one carrier, which no lane runs before stage 9:
   vectors. Their users lock them, as in Chez.
 
 **The `threaded` feature** (`patina-core`'s, which forwards to
-`patina-gc`'s) compiles the accessor bodies such a build needs. Nothing runs it before stage 9, enabling it needs decision 7,
-and `--all-features` clippy lints it.
+`patina-gc`'s) compiles the accessor bodies such a build needs. Nothing
+runs it before stage 9, enabling it needs decision 7, and
+`--all-features` clippy lints it.
 - **The `Mutator`'s own words** are atomics, read and written relaxed, at the
   offsets §14 fixes (`patina-gc`'s `cells`). The words other threads
   write were atomics already.

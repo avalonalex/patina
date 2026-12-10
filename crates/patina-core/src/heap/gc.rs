@@ -24,8 +24,9 @@
 //! reachable from the roots it supplies. Whether that collects is decided
 //! *ahead of time*, where the answer changes: `Heap::note_alloc` posts a
 //! collection to the heap's carrier, in its `Mutator`
-//! (`patina_gc::mutator`, #699), when allocation crosses the [`GcMode`]-derived threshold — in bytes for
-//! the adaptive default, in allocations for stress, never for `Off`
+//! (`patina_gc::mutator`, #699), when allocation crosses the
+//! [`GcMode`]-derived threshold — in bytes for the adaptive default, in
+//! allocations for stress, never for `Off`
 //! (`heap/account.rs`, #606) — `Heap::request_gc` posts one for a request
 //! from elsewhere, and the safe point itself is a single load of the
 //! carrier's poll word (design §6.1).
