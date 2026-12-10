@@ -45,10 +45,11 @@ use crate::environment::{Environment, next_epoch};
 /// off the heap through `Rc` that a collection must walk once however many
 /// paths reach them — environments (the VM's namespaces as well as the
 /// tree-walker's frames), the tree-walker's continuations and continuation
-/// environments, and code's literals — with their dedup sets and queues,
+/// environments, and code's literals — with their dedup sets, the queues of
+/// the first three (code's literals are walked at once, so only recorded),
 /// and the frame account a marking counts (#991). A default one belongs to
-/// a visitor that marks nothing: it records and queues, has no account, and
-/// is never drained.
+/// a visitor that marks nothing: it records and queues, and has no account.
+/// Outside this module's tests only the marker drains one.
 ///
 /// Every environment in its dedup set has been walked or is still queued: a
 /// queued one is recorded when it is queued, and a parent when the chain
@@ -302,7 +303,7 @@ pub(crate) fn drain<V: SlotVisitor + ?Sized>(visitor: &mut V) -> bool {
 }
 
 /// Walk every queued environment, and every one their walks queue.
-pub(crate) fn visit_env<V: SlotVisitor + ?Sized>(visitor: &mut V) {
+fn visit_env<V: SlotVisitor + ?Sized>(visitor: &mut V) {
     while let Some(head) = visitor.walks().env_worklist.pop() {
         visit_env_chain(visitor, head);
     }

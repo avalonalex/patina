@@ -383,8 +383,9 @@ Notes:
   walks, and the document tables (§9.1, #791).
 - Borrow discipline: `collect` needs `&mut Heap`, so the caller must hold the
   single `borrow_mut()` for the whole collection — which is exactly why safe
-  points must be borrow-free (§7). But `walks::visit_env` and object-variant tracing
-  read interiors: environments' binding maps, which are `RefCell`s. Those
+  points must be borrow-free (§7). But the environment walk
+  (`walks::visit_env_chain`, through the environments' traces) and
+  object-variant tracing read interiors: environments' binding maps, which are `RefCell`s. Those
   are *separate* cells from the heap's, so tracing them under the heap
   borrow is fine. A cell's value and a parameter's are plain fields
   (#930): the mark phase reads them as it reads any field, and the funnel

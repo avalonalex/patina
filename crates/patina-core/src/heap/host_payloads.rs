@@ -503,7 +503,7 @@ impl HostPayloadTable {
 
     /// The environment specifier `id` names: its environment's `Rc`, cloned
     /// out under one short access (#992). Not hot: an `eval`, an
-    /// `environment`, a mark of a live specifier.
+    /// `environment`. Marking reads every kind through [`Self::clone_out`].
     #[track_caller]
     pub(crate) fn environment(&self, id: HostId) -> Rc<Environment> {
         self.slab.with(|slab| match slab.slot(id) {
@@ -515,8 +515,8 @@ impl HostPayloadTable {
     }
 
     /// The macro `id` names: its payload's `Rc`, cloned out under one short
-    /// access (#1026), for an expansion to read or a mark to trace with the
-    /// table closed.
+    /// access (#1026), for an expansion to read. Marking reads every kind
+    /// through [`Self::clone_out`].
     #[track_caller]
     pub(crate) fn macro_payload(&self, id: HostId) -> Rc<MacroPayload> {
         self.slab.with(|slab| match slab.slot(id) {

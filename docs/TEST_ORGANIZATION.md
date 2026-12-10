@@ -2132,7 +2132,9 @@ tree-walker's `gc_roots::sentinel_tests` and `patina-runtime`'s
 that fails with the arm deleted. Core's walks of the structures shared off
 the heap (`heap/walks.rs`, D1 (b) on #1053) have theirs there too:
 `a_visitors_walks_queue_into_its_own_state`, that a visitor that marks
-nothing is shown each edge in its own walk state and nothing behind it, and
+nothing records each shared structure in its own walk state and is shown
+nothing behind it but code's literals, which every visitor is shown at
+once, and
 `a_root_environment_reported_thrice_is_walked_once`, that a frame reported
 by several paths is walked and counted once, read over two collections;
 `heap::walks::tests::a_cont_env_nest_is_walked_once_per_entry` drains a

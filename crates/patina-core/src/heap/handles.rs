@@ -15,8 +15,8 @@
 //! `Heap::hold_namespace` held; until stage 5e the deprecated
 //! `hold_environment` holds any environment of the heap (#831). The table
 //! holds the environment, and a collection queues it with `walks::env` and
-//! walks it in the marker's drain (`walks::visit_env`), its bindings and its
-//! parent chain. A host that
+//! walks it in the marker's drain (`walks::drain`, through
+//! `walks::visit_env_chain`), its bindings and its parent chain. A host that
 //! holds an environment by its own `Rc` instead, as the legacy pipeline's
 //! callers do, can have the table trace it for as long as anything holds it
 //! ([`HandleTable::track`]); the table keeps it weakly.
