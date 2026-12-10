@@ -104,7 +104,8 @@ fn deeply_nested_continuations_collect_promptly() {
     // Regression guard: continuation environments are a persistent Rc list
     // whose nodes each capture the chain below them, so tracing without
     // dedup is exponential — this shape measured 6.8 s for a single
-    // collection at depth 26 before `GcVisitor::visit_once` was introduced.
+    // collection at depth 26 before the continuation environments' dedup
+    // (now `walks::cont_env`) was introduced.
     // Nothing here should take a perceptible amount of time.
     let code = r#"
         (import (patina debug))

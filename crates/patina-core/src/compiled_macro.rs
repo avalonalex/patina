@@ -763,7 +763,8 @@ impl CompiledMacro {
 /// Traced wherever it is reached, which is from its macro's host payload
 /// alone (`MacroPayload`, #1026): each macro object is made with a body of
 /// its own, and the other holders of its `Rc`, an expansion's, are not
-/// traced. Its traced fields are environments, which the visitor walks once.
+/// traced. Its traced fields are environments, which core's walks walk once,
+/// recorded in the visitor's walk state.
 impl crate::heap::trace::TraceThroughRc for CompiledMacro {}
 
 impl CompiledMacro {

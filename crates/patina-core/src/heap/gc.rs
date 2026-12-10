@@ -76,11 +76,11 @@ use super::mutator::Carrier;
 pub use super::root_set::{RootSet, RootToken};
 use super::telemetry::{CollectReason, CollectionRecord, PhaseTimes};
 use super::trace::Trace;
-use super::{GC_CHECK, Heap, HeapObjectData, IdentifierData, PromiseState, SharedHeap};
-use crate::cont_value::ContEnv;
-use crate::continuation::CpsContinuation;
-use crate::cps_expr::CpsExpr;
-use crate::environment::{Environment, next_epoch};
+use super::walks::{self, TreeWalks};
+use super::{
+    GC_CHECK, Heap, HeapObjectData, HostId, HostPayload, IdentifierData, PromiseState, SharedHeap,
+};
+use crate::environment::next_epoch;
 use crate::procedure::Procedure;
 use crate::tagged_value::{HeapIndex, TaggedValue};
 
@@ -266,26 +266,32 @@ pub use patina_gc::stats::{ArenaCounts, GcStats};
 /// value lives rather than a copy of it.
 ///
 /// A structure outside the heap that holds values and is shared through `Rc`
-/// is handed over whole, for the visitor to walk once however many paths
-/// reach it: an environment, since the tree-walker's frames stay environments
-/// (`PRD/GC_PRD.md` §11.4); the tree-walker's continuation environments and
-/// code, which 4f's host payloads go on holding; and its continuations, which
-/// the parked escape holds bare and a continuation value's `Jump` or
-/// `ComposableInvokeStep` holds as its `target` (a full jump's, or an abort's
-/// or exit's landing), wherever that value lives: on the trampoline, or
-/// inside another capture's continuation when one is captured mid-jump, so
-/// a host payload's trace reaches this walk too (#993).
+/// is handed to core's walks (`heap/walks.rs`, D1 (b) on #1053), which
+/// record it in the visitor's walk state ([`Self::walks`]), once however
+/// many paths reach it: an environment, since the tree-walker's frames stay
+/// environments (`PRD/GC_PRD.md` §11.4); the tree-walker's continuation
+/// environments and code, which 4f's host payloads go on holding; and its
+/// continuations, which the parked escape holds bare and a continuation
+/// value's `Jump` or `ComposableInvokeStep` holds as its `target` (a full
+/// jump's, or an abort's or exit's landing), wherever that value lives: on
+/// the trampoline, or inside another capture's continuation when one is
+/// captured mid-jump, so a host payload's trace reaches the continuation
+/// walk too (#993). Their `Trace` leaves call the walks, which are functions
+/// of core's, not methods of this trait. An environment, a continuation and
+/// a continuation environment are queued, and walked only by the walk
+/// state's drain, which the marker runs: a visitor that does not drain is
+/// shown the edge and never what is behind it. Code's literals are walked at
+/// once, for every visitor, since their callers lend a borrowed expression.
 ///
-/// These four tree-walker walks are declared here, on core's trait, until 5a
-/// creates `patina-gc`, whose `SlotVisitor` names no core type (4f's D10,
-/// `PRD/GC_PRD.md` §14). A host payload itself is not reported through the
-/// visitor: the payload table and [`GcVisitor`] are both core's, so the
-/// owner's arm in `trace_object_children` clones a payload's `Rc`s out and
-/// traces them itself, inside the one fixpoint; what that trace meets, a
-/// nested continuation among it, goes through the walks above. So §14's
-/// `host(id)` is not declared, since nothing would call it; it comes with
-/// 5a, as `ephemeron` comes with the heap that lays an ephemeron out in
-/// words.
+/// A host payload is reported by its id ([`Self::host`]): only a heap
+/// object's arm in the marker reports one, so a visitor lent only to root
+/// providers never sees one.
+///
+/// At 5a.3's PR 4 this trait moves to `patina-gc` as `SlotVisitor<M>`, an
+/// `unsafe trait` (D3b (a)), whose `walks()` answers `&mut M::Walks`. Until
+/// then the obligations are prose: an implementation answers its own walk
+/// state from `walks()`, and nothing that is lent a visitor (a root
+/// provider, a trace) replaces or moves that state.
 pub trait SlotVisitor {
     /// A value where it lives, precise, and updatable in place by a
     /// collector that moves; none moves yet. One exception: the VM's walk
@@ -306,32 +312,27 @@ pub trait SlotVisitor {
     /// a structure that becomes heap data before anything moves (4b, 4e).
     fn pinned(&mut self, value: TaggedValue);
 
-    /// An environment and every environment it keeps live: the chain its
-    /// parents make, which its own trace leaves to the visitor, and what each
-    /// environment's trace reports. By its `Rc`, so that a visitor can queue
-    /// one rather than walk it at once.
-    fn env(&mut self, env: &Rc<Environment>);
+    /// The host payload `id` names: a heap object's edge to what it holds
+    /// in Rust (`PRD/GC_PRD.md` §14). The marker traces it inside the one
+    /// fixpoint (`GcVisitor::trace_host`, §9.5). Only an object's arm in the
+    /// marker reports one; no root provider holds a `HostId`.
+    fn host(&mut self, id: HostId);
 
-    /// A tree-walker continuation held by `Rc`: the parked escape's, and a
-    /// continuation value's `Jump` or `ComposableInvokeStep` `target` (a
-    /// full jump's, or an abort's or exit's landing), whether that value is
-    /// on the trampoline or nested in another continuation, a capture
-    /// object's payload included. (`Captured` holds one too, but nothing
-    /// constructs it.) A capture object's own continuation is its host
-    /// payload, which the object's arm reaches, not this.
-    fn continuation(&mut self, k: &Rc<CpsContinuation>);
-
-    /// A tree-walker continuation environment, a persistent `Rc` list.
-    fn cont_env(&mut self, cont_env: &ContEnv);
-
-    /// The literals of code held outside the heap.
-    fn expr_literals(&mut self, expr: &CpsExpr);
+    /// This visitor's walk state (D1 (b)): the dedup sets and queues of the
+    /// `Rc` structures core shares off the heap. Every visitor has one, so a
+    /// visitor that cannot reach the walks does not compile. A visitor that
+    /// marks nothing owns a default one and never drains it. Answer your own
+    /// state; never replace one you are lent (see the trait's last
+    /// paragraph).
+    fn walks(&mut self) -> &mut TreeWalks;
 
     /// The heap being marked, for a provider that must read an object to
     /// know what to report: the VM's walk of its frames reads each frame's
     /// code descriptor for its register maps (#943, as #942's spike did).
     /// `None` from a visitor that marks nothing; a provider then reports
-    /// conservatively.
+    /// conservatively. Moves into the walk state at 5a.3's PR 4 (D2), when
+    /// the traits become `unsafe` (D3b) and their contracts make a stored
+    /// pointer sound.
     fn heap(&self) -> Option<&Heap> {
         None
     }
@@ -1399,25 +1400,23 @@ mod count_log {
 
 /// Marking front-end handed to root providers.
 ///
-/// Owns the mark bits and worklists; borrows the heap read-only for child
-/// enumeration. Environments and continuations live outside the arenas as
-/// `Rc` structs, so they get dedup sets keyed by pointer identity instead of
-/// mark bits.
+/// Owns the mark bits and the heap's worklist; borrows the heap read-only
+/// for child enumeration. Environments, continuations, continuation
+/// environments and code live outside the arenas as `Rc` structures, and
+/// are walked through the marker's walk state ([`TreeWalks`], D1 (b) on
+/// #1053), which keeps their dedup sets keyed by identity, their queues and
+/// the frame account (#991).
 pub struct GcVisitor<'h> {
     heap: &'h Heap,
     marks: MarkBits,
     worklist: Vec<TaggedValue>,
-    cont_worklist: Vec<Rc<CpsContinuation>>,
-    cont_env_worklist: Vec<ContEnv>,
-    /// The environments `visit_env` has been shown and not yet walked. Kept
-    /// here between calls, always empty, so a walk allocates nothing.
-    env_worklist: Vec<Rc<Environment>>,
-    seen_envs: FxHashSet<usize>,
-    seen_conts: FxHashSet<usize>,
-    seen_exprs: FxHashSet<usize>,
-    /// Dedup set for `Rc`-shared structures owned by root providers
-    /// (see [`GcVisitor::visit_once`]).
-    seen_shared: FxHashSet<usize>,
+    /// The off-heap `Rc` structures' walk state: drained whenever the heap's
+    /// worklist is empty ([`Self::drain`]).
+    walks: TreeWalks,
+    /// The VM units' link tables [`Self::visit_link_table`] has traced this
+    /// collection, by `Rc` address: a table is reached only from a code
+    /// descriptor's arm in the object trace, never from a root provider.
+    seen_link_tables: FxHashSet<usize>,
     /// The link table [`Self::visit_link_table`] traced last: a unit's
     /// members share one, and a recursion's frames name one descriptor, so
     /// this spares each repeat the set's probe (#943).
@@ -1426,11 +1425,11 @@ pub struct GcVisitor<'h> {
     /// [`run_mark_phase`]. An entry leaves when its key turns out to be
     /// reachable; whatever is left at the end has a dead key and is broken.
     pending_ephemerons: Vec<TaggedValue>,
-    /// The frame epoch this collection counts in, and the one its sweep
-    /// starts, which a counted frame is re-stamped for (#991,
-    /// `Environment::count_at_mark`).
-    frame_epoch: u32,
-    next_epoch: u32,
+    /// The object [`Self::trace_object_children`] is tracing, in a check
+    /// build: the owner a host payload it reports must be recorded with
+    /// ([`Self::trace_host`]).
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    tracing: TaggedValue,
 }
 
 impl<'h> GcVisitor<'h> {
@@ -1462,23 +1461,19 @@ impl<'h> GcVisitor<'h> {
             heap,
             marks,
             worklist: Vec::new(),
-            cont_worklist: Vec::new(),
-            cont_env_worklist: Vec::new(),
-            env_worklist: Vec::new(),
-            seen_envs: FxHashSet::default(),
-            seen_conts: FxHashSet::default(),
-            seen_exprs: FxHashSet::default(),
-            seen_shared: FxHashSet::default(),
+            walks: TreeWalks::marking(heap),
+            seen_link_tables: FxHashSet::default(),
             last_link_table: 0,
             pending_ephemerons: Vec::new(),
-            frame_epoch: heap.account.frame_epoch,
-            next_epoch: next_epoch(heap.account.frame_epoch),
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            tracing: TaggedValue::DEAD_SLOT,
         };
         // A host's handles are roots on the same terms, whichever backend
         // collects (`heap/handles.rs`, #605): a handle whose value was freed
         // would read the slot's next tenant. Visited, not only marked, since
         // a handle's value can be anything. A tracked environment nothing
-        // holds any more is forgotten first.
+        // holds any more is forgotten first. Their environments, strong and
+        // weak, are queued here and walked in the first `drain`.
         heap.handles.forget_dropped_environments();
         heap.handles.as_ref().trace(&mut visitor);
         // The default prompt tag, a root while the heap lives (#957).
@@ -1544,103 +1539,6 @@ impl<'h> GcVisitor<'h> {
         self.marks.is_marked(tv).unwrap_or(true)
     }
 
-    /// Trace an environment and every environment it keeps live: its parent
-    /// chain, and any environment its trace reports, and theirs. Since
-    /// #837's second PR removed the macro-expansion alias, whose target was
-    /// the one such edge, an environment's own trace reports none. An
-    /// import is a cell, which the environment's trace marks like any value
-    /// (#834).
-    /// Deduped by environment identity, so the global environment is walked
-    /// once no matter how many closures point at it. Iterative: what one
-    /// environment reaches is queued, not recursed into.
-    ///
-    /// What an environment reaches is its derived trace's answer (#686),
-    /// which leaves out its parent: the walk follows the chain by reference,
-    /// since nearly every environment has a parent.
-    pub(crate) fn visit_env(&mut self, env: &Environment) {
-        let mut pending = std::mem::take(&mut self.env_worklist);
-        self.visit_env_chain(env, &mut pending);
-        while let Some(next) = pending.pop() {
-            self.visit_env_chain(&next, &mut pending);
-        }
-        self.env_worklist = pending;
-    }
-
-    /// Mark the values of `env` and of its parents, and queue the other
-    /// environments they reach. The chain stops at the first environment
-    /// this collection has walked already: its parents were walked with it.
-    fn visit_env_chain(&mut self, env: &Environment, pending: &mut Vec<Rc<Environment>>) {
-        let mut current = Some(env);
-        while let Some(env) = current {
-            if !self.seen_envs.insert(env.gc_identity()) {
-                break;
-            }
-            env.trace(&mut EnvEdges {
-                marker: self,
-                pending,
-            });
-            // The frame account (#991): counted at the first visit, the
-            // only one, once the trace has let go of the frame's tables, and
-            // checked against the recount's ledger in a check build (4f.6b).
-            let counted = env.count_at_mark(self.frame_epoch, self.next_epoch);
-            #[cfg(any(debug_assertions, feature = "gc-check"))]
-            if counted != 0 {
-                (self.heap.account.shared).ledger_count(env.env_id(), self.frame_epoch, counted);
-            }
-            self.marks.frame_bytes += counted;
-            current = env.parent().map(|parent| parent.as_ref());
-        }
-    }
-
-    /// Trace a continuation held outside the heap. Root providers need this
-    /// for continuations that never became heap objects (e.g. the
-    /// tree-walker's parked escape and in-flight continuation chain).
-    pub(crate) fn visit_continuation(&mut self, k: &Rc<CpsContinuation>) {
-        if self.seen_conts.insert(Rc::as_ptr(k) as usize) {
-            self.cont_worklist.push(k.clone());
-        }
-    }
-
-    /// [`Self::visit_continuation`], for an `Rc` the caller owns: a capture
-    /// object's payload, cloned out of the host payload table. Deduplicated
-    /// by `Rc` identity, as every continuation is, since the tree-walker's
-    /// parked escape holds the same `Rc` bare.
-    fn push_continuation(&mut self, k: Rc<CpsContinuation>) {
-        if self.seen_conts.insert(Rc::as_ptr(&k) as usize) {
-            self.cont_worklist.push(k);
-        }
-    }
-
-    /// Record `identity` (an `Rc::as_ptr` address) as visited for this
-    /// collection; returns `false` if it was already seen.
-    ///
-    /// Root providers need this for their own `Rc`-shared structures. Without
-    /// it, tracing a persistent linked list whose nodes each capture the tail
-    /// below them is **exponential**: the tree-walker's `ContEnv` chains cost
-    /// `2ⁿ − 1` node visits, which measured 6.8 s for a single collection at
-    /// nesting depth 26. Every other `Rc`-shared structure the visitor walks
-    /// (`visit_env`, `visit_continuation`, `visit_expr_literals`) has its own
-    /// dedup set for exactly this reason.
-    pub(crate) fn visit_once(&mut self, identity: usize) -> bool {
-        self.seen_shared.insert(identity)
-    }
-
-    /// Trace the literals of live code, through the expression's derived
-    /// trace (#686), whose shared children come back here through
-    /// `expr_literals`. Root providers need this for expression trees reached
-    /// outside the heap (e.g. a suspended `StepResult`'s current expression).
-    /// Memoized per collection by node address — bodies are shared via `Rc`
-    /// across closures. A collection walks every closure's body, which is as
-    /// deep as the code it came from, so the stack is grown as it goes
-    /// (#617); a leaf goes no deeper, and the desugarer bounds the depth
-    /// (`walk::MAX_FORM_DEPTH`).
-    pub(crate) fn visit_expr_literals(&mut self, expr: &CpsExpr) {
-        if !self.seen_exprs.insert(expr as *const CpsExpr as usize) {
-            return;
-        }
-        crate::walk::ensure_sufficient_stack_if(expr.kind.is_nested(), || expr.trace(self));
-    }
-
     /// Trace a VM unit's link table (#836), once a collection, from a
     /// descriptor that holds it (#943): the unit's members share one table,
     /// so the descriptors of a unit, marked one after another, trace it
@@ -1654,7 +1552,7 @@ impl<'h> GcVisitor<'h> {
             return;
         }
         self.last_link_table = identity;
-        if !self.visit_once(identity) {
+        if !self.seen_link_tables.insert(identity) {
             return;
         }
         // A positive control's switch passes over the table's entries, so
@@ -1667,51 +1565,61 @@ impl<'h> GcVisitor<'h> {
     }
 
     /// Finish marking: drain the worklists to a fixed point and return the
-    /// mark bits, ready for `Heap::sweep`.
+    /// mark bits, ready for `Heap::sweep`, with the frame bytes the walk
+    /// state counted.
     pub(crate) fn finish(mut self) -> MarkBits {
         self.drain();
+        self.marks.frame_bytes += self.walks.take_frame_bytes();
         self.marks
     }
 
-    /// Process the worklists to a fixed point.
+    /// Process the worklists to a fixed point: the heap's, and the walk
+    /// state's (`walks::drain`) whenever the heap's is empty, until neither
+    /// has work. The ephemeron rounds read liveness only after this, so
+    /// every queued environment, continuation and continuation environment
+    /// has been walked by then.
     fn drain(&mut self) {
         loop {
             if let Some(tv) = self.worklist.pop() {
                 self.trace_children(tv);
-            } else if let Some(k) = self.cont_worklist.pop() {
-                // The continuation itself: an `Rc<CpsContinuation>`'s own
-                // trace would hand it back to this visitor, which has seen it.
-                k.as_ref().trace(self);
-                // Its levels' links (#991), once the trace has visited their
-                // frames.
-                let next = self.next_epoch;
-                let mut links = 0;
-                k.for_each_level(|env| links += env.count_level_at_mark(next));
-                #[cfg(any(debug_assertions, feature = "gc-check"))]
-                if links != 0 {
-                    self.heap.account.shared.ledger_count_links(links);
-                }
-                self.marks.frame_bytes += links;
-            } else if let Some(env) = self.cont_env_worklist.pop() {
-                // Each entry is a continuation variable's name and its value,
-                // whose level's links count (#991) once its trace has visited
-                // the level's frame.
-                for (_, value) in env.iter() {
-                    value.trace(self);
-                    // The level's frame; the continuation environment it
-                    // resumes under is walked by the trace above, queued.
-                    if let Some((frame, _)) = value.level() {
-                        let links = frame.count_level_at_mark(self.next_epoch);
-                        #[cfg(any(debug_assertions, feature = "gc-check"))]
-                        if links != 0 {
-                            self.heap.account.shared.ledger_count_links(links);
-                        }
-                        self.marks.frame_bytes += links;
-                    }
-                }
-            } else {
+            } else if !walks::drain(self) {
                 break;
             }
+        }
+    }
+
+    /// The payload edge (§14's `host(id)`, #987-#992, #1026): what a heap
+    /// object holds in Rust, its `Rc`s cloned out of the host payload table
+    /// under one short access and traced with the table closed, here,
+    /// inside `drain` and the mark phase's one fixpoint (`PRD/GC_PRD.md`
+    /// §9.5): so a payload that only an ephemeron's datum reaches, or that
+    /// alone reaches an ephemeron's key, is traced before the round that
+    /// resolves the key. Every kind is named: a new one does not compile here
+    /// until it says how it is traced.
+    ///
+    /// The read matches whatever kind the entry holds (`clone_out`), with no
+    /// typed accessor's wrong-kind panic; a check build instead holds the
+    /// entry's recorded owner to the object being traced, which an entry
+    /// another object's id named would fail.
+    fn trace_host(&mut self, id: HostId) {
+        let payloads = self.heap.handles.payloads();
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        payloads.check_owner(id, self.tracing);
+        match payloads.clone_out(id) {
+            // A capture's continuation (#987, #988), queued.
+            HostPayload::Continuation(k) => self.walks.push_continuation(k),
+            // A closure's shape and frame (#990): the shape's derived trace
+            // walks its body's literals once however many closures share it
+            // (#989), and the frame is queued.
+            HostPayload::Closure { shape, env } => {
+                shape.trace(self);
+                self.walks.push_env(env);
+            }
+            // A specifier's environment (#992), queued.
+            HostPayload::Environment(env) => self.walks.push_env(env),
+            // A macro's body and its carried relinks' records (#1026, #837),
+            // by its derived trace.
+            HostPayload::Macro(payload) => payload.trace(self),
         }
     }
 
@@ -1747,6 +1655,10 @@ impl<'h> GcVisitor<'h> {
         // slot, counted live with the object, a VM continuation's words
         // among it (#945, D6 on #782).
         self.marks.live_payload += data.payload_bytes();
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            self.tracing = tv;
+        }
         match data {
             // Leaves: no embedded heap references. Filing a variant here that
             // holds a value is a use-after-free, not a compile error
@@ -1857,12 +1769,8 @@ impl<'h> GcVisitor<'h> {
                 carried: _,
             } => {
                 // The payload edge (#1026): its body and its carried
-                // relinks' records (#837), cloned out of the host payload
-                // table under one short access and traced with the table
-                // closed, inside `drain` and the one fixpoint (§9.5), as a
-                // closure's are.
-                let payload = self.heap.handles.payloads().macro_payload(*id);
-                payload.trace(self);
+                // relinks' records (#837), traced by `trace_host`.
+                self.host(*id);
                 for &literal in literals.iter() {
                     self.visit(literal);
                 }
@@ -1911,11 +1819,9 @@ impl<'h> GcVisitor<'h> {
                 // A flag.
                 mutable: _,
             } => {
-                // The environment is a host payload (#992): cloned out under
-                // one short access and traced with the table closed, inside
-                // the one fixpoint (§9.5), as the closure's arm.
-                let env = self.heap.handles.payloads().environment(*id);
-                self.visit_env(&env);
+                // The payload edge (#992): the environment, traced by
+                // `trace_host`.
+                self.host(*id);
             }
             HeapObjectData::MutableCell(value) => {
                 self.visit(*value);
@@ -1977,29 +1883,17 @@ impl<'h> GcVisitor<'h> {
                 // What the account holds for the capture (#656): a number.
                 bytes: _,
             } => {
-                // The payload edge (#987, #988): the capture's `Rc`, cloned
-                // out of the host payload table under one short access and
-                // traced with the table closed. Traced here, in the owner's
-                // arm, it is traced inside `drain`, which `run_mark_phase`
-                // calls after the roots and in every ephemeron round: so
-                // payloads are inside the one fixpoint (`PRD/GC_PRD.md`
-                // §9.5), and a payload that only an ephemeron's datum
-                // reaches, or that alone reaches an ephemeron's key, is
-                // traced before the round that resolves the key.
-                let k = self.heap.handles.payloads().continuation(*id);
-                self.push_continuation(k);
+                // The payload edge (#987, #988): the capture's continuation,
+                // traced by `trace_host`, inside `drain`, which
+                // `run_mark_phase` calls after the roots and in every
+                // ephemeron round, so inside the one fixpoint
+                // (`PRD/GC_PRD.md` §9.5).
+                self.host(*id);
             }
             HeapObjectData::Closure { id } => {
-                // The payload edge (#990), as a capture's (#988): the
-                // shape's and the frame's `Rc`s, cloned out of the host
-                // payload table under one short access and traced with the
-                // table closed, here in the owner's arm, so inside `drain`
-                // and the mark phase's one fixpoint (`PRD/GC_PRD.md` §9.5).
-                // The shape's derived trace walks its body's literals once
-                // however many closures share it (#989).
-                let (shape, env) = self.heap.handles.payloads().closure(*id);
-                shape.trace(self);
-                self.visit_env(&env);
+                // The payload edge (#990): the shape and the frame, traced by
+                // `trace_host`.
+                self.host(*id);
             }
         }
     }
@@ -2729,78 +2623,19 @@ impl SlotVisitor for GcVisitor<'_> {
         self.visit(value);
     }
 
-    fn env(&mut self, env: &Rc<Environment>) {
-        self.visit_env(env);
+    #[inline]
+    fn host(&mut self, id: HostId) {
+        self.trace_host(id);
     }
 
-    fn continuation(&mut self, k: &Rc<CpsContinuation>) {
-        self.visit_continuation(k);
-    }
-
-    /// Deduped by chain identity: `ContEnv` is a persistent `Rc` list and every
-    /// `ContValue::Local` captures the chain below it, so an un-memoized walk is
-    /// exponential (`2ⁿ − 1` node visits — measured at 6.8 s for one collection
-    /// at nesting depth 26). Skipping an already-seen chain is safe: its entries,
-    /// and therefore its whole tail, are already queued when it is first seen.
-    /// Queue an O(1) snapshot rather than tracing recursively: a local
-    /// continuation can capture another environment at every Scheme call depth.
-    fn cont_env(&mut self, cont_env: &ContEnv) {
-        if self.visit_once(cont_env.gc_identity()) {
-            self.cont_env_worklist.push(cont_env.clone());
-        }
-    }
-
-    fn expr_literals(&mut self, expr: &CpsExpr) {
-        self.visit_expr_literals(expr);
+    #[inline]
+    fn walks(&mut self) -> &mut TreeWalks {
+        &mut self.walks
     }
 
     #[inline]
     fn heap(&self) -> Option<&Heap> {
         Some(self.heap)
-    }
-}
-
-/// What an environment's trace reports to during `GcVisitor::visit_env`'s
-/// walk: each value is marked at once, and each environment the walk has not
-/// seen is queued, so that the walk stays a loop however the environments it
-/// reaches nest.
-struct EnvEdges<'m, 'h> {
-    marker: &'m mut GcVisitor<'h>,
-    pending: &'m mut Vec<Rc<Environment>>,
-}
-
-impl SlotVisitor for EnvEdges<'_, '_> {
-    fn slot(&mut self, slot: &Cell<TaggedValue>) {
-        self.marker.visit(slot.get());
-    }
-
-    fn pinned(&mut self, value: TaggedValue) {
-        self.marker.visit(value);
-    }
-
-    fn env(&mut self, env: &Rc<Environment>) {
-        if !self.marker.seen_envs.contains(&env.gc_identity()) {
-            self.pending.push(Rc::clone(env));
-        }
-    }
-
-    // An environment's trace reports none of these three: its fields are
-    // bindings, scoped bindings and its rare cell (#993). The host payloads
-    // that hold continuations, continuation environments and code are
-    // traced from their owners' arms in `trace_object_children`, never
-    // through an environment. The trait declares them (4f's D10), so they
-    // forward, and one an environment came to hold would be walked as the
-    // marker walks any other.
-    fn continuation(&mut self, k: &Rc<CpsContinuation>) {
-        self.marker.visit_continuation(k);
-    }
-
-    fn cont_env(&mut self, cont_env: &ContEnv) {
-        self.marker.cont_env(cont_env);
-    }
-
-    fn expr_literals(&mut self, expr: &CpsExpr) {
-        self.marker.visit_expr_literals(expr);
     }
 }
 
@@ -2812,7 +2647,10 @@ impl SlotVisitor for EnvEdges<'_, '_> {
 mod tests {
     use super::*;
     use crate::binding_record::{BindingCell, Record};
+    use crate::cont_value::ContEnv;
+    use crate::continuation::CpsContinuation;
     use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, LambdaShape};
+    use crate::environment::Environment;
     use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
     use std::cell::RefCell;
     use std::mem::size_of;
@@ -2830,7 +2668,7 @@ mod tests {
                 visitor.pinned(value);
             }
             for env in &self.envs {
-                visitor.env(env);
+                walks::env(visitor, env);
             }
         }
     }
@@ -3863,6 +3701,75 @@ mod tests {
         let k = heap.alloc_continuation(capture_in(&frame));
         assert_eq!(heap.frame_account(), (fb, LEVEL_LINK_BYTES));
         roots.values.push(k);
+        for _ in 0..2 {
+            MarkSweepCollector::new().collect(heap, &[&roots]);
+            assert_eq!(heap.frame_account(), (fb + LEVEL_LINK_BYTES, 0));
+            assert_balances(heap);
+        }
+    }
+
+    /// A capture's own frame, reached through the capture alone (#991,
+    /// F1): the walk state queues the frame when the capture's trace
+    /// reports it, and the drain walks it, re-stamping it for the next
+    /// epoch, before it counts the level's links, which count only on a
+    /// re-stamped frame. So the frame and its links stay in L, at this
+    /// collection and the next.
+    #[test]
+    fn a_capture_alone_counts_its_levels_links() {
+        use crate::cont_value::LEVEL_LINK_BYTES;
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        let fb = frame.frame_bytes();
+        let heap = &mut *shared.borrow_mut();
+        let roots = TestRoots {
+            values: vec![heap.alloc_continuation(capture_in(&frame))],
+            ..Default::default()
+        };
+        assert_eq!(heap.frame_account(), (0, fb + LEVEL_LINK_BYTES));
+        for _ in 0..2 {
+            MarkSweepCollector::new().collect(heap, &[&roots]);
+            assert_eq!(heap.frame_account(), (fb + LEVEL_LINK_BYTES, 0));
+            assert_balances(heap);
+        }
+    }
+
+    /// A level in a capture's continuation environment, whose frame only
+    /// the entry's local continuation reaches (#991, F1): the drain walks
+    /// the frame the entry's trace queued before it counts the entry's
+    /// links. The capture's own frame is a namespace, which is no level.
+    #[test]
+    fn a_cont_env_entrys_level_counts_its_links() {
+        use crate::cont_value::{ContValue, LEVEL_LINK_BYTES};
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(Environment::for_temporaries(Rc::clone(&global)));
+        let fb = frame.frame_bytes();
+        let entry = ContValue::Local {
+            param: Rc::from("v"),
+            body: CpsExpr::rc(CpsExprKind::ContRef(Rc::from("k"))),
+            env: Rc::clone(&frame),
+            cont_env: ContEnv::new(),
+        };
+        let k = Rc::new(CpsContinuation {
+            body: CpsExpr::rc(CpsExprKind::Literal(TaggedValue::NULL)),
+            param: Rc::from("v"),
+            env: Rc::clone(&global),
+            boundary: None,
+            trampoline: 0,
+            crosses_callback: false,
+            dynamic_winds: vec![],
+            prompt_stack: vec![],
+            exception_handlers: vec![],
+            captured_cont_env: ContEnv::new().insert(Rc::from("k"), entry),
+            resume: None,
+        });
+        let heap = &mut *shared.borrow_mut();
+        let roots = TestRoots {
+            values: vec![heap.alloc_continuation(k)],
+            ..Default::default()
+        };
+        assert_eq!(heap.frame_account(), (0, fb + LEVEL_LINK_BYTES));
         for _ in 0..2 {
             MarkSweepCollector::new().collect(heap, &[&roots]);
             assert_eq!(heap.frame_account(), (fb + LEVEL_LINK_BYTES, 0));

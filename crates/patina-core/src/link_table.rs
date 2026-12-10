@@ -846,7 +846,7 @@ mod tests {
         assert_eq!(store.counted(), (3, 3));
 
         collect_only(&mut heap.borrow_mut(), |visitor| {
-            visitor.env(&ns);
+            crate::heap::walks::env(visitor, &ns);
             linked.trace(visitor);
         });
         {

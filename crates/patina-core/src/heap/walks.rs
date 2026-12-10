@@ -1,0 +1,418 @@
+//! Core's walks of the structures shared off the heap through `Rc` (D1 (b)
+//! on #1053): environments, which both backends' namespaces and the
+//! tree-walker's frames are, the tree-walker's continuations and
+//! continuation environments, and code's literals. Each is shared by any
+//! number of paths, so a collection walks it once however many reach it,
+//! keyed by its identity in the visitor's own walk state, [`TreeWalks`],
+//! which every [`SlotVisitor`] answers from [`SlotVisitor::walks`].
+//!
+//! Not `crate::walk`, the stack growth and depth limit of the walks of code
+//! (#617): this module is the collector's walk state, and its one deep
+//! walk, of code's literals, grows its stack through that one.
+//!
+//! An environment, a continuation and a continuation environment reported
+//! to a visitor are recorded in its walk state and queued ([`env`],
+//! [`continuation`], [`cont_env`]); only [`drain`], which the marker runs
+//! whenever its heap worklist is empty, walks what is queued. So a visitor
+//! that marks nothing, a test's, is shown the edge and never what is behind
+//! it. Code's literals are the exception: [`expr_literals`] walks them at
+//! once, for every visitor, since its callers lend a borrowed `CpsExpr`
+//! that cannot be queued.
+//!
+//! The marker's walk state also keeps the frame account (#991): each frame
+//! the env walk visits is counted after its trace, and each live
+//! continuation's levels' links after their frames have been visited, which
+//! is why the drain walks the environments a continuation's trace queued
+//! before it counts the links (`drain`'s inner [`visit_env`]).
+//!
+//! `CoreModel::Walks` at 5a.3's PR 4, when the trait moves to `patina-gc`.
+
+use std::rc::Rc;
+
+use rustc_hash::FxHashSet;
+
+use super::Heap;
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+use super::account::SharedCounts;
+use super::gc::SlotVisitor;
+use super::trace::Trace;
+use crate::cont_value::ContEnv;
+use crate::continuation::CpsContinuation;
+use crate::cps_expr::CpsExpr;
+use crate::environment::{Environment, next_epoch};
+
+/// Core's walk state for one visitor (D1 (b), #1053): the structures shared
+/// off the heap through `Rc` that a collection must walk once however many
+/// paths reach them — environments (the VM's namespaces as well as the
+/// tree-walker's frames), the tree-walker's continuations and continuation
+/// environments, and code's literals — with their dedup sets and queues,
+/// and the frame account a marking counts (#991). A default one belongs to
+/// a visitor that marks nothing: it records and queues, has no account, and
+/// is never drained.
+///
+/// Every environment in its dedup set has been walked or is still queued: a
+/// queued one is recorded when it is queued, and a parent when the chain
+/// walk that walks it reaches it. So no environment is walked, nor its frame
+/// counted, twice in one marking.
+#[derive(Default)]
+pub struct TreeWalks {
+    /// The environments recorded, by `Environment::gc_identity`.
+    seen_envs: FxHashSet<usize>,
+    /// The continuations recorded, by `Rc::as_ptr`.
+    seen_conts: FxHashSet<usize>,
+    /// The code nodes whose literals were walked, by address.
+    seen_exprs: FxHashSet<usize>,
+    /// The continuation environments recorded, by `ContEnv::gc_identity`.
+    seen_cont_envs: FxHashSet<usize>,
+    /// The environments recorded and not yet walked.
+    env_worklist: Vec<Rc<Environment>>,
+    /// The continuations recorded and not yet walked.
+    cont_worklist: Vec<Rc<CpsContinuation>>,
+    /// The continuation environments recorded and not yet walked.
+    cont_env_worklist: Vec<ContEnv>,
+    /// The frame account a marking counts (#991): `None` in a visitor that
+    /// marks nothing, which then re-stamps no frame.
+    account: Option<FrameCount>,
+}
+
+/// What a marking counts of the frame account (#991): the epoch it counts
+/// in, the one its sweep starts, which a counted frame is re-stamped for
+/// (`Environment::count_at_mark`), and the bytes counted so far.
+struct FrameCount {
+    epoch: u32,
+    next: u32,
+    /// Folded into `MarkBits::frame_bytes` when marking finishes: a sum,
+    /// which the order of the visits does not change.
+    bytes: usize,
+    /// The recount's ledger, which a check build holds each count to
+    /// (4f.6b).
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    ledger: Rc<SharedCounts>,
+}
+
+impl TreeWalks {
+    /// The walk state of a marking of `heap`: its frame account, in the
+    /// epoch the heap counts in. Only `GcVisitor::new` calls it.
+    pub(crate) fn marking(heap: &Heap) -> Self {
+        let epoch = heap.account.frame_epoch;
+        Self {
+            account: Some(FrameCount {
+                epoch,
+                next: next_epoch(epoch),
+                bytes: 0,
+                #[cfg(any(debug_assertions, feature = "gc-check"))]
+                ledger: Rc::clone(&heap.account.shared),
+            }),
+            ..Self::default()
+        }
+    }
+
+    /// Record and queue an environment the caller owns, a host payload's,
+    /// if this state has not seen it.
+    #[inline]
+    pub(crate) fn push_env(&mut self, env: Rc<Environment>) {
+        if self.seen_envs.insert(env.gc_identity()) {
+            self.env_worklist.push(env);
+        }
+    }
+
+    /// Record and queue a continuation the caller owns, a capture object's
+    /// payload, if this state has not seen it. By `Rc` identity, as every
+    /// continuation is, since the tree-walker's parked escape holds the
+    /// same `Rc` bare.
+    #[inline]
+    pub(crate) fn push_continuation(&mut self, k: Rc<CpsContinuation>) {
+        if self.seen_conts.insert(Rc::as_ptr(&k) as usize) {
+            self.cont_worklist.push(k);
+        }
+    }
+
+    /// The frame bytes the account has counted, for `GcVisitor::finish` to
+    /// add to `MarkBits::frame_bytes`; 0 without an account.
+    pub(crate) fn take_frame_bytes(&mut self) -> usize {
+        self.account
+            .as_mut()
+            .map_or(0, |account| std::mem::take(&mut account.bytes))
+    }
+
+    /// The environments queued and not walked: in a state no one drains,
+    /// every distinct one reported.
+    #[cfg(test)]
+    pub(crate) fn queued_envs(&self) -> &[Rc<Environment>] {
+        &self.env_worklist
+    }
+
+    /// The continuations queued and not walked.
+    #[cfg(test)]
+    pub(crate) fn queued_continuations(&self) -> &[Rc<CpsContinuation>] {
+        &self.cont_worklist
+    }
+
+    /// The continuation environments queued and not walked.
+    #[cfg(test)]
+    pub(crate) fn queued_cont_envs(&self) -> &[ContEnv] {
+        &self.cont_env_worklist
+    }
+
+    /// Whether this state was handed nothing: nothing queued, and no code's
+    /// literals walked.
+    #[cfg(test)]
+    pub(crate) fn is_idle(&self) -> bool {
+        self.env_worklist.is_empty()
+            && self.cont_worklist.is_empty()
+            && self.cont_env_worklist.is_empty()
+            && self.seen_exprs.is_empty()
+    }
+
+    /// The frame account (#991): `env` counted at its one visit, after its
+    /// trace has let go of the frame's tables, and checked against the
+    /// recount's ledger in a check build (4f.6b). Nothing without an
+    /// account.
+    #[inline]
+    fn count_frame(&mut self, env: &Environment) {
+        if let Some(account) = &mut self.account {
+            let counted = env.count_at_mark(account.epoch, account.next);
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            if counted != 0 {
+                account
+                    .ledger
+                    .ledger_count(env.env_id(), account.epoch, counted);
+            }
+            account.bytes += counted;
+        }
+    }
+
+    /// The links of the level `level` heads (#991), once its frame has been
+    /// visited: `Environment::count_level_at_mark` counts only a frame the
+    /// marking has re-stamped.
+    #[inline]
+    fn count_links(&mut self, level: &Environment) {
+        if let Some(account) = &mut self.account {
+            let links = level.count_level_at_mark(account.next);
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            if links != 0 {
+                account.ledger.ledger_count_links(links);
+            }
+            account.bytes += links;
+        }
+    }
+}
+
+/// An environment and every environment it keeps live: the chain its
+/// parents make, which its own trace leaves to the walk, and what each
+/// environment's trace reports. Recorded and queued if the visitor's walk
+/// state has not seen it, by its `Rc`, so that the walk is a loop however
+/// the environments it reaches nest; walked by [`drain`].
+#[inline]
+pub(crate) fn env<V: SlotVisitor + ?Sized>(visitor: &mut V, env: &Rc<Environment>) {
+    let walks = visitor.walks();
+    if walks.seen_envs.insert(env.gc_identity()) {
+        walks.env_worklist.push(Rc::clone(env));
+    }
+}
+
+/// A tree-walker continuation held by `Rc`: the parked escape's, and a
+/// continuation value's `Jump` or `ComposableInvokeStep` `target` (a full
+/// jump's, or an abort's or exit's landing), whether that value is on the
+/// trampoline or nested in another continuation, a capture object's
+/// payload included. (`Captured` holds one too, but nothing constructs
+/// it.) A capture object's own continuation is its host payload, which the
+/// object's arm reports (`GcVisitor::trace_host`), not this. Recorded and
+/// queued, by `Rc` identity.
+#[inline]
+pub(crate) fn continuation<V: SlotVisitor + ?Sized>(visitor: &mut V, k: &Rc<CpsContinuation>) {
+    let walks = visitor.walks();
+    if walks.seen_conts.insert(Rc::as_ptr(k) as usize) {
+        walks.cont_worklist.push(Rc::clone(k));
+    }
+}
+
+/// A tree-walker continuation environment, a persistent `Rc` list, recorded
+/// by chain identity and queued as an O(1) snapshot.
+///
+/// Every `ContValue::Local` captures the chain below it, so a walk with no
+/// memo is exponential: `2ⁿ − 1` node visits, which measured 6.8 s for one
+/// collection at nesting depth 26. Skipping a chain already recorded is
+/// safe: its entries, and so its whole tail, were queued when it was first
+/// seen. Queued rather than traced at once, since a local continuation can
+/// capture another environment at every Scheme call depth.
+#[inline]
+pub(crate) fn cont_env<V: SlotVisitor + ?Sized>(visitor: &mut V, cont_env: &ContEnv) {
+    let walks = visitor.walks();
+    if walks.seen_cont_envs.insert(cont_env.gc_identity()) {
+        walks.cont_env_worklist.push(cont_env.clone());
+    }
+}
+
+/// The literals of code held outside the heap, through the expression's
+/// derived trace (#686), whose shared children come back here: walked at
+/// once, for every visitor, since its callers lend a borrowed `CpsExpr` (a
+/// suspended step's current expression), which cannot be queued. Memoized
+/// by node address, since bodies are shared through `Rc` across closures. A
+/// collection walks every closure's body, which is as deep as the code it
+/// came from, so the stack is grown as it goes (#617); a leaf goes no
+/// deeper, and the desugarer bounds the depth (`walk::MAX_FORM_DEPTH`).
+pub(crate) fn expr_literals<V: SlotVisitor + ?Sized>(visitor: &mut V, expr: &CpsExpr) {
+    if !visitor
+        .walks()
+        .seen_exprs
+        .insert(expr as *const CpsExpr as usize)
+    {
+        return;
+    }
+    crate::walk::ensure_sufficient_stack_if(expr.kind.is_nested(), || expr.trace(visitor));
+}
+
+/// Walk queued work: one item, if any is queued, answering whether there
+/// was any. The marker calls it whenever its own worklist is empty, until
+/// it answers false (`GcVisitor::drain`; `ObjectModel::drain_walks` at
+/// PR 4). Environments first, then continuations, then continuation
+/// environments.
+pub(crate) fn drain<V: SlotVisitor + ?Sized>(visitor: &mut V) -> bool {
+    let walks = visitor.walks();
+    if let Some(head) = walks.env_worklist.pop() {
+        visit_env_chain(visitor, head);
+    } else if let Some(k) = walks.cont_worklist.pop() {
+        // The continuation itself: an `Rc<CpsContinuation>`'s own trace
+        // would hand it back to the walk state, which has seen it.
+        k.as_ref().trace(visitor);
+        // Its levels' links (#991), once their frames have been visited:
+        // the trace above queued them, so they are walked first (F1).
+        visit_env(visitor);
+        let walks = visitor.walks();
+        k.for_each_level(|level| walks.count_links(level));
+    } else if let Some(cont_env) = walks.cont_env_worklist.pop() {
+        // Each entry is a continuation variable's name, which holds no
+        // value, and its value, whose level's links count (#991) once its
+        // trace has visited the level's frame.
+        for (_, value) in cont_env.iter() {
+            value.trace(visitor);
+            // The frames the trace queued, walked before the count (F1).
+            visit_env(visitor);
+            // The level's frame; the continuation environment it resumes
+            // under is queued by the trace above.
+            if let Some((frame, _)) = value.level() {
+                visitor.walks().count_links(frame);
+            }
+        }
+    } else {
+        return false;
+    }
+    true
+}
+
+/// Walk every queued environment, and every one their walks queue.
+pub(crate) fn visit_env<V: SlotVisitor + ?Sized>(visitor: &mut V) {
+    while let Some(head) = visitor.walks().env_worklist.pop() {
+        visit_env_chain(visitor, head);
+    }
+}
+
+/// Mark the values of a queued environment and of its parents, by
+/// reference, and queue the other environments they reach. The chain stops
+/// at the first parent the walk state has recorded: it was walked with its
+/// own chain, or is queued to be. Each frame is counted at its visit.
+fn visit_env_chain<V: SlotVisitor + ?Sized>(visitor: &mut V, head: Rc<Environment>) {
+    // The head was recorded when it was queued, so it is walked whatever
+    // the set says: by its own trace, since its `Rc`'s would hand it to
+    // `env` again, which has seen it, and stop there.
+    Environment::trace(&head, visitor);
+    visitor.walks().count_frame(&head);
+    let mut current = head.parent().map(|parent| parent.as_ref());
+    while let Some(env) = current {
+        if !visitor.walks().seen_envs.insert(env.gc_identity()) {
+            break;
+        }
+        env.trace(visitor);
+        visitor.walks().count_frame(env);
+        current = env.parent().map(|parent| parent.as_ref());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+    use crate::cont_value::ContValue;
+    use crate::cps_expr::CpsExprKind;
+    use crate::environment::{STAMP_CHARGED, STAMP_SHIFT};
+    use crate::heap::HostId;
+    use crate::tagged_value::TaggedValue;
+
+    /// Counts the values it is shown, with a walk state of its own that it
+    /// drains itself: a visitor that is not the marker.
+    #[derive(Default)]
+    struct Counting {
+        values: usize,
+        walks: TreeWalks,
+    }
+
+    impl SlotVisitor for Counting {
+        fn slot(&mut self, _: &Cell<TaggedValue>) {
+            self.values += 1;
+        }
+        fn pinned(&mut self, _: TaggedValue) {
+            self.values += 1;
+        }
+        fn host(&mut self, _: HostId) {
+            unreachable!("no heap object is traced here")
+        }
+        fn walks(&mut self) -> &mut TreeWalks {
+            &mut self.walks
+        }
+    }
+
+    /// A continuation environment 26 deep, each entry a local continuation
+    /// capturing the chain below it, inside a wrapper that holds one value,
+    /// as a recursion through `call-with-values` leaves one: drained, each
+    /// distinct chain is walked once, 26 + 25 + … + 1 = 351 entries each
+    /// reporting its one value, where a walk with no memo makes `2²⁶ − 1`
+    /// visits (`cont_env`'s doc). The drain is generic, and a default walk
+    /// state counts no frame: the frame's stamp is what it was.
+    #[test]
+    fn a_cont_env_nest_is_walked_once_per_entry() {
+        const DEPTH: usize = 26;
+        let global = Rc::new(Environment::with_heap(&crate::heap::new_shared_heap()));
+        let frame = Rc::new(Environment::for_temporaries(Rc::clone(&global)));
+        let stamp = 3 << STAMP_SHIFT | STAMP_CHARGED;
+        frame.set_stamp_for_test(stamp);
+        // What the walk of the frame and its parent reports, apart.
+        let mut alone = Counting::default();
+        env(&mut alone, &frame);
+        while drain(&mut alone) {}
+        let body = Rc::new(CpsExpr::new(CpsExprKind::ContRef(Rc::from("k"))));
+        let mut chain = ContEnv::new();
+        for i in 0..DEPTH {
+            let below = chain.clone();
+            chain = chain.insert(
+                Rc::from("k"),
+                ContValue::CallWithValuesConsumer {
+                    consumer: TaggedValue::fixnum(i as i64),
+                    original_cont: Box::new(ContValue::Local {
+                        param: Rc::from("v"),
+                        body: Rc::clone(&body),
+                        env: Rc::clone(&frame),
+                        cont_env: below,
+                    }),
+                },
+            );
+        }
+        let mut counting = Counting::default();
+        cont_env(&mut counting, &chain);
+        assert_eq!(counting.walks.queued_cont_envs().len(), 1);
+        assert_eq!(counting.values, 0, "queued, not walked");
+        let mut steps = 0;
+        while drain(&mut counting) {
+            steps += 1;
+        }
+        assert_eq!(counting.values, DEPTH * (DEPTH + 1) / 2 + alone.values);
+        // One step a distinct chain, the empty one under the deepest entry
+        // included; the frame is walked inside the first, before its
+        // entry's count (F1).
+        assert_eq!(steps, DEPTH + 1);
+        assert_eq!(counting.walks.seen_cont_envs.len(), DEPTH + 1);
+        assert!(counting.walks.queued_envs().is_empty());
+        assert_eq!(frame.stamp(), stamp, "a default walk state counts no frame");
+    }
+}

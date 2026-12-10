@@ -475,6 +475,9 @@ struct Rewriter {
     /// Each slot shown: what it held, and the marker written over it.
     slots: std::collections::HashMap<*const Cell<TaggedValue>, (TaggedValue, TaggedValue)>,
     restoring: bool,
+    /// Where the state's environments are queued, and never walked: the
+    /// rewriter is shown the edge, not the namespace's slots.
+    walks: patina_core::TreeWalks,
 }
 
 impl patina_core::SlotVisitor for Rewriter {
@@ -491,10 +494,14 @@ impl patina_core::SlotVisitor for Rewriter {
 
     // Values by copy, which no visitor writes.
     fn pinned(&mut self, _value: TaggedValue) {}
-    fn env(&mut self, _env: &Rc<Environment>) {}
-    fn continuation(&mut self, _k: &Rc<patina_core::CpsContinuation>) {}
-    fn cont_env(&mut self, _cont_env: &patina_core::cont_value::ContEnv) {}
-    fn expr_literals(&mut self, _expr: &patina_core::CpsExpr) {}
+
+    fn host(&mut self, _id: patina_core::heap::HostId) {
+        unreachable!("only the marker's object trace reports a host payload")
+    }
+
+    fn walks(&mut self) -> &mut patina_core::TreeWalks {
+        &mut self.walks
+    }
 }
 
 impl Rewriter {

@@ -909,11 +909,11 @@ mod tests {
         use patina_core::heap::new_shared_heap;
         use std::rc::Rc;
 
-        /// Roots the importer alone.
+        /// Roots the importer alone, through its `Rc`'s trace, the edge.
         struct Importer<'a>(&'a Rc<Environment>);
         impl RootProvider for Importer<'_> {
             fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
-                visitor.env(self.0);
+                patina_core::Trace::trace(self.0, visitor);
             }
         }
 

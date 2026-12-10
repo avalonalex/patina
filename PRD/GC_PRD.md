@@ -1478,14 +1478,16 @@ slot visitor, so 4b–4e reshape these structures under it, and 4f does not star
 tree-walker structure shared through `Rc`: frames (`env`), continuation environments (`cont_env`) and code literals
 (`expr_literals`). Tree-walker frames stay `Rc<Environment>` for good (decision 1, §11.4), and 4f's host payloads go on
 holding them, continuation environments and code; walked without deduplication, a persistent chain costs exponential
-time (`visit_once`'s doc: 6.8 s for one collection at nesting depth 26; `docs/GC_DESIGN.md` §9.4). `patina-gc`'s
-`SlotVisitor` above names no core type. Settled at 4f.8 ([#993]): the walks stay declared on core's `SlotVisitor` until
-5a creates `patina-gc`, and `continuation` stays with them, for the tree-walker's parked escape, which holds a
-continuation bare, and for a continuation value's `Jump` or `ComposableInvokeStep` target (a full jump's, or an abort's
-or exit's landing), wherever that value lives: on the trampoline, or nested in another capture's payload when one is
-captured mid-jump, so a payload's trace reaches the walk too. A host payload itself is traced by core's trace arm, since
-the payload table and the marker are both core's, so no PR of 4f calls `host(id)`, and it is declared at 5a with the
-crate; what a payload's trace meets still goes through the walks.
+time (`walks::cont_env`'s doc: 6.8 s for one collection at nesting depth 26; `docs/GC_DESIGN.md` §9.4). `patina-gc`'s
+`SlotVisitor` above names no core type. Settled at 4f.8 ([#993]): the walks stayed declared on core's `SlotVisitor` until
+5a, and `continuation` with them, for the tree-walker's parked escape, which holds a continuation bare, and for a
+continuation value's `Jump` or `ComposableInvokeStep` target (a full jump's, or an abort's or exit's landing), wherever
+that value lives: on the trampoline, or nested in another capture's payload when one is captured mid-jump, so a
+payload's trace reaches the walk too. Since 5a.3 (D1 (b) on [#1053]) they are no methods of the trait: they are core's
+functions (`heap/walks.rs`), recording each structure in the walk state every visitor answers from `walks()`, and
+`host(id)` is declared on core's trait, reported by the owner's arm in the marker's object trace and traced by
+`GcVisitor::trace_host`; what a payload's trace meets still goes through the walks. The trait takes its object model's
+type parameter, with `walks()` answering `M::Walks`, when it moves to `patina-gc` (5a.3's PR 4).
 
 | Obligation of every `Collector` | Content |
 |---|---|

@@ -55,7 +55,10 @@ pub struct GcStats {
 pub struct PhaseTimes {
     /// The root providers' `trace_roots`.
     pub roots: Duration,
-    /// Marking from the roots (`GcVisitor::drain`).
+    /// Marking from the roots (`GcVisitor::drain`), the walks of the
+    /// structures shared off the heap that the roots reported among it:
+    /// since 5a.3 (#1053) an environment a root provider reports is queued
+    /// in `trace_roots` and walked here.
     pub mark: Duration,
     /// The ephemeron fixpoint, and breaking the ephemerons it left. Until
     /// 4e.5 (#945) the fixpoint took the VM's continuation ids too, and a

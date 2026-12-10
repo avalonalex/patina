@@ -14,8 +14,9 @@
 //! answers, made held (`Heap::new_host_namespace`, #835), or one
 //! `Heap::hold_namespace` held; until stage 5e the deprecated
 //! `hold_environment` holds any environment of the heap (#831). The table
-//! holds the environment, and a collection traces it with
-//! `GcVisitor::visit_env`, its bindings and its parent chain. A host that
+//! holds the environment, and a collection queues it with `walks::env` and
+//! walks it in the marker's drain (`walks::visit_env`), its bindings and its
+//! parent chain. A host that
 //! holds an environment by its own `Rc` instead, as the legacy pipeline's
 //! callers do, can have the table trace it for as long as anything holds it
 //! ([`HandleTable::track`]); the table keeps it weakly.
@@ -127,7 +128,7 @@ pub struct HandleTable {
     /// `root_set`'s reason.
     #[trace(
         skip,
-        reason = "weak by design: each entry names its owner by its word, never traced, and the owner's trace arm traces the payload, inside the mark phase's one fixpoint (`heap/host_payloads.rs`); tracing it here would keep every payload alive"
+        reason = "weak by design: each entry names its owner by its word, never traced, and the owner's trace arm reports the payload's id, which the marker traces (`GcVisitor::trace_host`), inside the mark phase's one fixpoint (`heap/host_payloads.rs`); tracing it here would keep every payload alive"
     )]
     payloads: Rc<HostPayloadTable>,
     /// The placeholder stores of the heap's namespaces, by `env_id` (#836):
@@ -601,7 +602,8 @@ mod tests {
             by_name: HeapTable::new(Some(by_name)),
             ports: PortTable::new(),
             finals: FinalRegistry::new(),
-            // Weak, never traced (#987): its owners' arms trace each payload.
+            // Weak, never traced (#987): its owners' arms report each
+            // payload, which the marker traces (`GcVisitor::trace_host`).
             payloads: HostPayloadTable::new(h.external_bytes_handle()),
             // Weak, never traced (#836): it holds no value to keep.
             placeholders: PlaceholderList::new(),
