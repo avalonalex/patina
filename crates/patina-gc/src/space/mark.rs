@@ -34,7 +34,7 @@ use crate::word::{Address, Word};
 const REFERENCE_BIT: u64 = 0b0100;
 
 /// The low byte of every header (§5's immediates, §6).
-const HEADER_LOW: u64 = 0x81;
+pub(crate) const HEADER_LOW: u64 = 0x81;
 
 /// An object of the small-object space, as validation found it: where it
 /// starts, how many granules it covers, its kind and its block. The extent

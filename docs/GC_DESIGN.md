@@ -2568,8 +2568,24 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   major or the one before (full, recyclable and never taken, or retired
   partly swept) has its earlier epochs' `STATE`s cleared before the flip
   and is stamped with this major. It clears `STATE` alone, so an object
-  allocated since keeps its `HASHED` (#1055). Still to come: the marker
-  (5a.6's PR 2); the poison fill of holes (#1054, D5).
+  allocated since keeps its `HASHED` (#1055). Since 5a.6's PR 2 the
+  marker (`space::marker`, an `unsafe impl SlotVisitor`) marks what the
+  words it is shown reach, through the layout table: it marks an object
+  before it pushes it, continues with the first child a scan marks and
+  pushes the rest, so a pair continues with its car and pushes its cdr,
+  and takes a tail of values 256 words a pop, its rest one range entry.
+  Its stack is a `Vec` grown on demand to at most `max(1 MiB, committed
+  block bytes / 32)`. An object that would pass that cap, already marked,
+  sets its block's `RESCAN` flag instead, and a block whose flag goes
+  from 0 to 1 joins the rescan list. Once the stack is empty the marker
+  rescans a flagged block, its flag cleared first, tracing every object of
+  it this epoch marked by its start bytes, each to its `END`: a known
+  header names its kind, and any other start is a headerless object,
+  every word of it a value (the interim rule), but a moved hash's
+  granule. Then it drains the walk state, until none of the three has
+  work. Until 5a.7 ephemerons are strong, and host ids and host fields'
+  words are recorded, their edges traced by no one. Still to come: the
+  collector over it (5a.6's PR 3); the poison fill of holes (#1054, D5).
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
   unhinted try, the window's edges); 10,000 placed 16 GiB reservations,
   each the full size and in the window, which a leak would exhaust;
