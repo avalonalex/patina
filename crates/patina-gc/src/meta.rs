@@ -10,10 +10,12 @@
 //! | 6 | [`LOG`]: armed; the first store into this granule must be logged | every granule | the collector arms it, the barrier disarms it |
 //! | 7 | [`HASH_MOVED`]: the copy carries a trailing granule with the original hash | start granule | collector |
 //!
-//! Every bit is named here, though each has its first reader later: the
-//! sweep reads `STATE` and `END` (5a.5), the marker writes them (5a.6), and
-//! the rest come with ephemerons (5a.7), identity hashing (#1055), the
-//! barrier (stage 7) and evacuation (stage 8). A granule's byte is at
+//! Every bit is named here, each read from the item named: the sweep reads
+//! `STATE` and `END` (5a.5) and the marker writes them (5a.6), whose
+//! validation and rescan also read `HASH_MOVED`, a moved hash's trailing
+//! granule; the rest come with ephemerons (5a.7), identity hashing (#1055),
+//! the barrier (stage 7) and evacuation (stage 8), which first sets
+//! `HASH_MOVED`. A granule's byte is at
 //! `meta_bias + (address >> 4)`, the shift and the `LOG` bit being §14's
 //! `GranuleLog { shift: 4, log_bit: 6 }`, which stage 6 freezes.
 

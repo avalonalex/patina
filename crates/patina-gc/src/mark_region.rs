@@ -40,8 +40,10 @@ use crate::vm::VirtualMemory;
 
 /// A step of §9.9's epilogue, by its number there; step 4 was removed
 /// (row 11's ruling of 2026-11-28 on #782), and its number is kept.
+/// Non-exhaustive: an embedder's own steps may join (Q-N3 on #1053).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum EpilogueStep {
     /// 1. Trace to completion: the marker's drain.
     Trace = 1,

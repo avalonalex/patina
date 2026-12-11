@@ -479,8 +479,10 @@ jobs:
     runs-on: ubuntu-latest
     # Measured locally (M4 Pro, 2026-12-07): core's subset in 131 s and
     # patina-gc in 11 s, after a warm build; the runner was about 2.2x
-    # slower than that Mac on the interpreter lanes. The limit stops a test
-    # that a change makes crawl under the interpreter.
+    # slower than that Mac on the interpreter lanes. With 5a.6's marker and
+    # MarkRegion (2026-12-11) the Mac took 152 s and 525 s, and this job
+    # 23 minutes on the runner, setup included: about half the limit. The
+    # limit stops a test that a change makes crawl under the interpreter.
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4

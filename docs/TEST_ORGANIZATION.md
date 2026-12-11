@@ -228,7 +228,8 @@ ignored, for each system it runs on (Linux has one more ignored
 `patina-gc` test than macOS). Since 5a.3's PR 4c, `HeapTable` and its
 unguarded read are `patina-gc`'s, so their tests run in that part, with the
 root set's and, since PR 5, the collector contract's (`MutatorSet`'s
-registry, `PinTable`, `Roots`); core's subset keeps the host payload and
+registry, `PinTable`, `Roots`), and since 5a.6 the marking's (the
+per-object validation, the marker, `MarkRegion`); core's subset keeps the host payload and
 port tables, whose tests reach the unguarded read through core's calls. Run it after touching
 an `unsafe` block of either crate, and when `rust-toolchain.toml` is bumped
 (raise its nightly to the same release). Core's modules whose tests run Scheme programs or deep
