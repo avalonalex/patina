@@ -93,6 +93,21 @@ impl FinalRegistry {
         }
     }
 
+    /// Queue the host payloads step 6 found dead, `ids` from the table's
+    /// prune, which answers each payload once, the first time it finds its
+    /// owner dead: so none is registered here or queued already, and the
+    /// batch skips [`Self::queue`]'s search, linear in the lists, which
+    /// thousands of payloads dying in one major would pay for each.
+    pub(crate) fn queue_found(&mut self, ids: &[u32]) {
+        debug_assert!(
+            ids.iter()
+                .all(|&id| !self.queued.contains(&(FinalKind::HostPayload, id))),
+            "a payload the table's prune answered twice"
+        );
+        self.queued
+            .extend(ids.iter().map(|&id| (FinalKind::HostPayload, id)));
+    }
+
     /// The queued entries, taken out in id order, then kind order (core's
     /// drain's order, `heap/finalize.rs`).
     pub fn drain(&mut self) -> Vec<(FinalKind, u32)> {

@@ -67,7 +67,9 @@
 //!   production collector's type, with an inherent major in §9.9's
 //!   [`EpilogueStep`] order reporting [`MarkStats`], which only tests
 //!   instantiate before 5a.12c; since 5a.7 the marker resolves ephemerons
-//!   by key, breaking the dead ones to [`BWP`];
+//!   by key, breaking the dead ones to [`BWP`], and traces host payloads
+//!   in the same fixpoint through the embedder's table, which a major
+//!   prunes at step 6, a seam crate-private until its form is ruled;
 //! - the finalization registry ([`finalize`], 5a.7): [`FinalRegistry`],
 //!   with young and old lists, the [`WeakRegistry`]'s `finals`, which a
 //!   major classifies at its step 7 and the embedder drains in id order.
@@ -99,6 +101,7 @@ pub mod table;
 pub mod test_model;
 pub mod visit;
 pub mod vm;
+mod weak;
 mod word;
 
 pub use attrs::GcAttrs;

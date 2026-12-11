@@ -38,11 +38,11 @@
 //! inside a live object; the rescan still reads nothing outside the block,
 //! and it traces a live headered object to its header's extent.
 //!
-//! **What each role does:** a value is marked; a host id, and a host
-//! field's word, are recorded ([`Marker::hosts`]), their edges traced by no
-//! one until 5a.7's PR 3, which is why `MarkRegion::major` reports its
-//! marking incomplete; a header, a fixnum, a link, a raw word and a
-//! pointer-free kind's tail are never read as references.
+//! **What each role does:** a value is marked; a host id a trace reports,
+//! and a host field's word, are recorded, and step 2's fixpoint
+//! ([`Marker::fixpoint`]) has the embedder's table decode each word and
+//! trace each payload once (5a.7's PR 3); a header, a fixnum, a link, a raw
+//! word and a pointer-free kind's tail are never read as references.
 //!
 //! **Ephemerons, by key** (5a.7, #1053; §9.5). An ephemeron whose key is
 //! live has its datum traced. One whose key is not live yet waits on it:
@@ -71,6 +71,7 @@ use crate::space::blocks::{BlockIndex, GRANULES_PER_BLOCK, block_flags, space_id
 use crate::space::mark::{HEADER_LOW, ObjSpan, is_reference};
 use crate::space::sos::Spaces;
 use crate::visit::SlotVisitor;
+use crate::weak::HostEdges;
 use crate::word::{Address, BWP, Word};
 
 /// The link word of the last ephemeron of a chain: fixnum 1. A link at rest
@@ -122,6 +123,13 @@ pub struct MarkCounts {
     pub strong_ephemerons: u64,
     /// Ephemerons' keys validation refused, taken as live.
     pub foreign_keys: u64,
+    /// Host payloads traced, each once per marking.
+    pub hosts_traced: u64,
+    /// Host ids and host fields' words recorded with no table to trace
+    /// them by, each time recorded.
+    pub hosts_untraced: u64,
+    /// Host fields' words the table decoded to no payload.
+    pub stale_host_words: u64,
 }
 
 /// One entry of the mark stack.
@@ -170,7 +178,11 @@ pub(crate) struct Marker<'a, M: ObjectModel> {
     cap: usize,
     rescan: Vec<BlockIndex>,
     counts: MarkCounts,
-    host_ids: Vec<HostId>,
+    /// Host payloads to trace, each queued once.
+    host_queue: Vec<HostId>,
+    /// One bit per host payload slot: queued this marking.
+    host_seen: Vec<u64>,
+    /// Host fields' words to decode.
     host_words: Vec<Word>,
     pending: Pending,
 }
@@ -193,7 +205,8 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
             cap,
             rescan: Vec::new(),
             counts: MarkCounts::default(),
-            host_ids: Vec::new(),
+            host_queue: Vec::new(),
+            host_seen: Vec::new(),
             host_words: Vec::new(),
             pending: Pending::default(),
         }
@@ -204,13 +217,18 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
         self.counts
     }
 
-    /// The host payloads it was shown, recorded for 5a.7's fixpoint, which
-    /// traces their edges: the ids a trace reported ([`SlotVisitor::host`]),
-    /// and the raw words of the host fields of the objects it scanned. A
-    /// rescan scans an object again, so a word may be recorded more than
-    /// once: 5a.7 takes each once.
-    pub(crate) fn hosts(&self) -> (&[HostId], &[Word]) {
-        (&self.host_ids, &self.host_words)
+    /// Queue the host payload `id` names for the fixpoint, once per
+    /// marking however often it is shown: a rescan meets an owner again,
+    /// and a payload may be reached through several.
+    fn queue_host(&mut self, id: HostId) {
+        let (word, bit) = (id.index() as usize / 64, id.index() % 64);
+        if word >= self.host_seen.len() {
+            self.host_seen.resize(word + 1, 0);
+        }
+        if self.host_seen[word] & (1 << bit) == 0 {
+            self.host_seen[word] |= 1 << bit;
+            self.host_queue.push(id);
+        }
     }
 
     /// Finish the marking: scan the stack until it is empty, then rescan a
@@ -230,25 +248,60 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
         }
     }
 
-    /// Trace the datums of the ephemerons whose key was marked since they
-    /// were chained, and what they reach, until no chain is left queued
-    /// (§9.9's step 2, the ephemeron half of its one fixpoint). Each
-    /// ephemeron's link goes back to fixnum 0. Runs after [`Self::drain`].
-    pub(crate) fn fixpoint(&mut self) {
-        let regions = self.spaces.regions();
-        while let Some(mut e) = self.pending.woken.pop() {
-            loop {
-                let (_, datum, link) = self.slots_of(e).expect("a chained ephemeron was validated");
-                let next = regions.slot(link).load();
-                regions.slot(link).store(AT_REST);
-                self.counts.ephemerons_woken += 1;
-                self.root(regions.slot(datum).load());
-                if next == END_OF_CHAIN {
-                    break;
-                }
-                e = Address::new(next.raw() as usize);
+    /// §9.9's step 2, the one fixpoint of ephemerons and host payloads:
+    /// until nothing is left to do, trace the datums of a chain of
+    /// ephemerons whose key was marked since they were chained, decode a
+    /// host field's word through `hosts`, or trace a payload through it,
+    /// draining after each, so that a key a payload reaches wakes its
+    /// chain and a payload a datum reaches is traced, in either order:
+    /// sequencing the weak kinds separately was a use-after-free (PRD §9.5's
+    /// table, commit `1d18c49`). Each ephemeron's link goes back to
+    /// fixnum 0. With no table, what the marking recorded of host payloads
+    /// is counted untraced. Runs after [`Self::drain`].
+    pub(crate) fn fixpoint(&mut self, hosts: Option<&dyn HostEdges<M>>) {
+        loop {
+            if let Some(e) = self.pending.woken.pop() {
+                self.resolve_chain(e);
+                self.drain();
+                continue;
             }
+            let Some(table) = hosts else { break };
+            if let Some(word) = self.host_words.pop() {
+                match table.id_of(word) {
+                    Some(id) => self.queue_host(id),
+                    None => self.counts.stale_host_words += 1,
+                }
+                continue;
+            }
+            let Some(id) = self.host_queue.pop() else {
+                break;
+            };
+            self.counts.hosts_traced += 1;
+            table.trace(id, self);
             self.drain();
+        }
+        if hosts.is_none() {
+            let untraced = self.host_queue.len() + self.host_words.len();
+            self.counts.hosts_untraced += untraced as u64;
+            self.host_queue.clear();
+            self.host_words.clear();
+        }
+    }
+
+    /// Trace the datums of the chain of ephemerons from `e`, whose key was
+    /// marked, each link back to fixnum 0.
+    fn resolve_chain(&mut self, mut e: Address) {
+        let regions = self.spaces.regions();
+        loop {
+            let (_, datum, link) = self.slots_of(e).expect("a chained ephemeron was validated");
+            let next = regions.slot(link).load();
+            regions.slot(link).store(AT_REST);
+            self.counts.ephemerons_woken += 1;
+            self.root(regions.slot(datum).load());
+            if next == END_OF_CHAIN {
+                return;
+            }
+            e = Address::new(next.raw() as usize);
         }
     }
 
@@ -257,7 +310,11 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
     /// `KEYHINT` is cleared (§9.9's step 3). Runs after [`Self::fixpoint`].
     pub(crate) fn break_ephemerons(&mut self) {
         debug_assert!(
-            self.pending.woken.is_empty() && self.stack.is_empty() && self.rescan.is_empty(),
+            self.pending.woken.is_empty()
+                && self.stack.is_empty()
+                && self.rescan.is_empty()
+                && self.host_queue.is_empty()
+                && self.host_words.is_empty(),
             "ephemerons broken before the fixpoint ended"
         );
         let regions = self.spaces.regions();
@@ -629,7 +686,7 @@ unsafe impl<M: ObjectModel> SlotVisitor<M> for Marker<'_, M> {
     }
 
     fn host(&mut self, id: HostId) {
-        self.host_ids.push(id);
+        self.queue_host(id);
     }
 
     /// Weak where `at` validates as an ephemeron whose slots these are: the
@@ -669,6 +726,7 @@ mod tests {
         init_headered, init_pair,
     };
     use crate::vm::VecBacked;
+    use crate::weak::test_table::TestHosts;
 
     const PAIR: u8 = 0b0100;
     const VECTOR: u8 = 0b0110;
@@ -759,15 +817,16 @@ mod tests {
         /// Begin a major and mark from `roots` with a stack of `cap`
         /// entries (the default where `None`).
         fn mark(&mut self, roots: &[Word], cap: Option<usize>) -> MarkCounts {
-            self.mark_hosts(roots, cap).0
+            self.mark_hosts(roots, cap, None)
         }
 
-        /// [`Self::mark`], answering the host records too.
+        /// [`Self::mark`], with `hosts` lent to the fixpoint.
         fn mark_hosts(
             &mut self,
             roots: &[Word],
             cap: Option<usize>,
-        ) -> (MarkCounts, Vec<HostId>, Vec<Word>) {
+            hosts: Option<&dyn HostEdges<TestModel>>,
+        ) -> MarkCounts {
             self.start();
             let mut walks = ();
             let mut marker = match cap {
@@ -778,15 +837,13 @@ mod tests {
                 marker.pinned(root);
             }
             marker.drain();
-            marker.fixpoint();
+            marker.fixpoint(hosts);
             marker.break_ephemerons();
             assert!(
                 marker.stack.capacity() <= marker.cap,
                 "the stack grew past its cap"
             );
             let counts = marker.counts();
-            let (ids, words) = marker.hosts();
-            let hosts = (ids.to_vec(), words.to_vec());
             let regions = self.spaces.regions();
             for b in 0..self.spaces.pool().committed_blocks() {
                 let flags = regions.entry(BlockIndex::new(b)).flags();
@@ -797,7 +854,7 @@ mod tests {
                     "block {b} left a KEYHINT"
                 );
             }
-            (counts, hosts.0, hosts.1)
+            counts
         }
 
         /// The granules the spaces have committed.
@@ -940,26 +997,109 @@ mod tests {
         assert_eq!(counts.marked_objects, roots.len() as u64 + 1);
     }
 
-    #[test]
-    fn host_words_are_recorded_and_not_followed_until_5a_7_s_pr_3() {
-        let mut heap = Heap::new();
+    /// A host object of the test model, its field `word`.
+    fn host_naming(heap: &Heap, word: Word) -> Word {
         let host = heap.headered(HostHandle::LAYOUT, OTHER, 0);
+        heap.set(host, 1, word);
+        host
+    }
+
+    #[test]
+    fn with_no_table_a_host_is_counted_untraced_and_not_followed() {
+        let mut heap = Heap::new();
         let decoy = heap.pair(fixnum(3), fixnum(0));
-        heap.set(host, 1, decoy);
+        let host = host_naming(&heap, decoy);
         let cell = heap.headered(Cell::LAYOUT, OTHER, 0);
         heap.set(cell, 1, host);
-        let (_, ids, words) = heap.mark_hosts(&[cell], None);
+        let counts = heap.mark_hosts(&[cell], None, None);
         assert!(heap.marked(host) && heap.marked(cell));
-        // The host field's word is recorded, not followed.
+        // The host field's word is not a value: it is not followed.
         assert!(!heap.marked(decoy));
-        assert_eq!((ids, words), (vec![], vec![decoy]));
-        // A trace's report of an id is recorded as it came.
+        assert_eq!((counts.hosts_untraced, counts.hosts_traced), (1, 0));
+        // An id a trace reports twice is queued once, and counted once.
         heap.start();
         let mut walks = ();
         let mut marker = Marker::<TestModel>::new(&heap.spaces, &mut walks);
-        let id = HostId::from_parts(7, crate::host::Generation::default());
+        let id = HostId::from_parts(70, crate::host::Generation::default());
         marker.host(id);
-        assert_eq!(marker.hosts(), (&[id][..], &[][..]));
+        marker.host(id);
+        marker.fixpoint(None);
+        assert_eq!(marker.counts().hosts_untraced, 1);
+        assert!(marker.host_queue.is_empty() && marker.host_words.is_empty());
+    }
+
+    /// Each payload the marking meets is traced once, however many fields
+    /// name it and whether a field or a trace reports it; a word that names
+    /// no payload, or a queued one, is counted stale and traces nothing.
+    #[test]
+    fn a_payload_s_edges_are_traced_once_inside_the_fixpoint() {
+        let mut heap = Heap::new();
+        let mut hosts = TestHosts::default();
+        let (a, b, c) = (
+            heap.pair(fixnum(1), fixnum(0)),
+            heap.pair(fixnum(2), fixnum(0)),
+            heap.pair(fixnum(3), fixnum(0)),
+        );
+        let (_, first) = hosts.add(fixnum(0), vec![a]);
+        let (inner, _) = hosts.add(fixnum(0), vec![b]);
+        hosts.get_mut(0).payloads.push(inner);
+        let (_, gone) = hosts.add(fixnum(0), vec![c]);
+        hosts.get_mut(2).queue_for_test();
+        let roots = [
+            host_naming(&heap, first),
+            host_naming(&heap, first),
+            host_naming(&heap, TestHosts::word(9)),
+            host_naming(&heap, gone),
+        ];
+        let counts = heap.mark_hosts(&roots, Some(1), Some(&hosts));
+        assert!(heap.marked(a) && heap.marked(b));
+        assert!(!heap.marked(c), "a queued payload was traced");
+        assert_eq!(
+            (hosts.traces(0), hosts.traces(1), hosts.traces(2)),
+            (1, 1, 0)
+        );
+        assert_eq!(
+            (
+                counts.hosts_traced,
+                counts.stale_host_words,
+                counts.hosts_untraced
+            ),
+            (2, 2, 0)
+        );
+    }
+
+    /// Step 2's one fixpoint, in both orders at once: a payload reaches an
+    /// ephemeron's key, whose datum names a payload, which reaches another
+    /// ephemeron's key. Sequencing the kinds, ephemerons until none wakes
+    /// and then payloads once, would break the second ephemeron.
+    #[test]
+    fn the_fixpoint_interleaves_payloads_and_ephemerons() {
+        let mut heap = Heap::new();
+        let mut hosts = TestHosts::default();
+        let key = heap.pair(fixnum(1), fixnum(0));
+        let other_key = heap.pair(fixnum(2), fixnum(0));
+        let last = heap.pair(fixnum(3), fixnum(0));
+        let (_, holds_key) = hosts.add(fixnum(0), vec![key]);
+        let (_, holds_other) = hosts.add(fixnum(0), vec![other_key]);
+        let datum = host_naming(&heap, holds_other);
+        let first = heap.ephemeron(key, datum);
+        let second = heap.ephemeron(other_key, last);
+        let roots = [first, second, host_naming(&heap, holds_key)];
+        let counts = heap.mark_hosts(&roots, None, Some(&hosts));
+        assert!(
+            [key, datum, other_key, last]
+                .iter()
+                .all(|&w| heap.marked(w))
+        );
+        assert_eq!(heap.get(second, 2), last, "the second ephemeron was broken");
+        assert_eq!(
+            (
+                counts.ephemerons_broken,
+                counts.ephemerons_woken,
+                counts.hosts_traced
+            ),
+            (0, 2, 2)
+        );
     }
 
     /// A report that does not validate as an ephemeron, here a vector's
@@ -1046,7 +1186,7 @@ mod tests {
         assert_eq!(marker.counts().ephemerons_pended, 2);
         marker.pinned(opener);
         marker.drain();
-        marker.fixpoint();
+        marker.fixpoint(None);
         marker.break_ephemerons();
         let counts = marker.counts();
         drop(marker);
@@ -1077,7 +1217,7 @@ mod tests {
         marker.drain();
         marker.pinned(key);
         marker.drain();
-        marker.fixpoint();
+        marker.fixpoint(None);
         marker.break_ephemerons();
         let counts = marker.counts();
         drop(marker);
@@ -1120,7 +1260,7 @@ mod tests {
         marker.pinned(e);
         marker.pinned(other);
         marker.drain();
-        marker.fixpoint();
+        marker.fixpoint(None);
         marker.break_ephemerons();
         let counts = marker.counts();
         drop(marker);
@@ -1180,7 +1320,7 @@ mod tests {
         let (at, k, d) = slots(swapped);
         marker.ephemeron(at, d, k);
         marker.drain();
-        marker.fixpoint();
+        marker.fixpoint(None);
         marker.break_ephemerons();
         let counts = marker.counts();
         drop(marker);
@@ -1220,7 +1360,7 @@ mod tests {
         marker.ephemeron(at(e4), word(e4, 1), word(holder, 1));
         marker.ephemeron(at(e5), word(holder, 2), word(e5, 2));
         marker.drain();
-        marker.fixpoint();
+        marker.fixpoint(None);
         marker.break_ephemerons();
         let counts = marker.counts();
         drop(marker);
@@ -1268,7 +1408,7 @@ mod tests {
         );
         marker.ephemeron(out_at, ok, od);
         marker.drain();
-        marker.fixpoint();
+        marker.fixpoint(None);
         marker.break_ephemerons();
         let counts = marker.counts();
         drop(marker);
@@ -1302,7 +1442,7 @@ mod tests {
         assert_eq!(hint(), 0);
         assert!(!heap.marked(datum));
         marker.drain();
-        marker.fixpoint();
+        marker.fixpoint(None);
         assert!(heap.marked(datum));
     }
 
@@ -1328,7 +1468,7 @@ mod tests {
         marker.drain();
         marker.pinned(k1);
         marker.drain();
-        marker.fixpoint();
+        marker.fixpoint(None);
         marker.break_ephemerons();
         let counts = marker.counts();
         drop(marker);
