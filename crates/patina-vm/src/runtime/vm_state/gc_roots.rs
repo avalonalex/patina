@@ -226,9 +226,18 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
 /// basis, read +0.2 to +1.2% with the hole first and the store out of line
 /// (instruction counts, 2026-11-30, #943).
 ///
-/// Out of line and cold, as the pass it replaces was, so that the capture
-/// paths keep their shape.
-#[cold]
+/// Out of line, as the pass it replaces was, so that the capture paths keep
+/// their shape. Not `#[cold]`: that made no caller's code smaller, and it
+/// placed the function among the binary's last, where its address followed
+/// the size of everything linked before it, core's collector included. A
+/// capture of a deep stack spends most of its time in the walk's inner
+/// loop. Where 192 bytes more of core moved that loop across a 4 KiB
+/// boundary, the VM's capture probes cost 14 to 21% more cycles at equal
+/// instructions (`samedepth1000`, `escape1000`, `ctakdeep`,
+/// `capture-extents1000`; `ctak` 9%, `fibc` 5%), in the build with
+/// functions aligned to 64 bytes (GC stage 5a.3, PR 5). Not cold, it is
+/// placed among the VM's functions, ahead of core's, so a change to core no
+/// longer moves it; a change to the VM still can.
 #[inline(never)]
 pub(in crate::runtime) fn retire_snapshot(
     words: &[Cell<TaggedValue>],
