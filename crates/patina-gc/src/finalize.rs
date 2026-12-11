@@ -8,13 +8,14 @@
 //! break are done, before anything reuses the dead objects' granules: an
 //! entry whose object is dead moves to the queue, so it is never classified
 //! again once its granules are reused. The embedder drains the queue after
-//! the collection returns and before Scheme resumes, never inside it (F4);
-//! teardown queues everything (F5).
+//! the collection returns and before Scheme resumes, never inside it
+//! (§14; the `Collector` contract's clause 4), and the drain runs no Scheme
+//! and allocates nothing (F4); teardown queues everything (F5).
 //!
 //! **Young and old.** An entry is young until the first collection after
 //! its registration finds its object live, and old after. A major
 //! classifies both lists; the minor's rule, young entries only, comes with
-//! the first minor (stage 6), which [`CollectionKind`](crate::CollectionKind)
+//! the first minor (stage 7), which [`CollectionKind`](crate::CollectionKind)
 //! does not have yet.
 //!
 //! **Keys** (Q-W2 (a), recommended on #1053 and pending): an entry's object
@@ -155,6 +156,14 @@ mod tests {
         for n in 0..4 {
             r.register(word(n), FinalKind::Port, n as u32);
         }
+        assert_eq!(
+            r.counts(),
+            FinalCounts {
+                young: 4,
+                old: 0,
+                queued: 0
+            }
+        );
         let dead = [word(1), word(3)];
         assert_eq!(r.classify_major(|w| !dead.contains(&w)), 2);
         assert_eq!(
@@ -166,6 +175,14 @@ mod tests {
             }
         );
         r.register(word(9), FinalKind::Foreign, 9);
+        assert_eq!(
+            r.counts(),
+            FinalCounts {
+                young: 1,
+                old: 2,
+                queued: 2
+            }
+        );
         // Old entry 0 dies, young 9 lives.
         assert_eq!(r.classify_major(|w| w != word(0)), 1);
         assert_eq!(
@@ -232,17 +249,47 @@ mod tests {
         assert_eq!(r.counts(), FinalCounts::default());
     }
 
-    /// Queuing a registered entry takes it off its list, so a later
-    /// collection that finds its object dead does not queue it again, and
-    /// queuing twice queues once.
+    /// Queuing a registered entry takes it off its list, young or old, so
+    /// a later collection that finds its object dead does not queue it
+    /// again; it takes only the entry of that kind and id; and queuing
+    /// twice queues once.
     #[test]
     fn queuing_a_registered_entry_unregisters_it() {
         let mut r = FinalRegistry::default();
         r.register(word(1), FinalKind::Thread, 1);
+        r.register(word(4), FinalKind::Thread, 4);
+        r.classify_major(|_| true);
+        assert_eq!(
+            r.counts(),
+            FinalCounts {
+                young: 0,
+                old: 2,
+                queued: 0
+            }
+        );
         r.register(word(2), FinalKind::Port, 1);
+        r.register(word(3), FinalKind::Thread, 2);
+        // Old (Thread, 1) and young (Thread, 2) leave their lists.
         r.queue(FinalKind::Thread, 1);
         r.queue(FinalKind::Thread, 1);
-        assert_eq!(r.classify_major(|_| false), 1);
-        assert_eq!(r.drain(), [(FinalKind::Port, 1), (FinalKind::Thread, 1)]);
+        r.queue(FinalKind::Thread, 2);
+        assert_eq!(
+            r.counts(),
+            FinalCounts {
+                young: 1,
+                old: 1,
+                queued: 2
+            }
+        );
+        assert_eq!(r.classify_major(|_| false), 2);
+        assert_eq!(
+            r.drain(),
+            [
+                (FinalKind::Port, 1),
+                (FinalKind::Thread, 1),
+                (FinalKind::Thread, 2),
+                (FinalKind::Thread, 4),
+            ]
+        );
     }
 }

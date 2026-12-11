@@ -1598,7 +1598,8 @@ closed internal enum stored inline and keyed by a `u32` `HostId` (with a generat
 5a.7 departs from the sketch in two places so far. Its PR 1 keeps the pending ephemerons in the marker, for one
 marking, their chains in the ephemerons' own link words, so `WeakRegistry` has no `ephemerons` field. Its PR 2 builds
 `FinalRegistry` with `register(obj: Word, …)` and `queue(kind, id)`, as core's registry needs until 5b (Q-W2 (a) on
-[#1053], pending the owner's ruling; a ruling for (b) changes only the types), and with drains that answer a `Vec`.
+[#1053], pending the owner's ruling; a ruling for (b) makes `register`'s key an `Address` and drops `queue`'s kind, so
+`queue` matches and dedups by id alone, which needs ids unique across kinds), and with drains that answer a `Vec`.
 
 **Guardians** come at stage 7 or later (decision 11), but 5a's `SlotVisitor` and `Collector` traits reserve a
 resurrection entry point for them (`SlotVisitor::guardian` and `Collector::guard` above, D16 on [#1053]; both default to a panic, and `rep == obj` covers the object as its own representative), unimplemented in `MarkRegion`, and the conformance plan records Chez's two

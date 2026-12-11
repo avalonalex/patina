@@ -317,11 +317,14 @@ pub unsafe trait Collector<M: ObjectModel>: Sized + 'static {
     /// `obj` is the address of an object this collector allocated and had
     /// not freed when the current collection began, or, between collections,
     /// has not freed: what a weak table holds. Provisional until the
-    /// first impl: inside a collection `MarkRegion` answers from the marks
-    /// (its step 7 classifies the finalization registry so), but between
-    /// collections an object allocated since the last one has an unmarked
-    /// start byte, and the answer needs the allocator's state, which Q-N2
-    /// on #1053 places.
+    /// first impl. `MarkRegion` has no answer here yet: inside its major
+    /// the marker reads liveness from the marks (crate-private; step 7
+    /// classifies the finalization registry by it), where no caller of
+    /// this method can reach; between collections an object allocated
+    /// since the last one has an unmarked start byte, so the answer needs
+    /// the allocator's state, which Q-N2 on #1053 places. 5a.7's plan had
+    /// an inherent `MarkRegion::is_live` from the marks, which would have
+    /// called such an object dead.
     unsafe fn is_live(&self, obj: Address) -> bool;
 
     /// `obj`'s new address, once a collection that moves has moved it,

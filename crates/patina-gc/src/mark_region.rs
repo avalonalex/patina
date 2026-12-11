@@ -62,7 +62,8 @@ pub enum EpilogueStep {
     PruneTables = 6,
     /// 7. Classify the finalization registry ([`WeakRegistry::finals`]):
     ///    an entry whose object is dead is queued, a young live one aged;
-    ///    nothing is drained inside the collection (F4).
+    ///    nothing is drained inside the collection (the `Collector`
+    ///    contract's clause 4).
     Finalization = 7,
     /// 8. Code release: the embedder's, none yet.
     CodeRelease = 8,
@@ -791,6 +792,8 @@ mod tests {
         heap.register(live, 1);
         heap.register(dead, 2);
         heap.register(forged, 3);
+        // An immediate is never dead, and validation does not refuse it.
+        heap.register(fixnum(5), 4);
         for round in 0..5 {
             heap.major(&[live]);
             let mark = heap.gc.last_mark();
@@ -800,7 +803,7 @@ mod tests {
                 heap.weak.finals.counts(),
                 FinalCounts {
                     young: 0,
-                    old: 2,
+                    old: 3,
                     queued: 1
                 },
                 "round {round}"
@@ -850,9 +853,13 @@ mod tests {
         let key = heap.pair(fixnum(1), fixnum(0));
         let datum = heap.pair(fixnum(2), fixnum(0));
         let e = heap.ephemeron(key, datum);
+        // The key's holder is reached after the ephemeron is chained, so
+        // the datum is marked only by step 2's fixpoint.
+        let holder = heap.pair(key, fixnum(0));
         heap.register(datum, 7);
         for _ in 0..2 {
-            heap.major(&[e, key]);
+            heap.major(&[holder, e]);
+            assert_eq!(heap.gc.last_mark().counts.ephemerons_woken, 1);
             assert_eq!(heap.drained(), [] as [u32; 0]);
         }
         heap.major(&[e]);
