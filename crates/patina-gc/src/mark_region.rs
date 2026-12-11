@@ -1,0 +1,636 @@
+//! `MarkRegion<M>`, the production collector's type (`PRD/GC_PRD.md` §9,
+//! §14; GC stage 5a.6, #1053): the small-object space and a major
+//! collection over it, by the marker (`space::marker`).
+//!
+//! **What it is now.** An inherent [`MarkRegion::major`], not yet an
+//! `unsafe impl Collector` (decision 12 of 5a.6's plan on #1053). The
+//! contract's sixth clause traces each host edge inside one fixpoint, and
+//! its fourth retires every mutator's buffer through the [`MutatorSet`]; the
+//! first needs 5a.7's host and ephemeron processing, the second where the
+//! allocator's state lives (Q-N2 on #1053). So `major` is lent the buffers
+//! themselves, and reports every marking incomplete: ephemerons are strong
+//! and host edges recorded, not traced, until 5a.7. Only tests instantiate
+//! it before core's heap moves onto it at 5a.12c.
+//!
+//! **A major's order** is §9.9's, steps 1 to 11 with step 4 removed
+//! ([`STEPS`]), after the steps before marking (§9.1): retire every buffer,
+//! run the catch-up sweep and flip ([`Spaces::begin_major`]), drop the
+//! logs (none before stage 7), then trace the roots, each provider once,
+//! lent ones first ([`Roots::for_each`]). Check and test builds record the
+//! steps as they run, so a test holds the order to §9.9's, the hook 5a.8's
+//! conformance suite takes.
+//!
+//! [`MutatorSet`]: crate::MutatorSet
+
+use std::marker::PhantomData;
+use std::time::Instant;
+
+use crate::budget::{HEAP_RESERVATION_FLOOR, MemoryLimits};
+use crate::collector::{HeapError, WeakRegistry};
+use crate::config::HeapConfig;
+use crate::layout::{GRANULE, ObjectModel};
+use crate::reservation::Reservation;
+use crate::roots::Roots;
+use crate::space::blocks::{BlockIndex, block_state, space_id};
+use crate::space::marker::{MarkCounts, Marker};
+use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
+use crate::stats::GcStats;
+use crate::visit::RootPass;
+use crate::vm::VirtualMemory;
+
+/// A step of §9.9's epilogue, by its number there; step 4 was removed
+/// (row 11's ruling of 2026-11-28 on #782), and its number is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EpilogueStep {
+    /// 1. Trace to completion: the marker's drain.
+    Trace = 1,
+    /// 2. The one fixpoint of host payloads and ephemerons: empty until
+    ///    5a.7, since ephemerons are strong and host edges recorded.
+    Fixpoint = 2,
+    /// 3. Break the pending ephemerons: none is pending until 5a.7.
+    BreakEphemerons = 3,
+    /// 5. Weak-key tables and weak inline-cache entries: none yet.
+    WeakTables = 5,
+    /// 6. Prune the embedder's weak tables: none is lent yet (5a.7).
+    PruneTables = 6,
+    /// 7. Classify the finalization registry: empty until 5a.7.
+    Finalization = 7,
+    /// 8. Code release: the embedder's, none yet.
+    CodeRelease = 8,
+    /// 9. The post-pause work, run in the pause until #1057: block
+    ///    classification ([`Spaces::classify_rest`]); the catch-up sweep ran
+    ///    before the flip.
+    PostPause = 9,
+    /// 10. Statistics: [`MarkStats`], L being the marked bytes.
+    Statistics = 10,
+    /// 11. Release the world: `major` returns.
+    Release = 11,
+}
+
+/// §9.9's epilogue, in its order: what every major runs (the contract's
+/// first clause).
+pub const STEPS: [EpilogueStep; 10] = [
+    EpilogueStep::Trace,
+    EpilogueStep::Fixpoint,
+    EpilogueStep::BreakEphemerons,
+    EpilogueStep::WeakTables,
+    EpilogueStep::PruneTables,
+    EpilogueStep::Finalization,
+    EpilogueStep::CodeRelease,
+    EpilogueStep::PostPause,
+    EpilogueStep::Statistics,
+    EpilogueStep::Release,
+];
+
+/// What the marker counted in the last major, with the blocks as the
+/// pause's classification left them. Beside [`GcStats`], which keeps its
+/// arena-shaped fields until §15's fold into them at 5a.12c.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MarkStats {
+    /// The marker's counts.
+    pub counts: MarkCounts,
+    /// L (§9.9 step 10): the marked bytes, the marked granules × 16.
+    pub marked_bytes: u64,
+    /// The committed blocks no space holds, classified empty or never
+    /// claimed.
+    pub free_blocks: u32,
+    /// The blocks classified recyclable.
+    pub recyclable_blocks: u32,
+    /// The blocks classified full, or retired full.
+    pub full_blocks: u32,
+    /// Host ids and host fields' words the marking recorded, whose edges
+    /// 5a.7 traces.
+    pub host_edges: u64,
+}
+
+/// The production collector's type over model `M` (the module comment says
+/// what it is before 5a.7).
+pub struct MarkRegion<M: ObjectModel> {
+    spaces: Spaces,
+    stats: GcStats,
+    last_mark: MarkStats,
+    /// The steps the last major ran, in check and test builds.
+    #[cfg(any(test, debug_assertions, feature = "gc-check"))]
+    steps_run: Vec<EpilogueStep>,
+    model: PhantomData<fn() -> M>,
+}
+
+impl<M: ObjectModel> MarkRegion<M> {
+    /// The collector of one heap, its address space reserved through `vm`
+    /// as core reserves its heap's: the budget's size where `vm` is lazy,
+    /// the floor where it commits what it reserves, placed in the window
+    /// (`Reservation::placed`). `config` sets nothing it reads yet; 5e's
+    /// limits come through it.
+    ///
+    /// # Errors
+    ///
+    /// [`HeapError::Reserve`] where the reservation fails, and
+    /// [`HeapError::CarveTooSmall`] where it holds no block once its
+    /// metadata is carved.
+    pub fn new(config: &HeapConfig, vm: Box<dyn VirtualMemory>) -> Result<Self, HeapError> {
+        let _ = config;
+        let wanted = if vm.lazy() {
+            MemoryLimits::detect().heap_reservation_bytes()
+        } else {
+            HEAP_RESERVATION_FLOOR
+        };
+        let bytes = |size: u64| usize::try_from(size).unwrap_or(usize::MAX);
+        let reservation = Reservation::placed(vm, bytes(wanted), bytes(HEAP_RESERVATION_FLOOR))?;
+        Self::with_reservation(reservation)
+    }
+
+    /// The collector over `reservation`, which the tests size themselves.
+    ///
+    /// # Errors
+    ///
+    /// [`HeapError::CarveTooSmall`] where the reservation holds no block
+    /// once its metadata is carved.
+    pub fn with_reservation(reservation: Reservation) -> Result<Self, HeapError> {
+        let spaces = Spaces::new(reservation).ok_or(HeapError::CarveTooSmall)?;
+        Ok(Self {
+            spaces,
+            stats: GcStats::default(),
+            last_mark: MarkStats::default(),
+            #[cfg(any(test, debug_assertions, feature = "gc-check"))]
+            steps_run: Vec::new(),
+            model: PhantomData,
+        })
+    }
+
+    /// The small-object space it collects, which allocates through
+    /// [`Spaces::alloc_small`] until the contract's allocation methods come
+    /// with the `Collector` impl.
+    pub fn spaces(&self) -> &Spaces {
+        &self.spaces
+    }
+
+    /// The cumulative statistics: [`GcStats::collections`] and
+    /// [`GcStats::complete`], and the phases of the last major.
+    pub fn stats(&self) -> GcStats {
+        self.stats
+    }
+
+    /// What the last major marked.
+    pub fn last_mark(&self) -> MarkStats {
+        self.last_mark
+    }
+
+    /// The steps the last major ran, in order: check and test builds.
+    #[cfg(any(test, debug_assertions, feature = "gc-check"))]
+    pub fn steps_run(&self) -> &[EpilogueStep] {
+        &self.steps_run
+    }
+
+    /// A major collection (the module comment has its order). `buffers`
+    /// are every buffer that allocates in this collector's spaces, each
+    /// with its allocator; each is retired, and allocates afresh after.
+    /// `roots` is the view made for this collection, `walks` the walk state
+    /// made for this marking, which it drains whenever its own work is
+    /// done, and `weak` the heap's registry, empty until 5a.7. Answers the
+    /// cumulative statistics.
+    ///
+    /// # Panics
+    ///
+    /// Where `roots` is not ready ([`Roots::ready`]): a provider could not
+    /// report now, and the embedder's driver waits for a later safe point
+    /// before it collects.
+    pub fn major(
+        &mut self,
+        buffers: &[(&BumpBuffer, &LocalAllocator)],
+        roots: &Roots<'_, M>,
+        walks: &mut M::Walks,
+        weak: &mut WeakRegistry,
+    ) -> GcStats {
+        let _ = weak;
+        assert!(
+            roots.ready(),
+            "MarkRegion::major with roots that are not ready: the driver waits for a later safe point"
+        );
+        #[cfg(any(test, debug_assertions, feature = "gc-check"))]
+        self.steps_run.clear();
+        let start = Instant::now();
+        // §9.1: retire, catch up, flip; no logs to drop before stage 7.
+        self.spaces.begin_major(buffers);
+        let spaces = &self.spaces;
+        let mut marker = Marker::<M>::new(spaces, walks);
+        roots.for_each(|provider| provider.trace_roots(RootPass::Major, &mut marker));
+        let traced = Instant::now();
+        let mut stats = MarkStats::default();
+        let mut marked = traced;
+        for step in STEPS {
+            #[cfg(any(test, debug_assertions, feature = "gc-check"))]
+            self.steps_run.push(step);
+            match step {
+                EpilogueStep::Trace => {
+                    marker.drain();
+                    marked = Instant::now();
+                }
+                EpilogueStep::Fixpoint
+                | EpilogueStep::BreakEphemerons
+                | EpilogueStep::WeakTables
+                | EpilogueStep::PruneTables
+                | EpilogueStep::Finalization
+                | EpilogueStep::CodeRelease => {}
+                EpilogueStep::PostPause => spaces.classify_rest(),
+                EpilogueStep::Statistics => {
+                    stats.counts = marker.counts();
+                    let (ids, words) = marker.hosts();
+                    stats.host_edges = (ids.len() + words.len()) as u64;
+                    stats.marked_bytes = stats.counts.marked_granules * GRANULE as u64;
+                    let regions = spaces.regions();
+                    for b in 0..spaces.pool().committed_blocks() {
+                        let entry = regions.entry(BlockIndex::new(b));
+                        match (entry.space(), entry.state()) {
+                            (space_id::NONE, _) => stats.free_blocks += 1,
+                            (_, block_state::RECYCLABLE) => stats.recyclable_blocks += 1,
+                            (_, block_state::FULL) => stats.full_blocks += 1,
+                            _ => {}
+                        }
+                    }
+                }
+                EpilogueStep::Release => {}
+            }
+        }
+        let end = Instant::now();
+        self.last_mark = stats;
+        self.stats.collections += 1;
+        // Ephemerons strong and host edges untraced until 5a.7.
+        self.stats.complete = false;
+        self.stats.last_pause_micros = (end - start).as_micros();
+        self.stats.last_phases.roots = traced - start;
+        self.stats.last_phases.mark = marked - traced;
+        self.stats.last_phases.sweep = end - marked;
+        self.stats
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meta::STATE;
+    use crate::roots::RootSet;
+    use crate::space::blocks::{GRANULES_PER_BLOCK, MEDIUM_MAX};
+    use crate::test_model::{TestModel, Vector, init_headered, init_pair};
+    use crate::visit::{RootProvider, SlotVisitor};
+    use crate::vm::VecBacked;
+    use crate::word::{Address, Word};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    const PAIR: u64 = 0b0100;
+    const VECTOR: u64 = 0b0110;
+
+    fn fixnum(n: u64) -> Word {
+        Word::from_raw(n << 3)
+    }
+
+    /// A provider that reports the words it holds, pinned, and logs its
+    /// name when traced.
+    struct Words {
+        name: &'static str,
+        words: Vec<Word>,
+        log: Rc<RefCell<Vec<&'static str>>>,
+        ready: Cell<bool>,
+    }
+
+    impl Words {
+        fn new(name: &'static str, words: Vec<Word>, log: &Rc<RefCell<Vec<&'static str>>>) -> Self {
+            Self {
+                name,
+                words,
+                log: Rc::clone(log),
+                ready: Cell::new(true),
+            }
+        }
+    }
+
+    // SAFETY: test-only. It reports every word it holds, pinned, and keeps
+    // nothing of the visitor.
+    unsafe impl RootProvider<TestModel> for Words {
+        fn trace_roots(&self, pass: RootPass, visitor: &mut dyn SlotVisitor<TestModel>) {
+            assert_eq!(pass, RootPass::Major);
+            self.log.borrow_mut().push(self.name);
+            for &word in &self.words {
+                visitor.pinned(word);
+            }
+        }
+
+        fn ready(&self) -> bool {
+            self.ready.get()
+        }
+    }
+
+    /// The tests' heap: a collector over 2 MiB and one buffer.
+    struct Heap {
+        gc: MarkRegion<TestModel>,
+        buf: BumpBuffer,
+        l: LocalAllocator,
+    }
+
+    impl Heap {
+        fn new() -> Self {
+            let size = 2 << 20;
+            let reservation = Reservation::new_in(Box::new(VecBacked), size, size).unwrap();
+            Self {
+                gc: MarkRegion::with_reservation(reservation).unwrap(),
+                buf: BumpBuffer::default(),
+                l: LocalAllocator::default(),
+            }
+        }
+
+        fn pair(&self, car: Word, cdr: Word) -> Word {
+            let p = self.gc.spaces().alloc_small(&self.buf, &self.l, 16);
+            // SAFETY: 16 new bytes of the spaces' data, unread.
+            unsafe { init_pair(p, car, cdr) };
+            Word::from_raw(p.addr().get() as u64 | PAIR)
+        }
+
+        fn vector(&self, elements: &[Word]) -> Word {
+            let bytes = Vector::LAYOUT.size_for(elements.len()).unwrap();
+            let spaces = self.gc.spaces();
+            let p = if bytes > MEDIUM_MAX {
+                spaces.alloc_slow(&self.buf, &self.l, bytes)
+            } else {
+                spaces.alloc_small(&self.buf, &self.l, bytes)
+            };
+            // SAFETY: `bytes` new bytes of the spaces' data, unread.
+            unsafe { init_headered(p, Vector::LAYOUT.id, elements.len()) };
+            let v = Word::from_raw(p.addr().get() as u64 | VECTOR);
+            for (k, &e) in elements.iter().enumerate() {
+                self.set(v, 1 + k, e);
+            }
+            v
+        }
+
+        fn at(object: Word, k: usize) -> Address {
+            Address::new((object.raw() & !15) as usize + 8 * k)
+        }
+
+        fn set(&self, object: Word, k: usize, value: Word) {
+            self.gc
+                .spaces()
+                .regions()
+                .slot(Self::at(object, k))
+                .store(value);
+        }
+
+        fn get(&self, object: Word, k: usize) -> Word {
+            self.gc.spaces().regions().slot(Self::at(object, k)).load()
+        }
+
+        fn marked(&self, object: Word) -> bool {
+            let meta = self.gc.spaces().regions().meta(Self::at(object, 0));
+            meta.load() & STATE == self.gc.spaces().epoch().get()
+        }
+
+        fn committed(&self) -> u32 {
+            self.gc.spaces().pool().committed_blocks()
+        }
+
+        /// A major from `roots`, lent by one provider.
+        fn major(&mut self, roots: &[Word]) -> GcStats {
+            let log = Rc::default();
+            let provider = Words::new("roots", roots.to_vec(), &log);
+            let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
+            let set = RootSet::default();
+            let roots = Roots::new(&lent, &set);
+            let (buf, l) = (&self.buf, &self.l);
+            self.gc
+                .major(&[(buf, l)], &roots, &mut (), &mut WeakRegistry::default())
+        }
+    }
+
+    /// A small generator, with no dependency.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 33) % n
+        }
+    }
+
+    #[test]
+    fn the_steps_are_section_9_9_s_in_its_order_and_a_major_runs_them_all() {
+        assert_eq!(STEPS.map(|s| s as u8), [1, 2, 3, 5, 6, 7, 8, 9, 10, 11]);
+        let mut heap = Heap::new();
+        let root = heap.pair(fixnum(0), fixnum(0));
+        heap.major(&[root]);
+        assert_eq!(heap.gc.steps_run(), STEPS);
+        heap.major(&[]);
+        assert_eq!(heap.gc.steps_run(), STEPS, "each major records its own");
+    }
+
+    /// Random graphs of pairs and vectors through the spaces: a major marks
+    /// what a search of the generator's edges reaches, and reports it.
+    #[test]
+    fn a_major_marks_what_a_search_reaches() {
+        let rounds = if cfg!(miri) { 2 } else { 20 };
+        for round in 0..rounds {
+            let mut rng = Lcg(round);
+            let mut heap = Heap::new();
+            let n = if cfg!(miri) { 40 } else { 800 };
+            let objects: Vec<Word> = (0..n)
+                .map(|_| match rng.below(4) {
+                    0 => heap.vector(&vec![fixnum(0); rng.below(40) as usize]),
+                    _ => heap.pair(fixnum(0), fixnum(0)),
+                })
+                .collect();
+            let mut edges = vec![Vec::new(); n];
+            for (i, &object) in objects.iter().enumerate() {
+                let words = if object.raw() & 15 == PAIR {
+                    0..2
+                } else {
+                    1..1 + (heap.get(object, 0).raw() >> 16) as usize
+                };
+                for k in words {
+                    if rng.below(3) == 0 {
+                        let j = rng.below(n as u64) as usize;
+                        heap.set(object, k, objects[j]);
+                        edges[i].push(j);
+                    }
+                }
+            }
+            let roots: Vec<usize> = (0..3).map(|_| rng.below(n as u64) as usize).collect();
+            let mut reached = vec![false; n];
+            let mut work = roots.clone();
+            while let Some(i) = work.pop() {
+                if !std::mem::replace(&mut reached[i], true) {
+                    work.extend(&edges[i]);
+                }
+            }
+            let words: Vec<Word> = roots.iter().map(|&i| objects[i]).collect();
+            let stats = heap.major(&words);
+            let marked: Vec<bool> = objects.iter().map(|&o| heap.marked(o)).collect();
+            assert_eq!(marked, reached, "round {round}");
+            let mark = heap.gc.last_mark();
+            let expected = reached.iter().filter(|&&r| r).count() as u64;
+            assert_eq!(mark.counts.marked_objects, expected);
+            assert_eq!(mark.marked_bytes, mark.counts.marked_granules * 16);
+            assert_eq!((stats.collections, stats.complete), (1, false));
+        }
+    }
+
+    /// What a major frees, the lazy sweep hands out again; what it keeps,
+    /// keeps its words.
+    #[test]
+    fn freed_granules_are_reused_and_survivors_keep_their_words() {
+        let mut heap = Heap::new();
+        let n = if cfg!(miri) { 300 } else { 6000 };
+        let objects: Vec<Word> = (0..n)
+            .map(|k| heap.pair(fixnum(k), fixnum(k + 1)))
+            .collect();
+        let committed = heap.committed();
+        let survivors: Vec<Word> = objects.iter().copied().step_by(3).collect();
+        heap.major(&survivors);
+        let dead: std::collections::HashSet<u64> = objects
+            .iter()
+            .filter(|o| !survivors.contains(o))
+            .map(|o| o.raw())
+            .collect();
+        let kept: std::collections::HashSet<u64> = survivors.iter().map(|o| o.raw()).collect();
+        let fresh: Vec<Word> = (0..n)
+            .map(|k| heap.pair(fixnum(n + k), fixnum(0)))
+            .collect();
+        assert!(
+            fresh.iter().all(|f| !kept.contains(&f.raw())),
+            "a survivor's granule handed out"
+        );
+        let reused = fresh.iter().filter(|f| dead.contains(&f.raw())).count() as u64;
+        assert!(reused >= n / 2, "{reused} of {n} reused");
+        assert!(
+            heap.committed() <= committed + 1,
+            "{} blocks, from {committed}",
+            heap.committed()
+        );
+        for (k, &s) in objects.iter().enumerate().step_by(3) {
+            let k = k as u64;
+            assert_eq!((heap.get(s, 0), heap.get(s, 1)), (fixnum(k), fixnum(k + 1)));
+        }
+    }
+
+    /// Seven majors in a row: a survivor reads live after each, and an
+    /// object dead since the first never does, at majors 4 and 7 too, when
+    /// the epoch is the first's again.
+    #[test]
+    fn seven_majors_in_a_row_never_read_a_dead_object_live() {
+        let mut heap = Heap::new();
+        let survivor = heap.pair(fixnum(1), fixnum(0));
+        let once = heap.pair(fixnum(2), fixnum(0));
+        heap.major(&[survivor, once]);
+        assert!(heap.marked(once));
+        let first = heap.gc.spaces().epoch();
+        for major in 2..=7 {
+            let stats = heap.major(&[survivor]);
+            assert_eq!(stats.collections, major);
+            assert!(heap.marked(survivor), "major {major}");
+            assert!(!heap.marked(once), "major {major}");
+            if major % 3 == 1 {
+                assert_eq!(
+                    heap.gc.spaces().epoch(),
+                    first,
+                    "major {major} aliases the first"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lent_providers_are_traced_before_registered_ones() {
+        let mut heap = Heap::new();
+        let log: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        let (a, b) = (
+            Words::new("lent a", vec![], &log),
+            Words::new("lent b", vec![], &log),
+        );
+        let set: Rc<RootSet<TestModel>> = Rc::default();
+        let _r1 = set.register(Box::new(Words::new("registered a", vec![], &log)));
+        let _r2 = set.register(Box::new(Words::new("registered b", vec![], &log)));
+        let lent: [&dyn RootProvider<TestModel>; 2] = [&a, &b];
+        let roots = Roots::new(&lent, &set);
+        let (buf, l) = (&heap.buf, &heap.l);
+        heap.gc
+            .major(&[(buf, l)], &roots, &mut (), &mut WeakRegistry::default());
+        assert_eq!(
+            *log.borrow(),
+            ["lent a", "lent b", "registered a", "registered b"]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "roots that are not ready")]
+    fn a_major_whose_roots_are_not_ready_panics() {
+        let mut heap = Heap::new();
+        let log = Rc::default();
+        let busy = Words::new("busy", vec![], &log);
+        busy.ready.set(false);
+        let set: Rc<RootSet<TestModel>> = Rc::default();
+        let _token = set.register(Box::new(busy));
+        let roots = Roots::new(&[], &set);
+        let (buf, l) = (&heap.buf, &heap.l);
+        heap.gc
+            .major(&[(buf, l)], &roots, &mut (), &mut WeakRegistry::default());
+    }
+
+    #[test]
+    fn a_major_retires_the_buffers_it_is_lent() {
+        let mut heap = Heap::new();
+        let root = heap.pair(fixnum(0), fixnum(0));
+        assert_ne!((heap.buf.ap(), heap.buf.limit()), (0, 0));
+        heap.major(&[root]);
+        assert_eq!((heap.buf.ap(), heap.buf.limit()), (0, 0));
+        // It allocates afresh, and not over the survivor.
+        let next = heap.pair(fixnum(1), fixnum(0));
+        assert_ne!(next.raw(), root.raw());
+        assert_eq!(heap.get(root, 0), fixnum(0));
+    }
+
+    /// The pause classifies every block (step 9, until #1057): a block of
+    /// garbage is free once the major returns, and the statistics count
+    /// the blocks by class.
+    #[test]
+    fn a_major_classifies_every_block_in_its_pause() {
+        let mut heap = Heap::new();
+        let per_block = GRANULES_PER_BLOCK;
+        let blocks = if cfg!(miri) { 2 } else { 8 };
+        let objects: Vec<Word> = (0..per_block * blocks)
+            .map(|k| heap.pair(fixnum(k as u64), fixnum(0)))
+            .collect();
+        // The first block's pairs all live, the rest garbage.
+        let kept = &objects[..per_block];
+        heap.major(kept);
+        let mark = heap.gc.last_mark();
+        let committed = heap.committed();
+        assert_eq!(
+            (mark.full_blocks, mark.recyclable_blocks, mark.free_blocks),
+            (1, 0, committed - 1),
+            "{mark:?}"
+        );
+        // Allocating as much again takes the freed blocks, not new ones.
+        for k in 0..per_block * blocks {
+            heap.pair(fixnum(k as u64), fixnum(0));
+        }
+        assert!(
+            heap.committed() <= committed + 1,
+            "{} from {committed}",
+            heap.committed()
+        );
+    }
+
+    #[test]
+    fn new_reserves_the_floor_over_memory_that_commits() {
+        let gc = MarkRegion::<TestModel>::new(&HeapConfig::new(), Box::new(VecBacked)).unwrap();
+        assert_eq!(gc.stats().collections, 0);
+        assert!(gc.spaces().regions().data_base().get() != 0);
+        // Less than one block's 32 KiB.
+        let tiny = Reservation::new_in(Box::new(VecBacked), 16 << 10, 16 << 10).unwrap();
+        assert!(matches!(
+            MarkRegion::<TestModel>::with_reservation(tiny),
+            Err(HeapError::CarveTooSmall)
+        ));
+    }
+}

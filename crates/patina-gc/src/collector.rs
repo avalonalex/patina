@@ -7,7 +7,8 @@
 //! Declared here, and implemented by nothing outside a test before 5a.8's
 //! `NullGc` (in the conformance suite) and 5a.12c's `MarkRegion<CoreModel>`.
 //! Until then core's collector implements core's own crate-private trait
-//! (D18 on #1053).
+//! (D18 on #1053). [`MarkRegion`](crate::MarkRegion) exists from 5a.6 with
+//! an inherent major beside this contract, which only tests instantiate.
 
 use std::fmt;
 use std::ops::Range;
@@ -116,9 +117,10 @@ pub enum CollectionKind {
 ///    never calls a host payload off the collecting thread; leaves every
 ///    ephemeron link word at fixnum 0; and retires every mutator's
 ///    allocation buffer and drains or drops every mutator's logs. (Before
-///    5a.6 there is no buffer to retire and before stage 7 no log: those
-///    words are private to [`Mutator`], and their accessors come with the
-///    first collector that uses them.)
+///    stage 7 there is no log. The buffers' words are private to
+///    [`Mutator`] until where the allocator's state lives is ruled (Q-N2 on
+///    #1053): 5a.6's inherent `MarkRegion::major` is lent the buffers
+///    themselves, and retires each.)
 /// 5. **Completeness.** A collection whose [`GcStats::complete`] it
 ///    reports true broke every ephemeron with an unreachable key and queued
 ///    every unreachable registered object and payload.
@@ -289,7 +291,8 @@ pub unsafe trait Collector<M: ObjectModel>: Sized + 'static {
     /// # Safety
     ///
     /// `mutator` is bound to this collector, and `obj` is an object this
-    /// collector allocated and has not freed. Provisional until 5a.6.
+    /// collector allocated and has not freed. Provisional until the hash of
+    /// a moved object is settled with the non-moving space (#1055).
     unsafe fn identity_hash(&self, mutator: &Mutator, obj: Address) -> u64;
 
     /// Keep `obj` at its address while the token lives (the ninth clause).
@@ -504,32 +507,38 @@ pub struct ThreadGcState {
 }
 
 /// What a collector allocates, by its layout's kind (D15 on #1053). Nothing
-/// allocates through the contract before 5a.6, which may reshape it.
+/// allocates through the contract before `MarkRegion` implements it, which
+/// may reshape it; 5a.6's tests allocate through the space itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AllocKind(pub KindId);
 
 /// A program-sized allocation the heap cannot make (`PRD/GC_PRD.md` §8;
 /// the `Mutator`'s `status` word reports it to a `Leaf` helper). A
-/// placeholder until 5a.6.
+/// placeholder until `MarkRegion` implements the contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Oom {
     /// The bytes asked for.
     pub requested: usize,
 }
 
-/// Why a collector could not be made (D15 on #1053). Non-exhaustive: 5a.6
-/// adds what a carve too small for one block answers.
+/// Why a collector could not be made (D15 on #1053). Non-exhaustive.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum HeapError {
     /// The heap's reservation of address space failed.
     Reserve(ReserveError),
+    /// The reservation holds no block once its metadata and block table
+    /// are carved from it (5a.6).
+    CarveTooSmall,
 }
 
 impl fmt::Display for HeapError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Reserve(_) => f.write_str("the heap's reservation of address space failed"),
+            Self::CarveTooSmall => {
+                f.write_str("the heap's reservation holds no block once its metadata is carved")
+            }
         }
     }
 }
@@ -538,6 +547,7 @@ impl std::error::Error for HeapError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Reserve(error) => Some(error),
+            Self::CarveTooSmall => None,
         }
     }
 }

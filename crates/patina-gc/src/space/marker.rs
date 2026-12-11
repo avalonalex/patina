@@ -46,14 +46,6 @@
 //! fixnum, a link, a raw word and a pointer-free kind's tail are never read
 //! as references.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "`MarkRegion::major` (5a.6, PR 3) is the first caller outside the tests"
-    )
-)]
-
 use crate::host::HostId;
 use crate::layout::{FieldRole, GRANULE, ObjectModel, TailRole};
 use crate::meta::{END, HASH_MOVED, STATE};

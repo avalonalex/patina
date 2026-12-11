@@ -58,10 +58,16 @@
 //!   and the [`WeakRegistry`]; the [`CollectionKind`] (core's
 //!   `CollectKind`); pins ([`PinToken`] over a [`PinTable`], [`pin`]); and
 //!   the placeholders [`AllocKind`], [`Oom`] and [`HeapError`]. Nothing
-//!   implements `Collector` outside a test before 5a.8.
+//!   implements `Collector` outside a test before 5a.8;
+//! - the marker (`space::marker`, 5a.6): marks before it pushes, holds its
+//!   stack to a cap, and rescans by start bytes the blocks whose objects it
+//!   set aside, counting into [`MarkCounts`]; and [`MarkRegion`], the
+//!   production collector's type, with an inherent major in §9.9's
+//!   [`EpilogueStep`] order reporting [`MarkStats`], which only tests
+//!   instantiate before 5a.12c.
 //!
 //! The rest of the spaces and the collector come in the items after these
-//! (5a.6 to 5a.12). Unsafe code here
+//! (5a.7 to 5a.12). Unsafe code here
 //! follows core's rules: `unsafe_op_in_unsafe_fn` is denied, and every
 //! `unsafe` block says why it is sound (`undocumented_unsafe_blocks`).
 
@@ -72,6 +78,7 @@ pub mod collector;
 pub mod config;
 mod host;
 pub mod layout;
+pub mod mark_region;
 pub mod meta;
 pub mod mutator;
 pub mod pin;
@@ -94,12 +101,14 @@ pub use collector::{
 pub use config::{HeapConfig, HeapPolicy};
 pub use host::{Generation, HostId};
 pub use layout::{LayoutTable, ObjectModel, Tag};
+pub use mark_region::{EpilogueStep, MarkRegion, MarkStats};
 pub use meta::MetaByte;
 pub use mutator::{Mutator, event};
 pub use pin::{PinTable, PinToken};
 pub use reservation::Reservation;
 pub use roots::{RootSet, RootToken, Roots};
 pub use slot::HeapSlot;
+pub use space::marker::MarkCounts;
 pub use stats::{ArenaCounts, GcStats, PhaseTimes};
 pub use table::HeapTable;
 pub use visit::{RootPass, RootProvider, SlotVisitor, WalkState};

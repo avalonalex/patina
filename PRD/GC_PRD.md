@@ -1544,7 +1544,9 @@ pub unsafe trait Collector<M: ObjectModel>: Sized + 'static {
 reset (`MutatorSet`), the roots of this collection as one view (`Roots`: the providers the machine lends, then the
 registered ones; D6 (a)), the walk state its driver made for the marking, and the weak registry. `patina-gc` declares
 the traits and these types at 5a.3; nothing implements `Collector` outside a test before 5a.8's `NullGc` and 5a.12c's
-`MarkRegion`, and core's own collector keeps its crate-private trait until then (D18). `VirtualMemory` is a trait so
+`MarkRegion`, and core's own collector keeps its crate-private trait until then (D18). `MarkRegion` exists from 5a.6 with
+an inherent major beside the contract, lent the buffers themselves until the allocator's state is placed (Q-N2 on
+[#1053]); only tests instantiate it before 5a.12c. `VirtualMemory` is a trait so
 that Miri can run on a `Vec`.
 
 **Weak processing and finalization are part of the contract.** Every implementation of `Collector` (`MarkRegion`, the

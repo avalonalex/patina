@@ -16,14 +16,6 @@
 //! clauses 8 and 10 leave out (a heap whose every collection was lent its
 //! complete roots). K5's start bitmap and 5a.9's verifier are its detectors.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the marker's, which `MarkRegion::major` (5a.6, PR 3) is the first to call outside the tests"
-    )
-)]
-
 use crate::layout::{GRANULE, HeaderRule, KindId, LayoutTable, Tag, TagDispatch};
 use crate::meta::HASH_MOVED;
 use crate::space::blocks::{BLOCK, BlockIndex, Regions, space_id};

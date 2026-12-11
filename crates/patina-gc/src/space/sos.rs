@@ -678,13 +678,6 @@ impl Spaces {
     /// If `address` is not in the data; in debug builds, if the extent
     /// leaves its block or `granules` is 0. The marker passes a span
     /// [`Regions::object_at`] validated.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the marker's, which `MarkRegion::major` (5a.6, PR 3) is the first to call outside the tests"
-        )
-    )]
     pub(crate) fn mark_object(&self, address: Address, granules: u16) -> bool {
         let regions = self.regions();
         let epoch = self.epoch.get();
