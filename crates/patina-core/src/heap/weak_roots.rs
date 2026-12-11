@@ -41,10 +41,10 @@ impl<T: Trace + 'static> WeakRoots<T> {
 // the contract's first two clauses, and decision 13 on #1053, which defers
 // an unsafe `Trace` to stage 5b). A word that trace forges is a logic error,
 // not undefined behaviour, until stage 5b: the marker bounds-checks every
-// index it reads (`MarkBits::set`, the arenas, `check_reached`). It lends the visitor to that trace only and
-// keeps nothing of it; `ready` answers false while `T` is mutably borrowed,
-// so the shared borrow held across the reports succeeds and nothing mutates
-// `T` during them.
+// index it reads (`MarkBits::set`, the arenas, `check_reached`). It lends
+// the visitor to that trace only and keeps nothing of it; `ready` answers
+// false while `T` is mutably borrowed, so the shared borrow held across the
+// reports succeeds and nothing mutates `T` during them.
 unsafe impl<T: Trace + 'static> RootProvider<CoreModel> for WeakRoots<T> {
     fn trace_roots(&self, _pass: RootPass, visitor: &mut DynSlotVisitor<'_>) {
         if let Some(of) = self.0.upgrade() {

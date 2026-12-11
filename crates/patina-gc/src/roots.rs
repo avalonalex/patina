@@ -77,19 +77,28 @@ impl<M: ObjectModel> RootSet<M> {
     /// one at a time, rather than through a copy of the list: a safe point
     /// asks at every poll while a collection waits.
     ///
+    /// The walk goes by registration id, not by position: ids rise in
+    /// registration order, so the list is sorted by them, and the next
+    /// provider asked is the first registered after the last one asked. A
+    /// provider whose `ready` drops a token, its own or an earlier one's,
+    /// moves the later entries down without making the walk skip one, and
+    /// one registered during the walk is asked too (#1103). So each
+    /// provider the collection that follows traces was asked, which is the
+    /// collector's side of [`RootProvider`]'s clause 4.
+    ///
     /// The embedder's collector's (core's safe points); hidden, since
     /// nothing else asks.
     #[doc(hidden)]
     pub fn ready(&self) -> bool {
-        let mut index = 0;
-        while let Some(provider) = self
-            .state
-            .with(|state| state.list.get(index).map(|(_, p)| Rc::clone(p)))
-        {
+        let mut asked: Option<u64> = None;
+        while let Some((id, provider)) = self.state.with(|state| {
+            let next = asked.map_or(0, |last| state.list.partition_point(|&(id, _)| id <= last));
+            state.list.get(next).map(|(id, p)| (*id, Rc::clone(p)))
+        }) {
             if !provider.ready() {
                 return false;
             }
-            index += 1;
+            asked = Some(id);
         }
         true
     }
@@ -265,6 +274,85 @@ mod tests {
         first_ready.set(false);
         assert!(!set.ready(), "the first provider is not ready");
         first_ready.set(true);
+        assert!(set.ready());
+    }
+
+    /// A provider that drops its own registration when it is asked
+    /// whether it is ready, and answers true.
+    struct LeavesWhenAsked {
+        token: Rc<std::cell::RefCell<Option<RootToken<TestModel>>>>,
+    }
+
+    // SAFETY: test-only. It holds no value, so reports none, and keeps
+    // nothing of the visitor.
+    unsafe impl RootProvider<TestModel> for LeavesWhenAsked {
+        fn trace_roots(&self, _pass: RootPass, _visitor: &mut dyn SlotVisitor<TestModel>) {}
+        fn ready(&self) -> bool {
+            drop(self.token.borrow_mut().take());
+            true
+        }
+    }
+
+    /// A provider whose `ready` unregisters itself does not make the walk
+    /// skip the one registered after it (#1103): that one is asked, and
+    /// its answer holds the collection back.
+    #[test]
+    fn a_provider_unregistered_from_its_ready_does_not_skip_the_next() {
+        let set: Rc<RootSet<TestModel>> = Rc::default();
+        let token = Rc::default();
+        let leaving = LeavesWhenAsked {
+            token: Rc::clone(&token),
+        };
+        *token.borrow_mut() = Some(set.register(Box::new(leaving)));
+        let waiting = Rec::new(1);
+        waiting.ready.set(false);
+        let _waiting = set.register(Box::new(waiting));
+        assert!(
+            !set.ready(),
+            "the provider after the one that left was asked"
+        );
+        assert_eq!(set.registered(), 1, "the first left as it was asked");
+    }
+
+    /// A provider that registers another when it is asked whether it is
+    /// ready, and answers true.
+    struct RegistersWhenAsked {
+        set: Rc<RootSet<TestModel>>,
+        ready: Rc<Cell<bool>>,
+        tokens: std::cell::RefCell<Vec<RootToken<TestModel>>>,
+    }
+
+    // SAFETY: test-only. It holds no value, so reports none, and keeps
+    // nothing of the visitor.
+    unsafe impl RootProvider<TestModel> for RegistersWhenAsked {
+        fn trace_roots(&self, _pass: RootPass, _visitor: &mut dyn SlotVisitor<TestModel>) {}
+        fn ready(&self) -> bool {
+            let mut added = Rec::new(2);
+            added.ready = Rc::clone(&self.ready);
+            let token = self.set.register(Box::new(added));
+            self.tokens.borrow_mut().push(token);
+            true
+        }
+    }
+
+    /// A provider registered during the walk, by an earlier provider's
+    /// `ready`, is asked by the same walk (#1103).
+    #[test]
+    fn a_provider_registered_during_the_walk_is_asked() {
+        let set: Rc<RootSet<TestModel>> = Rc::default();
+        let ready = Rc::new(Cell::new(false));
+        let registers = RegistersWhenAsked {
+            set: Rc::clone(&set),
+            ready: Rc::clone(&ready),
+            tokens: std::cell::RefCell::default(),
+        };
+        let _registers = set.register(Box::new(registers));
+        assert!(
+            !set.ready(),
+            "the provider registered during the walk was asked"
+        );
+        assert_eq!(set.registered(), 2);
+        ready.set(true);
         assert!(set.ready());
     }
 

@@ -300,10 +300,12 @@ pub enum DebugDecision {
     Abort,           // unwind evaluation (quit/restart), as an EvalError variant
 }
 
-/// `RootProvider` supertrait: a hook that retains heap values (watchpoint targets,
-/// recorded macro datums, a trace log) must trace them — see §5.2.
-pub trait DebugHook: RootProvider {
+pub trait DebugHook {
     fn on_event(&mut self, ev: &DebugEvent<'_>) -> DebugDecision;
+    /// A hook that retains heap values (watchpoint targets, recorded macro
+    /// datums, a trace log) reports them here — see §5.2. Dyn-compatible,
+    /// as `Trace::trace`, generic over its visitor, is not.
+    fn trace_retained(&self, visitor: &mut DynSlotVisitor<'_>);
 }
 ```
 
@@ -376,9 +378,13 @@ fn fire(&self, ev: DebugEvent<'_>) -> Result<(), EvalError> {
 `collect(&[evaluator, &step_roots])` (`cps_eval/mod.rs`) — and since #682 anything else
 registers with the heap's `RootSet`, which traces it in every collection until its
 `RootToken` drops. A hook can take either path: `Evaluator`'s `RootProvider` impl can
-forward to the installed hook, the cheap fix, or `set_debug_hook` can register the hook
-and keep the token. Either way the hook traces what it retains, which is why
-`DebugHook: RootProvider` is a supertrait above. Without this, a watchpoint's retained
+forward to the installed hook's `trace_retained`, the cheap fix, or `set_debug_hook` can
+register a provider of the tree-walker's over the cell that holds the hook and keep the
+token. Either way the hook reports what it retains, which is why `trace_retained` is
+required above. Since 5a.3 (#1053) `RootProvider` is an `unsafe trait` over a model, so
+its impl stays in the tree-walker, and the method is safe: a hook written in a crate
+that forbids unsafe code still qualifies, its completeness resting on the hook as a
+derived `Trace`'s rests on the derive. Without this, a watchpoint's retained
 target value or a recorded macro datum is an unrooted heap value across a collection — a
 use-after-free, not a leak. `Evaluator`'s trace is derived (#686), and a `dyn DebugHook`
 has no `Trace`, so the `debug_hook` field is skipped (`#[trace(skip, reason = "…")]`),
@@ -708,7 +714,7 @@ Prerequisites, each an independent, plainly-titled PR:
 
 Then:
 
-- **H1 — hook layer**: the `DebugHook` trait with its `RootProvider` supertrait, the
+- **H1 — hook layer**: the `DebugHook` trait with its `trace_retained`, the
   `fire` helper with `try_borrow_mut` re-entrancy handling (§5.2), the seven fire sites
   of §5.3 (including all three `Raise` paths), `Evaluator`'s root forwarding,
   `set_debug_hook`, and `DebugAborted` plumbing. Headless tests: a recording hook over

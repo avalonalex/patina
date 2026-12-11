@@ -442,8 +442,12 @@ pub(in crate::runtime) use crate::test_support as switches;
 // SAFETY: it reports through its derived trace (#686), which names every
 // field (`check_gc_trace_names.py` reads the hand-written traces it reaches)
 // and reports each value they hold; then the register stack through
-// `trace_frames`, which reports each frame's code word, closure and live
-// registers under its map, or every register when the visitor lends no heap.
+// `trace_frames`, which reports each frame's closure and live registers
+// under its map, or every register when the visitor lends no heap, and each
+// frame's code word as a slot, once for a run of frames that share it
+// (#983): the later frames' slots hold the same word and are not shown,
+// which is sound while no collector moves a code descriptor, none planned
+// does, and the shown slot keeps the descriptor alive for all of them.
 // It lends the visitor to those two only and keeps nothing of it. Its
 // machine lends it at the machine's own safe point, where nothing holds it
 // mutably, so it is always ready.
