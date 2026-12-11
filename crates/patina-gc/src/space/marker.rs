@@ -56,7 +56,7 @@
 //! [`Marker::break_ephemerons`] writes `BWP` into its key and datum. A link
 //! holds the next ephemeron's address, 16-aligned and so of a fixnum's
 //! tag, or [`END_OF_CHAIN`], and is fixnum 0 again once the ephemeron is
-//! resolved or broken; a key not in the space is live. An ephemeron a
+//! resolved or broken; a key validation refuses is live. An ephemeron a
 //! provider reports is weak only where its address is one the table
 //! validates as an ephemeron and the slots lent are its own; any other
 //! report is marked strongly and counted.
@@ -146,7 +146,7 @@ struct Pending {
 
 /// Where an ephemeron's key is.
 enum Key {
-    /// Marked this epoch, immediate, or not in the space.
+    /// Marked this epoch, immediate, or a word validation refuses.
     Live,
     /// An object of the space not marked yet, at this start.
     Waiting(Address),
@@ -377,12 +377,7 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
     /// The ephemeron a provider reports at `at` with slots `key` and
     /// `datum`, where `at` is the start of an object of the space the table
     /// validates as an ephemeron and the slots are its own.
-    fn reported(
-        &self,
-        at: Address,
-        key: &HeapSlot,
-        datum: &HeapSlot,
-    ) -> Option<(ObjSpan, (Address, Address, Address))> {
+    fn reported(&self, at: Address, key: &HeapSlot, datum: &HeapSlot) -> Option<ObjSpan> {
         let regions = self.spaces.regions();
         if !at.is_aligned(GRANULE) {
             return None;
@@ -397,7 +392,7 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
         let span = regions.span_of(M::LAYOUT, kind, header >> 16, at, block)?;
         let own =
             std::ptr::eq(key, regions.slot(slots.0)) && std::ptr::eq(datum, regions.slot(slots.1));
-        own.then_some((span, slots))
+        own.then_some(span)
     }
 
     /// Mark `word`, a value a visitor was shown, and push it to be scanned.
@@ -574,12 +569,17 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
 }
 
 impl<M: ObjectModel> Drop for Marker<'_, M> {
-    /// Unchain what still waits where a marking ends early (a panic, or a
-    /// marker dropped before [`Marker::break_ephemerons`]): links back to
-    /// fixnum 0 and keys' `KEYHINT` cleared, so the next marking finds every
-    /// link at rest. It never panics: a chain it cannot follow is left.
+    /// Undo what a marking that ends early (a panic, or a marker dropped
+    /// before [`Marker::break_ephemerons`]) leaves behind: links back to
+    /// fixnum 0, keys' `KEYHINT` and blocks' `RESCAN` cleared, so the next
+    /// marking finds every link at rest and flags a block it overflows
+    /// into afresh. It never panics: a chain it cannot follow is left.
     fn drop(&mut self) {
         let regions = self.spaces.regions();
+        for block in std::mem::take(&mut self.rescan) {
+            let entry = regions.entry(block);
+            entry.set_flags(entry.flags() & !block_flags::RESCAN);
+        }
         let heads = std::mem::take(&mut self.pending.heads);
         for &key in heads.keys() {
             regions.meta(Address::new(key)).fetch_and(!KEYHINT);
@@ -599,10 +599,11 @@ impl<M: ObjectModel> Drop for Marker<'_, M> {
 }
 
 // SAFETY: (1) it stores into no slot a report lends during the visit, so
-// each holds the word it held. The words it writes are an ephemeron's, of an
-// object the table validated as one: its link, which no report lends, while
-// it waits, and once the marking ends a dead-key ephemeron's key and datum,
-// `BWP`, the broken state §9.5 defines, which the embedder reads as such;
+// each holds the word it held, but under clause 1's exception: the words it
+// writes are an ephemeron's, of an object the table validated as one, its
+// link, which no report lends, while it waits, and once the marking ends a
+// dead-key ephemeron's key and datum, `BWP`, which the clause lets a
+// collector store and the embedder reads as broken;
 // (2) `walks` answers the state it was made with, which `MarkRegion::major`
 // is lent; (3) it lends no heap (`heap` is the provided `None`).
 unsafe impl<M: ObjectModel> SlotVisitor<M> for Marker<'_, M> {
@@ -620,18 +621,19 @@ unsafe impl<M: ObjectModel> SlotVisitor<M> for Marker<'_, M> {
 
     /// Weak where `at` validates as an ephemeron whose slots these are: the
     /// ephemeron is marked, and its datum traced or chained as a scan
-    /// would. Any other report is marked strongly and counted.
+    /// would, its other fields as a scan traces them. Any other report is
+    /// marked strongly and counted.
     fn ephemeron(&mut self, at: Address, key: &HeapSlot, datum: &HeapSlot) {
-        let Some((span, slots)) = self.reported(at, key, datum) else {
+        let Some(span) = self.reported(at, key, datum) else {
             self.counts.strong_ephemerons += 1;
             self.root(key.load());
             self.root(datum.load());
             return;
         };
-        let _ = self.mark_span(span);
-        let mut first = None;
-        self.meet_ephemeron(span.start, slots, &mut first);
-        if let Some(span) = first {
+        // Scanned as any object is, which meets its key, datum and link
+        // and traces any other field it has; one marked already has been
+        // pushed, or its block flagged, since.
+        if let Some(span) = self.mark_span(span) {
             self.push(Entry::Object(span));
         }
     }
@@ -1088,7 +1090,7 @@ mod tests {
         assert_eq!((counts.foreign_keys, counts.ephemerons_broken), (1, 0));
     }
 
-    /// An ephemeron met twice in one marking, as a rescan meets one, is
+    /// An ephemeron a rescan meets again after its scan chained it is
     /// chained once: a second chaining would link it to itself.
     #[test]
     fn an_ephemeron_met_twice_is_chained_once() {
@@ -1096,22 +1098,20 @@ mod tests {
         let key = heap.pair(fixnum(1), fixnum(0));
         let datum = heap.pair(fixnum(2), fixnum(0));
         let e = heap.ephemeron(key, datum);
+        let other = heap.pair(fixnum(3), fixnum(0));
         heap.start();
         let mut walks = ();
-        let mut marker = Marker::<TestModel>::new(&heap.spaces, &mut walks);
-        let at = Address::new((e.raw() & !15) as usize);
-        let regions = heap.spaces.regions();
-        let (k, d) = (
-            regions.slot(Address::new(at.get() + 8)),
-            regions.slot(Address::new(at.get() + 16)),
-        );
-        marker.ephemeron(at, k, d);
-        marker.ephemeron(at, k, d);
+        // A stack of one entry: `other` overflows it and flags the block,
+        // whose rescan meets `e` a second time, after its scan chained it.
+        let mut marker = Marker::<TestModel>::with_cap(&heap.spaces, &mut walks, 1);
+        marker.pinned(e);
+        marker.pinned(other);
         marker.drain();
         marker.fixpoint();
         marker.break_ephemerons();
         let counts = marker.counts();
         drop(marker);
+        assert_eq!(counts.rescanned_blocks, 1);
         assert_eq!(
             (
                 counts.ephemerons_scanned,
@@ -1120,7 +1120,6 @@ mod tests {
             ),
             (2, 1, 1)
         );
-        assert_eq!(counts.strong_ephemerons, 0);
         assert!(heap.marked(e) && !heap.marked(datum));
         assert_eq!((heap.get(e, 1), heap.get(e, 2)), (BWP, BWP));
     }
@@ -1135,10 +1134,10 @@ mod tests {
             heap.pair(fixnum(1), fixnum(0)),
             heap.pair(fixnum(2), fixnum(0)),
         );
-        let (d1, d2) = (
-            heap.pair(fixnum(3), fixnum(0)),
-            heap.pair(fixnum(4), fixnum(0)),
-        );
+        // The live one's datum has a child only it reaches, which the
+        // ephemeron's scan must reach.
+        let child = heap.pair(fixnum(7), fixnum(0));
+        let (d1, d2) = (heap.pair(fixnum(3), fixnum(0)), heap.pair(child, fixnum(0)));
         let (k3, d3) = (
             heap.pair(fixnum(5), fixnum(0)),
             heap.pair(fixnum(6), fixnum(0)),
@@ -1174,9 +1173,175 @@ mod tests {
         drop(marker);
         assert_eq!((heap.get(dead, 1), heap.get(dead, 2)), (BWP, BWP));
         assert!(heap.marked(dead) && !heap.marked(k1) && !heap.marked(d1));
-        assert!(heap.marked(live) && heap.marked(d2));
+        assert!(heap.marked(live) && heap.marked(d2) && heap.marked(child));
         assert!(heap.marked(k3) && heap.marked(d3) && !heap.marked(swapped));
         assert_eq!((counts.strong_ephemerons, counts.ephemerons_broken), (1, 1));
+    }
+
+    /// A report lending one of the ephemeron's own slots and one of
+    /// another object's, either way round, is no report of it: both words
+    /// are marked strongly and counted, and the ephemeron is left alone.
+    #[test]
+    fn a_report_with_one_foreign_slot_is_strong() {
+        let mut heap = Heap::new();
+        let (x, y) = (
+            heap.pair(fixnum(1), fixnum(0)),
+            heap.pair(fixnum(2), fixnum(0)),
+        );
+        let holder = heap.vector(&[x, y]);
+        let (k4, d4) = (
+            heap.pair(fixnum(3), fixnum(0)),
+            heap.pair(fixnum(4), fixnum(0)),
+        );
+        let (k5, d5) = (
+            heap.pair(fixnum(5), fixnum(0)),
+            heap.pair(fixnum(6), fixnum(0)),
+        );
+        let (e4, e5) = (heap.ephemeron(k4, d4), heap.ephemeron(k5, d5));
+        heap.start();
+        let mut walks = ();
+        let mut marker = Marker::<TestModel>::new(&heap.spaces, &mut walks);
+        let regions = heap.spaces.regions();
+        let word = |o: Word, k: usize| regions.slot(Address::new((o.raw() & !15) as usize + 8 * k));
+        let at = |o: Word| Address::new((o.raw() & !15) as usize);
+        marker.ephemeron(at(e4), word(e4, 1), word(holder, 1));
+        marker.ephemeron(at(e5), word(holder, 2), word(e5, 2));
+        marker.drain();
+        marker.fixpoint();
+        marker.break_ephemerons();
+        let counts = marker.counts();
+        drop(marker);
+        assert!([k4, x, y, d5].iter().all(|&o| heap.marked(o)));
+        assert!(![e4, e5, d4, k5, holder].iter().any(|&o| heap.marked(o)));
+        assert_eq!(
+            (counts.strong_ephemerons, counts.ephemerons_scanned),
+            (2, 0)
+        );
+        assert_eq!((heap.get(e4, 1), heap.get(e5, 2)), (k4, d5));
+    }
+
+    /// A report whose address is no object start of the space is strong:
+    /// one off the granule, over words that read as an ephemeron there, and
+    /// one outside the reservation.
+    #[test]
+    fn a_report_off_the_granule_or_outside_the_space_is_strong() {
+        let mut heap = Heap::new();
+        let (k, d) = (
+            heap.pair(fixnum(1), fixnum(0)),
+            heap.pair(fixnum(2), fixnum(0)),
+        );
+        let (k2, d2) = (
+            heap.pair(fixnum(3), fixnum(0)),
+            heap.pair(fixnum(4), fixnum(0)),
+        );
+        let real = heap.ephemeron(fixnum(0), fixnum(0));
+        // A vector whose element 0, at 8 past a granule, is an ephemeron's
+        // header, followed by a key, a datum and a link at rest.
+        let header = heap.get(real, 0);
+        let fake = heap.vector(&[header, k, d, fixnum(0)]);
+        let mut outside = [header, k2, d2, fixnum(0)];
+        let [h, ok, od, _] = &mut outside;
+        let out_at = Address::new(std::ptr::from_mut(h).addr());
+        let (ok, od) = (HeapSlot::from_mut(ok), HeapSlot::from_mut(od));
+        heap.start();
+        let mut walks = ();
+        let mut marker = Marker::<TestModel>::new(&heap.spaces, &mut walks);
+        let regions = heap.spaces.regions();
+        let base = (fake.raw() & !15) as usize;
+        marker.ephemeron(
+            Address::new(base + 8),
+            regions.slot(Address::new(base + 16)),
+            regions.slot(Address::new(base + 24)),
+        );
+        marker.ephemeron(out_at, ok, od);
+        marker.drain();
+        marker.fixpoint();
+        marker.break_ephemerons();
+        let counts = marker.counts();
+        drop(marker);
+        assert!([k, d, k2, d2].iter().all(|&o| heap.marked(o)) && !heap.marked(fake));
+        assert_eq!(counts.strong_ephemerons, 2);
+        assert_eq!((counts.ephemerons_pended, counts.ephemerons_broken), (0, 0));
+        assert_eq!((heap.get(fake, 2), heap.get(fake, 3)), (k, d));
+    }
+
+    /// Marking a key queues its chain at once, at the mark, not in a later
+    /// pass over what waits: the hint is gone and the chain counted before
+    /// the fixpoint runs.
+    #[test]
+    fn a_key_wakes_its_chain_when_it_is_marked() {
+        let mut heap = Heap::new();
+        let key = heap.pair(fixnum(1), fixnum(0));
+        let datum = heap.pair(fixnum(2), fixnum(0));
+        let e = heap.ephemeron(key, datum);
+        heap.start();
+        let mut walks = ();
+        let mut marker = Marker::<TestModel>::new(&heap.spaces, &mut walks);
+        let hint = || {
+            let at = Address::new((key.raw() & !15) as usize);
+            heap.spaces.regions().meta(at).load() & KEYHINT
+        };
+        marker.pinned(e);
+        marker.drain();
+        assert_ne!(hint(), 0);
+        marker.pinned(key);
+        assert_eq!(marker.counts().chains_woken, 1);
+        assert_eq!(hint(), 0);
+        assert!(!heap.marked(datum));
+        marker.drain();
+        marker.fixpoint();
+        assert!(heap.marked(datum));
+    }
+
+    /// The fixpoint traces a woken datum past itself: the datum's child
+    /// reaches another waiting ephemeron's key, whose chain it wakes in
+    /// turn.
+    #[test]
+    fn a_woken_datum_is_traced_past_itself() {
+        let mut heap = Heap::new();
+        let (k1, k2) = (
+            heap.pair(fixnum(1), fixnum(0)),
+            heap.pair(fixnum(2), fixnum(0)),
+        );
+        let d2 = heap.pair(fixnum(3), fixnum(0));
+        let child = heap.pair(k2, fixnum(0));
+        let d1 = heap.pair(child, fixnum(0));
+        let (e1, e2) = (heap.ephemeron(k1, d1), heap.ephemeron(k2, d2));
+        heap.start();
+        let mut walks = ();
+        let mut marker = Marker::<TestModel>::new(&heap.spaces, &mut walks);
+        marker.pinned(e1);
+        marker.pinned(e2);
+        marker.drain();
+        marker.pinned(k1);
+        marker.drain();
+        marker.fixpoint();
+        marker.break_ephemerons();
+        let counts = marker.counts();
+        drop(marker);
+        assert!([d1, child, k2, d2].iter().all(|&o| heap.marked(o)));
+        assert_eq!((counts.chains_woken, counts.ephemerons_broken), (2, 0));
+        assert!(at_rest(&heap, &[e1, e2]));
+    }
+
+    /// A marker dropped with blocks still to rescan clears their flags: the
+    /// next marking, overflowing into the same blocks, rescans them.
+    #[test]
+    fn a_dropped_marker_clears_its_rescan_flags() {
+        let mut heap = Heap::new();
+        let leaves: Vec<Word> = (0..64).map(|i| heap.pair(fixnum(i), fixnum(0))).collect();
+        let holder = heap.vector(&leaves);
+        heap.start();
+        let mut walks = ();
+        let mut marker = Marker::<TestModel>::with_cap(&heap.spaces, &mut walks, 1);
+        for &leaf in &leaves[..8] {
+            marker.pinned(leaf);
+        }
+        assert!(!marker.rescan.is_empty());
+        drop(marker);
+        let counts = heap.mark(&[holder], Some(1));
+        assert!(leaves.iter().all(|&o| heap.marked(o)));
+        assert_eq!(counts.marked_objects, 65);
     }
 
     /// A marker dropped with ephemerons still chained, as a panic drops

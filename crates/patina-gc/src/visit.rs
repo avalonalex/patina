@@ -90,7 +90,11 @@ impl<M: ObjectModel> WalkState<M> for () {}
 ///    another word there is undefined behaviour. A test visitor that stores
 ///    another word says, in its `SAFETY`, why nothing reads it: its frames
 ///    are hand-built and never run, or it restores every slot before the
-///    machine runs.
+///    machine runs. One exception, §9.5's broken state: a collector whose
+///    marking ends with an ephemeron's key unmarked may store `BWP` into
+///    that ephemeron's own key and datum slots, those an [`Self::ephemeron`]
+///    report lent included; an embedder reads `BWP` there as a broken
+///    ephemeron, never as a reference.
 /// 2. **Its walk state.** [`Self::walks`] answers the visitor's own state,
 ///    or, for a collector's marker, the state
 ///    [`Collector::collect`](crate::Collector::collect) was lent. This is for
@@ -207,7 +211,8 @@ pub unsafe trait SlotVisitor<M: ObjectModel> {
 
     /// An ephemeron's key and datum where they live, beside the ephemeron's
     /// address (`PRD/GC_PRD.md` §14): a collector traces the datum only once
-    /// the key is live. Required (D5): a forgotten one would be a leak.
+    /// the key is live, and may break both (clause 1's exception). Required
+    /// (D5): a forgotten one would be a leak.
     /// Nothing in core reports one yet: the arena's ephemerons keep the
     /// marker's own queue until they move into blocks.
     fn ephemeron(&mut self, ephemeron: Address, key: &HeapSlot, datum: &HeapSlot);
