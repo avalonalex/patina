@@ -435,7 +435,7 @@ pub struct MutatorSet { /* registered `Mutator` addresses; `mutators()` yields `
 pub struct ThreadGcState { pub ran_since_gc: bool, pub watermark: usize, pub stack: Range<Address> }
 pub enum CollectionKind { Major }   // core's `CollectKind` (D14), re-exported at its old path
 pub struct PinToken { /* Weak<PinTable>, obj; `inert` for a collector that never moves (D17) */ }
-// AllocKind and Oom are placeholders until MarkRegion implements the contract, WeakRegistry until 5a.7; HeapError
+// AllocKind and Oom are placeholders until MarkRegion implements the contract; WeakRegistry has `finals` since 5a.7; HeapError
 // answers a failed reservation or, since 5a.6, a carve too small for one block (D15).
 
 /// Swappable algorithm. Non-moving is a contract: implementations may not
@@ -2615,9 +2615,17 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   lent ones first, then runs §9.9's steps in order (`STEPS`, recorded in
   check and test builds): the marker's drain; steps 2 and 3 the
   ephemerons' fixpoint and breaking (5a.7's PR 1, host payloads joining
-  step 2 at its PR 3); steps 6 and 7 empty until 5a.7's weak contract, 5
-  and 8 until weak tables and code release
-  reach the new heap;
+  step 2 at its PR 3); step 7 the finalization registry's classification
+  (`patina_gc::finalize`, 5a.7's PR 2): `WeakRegistry::finals`, a
+  `FinalRegistry` of young and old entries, each an object's word with a
+  `FinalKind` and an id, queues an entry whose object the marking left
+  unmarked and ages a young one it marked, and a word validation refuses
+  is kept and counted; the embedder drains the queue in id order after
+  the collection, and teardown's `drain_all` queues everything first.
+  Liveness is the marks', inside the collection: an object allocated
+  since the last major has an unmarked start byte, so the contract's
+  `is_live` waits for the `Collector` impl. Step 6 is empty until 5a.7's
+  PR 3, 5 and 8 until weak tables and code release reach the new heap;
   step 9's block classification in the pause until #1057; step 10's
   `MarkStats`, L being the marked bytes. It reports every major
   incomplete until 5a.7, and only tests instantiate it before 5a.12c.

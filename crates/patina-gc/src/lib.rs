@@ -66,7 +66,11 @@
 //!   set aside, counting into [`MarkCounts`]; and [`MarkRegion`], the
 //!   production collector's type, with an inherent major in §9.9's
 //!   [`EpilogueStep`] order reporting [`MarkStats`], which only tests
-//!   instantiate before 5a.12c.
+//!   instantiate before 5a.12c; since 5a.7 the marker resolves ephemerons
+//!   by key, breaking the dead ones to [`BWP`];
+//! - the finalization registry ([`finalize`], 5a.7): [`FinalRegistry`],
+//!   with young and old lists, the [`WeakRegistry`]'s `finals`, which a
+//!   major classifies at its step 7 and the embedder drains in id order.
 //!
 //! The rest of the spaces and the collector come in the items after these
 //! (5a.7 to 5a.12). Unsafe code here
@@ -78,6 +82,7 @@ pub mod budget;
 mod cells;
 pub mod collector;
 pub mod config;
+pub mod finalize;
 mod host;
 pub mod layout;
 pub mod mark_region;
@@ -101,6 +106,7 @@ pub use collector::{
     AllocKind, CollectionKind, Collector, HeapError, MutatorSet, Oom, ThreadGcState, WeakRegistry,
 };
 pub use config::{HeapConfig, HeapPolicy};
+pub use finalize::{FinalCounts, FinalKind, FinalRegistry};
 pub use host::{Generation, HostId};
 pub use layout::{LayoutTable, ObjectModel, Tag};
 pub use mark_region::{EpilogueStep, MarkRegion, MarkStats};
