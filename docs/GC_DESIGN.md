@@ -2542,7 +2542,10 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   the current block's next hole; a recyclable block; an empty block, its
   metadata cleared; a fresh block; and then it stops the process. The lazy
   sweep reads only metadata and zeroes every hole it passes, one too small
-  for the request too (D7), so a block stamped swept holds no stale byte.
+  for the request too (D7), so a block the lazy sweep took to its end
+  holds no stale byte (one the catch-up sweep stamped keeps dead
+  objects' bits 3–7 until a lazy sweep zeroes their holes, before
+  anything is allocated there).
   Classification has one rule and one cursor (D6), the pool's scan over
   the blocks claimed before the last flip, which step 4 advances lazily
   and `classify_rest` drains for the collector's pause. The flip keeps the

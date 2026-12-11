@@ -26,7 +26,11 @@
 //! no metadata: every byte an object was allocated over was zeroed, on a
 //! fresh page, on an empty block's take or by the sweep. The sweep zeroes
 //! every hole it passes, one too small for the request too, which it skips
-//! (decision D7 on #1053), so a block stamped swept holds no stale byte.
+//! (decision D7 on #1053), so a block the lazy sweep took to its end holds
+//! no stale byte. A block the catch-up sweep stamped (below) has only its
+//! earlier epochs' `STATE`s cleared: a dead object's other bits stay until
+//! a lazy sweep zeroes its hole, which it does before anything is allocated
+//! there, since an allocation takes a block's holes only from its sweep.
 //!
 //! **Classification** (§8 step 4; DESIGN H.2, step 8) has one rule and one
 //! cursor, the pool's scan, which each block claimed before the last flip
@@ -671,7 +675,7 @@ impl Spaces {
     ///
     /// # Panics
     ///
-    /// If `address` is not in the data; in check builds, if the extent
+    /// If `address` is not in the data; in debug builds, if the extent
     /// leaves its block or `granules` is 0. The marker passes a span
     /// [`Regions::object_at`] validated.
     #[cfg_attr(

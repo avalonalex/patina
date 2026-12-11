@@ -327,6 +327,26 @@ mod tests {
                 .slot(Address::new(base + 8 * k))
                 .store(Word::from_raw(next()));
         }
+        // Half the granules start with a real header, of every
+        // headered code, its length small, about a block or any 48 bits,
+        // so that checks 3 to 5 are reached, not only a pair's.
+        let codes = [1u64, 40, 41, 42, 43, 44, 45, 46, 47];
+        for g in 0..GRANULES_PER_BLOCK {
+            let r = next();
+            if r % 2 != 0 {
+                continue;
+            }
+            let length = match (r >> 2) % 4 {
+                0 => (r >> 8) % 8,
+                1 => (r >> 8) % 64,
+                2 => (r >> 8) % (2 * BLOCK as u64),
+                _ => r >> 16,
+            };
+            let code = codes[((r >> 32) % codes.len() as u64) as usize];
+            regions
+                .slot(Address::new(base + g * GRANULE))
+                .store(Word::from_raw(length << 16 | code << 8 | 0x81));
+        }
         for meta in regions.block_meta(block) {
             meta.store(next() as u8);
         }
@@ -334,13 +354,15 @@ mod tests {
         let span_bytes = 4 * BLOCK as u64;
         let rounds = if cfg!(miri) { 2_000 } else { 200_000 };
         let mut found = 0;
+        let (mut tailed, mut tailless_headered) = (0, 0);
         for k in 0..rounds {
-            // Half near the claimed block, half anywhere.
+            // A third on the claimed block, a third near it, a third
+            // anywhere.
             let r = next();
-            let word = if k % 2 == 0 {
-                Word::from_raw(data.wrapping_add(r % span_bytes) & !0xF | (r >> 60))
-            } else {
-                Word::from_raw(r)
+            let word = match k % 3 {
+                0 => Word::from_raw((base as u64 + r % BLOCK as u64) & !0xF | (r >> 60)),
+                1 => Word::from_raw(data.wrapping_add(r % span_bytes) & !0xF | (r >> 60)),
+                _ => Word::from_raw(r),
             };
             if let Some(s) = span(regions, word) {
                 found += 1;
@@ -348,9 +370,19 @@ mod tests {
                 let end = s.start.get() + s.granules as usize * GRANULE;
                 assert!(s.granules >= 1);
                 assert!(end <= regions.block_addr(s.block).get() + BLOCK, "{word:?}");
+                let layout = TABLE.kind(s.kind);
+                match (layout.tail, layout.header) {
+                    (Some(_), _) => tailed += 1,
+                    (None, HeaderRule::Typed { .. }) => tailless_headered += 1,
+                    _ => {}
+                }
             }
         }
         assert!(found > 0, "some garbage passes, as decision 3 says it may");
+        assert!(
+            tailed > 0 && tailless_headered > 0,
+            "{tailed} {tailless_headered}"
+        );
     }
 
     #[test]
