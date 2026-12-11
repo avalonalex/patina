@@ -15,18 +15,29 @@ use crate::word::Word;
 
 /// The embedder's payload table, as the marker reads it.
 ///
-/// A table answers for the entries it holds and has not queued: an id of an
-/// entry queued for its drain, or of no entry, decodes to nothing and is
-/// traced as nothing, so a payload is never traced between its queuing and
-/// its drop (core's `HostPayloadTable`, `heap/host_payloads.rs`).
+/// A table answers for the entries it holds and has not queued: a word that
+/// names an entry queued for its drain, or no entry, decodes to nothing, so
+/// a payload is never traced between its queuing and its drop (core's
+/// `HostPayloadTable`, `heap/host_payloads.rs`).
+///
+/// **A payload is reached only through its owner.** An id comes to the
+/// marker from its owner object, by the object's host field or its trace's
+/// [`SlotVisitor::host`], never from another payload's trace, since step 6
+/// judges a payload by its owner's mark alone: a payload another reached
+/// would be traced at step 2 and queued at step 6 (core's `check_owner`
+/// refuses the shape, and the marker asserts it in check and test builds).
+/// So every id the marker sees is current, and it keeps each payload once
+/// by its slot.
 pub(crate) trait HostEdges<M: ObjectModel> {
     /// The payload a host field's `word` names, where it names one the
     /// table holds and has not queued.
     fn id_of(&self, word: Word) -> Option<HostId>;
 
-    /// Report the edges of the payload `id` names to `visitor`, as a root
-    /// provider reports its values: a value it holds in the heap as a slot,
-    /// one it holds by copy as pinned, another payload by its id.
+    /// Report the values the payload `id` names holds to `visitor`, as a
+    /// root provider reports its own: one held in the heap as a slot, one
+    /// held by copy as pinned; never a payload's id. A stale id, or one of
+    /// a queued entry, is an embedder's bug, which a check build's table
+    /// refuses where it is used.
     fn trace(&self, id: HostId, visitor: &mut dyn SlotVisitor<M>);
 
     /// Queue each payload whose owner `live` answers dead, for the
@@ -49,8 +60,6 @@ pub(crate) mod test_table {
         pub(crate) owner: Word,
         /// What it holds.
         pub(crate) words: Vec<Word>,
-        /// Another payload it holds, by id.
-        pub(crate) payloads: Vec<HostId>,
         generation: Generation,
         queued: bool,
         /// How many times it was traced.
@@ -82,7 +91,6 @@ pub(crate) mod test_table {
             self.entries.push(Some(Payload {
                 owner,
                 words,
-                payloads: Vec::new(),
                 generation,
                 queued: false,
                 traces: std::cell::Cell::new(0),
@@ -136,18 +144,17 @@ pub(crate) mod test_table {
         }
 
         fn trace(&self, id: HostId, visitor: &mut dyn SlotVisitor<M>) {
+            // As a check build's table: a stale or queued id panics.
             let Some(Some(entry)) = self.entries.get(id.index() as usize) else {
-                return;
+                panic!("traced the id of no payload: {id:?}");
             };
-            if entry.queued || entry.generation != id.generation() {
-                return;
-            }
+            assert!(
+                !entry.queued && entry.generation == id.generation(),
+                "traced a queued payload, or a stale id: {id:?}"
+            );
             entry.traces.set(entry.traces.get() + 1);
             for &word in &entry.words {
                 visitor.pinned(word);
-            }
-            for &id in &entry.payloads {
-                visitor.host(id);
             }
         }
 

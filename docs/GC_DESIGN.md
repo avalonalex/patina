@@ -2618,11 +2618,12 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   of ephemerons and host payloads (5a.7's PRs 1 and 3), which until
   nothing is left resolves a woken chain, has the embedder's payload
   table decode a host field's word, or traces a payload through it,
-  draining after each, so that a payload reaching a key and a datum
-  naming a payload resolve in either order (§9.5: sequencing the weak
+  draining after each chain and each payload, so that a payload
+  reaching a key and a datum naming a payload resolve in either order (§9.5: sequencing the weak
   kinds was #130's use-after-free); step 3 the breaking; step 6 the
   table's prune, which queues each payload whose owner the marking left
-  unmarked, once, and they join the registry's queue as
+  unmarked, once (only an owner reports a payload's id, never another
+  payload, which the marker asserts), and they join the registry's queue as
   `FinalKind::HostPayload` in one batch; step 7 the finalization registry's classification
   (`patina_gc::finalize`, 5a.7's PR 2): `WeakRegistry::finals`, a
   `FinalRegistry` of young and old entries, each an object's word with a

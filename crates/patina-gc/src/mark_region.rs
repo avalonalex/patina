@@ -115,6 +115,9 @@ pub struct MarkStats {
     pub recyclable_blocks: u32,
     /// The blocks classified full, or retired full.
     pub full_blocks: u32,
+    /// Whether a payload table was lent, which step 2 traced through and
+    /// step 6 pruned; [`MarkRegion::major`] lends none.
+    pub hosts_pruned: bool,
     /// Host payloads step 6 queued, whose owner died.
     pub hosts_queued: u64,
     /// Host payloads whose owner's word validation refused, kept.
@@ -127,14 +130,16 @@ pub struct MarkStats {
 
 impl MarkStats {
     /// Whether the marking it counts was complete (the `Collector`
-    /// contract's clause 5), where a payload table was lent, which step 6
-    /// pruned: no host payload went untraced, and no word was taken as live for want of a judgment, an
+    /// contract's clause 5): a payload table was lent, without which a
+    /// payload whose owner died goes unqueued, no host payload went
+    /// untraced, and no word was taken as live for want of a judgment, an
     /// ephemeron reported with slots not its own, a key, a registered
     /// object or a payload's owner that validation refused. Each of these
     /// keeps what may be dead.
     pub fn is_complete(&self) -> bool {
         let c = &self.counts;
-        c.hosts_untraced == 0
+        self.hosts_pruned
+            && c.hosts_untraced == 0
             && c.strong_ephemerons == 0
             && c.foreign_keys == 0
             && self.finals_refused == 0
@@ -143,7 +148,7 @@ impl MarkStats {
 }
 
 /// The production collector's type over model `M` (the module comment says
-/// what it is before 5a.7).
+/// what it is before the `Collector` impl).
 pub struct MarkRegion<M: ObjectModel> {
     spaces: Spaces,
     stats: GcStats,
@@ -306,6 +311,7 @@ impl<M: ObjectModel> MarkRegion<M> {
                                 true
                             })
                         });
+                        stats.hosts_pruned = true;
                         stats.hosts_queued = dead.len() as u64;
                         stats.hosts_refused = refused;
                         weak.finals.queue_found(&dead);
@@ -344,8 +350,7 @@ impl<M: ObjectModel> MarkRegion<M> {
         };
         self.last_mark = stats;
         self.stats.collections += 1;
-        // With no table, a payload whose owner died goes unqueued.
-        self.stats.complete = hosts.is_some() && stats.is_complete();
+        self.stats.complete = stats.is_complete();
         self.stats.last_pause_micros = (end - start).as_micros();
         // The catch-up sweep before the flip and the classification in the
         // pause are sweep work; the rest of the epilogue only the total's.
@@ -888,7 +893,12 @@ mod tests {
     /// Each count that kept what may be dead makes a marking incomplete.
     #[test]
     fn a_marking_is_complete_only_where_nothing_was_kept_unjudged() {
-        assert!(MarkStats::default().is_complete());
+        let lent = MarkStats {
+            hosts_pruned: true,
+            ..MarkStats::default()
+        };
+        assert!(lent.is_complete());
+        assert!(!MarkStats::default().is_complete(), "no table lent");
         let set: [fn(&mut MarkStats); 5] = [
             |s| s.counts.hosts_untraced = 1,
             |s| s.counts.strong_ephemerons = 1,
@@ -897,12 +907,12 @@ mod tests {
             |s| s.hosts_refused = 1,
         ];
         for (k, set) in set.into_iter().enumerate() {
-            let mut stats = MarkStats::default();
+            let mut stats = lent;
             set(&mut stats);
             assert!(!stats.is_complete(), "count {k}");
         }
         // What is counted but kept nothing is no matter.
-        let mut stats = MarkStats::default();
+        let mut stats = lent;
         stats.counts.stale_host_words = 1;
         stats.counts.refused_words = 1;
         stats.hosts_queued = 1;
@@ -945,6 +955,10 @@ mod tests {
         assert!(!stats.complete, "a refused owner left it complete");
         assert!(hosts.queued(1));
         assert!(!hosts.queued(0) && !hosts.queued(2) && !hosts.queued(3));
+        // A major before the drain queues the payload no second time.
+        heap.major_hosts(&[live], Some(&mut hosts));
+        assert_eq!(heap.gc.last_mark().hosts_queued, 0);
+        assert_eq!(heap.weak.finals.counts().queued, 1);
         let drained = heap.weak.finals.drain();
         assert_eq!(drained, [(FinalKind::HostPayload, 1)]);
         hosts.drain(&[1]);
@@ -956,8 +970,11 @@ mod tests {
         assert_eq!(heap.gc.last_mark().hosts_queued, 0);
         assert_eq!(heap.weak.finals.counts(), FinalCounts::default());
         assert_eq!(hosts.dropped, 1);
-        // Lent no table, a major cannot know which payloads died.
-        assert!(!heap.major(&[live]).complete);
+        // Lent no table, a major cannot know which payloads died, though
+        // it met none and kept nothing unjudged.
+        assert!(!heap.major(&[kept]).complete);
+        let mark = heap.gc.last_mark();
+        assert!(!mark.hosts_pruned && mark.counts.hosts_untraced == 0);
     }
 
     /// A dead entry is queued once, at the major that finds it dead, and

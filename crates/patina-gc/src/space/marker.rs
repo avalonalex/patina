@@ -125,8 +125,9 @@ pub struct MarkCounts {
     pub foreign_keys: u64,
     /// Host payloads traced, each once per marking.
     pub hosts_traced: u64,
-    /// Host ids and host fields' words recorded with no table to trace
-    /// them by, each time recorded.
+    /// What went untraced for want of a table: each payload a trace
+    /// reported, once, and each host field's word as often as a scan met
+    /// it.
     pub hosts_untraced: u64,
     /// Host fields' words the table decoded to no payload.
     pub stale_host_words: u64,
@@ -184,6 +185,10 @@ pub(crate) struct Marker<'a, M: ObjectModel> {
     host_seen: Vec<u64>,
     /// Host fields' words to decode.
     host_words: Vec<Word>,
+    /// Whether a payload's trace is running, in which no id may be
+    /// reported (`HostEdges`' contract): check and test builds.
+    #[cfg(any(test, debug_assertions, feature = "gc-check"))]
+    in_payload: bool,
     pending: Pending,
 }
 
@@ -208,6 +213,8 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
             host_queue: Vec::new(),
             host_seen: Vec::new(),
             host_words: Vec::new(),
+            #[cfg(any(test, debug_assertions, feature = "gc-check"))]
+            in_payload: false,
             pending: Pending::default(),
         }
     }
@@ -252,7 +259,8 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
     /// until nothing is left to do, trace the datums of a chain of
     /// ephemerons whose key was marked since they were chained, decode a
     /// host field's word through `hosts`, or trace a payload through it,
-    /// draining after each, so that a key a payload reaches wakes its
+    /// draining after each chain and each payload, so that a key a payload
+    /// reaches wakes its
     /// chain and a payload a datum reaches is traced, in either order:
     /// sequencing the weak kinds separately was a use-after-free (PRD §9.5's
     /// table, commit `1d18c49`). Each ephemeron's link goes back to
@@ -277,7 +285,15 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
                 break;
             };
             self.counts.hosts_traced += 1;
+            #[cfg(any(test, debug_assertions, feature = "gc-check"))]
+            {
+                self.in_payload = true;
+            }
             table.trace(id, self);
+            #[cfg(any(test, debug_assertions, feature = "gc-check"))]
+            {
+                self.in_payload = false;
+            }
             self.drain();
         }
         if hosts.is_none() {
@@ -686,6 +702,11 @@ unsafe impl<M: ObjectModel> SlotVisitor<M> for Marker<'_, M> {
     }
 
     fn host(&mut self, id: HostId) {
+        #[cfg(any(test, debug_assertions, feature = "gc-check"))]
+        assert!(
+            !self.in_payload,
+            "a payload's trace reported a payload: only an owner reports one"
+        );
         self.queue_host(id);
     }
 
@@ -1029,8 +1050,9 @@ mod tests {
     }
 
     /// Each payload the marking meets is traced once, however many fields
-    /// name it and whether a field or a trace reports it; a word that names
-    /// no payload, or a queued one, is counted stale and traces nothing.
+    /// name it and whether a field or its owner's trace reports it; a word
+    /// that names no payload, or a queued one, is counted stale and traces
+    /// nothing.
     #[test]
     fn a_payload_s_edges_are_traced_once_inside_the_fixpoint() {
         let mut heap = Heap::new();
@@ -1041,17 +1063,30 @@ mod tests {
             heap.pair(fixnum(3), fixnum(0)),
         );
         let (_, first) = hosts.add(fixnum(0), vec![a]);
-        let (inner, _) = hosts.add(fixnum(0), vec![b]);
-        hosts.get_mut(0).payloads.push(inner);
+        let (reported, _) = hosts.add(fixnum(0), vec![b]);
         let (_, gone) = hosts.add(fixnum(0), vec![c]);
         hosts.get_mut(2).queue_for_test();
         let roots = [
             host_naming(&heap, first),
             host_naming(&heap, first),
+            host_naming(&heap, TestHosts::word(1)),
             host_naming(&heap, TestHosts::word(9)),
             host_naming(&heap, gone),
         ];
-        let counts = heap.mark_hosts(&roots, Some(1), Some(&hosts));
+        heap.start();
+        let mut walks = ();
+        let mut marker = Marker::<TestModel>::with_cap(&heap.spaces, &mut walks, 1);
+        // Slot 1 reported by its owner's trace, before and after its field.
+        marker.host(reported);
+        for &root in &roots {
+            marker.pinned(root);
+        }
+        marker.drain();
+        marker.host(reported);
+        marker.fixpoint(Some(&hosts));
+        marker.break_ephemerons();
+        let counts = marker.counts();
+        drop(marker);
         assert!(heap.marked(a) && heap.marked(b));
         assert!(!heap.marked(c), "a queued payload was traced");
         assert_eq!(
@@ -1068,10 +1103,36 @@ mod tests {
         );
     }
 
+    /// A payload's trace that reports a payload breaks the seam's contract
+    /// (step 6 would queue what step 2 traced), and the marker refuses it.
+    #[test]
+    #[should_panic(expected = "only an owner reports one")]
+    fn a_payload_that_reports_a_payload_is_refused() {
+        struct Nested;
+        impl HostEdges<TestModel> for Nested {
+            fn id_of(&self, word: Word) -> Option<HostId> {
+                Some(HostId::from_parts(
+                    (word.raw() >> 3) as u32,
+                    crate::host::Generation::default(),
+                ))
+            }
+            fn trace(&self, id: HostId, visitor: &mut dyn SlotVisitor<TestModel>) {
+                visitor.host(HostId::from_parts(id.index() + 1, id.generation()));
+            }
+            fn prune(&mut self, _: &mut dyn FnMut(Word) -> bool) -> Vec<u32> {
+                Vec::new()
+            }
+        }
+        let mut heap = Heap::new();
+        let root = host_naming(&heap, fixnum(0));
+        heap.mark_hosts(&[root], None, Some(&Nested));
+    }
+
     /// Step 2's one fixpoint, in both orders at once: a payload reaches an
     /// ephemeron's key, whose datum names a payload, which reaches another
-    /// ephemeron's key. Sequencing the kinds, ephemerons until none wakes
-    /// and then payloads once, would break the second ephemeron.
+    /// ephemeron's key. Sequencing the kinds fails either way: payloads and
+    /// then ephemerons would break the second ephemeron, ephemerons and
+    /// then payloads would leave the first one's woken chain unresolved.
     #[test]
     fn the_fixpoint_interleaves_payloads_and_ephemerons() {
         let mut heap = Heap::new();
