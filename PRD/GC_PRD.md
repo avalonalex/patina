@@ -625,7 +625,8 @@ tree-walker lambda's host id above is not; how a rescan finds such a kind is a q
 Before each flip a catch-up sweep clears the earlier epochs' start bytes of every block no sweep took to its end in that
 major or the one before, since the epochs rotate through three values (5a.6, decision 9 on [#1053]). **Lazy sweep** runs per block, on demand (§8 step
 3), at most once per cycle; it reads only metadata, writes only the metadata of the holes it passes, zeroing each, one too
-small for the request too, which it skips (so a block stamped swept holds no stale byte; 5a.5, decision D7 on [#1053]),
+small for the request too, which it skips (so a block the lazy sweep took to its end holds no stale byte; 5a.5, decision D7 on
+[#1053]; one the catch-up sweep stamped keeps dead objects' other bits until a lazy sweep zeroes their holes),
 never reads a dead object and never runs a destructor. The debug-poison and zeal lanes add an eager poisoning sweep and a quarantine (§16).
 
 ### 9.4 Evacuation and pinning (stage 8)
