@@ -322,4 +322,39 @@ mod tests {
             ]
         );
     }
+
+    /// The batch path queues what step 6 found as host payloads, after
+    /// what is queued already, and checks the table's promise: no id twice,
+    /// in the batch or across batches, and no payload registered.
+    #[test]
+    fn queue_found_appends_payloads_and_refuses_a_second_queuing() {
+        let mut finals = FinalRegistry::default();
+        finals.queue(FinalKind::Port, 3);
+        finals.queue_found(&[3, 1]);
+        assert_eq!(
+            finals.drain(),
+            [
+                (FinalKind::HostPayload, 1),
+                (FinalKind::Port, 3),
+                (FinalKind::HostPayload, 3),
+            ]
+        );
+        let twice = |ids: &'static [u32], earlier: &'static [u32]| {
+            std::panic::catch_unwind(move || {
+                let mut finals = FinalRegistry::default();
+                finals.queue_found(earlier);
+                finals.queue_found(ids);
+            })
+            .is_err()
+        };
+        assert!(twice(&[2, 2], &[]), "a batch naming an id twice");
+        assert!(twice(&[2], &[2]), "an id queued by an earlier batch");
+        assert!(!twice(&[2], &[4]));
+        let registered = std::panic::catch_unwind(|| {
+            let mut finals = FinalRegistry::default();
+            finals.register(Word::from_raw(0), FinalKind::HostPayload, 9);
+            finals.queue_found(&[1]);
+        });
+        assert!(registered.is_err(), "a registered payload");
+    }
 }
