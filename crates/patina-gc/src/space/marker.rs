@@ -3,9 +3,10 @@
 //! from the words it is shown, through the layout table, with a bounded
 //! stack.
 //!
-//! **Order.** An object is marked before it is pushed, so it is pushed at
-//! most once, and a child that is an immediate, outside the space or marked
-//! already is never pushed. Scanning an object continues with its first
+//! **Order.** An object is marked before it is pushed, so a scan pushes it
+//! at most once, and a child that is an immediate, outside the space or
+//! marked already is never pushed; a rescan (below) visits every object of
+//! its block the epoch marked again. Scanning an object continues with its first
 //! child marked by the scan and pushes the others: a pair's first child is
 //! its car, so a pair pushes its cdr and continues with its car, and the
 //! stack is bounded by how deep cars nest, not by how long a list is. A
@@ -28,9 +29,14 @@
 //!
 //! **A rescan has no reference, so no tag** (decision 5). A start granule
 //! whose word 0 is a header with a type code the table knows is that kind's
-//! object; any other is a headerless one, each of whose words is traced as
-//! a value, which `LayoutTable::new` makes exact until 5c: a headerless
-//! kind holds only value and fixnum words.
+//! object, its extent validated as `object_at` validates one (its size for
+//! the header, inside the block, `Regions::span_of`); any other is a
+//! headerless one, each of whose words to the `END` is traced as a value,
+//! which `LayoutTable::new` makes exact until 5c: a headerless kind holds
+//! only value and fixnum words. A stale word (decision 3) may have marked a
+//! granule whose word 0 only looks like a header, or planted an `END`
+//! inside a live object; the rescan still reads nothing outside the block,
+//! and it traces a live headered object to its header's extent.
 //!
 //! **What each role does** (decision 4: ephemerons and host payloads wait
 //! for 5a.7): a value, and an ephemeron's key and datum, are marked
@@ -147,7 +153,9 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
 
     /// The host payloads it was shown, recorded for 5a.7's fixpoint, which
     /// traces their edges: the ids a trace reported ([`SlotVisitor::host`]),
-    /// and the raw words of the host fields of the objects it scanned.
+    /// and the raw words of the host fields of the objects it scanned. A
+    /// rescan scans an object again, so a word may be recorded more than
+    /// once: 5a.7 takes each once.
     pub(crate) fn hosts(&self) -> (&[HostId], &[Word]) {
         (&self.host_ids, &self.host_words)
     }
@@ -256,6 +264,10 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
         let mut first = None;
         if from.is_none() {
             for field in kind.fields {
+                debug_assert!(
+                    field.offset as usize + 8 <= span.granules as usize * GRANULE,
+                    "{field:?} of {span:?}: every span is validated against its kind"
+                );
                 let at = Address::new(span.start.get() + field.offset as usize);
                 match field.role {
                     FieldRole::Value | FieldRole::EphemeronKey | FieldRole::EphemeronDatum => {
@@ -271,7 +283,7 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
         {
             // The header's length, held to the extent: a word past the
             // object is never read.
-            let room = (span.granules as usize * GRANULE - tail.offset as usize) / 8;
+            let room = (span.granules as usize * GRANULE).saturating_sub(tail.offset as usize) / 8;
             let length = (regions.slot(span.start).load().raw() >> 16).min(room as u64) as u32;
             let start = from.unwrap_or(0);
             let end = length.min(start.saturating_add(CHUNK));
@@ -311,24 +323,22 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
                 break;
             };
             let start = Address::new(base + g * GRANULE);
-            let granules = (k + 1) as u16;
             let header = regions.slot(start).load().raw();
+            // A header names a kind, whose extent is validated as
+            // `object_at` validates one: its size for the header, inside the
+            // block. Nothing else about the start is trusted: a stale word
+            // may have marked a granule whose word 0 only looks like a
+            // header, or planted an `END` inside a live object.
             let headered = (header & 0xFF == HEADER_LOW)
                 .then(|| M::LAYOUT.kind_by_type_code((header >> 8) as u8))
-                .flatten();
+                .flatten()
+                .and_then(|kind| regions.span_of(M::LAYOUT, kind, header >> 16, start, block));
             match headered {
-                Some(kind) => {
-                    let span = ObjSpan {
-                        start,
-                        granules,
-                        kind,
-                        block,
-                    };
-                    self.push(Entry::Object(span));
-                }
+                Some(span) => self.push(Entry::Object(span)),
                 None => {
-                    // Every word but a moved hash's trailing granule, raw.
-                    let mut words = granules as usize * 2;
+                    // Every word to the `END` but a moved hash's trailing
+                    // granule, raw.
+                    let mut words = (k + 1) * 2;
                     if meta[g].load() & HASH_MOVED != 0 {
                         words -= 2;
                     }
@@ -343,6 +353,8 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
                 }
             }
             self.drain_stack();
+            // Past the `END`, never past a header's extent: a start a
+            // stale word marked inside it is still traced.
             g += k + 1;
         }
     }
@@ -716,9 +728,10 @@ mod tests {
         let decoy = heap.pair(fixnum(0), fixnum(0));
         let child = heap.pair(fixnum(1), fixnum(0));
         let first = heap.pair(child, fixnum(0));
+        let only = heap.pair(fixnum(2), fixnum(0));
         let p = heap.spaces.alloc_small(&heap.buf, &heap.l, 32);
         // SAFETY: 32 new bytes of the spaces' data, unread.
-        unsafe { init_pair(p, child, fixnum(0)) };
+        unsafe { init_pair(p, only, fixnum(0)) };
         let moved = Word::from_raw(p.addr().get() as u64 | PAIR as u64);
         heap.set(moved, 2, decoy);
         heap.set(moved, 3, decoy);
@@ -727,8 +740,27 @@ mod tests {
         // The second root passes a cap of one, so its block is rescanned.
         let counts = heap.mark(&[first, moved], Some(1));
         assert!(counts.rescanned_blocks > 0, "{counts:?}");
-        assert!(heap.marked(moved) && heap.marked(child));
+        // Its car, which only the rescan reads, is marked; the hash's
+        // granule is not followed.
+        assert!(heap.marked(moved) && heap.marked(child) && heap.marked(only));
         assert!(!heap.marked(decoy));
+    }
+
+    /// A stale word that marks a granule inside a live vector plants an
+    /// `END` there; the rescan still traces the vector to its header's
+    /// extent.
+    #[test]
+    fn a_rescan_takes_a_header_s_extent_past_a_stale_end() {
+        let mut heap = Heap::new();
+        let child = heap.pair(fixnum(1), fixnum(0));
+        let first = heap.pair(child, fixnum(0));
+        let elements: Vec<Word> = (0..7).map(|k| heap.pair(fixnum(k), fixnum(0))).collect();
+        let v = heap.vector(&elements);
+        let stale = Word::from_raw(((v.raw() & !15) + 16) | PAIR as u64);
+        // `v` passes a cap of one, so only the rescan scans it.
+        let counts = heap.mark(&[first, v, stale], Some(1));
+        assert!(counts.rescanned_blocks > 0, "{counts:?}");
+        assert!(elements.iter().all(|&e| heap.marked(e)));
     }
 
     #[test]
@@ -744,12 +776,72 @@ mod tests {
     struct Lcg(u64);
 
     impl Lcg {
-        fn below(&mut self, n: u64) -> u64 {
+        fn next(&mut self) -> u64 {
             self.0 = self
                 .0
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
-            (self.0 >> 33) % n
+            self.0
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            (self.next() >> 33) % n
+        }
+    }
+
+    /// Stale words over garbage (decision 3 of 5a.6's plan on #1053): the
+    /// payloads of 8 KiB bytevectors hold real headers of every code, raw
+    /// words and references of every tag into the garbage, and the roots
+    /// name granules inside it. Marking at small caps, which rescans, never
+    /// panics (an extent the rescan trusted from word 0 read past the
+    /// block, and underflowed a tail's room) and never leaves a flag set.
+    #[test]
+    fn stale_words_over_garbage_never_panic_at_any_cap() {
+        let rounds = if cfg!(miri) { 1 } else { 30 };
+        let codes = [1u64, 40, 41, 42, 43, 44, 45, 46, 47];
+        for round in 0..rounds {
+            for cap in [1, 2, 8] {
+                let mut rng = Lcg(round * 31 + cap as u64);
+                let mut heap = Heap::new();
+                let blobs: Vec<Word> = (0..if cfg!(miri) { 2 } else { 12 })
+                    .map(|_| heap.headered(Bytes::LAYOUT, BYTES, 8192 - 16))
+                    .collect();
+                // Half of them pairs': a headerless tag, which validation
+                // takes at its word, whatever word 0 holds.
+                let aimed = |rng: &mut Lcg| {
+                    let blob = blobs[rng.below(blobs.len() as u64) as usize].raw() & !15;
+                    let tag = if rng.below(2) == 0 {
+                        PAIR as u64
+                    } else {
+                        rng.below(16)
+                    };
+                    Word::from_raw((blob + 16 * (1 + rng.below(511))) | tag)
+                };
+                for &blob in &blobs {
+                    for k in 1..1024 {
+                        let r = rng.next();
+                        // Word 0 of a granule is a header half the time.
+                        let pick = if k % 2 == 0 && r & 1 == 0 { 0 } else { r % 4 };
+                        let word = match pick {
+                            0 => {
+                                let length = match (r >> 2) % 3 {
+                                    0 => (r >> 8) % 8,
+                                    1 => (r >> 8) % 4096,
+                                    _ => r >> 16,
+                                };
+                                let code = codes[((r >> 40) % codes.len() as u64) as usize];
+                                Word::from_raw(length << 16 | code << 8 | 0x81)
+                            }
+                            1 => Word::from_raw(rng.next()),
+                            2 => aimed(&mut rng),
+                            _ => fixnum(r >> 8),
+                        };
+                        heap.set(blob, k, word);
+                    }
+                }
+                let roots: Vec<Word> = (0..256).map(|_| aimed(&mut rng)).collect();
+                heap.mark(&roots, Some(cap));
+            }
         }
     }
 

@@ -2582,10 +2582,13 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   sets its block's `RESCAN` flag instead, and a block whose flag goes
   from 0 to 1 joins the rescan list. Once the stack is empty the marker
   rescans a flagged block, its flag cleared first, tracing every object of
-  it this epoch marked by its start bytes, each to its `END`: a known
-  header names its kind, and any other start is a headerless object,
-  every word of it a value (the interim rule), but a moved hash's
-  granule. Then it drains the walk state, until none of the three has
+  it this epoch marked by its start bytes: a known header names its
+  kind, whose extent is validated as `object_at` validates one
+  (`Regions::span_of`), and any other start is a headerless object, every
+  word of it to its `END` a value (the interim rule), but a moved hash's
+  granule. A stale word that marked a granule whose word 0 only looks
+  like a header, or planted an `END` inside a live object, still makes
+  it read nothing outside the block. Then it drains the walk state, until none of the three has
   work. Until 5a.7 ephemerons are strong, and host ids and host fields'
   words are recorded, their edges traced by no one. Still to come: the
   collector over it (5a.6's PR 3); the poison fill of holes (#1054, D5).

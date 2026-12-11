@@ -682,7 +682,7 @@ impl Spaces {
         not(test),
         expect(
             dead_code,
-            reason = "the marker (5a.6, PR 2) is the first caller outside the tests"
+            reason = "the marker's, which `MarkRegion::major` (5a.6, PR 3) is the first to call outside the tests"
         )
     )]
     pub(crate) fn mark_object(&self, address: Address, granules: u16) -> bool {
