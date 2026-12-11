@@ -31,8 +31,9 @@
 # the collector attributes, the cast of a cell to a slot, the visitor
 # contract with its walk state, the root-provider contract, the root set and
 # `HeapTable`, with its unguarded read, which moved there from core (5a.3),
-# and the metadata byte, the carve, the block pool and the small-object
-# space (5a.5).
+# the collector contract, with its mutator set's registry, the roots view and
+# the pin table (5a.3), and the metadata byte, the carve, the block pool and
+# the small-object space (5a.5).
 #
 # Tests Miri cannot run are marked `#[cfg_attr(miri, ignore = "…")]` where
 # they are defined, each with its reason: SIGINT's forwarding (no
@@ -109,11 +110,11 @@ if [[ $custom -eq 0 ]]; then
     case "$(uname -s)" in
         Darwin)
             CORE_PASSED=192 CORE_IGNORED=2
-            GC_PASSED=160 GC_IGNORED=17
+            GC_PASSED=177 GC_IGNORED=17
             ;;
         Linux)
             CORE_PASSED=192 CORE_IGNORED=2
-            GC_PASSED=160 GC_IGNORED=18
+            GC_PASSED=177 GC_IGNORED=18
             ;;
         *)
             echo "error: no pinned counts for $(uname -s); add them to $0," >&2

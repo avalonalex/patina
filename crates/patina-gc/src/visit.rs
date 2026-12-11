@@ -1,11 +1,11 @@
 //! The visitor contract (GC stage 5a.3, #1053; `PRD/GC_PRD.md` §14): what a
 //! root provider and a trace report their values to ([`SlotVisitor`]), the
-//! walk state every visitor over a model owns ([`WalkState`]), and what owns
+//! walk state every visitor over a model answers ([`WalkState`]), and what owns
 //! the values a collection starts from ([`RootProvider`]), with the pass it
 //! reports for ([`RootPass`]).
 //!
 //! A visitor is generic over its [`ObjectModel`], which names the walk
-//! state its visitors own ([`ObjectModel::Walks`]) and the heap they lend
+//! state its visitors answer ([`ObjectModel::Walks`]) and the heap they lend
 //! ([`ObjectModel::Heap`]). The embedder's traces (core's `Trace`, its
 //! walks and `#[derive(Trace)]`) name the trait through core's alias for
 //! its model, `patina_core::SlotVisitor`; an embedder's visitor implements
@@ -24,7 +24,8 @@ use crate::word::{Address, Word};
 /// A model's walk state (D1 (b), Q2 (B) on #1053): the dedup sets and
 /// queues of the structures the embedder shares off the heap through `Rc`,
 /// which a collection walks once however many paths reach them. Each
-/// visitor owns one ([`SlotVisitor::walks`]); the embedder's traces record
+/// visitor answers one ([`SlotVisitor::walks`]): its own, or the one its
+/// collector was lent for a marking; the embedder's traces record
 /// a shared structure in it and queue it, and only [`Self::drain`] walks
 /// what is queued, so a visitor that does not drain is shown the edge and
 /// never what is behind it.
@@ -90,9 +91,10 @@ impl<M: ObjectModel> WalkState<M> for () {}
 ///    another word says, in its `SAFETY`, why nothing reads it: its frames
 ///    are hand-built and never run, or it restores every slot before the
 ///    machine runs.
-/// 2. **Its own walk state.** [`Self::walks`] answers the visitor's own
-///    state. This is for completeness, not soundness: nothing unsafe reads
-///    the walk state.
+/// 2. **Its walk state.** [`Self::walks`] answers the visitor's own state,
+///    or, for a collector's marker, the state
+///    [`Collector::collect`](crate::Collector::collect) was lent. This is for
+///    completeness, not soundness: nothing unsafe reads the walk state.
 /// 3. **The heap it lends.** [`Self::heap`] answers `None`, or a heap that
 ///    stays alive, and is not mutably borrowed, across all of the visitor's
 ///    reports, for as long as the visitor lives, and that is the heap whose
@@ -223,9 +225,9 @@ pub unsafe trait SlotVisitor<M: ObjectModel> {
     /// This visitor's walk state (D1 (b)), its model's
     /// [`ObjectModel::Walks`]. Every visitor has one, so a visitor that
     /// cannot reach the walks does not compile. A visitor that marks nothing
-    /// owns a default one and never drains it. Answer your own state (the
-    /// second clause); nothing that is lent a visitor (a root provider, a
-    /// trace) should replace or move it.
+    /// owns a default one and never drains it. Answer your own state, or the
+    /// one your collector was lent (the second clause); nothing that is lent
+    /// a visitor (a root provider, a trace) should replace or move it.
     fn walks(&mut self) -> &mut M::Walks;
 
     /// The heap being marked, for a provider that must read an object to

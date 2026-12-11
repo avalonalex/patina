@@ -231,8 +231,8 @@ roots live with their owners; policy is swappable.
 
 ```
 ┌────────────────────────────────────────────────────────┐
-│ Collector trait (patina-core)                          │  policy: when / how
-│   └─ MarkSweepCollector (v1, shared by both backends)  │
+│ Collector<M> contract (patina-gc, 5a.3; no impl yet)   │  policy: when / how
+│   └─ core's MarkSweepCollector (own pub(crate) trait)  │
 ├────────────────────────────────────────────────────────┤
 │ RootProvider trait + RootSet (patina-gc, since 5a.3)   │  what is live
 │   ├─ lent: VmState               (patina-vm)           │
@@ -247,13 +247,17 @@ roots live with their owners; policy is swappable.
 └────────────────────────────────────────────────────────┘
 ```
 
+The contract's `Collector<M>`, `Roots`, `MutatorSet` and `PinToken` are
+`patina-gc`'s since 5a.3; core's collector implements its own
+crate-private trait until 5a.12c (D18 on #1053).
+
 ### 4.1 Traits
 
 ```rust
 // patina-gc::layout and patina-gc::visit (5a.3's PR 4b)
 
 /// A heap's object model: its layout table, the walk state its visitors
-/// own and the heap they lend. `declare_layouts!` implements it, with its
+/// answer and the heap they lend. `declare_layouts!` implements it, with its
 /// data-only `walks:` and `heap:` clauses (`()` where left out); core's
 /// `CoreModel` names `walks: TreeWalks; heap: Heap;`.
 pub unsafe trait ObjectModel: Sized + 'static {
@@ -288,8 +292,9 @@ impl<M: ObjectModel> WalkState<M> for () {}
 /// 1. Per-slot identity: after the visit each slot holds the word it held,
 ///    or the word of the same object at its new address; never any other
 ///    word (the VM reads a frame's code word back unchecked).
-/// 2. Its own walk state: `walks` answers the visitor's own (for
-///    completeness; nothing unsafe reads it).
+/// 2. Its walk state: `walks` answers the visitor's own, or, for a
+///    collector's marker, the state `collect` was lent (for completeness;
+///    nothing unsafe reads it).
 /// 3. The heap it lends: `heap` answers `None`, or a heap that stays alive,
 ///    and is not mutably borrowed, across all of the visitor's reports, for
 ///    as long as the visitor lives, and that is the heap whose objects the reported words name.
@@ -302,7 +307,7 @@ pub unsafe trait SlotVisitor<M: ObjectModel> {
     fn guardian(&mut self, entry: Address, obj: &HeapSlot, rep: &HeapSlot) {
         unimplemented!("guardians come at stage 7 or later")  // D16
     }
-    fn walks(&mut self) -> &mut M::Walks;               // its own walk state (§9.4)
+    fn walks(&mut self) -> &mut M::Walks;               // its walk state (§9.4), clause 2
     fn heap(&self) -> Option<&M::Heap> { None }         // the marker's heap (#943), clause 3
 }
 
@@ -418,15 +423,36 @@ pub type DynSlotVisitor<'a> = dyn patina_gc::SlotVisitor<CoreModel> + 'a;  // wh
 pub struct WeakRoots<T: Trace + 'static>(Weak<RefCell<T>>);
 unsafe impl<T: Trace + 'static> RootProvider<CoreModel> for WeakRoots<T> { /* … */ }
 
+// patina-gc::collector, ::roots and ::pin (5a.3's PR 5): declared; nothing implements Collector before 5a.8
+
+/// T2-13a (a) on #1053: every method but `collect` takes `&self`; only the embedder's driver reaches
+/// `collect`. `# Safety`: §9.9's order; every provider of `roots` traced with the pass, nothing kept past the
+/// call; the marker walks with the `walks` it is lent; PRD §14's obligations; only cell or atomic `Mutator`
+/// words written; allocation never collects; pins hold.
+pub unsafe trait Collector<M: ObjectModel>: Sized + 'static { /* PRD §14 */ }
+pub struct Roots<'r, M: ObjectModel> { /* lent, then registered; the copy drops with the view (D6 (a)) */ }
+pub struct MutatorSet { /* registered `Mutator` addresses; `mutators()` yields `&Mutator` (D7 (a)) */ }
+pub struct ThreadGcState { pub ran_since_gc: bool, pub watermark: usize, pub stack: Range<Address> }
+pub enum CollectionKind { Major }   // core's `CollectKind` (D14), re-exported at its old path
+pub struct PinToken { /* Weak<PinTable>, obj; `inert` for a collector that never moves (D17) */ }
+// AllocKind, Oom, HeapError and WeakRegistry are placeholders until 5a.6 and 5a.7 (D15).
+
 /// Swappable algorithm. Non-moving is a contract: implementations may not
 /// relocate live slots. Automatic policy is expressed as a threshold (bytes
 /// for the adaptive default, allocations for stress; `GcThreshold`) the
 /// controller installs into the heap (§6), not a per-query method — the
 /// safe point never asks the collector anything. Crate-private
-/// since #624, with every other way to run a collection (§7).
+/// since #624. It keeps its name beside patina-gc's `Collector<M>` until
+/// 5a.12c, when `MarkRegion<CoreModel>` implements the contract and this
+/// trait goes (D18 on #1053); its `&mut Heap` is not the contract's.
 pub(crate) trait Collector {
-    // `roots`: what the machine lends; the registered ones are added.
-    fn collect(&mut self, heap: &mut Heap, roots: &[&dyn RootProvider<CoreModel>]) -> GcStats;
+    // `providers`: what the machine lends, then the copy of the registered
+    // ones that the driver (`drive_collection`) took. The answer, `Collected`
+    // (stats, external bytes, frame bytes), carries the stats, the sweep's
+    // external-byte reading, for the record, and the frame bytes the
+    // marking counted, which the driver settles the frame account from
+    // after the collection and before it drops the copy (Q1 (A) on #1053).
+    fn collect_accounted(&mut self, heap: &mut Heap, providers: &[&dyn RootProvider<CoreModel>]) -> Collected;
 }
 
 /// In `patina-gc` since 5a.3 (#1053), re-exported by core at its old path.
@@ -466,9 +492,11 @@ Notes:
   restores it, `every_slot_the_vm_reports_is_where_its_value_lives`, shows
   each slot is the value's home, not a copy.
 - `collect` traces the providers registered with the heap's `RootSet` beside
-  the slice the running machine lends it: the VM its `VmState`, the
-  tree-walker its evaluator and current step, as §14's `MutatorSet` will lend
-  each thread (`PRD/GC_PRD.md`). Every provider is traced with
+  the slice the running machine lends it, lent first: the VM its `VmState`,
+  the tree-walker its evaluator and current step. The contract's `collect`
+  takes both as one view, `Roots` (D6 (a) on #1053), not inside
+  `MutatorSet`, which lends only the carriers and threads. Every provider is
+  traced with
   `RootPass::Major`. The library registry is registered, by each backend
   that makes one (`LibraryRegistry::register_roots`), as a core
   `WeakRoots` over it (Q3 (a) on #1053: `patina-runtime` forbids unsafe
@@ -1667,7 +1695,10 @@ collector's own tests run on `patina-gc`'s `TestModel`.
   words, at the offsets a JIT will read. Its offsets, size and alignment
   are asserted at compile time. It moved from core's `heap/mutator.rs` to
   `patina-gc` with the collector's contract at 5a.3 (#1053), and core
-  re-exports it, with its `event` bits, at the old paths. The carrier that
+  re-exports it, with its `event` bits, at the old paths. Its barrier mode
+  (0x44) is a cell since 5a.3's PR 5, so a collector can set it through the
+  `&Mutator` the contract's `MutatorSet` yields (D7 (a)); `meta_bias` and
+  the heap word are written only before the carrier is shared. The carrier that
   holds it stays in `heap/mutator.rs`, with the balance protocol over its
   three Rust-only words (the open `NoGcScope`s, the driver's word and the
   live `Cx`s): `patina-gc` stores the words behind one hidden `unsafe`
@@ -1819,7 +1850,11 @@ collector's own tests run on `patina-gc`'s `TestModel`.
   crate-private, and a check build refuses a sweep of mark bits another
   marking began after. A frame only
   dead payloads reached is not traced, so not counted (ruling 6 (iv)). The
-  sweep settles the account: what it held at the last collection and has
+  collection's driver settles the account once the sweep is done
+  (`Heap::settle_frames`, called by `drive_collection` before it drops its
+  copy of the registered providers; the sweep's until 5a.3's PR 5, Q1 (A)
+  on #1053, since the sweep becomes the contract's collector's step at
+  5a.12c): what it held at the last collection and has
   charged since, against what this marking counted; the excess is
   reclaimed: the frames only dead payloads reached, or none. There is no
   shortfall: a define that grows a frame charged this epoch charges the
@@ -1831,7 +1866,7 @@ collector's own tests run on `patina-gc`'s `TestModel`.
   measured again at its charged growth (for a frame whose scoped entries
   have spilled, once what it holds has doubled since it was last
   measured) and at each marking that reaches it, against what the ledger
-  holds for it — the independent part — and at each sweep the settlement
+  holds for it — the independent part — and at each settlement the account
   must be never negative, the account equal to the ledger, and every
   byte marking counted booked frame by frame, which check that every
   charge and count went through the ledger. A heap's teardown marks
@@ -2101,7 +2136,7 @@ collector's own tests run on `patina-gc`'s `TestModel`.
   collection, and settled when the collection is finished, §6.2),
   `bytes-allocated` (every byte charged, external bytes
   included), `bytes-reclaimed` (every byte a collection freed, and on the
-  tree-walker the captured frames that left the frame account at a sweep,
+  tree-walker the captured frames that left the frame account at a collection,
   #991, so it grows only at a collection; external bytes given back when their
   holder drops are not in it, so `bytes-allocated` less `bytes-reclaimed`
   also counts every namespace that has died), `committed-bytes` (every
@@ -3098,14 +3133,20 @@ these checks except the defer balance, which every build checks.
   body form a running form loads reaches through `execute_nested`, each
   with a control of its own, and just before the `CALLEE` write, and
   expect the panic.
-- *Collector entry points are crate-private.* `Collector`,
+- *Collector entry points are crate-private.* Core's `Collector` trait,
   `MarkSweepCollector`, `run_mark_phase`, `Heap::sweep` and
   `GcController::collect` cannot be named outside `patina-core`, so
-  `safe_point` is the only way to collect. `heap::gc::collect_for_tests`
+  `safe_point` and `collect_at_call`, each with the carrier's `GcDriver`,
+  are the only ways to collect. `patina-gc`'s `Collector<M>` (5a.3) is
+  public, but it names a contract: a collector collects a heap only when
+  that heap's owner calls it, and core calls its own only from
+  `GcController::collect`, under the driver. That, not the trait's name, is
+  what keeps #624 (D18 on #1053). `heap::gc::collect_for_tests`
   (`#[doc(hidden)]`) serves unit tests that drive the collector against
   hand-built state; it is compiled only with `patina-core`'s `test-support`
-  feature, which only `patina-vm`'s dev-dependencies enable, so no build that
-  ships contains it.
+  feature, which only the dev-dependencies of `patina-vm`,
+  `patina-tree-walker`, `patina-runtime` and `patina-tests` enable, so no
+  build that ships contains it.
 
 The positive controls make each check panic on purpose:
 `patina-core`'s `heap::gc::tests::protocol` (depth, holder, balance and poll)
@@ -3342,7 +3383,10 @@ memory budget's readings
 of the machine (`budget.rs`: `sysctlbyname`, `sysconf`, `getrlimit`,
 5a.3); the remote post's reach through a pointer to the `Mutator`'s two
 atomic words (`Mutator::post_remote_at`, moved from core at 5a.3), and the
-`unsafe fn` that lends the embedder its words (`embedder_words`); the
+`unsafe fn` that lends the embedder its words (`embedder_words`);
+`MutatorSet`'s registry of `Mutator` addresses (its `unsafe fn register`,
+whose caller keeps the `Mutator` alive and at its address, and the reads
+through those addresses in `mutators()`, 5a.3's PR 5); the
 views of bytes as `MetaByte`s; and the carve's `Regions`, which makes
 every reference into a carved reservation (metadata bytes, block
 entries, slots), each to a cell, after a bounds check, from the
@@ -3381,6 +3425,16 @@ A crate that forbids unsafe code roots what it owns through core's
 adapter, `WeakRoots<T>` (Q3 (a) on #1053), which carries the impl and
 reports what `T`'s `Trace` reports: the runtime's library registry does,
 and the runtime keeps its `#![forbid(unsafe_code)]`.
+`Collector<M>` is an unsafe trait of `patina-gc`'s since PR 5, whose
+`# Safety` (PRD §14) is §9.9's order, the roots view traced whole and kept
+by nothing past the call, the lent walk state, the obligations table, only
+cell or atomic `Mutator` words written, allocation that never collects,
+and pins that hold. Before 5a.8 only a test collector implements it. Its
+receivers follow T2-13a (a): `collect` alone takes `&mut self`, which a
+`compile_fail` doctest pins (a call through `&C`, E0596, beside its twin
+through `&mut C`). `collect` is a safe fn (Q2 (a) on #1053): nothing in
+`patina-gc`'s safe API reads an object at an address, and the embedder
+keeps the only route to its collector's `collect`.
 `ObjectModel::drain_walks` is provided, delegating to the walk state's
 drain, and is never overridden; only `declare_layouts!` implements the
 model, and it does not. Safe code can still make a word of its own
@@ -4125,7 +4179,8 @@ runs it before stage 9, enabling it needs decision 7, and
 `--all-features` clippy lints it.
 - **The `Mutator`'s own words** are atomics, read and written relaxed, at the
   offsets §14 fixes (`patina-gc`'s `cells`). The words other threads
-  write were atomics already.
+  write were atomics already. The barrier mode is one too, since 5a.3's
+  PR 5 (`U8`).
 - **The funnel's word stores** land through `store_word`, a relaxed atomic
   store, so a reader never sees a torn word.
 - **A `Cell<TaggedValue>` is reported by copy.** `HeapSlot::from_cell`

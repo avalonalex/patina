@@ -47,7 +47,7 @@ pub struct GcAttrs {
     pub publication: Option<Publication>,
     /// Whether the collector may move an object.
     pub can_move: bool,
-    /// Whether the collector takes pins (`PinToken`). A heap that moves
+    /// Whether the collector takes pins ([`PinToken`](crate::PinToken)). A heap that moves
     /// nothing has nothing to pin.
     pub can_pin: bool,
     /// Whether an initializing store needs the barrier. False for every

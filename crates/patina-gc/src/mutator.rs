@@ -40,7 +40,9 @@
 //!
 //! **Reserved words.** The rest stay zero until the stage that needs each:
 //! - the allocation buffer, `ap` and `alloc_limit`, at 5a;
-//! - the barrier's words, `meta_bias`, `remset_cur` and `remset_soft`, at 7;
+//! - the barrier's words, `meta_bias`, `remset_cur` and `remset_soft`, at 7,
+//!   and its mode, a cell so a collector can set it through `&Mutator`
+//!   (5a.3);
 //! - the register stack's `reg_top`, still reserved after 4d.6 and after
 //!   4d.7 (decision A4 on #782): the interpreter keeps the stack's top
 //!   beside its words;
@@ -62,7 +64,7 @@
 
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering, fence};
 
-use crate::cells::{Bool, I32, Ptr, U32, Usize};
+use crate::cells::{Bool, I32, Ptr, U8, U32, Usize};
 
 /// The events a poll services, one bit each (`PRD/GC_PRD.md` §12). Today
 /// only [`GC_MAJOR`](event::GC_MAJOR) is posted; the others are named here
@@ -134,8 +136,10 @@ pub struct Mutator {
     pending: U32,
     /// 0x40. Tick mode's poll count (SRFI 18's deterministic scheduler).
     ticks: I32,
-    /// 0x44. The barrier's mode, read by slow paths only (7).
-    barrier_mode: u8,
+    /// 0x44. The barrier's mode, read by slow paths only (7): a cell since
+    /// 5a.3's PR 5 (D7 (a) on #1053), so a collector sets it through the
+    /// `&Mutator` that [`MutatorSet`](crate::MutatorSet) yields.
+    barrier_mode: U8,
     /// 0x45. `Running`, `AtSafepoint` or `InSafeRegion`, for the
     /// stop-the-world protocol under N carriers.
     safepoint_state: AtomicU8,
@@ -244,6 +248,8 @@ const _: () = {
     assert!(offset_of!(Mutator, embedder.driver_out) == 0x78);
     assert!(offset_of!(Mutator, embedder.live_cx) == 0x7C);
     assert!(size_of::<EmbedderWords>() == 12 && align_of::<EmbedderWords>() == 4);
+    // The barrier mode is one byte as a cell too, in either build.
+    assert!(size_of::<U8>() == 1 && align_of::<U8>() == 1);
     assert!(size_of::<Mutator>() == 0x80);
     assert!(align_of::<Mutator>() == 128);
 };
@@ -276,7 +282,7 @@ impl Mutator {
             event: AtomicU32::new(0),
             pending: U32::default(),
             ticks: I32::default(),
-            barrier_mode: 0,
+            barrier_mode: U8::default(),
             safepoint_state: AtomicU8::new(0),
             thread: Ptr::new(std::ptr::null_mut()),
             heap: std::ptr::null(),
@@ -366,6 +372,29 @@ impl Mutator {
     #[inline]
     pub fn limit(&self) -> usize {
         self.reg_limit.load(Ordering::Relaxed)
+    }
+
+    /// The barrier's mode (`PRD/GC_PRD.md` §14): 0, generational, the only
+    /// one before stage 7, which names the others (incremental update,
+    /// SATB).
+    #[inline]
+    pub fn barrier_mode(&self) -> u8 {
+        self.barrier_mode.get()
+    }
+
+    /// Set the barrier's mode, through the shared reference a collector
+    /// holds ([`Collector`](crate::Collector)'s seventh clause).
+    ///
+    /// # Safety
+    ///
+    /// The caller is the collector this carrier is bound to
+    /// ([`Collector::bind_mutator`](crate::Collector::bind_mutator)), and
+    /// sets a mode its barrier's slow paths implement: a slow path trusts
+    /// the mode it reads to say which stores it must log. Nothing reads
+    /// the mode before stage 7, which may make this method safe.
+    #[inline]
+    pub unsafe fn set_barrier_mode(&self, mode: u8) {
+        self.barrier_mode.set(mode);
     }
 
     /// Take what was posted from elsewhere, at a poll whose word read 0:
@@ -529,6 +558,25 @@ mod tests {
         assert!(m.poll_due());
         assert!(m.take_signal_restoring(Mutator::NO_LIMIT));
         assert!(!m.poll_due());
+    }
+
+    /// The barrier mode is a one-byte cell at 0x44, written through a
+    /// shared reference (D7 (a) on #1053).
+    #[test]
+    fn the_barrier_mode_is_a_one_byte_cell_written_through_a_shared_reference() {
+        let m = Mutator::new();
+        assert_eq!(m.barrier_mode(), 0);
+        let r = &m;
+        // SAFETY: test-only. Nothing reads the mode as a barrier's: no
+        // slow path runs here.
+        unsafe { r.set_barrier_mode(2) };
+        assert_eq!(m.barrier_mode(), 2);
+        // SAFETY: 0x44 is within the `Mutator`, which is 0x80 bytes, and
+        // the pointer comes from the local itself; a `Cell<u8>`, or under
+        // `threaded` an `AtomicU8`, is a `u8` in layout, and nothing writes
+        // it during the read.
+        let byte = unsafe { (&raw const m).cast::<u8>().add(0x44).read() };
+        assert_eq!(byte, 2);
     }
 
     /// What the embedder writes through `embedder_words` is what the safe
