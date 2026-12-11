@@ -763,6 +763,68 @@ mod tests {
         assert!(elements.iter().all(|&e| heap.marked(e)));
     }
 
+    /// A model whose walk state holds words, each reported pinned when the
+    /// marker drains it, as core's walks report what an `Rc` they took
+    /// holds. Its pair is `TestModel`'s, on the same tag.
+    mod walk_model {
+        use crate::visit::{SlotVisitor, WalkState};
+        use crate::word::Word;
+
+        #[derive(Default)]
+        pub(super) struct Queue {
+            pub(super) words: Vec<Word>,
+            pub(super) drains: usize,
+        }
+
+        impl WalkState<WalkModel> for Queue {
+            fn drain<V: SlotVisitor<WalkModel> + ?Sized>(visitor: &mut V) -> bool {
+                let Some(word) = visitor.walks().words.pop() else {
+                    return false;
+                };
+                visitor.walks().drains += 1;
+                visitor.pinned(word);
+                true
+            }
+        }
+
+        crate::declare_layouts! {
+            pub(super) model WalkModel;
+            pub(super) table WALK_TABLE;
+            walks: Queue;
+            kind WalkPair = 0 {
+                tag: 0b0100,
+                fields { car: value, cdr: value }
+            }
+        }
+    }
+
+    /// The walk state is drained once the stack and the rescans are empty,
+    /// and what it reports is marked and scanned like a root's.
+    #[test]
+    fn what_only_the_walk_state_holds_is_marked() {
+        let mut heap = Heap::new();
+        let rooted = heap.pair(fixnum(0), fixnum(0));
+        let deeper = heap.pair(fixnum(1), fixnum(0));
+        let walked = heap.pair(deeper, fixnum(0));
+        let also = heap.pair(fixnum(2), fixnum(0));
+        heap.start();
+        let mut walks = walk_model::Queue {
+            words: vec![walked, also],
+            drains: 0,
+        };
+        let mut marker = Marker::<walk_model::WalkModel>::with_cap(&heap.spaces, &mut walks, 1);
+        marker.pinned(rooted);
+        marker.drain();
+        assert_eq!(marker.counts().marked_objects, 4);
+        drop(marker);
+        assert!(
+            [rooted, walked, deeper, also]
+                .iter()
+                .all(|&o| heap.marked(o))
+        );
+        assert_eq!((walks.words.len(), walks.drains), (0, 2));
+    }
+
     #[test]
     fn a_word_reached_twice_is_marked_once() {
         let mut heap = Heap::new();
