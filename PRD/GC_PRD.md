@@ -1358,6 +1358,8 @@ emitter switches on is enough.
 // crate patina-gc: depends on libc only; no VM or core dependency; Miri-testable.
 
 /// Implemented by `declare_layouts!` in patina-core (`CoreModel`) and by a test model in the conformance suite.
+/// Through 5a.6 the model declares no `size`, `trace`, `copy_to` or `verify`: the marker interprets the layout table
+/// (`LAYOUT`) instead, and generated methods follow T2-A's ruling on [#1053] on the reference they take.
 /// Every method that takes `obj` requires it to be the start of a live object of this heap, which is why each is
 /// `unsafe`; `drain_walks`, provided and never overridden, takes none.
 /// The macro's data-only `walks:` and `heap:` clauses name `Walks` and `Heap` (`()` where left out); `CoreModel`'s
@@ -1369,7 +1371,8 @@ pub unsafe trait ObjectModel: Sized + 'static {
     fn drain_walks<V: SlotVisitor<Self> + ?Sized>(v: &mut V) -> bool {      // provided, never overridden:
         <Self::Walks as WalkState<Self>>::drain(v)                         // the walk state's drain
     }
-    unsafe fn size(obj: Address, tag: Tag, meta: MetaByte) -> usize;       // + 16 if HASH_MOVED
+    unsafe fn size(obj: Address, tag: Tag, meta: u8) -> usize;             // + 16 if HASH_MOVED; meta a raw byte
+                                                                           // (decision 13 of 5a.6's plan on [#1053])
     unsafe fn trace<V: SlotVisitor<Self> + ?Sized>(obj: Address, tag: Tag, v: &mut V);
                                                                            // writable slots; T_CONT word by word;
                                                                            // T_EPHEMERON only through `ephemeron`

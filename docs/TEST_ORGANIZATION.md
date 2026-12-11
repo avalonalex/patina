@@ -241,8 +241,9 @@ and push to `main` (5a.10; ruling Q2 (a) on #1053: a nightly pinned by date,
 for this job alone). The job installs the nightly the script prints with
 `--print-toolchain`, so the date has one copy, and caches Miri's standard
 library under that name. Locally, on the M4 Pro (2026-12-08, with 5a.5's
-spaces), core's subset took 127 s and `patina-gc` 29 s; the job's limit is
-45 minutes. Two of
+spaces), core's subset took 127 s and `patina-gc` 29 s; on 2026-12-11, with
+5a.6's marker and `MarkRegion`, 152 s and 525 s under Stacked Borrows and
+181 s and 622 s under Tree Borrows. The job's limit is 45 minutes. Two of
 `patina-gc`'s tests write and read back every byte of up to sixteen pages,
 which took Miri nearly four minutes; under `cfg(miri)` they check the bytes
 near each page's edge and the range's ends, and every 97th. A provenance
