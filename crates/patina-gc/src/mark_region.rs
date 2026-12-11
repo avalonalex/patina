@@ -23,7 +23,7 @@
 //! [`MutatorSet`]: crate::MutatorSet
 
 use std::marker::PhantomData;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::budget::{HEAP_RESERVATION_FLOOR, MemoryLimits};
 use crate::collector::{HeapError, WeakRegistry};
@@ -34,7 +34,7 @@ use crate::roots::Roots;
 use crate::space::blocks::{BlockIndex, block_state, space_id};
 use crate::space::marker::{MarkCounts, Marker};
 use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
-use crate::stats::GcStats;
+use crate::stats::{GcStats, PhaseTimes};
 use crate::visit::RootPass;
 use crate::vm::VirtualMemory;
 
@@ -166,7 +166,12 @@ impl<M: ObjectModel> MarkRegion<M> {
     }
 
     /// The cumulative statistics: [`GcStats::collections`] and
-    /// [`GcStats::complete`], and the phases of the last major.
+    /// [`GcStats::complete`], and the phases of the last major: `roots` the
+    /// providers' tracing, `mark` the drain, `weak` steps 2 and 3, `sweep`
+    /// the catch-up sweep before the flip and step 9's classification;
+    /// `after` is zero, the post-pause work running in the pause until
+    /// #1057. The pause's total also counts the retires, the flip and the
+    /// other steps.
     pub fn stats(&self) -> GcStats {
         self.stats
     }
@@ -212,20 +217,18 @@ impl<M: ObjectModel> MarkRegion<M> {
         let start = Instant::now();
         // §9.1: retire, catch up, flip; no logs to drop before stage 7.
         self.spaces.begin_major(buffers);
+        let flipped = Instant::now();
         let spaces = &self.spaces;
         let mut marker = Marker::<M>::new(spaces, walks);
         roots.for_each(|provider| provider.trace_roots(RootPass::Major, &mut marker));
         let traced = Instant::now();
         let mut stats = MarkStats::default();
-        let mut marked = traced;
-        for step in STEPS {
-            #[cfg(any(test, debug_assertions, feature = "gc-check"))]
-            self.steps_run.push(step);
+        // Each step's time, booked to its phase after the loop.
+        let mut took = [Duration::ZERO; STEPS.len()];
+        for (k, step) in STEPS.into_iter().enumerate() {
+            let begun = Instant::now();
             match step {
-                EpilogueStep::Trace => {
-                    marker.drain();
-                    marked = Instant::now();
-                }
+                EpilogueStep::Trace => marker.drain(),
                 EpilogueStep::Fixpoint
                 | EpilogueStep::BreakEphemerons
                 | EpilogueStep::WeakTables
@@ -251,16 +254,33 @@ impl<M: ObjectModel> MarkRegion<M> {
                 }
                 EpilogueStep::Release => {}
             }
+            took[k] = begun.elapsed();
+            // Recorded once the step's work is done.
+            #[cfg(any(test, debug_assertions, feature = "gc-check"))]
+            self.steps_run.push(step);
         }
         let end = Instant::now();
+        let time_of = |step: EpilogueStep| {
+            let k = STEPS
+                .iter()
+                .position(|&s| s == step)
+                .expect("a step of STEPS");
+            took[k]
+        };
         self.last_mark = stats;
         self.stats.collections += 1;
         // Ephemerons strong and host edges untraced until 5a.7.
         self.stats.complete = false;
         self.stats.last_pause_micros = (end - start).as_micros();
-        self.stats.last_phases.roots = traced - start;
-        self.stats.last_phases.mark = marked - traced;
-        self.stats.last_phases.sweep = end - marked;
+        // The catch-up sweep before the flip and the classification in the
+        // pause are sweep work; the rest of the epilogue only the total's.
+        self.stats.last_phases = PhaseTimes {
+            roots: traced - flipped,
+            mark: time_of(EpilogueStep::Trace),
+            weak: time_of(EpilogueStep::Fixpoint) + time_of(EpilogueStep::BreakEphemerons),
+            sweep: (flipped - start) + time_of(EpilogueStep::PostPause),
+            after: Duration::ZERO,
+        };
         self.stats
     }
 }
@@ -414,6 +434,10 @@ mod tests {
         }
     }
 
+    /// The steps are recorded as each one's work ends, so this holds their
+    /// order and that none is skipped; that each does its work, the tests
+    /// below hold (the drain by the reference, step 9 by classification,
+    /// step 10 by the counts).
     #[test]
     fn the_steps_are_section_9_9_s_in_its_order_and_a_major_runs_them_all() {
         assert_eq!(STEPS.map(|s| s as u8), [1, 2, 3, 5, 6, 7, 8, 9, 10, 11]);
@@ -470,6 +494,18 @@ mod tests {
             let mark = heap.gc.last_mark();
             let expected = reached.iter().filter(|&&r| r).count() as u64;
             assert_eq!(mark.counts.marked_objects, expected);
+            // L, by each reached object's size, as the generator made it.
+            let bytes: u64 = (0..n)
+                .filter(|&i| reached[i])
+                .map(|i| match objects[i].raw() & 15 {
+                    PAIR => 16,
+                    _ => {
+                        let len = (heap.get(objects[i], 0).raw() >> 16) as usize;
+                        Vector::LAYOUT.size_for(len).unwrap() as u64
+                    }
+                })
+                .sum();
+            assert_eq!(mark.marked_bytes, bytes, "round {round}");
             assert_eq!(mark.marked_bytes, mark.counts.marked_granules * 16);
             assert_eq!((stats.collections, stats.complete), (1, false));
         }
@@ -487,6 +523,13 @@ mod tests {
         let committed = heap.committed();
         let survivors: Vec<Word> = objects.iter().copied().step_by(3).collect();
         heap.major(&survivors);
+        // A third of each block lives: every block is recyclable.
+        let mark = heap.gc.last_mark();
+        assert_eq!(
+            (mark.full_blocks, mark.recyclable_blocks, mark.free_blocks),
+            (0, committed, 0),
+            "{mark:?}"
+        );
         let dead: std::collections::HashSet<u64> = objects
             .iter()
             .filter(|o| !survivors.contains(o))

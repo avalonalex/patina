@@ -1473,8 +1473,9 @@ impl<'r, M: ObjectModel> Roots<'r, M> {
 /// A pin, held across a C call (§11.3), over the collector's `PinTable`: it holds a `Weak` to the table, so a drop
 /// after teardown is a no-op. A collector that never moves an object answers `PinToken::inert` (D17).
 pub struct PinToken { /* table: Weak<PinTable>, obj: Address */ }
-// Declared at 5a.3, filled later (D15): AllocKind(KindId), Oom { requested } and HeapError (#[non_exhaustive],
-// Reserve(ReserveError)) at 5a.6; WeakRegistry, #[non_exhaustive] and empty until 5a.7 (below).
+// Declared at 5a.3, filled later (D15): AllocKind(KindId) and Oom { requested } when MarkRegion implements the
+// contract; HeapError (#[non_exhaustive]) Reserve(ReserveError), and CarveTooSmall since 5a.6; WeakRegistry,
+// #[non_exhaustive] and empty until 5a.7 (below).
 
 /// Receivers (T2-13a (a) on [#1053], 2026-12-06): every method but `collect` takes `&self`; only the embedder's
 /// collection driver reaches `collect` (core's `GcDriver`, §11.3). By design, no signature names a `RefCell`, a guard
@@ -1497,7 +1498,8 @@ pub struct PinToken { /* table: Weak<PinTable>, obj: Address */ }
 /// 3. The walk state: the marker's visitor answers `walks` from `walks()`, and the collector drains it through
 ///    `M::drain_walks` until it answers false, before step 2's fixpoint ends; any other visitor owns a default one.
 /// 4. Safety, always (the obligations table below), including: retire every mutator's allocation buffer, and drain or
-///    drop its logs (vacuous until 5a.6 and stage 7 give those words accessors).
+///    drop its logs (vacuous until those words have accessors: the buffers' once Q-N2 on [#1053] places the
+///    allocator's state, the logs' at stage 7; 5a.6's inherent major is lent the buffers themselves).
 /// 5. Completeness, in a collection reported `complete` (the obligations table below).
 /// 6. Host edges reported through `host(id)` traced through the embedder's payload trace, on the collecting thread,
 ///    inside step 2's one fixpoint.

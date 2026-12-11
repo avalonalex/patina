@@ -6,7 +6,9 @@
 //!
 //! The counts are still the arenas': slots found live and slots reclaimed.
 //! The record is reshaped with the first collector that implements the
-//! contract, which reports blocks and bytes (5a.6, 5a.12c).
+//! contract, which reports blocks and bytes (§15's fold at 5a.12c); until
+//! then 5a.6's `MarkRegion` reports its marking beside it, in
+//! `MarkStats`.
 
 use std::time::Duration;
 

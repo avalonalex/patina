@@ -4,7 +4,8 @@
 //! this crate, and a backend reaches it through core. Stage 5a builds it up
 //! in steps. So far it holds the representation's words and slots, the host
 //! payload id, the reservation of address space, the layout table, the
-//! metadata byte, the blocks and the first of the contract's types:
+//! metadata byte, the blocks, the contract's types, the marker and the
+//! collector's type:
 //!
 //! - [`Word`]: a heap word's bits, and [`Address`], the byte address a block
 //!   reference names once stage 5b makes words addresses;
@@ -57,7 +58,8 @@
 //!   providers the driver lends and the registered ones), the walk state
 //!   and the [`WeakRegistry`]; the [`CollectionKind`] (core's
 //!   `CollectKind`); pins ([`PinToken`] over a [`PinTable`], [`pin`]); and
-//!   the placeholders [`AllocKind`], [`Oom`] and [`HeapError`]. Nothing
+//!   the placeholders [`AllocKind`] and [`Oom`]; and [`HeapError`], what
+//!   making a collector answers where it fails. Nothing
 //!   implements `Collector` outside a test before 5a.8;
 //! - the marker (`space::marker`, 5a.6): marks before it pushes, holds its
 //!   stack to a cap, and rescans by start bytes the blocks whose objects it

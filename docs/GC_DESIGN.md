@@ -2597,7 +2597,9 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   impl (Q-N2 on #1053): it retires the buffers it is lent, catches up and
   flips (`begin_major`), traces each provider of the `Roots` view once,
   lent ones first, then runs §9.9's steps in order (`STEPS`, recorded in
-  check and test builds): the marker's drain; steps 2–8 empty until 5a.7;
+  check and test builds): the marker's drain; steps 2, 3, 6 and 7 empty
+  until 5a.7's weak contract, 5 and 8 until weak tables and code release
+  reach the new heap;
   step 9's block classification in the pause until #1057; step 10's
   `MarkStats`, L being the marked bytes. It reports every major
   incomplete until 5a.7, and only tests instantiate it before 5a.12c.
