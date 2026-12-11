@@ -699,7 +699,7 @@ mod tests {
     /// A major resolves ephemerons by key in its steps 2 and 3: one whose
     /// key another ephemeron's datum reaches is kept, one whose key nothing
     /// reaches is broken, and the next major finds every link at rest and
-    /// keeps what it kept.
+    /// keeps what it kept; the broken one's key and datum are reused.
     #[test]
     fn a_major_breaks_the_ephemerons_whose_key_is_dead() {
         let mut heap = Heap::new();
@@ -728,6 +728,18 @@ mod tests {
             for e in [e1, e2, e3] {
                 assert_eq!(heap.get(e, 3), fixnum(0), "round {round}");
             }
+            let counts = heap.gc.last_mark().counts;
+            assert_eq!(
+                (counts.ephemerons_broken, counts.chains_woken),
+                // Broken once: `BWP` is an immediate, a live key after.
+                (u64::from(round == 0), 1),
+                "round {round}"
+            );
         }
+        // The dead key's and its datum's granules are handed out again.
+        let fresh: Vec<u64> = (0..64)
+            .map(|k| heap.pair(fixnum(k), fixnum(0)).raw())
+            .collect();
+        assert!(fresh.contains(&dead.raw()) && fresh.contains(&d3.raw()));
     }
 }
