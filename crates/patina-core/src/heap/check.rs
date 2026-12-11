@@ -296,7 +296,7 @@ mod tests {
     use crate::heap::gc::{Collector, MarkSweepCollector};
     use crate::heap::{Heap, HeapObjectData, PromiseState};
     use crate::tagged_value::TaggedValue;
-    use crate::{RootProvider, SlotVisitor};
+    use crate::{CoreModel, DynSlotVisitor, RootPass, RootProvider};
     use std::cell::Cell;
 
     /// A control: a test that must panic with `$expected` in a check build.
@@ -315,8 +315,10 @@ mod tests {
 
     struct Roots(Vec<TaggedValue>);
 
-    impl RootProvider for Roots {
-        fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
+    // SAFETY: test-only. It reports every value it holds, pinned, and keeps
+    // nothing of the visitor.
+    unsafe impl RootProvider<CoreModel> for Roots {
+        fn trace_roots(&self, _pass: RootPass, visitor: &mut DynSlotVisitor<'_>) {
             for &value in &self.0 {
                 visitor.pinned(value.to_word());
             }
@@ -717,8 +719,11 @@ mod tests {
         "dangling reference: object slot 0 generation 1 (now 2) was freed and reused, but marking reached it",
         {
             struct Frame(Cell<TaggedValue>);
-            impl RootProvider for Frame {
-                fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
+            // SAFETY: test-only. It reports the value it holds as the slot
+            // where it lives, through its `Trace`, and keeps nothing of the
+            // visitor.
+            unsafe impl RootProvider<CoreModel> for Frame {
+                fn trace_roots(&self, _pass: RootPass, visitor: &mut DynSlotVisitor<'_>) {
                     crate::Trace::trace(&self.0, visitor);
                 }
             }

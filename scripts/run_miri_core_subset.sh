@@ -16,8 +16,9 @@
 #
 # Core's subset is the modules whose tests reach an `unsafe` block of core,
 # or a table's unguarded read, in minutes: the value word and its slices, the
-# carrier and its interrupt cell, the heap's tables, handles, host payloads,
-# ports and reservation, the context, the tracer (with its cast of a cell to
+# carrier and its interrupt cell, the heap's handles, host payloads, ports
+# and reservation (the host payload and port tables' unguarded reads), the
+# context, the tracer (with its cast of a cell to
 # a slot, 5a.3) and its sentinels, the
 # literal pool, the code store, the placeholder stores and the binding
 # records. Left out: the modules whose tests run Scheme programs or walk
@@ -27,9 +28,11 @@
 # whole: the words and slots, the reservation and its `VirtualMemory`,
 # moved there at 5a.2, the layout table and the test model (5a.4), the
 # configuration, memory budget and stats, the `Mutator`'s words and event bits,
-# the collector attributes, the cast of a cell to a slot and the visitor
-# contract with its walk state (5a.3), and the metadata byte, the carve, the
-# block pool and the small-object space (5a.5).
+# the collector attributes, the cast of a cell to a slot, the visitor
+# contract with its walk state, the root-provider contract, the root set and
+# `HeapTable`, with its unguarded read, which moved there from core (5a.3),
+# and the metadata byte, the carve, the block pool and the small-object
+# space (5a.5).
 #
 # Tests Miri cannot run are marked `#[cfg_attr(miri, ignore = "…")]` where
 # they are defined, each with its reason: SIGINT's forwarding (no
@@ -60,7 +63,6 @@ TOOLCHAIN="nightly-2026-12-01"
 SUBSET=(
     value::tests:: # also tagged_value::tests::
     heap::mutator::tests::
-    heap::table::tests::
     heap::cx::tests::
     heap::interrupt::tests::
     heap::handles::tests::
@@ -106,12 +108,12 @@ if [[ $custom -eq 0 ]]; then
     fi
     case "$(uname -s)" in
         Darwin)
-            CORE_PASSED=196 CORE_IGNORED=2
-            GC_PASSED=147 GC_IGNORED=17
+            CORE_PASSED=192 CORE_IGNORED=2
+            GC_PASSED=158 GC_IGNORED=17
             ;;
         Linux)
-            CORE_PASSED=196 CORE_IGNORED=2
-            GC_PASSED=147 GC_IGNORED=18
+            CORE_PASSED=192 CORE_IGNORED=2
+            GC_PASSED=158 GC_IGNORED=18
             ;;
         *)
             echo "error: no pinned counts for $(uname -s); add them to $0," >&2

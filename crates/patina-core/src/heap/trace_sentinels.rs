@@ -10,7 +10,8 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::gc::{Collector, MarkSweepCollector, RootProvider, SlotVisitor};
+use super::gc::{Collector, DynSlotVisitor, MarkSweepCollector, RootPass, RootProvider};
+use super::layouts::CoreModel;
 use super::sentinels::Sentinels;
 use super::trace::Trace;
 use super::{Heap, HeapObjectData, PromiseState, SharedHeap, new_shared_heap};
@@ -27,14 +28,21 @@ use crate::tagged_value::TaggedValue;
 /// A root provider that runs one closure: the structure under test.
 struct Only<F>(F);
 
-impl<F: Fn(&mut dyn SlotVisitor)> RootProvider for Only<F> {
-    fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
+// SAFETY: test-only. It reports what its closure reports, which each test
+// writes to report the values it roots: the tests of this module, and those
+// that call `collect_only` from other modules (binding_record, environment,
+// handles, library, link_table, placeholder_store), or `collect_from`, whose
+// closure pins every value it is given (binding_record, cont_value,
+// placeholder_store, and the heap's account, host payloads and scope sets).
+// It lends the visitor to the closure only, which keeps nothing of it.
+unsafe impl<F: Fn(&mut DynSlotVisitor<'_>)> RootProvider<CoreModel> for Only<F> {
+    fn trace_roots(&self, _pass: RootPass, visitor: &mut DynSlotVisitor<'_>) {
         (self.0)(visitor)
     }
 }
 
 /// Collect `heap` with `trace` as the only root.
-pub(crate) fn collect_only(heap: &mut Heap, trace: impl Fn(&mut dyn SlotVisitor)) {
+pub(crate) fn collect_only(heap: &mut Heap, trace: impl Fn(&mut DynSlotVisitor<'_>)) {
     MarkSweepCollector::new().collect(heap, &[&Only(trace)]);
 }
 
@@ -173,7 +181,7 @@ fn a_macros_relinks_die_with_the_macro() {
         MarkSweepCollector::new()
             .collect(
                 h,
-                &[&Only(|visitor: &mut dyn SlotVisitor| {
+                &[&Only(|visitor: &mut DynSlotVisitor<'_>| {
                     for &value in roots {
                         visitor.pinned(value.to_word());
                     }
@@ -1426,8 +1434,10 @@ fn vm_code_linking(
 /// A provider that roots its values, standing in for the VM.
 struct Rooting(Vec<TaggedValue>);
 
-impl RootProvider for Rooting {
-    fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
+// SAFETY: test-only. It reports every value it holds, pinned, and keeps
+// nothing of the visitor.
+unsafe impl RootProvider<CoreModel> for Rooting {
+    fn trace_roots(&self, _pass: RootPass, visitor: &mut DynSlotVisitor<'_>) {
         for &value in &self.0 {
             visitor.pinned(value.to_word());
         }

@@ -45,7 +45,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::binding_record::{BindingLink, Linkable, Record};
 use crate::heap::Heap;
-use crate::heap::gc::{RootProvider, RootToken, SlotVisitor};
+use crate::heap::gc::{DynSlotVisitor, RootPass, RootProvider, RootToken};
+use crate::heap::layouts::CoreModel;
 use crate::heap::table::HeapTable;
 use crate::heap::trace::Trace;
 use crate::tagged_value::TaggedValue;
@@ -349,8 +350,13 @@ impl fmt::Debug for LiteralPool {
 /// reported where it lives.
 struct EntriesRoot(Rc<Entries>);
 
-impl RootProvider for EntriesRoot {
-    fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
+// SAFETY: it reports every entry of its pool as a slot where it lives,
+// through `Trace`, under the table's shared access, which nothing holds
+// mutably across a safe point; it lends the visitor to that trace only and
+// keeps nothing of it; it holds no borrow a collection could find taken, so
+// it is always ready.
+unsafe impl RootProvider<CoreModel> for EntriesRoot {
+    fn trace_roots(&self, _pass: RootPass, visitor: &mut DynSlotVisitor<'_>) {
         // Through `Trace`, the one way a cell becomes a slot: the run in one
         // report, each slot where its entry lives.
         self.0.0.with(|slots| slots.trace(visitor));

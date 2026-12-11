@@ -225,9 +225,12 @@ unit tests of `patina-gc`, all of them, and of the `patina-core` modules
 that hold `unsafe` code. It pins its own nightly, which its header says how
 to install, and holds each part to pinned counts of tests passed and
 ignored, for each system it runs on (Linux has one more ignored
-`patina-gc` test than macOS). Run it after touching an `unsafe` block of
-either crate, and when `rust-toolchain.toml` is bumped (raise its nightly to
-the same release). Core's modules whose tests run Scheme programs or deep
+`patina-gc` test than macOS). Since 5a.3's PR 4c, `HeapTable` and its
+unguarded read are `patina-gc`'s, so their tests run in that part, with the
+root set's; core's subset keeps the host payload and port tables, whose
+tests reach the unguarded read through core's calls. Run it after touching
+an `unsafe` block of either crate, and when `rust-toolchain.toml` is bumped
+(raise its nightly to the same release). Core's modules whose tests run Scheme programs or deep
 structures are left out, as too slow there; the header lists them, and each
 test Miri cannot run carries its reason in an `ignore`. Its first run found
 #1072.
@@ -1004,7 +1007,8 @@ and `raw_environment` sit on each, beside a twin calling `lookup` or
 **Purpose:** pin what the compiler must refuse. That covers the brand of
 `PRD/GC_PRD.md` §11.3 (#703, #709), the store funnel's seal (#708), the
 `Trace` derive's checks (#686), `declare_layouts!`'s (§6, 5a.4), the
-visitor contract's unsafe impl and lent heap (5a.3), the
+visitor contract's unsafe impl and lent heap and the provider contract's
+unsafe impl (5a.3), the
 carrier's pin (#1096), the carrier's balance protocol (D8 (b), 5a.3)
 and the deprecations #831 and #839 made by #601's convention, and what an
 implementor of `Backend` sees of the latter.
@@ -1033,6 +1037,7 @@ implementor of `Backend` sees of the latter.
 | gc | `declare_layouts!` | a `walks:` type that is not a `WalkState` of the model (5a.3, #1053); the twin implements it | E0277 |
 | gc | `SlotVisitor<M>` | a visitor implemented without `unsafe` (D3b (a), 5a.3); the twin is the same `unsafe impl` | E0200 |
 | gc | `SlotVisitor<M>` | the heap a visitor lends kept in a `'static` past the visitor's borrow (Q1 (d), 5a.3), which would widen `heap()`; the twin answers it for the borrow | E0521 |
+| gc | `RootProvider<M>` | a root provider implemented without `unsafe` (D3b (a), 5a.3's PR 4c); the twin is the same `unsafe impl` | E0200 |
 | core | `value` module | a value in a `static` (its twin is a `const`) | E0277 |
 | core | `heap::cx` module | a value leaving the call that made it | a lifetime error, no code |
 | core | `heap::cx` module | a value used after a call that may collect: a safe point while a context lives | E0499 |
@@ -2131,7 +2136,11 @@ with its field's trace line deleted. They live beside the code they test:
 by-name record among them, #836),
 `patina-vm`'s `trace_sentinel_tests`, the
 tree-walker's `gc_roots::sentinel_tests` and `patina-runtime`'s
-`gc_root_tests`. Each arm of the marker's host payload edge
+`gc_root_tests`, which lend the registry through core's `WeakRoots`, the
+provider `register_roots` registers (5a.3, Q3 (a) on #1053), so they pin
+the production path; the adapter's own tests are core's
+`heap::weak_roots::tests`, and the root set's and the provider and visitor
+contracts' are `patina-gc`'s `roots::tests` and `visit::tests`. Each arm of the marker's host payload edge
 (`GcVisitor::trace_host`) has a payload sentinel in `heap::trace_sentinels`
 that fails with the arm deleted. Core's walks of the structures shared off
 the heap (`heap/walks.rs`, D1 (b) on #1053) have theirs there too:
@@ -3429,7 +3438,8 @@ binaries.
 
 Since #677 a library load is rooted rather than deferred, so #6's shape is
 now a load whose registry entry roots nothing. With
-`LibraryRegistry::trace_roots` skipping the loading stack, every per-PR
+`LibraryRegistry::trace_roots` (the registry's provider then, its derived
+trace through core's `WeakRoots` since 5a.3) skipping the loading stack, every per-PR
 target failed, `scheme_suite.rs` included, most of them at bootstrap, where
 `(scheme base)`'s own load now collects under stress (measured 2026-10-10).
 

@@ -1283,7 +1283,7 @@ impl ExecutionState {
     /// that share it, #983), closure and live registers to `visitor` and
     /// clears the rest (`gc_roots::trace_frames`). Called by `VmState`'s
     /// `trace_roots` and by nothing else, so only inside a collection.
-    pub(super) fn trace_frames(&self, visitor: &mut dyn SlotVisitor) {
+    pub(super) fn trace_frames(&self, visitor: &mut patina_core::DynSlotVisitor<'_>) {
         super::vm_state::gc_roots::trace_frames(&self.stack, visitor);
     }
 

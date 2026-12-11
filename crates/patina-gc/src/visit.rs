@@ -1,6 +1,8 @@
 //! The visitor contract (GC stage 5a.3, #1053; `PRD/GC_PRD.md` §14): what a
-//! root provider and a trace report their values to ([`SlotVisitor`]), and
-//! the walk state every visitor over a model owns ([`WalkState`]).
+//! root provider and a trace report their values to ([`SlotVisitor`]), the
+//! walk state every visitor over a model owns ([`WalkState`]), and what owns
+//! the values a collection starts from ([`RootProvider`]), with the pass it
+//! reports for ([`RootPass`]).
 //!
 //! A visitor is generic over its [`ObjectModel`], which names the walk
 //! state its visitors own ([`ObjectModel::Walks`]) and the heap they lend
@@ -9,8 +11,10 @@
 //! its model, `patina_core::SlotVisitor`; an embedder's visitor implements
 //! this trait, `unsafe impl SlotVisitor<Model> for V`.
 //!
-//! The root providers stay core's until the next part of this step moves
-//! them here (4c).
+//! A root provider is an unsafe trait too (D3b (a)), generic over the
+//! model, `unsafe impl RootProvider<Model> for P`. A crate that forbids
+//! unsafe code roots what it owns through an adapter of the embedder's that
+//! carries the impl (core's `WeakRoots`, Q3 (a) on #1053).
 
 use crate::host::HostId;
 use crate::layout::ObjectModel;
@@ -233,6 +237,103 @@ pub unsafe trait SlotVisitor<M: ObjectModel> {
     #[inline]
     fn heap(&self) -> Option<&M::Heap> {
         None
+    }
+}
+
+/// Which collection a root provider reports for (`PRD/GC_PRD.md` §14): a
+/// minor one, of the young generation, or a major one, of the whole heap.
+/// Every collection is major until generations come; nothing reads the
+/// pass before stage 7.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RootPass {
+    /// A collection of the young generation.
+    Minor,
+    /// A collection of the whole heap: every collection today.
+    Major,
+}
+
+/// Implemented by anything that owns live values a collection starts from
+/// (`PRD/GC_PRD.md` §14, #682): it reports each to the visitor it is lent,
+/// for the pass given. A provider reaches a collection registered with the
+/// heap's [`RootSet`](crate::RootSet), for every collection until its
+/// [`RootToken`](crate::RootToken) drops, or lent to one collection by the
+/// running machine; the embedder's re-export says which of its providers
+/// are which.
+///
+/// # Safety
+///
+/// An implementation promises, in every call:
+/// 1. **Completeness.** It reports every live value it owns: each where it
+///    lives ([`SlotVisitor::slot`]), or by copy ([`SlotVisitor::pinned`])
+///    where nothing may move it. A provider that reports through the
+///    embedder's traces (core's `Trace`) rests this clause on them, and
+///    they are a safe trait: core's derive takes every field apart by name,
+///    and core's `check_gc_trace_names.py` reads the hand-written ones, but
+///    a trace that misses a value compiles without `unsafe`. Whether the
+///    trace (and [`WalkState`]) become unsafe traits goes with stage 5b,
+///    once words are addresses and completeness is soundness (decision 13
+///    on #1053).
+/// 2. **Its own values.** It reports words of the values it holds, and
+///    slots it owns, which outlive the call. As with the first clause, this
+///    rests on the traces it reports through: safe code can still make a
+///    word of its own bits (`Word::from_raw`) and report it through a safe
+///    trace, and the embedder's marker accepts any word without undefined
+///    behaviour (core's bounds-checks every index it reads), so a forged
+///    word is a logic error until stage 5b makes words addresses.
+/// 3. **The lend.** It lends the visitor only for the call, to its own
+///    traces and helpers, and keeps nothing of it, the walk state included.
+/// 4. **Readiness.** [`Self::ready`] answers false whenever a report could
+///    not be made now, for example while its values are borrowed
+///    exclusively. After `ready` answers true, the call that follows makes
+///    every report. A collection asks `ready` only of the providers
+///    registered with its heap's root set; one that lends a provider (a
+///    machine lending its own state at its safe point, core's `collect_for_tests`)
+///    guarantees that provider is ready.
+///
+/// An implementation without `unsafe` fails the build (D3b (a) on #1053):
+///
+/// ```compile_fail,E0200
+/// use patina_gc::{RootPass, RootProvider, SlotVisitor};
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+/// }
+/// pub struct Provider;
+/// impl RootProvider<Model> for Provider {
+///     fn trace_roots(&self, _: RootPass, _: &mut dyn SlotVisitor<Model>) {}
+/// }
+/// ```
+///
+/// Its twin, the same `unsafe impl`, compiles:
+///
+/// ```
+/// use patina_gc::{RootPass, RootProvider, SlotVisitor};
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+/// }
+/// pub struct Provider;
+/// // SAFETY: only for the test. It holds no value, so reports none, and
+/// // keeps nothing of the visitor.
+/// unsafe impl RootProvider<Model> for Provider {
+///     fn trace_roots(&self, _: RootPass, _: &mut dyn SlotVisitor<Model>) {}
+/// }
+/// ```
+pub unsafe trait RootProvider<M: ObjectModel> {
+    /// Report every live value this provider owns to `visitor`, for the
+    /// collection `pass` names. Named `trace_roots` (D4 on #1053), not
+    /// §14's `trace`, which would collide with the embedder's
+    /// `Trace::trace` on a type that has both (E0034).
+    fn trace_roots(&self, pass: RootPass, visitor: &mut dyn SlotVisitor<M>);
+
+    /// Whether this provider can report its roots now (D5 on #1053). A
+    /// collection waits for every registered provider to be ready, as a
+    /// safe point waits when its own roots are unavailable: core's library
+    /// registry is not while a load holds it, and tracing without it would
+    /// free live values.
+    #[inline]
+    fn ready(&self) -> bool {
+        true
     }
 }
 

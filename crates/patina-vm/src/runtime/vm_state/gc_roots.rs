@@ -1,8 +1,11 @@
 //! GC root providers for the VM (`docs/GC_DESIGN.md` §5.2).
 //!
 //! Unlike the tree-walker, whose live state is a Rust local, the VM keeps
-//! everything on `VmState` — so `impl RootProvider for VmState` covers almost the
-//! whole root set.
+//! everything on `VmState` — so `unsafe impl RootProvider<CoreModel> for
+//! VmState` covers almost the whole root set. The provider trait is
+//! patina-gc's unsafe trait since 5a.3 (#1053), whose `# Safety` clauses
+//! the impl's `SAFETY` comment answers; the machine lends it to each
+//! collection at its safe points, never registers it.
 //!
 //! A captured continuation is no part of it since 4e.5 (#945): it is a heap
 //! object whose payload is words (`types::continuation`), traced by the
@@ -51,7 +54,7 @@
 //! swapping the machine's globals (#823).
 
 use patina_core::heap::Heap;
-use patina_core::{GC_CHECK, RootProvider, SlotVisitor, Trace};
+use patina_core::{CoreModel, DynSlotVisitor, GC_CHECK, RootPass, RootProvider, Trace};
 
 use crate::types::frame_stack::{Buffer, Frames};
 use crate::types::{CallFrame, CodeBody, CodeRef, FrameStack, Reg};
@@ -122,7 +125,7 @@ const RETIRED: TaggedValue = if GC_CHECK {
 /// The census reads the stack's shape here, as the collection starts.
 pub(in crate::runtime) fn trace_frames<B: Buffer>(
     stack: &FrameStack<B>,
-    visitor: &mut dyn SlotVisitor,
+    visitor: &mut DynSlotVisitor<'_>,
 ) {
     let (frames, registers) = stack.census_shape();
     patina_core::census::stack_shape(frames, registers);
@@ -436,13 +439,21 @@ pub(in crate::runtime) mod switches {
 #[cfg(feature = "test-support")]
 pub(in crate::runtime) use crate::test_support as switches;
 
-impl RootProvider for VmState {
+// SAFETY: it reports through its derived trace (#686), which names every
+// field (`check_gc_trace_names.py` reads the hand-written traces it reaches)
+// and reports each value they hold; then the register stack through
+// `trace_frames`, which reports each frame's code word, closure and live
+// registers under its map, or every register when the visitor lends no heap.
+// It lends the visitor to those two only and keeps nothing of it. Its
+// machine lends it at the machine's own safe point, where nothing holds it
+// mutably, so it is always ready.
+unsafe impl RootProvider<CoreModel> for VmState {
     /// `VmState`'s derived trace (#686), whose fields say what each holds.
     /// Then the register stack, which the derived trace leaves to the walk
     /// of the frames (#906, #908, [`trace_frames`]): each frame's code
     /// (once for a run of frames that share it, #983), closure and live
     /// registers reported, and its dead registers cleared.
-    fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
+    fn trace_roots(&self, _pass: RootPass, visitor: &mut DynSlotVisitor<'_>) {
         Trace::trace(self, visitor);
         self.execution.trace_frames(visitor);
     }

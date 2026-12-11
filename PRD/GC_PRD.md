@@ -1398,8 +1398,29 @@ pub unsafe trait SlotVisitor<M: ObjectModel> {
     fn heap(&self) -> Option<&M::Heap> { None }     // the heap being marked, tied to the visitor's borrow
 }
 pub enum RootPass { Minor, Major }
-pub trait RootProvider { fn trace(&self, pass: RootPass, v: &mut dyn SlotVisitor); }
-// Registration is open: RootSet::register(Box<dyn RootProvider>) → RootToken, which holds a Weak to the set.
+/// What owns the values a collection starts from. Unsafe (D3b (a)), since 5a.3's PR 4c in this crate and generic
+/// over the model; core's providers are `unsafe impl RootProvider<CoreModel> for P`. An embedder's adapter (core's
+/// `WeakRoots<T>`, Q3 (a) on #1053) carries the impl for a crate that forbids unsafe code, so §11.3's list of the
+/// crates that may hold unsafe code is unchanged.
+///
+/// # Safety
+/// An implementation promises, in every call:
+/// 1. Completeness: it reports every live value it owns, each where it lives (`slot`) or, where nothing may move it,
+///    by copy (`pinned`). A provider that reports through the embedder's traces rests this on them, a safe trait;
+///    whether `Trace` and `WalkState` become unsafe goes with 5b (decision 13 on #1053).
+/// 2. Its own values: words of the values it holds, and slots it owns. Safe code can still forge a word through a
+///    safe trace; the marker accepts any word without UB (it bounds-checks), a logic error until 5b.
+/// 3. The lend: it lends the visitor only for the call, to its own traces and helpers, and keeps nothing of it, the
+///    walk state included.
+/// 4. Readiness: `ready` answers false whenever a report could not be made now; after it answers true, the call
+///    that follows makes every report. It is asked only of registered providers: a lender guarantees its own ready.
+pub unsafe trait RootProvider<M: ObjectModel> {
+    fn trace_roots(&self, pass: RootPass, v: &mut dyn SlotVisitor<M>);  // D4: not `trace`, which collides with
+                                                                        // the embedder's `Trace::trace` (E0034)
+    fn ready(&self) -> bool { true }                // D5: a collection waits for every registered provider
+}
+// Registration is open (D19): RootSet<M>::register(self: &Rc<Self>, Box<dyn RootProvider<M>>) → RootToken<M>,
+// which holds a Weak to the set. The set is behind a `HeapTable`, this crate's since 5a.3 too.
 
 /// The heap's carriers and green threads, owned by the heap and lent to `collect`: one `Mutator` under M:1, two in
 /// the two-mutator lane, N later. The VM's root provider walks frames, reading each thread's watermark here and
@@ -2059,7 +2080,7 @@ closest analogue) [A].
 | 6 | One entry point per shared structure | interning, namespaces, code installation; inline caches are one traced word; continuations refer to no carrier |
 | 7 | Limits are per heap, or per shared budget | several heaps share limits only through a `MemoryBudget` the embedder passes in (§17.3); pacing sums every carrier's allocation (R32); the store-buffer soft limit is divided among carriers; green-thread stacks share a per-heap address-space bound; carriers' native stacks have an explicit size, and Rust recursion is depth-guarded (R33) |
 | 8 | The tree-walker stays M:1 and `!Send` | — |
-| 9 | Concurrency policy | under `threaded`, state implemented in Rust synchronizes internally (ports, tables, registries, promise forcing, the source map); in the default build it is plain, behind C3's one wrapper (`patina_core::HeapTable`, [#687]) where it is reached outside the heap's borrow. A table reached only under that borrow (`symbol_table`, `core_syntax_table`, and 4c's scope-set table and document tables, [#788], [#791]; `syntax_sources` was one until [#793] deleted it) is a plain field of `Heap`, synchronized with the heap itself (decision 18 on [#782]). Structures built in Scheme (hashtables, records, vectors) do not synchronize; users lock them, as in Chez |
+| 9 | Concurrency policy | under `threaded`, state implemented in Rust synchronizes internally (ports, tables, registries, promise forcing, the source map); in the default build it is plain, behind C3's one wrapper (`HeapTable`, [#687]; `patina-gc`'s since 5a.3, re-exported by core at `patina_core::heap::table`) where it is reached outside the heap's borrow. A table reached only under that borrow (`symbol_table`, `core_syntax_table`, and 4c's scope-set table and document tables, [#788], [#791]; `syntax_sources` was one until [#793] deleted it) is a plain field of `Heap`, synchronized with the heap itself (decision 18 on [#782]). Structures built in Scheme (hashtables, records, vectors) do not synchronize; users lock them, as in Chez |
 | 10 | The two-mutator lane stays green from stage 9 on | — |
 
 **Memory model** (stated at stage 3): no crash, tearing or uninitialized object; every read returns some written
