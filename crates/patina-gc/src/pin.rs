@@ -153,12 +153,15 @@ mod tests {
         assert!(table.is_pinned(c));
     }
 
-    /// A token kept past its table drops harmlessly.
+    /// A token kept past its table drops harmlessly, and holds the table
+    /// weakly: the table is gone while the token lives.
     #[test]
     fn a_token_dropped_after_its_table_drops_harmlessly() {
         let table = PinTable::new();
         let token = table.pin(Address::new(0x40));
+        let weak = Rc::downgrade(&table);
         drop(table);
+        assert!(weak.upgrade().is_none(), "the token keeps no table alive");
         assert_eq!(token.address(), Address::new(0x40));
         drop(token);
     }

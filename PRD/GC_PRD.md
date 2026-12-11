@@ -1472,9 +1472,13 @@ pub struct PinToken { /* table: Weak<PinTable>, obj: Address */ }
 
 /// Receivers (T2-13a (a) on [#1053], 2026-12-06): every method but `collect` takes `&self`; only the embedder's
 /// collection driver reaches `collect` (core's `GcDriver`, §11.3). By design, no signature names a `RefCell`, a guard
-/// or the embedder's heap. `collect` is safe (Q2 (a) on [#1053], 2026-12-10): nothing in `patina-gc`'s safe API reads
-/// an object at an address, so a wrong `roots` can break only the embedder's own unsafe code, and that embedder keeps
-/// the only route to its collector's `collect`. A later safe API that reads memory at an address reopens this.
+/// or the embedder's heap. `collect` is safe (Q2 (a) on [#1053], 2026-12-10; its argument corrected in review): every
+/// safe `patina-gc` method that reaches heap memory at an address (`space::Regions`' `slot`, `meta`, `block_meta`,
+/// `entry`, and the spaces' methods over them) checks it against a reservation that stays mapped and committed while
+/// borrowed and answers a cell valid for any bits, so a freed word reads as some value, never as undefined memory. A
+/// wrong `roots` can then break only the embedder's own unsafe code, and that embedder keeps the only route to its
+/// collector's `collect`. A later safe API that reaches memory at an address without both properties (a space that
+/// decommits under a shared borrow, a reader that answers a typed reference) reopens this.
 ///
 /// # Safety
 /// An implementation promises, for the heap it was made for (the same ten clauses as the code):

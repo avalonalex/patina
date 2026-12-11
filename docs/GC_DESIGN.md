@@ -426,7 +426,7 @@ unsafe impl<T: Trace + 'static> RootProvider<CoreModel> for WeakRoots<T> { /* �
 // patina-gc::collector, ::roots and ::pin (5a.3's PR 5): declared; nothing implements Collector before 5a.8
 
 /// T2-13a (a) on #1053: every method but `collect` takes `&self`; only the embedder's driver reaches
-/// `collect`. `# Safety`: §9.9's order; every provider of `roots` traced with the pass, nothing kept past the
+/// `collect`. `# Safety`: PRD §9.9's order; every provider of `roots` traced with the pass, nothing kept past the
 /// call; the marker walks with the `walks` it is lent; PRD §14's obligations; only cell or atomic `Mutator`
 /// words written; allocation never collects; pins hold.
 pub unsafe trait Collector<M: ObjectModel>: Sized + 'static { /* PRD §14 */ }
@@ -825,7 +825,7 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   so the namespace's drop, in the drain or at code release, gives nothing
   back a second time. The
   frames a dead closure or capture held leave L by the frame account's
-  settlement at the sweep (#991, §6): marking never traced the payload, so
+  settlement after the sweep (#991, §6): marking never traced the payload, so
   did not count them. What a
   payload holds transitively is not: a namespace whose last holder was a
   dead capture or closure, with no dead specifier's entry beside it, gives
@@ -2233,7 +2233,7 @@ collector's own tests run on `patina-gc`'s `TestModel`.
   and the links of each continuation level a capture took, rather than as
   part of a payload. A frame several closures share is counted once, and a
   closure over a namespace adds none. `bytes-reclaimed` takes the frames
-  that leave the account at a sweep, and `committed-bytes` holds the
+  that leave the account at a collection, and `committed-bytes` holds the
   frames counted at the last marking and those charged since, an upper
   figure between collections; `host-frame-bytes` reports that figure
   alone. A frame's growth after its capture is charged at the define
@@ -3426,15 +3426,18 @@ adapter, `WeakRoots<T>` (Q3 (a) on #1053), which carries the impl and
 reports what `T`'s `Trace` reports: the runtime's library registry does,
 and the runtime keeps its `#![forbid(unsafe_code)]`.
 `Collector<M>` is an unsafe trait of `patina-gc`'s since PR 5, whose
-`# Safety` (PRD §14) is §9.9's order, the roots view traced whole and kept
+`# Safety` (PRD §14) is `PRD/GC_PRD.md` §9.9's order, the roots view traced whole and kept
 by nothing past the call, the lent walk state, the obligations table, only
 cell or atomic `Mutator` words written, allocation that never collects,
 and pins that hold. Before 5a.8 only a test collector implements it. Its
 receivers follow T2-13a (a): `collect` alone takes `&mut self`, which a
 `compile_fail` doctest pins (a call through `&C`, E0596, beside its twin
-through `&mut C`). `collect` is a safe fn (Q2 (a) on #1053): nothing in
-`patina-gc`'s safe API reads an object at an address, and the embedder
-keeps the only route to its collector's `collect`.
+through `&mut C`). `collect` is a safe fn (Q2 (a) on #1053): every safe
+`patina-gc` method that reaches heap memory at an address (`Regions`'
+slot, meta, block-meta and entry accessors) checks it against a reservation
+that stays mapped while borrowed and answers a cell valid for any bits, so
+a freed word reads as some value; and the embedder keeps the only route to
+its collector's `collect`.
 `ObjectModel::drain_walks` is provided, delegating to the walk state's
 drain, and is never overridden; only `declare_layouts!` implements the
 model, and it does not. Safe code can still make a word of its own

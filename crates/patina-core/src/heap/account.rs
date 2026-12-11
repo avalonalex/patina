@@ -13,7 +13,7 @@
 //! what marking counts while it lives and what sweep credits when it dies.
 //! The frames a tree-walker closure or capture holds are not its payload:
 //! the frame account charges them at capture, counts them at mark and
-//! settles them at the sweep, on terms of its own (**Frames**, below), and
+//! settles them after the sweep, on terms of its own (**Frames**, below), and
 //! there what marking counts can differ from what capture charged.
 //!
 //! **Payloads do not grow after allocation**, so no growth is charged for

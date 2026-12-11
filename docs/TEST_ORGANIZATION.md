@@ -228,8 +228,8 @@ ignored, for each system it runs on (Linux has one more ignored
 `patina-gc` test than macOS). Since 5a.3's PR 4c, `HeapTable` and its
 unguarded read are `patina-gc`'s, so their tests run in that part, with the
 root set's and, since PR 5, the collector contract's (`MutatorSet`'s
-registry, `PinTable`, `Roots`); core's subset keeps the host payload and port tables, whose
-tests reach the unguarded read through core's calls. Run it after touching
+registry, `PinTable`, `Roots`); core's subset keeps the host payload and
+port tables, whose tests reach the unguarded read through core's calls. Run it after touching
 an `unsafe` block of either crate, and when `rust-toolchain.toml` is bumped
 (raise its nightly to the same release). Core's modules whose tests run Scheme programs or deep
 structures are left out, as too slow there; the header lists them, and each
@@ -1748,7 +1748,7 @@ hard limit keeps under 1024 fails the lane.
 **The reclamation proofs are in bytes, and none can pass without collecting
 (#606).** `(gc-stats)` reports `bytes-reclaimed`, every byte a collection has
 freed, and on the tree-walker the captured frames that left the frame account
-at a sweep (#991), which grows only at a collection; each proof requires it
+at a collection (#991), which grows only at a collection; each proof requires it
 to grow across its workload. In `run_gc_differential.sh`, the
 stress proof churns 20,000 conses at the lane's interval and requires more
 than 1000 collections and at least 90% of the bytes the churn allocated

@@ -591,4 +591,18 @@ mod tests {
         let view = Roots::new(&[], &set);
         view.for_each(|_| ());
     }
+
+    /// A view whose `ready` answered false refuses to trace too: it took
+    /// no copy of providers not all asked.
+    #[test]
+    #[should_panic(expected = "before a ready that answered true")]
+    fn a_view_whose_ready_answered_false_refuses_to_trace() {
+        let set: Rc<RootSet<TestModel>> = Rc::default();
+        let registered = Rec::new(1);
+        registered.ready.set(false);
+        let _registered = set.register(Box::new(registered));
+        let view = Roots::new(&[], &set);
+        assert!(!view.ready());
+        view.for_each(|_| ());
+    }
 }

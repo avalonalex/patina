@@ -52,20 +52,35 @@ pub enum CollectionKind {
 /// type or the embedder's heap.
 ///
 /// **Why `collect` is safe** (Q2 (a) on #1053, the owner's ruling of
-/// 2026-12-10). What it is lent is the embedder's to make complete, and an
-/// incomplete `roots` frees objects that are still reachable. Nothing in
-/// this crate's safe API reads an object at an address: every method that
-/// reads memory at one is `unsafe`, and the safe ones that take an address
-/// ([`Reservation::contains`](crate::Reservation::contains),
+/// 2026-12-10; its argument corrected in review). What it is lent is the
+/// embedder's to make complete, and an incomplete `roots` frees objects
+/// that are still reachable. A freed word is still safe to read through
+/// this crate's safe API. The safe methods that reach heap memory at an
+/// address or a block ([`Regions::slot`](crate::space::Regions::slot),
+/// [`meta`](crate::space::Regions::meta),
+/// [`block_meta`](crate::space::Regions::block_meta) and
+/// [`entry`](crate::space::Regions::entry), and the spaces' methods built
+/// on them) have two properties:
+/// - they check it against a reservation that stays mapped and committed
+///   while it is borrowed (only
+///   [`Reservation::decommit`](crate::Reservation::decommit), through
+///   `&mut`, decommits);
+/// - they answer a cell valid for any bits.
+///
+/// So a freed and reused word reads as some value, never as undefined
+/// memory. The other safe methods that take an address only compare or
+/// record it ([`Reservation::contains`](crate::Reservation::contains),
 /// [`PinTable::pin`](crate::PinTable::pin) and
 /// [`is_pinned`](crate::PinTable::is_pinned),
-/// [`PinToken::inert`](crate::PinToken::inert)) only compare or record it.
-/// So what a wrong `roots` can break is the
-/// embedder's own unsafe code, which trusts its own collector, and that
-/// embedder keeps the only route to `collect`: core keeps its collector
-/// behind `GcController::collect`, which is crate-private, under the driver
-/// (#624). A later safe API of this crate that reads memory at an address
-/// needs this paragraph reviewed.
+/// [`PinToken::inert`](crate::PinToken::inert)), or answer a pointer whose
+/// use is unsafe ([`Regions::ptr`](crate::space::Regions::ptr)). So what a
+/// wrong `roots` can break is the embedder's own unsafe code, which trusts
+/// its own collector, and that embedder keeps the only route to `collect`:
+/// core keeps its collector behind `GcController::collect`, which is
+/// crate-private, under the driver (#624). This paragraph needs a review
+/// for any later safe API of this crate that reaches memory at an address
+/// without both properties: a space that decommits under a shared borrow
+/// (5e), or a reader that answers a typed reference.
 ///
 /// # Safety
 ///

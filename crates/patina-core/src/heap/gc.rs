@@ -3508,8 +3508,8 @@ mod tests {
 
     /// A closure over a frame that dies takes the frame out of L at the
     /// settlement (#991, ruling 6 (iv)): its payload is never traced, so the
-    /// frame is not counted, and the settlement reclaims what it was charged. The
-    /// live one's frame stays in L, and is not charged again.
+    /// frame is not counted, and the settlement reclaims what it was charged.
+    /// The live one's frame stays in L, and is not charged again.
     #[test]
     fn frames_only_dead_payloads_reached_leave_l_at_the_settlement() {
         let shared = crate::heap::new_shared_heap();
@@ -3546,6 +3546,31 @@ mod tests {
         assert_eq!(heap.bytes_allocated(), allocated + OBJECT_SLOT_BYTES as u64);
         assert_eq!(heap.bytes_reclaimed() - reclaimed, OBJECT_SLOT_BYTES as u64);
         assert_balances(heap);
+    }
+
+    /// A teardown settles the frame account too, after its sweep (#991,
+    /// `Heap::settle_frames`): the frames its dead closures held leave the
+    /// account, and `bytes_reclaimed` takes them.
+    #[test]
+    fn a_teardown_settles_the_frame_account() {
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        let frame_bytes = frame.frame_bytes();
+        {
+            let heap = &mut *shared.borrow_mut();
+            let shape = lambda_shape(&["a"], None);
+            closure_over(heap, &shape, frame);
+            assert_eq!(heap.frame_account(), (0, frame_bytes));
+        }
+        let reclaimed = shared.borrow().bytes_reclaimed();
+        crate::heap::teardown(&shared);
+        let heap = shared.borrow();
+        assert_eq!(heap.frame_account(), (0, 0), "settled by the teardown");
+        assert!(
+            heap.bytes_reclaimed() - reclaimed >= frame_bytes as u64,
+            "the frame's bytes are reclaimed"
+        );
     }
 
     /// A specifier a host makes over a raw frame (`Cx::alloc_environment_specifier`,
