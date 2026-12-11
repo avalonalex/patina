@@ -930,13 +930,21 @@ mod tests {
         hosts.get_mut(1).owner = dead;
         let forged = Word::from_raw(0x1234_5674);
         hosts.add(forged, vec![]);
+        // An owner only a payload's edge reaches, which step 2 marks
+        // before step 6 judges it.
+        let deep = heap.pair(fixnum(3), fixnum(0));
+        let (_, nested_word) = hosts.add(fixnum(0), vec![deep]);
+        let nested = heap.host(nested_word);
+        hosts.get_mut(3).owner = nested;
+        hosts.get_mut(0).words.push(nested);
         let stats = heap.major_hosts(&[live], Some(&mut hosts));
         let mark = heap.gc.last_mark();
-        assert!(heap.marked(kept) && !heap.marked(lost));
+        assert!(heap.marked(kept) && heap.marked(deep) && !heap.marked(lost));
         assert_eq!((mark.hosts_queued, mark.hosts_refused), (1, 1));
-        assert_eq!(mark.counts.hosts_traced, 1);
+        assert_eq!(mark.counts.hosts_traced, 2);
         assert!(!stats.complete, "a refused owner left it complete");
-        assert!(hosts.queued(1) && !hosts.queued(0) && !hosts.queued(2));
+        assert!(hosts.queued(1));
+        assert!(!hosts.queued(0) && !hosts.queued(2) && !hosts.queued(3));
         let drained = heap.weak.finals.drain();
         assert_eq!(drained, [(FinalKind::HostPayload, 1)]);
         hosts.drain(&[1]);
