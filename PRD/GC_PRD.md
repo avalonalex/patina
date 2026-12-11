@@ -1474,10 +1474,13 @@ pub struct PinToken { /* table: Weak<PinTable>, obj: Address */ }
 /// collection driver reaches `collect` (core's `GcDriver`, §11.3). By design, no signature names a `RefCell`, a guard
 /// or the embedder's heap. `collect` is safe (Q2 (a) on [#1053], 2026-12-10; its argument corrected in review): every
 /// safe `patina-gc` method that reaches heap memory at an address (`space::Regions`' `slot`, `meta`, `block_meta`,
-/// `entry`, and the spaces' methods over them) checks it against a reservation that stays mapped and committed while
-/// borrowed and answers a cell valid for any bits, so a freed word reads as some value, never as undefined memory. A
-/// wrong `roots` can then break only the embedder's own unsafe code, and that embedder keeps the only route to its
-/// collector's `collect`. A later safe API that reaches memory at an address without both properties (a space that
+/// `entry`, which the spaces' methods go through) checks it against a reservation that stays mapped while borrowed and
+/// answers a cell valid for any bits, so a freed word reads as some value, never as undefined memory. A wrong `roots`
+/// can then break only code that trusts the collector's answers: the embedder's unsafe code, and the collector's own,
+/// whose marking stays sound when a word it is shown names an object an earlier collection freed. Clauses 8 and 10 hold
+/// for a heap whose every collection was lent its complete roots. The embedder keeps the route to `collect` behind its
+/// own rules (core: crate-private `GcController::collect`, reached through `safe_point` and `collect_at_call`, which
+/// take the `GcDriver`). A later safe API that reaches memory at an address without both properties (a space that
 /// decommits under a shared borrow, a reader that answers a typed reference) reopens this.
 ///
 /// # Safety

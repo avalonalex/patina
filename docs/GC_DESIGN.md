@@ -3436,8 +3436,11 @@ through `&mut C`). `collect` is a safe fn (Q2 (a) on #1053): every safe
 `patina-gc` method that reaches heap memory at an address (`Regions`'
 slot, meta, block-meta and entry accessors) checks it against a reservation
 that stays mapped while borrowed and answers a cell valid for any bits, so
-a freed word reads as some value; and the embedder keeps the only route to
-its collector's `collect`.
+a freed word reads as some value. A wrong roots view can then break only
+code that trusts the collector's answers, the embedder's and the
+collector's own, whose marking must stay sound when it is shown a freed
+object's word; and core reaches its collector only through the driver's
+`safe_point` and `collect_at_call`.
 `ObjectModel::drain_walks` is provided, delegating to the walk state's
 drain, and is never overridden; only `declare_layouts!` implements the
 model, and it does not. Safe code can still make a word of its own
