@@ -670,20 +670,22 @@ impl Spaces {
     /// start byte's `STATE` the epoch, its other bits kept (`KEPT_BY_MARK`,
     /// and a one-granule object's own `END`); `END` on its last granule; and
     /// its granules added to its block's live count, which is zeroed and
-    /// re-stamped first where it counts an earlier major. Answers false, and
-    /// changes nothing, where the object was marked this major already.
+    /// re-stamped first where it counts an earlier major. Answers the start
+    /// byte's bits from before the mark (the marker reads their `KEYHINT`,
+    /// 5a.7), or `None`, changing nothing, where the object was marked this
+    /// major already.
     ///
     /// # Panics
     ///
     /// If `address` is not in the data; in debug builds, if the extent
     /// leaves its block or `granules` is 0. The marker passes a span
     /// [`Regions::object_at`] validated.
-    pub(crate) fn mark_object(&self, address: Address, granules: u16) -> bool {
+    pub(crate) fn mark_object(&self, address: Address, granules: u16) -> Option<u8> {
         let regions = self.regions();
         let epoch = self.epoch.get();
         let start = regions.meta(address);
         if start.load() & STATE == epoch {
-            return false;
+            return None;
         }
         let block = regions
             .block_of(address)
@@ -694,7 +696,7 @@ impl Spaces {
                     <= BLOCK,
             "{granules} granules at {address:?} leave their block"
         );
-        start.set_state(epoch);
+        let old = start.set_state(epoch);
         let last = Address::new(address.get() + (granules as usize - 1) * GRANULE);
         regions.meta(last).fetch_or(END);
         let entry = regions.entry(block);
@@ -703,7 +705,7 @@ impl Spaces {
             entry.set_counted_epoch(self.major);
         }
         entry.set_live_granules(entry.live_granules().saturating_add(granules));
-        true
+        Some(old)
     }
 }
 
@@ -977,13 +979,13 @@ mod tests {
         let epoch = spaces.epoch().get();
         // One granule: the start byte is its own last, so it holds both.
         regions.meta(at(objects[0])).fetch_or(HASHED);
-        assert!(spaces.mark_object(at(objects[0]), 1));
+        assert!(spaces.mark_object(at(objects[0]), 1).is_some());
         assert_eq!(regions.meta(at(objects[0])).load(), epoch | END | HASHED);
-        assert!(spaces.mark_object(at(objects[1]), 2));
+        assert!(spaces.mark_object(at(objects[1]), 2).is_some());
         let second =
             |p: NonNull<u8>, k: usize| regions.meta(Address::new(p.addr().get() + 16 * k)).load();
         assert_eq!((second(objects[1], 0), second(objects[1], 1)), (epoch, END));
-        assert!(spaces.mark_object(at(objects[2]), 17));
+        assert!(spaces.mark_object(at(objects[2]), 17).is_some());
         assert_eq!(second(objects[2], 0), epoch);
         assert!(
             (1..16).all(|k| second(objects[2], k) == 0),
@@ -1001,7 +1003,7 @@ mod tests {
             3
         );
         assert_eq!(regions.entry(block).live_granules(), 17);
-        assert!(!spaces.mark_object(at(objects[2]), 17));
+        assert!(spaces.mark_object(at(objects[2]), 17).is_none());
         assert_eq!(regions.entry(block).live_granules(), 17);
         assert_eq!(regions.entry(block).counted_epoch(), spaces.major());
     }
@@ -1021,14 +1023,14 @@ mod tests {
             entry.set_counted_epoch(stale);
             entry.set_live_granules(999);
             spaces.regions().meta(at(p)).store(0);
-            assert!(spaces.mark_object(at(p), 1));
+            assert!(spaces.mark_object(at(p), 1).is_some());
             assert_eq!(
                 (entry.live_granules(), entry.counted_epoch()),
                 (1, spaces.major())
             );
         }
         entry.set_live_granules(u16::MAX - 1);
-        assert!(spaces.mark_object(at(q), 2));
+        assert!(spaces.mark_object(at(q), 2).is_some());
         assert_eq!(
             entry.live_granules(),
             u16::MAX,
