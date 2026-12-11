@@ -1,0 +1,365 @@
+//! What the marker reads an object by (GC stage 5a.6, #1053; `PRD/GC_PRD.md`
+//! §9): the extent a word names in the small-object space, validated once
+//! against the block table, the metadata and the layout table, before any
+//! of the object's words is traced.
+//!
+//! **What validation promises** (decision 3 of 5a.6's plan on #1053). A word
+//! a root provider or a drain shows the marker may name an object an earlier
+//! collection freed (`Collector`'s "Why `collect` is safe"): its block may be
+//! free, or reused, and its header and length any bits. [`Regions::object_at`]
+//! answers an extent only where it lies inside one block of the small-object
+//! space, with a header the table knows where the tag has one, and reads only
+//! through [`Regions`]' checked accessors. So the marker never reads or
+//! writes outside the block a word names. It cannot tell a stale word that
+//! lands on a granule of a block in use from a live one: such a word passes,
+//! and its extent may be marked, which is the case the collector contract's
+//! clauses 8 and 10 leave out (a heap whose every collection was lent its
+//! complete roots). K5's start bitmap and 5a.9's verifier are its detectors.
+
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the marker (5a.6, PR 2) is the first caller outside the tests"
+    )
+)]
+
+use crate::layout::{GRANULE, HeaderRule, KindId, LayoutTable, Tag, TagDispatch};
+use crate::meta::HASH_MOVED;
+use crate::space::blocks::{BLOCK, BlockIndex, Regions, space_id};
+use crate::word::{Address, Word};
+
+/// Bit 2 of a word: set in every heap reference's tag (§5), clear in every
+/// immediate.
+const REFERENCE_BIT: u64 = 0b0100;
+
+/// The low byte of every header (§5's immediates, §6).
+const HEADER_LOW: u64 = 0x81;
+
+/// An object of the small-object space, as validation found it: where it
+/// starts, how many granules it covers, its kind and its block. The extent
+/// lies inside the block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ObjSpan {
+    /// Its first byte, on a granule.
+    pub(crate) start: Address,
+    /// Its granules, its size over 16, at least 1 and at most 2048.
+    pub(crate) granules: u16,
+    /// Its kind in the table it was validated against.
+    pub(crate) kind: KindId,
+    /// The block it lies in.
+    pub(crate) block: BlockIndex,
+}
+
+/// Whether `word` is a heap reference's: bit 2 of its tag set (§5).
+#[inline(always)]
+pub(crate) const fn is_reference(word: Word) -> bool {
+    word.raw() & REFERENCE_BIT != 0
+}
+
+impl Regions {
+    /// The object `word` names in the small-object space, validated against
+    /// `table`; `None` where it is no reference, or none this check admits.
+    /// In order:
+    ///
+    /// 1. the word is a reference, and `table` has a kind on its tag;
+    /// 2. its address is in a block of the data whose entry says the
+    ///    small-object space (an unclaimed block's entry is zero, no space);
+    /// 3. on a headered tag, word 0's low byte is a header's, and its type
+    ///    code names a kind of `table` on that tag;
+    /// 4. the size: a tailless kind's fixed size, whatever its header's 48
+    ///    bits hold (an identifier's payload), or a tailed kind's for the
+    ///    length those bits hold; 16 more where the start granule's
+    ///    `HASH_MOVED` is set (§14's `size`);
+    /// 5. the extent ends inside the block.
+    ///
+    /// Every read is through the checked accessors: [`Self::entry`] after
+    /// [`Self::block_of`], and [`Self::slot`] and [`Self::meta`] at the
+    /// object's start, which step 2 put in the data.
+    pub(crate) fn object_at(&self, table: &LayoutTable, word: Word) -> Option<ObjSpan> {
+        if !is_reference(word) {
+            return None;
+        }
+        let tag = Tag::new((word.raw() & 0xF) as u8);
+        let headerless = match table.dispatch(tag) {
+            TagDispatch::Unused => return None,
+            TagDispatch::Kind(id) => Some(id),
+            TagDispatch::ByHeaderType => None,
+        };
+        let start = Address::of_word(word);
+        let block = self.block_of(start)?;
+        if self.entry(block).space() != space_id::SOS {
+            return None;
+        }
+        let (kind, length) = match headerless {
+            Some(id) => (id, 0),
+            None => {
+                let header = self.slot(start).load().raw();
+                if header & 0xFF != HEADER_LOW {
+                    return None;
+                }
+                let id = table.kind_of(tag, Some((header >> 8) as u8))?;
+                (id, header >> 16)
+            }
+        };
+        let layout = table.kind(kind);
+        let size = match (layout.header, layout.tail) {
+            // A tailless kind's 48 bits are a payload of its own, never a
+            // length (`HeaderRule::Typed`).
+            (_, None) => layout.size_for(0)?,
+            (HeaderRule::Typed { .. }, Some(_)) => layout.size_for(length as usize)?,
+            // `LayoutTable::new` refuses a tail with no header.
+            (HeaderRule::Headerless, Some(_)) => return None,
+        };
+        let size = if self.meta(start).load() & HASH_MOVED != 0 {
+            size + GRANULE
+        } else {
+            size
+        };
+        let offset = start.get() - self.block_addr(block).get();
+        if size > BLOCK - offset {
+            return None;
+        }
+        Some(ObjSpan {
+            start,
+            granules: (size / GRANULE) as u16,
+            kind,
+            block,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ObjectModel;
+    use crate::reservation::Reservation;
+    use crate::space::blocks::{GRANULES_PER_BLOCK, block_state};
+    use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
+    use crate::test_model::{
+        Bytes, Cell, CodeDesc, Pair, Str, TABLE, TestModel, Vector, init_headered, init_pair,
+    };
+    use crate::vm::VecBacked;
+    use std::ptr::NonNull;
+
+    fn spaces() -> Spaces {
+        let size = 2 << 20;
+        let reservation = Reservation::new_in(Box::new(VecBacked), size, size).unwrap();
+        Spaces::new(reservation).unwrap()
+    }
+
+    fn at(p: NonNull<u8>) -> Address {
+        Address::new(p.addr().get())
+    }
+
+    /// The word of a reference with `tag` to `p`.
+    fn reference(p: NonNull<u8>, tag: u8) -> Word {
+        Word::from_raw(p.addr().get() as u64 | tag as u64)
+    }
+
+    fn span(regions: &Regions, word: Word) -> Option<ObjSpan> {
+        regions.object_at(<TestModel as ObjectModel>::LAYOUT, word)
+    }
+
+    #[test]
+    fn each_kind_s_extent_is_its_size_over_16() {
+        let spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let regions = spaces.regions();
+        let pair = spaces.alloc_small(&buf, &l, 16);
+        // SAFETY: 16 new bytes of the spaces' data, unread.
+        unsafe { init_pair(pair, Word::from_raw(0), Word::from_raw(0)) };
+        let got = span(regions, reference(pair, 0b0100)).unwrap();
+        assert_eq!(
+            (got.start, got.granules, got.kind),
+            (at(pair), 1, Pair::LAYOUT.id)
+        );
+        assert_eq!(got.block, regions.block_of(at(pair)).unwrap());
+        for (kind, tag, len, granules) in [
+            (Vector::LAYOUT, 0b0110, 3, 2),
+            (Vector::LAYOUT, 0b0110, 0, 1),
+            (Str::LAYOUT, 0b1100, 5, 2),
+            (Bytes::LAYOUT, 0b1110, 9, 2),
+            (Cell::LAYOUT, 0b1111, 0, 1),
+            (CodeDesc::LAYOUT, 0b1111, 4, 5),
+        ] {
+            let bytes = kind.size_for(len).unwrap();
+            let p = spaces.alloc_small(&buf, &l, bytes);
+            // SAFETY: `bytes` new bytes of the spaces' data, unread.
+            unsafe { init_headered(p, kind.id, len) };
+            let got = span(regions, reference(p, tag)).unwrap();
+            assert_eq!(
+                (got.granules, got.kind),
+                (granules, kind.id),
+                "{}",
+                kind.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_tailless_kind_s_header_payload_is_not_a_length() {
+        // A cell whose header carries 48 bits of payload, as an identifier's
+        // scope-set id would: still one granule.
+        let spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let p = spaces.alloc_small(&buf, &l, 16);
+        // SAFETY: 16 new bytes of the spaces' data, unread.
+        unsafe { init_headered(p, Cell::LAYOUT.id, 0) };
+        let header = Cell::LAYOUT.header_word(0xBEEF_CAFE).unwrap();
+        spaces.regions().slot(at(p)).store(header);
+        let got = span(spaces.regions(), reference(p, 0b1111)).unwrap();
+        assert_eq!((got.granules, got.kind), (1, Cell::LAYOUT.id));
+    }
+
+    #[test]
+    fn hash_moved_adds_a_granule() {
+        let spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let p = spaces.alloc_small(&buf, &l, 32);
+        // SAFETY: 32 new bytes of the spaces' data, unread.
+        unsafe { init_pair(p, Word::from_raw(0), Word::from_raw(0)) };
+        spaces.regions().meta(at(p)).fetch_or(HASH_MOVED);
+        assert_eq!(
+            span(spaces.regions(), reference(p, 0b0100))
+                .unwrap()
+                .granules,
+            2
+        );
+    }
+
+    #[test]
+    fn forged_words_are_refused() {
+        let spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let regions = spaces.regions();
+        let v = spaces.alloc_small(&buf, &l, 32);
+        // SAFETY: 32 new bytes of the spaces' data, unread.
+        unsafe { init_headered(v, Vector::LAYOUT.id, 3) };
+        assert!(span(regions, reference(v, 0b0110)).is_some());
+        // An immediate: bit 2 clear.
+        assert_eq!(
+            span(regions, Word::from_raw(at(v).get() as u64 | 0b0011)),
+            None
+        );
+        // A tag no kind has: the procedure's.
+        assert_eq!(span(regions, reference(v, 0b0101)), None);
+        // Outside the data, below and past it.
+        let below = Word::from_raw((regions.data_base().get() - 64) as u64 | 0b0100);
+        assert_eq!(span(regions, below), None);
+        let past = regions.data_base().get() + regions.blocks() as usize * BLOCK;
+        assert_eq!(span(regions, Word::from_raw(past as u64 | 0b0100)), None);
+        // An unclaimed block, whose entry is zero.
+        let unclaimed = regions
+            .block_addr(BlockIndex::new(regions.blocks() - 1))
+            .get();
+        assert_eq!(
+            span(regions, Word::from_raw(unclaimed as u64 | 0b0100)),
+            None
+        );
+        // A block on the free list.
+        let block = regions.block_of(at(v)).unwrap();
+        regions.entry(block).set_space(space_id::NONE);
+        assert_eq!(span(regions, reference(v, 0b0110)), None);
+        regions.entry(block).set_space(space_id::SOS);
+        let header = |raw: u64| regions.slot(at(v)).store(Word::from_raw(raw));
+        // A word 0 that is no header.
+        header(3 << 16 | 1 << 8 | 0x80);
+        assert_eq!(span(regions, reference(v, 0b0110)), None);
+        // A code no kind has, and a code of a kind on another tag.
+        header(3 << 16 | 200 << 8 | 0x81);
+        assert_eq!(span(regions, reference(v, 0b0110)), None);
+        let cell_code = 43;
+        header(cell_code << 8 | 0x81);
+        assert_eq!(span(regions, reference(v, 0b0110)), None);
+        // A length past the block.
+        header((GRANULES_PER_BLOCK as u64 * 2) << 16 | 1 << 8 | 0x81);
+        assert_eq!(span(regions, reference(v, 0b0110)), None);
+        // A length past what a header holds.
+        header(u64::MAX << 16 | 1 << 8 | 0x81);
+        assert_eq!(span(regions, reference(v, 0b0110)), None);
+    }
+
+    #[test]
+    fn an_extent_reaching_the_block_s_end_passes_and_one_past_it_is_refused() {
+        let spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let regions = spaces.regions();
+        // Four 8 KiB objects fill an overflow block; the last ends at its end.
+        let objects: Vec<_> = (0..4).map(|_| spaces.alloc_slow(&buf, &l, 8192)).collect();
+        let len = (8192 - 8) / 8;
+        for &p in &objects {
+            // SAFETY: 8 KiB new bytes of the spaces' data, unread.
+            unsafe { init_headered(p, Vector::LAYOUT.id, len) };
+        }
+        let last = objects[3];
+        assert_eq!(
+            span(regions, reference(last, 0b0110)).unwrap().granules,
+            512
+        );
+        // A forged HASH_MOVED takes it one granule past.
+        regions.meta(at(last)).fetch_or(HASH_MOVED);
+        assert_eq!(span(regions, reference(last, 0b0110)), None);
+        assert_eq!(
+            regions.entry(regions.block_of(at(last)).unwrap()).state(),
+            block_state::SOS_ACTIVE
+        );
+    }
+
+    #[test]
+    fn random_words_never_panic_and_never_name_a_span_outside_their_block() {
+        let spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let regions = spaces.regions();
+        // A claimed block of garbage: every word and metadata byte random.
+        let first = spaces.alloc_small(&buf, &l, 16);
+        let block = regions.block_of(at(first)).unwrap();
+        let base = regions.block_addr(block).get();
+        let mut lcg: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            lcg = lcg
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            lcg
+        };
+        for k in 0..BLOCK / 8 {
+            regions
+                .slot(Address::new(base + 8 * k))
+                .store(Word::from_raw(next()));
+        }
+        for meta in regions.block_meta(block) {
+            meta.store(next() as u8);
+        }
+        let data = regions.data_base().get() as u64;
+        let span_bytes = 4 * BLOCK as u64;
+        let rounds = if cfg!(miri) { 2_000 } else { 200_000 };
+        let mut found = 0;
+        for k in 0..rounds {
+            // Half near the claimed block, half anywhere.
+            let r = next();
+            let word = if k % 2 == 0 {
+                Word::from_raw(data.wrapping_add(r % span_bytes) & !0xF | (r >> 60))
+            } else {
+                Word::from_raw(r)
+            };
+            if let Some(s) = span(regions, word) {
+                found += 1;
+                assert_eq!(regions.block_of(s.start), Some(s.block));
+                let end = s.start.get() + s.granules as usize * GRANULE;
+                assert!(s.granules >= 1);
+                assert!(end <= regions.block_addr(s.block).get() + BLOCK, "{word:?}");
+            }
+        }
+        assert!(found > 0, "some garbage passes, as decision 3 says it may");
+    }
+
+    #[test]
+    fn a_type_code_names_its_kind_whatever_the_tag() {
+        let table = <TestModel as ObjectModel>::LAYOUT;
+        assert_eq!(table.kind_by_type_code(1), Some(Vector::LAYOUT.id));
+        assert_eq!(table.kind_by_type_code(43), Some(Cell::LAYOUT.id));
+        assert_eq!(table.kind_by_type_code(0), None);
+        assert_eq!(table.kind_by_type_code(255), None);
+        assert_eq!(TABLE, *table);
+    }
+}

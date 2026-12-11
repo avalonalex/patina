@@ -46,12 +46,21 @@
 //! `FULL`, whatever tail it has left: less than the request that missed it,
 //! up to 8 KiB less 16 B for an overflow block. The tail is free again at
 //! the next cycle. A block a retired buffer leaves partly swept stays
-//! unstamped, which is the collector's catch-up sweep's case (5a.6): a
-//! block left unswept could hold an epoch that aliases two flips later.
+//! unstamped.
+//!
+//! **The catch-up sweep** (5a.6; DESIGN H.2, step 7). The epochs rotate
+//! through three values, so a start byte a major marked reads as live again
+//! three flips later, unless a sweep has cleared it since. Only a sweep to a
+//! block's end stamps it, and classification sweeps nothing: a block left
+//! full, recyclable and never taken, or retired partly swept keeps the start
+//! bytes of objects that have died since. So before each flip,
+//! [`Spaces::begin_major`] clears the earlier epochs' start bytes of every
+//! small-object block not swept to its end in this major or the one before
+//! (decision 9 of 5a.6's plan on #1053), and stamps it with this major.
 
 use crate::cells::{U16, U32, Usize};
 use crate::layout::GRANULE;
-use crate::meta::{END, Epoch, MetaByte, STATE};
+use crate::meta::{END, Epoch, MetaByte, STATE, STATE_FREE};
 use crate::reservation::Reservation;
 use crate::space::blocks::{
     BLOCK, BlockIndex, BlockPool, GRANULES_PER_BLOCK, MEDIUM_MAX, RECYCLABLE_MIN_FREE, Regions,
@@ -289,12 +298,25 @@ impl Spaces {
         self.pool.metadata_bytes()
     }
 
-    /// Start a major (§9.1): the next mark epoch, the major count up one,
-    /// and the pool's cycle restarted, so every block claimed so far is
-    /// classified again. The collector calls it from `collect`, with every
-    /// mutator's buffers retired first ([`Self::retire`]): a buffer still
-    /// live would allocate into a block the scan may classify (5a.6).
-    pub fn flip(&mut self) {
+    /// Start a major (§9.1), in the order its steps need: every mutator's
+    /// buffers retired ([`Self::retire`]), since a buffer still live would
+    /// allocate into a block the scan may classify; then the catch-up sweep
+    /// ([`Self::catch_up_sweep`]), which reads the epoch before the flip;
+    /// then the flip ([`Self::flip`]).
+    pub fn begin_major(&mut self, buffers: &[(&BumpBuffer, &LocalAllocator)]) {
+        for &(buf, l) in buffers {
+            self.retire(buf, l);
+        }
+        self.catch_up_sweep();
+        self.flip();
+    }
+
+    /// The next mark epoch, the major count up one, and the pool's cycle
+    /// restarted, so every block claimed so far is classified again. A
+    /// collector calls [`Self::begin_major`], which runs it after the
+    /// retires and the catch-up sweep that must come first; the tests call
+    /// it alone.
+    pub(crate) fn flip(&mut self) {
         self.epoch = self.epoch.next();
         self.major = self.major.wrapping_add(1);
         self.pool.begin_cycle();
@@ -315,6 +337,44 @@ impl Spaces {
             l.over_block.set(0);
         }
         l.over.set(0, 0);
+    }
+
+    /// Clear the start bytes of earlier epochs in every small-object block
+    /// that no sweep has taken to its end in this major or the one before,
+    /// and stamp it swept in this major (decision 9 of 5a.6's plan on
+    /// #1053). Run before the flip, at the epoch the last major marked: a
+    /// start byte of either other epoch is an object that has died since,
+    /// and one of them is the epoch the flip brings.
+    ///
+    /// It clears only `STATE`, and only where it holds an epoch, so an
+    /// object allocated since the last major, whose start byte's `STATE` is
+    /// 0, keeps its other bits (`HASHED`, #1055). The rest of a dead
+    /// object's bytes, its `END` among them, wait for the lazy sweep, which
+    /// zeroes a hole before anything is allocated in it. The stamp is the
+    /// one a sweep to the end would have left, so classification after the
+    /// flip files the block: its `swept_epoch` is not the new major's.
+    pub(crate) fn catch_up_sweep(&self) {
+        let regions = self.regions();
+        let live = self.epoch.get();
+        for k in 0..self.pool.committed_blocks() {
+            let block = BlockIndex::new(k);
+            let entry = regions.entry(block);
+            if entry.space() != space_id::SOS || self.major.wrapping_sub(entry.swept_epoch()) < 2 {
+                continue;
+            }
+            debug_assert_ne!(
+                entry.state(),
+                block_state::SOS_ACTIVE,
+                "block {k} in use at the catch-up sweep: a buffer not retired"
+            );
+            for meta in regions.block_meta(block) {
+                let state = meta.load() & STATE;
+                if state != STATE_FREE && state != live && state <= 3 {
+                    meta.set_state(STATE_FREE);
+                }
+            }
+            entry.set_swept_epoch(self.major);
+        }
     }
 
     /// Classify every block the cycle's scan has not reached (decision D6):
@@ -602,22 +662,51 @@ impl Spaces {
         entry.set_swept_epoch(self.major);
     }
 
-    /// Mark the object of `granules` granules at `address` as the marker
-    /// will (5a.6, §9.1): its start byte's `STATE` the epoch, `END` on its
-    /// last granule, and its granules added to its block's live count,
-    /// zeroed and re-stamped first where the count is an earlier major's.
-    #[cfg(test)]
-    pub(crate) fn mark_for_test(&self, address: Address, granules: u16) {
+    /// Mark the object of `granules` granules at `address` (§9.1): its
+    /// start byte's `STATE` the epoch, its other bits kept (`KEPT_BY_MARK`,
+    /// and a one-granule object's own `END`); `END` on its last granule; and
+    /// its granules added to its block's live count, which is zeroed and
+    /// re-stamped first where it counts an earlier major. Answers false, and
+    /// changes nothing, where the object was marked this major already.
+    ///
+    /// # Panics
+    ///
+    /// If `address` is not in the data; in check builds, if the extent
+    /// leaves its block or `granules` is 0. The marker passes a span
+    /// [`Regions::object_at`] validated.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the marker (5a.6, PR 2) is the first caller outside the tests"
+        )
+    )]
+    pub(crate) fn mark_object(&self, address: Address, granules: u16) -> bool {
         let regions = self.regions();
-        regions.meta(address).set_state(self.epoch.get());
+        let epoch = self.epoch.get();
+        let start = regions.meta(address);
+        if start.load() & STATE == epoch {
+            return false;
+        }
+        let block = regions
+            .block_of(address)
+            .expect("meta checked it is in the data");
+        debug_assert!(
+            granules >= 1
+                && address.get() - regions.block_addr(block).get() + granules as usize * GRANULE
+                    <= BLOCK,
+            "{granules} granules at {address:?} leave their block"
+        );
+        start.set_state(epoch);
         let last = Address::new(address.get() + (granules as usize - 1) * GRANULE);
         regions.meta(last).fetch_or(END);
-        let entry = regions.entry(regions.block_of(address).unwrap());
+        let entry = regions.entry(block);
         if entry.counted_epoch() != self.major {
             entry.set_live_granules(0);
             entry.set_counted_epoch(self.major);
         }
         entry.set_live_granules(entry.live_granules().saturating_add(granules));
+        true
     }
 }
 
@@ -625,7 +714,7 @@ impl Spaces {
 mod tests {
     use super::*;
     use crate::layout::KindId;
-    use crate::meta::{END, LOG};
+    use crate::meta::{END, HASHED, LOG, STATE_FORWARDED};
     use crate::test_model::{Str, TABLE, Vector, init_headered, init_pair};
     use crate::vm::VecBacked;
     use crate::word::Word;
@@ -876,6 +965,246 @@ mod tests {
         assert_eq!(word(s, 2), Word::from_raw(!0));
     }
 
+    // Marking one object, and the catch-up sweep (5a.6).
+
+    #[test]
+    fn marking_sets_the_epoch_and_end_and_counts_once() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let objects: Vec<_> = [16, 32, 272]
+            .iter()
+            .map(|&bytes| spaces.alloc_slow(&buf, &l, bytes.max(16)))
+            .collect();
+        spaces.begin_major(&[(&buf, &l)]);
+        let regions = spaces.regions();
+        let epoch = spaces.epoch().get();
+        // One granule: the start byte is its own last, so it holds both.
+        regions.meta(at(objects[0])).fetch_or(HASHED);
+        assert!(spaces.mark_object(at(objects[0]), 1));
+        assert_eq!(regions.meta(at(objects[0])).load(), epoch | END | HASHED);
+        assert!(spaces.mark_object(at(objects[1]), 2));
+        let second =
+            |p: NonNull<u8>, k: usize| regions.meta(Address::new(p.addr().get() + 16 * k)).load();
+        assert_eq!((second(objects[1], 0), second(objects[1], 1)), (epoch, END));
+        assert!(spaces.mark_object(at(objects[2]), 17));
+        assert_eq!(second(objects[2], 0), epoch);
+        assert!(
+            (1..16).all(|k| second(objects[2], k) == 0),
+            "interior untouched"
+        );
+        assert_eq!(second(objects[2], 16), END);
+        // Again: no change, and not counted twice.
+        // The 272 B object went to the overflow allocator's block.
+        let block = regions.block_of(at(objects[2])).unwrap();
+        assert_ne!(Some(block), regions.block_of(at(objects[0])));
+        assert_eq!(
+            regions
+                .entry(regions.block_of(at(objects[0])).unwrap())
+                .live_granules(),
+            3
+        );
+        assert_eq!(regions.entry(block).live_granules(), 17);
+        assert!(!spaces.mark_object(at(objects[2]), 17));
+        assert_eq!(regions.entry(block).live_granules(), 17);
+        assert_eq!(regions.entry(block).counted_epoch(), spaces.major());
+    }
+
+    #[test]
+    fn a_count_from_an_earlier_major_is_zeroed_and_a_full_one_saturates() {
+        let spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let p = spaces.alloc_small(&buf, &l, 16);
+        let q = spaces.alloc_small(&buf, &l, 32);
+        let entry = spaces.regions().entry(block_of(&spaces, p));
+        // Stamped one major back, and 255 back: both earlier majors.
+        for stale in [
+            spaces.major().wrapping_sub(1),
+            spaces.major().wrapping_add(1),
+        ] {
+            entry.set_counted_epoch(stale);
+            entry.set_live_granules(999);
+            spaces.regions().meta(at(p)).store(0);
+            assert!(spaces.mark_object(at(p), 1));
+            assert_eq!(
+                (entry.live_granules(), entry.counted_epoch()),
+                (1, spaces.major())
+            );
+        }
+        entry.set_live_granules(u16::MAX - 1);
+        assert!(spaces.mark_object(at(q), 2));
+        assert_eq!(
+            entry.live_granules(),
+            u16::MAX,
+            "saturated, for readers to clamp"
+        );
+    }
+
+    #[test]
+    fn the_catch_up_sweep_clears_only_earlier_epochs_start_states() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let lagging = block_of(&spaces, spaces.alloc_small(&buf, &l, 16));
+        let recent = block_of(&spaces, spaces.alloc_slow(&buf, &l, 512));
+        let free = spaces.pool().take_fresh().unwrap();
+        spaces.retire(&buf, &l);
+        spaces.flip();
+        spaces.flip();
+        spaces.flip();
+        let regions = spaces.regions();
+        let (major, live) = (spaces.major(), spaces.epoch().get());
+        let others: Vec<u8> = (1..=3).filter(|&e| e != live).collect();
+        let bytes = [
+            live | END,               // marked by the last major: kept
+            others[0] | END,          // dead since: STATE cleared
+            others[1] | HASHED | LOG, // dead since: STATE cleared
+            HASHED,                   // allocated since: kept whole
+            STATE_FORWARDED,          // no epoch: kept
+            END,                      // a dead object's last granule
+        ];
+        for block in [lagging, recent, free] {
+            for (meta, &b) in regions.block_meta(block).iter().zip(&bytes) {
+                meta.store(b);
+            }
+        }
+        regions
+            .entry(lagging)
+            .set_swept_epoch(major.wrapping_sub(2));
+        regions.entry(recent).set_swept_epoch(major.wrapping_sub(1));
+        regions.entry(free).set_swept_epoch(major.wrapping_sub(9));
+        spaces.catch_up_sweep();
+        let read = |block| -> Vec<u8> {
+            regions.block_meta(block)[..bytes.len()]
+                .iter()
+                .map(MetaByte::load)
+                .collect()
+        };
+        assert_eq!(
+            read(lagging),
+            [live | END, END, HASHED | LOG, HASHED, STATE_FORWARDED, END]
+        );
+        assert_eq!(
+            regions.entry(lagging).swept_epoch(),
+            major,
+            "stamped before the flip"
+        );
+        assert_eq!(read(recent), bytes, "swept last major: not due");
+        assert_eq!(read(free), bytes, "no space's: its take clears it");
+        assert_eq!(regions.entry(recent).swept_epoch(), major.wrapping_sub(1));
+    }
+
+    /// A block of 2048 pairs, every one marked by major 1 and only those
+    /// from 600 on afterwards, the first 600 dead: the block is recyclable
+    /// from major 2, and no allocation sweeps it.
+    fn a_block_dead_since_major_1() -> (Spaces, Vec<NonNull<u8>>, BumpBuffer, LocalAllocator) {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let pairs: Vec<_> = (0..GRANULES_PER_BLOCK)
+            .map(|_| spaces.alloc_small(&buf, &l, 16))
+            .collect();
+        assert_eq!(block_of(&spaces, pairs[2047]), BlockIndex::new(0));
+        spaces.begin_major(&[(&buf, &l)]);
+        for &p in &pairs {
+            spaces.mark_object(at(p), 1);
+        }
+        spaces.classify_rest();
+        (spaces, pairs, buf, l)
+    }
+
+    /// The next major: begun, the survivors marked, the blocks classified.
+    fn major_marking_from_600(
+        spaces: &mut Spaces,
+        pairs: &[NonNull<u8>],
+        buffers: (&BumpBuffer, &LocalAllocator),
+    ) {
+        spaces.begin_major(&[buffers]);
+        for &p in &pairs[600..] {
+            spaces.mark_object(at(p), 1);
+        }
+        spaces.classify_rest();
+    }
+
+    #[test]
+    fn an_object_dead_since_major_1_does_not_alias_at_majors_4_and_7() {
+        let (mut spaces, pairs, buf, l) = a_block_dead_since_major_1();
+        let epoch_1 = spaces.epoch();
+        for major in 2..=7u8 {
+            spaces.begin_major(&[(&buf, &l)]);
+            assert_eq!(spaces.major(), major);
+            let state = spaces.regions().meta(at(pairs[0])).load() & STATE;
+            assert_ne!(
+                state,
+                spaces.epoch().get(),
+                "pair 0 reads live at major {major}"
+            );
+            if major == 4 || major == 7 {
+                assert_eq!(spaces.epoch(), epoch_1, "the epoch major 1 marked with");
+            }
+            for &p in &pairs[600..] {
+                spaces.mark_object(at(p), 1);
+            }
+            spaces.classify_rest();
+        }
+        // The dead pairs' granules are reused: the block's first hole.
+        let p = spaces.alloc_small(&buf, &l, 16);
+        assert_eq!(offset(&spaces, p), 0);
+    }
+
+    #[test]
+    fn a_block_the_catch_up_sweep_stamps_is_classified_after_the_flip() {
+        let (mut spaces, pairs, buf, l) = a_block_dead_since_major_1();
+        major_marking_from_600(&mut spaces, &pairs, (&buf, &l));
+        let swept = |spaces: &Spaces| spaces.regions().entry(BlockIndex::new(0)).swept_epoch();
+        assert_eq!(swept(&spaces), 0, "never swept to its end since major 0");
+        major_marking_from_600(&mut spaces, &pairs, (&buf, &l));
+        assert_eq!(spaces.major(), 3);
+        assert_eq!(
+            swept(&spaces),
+            2,
+            "the catch-up's stamp: the major before the flip"
+        );
+        // Filed recyclable by major 3's classification, not skipped as taken.
+        let p = spaces.alloc_small(&buf, &l, 16);
+        assert_eq!(offset(&spaces, p), 0);
+        assert_eq!(spaces.pool().committed_blocks(), 1);
+    }
+
+    #[test]
+    fn begin_major_retires_then_catches_up_then_flips() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let (buf2, l2) = (BumpBuffer::default(), LocalAllocator::default());
+        let a = spaces.alloc_small(&buf, &l, 16);
+        let b = spaces.alloc_slow(&buf2, &l2, 512);
+        let (block_a, block_b) = (block_of(&spaces, a), block_of(&spaces, b));
+        // Block a lags two majors and holds a start byte of the epoch the
+        // flip brings.
+        spaces
+            .regions()
+            .entry(block_a)
+            .set_swept_epoch(spaces.major().wrapping_sub(2));
+        let coming = spaces.epoch().next().get();
+        spaces.regions().meta(at(a)).store(coming | END);
+        let before = (spaces.major(), spaces.epoch());
+        spaces.begin_major(&[(&buf, &l), (&buf2, &l2)]);
+        assert_eq!(
+            (buf.ap(), buf.limit(), l.block(), l2.overflow_block()),
+            (0, 0, None, None)
+        );
+        for block in [block_a, block_b] {
+            assert_eq!(spaces.regions().entry(block).state(), block_state::FULL);
+        }
+        assert_eq!(
+            spaces.regions().meta(at(a)).load(),
+            END,
+            "cleared before the flip"
+        );
+        assert_eq!(spaces.regions().entry(block_a).swept_epoch(), before.0);
+        assert_eq!(
+            (spaces.major(), spaces.epoch()),
+            (before.0 + 1, before.1.next())
+        );
+    }
+
     // The sweep, classification, the flip and retire.
 
     /// One block's metadata over `bytes`, and the epoch the sweep reads.
@@ -990,8 +1319,8 @@ mod tests {
             .collect();
         spaces.retire(&buf, &l);
         spaces.flip();
-        spaces.mark_for_test(at(pairs[1]), 1);
-        spaces.mark_for_test(at(pairs[3]), 1);
+        spaces.mark_object(at(pairs[1]), 1);
+        spaces.mark_object(at(pairs[3]), 1);
         // The block is recyclable, its holes 0..1, 2..3 and 4..2048.
         let got: Vec<_> = (0..3)
             .map(|_| offset(&spaces, spaces.alloc_small(&buf, &l, 16)))
@@ -1026,7 +1355,7 @@ mod tests {
         spaces.retire(&buf, &l);
         spaces.flip();
         // Block 1 keeps one 8 KiB object: 512 granules live, 1536 free.
-        spaces.mark_for_test(at(objects[4]), 512);
+        spaces.mark_object(at(objects[4]), 512);
         let mut blocks = Vec::new();
         for _ in 0..1536 / 16 + 2 * 128 + 1 {
             let block = block_of(&spaces, spaces.alloc_small(&buf, &l, 256));
@@ -1105,7 +1434,7 @@ mod tests {
             spaces.retire(&buf, &l);
             spaces.flip();
             for k in [1, 3, 5] {
-                spaces.mark_for_test(at(pairs[k]), 1);
+                spaces.mark_object(at(pairs[k]), 1);
             }
             // Holes 0..1, 2..3, 4..5 and 6..2048: the first refill takes 0..1.
             spaces.alloc_small(&buf, &l, 16);
@@ -1145,7 +1474,7 @@ mod tests {
         let buf = BumpBuffer::default();
         spaces.retire(&buf, &l);
         spaces.flip();
-        spaces.mark_for_test(at(objects[4]), 512);
+        spaces.mark_object(at(objects[4]), 512);
         spaces.classify_rest();
         assert_eq!(spaces.pool().next_unclassified(), None);
         let entry = |k| spaces.regions().entry(BlockIndex::new(k));
@@ -1177,7 +1506,7 @@ mod tests {
         let objects = fill_blocks(&spaces, &l, 2);
         spaces.retire(&buf, &l);
         spaces.flip();
-        spaces.mark_for_test(at(objects[4]), 512);
+        spaces.mark_object(at(objects[4]), 512);
         spaces.classify_rest();
         assert_eq!(
             spaces.regions().entry(BlockIndex::new(1)).state(),
@@ -1208,7 +1537,7 @@ mod tests {
             spaces.retire(&buf, &l);
             spaces.flip();
             for (k, &p) in first.iter().enumerate().filter(|(k, _)| k % 3 == 0) {
-                spaces.mark_for_test(at(p), (size(k) / 16) as u16);
+                spaces.mark_object(at(p), (size(k) / 16) as u16);
             }
             (0..600)
                 .map(|k| offset(&spaces, spaces.alloc_small(&buf, &l, size(7 * k))))
