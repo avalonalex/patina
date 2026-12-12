@@ -788,7 +788,11 @@ This order is a contract obligation of every collector (§14); minors restrict e
 Both kinds of pause have a budget of one form: a constant plus terms in work the program controls, and **no term in
 dead objects, committed heap size or the arena high-water mark** (decision 6). Stage 5a's mark microbenchmark
 (records, closures, vectors, deep stacks) measures a, b and c; stage 7b extends it with store-buffer entries to measure
-c_min and d. The budgets are checked on the GBS, `deep-descent`, `deep-unwind` and `large-live` (0.5 and 1 GiB live)
+c_min and d. Its first readings (5a.11, `crates/patina-gc/benches/mark.rs`, 2026-12-11) put b at 0.37–0.73 ms per live
+MiB on dense chains and a at 21 ms per million frames, both over budget, and c under 1 µs. The catch-up sweep, in the
+pause until #1057, adds about 0.01 ms per dead MiB and 0.004 ms per committed MiB; and the same live list spread one
+pair per 272 B costs 7.4× per object, a locality term the budget's form does not name. [#1113] has them and the
+decision they need. The budgets are checked on the GBS, `deep-descent`, `deep-unwind` and `large-live` (0.5 and 1 GiB live)
 by per-workload max pause and MMU(10 ms).
 
 | Pause | Budget | Constants |
@@ -2912,4 +2916,5 @@ from them on these known points before filing it:
 [#1045]: https://github.com/avalonalex/patina/issues/1045
 [#1052]: https://github.com/avalonalex/patina/issues/1052
 [#1053]: https://github.com/avalonalex/patina/issues/1053
+[#1113]: https://github.com/avalonalex/patina/issues/1113
 [#1059]: https://github.com/avalonalex/patina/issues/1059

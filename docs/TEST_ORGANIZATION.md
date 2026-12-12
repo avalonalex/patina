@@ -4117,10 +4117,12 @@ The test suite documents known bugs by marking tests as `#[ignore]`:
 2. Integration tests will automatically test it via `Backend` trait
 3. Add VM-specific unit tests in `patina-vm/src/`
 
-**When Adding Benchmarks:**
+**Benchmarks:** the A/B harness is `scripts/benchmarks.py`. The mark
+microbenchmark (GC stage 5a.11, #1053) times `MarkRegion`'s major on
+`patina-gc`'s `TestModel`, for PRD §9.10's constants a, b and c (#1113):
 ```bash
-# Future: crates/patina-benchmarks/
-cargo bench --package patina-benchmarks
+cargo bench -p patina-gc --features test-model --bench mark
+cargo bench -p patina-gc --features test-model --bench mark -- --quick
 ```
 
 ## Summary

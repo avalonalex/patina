@@ -1670,7 +1670,9 @@ with the pair alone, whose table nothing reads yet, and with its `walks:`
 and `heap:` clauses (5a.3's PR 4b), `TreeWalks` and the arena `Heap`, which
 are read: the marker drains the walk state through `CoreModel::drain_walks`,
 and the VM reads its frames' maps through the heap a visitor lends. The
-collector's own tests run on `patina-gc`'s `TestModel`.
+collector's own tests run on `patina-gc`'s `TestModel`, and so does the
+mark microbenchmark (`crates/patina-gc/benches/mark.rs`, 5a.11), which
+times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
 
 ---
 

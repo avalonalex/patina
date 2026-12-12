@@ -45,6 +45,13 @@ threaded = []
 # first uses the model (5a.8).
 test-model = []
 
+# The mark microbenchmark (5a.11, #1053): the constants of a major's pause
+# budget (`PRD/GC_PRD.md` §9.10) on the model, so only with the feature.
+[[bench]]
+name = "mark"
+harness = false
+required-features = ["test-model"]
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
