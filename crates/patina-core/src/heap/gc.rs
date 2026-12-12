@@ -12,8 +12,10 @@
 //! - [`RootProvider`] — implemented by anything that owns live values (backend
 //!   state, registries, transient loop state). Backends provide roots and
 //!   safe points; they never implement collection.
-//! - `Collector` — the swappable algorithm. `MarkSweepCollector` is the
-//!   v1 implementation shared by both backends. Implementations must be
+//! - `Collector` — core's crate-private seam for the swappable algorithm.
+//!   `MarkSweepCollector` is the v1 implementation shared by both backends.
+//!   `patina-gc`'s `Collector<M>` is the contract it becomes at 5a.12c (D18
+//!   on #1053). Implementations must be
 //!   non-moving: live slots may never be relocated. The whole mark phase —
 //!   root tracing, marking, the ephemeron fixpoint — is
 //!   `run_mark_phase`; a collector composes around it
@@ -39,12 +41,16 @@
 //!
 //! `safe_point` and `collect_at_call` are the only ways in from outside this
 //! crate, and each takes the carrier's [`GcDriver`], which only the
-//! outermost driver holds (#702). The collector, the mark phase,
-//! `Heap::sweep` and `GcController::collect` are crate-private (#624), so no
-//! backend or host can collect without the deferral rule both enforce. The
-//! one exception is `collect_for_tests`, for tests that drive the collector
-//! against hand-built state, and it exists only under the `test-support`
-//! feature, which only `patina-vm`'s tests enable.
+//! outermost driver holds (#702). Core's collector (its `Collector` trait
+//! and `MarkSweepCollector`), the mark phase, `Heap::sweep` and
+//! `GcController::collect` are crate-private (#624), so no backend or host
+//! can collect without the deferral rule both enforce. `patina-gc`'s public
+//! `Collector<M>` names a contract, not this heap's collector, which nothing
+//! outside this crate can reach (D18 on #1053). The one exception is
+//! `collect_for_tests`, for tests that drive the collector against
+//! hand-built state. It exists only under the `test-support` feature, which
+//! only the dev-dependencies of `patina-vm`, `patina-tree-walker`,
+//! `patina-runtime` and `patina-tests` enable.
 //!
 //! **Who may collect** (`PRD/GC_PRD.md` §11.3): the holder of the
 //! [`GcDriver`], and only at depth 0, with no [`NoGcScope`] open. Every
@@ -159,8 +165,8 @@ pub struct MarkBits {
     /// `Environment::frame_bytes`, and their levels' links (#991, ruling 6
     /// (iii)): counted at each frame's first visit
     /// (`Environment::count_at_mark`). Apart from `live_payload`, so that a
-    /// reading can tell it apart; the sweep settles the frame account
-    /// against it.
+    /// reading can tell it apart; the driver settles the frame account
+    /// against it after the sweep (`Heap::settle_frames`, Q1 (A) on #1053).
     pub(crate) frame_bytes: usize,
     /// The frame epoch these bits were marked in, which the sweep checks is
     /// its own (#991), in a check build.
@@ -171,12 +177,6 @@ pub struct MarkBits {
     /// since, since each re-stamps frames for the epoch its own sweep starts.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     pub(crate) marking: u64,
-    /// Whether these bits are a heap's teardown's, which marks nothing and
-    /// is no collection, in a check build: its sweep checks nothing of the
-    /// frame account and only rolls the recount's ledger over (#991,
-    /// `SharedCounts::check_frame_settlement`).
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    pub(crate) teardown: bool,
 }
 
 impl MarkBits {
@@ -218,8 +218,6 @@ impl MarkBits {
             frame_epoch: heap.account.frame_epoch,
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             marking: heap.account.markings.get(),
-            #[cfg(any(debug_assertions, feature = "gc-check"))]
-            teardown: false,
         }
     }
 
@@ -267,8 +265,8 @@ pub use patina_gc::stats::{ArenaCounts, GcStats};
 /// visitor of the contract over core's model has it, through the blanket
 /// impl below; it cannot be implemented otherwise. Implement [`GcSlotVisitor`]`<CoreModel>`
 /// (`patina_gc::SlotVisitor`, 5a.3 on #1053), whose `# Safety` clauses are
-/// the contract: per-slot identity, the visitor's own walk state, and the
-/// heap it lends.
+/// the contract: per-slot identity, the visitor's walk state (its own, or
+/// the one a collector was lent), and the heap it lends.
 ///
 /// What it reports to (`PRD/GC_PRD.md` §14, #682): each value where it
 /// lives, as a slot, or by copy, pinned. The collector's marker is one
@@ -334,7 +332,9 @@ pub use patina_gc::SlotVisitor as GcSlotVisitor;
 ///   state at each safe point: the VM's `VmState`, the tree-walker's
 ///   evaluator and in-flight `StepResult`. A lender guarantees its
 ///   providers are ready (the fourth clause), and `ready` is not asked of
-///   them. §14's `MutatorSet` will lend each thread's stack the same way.
+///   them. The contract's `collect` takes both kinds as one view,
+///   `patina_gc::Roots`, lent ones first (D6 (a) on #1053). Its
+///   `MutatorSet` lends the carriers and threads, not their roots.
 ///
 /// [`WeakRoots`]: super::WeakRoots
 pub use patina_gc::RootProvider;
@@ -369,31 +369,90 @@ pub type DynSlotVisitor<'a> = dyn patina_gc::SlotVisitor<CoreModel> + 'a;
 /// in `Heap::note_alloc`, not by querying the collector (design §6.1).
 ///
 /// Crate-private, with every other way to run a collection (#624): a
-/// collection outside [`GcController::safe_point`] skips the deferral rule,
-/// which is the one thing that makes a collection sound.
+/// collection outside [`GcController::safe_point`] and
+/// [`GcController::collect_at_call`] skips the deferral rule, which is the
+/// one thing that makes a collection sound. It keeps its name beside
+/// `patina-gc`'s `Collector<M>` until 5a.12c, when `MarkRegion<CoreModel>`
+/// implements the contract and this trait goes; its `&mut Heap` parameter
+/// is not the contract's (D18 on #1053).
 pub(crate) trait Collector {
-    /// Run a full collection. The caller must be at a safe point: every live
-    /// value reachable from `roots`, and no outstanding heap borrow other
-    /// than the one behind `heap`.
+    /// Run a full collection from `providers`, every root of it: the ones
+    /// the machine lends, then the copy of the registered ones its driver
+    /// took (`drive_collection`). The caller must be at a safe point: every
+    /// live value reachable from `providers`, and no outstanding heap
+    /// borrow other than the one behind `heap`.
     ///
-    /// Answers the collection's stats, and the external bytes its sweep
-    /// read as it set L (`Heap::sweep`), for the collection's record. Read
-    /// there and handed up, not read again by the caller: a collector's own
-    /// locals drop as it returns, after the sweep, and one of them can be a
-    /// holder's last owner.
+    /// Answers the collection's stats, the external bytes its sweep read as
+    /// it set L (`Heap::sweep`), for the collection's record, and the frame
+    /// bytes its marking counted, which the driver settles the frame
+    /// account from (`Heap::settle_frames`, Q1 (A) on #1053). Read there and
+    /// handed up, not read again by the caller: the driver's copy of the
+    /// registered providers drops after the settlement, and one of them can
+    /// be a holder's last owner.
     fn collect_accounted(
         &mut self,
         heap: &mut Heap,
-        roots: &[&dyn RootProvider<CoreModel>],
-    ) -> (GcStats, usize);
+        providers: &[&dyn RootProvider<CoreModel>],
+    ) -> Collected;
 
-    /// [`Self::collect_accounted`]'s stats alone: for the tests that drive
-    /// a collector with no controller, and so with no record to keep the
-    /// sweep's reading.
+    /// One collection as the driver runs it (`drive_collection`), its stats
+    /// alone: for the tests that drive a collector with no controller, and
+    /// so with no record to keep the sweep's reading.
     #[cfg(any(test, feature = "test-support"))]
     fn collect(&mut self, heap: &mut Heap, roots: &[&dyn RootProvider<CoreModel>]) -> GcStats {
-        self.collect_accounted(heap, roots).0
+        drive_collection(self, heap, roots).0
     }
+}
+
+/// What one collection hands its driver ([`Collector::collect_accounted`]).
+pub(crate) struct Collected {
+    /// The collection's stats.
+    pub(crate) stats: GcStats,
+    /// The external bytes the sweep read as it set L, for the record.
+    pub(crate) external: usize,
+    /// The frame bytes the marking counted ([`MarkBits::frame_bytes`]),
+    /// which the driver settles the frame account from (#991).
+    pub(crate) frame_bytes: usize,
+}
+
+/// One collection of `heap` from `lent`, the providers the machine lends
+/// it, and the ones registered with the heap, in the order the contract's
+/// driver keeps (Q1 (A) on #1053, the owner's ruling of 2026-12-10;
+/// `patina_gc::Collector::collect`):
+/// 1. the copy of the registered providers, taken now, after the
+///    controller asked them `ready` with nothing registered since;
+/// 2. the collection, from the lent providers, then the copy;
+/// 3. the frame account's settlement (`Heap::settle_frames`), from the
+///    frame bytes the marking counted, which left the sweep at 5a.3;
+/// 4. the copy's drop. It can be a holder's last owner: a provider whose
+///    token dropped while the collection ran is dropped with it, here,
+///    after the settlement and the sweep's reading of the external bytes,
+///    and what it gives back then is out of both, and still in L until
+///    the collection's finish (`GcController::finish_collection`).
+///
+/// Core's marking still makes its walk state itself (`TreeWalks::marking`
+/// in `GcVisitor::new`), since core's crate-private trait takes no walk
+/// state; 5a.12c's driver makes it, lends it to the contract's `collect`
+/// and reads the frame bytes from it.
+///
+/// `GcController::collect` and the tests' `Collector::collect` call it:
+/// crate-private, with every other way to run a collection (#624).
+pub(crate) fn drive_collection<C: Collector + ?Sized>(
+    collector: &mut C,
+    heap: &mut Heap,
+    lent: &[&dyn RootProvider<CoreModel>],
+) -> (GcStats, usize) {
+    // The providers registered with the heap, beside those the machine
+    // lends this collection (#682).
+    let registered = heap.root_set().snapshot();
+    let providers: Vec<&dyn RootProvider<CoreModel>> = (lent.iter().copied())
+        .chain(registered.iter().map(|provider| &**provider))
+        .collect();
+    let collected = collector.collect_accounted(heap, &providers);
+    heap.settle_frames(collected.frame_bytes, false);
+    drop(providers);
+    drop(registered);
+    (collected.stats, collected.external)
 }
 
 // ============================================================================
@@ -416,8 +475,9 @@ pub(crate) trait Collector {
 ///
 /// Every other entry into a loop is nested: it has no driver, and runs under
 /// a [`NoGcScope`]. Not `Clone`, since the capability is unique. Until stage
-/// 5e it stands beside the `RefCell`-wrapped arena heap; then it becomes
-/// `&mut Heap`.
+/// 5e it stands beside the `RefCell`-wrapped arena heap. After 5e it is
+/// still the capability, and the one way to `patina_gc::Collector::collect`
+/// (T2-13a (a) on #1053, `PRD/GC_PRD.md` §11.3).
 pub struct GcDriver {
     heap: SharedHeap,
     mutator: Pin<Rc<Carrier>>,
@@ -769,15 +829,10 @@ fn polled_inside_an_assert_no_gc(open: u32) -> ! {
 // ============================================================================
 
 /// What kind of collection a primitive asks for at its call
-/// (`patina_primitives::Step::Collect`, #639). Today's collector has one:
-/// every collection is a full one. GC_PRD's generational heaps add a minor;
-/// a match on this type is where each backend then learns of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CollectKind {
-    /// A full collection: everything unreachable is reclaimed, and every
-    /// ephemeron whose key is unreachable is broken. What `(gc)` asks for.
-    Major,
-}
+/// (`patina_primitives::Step::Collect`, #639): `patina-gc`'s
+/// [`CollectionKind`](patina_gc::CollectionKind) since 5a.3 (D14 on #1053),
+/// kept at this name and path (`docs/README.md`).
+pub use patina_gc::CollectionKind as CollectKind;
 
 /// When automatic collection fires. Shared by both backends: `PATINA_GC` and
 /// `PATINA_GC_STRESS` are process-global, so the mode table lives here rather
@@ -994,7 +1049,7 @@ impl GcController {
         let allocated = heap.bytes_since_gc() as u64;
         let reclaimed = heap.bytes_reclaimed();
         let (wait_bytes, wait) = heap.take_collection_wait(started);
-        let (stats, external) = self.collector.collect_accounted(heap, roots);
+        let (stats, external) = drive_collection(&mut self.collector, heap, roots);
         count_log::note_collection();
         // Sweep lowered the pending flag; re-arm the threshold that raises it.
         // This is what lets `note_alloc` compare against a stored number
@@ -2022,6 +2077,13 @@ impl Heap {
     /// collection's finish settles L once more, from the external bytes
     /// held after the backend's own work (`Heap::settle_live_bytes`).
     ///
+    /// The frame account (#991) is not the sweep's since 5a.3 (Q1 (A) on
+    /// #1053): the driver settles it after the sweep, from the frame bytes
+    /// marking counted ([`MarkBits::frame_bytes`]), through
+    /// [`Heap::settle_frames`], before it drops its copy of the registered
+    /// providers. At 5a.12c the sweep is the contract's collector's step,
+    /// which cannot run core's bookkeeping.
+    ///
     /// Answers the slots it freed, and the external bytes it read to set L:
     /// the collection's record takes that figure, not a second reading, so
     /// that the record's `live` less its `external` is what marking found
@@ -2244,38 +2306,10 @@ impl Heap {
             + freed_payload;
         let account = &mut self.account;
         account.reclaimed += freed_bytes as u64;
-        // The frame account (#991): what it held at the last collection and
-        // has charged since, captures and growth, against what this marking
-        // found. The excess is the frames only dead payloads reached, or no
-        // payload — reclaimed. A shortfall is unreachable in a correct run
-        // since 4f.6b charges a charged frame's growth at the define, and a
-        // check build asserts so, with the per-frame recount
-        // (`SharedCounts::check_frame_settlement`). Release keeps the branch
-        // for the one documented exemption, a stale stamp that aliases the
-        // epoch after a whole wrap (`Environment::count_at_mark`): it books
-        // the shortfall as allocated before this collection — in
-        // `through_last_gc`, not `since_gc`, since the next interval is set
-        // from L, which holds it already — so allocated = reclaimed + L
-        // exactly.
-        let counted = marks.frame_bytes;
-        let grown = account.shared.frames_grown.replace(0);
-        let before = account.frames_held + account.frames_charged + grown;
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        account.shared.check_frame_settlement(
-            before,
-            counted,
-            next_epoch(account.frame_epoch),
-            marks.teardown,
-        );
-        if before >= counted {
-            account.reclaimed += (before - counted) as u64;
-        } else {
-            account.through_last_gc = account
-                .through_last_gc
-                .saturating_add((counted - before) as u64);
-        }
-        account.frames_held = counted;
-        account.frames_charged = 0;
+        // The frame account is not settled here: its driver settles it
+        // after the collection, from the frame bytes this marking counted
+        // (`Heap::settle_frames`; Q1 (A) on #1053), before it drops its
+        // copy of the registered providers.
         account.through_last_gc = account
             .through_last_gc
             .saturating_add(account.shared.since_gc.get() as u64);
@@ -2376,12 +2410,60 @@ impl Heap {
         self.close_unfinished_record();
         let collections = self.gc_collections;
         let mut marks = MarkBits::for_heap(self);
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        {
-            marks.teardown = true;
-        }
         self.sweep(&mut marks);
+        // A teardown's: the recount checks nothing and rolls its ledger
+        // over.
+        self.settle_frames(marks.frame_bytes, true);
         self.gc_collections = collections;
+    }
+
+    /// Settle the frame account (#991) against `counted`, the frame bytes
+    /// the marking before the sweep just run counted
+    /// ([`MarkBits::frame_bytes`]): what the account held at the last
+    /// collection and has charged since, captures and growth, against what
+    /// this marking found. The excess is the frames only dead payloads
+    /// reached, or no payload — reclaimed. A shortfall is unreachable in a
+    /// correct run since 4f.6b charges a charged frame's growth at the
+    /// define, and a check build asserts so, with the per-frame recount
+    /// (`SharedCounts::check_frame_settlement`). Release keeps the branch
+    /// for the one documented exemption, a stale stamp that aliases the
+    /// epoch after a whole wrap (`Environment::count_at_mark`): it books the
+    /// shortfall as allocated before this collection — in
+    /// `through_last_gc`, not `since_gc`, since the next interval is set
+    /// from L, which holds it already — so allocated = reclaimed + L
+    /// exactly.
+    ///
+    /// The driver's step, once after each sweep (Q1 (A) on #1053, the
+    /// owner's ruling of 2026-12-10): `drive_collection` runs it after the
+    /// collector returns and before it drops its copy of the registered
+    /// providers, so a provider dropped with that copy is out of this
+    /// settlement, as it was when the sweep settled; and the heap's
+    /// teardown, after its sweep, with `teardown`, which a check build's
+    /// recount takes to check nothing and roll its ledger over. Nothing
+    /// runs between the sweep and this but the collector's own bookkeeping,
+    /// which drops nothing and reads none of the account's frame words, so
+    /// the account comes out as the sweep left it when it settled there.
+    /// The sweep has started the next epoch, the one the marking stamped
+    /// each counted frame for, which the recount books them in.
+    pub(crate) fn settle_frames(&mut self, counted: usize, teardown: bool) {
+        let account = &mut self.account;
+        let grown = account.shared.frames_grown.replace(0);
+        let before = account.frames_held + account.frames_charged + grown;
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        account
+            .shared
+            .check_frame_settlement(before, counted, account.frame_epoch, teardown);
+        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+        let _ = teardown;
+        if before >= counted {
+            account.reclaimed += (before - counted) as u64;
+        } else {
+            account.through_last_gc = account
+                .through_last_gc
+                .saturating_add((counted - before) as u64);
+        }
+        account.frames_held = counted;
+        account.frames_charged = 0;
     }
 }
 
@@ -2546,23 +2628,18 @@ pub(crate) fn run_mark_phase(
 }
 
 impl Collector for MarkSweepCollector {
-    /// The copy of the registered providers is a local that can be a
-    /// holder's last owner: a provider whose token dropped while the
-    /// collection ran is dropped with the copy, as this returns, and what
-    /// it gives back then would be out of a second reading of the external
-    /// bytes and still in L.
+    /// The driver's copy of the registered providers is among `providers`,
+    /// and drops after this returns and the driver has settled the frame
+    /// account (`drive_collection`): a provider whose token dropped while
+    /// the collection ran is dropped with the copy, and what it gives back
+    /// then would be out of a second reading of the external bytes and
+    /// still in L.
     fn collect_accounted(
         &mut self,
         heap: &mut Heap,
-        roots: &[&dyn RootProvider<CoreModel>],
-    ) -> (GcStats, usize) {
-        // The providers registered with the heap, beside those the machine
-        // lends this collection (#682).
-        let registered = heap.root_set().snapshot();
-        let providers: Vec<&dyn RootProvider<CoreModel>> = (roots.iter().copied())
-            .chain(registered.iter().map(|provider| &**provider))
-            .collect();
-        let (mut marks, mut phases) = run_mark_phase(heap, &providers);
+        providers: &[&dyn RootProvider<CoreModel>],
+    ) -> Collected {
+        let (mut marks, mut phases) = run_mark_phase(heap, providers);
 
         // Between marking and sweeping, outside the pause's phases: the
         // census's own time is its log's `scan_us`.
@@ -2585,7 +2662,11 @@ impl Collector for MarkSweepCollector {
         // Every arena collection marks the whole heap (§14's completeness
         // obligation).
         self.stats.complete = true;
-        (self.stats, external)
+        Collected {
+            stats: self.stats,
+            external,
+            frame_bytes: marks.frame_bytes,
+        }
     }
 }
 
@@ -3427,8 +3508,8 @@ mod tests {
 
     /// A closure over a frame that dies takes the frame out of L at the
     /// settlement (#991, ruling 6 (iv)): its payload is never traced, so the
-    /// frame is not counted, and the sweep reclaims what it was charged. The
-    /// live one's frame stays in L, and is not charged again.
+    /// frame is not counted, and the settlement reclaims what it was charged.
+    /// The live one's frame stays in L, and is not charged again.
     #[test]
     fn frames_only_dead_payloads_reached_leave_l_at_the_settlement() {
         let shared = crate::heap::new_shared_heap();
@@ -3465,6 +3546,31 @@ mod tests {
         assert_eq!(heap.bytes_allocated(), allocated + OBJECT_SLOT_BYTES as u64);
         assert_eq!(heap.bytes_reclaimed() - reclaimed, OBJECT_SLOT_BYTES as u64);
         assert_balances(heap);
+    }
+
+    /// A teardown settles the frame account too, after its sweep (#991,
+    /// `Heap::settle_frames`): the frames its dead closures held leave the
+    /// account, and `bytes_reclaimed` takes them.
+    #[test]
+    fn a_teardown_settles_the_frame_account() {
+        let shared = crate::heap::new_shared_heap();
+        let global = Rc::new(Environment::with_heap(&shared));
+        let frame = Rc::new(one_parameter_frame(&global));
+        let frame_bytes = frame.frame_bytes();
+        {
+            let heap = &mut *shared.borrow_mut();
+            let shape = lambda_shape(&["a"], None);
+            closure_over(heap, &shape, frame);
+            assert_eq!(heap.frame_account(), (0, frame_bytes));
+        }
+        let reclaimed = shared.borrow().bytes_reclaimed();
+        crate::heap::teardown(&shared);
+        let heap = shared.borrow();
+        assert_eq!(heap.frame_account(), (0, 0), "settled by the teardown");
+        assert!(
+            heap.bytes_reclaimed() - reclaimed >= frame_bytes as u64,
+            "the frame's bytes are reclaimed"
+        );
     }
 
     /// A specifier a host makes over a raw frame (`Cx::alloc_environment_specifier`,
@@ -4431,7 +4537,7 @@ mod tests {
     /// occupied, and after a collection what is occupied is L: allocation,
     /// marking and sweep measure each payload the same way, a tree-walker
     /// closure's through `payload_bytes` since #990. The frames payloads
-    /// captured are the frame account's (#991), settled at each sweep: the
+    /// captured are the frame account's (#991), settled after each sweep: the
     /// garbage's frames reclaimed, and a kept frame's growth after its
     /// capture charged at the define (4f.6b), in the interval it grew in,
     /// so that the settlement books nothing as allocated. And

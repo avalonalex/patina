@@ -1749,7 +1749,7 @@ impl Environment {
     /// `next` is 1, no reachable stamp is left to alias a later epoch. A frame
     /// alive but not reached — held by nothing a root reaches, such as a raw
     /// frame of a host — keeps a stale stamp that may alias one; release's
-    /// settlement at the sweep books what is counted and not charged as
+    /// settlement after the sweep books what is counted and not charged as
     /// allocated, so the account still balances, and only pacing moves. It
     /// is the frame account's one exemption. Its stamp misleads growth as it
     /// misleads marking: a define into such a frame is charged its growth
@@ -1758,7 +1758,7 @@ impl Environment {
     /// absorbs both, the surplus reclaimed and the shortfall booked as
     /// allocated. A check build would trip the recount: the ledger's growth
     /// check panics that the ledger does not hold the frame
-    /// ([`ExternalBytes::ledger_grow`]), and the sweep's checks fail
+    /// ([`ExternalBytes::ledger_grow`]), and the settlement's checks fail
     /// (`SharedCounts::check_frame_settlement`). No check build reaches it,
     /// after 2^29 − 1 collections; a test that sets the epoch to alias a
     /// stamp it left on a frame alive and unreached

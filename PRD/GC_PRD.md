@@ -122,7 +122,7 @@ proposed default, except the Open rows 7a and 7b.
    instructions for heap values and 1 for immediates.
 6. **Roots are precise.** VM register frames hold every Scheme value, tagged, at every non-`Leaf` call in every JIT
    tier; no Cranelift stack maps. Rust holds raw values freely inside a `Cx`, which cannot collect; only the driver's
-   `&mut Heap` can. **One poll word:** posting an event zeroes the stack limit that every frame entry checks.
+   `GcDriver` (§11.3) can. **One poll word:** posting an event zeroes the stack limit that every frame entry checks.
 7. **Weakness:** ephemerons resolved by key in one fixpoint; a fixed epilogue; a finalization registry; a weak symbol
    table; GC-time port flush, as chibi and Gauche do, and `EMFILE` collect-and-retry, as chibi does (Gauche does not
    retry). **Continuations** are immutable value-only heap objects (design A).
@@ -300,7 +300,7 @@ The last column condenses DESIGN Appendix G, which gives the detail and the sour
 | Continuations as immutable traced snapshot objects (design A) | Larceny's stack-cache flush; Gambit; Chez (for C′) | Hieb, Dybvig, Bruggeman, PLDI 1990; Chez `c/schsig.c:58-150` | Segments or C′ first (medium-high risk to the matrix); Cranelift `stack_switch` (x64 only, one-shot) |
 | Fast paths as data; static selection; spaces composed into plans; a null collector as lower bound | Whippet `api/gc-attrs.h`; MMTk plans; JEP 318 | https://openjdk.org/jeps/318; https://openjdk.org/jeps/474 | A catalogue of production collectors (ZGC, Shenandoah and Lua each retired a mode for its maintenance cost); `dyn` on fast paths |
 | One declarative layout specification generates every traversal | Chez `s/mkgc.ss` (fused collection and accounting made "a GC with accounting about twice as fast" in Racket CS) | Chez `s/mkgc.ss:1-118`; https://github.com/cisco/ChezScheme/commit/37a515ca274e5f16510c1608ff37a9dae58ebd27; https://github.com/racket/racket/commit/282ec8125afe4ef05135e440ec72ee7d0f9d6f8d | Hand-written tracers: Patina's went exponential before deduplication (6.8 s per GC at depth 26) |
-| A context that cannot collect; collection only through the driver's `&mut Heap`; a `'gc` brand; root scopes and owned handles only at boundaries | gc-arena; Wasmtime `RootScope`/`OwnedRooted`; Nova's `NoGcScope` | https://docs.wasmtime.dev; Wasmtime `crates/wasmtime/src/runtime/gc/enabled/rooting.rs:255-299,1379-1409`; https://trynova.dev/blog/garbage-collection-is-contrarian | Shadow stacks everywhere; conservative scanning of the Rust stack (Alloy); a brand without a separate collect capability, which lets values survive a nested collection |
+| A context that cannot collect; collection only through the driver's capability; a `'gc` brand; root scopes and owned handles only at boundaries | gc-arena; Wasmtime `RootScope`/`OwnedRooted`; Nova's `NoGcScope` | https://docs.wasmtime.dev; Wasmtime `crates/wasmtime/src/runtime/gc/enabled/rooting.rs:255-299,1379-1409`; https://trynova.dev/blog/garbage-collection-is-contrarian | Shadow stacks everywhere; conservative scanning of the Rust stack (Alloy); a brand without a separate collect capability, which lets values survive a nested collection |
 | The mutator is the carrier, not the green thread; protocols written for N mutators; blocking calls leave the mutator | Go's per-P `mcache`; Loom carrier threads; OCaml 5 domains; Chez thread contexts | https://go.dev/src/runtime/mcache.go; https://openjdk.org/jeps/444; https://arxiv.org/abs/2004.11663; Chez `c/thread.c` (`Sdeactivate_thread`) | OS threads now; isolates as a premise of the GC |
 | SRFI 18 objects on one shared heap; threads blocked for ever rooted until they terminate | SRFI 18; Gambit (thread groups hold every non-terminated thread); chibi (a global list of blocked threads) | https://srfi.schemers.org/srfi-18/srfi-18.html; Gambit `lib/_thread#.scm:1346`, `lib/_thread.scm:1649`; chibi `lib/srfi/18/threads.c:165-206` | Collecting a thread blocked for ever on unreachable objects: it diverges from Gambit and chibi (decision 23) |
 | A weak symbol table; a memory budget from the container limit; an overhead-limit guard; idle uncommit | Chez (weak oblist); .NET (75% of the container limit); HotSpot's overhead limit; G1 periodic GC (JEP 346), ZGC uncommit | `PRD/study/gc/followup/steady/prior-art.md`; https://openjdk.org/jeps/346 | A strong symbol table (chibi, Gauche; decision 11); time-based overhead limits and idle timers, which are not deterministic (SD6, SD7) |
@@ -575,7 +575,7 @@ checks that the emitter writes every word of every inline-allocated kind (listin
 
 All collection is stop-the-world and deterministic: single-threaded in a fixed trace order, or, under stage P, with GC
 workers whose marks, broken ephemerons and addresses do not depend on the schedule. It runs only at a poll (§12), with
-every Scheme value in VM-managed memory, and only from code holding the driver's `&mut Heap` (§11.3). **Per-heap
+every Scheme value in VM-managed memory, and only from code holding the driver's `GcDriver` (§11.3). **Per-heap
 policy** `{ generational, evacuation }` is a runtime field read only by slow paths: VM heaps default to `{false, false}`
 and a measured gate changes the default for new heaps, never a running heap's bits; tree-walker heaps stay
 `{false, false}`. **Policy is fixed for a heap's life** (decision 25): the bits and the heap's `GcAttrs` (§14) come from
@@ -1009,29 +1009,35 @@ the machine beneath a `Cx`, so its evaluation runs under `NoGcScope` and its all
 ### 11.3 Rust code: the soundness boundary
 
 **Capabilities.** The type system, not a runtime counter, decides who may collect.
-- **`&mut Heap`** is the only capability that can collect: the VM's and tree-walker's outermost driver loops, the
-  loader at points A and B (below), `eval_datum`, `run_forms`, and the embedding API's `eval_*` and `call` hold it.
-- **`Cx<'gc>`** is the mutation and allocation context, created by `heap.mutate(|cx| …)` (HRTB-branded, gc-arena's
-  shape) or by a driver for one primitive call. **No method on `Cx` can collect.** A nested driver entry reachable from
-  a `Cx` (point C, the residual `apply_proc` fallbacks, a paused debugger's evaluation, `across_reentry` until stage
-  4e, an FFI callback until callbacks become collecting driver entries, "FFI callbacks" below) runs its polls
-  deferred: `NoGcScope` by type. So **a `Value<'gc>` cannot be alive while a collection runs**: the borrow checker
-  refuses `&mut Heap` while any `Cx<'gc>` borrows the heap, and roots carry values across. Such an entry also runs
-  only the interpreter tier, as attached hooks do (§11.2), and only the outermost driver frees JIT bodies (§9.7), so no
-  body is freed while a fragment beneath it is suspended on the native stack.
-- **The VM and tree-walker cores are a trusted island**: their loops hold `&mut Heap` and raw `Word`s in VM-managed
-  memory, resting on the root-provider contract, generated traces (`declare_layouts!` for heap kinds, §6; the `Trace`
-  derive for every Rust structure a root provider walks, §14), the verifier, the poison lanes and zeal. JIT entry
-  passes the heap as a raw pointer derived from the driver's `&mut Heap`, reborrowed by each helper (Stacked Borrows,
-  checked by Miri on the Rust twins). Until 5e the capability is a `GcDriver` token over the `RefCell`-wrapped arena
-  heap.
-- **`NoGcScope` is a type with a counter behind it.** The type is the rule: nothing beneath a `Cx` can name
-  `&mut Heap`, so safe Rust there can neither collect nor forget a scope. The counter is the rule's run-time form for
-  the trusted island, which reaches the heap through a raw pointer: each nested entry opens a `NoGcScope` guard that
-  increments the `Mutator`'s `no_gc_depth` and records its site for [K16](#k16)'s counters, and the poll slow path
+- **The carrier's `GcDriver`** is the only capability that can collect (T2-13a (a) on [#1053], the owner's ruling of
+  2026-12-06, which replaces `&mut Heap` here): one per carrier (C2), held by the VM's and tree-walker's outermost
+  driver loops, the loader at points A and B (below), `eval_datum`, `run_forms`, and the embedding API's `eval_*` and
+  `call`. Only it reaches `Collector::collect`, the contract's one `&mut self` method (§14), through
+  `GcController::safe_point` and `collect_at_call`. After 5e the handle owns the heap, and every other method of the
+  heap and of the collector takes a shared receiver.
+- **`Cx<'gc>`** is the mutation and allocation context, created by `GcDriver::mutate` or a `NoGcScope`'s `mutate`
+  (HRTB-branded, gc-arena's shape) or by a driver for one primitive call. **No method on `Cx` can collect.** A nested
+  driver entry reachable from a `Cx` (point C, the residual `apply_proc` fallbacks, a paused debugger's evaluation,
+  `across_reentry` until stage 4e, an FFI callback until callbacks become collecting driver entries, "FFI callbacks"
+  below) runs its polls deferred: `NoGcScope` by type. So **a `Value<'gc>` cannot be alive while a collection runs**:
+  the borrow checker refuses the driver's next safe point while a `Cx<'gc>` that `GcDriver::mutate` made is alive, every
+  other `Cx` is beneath a `NoGcScope` (below), and roots carry values across. Such an entry also runs only the
+  interpreter tier, as attached hooks do (§11.2), and only the outermost driver frees JIT bodies (§9.7), so no body is
+  freed while a fragment beneath it is suspended on the native stack.
+- **The VM and tree-walker cores are a trusted island**: their loops hold the driver, or a `NoGcScope`, and raw
+  `Word`s in VM-managed memory, resting on the root-provider contract, generated traces (`declare_layouts!` for heap
+  kinds, §6; the `Trace` derive for every Rust structure a root provider walks, §14), the verifier, the poison lanes
+  and zeal. JIT entry passes the heap's shared part as a raw pointer (the `Mutator`'s word at 0x50, §14), through
+  which each helper takes a shared reference (Stacked Borrows, checked by Miri on the Rust twins). The one exclusive
+  reference is the driver's to the collector, for `collect` alone, under its token: one driver per carrier,
+  `no_gc_depth == 0`, and no live `Cx` (counted in check builds). Until 5e the heap is behind a checked `RefCell`
+  (`HeapCell`) and the driver stands beside it (T2-13a (a), 2026-12-06).
+- **`NoGcScope` is a type with a counter behind it.** The type is the rule: nothing beneath a `Cx` can name the
+  carrier's `GcDriver`, so safe Rust there can neither collect nor forget a scope. The counter is the rule's run-time
+  form for the trusted island, which reaches the heap through a raw pointer: each nested entry opens a `NoGcScope` guard
+  that increments the `Mutator`'s `no_gc_depth` and records its site for [K16](#k16)'s counters, and the poll slow path
   collects only at depth 0 (§12). An island entry that forgets its guard is caught in debug builds, which count live
-  `Cx`s and assert at every collection that none is live; the zeal-entry lane reaches that assertion at every poll
-  site.
+  `Cx`s and assert at every collection that none is live; the zeal-entry lane reaches that assertion at every poll site.
 
 ```rust
 pub type Prim = for<'gc> fn(&mut Cx<'gc>, &[Value<'gc>]) -> Result<Value<'gc>, EvalError>;
@@ -1217,7 +1223,7 @@ entry would, so a seeded schedule interleaves identically with the JIT on or off
 JIT-on runs out of the byte-identical scheduler lanes. No timer runs under `PATINA_DETERMINISTIC=1`, the default in test
 lanes ([K7](#k7) measures Tick's cost).
 
-**Nested Rust loops** (replacing today's `GcDeferGuard` sites). The poll slow path collects only with the `&mut Heap`
+**Nested Rust loops** (replacing today's `GcDeferGuard` sites). The poll slow path collects only with the driver's
 capability and `no_gc_depth == 0`; entries beneath a `Cx` run deferred. A deferred event stays posted while allocation
 overdrafts; a store buffer past its soft limit is discarded with the next collection forced major (§10); `GcStats`
 keeps the high-water bytes allocated since the last serviced poll and under one `NoGcScope`, with the opening site,
@@ -1352,7 +1358,7 @@ emitter switches on is enough.
 /// are `TreeWalks` and its arena heap (5a.3's PR 4b).
 pub unsafe trait ObjectModel: Sized + 'static {
     const LAYOUT: &'static LayoutTable;                                    // tags, header types, JIT offsets
-    type Walks: WalkState<Self>;           // the walk state every visitor owns (D1 (b), Q2 (B) on #1053)
+    type Walks: WalkState<Self>;           // the walk state every visitor answers (D1 (b), Q2 (B) on #1053)
     type Heap: 'static;                    // what a visitor lends a provider (Q1 (d)); core's arena heap, until 5e
     fn drain_walks<V: SlotVisitor<Self> + ?Sized>(v: &mut V) -> bool {      // provided, never overridden:
         <Self::Walks as WalkState<Self>>::drain(v)                         // the walk state's drain
@@ -1367,7 +1373,8 @@ pub unsafe trait ObjectModel: Sized + 'static {
 
 /// A model's walk state: the dedup sets and queues of the structures the embedder shares off the heap through `Rc`
 /// (the tree-walker's, below), which a collection walks once. The drain lives with its state, as in boa_gc and
-/// gc-arena, and is the collector's alone. It holds no heap pointer: `walks()` lends it to safe code.
+/// gc-arena, and is the collector's alone. It holds no heap pointer: `walks()` lends it to safe code. A collector marks
+/// with the state its driver lends `collect`, made for that marking and read back after it (5a.3's PR 5).
 pub trait WalkState<M: ObjectModel>: Default + 'static {
     fn drain<V: SlotVisitor<M> + ?Sized>(v: &mut V) -> bool { false }    // one item of queued work, if any
 }
@@ -1381,7 +1388,8 @@ impl<M: ObjectModel> WalkState<M> for () {}
 /// An implementation promises, for every report it takes:
 /// 1. Per-slot identity: after the visit each slot holds the word it held, or the word of the same object at its new
 ///    address; never any other word (the VM reads a frame's code word back unchecked).
-/// 2. Its own walk state: `walks` answers the visitor's own (for completeness; nothing unsafe reads it).
+/// 2. Its walk state: `walks` answers the visitor's own, or, for a collector's marker, the state `collect` was lent
+///    (for completeness; nothing unsafe reads it).
 /// 3. The heap it lends: `heap` answers `None`, or a heap that stays alive, and is not mutably borrowed, across all of
 ///    the visitor's reports, for as long as the visitor lives, and that is the heap whose objects the reported words name.
 pub unsafe trait SlotVisitor<M: ObjectModel> {
@@ -1394,7 +1402,7 @@ pub unsafe trait SlotVisitor<M: ObjectModel> {
     fn ephemeron(&mut self, e: Address, key: &HeapSlot, datum: &HeapSlot);
     /// Reserved for guardians (decision 11, below): the default panics until stage 7.
     fn guardian(&mut self, entry: Address, obj: &HeapSlot, rep: &HeapSlot) { unimplemented!() }
-    fn walks(&mut self) -> &mut M::Walks;           // the visitor's own walk state
+    fn walks(&mut self) -> &mut M::Walks;           // the visitor's walk state (clause 2)
     fn heap(&self) -> Option<&M::Heap> { None }     // the heap being marked, tied to the visitor's borrow
 }
 pub enum RootPass { Minor, Major }
@@ -1422,43 +1430,116 @@ pub unsafe trait RootProvider<M: ObjectModel> {
 // Registration is open (D19): RootSet<M>::register(self: &Rc<Self>, Box<dyn RootProvider<M>>) → RootToken<M>,
 // which holds a Weak to the set. The set is behind a `HeapTable`, this crate's since 5a.3 too.
 
-/// The heap's carriers and green threads, owned by the heap and lent to `collect`: one `Mutator` under M:1, two in
-/// the two-mutator lane, N later. The VM's root provider walks frames, reading each thread's watermark here and
-/// re-installing it as it finishes that thread.
-pub struct MutatorSet { /* mutators: Vec<Box<Mutator>>, threads: ThreadTable */ }
+/// The heap's carriers and green threads, lent to `collect`: one `Mutator` under M:1, two in the two-mutator lane,
+/// N later. A registry, not an owner (D7 (a) on [#1053]): each `Mutator` lives in its carrier, which the heap and the
+/// machines share (core's pinned `Carrier`), so the set holds its address and yields `&Mutator`. `collect`, and
+/// whatever it reaches through the set, writes only the `Mutator`'s cell and atomic words; `meta_bias` and `heap` are
+/// written only by `bind_mutator`, before the carrier is shared. Declared at 5a.3; the heap holds one from 5a.12c,
+/// beside the collector, so the driver lends both at once. A green thread's watermark is read and re-installed by the
+/// root provider that owns its frames, from the machine's own record, which the machine lends in `Roots`; `threads()`
+/// is the collector's view, for retiring; stages 7 and 9 fix the route (D6 (a)).
+pub struct MutatorSet { /* mutators: HeapTable<Vec<NonNull<Mutator>>>, threads: Vec<ThreadGcState> */ }
 impl MutatorSet {
-    pub fn mutators(&mut self) -> impl Iterator<Item = &mut Mutator>;  // retire ap/limit; drain (minor) or drop
-                                                                       // (major) the store buffer, range entries and
-                                                                       // remember-whole list; deferral high-water counters
-    pub fn threads(&mut self) -> impl Iterator<Item = &mut ThreadGcState>;      // every rooted green thread
+    pub unsafe fn register(&self, m: NonNull<Mutator>);   // Safety: alive, at its address and never uniquely
+                                                          // referenced until the last use of what the last
+                                                          // `mutators` yields
+    pub fn mutators(&mut self) -> impl Iterator<Item = &Mutator>;  // retire ap/limit; drain (minor) or drop
+                                                                   // (major) the store buffer, range entries and
+                                                                   // remember-whole list; deferral high-water counters
+    pub fn threads(&mut self) -> impl Iterator<Item = &mut ThreadGcState>;  // every rooted green thread; none before 9
 }
 pub struct ThreadGcState { pub ran_since_gc: bool, pub watermark: usize /* byte offset */, pub stack: Range<Address> }
 
+/// What `collect` starts from (D6 (a) on [#1053]): the providers the driver lends this collection (the machine's
+/// state at its safe point), then those registered with the heap's `RootSet`. One view per collection: the driver asks
+/// `ready` and, on true, collects at once, with nothing registered in between. The view keeps the registered
+/// providers' copy, taken as they were asked, until it drops, after `collect` returns, so the driver owns that drop.
+/// Private fields, so a per-thread part can join it later.
+pub struct Roots<'r, M: ObjectModel> { /* lent: &'r [&'r dyn RootProvider<M>], registered: &'r RootSet<M>, copy */ }
+impl<'r, M: ObjectModel> Roots<'r, M> {
+    pub fn new(lent: &'r [&'r dyn RootProvider<M>], registered: &'r RootSet<M>) -> Self;
+    pub fn ready(&self) -> bool;                                   // the registered ones; a lender guarantees its own
+    pub fn for_each(&self, f: impl FnMut(&dyn RootProvider<M>));   // lent first, then registered, each once;
+                                                                   // panics before a `ready` that answered true
+}
+/// The kinds of collection; core's `CollectKind`, re-exported at its old path (D14). Exhaustive; `Minor` joins at 7.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum CollectionKind { Major }
+/// A pin, held across a C call (§11.3), over the collector's `PinTable`: it holds a `Weak` to the table, so a drop
+/// after teardown is a no-op. A collector that never moves an object answers `PinToken::inert` (D17).
+pub struct PinToken { /* table: Weak<PinTable>, obj: Address */ }
+// Declared at 5a.3, filled later (D15): AllocKind(KindId), Oom { requested } and HeapError (#[non_exhaustive],
+// Reserve(ReserveError)) at 5a.6; WeakRegistry, #[non_exhaustive] and empty until 5a.7 (below).
+
+/// Receivers (T2-13a (a) on [#1053], 2026-12-06): every method but `collect` takes `&self`; only the embedder's
+/// collection driver reaches `collect` (core's `GcDriver`, §11.3). By design, no signature names a `RefCell`, a guard
+/// or the embedder's heap. `collect` is safe (Q2 (a) on [#1053], 2026-12-10; its argument corrected in review): every
+/// safe `patina-gc` method that reaches heap memory at an address (`space::Regions`' `slot`, `meta`, `block_meta`,
+/// `entry`, which the spaces' methods go through) checks it against a reservation that stays mapped while borrowed and
+/// answers a cell valid for any bits, so a freed word reads as some value, never as undefined memory. A wrong `roots`
+/// can then break only code that trusts the collector's answers: the embedder's unsafe code, and the collector's own,
+/// whose marking stays sound when a word it is shown names an object an earlier collection freed. Clauses 8 and 10 hold
+/// for a heap whose every collection was lent its complete roots. The embedder keeps the route to `collect` behind its
+/// own rules (core: crate-private `GcController::collect`, reached through `safe_point` and `collect_at_call`, which
+/// take the `GcDriver`). A later safe API that reaches memory at an address without both properties (a space that
+/// decommits under a shared borrow, a reader that answers a typed reference) reopens this.
+///
+/// # Safety
+/// An implementation promises, for the heap it was made for (the same ten clauses as the code):
+/// 1. Order: §9.9's steps 1–11 (step 4 removed), in that order; a step may be empty, none is reordered.
+/// 2. Roots: every provider of `roots` traced once, with the pass of `kind`, in the view's order, through visitors
+///    that keep `SlotVisitor`'s clauses; no provider, lent visitor or borrow of `roots` kept past the call (D6 (a)).
+/// 3. The walk state: the marker's visitor answers `walks` from `walks()`, and the collector drains it through
+///    `M::drain_walks` until it answers false, before step 2's fixpoint ends; any other visitor owns a default one.
+/// 4. Safety, always (the obligations table below), including: retire every mutator's allocation buffer, and drain or
+///    drop its logs (vacuous until 5a.6 and stage 7 give those words accessors).
+/// 5. Completeness, in a collection reported `complete` (the obligations table below).
+/// 6. Host edges reported through `host(id)` traced through the embedder's payload trace, on the collecting thread,
+///    inside step 2's one fixpoint.
+/// 7. The mutators: through `mutators` and every `&Mutator` passed, only cell and atomic words written, no reference
+///    kept; `bind_mutator` alone writes the plain words, before sharing (D7 (a)).
+/// 8. Allocation never collects, and answers memory of at least `bytes`, granule-aligned, that no live object occupies.
+/// 9. Attributes and pins: `attrs` fixed for the collector's life; a pinned object, while reachable, stays put while
+///    its token lives (a pin keeps an object in place, not alive); a collector that cannot pin moves nothing and
+///    answers `PinToken::inert`.
+/// 10. Liveness answers: `is_live` and `forwarded` answer truly, under the conditions their callers keep.
 pub unsafe trait Collector<M: ObjectModel>: Sized + 'static {
     fn new(cfg: &HeapConfig, vm: Box<dyn VirtualMemory>) -> Result<Self, HeapError>;
     fn attrs(&self) -> GcAttrs;                                             // per heap, fixed (§9); the JIT reads it
-    fn bind_mutator(&self, m: &mut Mutator);
+    fn bind_mutator(&self, m: &mut Mutator);                                // before the carrier is shared (D7 (a))
     fn alloc_slow(&self, m: &Mutator, bytes: usize, k: AllocKind) -> NonNull<u8>;            // never collects
     fn try_alloc(&self, m: &Mutator, bytes: usize, k: AllocKind) -> Result<NonNull<u8>, Oom>; // user-sized; §8
     fn alloc_old(&self, m: &Mutator, bytes: usize, k: AllocKind) -> NonNull<u8>;             // NMS; remember-whole
     unsafe fn log_slow(&self, m: &Mutator, granule: Address);            // Rust twin of the inline slow path
     unsafe fn log_range(&self, m: &Mutator, obj: Address, start: usize, len: usize);  // bulk stores
     unsafe fn identity_hash(&self, m: &Mutator, obj: Address) -> u64;    // core's safe wrapper takes Value<'gc>
-    unsafe fn pin(&self, obj: Address) -> PinToken;
+    unsafe fn pin(&self, obj: Address) -> PinToken;   // the caller keeps `obj` reachable; the pin only keeps it put
     unsafe fn is_live(&self, obj: Address) -> bool;   // the immortal space (primitives and their descriptors,
                                                       // canonical boxes, core syntax): true
     unsafe fn forwarded(&self, obj: Address) -> Option<Address>;
     fn requested(&self, m: &Mutator) -> Option<CollectionKind>;
-    fn collect(&mut self, kind: CollectionKind, mutators: &mut MutatorSet, roots: &RootSet,
-               weak: &mut WeakRegistry) -> GcStats;
+    fn collect(&mut self, kind: CollectionKind, mutators: &mut MutatorSet, roots: &Roots<'_, M>,
+               walks: &mut M::Walks, weak: &mut WeakRegistry) -> GcStats;
+    // `roots`: asked `ready` by the driver and lent at once, nothing registered in between; `walks`: made by the
+    // embedder for this marking and read back after it (core settles its frame account, #991, before it drops
+    // `roots`; Q1 (A) on [#1053], 2026-12-10); a visitor the collector makes for anything else owns a default one.
+    // Under `threaded`, stage 6's text adds `M::Walks: Send`; parallel marking may add provided `WalkState` methods
+    // to fork and join the state.
+    /// Reserved for guardians (decision 11, D16 on [#1053]): `rep == obj` where the object is its own representative.
+    /// The default panics until stage 7.
+    unsafe fn guard(&self, m: &Mutator, obj: Address, rep: Address) { unimplemented!() }
 }
 ```
 
 **Linkage.** `patina-gc` defines the traits, `MarkRegion<M: ObjectModel>` and, in its conformance suite only,
 `NullGc<M>` and a complete reference collector; `patina-core` generates `CoreModel` and defines
 `pub type ActiveGc = MarkRegion<CoreModel>;`, and downstream crates name `Heap`, never `Heap<C>`. `collect` takes
-`&mut self`, reachable only through the `&mut Heap` capability (§11.3), and is lent everything per carrier and per
-thread it must retire, drain or reset. `VirtualMemory` is a trait so that Miri can run on a `Vec`.
+`&mut self`, and only the embedder's collection driver reaches it (core's `GcDriver`, §11.3); every other method takes
+`&self` (T2-13a (a) on [#1053], 2026-12-06). It is lent everything per carrier and per thread it must retire, drain or
+reset (`MutatorSet`), the roots of this collection as one view (`Roots`: the providers the machine lends, then the
+registered ones; D6 (a)), the walk state its driver made for the marking, and the weak registry. `patina-gc` declares
+the traits and these types at 5a.3; nothing implements `Collector` outside a test before 5a.8's `NullGc` and 5a.12c's
+`MarkRegion`, and core's own collector keeps its crate-private trait until then (D18). `VirtualMemory` is a trait so
+that Miri can run on a `Vec`.
 
 **Weak processing and finalization are part of the contract.** Every implementation of `Collector` (`MarkRegion`, the
 conformance suite's `NullGc` and reference collector, and any experimental second implementation) implements
@@ -1467,6 +1548,7 @@ conformance suite's `NullGc` and reference collector, and any experimental secon
 
 ```rust
 pub struct WeakRegistry {           // per heap; lent to `collect`; no collector keeps a copy
+                                    // 5a.3 declares it #[non_exhaustive] and empty (D15); 5a.7 adds these fields
     pub ephemerons: EphemeronTable, // per collection: pending[K] chains, KEYHINT bookkeeping, the to-break list
     pub host: HostPayloadTable,
     pub finals: FinalRegistry,
@@ -1501,7 +1583,7 @@ closed internal enum stored inline and keyed by a `u32` `HostId` (with a generat
 `pub(crate)`, rather than `Box<dyn HostPayload>`; the form 5a's trait takes is left to 5a's plan.
 
 **Guardians** come at stage 7 or later (decision 11), but 5a's `SlotVisitor` and `Collector` traits reserve a
-resurrection entry point for them (`SlotVisitor::guardian` above, D16 on [#1053]), unimplemented in `MarkRegion`, and the conformance plan records Chez's two
+resurrection entry point for them (`SlotVisitor::guardian` and `Collector::guard` above, D16 on [#1053]; both default to a panic, and `rep == obj` covers the object as its own representative), unimplemented in `MarkRegion`, and the conformance plan records Chez's two
 representative shapes now, the object as its own representative and a separate one (row 11's ruling of 2026-11-28 on
 [#782]).
 
@@ -1565,7 +1647,7 @@ after the spike.
 |---|---|---|---|
 | 0x00 | `ap` | `Cell<usize>` | inline allocation (MMTk `BumpPointer` offset) |
 | 0x08 | `alloc_limit` | `Cell<usize>` | inline allocation |
-| 0x10 | `meta_bias` | `usize` (per-heap constant) | barrier fast path (hoisted) |
+| 0x10 | `meta_bias` | `usize` (per-heap constant, written only by `bind_mutator`, before sharing) | barrier fast path (hoisted) |
 | 0x18 | `remset_cur` | `Cell<*mut usize>` | barrier slow path |
 | 0x20 | `remset_soft` | `Cell<*mut usize>` | barrier slow path |
 | 0x28 | `reg_top` | `Cell<*mut Word>` | calls (current green thread) |
@@ -1573,10 +1655,10 @@ after the spike.
 | 0x38 | `event` | `AtomicU32` | poll slow path |
 | 0x3C | `pending` | `Cell<u32>` | barrier slow path (owner posts) |
 | 0x40 | `ticks` | `Cell<i32>` | Tick mode only |
-| 0x44 | `barrier_mode` | `u8` | slow paths only (0 generational; reserved: incremental update, SATB) |
+| 0x44 | `barrier_mode` | `Cell<u8>` | slow paths only (0 generational; reserved: incremental update, SATB); a cell since 5a.3 (D7 (a) on [#1053]), so a collector sets it through the `&Mutator` that `MutatorSet` yields |
 | 0x45 | `safepoint_state` | `AtomicU8` | protocol (`Running`/`AtSafepoint`/`InSafeRegion`) |
 | 0x48 | `thread` | `Cell<*mut GreenThread>` | helpers |
-| 0x50 | `heap` | `*const HeapShared` | helpers |
+| 0x50 | `heap` | `*const ()` until the heap's shared part has a type `patina-gc` can name (D9 on [#1053]); written only by `bind_mutator`, before sharing | helpers |
 | 0x58 | `status` | `Cell<u32>` | `Leaf` helper error and `Oom` status |
 | 0x60 | `fenced_ap` | `usize`, reserved | §18 rule 4's standalone-fence variant, if stage 6 chooses it |
 | 0x68 | `quiesce_epoch` | `u64`, reserved | deferred code-memory reuse under N carriers |
@@ -1586,22 +1668,26 @@ after the spike.
 | 0x7C | `live_cx` | `Cell<u32>`, Rust only | check builds: the live `Cx`s, which every collection asserts are none (§11.3) |
 
 ```rust
-#[repr(C)] #[derive(Clone, Copy)]
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GcAttrs {
-    pub alloc: AllocAttrs,          // BumpPointer { ap_off: 0x00, limit_off: 0x08, granule: 16, max_inline: 256 }
+    pub alloc: AllocAttrs,          // Runtime | BumpPointer { ap_off: 0x00, limit_off: 0x08, granule: 16, max_inline: 256 }
     pub barrier: BarrierKind,       // None | GranuleLog { bias_off: 0x10, shift: 4, log_bit: 6,
                                     //   cur_off: 0x18, soft_off: 0x20, pending_off: 0x3C, limit_off: 0x30 }
-                                    // | Card { .. } (runner-up) | Call(extern "C" fn) (fallback; Leaf)
-    pub value_filter_bit: Option<u8>,           // Some(2); None only if an SATB mode is ever configured
+                                    // | Card { shift: u8, table_off: u16 } (runner-up) | Call(BarrierCall) (fallback; Leaf)
+    pub value_filter_bit: Option<u8>,           // Some(2); None for the arena heap, and for an SATB mode if one is
+                                                //   ever configured
     pub poll: PollKind,             // LimitFold { limit_off: 0x30 } | Tick { ticks_off: 0x40, limit_off: 0x30 }
     pub watermark: WatermarkKind,   // None | ReturnBarrier { trampoline: usize, link_flag_bit: u8, stride: u16 }
-    pub publication: Publication,   // FenceAtAllocation | ReleaseOnHeapStore | FenceOnHeapStore; read only under
-                                    //   `threaded`, independent of `barrier` (§18 rule 4); stage 6 chooses
+    pub publication: Option<Publication>,  // FenceAtAllocation | ReleaseOnHeapStore | FenceOnHeapStore; read only
+                                    //   under `threaded`, independent of `barrier` (§18 rule 4); None until stage 6
     pub can_move: bool, pub can_pin: bool,
     pub initializing_stores_need_barrier: bool, // false for every shipped configuration
-    pub layout: &'static LayoutTable,
-    pub helpers: &'static HelperTable,          // class (Leaf | Transfer) and NoAlloc per runtime helper
+    pub layout: &'static LayoutTable,           // the arena heap's (`GcAttrs::ARENA`) is `LayoutTable::EMPTY`
+    // stage 6: pub helpers: &'static HelperTable, // class (Leaf | Transfer) and NoAlloc per runtime helper
 }
+/// A barrier's out-of-line slow path, equal by address (D10 on #1053): a false "unequal" makes `install_code`
+/// refuse a body, the safe direction.
+#[repr(transparent)] pub struct BarrierCall(pub unsafe extern "C" fn(m: *const Mutator, slot: Address, value: Word));
 ```
 
 The JIT's emitters switch on these values at compile time; the interpreter's `#[inline(always)]` Rust versions are
@@ -1609,7 +1695,9 @@ generated from the same table, and the conformance tests compare the two. `insta
 was compiled against and refuses a body whose attributes differ from its heap's, so no body runs under a policy it was
 not compiled for (§9); a contract test checks the refusal. The frozen `GcAttrs` enums keep their `Call` and `Runtime`
 arms (`BarrierKind::Call`, the fallback above, and `AllocAttrs::Runtime`, allocation only through the runtime, as
-today's arena heap allocates; row 24's ruling of 2026-11-28 on [#782]).
+today's arena heap allocates; row 24's ruling of 2026-11-28 on [#782]). 5a.3 put `GcAttrs` in `patina-gc` with today's
+collector's attributes as `GcAttrs::ARENA` (no barrier, no inline allocation, a poll on `reg_limit`, the empty layout
+table); `helpers` joins at stage 6, which freezes the struct (D10 on [#1053]).
 
 **One collector type, runtime modes.** No collector type is selectable at startup or by a non-additive Cargo feature;
 no mutually exclusive cargo features exist, so CI's `cargo clippy --all-targets --all-features` stays green. Policies
@@ -2516,7 +2604,7 @@ All measurements are interleaved A/B with confidence intervals (§16), on the pr
   `threaded` feature linted in CI, the CI check against new `thread_local!`s, and review of new heap payloads.
 - **Port-finalization and limits flakiness.** Mitigation: those tests are kept out of the byte-identical lane.
 - **Raw addresses turning rooting bugs into undefined behaviour.** Mitigation: collection only through the
-  `&mut Heap` capability (§11.3), `#![forbid(unsafe_code)]` in the safe crates, release range checks at trust
+  driver's capability (§11.3), `#![forbid(unsafe_code)]` in the safe crates, release range checks at trust
   boundaries, the debug-poison sweep and quarantine, `PROT_NONE` from-space, the verifier and Miri.
 
 ## 21. Where the stage-5 PRD's items went

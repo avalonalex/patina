@@ -35,7 +35,7 @@
 //! the table from Rust structures, so that a field's offset is the
 //! compiler's, and refuses a structure that needs `Drop` or a raw field
 //! that may hold a value. An `ObjectModel` also names the walk state its
-//! visitors own and the heap they lend ([`ObjectModel::Walks`],
+//! visitors answer and the heap they lend ([`ObjectModel::Walks`],
 //! [`ObjectModel::Heap`]), the visitor contract's ([`crate::visit`], 5a.3),
 //! which the macro's `walks:` and `heap:` clauses declare. The methods §6
 //! and §14 give an `ObjectModel` (`size`, `trace`, `copy`, `verify`) come
@@ -514,7 +514,7 @@ const fn check_kind(kind: &KindLayout) {
 }
 
 /// A heap's object model: the layouts of its kinds, the walk state its
-/// visitors own, and the heap they lend (§14).
+/// visitors answer, and the heap they lend (§14).
 ///
 /// # Safety
 ///
@@ -534,7 +534,7 @@ pub unsafe trait ObjectModel: Sized + 'static {
     /// The model's kinds.
     const LAYOUT: &'static LayoutTable;
 
-    /// The walk state every visitor over this model owns (D1 (b) and Q2 (B)
+    /// The walk state every visitor over this model answers (D1 (b) and Q2 (B)
     /// on #1053): the dedup sets and queues of the structures the embedder
     /// shares off the heap, which a collection walks once however many
     /// paths reach them ([`SlotVisitor::walks`]). `()` for a model with

@@ -21,10 +21,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// plain in the default build, and the one place a `threaded` build puts a
 /// lock (`PRD/GC_PRD.md` §18.2, rule 9).
 ///
-/// Access is scoped to a closure and hands out nothing that holds the table,
-/// so a lock could never be held across a safe point, a callback or a return
-/// to Scheme. Code that runs someone else's — a provider's `ready`, the drop
-/// of what an entry held — runs it after the access ends.
+/// Access is scoped to a closure and hands out nothing that holds the table
+/// (except [`Self::get_mut`], which needs the table's exclusive borrow, so no
+/// access can be open and nothing else can reach the table while its answer
+/// lives), so a lock could never be held across a safe point, a callback or
+/// a return to Scheme. Code that runs someone else's — a provider's `ready`,
+/// the drop of what an entry held — runs it after the access ends.
 ///
 /// One access at a time: an access inside another panics, a read inside a
 /// read as well. A `RefCell` would allow that read and a lock would deadlock
@@ -101,6 +103,21 @@ impl<T> HeapTable<T> {
         f(&mut self.access())
     }
 
+    /// The table's state, through the exclusive borrow that proves no
+    /// access is open: no check, and no lock. For a holder that owns its
+    /// table outright (`MutatorSet::mutators`, 5a.3).
+    #[inline]
+    pub fn get_mut(&mut self) -> &mut T {
+        #[cfg(not(feature = "threaded"))]
+        {
+            self.state.get_mut()
+        }
+        #[cfg(feature = "threaded")]
+        {
+            self.state.get_mut().unwrap_or_else(PoisonError::into_inner)
+        }
+    }
+
     #[cfg(feature = "threaded")]
     #[inline]
     #[track_caller]
@@ -162,6 +179,17 @@ mod tests {
     fn a_change_inside_a_read_panics() {
         let table = HeapTable::new(0);
         table.with(|_| table.with_mut(|n| *n += 1));
+    }
+
+    /// What the exclusive borrow writes, an access reads, and it leaves
+    /// no access open behind it.
+    #[test]
+    fn get_mut_reaches_the_state_and_an_access_sees_it() {
+        let mut table = HeapTable::new(vec![1]);
+        table.get_mut().push(2);
+        assert_eq!(table.with(|list| list.clone()), [1, 2]);
+        table.with_mut(|list| list.push(3));
+        assert_eq!(table.get_mut().len(), 3);
     }
 
     #[test]

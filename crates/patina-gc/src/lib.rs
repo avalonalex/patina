@@ -37,7 +37,7 @@
 //! - the visitor contract ([`visit`], 5a.3): [`SlotVisitor`], what a root
 //!   provider and a trace report their values to, an unsafe trait generic
 //!   over the [`ObjectModel`], and [`WalkState`], the walk state every
-//!   visitor over a model owns, which the model names with the heap its
+//!   visitor over a model answers, which the model names with the heap its
 //!   visitors lend ([`ObjectModel::Walks`], [`ObjectModel::Heap`]); and the
 //!   provider contract: [`RootProvider`], what owns the values a collection
 //!   starts from, an unsafe trait as well, with the [`RootPass`] it reports
@@ -48,21 +48,33 @@
 //!   [`RootToken`] drops ([`roots`], 5a.3), and [`HeapTable`], the one
 //!   wrapper every table a heap keeps in Rust takes ([`table`], 5a.3), the
 //!   root set's and core's own. Core names the set and the token through
-//!   aliases for its model, and re-exports the table at its old path.
+//!   aliases for its model, and re-exports the table at its old path;
+//! - the collector contract ([`collector`], 5a.3): [`Collector`], an
+//!   unsafe trait generic over the model, whose methods take `&self`
+//!   but `collect`, which only the embedder's driver reaches; what
+//!   `collect` is lent: the carriers ([`MutatorSet`], which yields each
+//!   [`Mutator`] by shared reference), the roots ([`Roots`]: the
+//!   providers the driver lends and the registered ones), the walk state
+//!   and the [`WeakRegistry`]; the [`CollectionKind`] (core's
+//!   `CollectKind`); pins ([`PinToken`] over a [`PinTable`], [`pin`]); and
+//!   the placeholders [`AllocKind`], [`Oom`] and [`HeapError`]. Nothing
+//!   implements `Collector` outside a test before 5a.8.
 //!
-//! The rest of the spaces, the collector and the rest of its contract come
-//! in the items after these (5a.3 to 5a.7). Unsafe code here
+//! The rest of the spaces and the collector come in the items after these
+//! (5a.6 to 5a.12). Unsafe code here
 //! follows core's rules: `unsafe_op_in_unsafe_fn` is denied, and every
 //! `unsafe` block says why it is sound (`undocumented_unsafe_blocks`).
 
 pub mod attrs;
 pub mod budget;
 mod cells;
+pub mod collector;
 pub mod config;
 mod host;
 pub mod layout;
 pub mod meta;
 pub mod mutator;
+pub mod pin;
 pub mod reservation;
 pub mod roots;
 mod slot;
@@ -76,13 +88,17 @@ pub mod vm;
 mod word;
 
 pub use attrs::GcAttrs;
+pub use collector::{
+    AllocKind, CollectionKind, Collector, HeapError, MutatorSet, Oom, ThreadGcState, WeakRegistry,
+};
 pub use config::{HeapConfig, HeapPolicy};
 pub use host::{Generation, HostId};
 pub use layout::{LayoutTable, ObjectModel, Tag};
 pub use meta::MetaByte;
 pub use mutator::{Mutator, event};
+pub use pin::{PinTable, PinToken};
 pub use reservation::Reservation;
-pub use roots::{RootSet, RootToken};
+pub use roots::{RootSet, RootToken, Roots};
 pub use slot::HeapSlot;
 pub use stats::{ArenaCounts, GcStats, PhaseTimes};
 pub use table::HeapTable;

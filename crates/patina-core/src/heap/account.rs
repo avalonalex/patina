@@ -13,7 +13,7 @@
 //! what marking counts while it lives and what sweep credits when it dies.
 //! The frames a tree-walker closure or capture holds are not its payload:
 //! the frame account charges them at capture, counts them at mark and
-//! settles them at the sweep, on terms of its own (**Frames**, below), and
+//! settles them after the sweep, on terms of its own (**Frames**, below), and
 //! there what marking counts can differ from what capture charged.
 //!
 //! **Payloads do not grow after allocation**, so no growth is charged for
@@ -117,11 +117,13 @@
 //! frame charged this epoch charges the growth at once (4f.6b,
 //! `Environment::charge_growth`), through the namespace's handle, since it
 //! has no heap, against an epoch mirrored for it (`SharedCounts::frame_epoch`).
-//! The sweep settles the account ([`ByteAccount`]'s doc): what it held and
-//! charged against what marking counted, the excess reclaimed, and no
-//! shortfall, which a check build asserts at every collection beside an
-//! per-frame recount ([`FrameLedger`]). The code is not
-//! charged, nor a chain of wrappers with no frame. Until #991 a closure
+//! The collection's driver settles the account after the sweep
+//! ([`ByteAccount`]'s doc; `Heap::settle_frames`, which left the sweep at
+//! 5a.3, Q1 (A) on #1053): what it held and charged against what marking
+//! counted, the excess reclaimed, and no shortfall, which a check build
+//! asserts at every collection beside a per-frame recount
+//! ([`FrameLedger`]). The code is not charged, nor a chain of wrappers with
+//! no frame. Until #991 a closure
 //! was charged an estimate of one frame, `CAPTURED_FRAME_BYTES` (#637),
 //! and a capture an estimate of each level, `CAPTURED_LEVEL_BYTES` (#656),
 //! under a latch that never cleared; before
@@ -418,8 +420,10 @@ impl GcThreshold {
 /// **The frame account** (#991, ruling 6 on #782). A frame a payload
 /// captures is charged at its first capture in an epoch
 /// (`Heap::note_frames`, into `frames_charged`), counted by each marking
-/// that reaches it (`Environment::count_at_mark`, into L), and settled at
-/// the sweep: what the account held at the last collection and has charged
+/// that reaches it (`Environment::count_at_mark`, into L), and settled by
+/// the collection's driver once the sweep is done (`Heap::settle_frames`,
+/// the sweep's until 5a.3; Q1 (A) on #1053): what the account held at the
+/// last collection and has charged
 /// since, `frames_held + frames_charged` and the growth of frames charged
 /// this epoch (`SharedCounts::frames_grown`, charged at the define since
 /// 4f.6b), against what this marking counted. The excess is reclaimed — the
@@ -431,9 +435,9 @@ impl GcThreshold {
 ///
 /// 1. every frame byte entering `bytes-allocated` enters `frames_charged`
 ///    at capture or `frames_grown` at the define;
-/// 2. at each sweep `frames_held + frames_charged` is redistributed in full:
-///    what was counted stays in L as the new `frames_held`, the rest goes to
-///    `reclaimed`;
+/// 2. at each collection `frames_held + frames_charged` is redistributed in
+///    full: what was counted stays in L as the new `frames_held`, the rest
+///    goes to `reclaimed`;
 /// 3. L counts each frame at most once (the walk state's `seen_envs`), and each
 ///    level's links at most once, where marking reaches the frame as a live
 ///    continuation's level (`Environment::count_level_at_mark`), and
@@ -594,8 +598,8 @@ pub(super) struct SharedCounts {
     pub(super) frame_epoch: Cell<u32>,
     /// Bytes frames charged this epoch have grown by since the last sweep
     /// (#991, 4f.6b): a define into a frame charged this epoch, charged as it
-    /// grows ([`ExternalBytes::charge_frame_growth`]). The sweep settles it
-    /// with `ByteAccount::frames_charged`.
+    /// grows ([`ExternalBytes::charge_frame_growth`]). The driver settles it
+    /// with `ByteAccount::frames_charged` (`Heap::settle_frames`).
     pub(super) frames_grown: Cell<usize>,
     /// The frame account's per-frame recount, in a check build
     /// ([`FrameLedger`]).
@@ -695,10 +699,11 @@ impl SharedCounts {
         self.frame_ledger.borrow_mut().next_total += bytes;
     }
 
-    /// The sweep's check of the frame account (#991, 4f.6b; ruling 6), in a
-    /// check build, before it settles: `before`, what the account held and
-    /// has charged since, against `counted`, what this marking counted. In
-    /// this order:
+    /// The settlement's check of the frame account (#991, 4f.6b; ruling 6),
+    /// in a check build, before it settles (`Heap::settle_frames`, the
+    /// driver's step after the sweep since 5a.3): `before`, what the account
+    /// held and has charged since, against `counted`, what this marking
+    /// counted. In this order:
     ///
     /// - **(N)** the settlement is never negative: every live frame's bytes
     ///   are in the account, its growth charged at the define. One
@@ -789,7 +794,7 @@ impl SharedCounts {
 /// capture and marking disagree on, fails at the frame's next charged
 /// growth or the next marking that reaches it, whichever comes first; a
 /// frame that dies first is checked by neither. The bookkeeping checks are
-/// the sweep's (R) and (M) ([`SharedCounts::check_frame_settlement`]): a
+/// the settlement's (R) and (M) ([`SharedCounts::check_frame_settlement`]): a
 /// capture stamped and not booked, or booked twice, breaks (R) — and twice
 /// in one epoch panics at the second booking; a frame counted twice in one
 /// marking panics at the second count.
@@ -798,7 +803,8 @@ impl SharedCounts {
 pub(super) struct FrameLedger {
     /// Each frame in the account, by its number.
     frames: rustc_hash::FxHashMap<u64, LedgerEntry>,
-    /// Everything booked since the last sweep, and what that sweep carried.
+    /// Everything booked since the last settlement, and what that settlement
+    /// carried.
     booked: usize,
     /// What the marking in progress counted, per frame, and in all, frames
     /// and level links.
@@ -963,7 +969,7 @@ impl ExternalBytes {
     /// A frame charged this epoch grew by `bytes` (#991, 4f.6b): counted
     /// toward `bytes-allocated` and the trigger as an allocation's, raising
     /// the pending flag if they cross the threshold, and into the frame
-    /// account the sweep settles. Not external bytes.
+    /// account the collection settles. Not external bytes.
     pub(crate) fn charge_frame_growth(&self, bytes: usize) {
         let s = &self.0;
         s.frames_grown.set(s.frames_grown.get() + bytes);
@@ -1192,9 +1198,9 @@ impl Heap {
 
     /// Every byte the collections have freed since the heap was made: each
     /// dead object's slot and payload, and the captured frames that left the
-    /// frame account at a sweep (#991) — a frame only dead payloads reached,
-    /// which Rust may have dropped already, at a collection that freed no
-    /// slot. Grows only at a collection, which is what makes it a
+    /// frame account at a collection (#991) — a frame only dead payloads
+    /// reached, which Rust may have dropped already, at a collection that
+    /// freed no slot. Grows only at a collection, which is what makes it a
     /// reclamation proof's guard.
     pub fn bytes_reclaimed(&self) -> u64 {
         self.account.reclaimed

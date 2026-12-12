@@ -227,7 +227,18 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
 /// (instruction counts, 2026-11-30, #943).
 ///
 /// Out of line and cold, as the pass it replaces was, so that the capture
-/// paths keep their shape.
+/// paths keep their shape. Cold changes no caller's code; it places the
+/// function among the binary's last, where its address follows the size of
+/// everything linked before it, core's collector included, and a capture
+/// of a deep stack spends most of its time in the walk's inner loop. Where
+/// that loop crosses a 4 KiB boundary the VM's capture probes cost 14 to
+/// 21% more cycles at equal instructions, as 192 bytes more of core made
+/// it do in the build with functions aligned to 64 bytes (GC stage 5a.3,
+/// PR 5); in the shipped build it then sat about 1.8 KiB short of one.
+/// Not cold costs more: among the VM's functions, its 612 bytes move every
+/// function after it, and `reenter1000`, whose own code did not move, fell
+/// into a mode 32% slower in most runs of either build. Which place keeps
+/// the loop whole is #1105.
 #[cold]
 #[inline(never)]
 pub(in crate::runtime) fn retire_snapshot(

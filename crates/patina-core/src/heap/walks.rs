@@ -3,7 +3,7 @@
 //! tree-walker's frames are, the tree-walker's continuations and
 //! continuation environments, and code's literals. Each is shared by any
 //! number of paths, so a collection walks it once however many reach it,
-//! keyed by its identity in the visitor's own walk state, [`TreeWalks`],
+//! keyed by its identity in the visitor's walk state, [`TreeWalks`],
 //! `CoreModel`'s walk state, which every [`SlotVisitor`] answers from
 //! `patina_gc::SlotVisitor::walks`.
 //!

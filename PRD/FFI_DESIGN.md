@@ -64,8 +64,9 @@ registry as `FinalKind::Foreign` (a slow-path registration, `PRD/GC_PRD.md` §14
 entries, which classification only queues.
 
 The table is built (stage 4f). An object of a host-payload kind holds a `HostId`, and the table holds the payload with
-the owner's slot index. The owner's trace arm traces the payload inside the mark phase's one fixpoint. Classification
-queues every entry whose owner is unmarked as `FinalKind::HostPayload`, from the table's own list: an entry is never
+the owner's slot index. The owner's trace arm reports the payload's id (`SlotVisitor::host`), and the marker's
+`trace_host` clones the payload out of the table and traces it with the table closed, inside the mark phase's one
+fixpoint (`docs/GC_DESIGN.md` §4.6). Classification queues every entry whose owner is unmarked as `FinalKind::HostPayload`, from the table's own list: an entry is never
 registered. The drain after the collection drops the payload, with no heap borrow and no heap table's access open, in
 `(id, kind)` order with the ports. Its kinds are the tree-walker's captures (#988) and closures (#990), and environment
 specifiers' environments on both backends (#992). Nothing of `Foreign` is built: no variant, no `FinalKind::Foreign`, no

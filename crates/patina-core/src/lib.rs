@@ -123,10 +123,14 @@ pub use source_map::prune_freed_locations;
 pub use debug_format::{
     escape_invisible, format_tagged, format_tagged_brief, format_tagged_with_scopes,
 };
-// The collector itself — `Collector`, `MarkSweepCollector`, `run_mark_phase`,
-// `Heap::sweep`, `GcController::collect` — is crate-private (#624): code
-// outside this crate collects only through `GcController::safe_point` and
-// `GcController::collect_at_call`, each with the carrier's `GcDriver`.
+// The collector itself — core's `Collector` trait, `MarkSweepCollector`,
+// `run_mark_phase`, `Heap::sweep`, `GcController::collect` — is
+// crate-private (#624): code outside this crate collects only through
+// `GcController::safe_point` and `GcController::collect_at_call`, each with
+// the carrier's `GcDriver`. `patina-gc`'s public `Collector<M>` changes
+// nothing here: a collector collects a heap only when that heap's owner
+// calls it, and core calls its own only from `GcController::collect`
+// (D18 on #1053).
 pub use heap::gc::{
     ArenaCounts, AssertNoGc, AssertNoGcCount, CollectKind, DynSlotVisitor, GcController,
     GcDeferGuard, GcDriver, GcMode, GcSlotVisitor, GcStats, GcVisitor, MarkBits, NoGcScope,

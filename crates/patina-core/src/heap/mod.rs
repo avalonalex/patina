@@ -1424,8 +1424,9 @@ impl Heap {
 
     /// Count `bytes` of frames a capture charged (#991,
     /// `Environment::charge_captured`): toward `bytes-allocated` and the
-    /// trigger, as an allocation's, and into the frame account the sweep
-    /// settles (`ByteAccount::frames_charged`); not toward the allocations,
+    /// trigger, as an allocation's, and into the frame account the driver
+    /// settles after the sweep (`Heap::settle_frames`,
+    /// `ByteAccount::frames_charged`); not toward the allocations,
     /// since no object was made. A capture's charge alone: a frame's growth
     /// after it goes through `ExternalBytes::charge_frame_growth` (4f.6b),
     /// since the define that grows a frame has no heap.
