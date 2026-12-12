@@ -38,9 +38,17 @@
 //!   provider and a trace report their values to, an unsafe trait generic
 //!   over the [`ObjectModel`], and [`WalkState`], the walk state every
 //!   visitor over a model owns, which the model names with the heap its
-//!   visitors lend ([`ObjectModel::Walks`], [`ObjectModel::Heap`]). Core
-//!   names the visitor through an alias for its model, and keeps its root
-//!   providers until the next part of the step.
+//!   visitors lend ([`ObjectModel::Walks`], [`ObjectModel::Heap`]); and the
+//!   provider contract: [`RootProvider`], what owns the values a collection
+//!   starts from, an unsafe trait as well, with the [`RootPass`] it reports
+//!   for. Core names the visitor through an alias for its model, and roots a
+//!   crate that forbids unsafe code through an adapter of its own
+//!   (`patina_core::WeakRoots`);
+//! - [`RootSet`], the providers registered with a heap, each until its
+//!   [`RootToken`] drops ([`roots`], 5a.3), and [`HeapTable`], the one
+//!   wrapper every table a heap keeps in Rust takes ([`table`], 5a.3), the
+//!   root set's and core's own. Core names the set and the token through
+//!   aliases for its model, and re-exports the table at its old path.
 //!
 //! The rest of the spaces, the collector and the rest of its contract come
 //! in the items after these (5a.3 to 5a.7). Unsafe code here
@@ -56,9 +64,11 @@ pub mod layout;
 pub mod meta;
 pub mod mutator;
 pub mod reservation;
+pub mod roots;
 mod slot;
 pub mod space;
 pub mod stats;
+pub mod table;
 #[cfg(any(test, feature = "test-model"))]
 pub mod test_model;
 pub mod visit;
@@ -72,9 +82,11 @@ pub use layout::{LayoutTable, ObjectModel, Tag};
 pub use meta::MetaByte;
 pub use mutator::{Mutator, event};
 pub use reservation::Reservation;
+pub use roots::{RootSet, RootToken};
 pub use slot::HeapSlot;
 pub use stats::{ArenaCounts, GcStats, PhaseTimes};
-pub use visit::{SlotVisitor, WalkState};
+pub use table::HeapTable;
+pub use visit::{RootPass, RootProvider, SlotVisitor, WalkState};
 pub use vm::{VirtualMemory, default_vm};
 pub use word::{Address, STAMP_SHIFT, Word};
 

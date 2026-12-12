@@ -1536,10 +1536,13 @@ it.
 
 ## 6. GC Roots
 
-`impl RootProvider for VmState` (`runtime/vm_state/gc_roots.rs`) is
-`VmState`'s derived trace (#686), whose fields say what each holds, then the
-walk of the frames over the register stack, which the derived trace skips
-(`trace_frames`, #906, #908).
+`unsafe impl RootProvider<CoreModel> for VmState`
+(`runtime/vm_state/gc_roots.rs`; patina-gc's unsafe trait since 5a.3,
+#1053, whose `trace_roots` takes the collection's `RootPass`, which it
+ignores) is `VmState`'s derived trace (#686), whose fields say what each
+holds, then the walk of the frames over the register stack, which the
+derived trace skips (`trace_frames`, #906, #908), over the
+`DynSlotVisitor` it is lent.
 
 | Location | What it holds |
 |---|---|

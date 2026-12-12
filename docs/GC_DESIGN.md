@@ -234,10 +234,11 @@ roots live with their owners; policy is swappable.
 │ Collector trait (patina-core)                          │  policy: when / how
 │   └─ MarkSweepCollector (v1, shared by both backends)  │
 ├────────────────────────────────────────────────────────┤
-│ RootProvider trait + RootSet (patina-core)             │  what is live
+│ RootProvider trait + RootSet (patina-gc, since 5a.3)   │  what is live
 │   ├─ lent: VmState               (patina-vm)           │
 │   ├─ lent: evaluator, the step   (patina-tree-walker)  │
-│   └─ registered: LibraryRegistry (patina-runtime)      │
+│   └─ registered: LibraryRegistry (patina-runtime),     │
+│                  through core's WeakRoots              │
 ├────────────────────────────────────────────────────────┤
 │ Heap tracing + sweep (patina-core)                     │  mechanism
 │   ├─ mark bit-vectors per arena                        │
@@ -308,8 +309,8 @@ pub unsafe trait SlotVisitor<M: ObjectModel> {
 // patina-core::heap::gc
 
 /// Core's name for a visitor over its model, the bound `Trace`, the walks
-/// and `#[derive(Trace)]`'s tokens (`::patina_core::SlotVisitor`) name, and
-/// the trait object a root provider is lent until 4c. It cannot be
+/// and `#[derive(Trace)]`'s tokens (`::patina_core::SlotVisitor`) name; a
+/// root provider is lent the gc trait's object, `DynSlotVisitor`. It cannot be
 /// implemented otherwise: a visitor writes
 /// `unsafe impl GcSlotVisitor<CoreModel> for V`, through core's re-exports
 /// of the gc trait and the model, for a crate with no patina-gc dependency
@@ -354,25 +355,68 @@ pub trait Trace {
     fn trace<V: SlotVisitor + ?Sized>(&self, v: &mut V);
 }
 
+// patina-gc::visit and patina-gc::roots (5a.3's PR 4c)
+
+/// Which collection a provider reports for (§14); every one is `Major`
+/// until generations come, and nothing reads it before stage 7.
+pub enum RootPass { Minor, Major }
+
 /// Implemented by anything that owns live values (#682): registered with
 /// the heap's `RootSet` for every collection until its token drops, or lent
 /// to one collection by the running machine — the VM's `VmState`, the
-/// tree-walker's evaluator and in-flight `StepResult`.
-pub trait RootProvider {
-    fn trace_roots(&self, v: &mut dyn SlotVisitor);
-    fn ready(&self) -> bool { true }  // a collection waits for every one
+/// tree-walker's evaluator and in-flight `StepResult`. An `unsafe trait`
+/// (D3b (a)), generic over the model.
+///
+/// # Safety
+///
+/// An implementation promises, in every call:
+/// 1. Completeness: it reports every live value it owns, each where it
+///    lives or, where nothing may move it, by copy. A provider that reports
+///    through the embedder's traces rests this on them, a safe trait
+///    (whether `Trace` and `WalkState` become unsafe goes with 5b,
+///    decision 13 on #1053).
+/// 2. Its own values: words of the values it holds, and slots it owns. Safe
+///    code can still forge a word through a safe trace; the marker accepts
+///    any word without UB (bounds-checked), a logic error until 5b.
+/// 3. The lend: it lends the visitor only for the call, to its own traces
+///    and helpers, and keeps nothing of it, the walk state included.
+/// 4. Readiness: `ready` answers false whenever a report could not be made
+///    now; after it answers true, the call that follows makes every report.
+///    It is asked only of registered providers: a lender (a machine at its
+///    safe point, `collect_for_tests`) guarantees its providers are ready.
+pub unsafe trait RootProvider<M: ObjectModel> {
+    fn trace_roots(&self, pass: RootPass, v: &mut dyn SlotVisitor<M>);  // D4: not `trace` (E0034)
+    fn ready(&self) -> bool { true }  // D5: a collection waits for every registered one
     // No other hook: the rounds a provider took in the fixpoint went with
     // what they served — VM code ids at 4e.3 (#943), and the continuation
     // ids and the weak tables' pruning (`trace_weak_ids`, `sweep_weak`) at
     // 4e.5 (#945, §9.5).
 }
 
-/// The providers registered with one heap (`Heap::root_set`).
-impl RootSet {
-    pub fn register(self: &Rc<Self>, p: Box<dyn RootProvider>) -> RootToken;
+/// The providers registered with one heap (`Heap::root_set`), behind a
+/// `HeapTable`; a hand-written `Default`, since a model need not be one.
+pub struct RootSet<M: ObjectModel> { /* HeapTable<Providers<M>> */ }
+impl<M: ObjectModel> RootSet<M> {
+    pub fn register(self: &Rc<Self>, p: Box<dyn RootProvider<M>>) -> RootToken<M>;  // D19
+    pub fn registered(&self) -> usize;
+    #[doc(hidden)] pub fn ready(&self) -> bool;                         // core's safe points
+    #[doc(hidden)] pub fn snapshot(&self) -> Vec<Rc<dyn RootProvider<M>>>;  // one collection's list
 }
 /// Dropping it unregisters the provider; it holds the set weakly.
-pub struct RootToken { /* Weak<RootSet>, id */ }
+pub struct RootToken<M: ObjectModel> { /* Weak<RootSet<M>>, id */ }
+
+// patina-core::heap::gc and heap::weak_roots: every old path kept
+
+pub use patina_gc::{RootPass, RootProvider};  // core's providers: `unsafe impl RootProvider<CoreModel> for P`
+pub type RootSet = patina_gc::RootSet<CoreModel>;
+pub type RootToken = patina_gc::RootToken<CoreModel>;
+pub type DynSlotVisitor<'a> = dyn patina_gc::SlotVisitor<CoreModel> + 'a;  // what a provider is lent
+
+/// Q3 (a) on #1053: the adapter a `#![forbid(unsafe_code)]` crate registers
+/// what it owns through. It holds a `RefCell` weakly, reports what `T`'s
+/// `Trace` reports, and is not ready while `T` is borrowed mutably.
+pub struct WeakRoots<T: Trace + 'static>(Weak<RefCell<T>>);
+unsafe impl<T: Trace + 'static> RootProvider<CoreModel> for WeakRoots<T> { /* … */ }
 
 /// Swappable algorithm. Non-moving is a contract: implementations may not
 /// relocate live slots. Automatic policy is expressed as a threshold (bytes
@@ -382,7 +426,7 @@ pub struct RootToken { /* Weak<RootSet>, id */ }
 /// since #624, with every other way to run a collection (§7).
 pub(crate) trait Collector {
     // `roots`: what the machine lends; the registered ones are added.
-    fn collect(&mut self, heap: &mut Heap, roots: &[&dyn RootProvider]) -> GcStats;
+    fn collect(&mut self, heap: &mut Heap, roots: &[&dyn RootProvider<CoreModel>]) -> GcStats;
 }
 
 /// In `patina-gc` since 5a.3 (#1053), re-exported by core at its old path.
@@ -424,12 +468,17 @@ Notes:
 - `collect` traces the providers registered with the heap's `RootSet` beside
   the slice the running machine lends it: the VM its `VmState`, the
   tree-walker its evaluator and current step, as §14's `MutatorSet` will lend
-  each thread (`PRD/GC_PRD.md`). The library registry is registered, by each
-  backend that makes one (`LibraryRegistry::register_roots`), and is not
-  ready while a load holds it, so a collection then waits, as each backend's
-  safe point waited for it before #682.
+  each thread (`PRD/GC_PRD.md`). Every provider is traced with
+  `RootPass::Major`. The library registry is registered, by each backend
+  that makes one (`LibraryRegistry::register_roots`), as a core
+  `WeakRoots` over it (Q3 (a) on #1053: `patina-runtime` forbids unsafe
+  code, so it holds no provider impl of its own), and is not ready while a
+  load holds it, so a collection then waits, as each backend's safe point
+  waited for it before #682.
 - Every table the heap keeps in Rust that is reached outside the heap's
-  borrow takes one wrapper, `HeapTable` (#687, addition C3): the handle
+  borrow takes one wrapper, `HeapTable` (#687, addition C3; patina-gc's
+  since 5a.3, which moved it there with the root set, and re-exported at
+  core's `heap::table`, where its list of core's tables stays): the handle
   table's entries, its standard port parameters, the root set, the literal
   pool, the `PortTable` and the `FinalRegistry` (#785), the namespaces'
   placeholder stores and the heap's list of them (#836), the `CodeStore`
@@ -1181,7 +1230,8 @@ the `current_step: StepResult` local** in `eval_in_env`'s trampoline loop
 ### 5.2 VM
 
 Everything hangs off `VmState` (`crates/patina-vm/src/runtime/vm_state.rs`).
-Its `RootProvider` implementation lives in the child module
+Its `RootProvider` implementation, an `unsafe impl RootProvider<CoreModel>`
+taking the pass since 5a.3 (#1053), lives in the child module
 `runtime/vm_state/gc_roots.rs`, which until 4e.5 (#945) was also the only
 production code outside the storage implementation allowed to prune its
 private weak stores, the continuation tables. The dynamic
@@ -1473,8 +1523,8 @@ expansion runs in (§7; point C of `PRD/GC_PRD.md` §11.3).
 
 | Root | Location | Notes |
 |------|----------|-------|
-| `LibraryRegistry.libraries[*]` | `crates/patina-runtime/src/library_registry.rs` | Each `Library` has `exports: HashMap<String, BindingCell>` **and** `env: Rc<Environment>` — two root sets per library. **`impl RootProvider for LibraryRegistry`** lives in `patina-runtime`, so both backends share the rule, and each registers the registry it makes with its heap (`LibraryRegistry::register_roots`, #682), as a provider that holds it weakly and is not ready while a load holds it; each `Library`'s derived trace (#686) reports each export's cell, pinned: the cell its binding named when the library was built, resolved one hop to the owning cell, or a free cell for an export with no binding behind it (#834, §4.7) |
-| `LibraryRegistry.loading_stack[*]` | `crates/patina-runtime/src/library_registry.rs` | A library being loaded: the environment it is built in and the body forms it has not yet run, handed over by `ParsedLibrary::hand_to` and traced, pinned, by the same `impl RootProvider for LibraryRegistry` (#677). Each entry names the thread that started the load (#688), so a cycle is found per thread, and another thread's import of the same library will wait for the load once stage 9 has threads |
+| `LibraryRegistry.libraries[*]` | `crates/patina-runtime/src/library_registry.rs` | Each `Library` has `exports: HashMap<String, BindingCell>` **and** `env: Rc<Environment>` — two root sets per library. **`LibraryRegistry::register_roots`** lives in `patina-runtime`, so both backends share the rule, and each registers the registry it makes with its heap through it (#682), as core's `WeakRoots` over the registry (Q3 (a) on #1053: the runtime forbids unsafe code and holds no provider impl), which holds it weakly, reports its derived trace and is not ready while a load holds it; each `Library`'s derived trace (#686) reports each export's cell, pinned: the cell its binding named when the library was built, resolved one hop to the owning cell, or a free cell for an export with no binding behind it (#834, §4.7) |
+| `LibraryRegistry.loading_stack[*]` | `crates/patina-runtime/src/library_registry.rs` | A library being loaded: the environment it is built in and the body forms it has not yet run, handed over by `ParsedLibrary::hand_to` and traced, pinned, by the same registered `WeakRoots` (#677). Each entry names the thread that started the load (#688), so a cycle is found per thread, and another thread's import of the same library will wait for the load once stage 9 has threads |
 | `ParsedLibrary.body` | `crates/patina-runtime/src/library_loader.rs` | Unevaluated forms between parsing and the hand-over to the load's entry, or for the whole load where nothing hands them over; covered by deferral |
 | `Heap.symbol_table` | `heap/mod.rs:255` | Treated as a root set in v1 → symbols immortal (§9.2) |
 | `Heap.handles` | `heap/handles.rs` | What hosts keep across evaluations, each rooted until its handle is dropped: an `Owned` handle's value (#605) — what the `eval_*_owned` methods and `Interpreter::lookup` answer, and the last value of a program the interpreter is running — and an `OwnedEnvironment`'s namespace (#620) — a host namespace from `Interpreter::new_environment` (#835), or one `Heap::hold_namespace` held — queued by `walks::env` and walked in the drain with everything bound in it. Also the environments hosts hold by their own `Rc` and lend to the legacy pipeline, kept weakly and traced while anything holds them. Visited in `GcVisitor::new` beside the intern tables, so every collection on either backend traces them; visited, not only marked, since a handle's value can be anything. A handle holds its table weakly and keeps nothing alive |
@@ -1536,11 +1586,14 @@ a traced struct, or a root provider meets two rules:
    the `scan_frames` and `scan_window` a capture shares, which takes each
    frame apart by name; and each root provider's `trace_roots`, a call to its
    derived trace — `VmState`'s, the tree-walker's `Evaluator`'s and
-   `StepRoots`', the library registry's and a compilation's literal pool's
-   (`literal_pool.rs`). A new trace function joins that list,
-   and an `impl RootProvider for` outside test code in a file the list does not
-   name with `trace_roots` fails the script, so a new root provider cannot
-   go unread.
+   `StepRoots`', core's adapter `WeakRoots` (`heap/weak_roots.rs`, Q3 (a)
+   on #1053), through which the library registry's derived trace is
+   registered, and a compilation's literal pool's (`literal_pool.rs`). A
+   new trace function joins that list, and an `impl` of `RootProvider`,
+   generic or not (`unsafe impl RootProvider<CoreModel> for X`), its header
+   on one line or wrapped by rustfmt across several, outside test code in a
+   file the list does not name with `trace_roots` fails the script, so a
+   new root provider cannot go unread.
 2. **A sentinel test whose value is reachable only through the new edge**
    (#164's rule). The test builds the struct by a struct literal, so a new
    field breaks the test as well; puts a fresh value in every field that can
@@ -1566,7 +1619,11 @@ a traced struct, or a root provider meets two rules:
    a frame of either continuation kind, the running code), with the code
    store alone keeping none (#836, #943);
    `cps_eval/gc_roots/sentinel_tests.rs` for the tree-walker's, on the
-   tree-walker; and `library_registry.rs`'s `gc_root_tests`.
+   tree-walker; and `library_registry.rs`'s `gc_root_tests`, which since
+   5a.3 lend the registry through core's `WeakRoots`, the provider
+   `register_roots` registers, so they pin the production path; the
+   adapter's own tests are `heap::weak_roots::tests`, and patina-gc's root
+   set has its own in `roots::tests`.
 
 This is detection on today's collector. `PRD/GC_PRD.md` replaces it with
 generated tracing: `declare_layouts!` for heap kinds (stage 5a) and a `Trace`
@@ -3279,7 +3336,9 @@ address against the reservation's base, and the plain build's cast of a
 PR 4a) and the reservation's: the libc
 mappings behind `VirtualMemory` (`vm.rs`: `mmap`, `madvise`, `munmap`,
 `sysconf`), the allocator calls of its `VecBacked`, and `Reservation`'s
-address arithmetic, decommit and release; the memory budget's readings
+address arithmetic, decommit and release; `HeapTable`'s unguarded read
+(`with_unguarded`, moved from core with the table at 5a.3's PR 4c); the
+memory budget's readings
 of the machine (`budget.rs`: `sysctlbyname`, `sysconf`, `getrlimit`,
 5a.3); the remote post's reach through a pointer to the `Mutator`'s two
 atomic words (`Mutator::post_remote_at`, moved from core at 5a.3), and the
@@ -3312,11 +3371,21 @@ word other than the one a slot held says why nothing reads it. A model's
 `WalkState` and core's `Trace` stay safe traits: nothing unsafe reads the
 walk state today, and whether they become unsafe, once words are addresses
 and completeness is soundness, goes with stage 5b (decision 13 on #1053).
+`RootProvider<M>` is an unsafe trait of `patina-gc`'s too since PR 4c,
+with four clauses (§4.1: completeness, its own values, the lend,
+readiness), whose first two rest on the traces a provider reports through,
+safe as said. Every provider is an `unsafe impl RootProvider<CoreModel>`
+with a `// SAFETY:` comment, in core, the VM and the tree-walker, which
+`undocumented_unsafe_blocks` requires of an `unsafe impl` as of a block.
+A crate that forbids unsafe code roots what it owns through core's
+adapter, `WeakRoots<T>` (Q3 (a) on #1053), which carries the impl and
+reports what `T`'s `Trace` reports: the runtime's library registry does,
+and the runtime keeps its `#![forbid(unsafe_code)]`.
 `ObjectModel::drain_walks` is provided, delegating to the walk state's
 drain, and is never overridden; only `declare_layouts!` implements the
 model, and it does not. Safe code can still make a word of its own
-bits and report it (`Word::from_raw` and a safe `Trace`; a safe root
-provider too, until 4c makes that trait unsafe); the marker accepts it without undefined
+bits and report it (`Word::from_raw` and a safe `Trace`, which a root
+provider may report through, unsafe trait though it is); the marker accepts it without undefined
 behaviour, since it bounds-checks every index it reads (`MarkBits::set`,
 the arenas, `check_reached`), so it is a logic error until stage 5b makes
 words addresses. Core's `unsafe` blocks are libc calls (the OS readings, the
@@ -3324,7 +3393,9 @@ interrupt's signal), the interrupt cell's remote post through the
 carrier's pointer (`InterruptCell::post`, which calls patina-gc's
 `Mutator::post_remote_at`), the carrier's one call of `embedder_words`
 (D8 (b)), the branding of a raw word or slice as a `Value`,
-the code store's boxed bodies, the unguarded table reads, the unchecked
+the code store's boxed bodies, the unguarded table reads (through
+`HeapTable::with_unguarded`, patina-gc's since 5a.3, a hidden `pub unsafe
+fn`, whose own block moved there with it), the unchecked
 read of a descriptor's parts, the private cast of a `Cell<TaggedValue>` to a
 `HeapSlot` that only `Trace` calls (`heap/trace.rs`, with its threaded
 build's write-back), and `TaggedValue::from_word`, crate-private, by which
@@ -4068,7 +4139,9 @@ runs it before stage 9, enabling it needs decision 7, and
   ignored there.
 - **`HeapTable` is behind a `Mutex`.** A nested access, which the default
   build's `RefCell` panics on, waits on its own lock there, so the default
-  build is where a nested one is found.
+  build is where a nested one is found. The table is `patina-gc`'s since
+  5a.3, so the lock is behind that crate's `threaded`, which core's
+  forwards to.
 - **The metadata byte** is `patina-gc`'s `MetaByte` (5a.5, #1053): a
   `Cell<u8>`, and in this build an `AtomicU8` read and written relaxed, as
   a `HeapSlot`'s word is, whose `set_state` is a compare-and-swap loop that

@@ -16,8 +16,8 @@ use patina_core::cps_expr::{CpsExpr, CpsExprKind};
 use patina_core::heap::gc::collect_for_tests;
 use patina_core::heap::sentinels::Sentinels;
 use patina_core::{
-    CpsContinuation, DynamicWindRecord, Environment, GcController, Heap, RootProvider, SharedHeap,
-    TaggedValue,
+    CoreModel, CpsContinuation, DynamicWindRecord, Environment, GcController, Heap, RootProvider,
+    SharedHeap, TaggedValue,
 };
 use patina_runtime::{LibraryLoaderRegistry, LibraryRegistry};
 
@@ -196,7 +196,9 @@ fn every_step_result_field_is_traced() {
             expr: (i == 0).then_some(&*entry_expr),
         })
         .collect();
-    let providers: Vec<&dyn RootProvider> = roots.iter().map(|r| r as &dyn RootProvider).collect();
+    let providers: Vec<&dyn RootProvider<CoreModel>> = (roots.iter())
+        .map(|r| r as &dyn RootProvider<CoreModel>)
+        .collect();
 
     let mut heap = shared.borrow_mut();
     collect_for_tests(&mut heap, &providers);

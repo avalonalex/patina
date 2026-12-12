@@ -745,58 +745,35 @@ impl Default for LibraryRegistry {
     }
 }
 
-/// Every loaded library is a GC root: each carries both an `exports` map and
-/// an environment (`docs/GC_DESIGN.md` §5.3). So is every library being
-/// loaded, its environment and the body forms it has not yet run (#677).
-/// Implemented here so both backends root libraries identically — the rule
-/// lives with the registry rather than being restated in each backend's root
-/// provider.
-///
-/// Its trace is derived (#686); pinned by the sentinel tests
-/// `a_registered_library_is_a_root` and `a_library_being_loaded_is_a_root`.
-impl patina_core::RootProvider for LibraryRegistry {
-    /// Every value here is reported pinned, by copy (#682): a library's
-    /// export cells (#834), and the forms a load has not yet run as well.
-    fn trace_roots(&self, visitor: &mut dyn patina_core::SlotVisitor) {
-        self.trace(visitor);
-    }
-}
-
 impl LibraryRegistry {
     /// Register `registry` with `heap`'s root set, so that every collection
     /// of the heap traces it, until the token returned drops (#682). The
     /// backend that made the registry keeps the token beside it.
+    ///
+    /// Every loaded library is a GC root: each carries both an `exports` map
+    /// and an environment (`docs/GC_DESIGN.md` §5.3). So is every library
+    /// being loaded, its environment and the body forms it has not yet run
+    /// (#677). Registered here so both backends root libraries identically —
+    /// the rule lives with the registry rather than being restated in each
+    /// backend's root provider. Every value is reported pinned, by copy
+    /// (#682): a library's export cells (#834), and the forms a load has not
+    /// yet run as well.
+    ///
+    /// Through core's adapter, [`patina_core::WeakRoots`] (Q3 (a) on #1053),
+    /// which carries the `unsafe impl` of the provider trait this crate,
+    /// `#![forbid(unsafe_code)]`, cannot write: it holds the registry weakly,
+    /// so it keeps nothing alive and a registry already dropped has nothing
+    /// to trace, and it is not ready while a library load holds the registry
+    /// mutably, since tracing without the libraries would free live values.
+    /// What it reports is the registry's derived trace (#686), pinned by the
+    /// sentinel tests `a_registered_library_is_a_root` and
+    /// `a_library_being_loaded_is_a_root`.
     pub fn register_roots(
         registry: &std::rc::Rc<std::cell::RefCell<Self>>,
         heap: &patina_core::Heap,
     ) -> patina_core::RootToken {
         heap.root_set()
-            .register(Box::new(RegisteredRegistry(std::rc::Rc::downgrade(
-                registry,
-            ))))
-    }
-}
-
-/// A registry as a registered root provider: held weakly, so that it keeps
-/// nothing alive, and a registry already dropped has nothing to trace.
-struct RegisteredRegistry(std::rc::Weak<std::cell::RefCell<LibraryRegistry>>);
-
-impl patina_core::RootProvider for RegisteredRegistry {
-    fn trace_roots(&self, visitor: &mut dyn patina_core::SlotVisitor) {
-        if let Some(registry) = self.0.upgrade() {
-            let registry = registry
-                .try_borrow()
-                .expect("the collection asked `ready` first");
-            patina_core::RootProvider::trace_roots(&*registry, visitor);
-        }
-    }
-
-    /// Not while a library load holds the registry mutably: libraries are a
-    /// root set, and tracing without them would free live values.
-    fn ready(&self) -> bool {
-        self.0
-            .upgrade()
-            .is_none_or(|registry| registry.try_borrow().is_ok())
+            .register(Box::new(patina_core::WeakRoots::new(registry)))
     }
 }
 
@@ -902,20 +879,12 @@ mod tests {
     /// old binding through the cell, a collection after included.
     #[test]
     fn a_replaced_library_gives_its_namespace_charge_back_when_it_drops() {
-        use patina_core::RootProvider;
-        use patina_core::SlotVisitor;
+        use patina_core::WeakRoots;
         use patina_core::environment::Environment;
         use patina_core::heap::gc::collect_for_tests;
         use patina_core::heap::new_shared_heap;
+        use std::cell::RefCell;
         use std::rc::Rc;
-
-        /// Roots the importer alone, through its `Rc`'s trace, the edge.
-        struct Importer<'a>(&'a Rc<Environment>);
-        impl RootProvider for Importer<'_> {
-            fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
-                patina_core::Trace::trace(self.0, visitor);
-            }
-        }
 
         let heap = new_shared_heap();
         let external = || heap.borrow().external_bytes();
@@ -958,7 +927,10 @@ mod tests {
         // The importer reads the old binding through its cell, which its
         // record alone keeps.
         assert_eq!(importer.get(&heap, "v"), one);
-        collect_for_tests(&mut heap.borrow_mut(), &[&Importer(&importer)]);
+        // Roots the importer alone, through its `Rc`'s trace, the edge.
+        let rooted = Rc::new(RefCell::new(Rc::clone(&importer)));
+        collect_for_tests(&mut heap.borrow_mut(), &[&WeakRoots::new(&rooted)]);
+        drop(rooted);
         assert_eq!(importer.get(&heap, "v"), one);
 
         drop(importer);
@@ -1128,26 +1100,27 @@ mod tests {
     }
 }
 
-/// The registry's root provider (#623): built by a struct literal, so a new
-/// field breaks this test as well as `trace_roots`, with a registered
+/// The registry's roots (#623), through core's `WeakRoots`, the provider
+/// `register_roots` registers: built by a struct literal, so a new field
+/// breaks this test as well as the derived trace, with a registered
 /// library whose export and environment each hold a value nothing else
 /// reaches. `Library`'s own fields are pinned in patina-core
 /// (`library_exports_and_environment`).
 #[cfg(test)]
 mod gc_root_tests {
     use super::*;
-    use patina_core::Environment;
-    use patina_core::RootProvider;
     use patina_core::heap::gc::collect_for_tests;
     use patina_core::heap::sentinels::Sentinels;
+    use patina_core::{Environment, RootProvider, WeakRoots};
+    use std::cell::RefCell;
 
     /// A registered registry is not ready while a load holds it, which keeps
     /// a collection waiting rather than tracing without the libraries; and a
     /// registry already dropped is ready, having nothing to trace (#682).
     #[test]
     fn a_registered_registry_waits_for_a_load_that_holds_it() {
-        let registry = Rc::new(std::cell::RefCell::new(LibraryRegistry::new()));
-        let provider = RegisteredRegistry(Rc::downgrade(&registry));
+        let registry = Rc::new(RefCell::new(LibraryRegistry::new()));
+        let provider = WeakRoots::new(&registry);
         assert!(provider.ready());
         let held = registry.borrow_mut();
         assert!(!provider.ready());
@@ -1179,8 +1152,9 @@ mod gc_root_tests {
             host_libraries: std::collections::HashSet::new(),
         };
 
+        let registry = Rc::new(RefCell::new(registry));
         let mut heap = shared.borrow_mut();
-        collect_for_tests(&mut heap, &[&registry]);
+        collect_for_tests(&mut heap, &[&WeakRoots::new(&registry)]);
         s.assert_survived(&heap);
     }
 
@@ -1213,8 +1187,9 @@ mod gc_root_tests {
             host_libraries: std::collections::HashSet::new(),
         };
 
+        let registry = Rc::new(RefCell::new(registry));
         let mut heap = shared.borrow_mut();
-        collect_for_tests(&mut heap, &[&registry]);
+        collect_for_tests(&mut heap, &[&WeakRoots::new(&registry)]);
         s.assert_survived(&heap);
     }
 }

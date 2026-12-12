@@ -465,15 +465,18 @@ fn allocated_while_finalizing(before: (usize, u64), after: (usize, u64)) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heap::gc::{MarkSweepCollector, RootProvider, SlotVisitor};
+    use crate::heap::gc::{DynSlotVisitor, MarkSweepCollector, RootPass, RootProvider};
+    use crate::heap::layouts::CoreModel;
     use crate::port::Port;
     use std::path::Path;
 
     #[derive(Default)]
     struct Roots(Vec<TaggedValue>);
 
-    impl RootProvider for Roots {
-        fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
+    // SAFETY: test-only. It reports every value it holds, pinned, and keeps
+    // nothing of the visitor.
+    unsafe impl RootProvider<CoreModel> for Roots {
+        fn trace_roots(&self, _pass: RootPass, visitor: &mut DynSlotVisitor<'_>) {
             for &value in &self.0 {
                 visitor.pinned(value.to_word());
             }

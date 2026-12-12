@@ -549,7 +549,7 @@ impl Rewriter {
 /// as a slot (#908).
 #[test]
 fn every_slot_the_vm_reports_is_where_its_value_lives() {
-    use patina_core::RootProvider;
+    use patina_core::{RootPass, RootProvider};
     let fixnum = TaggedValue::fixnum;
     let mut state = VmState::on_a_fresh_heap();
     let code = code_holding(Vec::new());
@@ -583,7 +583,7 @@ fn every_slot_the_vm_reports_is_where_its_value_lives() {
     assert_eq!(held.len(), 3 + 2);
 
     let mut rewriter = Rewriter::default();
-    state.trace_roots(&mut rewriter);
+    state.trace_roots(RootPass::Major, &mut rewriter);
     assert_eq!(
         rewriter.slots.len(),
         held.len(),
@@ -592,7 +592,7 @@ fn every_slot_the_vm_reports_is_where_its_value_lives() {
     for_each_slot(&state, |slot| assert_eq!(slot.get(), rewriter.marker(slot)));
 
     rewriter.restoring = true;
-    state.trace_roots(&mut rewriter);
+    state.trace_roots(RootPass::Major, &mut rewriter);
     assert_eq!(values(&state), held);
 }
 

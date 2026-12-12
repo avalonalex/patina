@@ -49,7 +49,6 @@ pub mod mutator;
 mod numeric;
 mod port_table;
 pub mod reservation;
-mod root_set;
 mod scope_sets;
 // Sentinel values for the collector's field tests (#623): patina-core's own
 // tests, and other crates' under `test-support`.
@@ -68,6 +67,10 @@ pub(crate) mod trace_sentinels;
 // walk state every slot visitor answers (D1 (b) on #1053).
 pub(crate) mod walks;
 pub use walks::TreeWalks;
+// The adapter a crate that forbids unsafe code registers what it owns
+// through (Q3 (a) on #1053): the `unsafe impl RootProvider` is core's.
+mod weak_roots;
+pub use weak_roots::WeakRoots;
 
 use crate::tagged_value::{HeapIndex, TaggedValue};
 use account::ByteAccount;

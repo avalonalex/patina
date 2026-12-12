@@ -27,7 +27,9 @@ libc = "0.2"
 gc-check = []
 # The threaded build's bodies (#711; `PRD/GC_PRD.md` §18.1): `HeapSlot`'s
 # word, `MetaByte`'s byte and the `Mutator`'s owner-only words as relaxed
-# atomics, `set_state` a compare-and-swap loop. Bodies only, as core's
+# atomics, `set_state` a compare-and-swap loop, and `HeapTable`'s state
+# behind a `Mutex` in place of a `RefCell` (core's table until 5a.3, #1053).
+# Bodies only, as core's
 # feature, which forwards to this one; `--all-features` clippy lints them.
 # This crate's first feature that is not additive, deliberately: it removes
 # `HeapSlot::from_cell` and `from_cells` (D3 (a) on #1053), which would let

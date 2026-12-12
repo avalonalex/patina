@@ -74,7 +74,6 @@ use super::account::{
 use super::check::SlotChecks;
 use super::layouts::CoreModel;
 use super::mutator::Carrier;
-pub use super::root_set::{RootSet, RootToken};
 use super::telemetry::{CollectReason, CollectionRecord, PhaseTimes};
 use super::trace::Trace;
 use super::walks::TreeWalks;
@@ -263,10 +262,10 @@ pub use patina_gc::stats::{ArenaCounts, GcStats};
 
 /// Core's name for a visitor over its model, [`CoreModel`]: the bound that
 /// [`Trace`], core's walks and `#[derive(Trace)]`'s tokens
-/// (`::patina_core::SlotVisitor`) name, and the trait object a root
-/// provider is lent (`&mut dyn SlotVisitor`). Every visitor of the
-/// contract over core's model has it, through the blanket impl below; it
-/// cannot be implemented otherwise. Implement [`GcSlotVisitor`]`<CoreModel>`
+/// (`::patina_core::SlotVisitor`) name; a root provider is lent the gc
+/// trait's object, [`DynSlotVisitor`], which meets the bound too. Every
+/// visitor of the contract over core's model has it, through the blanket
+/// impl below; it cannot be implemented otherwise. Implement [`GcSlotVisitor`]`<CoreModel>`
 /// (`patina_gc::SlotVisitor`, 5a.3 on #1053), whose `# Safety` clauses are
 /// the contract: per-slot identity, the visitor's own walk state, and the
 /// heap it lends.
@@ -305,8 +304,8 @@ pub use patina_gc::stats::{ArenaCounts, GcStats};
 /// reads its register maps through it.
 ///
 /// Safe code can still make a word of its own bits and report it
-/// (`Word::from_raw` and a safe `Trace`; a safe root provider too, until 4c
-/// makes that trait unsafe), and the marker accepts it without undefined
+/// (`Word::from_raw` and a safe `Trace`, which a root provider may report
+/// through), and the marker accepts it without undefined
 /// behaviour, since it bounds-checks every index it reads (`MarkBits::set`,
 /// the arenas, `check_reached`): a logic error until stage 5b makes words
 /// addresses.
@@ -320,26 +319,43 @@ impl<V: patina_gc::SlotVisitor<CoreModel> + ?Sized> SlotVisitor for V {}
 /// import where a concrete visitor calls them.
 pub use patina_gc::SlotVisitor as GcSlotVisitor;
 
-/// Implemented by anything that owns live values (`PRD/GC_PRD.md` §14). A
+/// Implemented by anything that owns live values (`PRD/GC_PRD.md` §14):
+/// patina-gc's unsafe trait since 5a.3 (#1053), generic over the model, so
+/// core's providers are `unsafe impl RootProvider<CoreModel> for P`, and
+/// each is lent a [`DynSlotVisitor`]. The trait's `# Safety` clauses are
+/// the contract: completeness, its own values, the lend and readiness. A
 /// provider reaches a collection one of two ways (#682):
 /// - registered with the heap's [`RootSet`], for every collection until its
-///   [`RootToken`] drops: the library registry, and whatever a host or a
-///   debugger keeps;
+///   [`RootToken`] drops: the library registry, through [`WeakRoots`]
+///   (Q3 (a) on #1053, since its crate forbids unsafe code), a
+///   compilation's literal pool, and whatever a host or a debugger keeps. A
+///   collection asks each registered provider whether it is ready;
 /// - lent to one collection by the running machine, which passes its own
 ///   state at each safe point: the VM's `VmState`, the tree-walker's
-///   evaluator and in-flight `StepResult`. §14's `MutatorSet` will lend
-///   each thread's stack the same way.
-pub trait RootProvider {
-    fn trace_roots(&self, visitor: &mut dyn SlotVisitor);
+///   evaluator and in-flight `StepResult`. A lender guarantees its
+///   providers are ready (the fourth clause), and `ready` is not asked of
+///   them. §14's `MutatorSet` will lend each thread's stack the same way.
+///
+/// [`WeakRoots`]: super::WeakRoots
+pub use patina_gc::RootProvider;
 
-    /// Whether this provider can report its roots now. A collection waits
-    /// for every registered provider to be ready, as a safe point waits when
-    /// its own roots are unavailable: the library registry is not while a
-    /// load holds it, and tracing without it would free live values.
-    fn ready(&self) -> bool {
-        true
-    }
-}
+/// Which collection a provider reports for (`PRD/GC_PRD.md` §14): every
+/// collection passes [`RootPass::Major`] until generations come.
+pub use patina_gc::RootPass;
+
+/// The root providers registered with a heap (patina-gc's
+/// `RootSet<CoreModel>`, 5a.3 on #1053), each until its [`RootToken`] drops.
+pub type RootSet = patina_gc::RootSet<CoreModel>;
+
+/// A provider's registration with a heap's [`RootSet`] (patina-gc's
+/// `RootToken<CoreModel>`). Dropping it unregisters the provider.
+pub type RootToken = patina_gc::RootToken<CoreModel>;
+
+/// A visitor over core's model as a root provider is lent it
+/// (`&mut DynSlotVisitor<'_>`): the trait object of the contract's visitor
+/// trait, `dyn patina_gc::SlotVisitor<CoreModel>`, which core's alias
+/// [`SlotVisitor`] cannot name as `dyn SlotVisitor`.
+pub type DynSlotVisitor<'a> = dyn patina_gc::SlotVisitor<CoreModel> + 'a;
 
 /// A pluggable collection algorithm. Implementations must be **non-moving**:
 /// live slots may never be relocated, because raw arena indices escape
@@ -368,14 +384,14 @@ pub(crate) trait Collector {
     fn collect_accounted(
         &mut self,
         heap: &mut Heap,
-        roots: &[&dyn RootProvider],
+        roots: &[&dyn RootProvider<CoreModel>],
     ) -> (GcStats, usize);
 
     /// [`Self::collect_accounted`]'s stats alone: for the tests that drive
     /// a collector with no controller, and so with no record to keep the
     /// sweep's reading.
     #[cfg(any(test, feature = "test-support"))]
-    fn collect(&mut self, heap: &mut Heap, roots: &[&dyn RootProvider]) -> GcStats {
+    fn collect(&mut self, heap: &mut Heap, roots: &[&dyn RootProvider<CoreModel>]) -> GcStats {
         self.collect_accounted(heap, roots).0
     }
 }
@@ -956,7 +972,7 @@ impl GcController {
     pub(crate) fn collect(
         &mut self,
         heap: &mut Heap,
-        roots: &[&dyn RootProvider],
+        roots: &[&dyn RootProvider<CoreModel>],
         at_call: bool,
     ) -> GcStats {
         if GC_CHECK {
@@ -1114,7 +1130,7 @@ impl GcController {
     pub fn safe_point(
         gc: &RefCell<Self>,
         driver: &mut GcDriver,
-        with_roots: impl FnOnce(&mut dyn FnMut(&[&dyn RootProvider])),
+        with_roots: impl FnOnce(&mut dyn FnMut(&[&dyn RootProvider<CoreModel>])),
     ) -> bool {
         if !driver.mutator.poll_due() {
             return false;
@@ -1128,7 +1144,7 @@ impl GcController {
     fn safe_point_cold(
         gc: &RefCell<Self>,
         driver: &mut GcDriver,
-        with_roots: impl FnOnce(&mut dyn FnMut(&[&dyn RootProvider])),
+        with_roots: impl FnOnce(&mut dyn FnMut(&[&dyn RootProvider<CoreModel>])),
     ) -> bool {
         // The poll is due for a collection: the only event posted today
         // (#699). An interrupt (#701) will be serviced beside it.
@@ -1194,7 +1210,7 @@ impl GcController {
         gc: &RefCell<Self>,
         driver: &mut GcDriver,
         kind: CollectKind,
-        with_roots: impl FnOnce(&mut dyn FnMut(&[&dyn RootProvider])),
+        with_roots: impl FnOnce(&mut dyn FnMut(&[&dyn RootProvider<CoreModel>])),
     ) -> bool {
         AssertNoGcCount::of(&driver.heap).assert_none_open();
         // The one kind there is: a full collection.
@@ -2455,7 +2471,7 @@ impl Default for MarkSweepCollector {
 /// whose handle had died (`trace_weak_ids`, `sweep_weak`).
 pub(crate) fn run_mark_phase(
     heap: &mut Heap,
-    roots: &[&dyn RootProvider],
+    roots: &[&dyn RootProvider<CoreModel>],
 ) -> (MarkBits, PhaseTimes) {
     let mut phases = PhaseTimes::default();
     let mut clock = Instant::now();
@@ -2466,7 +2482,7 @@ pub(crate) fn run_mark_phase(
     };
     let mut visitor = GcVisitor::new(&*heap);
     for provider in roots {
-        provider.trace_roots(&mut visitor);
+        provider.trace_roots(RootPass::Major, &mut visitor);
     }
     lap(&mut phases.roots);
     visitor.drain();
@@ -2538,12 +2554,12 @@ impl Collector for MarkSweepCollector {
     fn collect_accounted(
         &mut self,
         heap: &mut Heap,
-        roots: &[&dyn RootProvider],
+        roots: &[&dyn RootProvider<CoreModel>],
     ) -> (GcStats, usize) {
         // The providers registered with the heap, beside those the machine
         // lends this collection (#682).
         let registered = heap.root_set().snapshot();
-        let providers: Vec<&dyn RootProvider> = (roots.iter().copied())
+        let providers: Vec<&dyn RootProvider<CoreModel>> = (roots.iter().copied())
             .chain(registered.iter().map(|provider| &**provider))
             .collect();
         let (mut marks, mut phases) = run_mark_phase(heap, &providers);
@@ -2589,7 +2605,7 @@ impl Collector for MarkSweepCollector {
 /// build): a build that ships has no way to collect outside `safe_point`.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub fn collect_for_tests(heap: &mut Heap, roots: &[&dyn RootProvider]) -> GcStats {
+pub fn collect_for_tests(heap: &mut Heap, roots: &[&dyn RootProvider<CoreModel>]) -> GcStats {
     MarkSweepCollector::new().collect(heap, roots)
 }
 
@@ -2675,8 +2691,10 @@ mod tests {
         envs: Vec<Rc<Environment>>,
     }
 
-    impl RootProvider for TestRoots {
-        fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
+    // SAFETY: test-only. It reports every value it holds, pinned, and each
+    // environment through core's walk, and keeps nothing of the visitor.
+    unsafe impl RootProvider<CoreModel> for TestRoots {
+        fn trace_roots(&self, _pass: RootPass, visitor: &mut DynSlotVisitor<'_>) {
             for &value in &self.values {
                 visitor.pinned(value.to_word());
             }
@@ -2743,8 +2761,10 @@ mod tests {
             key: Cell<TaggedValue>,
             datum: Cell<TaggedValue>,
         }
-        impl RootProvider for Reporting {
-            fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
+        // SAFETY: test-only. It reports the two values it holds, as an
+        // ephemeron's key and datum, and keeps nothing of the visitor.
+        unsafe impl RootProvider<CoreModel> for Reporting {
+            fn trace_roots(&self, _pass: RootPass, visitor: &mut DynSlotVisitor<'_>) {
                 // Slots over copies of the cells' words: no `Trace` of core
                 // reports an ephemeron, and core casts a cell in place only
                 // inside `heap/trace.rs`. So this checks what the marker
@@ -2857,8 +2877,10 @@ mod tests {
     #[test]
     fn a_registered_root_is_traced_until_its_token_drops() {
         struct Holding(TaggedValue);
-        impl RootProvider for Holding {
-            fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
+        // SAFETY: test-only. It reports the value it holds, pinned, and keeps
+        // nothing of the visitor.
+        unsafe impl RootProvider<CoreModel> for Holding {
+            fn trace_roots(&self, _pass: RootPass, visitor: &mut DynSlotVisitor<'_>) {
                 visitor.pinned(self.0.to_word());
             }
         }
@@ -2886,8 +2908,11 @@ mod tests {
         #[derive(Trace)]
         struct Handler([TaggedValue; 2]);
         struct Winds(Vec<WindRecord<Handler>>);
-        impl RootProvider for Winds {
-            fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
+        // SAFETY: test-only. It reports through the records' derived trace,
+        // which reports every value they hold, and keeps nothing of the
+        // visitor.
+        unsafe impl RootProvider<CoreModel> for Winds {
+            fn trace_roots(&self, _pass: RootPass, visitor: &mut DynSlotVisitor<'_>) {
                 self.0.trace(visitor);
             }
         }
@@ -4772,8 +4797,10 @@ mod tests {
             handle: crate::heap::ExternalBytes,
             bytes: usize,
         }
-        impl RootProvider for ReleasingRoots {
-            fn trace_roots(&self, _visitor: &mut dyn SlotVisitor) {
+        // SAFETY: test-only. It holds no value, so reports none, and keeps
+        // nothing of the visitor.
+        unsafe impl RootProvider<CoreModel> for ReleasingRoots {
+            fn trace_roots(&self, _pass: RootPass, _visitor: &mut DynSlotVisitor<'_>) {
                 self.handle.release(self.bytes);
             }
         }
@@ -5070,8 +5097,10 @@ mod tests {
             token: Rc<RefCell<Option<RootToken>>>,
             held: crate::heap::ExternalBytes,
         }
-        impl RootProvider for Leaving {
-            fn trace_roots(&self, _visitor: &mut dyn SlotVisitor) {
+        // SAFETY: test-only. It holds no value, so reports none, and keeps
+        // nothing of the visitor.
+        unsafe impl RootProvider<CoreModel> for Leaving {
+            fn trace_roots(&self, _pass: RootPass, _visitor: &mut DynSlotVisitor<'_>) {
                 drop(self.token.borrow_mut().take());
             }
         }
@@ -5772,8 +5801,10 @@ mod tests {
     #[test]
     fn a_collection_waits_for_every_registered_provider() {
         struct Waiting(Rc<Cell<bool>>);
-        impl RootProvider for Waiting {
-            fn trace_roots(&self, _visitor: &mut dyn SlotVisitor) {}
+        // SAFETY: test-only. It holds no value, so reports none, and keeps
+        // nothing of the visitor; `ready` answers as the test sets it.
+        unsafe impl RootProvider<CoreModel> for Waiting {
+            fn trace_roots(&self, _pass: RootPass, _visitor: &mut DynSlotVisitor<'_>) {}
             fn ready(&self) -> bool {
                 self.0.get()
             }

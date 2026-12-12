@@ -220,6 +220,40 @@ class TraceNamesTests(unittest.TestCase):
         self.assertIn("crates/a/src/lib.rs:5: a root provider the check does not read", found[0])
         self.assertIn("crates/a/src/lib.rs:12:", found[1])
 
+    def test_an_unsafe_generic_or_wrapped_root_provider_outside_the_list_fails(self):
+        # 5a.3 (#1053): the trait is unsafe and generic over the model, and
+        # rustfmt wraps a long header before its `for`.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = root / "crates" / "a" / "src"
+            src.mkdir(parents=True)
+            (src / "lib.rs").write_text(
+                "unsafe impl RootProvider<CoreModel> for Missed {}\n"
+                "unsafe impl<T: Trace + 'static> patina_core::RootProvider<CoreModel> for W<T> {}\n"
+                "unsafe impl<F: Fn(&mut DynSlotVisitor<'_>)> RootProvider<patina_core::CoreModel>\n"
+                "    for Wrapped<F>\n"
+                "{\n"
+                "}\n"
+                "fn lend() -> impl RootProvider<CoreModel> {\n"
+                "    Lent\n"
+                "}\n"
+                "impl RootProviderish for NotOne {}\n"
+                "impl Foo for RootProvider {}\n"
+                "// unsafe impl RootProvider<CoreModel> for Commented {}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    unsafe impl<T: Trace> RootProvider<CoreModel>\n"
+                "        for InTests<T>\n"
+                "    {\n"
+                "    }\n"
+                "}\n"
+            )
+            found = check.unchecked_root_providers(root, {})
+        self.assertEqual(len(found), 3, found)
+        self.assertIn("crates/a/src/lib.rs:1: a root provider the check does not read", found[0])
+        self.assertIn("crates/a/src/lib.rs:2:", found[1])
+        self.assertIn("crates/a/src/lib.rs:3:", found[2])
+
     def test_the_repository_passes(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             status = check.main(["check_gc_trace_names.py"])

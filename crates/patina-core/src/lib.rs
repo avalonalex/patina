@@ -128,13 +128,13 @@ pub use debug_format::{
 // outside this crate collects only through `GcController::safe_point` and
 // `GcController::collect_at_call`, each with the carrier's `GcDriver`.
 pub use heap::gc::{
-    ArenaCounts, AssertNoGc, AssertNoGcCount, CollectKind, GcController, GcDeferGuard, GcDriver,
-    GcMode, GcSlotVisitor, GcStats, GcVisitor, MarkBits, NoGcScope, RootProvider, RootSet,
-    RootToken, SlotVisitor,
+    ArenaCounts, AssertNoGc, AssertNoGcCount, CollectKind, DynSlotVisitor, GcController,
+    GcDeferGuard, GcDriver, GcMode, GcSlotVisitor, GcStats, GcVisitor, MarkBits, NoGcScope,
+    RootPass, RootProvider, RootSet, RootToken, SlotVisitor,
 };
 pub use heap::{
     CheckCell, ExpansionStamp, GC_CHECK, Heap, HeapCell, SharedHeap, SpineEnd, TreeWalks,
-    VmCodeParts, WeakHeap,
+    VmCodeParts, WeakHeap, WeakRoots,
     attrs::{AllocAttrs, BarrierCall, BarrierKind, GcAttrs, PollKind, Publication, WatermarkKind},
     config::HeapConfig,
     handles::{Owned, OwnedEnvironment},

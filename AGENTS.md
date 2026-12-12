@@ -18,7 +18,7 @@ patina/
 ├── test-lib/               # third-party libraries the test lanes supply with
 │                           # `-A`, NOT bundled — see test-lib/README.md
 └── crates/
-    ├── patina-gc/          # the collector's crate, below core: heap words, slots, host payload ids, reservations, layout tables and `declare_layouts!`, metadata bytes, blocks and the small-object space, `HeapConfig` with the memory budget, `GcStats`, the `Mutator`'s words with their `event` bits, `GcAttrs`, and the visitor contract (`SlotVisitor<M>`, `WalkState`) (GC stage 5a)
+    ├── patina-gc/          # the collector's crate, below core: heap words, slots, host payload ids, reservations, layout tables and `declare_layouts!`, metadata bytes, blocks and the small-object space, `HeapConfig` with the memory budget, `GcStats`, the `Mutator`'s words with their `event` bits, `GcAttrs`, the visitor contract (`SlotVisitor<M>`, `WalkState`), the provider contract (`RootProvider<M>`, `RootPass`), the root set (`RootSet`, `RootToken`) and `HeapTable`; a root provider is an `unsafe impl`, and a crate that forbids unsafe code roots what it owns through core's `WeakRoots` (GC stage 5a)
     ├── patina-core/        # TaggedValue, Heap, Environment, CoreExpr, CpsExpr, scope sets, SourceMap
     ├── patina-trace-derive/ # #[derive(Trace)] for structures outside the heap
     ├── patina-runtime/     # Backend trait, LibraryRegistry, internal stdlib primitives

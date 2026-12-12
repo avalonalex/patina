@@ -167,7 +167,7 @@ types promised signatures name, and the raw types a host reaches from them:
 
 | Item | Side | Note |
 |------|------|------|
-| `patina_core::Cx` | inside, by its method rule | a method is inside unless its signature names a raw type (`object_type`'s `HeapObjectType`, `register_root`'s `RootProvider`, `get_procedure`'s `Procedure`, a primitive, …), which makes it raw; an `Environment` or a `Library` keeps it inside. `hold_environment` and `track_environment` are deprecated (#831) |
+| `patina_core::Cx` | inside, by its method rule | a method is inside unless its signature names a raw type (`object_type`'s `HeapObjectType`, `register_root`'s `RootProvider<CoreModel>` (an unsafe trait since 5a.3; a crate that forbids unsafe code registers core's `WeakRoots`), `get_procedure`'s `Procedure`, a primitive, …), which makes it raw; an `Environment` or a `Library` keeps it inside. `hold_environment` and `track_environment` are deprecated (#831) |
 | `patina_core::Value` | inside | through `with`, `Prim` and `ApplyContext` |
 | `patina_core::FileSystem` | inside | through the `with_fs` constructors |
 | `patina_runtime::{HasDiagnostic, Diagnostic, DiagnosticKind}` | inside | through `Backend::Error`'s bound |

@@ -68,7 +68,8 @@ jobs:
     # `patina_core::Carrier`; and
     # `declare_layouts!`'s nine (5a.4 and 5a.3, #1053) and the visitor
     # contract's two (an impl without `unsafe`, a lent heap kept past its
-    # borrow; 5a.3), in patina-gc. The
+    # borrow; 5a.3) and the provider contract's one (an impl without
+    # `unsafe`; 5a.3), in patina-gc. The
     # embedding API's (#710), and the pins of #831's deprecations, run with
     # the interpreter's doctests, below.
     # docs/TEST_ORGANIZATION.md, "Compile-time refusals", lists every case.

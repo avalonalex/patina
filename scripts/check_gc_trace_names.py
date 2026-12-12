@@ -38,8 +38,10 @@ A function named here is checked wherever it is defined in its file, every
 `impl` included. A new trace function or root provider is added here, and its
 struct gets a sentinel test (`docs/GC_DESIGN.md` §5.4, AGENTS.md "New heap
 object type"). So that a root provider cannot be left out, the check also
-fails on an `impl RootProvider for` under crates/*/src, outside `#[cfg(test)]`
-code, whose file is not listed here with `trace_roots`.
+fails on an `impl` of `RootProvider`, generic or not (`unsafe impl
+RootProvider<CoreModel> for X` since 5a.3, #1053), its header on one line or
+wrapped across several, under crates/*/src, outside `#[cfg(test)]` code,
+whose file is not listed here with `trace_roots`.
 
     check_gc_trace_names.py [REPO_ROOT]
 
@@ -89,8 +91,11 @@ TRACE_FUNCTIONS = {
     # The running code's descriptor, a slot (`RunningCode`, #942).
     "crates/patina-vm/src/runtime/execution_state.rs": ["trace"],
     # The root providers, each a call to its derived trace.
-    "crates/patina-runtime/src/library_registry.rs": ["trace_roots"],
     "crates/patina-tree-walker/src/eval/cps_eval/gc_roots.rs": ["trace_roots"],
+    # Core's adapter for a registrant that holds no unsafe code (Q3 (a) on
+    # #1053): the library registry, whose crate forbids it, registers its
+    # derived trace through it.
+    "crates/patina-core/src/heap/weak_roots.rs": ["trace_roots"],
     # A compilation's literal pool, its entries reported as slots (#705).
     "crates/patina-core/src/literal_pool.rs": ["trace_roots"],
 }
@@ -215,7 +220,15 @@ def check_source(path, text, names):
     return problems
 
 
-ROOT_PROVIDER_IMPL = re.compile(r"\bimpl\b.*\bRootProvider\s+for\b")
+# An `impl` of `RootProvider`, generic or not, up to its `for`: `impl
+# RootProvider for X`, `unsafe impl<T: Trace> RootProvider<CoreModel> for
+# W<T>`, with or without a path, and across the line break rustfmt puts
+# before a long header's `for`. Matched over a file's code with its lines
+# joined, never past a `{`, `}` or `;`, so it cannot run from one item into
+# the next; `-> impl RootProvider<M>` meets its body's `{` first.
+ROOT_PROVIDER_IMPL = re.compile(
+    r"\bimpl\b[^{};]*?\bRootProvider\b\s*(?:<[^{};]*?>)?\s+for\b"
+)
 CFG_TEST = re.compile(r"^\s*#\[cfg\(test\)\]\s*$")
 MODULE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*([;{])")
 
@@ -255,8 +268,8 @@ def module_paths(path, name):
 
 
 def unchecked_root_providers(root, trace_functions):
-    """Every `impl RootProvider for` under crates/*/src, outside test code, whose
-    file TRACE_FUNCTIONS does not list with `trace_roots`, as messages."""
+    """Every `impl` of `RootProvider` under crates/*/src, outside test code,
+    whose file TRACE_FUNCTIONS does not list with `trace_roots`, as messages."""
     sources = sorted(root.glob("crates/*/src/**/*.rs"))
     texts = {path: path.read_text().split("\n") for path in sources}
     test_files = set()
@@ -274,10 +287,10 @@ def unchecked_root_providers(root, trace_functions):
         if "trace_roots" in trace_functions.get(relative, ()):
             continue
         inline = test_modules(lines)[0]
-        for i, line in enumerate(lines):
-            if ROOT_PROVIDER_IMPL.search(code_of(line)) and not any(
-                first <= i <= last for first, last in inline
-            ):
+        joined = "\n".join(code_of(line) for line in lines)
+        for match in ROOT_PROVIDER_IMPL.finditer(joined):
+            i = joined.count("\n", 0, match.start())
+            if not any(first <= i <= last for first, last in inline):
                 problems.append(
                     f"{relative}:{i + 1}: a root provider the check does not read: "
                     "add its file to TRACE_FUNCTIONS with trace_roots"

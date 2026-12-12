@@ -172,7 +172,7 @@ use crate::scope::{ScopeId, ScopeSet};
 use crate::scope_resolve::AmbiguousReference;
 use crate::tagged_value::TaggedValue;
 use crate::value::Value;
-use crate::{RootProvider, RootToken};
+use crate::{CoreModel, RootProvider, RootToken};
 
 pub mod funnel;
 mod methods;
@@ -1160,8 +1160,11 @@ impl<'gc> Cx<'gc> {
     // ------------------------------------------------------------------------
 
     /// Register `provider` with the heap's root set until the token drops
-    /// (`Heap::root_set`, #682): the runtime's library registry.
-    pub fn register_root(&self, provider: Box<dyn RootProvider>) -> RootToken {
+    /// (`Heap::root_set`, #682). A provider is an `unsafe impl`
+    /// (`RootProvider<CoreModel>`, 5a.3); a crate that forbids unsafe code
+    /// registers a [`WeakRoots`](crate::WeakRoots) over what it owns, as the
+    /// runtime's library registry does.
+    pub fn register_root(&self, provider: Box<dyn RootProvider<CoreModel>>) -> RootToken {
         self.heap.borrow().root_set().register(provider)
     }
 
