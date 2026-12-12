@@ -21,6 +21,7 @@ use crate::continuation::CpsContinuation;
 use crate::cps_expr::CpsExpr;
 use crate::environment::Environment;
 use crate::scope::{ScopeId, ScopeSet};
+use patina_gc::HeapSlot;
 
 /// A structure outside the heap that holds values, which it reports to a
 /// [`SlotVisitor`] when a collection asks.
@@ -39,9 +40,11 @@ use crate::scope::{ScopeId, ScopeSet};
 ///   does, for a tree that recurses into itself by value.
 ///
 /// The leaves are the slot visitor's:
-/// - [`TaggedValue`], pinned: a copy, whose referent nothing moves before
-///   the structure holding it becomes heap data;
-/// - `Cell<TaggedValue>`, a slot: the value where it lives; and
+/// - [`TaggedValue`], pinned, as its word: a copy, whose referent nothing
+///   moves before the structure holding it becomes heap data;
+/// - `Cell<TaggedValue>`, a slot: the value where it lives, the cell cast in
+///   place to the visitor's `HeapSlot`, which nothing but this trace may do
+///   (D3 (a) on #1053), and a run of them one report; and
 ///   `Cell<Option<TaggedValue>>`, pinned;
 /// - `Rc<Environment>`, `Rc<CpsContinuation>`, [`ContEnv`] and `Rc<CpsExpr>`,
 ///   handed to core's walks (`heap/walks.rs`), which record each once in
@@ -118,17 +121,81 @@ pub trait Trace {
 
 impl Trace for TaggedValue {
     fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
-        visitor.pinned(*self);
+        visitor.pinned(self.to_word());
     }
 }
 
+/// `cell` as the slot the collector's contract takes (D3 (a) on #1053): the
+/// same eight bytes, at the cell's address, so that what a visitor stores
+/// through the slot the cell holds. Private to this module, narrower than
+/// the ruling's `pub(crate)`: its one caller is `Cell<TaggedValue>`'s trace
+/// below, so every slot core or a backend reports goes through `Trace`.
+///
+/// # Safety
+///
+/// The slot goes only to a [`SlotVisitor`], whose unsafe impl leaves in it
+/// the word it held, or the same object's word at its new address (its
+/// contract's first clause): a word core made, which the cell's owner reads
+/// back as a value.
+#[cfg(not(feature = "threaded"))]
+#[inline(always)]
+unsafe fn heap_slot(cell: &Cell<TaggedValue>) -> &HeapSlot {
+    // SAFETY: `TaggedValue` is `repr(transparent)` over `u64`, and `Cell<T>`
+    // over `T`, so the pointer names a valid `Cell<u64>` at the cell's
+    // address, borrowed shared for the same lifetime; and what is stored
+    // through it is a word core made (this function's contract).
+    let bits = unsafe { &*std::ptr::from_ref(cell).cast::<Cell<u64>>() };
+    HeapSlot::from_cell(bits)
+}
+
+/// [`heap_slot`] for a run of cells: the slots at their addresses, as many
+/// as there are cells.
+///
+/// # Safety
+///
+/// As [`heap_slot`]'s, for every slot of the run.
+#[cfg(not(feature = "threaded"))]
+#[inline(always)]
+unsafe fn heap_slots(cells: &[Cell<TaggedValue>]) -> &[HeapSlot] {
+    // SAFETY: as `heap_slot`'s, element by element: a slice of
+    // `Cell<TaggedValue>` is a slice of `Cell<u64>` of the same length,
+    // layout and lifetime.
+    let bits = unsafe { &*(std::ptr::from_ref(cells) as *const [Cell<u64>]) };
+    HeapSlot::from_cells(bits)
+}
+
+/// A value where it lives: the slot is the cell (`heap_slot`), and a run of
+/// cells goes to the visitor in one report.
 impl Trace for Cell<TaggedValue> {
+    #[cfg(not(feature = "threaded"))]
+    #[inline]
     fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
-        visitor.slot(self);
+        // SAFETY: the slot goes to `visitor`, a `SlotVisitor`.
+        visitor.slot(unsafe { heap_slot(self) });
     }
 
+    #[cfg(not(feature = "threaded"))]
+    #[inline]
     fn trace_slice<V: SlotVisitor + ?Sized>(slice: &[Self], visitor: &mut V) {
-        visitor.slots(slice);
+        // SAFETY: the slots go to `visitor`, a `SlotVisitor`.
+        visitor.slots(unsafe { heap_slots(slice) });
+    }
+
+    /// The threaded build's body until 5a.12a makes core's root storage
+    /// `HeapSlot`: a copy of the word, reported as a slot, and written
+    /// back, since a `Cell` and an atomic slot's accesses never mix
+    /// (`HeapSlot::from_cell` is absent there). The slot's address is a
+    /// local's, so a visitor keyed on where a value lives (the VM's
+    /// `Rewriter` sentinel) fails here; no lane runs `threaded` before
+    /// stage 9. Its run is the provided loop, a report a cell.
+    #[cfg(feature = "threaded")]
+    fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
+        let mut word = self.get().to_word();
+        visitor.slot(HeapSlot::from_mut(&mut word));
+        // SAFETY: the word the visitor left in the slot, which held the
+        // cell's: the cell's word or the same object's, by the visitor's
+        // contract's first clause, so one core made.
+        self.set(unsafe { TaggedValue::from_word(word) });
     }
 }
 
@@ -246,7 +313,7 @@ impl<T: TraceThroughRc + ?Sized> Trace for Rc<T> {
 impl Trace for Cell<Option<TaggedValue>> {
     fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
         if let Some(value) = self.get() {
-            visitor.pinned(value);
+            visitor.pinned(value.to_word());
         }
     }
 }
@@ -355,19 +422,105 @@ mod tests {
     #[derive(Default)]
     struct Count(usize, super::super::TreeWalks);
 
-    impl SlotVisitor for Count {
-        fn slot(&mut self, _: &Cell<TaggedValue>) {
+    // SAFETY: test-only. It stores into no slot, answers its own walk
+    // state, and lends no heap.
+    unsafe impl SlotVisitor for Count {
+        fn slot(&mut self, _: &HeapSlot) {
             self.0 += 1;
         }
-        fn pinned(&mut self, _: TaggedValue) {
+        fn pinned(&mut self, _: patina_gc::Word) {
             self.0 += 1;
         }
         fn host(&mut self, _: super::super::HostId) {
             unreachable!("the chain holds no host payload")
         }
+        fn ephemeron(&mut self, _: patina_gc::Address, _: &HeapSlot, _: &HeapSlot) {
+            unreachable!("the chain holds no ephemeron")
+        }
         fn walks(&mut self) -> &mut super::super::TreeWalks {
             &mut self.1
         }
+    }
+
+    /// Records where each report it takes points and how many slots it
+    /// spans, and plants a fixnum in each slot: `-1` through `slot`, `-2`
+    /// through `slots`.
+    #[derive(Default)]
+    struct Planting {
+        reports: Vec<(usize, usize)>,
+        walks: super::super::TreeWalks,
+    }
+
+    // SAFETY: test-only. It stores a fixnum core made (`to_word`) into each
+    // slot it is shown, which the first clause's per-slot identity does not
+    // allow; the slots are the test's own cells, which no machine runs and
+    // the test reads back only as values. It answers its own walk state,
+    // and lends no heap.
+    unsafe impl SlotVisitor for Planting {
+        fn slot(&mut self, slot: &HeapSlot) {
+            self.reports.push((std::ptr::from_ref(slot).addr(), 1));
+            slot.store(TaggedValue::fixnum(-1).to_word());
+        }
+        fn slots(&mut self, slots: &[HeapSlot]) {
+            self.reports.push((slots.as_ptr().addr(), slots.len()));
+            for slot in slots {
+                slot.store(TaggedValue::fixnum(-2).to_word());
+            }
+        }
+        fn pinned(&mut self, _: patina_gc::Word) {
+            unreachable!("only cells are traced here")
+        }
+        fn host(&mut self, _: super::super::HostId) {
+            unreachable!("no heap object is traced here")
+        }
+        fn ephemeron(&mut self, _: patina_gc::Address, _: &HeapSlot, _: &HeapSlot) {
+            unreachable!("no heap object is traced here")
+        }
+        fn walks(&mut self) -> &mut super::super::TreeWalks {
+            &mut self.walks
+        }
+    }
+
+    /// A cell is reported where it lives (D3 (a), #1053): the slot is at
+    /// the cell's address, and what the visitor stores through it the cell
+    /// holds. A trace that reported a copy would fail both.
+    #[test]
+    #[cfg_attr(
+        feature = "threaded",
+        ignore = "the threaded body reports a copy until 5a.12a"
+    )]
+    fn a_cell_is_reported_where_it_lives() {
+        let cell = Cell::new(TaggedValue::fixnum(5));
+        let mut planting = Planting::default();
+        cell.trace(&mut planting);
+        assert_eq!(planting.reports, [(std::ptr::from_ref(&cell).addr(), 1)]);
+        assert_eq!(
+            cell.get(),
+            TaggedValue::fixnum(-1),
+            "the visitor's store is the cell's"
+        );
+    }
+
+    /// A run of cells, a `Vec`'s, is one report, at the run's first cell
+    /// and as long as the run, each slot where its cell lives: a root
+    /// provider's dynamic dispatch is paid once for a register file.
+    #[test]
+    #[cfg_attr(
+        feature = "threaded",
+        ignore = "the threaded body reports a copy, a cell at a time, until 5a.12a"
+    )]
+    fn a_run_of_cells_is_one_report_where_it_lives() {
+        let cells: Vec<Cell<TaggedValue>> =
+            (0..4).map(|i| Cell::new(TaggedValue::fixnum(i))).collect();
+        let mut planting = Planting::default();
+        cells.trace(&mut planting);
+        assert_eq!(planting.reports, [(cells.as_ptr().addr(), cells.len())]);
+        assert!(
+            cells
+                .iter()
+                .all(|cell| cell.get() == TaggedValue::fixnum(-2)),
+            "every store is its cell's"
+        );
     }
 
     /// A chain of continuation values is walked in a loop, through each

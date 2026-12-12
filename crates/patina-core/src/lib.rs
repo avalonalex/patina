@@ -149,6 +149,10 @@ pub use heap::interrupt::SigintForwarding;
 // The derive, beside the trait it implements: one `use patina_core::Trace`
 // brings both, as serde's `Serialize` does.
 pub use patina_trace_derive::Trace;
+// The collector's word, slot and address, which a `SlotVisitor` takes
+// (5a.3, #1053), for the crates that implement one and have no patina-gc
+// dependency (the VM).
+pub use patina_gc::{Address, HeapSlot, Word};
 pub use tagged_value::TaggedValue;
 pub use thread::ThreadId;
 pub use value::Value;

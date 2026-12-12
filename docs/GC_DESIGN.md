@@ -256,15 +256,32 @@ roots live with their owners; policy is swappable.
 /// outside the heap shared through `Rc` are handed to core's walks
 /// (`heap/walks.rs`, D1 (b) on #1053), which record each once in the
 /// visitor's walk state. A host payload is reported by its id, only by the
-/// marker's object arms. Moves to `patina-gc` as an `unsafe trait
-/// SlotVisitor<M>` at 5a.3's PR 4 (D3b).
-pub trait SlotVisitor {
-    fn slot(&mut self, slot: &Cell<TaggedValue>);       // precise, updatable
-    fn slots(&mut self, slots: &[Cell<TaggedValue>]);   // a register file
-    fn pinned(&mut self, value: TaggedValue);           // precise, never moved
+/// marker's object arms. An `unsafe trait` since 5a.3's PR 4a (D3b (a)),
+/// over the collector's `HeapSlot` and `Word` (D3 (a)); moves to
+/// `patina-gc` as `SlotVisitor<M>` at 4b.
+///
+/// # Safety
+///
+/// An implementation promises, for every report it takes:
+/// 1. Per-slot identity: after the visit each slot holds the word it held,
+///    or the word of the same object at its new address; never any other
+///    word (the VM reads a frame's code word back unchecked).
+/// 2. Its own walk state: `walks` answers the visitor's own (for
+///    completeness; nothing unsafe reads it).
+/// 3. The heap it lends: `heap` answers `None`, or a heap that stays alive,
+///    and is not mutably borrowed, across all of the visitor's reports, and
+///    that is the heap whose objects the reported words name.
+pub unsafe trait SlotVisitor {
+    fn slot(&mut self, slot: &HeapSlot);                // precise, updatable
+    fn slots(&mut self, slots: &[HeapSlot]);            // a register file
+    fn pinned(&mut self, word: Word);                   // precise, never moved
     fn host(&mut self, id: HostId);                     // a heap object's payload
+    fn ephemeron(&mut self, ephemeron: Address, key: &HeapSlot, datum: &HeapSlot);
+    fn guardian(&mut self, entry: Address, obj: &HeapSlot, rep: &HeapSlot) {
+        unimplemented!("guardians come at stage 7 or later")  // D16
+    }
     fn walks(&mut self) -> &mut TreeWalks;              // its own walk state (§9.4)
-    fn heap(&self) -> Option<&Heap> { None }            // the marker's heap (#943), until PR 4
+    fn heap(&self) -> Option<&Heap> { None }            // the marker's heap (#943), clause 3
 }
 
 /// Core's walk state for one visitor: the dedup sets and queues of the
@@ -278,10 +295,12 @@ pub struct TreeWalks { /* seen sets, three queues, Option<FrameCount> */ }
 // code's literals at once, memoized; `walks::drain`, which only the marker
 // runs, walks one queued item, environments first.
 
-/// The collector's marker, one `SlotVisitor`: it marks a slot's value and a
-/// pinned value alike, since nothing moves yet. Its by-value edge (`visit`)
-/// and its payload edge (`trace_host`) are crate-private, for the heap's
-/// own tracing.
+/// The collector's marker, one `SlotVisitor` (an `unsafe impl`: it stores
+/// into no slot): it marks a slot's value and a pinned value alike, since
+/// nothing moves yet, and an ephemeron reported through the contract as
+/// two strong edges, since the arena's ephemerons keep its own queue
+/// (decision 5 on #1053). Its by-value edge (`visit`) and its payload edge
+/// (`trace_host`) are crate-private, for the heap's own tracing.
 pub struct GcVisitor<'h> { /* mark bitmaps, worklist, walks: TreeWalks, link-table set */ }
 
 /// The trace of a Rust structure outside the heap that holds values,
@@ -346,9 +365,18 @@ Notes:
   points at its environment, and every VM unit's link table at its
   namespace, and without dedup marking would be quadratic.
 - A provider reports a value as a slot where it lives in a `Cell`: the VM's
-  registers and its frames' closures, live and in captured continuations,
-  all words of a register stack (#908). A captured copy reports its every
-  word, the frame headers' fixnums among them, which a visitor passes over.
+  registers and its frames' closures, all words of a register stack
+  (#908), its frames' code words and the running code's slot (#942), and
+  the literal pool's entries. The visitor takes a `HeapSlot`, and a
+  `Cell<TaggedValue>` becomes one only through its `Trace` (D3 (a) on
+  #1053): a private cast in `heap/trace.rs`, the same eight bytes at the
+  cell's address, over `patina_gc::HeapSlot::from_cell` and `from_cells`,
+  which the plain build alone has, until 5a.12a makes the root storage
+  `HeapSlot` and deletes them. So every slot site — the VM's frame walk,
+  its running code, the literal pool — calls `Trace`, and a run of cells
+  is still one `slots` report. A pinned value goes as its `Word`
+  (`TaggedValue::to_word`); `TaggedValue::from_word`, crate-private and
+  `unsafe`, is the marker's way back.
   Everything else is pinned until the stage that makes it heap data — code
   constants at 4e, environments and library exports at 4b — and the
   tree-walker's values always, its heaps never moving
@@ -1135,7 +1163,7 @@ from a Rust local the nested loop keeps: beneath a nested loop with no
 driver nothing collects, and beneath the one nested loop that may, a load
 stub's lent load (#948), that word is always the load stub's descriptor,
 which `VmState::resume_codes` roots for the machine's life (asserted in a
-check build at the lend and at the loop). The walk reads each frame's register maps from its descriptor's body in the heap being marked (`SlotVisitor::heap`, #943). The descriptor's trace marks its constants and its unit's link table, once a collection (#943); until 4e.3 the table was traced by code id, in a round of the fixpoint of its own, and a side vector of the frames' code beside the register stack reported each run's id. The code store never traces a table (#836). `load_unit` links each unit's table in the namespace the unit was compiled in, before any read goes through it, so a table traced marks the records its unit links, and with them the placeholders and weak read-through records nothing else marks, the heap's by-name record, and the namespace it was linked in (`LinkTable.namespace`, §8). A table's entries are dereferenced only by the code of a unit something marks: a frame, a closure, the running code, or a member's constants |
+check build at the lend and at the loop). The walk reads each frame's register maps from its descriptor's body in the heap being marked (`SlotVisitor::heap`, #943), through a raw pointer that rests on the visitor contract's third clause (§4.1). The descriptor's trace marks its constants and its unit's link table, once a collection (#943); until 4e.3 the table was traced by code id, in a round of the fixpoint of its own, and a side vector of the frames' code beside the register stack reported each run's id. The code store never traces a table (#836). `load_unit` links each unit's table in the namespace the unit was compiled in, before any read goes through it, so a table traced marks the records its unit links, and with them the placeholders and weak read-through records nothing else marks, the heap's by-name record, and the namespace it was linked in (`LinkTable.namespace`, §8). A table's entries are dereferenced only by the code of a unit something marks: a frame, a closure, the running code, or a member's constants |
 | `pending_escape` | **yes** | Pinned. Value parked while crossing a Rust re-entry boundary; multiple values otherwise travel in ordinary registers as heap values |
 | `scratch_args` | yes | Pinned. Empty at every safe point: `mem::take`n while a primitive call holds it, and emptied when the call is done (since #639: the last call's arguments had stayed in it, and a dead key passed to `make-ephemeron` survived a `(gc)`). Rooting it is free and future-proof |
 | `prompt_stack`, `dynamic_winds`, `exception_handlers` | **yes** | Pinned, derived. The live stacks are Rust `Vec`s, and stay so in 4e (D5 on #782): `tag`/`handler`/`before`/`after` values, and a wind record's `handlers` — the stack of its own `dynamic-wind` call, which its thunks run under and which nothing else holds once the live stack has moved on. Since 4e.4 (#944) that stack is a heap vector of the handlers' words (`Extent<ExceptionHandler>`, `types/continuation.rs`), or `()` where no handler is installed. The live handler stack keeps the extent it last made (`HandlerStack.extent`, traced, its own sentinel), from the moment it is made, and hands the same one to every record and full capture, and to an abort's landing or a delimited capture whose slice is the whole stack, until a handler is pushed or popped, which drops it; the VM has its own wind record for it, and core's `WindRecord<H>`, whose handlers are an `Rc<[H]>`, is the tree-walker's alone. An `ExceptionHandler` is one procedure now — it used to also carry the wind depth `raise` unwound to, which no raise path needs since Track L families 22/28 |
@@ -3204,8 +3232,10 @@ crate root names. The rest of C9 is in §9.8.
 **Where `unsafe` code may be (#698).** Unsafe heap access is confined to
 `patina-core`, `patina-vm` and `patina-tree-walker`, the trusted island of
 `PRD/GC_PRD.md` §11.3, and to `patina-gc` (5a.2, #1053), whose `unsafe`
-is `HeapSlot`'s (a slice of words viewed as slots, and a slot made at an
-address against the reservation's base) and the reservation's: the libc
+is `HeapSlot`'s (a slice of words viewed as slots, a slot made at an
+address against the reservation's base, and the plain build's cast of a
+`Cell<u64>` or a run of them to slots, `from_cell` and `from_cells`, 5a.3's
+PR 4a) and the reservation's: the libc
 mappings behind `VirtualMemory` (`vm.rs`: `mmap`, `madvise`, `munmap`,
 `sysconf`), the allocator calls of its `VecBacked`, and `Reservation`'s
 address arithmetic, decommit and release; the memory budget's readings
@@ -3231,13 +3261,26 @@ traced, yet is a `HeapSlot` that a safe store can fill with a reference),
 `unsafe_code` lint does not report inside another crate's macro, and a
 crate that forbids `unsafe` code can invoke this one (measured on the
 pinned toolchain). Whether the declaration should carry `unsafe` is
-pending (T2-C on #1053). Core's `unsafe` blocks are libc calls (the OS readings, the
+pending (T2-C on #1053). Core's `SlotVisitor` is an unsafe trait too
+(5a.3's PR 4a, D3b (a)), whose three clauses (§4.1) the VM's unchecked read
+of a frame's code word and its frame walk's raw heap pointer rest on: the
+marker and every test visitor are `unsafe impl`s, each with a `// SAFETY:`
+comment, and a test visitor that stores a word other than the one a slot
+held says why nothing reads it. Safe code can still make a word of its own
+bits and report it (`Word::from_raw` and a safe `Trace`; a safe root
+provider too, until 4c makes that trait unsafe); the marker accepts it without undefined
+behaviour, since it bounds-checks every index it reads (`MarkBits::set`,
+the arenas, `check_reached`), so it is a logic error until stage 5b makes
+words addresses. Core's `unsafe` blocks are libc calls (the OS readings, the
 interrupt's signal), the interrupt cell's remote post through the
 carrier's pointer (`InterruptCell::post`, which calls patina-gc's
 `Mutator::post_remote_at`), the carrier's one call of `embedder_words`
 (D8 (b)), the branding of a raw word or slice as a `Value`,
-the code store's boxed bodies, the unguarded table reads and the unchecked
-read of a descriptor's parts; the VM's reach `VmState` through
+the code store's boxed bodies, the unguarded table reads, the unchecked
+read of a descriptor's parts, the private cast of a `Cell<TaggedValue>` to a
+`HeapSlot` that only `Trace` calls (`heap/trace.rs`, with its threaded
+build's write-back), and `TaggedValue::from_word`, crate-private, by which
+the marker and core's test visitors take a reported word back as a value; the VM's reach `VmState` through
 `VmApplyContext`'s raw pointer, read code bodies, constants and link tables
 by address, and write frames into the register stack's reservation; the
 tree-walker's brand words. In these three crates and `patina-gc` an `unsafe` block without a
@@ -3962,6 +4005,15 @@ runs it before stage 9, enabling it needs decision 7, and
   write were atomics already.
 - **The funnel's word stores** land through `store_word`, a relaxed atomic
   store, so a reader never sees a torn word.
+- **A `Cell<TaggedValue>` is reported by copy.** `HeapSlot::from_cell`
+  and `from_cells` are absent, `patina-gc`'s first feature that is not
+  additive (a `Sync` slot cast from a `Cell` would let safe code race the
+  cell's owner); core forwards its own `threaded`, so the two cannot
+  disagree. `Trace` for the cell copies its word into a local slot, reports
+  that, and writes back what the visitor left, until 5a.12a makes core's
+  root storage `HeapSlot`. A visitor keyed on where a slot lives, the VM's
+  `Rewriter` sentinel, fails there; core's two `heap::trace` cell tests are
+  ignored there.
 - **`HeapTable` is behind a `Mutex`.** A nested access, which the default
   build's `RefCell` panics on, waits on its own lock there, so the default
   build is where a nested one is found.

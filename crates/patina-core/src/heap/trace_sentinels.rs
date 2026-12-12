@@ -42,7 +42,7 @@ pub(crate) fn collect_only(heap: &mut Heap, trace: impl Fn(&mut dyn SlotVisitor)
 pub(crate) fn collect_from(heap: &mut Heap, roots: &[TaggedValue]) {
     collect_only(heap, |visitor| {
         for &value in roots {
-            visitor.pinned(value);
+            visitor.pinned(value.to_word());
         }
     });
 }
@@ -175,7 +175,7 @@ fn a_macros_relinks_die_with_the_macro() {
                 h,
                 &[&Only(|visitor: &mut dyn SlotVisitor| {
                     for &value in roots {
-                        visitor.pinned(value);
+                        visitor.pinned(value.to_word());
                     }
                 })],
             )
@@ -554,14 +554,29 @@ fn a_visitors_walks_queue_into_its_own_state() {
         values: Vec<TaggedValue>,
         walks: super::TreeWalks,
     }
-    impl SlotVisitor for Recording {
-        fn slot(&mut self, slot: &std::cell::Cell<TaggedValue>) {
-            self.values.push(slot.get());
+    // SAFETY: test-only. It stores into no slot, answers its own walk
+    // state, and lends no heap.
+    unsafe impl SlotVisitor for Recording {
+        fn slot(&mut self, slot: &patina_gc::HeapSlot) {
+            // SAFETY: the word the traced cell holds, one core made; the
+            // test only compares it.
+            self.values
+                .push(unsafe { TaggedValue::from_word(slot.load()) });
         }
-        fn pinned(&mut self, value: TaggedValue) {
-            self.values.push(value);
+        fn pinned(&mut self, word: patina_gc::Word) {
+            // SAFETY: a value's word, which its trace made with `to_word`;
+            // the test only compares it.
+            self.values.push(unsafe { TaggedValue::from_word(word) });
         }
         fn host(&mut self, _: super::HostId) {
+            unreachable!("no heap object is traced here")
+        }
+        fn ephemeron(
+            &mut self,
+            _: patina_gc::Address,
+            _: &patina_gc::HeapSlot,
+            _: &patina_gc::HeapSlot,
+        ) {
             unreachable!("no heap object is traced here")
         }
         fn walks(&mut self) -> &mut super::TreeWalks {
@@ -630,7 +645,7 @@ fn a_root_environment_reported_thrice_is_walked_once() {
     assert_eq!(heap.frame_account(), (0, fb));
     for _ in 0..2 {
         collect_only(&mut heap, |visitor| {
-            visitor.pinned(specifier);
+            visitor.pinned(specifier.to_word());
             for _ in 0..3 {
                 super::walks::env(visitor, &frame);
             }
@@ -1414,7 +1429,7 @@ struct Rooting(Vec<TaggedValue>);
 impl RootProvider for Rooting {
     fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
         for &value in &self.0 {
-            visitor.pinned(value);
+            visitor.pinned(value.to_word());
         }
     }
 }

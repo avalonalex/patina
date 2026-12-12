@@ -472,31 +472,50 @@ fn every_continuation_word_is_traced() {
 /// the slot's address what it held, and on its second pass puts that back.
 #[derive(Default)]
 struct Rewriter {
-    /// Each slot shown: what it held, and the marker written over it.
-    slots: std::collections::HashMap<*const Cell<TaggedValue>, (TaggedValue, TaggedValue)>,
+    /// Each slot shown, by its address: the word it held, and the marker
+    /// written over it.
+    slots:
+        std::collections::HashMap<*const patina_core::HeapSlot, (patina_core::Word, TaggedValue)>,
     restoring: bool,
     /// Where the state's environments are queued, and never walked: the
     /// rewriter is shown the edge, not the namespace's slots.
     walks: patina_core::TreeWalks,
 }
 
-impl patina_core::SlotVisitor for Rewriter {
-    fn slot(&mut self, slot: &Cell<TaggedValue>) {
+// SAFETY: test-only. Its first pass stores a fixnum core made (`to_word`)
+// into every slot it is shown, the running code's and a frame's code word
+// among them, which the first clause's per-slot identity does not allow:
+// the test reads the markers back as values only, and its second pass puts
+// back in every slot the word it loaded from that slot before anything runs
+// the machine, whose top frame's cached code word `trace_frames` then
+// reloads from the restored slot. It answers its own walk state, and lends
+// no heap.
+unsafe impl patina_core::SlotVisitor for Rewriter {
+    fn slot(&mut self, slot: &patina_core::HeapSlot) {
         if self.restoring {
-            slot.set(self.slots[&std::ptr::from_ref(slot)].0);
+            slot.store(self.slots[&std::ptr::from_ref(slot)].0);
         } else {
             let marker = TaggedValue::fixnum(1_000 + self.slots.len() as i64);
             self.slots
-                .insert(std::ptr::from_ref(slot), (slot.get(), marker));
-            slot.set(marker);
+                .insert(std::ptr::from_ref(slot), (slot.load(), marker));
+            slot.store(marker.to_word());
         }
     }
 
     // Values by copy, which no visitor writes.
-    fn pinned(&mut self, _value: TaggedValue) {}
+    fn pinned(&mut self, _word: patina_core::Word) {}
 
     fn host(&mut self, _id: patina_core::heap::HostId) {
         unreachable!("only the marker's object trace reports a host payload")
+    }
+
+    fn ephemeron(
+        &mut self,
+        _ephemeron: patina_core::Address,
+        _key: &patina_core::HeapSlot,
+        _datum: &patina_core::HeapSlot,
+    ) {
+        unreachable!("no root of the VM's is an ephemeron")
     }
 
     fn walks(&mut self) -> &mut patina_core::TreeWalks {
@@ -505,10 +524,11 @@ impl patina_core::SlotVisitor for Rewriter {
 }
 
 impl Rewriter {
-    /// The marker `slot` was given.
+    /// The marker `slot` was given: looked up by the cell's address, which
+    /// is its slot's, since `Trace` reports a cell in place.
     fn marker(&self, slot: &Cell<TaggedValue>) -> TaggedValue {
         self.slots
-            .get(&std::ptr::from_ref(slot))
+            .get(&std::ptr::from_ref(slot).cast::<patina_core::HeapSlot>())
             .expect("the slot was reported")
             .1
     }

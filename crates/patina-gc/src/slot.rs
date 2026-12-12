@@ -94,6 +94,37 @@ impl HeapSlot {
         }
     }
 
+    /// The plain build's slot over a cell its owner keeps (D3 (a), #1053):
+    /// a transparent cast, at the cell's address, for the embedder's root
+    /// storage until 5a.12a makes that storage `HeapSlot`, which deletes
+    /// this. What the visitor stores through the slot the cell holds, and
+    /// what the owner sets the visitor sees.
+    ///
+    /// Absent under `threaded`, where `HeapSlot` is `Sync` and a cast from
+    /// a `&Cell` would let safe code race the cell's owner from another
+    /// thread.
+    #[cfg(not(feature = "threaded"))]
+    #[inline(always)]
+    pub fn from_cell(cell: &Cell<u64>) -> &HeapSlot {
+        // SAFETY: `HeapSlot` is `repr(transparent)` over `Cell<u64>` in the
+        // plain build, so the pointer names a valid slot; the shared borrow
+        // is handed on for the same lifetime, and both types are `!Sync`, so
+        // no other thread reaches either.
+        unsafe { &*std::ptr::from_ref(cell).cast::<HeapSlot>() }
+    }
+
+    /// [`Self::from_cell`] for a run of cells: the slots at the cells'
+    /// addresses, as many as there are cells. Absent under `threaded`, as
+    /// `from_cell` is.
+    #[cfg(not(feature = "threaded"))]
+    #[inline(always)]
+    pub fn from_cells(cells: &[Cell<u64>]) -> &[HeapSlot] {
+        // SAFETY: as `from_cell`'s, element by element: `HeapSlot` is
+        // `repr(transparent)` over `Cell<u64>`, so a slice of cells is a
+        // slice of slots of the same length, layout and lifetime.
+        unsafe { &*(std::ptr::from_ref(cells) as *const [HeapSlot]) }
+    }
+
     /// The slot at `address`, inside the allocation `base` points into.
     ///
     /// # Safety
@@ -201,6 +232,49 @@ mod tests {
         let again = unsafe { HeapSlot::of_word(base, word) };
         assert_eq!(again.load(), Word::from_raw(41));
         assert_eq!(words[k], 41);
+    }
+
+    /// A slot over a cell is the cell, not a copy of it: at the cell's
+    /// address, and what either side writes the other reads.
+    #[cfg(not(feature = "threaded"))]
+    #[test]
+    fn from_cell_is_the_cell_s_address_and_word() {
+        let cell = Cell::new(7u64);
+        let slot = HeapSlot::from_cell(&cell);
+        assert_eq!(
+            std::ptr::from_ref(slot).addr(),
+            std::ptr::from_ref(&cell).addr(),
+            "the slot is at the cell's address"
+        );
+        assert_eq!(slot.load(), Word::from_raw(7));
+        slot.store(Word::from_raw(8));
+        assert_eq!(cell.get(), 8, "a store through the slot is the cell's");
+        cell.set(9);
+        assert_eq!(
+            slot.load(),
+            Word::from_raw(9),
+            "and the cell's set the slot's"
+        );
+    }
+
+    /// A run of cells is a run of slots of the same length, each at its
+    /// cell's address and each the cell's word.
+    #[cfg(not(feature = "threaded"))]
+    #[test]
+    fn from_cells_is_the_slice_s_addresses_and_length() {
+        let cells: Vec<Cell<u64>> = (0..5).map(Cell::new).collect();
+        let slots = HeapSlot::from_cells(&cells);
+        assert_eq!(slots.len(), cells.len());
+        for (i, (slot, cell)) in slots.iter().zip(&cells).enumerate() {
+            assert_eq!(
+                std::ptr::from_ref(slot).addr(),
+                std::ptr::from_ref(cell).addr()
+            );
+            assert_eq!(slot.load(), Word::from_raw(i as u64));
+            slot.store(Word::from_raw(10 + i as u64));
+        }
+        let bits: Vec<u64> = cells.iter().map(Cell::get).collect();
+        assert_eq!(bits, [10, 11, 12, 13, 14]);
     }
 
     #[test]

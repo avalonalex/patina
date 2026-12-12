@@ -319,7 +319,7 @@ impl Default for RunningCode {
 impl Trace for RunningCode {
     fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
         let RunningCode(desc) = self;
-        visitor.slot(desc);
+        desc.trace(visitor);
     }
 }
 

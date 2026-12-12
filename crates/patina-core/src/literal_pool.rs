@@ -47,6 +47,7 @@ use crate::binding_record::{BindingLink, Linkable, Record};
 use crate::heap::Heap;
 use crate::heap::gc::{RootProvider, RootToken, SlotVisitor};
 use crate::heap::table::HeapTable;
+use crate::heap::trace::Trace;
 use crate::tagged_value::TaggedValue;
 use crate::value::Value;
 
@@ -350,7 +351,9 @@ struct EntriesRoot(Rc<Entries>);
 
 impl RootProvider for EntriesRoot {
     fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
-        self.0.0.with(|slots| visitor.slots(slots));
+        // Through `Trace`, the one way a cell becomes a slot: the run in one
+        // report, each slot where its entry lives.
+        self.0.0.with(|slots| slots.trace(visitor));
     }
 }
 

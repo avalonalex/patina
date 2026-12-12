@@ -318,7 +318,7 @@ mod tests {
     impl RootProvider for Roots {
         fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
             for &value in &self.0 {
-                visitor.pinned(value);
+                visitor.pinned(value.to_word());
             }
         }
     }
@@ -719,7 +719,7 @@ mod tests {
             struct Frame(Cell<TaggedValue>);
             impl RootProvider for Frame {
                 fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
-                    visitor.slot(&self.0);
+                    crate::Trace::trace(&self.0, visitor);
                 }
             }
             let (mut heap, dead) = reused(vm_closure);

@@ -83,6 +83,7 @@ use super::{
 use crate::environment::next_epoch;
 use crate::procedure::Procedure;
 use crate::tagged_value::{HeapIndex, TaggedValue};
+use patina_gc::{Address, HeapSlot, Word};
 
 // ============================================================================
 // Bit-vectors
@@ -287,21 +288,50 @@ pub use patina_gc::stats::{ArenaCounts, GcStats};
 /// object's arm in the marker reports one, so a visitor lent only to root
 /// providers never sees one.
 ///
-/// At 5a.3's PR 4 this trait moves to `patina-gc` as `SlotVisitor<M>`, an
-/// `unsafe trait` (D3b (a)), whose `walks()` answers `&mut M::Walks`. Until
-/// then the obligations are prose: an implementation answers its own walk
-/// state from `walks()`, and nothing that is lent a visitor (a root
-/// provider, a trace) replaces or moves that state.
-pub trait SlotVisitor {
+/// A slot is a [`HeapSlot`], the collector's word cell (D3 (a) on #1053):
+/// core's `Cell<TaggedValue>` reaches one only through its `Trace`, which
+/// casts the cell in place (`heap/trace.rs`), so a slot a provider reports
+/// is where its value lives. A pinned value is its [`Word`]
+/// ([`TaggedValue::to_word`]).
+///
+/// At 5a.3's PR 4b this trait moves to `patina-gc` as `SlotVisitor<M>`,
+/// with this contract, and `walks()` answers `&mut M::Walks`. Safe code can
+/// still make a word of its own bits and report it (`Word::from_raw` and a
+/// safe `Trace`; a safe root provider too, until 4c makes that trait
+/// unsafe), and the marker accepts it without undefined behaviour, since it
+/// bounds-checks every index it reads (`MarkBits::set`, the arenas,
+/// `check_reached`): a logic error until stage 5b makes words addresses.
+///
+/// # Safety
+///
+/// An implementation promises, for every report it takes:
+/// 1. **Per-slot identity.** After the visit each slot holds the word it
+///    held, or the word of the same object at its new address; never any
+///    other word. The VM reads a frame's code word back unchecked
+///    (`Heap::vm_code_parts_unchecked`), so another word there is undefined
+///    behaviour. A test visitor that stores another word says, in its
+///    `SAFETY`, why nothing reads it: its frames are hand-built and never
+///    run, or it restores every slot before the machine runs.
+/// 2. **Its own walk state.** [`Self::walks`] answers the visitor's own
+///    state. This is for completeness, not soundness: nothing unsafe reads
+///    the walk state.
+/// 3. **The heap it lends.** [`Self::heap`] answers `None`, or a heap that
+///    stays alive, and is not mutably borrowed, across all of the visitor's
+///    reports, for as long as the visitor lives, and that is the heap whose
+///    objects the reported words name. The VM's walk of its frames keeps a
+///    raw pointer to it, and a cached code body read through it, across the
+///    reports on this clause; that no code is released during the walk
+///    follows from it, since releasing needs `&mut Heap`.
+pub unsafe trait SlotVisitor {
     /// A value where it lives, precise, and updatable in place by a
     /// collector that moves; none moves yet. One exception: the VM's walk
     /// of its frames reports a code descriptor's word once for a run of
     /// frames that hold the same word, as the visit left it (#983), which
     /// rests on descriptors never moving.
-    fn slot(&mut self, slot: &Cell<TaggedValue>);
+    fn slot(&mut self, slot: &HeapSlot);
 
     /// [`Self::slot`] for every slot of a run, a register file's.
-    fn slots(&mut self, slots: &[Cell<TaggedValue>]) {
+    fn slots(&mut self, slots: &[HeapSlot]) {
         for slot in slots {
             self.slot(slot);
         }
@@ -310,7 +340,7 @@ pub trait SlotVisitor {
     /// A value by copy, precise, whose referent no collector may move: one
     /// of the tree-walker's, whose heaps never move (§11.4), or one held in
     /// a structure that becomes heap data before anything moves (4b, 4e).
-    fn pinned(&mut self, value: TaggedValue);
+    fn pinned(&mut self, word: Word);
 
     /// The host payload `id` names: a heap object's edge to what it holds
     /// in Rust (`PRD/GC_PRD.md` §14). The marker traces it inside the one
@@ -318,21 +348,40 @@ pub trait SlotVisitor {
     /// marker reports one; no root provider holds a `HostId`.
     fn host(&mut self, id: HostId);
 
+    /// An ephemeron's key and datum where they live, beside the ephemeron's
+    /// address (`PRD/GC_PRD.md` §14, which names the third `value`): a
+    /// collector traces the datum only once the key is live. Required
+    /// (D5): a forgotten one would be a leak. Nothing in core reports one
+    /// yet: the arena's ephemerons keep the marker's own queue
+    /// (`GcVisitor::pending_ephemerons`, `run_mark_phase`'s fixpoint)
+    /// until they move into blocks.
+    fn ephemeron(&mut self, ephemeron: Address, key: &HeapSlot, datum: &HeapSlot);
+
+    /// Reserved for guardians (`PRD/GC_PRD.md` §2, decision 11, D16): one
+    /// shape covers both of Chez's, with `rep` the same slot as `obj` where
+    /// the object is its own representative. Nothing reports one before
+    /// stage 7; the default panics, so that a collector that has not
+    /// learned guardians cannot drop one silently.
+    fn guardian(&mut self, entry: Address, obj: &HeapSlot, rep: &HeapSlot) {
+        let _ = (entry, obj, rep);
+        unimplemented!("guardians come at stage 7 or later (PRD/GC_PRD.md §2, decision 11)")
+    }
+
     /// This visitor's walk state (D1 (b)): the dedup sets and queues of the
     /// `Rc` structures core shares off the heap. Every visitor has one, so a
     /// visitor that cannot reach the walks does not compile. A visitor that
     /// marks nothing owns a default one and never drains it. Answer your own
-    /// state; never replace one you are lent (see the trait's last
-    /// paragraph).
+    /// state (the second clause); nothing that is lent a visitor (a root
+    /// provider, a trace) replaces or moves it.
     fn walks(&mut self) -> &mut TreeWalks;
 
     /// The heap being marked, for a provider that must read an object to
     /// know what to report: the VM's walk of its frames reads each frame's
     /// code descriptor for its register maps (#943, as #942's spike did).
     /// `None` from a visitor that marks nothing; a provider then reports
-    /// conservatively. Moves into the walk state at 5a.3's PR 4 (D2), when
-    /// the traits become `unsafe` (D3b) and their contracts make a stored
-    /// pointer sound.
+    /// conservatively. What it answers is the third clause's. Typed by the
+    /// object model at 4b (`Option<&M::Heap>`, Q1 (d) on #1053), and still
+    /// tied to the visitor's borrow: no walk state holds a heap.
     fn heap(&self) -> Option<&Heap> {
         None
     }
@@ -1521,6 +1570,18 @@ impl<'h> GcVisitor<'h> {
         }
     }
 
+    /// [`Self::visit`] for a word a [`SlotVisitor`] report carries: a slot's
+    /// or a pinned value's.
+    #[inline(always)]
+    fn visit_word(&mut self, word: Word) {
+        // SAFETY: the value goes only to the marker, which accepts any word
+        // without undefined behaviour: `visit` bounds-checks every index it
+        // reads (`MarkBits::set`, the arenas, `check_reached`), so a word
+        // no heap made is a logic error until stage 5b, not UB
+        // (`TaggedValue::from_word`'s contract).
+        self.visit(unsafe { TaggedValue::from_word(word) });
+    }
+
     /// Whether `tv` is reachable independently of the ephemeron holding it:
     /// either it is not a heap cell at all, or marking has already reached it.
     ///
@@ -2605,27 +2666,45 @@ pub fn collect_for_tests(heap: &mut Heap, roots: &[&dyn RootProvider]) -> GcStat
 //
 /// The collector's marker as a root provider sees it: every slot and every
 /// pinned value is marked alike, since nothing moves yet.
-impl SlotVisitor for GcVisitor<'_> {
+// SAFETY: (1) it stores into no slot: it loads each word and marks what it
+// loaded; (2) `walks` answers its own field; (3) `heap` answers the
+// `&'h Heap` its marking holds, which outlives the visitor and so every
+// report, which no `&mut Heap` can coexist with, and whose objects are the
+// ones the reported words name: marking is of that heap's roots.
+unsafe impl SlotVisitor for GcVisitor<'_> {
     #[inline]
-    fn slot(&mut self, slot: &Cell<TaggedValue>) {
-        self.visit(slot.get());
+    fn slot(&mut self, slot: &HeapSlot) {
+        self.visit_word(slot.load());
     }
 
     #[inline]
-    fn slots(&mut self, slots: &[Cell<TaggedValue>]) {
+    fn slots(&mut self, slots: &[HeapSlot]) {
         for slot in slots {
-            self.visit(slot.get());
+            self.visit_word(slot.load());
         }
     }
 
     #[inline]
-    fn pinned(&mut self, value: TaggedValue) {
-        self.visit(value);
+    fn pinned(&mut self, word: Word) {
+        self.visit_word(word);
     }
 
     #[inline]
     fn host(&mut self, id: HostId) {
         self.trace_host(id);
+    }
+
+    /// Both marked strongly: the key and the datum are retained, which can
+    /// only keep alive (the leak direction), never free. No path in core
+    /// reports an ephemeron here: the arena's ephemerons keep the marker's
+    /// own queue (`pending_ephemerons`, `run_mark_phase`'s fixpoint),
+    /// which breaks one whose key dies. But safe code can reach this, and a
+    /// panic mid-marking would leave the frames it counted re-stamped
+    /// (#991), so it marks rather than panicking (decision 5 on #1053).
+    #[inline]
+    fn ephemeron(&mut self, _ephemeron: Address, key: &HeapSlot, datum: &HeapSlot) {
+        self.visit_word(key.load());
+        self.visit_word(datum.load());
     }
 
     #[inline]
@@ -2665,7 +2744,7 @@ mod tests {
     impl RootProvider for TestRoots {
         fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
             for &value in &self.values {
-                visitor.pinned(value);
+                visitor.pinned(value.to_word());
             }
             for env in &self.envs {
                 walks::env(visitor, env);
@@ -2716,6 +2795,86 @@ mod tests {
         let stats = collector.collect(&mut heap, &[&roots]);
         assert!(stats.complete);
         assert_eq!(stats.collections, 1);
+    }
+
+    /// The marker takes an ephemeron reported through the contract
+    /// (`SlotVisitor::ephemeron`) as two strong edges (decision 5 on
+    /// #1053): a provider that reports one keeps its key and its datum,
+    /// where the arena's ephemerons, which keep the marker's own queue,
+    /// would break one whose key nothing else reaches. Retaining is the
+    /// leak direction; a panic mid-marking would leave frames re-stamped.
+    #[test]
+    fn the_marker_keeps_a_reported_ephemerons_key_and_datum() {
+        struct Reporting {
+            key: Cell<TaggedValue>,
+            datum: Cell<TaggedValue>,
+        }
+        impl RootProvider for Reporting {
+            fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
+                // Slots over copies of the cells' words: no `Trace` of core
+                // reports an ephemeron, and core casts a cell in place only
+                // inside `heap/trace.rs`. So this checks what the marker
+                // keeps, not where the slots live.
+                let mut key = self.key.get().to_word();
+                let mut datum = self.datum.get().to_word();
+                visitor.ephemeron(
+                    Address::new(0x10),
+                    HeapSlot::from_mut(&mut key),
+                    HeapSlot::from_mut(&mut datum),
+                );
+            }
+        }
+        let mut heap = Heap::new();
+        let key = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+        let datum = heap.alloc_vector(vec![TaggedValue::fixnum(2)]);
+        let dead = heap.alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL);
+        let roots = Reporting {
+            key: Cell::new(key),
+            datum: Cell::new(datum),
+        };
+        MarkSweepCollector::new().collect(&mut heap, &[&roots]);
+        assert_eq!(heap.car(key), TaggedValue::fixnum(1), "the key survives");
+        assert_eq!(
+            heap.vector_ref(datum, 0),
+            TaggedValue::fixnum(2),
+            "and the datum"
+        );
+        assert!(
+            heap.free_pairs.contains(&dead.heap_index()),
+            "and the collection ran"
+        );
+        assert!(!heap.free_pairs.contains(&key.heap_index()));
+        assert!(!heap.free_vectors.contains(&datum.heap_index()));
+    }
+
+    /// A visitor that has not learned guardians panics when shown one
+    /// (D16): `guardian`'s default, which no visitor of core overrides
+    /// before stage 7, cannot drop one silently.
+    #[test]
+    #[should_panic(expected = "guardians come at stage 7")]
+    fn guardian_default_panics() {
+        /// Overrides nothing it need not.
+        #[derive(Default)]
+        struct Plain(TreeWalks);
+        // SAFETY: test-only. It stores into no slot, answers its own walk
+        // state, and lends no heap.
+        unsafe impl SlotVisitor for Plain {
+            fn slot(&mut self, _: &HeapSlot) {}
+            fn pinned(&mut self, _: Word) {}
+            fn host(&mut self, _: HostId) {}
+            fn ephemeron(&mut self, _: Address, _: &HeapSlot, _: &HeapSlot) {}
+            fn walks(&mut self) -> &mut TreeWalks {
+                &mut self.0
+            }
+        }
+        let mut visitor = Plain::default();
+        let mut obj = TaggedValue::fixnum(1).to_word();
+        let mut rep = TaggedValue::fixnum(2).to_word();
+        visitor.guardian(
+            Address::new(0x10),
+            HeapSlot::from_mut(&mut obj),
+            HeapSlot::from_mut(&mut rep),
+        );
     }
 
     /// An ephemeron whose key only it reaches is broken by the collection,
@@ -2796,7 +2955,7 @@ mod tests {
         struct Holding(TaggedValue);
         impl RootProvider for Holding {
             fn trace_roots(&self, visitor: &mut dyn SlotVisitor) {
-                visitor.pinned(self.0);
+                visitor.pinned(self.0.to_word());
             }
         }
         let mut heap = Heap::new();
