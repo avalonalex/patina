@@ -6,12 +6,15 @@
 //! `unsafe impl Collector` (decision 12 of 5a.6's plan on #1053). The
 //! contract's sixth clause traces each host edge inside one fixpoint, and
 //! its fourth retires every mutator's buffer through the [`MutatorSet`]; the
-//! first needs 5a.7's host and ephemeron processing, the second where the
-//! allocator's state lives (Q-N2 on #1053). So `major` is lent the buffers
-//! themselves, and reports every marking incomplete: host edges are
-//! recorded, not traced, until 5a.7's PR 3 (ephemerons are resolved by key
-//! since its PR 1). Only tests instantiate
-//! it before core's heap moves onto it at 5a.12c.
+//! first is in place since 5a.7's PR 3, crate-private until the public
+//! seam's form is ruled (Q4, Q-W1 and T2-B on #1053), the second waits for
+//! where the allocator's state lives (Q-N2 on #1053). So `major` is lent
+//! the buffers themselves, and lends the marking no payload table: it
+//! cannot trace a payload's edges, nor learn which payloads died, so it
+//! reports every major incomplete ([`GcStats::complete`]). Only tests
+//! instantiate it before core's heap moves onto it at 5a.12c, and only
+//! they lend a table (`MarkRegion::major_with_hosts`), with which a
+//! marking can be complete ([`MarkStats::is_complete`]).
 //!
 //! **A major's order** is §9.9's, steps 1 to 11 with step 4 removed
 //! ([`STEPS`]), after the steps before marking (§9.1): retire every buffer,
@@ -38,6 +41,7 @@ use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
 use crate::stats::{GcStats, PhaseTimes};
 use crate::visit::RootPass;
 use crate::vm::VirtualMemory;
+use crate::weak::HostEdges;
 
 /// A step of §9.9's epilogue, by its number there; step 4 was removed
 /// (row 11's ruling of 2026-11-28 on #782), and its number is kept.
@@ -49,16 +53,19 @@ pub enum EpilogueStep {
     /// 1. Trace to completion: the marker's drain.
     Trace = 1,
     /// 2. The one fixpoint of host payloads and ephemerons: the datums of
-    ///    the ephemerons whose key was marked since they were chained,
-    ///    traced until none is left (`Marker::fixpoint`); host payloads
-    ///    join it at 5a.7's PR 3.
+    ///    the ephemerons whose key was marked since they were chained, and
+    ///    the edges of the host payloads the marking met, each payload
+    ///    once, traced until none is left (`Marker::fixpoint`).
     Fixpoint = 2,
     /// 3. Break the ephemerons still waiting, whose key is dead: key and
     ///    datum `BWP`, link fixnum 0.
     BreakEphemerons = 3,
     /// 5. Weak-key tables and weak inline-cache entries: none yet.
     WeakTables = 5,
-    /// 6. Prune the embedder's weak tables: none is lent yet (5a.7).
+    /// 6. Prune the embedder's weak tables: the host payload table, where
+    ///    one is lent, queues each payload whose owner died, and they join
+    ///    the registry's queue as
+    ///    [`FinalKind::HostPayload`](crate::FinalKind::HostPayload).
     PruneTables = 6,
     /// 7. Classify the finalization registry ([`WeakRegistry::finals`]):
     ///    an entry whose object is dead is queued, a young live one aged;
@@ -108,17 +115,40 @@ pub struct MarkStats {
     pub recyclable_blocks: u32,
     /// The blocks classified full, or retired full.
     pub full_blocks: u32,
-    /// Host ids and host fields' words the marking recorded, whose edges
-    /// 5a.7's PR 3 traces.
-    pub host_edges: u64,
+    /// Whether a payload table was lent, which step 2 traced through and
+    /// step 6 pruned; [`MarkRegion::major`] lends none.
+    pub hosts_pruned: bool,
+    /// Host payloads step 6 queued, whose owner died.
+    pub hosts_queued: u64,
+    /// Host payloads whose owner's word validation refused, kept.
+    pub hosts_refused: u64,
     /// Finalization entries step 7 queued.
     pub finals_queued: u64,
     /// Finalization entries whose word validation refused, kept registered.
     pub finals_refused: u64,
 }
 
+impl MarkStats {
+    /// Whether the marking it counts was complete (the `Collector`
+    /// contract's clause 5): a payload table was lent, without which a
+    /// payload whose owner died goes unqueued, no host payload went
+    /// untraced, and no word was taken as live for want of a judgment, an
+    /// ephemeron reported with slots not its own, a key, a registered
+    /// object or a payload's owner that validation refused. Each of these
+    /// keeps what may be dead.
+    pub fn is_complete(&self) -> bool {
+        let c = &self.counts;
+        self.hosts_pruned
+            && c.hosts_untraced == 0
+            && c.strong_ephemerons == 0
+            && c.foreign_keys == 0
+            && self.finals_refused == 0
+            && self.hosts_refused == 0
+    }
+}
+
 /// The production collector's type over model `M` (the module comment says
-/// what it is before 5a.7).
+/// what it is before the `Collector` impl).
 pub struct MarkRegion<M: ObjectModel> {
     spaces: Spaces,
     stats: GcStats,
@@ -221,6 +251,21 @@ impl<M: ObjectModel> MarkRegion<M> {
         walks: &mut M::Walks,
         weak: &mut WeakRegistry,
     ) -> GcStats {
+        self.major_with_hosts(buffers, roots, walks, weak, None)
+    }
+
+    /// [`Self::major`], with the embedder's payload table lent as `hosts`:
+    /// step 2 traces the payloads the marking meets through it, and step 6
+    /// prunes it. Crate-private until the seam's form is ruled (Q4, Q-W1
+    /// and T2-B on #1053).
+    pub(crate) fn major_with_hosts(
+        &mut self,
+        buffers: &[(&BumpBuffer, &LocalAllocator)],
+        roots: &Roots<'_, M>,
+        walks: &mut M::Walks,
+        weak: &mut WeakRegistry,
+        mut hosts: Option<&mut dyn HostEdges<M>>,
+    ) -> GcStats {
         assert!(
             roots.ready(),
             "MarkRegion::major with roots that are not ready: the driver waits for a later safe point"
@@ -242,7 +287,7 @@ impl<M: ObjectModel> MarkRegion<M> {
             let begun = Instant::now();
             match step {
                 EpilogueStep::Trace => marker.drain(),
-                EpilogueStep::Fixpoint => marker.fixpoint(),
+                EpilogueStep::Fixpoint => marker.fixpoint(hosts.as_deref()),
                 EpilogueStep::BreakEphemerons => marker.break_ephemerons(),
                 EpilogueStep::Finalization => {
                     let mut refused = 0;
@@ -255,14 +300,27 @@ impl<M: ObjectModel> MarkRegion<M> {
                     });
                     stats.finals_refused = refused;
                 }
-                EpilogueStep::WeakTables
-                | EpilogueStep::PruneTables
-                | EpilogueStep::CodeRelease => {}
+                EpilogueStep::PruneTables => {
+                    if let Some(table) = hosts.as_deref_mut() {
+                        let mut refused = 0;
+                        let dead = table.prune(&mut |owner| {
+                            // An owner validation refuses is kept, and
+                            // counted.
+                            marker.liveness(owner).unwrap_or_else(|| {
+                                refused += 1;
+                                true
+                            })
+                        });
+                        stats.hosts_pruned = true;
+                        stats.hosts_queued = dead.len() as u64;
+                        stats.hosts_refused = refused;
+                        weak.finals.queue_found(&dead);
+                    }
+                }
+                EpilogueStep::WeakTables | EpilogueStep::CodeRelease => {}
                 EpilogueStep::PostPause => spaces.classify_rest(),
                 EpilogueStep::Statistics => {
                     stats.counts = marker.counts();
-                    let (ids, words) = marker.hosts();
-                    stats.host_edges = (ids.len() + words.len()) as u64;
                     stats.marked_bytes = stats.counts.marked_granules * GRANULE as u64;
                     let regions = spaces.regions();
                     for b in 0..spaces.pool().committed_blocks() {
@@ -292,8 +350,7 @@ impl<M: ObjectModel> MarkRegion<M> {
         };
         self.last_mark = stats;
         self.stats.collections += 1;
-        // Host edges untraced until 5a.7's PR 3.
-        self.stats.complete = false;
+        self.stats.complete = stats.is_complete();
         self.stats.last_pause_micros = (end - start).as_micros();
         // The catch-up sweep before the flip and the classification in the
         // pause are sweep work; the rest of the epilogue only the total's.
@@ -315,9 +372,10 @@ mod tests {
     use crate::meta::STATE;
     use crate::roots::RootSet;
     use crate::space::blocks::{GRANULES_PER_BLOCK, MEDIUM_MAX};
-    use crate::test_model::{Ephemeron, TestModel, Vector, init_headered, init_pair};
+    use crate::test_model::{Ephemeron, HostHandle, TestModel, Vector, init_headered, init_pair};
     use crate::visit::{RootProvider, SlotVisitor};
     use crate::vm::VecBacked;
+    use crate::weak::test_table::TestHosts;
     use crate::word::{Address, BWP, Word};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -422,6 +480,16 @@ mod tests {
             e
         }
 
+        /// A host object whose host field is `word`.
+        fn host(&self, word: Word) -> Word {
+            let p = self.gc.spaces().alloc_small(&self.buf, &self.l, 16);
+            // SAFETY: 16 new bytes of the spaces' data, unread.
+            unsafe { init_headered(p, HostHandle::LAYOUT.id, 0) };
+            let h = Word::from_raw(p.addr().get() as u64 | OTHER);
+            self.set(h, 1, word);
+            h
+        }
+
         fn at(object: Word, k: usize) -> Address {
             Address::new((object.raw() & !15) as usize + 8 * k)
         }
@@ -449,13 +517,23 @@ mod tests {
 
         /// A major from `roots`, lent by one provider.
         fn major(&mut self, roots: &[Word]) -> GcStats {
+            self.major_hosts(roots, None)
+        }
+
+        /// [`Self::major`], lending `hosts`.
+        fn major_hosts(
+            &mut self,
+            roots: &[Word],
+            hosts: Option<&mut dyn HostEdges<TestModel>>,
+        ) -> GcStats {
             let log = Rc::default();
             let provider = Words::new("roots", roots.to_vec(), &log);
             let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
             let set = RootSet::default();
             let roots = Roots::new(&lent, &set);
             let (buf, l) = (&self.buf, &self.l);
-            self.gc.major(&[(buf, l)], &roots, &mut (), &mut self.weak)
+            self.gc
+                .major_with_hosts(&[(buf, l)], &roots, &mut (), &mut self.weak, hosts)
         }
 
         /// Register `object` for finalization as a port with id `id`.
@@ -810,6 +888,93 @@ mod tests {
             );
         }
         assert_eq!(heap.drained(), [2]);
+    }
+
+    /// Each count that kept what may be dead makes a marking incomplete.
+    #[test]
+    fn a_marking_is_complete_only_where_nothing_was_kept_unjudged() {
+        let lent = MarkStats {
+            hosts_pruned: true,
+            ..MarkStats::default()
+        };
+        assert!(lent.is_complete());
+        assert!(!MarkStats::default().is_complete(), "no table lent");
+        let set: [fn(&mut MarkStats); 5] = [
+            |s| s.counts.hosts_untraced = 1,
+            |s| s.counts.strong_ephemerons = 1,
+            |s| s.counts.foreign_keys = 1,
+            |s| s.finals_refused = 1,
+            |s| s.hosts_refused = 1,
+        ];
+        for (k, set) in set.into_iter().enumerate() {
+            let mut stats = lent;
+            set(&mut stats);
+            assert!(!stats.is_complete(), "count {k}");
+        }
+        // What is counted but kept nothing is no matter.
+        let mut stats = lent;
+        stats.counts.stale_host_words = 1;
+        stats.counts.refused_words = 1;
+        stats.hosts_queued = 1;
+        assert!(stats.is_complete());
+    }
+
+    /// Step 6 queues each payload whose owner died, once, as a
+    /// `HostPayload` entry of the registry, and the drain answers it; what
+    /// only a dead payload held is not marked. A payload whose owner is a
+    /// word validation refuses is kept and counted, and the marking is
+    /// incomplete; with a table and no refusal it is complete, and with no
+    /// table never.
+    #[test]
+    fn step_6_queues_the_payloads_whose_owner_died() {
+        let mut heap = Heap::new();
+        let mut hosts = TestHosts::default();
+        let (kept, lost) = (
+            heap.pair(fixnum(1), fixnum(0)),
+            heap.pair(fixnum(2), fixnum(0)),
+        );
+        let (_, live_word) = hosts.add(fixnum(0), vec![kept]);
+        let (_, dead_word) = hosts.add(fixnum(0), vec![lost]);
+        let (live, dead) = (heap.host(live_word), heap.host(dead_word));
+        hosts.get_mut(0).owner = live;
+        hosts.get_mut(1).owner = dead;
+        let forged = Word::from_raw(0x1234_5674);
+        hosts.add(forged, vec![]);
+        // An owner only a payload's edge reaches, which step 2 marks
+        // before step 6 judges it.
+        let deep = heap.pair(fixnum(3), fixnum(0));
+        let (_, nested_word) = hosts.add(fixnum(0), vec![deep]);
+        let nested = heap.host(nested_word);
+        hosts.get_mut(3).owner = nested;
+        hosts.get_mut(0).words.push(nested);
+        let stats = heap.major_hosts(&[live], Some(&mut hosts));
+        let mark = heap.gc.last_mark();
+        assert!(heap.marked(kept) && heap.marked(deep) && !heap.marked(lost));
+        assert_eq!((mark.hosts_queued, mark.hosts_refused), (1, 1));
+        assert_eq!(mark.counts.hosts_traced, 2);
+        assert!(!stats.complete, "a refused owner left it complete");
+        assert!(hosts.queued(1));
+        assert!(!hosts.queued(0) && !hosts.queued(2) && !hosts.queued(3));
+        // A major before the drain queues the payload no second time.
+        heap.major_hosts(&[live], Some(&mut hosts));
+        assert_eq!(heap.gc.last_mark().hosts_queued, 0);
+        assert_eq!(heap.weak.finals.counts().queued, 1);
+        let drained = heap.weak.finals.drain();
+        assert_eq!(drained, [(FinalKind::HostPayload, 1)]);
+        hosts.drain(&[1]);
+        // The forged owner gone, the next major is complete, and queues
+        // nothing again.
+        hosts.entries[2] = None;
+        let stats = heap.major_hosts(&[live], Some(&mut hosts));
+        assert!(stats.complete);
+        assert_eq!(heap.gc.last_mark().hosts_queued, 0);
+        assert_eq!(heap.weak.finals.counts(), FinalCounts::default());
+        assert_eq!(hosts.dropped, 1);
+        // Lent no table, a major cannot know which payloads died, though
+        // it met none and kept nothing unjudged.
+        assert!(!heap.major(&[kept]).complete);
+        let mark = heap.gc.last_mark();
+        assert!(!mark.hosts_pruned && mark.counts.hosts_untraced == 0);
     }
 
     /// A dead entry is queued once, at the major that finds it dead, and

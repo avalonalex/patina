@@ -80,8 +80,8 @@ impl FinalRegistry {
     }
 
     /// Queue `kind`'s `id` for the next drain, where the embedder knows it
-    /// is finished without a collection (a terminated thread), or where the
-    /// collector found a host payload dead. A registered entry of the same
+    /// is finished without a collection (a terminated thread); the payloads
+    /// a collection finds dead come through `queue_found`. A registered entry of the same
     /// kind and id leaves its list, so no later collection queues it again,
     /// and one queued already is not queued twice.
     pub fn queue(&mut self, kind: FinalKind, id: u32) {
@@ -91,6 +91,36 @@ impl FinalRegistry {
         if !self.queued.contains(&(kind, id)) {
             self.queued.push((kind, id));
         }
+    }
+
+    /// Queue the host payloads step 6 found dead, `ids` from the table's
+    /// prune, which answers each payload once, the first time it finds its
+    /// owner dead, and a payload is never registered: so none is in the
+    /// lists or queued already, and the batch skips [`Self::queue`]'s
+    /// search, linear in the lists, which thousands of payloads dying in
+    /// one major would pay for each. Check builds check both, in linear
+    /// time.
+    pub(crate) fn queue_found(&mut self, ids: &[u32]) {
+        #[cfg(any(test, debug_assertions, feature = "gc-check"))]
+        {
+            let payload = |entry: &Entry| entry.kind == FinalKind::HostPayload;
+            assert!(
+                !self.young.iter().chain(&self.old).any(payload),
+                "a host payload registered"
+            );
+            let mut seen: std::collections::HashSet<u32> = self
+                .queued
+                .iter()
+                .filter(|&&(kind, _)| kind == FinalKind::HostPayload)
+                .map(|&(_, id)| id)
+                .collect();
+            assert!(
+                ids.iter().all(|&id| seen.insert(id)),
+                "a payload queued twice"
+            );
+        }
+        self.queued
+            .extend(ids.iter().map(|&id| (FinalKind::HostPayload, id)));
     }
 
     /// The queued entries, taken out in id order, then kind order (core's
@@ -291,5 +321,40 @@ mod tests {
                 (FinalKind::Thread, 4),
             ]
         );
+    }
+
+    /// The batch path queues what step 6 found as host payloads, after
+    /// what is queued already, and checks the table's promise: no id twice,
+    /// in the batch or across batches, and no payload registered.
+    #[test]
+    fn queue_found_appends_payloads_and_refuses_a_second_queuing() {
+        let mut finals = FinalRegistry::default();
+        finals.queue(FinalKind::Port, 3);
+        finals.queue_found(&[3, 1]);
+        assert_eq!(
+            finals.drain(),
+            [
+                (FinalKind::HostPayload, 1),
+                (FinalKind::Port, 3),
+                (FinalKind::HostPayload, 3),
+            ]
+        );
+        let twice = |ids: &'static [u32], earlier: &'static [u32]| {
+            std::panic::catch_unwind(move || {
+                let mut finals = FinalRegistry::default();
+                finals.queue_found(earlier);
+                finals.queue_found(ids);
+            })
+            .is_err()
+        };
+        assert!(twice(&[2, 2], &[]), "a batch naming an id twice");
+        assert!(twice(&[2], &[2]), "an id queued by an earlier batch");
+        assert!(!twice(&[2], &[4]));
+        let registered = std::panic::catch_unwind(|| {
+            let mut finals = FinalRegistry::default();
+            finals.register(Word::from_raw(0), FinalKind::HostPayload, 9);
+            finals.queue_found(&[1]);
+        });
+        assert!(registered.is_err(), "a registered payload");
     }
 }

@@ -2590,8 +2590,9 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   granule. A stale word that marked a granule whose word 0 only looks
   like a header, or planted an `END` inside a live object, still makes
   it read nothing outside the block. Then it drains the walk state, until none of the three has
-  work. Host ids and host fields' words are recorded, their edges traced
-  by no one until 5a.7's PR 3. Since 5a.7's PR 1 ephemerons are resolved
+  work. Host ids a trace reports and host fields' words are recorded, an
+  id once per marking by a bitset of the table's slots, and step 2
+  traces them (5a.7's PR 3, below). Since 5a.7's PR 1 ephemerons are resolved
   by key (§9.5): one met with its key live has its datum traced; one whose
   key is not marked yet is chained through its link word to the key's
   other waiters, a map of the marker's holding the chain's first by the
@@ -2613,9 +2614,17 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   impl (Q-N2 on #1053): it retires the buffers it is lent, catches up and
   flips (`begin_major`), traces each provider of the `Roots` view once,
   lent ones first, then runs §9.9's steps in order (`STEPS`, recorded in
-  check and test builds): the marker's drain; steps 2 and 3 the
-  ephemerons' fixpoint and breaking (5a.7's PR 1, host payloads joining
-  step 2 at its PR 3); step 7 the finalization registry's classification
+  check and test builds): the marker's drain; step 2 the one fixpoint
+  of ephemerons and host payloads (5a.7's PRs 1 and 3), which until
+  nothing is left resolves a woken chain, has the embedder's payload
+  table decode a host field's word, or traces a payload through it,
+  draining after each chain and each payload, so that a payload
+  reaching a key and a datum naming a payload resolve in either order (§9.5: sequencing the weak
+  kinds was #130's use-after-free); step 3 the breaking; step 6 the
+  table's prune, which queues each payload whose owner the marking left
+  unmarked, once (only an owner reports a payload's id, never another
+  payload, which the marker asserts), and they join the registry's queue as
+  `FinalKind::HostPayload` in one batch; step 7 the finalization registry's classification
   (`patina_gc::finalize`, 5a.7's PR 2): `WeakRegistry::finals`, a
   `FinalRegistry` of young and old entries, each an object's word with a
   `FinalKind` and an id, queues an entry whose object the marking left
@@ -2624,11 +2633,16 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   the collection, and teardown's `drain_all` queues everything first.
   Liveness is the marks', inside the collection: an object allocated
   since the last major has an unmarked start byte, so the contract's
-  `is_live` waits for the `Collector` impl. Step 6 is empty until 5a.7's
-  PR 3, 5 and 8 until weak tables and code release reach the new heap;
-  step 9's block classification in the pause until #1057; step 10's
-  `MarkStats`, L being the marked bytes. It reports every major
-  incomplete until 5a.7, and only tests instantiate it before 5a.12c.
+  `is_live` waits for the `Collector` impl. Steps 5 and 8 are empty until
+  weak tables and code release reach the new heap; step 9's block
+  classification in the pause until #1057; step 10's `MarkStats`, L
+  being the marked bytes. The table's seam (`HostEdges`, `weak.rs`) is
+  crate-private until its public form is ruled (Q4, Q-W1, T2-B on
+  #1053), so `major` lends none and reports every major incomplete;
+  lent one, as only tests do (`major_with_hosts`), a major is complete
+  where nothing went untraced and validation refused no ephemeron's
+  report, key, registered object or payload's owner
+  (`MarkStats::is_complete`). Only tests instantiate it before 5a.12c.
   Still to come: the poison fill of holes (#1054, D5).
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
   unhinted try, the window's edges); 10,000 placed 16 GiB reservations,

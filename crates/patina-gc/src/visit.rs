@@ -205,8 +205,10 @@ pub unsafe trait SlotVisitor<M: ObjectModel> {
 
     /// The host payload `id` names: a heap object's edge to what it holds
     /// in Rust (`PRD/GC_PRD.md` §14). The marker traces it inside the one
-    /// fixpoint (§9.5). Only an object's trace reports one; no root provider
-    /// holds a [`HostId`].
+    /// fixpoint (§9.5), once per marking however often it is reported. Only
+    /// its owner object's trace reports one: no root provider holds a
+    /// [`HostId`], and no payload's trace reports another's, since a
+    /// payload lives as long as its owner (§9.9's step 6).
     fn host(&mut self, id: HostId);
 
     /// An ephemeron's key and datum where they live, beside the ephemeron's

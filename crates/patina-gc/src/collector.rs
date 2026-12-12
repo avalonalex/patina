@@ -572,7 +572,9 @@ impl From<ReserveError> for HeapError {
 /// copy (`PRD/GC_PRD.md` §14). Non-exhaustive: 5a.7 gives it its fields one
 /// PR at a time (D15 on #1053). Ephemerons need no field: an ephemeron's
 /// link word chains it while it waits, and the marker holds the rest for
-/// one marking.
+/// one marking. Host payloads have none yet: the embedder's table is lent
+/// to `MarkRegion` beside it through a crate-private seam until the
+/// public form is ruled (Q4, Q-W1 and T2-B on #1053).
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct WeakRegistry {

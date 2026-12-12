@@ -1595,11 +1595,15 @@ impl FinalRegistry {
 closed internal enum stored inline and keyed by a `u32` `HostId` (with a generation in check builds), all
 `pub(crate)`, rather than `Box<dyn HostPayload>`; the form 5a's trait takes is left to 5a's plan.
 
-5a.7 departs from the sketch in two places so far. Its PR 1 keeps the pending ephemerons in the marker, for one
+5a.7 departs from the sketch in three places so far. Its PR 1 keeps the pending ephemerons in the marker, for one
 marking, their chains in the ephemerons' own link words, so `WeakRegistry` has no `ephemerons` field. Its PR 2 builds
 `FinalRegistry` with `register(obj: Word, …)` and `queue(kind, id)`, as core's registry needs until 5b (Q-W2 (a) on
 [#1053], pending the owner's ruling; a ruling for (b) makes `register`'s key an `Address` and drops `queue`'s kind, so
-`queue` matches and dedups by id alone, which needs ids unique across kinds), and with drains that answer a `Vec`.
+`queue` matches and dedups by id alone, which needs ids unique across kinds), and with drains that answer a `Vec`. Its
+PR 3 traces payloads through a crate-private seam, `HostEdges` (`id_of`, `trace`, `prune`), lent to `MarkRegion`'s
+major beside `WeakRegistry` rather than held in a `host` field, until the public form is ruled (Q4, Q-W1 and T2-B on
+[#1053]); and only an owner object reports a payload's id, never another payload's `trace_payload`, since step 6
+judges a payload by its owner's mark alone (core's `check_owner` already refuses the shape).
 
 **Guardians** come at stage 7 or later (decision 11), but 5a's `SlotVisitor` and `Collector` traits reserve a
 resurrection entry point for them (`SlotVisitor::guardian` and `Collector::guard` above, D16 on [#1053]; both default to a panic, and `rep == obj` covers the object as its own representative), unimplemented in `MarkRegion`, and the conformance plan records Chez's two
