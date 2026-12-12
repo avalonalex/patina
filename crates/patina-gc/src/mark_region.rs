@@ -8,8 +8,9 @@
 //! its fourth retires every mutator's buffer through the [`MutatorSet`]; the
 //! first needs 5a.7's host and ephemeron processing, the second where the
 //! allocator's state lives (Q-N2 on #1053). So `major` is lent the buffers
-//! themselves, and reports every marking incomplete: ephemerons are strong
-//! and host edges recorded, not traced, until 5a.7. Only tests instantiate
+//! themselves, and reports every marking incomplete: host edges are
+//! recorded, not traced, until 5a.7's PR 3 (ephemerons are resolved by key
+//! since its PR 1). Only tests instantiate
 //! it before core's heap moves onto it at 5a.12c.
 //!
 //! **A major's order** is §9.9's, steps 1 to 11 with step 4 removed
@@ -47,10 +48,13 @@ use crate::vm::VirtualMemory;
 pub enum EpilogueStep {
     /// 1. Trace to completion: the marker's drain.
     Trace = 1,
-    /// 2. The one fixpoint of host payloads and ephemerons: empty until
-    ///    5a.7, since ephemerons are strong and host edges recorded.
+    /// 2. The one fixpoint of host payloads and ephemerons: the datums of
+    ///    the ephemerons whose key was marked since they were chained,
+    ///    traced until none is left (`Marker::fixpoint`); host payloads
+    ///    join it at 5a.7's PR 3.
     Fixpoint = 2,
-    /// 3. Break the pending ephemerons: none is pending until 5a.7.
+    /// 3. Break the ephemerons still waiting, whose key is dead: key and
+    ///    datum `BWP`, link fixnum 0.
     BreakEphemerons = 3,
     /// 5. Weak-key tables and weak inline-cache entries: none yet.
     WeakTables = 5,
@@ -102,7 +106,7 @@ pub struct MarkStats {
     /// The blocks classified full, or retired full.
     pub full_blocks: u32,
     /// Host ids and host fields' words the marking recorded, whose edges
-    /// 5a.7 traces.
+    /// 5a.7's PR 3 traces.
     pub host_edges: u64,
 }
 
@@ -231,9 +235,9 @@ impl<M: ObjectModel> MarkRegion<M> {
             let begun = Instant::now();
             match step {
                 EpilogueStep::Trace => marker.drain(),
-                EpilogueStep::Fixpoint
-                | EpilogueStep::BreakEphemerons
-                | EpilogueStep::WeakTables
+                EpilogueStep::Fixpoint => marker.fixpoint(),
+                EpilogueStep::BreakEphemerons => marker.break_ephemerons(),
+                EpilogueStep::WeakTables
                 | EpilogueStep::PruneTables
                 | EpilogueStep::Finalization
                 | EpilogueStep::CodeRelease => {}
@@ -271,7 +275,7 @@ impl<M: ObjectModel> MarkRegion<M> {
         };
         self.last_mark = stats;
         self.stats.collections += 1;
-        // Ephemerons strong and host edges untraced until 5a.7.
+        // Host edges untraced until 5a.7's PR 3.
         self.stats.complete = false;
         self.stats.last_pause_micros = (end - start).as_micros();
         // The catch-up sweep before the flip and the classification in the
@@ -293,15 +297,16 @@ mod tests {
     use crate::meta::STATE;
     use crate::roots::RootSet;
     use crate::space::blocks::{GRANULES_PER_BLOCK, MEDIUM_MAX};
-    use crate::test_model::{TestModel, Vector, init_headered, init_pair};
+    use crate::test_model::{Ephemeron, TestModel, Vector, init_headered, init_pair};
     use crate::visit::{RootProvider, SlotVisitor};
     use crate::vm::VecBacked;
-    use crate::word::{Address, Word};
+    use crate::word::{Address, BWP, Word};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     const PAIR: u64 = 0b0100;
     const VECTOR: u64 = 0b0110;
+    const OTHER: u64 = 0b1111;
 
     fn fixnum(n: u64) -> Word {
         Word::from_raw(n << 3)
@@ -383,6 +388,18 @@ mod tests {
                 self.set(v, 1 + k, e);
             }
             v
+        }
+
+        /// An ephemeron of `key` and `datum`, its link at rest.
+        fn ephemeron(&self, key: Word, datum: Word) -> Word {
+            let p = self.gc.spaces().alloc_small(&self.buf, &self.l, 32);
+            // SAFETY: 32 new bytes of the spaces' data, unread.
+            unsafe { init_headered(p, Ephemeron::LAYOUT.id, 0) };
+            let e = Word::from_raw(p.addr().get() as u64 | OTHER);
+            self.set(e, 1, key);
+            self.set(e, 2, datum);
+            self.set(e, 3, fixnum(0));
+            e
         }
 
         fn at(object: Word, k: usize) -> Address {
@@ -677,5 +694,52 @@ mod tests {
             MarkRegion::<TestModel>::with_reservation(tiny),
             Err(HeapError::CarveTooSmall)
         ));
+    }
+
+    /// A major resolves ephemerons by key in its steps 2 and 3: one whose
+    /// key another ephemeron's datum reaches is kept, one whose key nothing
+    /// reaches is broken, and the next major finds every link at rest and
+    /// keeps what it kept; the broken one's key and datum are reused.
+    #[test]
+    fn a_major_breaks_the_ephemerons_whose_key_is_dead() {
+        let mut heap = Heap::new();
+        let (k1, k2, dead) = (
+            heap.pair(fixnum(1), fixnum(0)),
+            heap.pair(fixnum(2), fixnum(0)),
+            heap.pair(fixnum(3), fixnum(0)),
+        );
+        let (d2, d3) = (heap.pair(fixnum(4), fixnum(0)), heap.pair(dead, fixnum(0)));
+        // e2 waits on k2, which e1's datum reaches once e1's key is known
+        // live; e3's key is reached only by its own datum.
+        let e2 = heap.ephemeron(k2, d2);
+        let e1 = heap.ephemeron(k1, k2);
+        let e3 = heap.ephemeron(dead, d3);
+        let holder = heap.vector(&[e2, e3, e1]);
+        for round in 0..2 {
+            let stats = heap.major(&[holder, k1]);
+            assert!(!stats.complete, "round {round}");
+            assert!(
+                [k1, k2, d2].iter().all(|&o| heap.marked(o)),
+                "round {round}"
+            );
+            assert!(!heap.marked(dead) && !heap.marked(d3), "round {round}");
+            assert_eq!((heap.get(e2, 1), heap.get(e2, 2)), (k2, d2));
+            assert_eq!((heap.get(e3, 1), heap.get(e3, 2)), (BWP, BWP));
+            for e in [e1, e2, e3] {
+                assert_eq!(heap.get(e, 3), fixnum(0), "round {round}");
+            }
+            let counts = heap.gc.last_mark().counts;
+            assert_eq!(
+                (counts.ephemerons_broken, counts.chains_woken),
+                // Broken once: `BWP` is an immediate, a live key after.
+                (u64::from(round == 0), 1),
+                "round {round}"
+            );
+        }
+        // The dead key's and its datum's granules are handed out again.
+        let fresh: Vec<u64> = (0..64)
+            .map(|k| heap.pair(fixnum(k), fixnum(0)).raw())
+            .collect();
+        assert!(fresh.contains(&dead.raw()) && fresh.contains(&d3.raw()));
     }
 }

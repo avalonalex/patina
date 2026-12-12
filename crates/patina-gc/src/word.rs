@@ -23,6 +23,11 @@ impl Word {
     }
 }
 
+/// `BWP`, the immediate a broken ephemeron's key and datum hold
+/// (`PRD/GC_PRD.md` §5, low byte `0x31`): written by the collector's step 3
+/// (§9.9), never a value a program sees (5a.7).
+pub const BWP: Word = Word::from_raw(0x31);
+
 /// Where a check build keeps a reference's generation stamp: bits 48–63
 /// (#621; ruling T2-1 (a) on #1052, 2026-12-06, for a block address as for an
 /// arena index). Core's `TaggedValue::GENERATION_SHIFT` is asserted equal to

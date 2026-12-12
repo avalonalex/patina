@@ -2590,15 +2590,33 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   granule. A stale word that marked a granule whose word 0 only looks
   like a header, or planted an `END` inside a live object, still makes
   it read nothing outside the block. Then it drains the walk state, until none of the three has
-  work. Until 5a.7 ephemerons are strong, and host ids and host fields'
-  words are recorded, their edges traced by no one. Since 5a.6's PR 3,
+  work. Host ids and host fields' words are recorded, their edges traced
+  by no one until 5a.7's PR 3. Since 5a.7's PR 1 ephemerons are resolved
+  by key (§9.5): one met with its key live has its datum traced; one whose
+  key is not marked yet is chained through its link word to the key's
+  other waiters, a map of the marker's holding the chain's first by the
+  key's start, and the key's start byte gets `KEYHINT`. Marking a key with
+  the hint, pointer-free or not, clears it and queues the chain, so a key
+  is looked up once however many ephemerons wait on it, and a chain of
+  ephemerons each keyed on the last one's datum costs linear work in
+  either order (16K of them in the tests, against a round-based
+  reference's n²/8 visits). Step 2 traces the queued chains' datums until
+  none is queued; step 3 writes `BWP` (`0x31`) into what still waits, its
+  link back to fixnum 0 and its key's hint cleared. A link holds the next
+  ephemeron's 16-aligned address or the end, fixnum 1, so a rescan that
+  meets a chained ephemeron leaves it; a key validation refuses is live,
+  and a provider's report of an ephemeron is weak only where its address
+  validates as one and the slots are its own, any other strong and
+  counted. A marker dropped early (a panic) unchains what waits. Since 5a.6's PR 3,
   `MarkRegion<M>` (`patina_gc::mark_region`) holds the spaces and runs a
   major, an inherent method beside the contract until the `Collector`
   impl (Q-N2 on #1053): it retires the buffers it is lent, catches up and
   flips (`begin_major`), traces each provider of the `Roots` view once,
   lent ones first, then runs §9.9's steps in order (`STEPS`, recorded in
-  check and test builds): the marker's drain; steps 2, 3, 6 and 7 empty
-  until 5a.7's weak contract, 5 and 8 until weak tables and code release
+  check and test builds): the marker's drain; steps 2 and 3 the
+  ephemerons' fixpoint and breaking (5a.7's PR 1, host payloads joining
+  step 2 at its PR 3); steps 6 and 7 empty until 5a.7's weak contract, 5
+  and 8 until weak tables and code release
   reach the new heap;
   step 9's block classification in the pause until #1057; step 10's
   `MarkStats`, L being the marked bytes. It reports every major

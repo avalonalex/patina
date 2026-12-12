@@ -232,6 +232,23 @@ pub const GRANULE: usize = 16;
 pub const MAX_HEADER_LENGTH: u64 = (1 << 48) - 1;
 
 impl KindLayout {
+    /// The byte offsets of an ephemeron kind's key, datum and link, or
+    /// `None` for a kind that is not one: `LayoutTable::new` admits a kind
+    /// with all three or none, and only a headered one (5a.7).
+    pub fn ephemeron_offsets(&self) -> Option<(u16, u16, u16)> {
+        let at = |role: FieldRole| {
+            self.fields
+                .iter()
+                .find(|f| f.role == role)
+                .map(|f| f.offset)
+        };
+        Some((
+            at(FieldRole::EphemeronKey)?,
+            at(FieldRole::EphemeronDatum)?,
+            at(FieldRole::Link)?,
+        ))
+    }
+
     /// Its size in bytes with a tail of `len` units, rounded up to the
     /// granule (§6: "sizes round up to 16 B", so a three-word kind is 32).
     /// `len` is the tail's length, never a payload in the header's bits,
