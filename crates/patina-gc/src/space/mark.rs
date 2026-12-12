@@ -20,7 +20,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "the marker (5a.6, PR 2) is the first caller outside the tests"
+        reason = "the marker's, which `MarkRegion::major` (5a.6, PR 3) is the first to call outside the tests"
     )
 )]
 
@@ -34,7 +34,7 @@ use crate::word::{Address, Word};
 const REFERENCE_BIT: u64 = 0b0100;
 
 /// The low byte of every header (§5's immediates, §6).
-const HEADER_LOW: u64 = 0x81;
+pub(crate) const HEADER_LOW: u64 = 0x81;
 
 /// An object of the small-object space, as validation found it: where it
 /// starts, how many granules it covers, its kind and its block. The extent
@@ -102,6 +102,22 @@ impl Regions {
                 (id, header >> 16)
             }
         };
+        self.span_of(table, kind, length, start, block)
+    }
+
+    /// Steps 4 and 5 of [`Self::object_at`]: the extent of an object of
+    /// `kind` at `start` in `block` whose header's 48 bits are `length`
+    /// (0 for a headerless kind), where it ends inside the block. The
+    /// marker's rescan, which reads a kind from word 0 and has no tag,
+    /// validates with it too.
+    pub(crate) fn span_of(
+        &self,
+        table: &LayoutTable,
+        kind: KindId,
+        length: u64,
+        start: Address,
+        block: BlockIndex,
+    ) -> Option<ObjSpan> {
         let layout = table.kind(kind);
         let size = match (layout.header, layout.tail) {
             // A tailless kind's 48 bits are a payload of its own, never a
