@@ -60,7 +60,10 @@ pub enum EpilogueStep {
     WeakTables = 5,
     /// 6. Prune the embedder's weak tables: none is lent yet (5a.7).
     PruneTables = 6,
-    /// 7. Classify the finalization registry: empty until 5a.7.
+    /// 7. Classify the finalization registry ([`WeakRegistry::finals`]):
+    ///    an entry whose object is dead is queued, a young live one aged;
+    ///    nothing is drained inside the collection (the `Collector`
+    ///    contract's clause 4).
     Finalization = 7,
     /// 8. Code release: the embedder's, none yet.
     CodeRelease = 8,
@@ -108,6 +111,10 @@ pub struct MarkStats {
     /// Host ids and host fields' words the marking recorded, whose edges
     /// 5a.7's PR 3 traces.
     pub host_edges: u64,
+    /// Finalization entries step 7 queued.
+    pub finals_queued: u64,
+    /// Finalization entries whose word validation refused, kept registered.
+    pub finals_refused: u64,
 }
 
 /// The production collector's type over model `M` (the module comment says
@@ -198,7 +205,8 @@ impl<M: ObjectModel> MarkRegion<M> {
     /// with its allocator; each is retired, and allocates afresh after.
     /// `roots` is the view made for this collection, `walks` the walk state
     /// made for this marking, which it drains whenever its own work is
-    /// done, and `weak` the heap's registry, empty until 5a.7. Answers the
+    /// done, and `weak` the heap's registry, whose finalization entries
+    /// step 7 classifies and the caller drains after. Answers the
     /// cumulative statistics.
     ///
     /// # Panics
@@ -213,7 +221,6 @@ impl<M: ObjectModel> MarkRegion<M> {
         walks: &mut M::Walks,
         weak: &mut WeakRegistry,
     ) -> GcStats {
-        let _ = weak;
         assert!(
             roots.ready(),
             "MarkRegion::major with roots that are not ready: the driver waits for a later safe point"
@@ -237,9 +244,19 @@ impl<M: ObjectModel> MarkRegion<M> {
                 EpilogueStep::Trace => marker.drain(),
                 EpilogueStep::Fixpoint => marker.fixpoint(),
                 EpilogueStep::BreakEphemerons => marker.break_ephemerons(),
+                EpilogueStep::Finalization => {
+                    let mut refused = 0;
+                    stats.finals_queued = weak.finals.classify_major(|word| {
+                        // A word validation refuses is kept, and counted.
+                        marker.liveness(word).unwrap_or_else(|| {
+                            refused += 1;
+                            true
+                        })
+                    });
+                    stats.finals_refused = refused;
+                }
                 EpilogueStep::WeakTables
                 | EpilogueStep::PruneTables
-                | EpilogueStep::Finalization
                 | EpilogueStep::CodeRelease => {}
                 EpilogueStep::PostPause => spaces.classify_rest(),
                 EpilogueStep::Statistics => {
@@ -294,6 +311,7 @@ impl<M: ObjectModel> MarkRegion<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::finalize::{FinalCounts, FinalKind};
     use crate::meta::STATE;
     use crate::roots::RootSet;
     use crate::space::blocks::{GRANULES_PER_BLOCK, MEDIUM_MAX};
@@ -353,6 +371,7 @@ mod tests {
         gc: MarkRegion<TestModel>,
         buf: BumpBuffer,
         l: LocalAllocator,
+        weak: WeakRegistry,
     }
 
     impl Heap {
@@ -363,6 +382,7 @@ mod tests {
                 gc: MarkRegion::with_reservation(reservation).unwrap(),
                 buf: BumpBuffer::default(),
                 l: LocalAllocator::default(),
+                weak: WeakRegistry::default(),
             }
         }
 
@@ -435,8 +455,22 @@ mod tests {
             let set = RootSet::default();
             let roots = Roots::new(&lent, &set);
             let (buf, l) = (&self.buf, &self.l);
-            self.gc
-                .major(&[(buf, l)], &roots, &mut (), &mut WeakRegistry::default())
+            self.gc.major(&[(buf, l)], &roots, &mut (), &mut self.weak)
+        }
+
+        /// Register `object` for finalization as a port with id `id`.
+        fn register(&mut self, object: Word, id: u32) {
+            self.weak.finals.register(object, FinalKind::Port, id);
+        }
+
+        /// The ids the registry's drain answers.
+        fn drained(&mut self) -> Vec<u32> {
+            self.weak
+                .finals
+                .drain()
+                .into_iter()
+                .map(|(_, id)| id)
+                .collect()
         }
     }
 
@@ -741,5 +775,95 @@ mod tests {
             .map(|k| heap.pair(fixnum(k), fixnum(0)).raw())
             .collect();
         assert!(fresh.contains(&dead.raw()) && fresh.contains(&d3.raw()));
+    }
+
+    /// A registered object a root reaches is not queued across five
+    /// majors, and is old after the first; one nothing reaches is queued
+    /// by the first, and only once; a word validation refuses is kept and
+    /// counted. Nothing is drained inside a major.
+    #[test]
+    fn step_7_queues_the_registered_objects_that_died() {
+        let mut heap = Heap::new();
+        let (live, dead) = (
+            heap.pair(fixnum(1), fixnum(0)),
+            heap.pair(fixnum(2), fixnum(0)),
+        );
+        let forged = Word::from_raw(0x1234_5674);
+        heap.register(live, 1);
+        heap.register(dead, 2);
+        heap.register(forged, 3);
+        // An immediate is never dead, and validation does not refuse it.
+        heap.register(fixnum(5), 4);
+        for round in 0..5 {
+            heap.major(&[live]);
+            let mark = heap.gc.last_mark();
+            assert_eq!(mark.finals_queued, u64::from(round == 0), "round {round}");
+            assert_eq!(mark.finals_refused, 1, "round {round}");
+            assert_eq!(
+                heap.weak.finals.counts(),
+                FinalCounts {
+                    young: 0,
+                    old: 3,
+                    queued: 1
+                },
+                "round {round}"
+            );
+        }
+        assert_eq!(heap.drained(), [2]);
+    }
+
+    /// A dead entry is queued once, at the major that finds it dead, and
+    /// never classified again: not after its granule is reused, nor at
+    /// majors 4 and 7, whose epoch is the first's. One that dies at major 4
+    /// is queued there.
+    #[test]
+    fn a_queued_entry_is_not_classified_after_its_granule_is_reused() {
+        let mut heap = Heap::new();
+        let early = heap.pair(fixnum(1), fixnum(0));
+        let late = heap.pair(fixnum(2), fixnum(0));
+        heap.register(early, 1);
+        heap.register(late, 2);
+        heap.major(&[late]);
+        assert_eq!(heap.drained(), [1]);
+        // The dead pair's granule goes to a new pair, which a root keeps.
+        let fresh: Vec<Word> = (0..64).map(|k| heap.pair(fixnum(k), fixnum(0))).collect();
+        let reuse = *fresh
+            .iter()
+            .find(|&&w| w == early)
+            .expect("the granule reused");
+        for major in 2..=7 {
+            let roots = if major < 4 {
+                vec![late, reuse]
+            } else {
+                vec![reuse]
+            };
+            heap.major(&roots);
+            let expected: &[u32] = if major == 4 { &[2] } else { &[] };
+            assert_eq!(heap.drained(), expected, "major {major}");
+        }
+        assert_eq!(heap.weak.finals.counts(), FinalCounts::default());
+    }
+
+    /// An object held only as an ephemeron's datum is kept while the key
+    /// lives and queued by the major that breaks the ephemeron: step 7
+    /// classifies after steps 2 and 3.
+    #[test]
+    fn an_ephemeron_s_datum_is_queued_once_its_key_dies() {
+        let mut heap = Heap::new();
+        let key = heap.pair(fixnum(1), fixnum(0));
+        let datum = heap.pair(fixnum(2), fixnum(0));
+        let e = heap.ephemeron(key, datum);
+        // The key's holder is reached after the ephemeron is chained, so
+        // the datum is marked only by step 2's fixpoint.
+        let holder = heap.pair(key, fixnum(0));
+        heap.register(datum, 7);
+        for _ in 0..2 {
+            heap.major(&[holder, e]);
+            assert_eq!(heap.gc.last_mark().counts.ephemerons_woken, 1);
+            assert_eq!(heap.drained(), [] as [u32; 0]);
+        }
+        heap.major(&[e]);
+        assert_eq!(heap.get(e, 2), BWP);
+        assert_eq!(heap.drained(), [7]);
     }
 }

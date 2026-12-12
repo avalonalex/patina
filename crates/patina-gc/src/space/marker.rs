@@ -279,6 +279,19 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
         }
     }
 
+    /// Whether `word` names an object this marking marked: `Some(true)`
+    /// for an immediate too, which is never dead, and `None` for a word of
+    /// a reference's tag that validation refuses. Read by §9.9's step 7,
+    /// once marking and the ephemerons' break are done.
+    pub(crate) fn liveness(&self, word: Word) -> Option<bool> {
+        if !is_reference(word) {
+            return Some(true);
+        }
+        let regions = self.spaces.regions();
+        let span = regions.object_at(M::LAYOUT, word)?;
+        Some(regions.meta(span.start).load() & STATE == self.spaces.epoch().get())
+    }
+
     /// Mark what `word` names, and answer it where it has words to scan:
     /// `None` for an immediate, a word validation refuses, an object marked
     /// already, or one with nothing to visit.

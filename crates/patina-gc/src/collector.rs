@@ -16,6 +16,7 @@ use std::ptr::NonNull;
 
 use crate::attrs::GcAttrs;
 use crate::config::HeapConfig;
+use crate::finalize::FinalRegistry;
 use crate::layout::{KindId, ObjectModel};
 use crate::mutator::Mutator;
 use crate::pin::PinToken;
@@ -315,7 +316,15 @@ pub unsafe trait Collector<M: ObjectModel>: Sized + 'static {
     ///
     /// `obj` is the address of an object this collector allocated and had
     /// not freed when the current collection began, or, between collections,
-    /// has not freed: what a weak table holds. Provisional until 5a.7.
+    /// has not freed: what a weak table holds. Provisional until the
+    /// first impl. `MarkRegion` has no answer here yet: inside its major
+    /// the marker reads liveness from the marks (crate-private; step 7
+    /// classifies the finalization registry by it), where no caller of
+    /// this method can reach; between collections an object allocated
+    /// since the last one has an unmarked start byte, so the answer needs
+    /// the allocator's state, which Q-N2 on #1053 places. 5a.7's plan had
+    /// an inherent `MarkRegion::is_live` from the marks, which would have
+    /// called such an object dead.
     unsafe fn is_live(&self, obj: Address) -> bool;
 
     /// `obj`'s new address, once a collection that moves has moved it,
@@ -560,11 +569,17 @@ impl From<ReserveError> for HeapError {
 
 /// The heap's weak references, ephemerons, host payloads and finalization
 /// registry, lent to [`Collector::collect`], of which no collector keeps a
-/// copy (`PRD/GC_PRD.md` §14). Empty and non-exhaustive until 5a.7 gives it
-/// its fields (D15 on #1053).
+/// copy (`PRD/GC_PRD.md` §14). Non-exhaustive: 5a.7 gives it its fields one
+/// PR at a time (D15 on #1053). Ephemerons need no field: an ephemeron's
+/// link word chains it while it waits, and the marker holds the rest for
+/// one marking.
 #[derive(Debug, Default)]
 #[non_exhaustive]
-pub struct WeakRegistry {}
+pub struct WeakRegistry {
+    /// The finalization registry, classified at §9.9's step 7 (5a.7's
+    /// PR 2).
+    pub finals: FinalRegistry,
+}
 
 #[cfg(test)]
 mod tests {
@@ -859,7 +874,10 @@ mod tests {
         ));
         assert_eq!(Oom { requested: 8 }.requested, 8);
         assert_eq!(AllocKind(KindId::new(3)).0.index(), 3);
-        assert_eq!(format!("{:?}", WeakRegistry::default()), "WeakRegistry");
+        assert_eq!(
+            WeakRegistry::default().finals.counts(),
+            crate::finalize::FinalCounts::default()
+        );
         assert_eq!(format!("{:?}", CollectionKind::Major), "Major");
     }
 }

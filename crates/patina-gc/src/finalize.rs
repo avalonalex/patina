@@ -1,0 +1,295 @@
+//! The finalization registry: the objects whose death the embedder acts on
+//! in Rust, after the collection that finds them dead (`PRD/GC_PRD.md`
+//! §9.6, §9.9 step 7, §14; 5a.7, #1053).
+//!
+//! A constructor registers an object with what to finalize when it dies,
+//! a [`FinalKind`] and an id the embedder's table answers to. The collector
+//! classifies the registry once marking, the ephemeron fixpoint and its
+//! break are done, before anything reuses the dead objects' granules: an
+//! entry whose object is dead moves to the queue, so it is never classified
+//! again once its granules are reused. The embedder drains the queue after
+//! the collection returns and before Scheme resumes, never inside it
+//! (§14; the `Collector` contract's clause 4), and the drain runs no Scheme
+//! and allocates nothing (F4); teardown queues everything (F5).
+//!
+//! **Young and old.** An entry is young until the first collection after
+//! its registration finds its object live, and old after. A major
+//! classifies both lists; the minor's rule, young entries only, comes with
+//! the first minor (stage 7), which [`CollectionKind`](crate::CollectionKind)
+//! does not have yet.
+//!
+//! **Keys** (Q-W2 (a), recommended on #1053 and pending): an entry's object
+//! is a [`Word`], which core's registry holds as an arena word until 5b, and
+//! [`FinalRegistry::queue`] takes the kind with the id, since core's ids
+//! are unique only per kind. The collector never traces the word: an entry
+//! keeps nothing alive.
+
+use crate::word::Word;
+
+/// What an entry finalizes. Its order is the drain's second key, after the
+/// id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum FinalKind {
+    /// A file port: its drop flushes and closes the file (F2).
+    Port,
+    /// A code unit whose descriptors died (§9.7).
+    CodeUnit,
+    /// A host payload, queued by the collector's prune of the payload table
+    /// (5a.7's PR 3), never registered.
+    HostPayload,
+    /// A thread's stacks (§18), which a runtime may queue itself once the
+    /// thread terminates.
+    Thread,
+    /// A foreign object's finalizer (F7).
+    Foreign,
+}
+
+/// A registered object and what to finalize when it dies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Entry {
+    object: Word,
+    kind: FinalKind,
+    id: u32,
+}
+
+/// The entries in each list, for statistics and tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FinalCounts {
+    /// Registered since the last collection.
+    pub young: usize,
+    /// Found live by a collection since their registration.
+    pub old: usize,
+    /// Dead or finished, for the next drain.
+    pub queued: usize,
+}
+
+/// One heap's objects to finalize (the [module docs](self)).
+#[derive(Debug, Default)]
+pub struct FinalRegistry {
+    young: Vec<Entry>,
+    old: Vec<Entry>,
+    queued: Vec<(FinalKind, u32)>,
+}
+
+impl FinalRegistry {
+    /// Register `object`, to be finalized as `kind`'s `id` once a
+    /// collection finds it dead. A constructor calls it, once per object.
+    pub fn register(&mut self, object: Word, kind: FinalKind, id: u32) {
+        self.young.push(Entry { object, kind, id });
+    }
+
+    /// Queue `kind`'s `id` for the next drain, where the embedder knows it
+    /// is finished without a collection (a terminated thread), or where the
+    /// collector found a host payload dead. A registered entry of the same
+    /// kind and id leaves its list, so no later collection queues it again,
+    /// and one queued already is not queued twice.
+    pub fn queue(&mut self, kind: FinalKind, id: u32) {
+        let other = |entry: &Entry| (entry.kind, entry.id) != (kind, id);
+        self.young.retain(other);
+        self.old.retain(other);
+        if !self.queued.contains(&(kind, id)) {
+            self.queued.push((kind, id));
+        }
+    }
+
+    /// The queued entries, taken out in id order, then kind order (core's
+    /// drain's order, `heap/finalize.rs`).
+    pub fn drain(&mut self) -> Vec<(FinalKind, u32)> {
+        let mut queued = std::mem::take(&mut self.queued);
+        queued.sort_unstable_by_key(|&(kind, id)| (id, kind));
+        queued
+    }
+
+    /// Teardown (F5): queue every registered entry, then drain.
+    pub fn drain_all(&mut self) -> Vec<(FinalKind, u32)> {
+        let all = self.young.drain(..).chain(self.old.drain(..));
+        self.queued.extend(all.map(|entry| (entry.kind, entry.id)));
+        self.drain()
+    }
+
+    /// How many entries each list holds.
+    pub fn counts(&self) -> FinalCounts {
+        FinalCounts {
+            young: self.young.len(),
+            old: self.old.len(),
+            queued: self.queued.len(),
+        }
+    }
+
+    /// A major's classification (§9.9 step 7): every entry whose object
+    /// `live` says is dead is queued; a young one found live becomes old.
+    /// Answers how many it queued.
+    pub(crate) fn classify_major(&mut self, mut live: impl FnMut(Word) -> bool) -> u64 {
+        let Self { young, old, queued } = self;
+        let before = queued.len();
+        old.retain(|entry| {
+            let keep = live(entry.object);
+            if !keep {
+                queued.push((entry.kind, entry.id));
+            }
+            keep
+        });
+        for entry in young.drain(..) {
+            if live(entry.object) {
+                old.push(entry);
+            } else {
+                queued.push((entry.kind, entry.id));
+            }
+        }
+        (queued.len() - before) as u64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(n: u64) -> Word {
+        Word::from_raw(n << 4 | 0b0100)
+    }
+
+    /// A major queues the dead of both lists, and turns the live young old.
+    #[test]
+    fn a_major_queues_the_dead_and_ages_the_live() {
+        let mut r = FinalRegistry::default();
+        for n in 0..4 {
+            r.register(word(n), FinalKind::Port, n as u32);
+        }
+        assert_eq!(
+            r.counts(),
+            FinalCounts {
+                young: 4,
+                old: 0,
+                queued: 0
+            }
+        );
+        let dead = [word(1), word(3)];
+        assert_eq!(r.classify_major(|w| !dead.contains(&w)), 2);
+        assert_eq!(
+            r.counts(),
+            FinalCounts {
+                young: 0,
+                old: 2,
+                queued: 2
+            }
+        );
+        r.register(word(9), FinalKind::Foreign, 9);
+        assert_eq!(
+            r.counts(),
+            FinalCounts {
+                young: 1,
+                old: 2,
+                queued: 2
+            }
+        );
+        // Old entry 0 dies, young 9 lives.
+        assert_eq!(r.classify_major(|w| w != word(0)), 1);
+        assert_eq!(
+            r.counts(),
+            FinalCounts {
+                young: 0,
+                old: 2,
+                queued: 3
+            }
+        );
+        assert_eq!(
+            r.drain(),
+            [
+                (FinalKind::Port, 0),
+                (FinalKind::Port, 1),
+                (FinalKind::Port, 3)
+            ]
+        );
+        assert_eq!(r.counts().queued, 0);
+    }
+
+    /// The drain is in id order, then kind order, whatever order the
+    /// entries were queued in.
+    #[test]
+    fn the_drain_is_in_id_order() {
+        let mut r = FinalRegistry::default();
+        for (kind, id) in [
+            (FinalKind::HostPayload, 7),
+            (FinalKind::Port, 7),
+            (FinalKind::Thread, 2),
+            (FinalKind::Port, 5),
+        ] {
+            r.queue(kind, id);
+        }
+        assert_eq!(
+            r.drain(),
+            [
+                (FinalKind::Thread, 2),
+                (FinalKind::Port, 5),
+                (FinalKind::Port, 7),
+                (FinalKind::HostPayload, 7),
+            ]
+        );
+    }
+
+    /// Teardown answers every entry once: registered, aged and queued.
+    #[test]
+    fn drain_all_answers_every_entry_once() {
+        let mut r = FinalRegistry::default();
+        for n in 0..3 {
+            r.register(word(n), FinalKind::Port, n as u32);
+        }
+        r.classify_major(|w| w != word(2));
+        r.register(word(5), FinalKind::CodeUnit, 5);
+        assert_eq!(
+            r.drain_all(),
+            [
+                (FinalKind::Port, 0),
+                (FinalKind::Port, 1),
+                (FinalKind::Port, 2),
+                (FinalKind::CodeUnit, 5),
+            ]
+        );
+        assert_eq!(r.counts(), FinalCounts::default());
+    }
+
+    /// Queuing a registered entry takes it off its list, young or old, so
+    /// a later collection that finds its object dead does not queue it
+    /// again; it takes only the entry of that kind and id; and queuing
+    /// twice queues once.
+    #[test]
+    fn queuing_a_registered_entry_unregisters_it() {
+        let mut r = FinalRegistry::default();
+        r.register(word(1), FinalKind::Thread, 1);
+        r.register(word(4), FinalKind::Thread, 4);
+        r.classify_major(|_| true);
+        assert_eq!(
+            r.counts(),
+            FinalCounts {
+                young: 0,
+                old: 2,
+                queued: 0
+            }
+        );
+        r.register(word(2), FinalKind::Port, 1);
+        r.register(word(3), FinalKind::Thread, 2);
+        // Old (Thread, 1) and young (Thread, 2) leave their lists.
+        r.queue(FinalKind::Thread, 1);
+        r.queue(FinalKind::Thread, 1);
+        r.queue(FinalKind::Thread, 2);
+        assert_eq!(
+            r.counts(),
+            FinalCounts {
+                young: 1,
+                old: 1,
+                queued: 2
+            }
+        );
+        assert_eq!(r.classify_major(|_| false), 2);
+        assert_eq!(
+            r.drain(),
+            [
+                (FinalKind::Port, 1),
+                (FinalKind::Thread, 1),
+                (FinalKind::Thread, 2),
+                (FinalKind::Thread, 4),
+            ]
+        );
+    }
+}
