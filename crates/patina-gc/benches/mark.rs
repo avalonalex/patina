@@ -19,13 +19,18 @@
 //!   intercepts;
 //! - the terms §9.10 rules out, at a fixed live list whose blocks it
 //!   shares with a dead one of r pairs after each live pair, both marked
-//!   by two majors before the dead one is dropped. Three readings come
-//!   apart: the dead term, what the major that finds the dead pairs costs
-//!   over a later major of its parity; the committed term, what the
-//!   catch-up sweep costs, the gap between the two parities, which the
-//!   pause keeps until the post-pause work leaves it (#1057); and the live
-//!   set's spread, the cheaper parity's ns per live pair as r grows, which
-//!   is the marker's locality, a term the budget's form does not name.
+//!   by two majors before the dead one is dropped. The blocks were taken
+//!   at major 0, so the catch-up sweep runs at the third major and every
+//!   second one after (`Spaces::catch_up_sweep`): the six majors from the
+//!   drop are, in order, a sweep that finds nothing yet to clear (the dead
+//!   pairs still hold the last epoch), a major with no sweep, the sweep
+//!   that frees the dead pairs' start bytes, no sweep, a sweep with
+//!   nothing to free, no sweep. Each is timed as the best over the runs'
+//!   heaps, and three readings come apart: the dead term, the freeing
+//!   sweep's major over the later sweep's; the committed term, a sweep's
+//!   major over the next major's, which the pause keeps until the
+//!   post-pause work leaves it (#1057); and the live set's spread, the
+//!   last major's ns per live pair as r grows, against its own r = 0 row.
 //!
 //! **Parity.** Nothing is allocated between the timed majors, so a block
 //! the catch-up sweep last swept is swept again every second major
@@ -390,17 +395,16 @@ fn main() {
     }
     let (a, a_intercept) = fit(&points);
 
-    // The terms §9.10 rules out, at a fixed live set (the module comment
-    // has the three readings). Each finding is the best of `runs` heaps
-    // built alike.
+    // The terms §9.10 rules out, at a fixed live set: the six majors
+    // after the drop (the module comment has the sequence), each the best
+    // over `runs` heaps built alike.
     println!();
     let live_pairs = if quick { MIB / 16 } else { 8 * MIB / 16 };
     let mut dead_points = Vec::new();
     let mut committed_points = Vec::new();
     for &ratio in ratios.iter().filter(|_| part("dead")) {
         let dead_mib = (live_pairs * ratio * 16) as f64 / MIB as f64;
-        let mut finding = Duration::MAX;
-        let mut after = (Duration::MAX, Duration::MAX);
+        let mut after = [Duration::MAX; 6];
         let mut committed = 0.0;
         for _ in 0..runs {
             let mut heap = Heap::new(live_pairs * 16 * (ratio + 1) * 2 / MIB + 16);
@@ -415,25 +419,25 @@ fn main() {
                 roots: vec![kept],
                 ..none()
             };
-            finding = finding.min(heap.major(&frames));
-            let (dear, cheap) = heap.best(&frames, runs);
-            after = (after.0.min(dear), after.1.min(cheap));
+            for t in &mut after {
+                *t = (*t).min(heap.major(&frames));
+            }
             committed = heap.committed_mib();
         }
-        let (dear, cheap) = after;
+        let [_, _, freeing, quiet, sweep, last] = after.map(ms);
+        let dead = freeing - sweep;
+        let sweeping = sweep - quiet.min(last);
         println!(
-            "dead {:>6.1} MiB at {:>6.1} MiB committed: finding {:>8.3} ms, after {:>8.3} and {:>8.3} ms; dead {:>7.3} ms, sweep {:>7.3} ms, {:>6.2} ns per live pair",
+            "dead {:>6.1} MiB at {:>6.1} MiB committed: majors {}; dead {:>7.3} ms, sweep {:>7.3} ms, {:>6.2} ns per live pair",
             dead_mib,
             committed,
-            ms(finding),
-            ms(dear),
-            ms(cheap),
-            ms(finding) - ms(dear),
-            ms(dear) - ms(cheap),
-            cheap.as_nanos() as f64 / live_pairs as f64
+            after.map(|t| format!("{:.3}", ms(t))).join(" "),
+            dead,
+            sweeping,
+            after[5].as_nanos() as f64 / live_pairs as f64
         );
-        dead_points.push((dead_mib, ms(finding) - ms(dear)));
-        committed_points.push((committed, ms(dear) - ms(cheap)));
+        dead_points.push((dead_mib, dead));
+        committed_points.push((committed, sweeping));
     }
     let (per_dead, _) = fit(&dead_points);
     let (per_committed, _) = fit(&committed_points);
@@ -458,5 +462,5 @@ fn main() {
     println!(
         "  dead term = {per_dead:.4} ms per dead MiB; committed term (the catch-up sweep) = {per_committed:.4} ms per committed MiB (budget: none of either)"
     );
-    println!("  spread: the ns per live pair above, against b's dense chains");
+    println!("  spread: the ns per live pair above, against its r = 0 row");
 }

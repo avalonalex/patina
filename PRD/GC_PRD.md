@@ -789,9 +789,10 @@ Both kinds of pause have a budget of one form: a constant plus terms in work the
 dead objects, committed heap size or the arena high-water mark** (decision 6). Stage 5a's mark microbenchmark
 (records, closures, vectors, deep stacks) measures a, b and c; stage 7b extends it with store-buffer entries to measure
 c_min and d. Its first readings (5a.11, `crates/patina-gc/benches/mark.rs`, 2026-12-11) put b at 0.37–0.73 ms per live
-MiB on dense chains and a at 21 ms per million frames, both over budget, and c under 1 µs; the dead term is about
-0.007 ms per MiB and the catch-up sweep's committed term about 0.005, but the same live list spread one pair per 272 B
-costs 7× per object, a locality term the budget's form does not name. [#1113] has them and the decision they need. The budgets are checked on the GBS, `deep-descent`, `deep-unwind` and `large-live` (0.5 and 1 GiB live)
+MiB on dense chains and a at 21 ms per million frames, both over budget, and c under 1 µs. The catch-up sweep, in the
+pause until #1057, adds about 0.01 ms per dead MiB and 0.004 ms per committed MiB; and the same live list spread one
+pair per 272 B costs 7.4× per object, a locality term the budget's form does not name. [#1113] has them and the
+decision they need. The budgets are checked on the GBS, `deep-descent`, `deep-unwind` and `large-live` (0.5 and 1 GiB live)
 by per-workload max pause and MMU(10 ms).
 
 | Pause | Budget | Constants |
