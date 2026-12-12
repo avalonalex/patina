@@ -6,17 +6,34 @@
 //! c ≤ 1 ms, a ≤ 15 ms per million frames and b ≤ 0.35 ms per live MiB, and
 //! no term in dead objects or committed heap. This measures:
 //!
-//! - **b**, for four shapes (§9.10's records, closures and vectors, and
-//!   pairs): the slope of the pause over the live MiB, at three sizes;
+//! - **b**, for four shapes, the slope of the pause over the live MiB, at
+//!   three sizes: pairs; and §9.10's records, closures and vectors, which
+//!   the model, having no record or closure kind, builds as vectors of
+//!   their sizes (a record of five fields, a closure of its code
+//!   descriptor and two free variables);
 //! - **a**, for frames of eight registers that a provider reports as slots,
 //!   half of them values: the slope of the pause over the frames. It is
 //!   the marker's share of a frame; core's walk of its own frames, under
 //!   their maps, is not in it;
 //! - **c**, the pause of a major with nothing live, and the fits'
 //!   intercepts;
-//! - the terms §9.10 rules out, which the pause still has until the
-//!   post-pause work leaves it (#1057): the pause over the dead MiB a major
-//!   finds, and over the committed MiB at a fixed live set.
+//! - the terms §9.10 rules out, at a fixed live list whose blocks it
+//!   shares with a dead one of r pairs after each live pair, both marked
+//!   by two majors before the dead one is dropped. Three readings come
+//!   apart: the dead term, what the major that finds the dead pairs costs
+//!   over a later major of its parity; the committed term, what the
+//!   catch-up sweep costs, the gap between the two parities, which the
+//!   pause keeps until the post-pause work leaves it (#1057); and the live
+//!   set's spread, the cheaper parity's ns per live pair as r grows, which
+//!   is the marker's locality, a term the budget's form does not name.
+//!
+//! **Parity.** Nothing is allocated between the timed majors, so a block
+//! the catch-up sweep last swept is swept again every second major
+//! (`Spaces::catch_up_sweep`, which skips a block swept by the last
+//! major): the majors alternate between a dearer and a cheaper pause.
+//! Each figure is the best of its parity's majors, and the one reported is
+//! the dearer parity's, since §9.10 bounds the largest pause; the cheaper
+//! one is printed beside it.
 //!
 //! Run it in release, with the model:
 //!
@@ -25,11 +42,11 @@
 //! cargo bench -p patina-gc --features test-model --bench mark -- --quick
 //! ```
 //!
-//! `--quick` runs the smallest sizes once each, as a smoke test, and
-//! `--only NAME` one part (a shape's name, `frames` or `dead`), as a
-//! profiler wants; `--runs N` sets the majors timed. The timings are wall
-//! time around `major`, the best of the runs after one warm-up, on one
-//! thread.
+//! `--quick` runs small sizes and one major of each parity, as a smoke
+//! test; `--only NAME` runs one part (`c`, a shape's name, `frames` or
+//! `dead`), as a profiler wants; `--runs N` sets the majors timed of each
+//! parity, at least one. The timings are wall time around `major`, after
+//! one warm-up, on one thread.
 
 use std::cell::RefCell;
 use std::hint::black_box;
@@ -39,10 +56,9 @@ use patina_gc::layout::KindLayout;
 use patina_gc::space::blocks::BLOCK;
 use patina_gc::space::{BumpBuffer, LocalAllocator};
 use patina_gc::test_model::{CodeDesc, TestModel, Vector, init_headered, init_pair};
-use patina_gc::vm::Mmap;
 use patina_gc::{
     Address, HeapSlot, MarkRegion, Reservation, RootPass, RootProvider, RootSet, Roots,
-    SlotVisitor, WeakRegistry, Word,
+    SlotVisitor, WeakRegistry, Word, default_vm,
 };
 
 const MIB: usize = 1 << 20;
@@ -91,7 +107,7 @@ struct Heap {
 
 impl Heap {
     fn new(mib: usize) -> Self {
-        let reservation = Reservation::new_in(Box::new(Mmap), mib * MIB, mib * MIB)
+        let reservation = Reservation::new_in(default_vm(), mib * MIB, mib * MIB)
             .expect("the bench's reservation");
         Self {
             gc: MarkRegion::with_reservation(reservation).expect("a collector"),
@@ -134,16 +150,36 @@ impl Heap {
         start.elapsed()
     }
 
-    /// The best of `runs` majors from `frames`, after one.
-    fn best(&mut self, frames: &Frames, runs: usize) -> Duration {
+    /// The best of `runs` majors of each parity from `frames`, after one:
+    /// the dearer parity's, then the cheaper's (the module comment's
+    /// parity).
+    fn best(&mut self, frames: &Frames, runs: usize) -> (Duration, Duration) {
         self.major(frames);
-        (0..runs).map(|_| self.major(frames)).min().unwrap()
+        let (mut even, mut odd) = (Duration::MAX, Duration::MAX);
+        for _ in 0..runs {
+            even = even.min(self.major(frames));
+            odd = odd.min(self.major(frames));
+        }
+        (even.max(odd), even.min(odd))
     }
 
     fn committed_mib(&self) -> f64 {
         let blocks = self.gc.spaces().pool().committed_blocks() as f64;
         blocks * BLOCK as f64 / MIB as f64
     }
+}
+
+/// A live list of `live` pairs and a dead one of `ratio` pairs after each
+/// live pair, in the same blocks.
+fn mixed(heap: &Heap, live: usize, ratio: usize) -> (Word, Word) {
+    let (mut kept, mut lost) = (fixnum(0), fixnum(0));
+    for k in 0..live {
+        kept = heap.pair(fixnum(k as u64), kept);
+        for _ in 0..ratio {
+            lost = heap.pair(fixnum(k as u64), lost);
+        }
+    }
+    (kept, lost)
 }
 
 /// A shape of live data: its name, the bytes of one object (or of one unit
@@ -258,16 +294,18 @@ fn main() {
     };
     let only = value("--only");
     let part = |name: &str| only.as_deref().is_none_or(|o| o == name);
-    let runs = value("--runs")
+    let runs: usize = value("--runs")
         .map(|n| n.parse().expect("--runs takes a count"))
         .unwrap_or(if quick { 1 } else { 5 });
+    assert!(runs >= 1, "--runs takes a count of at least 1");
     let live_mib: &[usize] = if quick { &[1, 2] } else { &[8, 32, 128] };
     let frame_counts: &[usize] = if quick {
         &[1_000, 10_000]
     } else {
         &[100_000, 1_000_000, 4_000_000]
     };
-    let dead_mib: &[usize] = if quick { &[0, 2] } else { &[0, 64, 256] };
+    // Dead pairs after each live one, at the dead term's fixed live set.
+    let ratios: &[usize] = if quick { &[0, 2] } else { &[0, 4, 16] };
     let none = || Frames {
         roots: Vec::new(),
         registers: RefCell::new(Vec::new()),
@@ -275,18 +313,21 @@ fn main() {
     };
 
     // c: nothing live, on a fresh heap.
-    let mut heap = Heap::new(64);
-    let empty = heap.best(&none(), runs * 4);
-    println!(
-        "c: a major with nothing live: {:.1} µs (budget 1 ms)",
-        empty.as_secs_f64() * 1e6
-    );
+    let mut empty = Duration::ZERO;
+    if part("c") {
+        let mut heap = Heap::new(64);
+        empty = heap.best(&none(), runs * 4).0;
+        println!(
+            "c: a major with nothing live: {:.1} µs (budget 1 ms)",
+            empty.as_secs_f64() * 1e6
+        );
+    }
 
     // b: each shape at each live size.
     println!();
     println!(
-        "{:<9} {:>9} {:>10} {:>9} {:>11}",
-        "shape", "live MiB", "objects", "pause ms", "ns/object"
+        "{:<9} {:>9} {:>10} {:>9} {:>9} {:>11}",
+        "shape", "live MiB", "objects", "pause ms", "other ms", "ns/object"
     );
     let mut bs = Vec::new();
     for shape in SHAPES.iter().filter(|s| part(s.name)) {
@@ -299,15 +340,16 @@ fn main() {
                 roots: vec![root],
                 ..none()
             };
-            let pause = heap.best(&frames, runs);
+            let (pause, other) = heap.best(&frames, runs);
             let marked = heap.gc.last_mark().marked_bytes as f64 / MIB as f64;
             let objects = units * shape.objects_per_unit;
             println!(
-                "{:<9} {:>9.1} {:>10} {:>9.3} {:>11.2}",
+                "{:<9} {:>9.1} {:>10} {:>9.3} {:>9.3} {:>11.2}",
                 shape.name,
                 marked,
                 objects,
                 ms(pause),
+                ms(other),
                 pause.as_nanos() as f64 / objects as f64
             );
             points.push((marked, ms(pause)));
@@ -336,44 +378,62 @@ fn main() {
             registers: RefCell::new(registers),
             per_frame: 8,
         };
-        let pause = heap.best(&roots, runs);
+        let (pause, other) = heap.best(&roots, runs);
         println!(
-            "frames {:>9}: pause {:>8.3} ms, {:>6.2} ns per frame",
+            "frames {:>9}: pause {:>8.3} ms (other {:>8.3}), {:>6.2} ns per frame",
             frames,
             ms(pause),
+            ms(other),
             pause.as_nanos() as f64 / frames as f64
         );
         points.push((frames as f64 / 1e6, ms(pause)));
     }
     let (a, a_intercept) = fit(&points);
 
-    // The terms §9.10 rules out: dead MiB found by a major, then committed
-    // MiB at a fixed live set, the major after.
+    // The terms §9.10 rules out, at a fixed live set (the module comment
+    // has the three readings). Each finding is the best of `runs` heaps
+    // built alike.
     println!();
-    let live = if quick { 1 } else { 8 };
+    let live_pairs = if quick { MIB / 16 } else { 8 * MIB / 16 };
     let mut dead_points = Vec::new();
     let mut committed_points = Vec::new();
-    for &dead in dead_mib.iter().filter(|_| part("dead")) {
-        let mut heap = Heap::new(live * 3 + dead * 2 + 16);
-        let root = pairs(&heap, live * MIB / 16);
-        let frames = Frames {
-            roots: vec![root],
-            ..none()
-        };
-        heap.major(&frames);
-        black_box(pairs(&heap, dead * MIB / 16));
-        let finding = heap.major(&frames);
-        let after = heap.best(&frames, runs);
-        let committed = heap.committed_mib();
+    for &ratio in ratios.iter().filter(|_| part("dead")) {
+        let dead_mib = (live_pairs * ratio * 16) as f64 / MIB as f64;
+        let mut finding = Duration::MAX;
+        let mut after = (Duration::MAX, Duration::MAX);
+        let mut committed = 0.0;
+        for _ in 0..runs {
+            let mut heap = Heap::new(live_pairs * 16 * (ratio + 1) * 2 / MIB + 16);
+            let (kept, lost) = mixed(&heap, live_pairs, ratio);
+            let both = Frames {
+                roots: vec![kept, lost],
+                ..none()
+            };
+            heap.major(&both);
+            heap.major(&both);
+            let frames = Frames {
+                roots: vec![kept],
+                ..none()
+            };
+            finding = finding.min(heap.major(&frames));
+            let (dear, cheap) = heap.best(&frames, runs);
+            after = (after.0.min(dear), after.1.min(cheap));
+            committed = heap.committed_mib();
+        }
+        let (dear, cheap) = after;
         println!(
-            "dead {:>4} MiB: the major that finds it {:>8.3} ms; after, {:>8.3} ms at {:>6.1} MiB committed",
-            dead,
+            "dead {:>6.1} MiB at {:>6.1} MiB committed: finding {:>8.3} ms, after {:>8.3} and {:>8.3} ms; dead {:>7.3} ms, sweep {:>7.3} ms, {:>6.2} ns per live pair",
+            dead_mib,
+            committed,
             ms(finding),
-            ms(after),
-            committed
+            ms(dear),
+            ms(cheap),
+            ms(finding) - ms(dear),
+            ms(dear) - ms(cheap),
+            cheap.as_nanos() as f64 / live_pairs as f64
         );
-        dead_points.push((dead as f64, ms(finding)));
-        committed_points.push((committed, ms(after)));
+        dead_points.push((dead_mib, ms(finding) - ms(dear)));
+        committed_points.push((committed, ms(dear) - ms(cheap)));
     }
     let (per_dead, _) = fit(&dead_points);
     let (per_committed, _) = fit(&committed_points);
@@ -396,6 +456,7 @@ fn main() {
         empty.as_secs_f64() * 1e6
     );
     println!(
-        "  dead term = {per_dead:.4} ms per dead MiB; committed term = {per_committed:.4} ms per committed MiB (budget: none of either)"
+        "  dead term = {per_dead:.4} ms per dead MiB; committed term (the catch-up sweep) = {per_committed:.4} ms per committed MiB (budget: none of either)"
     );
+    println!("  spread: the ns per live pair above, against b's dense chains");
 }
