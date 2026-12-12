@@ -1346,26 +1346,56 @@ emitter switches on is enough.
 // crate patina-gc: depends on libc only; no VM or core dependency; Miri-testable.
 
 /// Implemented by `declare_layouts!` in patina-core (`CoreModel`) and by a test model in the conformance suite.
-/// Every method requires `obj` to be the start of a live object of this heap, which is why each is `unsafe`.
-pub unsafe trait ObjectModel: 'static {
+/// Every method that takes `obj` requires it to be the start of a live object of this heap, which is why each is
+/// `unsafe`; `drain_walks`, provided and never overridden, takes none.
+/// The macro's data-only `walks:` and `heap:` clauses name `Walks` and `Heap` (`()` where left out); `CoreModel`'s
+/// are `TreeWalks` and its arena heap (5a.3's PR 4b).
+pub unsafe trait ObjectModel: Sized + 'static {
     const LAYOUT: &'static LayoutTable;                                    // tags, header types, JIT offsets
+    type Walks: WalkState<Self>;           // the walk state every visitor owns (D1 (b), Q2 (B) on #1053)
+    type Heap: 'static;                    // what a visitor lends a provider (Q1 (d)); core's arena heap, until 5e
+    fn drain_walks<V: SlotVisitor<Self> + ?Sized>(v: &mut V) -> bool {      // provided, never overridden:
+        <Self::Walks as WalkState<Self>>::drain(v)                         // the walk state's drain
+    }
     unsafe fn size(obj: Address, tag: Tag, meta: MetaByte) -> usize;       // + 16 if HASH_MOVED
-    unsafe fn trace<V: SlotVisitor>(obj: Address, tag: Tag, v: &mut V);   // writable slots; T_CONT word by word;
+    unsafe fn trace<V: SlotVisitor<Self> + ?Sized>(obj: Address, tag: Tag, v: &mut V);
+                                                                           // writable slots; T_CONT word by word;
                                                                            // T_EPHEMERON only through `ephemeron`
     unsafe fn copy_to(obj: Address, tag: Tag, to: Address, extra: usize);
     unsafe fn verify(obj: Address, tag: Tag) -> Result<(), LayoutError>;
 }
 
+/// A model's walk state: the dedup sets and queues of the structures the embedder shares off the heap through `Rc`
+/// (the tree-walker's, below), which a collection walks once. The drain lives with its state, as in boa_gc and
+/// gc-arena, and is the collector's alone. It holds no heap pointer: `walks()` lends it to safe code.
+pub trait WalkState<M: ObjectModel>: Default + 'static {
+    fn drain<V: SlotVisitor<M> + ?Sized>(v: &mut V) -> bool { false }    // one item of queued work, if any
+}
+impl<M: ObjectModel> WalkState<M> for () {}
+
 /// Slot-only visitor: frames are walked by the VM's RootProvider, not here. Slots are interior-mutable, so
-/// providers keep `&self`.
-pub trait SlotVisitor {
+/// providers keep `&self`. Unsafe (D3b (a) on #1053), since 5a.3's PR 4b in this crate and generic over the model;
+/// core names it through an alias for `CoreModel`.
+///
+/// # Safety
+/// An implementation promises, for every report it takes:
+/// 1. Per-slot identity: after the visit each slot holds the word it held, or the word of the same object at its new
+///    address; never any other word (the VM reads a frame's code word back unchecked).
+/// 2. Its own walk state: `walks` answers the visitor's own (for completeness; nothing unsafe reads it).
+/// 3. The heap it lends: `heap` answers `None`, or a heap that stays alive, and is not mutably borrowed, across all of
+///    the visitor's reports, for as long as the visitor lives, and that is the heap whose objects the reported words name.
+pub unsafe trait SlotVisitor<M: ObjectModel> {
     fn slot(&mut self, s: &HeapSlot);               // precise and updatable
     fn slots(&mut self, s: &[HeapSlot]);
     fn pinned(&mut self, v: Word);                  // precise, never updated; pins the block for this cycle
     fn host(&mut self, id: HostId);                 // edge to a host payload, traced in the fixpoint
-    /// Emitted for T_EPHEMERON in place of two strong slots. A collector traces `value` only once `key` is live and
+    /// Emitted for T_EPHEMERON in place of two strong slots. A collector traces `datum` only once `key` is live and
     /// may break both (§9.5); a visitor that is not a collector may visit both.
-    fn ephemeron(&mut self, e: Address, key: &HeapSlot, value: &HeapSlot);
+    fn ephemeron(&mut self, e: Address, key: &HeapSlot, datum: &HeapSlot);
+    /// Reserved for guardians (decision 11, below): the default panics until stage 7.
+    fn guardian(&mut self, entry: Address, obj: &HeapSlot, rep: &HeapSlot) { unimplemented!() }
+    fn walks(&mut self) -> &mut M::Walks;           // the visitor's own walk state
+    fn heap(&self) -> Option<&M::Heap> { None }     // the heap being marked, tied to the visitor's borrow
 }
 pub enum RootPass { Minor, Major }
 pub trait RootProvider { fn trace(&self, pass: RootPass, v: &mut dyn SlotVisitor); }
@@ -1424,7 +1454,8 @@ pub struct WeakRegistry {           // per heap; lent to `collect`; no collector
 // Not `Send`: tree-walker payloads stay `!Send`; a threaded VM heap needs its own `Send + Sync` payload type (§18.6).
 pub trait HostPayload {                        // tree-walker lambdas and continuations, macro bodies, libraries,
     fn trace(&self, v: &mut dyn SlotVisitor);  // namespaces, FFI; `slot`s, or `pinned` in tree-walker heaps;
-                                               // collecting thread only
+                                               // collecting thread only; the visitor's model
+                                               // parameter is 5a.7's to place
     fn external_bytes(&self) -> usize;         // charged at registration, credited at finalization (§15)
 }
 impl HostPayloadTable {
@@ -1432,7 +1463,7 @@ impl HostPayloadTable {
     pub fn store(&mut self, id: HostId, write: impl FnOnce(&mut dyn HostPayload)); // the one way to write a value
                                                // into a payload: runs `write`, then `dirty(id)` if the payload is old
     pub(crate) fn dirty(&mut self, id: HostId); // called only by `store`: a mutated old payload rejoins `young`
-    pub fn trace_payload(&self, id: HostId, v: &mut dyn SlotVisitor);
+    pub fn trace_payload(&self, id: HostId, v: &mut dyn SlotVisitor); // the model parameter, as on `trace`: 5a.7's
     pub fn take(&mut self, id: HostId) -> Box<dyn HostPayload>;     // by its finalizer only
 }
 pub enum FinalKind { Port, CodeUnit, HostPayload, Thread, Foreign }
@@ -1449,7 +1480,7 @@ closed internal enum stored inline and keyed by a `u32` `HostId` (with a generat
 `pub(crate)`, rather than `Box<dyn HostPayload>`; the form 5a's trait takes is left to 5a's plan.
 
 **Guardians** come at stage 7 or later (decision 11), but 5a's `SlotVisitor` and `Collector` traits reserve a
-resurrection entry point for them, unimplemented in `MarkRegion`, and the conformance plan records Chez's two
+resurrection entry point for them (`SlotVisitor::guardian` above, D16 on [#1053]), unimplemented in `MarkRegion`, and the conformance plan records Chez's two
 representative shapes now, the object as its own representative and a separate one (row 11's ruling of 2026-11-28 on
 [#782]).
 
@@ -1485,9 +1516,10 @@ continuation value's `Jump` or `ComposableInvokeStep` target (a full jump's, or 
 that value lives: on the trampoline, or nested in another capture's payload when one is captured mid-jump, so a
 payload's trace reaches the walk too. Since 5a.3 (D1 (b) on [#1053]) they are no methods of the trait: they are core's
 functions (`heap/walks.rs`), recording each structure in the walk state every visitor answers from `walks()`, and
-`host(id)` is declared on core's trait, reported by the owner's arm in the marker's object trace and traced by
+`host(id)` is declared on the trait (core's until 5a.3's PR 4b, `patina-gc`'s since), reported by the owner's arm in the marker's object trace and traced by
 `GcVisitor::trace_host`; what a payload's trace meets still goes through the walks. The trait takes its object model's
-type parameter, with `walks()` answering `M::Walks`, when it moves to `patina-gc` (5a.3's PR 4).
+type parameter, with `walks()` answering `M::Walks`, in `patina-gc` since 5a.3's PR 4b: core's `TreeWalks` is
+`CoreModel::Walks`, and the marker drains it through `CoreModel::drain_walks`.
 
 | Obligation of every `Collector` | Content |
 |---|---|

@@ -72,18 +72,19 @@ use super::account::{
     self, GcThreshold, OBJECT_SLOT_BYTES, PAIR_SLOT_BYTES, STRING_SLOT_BYTES, VECTOR_SLOT_BYTES,
 };
 use super::check::SlotChecks;
+use super::layouts::CoreModel;
 use super::mutator::Carrier;
 pub use super::root_set::{RootSet, RootToken};
 use super::telemetry::{CollectReason, CollectionRecord, PhaseTimes};
 use super::trace::Trace;
-use super::walks::{self, TreeWalks};
+use super::walks::TreeWalks;
 use super::{
     GC_CHECK, Heap, HeapObjectData, HostId, HostPayload, IdentifierData, PromiseState, SharedHeap,
 };
 use crate::environment::next_epoch;
 use crate::procedure::Procedure;
 use crate::tagged_value::{HeapIndex, TaggedValue};
-use patina_gc::{Address, HeapSlot, Word};
+use patina_gc::{Address, HeapSlot, ObjectModel, Word};
 
 // ============================================================================
 // Bit-vectors
@@ -260,132 +261,64 @@ pub use patina_gc::stats::{ArenaCounts, GcStats};
 // Traits
 // ============================================================================
 
-/// What a root provider reports its values to (`PRD/GC_PRD.md` §14, #682):
-/// each value where it lives, as a slot, or by copy, pinned. The collector's
-/// marker is one ([`GcVisitor`]); a test is another, which rewrites every
-/// slot a provider reports and restores it, to show that each is where the
-/// value lives rather than a copy of it.
+/// Core's name for a visitor over its model, [`CoreModel`]: the bound that
+/// [`Trace`], core's walks and `#[derive(Trace)]`'s tokens
+/// (`::patina_core::SlotVisitor`) name, and the trait object a root
+/// provider is lent (`&mut dyn SlotVisitor`). Every visitor of the
+/// contract over core's model has it, through the blanket impl below; it
+/// cannot be implemented otherwise. Implement [`GcSlotVisitor`]`<CoreModel>`
+/// (`patina_gc::SlotVisitor`, 5a.3 on #1053), whose `# Safety` clauses are
+/// the contract: per-slot identity, the visitor's own walk state, and the
+/// heap it lends.
+///
+/// What it reports to (`PRD/GC_PRD.md` §14, #682): each value where it
+/// lives, as a slot, or by copy, pinned. The collector's marker is one
+/// ([`GcVisitor`]); a test is another, which rewrites every slot a provider
+/// reports and restores it, to show that each is where the value lives
+/// rather than a copy of it.
 ///
 /// A structure outside the heap that holds values and is shared through `Rc`
 /// is handed to core's walks (`heap/walks.rs`, D1 (b) on #1053), which
-/// record it in the visitor's walk state ([`Self::walks`]), once however
-/// many paths reach it: an environment, since the tree-walker's frames stay
-/// environments (`PRD/GC_PRD.md` §11.4); the tree-walker's continuation
-/// environments and code, which 4f's host payloads go on holding; and its
-/// continuations, which the parked escape holds bare and a continuation
-/// value's `Jump` or `ComposableInvokeStep` holds as its `target` (a full
-/// jump's, or an abort's or exit's landing), wherever that value lives: on
-/// the trampoline, or inside another capture's continuation when one is
-/// captured mid-jump, so a host payload's trace reaches the continuation
-/// walk too (#993). Their `Trace` leaves call the walks, which are functions
-/// of core's, not methods of this trait. An environment, a continuation and
-/// a continuation environment are queued, and walked only by the walk
-/// state's drain, which the marker runs: a visitor that does not drain is
-/// shown the edge and never what is behind it. Code's literals are walked at
-/// once, for every visitor, since their callers lend a borrowed expression.
-///
-/// A host payload is reported by its id ([`Self::host`]): only a heap
-/// object's arm in the marker reports one, so a visitor lent only to root
-/// providers never sees one.
+/// record it in the visitor's walk state ([`TreeWalks`], `CoreModel`'s
+/// `Walks`), once however many paths reach it: an environment, since the
+/// tree-walker's frames stay environments (`PRD/GC_PRD.md` §11.4); the
+/// tree-walker's continuation environments and code, which 4f's host
+/// payloads go on holding; and its continuations, which the parked escape
+/// holds bare and a continuation value's `Jump` or `ComposableInvokeStep`
+/// holds as its `target` (a full jump's, or an abort's or exit's landing),
+/// wherever that value lives: on the trampoline, or inside another capture's
+/// continuation when one is captured mid-jump, so a host payload's trace
+/// reaches the continuation walk too (#993). Their `Trace` leaves call the
+/// walks, which are functions of core's, not methods of this trait. An
+/// environment, a continuation and a continuation environment are queued,
+/// and walked only by the walk state's drain, which the marker runs
+/// (`CoreModel::drain_walks`): a visitor that does not drain is shown the
+/// edge and never what is behind it. Code's literals are walked at once, for
+/// every visitor, since their callers lend a borrowed expression.
 ///
 /// A slot is a [`HeapSlot`], the collector's word cell (D3 (a) on #1053):
 /// core's `Cell<TaggedValue>` reaches one only through its `Trace`, which
 /// casts the cell in place (`heap/trace.rs`), so a slot a provider reports
 /// is where its value lives. A pinned value is its [`Word`]
-/// ([`TaggedValue::to_word`]).
+/// ([`TaggedValue::to_word`]). The heap a visitor lends is core's [`Heap`]
+/// (`CoreModel`'s `Heap`, Q1 (d) on #1053): the VM's walk of its frames
+/// reads its register maps through it.
 ///
-/// At 5a.3's PR 4b this trait moves to `patina-gc` as `SlotVisitor<M>`,
-/// with this contract, and `walks()` answers `&mut M::Walks`. Safe code can
-/// still make a word of its own bits and report it (`Word::from_raw` and a
-/// safe `Trace`; a safe root provider too, until 4c makes that trait
-/// unsafe), and the marker accepts it without undefined behaviour, since it
-/// bounds-checks every index it reads (`MarkBits::set`, the arenas,
-/// `check_reached`): a logic error until stage 5b makes words addresses.
-///
-/// # Safety
-///
-/// An implementation promises, for every report it takes:
-/// 1. **Per-slot identity.** After the visit each slot holds the word it
-///    held, or the word of the same object at its new address; never any
-///    other word. The VM reads a frame's code word back unchecked
-///    (`Heap::vm_code_parts_unchecked`), so another word there is undefined
-///    behaviour. A test visitor that stores another word says, in its
-///    `SAFETY`, why nothing reads it: its frames are hand-built and never
-///    run, or it restores every slot before the machine runs.
-/// 2. **Its own walk state.** [`Self::walks`] answers the visitor's own
-///    state. This is for completeness, not soundness: nothing unsafe reads
-///    the walk state.
-/// 3. **The heap it lends.** [`Self::heap`] answers `None`, or a heap that
-///    stays alive, and is not mutably borrowed, across all of the visitor's
-///    reports, for as long as the visitor lives, and that is the heap whose
-///    objects the reported words name. The VM's walk of its frames keeps a
-///    raw pointer to it, and a cached code body read through it, across the
-///    reports on this clause; that no code is released during the walk
-///    follows from it, since releasing needs `&mut Heap`.
-pub unsafe trait SlotVisitor {
-    /// A value where it lives, precise, and updatable in place by a
-    /// collector that moves; none moves yet. One exception: the VM's walk
-    /// of its frames reports a code descriptor's word once for a run of
-    /// frames that hold the same word, as the visit left it (#983), which
-    /// rests on descriptors never moving.
-    fn slot(&mut self, slot: &HeapSlot);
+/// Safe code can still make a word of its own bits and report it
+/// (`Word::from_raw` and a safe `Trace`; a safe root provider too, until 4c
+/// makes that trait unsafe), and the marker accepts it without undefined
+/// behaviour, since it bounds-checks every index it reads (`MarkBits::set`,
+/// the arenas, `check_reached`): a logic error until stage 5b makes words
+/// addresses.
+pub trait SlotVisitor: patina_gc::SlotVisitor<CoreModel> {}
 
-    /// [`Self::slot`] for every slot of a run, a register file's.
-    fn slots(&mut self, slots: &[HeapSlot]) {
-        for slot in slots {
-            self.slot(slot);
-        }
-    }
+impl<V: patina_gc::SlotVisitor<CoreModel> + ?Sized> SlotVisitor for V {}
 
-    /// A value by copy, precise, whose referent no collector may move: one
-    /// of the tree-walker's, whose heaps never move (§11.4), or one held in
-    /// a structure that becomes heap data before anything moves (4b, 4e).
-    fn pinned(&mut self, word: Word);
-
-    /// The host payload `id` names: a heap object's edge to what it holds
-    /// in Rust (`PRD/GC_PRD.md` §14). The marker traces it inside the one
-    /// fixpoint (`GcVisitor::trace_host`, §9.5). Only an object's arm in the
-    /// marker reports one; no root provider holds a `HostId`.
-    fn host(&mut self, id: HostId);
-
-    /// An ephemeron's key and datum where they live, beside the ephemeron's
-    /// address (`PRD/GC_PRD.md` §14, which names the third `value`): a
-    /// collector traces the datum only once the key is live. Required
-    /// (D5): a forgotten one would be a leak. Nothing in core reports one
-    /// yet: the arena's ephemerons keep the marker's own queue
-    /// (`GcVisitor::pending_ephemerons`, `run_mark_phase`'s fixpoint)
-    /// until they move into blocks.
-    fn ephemeron(&mut self, ephemeron: Address, key: &HeapSlot, datum: &HeapSlot);
-
-    /// Reserved for guardians (`PRD/GC_PRD.md` §2, decision 11, D16): one
-    /// shape covers both of Chez's, with `rep` the same slot as `obj` where
-    /// the object is its own representative. Nothing reports one before
-    /// stage 7; the default panics, so that a collector that has not
-    /// learned guardians cannot drop one silently.
-    fn guardian(&mut self, entry: Address, obj: &HeapSlot, rep: &HeapSlot) {
-        let _ = (entry, obj, rep);
-        unimplemented!("guardians come at stage 7 or later (PRD/GC_PRD.md §2, decision 11)")
-    }
-
-    /// This visitor's walk state (D1 (b)): the dedup sets and queues of the
-    /// `Rc` structures core shares off the heap. Every visitor has one, so a
-    /// visitor that cannot reach the walks does not compile. A visitor that
-    /// marks nothing owns a default one and never drains it. Answer your own
-    /// state (the second clause); nothing that is lent a visitor (a root
-    /// provider, a trace) replaces or moves it.
-    fn walks(&mut self) -> &mut TreeWalks;
-
-    /// The heap being marked, for a provider that must read an object to
-    /// know what to report: the VM's walk of its frames reads each frame's
-    /// code descriptor for its register maps (#943, as #942's spike did).
-    /// `None` from a visitor that marks nothing; a provider then reports
-    /// conservatively. What it answers is the third clause's. Typed by the
-    /// object model at 4b (`Option<&M::Heap>`, Q1 (d) on #1053), and still
-    /// tied to the visitor's borrow: no walk state holds a heap.
-    fn heap(&self) -> Option<&Heap> {
-        None
-    }
-}
+/// The contract's visitor trait (`patina_gc::SlotVisitor`, 5a.3 on #1053),
+/// for an `unsafe impl GcSlotVisitor<CoreModel>` in a crate with no
+/// patina-gc dependency (the VM). Its methods are in scope through this
+/// import where a concrete visitor calls them.
+pub use patina_gc::SlotVisitor as GcSlotVisitor;
 
 /// Implemented by anything that owns live values (`PRD/GC_PRD.md` §14). A
 /// provider reaches a collection one of two ways (#682):
@@ -1635,15 +1568,15 @@ impl<'h> GcVisitor<'h> {
     }
 
     /// Process the worklists to a fixed point: the heap's, and the walk
-    /// state's (`walks::drain`) whenever the heap's is empty, until neither
-    /// has work. The ephemeron rounds read liveness only after this, so
-    /// every queued environment, continuation and continuation environment
-    /// has been walked by then.
+    /// state's (`CoreModel::drain_walks`, `TreeWalks`' drain) whenever the
+    /// heap's is empty, until neither has work. The ephemeron rounds read
+    /// liveness only after this, so every queued environment, continuation
+    /// and continuation environment has been walked by then.
     fn drain(&mut self) {
         loop {
             if let Some(tv) = self.worklist.pop() {
                 self.trace_children(tv);
-            } else if !walks::drain(self) {
+            } else if !CoreModel::drain_walks(self) {
                 break;
             }
         }
@@ -2671,7 +2604,7 @@ pub fn collect_for_tests(heap: &mut Heap, roots: &[&dyn RootProvider]) -> GcStat
 // `&'h Heap` its marking holds, which outlives the visitor and so every
 // report, which no `&mut Heap` can coexist with, and whose objects are the
 // ones the reported words name: marking is of that heap's roots.
-unsafe impl SlotVisitor for GcVisitor<'_> {
+unsafe impl GcSlotVisitor<CoreModel> for GcVisitor<'_> {
     #[inline]
     fn slot(&mut self, slot: &HeapSlot) {
         self.visit_word(slot.load());
@@ -2730,6 +2663,7 @@ mod tests {
     use crate::continuation::CpsContinuation;
     use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, LambdaShape};
     use crate::environment::Environment;
+    use crate::heap::walks;
     use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
     use std::cell::RefCell;
     use std::mem::size_of;
@@ -2845,36 +2779,6 @@ mod tests {
         );
         assert!(!heap.free_pairs.contains(&key.heap_index()));
         assert!(!heap.free_vectors.contains(&datum.heap_index()));
-    }
-
-    /// A visitor that has not learned guardians panics when shown one
-    /// (D16): `guardian`'s default, which no visitor of core overrides
-    /// before stage 7, cannot drop one silently.
-    #[test]
-    #[should_panic(expected = "guardians come at stage 7")]
-    fn guardian_default_panics() {
-        /// Overrides nothing it need not.
-        #[derive(Default)]
-        struct Plain(TreeWalks);
-        // SAFETY: test-only. It stores into no slot, answers its own walk
-        // state, and lends no heap.
-        unsafe impl SlotVisitor for Plain {
-            fn slot(&mut self, _: &HeapSlot) {}
-            fn pinned(&mut self, _: Word) {}
-            fn host(&mut self, _: HostId) {}
-            fn ephemeron(&mut self, _: Address, _: &HeapSlot, _: &HeapSlot) {}
-            fn walks(&mut self) -> &mut TreeWalks {
-                &mut self.0
-            }
-        }
-        let mut visitor = Plain::default();
-        let mut obj = TaggedValue::fixnum(1).to_word();
-        let mut rep = TaggedValue::fixnum(2).to_word();
-        visitor.guardian(
-            Address::new(0x10),
-            HeapSlot::from_mut(&mut obj),
-            HeapSlot::from_mut(&mut rep),
-        );
     }
 
     /// An ephemeron whose key only it reaches is broken by the collection,

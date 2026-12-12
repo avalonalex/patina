@@ -27,8 +27,8 @@
 # whole: the words and slots, the reservation and its `VirtualMemory`,
 # moved there at 5a.2, the layout table and the test model (5a.4), the
 # configuration, memory budget and stats, the `Mutator`'s words and event bits,
-# the collector attributes and the cast of a cell to a slot (5a.3), and the
-# metadata byte, the carve, the
+# the collector attributes, the cast of a cell to a slot and the visitor
+# contract with its walk state (5a.3), and the metadata byte, the carve, the
 # block pool and the small-object space (5a.5).
 #
 # Tests Miri cannot run are marked `#[cfg_attr(miri, ignore = "…")]` where
@@ -107,11 +107,11 @@ if [[ $custom -eq 0 ]]; then
     case "$(uname -s)" in
         Darwin)
             CORE_PASSED=196 CORE_IGNORED=2
-            GC_PASSED=142 GC_IGNORED=17
+            GC_PASSED=147 GC_IGNORED=17
             ;;
         Linux)
             CORE_PASSED=196 CORE_IGNORED=2
-            GC_PASSED=142 GC_IGNORED=18
+            GC_PASSED=147 GC_IGNORED=18
             ;;
         *)
             echo "error: no pinned counts for $(uname -s); add them to $0," >&2

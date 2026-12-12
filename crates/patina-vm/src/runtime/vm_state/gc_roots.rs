@@ -114,8 +114,10 @@ const RETIRED: TaggedValue = if GC_CHECK {
 /// (`FrameStack::assert_frames_tile`).
 ///
 /// Each frame's maps are its code's, read from the descriptor its code word
-/// names in the heap being marked (#943, as #942's spike did): a visitor
-/// with no heap, which marks nothing, has every register reported.
+/// names in the heap being marked (#943, as #942's spike did), which the
+/// visitor lends through its typed `heap()` (`SlotVisitor<CoreModel>`, whose
+/// model's `Heap` is core's, Q1 (d) on #1053): a visitor with no heap, which
+/// marks nothing, has every register reported.
 ///
 /// The census reads the stack's shape here, as the collection starts.
 pub(in crate::runtime) fn trace_frames<B: Buffer>(
@@ -130,12 +132,13 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
     let words = stack.words();
     // The heap being marked, whose descriptors hold the frames' maps, as a
     // raw pointer: a reference would hold `visitor` borrowed across the
-    // reports below.
-    let heap: Option<*const Heap> = visitor.heap().map(|heap| heap as *const Heap);
+    // reports below (E0502).
+    let heap: Option<*const Heap> = visitor.heap().map(std::ptr::from_ref);
     let resolve = |desc: TaggedValue| {
-        // SAFETY: `SlotVisitor`'s third clause: the heap a visitor's `heap()`
-        // answers stays alive, and is not mutably borrowed, across all of
-        // that visitor's reports, and its objects are the ones the reported
+        // SAFETY: `SlotVisitor<CoreModel>`'s third safety clause
+        // (`patina_gc::SlotVisitor`): the heap a visitor's `heap()` answers
+        // stays alive, and is not mutably borrowed, across all of that
+        // visitor's reports, and its objects are the ones the reported
         // words name. This pointer is read only within this call, while
         // `visitor` is lent to it, between its reports. Releasing code needs
         // `&mut Heap`, which the clause rules out, so no code is released
@@ -643,7 +646,7 @@ mod tests {
         }
         // SAFETY: test-only. It stores into no slot, answers its own walk
         // state, and lends no heap.
-        unsafe impl SlotVisitor for Seen {
+        unsafe impl patina_core::GcSlotVisitor<patina_core::CoreModel> for Seen {
             fn slot(&mut self, slot: &patina_core::HeapSlot) {
                 self.slots
                     .push(TaggedValue::fixnum_of(slot.load()).unwrap());
@@ -720,7 +723,7 @@ mod tests {
         // hand-built over fixnum stand-ins and never dispatched, and the
         // stack is dropped after the walk, so nothing reads a stored word as
         // code. It answers its own walk state, and lends no heap.
-        unsafe impl SlotVisitor for Codes {
+        unsafe impl patina_core::GcSlotVisitor<patina_core::CoreModel> for Codes {
             fn slot(&mut self, slot: &patina_core::HeapSlot) {
                 let word = TaggedValue::fixnum_of(slot.load()).unwrap();
                 self.slots.push(word);

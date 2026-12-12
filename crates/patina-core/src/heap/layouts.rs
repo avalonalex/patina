@@ -3,9 +3,15 @@
 //! layout specification").
 //!
 //! It has one kind, the pair (§6's first row: no header, car and cdr).
-//! Nothing in the workspace reads it yet: the arena heap's objects are all
-//! foreign to a layout, and its `GcAttrs` name the empty table
-//! (`LayoutTable::EMPTY`). §14's
+//! Nothing in the workspace reads its table yet: the arena heap's objects
+//! are all foreign to a layout, and its `GcAttrs` name the empty table
+//! (`LayoutTable::EMPTY`). What the workspace reads is its walk state and
+//! its heap (5a.3, #1053): a visitor of the contract is generic over the
+//! model (`patina_gc::SlotVisitor<CoreModel>`), the marker drains its walk
+//! state, [`TreeWalks`](crate::heap::TreeWalks), through
+//! `CoreModel::drain_walks`, and the VM's walk of its frames reads the
+//! arena [`Heap`](crate::heap::Heap) a visitor lends, for its register maps
+//! (Q1 (d) on #1053). §14's
 //! `ActiveGc = MarkRegion<CoreModel>` names it at 5a.12c, with every kind
 //! still foreign, and the pair is the first kind to move into blocks, at
 //! stage 5b (#1054). The other kinds join as they move, at 5b to 5d, with
@@ -26,6 +32,8 @@
 patina_gc::declare_layouts! {
     pub model CoreModel;
     pub table CORE_LAYOUT;
+    walks: crate::heap::TreeWalks;
+    heap: crate::heap::Heap;
     kind Pair = 0 {
         tag: 0b0100,
         fields { car: value, cdr: value }

@@ -249,16 +249,37 @@ roots live with their owners; policy is swappable.
 ### 4.1 Traits
 
 ```rust
-// patina-core::heap::gc
+// patina-gc::layout and patina-gc::visit (5a.3's PR 4b)
 
-/// What a root provider reports its values to (#682, `PRD/GC_PRD.md` §14):
-/// each value where it lives, as a slot, or by copy, pinned. Structures
-/// outside the heap shared through `Rc` are handed to core's walks
-/// (`heap/walks.rs`, D1 (b) on #1053), which record each once in the
-/// visitor's walk state. A host payload is reported by its id, only by the
-/// marker's object arms. An `unsafe trait` since 5a.3's PR 4a (D3b (a)),
-/// over the collector's `HeapSlot` and `Word` (D3 (a)); moves to
-/// `patina-gc` as `SlotVisitor<M>` at 4b.
+/// A heap's object model: its layout table, the walk state its visitors
+/// own and the heap they lend. `declare_layouts!` implements it, with its
+/// data-only `walks:` and `heap:` clauses (`()` where left out); core's
+/// `CoreModel` names `walks: TreeWalks; heap: Heap;`.
+pub unsafe trait ObjectModel: Sized + 'static {
+    const LAYOUT: &'static LayoutTable;
+    type Walks: WalkState<Self>;                        // D1 (b), Q2 (B)
+    type Heap: 'static;                                 // Q1 (d), until 5e
+    fn drain_walks<V: SlotVisitor<Self> + ?Sized>(v: &mut V) -> bool {
+        <Self::Walks as WalkState<Self>>::drain(v)      // provided: never override
+    }
+}
+
+/// A model's walk state (Q2 (B)): the drain lives with its state, as in
+/// boa_gc and gc-arena. It holds no heap pointer (Q1 (d)): `walks()` lends
+/// it to safe code, which may take, swap or keep it. The drain is the
+/// collector's alone (decision 10 on #1053).
+pub trait WalkState<M: ObjectModel>: Default + 'static {
+    fn drain<V: SlotVisitor<M> + ?Sized>(v: &mut V) -> bool { false }
+}
+impl<M: ObjectModel> WalkState<M> for () {}
+
+/// What a root provider and a trace report their values to (#682,
+/// `PRD/GC_PRD.md` §14): each value where it lives, as a slot, or by copy,
+/// pinned. Structures outside the heap shared through `Rc` are handed to
+/// the embedder's walks (core's `heap/walks.rs`, D1 (b) on #1053), which
+/// record each once in the visitor's walk state. A host payload is reported
+/// by its id, only by the marker's object arms. An `unsafe trait` (D3b (a)),
+/// over the collector's `HeapSlot` and `Word` (D3 (a)).
 ///
 /// # Safety
 ///
@@ -269,9 +290,9 @@ roots live with their owners; policy is swappable.
 /// 2. Its own walk state: `walks` answers the visitor's own (for
 ///    completeness; nothing unsafe reads it).
 /// 3. The heap it lends: `heap` answers `None`, or a heap that stays alive,
-///    and is not mutably borrowed, across all of the visitor's reports, and
-///    that is the heap whose objects the reported words name.
-pub unsafe trait SlotVisitor {
+///    and is not mutably borrowed, across all of the visitor's reports, for
+///    as long as the visitor lives, and that is the heap whose objects the reported words name.
+pub unsafe trait SlotVisitor<M: ObjectModel> {
     fn slot(&mut self, slot: &HeapSlot);                // precise, updatable
     fn slots(&mut self, slots: &[HeapSlot]);            // a register file
     fn pinned(&mut self, word: Word);                   // precise, never moved
@@ -280,22 +301,39 @@ pub unsafe trait SlotVisitor {
     fn guardian(&mut self, entry: Address, obj: &HeapSlot, rep: &HeapSlot) {
         unimplemented!("guardians come at stage 7 or later")  // D16
     }
-    fn walks(&mut self) -> &mut TreeWalks;              // its own walk state (§9.4)
-    fn heap(&self) -> Option<&Heap> { None }            // the marker's heap (#943), clause 3
+    fn walks(&mut self) -> &mut M::Walks;               // its own walk state (§9.4)
+    fn heap(&self) -> Option<&M::Heap> { None }         // the marker's heap (#943), clause 3
 }
 
-/// Core's walk state for one visitor: the dedup sets and queues of the
-/// environments, continuations, continuation environments and code shared
-/// off the heap, and a marking's frame account (#991). A default one, a
-/// test visitor's, records and queues and is never drained.
-pub struct TreeWalks { /* seen sets, three queues, Option<FrameCount> */ }
+// patina-core::heap::gc
+
+/// Core's name for a visitor over its model, the bound `Trace`, the walks
+/// and `#[derive(Trace)]`'s tokens (`::patina_core::SlotVisitor`) name, and
+/// the trait object a root provider is lent until 4c. It cannot be
+/// implemented otherwise: a visitor writes
+/// `unsafe impl GcSlotVisitor<CoreModel> for V`, through core's re-exports
+/// of the gc trait and the model, for a crate with no patina-gc dependency
+/// (the VM).
+pub trait SlotVisitor: patina_gc::SlotVisitor<CoreModel> {}
+impl<V: patina_gc::SlotVisitor<CoreModel> + ?Sized> SlotVisitor for V {}
+pub use patina_gc::SlotVisitor as GcSlotVisitor;
+
+/// Core's walk state for one visitor, `CoreModel::Walks`: the dedup sets
+/// and queues of the environments, continuations, continuation environments
+/// and code shared off the heap, and a marking's frame account (#991). A
+/// default one, a test visitor's, records and queues and is never drained.
+/// It holds no heap pointer or reference (Q1 (d)); a check build's account
+/// holds the ledger by `Rc`, so a swapped account fails settlement.
+pub struct TreeWalks { /* seen sets, three queues, Option<FrameCount>, check-build `draining` */ }
+impl patina_gc::WalkState<CoreModel> for TreeWalks { /* `walks::drain`; a nested drain panics in a check build */ }
 
 // Core's walks, crate-private functions over any visitor: `walks::env`,
 // `continuation` and `cont_env` record and queue; `expr_literals` walks
-// code's literals at once, memoized; `walks::drain`, which only the marker
-// runs, walks one queued item, environments first.
+// code's literals at once, memoized; `walks::drain`, `TreeWalks`' drain,
+// which only the marker runs (`CoreModel::drain_walks`), walks one queued
+// item, environments first.
 
-/// The collector's marker, one `SlotVisitor` (an `unsafe impl`: it stores
+/// The collector's marker, one `SlotVisitor<CoreModel>` (an `unsafe impl`: it stores
 /// into no slot): it marks a slot's value and a pinned value alike, since
 /// nothing moves yet, and an ephemeron reported through the contract as
 /// two strong edges, since the arena's ephemerons keep its own queue
@@ -1163,7 +1201,7 @@ from a Rust local the nested loop keeps: beneath a nested loop with no
 driver nothing collects, and beneath the one nested loop that may, a load
 stub's lent load (#948), that word is always the load stub's descriptor,
 which `VmState::resume_codes` roots for the machine's life (asserted in a
-check build at the lend and at the loop). The walk reads each frame's register maps from its descriptor's body in the heap being marked (`SlotVisitor::heap`, #943), through a raw pointer that rests on the visitor contract's third clause (§4.1). The descriptor's trace marks its constants and its unit's link table, once a collection (#943); until 4e.3 the table was traced by code id, in a round of the fixpoint of its own, and a side vector of the frames' code beside the register stack reported each run's id. The code store never traces a table (#836). `load_unit` links each unit's table in the namespace the unit was compiled in, before any read goes through it, so a table traced marks the records its unit links, and with them the placeholders and weak read-through records nothing else marks, the heap's by-name record, and the namespace it was linked in (`LinkTable.namespace`, §8). A table's entries are dereferenced only by the code of a unit something marks: a frame, a closure, the running code, or a member's constants |
+check build at the lend and at the loop). The walk reads each frame's register maps from its descriptor's body in the heap being marked, through the visitor's typed `heap()` (`SlotVisitor<CoreModel>`, whose model's `Heap` is core's, Q1 (d) on #1053; #943), as a raw pointer that rests on the visitor contract's third clause (§4.1). The descriptor's trace marks its constants and its unit's link table, once a collection (#943); until 4e.3 the table was traced by code id, in a round of the fixpoint of its own, and a side vector of the frames' code beside the register stack reported each run's id. The code store never traces a table (#836). `load_unit` links each unit's table in the namespace the unit was compiled in, before any read goes through it, so a table traced marks the records its unit links, and with them the placeholders and weak read-through records nothing else marks, the heap's by-name record, and the namespace it was linked in (`LinkTable.namespace`, §8). A table's entries are dereferenced only by the code of a unit something marks: a frame, a closure, the running code, or a member's constants |
 | `pending_escape` | **yes** | Pinned. Value parked while crossing a Rust re-entry boundary; multiple values otherwise travel in ordinary registers as heap values |
 | `scratch_args` | yes | Pinned. Empty at every safe point: `mem::take`n while a primitive call holds it, and emptied when the call is done (since #639: the last call's arguments had stayed in it, and a dead key passed to `make-ephemeron` survived a `(gc)`). Rooting it is free and future-proof |
 | `prompt_stack`, `dynamic_winds`, `exception_handlers` | **yes** | Pinned, derived. The live stacks are Rust `Vec`s, and stay so in 4e (D5 on #782): `tag`/`handler`/`before`/`after` values, and a wind record's `handlers` — the stack of its own `dynamic-wind` call, which its thunks run under and which nothing else holds once the live stack has moved on. Since 4e.4 (#944) that stack is a heap vector of the handlers' words (`Extent<ExceptionHandler>`, `types/continuation.rs`), or `()` where no handler is installed. The live handler stack keeps the extent it last made (`HandlerStack.extent`, traced, its own sentinel), from the moment it is made, and hands the same one to every record and full capture, and to an abort's landing or a delimited capture whose slice is the whole stack, until a handler is pushed or popped, which drops it; the VM has its own wind record for it, and core's `WindRecord<H>`, whose handlers are an `Rc<[H]>`, is the tree-walker's alone. An `ExceptionHandler` is one procedure now — it used to also carry the wind depth `raise` unwound to, which no raise path needs since Track L families 22/28 |
@@ -1539,8 +1577,11 @@ kind's `#[repr(C)]` structure and a layout table checked where it compiles
 raw words). It generates no trace yet; that comes at 5a.6. Until each arena
 kind moves into blocks (5b to 5d), it is traced by `trace_object_children`
 under the two rules above. Core declares `CoreModel` (`heap/layouts.rs`)
-with the pair alone, which nothing reads yet; the collector's own tests run
-on `patina-gc`'s `TestModel`.
+with the pair alone, whose table nothing reads yet, and with its `walks:`
+and `heap:` clauses (5a.3's PR 4b), `TreeWalks` and the arena `Heap`, which
+are read: the marker drains the walk state through `CoreModel::drain_walks`,
+and the VM reads its frames' maps through the heap a visitor lends. The
+collector's own tests run on `patina-gc`'s `TestModel`.
 
 ---
 
@@ -3261,12 +3302,19 @@ traced, yet is a `HeapSlot` that a safe store can fill with a reference),
 `unsafe_code` lint does not report inside another crate's macro, and a
 crate that forbids `unsafe` code can invoke this one (measured on the
 pinned toolchain). Whether the declaration should carry `unsafe` is
-pending (T2-C on #1053). Core's `SlotVisitor` is an unsafe trait too
-(5a.3's PR 4a, D3b (a)), whose three clauses (§4.1) the VM's unchecked read
-of a frame's code word and its frame walk's raw heap pointer rest on: the
-marker and every test visitor are `unsafe impl`s, each with a `// SAFETY:`
-comment, and a test visitor that stores a word other than the one a slot
-held says why nothing reads it. Safe code can still make a word of its own
+pending (T2-C on #1053). `patina-gc`'s `SlotVisitor<M>` is an unsafe trait
+too (5a.3: core's since PR 4a, D3b (a), and `patina-gc`'s, generic over the
+model, since PR 4b, with core's alias over it), whose three clauses (§4.1)
+the VM's unchecked read of a frame's code word and its frame walk's raw
+heap pointer rest on: the marker and every test visitor are `unsafe impl`s
+of it, each with a `// SAFETY:` comment, and a test visitor that stores a
+word other than the one a slot held says why nothing reads it. A model's
+`WalkState` and core's `Trace` stay safe traits: nothing unsafe reads the
+walk state today, and whether they become unsafe, once words are addresses
+and completeness is soundness, goes with stage 5b (decision 13 on #1053).
+`ObjectModel::drain_walks` is provided, delegating to the walk state's
+drain, and is never overridden; only `declare_layouts!` implements the
+model, and it does not. Safe code can still make a word of its own
 bits and report it (`Word::from_raw` and a safe `Trace`; a safe root
 provider too, until 4c makes that trait unsafe); the marker accepts it without undefined
 behaviour, since it bounds-checks every index it reads (`MarkBits::set`,
@@ -3748,8 +3796,10 @@ final contract keeps a deduplicated walk of `env`, `cont_env` and
 `expr_literals` (`PRD/GC_PRD.md` §14). They were declared on core's
 `SlotVisitor` until 5a (4f.8, #993), and since 5a.3 are core's functions
 over the walk state every visitor answers (`SlotVisitor::walks`), so that
-`patina-gc`'s trait names no core type but the walk state its object model
-names. `continuation` stays with them: the tree-walker's parked
+`patina-gc`'s trait names no core type: its walk state is the model's
+`M::Walks` (`TreeWalks` for `CoreModel`), and its drain the walk state's
+`WalkState::drain`, which the marker runs through `CoreModel::drain_walks`
+(5a.3's PR 4b). `continuation` stays with them: the tree-walker's parked
 escape holds a continuation's `Rc` bare, and a continuation value's `Jump`
 or `ComposableInvokeStep` holds one as its `target` (a full jump's, or an
 abort's or exit's landing) wherever that value lives — on the trampoline,
@@ -3770,7 +3820,9 @@ iterative walk through boxed wrappers did not cover this edge.
 The continuation-environment walk (`trace_cont_env` then, `GcVisitor`'s
 `SlotVisitor::cont_env` from #682, `walks::cont_env` since 5a.3) now
 deduplicates on enqueue and queues an O(1) `ContEnv` snapshot.
-`GcVisitor::drain` processes these through `walks::drain`, alongside heap
+`GcVisitor::drain` processes these through `CoreModel::drain_walks`, the
+model's walk state's drain (`WalkState::drain`, which `TreeWalks`'
+delegates to `walks::drain`), alongside heap
 values, captured continuations and environments, until the heap's worklist
 and the walk state's three queues are empty. The snapshot
 keeps queued entries alive, and every local continuation still traces its

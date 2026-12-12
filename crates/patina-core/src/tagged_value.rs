@@ -605,7 +605,7 @@ impl TaggedValue {
 
     /// This value as a heap word, for the collector's contract
     /// (`patina_gc::Word`): what a provider reports pinned
-    /// ([`SlotVisitor::pinned`](crate::SlotVisitor::pinned)), or stores in
+    /// ([`SlotVisitor::pinned`](crate::GcSlotVisitor::pinned)), or stores in
     /// a slot it owns. The same bits, a check build's stamp included; safe,
     /// as [`Self::raw`] is.
     #[inline(always)]

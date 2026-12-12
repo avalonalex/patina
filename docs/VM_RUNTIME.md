@@ -66,7 +66,8 @@ fp+40  r0 … rₙ₋₁
   unit lives while one of its descriptors is marked, and a frame marks its
   code's, live or in a captured copy: nothing counts a frame. The
   collection's walk of the frames reads each frame's register maps from its
-  descriptor's body, in the heap being marked (`SlotVisitor::heap`), once
+  descriptor's body, in the heap being marked (the visitor's typed
+  `heap()`, `SlotVisitor<CoreModel>`'s third clause), once
   for each run of frames in one code. A closure names its code by
   descriptor too (#942), and a call reads the body out of it (`CodeRef`),
   with no heap read where the callee is the running code. Until 4e.3 a side

@@ -40,8 +40,9 @@ pub use drop_fields::payload_fields_needing_drop;
 pub mod handles;
 mod host_payloads;
 pub mod interrupt;
-// `CoreModel`, the production object model (5a.4, #1053), which nothing
-// reads yet.
+// `CoreModel`, the production object model (5a.4, #1053), whose walk state
+// and heap a visitor of the contract reads (5a.3), and whose table nothing
+// reads yet. The model is re-exported at the crate root.
 #[doc(hidden)]
 pub mod layouts;
 pub mod mutator;

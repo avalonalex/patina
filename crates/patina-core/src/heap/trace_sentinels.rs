@@ -556,7 +556,7 @@ fn a_visitors_walks_queue_into_its_own_state() {
     }
     // SAFETY: test-only. It stores into no slot, answers its own walk
     // state, and lends no heap.
-    unsafe impl SlotVisitor for Recording {
+    unsafe impl patina_gc::SlotVisitor<crate::CoreModel> for Recording {
         fn slot(&mut self, slot: &patina_gc::HeapSlot) {
             // SAFETY: the word the traced cell holds, one core made; the
             // test only compares it.
