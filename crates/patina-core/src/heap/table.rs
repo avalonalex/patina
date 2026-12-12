@@ -70,8 +70,9 @@ impl<T> HeapTable<T> {
     /// in the default build: for the port table's read on every port
     /// operation, where marking and unmarking the borrow cost 5 of its 15
     /// instructions (#818), and the host payload table's closure read on
-    /// every tree-walker call and in marking (`HostPayloadTable::closure`,
-    /// #990), which clones two `Rc`s out. An access open when it starts panics, as
+    /// every tree-walker call (`HostPayloadTable::closure`, #990) and its
+    /// read of any kind in marking (`HostPayloadTable::clone_out`), which
+    /// clone `Rc`s out. An access open when it starts panics, as
     /// [`Self::with`]'s does; a threaded build takes the lock.
     ///
     /// # Safety

@@ -630,16 +630,19 @@ mod tests {
         #[derive(Default)]
         struct Seen {
             slots: Vec<i64>,
+            walks: patina_core::TreeWalks,
         }
         impl SlotVisitor for Seen {
             fn slot(&mut self, slot: &Cell<TaggedValue>) {
                 self.slots.push(slot.get().as_fixnum().unwrap());
             }
             fn pinned(&mut self, _value: TaggedValue) {}
-            fn env(&mut self, _env: &Rc<patina_core::environment::Environment>) {}
-            fn continuation(&mut self, _k: &Rc<patina_core::CpsContinuation>) {}
-            fn cont_env(&mut self, _cont_env: &patina_core::cont_value::ContEnv) {}
-            fn expr_literals(&mut self, _expr: &patina_core::CpsExpr) {}
+            fn host(&mut self, _id: patina_core::heap::HostId) {
+                unreachable!("a frame walk reports no host payload")
+            }
+            fn walks(&mut self) -> &mut patina_core::TreeWalks {
+                &mut self.walks
+            }
         }
         // Two frames, of 4 and 3 registers. Each code word, closure word and
         // register holds a fixnum of its own: 300 and 301 for the code words
@@ -689,6 +692,7 @@ mod tests {
         struct Codes {
             slots: Vec<i64>,
             rewrite: bool,
+            walks: patina_core::TreeWalks,
         }
         impl SlotVisitor for Codes {
             fn slot(&mut self, slot: &Cell<TaggedValue>) {
@@ -699,10 +703,12 @@ mod tests {
                 }
             }
             fn pinned(&mut self, _value: TaggedValue) {}
-            fn env(&mut self, _env: &Rc<patina_core::environment::Environment>) {}
-            fn continuation(&mut self, _k: &Rc<patina_core::CpsContinuation>) {}
-            fn cont_env(&mut self, _cont_env: &patina_core::cont_value::ContEnv) {}
-            fn expr_literals(&mut self, _expr: &patina_core::CpsExpr) {}
+            fn host(&mut self, _id: patina_core::heap::HostId) {
+                unreachable!("a frame walk reports no host payload")
+            }
+            fn walks(&mut self) -> &mut patina_core::TreeWalks {
+                &mut self.walks
+            }
         }
         // Five frames of no registers, bottom first: code words 300, 300,
         // 301, 300, 300, and closures 100 to 104.
@@ -727,6 +733,7 @@ mod tests {
         let mut seen = Codes {
             slots: Vec::new(),
             rewrite: false,
+            walks: patina_core::TreeWalks::default(),
         };
         trace_frames(&stack, &mut seen);
         assert_eq!(seen.slots, [300, 104, 103, 301, 102, 300, 101, 100]);
@@ -735,6 +742,7 @@ mod tests {
         let mut seen = Codes {
             slots: Vec::new(),
             rewrite: true,
+            walks: patina_core::TreeWalks::default(),
         };
         trace_frames(&stack, &mut seen);
         assert_eq!(

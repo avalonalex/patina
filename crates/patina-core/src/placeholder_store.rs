@@ -541,7 +541,7 @@ mod tests {
             .collect();
         collect_only(&mut heap.borrow_mut(), |visitor| {
             for ns in &namespaces {
-                visitor.env(ns);
+                crate::heap::walks::env(visitor, ns);
             }
         });
         let h = heap.borrow();
@@ -603,7 +603,9 @@ mod tests {
         ns.define(&heap, "later", TaggedValue::fixnum(5));
         let store = ns.weak_entries().expect("its store");
         store.insert(Rc::from("later"), placeholder);
-        collect_only(&mut heap.borrow_mut(), |visitor| visitor.env(&ns));
+        collect_only(&mut heap.borrow_mut(), |visitor| {
+            crate::heap::walks::env(visitor, &ns)
+        });
     }
 
     /// The same for a host namespace's weak read-through record (Rule 1): a
@@ -626,8 +628,8 @@ mod tests {
         let store = host.weak_entries().expect("its store");
         store.insert(Rc::from("y"), child);
         collect_only(&mut heap.borrow_mut(), |visitor| {
-            visitor.env(&global);
-            visitor.env(&host);
+            crate::heap::walks::env(visitor, &global);
+            crate::heap::walks::env(visitor, &host);
         });
     }
 }

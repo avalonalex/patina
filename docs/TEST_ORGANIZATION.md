@@ -1875,8 +1875,12 @@ dropped by the drain's caller), with
 classification moving nothing; a payload only an ephemeron's datum reaches
 traced, and an ephemeron's key only a payload reaches kept, inside the one
 fixpoint; the slab's capacity charged and given back, and a slot four words
-in release; and classification's per-namespace count
-(`last_holder_namespaces_counts_per_namespace`). In `heap::finalize::tests`:
+in release; classification's per-namespace count
+(`last_holder_namespaces_counts_per_namespace`); marking's read of any kind
+answering each kind's own `Rc`s (`clone_out_answers_each_kind`), the Miri
+witness of its unguarded access; and a check build refusing an object that
+reports another object's entry
+(`a_check_build_refuses_a_payload_reported_by_another_object`). In `heap::finalize::tests`:
 ports and payloads taken in one drain, teardown draining every payload, a
 capture 300,000 levels deep dropped under F4
 (`the_drain_drops_a_recursion_deep_payload_under_f4`), a burst of a million
@@ -2123,7 +2127,21 @@ with its field's trace line deleted. They live beside the code they test:
 by-name record among them, #836),
 `patina-vm`'s `trace_sentinel_tests`, the
 tree-walker's `gc_roots::sentinel_tests` and `patina-runtime`'s
-`gc_root_tests`.
+`gc_root_tests`. Each arm of the marker's host payload edge
+(`GcVisitor::trace_host`) has a payload sentinel in `heap::trace_sentinels`
+that fails with the arm deleted. Core's walks of the structures shared off
+the heap (`heap/walks.rs`, D1 (b) on #1053) have theirs there too:
+`a_visitors_walks_queue_into_its_own_state`, that a visitor that marks
+nothing records each shared structure in its own walk state and is shown
+nothing behind it but code's literals, which every visitor is shown at
+once, and
+`a_root_environment_reported_thrice_is_walked_once`, that a frame reported
+by several paths is walked and counted once, read over two collections;
+`heap::walks::tests::a_cont_env_nest_is_walked_once_per_entry` drains a
+26-deep continuation environment nest through a visitor of its own, and
+`heap::gc::tests`' `a_capture_alone_counts_its_levels_links` and
+`a_cont_env_entrys_level_counts_its_links` hold the drain to walking a
+level's frame before counting its links.
 
 Stretches with no poll site are out of every lane's reach, so the windows a
 form's literal pool roots (#869, `docs/GC_DESIGN.md` §7) each have a test

@@ -14,6 +14,7 @@ use std::rc::{Rc, Weak};
 use smallvec::{Array, SmallVec};
 
 use super::gc::SlotVisitor;
+use super::walks;
 use crate::TaggedValue;
 use crate::cont_value::ContEnv;
 use crate::continuation::CpsContinuation;
@@ -43,8 +44,9 @@ use crate::scope::{ScopeId, ScopeSet};
 /// - `Cell<TaggedValue>`, a slot: the value where it lives; and
 ///   `Cell<Option<TaggedValue>>`, pinned;
 /// - `Rc<Environment>`, `Rc<CpsContinuation>`, [`ContEnv`] and `Rc<CpsExpr>`,
-///   handed over whole, for the visitor to walk once however many paths
-///   reach them; and `Weak<Environment>`, while something else holds it;
+///   handed to core's walks (`heap/walks.rs`), which record each once in
+///   the visitor's walk state ([`SlotVisitor::walks`]) however many paths
+///   reach it; and `Weak<Environment>`, while something else holds it;
 /// - and the containers that hold them: `Option`, `Box`, references,
 ///   slices, arrays, `Vec`, `VecDeque`, `SmallVec`, `RefCell`, `OnceCell`,
 ///   `Rc<[T]>`, the keys and values of a `HashMap` and the members of a
@@ -132,25 +134,25 @@ impl Trace for Cell<TaggedValue> {
 
 impl Trace for Rc<Environment> {
     fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
-        visitor.env(self);
+        walks::env(visitor, self);
     }
 }
 
 impl Trace for Rc<CpsContinuation> {
     fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
-        visitor.continuation(self);
+        walks::continuation(visitor, self);
     }
 }
 
 impl Trace for ContEnv {
     fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
-        visitor.cont_env(self);
+        walks::cont_env(visitor, self);
     }
 }
 
 impl Trace for Rc<CpsExpr> {
     fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
-        visitor.expr_literals(self);
+        walks::expr_literals(visitor, self);
     }
 }
 
@@ -211,21 +213,21 @@ impl<T: Trace> Trace for Rc<[T]> {
 }
 
 /// A structure an `Rc` holds whose trace runs wherever an `Rc` to it is
-/// reached, rather than going to the visitor to walk once: one traced from
-/// one place, as the VM traces each code object from its code store and its
-/// step tracer from its state. A structure many paths share goes to the
-/// visitor instead, which walks it once however it is reached: an
-/// environment, a continuation, code (`Rc<Environment>`, `Rc<CpsContinuation>`,
-/// `Rc<CpsExpr>`).
+/// reached, rather than going to core's walks to be walked once: one traced
+/// from one place, as the VM traces each code object from its code store and
+/// its step tracer from its state. A structure many paths share goes to the
+/// walks instead, which walk it once however it is reached, recorded in the
+/// visitor's walk state: an environment, a continuation, code
+/// (`Rc<Environment>`, `Rc<CpsContinuation>`, `Rc<CpsExpr>`).
 ///
 /// One exception: a structure many paths share whose every traced field is
-/// itself one the visitor walks once, as a lambda's shape is (`LambdaShape`,
+/// itself one the walks memoize, as a lambda's shape is (`LambdaShape`,
 /// #989), reached from its node and from every closure of it, whose one
 /// traced field is its body, an `Rc<CpsExpr>`. Its trace runs once for each
-/// path, and costs each a memo lookup. A field the visitor does not memoize,
+/// path, and costs each a memo lookup. A field the walks do not memoize,
 /// added to such a structure, is walked once for each path, once for each
-/// live closure: route the structure through a memo of its own first (the
-/// collector's `visit_once`).
+/// live closure: route the structure through a memo of its own first (a
+/// dedup set in the walk state, `TreeWalks`).
 ///
 /// A marker, implemented by the structure's own crate, since no crate but
 /// this one may implement `Trace` for an `Rc`. A `RefCell` of one is one.
@@ -254,7 +256,7 @@ impl Trace for Cell<Option<TaggedValue>> {
 impl Trace for Weak<Environment> {
     fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
         if let Some(env) = self.upgrade() {
-            visitor.env(&env);
+            walks::env(visitor, &env);
         }
     }
 }
@@ -345,11 +347,13 @@ mod tests {
     use super::*;
     use crate::cont_value::{ContValue, ExceptionHandler};
 
-    /// Counts the values it is given, and is given nothing else: the
-    /// trait's four tree-walker walks, declared on core's `SlotVisitor`
-    /// until 5a (#993), are stubs a chain of these handlers never reaches.
+    /// Counts the values it is given, and is given nothing else: its walk
+    /// state, which it never drains, is left idle by a chain of these
+    /// handlers, which holds no environment, continuation, continuation
+    /// environment or code (each test asserts it), and it is never shown a
+    /// host payload.
     #[derive(Default)]
-    struct Count(usize);
+    struct Count(usize, super::super::TreeWalks);
 
     impl SlotVisitor for Count {
         fn slot(&mut self, _: &Cell<TaggedValue>) {
@@ -358,17 +362,11 @@ mod tests {
         fn pinned(&mut self, _: TaggedValue) {
             self.0 += 1;
         }
-        fn env(&mut self, _: &Rc<Environment>) {
-            unreachable!("the chain holds no environment")
+        fn host(&mut self, _: super::super::HostId) {
+            unreachable!("the chain holds no host payload")
         }
-        fn continuation(&mut self, _: &Rc<CpsContinuation>) {
-            unreachable!("the chain holds no continuation")
-        }
-        fn cont_env(&mut self, _: &ContEnv) {
-            unreachable!("the chain holds no continuation environment")
-        }
-        fn expr_literals(&mut self, _: &CpsExpr) {
-            unreachable!("the chain holds no code")
+        fn walks(&mut self) -> &mut super::super::TreeWalks {
+            &mut self.1
         }
     }
 
@@ -399,6 +397,7 @@ mod tests {
                 }
                 let mut count = Count::default();
                 chain.trace(&mut count);
+                assert!(count.1.is_idle(), "the chain holds no shared structure");
                 // Taken apart link by link: the default drop recurses.
                 while let ContValue::RaiseHandlerReturn { original_cont, .. } = chain {
                     chain = *original_cont;
@@ -455,6 +454,7 @@ mod tests {
                 }
                 let mut count = Count::default();
                 tree.trace(&mut count);
+                assert!(count.1.is_idle(), "the tree holds no shared structure");
                 count.0
             })
             .expect("the thread starts")

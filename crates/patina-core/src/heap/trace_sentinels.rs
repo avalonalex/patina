@@ -212,8 +212,8 @@ fn a_macros_relinks_die_with_the_macro() {
 /// what its record held, and the object's literal beside them. One pooled
 /// from there is a relinked link that
 /// `Cx::linkable` reads back at the same location. A macro that carries
-/// none, and a value that is no macro, answer none. The trace arm deleted,
-/// or `CarriedRelink::link` skipped, and the first read is of a freed
+/// none, and a value that is no macro, answer none. The macro's arm in
+/// `trace_host` deleted, or `CarriedRelink::link` skipped, and the first read is of a freed
 /// record, which a check build refuses.
 #[test]
 fn a_macros_relinks_cross_a_context_and_a_collection() {
@@ -372,7 +372,7 @@ fn a_foreign_expansion_environment_dies_with_its_macro() {
 /// value, the three parts of an `If`, both parts of a `Set` and of a
 /// `Define`, and a `PrimOp`'s arguments, all under a `Halt`. The other tests
 /// put a bare literal in each expression field; this one roots the tree
-/// through `visit_expr_literals`, the collector's one entry to the walk, for
+/// through `walks::expr_literals`, the collector's one entry to the walk, for
 /// procedures, continuations, continuation values and the tree-walker's
 /// steps alike.
 #[test]
@@ -491,13 +491,15 @@ fn expression_literals_under_every_node() {
         cont: name(),
     }))));
 
-    collect_only(&mut heap, |visitor| visitor.expr_literals(&expr));
+    collect_only(&mut heap, |visitor| {
+        crate::heap::walks::expr_literals(visitor, &expr)
+    });
     s.assert_survived(&heap);
 }
 
 /// A `LinkedVar`'s and a `LinkedSet`'s record (#837): each a record over
 /// a free cell holding a fresh value, reachable only through the node's
-/// `link`, and the nodes rooted through `visit_expr_literals`, as a closure's
+/// `link`, and the nodes rooted through `walks::expr_literals`, as a closure's
 /// body, a continuation's and the trampoline's step are. A collection keeps
 /// each record, its cell and the value, so the tree-walker's read by record
 /// never meets a swept pair.
@@ -531,8 +533,124 @@ fn expression_links_under_var_and_set() {
         cont: Rc::from("k"),
     });
 
-    collect_only(&mut heap, |visitor| visitor.expr_literals(&expr));
+    collect_only(&mut heap, |visitor| {
+        crate::heap::walks::expr_literals(visitor, &expr)
+    });
     s.assert_survived(&heap);
+}
+
+/// A visitor that marks nothing reaches core's walks through its own walk
+/// state (D1 (b), #1053): a structure holding an environment by `Rc` and,
+/// the same one, by `Weak`, a continuation, a continuation environment and
+/// code leaves the environment queued once though it was reported twice,
+/// and the continuation and the continuation environment queued, none of
+/// them walked: no value behind them is reported. Code's literal is reported
+/// at once, as the walk of code runs for every visitor.
+#[test]
+fn a_visitors_walks_queue_into_its_own_state() {
+    /// The values it is shown, and a walk state it never drains.
+    #[derive(Default)]
+    struct Recording {
+        values: Vec<TaggedValue>,
+        walks: super::TreeWalks,
+    }
+    impl SlotVisitor for Recording {
+        fn slot(&mut self, slot: &std::cell::Cell<TaggedValue>) {
+            self.values.push(slot.get());
+        }
+        fn pinned(&mut self, value: TaggedValue) {
+            self.values.push(value);
+        }
+        fn host(&mut self, _: super::HostId) {
+            unreachable!("no heap object is traced here")
+        }
+        fn walks(&mut self) -> &mut super::TreeWalks {
+            &mut self.walks
+        }
+    }
+
+    let shared = new_shared_heap();
+    let env = env_holding(&shared, TaggedValue::fixnum(11));
+    let k = continuation_holding(&shared, TaggedValue::fixnum(12));
+    let cont_env = ContEnv::new().insert(
+        Rc::from("k"),
+        ContValue::CallWithValuesConsumer {
+            consumer: TaggedValue::fixnum(13),
+            original_cont: Box::new(ContValue::Halt),
+        },
+    );
+    let code = literal(TaggedValue::fixnum(14));
+    let held = (
+        Rc::clone(&env),
+        Rc::downgrade(&env),
+        (Rc::clone(&k), cont_env.clone(), code),
+    );
+    let mut recording = Recording::default();
+    held.trace(&mut recording);
+    assert_eq!(
+        recording.values,
+        [TaggedValue::fixnum(14)],
+        "only code's literal"
+    );
+    let walks = &recording.walks;
+    assert!(
+        matches!(walks.queued_envs(), [queued] if Rc::ptr_eq(queued, &env)),
+        "the environment, once"
+    );
+    assert!(matches!(walks.queued_continuations(), [queued] if Rc::ptr_eq(queued, &k)));
+    assert!(
+        matches!(walks.queued_cont_envs(), [queued] if queued.gc_identity() == cont_env.gc_identity())
+    );
+}
+
+/// A charged frame reported three times by a root, as the parent of two
+/// children reported apart, and through a specifier's payload, is walked
+/// once (D1 (b), #1053): its binding survives, though only its first report
+/// queued it, and its frame is counted once. A second walk in one marking
+/// would clear the frame's stamp, as `Environment::count_at_mark` does for
+/// a frame already counted, and the next collection would count it nothing:
+/// so the account and the stamp are read after each of two collections.
+#[test]
+fn a_root_environment_reported_thrice_is_walked_once() {
+    use crate::environment::{STAMP_CHARGED, STAMP_SHIFT};
+    let shared = new_shared_heap();
+    let global = Rc::new(Environment::with_heap(&shared));
+    let mut heap = shared.borrow_mut();
+    let mut s = Sentinels::new(&mut heap);
+    let held = s.pair(&mut heap, "a root frame's binding");
+    let frame = Environment::child_frame(Rc::clone(&global));
+    frame.bind_scoped_definition("x", ScopeSet::singleton(ScopeId(3)), held);
+    let frame = Rc::new(frame);
+    let children = [
+        Rc::new(Environment::child_frame(Rc::clone(&frame))),
+        Rc::new(Environment::child_frame(Rc::clone(&frame))),
+    ];
+    let fb = frame.frame_bytes();
+    let specifier = heap.alloc_environment_specifier(Rc::clone(&frame), false);
+    assert_eq!(heap.frame_account(), (0, fb));
+    for _ in 0..2 {
+        collect_only(&mut heap, |visitor| {
+            visitor.pinned(specifier);
+            for _ in 0..3 {
+                super::walks::env(visitor, &frame);
+            }
+            for child in &children {
+                super::walks::env(visitor, child);
+            }
+        });
+        s.assert_survived(&heap);
+        assert_eq!(heap.frame_account(), (fb, 0), "counted once");
+        assert_eq!(
+            heap.bytes_allocated() - heap.bytes_reclaimed(),
+            heap.live_bytes() as u64,
+            "allocated = reclaimed + L"
+        );
+        assert_eq!(
+            frame.stamp(),
+            heap.frame_epoch() << STAMP_SHIFT | STAMP_CHARGED,
+            "re-stamped for the epoch the sweep began"
+        );
+    }
 }
 
 /// An expression whose one literal is `value`.
@@ -648,8 +766,8 @@ fn cps_continuation_fields() {
     };
 
     let mut heap = shared.borrow_mut();
-    // Its payload in the host payload table (#988), traced through the
-    // object's arm.
+    // Its payload in the host payload table (#988), reported by the
+    // object's arm and traced by `GcVisitor::trace_host`.
     let root = heap.alloc_continuation(Rc::new(k));
     collect_from(&mut heap, &[root]);
     sentinels.assert_survived(&heap);

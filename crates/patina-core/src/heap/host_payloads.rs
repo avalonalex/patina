@@ -46,12 +46,15 @@
 //! - **Tracing**: each entry records its owner, the word its object was
 //!   allocated as (5a.0.7b, #1053),
 //!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
-//!   owner's trace arm (`GcVisitor::trace_object_children`) clones the
-//!   payload's `Rc`s out (a capture's one, a closure's two, a specifier's
-//!   one, a macro's one) under one short
-//!   access and traces it with the table
+//!   owner's trace arm (`GcVisitor::trace_object_children`) reports the id
+//!   (`SlotVisitor::host`), and `GcVisitor::trace_host`, one arm per kind,
+//!   clones the payload's `Rc`s out (a capture's one, a closure's two, a
+//!   specifier's one, a macro's one) under one short access
+//!   ([`HostPayloadTable::clone_out`]) and traces them with the table
 //!   closed, so a payload is traced inside the mark phase's one fixpoint
-//!   (§9.5) whatever reaches its owner, an ephemeron's datum included.
+//!   (§9.5) whatever reaches its owner, an ephemeron's datum included. A
+//!   check build holds the entry's owner to the object traced
+//!   (`HostPayloadTable::check_owner`).
 //! - **Classification** (`Heap::queue_dead_finals`) reads the table's own
 //!   list: every entry whose owner is unmarked is queued, here and as
 //!   `FinalKind::HostPayload` in the `FinalRegistry`, so the one drain takes
@@ -73,11 +76,12 @@
 //!
 //! One access at a time, never one inside another, and never one open while
 //! marking traces, a payload drops, or anything is called. Every access but
-//! one marks the table borrowed, and so refuses one opened inside it; the
-//! closure read ([`HostPayloadTable::closure`]), on every tree-walker call
-//! and in marking, is unguarded (`HeapTable::with_unguarded`, as the port
-//! table's read is, #818), and its closure clones two `Rc`s and does
-//! nothing else, which its `SAFETY` comment holds it to. The table is on
+//! two marks the table borrowed, and so refuses one opened inside it: the
+//! closure read ([`HostPayloadTable::closure`]), on every tree-walker call,
+//! and marking's read of any kind ([`HostPayloadTable::clone_out`]) are
+//! unguarded (`HeapTable::with_unguarded`, as the port table's read is,
+//! #818), and each one's closure clones `Rc`s out and does nothing else,
+//! which its `SAFETY` comment holds it to. The table is on
 //! the `HandleTable`, by `Rc`, beside the `FinalRegistry` and the
 //! `PortTable`, and teardown's new handle table takes it over.
 
@@ -499,7 +503,7 @@ impl HostPayloadTable {
 
     /// The environment specifier `id` names: its environment's `Rc`, cloned
     /// out under one short access (#992). Not hot: an `eval`, an
-    /// `environment`, a mark of a live specifier.
+    /// `environment`. Marking reads every kind through [`Self::clone_out`].
     #[track_caller]
     pub(crate) fn environment(&self, id: HostId) -> Rc<Environment> {
         self.slab.with(|slab| match slab.slot(id) {
@@ -511,8 +515,8 @@ impl HostPayloadTable {
     }
 
     /// The macro `id` names: its payload's `Rc`, cloned out under one short
-    /// access (#1026), for an expansion to read or a mark to trace with the
-    /// table closed.
+    /// access (#1026), for an expansion to read. Marking reads every kind
+    /// through [`Self::clone_out`].
     #[track_caller]
     pub(crate) fn macro_payload(&self, id: HostId) -> Rc<MacroPayload> {
         self.slab.with(|slab| match slab.slot(id) {
@@ -521,6 +525,55 @@ impl HostPayloadTable {
             | HostPayload::Closure { shape: _, env: _ }
             | HostPayload::Environment(_) => wrong_kind(id),
         })
+    }
+
+    /// The payload `id` names, its `Rc`s cloned out under one short access,
+    /// whatever its kind: for marking (`GcVisitor::trace_host`), which
+    /// matches every kind. Unguarded, as the closure read is, since marking
+    /// reaches every closure: marking a closure costs what it did when its
+    /// arm read [`Self::closure`] (#990). A wrong kind is not refused here,
+    /// as the typed reads refuse one: a check build holds the entry's owner
+    /// to the object traced instead (`check_owner`).
+    #[inline(always)]
+    #[track_caller]
+    pub(crate) fn clone_out(&self, id: HostId) -> HostPayload {
+        // SAFETY: the closure clones the slot's `Rc`s out of the table, or
+        // panics on a stale id: none of it can reach the table.
+        unsafe {
+            self.slab.with_unguarded(|slab| match slab.slot(id) {
+                HostPayload::Continuation(k) => HostPayload::Continuation(Rc::clone(k)),
+                HostPayload::Closure { shape, env } => HostPayload::Closure {
+                    shape: Rc::clone(shape),
+                    env: Rc::clone(env),
+                },
+                HostPayload::Environment(env) => HostPayload::Environment(Rc::clone(env)),
+                HostPayload::Macro(m) => HostPayload::Macro(Rc::clone(m)),
+            })
+        }
+    }
+
+    /// A check build's comparison of `owner`, the object marking traces,
+    /// with the word `id`'s entry records as its owner
+    /// ([`Self::set_owner`]): marking reads a payload through
+    /// [`Self::clone_out`], which takes any kind, so an object whose id named
+    /// another object's entry, of its kind or another, would be traced as
+    /// that entry's payload silently. Its owner is what refuses it.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    #[track_caller]
+    pub(crate) fn check_owner(&self, id: HostId, owner: TaggedValue) {
+        let recorded = self
+            .slab
+            .with(|slab| match slab.entries.get(id.index() as usize) {
+                Some(Slot::Occupied {
+                    owner: recorded,
+                    payload: _,
+                    generation,
+                }) if *generation == id.generation() => recorded.word(),
+                Some(Slot::Occupied { .. } | Slot::Vacant) | None => stale_id(id),
+            });
+        if recorded != owner {
+            traced_through_another(id, owner, recorded);
+        }
     }
 
     /// Classification's part of ruling 6 (iv) on #782 (#992): the
@@ -797,6 +850,17 @@ fn wrong_kind(id: HostId) -> ! {
     panic!(
         "host payload {id:?} read as a kind it is not: a capture, a closure, a specifier's \
          environment or a macro read as another of the four (#990, #992, #1026)"
+    )
+}
+
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn traced_through_another(id: HostId, traced: TaggedValue, owner: TaggedValue) -> ! {
+    panic!(
+        "host payload {id:?} reported by {traced:?}, but its entry belongs to {owner:?}: an \
+         object naming another's entry (#1053)"
     )
 }
 
@@ -1578,5 +1642,92 @@ pub(crate) mod tests {
         collect_from(&mut heap, &[ephemeron, key]);
         assert!(matches!(heap.ephemeron_state(ephemeron), Some(Some(_))));
         s.assert_survived(&heap);
+    }
+
+    /// Marking's read (`clone_out`, `GcVisitor::trace_host`) answers each
+    /// kind's own `Rc`s, each cloned once, and leaves them in the entry:
+    /// the witness, under Miri, of its unguarded access.
+    #[test]
+    fn clone_out_answers_each_kind() {
+        let shared = new_shared_heap();
+        let env = global(&shared);
+        let k = capture(Rc::clone(&env), ContEnv::new());
+        let shape = shape(TaggedValue::NULL);
+        let m = Rc::new(MacroPayload::new(compiled_macro(None), Box::new([])));
+        let table = table();
+        let capture_id = table.register_at(1, HostPayload::Continuation(Rc::clone(&k)));
+        let closure_id = table.register_at(
+            2,
+            HostPayload::Closure {
+                shape: Rc::clone(&shape),
+                env: Rc::clone(&env),
+            },
+        );
+        let env_id = table.register_at(3, HostPayload::Environment(Rc::clone(&env)));
+        let macro_id = table.register_at(4, HostPayload::Macro(Rc::clone(&m)));
+        // The test's own, and the entries': two of `env` there.
+        let counts = |extra: usize| {
+            assert_eq!(Rc::strong_count(&k), 2 + extra);
+            assert_eq!(Rc::strong_count(&shape), 2 + extra);
+            assert_eq!(Rc::strong_count(&m), 2 + extra);
+        };
+        counts(0);
+        let env_count = Rc::strong_count(&env);
+
+        let HostPayload::Continuation(read) = table.clone_out(capture_id) else {
+            panic!("a capture's entry read as another kind")
+        };
+        assert!(Rc::ptr_eq(&read, &k));
+        assert_eq!(Rc::strong_count(&k), 3);
+        drop(read);
+        let HostPayload::Closure {
+            shape: read_shape,
+            env: read_env,
+        } = table.clone_out(closure_id)
+        else {
+            panic!("a closure's entry read as another kind")
+        };
+        assert!(Rc::ptr_eq(&read_shape, &shape) && Rc::ptr_eq(&read_env, &env));
+        assert_eq!(Rc::strong_count(&shape), 3);
+        assert_eq!(Rc::strong_count(&env), env_count + 1);
+        drop((read_shape, read_env));
+        let HostPayload::Environment(read) = table.clone_out(env_id) else {
+            panic!("a specifier's entry read as another kind")
+        };
+        assert!(Rc::ptr_eq(&read, &env));
+        assert_eq!(Rc::strong_count(&env), env_count + 1);
+        drop(read);
+        let HostPayload::Macro(read) = table.clone_out(macro_id) else {
+            panic!("a macro's entry read as another kind")
+        };
+        assert!(Rc::ptr_eq(&read, &m));
+        assert_eq!(Rc::strong_count(&m), 3);
+        drop(read);
+        counts(0);
+        assert_eq!(Rc::strong_count(&env), env_count);
+        assert_eq!(table.counts(), (4, 0));
+    }
+
+    /// The positive control for marking's check of a payload's owner
+    /// (`check_owner`): a live object naming another object's entry, of its
+    /// own kind, is refused where marking reports the id, which the typed
+    /// reads' wrong-kind check could not see.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "needs a check build"
+    )]
+    #[should_panic(expected = "an object naming another's entry")]
+    fn a_check_build_refuses_a_payload_reported_by_another_object() {
+        let shared = new_shared_heap();
+        let env = global(&shared);
+        let mut heap = shared.borrow_mut();
+        let owner = heap.alloc_environment_specifier(env, false);
+        let id = match heap.get_object(owner) {
+            HeapObjectData::EnvironmentSpecifier { id, mutable: _ } => *id,
+            _ => unreachable!(),
+        };
+        let other = heap.alloc_object(HeapObjectData::EnvironmentSpecifier { id, mutable: false });
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[owner, other]);
     }
 }

@@ -61,9 +61,9 @@ pub type ContVar = Symbol;
 /// enabling error messages to include file/line/column information.
 ///
 /// Its trace (derived, #686) reports the literals under it. Each shared
-/// child, an `Rc<CpsExpr>`, goes to the visitor's `expr_literals`, which walks
-/// a node once however many closures share it and grows the stack as it
-/// goes (#617); an application's own arguments are traced in place, a level
+/// child, an `Rc<CpsExpr>`, goes to core's `walks::expr_literals`, which
+/// walks a node once however many closures share it, memoized in the
+/// visitor's walk state, and grows the stack as it goes (#617); an application's own arguments are traced in place, a level
 /// deep. The sentinel test `expression_literals_under_every_node` reaches a
 /// literal through each.
 #[derive(Debug, Clone, Trace)]
@@ -364,7 +364,7 @@ impl crate::heap::trace::TraceThroughRc for LinkedAssign {}
 /// nothing out of the node: a closure is its shape's `Rc` and its frame's,
 /// in a host payload slab entry (#990), and its heap slot.
 /// Traced wherever it is reached, from the node or from a closure: `body`
-/// goes to the visitor's `expr_literals`, which walks it once however many
+/// goes to core's `walks::expr_literals`, which walks it once however many
 /// closures share it. Not `Clone`: the shape is shared, never copied.
 #[derive(Debug, Trace)]
 pub struct LambdaShape {

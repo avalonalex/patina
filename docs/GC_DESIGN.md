@@ -156,8 +156,8 @@ ruling (a) of 2026-11-16 on #837's question 4 (`macro_definition_env.rs`'s
 holder audit's `relink-variable` and `relink-keyword` rows, §8). The alias
 tables and that edge went with the PR's last part (`alias_bindings`,
 `AliasHome`, `RareTables::relink_aliases` and the methods over them), so an
-environment's own trace reaches no other environment, and
-`GcVisitor::visit_env` follows only its parent chain.
+environment's own trace reaches no other environment, and the
+collector's walk (`walks::visit_env_chain`) follows only its parent chain.
 So a record can outlive the namespace whose slot or scoped entry it was,
 held by code that links it or by a macro that carries it, which the
 `binding-records` statistic, a sum over the live namespaces, does not count
@@ -189,11 +189,13 @@ placeholder store (`RareTables::placeholders`, #836), its placeholders or a
 host namespace's read-through records over a parent placeholder, is skipped
 by the derive: those entries are weak, and a link table's trace is what
 marks one (§4.5, §4.7). The trace leaves out the parent.
-`GcVisitor::visit_env` follows the parent chain by reference
-and walks the other environments from a worklist, all deduplicated by
-`gc_identity`, without recursing: an environment's trace reports to
-`EnvEdges`, which marks each value and queues each environment the walk has
-not seen. Anything that gives an environment another way to reach a value
+`walks::env` records an environment in the visitor's walk state
+(`TreeWalks`, D1 (b) on #1053) and queues it, deduplicated by
+`gc_identity`; the marker's drain walks each queued one with
+`walks::visit_env_chain`, which follows the parent chain by reference,
+without recursing: an environment's trace reports to the marker itself,
+which marks each value and queues each environment its walk state has not
+seen. Anything that gives an environment another way to reach a value
 held elsewhere is a new field, which does not compile until its type has a
 trace or it is skipped with its reason.
 
@@ -251,26 +253,36 @@ roots live with their owners; policy is swappable.
 
 /// What a root provider reports its values to (#682, `PRD/GC_PRD.md` §14):
 /// each value where it lives, as a slot, or by copy, pinned. Structures
-/// outside the heap shared through `Rc` are handed over whole, for the
-/// visitor to walk once. The tree-walker's four walks are declared here,
-/// on core's trait, until 5a creates `patina-gc` (#993). No `host(id)`:
-/// core's trace arm traces a host payload itself, so it waits for 5a.
+/// outside the heap shared through `Rc` are handed to core's walks
+/// (`heap/walks.rs`, D1 (b) on #1053), which record each once in the
+/// visitor's walk state. A host payload is reported by its id, only by the
+/// marker's object arms. Moves to `patina-gc` as an `unsafe trait
+/// SlotVisitor<M>` at 5a.3's PR 4 (D3b).
 pub trait SlotVisitor {
     fn slot(&mut self, slot: &Cell<TaggedValue>);       // precise, updatable
     fn slots(&mut self, slots: &[Cell<TaggedValue>]);   // a register file
     fn pinned(&mut self, value: TaggedValue);           // precise, never moved
-    fn env(&mut self, env: &Rc<Environment>);           // its walk stays (§9.4)
-    fn continuation(&mut self, k: &Rc<CpsContinuation>); // stays: escape, jump targets
-    fn cont_env(&mut self, cont_env: &ContEnv);         // its walk stays
-    fn expr_literals(&mut self, expr: &CpsExpr);        // its walk stays
-    fn heap(&self) -> Option<&Heap> { None }            // the marker's heap (#943)
+    fn host(&mut self, id: HostId);                     // a heap object's payload
+    fn walks(&mut self) -> &mut TreeWalks;              // its own walk state (§9.4)
+    fn heap(&self) -> Option<&Heap> { None }            // the marker's heap (#943), until PR 4
 }
+
+/// Core's walk state for one visitor: the dedup sets and queues of the
+/// environments, continuations, continuation environments and code shared
+/// off the heap, and a marking's frame account (#991). A default one, a
+/// test visitor's, records and queues and is never drained.
+pub struct TreeWalks { /* seen sets, three queues, Option<FrameCount> */ }
+
+// Core's walks, crate-private functions over any visitor: `walks::env`,
+// `continuation` and `cont_env` record and queue; `expr_literals` walks
+// code's literals at once, memoized; `walks::drain`, which only the marker
+// runs, walks one queued item, environments first.
 
 /// The collector's marker, one `SlotVisitor`: it marks a slot's value and a
 /// pinned value alike, since nothing moves yet. Its by-value edge (`visit`)
-/// and its walks (`visit_env`, `visit_continuation`, ...) are crate-private,
-/// for the heap's own tracing.
-pub struct GcVisitor<'h> { /* &mut mark bitmaps, worklist, env-dedup set */ }
+/// and its payload edge (`trace_host`) are crate-private, for the heap's
+/// own tracing.
+pub struct GcVisitor<'h> { /* mark bitmaps, worklist, walks: TreeWalks, link-table set */ }
 
 /// The trace of a Rust structure outside the heap that holds values,
 /// derived, never written by hand (#686): `#[derive(Trace)]` traces every
@@ -329,8 +341,8 @@ pub struct GcStats {
 
 Notes:
 
-- `SlotVisitor::env` exists because environments are not heap objects; the
-  dedup set (keyed by `Rc::as_ptr`) is essential — every tree-walker closure
+- `walks::env` exists because environments are not heap objects; the
+  dedup set in `TreeWalks` (keyed by `gc_identity`) is essential — every tree-walker closure
   points at its environment, and every VM unit's link table at its
   namespace, and without dedup marking would be quadratic.
 - A provider reports a value as a slot where it lives in a `Cell`: the VM's
@@ -371,8 +383,9 @@ Notes:
   walks, and the document tables (§9.1, #791).
 - Borrow discipline: `collect` needs `&mut Heap`, so the caller must hold the
   single `borrow_mut()` for the whole collection — which is exactly why safe
-  points must be borrow-free (§7). But `visit_env` and object-variant tracing
-  read interiors: environments' binding maps, which are `RefCell`s. Those
+  points must be borrow-free (§7). But the environment walk
+  (`walks::visit_env_chain`, through the environments' traces) and
+  object-variant tracing read interiors: environments' binding maps, which are `RefCell`s. Those
   are *separate* cells from the heap's, so tracing them under the heap
   borrow is fine. A cell's value and a parameter's are plain fields
   (#930): the mark phase reads them as it reads any field, and the funnel
@@ -390,6 +403,9 @@ Side bit-vectors, one per arena (`MarkBits`), sized to arena length at
 collection start, and one each for the scope-set table (#788) and the
 document tables (#791), sized to the table, whose bits an identifier sets
 for the set and the location entry it carries. Owned by the `GcVisitor` and created fresh per collection —
+the marker owns the mark bits and the heap's worklist, and its walk state
+(`TreeWalks`, D1 (b) on #1053) the dedup sets and queues of the structures
+shared off the heap and the frame account (#991) —
 no persistent mark state on `Heap`, so there is no clearing step and no idle
 memory between collections. No `TaggedValue` or `HeapObjectData` change.
 The scope-set table's bitmap, `scope_sets`, has id 0's bit set when it is
@@ -400,7 +416,8 @@ clear (§4.5, §9.9, #788). It was never the weak-id seam, which
 `symbol_table` word would break *any* collector — heap invariant, not
 policy), marking symbols without a worklist round-trip since they are leaves
 by construction. It visits the hosts' handles there too (§5.3), on the same
-terms; their values can be anything, so they take the worklist.
+terms; their values can be anything, so they take the worklist, and their
+environments are queued there and walked in the first drain.
 
 ### 4.3 Trace rules
 
@@ -431,10 +448,10 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | `VmClosure` | each of `free_vars` + its code's descriptor (#942); no environment: its unit's link table holds the namespace, which the descriptor traces (#836, #943) |
 | `VmCode` | each of its `constants`, nested descriptors among them, and its unit's link table, once a collection however many of the unit's descriptors are marked (`GcVisitor::visit_link_table`, #943); its entry and its unit are numbers. A check build refuses a released descriptor that marking reaches (#943, "Code descriptors" in §5.2) |
 | `Procedure` | nothing: a primitive, its name, arity and registry index (a tree-walker closure is `Closure` since #990) |
-| `Macro` | each of its `literals`, which its patterns and templates name by index (#718, §9.6); no value but its `scopes`, the id of its template scopes' set, whose bit it sets in `MarkBits::scope_sets` as an identifier does (§9.9, #789), and `carried`, a count; and its host payload (4g.8, #1026), the `Rc<MacroPayload>` the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6), by its derived trace: its body, `CompiledMacro`, with `definition_env` and each `foreign_expansions` environment (`visit_env`) — the latter traced since #623; the registry also roots each while its library is registered, and since #834 nothing else need once a redefinition replaces it, since an importer holds the library's cells and not its environment (`CompiledMacro`'s derived trace, #686) — and each of its relinks' records (#837, §9.6: `CarriedRelink`'s derived trace, its spellings and scope id skipped by name) |
-| `Continuation` | its host payload (#988), the `Rc<CpsContinuation>` the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): env (`visit_env`), `dynamic_winds` — each record's before/after thunks and the handler stack it captured at its `dynamic-wind` call (`WindRecord`'s derived trace, the one tracing point for a record wherever it sits: a stack, a continuation, a prompt frame, or a `DynamicWindSetup`/`Jump` cont value), `exception_handlers`, `prompt_stack` — each frame's handler and the continuation below it (derived; the tag is a word, 4g.2), `captured_cont_env` (deduplicated worklist), `resume` (`ContValue`'s derived trace), body literals (§4.4) |
-| `Closure` | its host payload (#990), the shape's and the frame's `Rc`s the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): the shape's derived trace, its **body-expression literals** (§4.4), walked once however many closures share the shape (#989), and the captured env (`visit_env`) |
-| `EnvironmentSpecifier` | its environment, a host payload (#992), the `Rc` the heap's `HostPayloadTable` holds under the object's `HostId`, cloned out under one short access and traced with the table closed, in the arm, so inside `drain` and the one fixpoint (§4.6): `visit_env`; `mutable` is a flag |
+| `Macro` | each of its `literals`, which its patterns and templates name by index (#718, §9.6); no value but its `scopes`, the id of its template scopes' set, whose bit it sets in `MarkBits::scope_sets` as an identifier does (§9.9, #789), and `carried`, a count; and its host payload (4g.8, #1026), the `Rc<MacroPayload>` the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones it out under one short access and traces it with the table closed, inside `drain` and the one fixpoint (§4.6), by its derived trace: its body, `CompiledMacro`, with `definition_env` and each `foreign_expansions` environment (`walks::env`, queued) — the latter traced since #623; the registry also roots each while its library is registered, and since #834 nothing else need once a redefinition replaces it, since an importer holds the library's cells and not its environment (`CompiledMacro`'s derived trace, #686) — and each of its relinks' records (#837, §9.6: `CarriedRelink`'s derived trace, its spellings and scope id skipped by name) |
+| `Continuation` | its host payload (#988), the `Rc<CpsContinuation>` the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones it out under one short access and queues it in the walk state, walked inside `drain` and the one fixpoint (§4.6): env (`walks::env`, queued), `dynamic_winds` — each record's before/after thunks and the handler stack it captured at its `dynamic-wind` call (`WindRecord`'s derived trace, the one tracing point for a record wherever it sits: a stack, a continuation, a prompt frame, or a `DynamicWindSetup`/`Jump` cont value), `exception_handlers`, `prompt_stack` — each frame's handler and the continuation below it (derived; the tag is a word, 4g.2), `captured_cont_env` (deduplicated worklist), `resume` (`ContValue`'s derived trace), body literals (§4.4) |
+| `Closure` | its host payload (#990), the shape's and the frame's `Rc`s the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones them out under one short access and traces them with the table closed, inside `drain` and the one fixpoint (§4.6): the shape's derived trace, its **body-expression literals** (§4.4), walked once however many closures share the shape (#989), and the captured env (queued in the walk state) |
+| `EnvironmentSpecifier` | its environment, a host payload (#992), the `Rc` the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones it out under one short access and queues it in the walk state, walked inside `drain` and the one fixpoint (§4.6); `mutable` is a flag |
 | `VmContinuation`, `VmDelimitedContinuation` | every word of `words`, the payload (#945): the VM's head — its three extents, each a heap vector or `()` (#944), and fixnums — a full one's re-entry boundary ids, and its copy of the register stack, frames' code words and closures and registers among fixnums; a retired register (`DEAD_SLOT` in a check build) is no reference, and `visit` passes over it as over a fixnum. Until 4e.5 these were `VmContinuationRef`/`VmDelimitedContinuationRef`, **weak keys** whose payload in `VmState`'s side tables was traced only for the ids marking reached, through the `RootProvider::trace_weak_ids` fixpoint (§9.5). A unit's link table is not traced by id since #943: the code descriptors that hold it (`HeapObjectData::VmCode`) trace it as an edge, in the drain that marks them (`visit_link_table`) |
 | `Ephemeron` | **weak key** — neither field is traced on arrival; the pair is recorded, and its key *and* datum are traced only once the key is marked by some other path. Unretained pairs are broken (both fields cleared) before the sweep, so a dead key's datum stops being a root: once the fixpoint is over and the visitor's borrow has ended, through `&mut Heap`, since the pair is a plain field (4g.1, #1019). Stage 5 writes `BWP` into both instead (PRD §9.9); until its tag map, a broken pair is `None`. The fixpoint in `run_mark_phase` is the ephemerons' alone since 4e.5 (#945): until then it shared its rounds with the continuation ids of the row above, since separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124); a continuation is now an ordinary edge, which a retention's drain reaches. A closure only an ephemeron's datum reaches has its descriptor, and the unit's table, traced in the drain that follows the retention |
 
@@ -710,11 +727,17 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   at capacity), from its registration until classification queues it,
   when it gives them back, before the sweep settles L (#1026; Q4 (a), the
   owner's ruling of 2026-12-04); they are part of `external-bytes` and not
-  of `host-payload-bytes`. The owner's trace arm clones the payload's `Rc`s out (a
-  capture's one, a closure's two, a specifier's one, a macro's one)
-  under one short access and traces it with the table closed, in `drain`,
-  which the mark phase runs in every ephemeron round, so payloads are inside
-  the one fixpoint (`PRD/GC_PRD.md` §9.5). Classification reads the table's
+  of `host-payload-bytes`. The owner's trace arm reports the payload's id
+  (`SlotVisitor::host`), and the marker's `trace_host`, one arm per kind,
+  clones the payload's `Rc`s out (a capture's one, a closure's two, a
+  specifier's one, a macro's one) under one short unguarded access
+  (`HostPayloadTable::clone_out`) and traces them with the table closed, in
+  `drain`, which the mark phase runs in every ephemeron round, so payloads
+  are inside the one fixpoint (`PRD/GC_PRD.md` §9.5). That read takes any
+  kind, so a check build holds the entry's recorded owner to the object
+  being traced instead (`HostPayloadTable::check_owner`, with its positive
+  control
+  `heap::host_payloads::tests::a_check_build_refuses_a_payload_reported_by_another_object`). Classification reads the table's
   own list by its owners' mark bits, queues the dead entries there and as
   `FinalKind::HostPayload` here, and moves and drops nothing; nothing
   registers a payload with the registry. A check build asserts, in the
@@ -1080,7 +1103,7 @@ the `current_step: StepResult` local** in `eval_in_env`'s trampoline loop
 | Root | Location | Notes |
 |------|----------|-------|
 | `current_step: StepResult` | Rust local in the trampoline loop | Carries value/proc/args, env, the value delivered to a continuation that the next step binds (#680), `ContEnv` continuation chain, `prompt_stack`, `dynamic_winds`, `exception_handlers` (`eval/cps_eval/types.rs`). Passed to `collect` as a transient root at the safe point. |
-| Linked `CpsExpr` nodes' records | every `CpsExpr` a step, a closure or a continuation holds | Since #837 a reference or assignment the desugarer linked is a `LinkedVar` or `LinkedSet`, whose payload behind an `Rc` (a `LinkedRef` or `LinkedAssign`, `TraceThroughRc`) carries the binding record it reads or writes (`link`), reported by `CpsExpr`'s derived trace through `expr_literals`, as a literal is (§4.4); the tree-walker's one holder of records outside a namespace, beside the VM's pinned link-table entries (§4.7) |
+| Linked `CpsExpr` nodes' records | every `CpsExpr` a step, a closure or a continuation holds | Since #837 a reference or assignment the desugarer linked is a `LinkedVar` or `LinkedSet`, whose payload behind an `Rc` (a `LinkedRef` or `LinkedAssign`, `TraceThroughRc`) carries the binding record it reads or writes (`link`), reported by `CpsExpr`'s derived trace through `walks::expr_literals`, as a literal is (§4.4); the tree-walker's one holder of records outside a namespace, beside the VM's pinned link-table entries (§4.7) |
 | `ContValue` chain | inside `StepResult` | Recursive via `Box<ContValue>`; variants embed `TaggedValue`s (`types.rs:168`) — needs its own trace impl |
 | `Evaluator.global_env` | `eval/mod.rs:43` | `env` |
 | `LibraryRegistry` | `eval/mod.rs:47` | §5.3 |
@@ -1388,13 +1411,13 @@ expansion runs in (§7; point C of `PRD/GC_PRD.md` §11.3).
 | `LibraryRegistry.loading_stack[*]` | `crates/patina-runtime/src/library_registry.rs` | A library being loaded: the environment it is built in and the body forms it has not yet run, handed over by `ParsedLibrary::hand_to` and traced, pinned, by the same `impl RootProvider for LibraryRegistry` (#677). Each entry names the thread that started the load (#688), so a cycle is found per thread, and another thread's import of the same library will wait for the load once stage 9 has threads |
 | `ParsedLibrary.body` | `crates/patina-runtime/src/library_loader.rs` | Unevaluated forms between parsing and the hand-over to the load's entry, or for the whole load where nothing hands them over; covered by deferral |
 | `Heap.symbol_table` | `heap/mod.rs:255` | Treated as a root set in v1 → symbols immortal (§9.2) |
-| `Heap.handles` | `heap/handles.rs` | What hosts keep across evaluations, each rooted until its handle is dropped: an `Owned` handle's value (#605) — what the `eval_*_owned` methods and `Interpreter::lookup` answer, and the last value of a program the interpreter is running — and an `OwnedEnvironment`'s namespace (#620) — a host namespace from `Interpreter::new_environment` (#835), or one `Heap::hold_namespace` held — traced by `visit_env` with everything bound in it. Also the environments hosts hold by their own `Rc` and lend to the legacy pipeline, kept weakly and traced while anything holds them. Visited in `GcVisitor::new` beside the intern tables, so every collection on either backend traces them; visited, not only marked, since a handle's value can be anything. A handle holds its table weakly and keeps nothing alive |
+| `Heap.handles` | `heap/handles.rs` | What hosts keep across evaluations, each rooted until its handle is dropped: an `Owned` handle's value (#605) — what the `eval_*_owned` methods and `Interpreter::lookup` answer, and the last value of a program the interpreter is running — and an `OwnedEnvironment`'s namespace (#620) — a host namespace from `Interpreter::new_environment` (#835), or one `Heap::hold_namespace` held — queued by `walks::env` and walked in the drain with everything bound in it. Also the environments hosts hold by their own `Rc` and lend to the legacy pipeline, kept weakly and traced while anything holds them. Visited in `GcVisitor::new` beside the intern tables, so every collection on either backend traces them; visited, not only marked, since a handle's value can be anything. A handle holds its table weakly and keeps nothing alive |
 | `HandleTable.parameterize_each` | `heap/handles.rs` | The procedure `%parameterize-swap!` has the machine call for a `parameterize` whose bindings are not all parameter objects (#817): the loop, `%parameterize-each`, which the swap has the machine evaluate on its first use on the heap (`Step::Eval`) and keeps for the heap's life. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason, traced by its derive; pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown |
 | `HandleTable.standard_ports` | `heap/handles.rs` | The parameter objects `current-input-port`, `current-output-port` and `current-error-port` are bound to (#608): made once per heap on `(patina internal io)`'s first build (`Heap::standard_port_parameters`), each holding one port object and its converter, and kept for the heap's life, so a second build binds the same three. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason, so its derived trace reaches it when `GcVisitor::new` visits the table; visited, not only marked, since a parameter holds its port and its converter. Pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown. The port each one holds is also cached, by `Rc`, in the interpreter's `Instance` slots, which the store funnel refreshes at every assignment of one (`write_parameter`) |
 | `HandleTable.ports` | `heap/port_table.rs` | Not a root: the heap's `PortTable` (#785), the `Rc<Port>` each port object's slot names by number, which hold Rust state and no value, so the derived trace skips the field. The table also records each entry's owner word, by which the sweep's pass finds a dead entry by its object's mark bit (#818) and which a check build's read compares by its bits; it must stay untraced, or every port object would live for ever. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason and so that exit's registry of tables can hold it weakly (§4.6, #786); the table teardown starts takes it over, so a heap keeps one for its life. The sweep's pass takes a dead plain port's entry out as the sweep starts, and the drain after the collection a file port's (§4.5, §4.6). A read, on every port operation, does not mark the table borrowed (`HeapTable::with_unguarded`, #818): it clones an `Rc` and reaches nothing. An entry need not hold its port's last `Rc`: the `Instance` holds the standard ports and caches the current ones, and a host may keep one |
 | `HandleTable.code` | `heap/code_store.rs` | Not a root: the heap's `CodeStore` (#942, §5.2's "Code descriptors"), the bodies of the VM's code descriptors, one entry a descriptor, each holding the body's box, as the pointer `Box::into_raw` made, and its owner's word, by which the sweep's pass finds a dead descriptor's entry by its mark bit, as the `PortTable` does a port's; traced, it would keep every descriptor alive. The pass moves a dead descriptor's body to a pending list, which the VM drains after the collection and `heap::teardown` after its sweep, so that no body drops in the sweep; the VM's release of a unit takes a body out first where its form has finished. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown |
 | `HandleTable.finals` | `heap/finalize.rs` | Not a root: the heap's `FinalRegistry` (#785, §4.6), whose entries name their objects by word (5a.0.7b, #1053), never traced, so that a collection can find them dead, weak by design, so the derived trace skips the field. On the `HandleTable`, by its own `Rc`, beside the `PortTable` whose entries it names, and carried across teardown with it |
-| `HandleTable.payloads` | `heap/host_payloads.rs` | Not a root: the heap's `HostPayloadTable` (#987, §4.6), the tree-walker's captures and closures, environment specifiers' environments and macros' bodies with their relinks (#988, #990, #992, #1026), each entry a payload and its owner's word, never traced: the owner's trace arm traces the payload, so tracing the table would keep every payload alive. The closure read, on every tree-walker call and in marking, does not mark the table borrowed (`HeapTable::with_unguarded`, as the port table's read, #818); the capture, specifier and macro reads and every write do. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown with the registry, whose queue names its entries |
+| `HandleTable.payloads` | `heap/host_payloads.rs` | Not a root: the heap's `HostPayloadTable` (#987, §4.6), the tree-walker's captures and closures, environment specifiers' environments and macros' bodies with their relinks (#988, #990, #992, #1026), each entry a payload and its owner's word, never traced: the owner's trace arm reports the payload's id and the marker traces it (`trace_host`), so tracing the table would keep every payload alive. The closure read, on every tree-walker call, and marking's read of any kind (`clone_out`) do not mark the table borrowed (`HeapTable::with_unguarded`, as the port table's read, #818); the capture, specifier and macro reads and every write do. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown with the registry, whose queue names its entries |
 | `HandleTable.placeholders` | `placeholder_store.rs` | Not a root: the heap's `PlaceholderList` (#836), its namespaces' placeholder stores keyed by `env_id`, which the sweep's pass walks to drop every placeholder and weak read-through record no traced link table marked (§4.5, §4.7). Weak by design, so the derived trace skips the field: traced, it would keep every listed namespace's placeholders. It holds stores, never a namespace, by `Rc` or `Weak`; a namespace's drop takes its store off at once (`PlaceholderHandle`). On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown, so the teardown sweep's pass empties the store of every namespace that outlives the heap |
 | `HandleTable.by_name` | `heap/handles.rs` | The heap's by-name record (#836, `Heap::by_name_record`): the record a VM unit's link table links for a name its namespace reaches by a visible scoped definition, read by name (§4.7; or by a macro-expansion alias, until #837's second PR deleted them; the record outlives that stack for the shape that remains, which on a VM heap only the raw `Environment::define_scoped_definition` makes, and #892 owns it, #837's D5). Made once, the first time a link needs it, and rooted here for the heap's life, so that an entry naming it never names a freed pair whatever the tables traced; `None` on a heap no such link was made on, as on every tree-walker heap. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason. Uncounted. Pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown |
 | `Heap.core_syntax_table` | `heap/mod.rs` | Syntactic-keyword markers (`begin`, `if`, `else`, …). Rooted on the same terms as `symbol_table` and marked beside it in `GcVisitor::new`: a marker *is* the identity of a form, so collecting one would let the next intern mint a different object for the same keyword. Leaves, so mark-only. Should join the immortal set with the symbol table (§9.2) |
@@ -1433,10 +1456,13 @@ a traced struct, or a root provider meets two rules:
    saying what it holds instead of a value or which test pins the decision.
    A new field is then error E0027 until someone decides.
    `scripts/check_gc_trace_names.py` enforces both in CI's Clippy job, over
-   the functions it lists: `trace_object_children`, `trace_children` and the
-   marker's walks (`visit_env`, `visit_env_chain`, `drain`)
-   and `run_mark_phase` in `heap/gc.rs`, with the walk of a unit's link
-   table (`visit_link_table`, #943), and a VM continuation's words in
+   the functions it lists: `trace_object_children`, `trace_children`, the
+   marker's `drain`, the host payload edge (`trace_host`, every kind by
+   name) and `run_mark_phase` in `heap/gc.rs`, with the walk of a unit's link
+   table (`visit_link_table`, #943); core's walks of the structures shared
+   off the heap in `heap/walks.rs` (`env`, `continuation`, `cont_env`,
+   `expr_literals`, `drain`, `visit_env`, `visit_env_chain`; D1 (b) on
+   #1053); and a VM continuation's words in
    `trace_object_children` since 4e.5 (#945), whose weak tables had a
    trace of their own (`trace_weak_ids`) until then; the hand-written trace of the running
    code (`RunningCode`, `execution_state.rs`), a slot since #942, its one
@@ -1649,7 +1675,7 @@ on `patina-gc`'s `TestModel`.
   **stamp** (`u32`: the epoch, a charged flag, a level flag and the flag
   marking holds a level's back under, below) records
   this. The epoch advances at every sweep; each collection's marking, at a
-  frame's first visit (`visit_env_chain`'s `seen_envs`), counts a frame
+  frame's first visit (the walk state's `seen_envs`, `walks::visit_env_chain`), counts a frame
   charged in the collection's epoch into L at `frame_bytes`, and re-stamps
   it for the next epoch, so a capture after the collection does not charge
   it again, and clears a stale stamp, so the wrap after 2²⁹ − 1 epochs
@@ -1659,7 +1685,10 @@ on `patina-gc`'s `TestModel`.
   prompts' levels (`CpsContinuation::for_each_level`), or a pending local
   continuation's in a continuation environment it walks
   (`Environment::count_level_at_mark`): a frame can outlive the capture
-  whose links it headed, through a closure, and those links are dead. A
+  whose links it headed, through a closure, and those links are dead. The
+  drain walks the frames a continuation's or an entry's trace queued before
+  it counts the level's links (`walks::drain`'s inner `visit_env`), since
+  the count reads the stamp the frame's visit wrote. A
   marking and its sweep are a pair: `GcVisitor::new` and `finish` are
   crate-private, and a check build refuses a sweep of mark bits another
   marking began after. A frame only
@@ -3656,36 +3685,39 @@ length *k−1* and an un-memoized walk costs `2ⁿ − 1` node visits. Measured
 before the fix: **6.8 s for one collection at nesting depth 26**, roughly
 1.9× per added level.
 
-This is why every `Rc`-shared structure the visitor walks has a dedup set
-(`visit_env`, `visit_continuation`, `visit_expr_literals`, and
-`GcVisitor::visit_once` for `ContEnv` chains), and why a root provider hands
-such a structure to its `SlotVisitor` whole (`env`, `continuation`,
-`cont_env`, `expr_literals`) rather than walking it: the visitor walks it
-once however many paths reach it. **On the VM:** `VmContinuation`
+This is why every `Rc`-shared structure the collector walks has a dedup set,
+in the visitor's walk state (`TreeWalks`, `heap/walks.rs`, D1 (b) on
+#1053): environments', continuations', code's and `ContEnv` chains', and why
+a root provider hands such a structure to core's walks whole (`walks::env`,
+`continuation`, `cont_env`, `expr_literals`, functions, not methods of the
+trait; a provider reaches them through its derived trace's leaves) rather
+than walking it: the walks walk it once however many paths reach it. **On the VM:** `VmContinuation`
 snapshots and `CodeObject` sharing have the same potential: every frame of a
 deep recursion names the same descriptor, which the marker marks once, and
 a unit's members share one link table, which the marker traces once a
 collection, passing over a repeat of the last table it traced before it
-asks its set of shared structures (`GcVisitor::visit_link_table`, #943).
+asks its set of link tables (`GcVisitor::visit_link_table`, #943).
 Until 4e.3 a frame handed its code over by id, through a method of its own,
 `SlotVisitor::code` (#836). The tree-walker's walks are kept:
 its frames remain `Rc<Environment>` (`PRD/GC_PRD.md` §11.4), and 4f's host
 payloads go on holding frames, continuation environments and code, so the
 final contract keeps a deduplicated walk of `env`, `cont_env` and
-`expr_literals` (`PRD/GC_PRD.md` §14). They are declared on core's
-`SlotVisitor` until 5a creates `patina-gc`, whose trait names no core type
-(4f.8, #993). `continuation` stays with them: the tree-walker's parked
+`expr_literals` (`PRD/GC_PRD.md` §14). They were declared on core's
+`SlotVisitor` until 5a (4f.8, #993), and since 5a.3 are core's functions
+over the walk state every visitor answers (`SlotVisitor::walks`), so that
+`patina-gc`'s trait names no core type but the walk state its object model
+names. `continuation` stays with them: the tree-walker's parked
 escape holds a continuation's `Rc` bare, and a continuation value's `Jump`
 or `ComposableInvokeStep` holds one as its `target` (a full jump's, or an
 abort's or exit's landing) wherever that value lives — on the trampoline,
 or inside another capture's continuation when one is captured mid-jump, so
 a payload's trace reaches the walk too. (`ContValue::Captured` holds one,
-but nothing constructs it.) A host payload itself is not reported through
-the visitor: the payload table and `GcVisitor` are both core's, so the
-owner's arm in `trace_object_children` clones the payload's `Rc`s out of
-the table and traces them, inside the one fixpoint (§4.6); what that trace
-meets, a nested continuation among it, goes through the walks above.
-Nothing calls a `host(id)` walk, so none is declared; it comes with 5a.
+but nothing constructs it.) A host payload is reported by its id,
+`host(id)`, declared on the trait since 5a.3: only the owner's arm in the
+marker's object trace reports one, and `GcVisitor::trace_host` clones the
+payload's `Rc`s out of the table and traces them, inside the one fixpoint
+(§4.6); what that trace meets, a nested continuation among it, goes through
+the walks above.
 
 **Dedup does not bound the Rust call stack.** Larceny family 6 exposed this
 on 2026-09-12: `trace_cont_value(Local)` called `trace_cont_env`, which called
@@ -3693,9 +3725,11 @@ on 2026-09-12: `trace_cont_value(Local)` called `trace_cont_env`, which called
 only once, but a deep chain still overflowed during collection. The existing
 iterative walk through boxed wrappers did not cover this edge.
 The continuation-environment walk (`trace_cont_env` then, `GcVisitor`'s
-`SlotVisitor::cont_env` since #682) now deduplicates on enqueue and queues an
-O(1) `ContEnv` snapshot. `GcVisitor::drain` processes these alongside heap values and
-captured continuations until all three worklists are empty. The snapshot
+`SlotVisitor::cont_env` from #682, `walks::cont_env` since 5a.3) now
+deduplicates on enqueue and queues an O(1) `ContEnv` snapshot.
+`GcVisitor::drain` processes these through `walks::drain`, alongside heap
+values, captured continuations and environments, until the heap's worklist
+and the walk state's three queues are empty. The snapshot
 keeps queued entries alive, and every local continuation still traces its
 environment, expression literals and captured continuation environment.
 `collection_at_deep_call_depth_preserves_suspended_values` in

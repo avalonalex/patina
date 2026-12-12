@@ -434,7 +434,7 @@ impl GcThreshold {
 /// 2. at each sweep `frames_held + frames_charged` is redistributed in full:
 ///    what was counted stays in L as the new `frames_held`, the rest goes to
 ///    `reclaimed`;
-/// 3. L counts each frame at most once (marking's `seen_envs`), and each
+/// 3. L counts each frame at most once (the walk state's `seen_envs`), and each
 ///    level's links at most once, where marking reaches the frame as a live
 ///    continuation's level (`Environment::count_level_at_mark`), and
 ///    replaces `frames_held` rather than adding to it.

@@ -131,7 +131,7 @@ impl ContEnv {
 
     /// Identity of this chain's head node, for GC dedup. Chains are shared by
     /// `Rc`, so tracing must memoize on this or go exponential — see
-    /// `GcVisitor`'s `SlotVisitor::cont_env`.
+    /// `walks::cont_env`.
     pub fn gc_identity(&self) -> usize {
         Rc::as_ptr(&self.0) as usize
     }
@@ -206,7 +206,7 @@ impl ContValue {
     ///
     /// Every variant is named, so a new one does not compile here until it
     /// says where its chain goes on. Marking asks it too, to count the links
-    /// of the levels a live continuation holds (`GcVisitor`'s `drain`).
+    /// of the levels a live continuation holds (`walks::drain`).
     pub(crate) fn level(&self) -> Option<(&Rc<Environment>, &ContEnv)> {
         let mut value = self;
         loop {

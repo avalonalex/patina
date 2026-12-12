@@ -63,6 +63,10 @@ pub mod telemetry;
 pub mod trace;
 #[cfg(test)]
 pub(crate) mod trace_sentinels;
+// Core's walks of the structures shared off the heap through `Rc`, and the
+// walk state every slot visitor answers (D1 (b) on #1053).
+pub(crate) mod walks;
+pub use walks::TreeWalks;
 
 use crate::tagged_value::{HeapIndex, TaggedValue};
 use account::ByteAccount;
@@ -672,8 +676,8 @@ pub enum HeapObjectData {
     Values(Vec<TaggedValue>),
     /// An environment specifier (`environment`, `interaction-environment`,
     /// …): its environment is a host payload (#992, GC stage 4f.7), which
-    /// the object's `HostId` names, traced through the object's arm and
-    /// dropped in the drain, never in the sweep (D4). `mutable` is read in
+    /// the object's `HostId` names, reported by the object's arm and traced
+    /// by `GcVisitor::trace_host`, and dropped in the drain, never in the sweep (D4). `mutable` is read in
     /// the slot.
     EnvironmentSpecifier {
         id: HostId,

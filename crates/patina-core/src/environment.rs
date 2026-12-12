@@ -1238,10 +1238,11 @@ fn fresh_env_id() -> u64 {
 /// the binding's record, and so its cell and value; each cell a frame
 /// imports (`frame_imports`); a host namespace's read-through table
 /// (`RareTables::read_through`), its `unbound` cell and each read-through
-/// record, and through the record the parent's (#835); not its parent. `SlotVisitor::env` walks an
-/// environment with the chain it heads, and the collector follows the
-/// parent by reference, since nearly every environment has one: queueing it
-/// as well cost a hash lookup and a reference count per environment, about
+/// record, and through the record the parent's (#835); not its parent. `walks::env` queues an
+/// environment in the visitor's walk state, and the collector walks it with
+/// the chain it heads, following the parent by reference
+/// (`walks::visit_env_chain`), since nearly every environment has one:
+/// queueing the parent as well cost a hash lookup and a reference count per environment, about
 /// 1% of the tree-walker's chibi suite under stress 1. The sentinel tests
 /// `gc_edge_tests::environment_edges` and, for the read-through table,
 /// `gc_edge_tests::read_through_edges` put a value behind each edge that
@@ -1354,7 +1355,7 @@ pub struct Environment {
     rare: RareCell,
     #[trace(
         skip,
-        reason = "the parent, which `SlotVisitor::env` walks with the chain it heads: the collector follows it by reference (`GcVisitor::visit_env`)"
+        reason = "the parent, which the collector walks with the chain it heads, following it by reference (`walks::visit_env_chain`)"
     )]
     parent: Option<Rc<Environment>>,
 }
@@ -5950,22 +5951,26 @@ mod shared_binding_tests {
     /// import is a cell, not an edge to its library (#834), so there are
     /// none.
     fn edges_to_environments(env: &Environment) -> Vec<*const Environment> {
-        /// Records the environments it is given, and ignores the rest.
-        struct Envs(Vec<*const Environment>);
+        /// Records the environments it is given, in its walk state, which
+        /// queues every distinct one and is never drained, and ignores the
+        /// rest.
+        #[derive(Default)]
+        struct Envs(crate::TreeWalks);
         impl crate::SlotVisitor for Envs {
             fn slot(&mut self, _: &Cell<TaggedValue>) {}
             fn pinned(&mut self, _: TaggedValue) {}
-            fn env(&mut self, env: &Rc<Environment>) {
-                self.0.push(Rc::as_ptr(env));
+            fn host(&mut self, _: crate::heap::HostId) {
+                unreachable!("an environment's trace reports no host payload")
             }
-            fn continuation(&mut self, _: &Rc<crate::CpsContinuation>) {}
-            fn cont_env(&mut self, _: &crate::cont_value::ContEnv) {}
-            fn expr_literals(&mut self, _: &crate::cps_expr::CpsExpr) {}
+            fn walks(&mut self) -> &mut crate::TreeWalks {
+                &mut self.0
+            }
         }
-        let mut envs = Envs(Vec::new());
+        let mut envs = Envs::default();
         env.trace(&mut envs);
-        envs.0.extend(env.parent().map(Rc::as_ptr));
-        envs.0
+        let mut edges: Vec<_> = envs.0.queued_envs().iter().map(Rc::as_ptr).collect();
+        edges.extend(env.parent().map(Rc::as_ptr));
+        edges
     }
 
     #[test]
@@ -6172,11 +6177,12 @@ mod shared_binding_tests {
         use crate::heap::sentinels::Sentinels;
         use crate::heap::trace_sentinels::collect_only;
 
-        /// The environments and the pinned words a trace shows.
+        /// The pinned words a trace shows, and in its walk state, never
+        /// drained, the environments.
         #[derive(Default)]
         struct Shown {
-            envs: usize,
             pinned: Vec<TaggedValue>,
+            walks: crate::TreeWalks,
         }
         impl crate::SlotVisitor for Shown {
             fn slot(&mut self, cell: &Cell<TaggedValue>) {
@@ -6185,12 +6191,12 @@ mod shared_binding_tests {
             fn pinned(&mut self, value: TaggedValue) {
                 self.pinned.push(value);
             }
-            fn env(&mut self, _: &Rc<Environment>) {
-                self.envs += 1;
+            fn host(&mut self, _: crate::heap::HostId) {
+                unreachable!("an environment's trace reports no host payload")
             }
-            fn continuation(&mut self, _: &Rc<crate::CpsContinuation>) {}
-            fn cont_env(&mut self, _: &crate::cont_value::ContEnv) {}
-            fn expr_literals(&mut self, _: &crate::cps_expr::CpsExpr) {}
+            fn walks(&mut self) -> &mut crate::TreeWalks {
+                &mut self.walks
+            }
         }
 
         let heap = new_shared_heap();
@@ -6205,7 +6211,10 @@ mod shared_binding_tests {
         let mut shown = Shown::default();
         // The environment's own trace, not its `Rc`'s, which is the edge.
         Environment::trace(&importer, &mut shown);
-        assert_eq!(shown.envs, 0, "an import is no edge to its library");
+        assert!(
+            shown.walks.queued_envs().is_empty(),
+            "an import is no edge to its library"
+        );
         assert_eq!(
             shown.pinned.len(),
             1,
@@ -6225,7 +6234,9 @@ mod shared_binding_tests {
 
         drop(library);
         assert_eq!(heap.borrow().namespaces(), 1, "the library dropped");
-        collect_only(&mut heap.borrow_mut(), |visitor| visitor.env(&importer));
+        collect_only(&mut heap.borrow_mut(), |visitor| {
+            crate::heap::walks::env(visitor, &importer)
+        });
         s.assert_survived(&heap.borrow());
         assert_eq!(importer.get(&heap, "count"), Some(value));
         assert_eq!(importer.cell_of(&heap, "count"), Some(cell));
@@ -8653,7 +8664,9 @@ mod read_through_tests {
             "given back with the host"
         );
 
-        collect_only(&mut heap.borrow_mut(), |visitor| visitor.env(&global));
+        collect_only(&mut heap.borrow_mut(), |visitor| {
+            crate::heap::walks::env(visitor, &global)
+        });
         let h = heap.borrow();
         let free = h.free_pair_slots();
         assert!(
@@ -8846,7 +8859,9 @@ mod placeholder_tests {
         assert_counts_agree(&heap, &[&ns]);
         assert_eq!(ns.link_record(&heap, "later"), Some(placeholder));
 
-        collect_only(&mut heap.borrow_mut(), |visitor| visitor.env(&ns));
+        collect_only(&mut heap.borrow_mut(), |visitor| {
+            crate::heap::walks::env(visitor, &ns)
+        });
         assert!(
             !freed(&heap, placeholder.word()),
             "a bound placeholder stays"
@@ -9016,8 +9031,8 @@ mod placeholder_tests {
         let parent = global.local_record("z").unwrap();
 
         collect_only(&mut heap.borrow_mut(), |visitor| {
-            visitor.env(&global);
-            visitor.env(&host);
+            crate::heap::walks::env(visitor, &global);
+            crate::heap::walks::env(visitor, &host);
         });
         assert!(
             freed(&heap, child.word()),
@@ -9050,8 +9065,8 @@ mod placeholder_tests {
         assert_eq!(child.parent_record(&heap.borrow()), Some(placeholder));
 
         collect_only(&mut heap.borrow_mut(), |visitor| {
-            visitor.env(&global);
-            visitor.env(&host);
+            crate::heap::walks::env(visitor, &global);
+            crate::heap::walks::env(visitor, &host);
             linked.trace(visitor);
         });
         assert!(freed(&heap, child.word()), "the record goes");
@@ -9098,8 +9113,8 @@ mod placeholder_tests {
         assert_counts_agree(&heap, &[&global, &host]);
 
         collect_only(&mut heap.borrow_mut(), |visitor| {
-            visitor.env(&global);
-            visitor.env(&host);
+            crate::heap::walks::env(visitor, &global);
+            crate::heap::walks::env(visitor, &host);
         });
         assert!(
             freed(&heap, placeholder.word()),
@@ -9342,7 +9357,7 @@ mod gc_edge_tests {
         assert_eq!(env.mutable_specifier(&heap), specifier);
 
         let mut h = heap.borrow_mut();
-        collect_only(&mut h, |visitor| visitor.env(&env));
+        collect_only(&mut h, |visitor| crate::heap::walks::env(visitor, &env));
         s.assert_survived(&h);
     }
 
@@ -9407,7 +9422,7 @@ mod gc_edge_tests {
         );
 
         let mut h = heap.borrow_mut();
-        collect_only(&mut h, |visitor| visitor.env(&env));
+        collect_only(&mut h, |visitor| crate::heap::walks::env(visitor, &env));
         s.assert_survived(&h);
         assert_eq!(child.resolved_cell(&h).value(&h), inherited);
     }
@@ -9435,7 +9450,9 @@ mod gc_edge_tests {
         ns.define_with_scopes(&heap, "scoped", identity.clone(), scoped);
         assert!(ns.local_record("slotted").is_some());
 
-        collect_only(&mut heap.borrow_mut(), |visitor| visitor.env(&ns));
+        collect_only(&mut heap.borrow_mut(), |visitor| {
+            crate::heap::walks::env(visitor, &ns)
+        });
         s.assert_survived(&heap.borrow());
         assert_eq!(ns.get(&heap, "slotted"), Some(slotted));
         assert_eq!(
@@ -9466,7 +9483,9 @@ mod gc_edge_tests {
         };
         assert_eq!(heap.borrow().namespaces(), 1, "the exporter dropped");
 
-        collect_only(&mut heap.borrow_mut(), |visitor| visitor.env(&importer));
+        collect_only(&mut heap.borrow_mut(), |visitor| {
+            crate::heap::walks::env(visitor, &importer)
+        });
         s.assert_survived(&heap.borrow());
         assert_eq!(importer.get(&heap, "imported"), Some(exported));
         assert_eq!(importer.cell_of(&heap, "imported"), Some(cell));

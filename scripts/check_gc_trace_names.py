@@ -12,7 +12,9 @@ the derive takes it apart the same way, and a field it leaves out carries its
 reason in `#[trace(skip, reason = "…")]`. What is listed is still written by
 hand: the heap kinds' traces until `declare_layouts!` (stage 5a), the
 marker's walks (a VM continuation's words among them since 4e.5, #945,
-whose weak tables had a trace here until then), the running code, `RunningCode`, a slot since #942, the VM's walk
+whose weak tables had a trace here until then), the host payload edge
+(`trace_host`), core's walks of the structures shared off the heap
+(`heap/walks.rs`, D1 (b) on #1053), the running code, `RunningCode`, a slot since #942, the VM's walk
 of its frames, which reports the
 registers each frame's map keeps and clears the rest (#906: `trace_frames`
 and the `scan_frames` and `scan_window` it shares with a capture) — and
@@ -54,13 +56,25 @@ TRACE_FUNCTIONS = {
     # The heap kinds' traces, until `declare_layouts!` (stage 5a), and the
     # marker's walks.
     "crates/patina-core/src/heap/gc.rs": [
-        "visit_env",
-        "visit_env_chain",
         "drain",
         "trace_children",
         "trace_object_children",
+        # Every host payload kind, by name (`host(id)`'s edge).
+        "trace_host",
         "visit_link_table",
         "run_mark_phase",
+    ],
+    # Core's walks of the structures shared off the heap through `Rc` (D1
+    # (b), #1053): the walk state's queues and the drain, environments with
+    # the frame account.
+    "crates/patina-core/src/heap/walks.rs": [
+        "env",
+        "continuation",
+        "cont_env",
+        "expr_literals",
+        "drain",
+        "visit_env",
+        "visit_env_chain",
     ],
     # The walk of the VM's frames, the register stack's trace (#906, #908).
     # Its units' link tables were traced here by code id until #943, which
