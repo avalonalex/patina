@@ -25,7 +25,10 @@
 //!   through word 0 (stage 5c, #1055): the marker's rescan (5a.6) finds an
 //!   object by its start granule alone, with no reference and so no tag,
 //!   and traces each word of a headerless one as a value, which reads a
-//!   fixnum as one and would lose any other role.
+//!   fixnum as one and would lose any other role. PRD §6's headerless
+//!   tree-walker lambda, which holds a host id, cannot be declared under
+//!   this rule; how a rescan finds such a kind is asked before 5c (T2-E on
+//!   #1053).
 //!
 //! **What it cannot describe yet.** §6 puts five headerless procedure kinds
 //! on `0101`, told apart by the descriptor word 0 references, and gives a VM

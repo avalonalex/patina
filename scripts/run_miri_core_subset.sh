@@ -32,8 +32,10 @@
 # contract with its walk state, the root-provider contract, the root set and
 # `HeapTable`, with its unguarded read, which moved there from core (5a.3),
 # the collector contract, with its mutator set's registry, the roots view and
-# the pin table (5a.3), and the metadata byte, the carve, the block pool and
-# the small-object space (5a.5).
+# the pin table (5a.3), the metadata byte, the carve, the block pool and
+# the small-object space (5a.5), and the marking: the per-object
+# validation, the marker with its overflow and rescan, and `MarkRegion`'s
+# major (5a.6).
 #
 # Tests Miri cannot run are marked `#[cfg_attr(miri, ignore = "…")]` where
 # they are defined, each with its reason: SIGINT's forwarding (no
@@ -110,11 +112,11 @@ if [[ $custom -eq 0 ]]; then
     case "$(uname -s)" in
         Darwin)
             CORE_PASSED=192 CORE_IGNORED=2
-            GC_PASSED=209 GC_IGNORED=17
+            GC_PASSED=218 GC_IGNORED=17
             ;;
         Linux)
             CORE_PASSED=192 CORE_IGNORED=2
-            GC_PASSED=209 GC_IGNORED=18
+            GC_PASSED=218 GC_IGNORED=18
             ;;
         *)
             echo "error: no pinned counts for $(uname -s); add them to $0," >&2

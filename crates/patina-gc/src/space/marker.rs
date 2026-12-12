@@ -46,14 +46,6 @@
 //! fixnum, a link, a raw word and a pointer-free kind's tail are never read
 //! as references.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "`MarkRegion::major` (5a.6, PR 3) is the first caller outside the tests"
-    )
-)]
-
 use crate::host::HostId;
 use crate::layout::{FieldRole, GRANULE, ObjectModel, TailRole};
 use crate::meta::{END, HASH_MOVED, STATE};
@@ -468,6 +460,11 @@ mod tests {
             self.spaces.regions().slot(at).store(value);
         }
 
+        fn get(&self, object: Word, k: usize) -> Word {
+            let at = Address::new((object.raw() & !15) as usize + 8 * k);
+            self.spaces.regions().slot(at).load()
+        }
+
         fn start(&mut self) {
             let (buf, l) = (&self.buf, &self.l);
             self.spaces.begin_major(&[(buf, l)]);
@@ -613,6 +610,13 @@ mod tests {
             counts.rescanned_granules,
             counts.rescanned_blocks * GRANULES_PER_BLOCK as u64
         );
+        // A block whose own rescan overflowed is flagged and rescanned
+        // again: more rescans than blocks.
+        let blocks = u64::from(heap.spaces.pool().committed_blocks());
+        assert!(
+            counts.rescanned_blocks > blocks,
+            "{counts:?}, {blocks} blocks"
+        );
     }
 
     #[test]
@@ -653,6 +657,7 @@ mod tests {
         let ephemeron = heap.headered(Ephemeron::LAYOUT, OTHER, 0);
         heap.set(ephemeron, 1, key);
         heap.set(ephemeron, 2, datum);
+        heap.set(ephemeron, 3, fixnum(0));
         let host = heap.headered(HostHandle::LAYOUT, OTHER, 0);
         let decoy = heap.pair(fixnum(3), fixnum(0));
         heap.set(host, 1, decoy);
@@ -664,6 +669,9 @@ mod tests {
                 .iter()
                 .all(|&o| heap.marked(o))
         );
+        // The marker leaves the ephemeron's link word at fixnum 0 (the
+        // contract's fourth clause).
+        assert_eq!(heap.get(ephemeron, 3), fixnum(0));
         // The host field's word is recorded, not followed.
         assert!(!heap.marked(decoy));
         assert_eq!((ids, words), (vec![], vec![decoy]));
@@ -981,8 +989,9 @@ mod tests {
     #[test]
     fn the_marked_set_is_what_a_search_reaches_at_every_cap() {
         let rounds = if cfg!(miri) { 2 } else { 40 };
-        let n = if cfg!(miri) { 40 } else { 600 };
-        let mut rescanned = 0;
+        let n = if cfg!(miri) { 40 } else { 2000 };
+        // Rescans at each small cap, summed over the rounds.
+        let mut rescanned = [0; 3];
         for round in 0..rounds {
             for cap in [Some(1), Some(2), Some(8), None] {
                 let mut rng = Lcg(round);
@@ -1025,12 +1034,17 @@ mod tests {
                 if let Some(cap) = cap {
                     assert!(counts.stack_peak <= cap);
                 }
-                if cap == Some(1) {
-                    rescanned += counts.rescanned_blocks;
+                if let Some(k) = [Some(1), Some(2), Some(8)].iter().position(|&c| c == cap) {
+                    rescanned[k] += counts.rescanned_blocks;
                 }
             }
         }
-        assert!(rescanned > 0, "no round rescanned at a cap of 1");
+        // Under Miri the graphs are too small to overflow a cap of 8.
+        let must = if cfg!(miri) { 1 } else { 3 };
+        assert!(
+            rescanned[..must].iter().all(|&r| r > 0),
+            "rescans at caps 1, 2, 8: {rescanned:?}"
+        );
     }
 
     /// A list of a million pairs whose cars are pairs (§9.3's case for the

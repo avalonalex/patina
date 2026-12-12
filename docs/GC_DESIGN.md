@@ -435,7 +435,8 @@ pub struct MutatorSet { /* registered `Mutator` addresses; `mutators()` yields `
 pub struct ThreadGcState { pub ran_since_gc: bool, pub watermark: usize, pub stack: Range<Address> }
 pub enum CollectionKind { Major }   // core's `CollectKind` (D14), re-exported at its old path
 pub struct PinToken { /* Weak<PinTable>, obj; `inert` for a collector that never moves (D17) */ }
-// AllocKind, Oom, HeapError and WeakRegistry are placeholders until 5a.6 and 5a.7 (D15).
+// AllocKind and Oom are placeholders until MarkRegion implements the contract, WeakRegistry until 5a.7; HeapError
+// answers a failed reservation or, since 5a.6, a carve too small for one block (D15).
 
 /// Swappable algorithm. Non-moving is a contract: implementations may not
 /// relocate live slots. Automatic policy is expressed as a threshold (bytes
@@ -2590,8 +2591,19 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   like a header, or planted an `END` inside a live object, still makes
   it read nothing outside the block. Then it drains the walk state, until none of the three has
   work. Until 5a.7 ephemerons are strong, and host ids and host fields'
-  words are recorded, their edges traced by no one. Still to come: the
-  collector over it (5a.6's PR 3); the poison fill of holes (#1054, D5).
+  words are recorded, their edges traced by no one. Since 5a.6's PR 3,
+  `MarkRegion<M>` (`patina_gc::mark_region`) holds the spaces and runs a
+  major, an inherent method beside the contract until the `Collector`
+  impl (Q-N2 on #1053): it retires the buffers it is lent, catches up and
+  flips (`begin_major`), traces each provider of the `Roots` view once,
+  lent ones first, then runs §9.9's steps in order (`STEPS`, recorded in
+  check and test builds): the marker's drain; steps 2, 3, 6 and 7 empty
+  until 5a.7's weak contract, 5 and 8 until weak tables and code release
+  reach the new heap;
+  step 9's block classification in the pause until #1057; step 10's
+  `MarkStats`, L being the marked bytes. It reports every major
+  incomplete until 5a.7, and only tests instantiate it before 5a.12c.
+  Still to come: the poison fill of holes (#1054, D5).
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
   unhinted try, the window's edges); 10,000 placed 16 GiB reservations,
   each the full size and in the window, which a leak would exhaust;

@@ -1358,6 +1358,8 @@ emitter switches on is enough.
 // crate patina-gc: depends on libc only; no VM or core dependency; Miri-testable.
 
 /// Implemented by `declare_layouts!` in patina-core (`CoreModel`) and by a test model in the conformance suite.
+/// Through 5a.6 the model declares no `size`, `trace`, `copy_to` or `verify`: the marker interprets the layout table
+/// (`LAYOUT`) instead, and generated methods follow T2-A's ruling on [#1053] on the reference they take.
 /// Every method that takes `obj` requires it to be the start of a live object of this heap, which is why each is
 /// `unsafe`; `drain_walks`, provided and never overridden, takes none.
 /// The macro's data-only `walks:` and `heap:` clauses name `Walks` and `Heap` (`()` where left out); `CoreModel`'s
@@ -1369,7 +1371,8 @@ pub unsafe trait ObjectModel: Sized + 'static {
     fn drain_walks<V: SlotVisitor<Self> + ?Sized>(v: &mut V) -> bool {      // provided, never overridden:
         <Self::Walks as WalkState<Self>>::drain(v)                         // the walk state's drain
     }
-    unsafe fn size(obj: Address, tag: Tag, meta: MetaByte) -> usize;       // + 16 if HASH_MOVED
+    unsafe fn size(obj: Address, tag: Tag, meta: u8) -> usize;             // + 16 if HASH_MOVED; meta a raw byte
+                                                                           // (decision 13 of 5a.6's plan on [#1053])
     unsafe fn trace<V: SlotVisitor<Self> + ?Sized>(obj: Address, tag: Tag, v: &mut V);
                                                                            // writable slots; T_CONT word by word;
                                                                            // T_EPHEMERON only through `ephemeron`
@@ -1473,8 +1476,9 @@ impl<'r, M: ObjectModel> Roots<'r, M> {
 /// A pin, held across a C call (§11.3), over the collector's `PinTable`: it holds a `Weak` to the table, so a drop
 /// after teardown is a no-op. A collector that never moves an object answers `PinToken::inert` (D17).
 pub struct PinToken { /* table: Weak<PinTable>, obj: Address */ }
-// Declared at 5a.3, filled later (D15): AllocKind(KindId), Oom { requested } and HeapError (#[non_exhaustive],
-// Reserve(ReserveError)) at 5a.6; WeakRegistry, #[non_exhaustive] and empty until 5a.7 (below).
+// Declared at 5a.3, filled later (D15): AllocKind(KindId) and Oom { requested } when MarkRegion implements the
+// contract; HeapError (#[non_exhaustive]) Reserve(ReserveError), and CarveTooSmall since 5a.6; WeakRegistry,
+// #[non_exhaustive] and empty until 5a.7 (below).
 
 /// Receivers (T2-13a (a) on [#1053], 2026-12-06): every method but `collect` takes `&self`; only the embedder's
 /// collection driver reaches `collect` (core's `GcDriver`, §11.3). By design, no signature names a `RefCell`, a guard
@@ -1497,7 +1501,8 @@ pub struct PinToken { /* table: Weak<PinTable>, obj: Address */ }
 /// 3. The walk state: the marker's visitor answers `walks` from `walks()`, and the collector drains it through
 ///    `M::drain_walks` until it answers false, before step 2's fixpoint ends; any other visitor owns a default one.
 /// 4. Safety, always (the obligations table below), including: retire every mutator's allocation buffer, and drain or
-///    drop its logs (vacuous until 5a.6 and stage 7 give those words accessors).
+///    drop its logs (vacuous until those words have accessors: the buffers' once Q-N2 on [#1053] places the
+///    allocator's state, the logs' at stage 7; 5a.6's inherent major is lent the buffers themselves).
 /// 5. Completeness, in a collection reported `complete` (the obligations table below).
 /// 6. Host edges reported through `host(id)` traced through the embedder's payload trace, on the collecting thread,
 ///    inside step 2's one fixpoint.
@@ -1544,7 +1549,9 @@ pub unsafe trait Collector<M: ObjectModel>: Sized + 'static {
 reset (`MutatorSet`), the roots of this collection as one view (`Roots`: the providers the machine lends, then the
 registered ones; D6 (a)), the walk state its driver made for the marking, and the weak registry. `patina-gc` declares
 the traits and these types at 5a.3; nothing implements `Collector` outside a test before 5a.8's `NullGc` and 5a.12c's
-`MarkRegion`, and core's own collector keeps its crate-private trait until then (D18). `VirtualMemory` is a trait so
+`MarkRegion`, and core's own collector keeps its crate-private trait until then (D18). `MarkRegion` exists from 5a.6 with
+an inherent major beside the contract, lent the buffers themselves until the allocator's state is placed (Q-N2 on
+[#1053]); only tests instantiate it before 5a.12c. `VirtualMemory` is a trait so
 that Miri can run on a `Vec`.
 
 **Weak processing and finalization are part of the contract.** Every implementation of `Collector` (`MarkRegion`, the
