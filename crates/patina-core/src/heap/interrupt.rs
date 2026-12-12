@@ -48,7 +48,7 @@ impl InterruptHandle {
     /// Async-signal-safe: lock-free atomics only, no allocation and no panic
     /// path, so a signal handler may call it. A poll services
     /// [`SIGNAL`](super::mutator::event::SIGNAL) by raising `&interrupt`
-    /// (`Mutator::take_signal`).
+    /// (`Carrier::take_signal`).
     pub fn post(&self, bits: u32) -> bool {
         self.0.post(bits).is_some()
     }
@@ -114,7 +114,11 @@ impl InterruptCell {
             // it waits for the count to read 0; in the one order of the four
             // `SeqCst` operations, a load that saw the pointer came before
             // the store of null, so `detach` waits for this post's count
-            // out, below, and the `Mutator` is live until then.
+            // out, below, and the `Mutator` is live until then. The pointer
+            // came from `attach(&carrier.mutator)`, so it covers the whole
+            // `Mutator`. The teardown that may overlap this post runs under
+            // the drop glue's `&mut Carrier`, which claims no unique access:
+            // the carrier is `!Unpin` (its `_pin`, #1072).
             unsafe { Mutator::post_remote_at(mutator, bits) }
         });
         self.posting.fetch_sub(1, Ordering::SeqCst);
@@ -302,7 +306,10 @@ mod tests {
                     std::hint::spin_loop();
                 }
                 std::thread::sleep(Duration::from_millis(20));
-                // SAFETY: the teardown has begun, and waits for this post.
+                // SAFETY: the teardown has begun, and waits for this post;
+                // its `&mut Carrier` claims no unique access, since the
+                // carrier is `!Unpin` (#1072), and the pointer came from
+                // `attach`, over the whole `Mutator`.
                 unsafe { Mutator::post_remote_at(mutator, event::SIGNAL) };
                 wrote.store(true, Ordering::SeqCst);
                 cell.posting.fetch_sub(1, Ordering::SeqCst);

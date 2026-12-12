@@ -26,9 +26,9 @@ libc = "0.2"
 # disagree on it under a host's per-package profile.
 gc-check = []
 # The threaded build's bodies (#711; `PRD/GC_PRD.md` §18.1): `HeapSlot`'s
-# word and `MetaByte`'s byte as relaxed atomics, `set_state` a
-# compare-and-swap loop. Bodies only, as core's feature, which forwards to
-# this one; `--all-features` clippy lints them.
+# word, `MetaByte`'s byte and the `Mutator`'s owner-only words as relaxed
+# atomics, `set_state` a compare-and-swap loop. Bodies only, as core's
+# feature, which forwards to this one; `--all-features` clippy lints them.
 threaded = []
 # `test_model`, the object model the collector's own tests run on (5a.4,
 # #1053), for a crate whose tests use it, from its [dev-dependencies], as

@@ -71,10 +71,11 @@ gc-census = []
 test-support = []
 
 # The threaded build's accessor bodies (#711; `PRD/GC_PRD.md` §18.1): the
-# Mutator's own words as atomics, the funnel's word stores as relaxed atomic
-# ones, and `HeapTable` behind a lock. Bodies only: nothing runs it before
-# stage 9, enabling it needs decision 7, and `--all-features` clippy lints it.
-# patina-gc's `HeapSlot` and `MetaByte` have threaded bodies of their own.
+# funnel's word stores as relaxed atomic ones, and `HeapTable` behind a
+# lock. Bodies only: nothing runs it before stage 9, enabling it needs
+# decision 7, and `--all-features` clippy lints it. patina-gc's `HeapSlot`,
+# `MetaByte` and `Mutator` (its own words as atomics) have threaded bodies
+# of their own.
 threaded = ["patina-gc/threaded"]
 
 [lints.rust]

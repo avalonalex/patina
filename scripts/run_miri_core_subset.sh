@@ -16,7 +16,7 @@
 #
 # Core's subset is the modules whose tests reach an `unsafe` block of core,
 # or a table's unguarded read, in minutes: the value word and its slices, the
-# mutator and its interrupt cell, the heap's tables, handles, host payloads,
+# carrier and its interrupt cell, the heap's tables, handles, host payloads,
 # ports and reservation, the context, the tracer and its sentinels, the
 # literal pool, the code store, the placeholder stores and the binding
 # records. Left out: the modules whose tests run Scheme programs or walk
@@ -25,8 +25,9 @@
 # whole crate did 21 tests in half an hour (2026-12-06). `patina-gc` runs
 # whole: the words and slots, the reservation and its `VirtualMemory`,
 # moved there at 5a.2, the layout table and the test model (5a.4), the
-# configuration, memory budget and stats (5a.3), and the metadata byte, the
-# carve, the block pool and the small-object space (5a.5).
+# configuration, memory budget and stats, the `Mutator`'s words and event bits
+# and the collector attributes (5a.3), and the metadata byte, the carve, the
+# block pool and the small-object space (5a.5).
 #
 # Tests Miri cannot run are marked `#[cfg_attr(miri, ignore = "…")]` where
 # they are defined, each with its reason: SIGINT's forwarding (no
@@ -103,12 +104,12 @@ if [[ $custom -eq 0 ]]; then
     fi
     case "$(uname -s)" in
         Darwin)
-            CORE_PASSED=193 CORE_IGNORED=2
-            GC_PASSED=131 GC_IGNORED=17
+            CORE_PASSED=189 CORE_IGNORED=2
+            GC_PASSED=140 GC_IGNORED=17
             ;;
         Linux)
-            CORE_PASSED=193 CORE_IGNORED=2
-            GC_PASSED=131 GC_IGNORED=18
+            CORE_PASSED=189 CORE_IGNORED=2
+            GC_PASSED=140 GC_IGNORED=18
             ;;
         *)
             echo "error: no pinned counts for $(uname -s); add them to $0," >&2

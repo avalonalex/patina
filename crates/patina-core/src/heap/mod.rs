@@ -969,11 +969,12 @@ pub struct Heap {
     /// moved L (the adaptive `2·L` term changes only at those two).
     gc_threshold: GcThreshold,
 
-    /// The carrier's words (`heap/mutator.rs`, #699): `note_alloc` and
-    /// `request_gc` post a collection there, zeroing its poll word, and
-    /// `sweep` takes the post. It lives outside the heap's `RefCell`, shared
-    /// by a pinned `Rc` with the machines ([`Heap::mutator`]), so a backend safe point
-    /// is a single load with no borrow: the point of the design §6.1 trigger
+    /// The carrier (`heap/mutator.rs`), over its `Mutator`'s words
+    /// (`patina_gc::mutator`, #699): `note_alloc` and `request_gc` post a
+    /// collection there, zeroing its poll word, and `sweep` takes the post.
+    /// It lives outside the heap's `RefCell`, shared by a pinned `Rc` with
+    /// the machines ([`Heap::mutator`]), so a backend safe point is a
+    /// single load with no borrow: the point of the design §6.1 trigger
     /// redesign, since the safe point used to ask a question whose answer
     /// only changes when something allocates.
     mutator: Pin<Rc<mutator::Carrier>>,
@@ -1462,7 +1463,7 @@ impl Heap {
         self.mutator.interrupt_handle()
     }
 
-    /// The collector attributes of this heap (`heap/attrs.rs`, #699), fixed
+    /// The collector attributes of this heap (`patina_gc::attrs`, #699), fixed
     /// for its life.
     pub fn gc_attrs(&self) -> attrs::GcAttrs {
         attrs::GcAttrs::ARENA
