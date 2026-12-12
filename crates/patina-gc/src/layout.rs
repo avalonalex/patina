@@ -20,7 +20,12 @@
 //! - a pointer-free kind on each pointer-free tag: string, symbol and
 //!   bytevector (§5, §6);
 //! - an ephemeron has exactly one key, one datum and one link;
-//! - a tail only after a header, which holds its length.
+//! - a tail only after a header, which holds its length;
+//! - a headerless kind holds only value and fixnum words, until a dispatch
+//!   through word 0 (stage 5c, #1055): the marker's rescan (5a.6) finds an
+//!   object by its start granule alone, with no reference and so no tag,
+//!   and traces each word of a headerless one as a value, which reads a
+//!   fixnum as one and would lose any other role.
 //!
 //! **What it cannot describe yet.** §6 puts five headerless procedure kinds
 //! on `0101`, told apart by the descriptor word 0 references, and gives a VM
@@ -398,6 +403,18 @@ impl LayoutTable {
         }
     }
 
+    /// The kind whose header has the type code `code`, on whichever tag:
+    /// what the marker's rescan reads at a start granule (5a.6), which no
+    /// reference names, so no tag. Type codes are unique across a table
+    /// ([`Self::new`]), so the answer is the one [`Self::kind_of`] gives
+    /// for the kind's own tag.
+    pub const fn kind_by_type_code(&self, code: u8) -> Option<KindId> {
+        match self.by_type[code as usize] {
+            NO_KIND => None,
+            index => Some(KindId(index)),
+        }
+    }
+
     /// The model's name.
     pub const fn name(&self) -> &'static str {
         self.name
@@ -450,6 +467,10 @@ const fn check_kind(kind: &KindLayout) {
         assert!(
             matches!(field.role, FieldRole::Header) == (headered && i == 0),
             "layout: a headered kind's word 0 is its header, and no other word is a header"
+        );
+        assert!(
+            headered || matches!(field.role, FieldRole::Value | FieldRole::Fixnum),
+            "layout: a headerless kind holds only value and fixnum words, until a dispatch through word 0 (stage 5c, #1055)"
         );
         match field.role {
             FieldRole::Raw => assert!(
@@ -869,6 +890,35 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///     }
 /// }
 /// assert_eq!(Blob::LAYOUT.tail.map(|tail| tail.unit), Some(1));
+/// ```
+///
+/// A headerless kind with a word that is neither a value nor a fixnum fails
+/// the build, here a host id on the pair tag: the marker's rescan reads a
+/// headerless object's words as values (5a.6), until stage 5c's dispatch
+/// through word 0 (#1055):
+///
+/// ```compile_fail,E0080
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Handle = 0 {
+///         tag: 0b0100,
+///         fields { id: host, v: value }
+///     }
+/// }
+/// ```
+///
+/// Its twin, the host id a fixnum, compiles:
+///
+/// ```
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Handle = 0 {
+///         tag: 0b0100,
+///         fields { id: fixnum, v: value }
+///     }
+/// }
 /// ```
 ///
 /// And a table that breaks a rule of [`LayoutTable::new`]'s fails the

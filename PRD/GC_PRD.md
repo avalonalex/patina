@@ -618,9 +618,15 @@ which bounds how long ports, code and dead-key ephemerons wait.
 
 A pair pushes its cdr and continues with its car, so the mark stack is bounded by car-nesting depth; large objects push
 range entries processed 256 words per pop; past a cap the marker sets `RESCAN` on the blocks of unscanned objects and
-later rescans them by start bytes, so no heap parsability is needed. **Lazy sweep** runs per block, on demand (§8 step
+later rescans them by start bytes, so no heap parsability is needed. That holds while a rescan can trace each object
+from its start granule alone: it has no reference, so no tag, and traces a headerless object's words as values. So until
+5c's dispatch through word 0, `LayoutTable::new` admits a headerless kind of value and fixnum words only (5a.6), which the
+tree-walker lambda's host id above is not; how a rescan finds such a kind is a question before 5c (T2-E on [#1053]).
+Before each flip a catch-up sweep clears the earlier epochs' start bytes of every block no sweep took to its end in that
+major or the one before, since the epochs rotate through three values (5a.6, decision 9 on [#1053]). **Lazy sweep** runs per block, on demand (§8 step
 3), at most once per cycle; it reads only metadata, writes only the metadata of the holes it passes, zeroing each, one too
-small for the request too, which it skips (so a block stamped swept holds no stale byte; 5a.5, decision D7 on [#1053]),
+small for the request too, which it skips (so a block the lazy sweep took to its end holds no stale byte; 5a.5, decision D7 on
+[#1053]; one the catch-up sweep stamped keeps dead objects' other bits until a lazy sweep zeroes their holes),
 never reads a dead object and never runs a destructor. The debug-poison and zeal lanes add an eager poisoning sweep and a quarantine (§16).
 
 ### 9.4 Evacuation and pinning (stage 8)

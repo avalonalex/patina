@@ -1659,7 +1659,10 @@ derive for the Rust structures that stay off-heap (§14, stage 2).
 `declare_layouts!` exists since 5a.4 (#1053), in `patina-gc`: it makes each
 kind's `#[repr(C)]` structure and a layout table checked where it compiles
 (a kind's tag, header, words and tail, Invariant W, no `Drop`, `RawBits`
-raw words). It generates no trace yet; that comes at 5a.6. Until each arena
+raw words, and since 5a.6 a headerless kind of value and fixnum words only,
+which the marker's rescan reads as values, until 5c's dispatch through word
+0). It generates no trace yet; 5a.6's marker reads the table instead, and
+the generated `size` and `trace` wait for T2-A on #1053. Until each arena
 kind moves into blocks (5b to 5d), it is traced by `trace_object_children`
 under the two rules above. Core declares `CoreModel` (`heap/layouts.rs`)
 with the pair alone, whose table nothing reads yet, and with its `walks:`
@@ -2539,7 +2542,10 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   the current block's next hole; a recyclable block; an empty block, its
   metadata cleared; a fresh block; and then it stops the process. The lazy
   sweep reads only metadata and zeroes every hole it passes, one too small
-  for the request too (D7), so a block stamped swept holds no stale byte.
+  for the request too (D7), so a block the lazy sweep took to its end
+  holds no stale byte (one the catch-up sweep stamped keeps dead
+  objects' bits 3–7 until a lazy sweep zeroes their holes, before
+  anything is allocated there).
   Classification has one rule and one cursor (D6), the pool's scan over
   the blocks claimed before the last flip, which step 4 advances lazily
   and `classify_rest` drains for the collector's pause. The flip keeps the
@@ -2547,10 +2553,26 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   major more empty. A block taken this cycle, which the overflow
   allocator can take off the free list ahead of the scan, carries this
   major in `swept_epoch`, and the scan skips it, so a block in use is
-  never classified. Still to come: the marker that sets `STATE`, `END`
-  and the live counts (5a.6), and with it the catch-up sweep of blocks
-  left unswept, whose stale epochs alias two flips later; the poison fill
-  of holes (#1054, D5).
+  never classified. Since 5a.6's PR 1, `mark_object` sets an object's
+  `STATE` to the epoch, keeping bits 3–7, sets `END` on its last granule
+  and adds its granules to its block's live count, re-stamped where the
+  count is an earlier major's; and `Regions::object_at` validates the
+  extent a word names before anything is traced (`space::mark`): a
+  reference on a tag the table uses, in a block of the small-object space,
+  a header the table knows on a headered tag, a size from the kind (a
+  tailless kind's header bits are a payload, not a length), 16 more for
+  `HASH_MOVED`, and an end inside the block. Every read is through the
+  checked accessors, so a stale word is never read or written outside its
+  block, though one that lands on a granule of a block in use may pass
+  (decision 3 of 5a.6's plan on #1053). `begin_major` retires the
+  buffers, then runs the catch-up sweep, then flips: the epochs rotate
+  through three values, so a start byte a major marked reads live again
+  three flips later, and a block no sweep has taken to its end in this
+  major or the one before (full, recyclable and never taken, or retired
+  partly swept) has its earlier epochs' `STATE`s cleared before the flip
+  and is stamped with this major. It clears `STATE` alone, so an object
+  allocated since keeps its `HASHED` (#1055). Still to come: the marker
+  (5a.6's PR 2); the poison fill of holes (#1054, D5).
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
   unhinted try, the window's edges); 10,000 placed 16 GiB reservations,
   each the full size and in the window, which a leak would exhaust;
