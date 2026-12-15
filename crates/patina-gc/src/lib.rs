@@ -73,6 +73,10 @@
 //! - the finalization registry ([`finalize`], 5a.7): [`FinalRegistry`],
 //!   with young and old lists, the [`WeakRegistry`]'s `finals`, which a
 //!   major classifies at its step 7 and the embedder drains in id order.
+//! - the conformance suite (`conformance`, 5a.8, tests only): the entries
+//!   §14 asks of every collector, run on `MarkRegion`, a `NullGc` that
+//!   frees nothing and a naive reference collector, through an adapter
+//!   until the `Collector` impls.
 //!
 //! The rest of the spaces and the collector come in the items after these
 //! (5a.7 to 5a.12). Unsafe code here
@@ -84,6 +88,8 @@ pub mod budget;
 mod cells;
 pub mod collector;
 pub mod config;
+#[cfg(test)]
+mod conformance;
 pub mod finalize;
 mod host;
 pub mod layout;
