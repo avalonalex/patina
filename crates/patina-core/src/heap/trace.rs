@@ -337,6 +337,7 @@ impl<A: Trace, B: Trace, C: Trace> Trace for (A, B, C) {
 mod tests {
     use super::*;
     use crate::cont_value::{ContValue, ExceptionHandler};
+    use patina_gc::HeapSlot;
 
     /// Counts the values it is given, and is given nothing else: its walk
     /// state, which it never drains, is left idle by a chain of these
