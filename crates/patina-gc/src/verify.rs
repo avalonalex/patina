@@ -1,0 +1,659 @@
+//! The heap verifier (`PRD/GC_PRD.md` §16; GC stage 5a.9, #1053): a walk of
+//! everything the roots reach in the small-object space, checking each word
+//! it meets against the metadata and the layout table, before or after a
+//! major.
+//!
+//! **What it checks.** From every word the roots report, and every word of
+//! every object reached, as a [`SlotVisitor`] the roots report to:
+//!
+//! - a word with a reference's tag names an object of the small-object
+//!   space whose kind the table finds on that tag and, for a headered tag,
+//!   on its header ([`Violation::NotAnObject`]): the extent validation the
+//!   marker reads objects by (`Regions::object_at`);
+//! - invariant W (§5): every word of an object is a value or reads as a
+//!   fixnum. A value field's word is checked as above; a fixnum field and an
+//!   ephemeron's link, at rest outside a marking, must read as a fixnum
+//!   ([`Violation::NotAFixnum`]); a raw field is not read;
+//! - no reached object is forwarded: nothing moves before stage 8
+//!   ([`Violation::Forwarded`]).
+//!
+//! After a major ([`VerifyPhase::AfterMajor`]), also, for a heap whose
+//! marking was lent its complete roots:
+//!
+//! - every reached object is marked ([`Violation::Unmarked`]);
+//! - its last granule carries `END` ([`Violation::MissingEnd`]);
+//! - each block's `live_granules`, under this major's count, is the sum of
+//!   the reached objects' granules in it ([`Violation::LiveCount`]): a
+//!   block that counts more holds a marked extent nothing reaches.
+//!
+//! **What it cannot see yet.** Without a start bitmap (K5), a word naming a
+//! granule inside a reached object of a headerless kind is
+//! indistinguishable from one naming an object there. Remembered-set
+//! completeness and watermarks come with stage 7, and poison words with 5b's
+//! poisoning sweep. Each check is shown to fire by a test of its own (§16).
+//!
+//! **Host payloads.** [`verify`] lends no payload table, so a host field's
+//! word is not followed; a crate-private twin follows it through the table,
+//! until the seam's form is ruled (Q4, Q-W1 and T2-B on #1053), as
+//! `MarkRegion::major_with_hosts` does.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::host::HostId;
+use crate::layout::{FieldRole, GRANULE, ObjectModel, TailRole};
+use crate::meta::{END, STATE, STATE_FORWARDED};
+use crate::roots::Roots;
+use crate::slot::HeapSlot;
+use crate::space::blocks::space_id;
+use crate::space::mark::is_reference;
+use crate::space::sos::Spaces;
+use crate::visit::{RootPass, SlotVisitor};
+use crate::weak::HostEdges;
+use crate::word::{Address, Word};
+
+/// When a verification runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerifyPhase {
+    /// Before a major, or at any point outside one: marks are not read.
+    BeforeMajor,
+    /// Right after a major, before anything is allocated: marks, `END`
+    /// bits and live counts are read too.
+    AfterMajor,
+}
+
+/// A check that failed: what the verifier found, and where.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Violation {
+    /// A word with a reference's tag that names no object of a kind the
+    /// table finds there; `from` is the object whose field held it, `None`
+    /// for a root or a payload.
+    NotAnObject {
+        /// The object whose field held it.
+        from: Option<Address>,
+        /// The word.
+        word: Word,
+    },
+    /// A fixnum field, or an ephemeron's link, whose word does not read as
+    /// a fixnum (invariant W).
+    NotAFixnum {
+        /// The field's address.
+        at: Address,
+        /// The word.
+        word: Word,
+    },
+    /// A reached object whose start granule says forwarded.
+    Forwarded {
+        /// The object's start.
+        object: Address,
+    },
+    /// After a major: a reached object its marking did not mark.
+    Unmarked {
+        /// The object's start.
+        object: Address,
+    },
+    /// After a major: a reached object whose last granule has no `END`.
+    MissingEnd {
+        /// The object's start.
+        object: Address,
+    },
+    /// After a major: a block whose live count is not the sum of the
+    /// granules of the reached objects in it.
+    LiveCount {
+        /// The block's index.
+        block: u32,
+        /// What its entry counts (0 where it was counted in another major).
+        counted: u32,
+        /// What the reached objects in it cover.
+        reached: u32,
+    },
+}
+
+/// What a verification walked, and what it found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VerifyReport {
+    /// The objects it reached.
+    pub objects: u64,
+    /// The words it checked: roots, fields and payload words.
+    pub words: u64,
+    /// The checks that failed, in the order met.
+    pub violations: Vec<Violation>,
+}
+
+impl VerifyReport {
+    /// Whether every check passed.
+    pub fn is_clean(&self) -> bool {
+        self.violations.is_empty()
+    }
+}
+
+/// Verify the heap of `spaces` from `roots`, at `phase` (the module docs
+/// say what it checks). Host fields are not followed.
+///
+/// # Panics
+///
+/// Where `roots` is not ready ([`Roots::ready`]).
+pub fn verify<M: ObjectModel>(
+    spaces: &Spaces,
+    roots: &Roots<'_, M>,
+    phase: VerifyPhase,
+) -> VerifyReport {
+    verify_with_hosts(spaces, roots, phase, None)
+}
+
+/// [`verify`], following each host field through `hosts` to the values its
+/// payload holds. Crate-private with the seam.
+pub(crate) fn verify_with_hosts<M: ObjectModel>(
+    spaces: &Spaces,
+    roots: &Roots<'_, M>,
+    phase: VerifyPhase,
+    hosts: Option<&dyn HostEdges<M>>,
+) -> VerifyReport {
+    assert!(roots.ready(), "verify with roots that are not ready");
+    let mut walk = Walk::<M> {
+        spaces,
+        hosts,
+        work: Vec::new(),
+        seen: HashMap::new(),
+        traced: HashSet::new(),
+        granules: HashMap::new(),
+        report: VerifyReport::default(),
+        from: None,
+        walks: M::Walks::default(),
+    };
+    roots.for_each(|provider| provider.trace_roots(RootPass::Major, &mut walk));
+    loop {
+        walk.drain();
+        if !M::drain_walks(&mut walk) && walk.work.is_empty() {
+            break;
+        }
+    }
+    if phase == VerifyPhase::AfterMajor {
+        walk.counts();
+    }
+    walk.report
+}
+
+/// The walk's state, and the visitor the roots and payloads report to.
+struct Walk<'a, M: ObjectModel> {
+    spaces: &'a Spaces,
+    hosts: Option<&'a dyn HostEdges<M>>,
+    /// Words to check, each with the object whose field held it.
+    work: Vec<(Word, Option<Address>)>,
+    /// The objects reached: each start, with its granules.
+    seen: HashMap<usize, u16>,
+    /// The payloads traced, by slot.
+    traced: HashSet<u32>,
+    /// The granules of the reached objects, by block.
+    granules: HashMap<u32, u32>,
+    report: VerifyReport,
+    /// The object whose fields are being reported, `None` for roots and
+    /// payloads.
+    from: Option<Address>,
+    walks: M::Walks,
+}
+
+impl<M: ObjectModel> Walk<'_, M> {
+    fn push(&mut self, word: Word) {
+        self.report.words += 1;
+        self.work.push((word, self.from));
+    }
+
+    /// Check every word queued, and the objects they reach.
+    fn drain(&mut self) {
+        let regions = self.spaces.regions();
+        while let Some((word, from)) = self.work.pop() {
+            if !is_reference(word) {
+                continue;
+            }
+            let Some(span) = regions.object_at(M::LAYOUT, word) else {
+                self.report
+                    .violations
+                    .push(Violation::NotAnObject { from, word });
+                continue;
+            };
+            if self.seen.insert(span.start.get(), span.granules).is_some() {
+                continue;
+            }
+            self.report.objects += 1;
+            *self.granules.entry(span.block.get()).or_default() += u32::from(span.granules);
+            let state = regions.meta(span.start).load() & STATE;
+            if state == STATE_FORWARDED {
+                self.report
+                    .violations
+                    .push(Violation::Forwarded { object: span.start });
+            }
+            self.fields(span.start, span.kind, span.granules);
+        }
+    }
+
+    /// Queue the values of the object at `start`, check its fixnum fields,
+    /// and follow its host field.
+    fn fields(&mut self, start: Address, kind: crate::layout::KindId, granules: u16) {
+        let regions = self.spaces.regions();
+        let layout = M::LAYOUT.kind(kind);
+        let load = |offset: usize| regions.slot(Address::new(start.get() + offset)).load();
+        self.from = Some(start);
+        for field in layout.fields {
+            let offset = field.offset as usize;
+            match field.role {
+                FieldRole::Value | FieldRole::EphemeronKey | FieldRole::EphemeronDatum => {
+                    self.push(load(offset));
+                }
+                FieldRole::Fixnum | FieldRole::Link => {
+                    let word = load(offset);
+                    self.report.words += 1;
+                    if word.raw() & 0b111 != 0 {
+                        self.report.violations.push(Violation::NotAFixnum {
+                            at: Address::new(start.get() + offset),
+                            word,
+                        });
+                    }
+                }
+                FieldRole::Host => {
+                    let word = load(offset);
+                    self.report.words += 1;
+                    let id = self.hosts.and_then(|table| table.id_of(word));
+                    if let Some(id) = id {
+                        self.payload(id);
+                    }
+                }
+                FieldRole::Header | FieldRole::Raw => {}
+            }
+        }
+        if let Some(tail) = layout.tail
+            && tail.role == TailRole::Values
+        {
+            // The tail's words, up to the extent's end; a moved hash's
+            // trailing granule is no value.
+            let size = granules as usize * GRANULE;
+            let extra = if regions.meta(start).load() & crate::meta::HASH_MOVED != 0 {
+                GRANULE
+            } else {
+                0
+            };
+            let mut offset = tail.offset as usize;
+            while offset + 8 <= size - extra {
+                self.push(load(offset));
+                offset += 8;
+            }
+        }
+        self.from = None;
+    }
+
+    /// Report the values payload `id` holds, once.
+    fn payload(&mut self, id: HostId) {
+        if let Some(table) = self.hosts
+            && self.traced.insert(id.index())
+        {
+            let from = self.from.take();
+            table.trace(id, self);
+            self.from = from;
+        }
+    }
+
+    /// After a major: marks, `END` bits and live counts.
+    fn counts(&mut self) {
+        let regions = self.spaces.regions();
+        let epoch = self.spaces.epoch().get();
+        let mut reached: Vec<(usize, u16)> = self.seen.iter().map(|(&s, &g)| (s, g)).collect();
+        reached.sort_unstable();
+        for (start, granules) in reached {
+            let start = Address::new(start);
+            if regions.meta(start).load() & STATE != epoch {
+                self.report
+                    .violations
+                    .push(Violation::Unmarked { object: start });
+                continue;
+            }
+            let last = Address::new(start.get() + (granules as usize - 1) * GRANULE);
+            if regions.meta(last).load() & END == 0 {
+                self.report
+                    .violations
+                    .push(Violation::MissingEnd { object: start });
+            }
+        }
+        let major = self.spaces.major();
+        for b in 0..self.spaces.pool().committed_blocks() {
+            let entry = regions.entry(crate::space::blocks::BlockIndex::new(b));
+            if entry.space() != space_id::SOS {
+                continue;
+            }
+            let counted = if entry.counted_epoch() == major {
+                u32::from(entry.live_granules())
+            } else {
+                0
+            };
+            let reached = self.granules.get(&b).copied().unwrap_or(0);
+            if counted != reached {
+                self.report.violations.push(Violation::LiveCount {
+                    block: b,
+                    counted,
+                    reached,
+                });
+            }
+        }
+    }
+}
+
+// SAFETY: it reads each slot's word and writes none (clause 1), answers
+// its own default walk state (2), and lends no heap (3).
+unsafe impl<M: ObjectModel> SlotVisitor<M> for Walk<'_, M> {
+    fn slot(&mut self, slot: &HeapSlot) {
+        self.push(slot.load());
+    }
+
+    fn pinned(&mut self, word: Word) {
+        self.push(word);
+    }
+
+    fn host(&mut self, id: HostId) {
+        self.payload(id);
+    }
+
+    fn ephemeron(&mut self, _: Address, key: &HeapSlot, datum: &HeapSlot) {
+        // Not a collector: both are visited.
+        self.push(key.load());
+        self.push(datum.load());
+    }
+
+    fn walks(&mut self) -> &mut M::Walks {
+        &mut self.walks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collector::WeakRegistry;
+    use crate::layout::KindLayout;
+    use crate::mark_region::MarkRegion;
+    use crate::reservation::Reservation;
+    use crate::roots::RootSet;
+    use crate::space::sos::{BumpBuffer, LocalAllocator};
+    use crate::test_model::{
+        CodeDesc, Ephemeron, HostHandle, Pair, TestModel, Vector, init_headered, init_pair,
+    };
+    use crate::visit::RootProvider;
+    use crate::vm::VecBacked;
+    use crate::weak::test_table::TestHosts;
+
+    fn fixnum(n: u64) -> Word {
+        Word::from_raw(n << 3)
+    }
+
+    /// A provider that reports the words it holds, pinned.
+    struct Words(Vec<Word>);
+
+    // SAFETY: test-only. It reports every word it holds, pinned, and keeps
+    // nothing of the visitor.
+    unsafe impl RootProvider<TestModel> for Words {
+        fn trace_roots(&self, _: RootPass, visitor: &mut dyn SlotVisitor<TestModel>) {
+            for &word in &self.0 {
+                visitor.pinned(word);
+            }
+        }
+    }
+
+    /// A collector over 2 MiB, one buffer, and a payload table.
+    struct Heap {
+        gc: MarkRegion<TestModel>,
+        buf: BumpBuffer,
+        l: LocalAllocator,
+        hosts: TestHosts,
+    }
+
+    impl Heap {
+        fn new() -> Self {
+            let size = 2 << 20;
+            let reservation = Reservation::new_in(Box::new(VecBacked), size, size).unwrap();
+            Self {
+                gc: MarkRegion::with_reservation(reservation).unwrap(),
+                buf: BumpBuffer::default(),
+                l: LocalAllocator::default(),
+                hosts: TestHosts::default(),
+            }
+        }
+
+        fn alloc(&self, kind: &KindLayout, len: usize) -> Word {
+            let bytes = kind.size_for(len).unwrap();
+            let p = self.gc.spaces().alloc_small(&self.buf, &self.l, bytes);
+            if kind.id == Pair::LAYOUT.id {
+                // SAFETY: 16 new bytes of the spaces' data, unread.
+                unsafe { init_pair(p, fixnum(0), fixnum(0)) };
+            } else {
+                // SAFETY: `bytes` new bytes of the spaces' data, unread.
+                unsafe { init_headered(p, kind.id, len) };
+            }
+            Word::from_raw(p.addr().get() as u64 | u64::from(kind.tag.bits()))
+        }
+
+        fn start(word: Word) -> Address {
+            Address::new((word.raw() & !15) as usize)
+        }
+
+        fn set(&self, object: Word, k: usize, value: Word) {
+            let at = Address::new(Self::start(object).get() + 8 * k);
+            self.gc.spaces().regions().slot(at).store(value);
+        }
+
+        fn verify(&self, roots: &[Word], phase: VerifyPhase) -> VerifyReport {
+            let provider = Words(roots.to_vec());
+            let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
+            let set = RootSet::default();
+            let hosts: &dyn HostEdges<TestModel> = &self.hosts;
+            verify_with_hosts(
+                self.gc.spaces(),
+                &Roots::new(&lent, &set),
+                phase,
+                Some(hosts),
+            )
+        }
+
+        fn major(&mut self, roots: &[Word]) {
+            let provider = Words(roots.to_vec());
+            let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
+            let set = RootSet::default();
+            let (buf, l) = (&self.buf, &self.l);
+            self.gc.major_with_hosts(
+                &[(buf, l)],
+                &Roots::new(&lent, &set),
+                &mut (),
+                &mut WeakRegistry::default(),
+                Some(&mut self.hosts),
+            );
+        }
+
+        /// A small heap of every role: a vector holding a pair, an
+        /// ephemeron, a code descriptor and a host object whose payload
+        /// holds a pair. Answers the vector, the root of it all.
+        fn graph(&mut self) -> Word {
+            let pair = self.alloc(&Pair::LAYOUT, 0);
+            let key = self.alloc(&Pair::LAYOUT, 0);
+            let e = self.alloc(&Ephemeron::LAYOUT, 0);
+            self.set(e, 1, key);
+            self.set(e, 2, pair);
+            let code = self.alloc(&CodeDesc::LAYOUT, 1);
+            self.set(code, 6, pair);
+            let held = self.alloc(&Pair::LAYOUT, 0);
+            let h = self.alloc(&HostHandle::LAYOUT, 0);
+            let (_, word) = self.hosts.add(h, vec![held]);
+            self.set(h, 1, word);
+            let v = self.alloc(&Vector::LAYOUT, 5);
+            for (k, w) in [pair, key, e, code, h].into_iter().enumerate() {
+                self.set(v, 1 + k, w);
+            }
+            v
+        }
+    }
+
+    /// The offset of `kind`'s first field of `role`.
+    fn offset_of(kind: &KindLayout, role: FieldRole) -> usize {
+        kind.fields.iter().find(|f| f.role == role).unwrap().offset as usize
+    }
+
+    #[test]
+    fn a_heap_of_every_role_verifies_clean_before_and_after_a_major() {
+        let mut heap = Heap::new();
+        let root = heap.graph();
+        let before = heap.verify(&[root], VerifyPhase::BeforeMajor);
+        assert!(before.is_clean(), "{:?}", before.violations);
+        // The vector, two pairs, the ephemeron, the descriptor, the host
+        // object and the payload's pair.
+        assert_eq!(before.objects, 7);
+        heap.major(&[root]);
+        let after = heap.verify(&[root], VerifyPhase::AfterMajor);
+        assert!(after.is_clean(), "{:?}", after.violations);
+        assert_eq!(after.objects, 7);
+        // Objects allocated since are unmarked, which only the phase after
+        // a major reads.
+        let fresh = heap.alloc(&Pair::LAYOUT, 0);
+        heap.set(root, 1, fresh);
+        assert!(heap.verify(&[root], VerifyPhase::BeforeMajor).is_clean());
+    }
+
+    #[test]
+    fn a_word_naming_no_object_is_found_in_a_root_a_field_and_a_payload() {
+        let mut heap = Heap::new();
+        let root = heap.graph();
+        let pair = heap.alloc(&Pair::LAYOUT, 0);
+        // A headered tag on a pair: word 0 is no header.
+        let bad = Word::from_raw(Heap::start(pair).get() as u64 | 0b1111);
+        heap.set(root, 1, bad);
+        let (_, word) = heap.hosts.add(root, vec![bad]);
+        let h = heap.alloc(&HostHandle::LAYOUT, 0);
+        heap.set(h, 1, word);
+        heap.set(root, 2, h);
+        let report = heap.verify(&[root, bad], VerifyPhase::BeforeMajor);
+        let found: Vec<Option<Address>> = report
+            .violations
+            .iter()
+            .map(|v| match *v {
+                Violation::NotAnObject { from, word } if word == bad => from,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found.contains(&Some(Heap::start(root))));
+        assert_eq!(found.iter().filter(|f| f.is_none()).count(), 2);
+    }
+
+    #[test]
+    fn a_fixnum_field_or_a_link_holding_a_reference_breaks_invariant_w() {
+        let mut heap = Heap::new();
+        let root = heap.graph();
+        let pair = heap.alloc(&Pair::LAYOUT, 0);
+        let code = heap.alloc(&CodeDesc::LAYOUT, 0);
+        let e = heap.alloc(&Ephemeron::LAYOUT, 0);
+        heap.set(root, 1, code);
+        heap.set(root, 2, e);
+        let meta = offset_of(&CodeDesc::LAYOUT, FieldRole::Fixnum);
+        let link = offset_of(&Ephemeron::LAYOUT, FieldRole::Link);
+        heap.set(code, meta / 8, pair);
+        heap.set(e, link / 8, pair);
+        let report = heap.verify(&[root], VerifyPhase::BeforeMajor);
+        assert_eq!(
+            report.violations,
+            [
+                Violation::NotAFixnum {
+                    at: Address::new(Heap::start(e).get() + link),
+                    word: pair,
+                },
+                Violation::NotAFixnum {
+                    at: Address::new(Heap::start(code).get() + meta),
+                    word: pair,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reached_object_marked_forwarded_is_found() {
+        let mut heap = Heap::new();
+        let root = heap.graph();
+        let pair = heap.alloc(&Pair::LAYOUT, 0);
+        heap.set(root, 1, pair);
+        let regions = heap.gc.spaces().regions();
+        regions.meta(Heap::start(pair)).set_state(STATE_FORWARDED);
+        let report = heap.verify(&[root], VerifyPhase::BeforeMajor);
+        assert_eq!(
+            report.violations,
+            [Violation::Forwarded {
+                object: Heap::start(pair)
+            }]
+        );
+    }
+
+    #[test]
+    fn after_a_major_an_object_it_did_not_reach_is_unmarked() {
+        let mut heap = Heap::new();
+        let root = heap.graph();
+        let lost = heap.alloc(&Pair::LAYOUT, 0);
+        heap.major(&[root]);
+        // Only the phase after a major reads marks.
+        assert!(heap.verify(&[lost], VerifyPhase::BeforeMajor).is_clean());
+        let report = heap.verify(&[root, lost], VerifyPhase::AfterMajor);
+        assert!(
+            report.violations.contains(&Violation::Unmarked {
+                object: Heap::start(lost)
+            }),
+            "{:?}",
+            report.violations
+        );
+    }
+
+    #[test]
+    fn after_a_major_a_missing_end_bit_is_found() {
+        let mut heap = Heap::new();
+        let root = heap.graph();
+        heap.major(&[root]);
+        // The vector's last granule: 8 + 8 * 5 bytes, three granules.
+        let last = Address::new(Heap::start(root).get() + 2 * GRANULE);
+        heap.gc.spaces().regions().meta(last).fetch_and(!END);
+        let report = heap.verify(&[root], VerifyPhase::AfterMajor);
+        assert_eq!(
+            report.violations,
+            [Violation::MissingEnd {
+                object: Heap::start(root)
+            }]
+        );
+    }
+
+    #[test]
+    fn after_a_major_a_live_count_off_by_one_is_found() {
+        let mut heap = Heap::new();
+        let root = heap.graph();
+        heap.major(&[root]);
+        let regions = heap.gc.spaces().regions();
+        let block = regions.block_of(Heap::start(root)).unwrap();
+        let entry = regions.entry(block);
+        let counted = entry.live_granules();
+        entry.set_live_granules(counted + 1);
+        let report = heap.verify(&[root], VerifyPhase::AfterMajor);
+        assert_eq!(
+            report.violations,
+            [Violation::LiveCount {
+                block: block.get(),
+                counted: u32::from(counted) + 1,
+                reached: u32::from(counted),
+            }]
+        );
+    }
+
+    #[test]
+    fn without_a_table_host_fields_are_not_followed() {
+        let mut heap = Heap::new();
+        let root = heap.graph();
+        let provider = Words(vec![root]);
+        let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
+        let set = RootSet::default();
+        let report = verify(
+            heap.gc.spaces(),
+            &Roots::new(&lent, &set),
+            VerifyPhase::BeforeMajor,
+        );
+        assert!(report.is_clean());
+        // All but the payload's pair.
+        assert_eq!(report.objects, 6);
+    }
+}

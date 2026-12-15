@@ -47,8 +47,10 @@ use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
 use crate::test_model::{
     Cell, Cont, Ephemeron, HostHandle, Pair, Str, TestModel, Vector, init_headered, init_pair,
 };
+use crate::verify::{VerifyPhase, verify_with_hosts};
 use crate::visit::{RootPass, RootProvider, SlotVisitor};
 use crate::vm::VecBacked;
+use crate::weak::HostEdges;
 use crate::weak::test_table::TestHosts;
 use crate::word::{Address, BWP, Word};
 
@@ -76,6 +78,9 @@ pub(crate) trait UnderTest: Sized {
     /// Whether its ephemeron work is linear in the ephemerons (§9.5), which
     /// the chain entry counts.
     const LINEAR: bool;
+    /// Whether it marks what it keeps in the spaces' metadata, which the
+    /// verifier reads after it ([`VerifyPhase::AfterMajor`]).
+    const MARKS: bool;
 
     /// The collector over `reservation`.
     fn with_reservation(reservation: Reservation) -> Self;
@@ -101,6 +106,7 @@ pub(crate) trait UnderTest: Sized {
 impl UnderTest for MarkRegion<TestModel> {
     const COMPLETES: bool = true;
     const LINEAR: bool = true;
+    const MARKS: bool = true;
 
     fn with_reservation(reservation: Reservation) -> Self {
         MarkRegion::with_reservation(reservation).expect("a block")
@@ -262,6 +268,15 @@ impl<C: UnderTest> Heap<C> {
         let view = Roots::new(&lent, &set);
         let [(b0, l0), (b1, l1)] = &self.bufs;
         let dropped = self.hosts.dropped;
+        // The verifier, clean before the collection (5a.9) ...
+        let hosts: &dyn HostEdges<TestModel> = &self.hosts;
+        let before = verify_with_hosts(
+            self.gc.spaces(),
+            &view,
+            VerifyPhase::BeforeMajor,
+            Some(hosts),
+        );
+        assert!(before.is_clean(), "verify before: {:?}", before.violations);
         let outcome = self.gc.collect(
             &[(b0, l0), (b1, l1)],
             &view,
@@ -278,6 +293,22 @@ impl<C: UnderTest> Heap<C> {
         // The collector does what it declares: a suite heap is one whose
         // every word validates, with a table lent.
         assert_eq!(outcome.complete, C::COMPLETES, "completeness as declared");
+        // ... and after it, its marks, `END` bits and live counts too, for
+        // a collector that marks.
+        let phase = if C::MARKS {
+            VerifyPhase::AfterMajor
+        } else {
+            VerifyPhase::BeforeMajor
+        };
+        let hosts: &dyn HostEdges<TestModel> = &self.hosts;
+        let after = verify_with_hosts(self.gc.spaces(), &view, phase, Some(hosts));
+        assert!(after.is_clean(), "verify after: {:?}", after.violations);
+        // Fewer after: a broken ephemeron no longer reaches its key, which
+        // the walk before took as strong.
+        assert!(
+            after.objects <= before.objects,
+            "the verifier reached more after"
+        );
         outcome
     }
 }
@@ -799,7 +830,9 @@ pub(crate) fn host_payloads<C: UnderTest>() {
     let drained = heap.weak.finals.drain();
     if C::COMPLETES {
         assert!(heap.hosts.queued(lost_slot));
-        assert!(heap.hosts.traces(outer_slot) == 1 && heap.hosts.traces(inner_slot) == 1);
+        // Once by the collection, and once by each of the verifier's walks,
+        // before and after it.
+        assert!(heap.hosts.traces(outer_slot) == 3 && heap.hosts.traces(inner_slot) == 3);
         assert_eq!(drained, [(FinalKind::HostPayload, lost_slot)]);
         assert!(!heap.gc.kept(lost) && !heap.gc.kept(held));
     } else {
