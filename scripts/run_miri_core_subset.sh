@@ -71,6 +71,7 @@ SUBSET=(
     heap::handles::tests::
     heap::trace_sentinels::
     heap::trace::tests::
+    heap::fixpoint_tests:: # the pending map's words back as values (5a.12b)
     literal_pool::tests::
     heap::code_store::tests::
     heap::host_payloads::tests::
@@ -111,12 +112,12 @@ if [[ $custom -eq 0 ]]; then
     fi
     case "$(uname -s)" in
         Darwin)
-            CORE_PASSED=192 CORE_IGNORED=2
-            GC_PASSED=274 GC_IGNORED=20
+            CORE_PASSED=196 CORE_IGNORED=2
+            GC_PASSED=277 GC_IGNORED=20
             ;;
         Linux)
-            CORE_PASSED=192 CORE_IGNORED=2
-            GC_PASSED=274 GC_IGNORED=21
+            CORE_PASSED=196 CORE_IGNORED=2
+            GC_PASSED=277 GC_IGNORED=21
             ;;
         *)
             echo "error: no pinned counts for $(uname -s); add them to $0," >&2

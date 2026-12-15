@@ -58,6 +58,8 @@ pub mod sentinels;
 mod source;
 pub use source::ExpansionStamp;
 pub(crate) use source::Stamping;
+#[cfg(test)]
+mod fixpoint_tests;
 pub mod table;
 pub mod telemetry;
 pub mod trace;
@@ -1012,6 +1014,8 @@ pub struct Heap {
     /// reaching into a backend-private collector.
     gc_collections: u64,
     gc_last_swept: usize,
+    /// [`Heap::gc_last_ephemeron_checks`].
+    pub(crate) gc_last_ephemeron_checks: u64,
     /// The objects the last collection found live, of every kind, by count
     /// (5a.0.8b, #1053): `live-bytes`' count, which like it moves only at a
     /// collection, and which no arena's layout decides.
@@ -1189,6 +1193,7 @@ impl Heap {
             open_assert_no_gc: Rc::new(Cell::new(0)),
             gc_collections: 0,
             gc_last_swept: 0,
+            gc_last_ephemeron_checks: 0,
             gc_live_objects: 0,
             gc_deferred_collections: 0,
             descriptor_collections: 0,
@@ -1526,6 +1531,16 @@ impl Heap {
     /// Slots reclaimed by the most recent collection.
     pub fn gc_last_swept(&self) -> usize {
         self.gc_last_swept
+    }
+
+    /// How many times the last collection's ephemeron fixpoint asked
+    /// whether an ephemeron's key was marked: once per ephemeron marking
+    /// reached since 5a.12b (#609), where the round-based fixpoint before it
+    /// asked once per pending ephemeron per round, about n²/2 times on a
+    /// chain of n built against the marking's order. What #609's counted
+    /// test reads; no measure of time.
+    pub fn gc_last_ephemeron_checks(&self) -> u64 {
+        self.gc_last_ephemeron_checks
     }
 
     /// The objects the most recent collection found live, of every kind:

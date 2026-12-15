@@ -62,7 +62,10 @@ pub struct PhaseTimes {
     /// since 5a.3 (#1053) an environment a root provider reports is queued
     /// in `trace_roots` and walked here.
     pub mark: Duration,
-    /// The ephemeron fixpoint, and breaking the ephemerons it left. Until
+    /// The ephemeron fixpoint, and breaking the ephemerons it left; in
+    /// core's driver since 5a.12b (#609) the fixpoint runs inside `mark`, an
+    /// ephemeron resolved when its key is marked, and this is the breaking
+    /// alone. Until
     /// 4e.5 (#945) the fixpoint took the VM's continuation ids too, and a
     /// phase of its own, `prune`, followed: the providers' `sweep_weak`,
     /// which dropped the dead entries of the VM's weak continuation tables.
