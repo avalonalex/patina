@@ -558,6 +558,25 @@ mod tests {
         assert_eq!(copy.get(), TaggedValue::NULL);
     }
 
+    /// Values borrowed exclusively are a run of slots where they live
+    /// (`ValueSlot::from_mut_slice`, a capture's copy of the frames): one
+    /// report at the first value's address, and the visitor's stores are
+    /// the values'.
+    #[test]
+    fn borrowed_values_are_a_run_of_slots_where_they_live() {
+        let mut values: Vec<TaggedValue> = (0..3).map(TaggedValue::fixnum).collect();
+        let at = values.as_ptr().addr();
+        let mut planting = Planting::default();
+        {
+            let run = crate::ValueSlot::from_mut_slice(&mut values);
+            assert_eq!(run.len(), 3);
+            assert_eq!(run[1].get(), TaggedValue::fixnum(1));
+            run.trace(&mut planting);
+        }
+        assert_eq!(planting.reports, [(at, 3)]);
+        assert!(values.iter().all(|v| *v == TaggedValue::fixnum(-2)));
+    }
+
     /// A chain of continuation values is walked in a loop, through each
     /// variant's `tail`: one as deep as a program's recursion traces on a
     /// stack that a call per link would overflow (#617). The links are

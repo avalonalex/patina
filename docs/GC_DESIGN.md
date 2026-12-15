@@ -477,18 +477,20 @@ Notes:
   registers and its frames' closures, all words of a register stack
   (#908), its frames' code words and the running code's slot (#942), and
   the literal pool's and link tables' entries. The visitor takes a
-  `HeapSlot`. Core's tables hold `patina_core::ValueSlot`s, a `HeapSlot`
-  of their own read and written as a `TaggedValue`, whose `Trace` lends
-  the slot itself in both builds (5a.12a's PR 1, #1053); the slot goes
-  only to a visitor, so `ValueSlot::get` reads back a word core made. The
-  VM's storage is still `Cell`s, and a
-  `Cell<TaggedValue>` becomes a slot only through its `Trace` (D3 (a) on
-  #1053): a private cast in `heap/trace.rs`, the same eight bytes at the
-  cell's address, over `patina_gc::HeapSlot::from_cell` and `from_cells`,
-  which the plain build alone has, until 5a.12a makes the root storage
-  `HeapSlot` and deletes them. So every slot site — the VM's frame walk,
-  its running code, the literal pool — calls `Trace`, and a run of cells
-  is still one `slots` report. A pinned value goes as its `Word`
+  `HeapSlot`. Every one of them is a `patina_core::ValueSlot`, a
+  `HeapSlot` of its own read and written as a `TaggedValue`, whose `Trace`
+  lends the slot itself in both builds: core's tables (5a.12a's PR 1,
+  #1053), the VM's running code (PR 2) and its register stack, the live
+  stack's reservation and a vector-backed stack's words alike (PR 3). A
+  capture's copy of the frames, words in its heap object's payload, is
+  walked as a run of slots through `ValueSlot::from_mut_slice`, over the
+  exclusive borrow. The slot goes only to a visitor, so `ValueSlot::get`
+  reads back a word core made. So every slot site — the VM's frame walk,
+  its running code, the literal pool — calls `Trace`, and a run of slots
+  is one `slots` report. `Cell<TaggedValue>`'s `Trace`, the private cast
+  over `patina_gc::HeapSlot::from_cell` and `from_cells` (D3 (a) on
+  #1053), now has no caller outside its own tests; 5a.12a's PR 4 deletes
+  it. A pinned value goes as its `Word`
   (`TaggedValue::to_word`); `TaggedValue::from_word`, crate-private and
   `unsafe`, is the marker's way back.
   Everything else is pinned until the stage that makes it heap data — code

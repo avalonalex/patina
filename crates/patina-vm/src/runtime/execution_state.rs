@@ -246,7 +246,7 @@ fn fill_value() -> TaggedValue {
 /// Write [`FILL`] into every register of `window`: one store each, with no
 /// test per register.
 #[inline(always)]
-fn fill(window: &[Cell<TaggedValue>]) {
+fn fill(window: &[ValueSlot]) {
     let value = fill_value();
     for slot in window {
         slot.set(value);
@@ -273,7 +273,7 @@ fn fill(window: &[Cell<TaggedValue>]) {
 /// The caller passes the window's bounds and not a slice, so that a plain
 /// release build does not check them either.
 #[inline(always)]
-fn fill_reused(words: &[Cell<TaggedValue>], from: usize, to: usize) {
+fn fill_reused(words: &[ValueSlot], from: usize, to: usize) {
     if GC_CHECK {
         fill(&words[from..to]);
     }
@@ -1399,7 +1399,7 @@ impl ExecutionState {
 /// writes, so a holder of `&VmState` cannot write a register (#904); the
 /// step tracer reads through it.
 #[derive(Clone, Copy)]
-pub(crate) struct Registers<'a>(&'a [Cell<TaggedValue>]);
+pub(crate) struct Registers<'a>(&'a [ValueSlot]);
 
 impl<'a> Registers<'a> {
     #[inline(always)]
@@ -1416,17 +1416,17 @@ impl<'a> Registers<'a> {
     /// The register at `index`, if the file reaches it.
     #[inline(always)]
     pub(crate) fn get(self, index: usize) -> Option<TaggedValue> {
-        self.0.get(index).map(Cell::get)
+        self.0.get(index).map(ValueSlot::get)
     }
 
     /// The registers in `range`, in order.
     pub(crate) fn values(self, range: Range<usize>) -> impl Iterator<Item = TaggedValue> + 'a {
-        self.0[range].iter().map(Cell::get)
+        self.0[range].iter().map(ValueSlot::get)
     }
 
     /// Every register, in order.
     pub(crate) fn iter(self) -> impl Iterator<Item = TaggedValue> + 'a {
-        self.0.iter().map(Cell::get)
+        self.0.iter().map(ValueSlot::get)
     }
 }
 

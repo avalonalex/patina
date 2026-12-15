@@ -17,7 +17,8 @@
 //! its records and its namespace, through the descriptor that holds the
 //! table, and that the code store alone keeps none of them.
 
-use std::cell::{Cell, RefCell};
+use patina_core::ValueSlot;
+use std::cell::RefCell;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -154,7 +155,7 @@ fn registers_of<B: Buffer>(stack: &FrameStack<B>) -> Vec<TaggedValue> {
         .map(|f| {
             stack.words()[f.register_base..f.register_base + f.num_regs as usize]
                 .iter()
-                .map(Cell::get)
+                .map(ValueSlot::get)
                 .collect()
         })
         .collect();
@@ -164,8 +165,8 @@ fn registers_of<B: Buffer>(stack: &FrameStack<B>) -> Vec<TaggedValue> {
 
 /// The words of `stack` that hold values, where they live: each frame's
 /// registers and then its closure, bottom frame first.
-fn value_slots<B: Buffer>(stack: &FrameStack<B>) -> Vec<&Cell<TaggedValue>> {
-    let mut frames: Vec<Vec<&Cell<TaggedValue>>> = stack
+fn value_slots<B: Buffer>(stack: &FrameStack<B>) -> Vec<&ValueSlot> {
+    let mut frames: Vec<Vec<&ValueSlot>> = stack
         .frames()
         .map(|f| {
             stack.words()[f.register_base..f.register_base + f.num_regs as usize]
@@ -572,7 +573,7 @@ fn every_slot_the_vm_reports_is_where_its_value_lives() {
     let held = values(&state);
     // The registers and the closure.
     let of_values: Vec<_> = (value_slots(state.execution.stack()).into_iter())
-        .map(Cell::get)
+        .map(ValueSlot::get)
         .collect();
     assert_eq!(of_values, (1..=3).map(fixnum).collect::<Vec<_>>());
     // Three live slots, and the live frame's code word and the running
@@ -971,7 +972,7 @@ fn delimited_capture_of(state: &mut VmState, frame: Frame) -> TaggedValue {
 /// Every register of a continuation's copy of a stack, bottom frame first,
 /// read in its words (#945), as [`registers_of`] reads a stack's.
 fn copy_registers(copy: StackCopy<'_>) -> Vec<TaggedValue> {
-    let cells: Vec<Cell<TaggedValue>> = copy.words.iter().copied().map(Cell::new).collect();
+    let cells: Vec<ValueSlot> = copy.words.iter().copied().map(ValueSlot::new).collect();
     let mut windows: Vec<Vec<TaggedValue>> = Frames::of_copy(&cells, copy.base)
         .map(|f| copy.words[f.register_base..f.register_base + f.num_regs as usize].to_vec())
         .collect();
