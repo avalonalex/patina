@@ -730,3 +730,68 @@ fn gc_in_a_parameter_converter_breaks_a_dead_key() {
         assert_after_one_key(&program, "#t");
     }
 }
+
+/// #609: one `(gc)` over a chain of 16,000 ephemerons, `e_i = (k_i →
+/// k_(i+1))`, held from `k_0` and with the ephemerons listed in either
+/// order, asks whether an ephemeron's key is marked once per ephemeron in
+/// both orders, on both backends. The round-based fixpoint before 5a.12b
+/// asked once per pending ephemeron per round, about n²/2 times in one of
+/// them: work counted, not timed. Each backend collects only at `(gc)`.
+#[test]
+fn a_chain_of_ephemerons_is_resolved_in_linear_work_in_either_order() {
+    use patina_interpreter::Backend;
+    const N: u64 = 16_000;
+    for forward in [true, false] {
+        let program = format!(
+            "(import (scheme base) (scheme ephemeron) (patina debug))
+             (define n {N})
+             (define keys
+               (let loop ((i n) (acc '()))
+                 (if (< i 0) acc (loop (- i 1) (cons (list i) acc)))))
+             (define k0 (car keys))
+             (define ephs
+               (let loop ((ks keys) (acc '()))
+                 (if (null? (cdr ks))
+                     acc
+                     (loop (cdr ks) (cons (make-ephemeron (car ks) (cadr ks)) acc)))))
+             (define held {})
+             (set! keys #f)
+             (set! ephs #f)
+             (gc)
+             (ephemeron-broken? (car held))",
+            if forward { "(reverse ephs)" } else { "ephs" }
+        );
+        let order = if forward { "forward" } else { "reverse" };
+        let vm = vm_interpreter_gc_off();
+        let tree_walker = tree_walker_interpreter_gc_off();
+        let checks = [
+            (
+                "VM",
+                vm.eval_program_owned(&program)
+                    .map(|v| vm.display_tagged(&v))
+                    .map_err(|e| e.to_string()),
+                vm.backend().heap().borrow().gc_last_ephemeron_checks(),
+            ),
+            (
+                "tree-walker",
+                tree_walker
+                    .eval_program_owned(&program)
+                    .map(|v| tree_walker.display_tagged(&v))
+                    .map_err(|e| e.to_string()),
+                tree_walker
+                    .backend()
+                    .heap()
+                    .borrow()
+                    .gc_last_ephemeron_checks(),
+            ),
+        ];
+        for (backend, answer, checks) in checks {
+            let answer = answer.unwrap_or_else(|e| panic!("{backend}, {order}: {e}"));
+            assert_eq!(answer, "#f", "{backend}, {order}: no link is broken");
+            assert!(
+                (N..=2 * N).contains(&checks),
+                "{backend}, {order}: {checks} key checks for {N} ephemerons"
+            );
+        }
+    }
+}

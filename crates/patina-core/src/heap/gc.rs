@@ -89,7 +89,7 @@ use super::{
 use crate::environment::next_epoch;
 use crate::procedure::Procedure;
 use crate::tagged_value::{HeapIndex, TaggedValue};
-use patina_gc::{Address, HeapSlot, ObjectModel, Word};
+use patina_gc::{Address, HeapSlot, ObjectModel, PendingKeys, Word};
 
 // ============================================================================
 // Bit-vectors
@@ -188,9 +188,10 @@ impl MarkBits {
     /// cannot disagree with a writer about which arena a tag belongs to, or
     /// about what the fall-through means.
     ///
-    /// Always inlined: the ephemeron fixpoint calls it about n²/2 times on
-    /// a chain of n, and where the inliner placed the call varied by build
-    /// (#1115, `run_mark_phase`).
+    /// Always inlined: until 5a.12b the ephemeron fixpoint called it about
+    /// n²/2 times on a chain of n, and where the inliner placed the call
+    /// varied by build (#1115); it is still on the marker's path for every
+    /// ephemeron met (`GcVisitor::meet_ephemeron`).
     #[inline(always)]
     pub(super) fn is_marked(&self, tv: TaggedValue) -> Option<bool> {
         if tv.is_pair() {
@@ -1509,10 +1510,21 @@ pub struct GcVisitor<'h> {
     /// members share one, and a recursion's frames name one descriptor, so
     /// this spares each repeat the set's probe (#943).
     last_link_table: usize,
-    /// Ephemerons reached during marking, awaiting the fixpoint in
-    /// [`run_mark_phase`]. An entry leaves when its key turns out to be
-    /// reachable; whatever is left at the end has a dead key and is broken.
-    pending_ephemerons: Vec<TaggedValue>,
+    /// The ephemerons met whose key was not marked yet, each parked under
+    /// its key's word until the key's trace wakes it ([`Self::wake`]), resolved in
+    /// [`Self::drain`] (5a.12b, #609). Whatever is left once marking ends
+    /// has a dead key and is broken ([`run_mark_phase`]).
+    pending: PendingKeys,
+    /// How many times the fixpoint asked whether an ephemeron's key was
+    /// marked: once per ephemeron met, where a round-based fixpoint asks
+    /// once per pending ephemeron per round (#609's counted test,
+    /// [`Heap::gc_last_ephemeron_checks`]).
+    ephemeron_checks: u64,
+    /// The reference marker's queue, in the tests: `Some` resolves
+    /// ephemerons in rounds, as core did until 5a.12b, for the tests that
+    /// compare the two markings (`run_mark_phase_by_rounds`).
+    #[cfg(test)]
+    by_rounds: Option<Vec<TaggedValue>>,
     /// The object [`Self::trace_object_children`] is tracing, in a check
     /// build: the owner a host payload it reports must be recorded with
     /// ([`Self::trace_host`]).
@@ -1552,7 +1564,10 @@ impl<'h> GcVisitor<'h> {
             walks: TreeWalks::marking(heap),
             seen_link_tables: FxHashSet::default(),
             last_link_table: 0,
-            pending_ephemerons: Vec::new(),
+            pending: PendingKeys::default(),
+            ephemeron_checks: 0,
+            #[cfg(test)]
+            by_rounds: None,
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             tracing: TaggedValue::DEAD_SLOT,
         };
@@ -1596,6 +1611,7 @@ impl<'h> GcVisitor<'h> {
             let index = tv.heap_index() as usize;
             if self.marks.strings.set(index) {
                 self.marks.live_payload += account::string_payload(&heap.strings[index]);
+                self.wake(tv);
             }
             false
         } else if tv.is_object() {
@@ -1606,6 +1622,68 @@ impl<'h> GcVisitor<'h> {
         };
         if newly_marked {
             self.worklist.push(tv);
+        }
+    }
+
+    /// `tv` is marked, and being traced (or, a string, which is never
+    /// traced, was marked just now): the ephemerons parked on it wake, to be
+    /// resolved in [`Self::drain`]. A load and a branch while no key waits.
+    /// Called from the trace, not from [`Self::visit`]: on `visit`, inlined
+    /// into every edge, the same check cost the marker about 4% of its
+    /// instructions on a heap with no ephemeron, and about 1.5% here
+    /// (5a.12b, a million-pair tree collected 30 times on the VM).
+    #[inline(always)]
+    fn wake(&mut self, tv: TaggedValue) {
+        if !self.pending.is_empty() {
+            self.wake_waiting(tv);
+        }
+    }
+
+    /// [`Self::wake`]'s probe, out of line, so that the trace it sits in
+    /// carries no inlined hash map removal for a case most heaps never
+    /// have.
+    #[cold]
+    #[inline(never)]
+    fn wake_waiting(&mut self, tv: TaggedValue) {
+        self.pending.wake(tv.to_word());
+    }
+
+    /// An ephemeron marking reached, with the pair it holds (SRFI 124):
+    /// where its key is marked already, or can never die, its key and datum
+    /// are traced now; otherwise it waits on the key, and its datum is
+    /// traced if a mark wakes it, and never otherwise. A broken one holds
+    /// nothing. Marking reaches an ephemeron once, so this asks once.
+    #[inline]
+    fn meet_ephemeron(&mut self, tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>) {
+        let Some((key, datum)) = pair else {
+            return;
+        };
+        #[cfg(test)]
+        if let Some(queue) = &mut self.by_rounds {
+            queue.push(tv);
+            return;
+        }
+        self.ephemeron_checks += 1;
+        if self.value_is_live(key) {
+            self.visit(key);
+            self.visit(datum);
+        } else {
+            self.pending.park(key.to_word(), tv.to_word());
+        }
+    }
+
+    /// A parked ephemeron whose key a mark woke: its datum traced. Its
+    /// key is marked, and it is not broken, since nothing breaks one
+    /// before marking ends.
+    #[inline]
+    fn resolve_woken(&mut self, word: Word) {
+        // SAFETY: a word `meet_ephemeron` parked, an ephemeron's own
+        // (`TaggedValue::to_word`), which the visitor's borrow of the heap
+        // keeps unchanged until marking ends.
+        let tv = unsafe { TaggedValue::from_word(word) };
+        if let Some(Some((key, datum))) = self.heap.ephemeron_state(tv) {
+            debug_assert!(self.value_is_live(key), "woken with its key unmarked");
+            self.visit(datum);
         }
     }
 
@@ -1624,16 +1702,18 @@ impl<'h> GcVisitor<'h> {
     /// Whether `tv` is reachable independently of the ephemeron holding it:
     /// either it is not a heap cell at all, or marking has already reached it.
     ///
-    /// Private: only the ephemeron fixpoint in `run_mark_phase` may ask, and
-    /// only there is the answer meaningful. A root provider calling it from
+    /// Private: only the ephemeron fixpoint (`meet_ephemeron`, and the
+    /// tests' reference marking) may ask, and only there is the answer
+    /// meaningful: a key unmarked when asked is parked until a mark wakes
+    /// it, so an early "no" costs nothing. A root provider calling it from
     /// `trace_roots` would get "not yet marked" for most live objects, because
     /// the worklist has barely drained — and skipping a trace on that basis is
     /// a use-after-free. The fixpoint must also not *cause* the key to be
     /// marked, which is the whole difference between a weak key and a strong
     /// one.
     ///
-    /// Always inlined, with `MarkBits::is_marked`, for the fixpoint's loop
-    /// (#1115, `run_mark_phase`).
+    /// Always inlined, with `MarkBits::is_marked`, for the marker's path
+    /// (#1115).
     #[inline(always)]
     fn value_is_live(&self, tv: TaggedValue) -> bool {
         // No arena tracks an immediate, and none tracks a closure either, so
@@ -1679,13 +1759,19 @@ impl<'h> GcVisitor<'h> {
 
     /// Process the worklists to a fixed point: the heap's, and the walk
     /// state's (`CoreModel::drain_walks`, `TreeWalks`' drain) whenever the
-    /// heap's is empty, until neither has work. The ephemeron rounds read
-    /// liveness only after this, so every queued environment, continuation
-    /// and continuation environment has been walked by then.
+    /// heap's is empty, until neither has work.
+    ///
+    /// The ephemeron fixpoint is part of it (5a.12b, #609): a woken
+    /// ephemeron's datum is traced whenever the heap's worklist is empty,
+    /// beside the walks, so a key that only a payload or a walked structure
+    /// reaches wakes its ephemerons in the same loop, and the loop ends
+    /// only when nothing marked can wake another.
     fn drain(&mut self) {
         loop {
             if let Some(tv) = self.worklist.pop() {
                 self.trace_children(tv);
+            } else if let Some(word) = self.pending.next_woken() {
+                self.resolve_woken(word);
             } else if !CoreModel::drain_walks(self) {
                 break;
             }
@@ -1728,6 +1814,10 @@ impl<'h> GcVisitor<'h> {
     }
 
     fn trace_children(&mut self, tv: TaggedValue) {
+        // Its ephemerons wake as it is traced, not as it is marked, which
+        // keeps `visit` small (5a.12b); the drain pops every object it
+        // marked before it ends, so each wakes in the same drain.
+        self.wake(tv);
         let heap = self.heap;
         let idx = tv.heap_index() as usize;
         if tv.is_pair() {
@@ -1793,13 +1883,13 @@ impl<'h> GcVisitor<'h> {
             // A swept slot.
             | HeapObjectData::Free => {}
 
-            // Weak key, SRFI 124: neither field is traced here. The datum
-            // must survive only as long as the *key* does, so tracing either
-            // one now would be wrong — tracing the key would make the pair
-            // strong, and tracing the datum would let a dead key keep it
-            // alive. Both wait for the ephemeron fixpoint below, which traces
-            // a pair only once it knows the key is reachable some other way.
-            HeapObjectData::Ephemeron(_) => self.pending_ephemerons.push(tv),
+            // Weak key, SRFI 124: neither field is traced as an edge. The
+            // datum must survive only as long as the *key* does, so tracing
+            // either one unconditionally would be wrong — tracing the key
+            // would make the pair strong, and tracing the datum would let a
+            // dead key keep it alive. `meet_ephemeron` traces both only once
+            // the key is marked some other way: now, or when a mark wakes it.
+            HeapObjectData::Ephemeron(pair) => self.meet_ephemeron(tv, *pair),
 
             // A VM continuation's payload (#945): the VM's head, its
             // extents' vectors and fixnums, and its copy of the register
@@ -2559,12 +2649,13 @@ impl Default for MarkSweepCollector {
     }
 }
 
-/// The complete mark phase: root tracing, the ephemeron fixpoint (SRFI
-/// 124), and breaking the ephemerons it left unretained, in the one order
-/// that is sound. The breaking runs once the visitor, and its borrow of the
-/// heap, are done: an ephemeron's pair is a plain field, written through
-/// `&mut Heap` (4g.1, #1019), and a pair is broken only after the whole
-/// transitive closure, since a later round could still mark its key. A unit's link table is no such kind since #943: the code
+/// The complete mark phase: root tracing, marking with the ephemeron
+/// fixpoint (SRFI 124) inside it (5a.12b, #609), and breaking the
+/// ephemerons it left unretained, in the one order that is sound. The
+/// breaking runs once the visitor, and its borrow of the heap, are done: an
+/// ephemeron's pair is a plain field, written through `&mut Heap` (4g.1,
+/// #1019), and a pair is broken only after the whole transitive closure,
+/// since any later mark could still wake it. A unit's link table is no such kind since #943: the code
 /// descriptors that hold it trace it as an edge, in `drain`
 /// (`visit_link_table`). Nor is a VM continuation since #945: its payload is
 /// the object's own, traced as an edge too.
@@ -2589,7 +2680,11 @@ impl Default for MarkSweepCollector {
 /// whose payloads lived in weak side tables on `VmState`: a round
 /// broadcast each id marking had reached to the providers, which traced
 /// the payloads it keyed, and a prune after marking dropped the entries
-/// whose handle had died (`trace_weak_ids`, `sweep_weak`).
+/// whose handle had died (`trace_weak_ids`, `sweep_weak`). Until 5a.12b
+/// the fixpoint ran in rounds after marking, each rescanning every pending
+/// ephemeron, about n²/2 checks on a chain of n built against the marking's
+/// order (#609); the tests keep it as their reference
+/// (`run_mark_phase_by_rounds`).
 pub(crate) fn run_mark_phase(
     heap: &mut Heap,
     roots: &[&dyn RootProvider<CoreModel>],
@@ -2609,72 +2704,81 @@ pub(crate) fn run_mark_phase(
     visitor.drain();
     lap(&mut phases.mark);
 
-    // Ephemerons (SRFI 124): a pair whose key is *already* marked is
-    // retained, and only then are its key and datum traced, which may mark
-    // another pair's key; so round after round, until one retains nothing.
+    // Ephemerons (SRFI 124) were resolved inside `drain` (5a.12b, #609):
+    // one met with its key marked traced its key and datum at once, and one
+    // whose key was not yet parked until a mark woke it. A unit's link table
+    // needs no round of its own (#943): whatever reaches a code descriptor
+    // — a closure, a frame's code word, a continuation's payload, an
+    // ephemeron's datum — reaches its table in the same `drain`.
     //
-    // A unit's link table needs no round of its own (#943): whatever reaches
-    // a code descriptor — a closure, a frame's code word, a continuation's
-    // payload, an ephemeron's datum — reaches its table in the same `drain`.
-    //
-    // Terminates because each retaining round permanently removes at least
-    // one pair from a finite `pending_ephemerons`. Note it is *not* that
-    // `pending` shrinks each round — `drain` can discover new ephemerons and
-    // grow it.
+    // Whatever no mark woke has an unreachable key: break it, so its datum
+    // stops being a root and `ephemeron-broken?` answers #t. Marking is
+    // over, so nothing marks again: the marks are final, and the visitor's
+    // borrow of the heap ends here. The sweep, which frees the keys, comes
+    // after this returns.
+    let unretained = visitor.pending.take_unwoken();
+    let checks = visitor.ephemeron_checks;
+    let marks = visitor.finish();
+    for word in unretained {
+        // SAFETY: a word `meet_ephemeron` parked, an ephemeron's own, whose
+        // object the borrow that just ended kept: it is marked, so the sweep
+        // has not freed it.
+        heap.break_ephemeron(unsafe { TaggedValue::from_word(word) });
+    }
+    heap.gc_last_ephemeron_checks = checks;
+    lap(&mut phases.weak);
+
+    (marks, phases)
+}
+
+/// The reference marking for the tests: [`run_mark_phase`] with the
+/// ephemeron fixpoint core ran until 5a.12b (#609), round after round over
+/// every pending ephemeron until a round retains nothing. It shares the
+/// tracing and differs only in how a key's liveness is resolved, which is
+/// what the comparison in `heap::fixpoint_tests` judges. It breaks what it
+/// leaves, as the real one does.
+#[cfg(test)]
+pub(crate) fn run_mark_phase_by_rounds(
+    heap: &mut Heap,
+    roots: &[&dyn RootProvider<CoreModel>],
+) -> MarkBits {
+    let mut visitor = GcVisitor::new(&*heap);
+    visitor.by_rounds = Some(Vec::new());
+    for provider in roots {
+        provider.trace_roots(RootPass::Major, &mut visitor);
+    }
+    visitor.drain();
     loop {
         let mut progressed = false;
-        let mut pending = std::mem::take(&mut visitor.pending_ephemerons);
-        // A loop by hand, not `Vec::retain` (#1115): this body runs once per
-        // pending pair per round, about n²/2 times on a chain of n, and with
-        // a closure the inliner chose per build where the call inside it
-        // fell — at `MarkBits::is_marked`, or at `value_is_live` with the
-        // `unwrap_or` left in the callee — and the probe
-        // `ephem-chain-16k-forward` read one of two counts 3.6% apart. With
-        // no closure, and the two helpers `#[inline(always)]`, the body has
-        // no call but `visit`. Order is kept, as `retain` kept it.
-        let mut kept = 0;
-        for at in 0..pending.len() {
-            let tv = pending[at];
+        let pending = visitor.by_rounds.replace(Vec::new()).unwrap_or_default();
+        let mut kept = Vec::new();
+        for tv in pending {
             let Some((key, datum)) = heap.ephemeron_state(tv).flatten() else {
-                continue; // not an ephemeron, or already broken: dropped
+                continue;
             };
-            // An immediate key has no cell that can die, so `value_is_live`
-            // answers true for it; a heap key must already be marked by some
-            // path other than this pair.
+            visitor.ephemeron_checks += 1;
             if visitor.value_is_live(key) {
                 visitor.visit(key);
                 visitor.visit(datum);
                 progressed = true;
             } else {
-                pending[kept] = tv;
-                kept += 1;
+                kept.push(tv);
             }
         }
-        pending.truncate(kept);
-        // `visit` only enqueues, so `pending_ephemerons` is still empty here
-        // and `drain` is what can refill it — hence the append rather than an
-        // assignment.
         visitor.drain();
-        visitor.pending_ephemerons.append(&mut pending);
-
+        visitor.by_rounds.as_mut().unwrap().append(&mut kept);
         if !progressed {
             break;
         }
     }
-
-    // Whatever is still pending has an unreachable key: break it, so its datum
-    // stops being a root and `ephemeron-broken?` answers #t. The fixpoint is
-    // over, so nothing marks again: the marks are final, and the visitor's
-    // borrow of the heap ends here. The sweep, which frees the keys, comes
-    // after this returns.
-    let unretained = std::mem::take(&mut visitor.pending_ephemerons);
+    let unretained = visitor.by_rounds.take().unwrap_or_default();
+    let checks = visitor.ephemeron_checks;
     let marks = visitor.finish();
     for tv in unretained {
         heap.break_ephemeron(tv);
     }
-    lap(&mut phases.weak);
-
-    (marks, phases)
+    heap.gc_last_ephemeron_checks = checks;
+    marks
 }
 
 impl Collector for MarkSweepCollector {
@@ -2777,7 +2881,7 @@ unsafe impl GcSlotVisitor<CoreModel> for GcVisitor<'_> {
     /// Both marked strongly: the key and the datum are retained, which can
     /// only keep alive (the leak direction), never free. No path in core
     /// reports an ephemeron here: the arena's ephemerons keep the marker's
-    /// own queue (`pending_ephemerons`, `run_mark_phase`'s fixpoint),
+    /// own pending map (`GcVisitor::meet_ephemeron`, 5a.12b),
     /// which breaks one whose key dies. But safe code can reach this, and a
     /// panic mid-marking would leave the frames it counted re-stamped
     /// (#991), so it marks rather than panicking (decision 5 on #1053).
@@ -2909,8 +3013,7 @@ mod tests {
         unsafe impl RootProvider<CoreModel> for Reporting {
             fn trace_roots(&self, _pass: RootPass, visitor: &mut DynSlotVisitor<'_>) {
                 // Slots over copies of the cells' words: no `Trace` of core
-                // reports an ephemeron, and core casts a cell in place only
-                // inside `heap/trace.rs`. So this checks what the marker
+                // reports an ephemeron. So this checks what the marker
                 // keeps, not where the slots live.
                 let mut key = self.key.get().to_word();
                 let mut datum = self.datum.get().to_word();
@@ -2949,8 +3052,8 @@ mod tests {
     /// `None`, and the key and the datum are swept, so the broken pair holds
     /// no word of a freed slot. One whose key is rooted keeps both. The
     /// third pair's key is reached only through the second's datum, a pair
-    /// that the drain after the first round traces, so only the fixpoint's
-    /// second round retains it, and the break must wait for that round.
+    /// traced only once the second is retained, so the third waits on its
+    /// key until then, and the break must wait for the whole marking.
     #[test]
     fn a_dead_keys_ephemeron_is_broken_and_its_key_and_datum_swept() {
         let mut heap = Heap::new();
@@ -2983,7 +3086,7 @@ mod tests {
         assert_eq!(
             heap.ephemeron_state(chained),
             Some(Some((chained_key, chained_datum))),
-            "retained in the fixpoint's second round"
+            "retained once the datum before it marked its key"
         );
         assert_eq!(heap.vector_ref(chained_datum, 0), TaggedValue::fixnum(5));
     }
