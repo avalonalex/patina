@@ -157,6 +157,7 @@ impl Reference {
 impl UnderTest for Reference {
     const COMPLETES: bool = true;
     const LINEAR: bool = false;
+    const MARKS: bool = true;
 
     fn with_reservation(reservation: Reservation) -> Self {
         Self {

@@ -24,6 +24,7 @@ pub(crate) struct NullGc {
 impl UnderTest for NullGc {
     const COMPLETES: bool = false;
     const LINEAR: bool = true;
+    const MARKS: bool = false;
 
     fn with_reservation(reservation: Reservation) -> Self {
         Self {

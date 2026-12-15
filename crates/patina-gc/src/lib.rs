@@ -73,6 +73,10 @@
 //! - the finalization registry ([`finalize`], 5a.7): [`FinalRegistry`],
 //!   with young and old lists, the [`WeakRegistry`]'s `finals`, which a
 //!   major classifies at its step 7 and the embedder drains in id order.
+//! - the heap verifier ([`verify`](mod@verify), 5a.9): a walk from the roots that
+//!   checks each word against the metadata and the layout table, and after
+//!   a major the marks, `END` bits and live counts, reporting each
+//!   [`Violation`];
 //! - the conformance suite (`conformance`, 5a.8, tests only): the entries
 //!   §14 asks of every collector, run on `MarkRegion`, a `NullGc` that
 //!   frees nothing and a naive reference collector, through an adapter
@@ -105,6 +109,7 @@ pub mod stats;
 pub mod table;
 #[cfg(any(test, feature = "test-model"))]
 pub mod test_model;
+pub mod verify;
 pub mod visit;
 pub mod vm;
 mod weak;
@@ -128,6 +133,7 @@ pub use slot::HeapSlot;
 pub use space::marker::MarkCounts;
 pub use stats::{ArenaCounts, GcStats, PhaseTimes};
 pub use table::HeapTable;
+pub use verify::{VerifyPhase, VerifyReport, Violation, verify};
 pub use visit::{RootPass, RootProvider, SlotVisitor, WalkState};
 pub use vm::{VirtualMemory, default_vm};
 pub use word::{Address, BWP, STAMP_SHIFT, Word};
