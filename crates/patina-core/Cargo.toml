@@ -76,8 +76,7 @@ test-support = []
 # lints it. patina-gc's `HeapSlot`, `MetaByte` and `Mutator` (its own words
 # as atomics) have threaded bodies of their own, and so has its `HeapTable`,
 # behind a lock there, which core re-exports since 5a.3 (#1053). This
-# feature forwards to patina-gc's, which is not additive (it removes
-# `HeapSlot::from_cell`), so the two cannot disagree.
+# feature forwards to patina-gc's, so the two cannot disagree.
 threaded = ["patina-gc/threaded"]
 
 [lints.rust]

@@ -298,10 +298,10 @@ pub use patina_gc::stats::{ArenaCounts, GcStats};
 /// edge and never what is behind it. Code's literals are walked at once, for
 /// every visitor, since their callers lend a borrowed expression.
 ///
-/// A slot is a [`HeapSlot`], the collector's word cell (D3 (a) on #1053):
-/// core's `Cell<TaggedValue>` reaches one only through its `Trace`, which
-/// casts the cell in place (`heap/trace.rs`), so a slot a provider reports
-/// is where its value lives. A pinned value is its [`Word`]
+/// A slot is a [`HeapSlot`], the collector's word cell (D3 on #1053):
+/// core reaches one only through a [`ValueSlot`](crate::ValueSlot)'s
+/// `Trace`, which lends the slot itself (`value_slot.rs`), so a slot a
+/// provider reports is where its value lives. A pinned value is its [`Word`]
 /// ([`TaggedValue::to_word`]). The heap a visitor lends is core's [`Heap`]
 /// (`CoreModel`'s `Heap`, Q1 (d) on #1053): the VM's walk of its frames
 /// reads its register maps through it.

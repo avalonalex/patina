@@ -31,11 +31,10 @@ gc-check = []
 # behind a `Mutex` in place of a `RefCell` (core's table until 5a.3, #1053).
 # Bodies only, as core's
 # feature, which forwards to this one; `--all-features` clippy lints them.
-# This crate's first feature that is not additive, deliberately: it removes
-# `HeapSlot::from_cell` and `from_cells` (D3 (a) on #1053), which would let
-# safe code race a `Cell`'s owner once a slot is `Sync`. Core forwards its
-# own `threaded` to this one, so the two cannot disagree; were they to, core
-# would fail to compile, not misbehave.
+# Additive: every item exists in both builds. Until 5a.12a's PR 4 it was
+# not, removing the plain build's cast of a `Cell` to a slot
+# (`HeapSlot::from_cell`, D3 (a) on #1053), which would have let safe code
+# race a `Cell`'s owner once a slot is `Sync`.
 threaded = []
 # `test_model`, the object model the collector's own tests run on (5a.4,
 # #1053), for a crate whose tests use it, from its [dev-dependencies], as
