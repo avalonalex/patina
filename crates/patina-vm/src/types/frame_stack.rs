@@ -69,7 +69,7 @@ use super::continuation::StackCopy;
 use super::{CallFrame, Reg};
 use patina_core::heap::reservation::Reservation;
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{Carrier, Trace};
+use patina_core::{Carrier, Trace, ValueSlot};
 use std::cell::Cell;
 use std::ops::Deref;
 use std::pin::Pin;
@@ -173,7 +173,7 @@ pub(crate) struct NoRoom;
 /// beside the machine has a vector of its own size (a captured copy's,
 /// until 4e.5). The live stack's is a reservation of
 /// address space ([`Reserved`]), which never moves and does not grow.
-pub trait Buffer: Deref<Target = [Cell<TaggedValue>]> {
+pub trait Buffer: Deref<Target = [ValueSlot]> {
     /// Whether `more` words fit past the ones held. A buffer that grows
     /// makes the room and answers `true`. A reservation answers `false` at
     /// its end, and then nothing may be written.
@@ -181,7 +181,7 @@ pub trait Buffer: Deref<Target = [Cell<TaggedValue>]> {
 
     /// The buffer's first word. Good for writing the words
     /// [`Self::make_room`] last allowed, which start at its length.
-    fn as_mut_ptr(&mut self) -> *mut Cell<TaggedValue>;
+    fn as_mut_ptr(&mut self) -> *mut ValueSlot;
 
     /// Take the words below `len` as the buffer's.
     ///
@@ -199,7 +199,7 @@ pub trait Buffer: Deref<Target = [Cell<TaggedValue>]> {
     fn capacity(&self) -> usize;
 }
 
-impl Buffer for Vec<Cell<TaggedValue>> {
+impl Buffer for Vec<ValueSlot> {
     #[inline(always)]
     fn make_room(&mut self, more: usize) -> bool {
         self.reserve(more);
@@ -207,7 +207,7 @@ impl Buffer for Vec<Cell<TaggedValue>> {
     }
 
     #[inline(always)]
-    fn as_mut_ptr(&mut self) -> *mut Cell<TaggedValue> {
+    fn as_mut_ptr(&mut self) -> *mut ValueSlot {
         Vec::as_mut_ptr(self)
     }
 
@@ -373,7 +373,7 @@ impl Reserved {
     /// The first word's address, which is the reservation's and never
     /// changes.
     #[inline(always)]
-    fn first(&self) -> *mut Cell<TaggedValue> {
+    fn first(&self) -> *mut ValueSlot {
         // A reservation is page-aligned, so the cast keeps a word's
         // alignment.
         self.reservation.base().as_ptr().cast()
@@ -388,16 +388,16 @@ impl Reserved {
 }
 
 impl Deref for Reserved {
-    type Target = [Cell<TaggedValue>];
+    type Target = [ValueSlot];
 
     #[inline(always)]
-    fn deref(&self) -> &[Cell<TaggedValue>] {
+    fn deref(&self) -> &[ValueSlot] {
         // SAFETY: the reservation is this buffer's own, readable and
         // writable for its life and aligned to a page. The first `len`
         // words were written through `as_mut_ptr` before `set_len` took
         // them in, and `len` words are inside it (`make_room`). A word is
-        // a `Cell`, so a shared slice allows the writes the stack makes
-        // through it.
+        // a `ValueSlot`, a cell, so a shared slice allows the writes the
+        // stack makes through it.
         unsafe { std::slice::from_raw_parts(self.first(), self.len) }
     }
 }
@@ -412,7 +412,7 @@ impl Buffer for Reserved {
     }
 
     #[inline(always)]
-    fn as_mut_ptr(&mut self) -> *mut Cell<TaggedValue> {
+    fn as_mut_ptr(&mut self) -> *mut ValueSlot {
         self.first()
     }
 
@@ -448,7 +448,7 @@ impl std::fmt::Debug for Reserved {
 /// Put a copy of `words`, a continuation's copy of a stack in the heap
 /// (#945), on the end of `buffer`, as one run of stores, or refuse where
 /// they do not fit. `<[T]>::to_vec` and `extend_from_slice` clone a slice
-/// of cells an element at a time under a guard, which costs a capture
+/// of slots an element at a time under a guard, which costs a capture
 /// several instructions a word.
 #[inline(always)]
 fn extend_words<B: Buffer>(buffer: &mut B, words: &[TaggedValue]) -> Result<(), NoRoom> {
@@ -473,7 +473,7 @@ fn extend_words<B: Buffer>(buffer: &mut B, words: &[TaggedValue]) -> Result<(), 
     unsafe {
         let at = buffer.as_mut_ptr().add(len);
         for i in 0..words.len() {
-            at.add(i).write(Cell::new(source.add(i).read()));
+            at.add(i).write(ValueSlot::new(source.add(i).read()));
         }
         buffer.set_len(len + words.len());
     }
@@ -481,9 +481,9 @@ fn extend_words<B: Buffer>(buffer: &mut B, words: &[TaggedValue]) -> Result<(), 
 }
 
 /// A copy of `words`, in a buffer of its size.
-fn copy_words(words: &[Cell<TaggedValue>]) -> Vec<Cell<TaggedValue>> {
+fn copy_words(words: &[ValueSlot]) -> Vec<ValueSlot> {
     let mut copy = Vec::with_capacity(words.len());
-    copy.extend(words.iter().map(|word| Cell::new(word.get())));
+    copy.extend(words.iter().map(ValueSlot::clone));
     copy
 }
 
@@ -500,7 +500,7 @@ fn copy_words(words: &[Cell<TaggedValue>]) -> Vec<Cell<TaggedValue>> {
 /// collection walks its frames under their maps (`gc_roots::trace_frames`,
 /// #906), and `ExecutionState` skips the field.
 #[derive(Debug, Trace)]
-pub struct FrameStack<B = Vec<Cell<TaggedValue>>> {
+pub struct FrameStack<B = Vec<ValueSlot>> {
     /// The headers and the registers, bottom first.
     words: B,
     /// The index in `words` of the top frame's first register, or 0 with
@@ -664,7 +664,7 @@ impl<B: Buffer> FrameStack<B> {
         }
         self.spill_pc();
         let at = out.len();
-        out.extend(self.words[cut..].iter().map(Cell::get));
+        out.extend(self.words[cut..].iter().map(ValueSlot::get));
         let link = &mut out[at + HEADER_WORDS - LINK];
         *link = link_word(HEADER_WORDS, link_num_regs(*link));
         self.base - cut
@@ -679,7 +679,7 @@ impl<B: Buffer> FrameStack<B> {
 
     /// Every word, headers and registers, bottom first.
     #[inline(always)]
-    pub(crate) fn words(&self) -> &[Cell<TaggedValue>] {
+    pub(crate) fn words(&self) -> &[ValueSlot] {
         &self.words
     }
 
@@ -744,7 +744,7 @@ impl<B: Buffer> FrameStack<B> {
 
     /// The header word `field` words below the first register at `base`.
     #[inline(always)]
-    fn header(&self, base: usize, field: usize) -> &Cell<TaggedValue> {
+    fn header(&self, base: usize, field: usize) -> &ValueSlot {
         &self.words[base - field]
     }
 
@@ -912,15 +912,15 @@ impl<B: Buffer> FrameStack<B> {
         // SAFETY: `make_room` allowed `total` words past `len`, so every
         // write below is inside the buffer and past the initialized
         // words. All `total` are written before `set_len` takes them in,
-        // and a `Cell<TaggedValue>` has no destructor to run on what the
+        // and a `ValueSlot` has no destructor to run on what the
         // spare room held.
         unsafe {
             let at = self.words.as_mut_ptr().add(len);
             for (i, word) in header.into_iter().enumerate() {
-                at.add(i).write(Cell::new(word));
+                at.add(i).write(ValueSlot::new(word));
             }
             for i in 0..num_regs {
-                at.add(HEADER_WORDS + i).write(Cell::new(fill));
+                at.add(HEADER_WORDS + i).write(ValueSlot::new(fill));
             }
             self.words.set_len(len + total);
         }
@@ -1021,7 +1021,7 @@ impl<B: Buffer> FrameStack<B> {
         unsafe {
             let at = self.words.as_mut_ptr();
             for i in len..end {
-                at.add(i).write(Cell::new(fill));
+                at.add(i).write(ValueSlot::new(fill));
             }
             self.words.set_len(end);
         }
@@ -1255,7 +1255,7 @@ impl FrameStack {
 /// of one ([`Frames::of_copy`]).
 pub(crate) struct Frames<'a> {
     /// The stack's words.
-    words: &'a [Cell<TaggedValue>],
+    words: &'a [ValueSlot],
     /// The top frame's first register, and its pc, which the stack keeps
     /// beside its words.
     top: usize,
@@ -1271,7 +1271,7 @@ impl<'a> Frames<'a> {
     /// capture's pass writes through (`gc_roots::retire_snapshot`), and its
     /// base. The top frame's pc is in its header, where
     /// [`FrameStack::copy_above_into`] put it.
-    pub(crate) fn of_copy(words: &'a [Cell<TaggedValue>], base: usize) -> Self {
+    pub(crate) fn of_copy(words: &'a [ValueSlot], base: usize) -> Self {
         let pc = match base {
             0 => 0,
             base => meta_pc(words[base - META].get()),
@@ -1723,7 +1723,7 @@ mod tests {
         assert_eq!(
             stack.words()[20..]
                 .iter()
-                .map(Cell::get)
+                .map(ValueSlot::get)
                 .collect::<Vec<_>>(),
             [TaggedValue::fixnum(7); 3]
         );

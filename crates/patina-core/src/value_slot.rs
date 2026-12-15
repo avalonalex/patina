@@ -57,6 +57,23 @@ impl ValueSlot {
         old
     }
 
+    /// The values `values` as a run of slots, at their addresses, for as
+    /// long as they are borrowed: a capture's copy of the frames, walked as
+    /// the live stack is (`HeapSlot::from_mut_slice`'s twin). The borrow is
+    /// exclusive, so no other access to the words can race the slots, in
+    /// either build.
+    #[inline(always)]
+    pub fn from_mut_slice(values: &mut [TaggedValue]) -> &[ValueSlot] {
+        // SAFETY: `TaggedValue` is `repr(transparent)` over `u64`, and
+        // `ValueSlot` over `HeapSlot`, which is over `Cell<u64>` or, under
+        // `threaded`, `AtomicU64` of `u64`'s size and alignment (asserted
+        // in `patina-gc`); so the slice is a slice of slots of the same
+        // length and layout. The exclusive borrow is handed on, shared, for
+        // the same lifetime, so nothing else reaches the words meanwhile;
+        // and each word is a value's, which `get` reads back.
+        unsafe { &*(std::ptr::from_mut(values) as *const [ValueSlot]) }
+    }
+
     /// The run of slots `run` is, at the same addresses.
     #[inline(always)]
     fn slots(run: &[ValueSlot]) -> &[HeapSlot] {

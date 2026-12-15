@@ -394,7 +394,7 @@ impl CaptureFrames<'_> {
 /// The frames and the registers a continuation's copy holds, for the
 /// census's hooks, and `(0, 0)` in a build without the census, which walks
 /// nothing (`FrameStack::census_shape`).
-fn copy_census_shape(copy: &[std::cell::Cell<TaggedValue>], base: usize) -> (usize, usize) {
+fn copy_census_shape(copy: &[patina_core::ValueSlot], base: usize) -> (usize, usize) {
     if patina_core::census::GC_CENSUS {
         let frames = crate::types::frame_stack::Frames::of_copy(copy, base).count();
         (
@@ -1547,7 +1547,7 @@ impl VmState {
         let at = payload.len();
         let base = frames.copy_into(&self.execution, &mut payload);
         set_payload_base(&mut payload, base);
-        let copy = std::cell::Cell::from_mut(&mut payload[at..]).as_slice_of_cells();
+        let copy = patina_core::ValueSlot::from_mut_slice(&mut payload[at..]);
         gc_roots::retire_snapshot(copy, base, Some(head.deliver_reg), &self.heap.borrow());
         debug_assert_eq!(payload.len(), payload.capacity(), "made at its size");
         self.heap.borrow_mut().alloc_vm_continuation(payload)
@@ -1566,7 +1566,7 @@ impl VmState {
         let at = payload.len();
         let base = frames.copy_into(&self.execution, &mut payload);
         set_payload_base(&mut payload, base);
-        let copy = std::cell::Cell::from_mut(&mut payload[at..]).as_slice_of_cells();
+        let copy = patina_core::ValueSlot::from_mut_slice(&mut payload[at..]);
         gc_roots::retire_snapshot(copy, base, head.deliver_reg, &self.heap.borrow());
         let (frames, registers) = copy_census_shape(copy, base);
         patina_core::census::capture_delimited(frames, registers);

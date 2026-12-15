@@ -58,8 +58,7 @@ use patina_core::{CoreModel, DynSlotVisitor, GC_CHECK, RootPass, RootProvider, T
 
 use crate::types::frame_stack::{Buffer, Frames};
 use crate::types::{CallFrame, CodeBody, CodeRef, FrameStack, Reg};
-use patina_core::TaggedValue;
-use std::cell::Cell;
+use patina_core::{TaggedValue, ValueSlot};
 
 use super::VmState;
 
@@ -170,8 +169,8 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
             // which is sound only because descriptors never move in any
             // planned collector (the non-moving space, PRD/GC_PRD.md §7). A
             // collector that moves them reports every frame's word again.
-            // Each report goes through `Trace`, the one way a cell becomes
-            // a slot (D3 (a), #1053), a run in one report.
+            // Each report goes through `ValueSlot`'s `Trace`, which lends
+            // the slot itself (5a.12a, #1053), a run in one report.
             let code = &words[base - 3];
             if shown != Some(code.get()) {
                 code.trace(visitor);
@@ -242,7 +241,7 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
 #[cold]
 #[inline(never)]
 pub(in crate::runtime) fn retire_snapshot(
-    words: &[Cell<TaggedValue>],
+    words: &[ValueSlot],
     base: usize,
     hole: Option<Reg>,
     heap: &Heap,
@@ -276,7 +275,7 @@ fn resolve_escaping(heap: &Heap, desc: TaggedValue) -> Option<*const CodeBody> {
 /// it, and then each run of that frame's registers its map keeps.
 enum Scanned<'a> {
     Frame(&'a CallFrame<'a>),
-    Live(&'a [Cell<TaggedValue>]),
+    Live(&'a [ValueSlot]),
 }
 
 /// The walk [`trace_frames`] and [`retire_snapshot`] share: for each frame
@@ -301,7 +300,7 @@ enum Scanned<'a> {
 /// edit here is checked by it.
 #[inline(always)]
 fn scan_frames(
-    words: &[Cell<TaggedValue>],
+    words: &[ValueSlot],
     frames: Frames<'_>,
     mut resolve: impl FnMut(TaggedValue) -> Option<*const CodeBody>,
     mut each: impl FnMut(Scanned<'_>),
@@ -373,10 +372,10 @@ fn scan_frames(
 /// (`test_support::DropHighestLive`, #625); `None` outside the controls.
 #[inline(always)]
 fn scan_window(
-    window: &[Cell<TaggedValue>],
+    window: &[ValueSlot],
     roots: &[u64],
     dropped: Option<usize>,
-    live: &mut impl FnMut(&[Cell<TaggedValue>]),
+    live: &mut impl FnMut(&[ValueSlot]),
 ) {
     // Where the run of kept registers now open starts.
     let mut run = 0;
@@ -542,22 +541,22 @@ mod tests {
     use std::rc::Rc;
 
     /// A window of `len` registers, register `r` holding the fixnum `r`.
-    fn window(len: usize) -> Vec<Cell<TaggedValue>> {
+    fn window(len: usize) -> Vec<ValueSlot> {
         (0..len as i64)
-            .map(|reg| Cell::new(TaggedValue::fixnum(reg)))
+            .map(|reg| ValueSlot::new(TaggedValue::fixnum(reg)))
             .collect()
     }
 
     /// The registers `scan_window` hands to `live`, by number, in the order
     /// it hands them, with the runs it handed them in.
     fn scan(
-        window: &[Cell<TaggedValue>],
+        window: &[ValueSlot],
         roots: &[u64],
         dropped: Option<usize>,
     ) -> (Vec<usize>, Vec<std::ops::Range<usize>>) {
         let mut reported = Vec::new();
         let mut runs = Vec::new();
-        let mut live = |run: &[Cell<TaggedValue>]| {
+        let mut live = |run: &[ValueSlot]| {
             // Where the run lies in the window: the walk reports each
             // register where it lives, not a copy.
             let start = window
