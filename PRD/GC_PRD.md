@@ -1666,6 +1666,12 @@ with linear work (counted); mark sets checked against a naive-fixpoint reference
 traced and an unreached payload queued; a young value stored into an old payload through `store` surviving the next
 minor; `drain` in id order, `drain_all` at teardown, nothing finalized inside `collect`; the epilogue order; with two
 `Mutator`s, both buffers retired and both logs drained.
+Until the `Collector` impls (Q-N2 on [#1053]) and the public host-payload seam (Q4, Q-W1 and T2-B), 5a.8's first PR
+runs it inside the crate, under `cfg(test)` (`patina-gc`'s `conformance` module), through an adapter over what a major
+is lent today, on `MarkRegion`'s inherent major, a `NullGc` and the reference collector; it moves to
+`crates/patina-gc/tests/` over `Collector` once both are ruled. Each entry checks soundness of every collector and,
+where a collection reports itself complete, that it keeps, breaks and queues exactly what a naive search of the graph
+says. The minor entry is written and ignored until stage 7, and the two `Mutator`s' logs join with it.
 
 **The JIT ABI: `Mutator`, `#[repr(C)]`, 128-byte aligned, in `x21` (`r15` on x64)**, offsets asserted in CI and frozen
 after the spike.
