@@ -16,7 +16,9 @@ use crate::types::continuation::{
 use crate::types::frame_stack::{Buffer, Frames, LiveStack, NoRoom};
 use crate::types::{CallFrame, Depth, FrameStack};
 use patina_core::heap::{Heap, SharedHeap};
-use patina_core::{Carrier, CheckCell, GC_CHECK, LinkTable, SlotVisitor, TaggedValue, Trace};
+use patina_core::{
+    Carrier, CheckCell, GC_CHECK, LinkTable, SlotVisitor, TaggedValue, Trace, ValueSlot,
+};
 use std::cell::Cell;
 use std::ops::Range;
 use std::pin::Pin;
@@ -306,12 +308,13 @@ fn argument_slots(arity: Arity) -> usize {
 /// descriptor, and the cache's body and constants are its: a freed and
 /// reused descriptor cannot match. Written once per change of the cache,
 /// never per instruction, and not on a call or return that keeps the same
-/// code. `#f` while no loop runs.
-pub(super) struct RunningCode(Cell<TaggedValue>);
+/// code. `#f` while no loop runs. A `ValueSlot`, so the collector is lent
+/// the slot itself (5a.12a, #1053).
+pub(super) struct RunningCode(ValueSlot);
 
 impl Default for RunningCode {
     fn default() -> Self {
-        RunningCode(Cell::new(TaggedValue::FALSE))
+        RunningCode(ValueSlot::new(TaggedValue::FALSE))
     }
 }
 
@@ -481,7 +484,7 @@ impl ExecutionState {
     /// The running code's slot, for the test of where the machine's slots
     /// are.
     #[cfg(test)]
-    pub(super) fn running_slot(&self) -> &Cell<TaggedValue> {
+    pub(super) fn running_slot(&self) -> &ValueSlot {
         &self.running.0
     }
 

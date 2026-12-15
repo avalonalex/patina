@@ -526,11 +526,8 @@ unsafe impl patina_core::GcSlotVisitor<patina_core::CoreModel> for Rewriter {
 impl Rewriter {
     /// The marker `slot` was given: looked up by the cell's address, which
     /// is its slot's, since `Trace` reports a cell in place.
-    fn marker(&self, slot: &Cell<TaggedValue>) -> TaggedValue {
-        self.slots
-            .get(&std::ptr::from_ref(slot).cast::<patina_core::HeapSlot>())
-            .expect("the slot was reported")
-            .1
+    fn marker(&self, at: *const patina_core::HeapSlot) -> TaggedValue {
+        self.slots.get(&at).expect("the slot was reported").1
     }
 }
 
@@ -569,7 +566,7 @@ fn every_slot_the_vm_reports_is_where_its_value_lives() {
     );
     let values = |state: &VmState| {
         let mut values = Vec::new();
-        for_each_slot(state, |slot| values.push(slot.get()));
+        for_each_slot(state, |_, value| values.push(value));
         values
     };
     let held = values(&state);
@@ -589,23 +586,25 @@ fn every_slot_the_vm_reports_is_where_its_value_lives() {
         held.len(),
         "every slot, and each once"
     );
-    for_each_slot(&state, |slot| assert_eq!(slot.get(), rewriter.marker(slot)));
+    for_each_slot(&state, |at, value| assert_eq!(value, rewriter.marker(at)));
 
     rewriter.restoring = true;
     state.trace_roots(RootPass::Major, &mut rewriter);
     assert_eq!(values(&state), held);
 }
 
-/// Every slot the VM reports, read through the state that owns it: the
-/// live registers, frames' closures and the one live frame's code word,
-/// and the running code's slot.
-fn for_each_slot(state: &VmState, mut each: impl FnMut(&Cell<TaggedValue>)) {
+/// Every slot the VM reports, read through the state that owns it, as its
+/// address and its value: the live registers, frames' closures and the one
+/// live frame's code word, and the running code's slot.
+fn for_each_slot(state: &VmState, mut each: impl FnMut(*const patina_core::HeapSlot, TaggedValue)) {
     let live = state.execution.stack();
     // The live frame's code word, three below its first register (#942).
     let code_word = &live.words()[live.base() - 3];
-    for slot in (value_slots(live).into_iter()).chain([code_word, state.execution.running_slot()]) {
-        each(slot);
+    for slot in (value_slots(live).into_iter()).chain([code_word]) {
+        each(std::ptr::from_ref(slot).cast(), slot.get());
     }
+    let running = state.execution.running_slot();
+    each(std::ptr::from_ref(running).cast(), running.get());
 }
 
 // ----------------------------------------------------------------------------
