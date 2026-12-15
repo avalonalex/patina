@@ -105,9 +105,10 @@ fn an_unknown_zeal_mode_is_refused() {
 }
 
 /// So is a `PATINA_GC` value that names no mode, alone or beside a mode that
-/// wins over it (#1053): a lane that asks for `null` before the collector has
-/// it must not run as a collecting one. `0`, `1` and the empty string are
-/// the values it takes.
+/// wins over it (#1053): a lane that asks for a mode this build does not
+/// have must not run as a collecting one. `0`, `null`, `1` and the empty
+/// string are the values it takes; `null` beside zeal or stress is refused
+/// too, since the two ask for opposites.
 #[test]
 fn an_unknown_gc_value_is_refused() {
     let dir = TempDir::new().unwrap();
@@ -127,7 +128,7 @@ fn an_unknown_gc_value_is_refused() {
                 String::from_utf8_lossy(&output.stderr).into_owned(),
             )
         };
-        for value in ["null", "bogus", "off", "00", " 0"] {
+        for value in ["bogus", "off", "00", " 0", "Null", "nul"] {
             for beside in [
                 &[][..],
                 &[("PATINA_GC_STRESS", "1")],
@@ -143,10 +144,83 @@ fn an_unknown_gc_value_is_refused() {
                 );
             }
         }
-        for value in ["0", "1", ""] {
+        for beside in [("PATINA_GC_STRESS", "1"), ("PATINA_GC_ZEAL", "entry")] {
+            let (ok, _, stderr) = run(&[("PATINA_GC", "null"), beside]);
+            assert!(!ok, "{backend:?} accepted null with {beside:?}");
+            assert!(
+                stderr.contains(&format!("PATINA_GC=null with {}={}", beside.0, beside.1)),
+                "{backend:?} under null with {beside:?}: {stderr}"
+            );
+        }
+        for value in ["0", "null", "1", ""] {
             let (ok, stdout, stderr) = run(&[("PATINA_GC", value)]);
             assert!(ok, "{backend:?} refused PATINA_GC={value:?}: {stderr}");
             assert_eq!(stdout, "3", "{backend:?} under PATINA_GC={value:?}");
         }
+    }
+}
+
+/// Allocate about 16 MiB, past the adaptive default's 8 MiB floor, keeping
+/// none of it; then ask for a collection at the top level, and once more
+/// from a comparator that `member` calls back from Rust, on a nested loop,
+/// which posts its collection for the outermost loop's next safe point.
+/// Writes the collections the whole program ran.
+const CHURN: &str = "(import (scheme base) (scheme write) (patina debug)
+        (only (patina internal lists) member))
+(define (churn n) (when (> n 0) (make-vector 100 n) (churn (- n 1))))
+(churn 20000)
+(gc)
+(member 1 (list 1) (lambda (x y) (gc) #t))
+(write (cdr (assq 'collections (gc-stats))))
+(newline)
+";
+
+/// The collections the program ran under `mode`.
+fn churn_under(backend: &[&str], mode: &[(&str, &str)]) -> String {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("churn.scm"), CHURN).unwrap();
+    let mut args = backend.to_vec();
+    args.push("churn.scm");
+    let mut command = patina_command(dir.path(), &args, &[]);
+    for var in ["PATINA_GC", "PATINA_GC_STRESS", "PATINA_GC_ZEAL"] {
+        command.env_remove(var);
+    }
+    let output = command
+        .envs(mode.iter().copied())
+        .output()
+        .expect("spawn patina");
+    assert!(
+        output.status.success(),
+        "{backend:?} under {mode:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// `PATINA_GC=null` never collects (`PRD/GC_PRD.md` §16, 5a.9 on #1053):
+/// not on the adaptive threshold, which the churn crosses, not at `(gc)`,
+/// and not at the safe point a nested loop's `(gc)` posted for. The same
+/// program collects under the default, and at both `(gc)`s under
+/// `PATINA_GC=0`, so the counts are not vacuous.
+#[test]
+fn null_never_collects_not_even_at_gc() {
+    for backend in BOTH_BACKENDS {
+        assert_eq!(
+            churn_under(backend, &[("PATINA_GC", "null")]),
+            "0",
+            "{backend:?}"
+        );
+        // `PATINA_GC=0` collects only at the two `(gc)`s.
+        assert_eq!(
+            churn_under(backend, &[("PATINA_GC", "0")]),
+            "2",
+            "{backend:?}"
+        );
+        // The default collects on the way, and at `(gc)`.
+        let default = churn_under(backend, &[]);
+        let count: u64 = default
+            .parse()
+            .unwrap_or_else(|_| panic!("{backend:?}: {default}"));
+        assert!(count >= 3, "{backend:?}: {default}");
     }
 }

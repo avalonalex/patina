@@ -2036,7 +2036,8 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   and opens once more when resumed (`patina_primitives` `io/file.rs`), as
   chibi does. `load` reads its file the same way, keeping its environment
   beside the name, as chibi's does, whose read is `open-input-file`'s. The
-  collection runs in every mode, `PATINA_GC=0` included. Where collection
+  collection runs in every mode, `PATINA_GC=0` included, but `null`, where
+  the second attempt fails as the first did. Where collection
   is deferred (§7) it is posted instead and the second attempt fails as the
   first did: there the first `EMFILE` raises, a documented limit.
 
@@ -2102,12 +2103,14 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   **testing-lane hooks**, not supported user configuration; the grammar lives
   in `patina-core` (`GcMode::from_env`) because the variables are
   process-global and both backends must agree on them. Zeal wins over stress,
-  and stress over `PATINA_GC=0`; a `PATINA_GC` value other than `0`, `1` or
-  the empty string panics in every mode (#1053):
+  and stress over `PATINA_GC=0`; a `PATINA_GC` value other than `0`, `null`,
+  `1` or the empty string panics in every mode, and so does `null` beside
+  zeal or stress (#1053):
   | Mode | Selected by | Behavior |
   |------|-------------|----------|
   | On (default) | — | adaptive threshold above: `max(8 MiB, 2·L)` bytes |
   | Off | `PATINA_GC=0` *(testing lanes only — the no-collection reference run the differential suite diffs against, §11)* | collect only when `(gc)` has been called, or an open or a library read has run out of descriptors (#607, #783); no descriptor pressure |
+  | Null | `PATINA_GC=null` *(measurement only — the GC benchmark set's lower bound, GC_PRD §16; 5a.9)* | never collect: no threshold is armed, `(gc)` and a descriptor retry do nothing, and a collection posted anyway (descriptor pressure, a nested loop's `(gc)`) is dropped at the next safe point. Memory grows without bound |
   | Stress | `PATINA_GC_STRESS[=n]` | collect once `n` allocations (default 1) have happened, whatever their size, **bypassing the adaptive `2·L` floor**; it still counts allocations, so the stress lanes' pinned counts do not depend on the byte account |
   | Zeal | `PATINA_GC_ZEAL=entry` *(the zeal lane, §11 item 7)* | collect at **every** outermost safe point, allocation or not: the threshold is 0, so the collection that lowers the pending flag re-installs it and raises the flag again. Any other value panics; `entry` is GC_PRD §14's name, and the PRD's other zeal modes come with the redesign |
 
@@ -3069,7 +3072,8 @@ Both go through `GcController::collect_at_call` with the running loop's
 driver, a poll site like a safe point. The loaders' collection after a read
 ran out of descriptors (§6) calls it too, outside any loop, with the driver
 it takes. It asserts that no `AssertNoGc` scope
-is open, and collects only at depth 0, in every mode, `PATINA_GC=0` included.
+is open, and collects only at depth 0, in every mode, `PATINA_GC=0` included,
+but `PATINA_GC=null`, where it declines and posts nothing.
 A nested loop with no driver posts through `GcController::post_at_call`; a
 lent load's loop has the lent driver, and collects.
 Anywhere else it posts the collection (`Heap::defer_collection`), which the
