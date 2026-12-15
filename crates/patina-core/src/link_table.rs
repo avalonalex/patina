@@ -62,6 +62,7 @@ use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 use crate::Trace;
+use crate::ValueSlot;
 use crate::binding_record::{BindingCell, BindingLink, Record};
 use crate::census::Site;
 use crate::environment::Environment;
@@ -98,9 +99,9 @@ pub struct LinkTable {
     /// pinned entry (#837), which holds from the table's making the record
     /// an early or a relinked link names: a namespace's slot or scoped
     /// entry record, E1's fresh record over a frame's import's cell, or a
-    /// relink's snapshot record of a frame's keyword. Cells, so the
-    /// collector is shown each where it lives (#682).
-    entries: Box<[Cell<TaggedValue>]>,
+    /// relink's snapshot record of a frame's keyword. Slots, so the
+    /// collector is shown each where it lives (#682, 5a.12a).
+    entries: Box<[ValueSlot]>,
     /// The spellings, in the order pass 5 first emitted an operand naming
     /// each: once each, but for a pinned entry, which may share its
     /// spelling with another entry.
@@ -132,7 +133,7 @@ impl LinkTable {
     pub fn new(names: Box<[Rc<str>]>) -> Self {
         let entries = names
             .iter()
-            .map(|_| Cell::new(TaggedValue::UNBOUND))
+            .map(|_| ValueSlot::new(TaggedValue::UNBOUND))
             .collect();
         LinkTable {
             entries,
@@ -446,6 +447,7 @@ fn linked_placeholder_out_of_its_store(name: &str) -> ! {
 #[cfg(test)]
 mod tests {
     use super::LinkTable;
+    use crate::ValueSlot;
     use crate::binding_record::{BY_NAME, BindingCell, BindingLink, PLACEHOLDER, Record};
     use crate::environment::{Environment, RC_COUNTS};
     use crate::heap::new_shared_heap;
@@ -918,7 +920,7 @@ mod tests {
         let namespace = Rc::new(Environment::with_heap(&heap));
         namespace.define(&heap, "y", bound);
         let linked = LinkTable {
-            entries: Box::new([Cell::new(record)]),
+            entries: Box::new([ValueSlot::new(record)]),
             names: Box::new([Rc::from("x")]),
             // Indices, untraced: a pinned entry is an entry, which
             // `a_pinned_entry_keeps_its_record_before_the_table_is_linked`
@@ -1051,7 +1053,7 @@ mod tests {
         let host = Rc::new(Environment::host_namespace(Rc::clone(&global)));
         let read_through = host.link_record(&heap, "x").unwrap();
         let made = |pinned: &[super::LinkIdx]| LinkTable {
-            entries: Box::new([Cell::new(read_through.word())]),
+            entries: Box::new([ValueSlot::new(read_through.word())]),
             names: Box::new([Rc::from("x")]),
             pinned: pinned.into(),
             namespace: OnceCell::from(Rc::clone(&host)),

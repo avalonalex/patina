@@ -297,7 +297,6 @@ mod tests {
     use crate::heap::{Heap, HeapObjectData, PromiseState};
     use crate::tagged_value::TaggedValue;
     use crate::{CoreModel, DynSlotVisitor, RootPass, RootProvider};
-    use std::cell::Cell;
 
     /// A control: a test that must panic with `$expected` in a check build.
     macro_rules! control {
@@ -718,7 +717,7 @@ mod tests {
         marking_a_frame_closure_whose_slot_was_reused,
         "dangling reference: object slot 0 generation 1 (now 2) was freed and reused, but marking reached it",
         {
-            struct Frame(Cell<TaggedValue>);
+            struct Frame(crate::ValueSlot);
             // SAFETY: test-only. It reports the value it holds as the slot
             // where it lives, through its `Trace`, and keeps nothing of the
             // visitor.
@@ -728,7 +727,7 @@ mod tests {
                 }
             }
             let (mut heap, dead) = reused(vm_closure);
-            let frame = Frame(Cell::new(dead));
+            let frame = Frame(crate::ValueSlot::new(dead));
             MarkSweepCollector::new().collect(&mut heap, &[&frame]);
         }
     );

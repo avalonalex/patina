@@ -353,7 +353,7 @@ pub struct GcVisitor<'h> { /* mark bitmaps, worklist, walks: TreeWalks, link-tab
 /// `#[trace(skip, reason = "…")]`, walks an enum's `#[trace(tail)]`
 /// `Box<Self>` chain in a loop, and grows the stack where a tree nests
 /// (`#[trace(grows_stack_if = method)]`). The leaves are the visitor's:
-/// `TaggedValue` pinned, `Cell<TaggedValue>` a slot, and an environment, a
+/// `TaggedValue` pinned, `ValueSlot` and `Cell<TaggedValue>` a slot, and an environment, a
 /// continuation, a continuation environment or code handed over whole.
 /// Names, scope sets and scope ids trace as nothing; integers have no trace.
 pub trait Trace {
@@ -473,11 +473,16 @@ Notes:
   dedup set in `TreeWalks` (keyed by `gc_identity`) is essential — every tree-walker closure
   points at its environment, and every VM unit's link table at its
   namespace, and without dedup marking would be quadratic.
-- A provider reports a value as a slot where it lives in a `Cell`: the VM's
+- A provider reports a value as a slot where it lives: the VM's
   registers and its frames' closures, all words of a register stack
   (#908), its frames' code words and the running code's slot (#942), and
-  the literal pool's entries. The visitor takes a `HeapSlot`, and a
-  `Cell<TaggedValue>` becomes one only through its `Trace` (D3 (a) on
+  the literal pool's and link tables' entries. The visitor takes a
+  `HeapSlot`. Core's tables hold `patina_core::ValueSlot`s, a `HeapSlot`
+  of their own read and written as a `TaggedValue`, whose `Trace` lends
+  the slot itself in both builds (5a.12a's PR 1, #1053); the slot goes
+  only to a visitor, so `ValueSlot::get` reads back a word core made. The
+  VM's storage is still `Cell`s, and a
+  `Cell<TaggedValue>` becomes a slot only through its `Trace` (D3 (a) on
   #1053): a private cast in `heap/trace.rs`, the same eight bytes at the
   cell's address, over `patina_gc::HeapSlot::from_cell` and `from_cells`,
   which the plain build alone has, until 5a.12a makes the root storage
@@ -4294,7 +4299,8 @@ runs it before stage 9, enabling it needs decision 7, and
   cell's owner); core forwards its own `threaded`, so the two cannot
   disagree. `Trace` for the cell copies its word into a local slot, reports
   that, and writes back what the visitor left, until 5a.12a makes core's
-  root storage `HeapSlot`. A visitor keyed on where a slot lives, the VM's
+  root storage `HeapSlot` (core's tables already are: a `ValueSlot` is
+  reported in place here too). A visitor keyed on where a slot lives, the VM's
   `Rewriter` sentinel, fails there; core's two `heap::trace` cell tests are
   ignored there.
 - **`HeapTable` is behind a `Mutex`.** A nested access, which the default
