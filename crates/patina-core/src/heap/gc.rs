@@ -187,6 +187,11 @@ impl MarkBits {
     /// arena, so the two are not one function; what this buys is that a reader
     /// cannot disagree with a writer about which arena a tag belongs to, or
     /// about what the fall-through means.
+    ///
+    /// Always inlined: the ephemeron fixpoint calls it about n²/2 times on
+    /// a chain of n, and where the inliner placed the call varied by build
+    /// (#1115, `run_mark_phase`).
+    #[inline(always)]
     pub(super) fn is_marked(&self, tv: TaggedValue) -> Option<bool> {
         if tv.is_pair() {
             Some(self.pairs.get(tv.heap_index() as usize))
@@ -1596,6 +1601,10 @@ impl<'h> GcVisitor<'h> {
     /// a use-after-free. The fixpoint must also not *cause* the key to be
     /// marked, which is the whole difference between a weak key and a strong
     /// one.
+    ///
+    /// Always inlined, with `MarkBits::is_marked`, for the fixpoint's loop
+    /// (#1115, `run_mark_phase`).
+    #[inline(always)]
     fn value_is_live(&self, tv: TaggedValue) -> bool {
         // No arena tracks an immediate, and none tracks a closure either, so
         // both land on the default — conservative in the safe direction: the
@@ -2585,9 +2594,19 @@ pub(crate) fn run_mark_phase(
     loop {
         let mut progressed = false;
         let mut pending = std::mem::take(&mut visitor.pending_ephemerons);
-        pending.retain(|&tv| {
+        // A loop by hand, not `Vec::retain` (#1115): this body runs once per
+        // pending pair per round, about n²/2 times on a chain of n, and with
+        // a closure the inliner chose per build where the call inside it
+        // fell — at `MarkBits::is_marked`, or at `value_is_live` with the
+        // `unwrap_or` left in the callee — and the probe
+        // `ephem-chain-16k-forward` read one of two counts 3.6% apart. With
+        // no closure, and the two helpers `#[inline(always)]`, the body has
+        // no call but `visit`. Order is kept, as `retain` kept it.
+        let mut kept = 0;
+        for at in 0..pending.len() {
+            let tv = pending[at];
             let Some((key, datum)) = heap.ephemeron_state(tv).flatten() else {
-                return false; // not an ephemeron, or already broken
+                continue; // not an ephemeron, or already broken: dropped
             };
             // An immediate key has no cell that can die, so `value_is_live`
             // answers true for it; a heap key must already be marked by some
@@ -2596,11 +2615,12 @@ pub(crate) fn run_mark_phase(
                 visitor.visit(key);
                 visitor.visit(datum);
                 progressed = true;
-                false
             } else {
-                true
+                pending[kept] = tv;
+                kept += 1;
             }
-        });
+        }
+        pending.truncate(kept);
         // `visit` only enqueues, so `pending_ephemerons` is still empty here
         // and `drain` is what can refill it — hence the append rather than an
         // assignment.
