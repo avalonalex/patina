@@ -353,7 +353,7 @@ pub struct GcVisitor<'h> { /* mark bitmaps, worklist, walks: TreeWalks, link-tab
 /// `#[trace(skip, reason = "…")]`, walks an enum's `#[trace(tail)]`
 /// `Box<Self>` chain in a loop, and grows the stack where a tree nests
 /// (`#[trace(grows_stack_if = method)]`). The leaves are the visitor's:
-/// `TaggedValue` pinned, `ValueSlot` and `Cell<TaggedValue>` a slot, and an environment, a
+/// `TaggedValue` pinned, `ValueSlot` a slot, and an environment, a
 /// continuation, a continuation environment or code handed over whole.
 /// Names, scope sets and scope ids trace as nothing; integers have no trace.
 pub trait Trace {
@@ -487,10 +487,11 @@ Notes:
   exclusive borrow. The slot goes only to a visitor, so `ValueSlot::get`
   reads back a word core made. So every slot site — the VM's frame walk,
   its running code, the literal pool — calls `Trace`, and a run of slots
-  is one `slots` report. `Cell<TaggedValue>`'s `Trace`, the private cast
-  over `patina_gc::HeapSlot::from_cell` and `from_cells` (D3 (a) on
-  #1053), now has no caller outside its own tests; 5a.12a's PR 4 deletes
-  it. A pinned value goes as its `Word`
+  is one `slots` report. The plain build's cast of a `Cell<TaggedValue>`
+  to a slot (`HeapSlot::from_cell` and `from_cells`, D3 (a) on #1053),
+  which bridged the storage until then, went at 5a.12a's PR 4, and a
+  `Cell<TaggedValue>` has no `Trace`: a structure that holds a value a
+  collection may move holds a `ValueSlot`. A pinned value goes as its `Word`
   (`TaggedValue::to_word`); `TaggedValue::from_word`, crate-private and
   `unsafe`, is the marker's way back.
   Everything else is pinned until the stage that makes it heap data — code
@@ -3477,10 +3478,10 @@ crate root names. The rest of C9 is in §9.8.
 **Where `unsafe` code may be (#698).** Unsafe heap access is confined to
 `patina-core`, `patina-vm` and `patina-tree-walker`, the trusted island of
 `PRD/GC_PRD.md` §11.3, and to `patina-gc` (5a.2, #1053), whose `unsafe`
-is `HeapSlot`'s (a slice of words viewed as slots, a slot made at an
-address against the reservation's base, and the plain build's cast of a
-`Cell<u64>` or a run of them to slots, `from_cell` and `from_cells`, 5a.3's
-PR 4a) and the reservation's: the libc
+is `HeapSlot`'s (a slice of words viewed as slots and a slot made at an
+address against the reservation's base; the plain build's cast of a
+`Cell<u64>` to a slot, 5a.3's PR 4a, went at 5a.12a's PR 4) and the
+reservation's: the libc
 mappings behind `VirtualMemory` (`vm.rs`: `mmap`, `madvise`, `munmap`,
 `sysconf`), the allocator calls of its `VecBacked`, and `Reservation`'s
 address arithmetic, decommit and release; `HeapTable`'s unguarded read
@@ -4295,16 +4296,12 @@ runs it before stage 9, enabling it needs decision 7, and
   PR 5 (`U8`).
 - **The funnel's word stores** land through `store_word`, a relaxed atomic
   store, so a reader never sees a torn word.
-- **A `Cell<TaggedValue>` is reported by copy.** `HeapSlot::from_cell`
-  and `from_cells` are absent, `patina-gc`'s first feature that is not
-  additive (a `Sync` slot cast from a `Cell` would let safe code race the
-  cell's owner); core forwards its own `threaded`, so the two cannot
-  disagree. `Trace` for the cell copies its word into a local slot, reports
-  that, and writes back what the visitor left, until 5a.12a makes core's
-  root storage `HeapSlot` (core's tables already are: a `ValueSlot` is
-  reported in place here too). A visitor keyed on where a slot lives, the VM's
-  `Rewriter` sentinel, fails there; core's two `heap::trace` cell tests are
-  ignored there.
+- **Every slot is reported where it lives**, as in the default build:
+  root storage is `ValueSlot` since 5a.12a, whose `HeapSlot` is an atomic
+  here. Until 5a.12a's PR 4 a `Cell<TaggedValue>` was reported by copy
+  here, the plain build's cast of one to a slot (`HeapSlot::from_cell`)
+  being absent, which made the feature the one in `patina-gc` that was
+  not additive; with the cast gone, every item exists in both builds.
 - **`HeapTable` is behind a `Mutex`.** A nested access, which the default
   build's `RefCell` panics on, waits on its own lock there, so the default
   build is where a nested one is found. The table is `patina-gc`'s since

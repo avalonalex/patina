@@ -5,9 +5,9 @@
 //! `patina_gc::HeapSlot` of its own, read and written as a [`TaggedValue`].
 //! Its [`Trace`] lends the visitor the slot itself, at its address, in both
 //! builds, so a visitor that moves the value writes where it lives. Until
-//! 5a.12a such storage was a `Cell<TaggedValue>` cast to a slot
-//! (`HeapSlot::from_cell`), which exists only in the plain build, since in
-//! the threaded one a cell and an atomic slot's accesses must never mix.
+//! 5a.12a such storage was a `Cell<TaggedValue>` cast to a slot, a cast
+//! the plain build alone had, since in the threaded one a cell and an
+//! atomic slot's accesses must never mix; its PR 4 deleted the cast.
 
 use crate::heap::gc::SlotVisitor;
 use crate::heap::trace::Trace;
