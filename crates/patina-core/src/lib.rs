@@ -79,6 +79,7 @@ pub mod tagged_value;
 pub mod test_switches;
 pub mod thread;
 pub mod value;
+mod value_slot;
 pub mod vfs;
 pub mod walk;
 
@@ -115,6 +116,7 @@ pub use procedure::{Arity, Procedure};
 pub use pvref::{MatchEnv, MatchValue, PVRef};
 pub use scope::{ScopeId, ScopeSet};
 pub use source_map::SourceMap;
+pub use value_slot::ValueSlot;
 // Deprecated no-op, kept until stage 5e (#643).
 #[allow(deprecated)]
 pub use source_map::prune_freed_locations;

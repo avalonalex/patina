@@ -523,6 +523,41 @@ mod tests {
         );
     }
 
+    /// A `ValueSlot` is reported where it lives, in both builds (5a.12a):
+    /// the slot is the value slot's own, and what the visitor stores
+    /// through it the value slot holds. A run of them, a `Vec`'s, is one
+    /// report at the run's first slot and as long as the run.
+    #[test]
+    fn a_value_slot_is_reported_where_it_lives() {
+        let one = crate::ValueSlot::new(TaggedValue::fixnum(5));
+        let mut planting = Planting::default();
+        one.trace(&mut planting);
+        assert_eq!(planting.reports, [(std::ptr::from_ref(&one).addr(), 1)]);
+        assert_eq!(
+            one.get(),
+            TaggedValue::fixnum(-1),
+            "the store is the slot's"
+        );
+
+        let run: Vec<crate::ValueSlot> = (0..4)
+            .map(|i| crate::ValueSlot::new(TaggedValue::fixnum(i)))
+            .collect();
+        let mut planting = Planting::default();
+        run.trace(&mut planting);
+        assert_eq!(planting.reports, [(run.as_ptr().addr(), run.len())]);
+        assert!(
+            run.iter().all(|slot| slot.get() == TaggedValue::fixnum(-2)),
+            "every store is its slot's"
+        );
+        // `Cell`'s other two: a clone is a slot of its own, and a replace
+        // answers what was there.
+        let copy = run[0].clone();
+        copy.set(TaggedValue::fixnum(9));
+        assert_eq!(run[0].get(), TaggedValue::fixnum(-2));
+        assert_eq!(copy.replace(TaggedValue::NULL), TaggedValue::fixnum(9));
+        assert_eq!(copy.get(), TaggedValue::NULL);
+    }
+
     /// A chain of continuation values is walked in a loop, through each
     /// variant's `tail`: one as deep as a program's recursion traces on a
     /// stack that a call per link would overflow (#617). The links are

@@ -35,6 +35,20 @@ pub struct HeapSlot {
 }
 
 impl HeapSlot {
+    /// A slot of its own, holding `word`: root storage the embedder keeps
+    /// and reports by reference, as core's `ValueSlot` and the VM's
+    /// register stack do from 5a.12a (#1053), in place of a cell cast to a
+    /// slot ([`Self::from_cell`]).
+    #[inline(always)]
+    pub const fn new(word: Word) -> Self {
+        Self {
+            #[cfg(not(feature = "threaded"))]
+            word: Cell::new(word.raw()),
+            #[cfg(feature = "threaded")]
+            word: AtomicU64::new(word.raw()),
+        }
+    }
+
     /// The word this slot holds.
     #[inline(always)]
     pub fn load(&self) -> Word {
@@ -190,6 +204,21 @@ impl std::fmt::Debug for HeapSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slot_of_its_own_holds_what_it_was_made_with_and_given() {
+        let slot = HeapSlot::new(Word::from_raw(8));
+        assert_eq!(slot.load(), Word::from_raw(8));
+        slot.store(Word::from_raw(16));
+        assert_eq!(slot.load(), Word::from_raw(16));
+        // A run of them is a run of slots, at their own addresses.
+        let run = [
+            HeapSlot::new(Word::from_raw(1)),
+            HeapSlot::new(Word::from_raw(2)),
+        ];
+        assert_eq!(size_of_val(&run), 2 * size_of::<u64>());
+        assert_eq!(run[1].load(), Word::from_raw(2));
+    }
 
     #[test]
     fn a_slice_of_words_is_a_slice_of_slots() {

@@ -11,8 +11,9 @@
 //!
 //! **The pool** is registered with its heap's root set for as long as it
 //! lives, so every collection traces its entries, and a safe crate reads one
-//! as a `Value` through [`LiteralPool::value`]. Each slot is a `Cell`, so a
-//! collector that moves can update it in place.
+//! as a `Value` through [`LiteralPool::value`]. Each entry is a
+//! [`ValueSlot`](crate::ValueSlot), so a collector that moves can update it
+//! in place.
 //!
 //! **Scoped to one compilation.** A backend makes a pool for each form it
 //! compiles, and drops it once the code holding the form's literals is
@@ -37,12 +38,12 @@
 //! also says what linked it ([`LinkKind`]): early binding, or relinking,
 //! whose operand a backend keeps off its fast paths.
 
-use std::cell::Cell;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::ValueSlot;
 use crate::binding_record::{BindingLink, Linkable, Record};
 use crate::heap::Heap;
 use crate::heap::gc::{DynSlotVisitor, RootPass, RootProvider, RootToken};
@@ -208,7 +209,7 @@ pub struct LiteralPool {
 }
 
 /// The pool's slots, shared with its registration.
-struct Entries(HeapTable<Vec<Cell<TaggedValue>>>);
+struct Entries(HeapTable<Vec<ValueSlot>>);
 
 impl LiteralPool {
     /// An empty pool, traced by every collection of `heap` until it is
@@ -261,7 +262,7 @@ impl LiteralPool {
     /// clear for a [`Link`]'s kind.
     fn push(&self, word: TaggedValue) -> u32 {
         let index = self.entries.0.with_mut(|slots| {
-            slots.push(Cell::new(word));
+            slots.push(ValueSlot::new(word));
             slots.len() - 1
         });
         place_of(index)
