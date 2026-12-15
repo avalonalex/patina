@@ -874,6 +874,15 @@ pub enum GcMode {
     /// `PATINA_GC_STRESS=1`. A torture lane, about 7x slower than stress 1:
     /// it runs on a subset of the suite (`scripts/run_gc_zeal.sh`).
     Zeal,
+    /// Never collect, `(gc)` and a descriptor retry included
+    /// (`PATINA_GC=null`; `PRD/GC_PRD.md` §16, 5a.9 on #1053): the lower
+    /// bound the GC benchmark set reads its collectors against, as
+    /// `NullGc` is the conformance suite's. A collection posted anyway, by
+    /// descriptor pressure or a nested loop's `(gc)`, is dropped at the next
+    /// safe point; `(gc)` does nothing, and an open or a library read that
+    /// ran out of descriptors reports its error without retrying. Memory
+    /// grows without bound: a measurement mode, never a configuration.
+    Null,
 }
 
 impl GcMode {
@@ -891,11 +900,12 @@ impl GcMode {
     /// the redesign. Any other value panics rather than run a torture lane
     /// that is quietly not torturing anything.
     ///
-    /// `PATINA_GC` takes `0`, and `1` for the default; unset or empty is the
-    /// default too. Any other value panics, whatever the other two say, so
-    /// that a lane asking for a mode this build does not have (GC_PRD §14's
-    /// `null` until stage 5a builds it, or a misspelling) does not run as an
-    /// ordinary collecting one (#1053).
+    /// `PATINA_GC` takes `0`, `null` ([`GcMode::Null`], 5a.9), and `1` for
+    /// the default; unset or empty is the default too. Any other value
+    /// panics, whatever the other two say, so that a lane asking for a mode
+    /// this build does not have, or a misspelling, does not run as an
+    /// ordinary collecting one (#1053). `null` with zeal or stress set
+    /// panics too: one says never collect, the other collect often.
     pub fn from_env() -> Self {
         fn flag(name: &str) -> Option<String> {
             std::env::var(name)
@@ -903,19 +913,28 @@ impl GcMode {
                 .filter(|v| !v.is_empty() && v != "0")
         }
 
-        let off = match std::env::var("PATINA_GC").as_deref() {
-            Ok("0") => true,
-            Ok("" | "1") | Err(std::env::VarError::NotPresent) => false,
-            Ok(other) => panic!(
-                "PATINA_GC={other}: the values are `0` (collect only on request) \
-                 and `1` or unset (the default)"
-            ),
-            Err(std::env::VarError::NotUnicode(other)) => panic!(
-                "PATINA_GC={}: the values are `0` (collect only on request) \
-                 and `1` or unset (the default)",
-                other.to_string_lossy()
-            ),
+        const VALUES: &str = "the values are `0` (collect only on request), `null` \
+                              (never collect) and `1` or unset (the default)";
+        let (off, null) = match std::env::var("PATINA_GC").as_deref() {
+            Ok("0") => (true, false),
+            Ok("null") => (false, true),
+            Ok("" | "1") | Err(std::env::VarError::NotPresent) => (false, false),
+            Ok(other) => panic!("PATINA_GC={other}: {VALUES}"),
+            Err(std::env::VarError::NotUnicode(other)) => {
+                panic!("PATINA_GC={}: {VALUES}", other.to_string_lossy())
+            }
         };
+        if null {
+            for name in ["PATINA_GC_ZEAL", "PATINA_GC_STRESS"] {
+                if let Some(v) = flag(name) {
+                    panic!(
+                        "PATINA_GC=null with {name}={v}: `null` never collects, \
+                         so it takes no torture mode"
+                    );
+                }
+            }
+            return GcMode::Null;
+        }
 
         if let Some(v) = flag("PATINA_GC_ZEAL") {
             match v.as_str() {
@@ -945,6 +964,7 @@ impl std::fmt::Display for GcMode {
             GcMode::On => f.write_str("adaptive"),
             GcMode::Stress(n) => write!(f, "PATINA_GC_STRESS={n}"),
             GcMode::Zeal => f.write_str("PATINA_GC_ZEAL=entry"),
+            GcMode::Null => f.write_str("PATINA_GC=null"),
         }
     }
 }
@@ -1005,7 +1025,7 @@ impl GcController {
     /// out of descriptors (#607, #783), asks to.
     pub fn current_threshold(&self) -> GcThreshold {
         let threshold = match self.mode {
-            GcMode::Off => return GcThreshold::NEVER,
+            GcMode::Off | GcMode::Null => return GcThreshold::NEVER,
             GcMode::On => GcThreshold::bytes(self.collector.auto_threshold()),
             GcMode::Stress(n) => GcThreshold::allocations(n),
             // Already crossed: installing it raises the pending flag, and
@@ -1211,6 +1231,11 @@ impl GcController {
         if !driver.mutator.gc_posted() {
             return false;
         }
+        // `PATINA_GC=null` drops what was posted: nothing collects.
+        if matches!(gc.borrow().mode, GcMode::Null) {
+            driver.mutator.collected();
+            return false;
+        }
         // Beneath a `NoGcScope` — a holder's extent, a nested entry — the
         // collection stays posted for the next poll at depth 0 (#702).
         if driver.mutator.no_gc_depth() != 0 {
@@ -1256,7 +1281,8 @@ impl GcController {
     /// outermost loop has, and at depth 0, with no [`NoGcScope`] open — no
     /// holder's extent, no nested entry. And with no [`AssertNoGc`] scope
     /// open, which it asserts in a check build, as every poll site does. It
-    /// collects in every mode, `PATINA_GC=0` included, as `(gc)` always has.
+    /// collects in every mode, `PATINA_GC=0` included, as `(gc)` always has,
+    /// but [`GcMode::Null`], where it answers false and posts nothing.
     ///
     /// Beneath a `NoGcScope` it posts the collection for the next safe point
     /// that may collect, as `(gc)` did everywhere before #639, and counts it
@@ -1275,6 +1301,10 @@ impl GcController {
         AssertNoGcCount::of(&driver.heap).assert_none_open();
         // The one kind there is: a full collection.
         let CollectKind::Major = kind;
+        // `PATINA_GC=null`: declined, and posted for nothing.
+        if matches!(gc.borrow().mode, GcMode::Null) {
+            return false;
+        }
         let mut collected = false;
         if driver.mutator.no_gc_depth() == 0 {
             with_roots(&mut |roots| {
@@ -2784,6 +2814,18 @@ mod tests {
     use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
     use std::cell::RefCell;
     use std::mem::size_of;
+
+    /// `PATINA_GC=null` arms no threshold, so its polls stay on the fast
+    /// path: the safe point's drop of a posted collection is what makes it
+    /// collect nothing, and the patina-repl `null_never_collects_not_even_at_gc`
+    /// test holds that, but a threshold armed under it would only be paid
+    /// for, at every poll past it, which no count shows.
+    #[test]
+    fn null_arms_no_threshold() {
+        let controller = GcController::new(GcMode::Null);
+        assert_eq!(controller.current_threshold(), GcThreshold::NEVER);
+        assert_eq!(GcMode::Null.to_string(), "PATINA_GC=null");
+    }
 
     /// Synthetic root provider for tests.
     #[derive(Default)]
@@ -5057,11 +5099,17 @@ mod tests {
 
     /// Each mode keeps its rule across the finish: the threshold installed
     /// after it is the mode's own, with stress still counting allocations,
-    /// zeal's still crossed and `PATINA_GC=0`'s never; L is settled in all
+    /// zeal's still crossed and `PATINA_GC=0`'s and `null`'s never; L is settled in all
     /// of them, for `(gc-stats)`.
     #[test]
     fn finishing_a_collection_keeps_each_mode_s_threshold() {
-        for mode in [GcMode::Off, GcMode::On, GcMode::Stress(3), GcMode::Zeal] {
+        for mode in [
+            GcMode::Off,
+            GcMode::On,
+            GcMode::Stress(3),
+            GcMode::Zeal,
+            GcMode::Null,
+        ] {
             let (shared, gc, _roots, handle, marked) = collected_and_unfinished(mode);
             let posted = shared.borrow().mutator().gc_posted();
             handle.release(DEAD);
@@ -5075,7 +5123,7 @@ mod tests {
             );
             let bytes = match mode {
                 GcMode::On => DEFAULT_MIN_BYTES,
-                GcMode::Off | GcMode::Stress(_) | GcMode::Zeal => usize::MAX,
+                GcMode::Off | GcMode::Stress(_) | GcMode::Zeal | GcMode::Null => usize::MAX,
             };
             assert_eq!(heap.gc_threshold().bytes, bytes, "{mode}");
             // Zeal's collection is posted again by the collection itself,
