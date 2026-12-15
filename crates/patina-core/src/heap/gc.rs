@@ -1511,7 +1511,7 @@ pub struct GcVisitor<'h> {
     /// this spares each repeat the set's probe (#943).
     last_link_table: usize,
     /// The ephemerons met whose key was not marked yet, each parked under
-    /// its key's word until a mark wakes it ([`Self::visit`]), resolved in
+    /// its key's word until the key's trace wakes it ([`Self::wake`]), resolved in
     /// [`Self::drain`] (5a.12b, #609). Whatever is left once marking ends
     /// has a dead key and is broken ([`run_mark_phase`]).
     pending: PendingKeys,
@@ -1625,8 +1625,13 @@ impl<'h> GcVisitor<'h> {
         }
     }
 
-    /// `tv` was marked just now: the ephemerons parked on it wake, to be
+    /// `tv` is marked, and being traced (or, a string, which is never
+    /// traced, was marked just now): the ephemerons parked on it wake, to be
     /// resolved in [`Self::drain`]. A load and a branch while no key waits.
+    /// Called from the trace, not from [`Self::visit`]: on `visit`, inlined
+    /// into every edge, the same check cost the marker about 4% of its
+    /// instructions on a heap with no ephemeron, and about 1.5% here
+    /// (5a.12b, a million-pair tree collected 30 times on the VM).
     #[inline(always)]
     fn wake(&mut self, tv: TaggedValue) {
         if !self.pending.is_empty() {
@@ -1634,9 +1639,9 @@ impl<'h> GcVisitor<'h> {
         }
     }
 
-    /// [`Self::wake`]'s probe, out of line: `visit` is inlined into every
-    /// trace, and a hash map's removal inside it cost the marker about 4%
-    /// of its instructions on a heap with no ephemeron (5a.12b).
+    /// [`Self::wake`]'s probe, out of line, so that the trace it sits in
+    /// carries no inlined hash map removal for a case most heaps never
+    /// have.
     #[cold]
     #[inline(never)]
     fn wake_waiting(&mut self, tv: TaggedValue) {
@@ -1754,9 +1759,7 @@ impl<'h> GcVisitor<'h> {
 
     /// Process the worklists to a fixed point: the heap's, and the walk
     /// state's (`CoreModel::drain_walks`, `TreeWalks`' drain) whenever the
-    /// heap's is empty, until neither has work. The ephemeron rounds read
-    /// liveness only after this, so every queued environment, continuation
-    /// and continuation environment has been walked by then.
+    /// heap's is empty, until neither has work.
     ///
     /// The ephemeron fixpoint is part of it (5a.12b, #609): a woken
     /// ephemeron's datum is traced whenever the heap's worklist is empty,
