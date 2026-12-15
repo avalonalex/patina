@@ -244,10 +244,16 @@ for this job alone). The job installs the nightly the script prints with
 library under that name. Locally, on the M4 Pro (2026-12-08, with 5a.5's
 spaces), core's subset took 127 s and `patina-gc` 29 s; on 2026-12-11, with
 5a.6's marker and `MarkRegion`, 152 s and 525 s under Stacked Borrows and
-181 s and 622 s under Tree Borrows. The job's limit is 45 minutes. Two of
+181 s and 622 s under Tree Borrows; on 2026-12-14, with the budget sweeps
+cut (#1116), 184 s and 251 s under Stacked Borrows. The job's limit is 45
+minutes. Two of
 `patina-gc`'s tests write and read back every byte of up to sixteen pages,
 which took Miri nearly four minutes; under `cfg(miri)` they check the bytes
-near each page's edge and the range's ends, and every 97th. A provenance
+near each page's edge and the range's ends, and every 97th. Two more,
+`budget`'s sweeps of the stack cap and the heap reservation, try every
+combination of 56 sizes for three readings, arithmetic with no unsafe code,
+which took Miri 9 and 5 minutes; under `cfg(miri)` they try only the special
+sizes and each power of two exactly (`sweep_sizes`), and take 10 s and 6 s. A provenance
 error fails the script: a scratch test in `patina-gc` that read through a
 pointer made from an integer failed a local run with Miri's
 strict-provenance error (shown once, on macOS, in 5a.10's pull request).

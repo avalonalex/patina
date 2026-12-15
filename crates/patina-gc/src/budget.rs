@@ -640,22 +640,40 @@ mod tests {
         }
     }
 
+    /// The sizes a sweep of `MemoryLimits` tries for each of its three
+    /// readings: none, the extremes, and around each power of two `shifts`
+    /// names, one below, at, one above and five thirds of it — 56 sizes for
+    /// 13 shifts, 175,616 combinations.
+    ///
+    /// Under Miri, only the power itself (17 sizes, 4,913 combinations):
+    /// the sweeps are arithmetic with no unsafe code, so Miri checks
+    /// nothing in them, and the whole sweep took it 9 and 5 minutes
+    /// (#1116). The native run keeps every size.
+    fn sweep_sizes(shifts: [u32; 13]) -> Vec<Option<u64>> {
+        let mut sizes = vec![None, Some(0), Some(1), Some(u64::MAX)];
+        for shift in shifts {
+            let size = 1u64 << shift;
+            if cfg!(miri) {
+                sizes.push(Some(size));
+            } else {
+                sizes.extend([
+                    Some(size - 1),
+                    Some(size),
+                    Some(size + 1),
+                    Some(size / 3 * 5),
+                ]);
+            }
+        }
+        sizes
+    }
+
     /// Over a sweep of sizes on both sides of every bound: the cap is never
     /// below the floor nor above the ceiling, never above a quarter of B or
     /// of the address space unless that quarter is below the floor, and it
     /// is the ceiling exactly where no reading binds.
     #[test]
     fn the_default_stack_cap_stays_within_its_bounds() {
-        let mut sizes = vec![None, Some(0), Some(1), Some(u64::MAX)];
-        for shift in [10, 20, 21, 22, 23, 30, 32, 33, 35, 36, 40, 62, 63] {
-            let size = 1u64 << shift;
-            sizes.extend([
-                Some(size - 1),
-                Some(size),
-                Some(size + 1),
-                Some(size / 3 * 5),
-            ]);
-        }
+        let sizes = sweep_sizes([10, 20, 21, 22, 23, 30, 32, 33, 35, 36, 40, 62, 63]);
         for &physical in &sizes {
             for &cgroup in &sizes {
                 for &address_space in &sizes {
@@ -762,16 +780,7 @@ mod tests {
     /// rounded down to 2 MiB, or the floor where that is less.
     #[test]
     fn the_heap_reservation_stays_within_its_bounds() {
-        let mut sizes = vec![None, Some(0), Some(1), Some(u64::MAX)];
-        for shift in [10, 20, 22, 26, 27, 30, 32, 34, 35, 36, 40, 62, 63] {
-            let size = 1u64 << shift;
-            sizes.extend([
-                Some(size - 1),
-                Some(size),
-                Some(size + 1),
-                Some(size / 3 * 5),
-            ]);
-        }
+        let sizes = sweep_sizes([10, 20, 22, 26, 27, 30, 32, 34, 35, 36, 40, 62, 63]);
         for &physical in &sizes {
             for &cgroup in &sizes {
                 for &address_space in &sizes {
