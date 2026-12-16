@@ -53,8 +53,17 @@
 //! None of this table, the `PortTable` and the `HostPayloadTable` is
 //! accessed inside an access to another (#687). The registry is on the
 //! `HandleTable`, by `Rc`, beside the other two, and teardown's new handle
-//! table takes all three over. The young and old lists come with 5a, and
-//! `queue` with its first caller, a terminated thread (stage 9).
+//! table takes all three over.
+//!
+//! **The lists are `patina-gc`'s** (5a.7's PR 5, Q-W2 (a) on #1053): this
+//! registry is `patina_gc::FinalRegistry` behind the table's guard, with
+//! its young and old lists, keyed by the arena word (`TaggedValue::to_word`)
+//! and the kind with the id, as `MarkRegion` classifies it once 5a.12c
+//! hands it core's heap. Until then core's collector classifies it
+//! (`classify_major`, with the mark bits), and a young entry its first
+//! collection finds live becomes old, which changes no drain: a major
+//! classifies both lists. `queue` waits for its first caller, a terminated
+//! thread (stage 9).
 
 use std::rc::Rc;
 use std::time::Instant;
@@ -64,53 +73,32 @@ use super::table::HeapTable;
 use super::{GC_CHECK, Heap, HeapObjectData, HostId, PortId, SharedHeap};
 use crate::tagged_value::{HeapIndex, TaggedValue};
 
-/// What an entry finalizes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum FinalKind {
-    /// A file port, whose `PortTable` entry the id names.
-    Port,
-    /// A host payload, whose `HostPayloadTable` slot the id names (#987):
-    /// never registered, only queued, by classification.
-    HostPayload,
-}
+/// What an entry finalizes: `patina-gc`'s kinds, of which core registers
+/// `Port`, a file port whose `PortTable` entry the id names, and queues
+/// `HostPayload`, whose `HostPayloadTable` slot the id names (#987), never
+/// registered. Its order, the drain's second key, puts a port before a
+/// payload of the same id, as core's own enum did.
+pub(crate) use patina_gc::FinalKind;
 
-/// A registered object: its word, which classification asks the marks
-/// about, and what to finalize when it dies. A word the collector does not
-/// trace, so the entry keeps nothing alive; it is read only as a key to the
-/// marks, never through an accessor (`heap/check.rs`).
-#[derive(Debug, Clone, Copy)]
-struct Entry {
-    object: TaggedValue,
-    kind: FinalKind,
-    id: u32,
-}
-
-/// One heap's objects to finalize. See the [module docs](self).
+/// One heap's objects to finalize: `patina-gc`'s registry, behind the
+/// table's guard. See the [module docs](self).
 pub(crate) struct FinalRegistry {
-    lists: HeapTable<Lists>,
-}
-
-#[derive(Default)]
-struct Lists {
-    /// The entries whose objects the last collection found live, and those
-    /// registered since.
-    registered: Vec<Entry>,
-    /// The entries whose objects died, for the next drain.
-    queued: Vec<(FinalKind, u32)>,
+    lists: HeapTable<patina_gc::FinalRegistry>,
 }
 
 impl FinalRegistry {
     pub(crate) fn new() -> Rc<Self> {
         Rc::new(Self {
-            lists: HeapTable::new(Lists::default()),
+            lists: HeapTable::new(patina_gc::FinalRegistry::default()),
         })
     }
 
     /// Register `object`, to be finalized as `kind`'s `id` once a
-    /// collection finds it dead. Only a constructor calls it.
+    /// collection finds it dead. Only a constructor calls it. Its word is a
+    /// key the collector never traces, so the entry keeps nothing alive.
     pub(crate) fn register(&self, object: TaggedValue, kind: FinalKind, id: u32) {
         self.lists
-            .with_mut(|lists| lists.registered.push(Entry { object, kind, id }));
+            .with_mut(|lists| lists.register(object.to_word(), kind, id));
     }
 
     /// Classification: queue every entry whose object `live` says is dead,
@@ -120,16 +108,16 @@ impl FinalRegistry {
         mut live: impl FnMut(TaggedValue, FinalKind, u32) -> bool,
     ) -> Vec<(FinalKind, u32)> {
         self.lists.with_mut(|lists| {
-            let Lists { registered, queued } = lists;
-            let start = queued.len();
-            registered.retain(|entry| {
-                let keep = live(entry.object, entry.kind, entry.id);
-                if !keep {
-                    queued.push((entry.kind, entry.id));
-                }
-                keep
+            let start = lists.queued().len();
+            lists.classify_major(|word, kind, id| {
+                // SAFETY: `register` made the word from a value
+                // (`TaggedValue::to_word`), and it goes only to the marks,
+                // as a key, and to the check build's slot check, which
+                // bounds-checks its index.
+                let object = unsafe { TaggedValue::from_word(word) };
+                live(object, kind, id)
             });
-            queued[start..].to_vec()
+            lists.queued()[start..].to_vec()
         })
     }
 
@@ -140,26 +128,17 @@ impl FinalRegistry {
         if indices.is_empty() {
             return;
         }
-        self.lists.with_mut(|lists| {
-            (lists.queued).extend(indices.iter().map(|&index| (FinalKind::HostPayload, index)));
-        });
+        self.lists.with_mut(|lists| lists.queue_found(indices));
     }
 
     /// Teardown's classification: queue every entry.
     fn queue_all(&self) {
-        self.lists.with_mut(|lists| {
-            let Lists { registered, queued } = lists;
-            queued.extend(registered.drain(..).map(|entry| (entry.kind, entry.id)));
-        });
+        self.lists.with_mut(patina_gc::FinalRegistry::queue_all);
     }
 
     /// The queued entries, taken out in id order.
     fn drain(&self) -> Vec<(FinalKind, u32)> {
-        let mut queued = self
-            .lists
-            .with_mut(|lists| std::mem::take(&mut lists.queued));
-        queued.sort_unstable_by_key(|&(kind, id)| (id, kind));
-        queued
+        self.lists.with_mut(|lists| lists.drain())
     }
 
     /// A check build's part of the sweep: each dead port of `ids` that is
@@ -173,7 +152,7 @@ impl FinalRegistry {
         }
         self.lists.with(|lists| {
             for id in ids {
-                if !lists.queued.contains(&(FinalKind::Port, id.number())) {
+                if !lists.queued().contains(&(FinalKind::Port, id.number())) {
                     not_queued(*id);
                 }
             }
@@ -183,8 +162,10 @@ impl FinalRegistry {
     /// The entries registered and the entries queued, for tests.
     #[cfg(test)]
     pub(crate) fn counts(&self) -> (usize, usize) {
-        self.lists
-            .with(|lists| (lists.registered.len(), lists.queued.len()))
+        self.lists.with(|lists| {
+            let counts = lists.counts();
+            (counts.young + counts.old, counts.queued)
+        })
     }
 }
 
@@ -257,6 +238,7 @@ impl Heap {
                 FinalKind::Port => Some(PortId::from_number(id)),
                 // Never registered, so never answered here.
                 FinalKind::HostPayload => None,
+                other => not_cores(other),
             })
             .collect();
         let charges = self.handles.ports().take_last_charges(&ids);
@@ -297,6 +279,7 @@ fn check_final_slot(objects: &[HeapObjectData], object: HeapIndex, kind: FinalKi
         FinalKind::HostPayload => {
             unreachable!("host payloads are classified from their own table, never registered")
         }
+        other => not_cores(other),
     }
     match objects.get(object as usize) {
         Some(HeapObjectData::Port(port)) if port.number() == id => {}
@@ -328,6 +311,14 @@ fn check_payload_slot(objects: &[HeapObjectData], owner: HeapIndex, id: HostId) 
             other.map(std::mem::discriminant)
         ),
     }
+}
+
+/// A kind of `patina-gc`'s that core neither registers nor queues: only
+/// `register` (a port) and `queue_payloads` (a payload) write the registry.
+#[cold]
+#[inline(never)]
+fn not_cores(kind: FinalKind) -> ! {
+    unreachable!("core registers only ports and queues only host payloads, not {kind:?}")
 }
 
 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -405,6 +396,7 @@ fn finalize(handles: &super::handles::HandleTable) {
                 payload_count += 1;
                 None
             }
+            other => not_cores(other),
         })
         .collect();
     let ports = handles.ports().take_finalized(&ids);
@@ -426,6 +418,7 @@ fn finalize(handles: &super::handles::HandleTable) {
                 debug_assert_eq!(payload.as_ref().map(|(index, _)| *index), Some(id));
                 drop(payload);
             }
+            other => not_cores(other),
         }
     }
 }

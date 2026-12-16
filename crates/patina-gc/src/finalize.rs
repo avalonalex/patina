@@ -18,7 +18,7 @@
 //! the first minor (stage 7), which [`CollectionKind`](crate::CollectionKind)
 //! does not have yet.
 //!
-//! **Keys** (Q-W2 (a), recommended on #1053 and pending): an entry's object
+//! **Keys** (Q-W2 (a), the owner's ruling of 2026-12-15 on #1053): an entry's object
 //! is a [`Word`], which core's registry holds as an arena word until 5b, and
 //! [`FinalRegistry::queue`] takes the kind with the id, since core's ids
 //! are unique only per kind. The collector never traces the word: an entry
@@ -99,8 +99,9 @@ impl FinalRegistry {
     /// lists or queued already, and the batch skips [`Self::queue`]'s
     /// search, linear in the lists, which thousands of payloads dying in
     /// one major would pay for each. Check builds check both, in linear
-    /// time.
-    pub(crate) fn queue_found(&mut self, ids: &[u32]) {
+    /// time. A collector's prune calls it, and so does an embedder whose
+    /// own table it prunes (core's, until 5a.12c).
+    pub fn queue_found(&mut self, ids: &[u32]) {
         #[cfg(any(test, debug_assertions, feature = "gc-check"))]
         {
             let payload = |entry: &Entry| entry.kind == FinalKind::HostPayload;
@@ -133,9 +134,23 @@ impl FinalRegistry {
 
     /// Teardown (F5): queue every registered entry, then drain.
     pub fn drain_all(&mut self) -> Vec<(FinalKind, u32)> {
+        self.queue_all();
+        self.drain()
+    }
+
+    /// Teardown's first half, for an embedder that queues under one borrow
+    /// and drains once it is released (core's `teardown`): queue every
+    /// registered entry, leaving none to name an object the teardown frees.
+    pub fn queue_all(&mut self) {
         let all = self.young.drain(..).chain(self.old.drain(..));
         self.queued.extend(all.map(|entry| (entry.kind, entry.id)));
-        self.drain()
+    }
+
+    /// The entries queued for the next drain, in the order they were
+    /// queued: a collection's classification appends to it, so an embedder
+    /// that classifies reads what one queued from the length before it.
+    pub fn queued(&self) -> &[(FinalKind, u32)] {
+        &self.queued
     }
 
     /// How many entries each list holds.
@@ -149,19 +164,24 @@ impl FinalRegistry {
 
     /// A major's classification (§9.9 step 7): every entry whose object
     /// `live` says is dead is queued; a young one found live becomes old.
-    /// Answers how many it queued.
-    pub(crate) fn classify_major(&mut self, mut live: impl FnMut(Word) -> bool) -> u64 {
+    /// `live` is asked about each entry's object, kind and id, the last two
+    /// for an embedder's check of a dead entry (core's check build reads
+    /// the object's slot). Answers how many it queued. A collector calls it
+    /// once its marking is complete, and so does an embedder whose own
+    /// collector marks (core's, until 5a.12c): a wrong answer queues a live
+    /// object's entry or keeps a dead one's, never anything unsound.
+    pub fn classify_major(&mut self, mut live: impl FnMut(Word, FinalKind, u32) -> bool) -> u64 {
         let Self { young, old, queued } = self;
         let before = queued.len();
         old.retain(|entry| {
-            let keep = live(entry.object);
+            let keep = live(entry.object, entry.kind, entry.id);
             if !keep {
                 queued.push((entry.kind, entry.id));
             }
             keep
         });
         for entry in young.drain(..) {
-            if live(entry.object) {
+            if live(entry.object, entry.kind, entry.id) {
                 old.push(entry);
             } else {
                 queued.push((entry.kind, entry.id));
@@ -195,7 +215,7 @@ mod tests {
             }
         );
         let dead = [word(1), word(3)];
-        assert_eq!(r.classify_major(|w| !dead.contains(&w)), 2);
+        assert_eq!(r.classify_major(|w, _, _| !dead.contains(&w)), 2);
         assert_eq!(
             r.counts(),
             FinalCounts {
@@ -214,7 +234,7 @@ mod tests {
             }
         );
         // Old entry 0 dies, young 9 lives.
-        assert_eq!(r.classify_major(|w| w != word(0)), 1);
+        assert_eq!(r.classify_major(|w, _, _| w != word(0)), 1);
         assert_eq!(
             r.counts(),
             FinalCounts {
@@ -265,7 +285,7 @@ mod tests {
         for n in 0..3 {
             r.register(word(n), FinalKind::Port, n as u32);
         }
-        r.classify_major(|w| w != word(2));
+        r.classify_major(|w, _, _| w != word(2));
         r.register(word(5), FinalKind::CodeUnit, 5);
         assert_eq!(
             r.drain_all(),
@@ -288,7 +308,7 @@ mod tests {
         let mut r = FinalRegistry::default();
         r.register(word(1), FinalKind::Thread, 1);
         r.register(word(4), FinalKind::Thread, 4);
-        r.classify_major(|_| true);
+        r.classify_major(|_, _, _| true);
         assert_eq!(
             r.counts(),
             FinalCounts {
@@ -311,7 +331,7 @@ mod tests {
                 queued: 2
             }
         );
-        assert_eq!(r.classify_major(|_| false), 2);
+        assert_eq!(r.classify_major(|_, _, _| false), 2);
         assert_eq!(
             r.drain(),
             [
