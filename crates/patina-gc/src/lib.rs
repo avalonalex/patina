@@ -95,6 +95,8 @@ pub mod config;
 #[cfg(test)]
 mod conformance;
 pub mod finalize;
+#[doc(hidden)]
+pub mod foreign;
 mod host;
 pub mod layout;
 pub mod mark_region;
