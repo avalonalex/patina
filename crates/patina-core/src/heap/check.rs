@@ -146,6 +146,22 @@ mod checked {
                 reused_slot_reached_by_marking(arena, tv, slot);
             }
         }
+
+        /// The verifier's reading of `tv` (`heap/verify.rs`, 5a.9): what
+        /// [`Self::check`] would find, answered rather than panicked on,
+        /// and an index past the arena answered too.
+        #[inline]
+        pub(crate) fn verdict(&self, tv: TaggedValue) -> super::Verdict {
+            match self.slots.get(tv.heap_index() as usize) {
+                None => super::Verdict::OutOfRange,
+                Some(&slot) if slot == u32::from(tv.generation()) => super::Verdict::Live,
+                Some(&slot) if slot & FREED != 0 => super::Verdict::Freed,
+                Some(&slot) => super::Verdict::Reused {
+                    was: tv.generation(),
+                    now: slot as u16,
+                },
+            }
+        }
     }
 
     #[cold]
@@ -215,7 +231,42 @@ mod unchecked {
 
         #[inline(always)]
         pub(crate) fn check_reached(&self, _arena: &'static str, _tv: TaggedValue) {}
+
+        /// A plain build keeps no stamps: every reference reads as live,
+        /// and the verifier's bounds check is all it has. `GcVerify`
+        /// refuses the variables in such a build, so no lane runs blind.
+        #[inline(always)]
+        pub(crate) fn verdict(&self, _tv: TaggedValue) -> super::Verdict {
+            super::Verdict::Live
+        }
     }
+}
+
+/// What the stamps say of one reference, for the verifier
+/// (`heap/verify.rs`, 5a.9 on #1053): the outcomes [`SlotChecks::check`]
+/// tells apart, answered rather than panicked on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(debug_assertions, feature = "gc-check")),
+    expect(
+        dead_code,
+        reason = "a plain build keeps no stamps, so only the bounds check answers"
+    )
+)]
+pub(crate) enum Verdict {
+    /// The slot holds the object the reference was made for.
+    Live,
+    /// The slot is on its arena's free list.
+    Freed,
+    /// The slot was freed and reused since the reference was made.
+    Reused {
+        /// The reference's generation.
+        was: u16,
+        /// The slot's generation now.
+        now: u16,
+    },
+    /// The index is past the arena's end.
+    OutOfRange,
 }
 
 /// A cell that only a check build keeps ([`GC_CHECK`](super::GC_CHECK)), for

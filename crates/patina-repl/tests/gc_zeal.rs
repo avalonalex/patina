@@ -1,5 +1,6 @@
 //! `PATINA_GC_ZEAL=entry` collects at every outermost safe point, allocation
-//! or not, on both backends (#625).
+//! or not, on both backends (#625), and so does `PATINA_GC_ZEAL=major`, with
+//! the verifier on (Q-Z1 (b) on #1053).
 //!
 //! Stress counts allocations: `PATINA_GC_STRESS=1` raises the pending flag
 //! after each one, so a stretch of instructions that allocates nothing never
@@ -74,6 +75,15 @@ fn zeal_collects_in_a_loop_that_allocates_nothing() {
             zeal >= ITERATIONS,
             "{backend:?}: {zeal} collections under zeal across {ITERATIONS} iterations"
         );
+        // `major` is `entry`'s trigger with the verifier on, which reads the
+        // stale-reference checks: a debug build's binary has them.
+        if cfg!(debug_assertions) {
+            let major = collections_during_the_loop(backend, ("PATINA_GC_ZEAL", "major"));
+            assert!(
+                major >= ITERATIONS,
+                "{backend:?}: {major} collections under zeal-major across {ITERATIONS} iterations"
+            );
+        }
         // The loop really allocates nothing: stress at its densest collects
         // only for the `gc-stats` calls around it.
         let stress = collections_during_the_loop(backend, ("PATINA_GC_STRESS", "1"));
@@ -92,15 +102,70 @@ fn an_unknown_zeal_mode_is_refused() {
     for backend in BOTH_BACKENDS {
         let mut args = backend.to_vec();
         args.extend(["-p", "(+ 1 2)"]);
-        let output = patina_command(dir.path(), &args, &[("PATINA_GC_ZEAL", "major")])
+        let output = patina_command(dir.path(), &args, &[("PATINA_GC_ZEAL", "minor")])
             .output()
             .expect("spawn patina");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "{backend:?} accepted zeal=major");
+        assert!(!output.status.success(), "{backend:?} accepted zeal=minor");
         assert!(
-            stderr.contains("PATINA_GC_ZEAL=major") && stderr.contains("`entry`"),
+            stderr.contains("PATINA_GC_ZEAL=minor")
+                && stderr.contains("`entry`")
+                && stderr.contains("`major`"),
             "{backend:?}: {stderr}"
         );
+    }
+}
+
+/// The verifier's variables (5a.9 on #1053) take `1` and `0`; any other
+/// value is refused, as an unknown zeal mode is, and so is either one in a
+/// build without the stale-reference checks, which the verifier reads. A
+/// debug build's binary has them, and runs a program under either clean.
+#[test]
+fn the_verifier_variables_take_one_and_zero() {
+    let dir = TempDir::new().unwrap();
+    for backend in BOTH_BACKENDS {
+        let mut args = backend.to_vec();
+        args.extend(["-p", "(+ 1 2)"]);
+        for var in ["PATINA_GC_VERIFY", "PATINA_GC_VERIFY_ROOTS"] {
+            for value in ["yes", "true", "2"] {
+                let output = patina_command(dir.path(), &args, &[(var, value)])
+                    .output()
+                    .expect("spawn patina");
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(
+                    !output.status.success(),
+                    "{backend:?} accepted {var}={value}"
+                );
+                assert!(
+                    stderr.contains(&format!("{var}={value}:")),
+                    "{backend:?}: {stderr}"
+                );
+            }
+            // Stress collects while the libraries load, so the verifier
+            // walks the heap many times over.
+            for value in ["1", "0"] {
+                let output = patina_command(
+                    dir.path(),
+                    &args,
+                    &[(var, value), ("PATINA_GC_STRESS", "16")],
+                )
+                .output()
+                .expect("spawn patina");
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if cfg!(debug_assertions) || value == "0" {
+                    assert!(
+                        output.status.success(),
+                        "{backend:?} {var}={value}: {stderr}"
+                    );
+                    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "3");
+                } else {
+                    assert!(
+                        stderr.contains("stale-reference checks"),
+                        "{backend:?} {var}={value}: {stderr}"
+                    );
+                }
+            }
+        }
     }
 }
 

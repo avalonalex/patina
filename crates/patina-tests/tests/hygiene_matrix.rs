@@ -2531,6 +2531,41 @@ fn an_introduced_definition_only_templates_reach_survives_a_collection() {
     }
 }
 
+/// The `def-getter` shape under zeal-major (`PRD/GC_PRD.md` §17.4, 5a.9 on
+/// #1053): a collection at every outermost safe point, each walked by the
+/// verifier before and after, so `secret`, which only the two templates
+/// reach, is collected around at every poll between the forms and must
+/// still answer 7. 5c's reclaiming of introduced definitions is held to it.
+/// The verifier reads the stale-reference checks, which a debug build has.
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "needs a check build")]
+fn an_introduced_definition_only_templates_reach_survives_zeal_major() {
+    let program = r#"
+        (define-syntax def-getter
+          (syntax-rules ()
+            ((_ get set)
+             (begin
+               (define secret 42)
+               (define-syntax get (syntax-rules () ((_) secret)))
+               (define-syntax set (syntax-rules () ((_ v) (set! secret v))))))))
+        (def-getter get-secret set-secret!)
+        (set-secret! 7)
+        (get-secret)
+    "#;
+    let vm = common::vm_interpreter_zeal_major();
+    assert_eq!(run_owned(&vm, program), "7", "vm");
+    let tree_walker = common::tree_walker_interpreter_zeal_major();
+    assert_eq!(run_owned(&tree_walker, program), "7", "tree-walker");
+    // Zeal collects at every outermost poll: a run that collected only a
+    // few times would not have been under the mode at all.
+    for (backend, collections) in [
+        ("vm", vm.gc_stats().collections),
+        ("tree-walker", tree_walker.gc_stats().collections),
+    ] {
+        assert!(collections >= 10, "{backend}: {collections} collections");
+    }
+}
+
 // ----------------------------------------------------------------------------
 // The live-scope report (#789, GC stage 4c.3): `Heap::scope_is_carried`, which
 // 5c reads beside the link tables to decide whether an introduced top-level

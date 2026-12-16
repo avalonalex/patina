@@ -42,7 +42,14 @@
 # zeal must write the same values, and on the VM zeal must collect in the
 # load at least LENT_FLOOR times.
 #
-# Usage: scripts/run_gc_zeal.sh [path-to-patina-binary]
+# The mode is `entry` unless the second argument says `major`
+# (PATINA_GC_ZEAL=major, 5a.9 on #1053): the same trigger, with the verifier
+# walking the heap before and after every collection (Q-Z1 (b), the owner's
+# ruling of 2026-12-15; crates/patina-core/src/heap/verify.rs), which panics,
+# and so fails the run, on a reference to a freed or reused slot. Its walks
+# read the stale-reference checks, so it needs the check build too.
+#
+# Usage: scripts/run_gc_zeal.sh [path-to-patina-binary] [entry|major]
 # Default binary: target/release/patina (build it first).
 set -euo pipefail
 
@@ -51,7 +58,7 @@ export PATINA_ISOLATED_LIBRARIES=1
 # wins over stress and stress over PATINA_GC=0 (GcMode::from_env): one left
 # exported in the shell would turn the GC-off reference run into a collecting
 # one, and the comparison would prove nothing.
-unset PATINA_GC PATINA_GC_STRESS PATINA_GC_ZEAL
+unset PATINA_GC PATINA_GC_STRESS PATINA_GC_ZEAL PATINA_GC_VERIFY PATINA_GC_VERIFY_ROOTS
 # Descriptor pressure posts a collection once min(128, soft RLIMIT_NOFILE / 4)
 # file ports opened since the last one are still open (#607), so the soft
 # limit decides when those collections come. Pin the threshold at 128, as
@@ -67,6 +74,13 @@ fi
 
 cd "$(dirname "$0")/.."
 BIN="${1:-target/release/patina}"
+MODE="${2:-entry}"
+case "$MODE" in
+    entry | major) ;;
+    *)
+        echo "error: the zeal lane runs \`entry\` or \`major\`, not '$MODE'" >&2
+        exit 2 ;;
+esac
 # The files run from a scratch directory, since SRFI 64 writes its log into
 # the working directory.
 case "$BIN" in
@@ -118,8 +132,8 @@ for backend_flag in "" "--tree-walker"; do
     for mode in zeal default; do
         rc=0
         if [ "$mode" = zeal ]; then
-            count=$(run_probe "$backend_flag" PATINA_GC_ZEAL=entry) || rc=$?
-            vars="PATINA_GC_ZEAL=entry"
+            count=$(run_probe "$backend_flag" PATINA_GC_ZEAL="$MODE") || rc=$?
+            vars="PATINA_GC_ZEAL=$MODE"
         else
             count=$(run_probe "$backend_flag") || rc=$?
             vars="no GC variable"
@@ -267,7 +281,7 @@ for backend_flag in "" "--tree-walker"; do
         (cd "$run" && PATINA_GC=0 "$BIN" $backend_flag "$base.scm") \
             > "$run/off.txt" 2>&1 || rc_off=$?
         start=$SECONDS
-        (cd "$run" && PATINA_GC_ZEAL=entry "$BIN" $backend_flag "$base.scm") \
+        (cd "$run" && PATINA_GC_ZEAL="$MODE" "$BIN" $backend_flag "$base.scm") \
             > "$run/zeal.txt" 2>&1 || rc_zeal=$?
         took=$((SECONDS - start))
 
@@ -311,7 +325,7 @@ for backend_flag in "" "--tree-walker"; do
     write_lent_load "$run"
     rc_off=0 rc_zeal=0
     (cd "$run" && PATINA_GC=0 "$BIN" $backend_flag -A . lent-load.scm) > "$run/off.txt" 2>&1 || rc_off=$?
-    (cd "$run" && PATINA_GC_ZEAL=entry "$BIN" $backend_flag -A . lent-load.scm) > "$run/zeal.txt" 2>&1 || rc_zeal=$?
+    (cd "$run" && PATINA_GC_ZEAL="$MODE" "$BIN" $backend_flag -A . lent-load.scm) > "$run/zeal.txt" 2>&1 || rc_zeal=$?
     label="$name lent-load"
     ok=1
     for lane in off zeal; do
