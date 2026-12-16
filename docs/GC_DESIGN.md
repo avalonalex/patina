@@ -2705,6 +2705,21 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   marker's comparison with a marking by rounds over random mixed graphs,
   at stacks of one entry, two and the default, and by
   `a_major_lent_a_foreign_space_marks_breaks_judges_and_sweeps_it`.
+  The same major is lent the embedder's own epilogue steps
+  (`EmbedderSteps`, `#[doc(hidden)]` with it; Q-N3 (ii) on #1053, the
+  owner's ruling of 2026-12-15): one trait with a method for each of
+  §9.9's steps 5 (weak tables), 6 (the embedder's own prune, after the
+  lent payload table's, queueing into the registry) and 8 (code
+  release), run in their place in `STEPS` with the final marks, each
+  asking a liveness callback that answers live for an immediate and for a
+  word validation refuses, which it counts
+  (`MarkStats::embedder_refused`) and which makes the marking
+  incomplete. `()` lends none, and core lends none yet: its own
+  collector still runs the step-6-like passes in its sweep and
+  classifies before it, and the VM releases code after the collection
+  returns (the second deviation above); whether step 8 moves under the
+  collection's borrow is the switch's to decide. Pinned by
+  `the_embedders_steps_run_in_their_place_with_the_final_marks`.
   Core's arenas are such a space (`heap/arena_space.rs`, `ArenaSpace`):
   it holds the heap shared and its own `MarkBits`, marks an arena word in
   them, and traces an object by core's object trace, its values reported

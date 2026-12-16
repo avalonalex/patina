@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use crate::budget::{HEAP_RESERVATION_FLOOR, MemoryLimits};
 use crate::collector::{HeapError, WeakRegistry};
 use crate::config::HeapConfig;
+use crate::finalize::FinalRegistry;
 use crate::foreign::{ForeignSpace, NoForeign};
 use crate::layout::{GRANULE, ObjectModel};
 use crate::reservation::Reservation;
@@ -43,6 +44,7 @@ use crate::stats::{GcStats, PhaseTimes};
 use crate::visit::RootPass;
 use crate::vm::VirtualMemory;
 use crate::weak::HostEdges;
+use crate::word::Word;
 
 /// A step of §9.9's epilogue, by its number there; step 4 was removed
 /// (row 11's ruling of 2026-11-28 on #782), and its number is kept.
@@ -61,19 +63,21 @@ pub enum EpilogueStep {
     /// 3. Break the ephemerons still waiting, whose key is dead: key and
     ///    datum `BWP`, link fixnum 0.
     BreakEphemerons = 3,
-    /// 5. Weak-key tables and weak inline-cache entries: none yet.
+    /// 5. Weak-key tables and weak inline-cache entries: the embedder's
+    ///    ([`EmbedderSteps::weak_tables`]).
     WeakTables = 5,
     /// 6. Prune the embedder's weak tables: the host payload table, where
     ///    one is lent, queues each payload whose owner died, and they join
     ///    the registry's queue as
-    ///    [`FinalKind::HostPayload`](crate::FinalKind::HostPayload).
+    ///    [`FinalKind::HostPayload`](crate::FinalKind::HostPayload); then
+    ///    the embedder's own tables ([`EmbedderSteps::prune_tables`]).
     PruneTables = 6,
     /// 7. Classify the finalization registry ([`WeakRegistry::finals`]):
     ///    an entry whose object is dead is queued, a young live one aged;
     ///    nothing is drained inside the collection (the `Collector`
     ///    contract's clause 4).
     Finalization = 7,
-    /// 8. Code release: the embedder's, none yet.
+    /// 8. Code release: the embedder's ([`EmbedderSteps::release_code`]).
     CodeRelease = 8,
     /// 9. The post-pause work, run in the pause until #1057: block
     ///    classification ([`Spaces::classify_rest`]); the catch-up sweep ran
@@ -100,6 +104,52 @@ pub const STEPS: [EpilogueStep; 10] = [
     EpilogueStep::Statistics,
     EpilogueStep::Release,
 ];
+
+/// The epilogue steps the embedder owns (§9.9's 5, 6 and 8), which a
+/// major runs in their place in [`STEPS`], once marking, the ephemerons'
+/// break included, is final (Q-N3 (ii) on #1053, the owner's ruling of
+/// 2026-12-15): one trait, a method per step, lent to the major as the
+/// payload table is, and statically dispatched. Each method is given
+/// `live`, which answers whether a word's object survived this major: true
+/// for an immediate, and for a word validation refuses, which the major
+/// counts ([`MarkStats::embedder_refused`]) and which makes it incomplete,
+/// since the entry it kept may be dead. Every method does nothing by
+/// default, and `()` lends none.
+///
+/// A method runs inside the pause, under whatever borrow the embedder lent
+/// the major with: it must not run the program, nor allocate in the
+/// collector's spaces. A wrong answer of its own keeps or drops an entry
+/// of the embedder's tables, never anything of the collector's, so the
+/// trait is safe.
+///
+/// 5a.12c's: hidden with the major it is lent to
+/// ([`MarkRegion::major_with_foreign`]), until the `Collector` impl gives
+/// `collect` its surface (Q-N2 on #1053). Whether the VM's code release
+/// moves into step 8, under the collection's borrow, or stays after
+/// `collect` (`docs/GC_DESIGN.md` §4.6's second deviation) is the switch's
+/// to decide.
+#[doc(hidden)]
+pub trait EmbedderSteps<M: ObjectModel> {
+    /// Step 5: drop the entries of weak-key tables and weak inline caches
+    /// whose object `live` answers dead.
+    fn weak_tables(&mut self, live: &mut dyn FnMut(Word) -> bool) {
+        let _ = live;
+    }
+
+    /// Step 6, after the lent payload table's prune: prune the embedder's
+    /// own tables, queueing into `finals` what their drain finalizes (core's
+    /// host payloads, by [`FinalRegistry::queue_found`]).
+    fn prune_tables(&mut self, live: &mut dyn FnMut(Word) -> bool, finals: &mut FinalRegistry) {
+        let _ = (live, finals);
+    }
+
+    /// Step 8: release the code whose descriptors `live` answers dead.
+    fn release_code(&mut self, live: &mut dyn FnMut(Word) -> bool) {
+        let _ = live;
+    }
+}
+
+impl<M: ObjectModel> EmbedderSteps<M> for () {}
 
 /// What the marker counted in the last major, with the blocks as the
 /// pause's classification left them. Beside [`GcStats`], which keeps its
@@ -131,6 +181,9 @@ pub struct MarkStats {
     pub finals_queued: u64,
     /// Finalization entries whose word validation refused, kept registered.
     pub finals_refused: u64,
+    /// Words the embedder's steps asked about that validation refused,
+    /// answered live ([`EmbedderSteps`]).
+    pub embedder_refused: u64,
 }
 
 impl MarkStats {
@@ -139,8 +192,8 @@ impl MarkStats {
     /// payload whose owner died goes unqueued, no host payload went
     /// untraced, and no word was taken as live for want of a judgment, an
     /// ephemeron reported with slots not its own, a key, a registered
-    /// object or a payload's owner that validation refused. Each of these
-    /// keeps what may be dead.
+    /// object, a payload's owner or a word the embedder's steps asked about
+    /// that validation refused. Each of these keeps what may be dead.
     pub fn is_complete(&self) -> bool {
         let c = &self.counts;
         self.hosts_pruned
@@ -149,6 +202,7 @@ impl MarkStats {
             && c.foreign_keys == 0
             && self.finals_refused == 0
             && self.hosts_refused == 0
+            && self.embedder_refused == 0
     }
 }
 
@@ -256,15 +310,17 @@ impl<M: ObjectModel> MarkRegion<M> {
         walks: &mut M::Walks,
         weak: &mut WeakRegistry,
     ) -> GcStats {
-        self.major_lent::<NoForeign>(buffers, roots, walks, weak, None, None)
+        self.major_lent::<NoForeign, ()>(buffers, roots, walks, weak, None, None, &mut ())
     }
 
     /// [`Self::major`], with the embedder's objects outside the blocks
     /// lent as `foreign` (`crate::foreign`): a reference the blocks refuse
     /// is its to mark and trace, its ephemerons resolve in step 2's
     /// fixpoint and break at step 3 as the blocks' do, steps 6 and 7 read
-    /// its marks, and step 9 sweeps it. 5a.12c's: hidden, and outside the
-    /// contract stage 6 freezes, until #1057 deletes it.
+    /// its marks, and step 9 sweeps it; and with the embedder's own
+    /// epilogue steps lent as `steps`, which run at 5, 6 and 8. 5a.12c's:
+    /// hidden, and outside the contract stage 6 freezes, until #1057
+    /// deletes it.
     #[doc(hidden)]
     pub fn major_with_foreign(
         &mut self,
@@ -273,8 +329,9 @@ impl<M: ObjectModel> MarkRegion<M> {
         walks: &mut M::Walks,
         weak: &mut WeakRegistry,
         foreign: &mut impl ForeignSpace<M>,
+        steps: &mut impl EmbedderSteps<M>,
     ) -> GcStats {
-        self.major_lent(buffers, roots, walks, weak, None, Some(foreign))
+        self.major_lent(buffers, roots, walks, weak, None, Some(foreign), steps)
     }
 
     /// [`Self::major`], with the embedder's payload table lent as `hosts`:
@@ -290,12 +347,31 @@ impl<M: ObjectModel> MarkRegion<M> {
         weak: &mut WeakRegistry,
         hosts: Option<&mut dyn HostEdges<M>>,
     ) -> GcStats {
-        self.major_lent::<NoForeign>(buffers, roots, walks, weak, hosts, None)
+        self.major_lent::<NoForeign, ()>(buffers, roots, walks, weak, hosts, None, &mut ())
+    }
+
+    /// [`Self::major`], lending the embedder's epilogue steps alone.
+    #[cfg(test)]
+    pub(crate) fn major_with_steps(
+        &mut self,
+        buffers: &[(&BumpBuffer, &LocalAllocator)],
+        roots: &Roots<'_, M>,
+        weak: &mut WeakRegistry,
+        steps: &mut impl EmbedderSteps<M>,
+    ) -> GcStats
+    where
+        M: ObjectModel<Walks = ()>,
+    {
+        self.major_lent::<NoForeign, _>(buffers, roots, &mut (), weak, None, None, steps)
     }
 
     /// A major with what the embedder lends: a payload table, a foreign
-    /// space, either or both.
-    fn major_lent<F: ForeignSpace<M>>(
+    /// space, its epilogue steps, any of them.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the entries above each lend a subset; one private function runs them all"
+    )]
+    fn major_lent<F: ForeignSpace<M>, E: EmbedderSteps<M> + ?Sized>(
         &mut self,
         buffers: &[(&BumpBuffer, &LocalAllocator)],
         roots: &Roots<'_, M>,
@@ -303,6 +379,7 @@ impl<M: ObjectModel> MarkRegion<M> {
         weak: &mut WeakRegistry,
         mut hosts: Option<&mut dyn HostEdges<M>>,
         foreign: Option<&mut F>,
+        steps: &mut E,
     ) -> GcStats {
         assert!(
             roots.ready(),
@@ -354,8 +431,15 @@ impl<M: ObjectModel> MarkRegion<M> {
                         stats.hosts_refused = refused;
                         weak.finals.queue_found(&dead);
                     }
+                    steps.prune_tables(
+                        &mut |word| judged(&marker, word, &mut stats.embedder_refused),
+                        &mut weak.finals,
+                    );
                 }
-                EpilogueStep::WeakTables | EpilogueStep::CodeRelease => {}
+                EpilogueStep::WeakTables => steps
+                    .weak_tables(&mut |word| judged(&marker, word, &mut stats.embedder_refused)),
+                EpilogueStep::CodeRelease => steps
+                    .release_code(&mut |word| judged(&marker, word, &mut stats.embedder_refused)),
                 EpilogueStep::PostPause => {
                     spaces.classify_rest();
                     if let Some(space) = marker.foreign_mut() {
@@ -408,6 +492,19 @@ impl<M: ObjectModel> MarkRegion<M> {
         };
         self.stats
     }
+}
+
+/// The answer an embedder's step gets about `word`: its liveness, or live
+/// where validation refuses it, counted in `refused`.
+fn judged<M: ObjectModel, F: ForeignSpace<M>>(
+    marker: &Marker<'_, M, F>,
+    word: Word,
+    refused: &mut u64,
+) -> bool {
+    marker.liveness(word).unwrap_or_else(|| {
+        *refused += 1;
+        true
+    })
 }
 
 #[cfg(test)]
@@ -590,8 +687,26 @@ mod tests {
             let set = RootSet::default();
             let roots = Roots::new(&lent, &set);
             let (buf, l) = (&self.buf, &self.l);
+            self.gc.major_with_foreign(
+                &[(buf, l)],
+                &roots,
+                &mut (),
+                &mut self.weak,
+                foreign,
+                &mut (),
+            )
+        }
+
+        /// [`Self::major`], lending the embedder's epilogue `steps`.
+        fn major_steps(&mut self, roots: &[Word], steps: &mut Recorder) -> GcStats {
+            let log = Rc::default();
+            let provider = Words::new("roots", roots.to_vec(), &log);
+            let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
+            let set = RootSet::default();
+            let roots = Roots::new(&lent, &set);
+            let (buf, l) = (&self.buf, &self.l);
             self.gc
-                .major_with_foreign(&[(buf, l)], &roots, &mut (), &mut self.weak, foreign)
+                .major_with_steps(&[(buf, l)], &roots, &mut self.weak, steps)
         }
 
         /// Register `object` for finalization as a port with id `id`.
@@ -608,6 +723,81 @@ mod tests {
                 .map(|(_, id)| id)
                 .collect()
         }
+    }
+
+    /// An embedder's epilogue that asks `live` about its words at each of
+    /// its steps, and records the step with the answers; its prune queues
+    /// `queue` into the registry.
+    struct Recorder {
+        words: Vec<Word>,
+        queue: Vec<u32>,
+        log: Vec<(EpilogueStep, Vec<bool>)>,
+    }
+
+    impl Recorder {
+        fn ask(&mut self, step: EpilogueStep, live: &mut dyn FnMut(Word) -> bool) {
+            let answers = self.words.iter().map(|&w| live(w)).collect();
+            self.log.push((step, answers));
+        }
+    }
+
+    impl EmbedderSteps<TestModel> for Recorder {
+        fn weak_tables(&mut self, live: &mut dyn FnMut(Word) -> bool) {
+            self.ask(EpilogueStep::WeakTables, live);
+        }
+
+        fn prune_tables(&mut self, live: &mut dyn FnMut(Word) -> bool, finals: &mut FinalRegistry) {
+            self.ask(EpilogueStep::PruneTables, live);
+            finals.queue_found(&std::mem::take(&mut self.queue));
+        }
+
+        fn release_code(&mut self, live: &mut dyn FnMut(Word) -> bool) {
+            self.ask(EpilogueStep::CodeRelease, live);
+        }
+    }
+
+    /// The embedder's steps run at 5, 6 and 8, in that order, each with the
+    /// final marks: a live word answered live, a dead one dead, an
+    /// immediate live, and a word validation refuses live, counted, and
+    /// the marking incomplete. What step 6 queues reaches the drain.
+    #[test]
+    fn the_embedders_steps_run_in_their_place_with_the_final_marks() {
+        let mut heap = Heap::new();
+        let live = heap.pair(fixnum(1), fixnum(0));
+        let dead = heap.pair(fixnum(2), fixnum(0));
+        // Reached only through an ephemeron whose key is dead: dead once
+        // step 3 has broken it, which the steps after must see.
+        let key = heap.pair(fixnum(3), fixnum(0));
+        let datum = heap.pair(fixnum(4), fixnum(0));
+        let e = heap.ephemeron(key, datum);
+        let forged = Word::from_raw(0x1234_5674);
+        let mut steps = Recorder {
+            words: vec![live, dead, datum, fixnum(7), forged],
+            queue: vec![9],
+            log: Vec::new(),
+        };
+        heap.major_steps(&[live, e], &mut steps);
+        let answers = vec![true, false, false, true, true];
+        assert_eq!(
+            steps.log,
+            [
+                (EpilogueStep::WeakTables, answers.clone()),
+                (EpilogueStep::PruneTables, answers.clone()),
+                (EpilogueStep::CodeRelease, answers),
+            ]
+        );
+        let mark = heap.gc.last_mark();
+        assert_eq!(mark.embedder_refused, 3, "the forged word, once a step");
+        assert!(!mark.is_complete());
+        assert_eq!(
+            heap.weak.finals.drain(),
+            [(FinalKind::HostPayload, 9)],
+            "step 6's queue reached the registry"
+        );
+        assert_eq!(heap.gc.steps_run(), STEPS);
+        // `()` lends no steps, and refuses nothing.
+        heap.major(&[live]);
+        assert_eq!(heap.gc.last_mark().embedder_refused, 0);
     }
 
     /// A small generator, with no dependency.
