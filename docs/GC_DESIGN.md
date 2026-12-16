@@ -2656,6 +2656,27 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   where nothing went untraced and validation refused no ephemeron's
   report, key, registered object or payload's owner
   (`MarkStats::is_complete`). Only tests instantiate it before 5a.12c.
+  For 5a.12c's switch, a major may be lent a **foreign space**
+  (`major_with_foreign`, `patina_gc::foreign`, both `#[doc(hidden)]` and
+  outside the contract stage 6 freezes, deleted at #1057): the
+  embedder's objects outside the blocks, core's four arenas until they
+  go. A reference the blocks refuse is the foreign space's to mark
+  (`ForeignSpace::mark`); a word it marks is queued, unbounded as core's
+  worklist is today, so the space needs no overflow rescan, and traced
+  through it with the marker as visitor once the stack and the rescans
+  are done; the words its trace reports are marked when it returns. Its
+  ephemerons are the marker's: the space answers a key and datum
+  (`ForeignSpace::ephemeron`) and breaks one when told, and every wait
+  with a foreign side, a foreign key or a foreign ephemeron on a block
+  key, is parked by the key's word in a `PendingKeys`, in the same step 2
+  and step 3 as the blocks' chains (a block ephemeron parked so holds
+  fixnum 2 in its link, so a rescan parks it once). Steps 6 and 7 read
+  its marks (`ForeignSpace::is_marked`), step 9 sweeps it, step 10
+  reports what it kept (`MarkStats::foreign_bytes`). Pinned by the
+  marker's comparison with a marking by rounds over random mixed graphs,
+  at stacks of one entry, two and the default, and by
+  `a_major_lent_a_foreign_space_marks_breaks_judges_and_sweeps_it`.
+  Production does not lend one before the switch.
   Still to come: the poison fill of holes (#1054, D5).
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
   unhinted try, the window's edges); 10,000 placed 16 GiB reservations,

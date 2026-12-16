@@ -99,30 +99,45 @@ impl PendingKeys {
         Some(waiter)
     }
 
-    /// The waiters no mark woke, whose keys are dead, once the fixpoint is
-    /// over: the ephemerons to break. Leaves the set empty for the next
-    /// marking.
+    /// The waiters no mark woke, each with the key it waits on, whose keys
+    /// are dead, once the fixpoint is over: the ephemerons to break. Leaves
+    /// the set empty for the next marking.
     ///
     /// # Panics
     ///
     /// If a woken chain is unresolved: its waiters' keys are live, and
     /// breaking them would be the unsound direction.
-    pub fn take_unwoken(&mut self) -> Vec<Word> {
+    pub fn take_unwoken(&mut self) -> Vec<(Word, Word)> {
         assert!(
             self.woken.is_empty(),
             "the fixpoint left woken ephemerons unresolved"
         );
         let mut dead = Vec::new();
-        for (_, head) in self.heads.drain() {
+        for (key, head) in self.heads.drain() {
             let mut at = head;
             while at != END {
                 let (waiter, next) = self.waiters[at as usize];
-                dead.push(waiter);
+                dead.push((Word::from_raw(key), waiter));
                 at = next;
             }
         }
         self.waiters.clear();
         dead
+    }
+
+    /// Give up a marking that ends early (a panic, or a marker dropped
+    /// before its break): the keys still waited on, and every waiter
+    /// parked this marking, woken or not, for the marker to put at rest.
+    /// Never panics. Leaves the set empty.
+    pub fn abandon(&mut self) -> (Vec<Word>, Vec<Word>) {
+        let keys = self
+            .heads
+            .drain()
+            .map(|(key, _)| Word::from_raw(key))
+            .collect();
+        let waiters = self.waiters.drain(..).map(|(waiter, _)| waiter).collect();
+        self.woken.clear();
+        (keys, waiters)
     }
 
     /// What this marking parked and woke.
@@ -163,7 +178,7 @@ mod tests {
         assert_eq!(drain(&mut keys), [] as [u64; 0], "a key wakes once");
         keys.wake(w(0x30));
         assert_eq!(drain(&mut keys), [] as [u64; 0], "no waiter, nothing");
-        assert_eq!(keys.take_unwoken(), [w(2)]);
+        assert_eq!(keys.take_unwoken(), [(w(0x20), w(2))]);
         assert!(keys.is_empty());
         assert_eq!(
             keys.counts(),
@@ -195,6 +210,22 @@ mod tests {
         answered.sort_unstable();
         assert_eq!(answered, [0, 1, 2, 3, 10, 11, 12, 13]);
         assert!(keys.take_unwoken().is_empty());
+    }
+
+    /// A marking given up early answers what waits and what was parked, and
+    /// leaves nothing behind, whatever was woken.
+    #[test]
+    fn an_abandoned_marking_answers_everything_parked() {
+        let mut keys = PendingKeys::default();
+        keys.park(w(0x10), w(1));
+        keys.park(w(0x20), w(2));
+        keys.wake(w(0x10));
+        let (waiting, mut parked) = keys.abandon();
+        parked.sort_unstable_by_key(|w| w.raw());
+        assert_eq!(waiting, [w(0x20)]);
+        assert_eq!(parked, [w(1), w(2)]);
+        assert!(keys.is_empty());
+        assert_eq!(keys.next_woken(), None);
     }
 
     /// Breaking while a woken chain waits to be resolved is refused.

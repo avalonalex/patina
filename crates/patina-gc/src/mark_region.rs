@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use crate::budget::{HEAP_RESERVATION_FLOOR, MemoryLimits};
 use crate::collector::{HeapError, WeakRegistry};
 use crate::config::HeapConfig;
+use crate::foreign::ForeignSpace;
 use crate::layout::{GRANULE, ObjectModel};
 use crate::reservation::Reservation;
 use crate::roots::Roots;
@@ -76,7 +77,8 @@ pub enum EpilogueStep {
     CodeRelease = 8,
     /// 9. The post-pause work, run in the pause until #1057: block
     ///    classification ([`Spaces::classify_rest`]); the catch-up sweep ran
-    ///    before the flip.
+    ///    before the flip. A foreign space lent is swept here too, eagerly
+    ///    (`ForeignSpace::sweep`).
     PostPause = 9,
     /// 10. Statistics: [`MarkStats`], L being the marked bytes.
     Statistics = 10,
@@ -115,6 +117,9 @@ pub struct MarkStats {
     pub recyclable_blocks: u32,
     /// The blocks classified full, or retired full.
     pub full_blocks: u32,
+    /// The bytes a foreign space lent kept at its sweep
+    /// (`ForeignSpace::live_bytes`), beside `marked_bytes`; 0 with none.
+    pub foreign_bytes: u64,
     /// Whether a payload table was lent, which step 2 traced through and
     /// step 6 pruned; [`MarkRegion::major`] lends none.
     pub hosts_pruned: bool,
@@ -251,20 +256,53 @@ impl<M: ObjectModel> MarkRegion<M> {
         walks: &mut M::Walks,
         weak: &mut WeakRegistry,
     ) -> GcStats {
-        self.major_with_hosts(buffers, roots, walks, weak, None)
+        self.major_lent(buffers, roots, walks, weak, None, None)
+    }
+
+    /// [`Self::major`], with the embedder's objects outside the blocks
+    /// lent as `foreign` (`crate::foreign`): a reference the blocks refuse
+    /// is its to mark and trace, its ephemerons resolve in step 2's
+    /// fixpoint and break at step 3 as the blocks' do, steps 6 and 7 read
+    /// its marks, and step 9 sweeps it. 5a.12c's: hidden, and outside the
+    /// contract stage 6 freezes, until #1057 deletes it.
+    #[doc(hidden)]
+    pub fn major_with_foreign(
+        &mut self,
+        buffers: &[(&BumpBuffer, &LocalAllocator)],
+        roots: &Roots<'_, M>,
+        walks: &mut M::Walks,
+        weak: &mut WeakRegistry,
+        foreign: &mut dyn ForeignSpace<M>,
+    ) -> GcStats {
+        self.major_lent(buffers, roots, walks, weak, None, Some(foreign))
     }
 
     /// [`Self::major`], with the embedder's payload table lent as `hosts`:
     /// step 2 traces the payloads the marking meets through it, and step 6
     /// prunes it. Crate-private until the seam's form is ruled (Q4, Q-W1
-    /// and T2-B on #1053).
+    /// and T2-B on #1053). Only tests lend a table before then.
+    #[cfg(test)]
     pub(crate) fn major_with_hosts(
         &mut self,
         buffers: &[(&BumpBuffer, &LocalAllocator)],
         roots: &Roots<'_, M>,
         walks: &mut M::Walks,
         weak: &mut WeakRegistry,
+        hosts: Option<&mut dyn HostEdges<M>>,
+    ) -> GcStats {
+        self.major_lent(buffers, roots, walks, weak, hosts, None)
+    }
+
+    /// A major with what the embedder lends: a payload table, a foreign
+    /// space, either or both.
+    fn major_lent(
+        &mut self,
+        buffers: &[(&BumpBuffer, &LocalAllocator)],
+        roots: &Roots<'_, M>,
+        walks: &mut M::Walks,
+        weak: &mut WeakRegistry,
         mut hosts: Option<&mut dyn HostEdges<M>>,
+        foreign: Option<&mut dyn ForeignSpace<M>>,
     ) -> GcStats {
         assert!(
             roots.ready(),
@@ -278,6 +316,9 @@ impl<M: ObjectModel> MarkRegion<M> {
         let flipped = Instant::now();
         let spaces = &self.spaces;
         let mut marker = Marker::<M>::new(spaces, walks);
+        if let Some(space) = foreign {
+            marker = marker.with_foreign(space);
+        }
         roots.for_each(|provider| provider.trace_roots(RootPass::Major, &mut marker));
         let traced = Instant::now();
         let mut stats = MarkStats::default();
@@ -318,10 +359,17 @@ impl<M: ObjectModel> MarkRegion<M> {
                     }
                 }
                 EpilogueStep::WeakTables | EpilogueStep::CodeRelease => {}
-                EpilogueStep::PostPause => spaces.classify_rest(),
+                EpilogueStep::PostPause => {
+                    spaces.classify_rest();
+                    if let Some(space) = marker.foreign_mut() {
+                        space.sweep();
+                    }
+                }
                 EpilogueStep::Statistics => {
                     stats.counts = marker.counts();
                     stats.marked_bytes = stats.counts.marked_granules * GRANULE as u64;
+                    stats.foreign_bytes =
+                        marker.foreign_mut().map_or(0, |space| space.live_bytes());
                     let regions = spaces.regions();
                     for b in 0..spaces.pool().committed_blocks() {
                         let entry = regions.entry(BlockIndex::new(b));
@@ -369,6 +417,7 @@ impl<M: ObjectModel> MarkRegion<M> {
 mod tests {
     use super::*;
     use crate::finalize::{FinalCounts, FinalKind};
+    use crate::foreign::test_space::{Object as Foreign, TestForeign};
     use crate::meta::STATE;
     use crate::roots::RootSet;
     use crate::space::blocks::{GRANULES_PER_BLOCK, MEDIUM_MAX};
@@ -534,6 +583,18 @@ mod tests {
             let (buf, l) = (&self.buf, &self.l);
             self.gc
                 .major_with_hosts(&[(buf, l)], &roots, &mut (), &mut self.weak, hosts)
+        }
+
+        /// [`Self::major`], lending `foreign`.
+        fn major_foreign(&mut self, roots: &[Word], foreign: &mut TestForeign) -> GcStats {
+            let log = Rc::default();
+            let provider = Words::new("roots", roots.to_vec(), &log);
+            let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
+            let set = RootSet::default();
+            let roots = Roots::new(&lent, &set);
+            let (buf, l) = (&self.buf, &self.l);
+            self.gc
+                .major_with_foreign(&[(buf, l)], &roots, &mut (), &mut self.weak, foreign)
         }
 
         /// Register `object` for finalization as a port with id `id`.
@@ -1030,5 +1091,56 @@ mod tests {
         heap.major(&[e]);
         assert_eq!(heap.get(e, 2), BWP);
         assert_eq!(heap.drained(), [7]);
+    }
+
+    /// A major lent a foreign space marks through it, breaks its
+    /// ephemerons whose key is dead, judges its objects at step 7, sweeps
+    /// it at step 9 and reports what it kept, major after major; a foreign
+    /// key is judged, not kept, so nothing is counted against completeness
+    /// but the payloads no table was lent for.
+    #[test]
+    fn a_major_lent_a_foreign_space_marks_breaks_judges_and_sweeps_it() {
+        let mut heap = Heap::new();
+        let mut foreign = TestForeign::default();
+        let block = heap.pair(fixnum(1), fixnum(0));
+        let fdead = foreign.add(Foreign::Node(Vec::new()), OTHER);
+        let flive = foreign.add(Foreign::Node(vec![block]), OTHER);
+        let fkey = foreign.add(Foreign::Node(Vec::new()), OTHER);
+        let datum = heap.pair(fixnum(2), fixnum(0));
+        // A block ephemeron on a dead foreign key, a foreign one on a live
+        // block key.
+        let e = heap.ephemeron(fkey, datum);
+        let kept = heap.pair(fixnum(3), fixnum(0));
+        let fe = foreign.add(Foreign::Ephemeron(Some((block, kept))), OTHER);
+        let root = heap.vector(&[e, fe, flive]);
+        heap.register(flive, 1);
+        heap.register(fdead, 2);
+        for round in 0..3 {
+            let stats = heap.major_foreign(&[root], &mut foreign);
+            let mark = heap.gc.last_mark();
+            assert!(!stats.complete, "round {round}: no host table lent");
+            assert_eq!(
+                (
+                    mark.counts.foreign_keys,
+                    mark.counts.refused_words,
+                    mark.finals_refused
+                ),
+                (0, 0, 0),
+                "round {round}"
+            );
+            assert_eq!(mark.counts.foreign_marked, 2, "round {round}");
+            assert_eq!(mark.foreign_bytes, 32, "round {round}");
+            assert_eq!(mark.finals_queued, u64::from(round == 0), "round {round}");
+            assert!(heap.marked(block) && heap.marked(kept), "round {round}");
+            assert_eq!(
+                (heap.get(e, 1), heap.get(e, 2), heap.get(e, 3)),
+                (BWP, BWP, fixnum(0))
+            );
+            assert_eq!(foreign.freed, [true, false, true, false], "round {round}");
+            // The sweep cleared the marks for the next major.
+            assert_eq!(foreign.marks, [false; 4], "round {round}");
+        }
+        assert_eq!(heap.drained(), [2]);
+        assert_eq!(heap.gc.steps_run(), STEPS);
     }
 }
