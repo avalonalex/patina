@@ -9,18 +9,30 @@
 //! either order, a key that only a closure's frame or code reaches (the
 //! order #130 got wrong, when payloads were traced outside the fixpoint),
 //! keys of every kind, and random graphs over all of them.
+//!
+//! Each shape is built a third time and marked by `MarkRegion<CoreModel>`
+//! with the arenas lent as its foreign space (5a.12c's groundwork,
+//! `heap/arena_space.rs`): the collector the switch will drive, whose
+//! marker resolves the ephemerons in its own fixpoint and runs core's
+//! object trace through the space. It must mark, break and count what
+//! `run_mark_phase` does, live bytes included.
 
 use std::rc::Rc;
 
-use super::Heap;
+use super::arena_space::mark_with_region;
 use super::gc::DynSlotVisitor;
 use super::gc::{MarkBits, run_mark_phase, run_mark_phase_by_rounds};
 use super::layouts::CoreModel;
+use super::{Heap, SharedHeap, new_shared_heap};
 use crate::ScopeSet;
+use crate::SourceLocation;
 use crate::cps_expr::{CpsExpr, CpsExprKind, LambdaShape};
 use crate::environment::Environment;
+use crate::heap::handles::Owned;
+use crate::link_table::LinkTable;
+use crate::scope::{ScopeId, ScopeSet as Scopes};
 use crate::tagged_value::TaggedValue;
-use patina_gc::{RootPass, RootProvider};
+use patina_gc::{HeapConfig, MarkRegion, RootPass, RootProvider};
 
 /// Roots, each reported pinned.
 struct Roots(Vec<TaggedValue>);
@@ -35,19 +47,29 @@ unsafe impl RootProvider<CoreModel> for Roots {
     }
 }
 
-/// A shape: its roots, and every value it made, ephemerons among them.
+/// A shape: its roots, and every value it made, ephemerons among them,
+/// and the handles that hold some of them, kept until it is marked.
+#[derive(Default)]
 struct Shape {
     roots: Vec<TaggedValue>,
     made: Vec<TaggedValue>,
+    #[expect(
+        dead_code,
+        reason = "kept, not read: the handles root their values until the shape drops"
+    )]
+    held: Vec<Owned>,
 }
 
 /// What one marking found: each made value's mark, each ephemeron's
-/// brokenness, the arenas' counts, and the fixpoint's key checks.
+/// brokenness, the arenas' counts, and the bytes it found live, payloads,
+/// frames, scope sets and document entries among them.
 #[derive(Debug, PartialEq, Eq)]
 struct Outcome {
     marked: Vec<Option<bool>>,
     broken: Vec<Option<bool>>,
     counts: [usize; 4],
+    live: usize,
+    tables: [usize; 2],
 }
 
 fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits) -> (Outcome, u64) {
@@ -59,6 +81,8 @@ fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits) -> (Outcome, u64
         .collect();
     let m = marks.marked();
     let counts = [m.pairs, m.vectors, m.strings, m.objects];
+    let live = marks.live_bytes();
+    let tables = [marks.scope_sets.count_ones(), marks.sources.count_ones()];
     // Finish the collection, so that the heap is left as one leaves it.
     heap.queue_dead_finals(&marks);
     heap.sweep(&mut marks);
@@ -68,28 +92,57 @@ fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits) -> (Outcome, u64
             marked,
             broken,
             counts,
+            live,
+            tables,
         },
         checks,
     )
 }
 
-/// Mark `build`'s shape both ways and hold the two to the same outcome;
+/// Mark `build`'s shape three ways and hold them to the same outcome;
 /// answer it, with the key checks of the marking by key and of the one by
 /// rounds.
 fn compare(build: impl Fn(&mut Heap) -> Shape) -> (Outcome, u64, u64) {
-    let mut by_key = Heap::new();
-    let shape = build(&mut by_key);
+    compare_shared(|shared| build(&mut shared.borrow_mut()))
+}
+
+/// [`compare`] for a shape built through the heap's cell, which a unit's
+/// link table is linked in.
+fn compare_shared(build: impl Fn(&SharedHeap) -> Shape) -> (Outcome, u64, u64) {
+    let shared = new_shared_heap();
+    let shape = build(&shared);
+    let mut by_key = shared.borrow_mut();
     let (marks, _) = run_mark_phase(&mut by_key, &[&Roots(shape.roots.clone())]);
     let (ours, ours_checks) = outcome(&mut by_key, &shape, marks);
+    drop(by_key);
 
-    let mut by_rounds = Heap::new();
-    let shape = build(&mut by_rounds);
+    let shared = new_shared_heap();
+    let shape = build(&shared);
+    let mut by_rounds = shared.borrow_mut();
     let marks = run_mark_phase_by_rounds(&mut by_rounds, &[&Roots(shape.roots.clone())]);
     let (theirs, their_checks) = outcome(&mut by_rounds, &shape, marks);
 
     assert_eq!(
         ours, theirs,
         "the marking by key and the one by rounds differ"
+    );
+
+    drop(by_rounds);
+
+    let shared = new_shared_heap();
+    let shape = build(&shared);
+    let mut by_region = shared.borrow_mut();
+    let mut collector = MarkRegion::new(&HeapConfig::default(), patina_gc::vm::default_vm())
+        .expect("a collector's reservation");
+    let marks = mark_with_region(
+        &mut collector,
+        &mut by_region,
+        &[&Roots(shape.roots.clone())],
+    );
+    let (region, _) = outcome(&mut by_region, &shape, marks);
+    assert_eq!(
+        ours, region,
+        "run_mark_phase and MarkRegion over the arenas differ"
     );
     (ours, ours_checks, their_checks)
 }
@@ -131,7 +184,11 @@ fn chain(heap: &mut Heap, n: usize, forward: bool, from: usize) -> Shape {
     }
     let mut roots = vec![keys[from]];
     roots.extend(ephemerons);
-    Shape { roots, made }
+    Shape {
+        roots,
+        made,
+        ..Shape::default()
+    }
 }
 
 /// #609's chain, in either order, whole and with its first half dead: the
@@ -176,6 +233,7 @@ fn a_key_only_a_payload_reaches_wakes_its_ephemeron() {
             Shape {
                 roots: vec![e2, e1, k1],
                 made: vec![k1, k2, d2, e2, held, e1],
+                ..Shape::default()
             }
         });
         // Neither is broken, and the second's datum is kept: the two
@@ -213,7 +271,11 @@ fn keys_of_every_kind_mark_the_same() {
         let selfish = heap.alloc_ephemeron(own, own_datum);
         made.extend([late, holder, waits, first, own, own_datum, selfish]);
         roots.extend([waits, first, selfish, vector]);
-        Shape { roots, made }
+        Shape {
+            roots,
+            made,
+            ..Shape::default()
+        }
     });
 }
 
@@ -277,7 +339,65 @@ fn random_graphs_mark_the_same() {
                 env.define_in(heap, "held", held);
             }
             let roots = (0..3).map(|_| made[rng.below(made.len())]).collect();
-            Shape { roots, made }
+            Shape {
+                roots,
+                made,
+                ..Shape::default()
+            }
         });
     }
+}
+
+/// The set made of these scope ids, not minted, so that the process's
+/// scope counter is left as it was.
+fn scopes(ids: &[usize]) -> Scopes {
+    let mut set = Scopes::new();
+    for &id in ids {
+        set.add_scope(ScopeId(id));
+    }
+    set
+}
+
+/// What the random shapes never make, which the arena space must trace and
+/// count as `run_mark_phase` does: a unit's link table, which keeps the
+/// value it links, under a code descriptor; identifiers with a scope set
+/// and a document entry, one dead; a value only a handle keeps; the
+/// default prompt tag, which only the heap keeps; and a closure over a
+/// captured frame, whose bytes the frame account counts.
+#[test]
+fn the_heaps_own_roots_and_tables_mark_the_same() {
+    let (outcome, ..) = compare_shared(|shared| {
+        let linked = pair(&mut shared.borrow_mut(), 1);
+        let table = Rc::new(LinkTable::new(Box::new([Rc::from("x")])));
+        let namespace = Rc::new(Environment::with_heap(shared));
+        namespace.define(shared, "x", linked);
+        table.link_in(shared, &namespace);
+        let mut heap = shared.borrow_mut();
+        let code = heap.alloc_vm_code(Box::new(()), Box::new([]), 7, table);
+        let plain = heap.alloc_identifier(Rc::from("plain"), scopes(&[921, 922]));
+        let at = SourceLocation::new("fixpoint.scm", 3, 5);
+        let sourced = heap
+            .alloc_identifier_formed(plain, Some(&at))
+            .expect("an identifier");
+        let dead = heap.alloc_identifier(Rc::from("dead"), scopes(&[923]));
+        let handled = pair(&mut heap, 2);
+        let held = heap.hold(handled);
+        let tag = heap.default_prompt_tag();
+        let framed = pair(&mut heap, 3);
+        let frame = Environment::child_frame(Rc::new(Environment::namespace(&heap)));
+        frame.bind_scoped_definition("y", Scopes::new(), framed);
+        let closure = closure_over(&mut heap, TaggedValue::NULL, Rc::new(frame));
+        Shape {
+            roots: vec![code, sourced, closure],
+            made: vec![
+                linked, code, plain, sourced, dead, handled, tag, framed, closure,
+            ],
+            held: vec![held],
+        }
+    });
+    assert_eq!(
+        outcome.marked,
+        [true, true, false, true, false, true, true, true, true].map(Some),
+        "the linked value, the handle's and the frame's kept, the dead identifiers not"
+    );
 }
