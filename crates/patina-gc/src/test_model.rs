@@ -110,6 +110,10 @@ crate::declare_layouts! {
         tail: values
     }
 }
+// SAFETY: no field declared fixnum, host or link holds a reference, no kind
+// is written after its initialization unless it has a barrier, and no
+// tag names a foreign object but those `foreign_tags:` names.
+unsafe impl crate::LayoutPromise for TestModel {}
 
 /// Write the words of a new object of headered kind `kind` of [`TABLE`],
 /// with a tail of `len` units (0 for a kind with no tail), at `at`: its

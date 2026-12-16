@@ -116,6 +116,10 @@ impl<M: ObjectModel> WalkState<M> for () {}
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
+/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
+/// // is written after its initialization unless it has a barrier, and no
+/// // tag names a foreign object but those `foreign_tags:` names.
+/// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub struct Visitor(());
 /// impl SlotVisitor<Model> for Visitor {
 ///     fn slot(&mut self, _: &HeapSlot) {}
@@ -136,6 +140,10 @@ impl<M: ObjectModel> WalkState<M> for () {}
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
+/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
+/// // is written after its initialization unless it has a barrier, and no
+/// // tag names a foreign object but those `foreign_tags:` names.
+/// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub struct Visitor(());
 /// // SAFETY: only for the test. It stores into no slot, answers its own
 /// // walk state, and lends no heap.
@@ -161,6 +169,10 @@ impl<M: ObjectModel> WalkState<M> for () {}
 ///     pub table TABLE;
 ///     heap: Arena;
 /// }
+/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
+/// // is written after its initialization unless it has a barrier, and no
+/// // tag names a foreign object but those `foreign_tags:` names.
+/// unsafe impl patina_gc::LayoutPromise for Model {}
 /// thread_local! {
 ///     static KEPT: Cell<Option<&'static Arena>> = const { Cell::new(None) };
 /// }
@@ -178,6 +190,10 @@ impl<M: ObjectModel> WalkState<M> for () {}
 ///     pub table TABLE;
 ///     heap: Arena;
 /// }
+/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
+/// // is written after its initialization unless it has a barrier, and no
+/// // tag names a foreign object but those `foreign_tags:` names.
+/// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub fn lend<'a>(visitor: &'a dyn patina_gc::SlotVisitor<Model>) -> Option<&'a Arena> {
 ///     visitor.heap()
 /// }
@@ -307,6 +323,10 @@ pub enum RootPass {
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
+/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
+/// // is written after its initialization unless it has a barrier, and no
+/// // tag names a foreign object but those `foreign_tags:` names.
+/// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub struct Provider;
 /// impl RootProvider<Model> for Provider {
 ///     fn trace_roots(&self, _: RootPass, _: &mut dyn SlotVisitor<Model>) {}
@@ -321,6 +341,10 @@ pub enum RootPass {
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
+/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
+/// // is written after its initialization unless it has a barrier, and no
+/// // tag names a foreign object but those `foreign_tags:` names.
+/// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub struct Provider;
 /// // SAFETY: only for the test. It holds no value, so reports none, and
 /// // keeps nothing of the visitor.
@@ -438,6 +462,10 @@ mod tests {
         walks: Diamond;
         heap: ToyHeap;
     }
+    // SAFETY: no field declared fixnum, host or link holds a reference, no kind
+    // is written after its initialization unless it has a barrier, and no
+    // tag names a foreign object but those `foreign_tags:` names.
+    unsafe impl crate::LayoutPromise for DrainModel {}
 
     /// The model's walk: a node recorded and queued once.
     fn node<V: SlotVisitor<DrainModel> + ?Sized>(visitor: &mut V, node: &Rc<Node>) {

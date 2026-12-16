@@ -3565,12 +3565,21 @@ structure only. Three things in a declaration are promises they cannot
 test: each word's role (a word declared `fixnum`, `host` or `link` is never
 traced, yet is a `HeapSlot` that a safe store can fill with a reference),
 `never_barrier: true` (only initializing stores write the kind), and any
-`RawBits` impl a raw word's type rests on. So a declaration, today core's
-`heap/layouts.rs`, is reviewed as unsafe code. Nothing marks it so: the
-`unsafe_code` lint does not report inside another crate's macro, and a
-crate that forbids `unsafe` code can invoke this one (measured on the
-pinned toolchain). Whether the declaration should carry `unsafe` is
-pending (T2-C on #1053). `patina-gc`'s `SlotVisitor<M>` is an unsafe trait
+`RawBits` impl a raw word's type rests on; and since 5a.12c's groundwork,
+`foreign_tags:`, which must name every tag with bit 2 clear whose words
+name a foreign object, since the marker takes any other for an immediate.
+The `unsafe_code` lint does not report inside another crate's macro, so
+the macro's own `unsafe impl` marks nothing in the declarer's crate (a
+crate that forbids `unsafe` code could invoke it, measured on the pinned
+toolchain). So the declarer makes the promises itself, beside the
+declaration, as an `unsafe impl patina_gc::LayoutPromise for Model {}`
+with a `// SAFETY:` comment saying why each holds (T2-C (a′) on #1053,
+the owner's ruling of 2026-12-15): `ObjectModel` requires it as a
+supertrait, so a declaration without it does not compile, and the
+`unsafe_code` lint and clippy's `undocumented_unsafe_blocks` see it in the
+declarer's code. Core's is in `heap/layouts.rs`. Typed slots for the roles
+(`FixnumSlot`, `HostSlot`, `LinkSlot`), which would take the roles' half
+off the promise, come with 5b's store funnel. `patina-gc`'s `SlotVisitor<M>` is an unsafe trait
 too (5a.3: core's since PR 4a, D3b (a), and `patina-gc`'s, generic over the
 model, since PR 4b, with core's alias over it), whose three clauses (§4.1)
 the VM's unchecked read of a frame's code word and its frame walk's raw
