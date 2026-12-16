@@ -2719,6 +2719,7 @@ pub(crate) fn run_mark_phase(
     let unretained = visitor.pending.take_unwoken();
     let checks = visitor.ephemeron_checks;
     let marks = visitor.finish();
+    // `_`: the key's word, which the waiter's own key slot holds too.
     for (_, word) in unretained {
         // SAFETY: a word `meet_ephemeron` parked, an ephemeron's own, whose
         // object the borrow that just ended kept: it is marked, so the sweep
