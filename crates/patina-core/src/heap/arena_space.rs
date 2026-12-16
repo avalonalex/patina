@@ -391,7 +391,7 @@ pub(crate) fn mark_with_region(
         let registered = RootSet::default();
         let view = Roots::new(&lent, &registered);
         let mut weak = WeakRegistry::default();
-        collector.major_with_foreign(&[], &view, &mut walks, &mut weak, &mut space);
+        collector.major_with_foreign(&[], &view, &mut walks, &mut weak, &mut space, &mut ());
         let (marks, broken) = space.finish();
         (marks, broken, walks.take_frame_bytes())
     };
