@@ -14,7 +14,6 @@ use crate::reservation::Reservation;
 use crate::roots::Roots;
 use crate::space::sos::Spaces;
 use crate::test_model::TestModel;
-use crate::weak::test_table::TestHosts;
 use crate::word::Word;
 
 /// A collector that frees nothing.
@@ -41,8 +40,7 @@ impl UnderTest for NullGc {
         &mut self,
         mutators: &mut MutatorSet,
         roots: &Roots<'_, TestModel>,
-        _: &mut WeakRegistry,
-        _: &mut TestHosts,
+        _: &mut WeakRegistry<'_, TestModel>,
     ) -> Outcome {
         assert!(roots.ready());
         // Clause 4: every buffer retired, though nothing is freed.

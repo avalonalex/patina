@@ -2673,10 +2673,12 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   `is_live` waits for the `Collector` impl. Steps 5 and 8 are empty until
   weak tables and code release reach the new heap; step 9's block
   classification in the pause until #1057; step 10's `MarkStats`, L
-  being the marked bytes. The table's seam (`HostEdges`, `weak.rs`) is
-  crate-private until its public form is ruled (Q4, Q-W1, T2-B on
-  #1053), so `major` lends none and reports every major incomplete;
-  lent one, as only tests do (`major_with_hosts`), a major is complete
+  being the marked bytes. The payload table is the model's
+  (`ObjectModel::Hosts`, a `HostTable`, `weak.rs`; Q-W1 (b) on #1053),
+  which a major borrows through its `WeakRegistry` (`with_hosts`, or
+  `lend_hosts` from a registry the embedder keeps). With none lent, a
+  major that meets a payload reports itself incomplete;
+  lent one, as only tests do before 5a.12c, a major is complete
   where nothing went untraced and validation refused no ephemeron's
   report, key, registered object or payload's owner
   (`MarkStats::is_complete`). Only tests instantiate it before 5a.12c.

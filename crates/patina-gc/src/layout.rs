@@ -590,6 +590,13 @@ pub unsafe trait ObjectModel: LayoutPromise + Sized + 'static {
     /// delete it.
     type Heap: 'static;
 
+    /// The embedder's host payload table ([`HostTable`](crate::HostTable),
+    /// Q-W1 (b) on #1053): what a host field names, traced inside step 2's
+    /// fixpoint and pruned at step 6. A collection borrows one through the
+    /// [`WeakRegistry`](crate::WeakRegistry) it is lent; it owns none.
+    /// `()` for a model with no payloads, `declare_layouts!`' default.
+    type Hosts: crate::HostTable<Self>;
+
     /// The low three bits of a word that names an object of a foreign space
     /// (`crate::foreign`) though its bit 2 is clear, a bit for each tag
     /// (bit `k` for tag `k`): core's transitional pair tag `011` until
@@ -763,6 +770,7 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 /// ```text
 /// [walks: TYPE;]
 /// [heap: TYPE;]
+/// [hosts: TYPE;]
 /// kind NAME = ID {
 ///     tag: BITS,
 ///     [header: CODE,]
@@ -784,9 +792,11 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///   of it. The structure is public, with public fields, and has
 ///   associated `KIND` and `LAYOUT` constants.
 /// - `walks: TYPE;` names the model's [`ObjectModel::Walks`], a
-///   [`WalkState`] of the model, and `heap: TYPE;` its
-///   [`ObjectModel::Heap`]; each is `()` where its clause is left out. Both
-///   are data: a type, and nothing the macro implements on it, so the
+///   [`WalkState`] of the model, `heap: TYPE;` its [`ObjectModel::Heap`],
+///   and `hosts: TYPE;` its [`ObjectModel::Hosts`], a
+///   [`HostTable`](crate::HostTable) of the model; each is `()` where its
+///   clause is left out. They are data: a type, and nothing the macro
+///   implements on it, so the
 ///   model's `drain_walks` stays the provided one, and the walk state's
 ///   drain is its own `impl WalkState<Model> for TYPE`. Each type is at
 ///   least as visible as the model: they are associated types of its
@@ -819,6 +829,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 /// use std::any::TypeId;
 /// assert_eq!(TypeId::of::<<Model as ObjectModel>::Walks>(), TypeId::of::<Walks>());
 /// assert_eq!(TypeId::of::<<Model as ObjectModel>::Heap>(), TypeId::of::<Arena>());
+/// // No `hosts:` clause: a table holding no payload.
+/// assert_eq!(TypeId::of::<<Model as ObjectModel>::Hosts>(), TypeId::of::<()>());
 /// assert_eq!(Model::LAYOUT.kinds().len(), 1);
 /// ```
 ///
@@ -1273,6 +1285,7 @@ macro_rules! declare_layouts {
         $tvis:vis table $table:ident;
         $(walks: $walks:ty;)?
         $(heap: $heap:ty;)?
+        $(hosts: $hosts:ty;)?
         $(foreign_tags: $ftags:expr;)?
         $(
             kind $kind:ident = $id:literal {
@@ -1362,6 +1375,7 @@ macro_rules! declare_layouts {
             const LAYOUT: &'static $crate::layout::LayoutTable = &$table;
             type Walks = $crate::declare_layouts!(@or_unit $($walks)?);
             type Heap = $crate::declare_layouts!(@or_unit $($heap)?);
+            type Hosts = $crate::declare_layouts!(@or_unit $($hosts)?);
             const FOREIGN_TAGS: u8 = 0 $(| $ftags)?;
         }
 
@@ -1377,6 +1391,17 @@ macro_rules! declare_layouts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `hosts:` clause names the model's table (Q-W1 (b) on #1053).
+    #[test]
+    fn the_hosts_clause_names_the_models_table() {
+        use crate::test_model::{TestHosts, TestModel};
+        use std::any::TypeId;
+        assert_eq!(
+            TypeId::of::<<TestModel as ObjectModel>::Hosts>(),
+            TypeId::of::<TestHosts>()
+        );
+    }
 
     const fn word(name: &'static str, index: u16, role: FieldRole) -> FieldLayout {
         FieldLayout {

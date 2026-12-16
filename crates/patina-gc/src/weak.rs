@@ -3,17 +3,21 @@
 //! that a payload's edges are traced inside step 2's one fixpoint, beside
 //! the ephemerons, and a payload whose owner died is queued at step 6.
 //!
-//! [`HostEdges`] is crate-private until the public contract's form is ruled
-//! (Q4, Q-W1 and T2-B on #1053, 5a.7's PR 4): `MarkRegion::major` lends
-//! none, so a marking that meets a host payload reports itself incomplete,
-//! and only tests lend one, through `MarkRegion::major_with_hosts`.
+//! [`HostTable`] is the model's ([`ObjectModel::Hosts`], Q-W1 (b) on #1053,
+//! the owner's ruling of 2026-12-15), and the embedder lends one to a
+//! collection through the [`WeakRegistry`](crate::WeakRegistry), which
+//! borrows it: core keeps its table in an `Rc` that every tree-walker call
+//! reads. A model with no payloads names `()`, which holds none. A marking
+//! that meets a host payload with no table lent reports itself incomplete.
+//! The contract's form is 4f's typed slab in the embedder, behind
+//! `host(id)` (T2-4 (b) on #1052, reaffirmed as Q4).
 
 use crate::host::HostId;
 use crate::layout::ObjectModel;
 use crate::visit::SlotVisitor;
 use crate::word::Word;
 
-/// The embedder's payload table, as the marker reads it.
+/// The embedder's payload table, as the collector reads it.
 ///
 /// A table answers for the entries it holds and has not queued: a word that
 /// names an entry queued for its drain, or no entry, decodes to nothing, so
@@ -28,7 +32,14 @@ use crate::word::Word;
 /// refuses the shape, and the marker asserts it in check and test builds).
 /// So every id the marker sees is current, and it keeps each payload once
 /// by its slot.
-pub(crate) trait HostEdges<M: ObjectModel> {
+///
+/// # Safety
+///
+/// The collector frees what no edge reaches, so a table must answer truly:
+/// `trace` reports every value the payload holds, and `id_of` answers the
+/// payload of each word that names a live one. A payload whose edges go
+/// unreported is a use after free once the collection sweeps.
+pub unsafe trait HostTable<M: ObjectModel> {
     /// The payload a host field's `word` names, where it names one the
     /// table holds and has not queued.
     fn id_of(&self, word: Word) -> Option<HostId>;
@@ -46,10 +57,30 @@ pub(crate) trait HostEdges<M: ObjectModel> {
     fn prune(&mut self, live: &mut dyn FnMut(Word) -> bool) -> Vec<u32>;
 }
 
+// SAFETY: it holds no payload, so it has no edge to report, and names none.
+unsafe impl<M: ObjectModel> HostTable<M> for () {
+    fn id_of(&self, _: Word) -> Option<HostId> {
+        None
+    }
+
+    fn trace(&self, id: HostId, _: &mut dyn SlotVisitor<M>) {
+        unreachable!("traced {id:?} in a model with no payload table")
+    }
+
+    fn prune(&mut self, _: &mut dyn FnMut(Word) -> bool) -> Vec<u32> {
+        Vec::new()
+    }
+}
+
 /// A payload table for the tests: each payload holds words, reported as
 /// pinned, and counts its traces; a field names a payload by fixnum `slot`.
-#[cfg(test)]
-pub(crate) mod test_table {
+/// `TestModel`'s [`ObjectModel::Hosts`], so public with it.
+#[cfg(any(test, feature = "test-model"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the tests' table: only the crate's tests read it")
+)]
+pub mod test_table {
     use super::*;
     use crate::host::Generation;
 
@@ -75,7 +106,7 @@ pub(crate) mod test_table {
 
     /// The table.
     #[derive(Debug, Default)]
-    pub(crate) struct TestHosts {
+    pub struct TestHosts {
         pub(crate) entries: Vec<Option<Payload>>,
         next: Generation,
         /// Payloads the drain dropped.
@@ -133,7 +164,9 @@ pub(crate) mod test_table {
         }
     }
 
-    impl<M: ObjectModel> HostEdges<M> for TestHosts {
+    // SAFETY: test-only. `trace` reports every word a payload holds, and
+    // `id_of` answers each slot it holds and has not queued.
+    unsafe impl<M: ObjectModel> HostTable<M> for TestHosts {
         fn id_of(&self, word: Word) -> Option<HostId> {
             if word.raw() & 0b111 != 0 {
                 return None;

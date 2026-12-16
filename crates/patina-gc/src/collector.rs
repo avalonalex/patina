@@ -178,7 +178,7 @@ pub enum CollectionKind {
 ///     unsafe fn forwarded(&self, _: Address) -> Option<Address> { None }
 ///     fn requested(&self, _: &Mutator) -> Option<CollectionKind> { None }
 ///     fn collect(&mut self, _: CollectionKind, _: &mut MutatorSet, _: &Roots<'_, Model>,
-///                _: &mut (), _: &mut WeakRegistry) -> GcStats { GcStats::default() }
+///                _: &mut (), _: &mut WeakRegistry<Model>) -> GcStats { GcStats::default() }
 /// }
 /// ```
 ///
@@ -215,7 +215,7 @@ pub enum CollectionKind {
 ///     unsafe fn forwarded(&self, _: Address) -> Option<Address> { None }
 ///     fn requested(&self, _: &Mutator) -> Option<CollectionKind> { None }
 ///     fn collect(&mut self, _: CollectionKind, _: &mut MutatorSet, _: &Roots<'_, Model>,
-///                _: &mut (), _: &mut WeakRegistry) -> GcStats { GcStats::default() }
+///                _: &mut (), _: &mut WeakRegistry<Model>) -> GcStats { GcStats::default() }
 /// }
 /// ```
 ///
@@ -232,7 +232,7 @@ pub enum CollectionKind {
 /// // tag names a foreign object but those `foreign_tags:` names.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub fn collect<C: Collector<Model>>(c: &C, m: &mut MutatorSet, r: &Roots<'_, Model>,
-///                                     w: &mut (), weak: &mut WeakRegistry) {
+///                                     w: &mut (), weak: &mut WeakRegistry<Model>) {
 ///     let _ = c.collect(CollectionKind::Major, m, r, w, weak);
 /// }
 /// ```
@@ -250,7 +250,7 @@ pub enum CollectionKind {
 /// // tag names a foreign object but those `foreign_tags:` names.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub fn collect<C: Collector<Model>>(c: &mut C, m: &mut MutatorSet, r: &Roots<'_, Model>,
-///                                     w: &mut (), weak: &mut WeakRegistry) {
+///                                     w: &mut (), weak: &mut WeakRegistry<Model>) {
 ///     let _ = c.collect(CollectionKind::Major, m, r, w, weak);
 /// }
 /// ```
@@ -377,7 +377,8 @@ pub unsafe trait Collector<M: ObjectModel>: Sized + 'static {
     ///   frame account from it (#991) after this returns and before it
     ///   drops `roots`, the order core's own driver keeps (Q1 (A) on #1053,
     ///   the owner's ruling of 2026-12-10);
-    /// - `weak`, the heap's weak registry.
+    /// - `weak`, the heap's weak registry, lending the payload table if the
+    ///   embedder has one (the sixth clause traces through it).
     ///
     /// The one `&mut self` method (T2-13a (a)). Under `threaded`, stage 6's
     /// text adds `M::Walks: Send`; parallel marking may later add provided
@@ -388,7 +389,7 @@ pub unsafe trait Collector<M: ObjectModel>: Sized + 'static {
         mutators: &mut MutatorSet,
         roots: &Roots<'_, M>,
         walks: &mut M::Walks,
-        weak: &mut WeakRegistry,
+        weak: &mut WeakRegistry<'_, M>,
     ) -> GcStats;
 
     /// Reserved for guardians (`PRD/GC_PRD.md` §2, decision 11; D16 on
@@ -599,15 +600,76 @@ impl From<ReserveError> for HeapError {
 /// copy (`PRD/GC_PRD.md` §14). Non-exhaustive: 5a.7 gives it its fields one
 /// PR at a time (D15 on #1053). Ephemerons need no field: an ephemeron's
 /// link word chains it while it waits, and the marker holds the rest for
-/// one marking. Host payloads have none yet: the embedder's table is lent
-/// to `MarkRegion` beside it through a crate-private seam until the
-/// public form is ruled (Q4, Q-W1 and T2-B on #1053).
-#[derive(Debug, Default)]
+/// one marking.
+///
+/// Host payloads: the embedder's table, the model's
+/// [`ObjectModel::Hosts`], borrowed for `'h`, not owned (Q-W1 (b) on
+/// #1053): core keeps its table in an `Rc` that every tree-walker call
+/// reads, and lends it for a collection
+/// ([`WeakRegistry::with_hosts`]). With none lent, a marking that meets a
+/// payload reports itself incomplete.
 #[non_exhaustive]
-pub struct WeakRegistry {
+pub struct WeakRegistry<'h, M: ObjectModel> {
     /// The finalization registry, classified at §9.9's step 7 (5a.7's
     /// PR 2).
     pub finals: FinalRegistry,
+    /// The payload table lent, if any: traced at step 2, pruned at step 6.
+    pub(crate) hosts: Option<&'h mut M::Hosts>,
+}
+
+impl<'h, M: ObjectModel> WeakRegistry<'h, M> {
+    /// An empty registry, with no payload table lent.
+    pub fn new() -> Self {
+        Self {
+            finals: FinalRegistry::default(),
+            hosts: None,
+        }
+    }
+
+    /// An empty registry lending `hosts`, the embedder's payload table.
+    pub fn with_hosts(hosts: &'h mut M::Hosts) -> Self {
+        Self {
+            finals: FinalRegistry::default(),
+            hosts: Some(hosts),
+        }
+    }
+
+    /// The payload table lent, if any.
+    pub fn hosts(&mut self) -> Option<&mut M::Hosts> {
+        self.hosts.as_deref_mut()
+    }
+
+    /// A registry for one collection: this one's entries, moved into it,
+    /// and `hosts` lent. The embedder keeps its registry between
+    /// collections and lends its table for each; [`Self::take_back`]
+    /// returns the entries once `collect` does.
+    pub fn lend_hosts<'t>(&mut self, hosts: &'t mut M::Hosts) -> WeakRegistry<'t, M> {
+        WeakRegistry {
+            finals: std::mem::take(&mut self.finals),
+            hosts: Some(hosts),
+        }
+    }
+
+    /// Take back the entries [`Self::lend_hosts`] moved into `lent`, with
+    /// what the collection did to them, and end the loan.
+    pub fn take_back(&mut self, lent: WeakRegistry<'_, M>) {
+        self.finals = lent.finals;
+    }
+}
+
+impl<M: ObjectModel> Default for WeakRegistry<'_, M> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<M: ObjectModel> std::fmt::Debug for WeakRegistry<'_, M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WeakRegistry")
+            .field("finals", &self.finals)
+            .field("hosts", &self.hosts.is_some())
+            .finish()
+    }
 }
 
 #[cfg(test)]
@@ -731,7 +793,7 @@ mod tests {
             mutators: &mut MutatorSet,
             roots: &Roots<'_, Walked>,
             walks: &mut Counted,
-            _weak: &mut WeakRegistry,
+            _weak: &mut WeakRegistry<'_, Walked>,
         ) -> GcStats {
             let pass = match kind {
                 CollectionKind::Major => RootPass::Major,
@@ -909,7 +971,7 @@ mod tests {
         assert_eq!(Oom { requested: 8 }.requested, 8);
         assert_eq!(AllocKind(KindId::new(3)).0.index(), 3);
         assert_eq!(
-            WeakRegistry::default().finals.counts(),
+            WeakRegistry::<Walked>::default().finals.counts(),
             crate::finalize::FinalCounts::default()
         );
         assert_eq!(format!("{:?}", CollectionKind::Major), "Major");

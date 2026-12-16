@@ -9,14 +9,13 @@
 //! second is in place: each carrier is bound by
 //! [`MarkRegion::bind_mutator`], its record at word 0x50 (Q-N2 (b) on
 //! #1053), and `major` retires every carrier of the set it is lent. The
-//! first is in place since 5a.7's PR 3, crate-private until the public
-//! seam's form is ruled (Q4, Q-W1 and T2-B on #1053): `major` lends the
-//! marking no payload table, so it cannot trace a payload's edges, nor
-//! learn which payloads died, so it
-//! reports every major incomplete ([`GcStats::complete`]). Only tests
-//! instantiate it before core's heap moves onto it at 5a.12c, and only
-//! they lend a table (`MarkRegion::major_with_hosts`), with which a
-//! marking can be complete ([`MarkStats::is_complete`]).
+//! first is in place since 5a.7's PR 3: the payload table is the model's
+//! ([`ObjectModel::Hosts`]), lent through the [`WeakRegistry`], which
+//! borrows it (Q-W1 (b) on #1053). With a table lent, a marking can be
+//! complete ([`MarkStats::is_complete`]); with none, it cannot trace a
+//! payload's edges, nor learn which payloads died, and reports itself
+//! incomplete ([`GcStats::complete`]). Only tests instantiate it before
+//! core's heap moves onto it at 5a.12c.
 //!
 //! **A major's order** is §9.9's, steps 1 to 11 with step 4 removed
 //! ([`STEPS`]), after the steps before marking (§9.1): retire every buffer,
@@ -47,7 +46,7 @@ use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
 use crate::stats::{GcStats, PhaseTimes};
 use crate::visit::RootPass;
 use crate::vm::VirtualMemory;
-use crate::weak::HostEdges;
+use crate::weak::HostTable;
 use crate::word::Word;
 
 /// A step of §9.9's epilogue, by its number there; step 4 was removed
@@ -175,7 +174,7 @@ pub struct MarkStats {
     /// (`ForeignSpace::live_bytes`), beside `marked_bytes`; 0 with none.
     pub foreign_bytes: u64,
     /// Whether a payload table was lent, which step 2 traced through and
-    /// step 6 pruned; [`MarkRegion::major`] lends none.
+    /// step 6 pruned: the [`WeakRegistry`] lent one.
     pub hosts_pruned: bool,
     /// Host payloads step 6 queued, whose owner died.
     pub hosts_queued: u64,
@@ -356,10 +355,10 @@ impl<M: ObjectModel> MarkRegion<M> {
         mutators: &mut MutatorSet,
         roots: &Roots<'_, M>,
         walks: &mut M::Walks,
-        weak: &mut WeakRegistry,
+        weak: &mut WeakRegistry<'_, M>,
     ) -> GcStats {
         let buffers = self.locals(mutators);
-        self.major_lent::<NoForeign, ()>(&buffers, roots, walks, weak, None, None, &mut ())
+        self.major_lent::<NoForeign, ()>(&buffers, roots, walks, weak, None, &mut ())
     }
 
     /// Each carrier's buffer and allocator, as the space retires them.
@@ -384,29 +383,12 @@ impl<M: ObjectModel> MarkRegion<M> {
         mutators: &mut MutatorSet,
         roots: &Roots<'_, M>,
         walks: &mut M::Walks,
-        weak: &mut WeakRegistry,
+        weak: &mut WeakRegistry<'_, M>,
         foreign: &mut impl ForeignSpace<M>,
         steps: &mut impl EmbedderSteps<M>,
     ) -> GcStats {
         let buffers = self.locals(mutators);
-        self.major_lent(&buffers, roots, walks, weak, None, Some(foreign), steps)
-    }
-
-    /// [`Self::major`], with the embedder's payload table lent as `hosts`:
-    /// step 2 traces the payloads the marking meets through it, and step 6
-    /// prunes it. Crate-private until the seam's form is ruled (Q4, Q-W1
-    /// and T2-B on #1053). Only tests lend a table before then.
-    #[cfg(test)]
-    pub(crate) fn major_with_hosts(
-        &mut self,
-        mutators: &mut MutatorSet,
-        roots: &Roots<'_, M>,
-        walks: &mut M::Walks,
-        weak: &mut WeakRegistry,
-        hosts: Option<&mut dyn HostEdges<M>>,
-    ) -> GcStats {
-        let buffers = self.locals(mutators);
-        self.major_lent::<NoForeign, ()>(&buffers, roots, walks, weak, hosts, None, &mut ())
+        self.major_lent(&buffers, roots, walks, weak, Some(foreign), steps)
     }
 
     /// [`Self::major`], lending the embedder's epilogue steps alone.
@@ -415,32 +397,31 @@ impl<M: ObjectModel> MarkRegion<M> {
         &mut self,
         mutators: &mut MutatorSet,
         roots: &Roots<'_, M>,
-        weak: &mut WeakRegistry,
+        weak: &mut WeakRegistry<'_, M>,
         steps: &mut impl EmbedderSteps<M>,
     ) -> GcStats
     where
         M: ObjectModel<Walks = ()>,
     {
         let buffers = self.locals(mutators);
-        self.major_lent::<NoForeign, _>(&buffers, roots, &mut (), weak, None, None, steps)
+        self.major_lent::<NoForeign, _>(&buffers, roots, &mut (), weak, None, steps)
     }
 
-    /// A major with what the embedder lends: a payload table, a foreign
-    /// space, its epilogue steps, any of them.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the entries above each lend a subset; one private function runs them all"
-    )]
+    /// A major with what the embedder lends: a foreign space, its epilogue
+    /// steps, either, and the payload table `weak` lends, if any.
     fn major_lent<F: ForeignSpace<M>, E: EmbedderSteps<M> + ?Sized>(
         &mut self,
         buffers: &[(&BumpBuffer, &LocalAllocator)],
         roots: &Roots<'_, M>,
         walks: &mut M::Walks,
-        weak: &mut WeakRegistry,
-        mut hosts: Option<&mut dyn HostEdges<M>>,
+        weak: &mut WeakRegistry<'_, M>,
         foreign: Option<&mut F>,
         steps: &mut E,
     ) -> GcStats {
+        let WeakRegistry { finals, hosts } = weak;
+        let mut hosts = hosts
+            .as_deref_mut()
+            .map(|table| table as &mut dyn HostTable<M>);
         assert!(
             roots.ready(),
             "MarkRegion::major with roots that are not ready: the driver waits for a later safe point"
@@ -466,7 +447,7 @@ impl<M: ObjectModel> MarkRegion<M> {
                 EpilogueStep::BreakEphemerons => marker.break_ephemerons(),
                 EpilogueStep::Finalization => {
                     let mut refused = 0;
-                    stats.finals_queued = weak.finals.classify_major(|word, _, _| {
+                    stats.finals_queued = finals.classify_major(|word, _, _| {
                         // A word validation refuses is kept, and counted.
                         marker.liveness(word).unwrap_or_else(|| {
                             refused += 1;
@@ -489,11 +470,11 @@ impl<M: ObjectModel> MarkRegion<M> {
                         stats.hosts_pruned = true;
                         stats.hosts_queued = dead.len() as u64;
                         stats.hosts_refused = refused;
-                        weak.finals.queue_found(&dead);
+                        finals.queue_found(&dead);
                     }
                     steps.prune_tables(
                         &mut |word| judged(&marker, word, &mut stats.embedder_refused),
-                        &mut weak.finals,
+                        finals,
                     );
                 }
                 EpilogueStep::WeakTables => steps
@@ -635,7 +616,10 @@ mod tests {
         gc: MarkRegion<TestModel>,
         mutators: MutatorSet,
         mutator: TestCarrier,
-        weak: WeakRegistry,
+        /// The registry, lending no table: what keeps the finalization
+        /// entries between majors. A major that lends a table moves them
+        /// into the registry it lends for the call (`lend_hosts`).
+        weak: WeakRegistry<'static, TestModel>,
     }
 
     impl Drop for Heap {
@@ -746,18 +730,23 @@ mod tests {
         }
 
         /// [`Self::major`], lending `hosts`.
-        fn major_hosts(
-            &mut self,
-            roots: &[Word],
-            hosts: Option<&mut dyn HostEdges<TestModel>>,
-        ) -> GcStats {
+        fn major_hosts(&mut self, roots: &[Word], hosts: Option<&mut TestHosts>) -> GcStats {
             let log = Rc::default();
             let provider = Words::new("roots", roots.to_vec(), &log);
             let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
             let set = RootSet::default();
             let roots = Roots::new(&lent, &set);
-            self.gc
-                .major_with_hosts(&mut self.mutators, &roots, &mut (), &mut self.weak, hosts)
+            let Some(hosts) = hosts else {
+                return self
+                    .gc
+                    .major(&mut self.mutators, &roots, &mut (), &mut self.weak);
+            };
+            let mut weak = self.weak.lend_hosts(hosts);
+            let stats = self
+                .gc
+                .major(&mut self.mutators, &roots, &mut (), &mut weak);
+            self.weak.take_back(weak);
+            stats
         }
 
         /// [`Self::major`], lending `foreign`.

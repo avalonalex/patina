@@ -86,7 +86,7 @@ use crate::space::blocks::{BlockIndex, GRANULES_PER_BLOCK, block_flags, space_id
 use crate::space::mark::{HEADER_LOW, ObjSpan};
 use crate::space::sos::Spaces;
 use crate::visit::SlotVisitor;
-use crate::weak::HostEdges;
+use crate::weak::HostTable;
 use crate::word::{Address, BWP, Word};
 
 /// The link word of the last ephemeron of a chain: fixnum 1. A link at rest
@@ -209,7 +209,7 @@ pub(crate) struct Marker<'a, M: ObjectModel, F: ForeignSpace<M> = NoForeign> {
     /// Host fields' words to decode.
     host_words: Vec<Word>,
     /// Whether a payload's trace is running, in which no id may be
-    /// reported (`HostEdges`' contract): check and test builds.
+    /// reported (`HostTable`' contract): check and test builds.
     #[cfg(any(test, debug_assertions, feature = "gc-check"))]
     in_payload: bool,
     pending: Pending,
@@ -417,7 +417,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     /// table, commit `1d18c49`). Each ephemeron's link goes back to
     /// fixnum 0. With no table, what the marking recorded of host payloads
     /// is counted untraced. Runs after [`Self::drain`].
-    pub(crate) fn fixpoint(&mut self, hosts: Option<&dyn HostEdges<M>>) {
+    pub(crate) fn fixpoint(&mut self, hosts: Option<&dyn HostTable<M>>) {
         loop {
             if let Some(e) = self.pending.woken.pop() {
                 self.resolve_chain(e);
@@ -1137,7 +1137,7 @@ mod tests {
             &mut self,
             roots: &[Word],
             cap: Option<usize>,
-            hosts: Option<&dyn HostEdges<TestModel>>,
+            hosts: Option<&dyn HostTable<TestModel>>,
         ) -> MarkCounts {
             self.mark_lent(roots, cap, hosts, None)
         }
@@ -1147,7 +1147,7 @@ mod tests {
             &mut self,
             roots: &[Word],
             cap: Option<usize>,
-            hosts: Option<&dyn HostEdges<M>>,
+            hosts: Option<&dyn HostTable<M>>,
             foreign: Option<&mut TestForeign>,
         ) -> MarkCounts {
             self.start();
@@ -1408,7 +1408,8 @@ mod tests {
     #[should_panic(expected = "only an owner reports one")]
     fn a_payload_that_reports_a_payload_is_refused() {
         struct Nested;
-        impl HostEdges<TestModel> for Nested {
+        // SAFETY: test-only; the marker refuses the shape before any sweep.
+        unsafe impl HostTable<TestModel> for Nested {
             fn id_of(&self, word: Word) -> Option<HostId> {
                 Some(HostId::from_parts(
                     (word.raw() >> 3) as u32,
@@ -2502,6 +2503,7 @@ mod tests {
         const LAYOUT: &'static crate::layout::LayoutTable = TestModel::LAYOUT;
         type Walks = ();
         type Heap = ();
+        type Hosts = ();
         const FOREIGN_TAGS: u8 = 1 << 0b011;
     }
 
