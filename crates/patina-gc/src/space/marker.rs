@@ -595,7 +595,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     /// [`Self::mark`] for an object validation found at `span`. A key an
     /// ephemeron waits on, which may be pointer-free, wakes its chain.
     fn mark_span(&mut self, span: ObjSpan) -> Option<ObjSpan> {
-        let old = self.spaces.mark_object(span.start, span.granules)?;
+        let old = self.spaces.mark_span(&span)?;
         self.counts.marked_objects += 1;
         self.counts.marked_granules += span.granules as u64;
         if old & KEYHINT != 0 {
@@ -850,7 +850,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
                 g += 1;
                 continue;
             }
-            // `mark_object` set the `END`; with none, nothing past here is
+            // `mark_span` set the `END`; with none, nothing past here is
             // an object the marker made.
             let Some(k) = meta[g..].iter().position(|m| m.load() & END != 0) else {
                 break;

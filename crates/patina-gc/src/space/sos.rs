@@ -666,46 +666,81 @@ impl Spaces {
         entry.set_swept_epoch(self.major);
     }
 
-    /// Mark the object of `granules` granules at `address` (§9.1): its
-    /// start byte's `STATE` the epoch, its other bits kept (`KEPT_BY_MARK`,
-    /// and a one-granule object's own `END`); `END` on its last granule; and
-    /// its granules added to its block's live count, which is zeroed and
+    /// Mark the object at `span` (§9.1), a span validation answered just
+    /// now (`Regions::object_at`, `Regions::span_of`): its start byte's
+    /// `STATE` the epoch, its other bits kept (`KEPT_BY_MARK`, and a
+    /// one-granule object's own `END`); `END` on its last granule; and its
+    /// granules added to its block's live count, which is zeroed and
     /// re-stamped first where it counts an earlier major. Answers the start
     /// byte's bits from before the mark (the marker reads their `KEYHINT`,
     /// 5a.7), or `None`, changing nothing, where the object was marked this
     /// major already.
     ///
+    /// It reads neither the start byte nor the block again: validation read
+    /// both, and the span carries them, so a mark and its validation load
+    /// the start byte once between them, where they loaded it once each and
+    /// found the block twice (Q-B1 (b) on #1053, the lever of (a) that
+    /// costs no check; validation and the mark were 15% and 23% of a pairs
+    /// major in #1113's profile).
+    ///
+    /// The span must be fresh: nothing may have written its start byte
+    /// since validation read it. The marker keeps that by marking each span
+    /// as soon as it is validated, on one thread, and a debug build asserts
+    /// it. Under the `threaded` feature the epoch is set by `set_state`,
+    /// which reads the byte again, as a parallel marker would have to.
+    ///
     /// # Panics
     ///
-    /// If `address` is not in the data; in debug builds, if the extent
-    /// leaves its block or `granules` is 0. The marker passes a span
-    /// [`Regions::object_at`] validated.
-    pub(crate) fn mark_object(&self, address: Address, granules: u16) -> Option<u8> {
+    /// If the span is not in the data; in debug builds, if the byte changed
+    /// since validation, or the extent leaves its block or is empty.
+    #[inline]
+    pub(crate) fn mark_span(&self, span: &crate::space::mark::ObjSpan) -> Option<u8> {
         let regions = self.regions();
         let epoch = self.epoch.get();
-        let start = regions.meta(address);
-        if start.load() & STATE == epoch {
+        let old = span.meta;
+        if old & STATE == epoch {
             return None;
         }
-        let block = regions
-            .block_of(address)
-            .expect("meta checked it is in the data");
+        let start = regions.meta(span.start);
+        debug_assert_eq!(start.load(), old, "a span marked after its byte changed");
         debug_assert!(
-            granules >= 1
-                && address.get() - regions.block_addr(block).get() + granules as usize * GRANULE
+            span.granules >= 1
+                && span.start.get() - regions.block_addr(span.block).get()
+                    + span.granules as usize * GRANULE
                     <= BLOCK,
-            "{granules} granules at {address:?} leave their block"
+            "{} granules at {:?} leave their block",
+            span.granules,
+            span.start
         );
-        let old = start.set_state(epoch);
-        let last = Address::new(address.get() + (granules as usize - 1) * GRANULE);
+        #[cfg(not(feature = "threaded"))]
+        start.store(old & !STATE | epoch);
+        #[cfg(feature = "threaded")]
+        start.set_state(epoch);
+        let last = Address::new(span.start.get() + (span.granules as usize - 1) * GRANULE);
         regions.meta(last).fetch_or(END);
-        let entry = regions.entry(block);
+        let entry = regions.entry(span.block);
         if entry.counted_epoch() != self.major {
             entry.set_live_granules(0);
             entry.set_counted_epoch(self.major);
         }
-        entry.set_live_granules(entry.live_granules().saturating_add(granules));
+        entry.set_live_granules(entry.live_granules().saturating_add(span.granules));
         Some(old)
+    }
+
+    /// [`Self::mark_span`] for the object of `granules` granules at
+    /// `address`, for the tests: the span made here, its byte and block
+    /// read now, so the tests mark by the marker's path.
+    #[cfg(test)]
+    pub(crate) fn mark_object(&self, address: Address, granules: u16) -> Option<u8> {
+        let regions = self.regions();
+        let span = crate::space::mark::ObjSpan {
+            start: address,
+            granules,
+            kind: crate::layout::KindId::new(0),
+            block: regions.block_of(address).expect("an address in the data"),
+            meta: regions.meta(address).load(),
+        };
+        self.mark_span(&span)
     }
 }
 
@@ -1006,6 +1041,28 @@ mod tests {
         assert!(spaces.mark_object(at(objects[2]), 17).is_none());
         assert_eq!(regions.entry(block).live_granules(), 17);
         assert_eq!(regions.entry(block).counted_epoch(), spaces.major());
+    }
+
+    /// A span marks from the byte validation read (Q-B1 (b) on #1053), so
+    /// one whose byte was written since would write the stale bits back: a
+    /// debug build refuses it. Here the byte gains `HASHED` between the two.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "a span marked after its byte changed")]
+    fn a_span_whose_byte_changed_since_validation_is_refused() {
+        let spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let p = spaces.alloc_small(&buf, &l, 16);
+        let regions = spaces.regions();
+        let span = crate::space::mark::ObjSpan {
+            start: at(p),
+            granules: 1,
+            kind: crate::layout::KindId::new(0),
+            block: block_of(&spaces, p),
+            meta: regions.meta(at(p)).load(),
+        };
+        regions.meta(at(p)).fetch_or(HASHED);
+        spaces.mark_span(&span);
     }
 
     #[test]
