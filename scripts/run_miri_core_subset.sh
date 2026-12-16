@@ -72,6 +72,7 @@ SUBSET=(
     heap::trace_sentinels::
     heap::trace::tests::
     heap::fixpoint_tests:: # the pending map's words back as values (5a.12b)
+    heap::arena_space:: # the arenas' words back as values under MarkRegion (5a.12c's groundwork)
     literal_pool::tests::
     heap::code_store::tests::
     heap::host_payloads::tests::
@@ -112,11 +113,11 @@ if [[ $custom -eq 0 ]]; then
     fi
     case "$(uname -s)" in
         Darwin)
-            CORE_PASSED=197 CORE_IGNORED=2
+            CORE_PASSED=198 CORE_IGNORED=2
             GC_PASSED=286 GC_IGNORED=20
             ;;
         Linux)
-            CORE_PASSED=197 CORE_IGNORED=2
+            CORE_PASSED=198 CORE_IGNORED=2
             GC_PASSED=286 GC_IGNORED=21
             ;;
         *)

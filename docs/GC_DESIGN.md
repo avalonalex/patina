@@ -2676,7 +2676,20 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   (`ForeignSpace::mark`); a word it marks is queued, unbounded as core's
   worklist is today, so the space needs no overflow rescan, and traced
   through it with the marker as visitor once the stack and the rescans
-  are done; the words its trace reports are marked when it returns. Its
+  are done. The marker is generic over the space (`Marker<M, F>`), and a
+  space's trace over its visitor, so that the two inline into one loop;
+  a value the object holds goes to the marker's `ForeignVisitor::child`,
+  which marks it where the blocks hold it, and where they refuse it the
+  space marks it in its own marks there and then and hands it to
+  `foreign_marked` to queue. A word the trace reports instead (a walked
+  structure's, a payload's) is marked when the trace returns. Measured on
+  2 M arena objects (a list of pairs over two-word vectors), `MarkRegion`
+  over the arenas marked in 5.2x core's own marking's time with a `dyn`
+  space, every edge reported and handed back, and in 1.46x with this
+  path (the study on #1053, 2026-12-15). The space lends the marker the
+  heap being marked (`ForeignSpace::heap`), which it answers a root
+  provider that asks (`SlotVisitor::heap`), the VM's frame walk among
+  them. Its
   ephemerons are the marker's: the space answers a key and datum
   (`ForeignSpace::ephemeron`) and breaks one when told, and every wait
   with a foreign side, a foreign key or a foreign ephemeron on a block
