@@ -38,7 +38,7 @@
 
 use std::rc::Rc;
 
-use patina_gc::foreign::ForeignSpace;
+use patina_gc::foreign::{ForeignSpace, ForeignVisitor};
 use patina_gc::{
     Address, HeapSlot, HostId, MarkRegion, RootPass, RootProvider, RootSet, Roots, SlotVisitor,
     WeakRegistry, Word,
@@ -97,6 +97,7 @@ impl<'h> ArenaSpace<'h> {
 
     /// The value `word` names, where it is an arena's object of this heap:
     /// a word of an arena's tag whose index the arena holds.
+    #[inline]
     fn arena_value(&self, word: Word) -> Option<TaggedValue> {
         // SAFETY: the value only indexes the bits and the arenas, each read
         // bounds-checked below, and goes nowhere else: a word no heap made
@@ -127,8 +128,10 @@ impl<'h> ArenaSpace<'h> {
 // first and traces only what answers `None`; (3) `is_marked` reads the same
 // bits; (4) `sweep` frees nothing: the caller sweeps with these bits after
 // the major (`mark_with_region`), and `Heap::sweep` frees only unmarked
-// slots.
+// slots; (5) `heap` answers the heap the space borrows shared for the
+// major, whose arenas the marking's arena words name.
 unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
+    #[inline]
     fn mark(&mut self, word: Word) -> Option<bool> {
         let tv = self.arena_value(word)?;
         let heap = self.heap;
@@ -154,10 +157,12 @@ unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
         })
     }
 
+    #[inline]
     fn is_marked(&self, word: Word) -> Option<bool> {
         self.marks.is_marked(self.arena_value(word)?)
     }
 
+    #[inline]
     fn ephemeron(&self, word: Word) -> Option<Option<(Word, Word)>> {
         let tv = self.arena_value(word)?;
         let pair = self.heap.ephemeron_state(tv)?;
@@ -171,7 +176,7 @@ unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
         )
     }
 
-    fn trace(&mut self, word: Word, visitor: &mut dyn SlotVisitor<CoreModel>) {
+    fn trace<V: ForeignVisitor<CoreModel> + ?Sized>(&mut self, word: Word, visitor: &mut V) {
         let tv = self
             .arena_value(word)
             .expect("a traced word this space marked");
@@ -207,22 +212,46 @@ unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
     fn live_bytes(&self) -> u64 {
         self.live
     }
+
+    /// The heap whose arenas these are, which the space borrows shared for
+    /// the whole major (clause 5): what the marker lends a root provider,
+    /// the VM's frame walk among them.
+    #[inline]
+    fn heap(&self) -> Option<&Heap> {
+        Some(self.heap)
+    }
 }
 
 /// The edges of one arena object, as [`ArenaSpace::trace`] runs core's
 /// object trace: values go to the marker, the rest stays in the space.
-struct ArenaTrace<'s, 'h, 'v> {
-    out: &'v mut dyn SlotVisitor<CoreModel>,
+/// Generic over the marker, so that a value's mark inlines: the marker
+/// takes a value its blocks hold, and the space marks an arena object in
+/// its own bits there and then, and hands it to the marker to queue
+/// (`ForeignVisitor`).
+struct ArenaTrace<'s, 'h, 'v, V: ForeignVisitor<CoreModel> + ?Sized> {
+    out: &'v mut V,
     space: &'s mut ArenaSpace<'h>,
     /// The object being traced, in a check build ([`ArenaEdges::tracing`]).
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     tracing: TaggedValue,
 }
 
-impl ArenaEdges for ArenaTrace<'_, '_, '_> {
+impl<V: ForeignVisitor<CoreModel> + ?Sized> ArenaEdges for ArenaTrace<'_, '_, '_, V> {
+    /// An immediate, or an object of the marker's blocks: the marker's. An
+    /// arena object: marked here, and queued by the marker where this
+    /// marked it. Any other word is reported, for the marker to refuse and
+    /// count.
     #[inline(always)]
     fn value(&mut self, tv: TaggedValue) {
-        self.out.pinned(tv.to_word());
+        let word = tv.to_word();
+        if self.out.child(word) {
+            return;
+        }
+        match ForeignSpace::mark(self.space, word) {
+            Some(true) => self.out.foreign_marked(word),
+            Some(false) => {}
+            None => self.out.pinned(word),
+        }
     }
 
     #[inline(always)]
@@ -286,7 +315,9 @@ impl ArenaEdges for ArenaTrace<'_, '_, '_> {
 // (3) `heap` answers the heap whose arenas are being marked, which the
 // space borrows shared for the whole major, so no `&mut Heap` coexists with
 // it, and whose objects the reported words name.
-unsafe impl SlotVisitor<CoreModel> for ArenaTrace<'_, '_, '_> {
+unsafe impl<V: ForeignVisitor<CoreModel> + ?Sized> SlotVisitor<CoreModel>
+    for ArenaTrace<'_, '_, '_, V>
+{
     #[inline]
     fn slot(&mut self, slot: &HeapSlot) {
         self.out.slot(slot);
@@ -372,4 +403,51 @@ pub(crate) fn mark_with_region(
         heap.break_ephemeron(unsafe { TaggedValue::from_word(word) });
     }
     marks
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// A provider that records whether its visitor lent it the heap, and
+    /// whether that was the heap being marked.
+    struct AsksForTheHeap<'h> {
+        heap: *const Heap,
+        lent: &'h Cell<Option<bool>>,
+    }
+
+    // SAFETY: test-only. It reports nothing and keeps nothing of the
+    // visitor; it only compares the heap it is lent with its own pointer.
+    unsafe impl RootProvider<CoreModel> for AsksForTheHeap<'_> {
+        fn trace_roots(&self, _pass: RootPass, visitor: &mut dyn SlotVisitor<CoreModel>) {
+            let lent = visitor
+                .heap()
+                .is_some_and(|heap| std::ptr::eq(heap, self.heap));
+            self.lent.set(Some(lent));
+        }
+    }
+
+    /// A root provider of a major `MarkRegion` drives over the arenas is
+    /// lent the heap being marked, as `run_mark_phase` lends it: the VM's
+    /// frame walk reads each frame's register maps through it (#943), and
+    /// reports conservatively without it.
+    #[test]
+    fn a_root_provider_is_lent_the_heap_being_marked() {
+        let mut heap = Heap::new();
+        let lent = Cell::new(None);
+        let provider = AsksForTheHeap {
+            heap: &raw const heap,
+            lent: &lent,
+        };
+        let mut collector = MarkRegion::new(
+            &patina_gc::HeapConfig::default(),
+            patina_gc::vm::default_vm(),
+        )
+        .expect("a collector's reservation");
+        let mut marks = mark_with_region(&mut collector, &mut heap, &[&provider]);
+        heap.sweep(&mut marks);
+        assert_eq!(lent.get(), Some(true), "the provider was lent this heap");
+    }
 }

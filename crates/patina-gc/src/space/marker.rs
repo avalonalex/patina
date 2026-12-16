@@ -76,7 +76,7 @@
 
 use std::collections::HashMap;
 
-use crate::foreign::ForeignSpace;
+use crate::foreign::{ForeignSpace, ForeignVisitor, NoForeign};
 use crate::host::HostId;
 use crate::layout::{FieldRole, GRANULE, ObjectModel, TailRole};
 use crate::meta::{END, HASH_MOVED, KEYHINT, STATE};
@@ -195,7 +195,7 @@ pub(crate) fn default_cap(blocks: u32) -> usize {
 /// [`Spaces::begin_major`] set. It is shown words as a [`SlotVisitor`],
 /// marks what they reach as it goes, and [`Self::drain`] finishes the
 /// marking.
-pub(crate) struct Marker<'a, M: ObjectModel> {
+pub(crate) struct Marker<'a, M: ObjectModel, F: ForeignSpace<M> = NoForeign> {
     spaces: &'a Spaces,
     walks: &'a mut M::Walks,
     stack: Vec<Entry>,
@@ -215,7 +215,7 @@ pub(crate) struct Marker<'a, M: ObjectModel> {
     pending: Pending,
     /// The foreign space, where one is lent; `None` while its own trace
     /// runs ([`Self::foreign_lent`]).
-    foreign: Option<&'a mut dyn ForeignSpace<M>>,
+    foreign: Option<&'a mut F>,
     /// Whether the foreign space is lent out to its own trace.
     foreign_lent: bool,
     /// Foreign words marked and not yet traced.
@@ -230,14 +230,42 @@ pub(crate) struct Marker<'a, M: ObjectModel> {
 
 impl<'a, M: ObjectModel> Marker<'a, M> {
     /// A marker over `spaces`, draining `walks`, with the default cap.
+    #[cfg(test)]
     pub(crate) fn new(spaces: &'a Spaces, walks: &'a mut M::Walks) -> Self {
-        let cap = default_cap(spaces.pool().committed_blocks());
-        Self::with_cap(spaces, walks, cap)
+        Self::lent(spaces, walks, None, None)
     }
 
     /// A marker with a cap of `cap` entries, at least 1: the tests' small
     /// caps, which make it overflow.
+    #[cfg(test)]
     pub(crate) fn with_cap(spaces: &'a Spaces, walks: &'a mut M::Walks, cap: usize) -> Self {
+        Self::lent(spaces, walks, Some(cap), None)
+    }
+}
+
+impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
+    /// A marker that marks the references the blocks refuse in `space`,
+    /// with the default cap: one of the space's type, so that the space's
+    /// trace and the marker's mark of each child it reports inline into one
+    /// loop (the study on #1053, 2026-12-15).
+    #[cfg(test)]
+    pub(crate) fn with_foreign(
+        spaces: &'a Spaces,
+        walks: &'a mut M::Walks,
+        space: &'a mut F,
+    ) -> Self {
+        Self::lent(spaces, walks, None, Some(space))
+    }
+
+    /// A marker with a cap of `cap` entries, at least 1, or the default
+    /// where `None`, lent `foreign` where `Some`.
+    pub(crate) fn lent(
+        spaces: &'a Spaces,
+        walks: &'a mut M::Walks,
+        cap: Option<usize>,
+        foreign: Option<&'a mut F>,
+    ) -> Self {
+        let cap = cap.unwrap_or_else(|| default_cap(spaces.pool().committed_blocks()));
         assert!(cap >= 1, "a mark stack of no entries");
         const { assert!(M::FOREIGN_TAGS & 1 == 0, "a foreign tag of 0, a fixnum's") };
         Self {
@@ -253,7 +281,7 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
             #[cfg(any(test, debug_assertions, feature = "gc-check"))]
             in_payload: false,
             pending: Pending::default(),
-            foreign: None,
+            foreign,
             foreign_lent: false,
             foreign_queue: Vec::new(),
             foreign_reported: Vec::new(),
@@ -261,14 +289,8 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
         }
     }
 
-    /// This marker, marking the references the blocks refuse in `space`.
-    pub(crate) fn with_foreign(mut self, space: &'a mut dyn ForeignSpace<M>) -> Self {
-        self.foreign = Some(space);
-        self
-    }
-
     /// The foreign space it was lent, for the steps after marking.
-    pub(crate) fn foreign_mut(&mut self) -> Option<&mut (dyn ForeignSpace<M> + 'a)> {
+    pub(crate) fn foreign_mut(&mut self) -> Option<&mut F> {
         debug_assert!(!self.foreign_lent);
         self.foreign.as_deref_mut()
     }
@@ -332,8 +354,11 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
                 space.trace(word, self);
                 self.foreign_lent = false;
                 self.foreign = Some(space);
-                for reported in std::mem::take(&mut self.foreign_reported) {
-                    self.root(reported);
+                // Each was a reference the blocks refused when it was
+                // reported, so it goes to the space without validating it
+                // again; and the buffer keeps its capacity for the next.
+                while let Some(reported) = self.foreign_reported.pop() {
+                    self.mark_foreign(reported);
                 }
             }
         }
@@ -552,13 +577,18 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
         {
             None => self.counts.refused_words += 1,
             Some(false) => {}
-            Some(true) => {
-                self.counts.foreign_marked += 1;
-                self.foreign_queue.push(word);
-                if !self.foreign_waits.is_empty() {
-                    self.foreign_waits.wake(word);
-                }
-            }
+            Some(true) => self.queue_foreign(word),
+        }
+    }
+
+    /// A foreign object marked just now: queued to be traced, and the
+    /// ephemerons waiting on it woken.
+    #[inline]
+    fn queue_foreign(&mut self, word: Word) {
+        self.counts.foreign_marked += 1;
+        self.foreign_queue.push(word);
+        if !self.foreign_waits.is_empty() {
+            self.foreign_waits.wake(word);
         }
     }
 
@@ -863,7 +893,7 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
     }
 }
 
-impl<M: ObjectModel> Drop for Marker<'_, M> {
+impl<M: ObjectModel, F: ForeignSpace<M>> Drop for Marker<'_, M, F> {
     /// Undo what a marking that ends early (a panic, or a marker dropped
     /// before [`Marker::break_ephemerons`]) leaves behind: links back to
     /// fixnum 0, keys' `KEYHINT` and blocks' `RESCAN` cleared, so the next
@@ -918,8 +948,11 @@ impl<M: ObjectModel> Drop for Marker<'_, M> {
 // dead-key ephemeron's key and datum, `BWP`, which the clause lets a
 // collector store and the embedder reads as broken;
 // (2) `walks` answers the state it was made with, which `MarkRegion::major`
-// is lent; (3) it lends no heap (`heap` is the provided `None`).
-unsafe impl<M: ObjectModel> SlotVisitor<M> for Marker<'_, M> {
+// is lent; (3) `heap` answers what the lent space answers, which
+// `ForeignSpace`'s clause 5 holds to the heap being marked, or `None` where
+// none is lent, or the space is lent out to its own trace, whose edges
+// answer for themselves.
+unsafe impl<M: ObjectModel, F: ForeignSpace<M>> SlotVisitor<M> for Marker<'_, M, F> {
     fn slot(&mut self, slot: &HeapSlot) {
         self.root(slot.load());
     }
@@ -958,6 +991,36 @@ unsafe impl<M: ObjectModel> SlotVisitor<M> for Marker<'_, M> {
 
     fn walks(&mut self) -> &mut M::Walks {
         self.walks
+    }
+
+    #[inline]
+    fn heap(&self) -> Option<&M::Heap> {
+        self.foreign.as_deref().and_then(ForeignSpace::heap)
+    }
+}
+
+// SAFETY: (1) `child` answers `false` only where `object_at` refused a
+// reference, and otherwise marks it as `root` does, pushing what it marked;
+// (2) `foreign_marked` queues the word, and `drain` traces every queued
+// foreign word before it ends.
+unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_, M, F> {
+    #[inline]
+    fn child(&mut self, word: Word) -> bool {
+        if !M::is_reference(word) {
+            return true;
+        }
+        let Some(span) = self.spaces.regions().object_at(M::LAYOUT, word) else {
+            return false;
+        };
+        if let Some(span) = self.mark_span(span) {
+            self.push(Entry::Object(span));
+        }
+        true
+    }
+
+    #[inline]
+    fn foreign_marked(&mut self, word: Word) {
+        self.queue_foreign(word);
     }
 }
 
@@ -1089,13 +1152,7 @@ mod tests {
         ) -> MarkCounts {
             self.start();
             let mut walks = ();
-            let mut marker = match cap {
-                Some(cap) => Marker::<M>::with_cap(&self.spaces, &mut walks, cap),
-                None => Marker::<M>::new(&self.spaces, &mut walks),
-            };
-            if let Some(space) = foreign {
-                marker = marker.with_foreign(space);
-            }
+            let mut marker = Marker::<M, TestForeign>::lent(&self.spaces, &mut walks, cap, foreign);
             for &root in roots {
                 marker.pinned(root);
             }
@@ -2409,7 +2466,7 @@ mod tests {
         heap.start();
         let mut walks = ();
         let mut marker =
-            Marker::<TestModel>::new(&heap.spaces, &mut walks).with_foreign(&mut foreign);
+            Marker::<TestModel, _>::with_foreign(&heap.spaces, &mut walks, &mut foreign);
         marker.pinned(e);
         marker.pinned(fe);
         marker.drain();
@@ -2476,7 +2533,7 @@ mod tests {
         heap.start();
         let mut walks = ();
         let mut marker =
-            Marker::<ForeignPairs>::new(&heap.spaces, &mut walks).with_foreign(&mut foreign);
+            Marker::<ForeignPairs, _>::with_foreign(&heap.spaces, &mut walks, &mut foreign);
         marker.pinned(reached);
         marker.drain();
         marker.fixpoint(None);

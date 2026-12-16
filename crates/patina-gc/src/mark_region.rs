@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use crate::budget::{HEAP_RESERVATION_FLOOR, MemoryLimits};
 use crate::collector::{HeapError, WeakRegistry};
 use crate::config::HeapConfig;
-use crate::foreign::ForeignSpace;
+use crate::foreign::{ForeignSpace, NoForeign};
 use crate::layout::{GRANULE, ObjectModel};
 use crate::reservation::Reservation;
 use crate::roots::Roots;
@@ -256,7 +256,7 @@ impl<M: ObjectModel> MarkRegion<M> {
         walks: &mut M::Walks,
         weak: &mut WeakRegistry,
     ) -> GcStats {
-        self.major_lent(buffers, roots, walks, weak, None, None)
+        self.major_lent::<NoForeign>(buffers, roots, walks, weak, None, None)
     }
 
     /// [`Self::major`], with the embedder's objects outside the blocks
@@ -272,7 +272,7 @@ impl<M: ObjectModel> MarkRegion<M> {
         roots: &Roots<'_, M>,
         walks: &mut M::Walks,
         weak: &mut WeakRegistry,
-        foreign: &mut dyn ForeignSpace<M>,
+        foreign: &mut impl ForeignSpace<M>,
     ) -> GcStats {
         self.major_lent(buffers, roots, walks, weak, None, Some(foreign))
     }
@@ -290,19 +290,19 @@ impl<M: ObjectModel> MarkRegion<M> {
         weak: &mut WeakRegistry,
         hosts: Option<&mut dyn HostEdges<M>>,
     ) -> GcStats {
-        self.major_lent(buffers, roots, walks, weak, hosts, None)
+        self.major_lent::<NoForeign>(buffers, roots, walks, weak, hosts, None)
     }
 
     /// A major with what the embedder lends: a payload table, a foreign
     /// space, either or both.
-    fn major_lent(
+    fn major_lent<F: ForeignSpace<M>>(
         &mut self,
         buffers: &[(&BumpBuffer, &LocalAllocator)],
         roots: &Roots<'_, M>,
         walks: &mut M::Walks,
         weak: &mut WeakRegistry,
         mut hosts: Option<&mut dyn HostEdges<M>>,
-        foreign: Option<&mut dyn ForeignSpace<M>>,
+        foreign: Option<&mut F>,
     ) -> GcStats {
         assert!(
             roots.ready(),
@@ -315,10 +315,7 @@ impl<M: ObjectModel> MarkRegion<M> {
         self.spaces.begin_major(buffers);
         let flipped = Instant::now();
         let spaces = &self.spaces;
-        let mut marker = Marker::<M>::new(spaces, walks);
-        if let Some(space) = foreign {
-            marker = marker.with_foreign(space);
-        }
+        let mut marker = Marker::<M, F>::lent(spaces, walks, None, foreign);
         roots.for_each(|provider| provider.trace_roots(RootPass::Major, &mut marker));
         let traced = Instant::now();
         let mut stats = MarkStats::default();

@@ -43,13 +43,20 @@ use crate::word::Word;
 ///    holds that a marking reaches, the first time, and `Some(false)` for
 ///    one it has marked since, and answers `None` only for a word that
 ///    names none of its objects;
-/// 2. reports to the visitor, from [`Self::trace`], every value the object
+/// 2. shows the visitor, from [`Self::trace`], every value the object
 ///    holds that keeps another alive, except an ephemeron's key and datum,
 ///    which [`Self::ephemeron`] answers instead and [`Self::trace`] does
-///    not report;
+///    not show: as a report, or through [`ForeignVisitor::child`], and
+///    where that answers `false`, by marking it as [`Self::mark`] would and
+///    handing it to [`ForeignVisitor::foreign_marked`] where that marked
+///    it, or reporting it where the word names none of its objects;
 /// 3. answers [`Self::is_marked`] as its marks stand, for its own objects
 ///    alone;
-/// 4. frees, at [`Self::sweep`], only objects no mark reached this major.
+/// 4. frees, at [`Self::sweep`], only objects no mark reached this major;
+/// 5. answers [`Self::heap`] with `None`, or the heap whose objects the
+///    marking's words name, borrowed for at least the major: what the
+///    marker answers for [`SlotVisitor::heap`] while the space is not lent
+///    out to its own trace, the root providers' pass among it.
 #[doc(hidden)]
 pub unsafe trait ForeignSpace<M: ObjectModel> {
     /// Mark the object `word` names: `Some(true)` where this marked it,
@@ -67,8 +74,11 @@ pub unsafe trait ForeignSpace<M: ObjectModel> {
     fn ephemeron(&self, word: Word) -> Option<Option<(Word, Word)>>;
 
     /// Report what the object `word` names holds to `visitor` (clause 2):
-    /// one this space marked, which is no ephemeron.
-    fn trace(&mut self, word: Word, visitor: &mut dyn SlotVisitor<M>);
+    /// one this space marked, which is no ephemeron. Generic over the
+    /// visitor, as the marker is over the space, so that a space's trace
+    /// and the marker's mark of each child inline into one loop with no
+    /// dynamic call per edge (the study on #1053, 2026-12-15).
+    fn trace<V: ForeignVisitor<M> + ?Sized>(&mut self, word: Word, visitor: &mut V);
 
     /// Break the ephemeron `word` names, whose key no mark reached: what it
     /// answers afterwards is `Some(None)`.
@@ -80,6 +90,83 @@ pub unsafe trait ForeignSpace<M: ObjectModel> {
 
     /// The bytes of what the last [`Self::sweep`] kept, for L.
     fn live_bytes(&self) -> u64;
+
+    /// The heap being marked (clause 5), which the marker lends a root
+    /// provider that must read an object to know what to report: core's
+    /// VM reads each frame's code descriptor for its register maps (#943).
+    /// `None` by default, and then a provider reports conservatively.
+    #[inline]
+    fn heap(&self) -> Option<&M::Heap> {
+        None
+    }
+}
+
+/// What a foreign space's trace is shown: the marker, as a visitor, with
+/// a cheaper path for the values the object holds. Without it each value
+/// went to the marker as a report, which, the space being lent out, the
+/// marker kept until the trace returned and then handed back to the space
+/// to mark: two passes through the marker per edge, the most of the cost
+/// that made `MarkRegion` over core's arenas about 5x core's own marking
+/// (the study on #1053, 2026-12-15). With it the space marks its own
+/// children in its own marks during the trace, and the marker sees each
+/// once.
+///
+/// # Safety
+///
+/// An implementation is a [`SlotVisitor`] under that trait's clauses, and:
+///
+/// 1. [`Self::child`] answers `false` only for a reference the marker's own
+///    spaces refuse, and otherwise marks what the word names as a report
+///    would, and answers `true`;
+/// 2. [`Self::foreign_marked`] traces, in the same marking, the object of
+///    the lent space the word names.
+#[doc(hidden)]
+pub unsafe trait ForeignVisitor<M: ObjectModel>: SlotVisitor<M> {
+    /// A value the object being traced holds: marked as a report marks it,
+    /// and `true`, where it is an immediate or the marker's own spaces hold
+    /// it; `false` where they refuse it, for the space to mark if it is one
+    /// of its objects (and then [`Self::foreign_marked`]), or report as a
+    /// pinned value if it is not.
+    fn child(&mut self, word: Word) -> bool;
+
+    /// An object of the lent space, which the space marked just now in its
+    /// trace: queued to be traced in turn, and its waiters woken.
+    fn foreign_marked(&mut self, word: Word);
+}
+
+/// The space of a marking lent none: no value of it exists, so a marker
+/// over it never calls it.
+pub(crate) enum NoForeign {}
+
+// SAFETY: no value of it exists, so none of its methods can run.
+unsafe impl<M: ObjectModel> ForeignSpace<M> for NoForeign {
+    fn mark(&mut self, _: Word) -> Option<bool> {
+        match *self {}
+    }
+
+    fn is_marked(&self, _: Word) -> Option<bool> {
+        match *self {}
+    }
+
+    fn ephemeron(&self, _: Word) -> Option<Option<(Word, Word)>> {
+        match *self {}
+    }
+
+    fn trace<V: ForeignVisitor<M> + ?Sized>(&mut self, _: Word, _: &mut V) {
+        match *self {}
+    }
+
+    fn break_ephemeron(&mut self, _: Word) {
+        match *self {}
+    }
+
+    fn sweep(&mut self) {
+        match *self {}
+    }
+
+    fn live_bytes(&self) -> u64 {
+        match *self {}
+    }
 }
 
 #[cfg(test)]
@@ -87,9 +174,8 @@ pub(crate) mod test_space {
     //! A foreign space for the tests: objects in a vector, each named by a
     //! word of the given tag at an address no reservation holds.
 
-    use super::ForeignSpace;
+    use super::{ForeignSpace, ForeignVisitor};
     use crate::layout::ObjectModel;
-    use crate::visit::SlotVisitor;
     use crate::word::Word;
 
     /// Where the foreign words start: past any reservation a test makes.
@@ -163,7 +249,11 @@ pub(crate) mod test_space {
             }
         }
 
-        fn trace(&mut self, word: Word, visitor: &mut dyn SlotVisitor<M>) {
+        /// An even node's values go through [`ForeignVisitor::child`], marked
+        /// here where they are this space's; an odd node's are reported
+        /// pinned, for the marker to hand back once the trace returns, so
+        /// that both paths are run by every test.
+        fn trace<V: ForeignVisitor<M> + ?Sized>(&mut self, word: Word, visitor: &mut V) {
             let i = self.index(word).expect("a live foreign object");
             assert!(self.marks[i], "traced before it was marked");
             self.traced.push(i);
@@ -171,7 +261,17 @@ pub(crate) mod test_space {
                 panic!("an ephemeron traced");
             };
             for &value in &values.clone() {
-                visitor.pinned(value);
+                if i % 2 == 1 || visitor.child(value) {
+                    if i % 2 == 1 {
+                        visitor.pinned(value);
+                    }
+                    continue;
+                }
+                match ForeignSpace::<M>::mark(self, value) {
+                    Some(true) => visitor.foreign_marked(value),
+                    Some(false) => {}
+                    None => visitor.pinned(value),
+                }
             }
         }
 
