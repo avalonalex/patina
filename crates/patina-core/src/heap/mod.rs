@@ -23,6 +23,7 @@
 //! - `gc.rs`: Mark-and-sweep garbage collection (see `docs/GC_DESIGN.md`)
 
 mod account;
+mod arena_space;
 pub mod attrs;
 pub mod budget;
 #[cfg(feature = "gc-census")]

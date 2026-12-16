@@ -65,6 +65,18 @@ TRACE_FUNCTIONS = {
         "trace_host",
         "visit_link_table",
         "run_mark_phase",
+        # The heap's own roots, which both markings trace.
+        "trace_heap_roots",
+    ],
+    # Core's arenas as `MarkRegion`'s foreign space (5a.12c's groundwork):
+    # the provider of the heap's own roots, the space's mark and trace, and
+    # the edges of one object.
+    "crates/patina-core/src/heap/arena_space.rs": [
+        "trace_roots",
+        "mark",
+        "trace",
+        "link_table",
+        "mark_with_region",
     ],
     # Core's walks of the structures shared off the heap through `Rc` (D1
     # (b), #1053): the walk state's queues and the drain, environments with

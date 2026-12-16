@@ -132,7 +132,7 @@ impl BitSet {
         self.len
     }
 
-    fn count_ones(&self) -> usize {
+    pub(super) fn count_ones(&self) -> usize {
         self.words.iter().map(|w| w.count_ones() as usize).sum()
     }
 }
@@ -225,6 +225,35 @@ impl MarkBits {
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             marking: heap.account.markings.get(),
         }
+    }
+
+    /// The bits a marking of `heap` starts from: the arenas' sizes, with
+    /// the roots that are only marked, never traced, already set. A check
+    /// build counts the marking (`ByteAccount`'s `markings`), which a sweep
+    /// must follow (#991). Both markings start here: [`GcVisitor::new`], and
+    /// the arenas' foreign space under `MarkRegion` (5a.12c's groundwork,
+    /// `heap/arena_space.rs`).
+    pub(super) fn begin_marking(heap: &Heap) -> Self {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        heap.account.markings.set(heap.account.markings.get() + 1);
+        let mut marks = Self::for_heap(heap);
+        // Interned symbols are roots in v1 (design §9.2). Rooted here rather
+        // than by the collector because a dangling intern-table index would
+        // break any collector — it is a heap invariant, not policy. Mark-only:
+        // symbol_table entries are Symbol leaves by construction, so the
+        // worklist round-trip would be pure overhead. Never traced, so their
+        // payload, the name, is counted here: the key is the same name.
+        for (name, &symbol) in &heap.symbol_table {
+            marks.objects.set(symbol.heap_index() as usize);
+            marks.live_payload += name.len();
+        }
+        // Syntactic-keyword markers are roots on the same terms: a marker is
+        // the identity of a form, so collecting one would let the next intern
+        // mint a different object for the same keyword. Leaves too.
+        for &marker in heap.core_syntax_table.values() {
+            marks.objects.set(marker.heap_index() as usize);
+        }
+        marks
     }
 
     /// The bytes marking found live: each marked slot, the payloads of the
@@ -1538,28 +1567,9 @@ impl<'h> GcVisitor<'h> {
     /// (#991), so it is run only by [`run_mark_phase`], which a sweep
     /// follows, and a check build counts it (`ByteAccount`'s `markings`).
     pub(crate) fn new(heap: &'h Heap) -> Self {
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        heap.account.markings.set(heap.account.markings.get() + 1);
-        let mut marks = MarkBits::for_heap(heap);
-        // Interned symbols are roots in v1 (design §9.2). Rooted here rather
-        // than by the collector because a dangling intern-table index would
-        // break any collector — it is a heap invariant, not policy. Mark-only:
-        // symbol_table entries are Symbol leaves by construction, so the
-        // worklist round-trip would be pure overhead. Never traced, so their
-        // payload, the name, is counted here: the key is the same name.
-        for (name, &symbol) in &heap.symbol_table {
-            marks.objects.set(symbol.heap_index() as usize);
-            marks.live_payload += name.len();
-        }
-        // Syntactic-keyword markers are roots on the same terms: a marker is
-        // the identity of a form, so collecting one would let the next intern
-        // mint a different object for the same keyword. Leaves too.
-        for &marker in heap.core_syntax_table.values() {
-            marks.objects.set(marker.heap_index() as usize);
-        }
         let mut visitor = Self {
             heap,
-            marks,
+            marks: MarkBits::begin_marking(heap),
             worklist: Vec::new(),
             walks: TreeWalks::marking(heap),
             seen_link_tables: FxHashSet::default(),
@@ -1571,20 +1581,7 @@ impl<'h> GcVisitor<'h> {
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             tracing: TaggedValue::DEAD_SLOT,
         };
-        // A host's handles are roots on the same terms, whichever backend
-        // collects (`heap/handles.rs`, #605): a handle whose value was freed
-        // would read the slot's next tenant. Visited, not only marked, since
-        // a handle's value can be anything. A tracked environment nothing
-        // holds any more is forgotten first. Their environments, strong and
-        // weak, are queued here and walked in the first `drain`.
-        heap.handles.forget_dropped_environments();
-        heap.handles.as_ref().trace(&mut visitor);
-        // The default prompt tag, a root while the heap lives (#957).
-        // Visited, not only marked: its name is a symbol no table holds,
-        // which only the tag's trace keeps (4g.2).
-        if let Some(tag) = heap.default_prompt_tag {
-            visitor.visit(tag);
-        }
+        trace_heap_roots(heap, &mut visitor);
         visitor
     }
 
@@ -1782,6 +1779,27 @@ impl<'h> GcVisitor<'h> {
                 break;
             }
         }
+    }
+}
+
+/// The roots the heap holds itself, which every marking of it traces
+/// whichever backend collects: a host's handles (`heap/handles.rs`, #605),
+/// since a handle whose value was freed would read the slot's next tenant,
+/// visited, not only marked, since a handle's value can be anything, with a
+/// tracked environment nothing holds any more forgotten first; their
+/// environments, strong and weak, go to the walk state. And the default
+/// prompt tag, a root while the heap lives (#957), visited, not only
+/// marked: its name is a symbol no table holds, which only the tag's trace
+/// keeps (4g.2). The symbols and syntax markers are roots too, only marked
+/// ([`MarkBits::begin_marking`]).
+pub(crate) fn trace_heap_roots<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(
+    heap: &Heap,
+    visitor: &mut V,
+) {
+    heap.handles.forget_dropped_environments();
+    heap.handles.as_ref().trace(visitor);
+    if let Some(tag) = heap.default_prompt_tag {
+        visitor.pinned(tag.to_word());
     }
 }
 
