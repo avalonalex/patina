@@ -1615,8 +1615,11 @@ a traced struct, or a root provider meets two rules:
    `trace_host` free functions generic over `ArenaEdges`, what the trace
    reports beside a `SlotVisitor`'s (a value, payload bytes, a scope set's
    and a document entry's ids, a link table, an ephemeron), which core's
-   `GcVisitor` implements and, from 5a.12c, the arenas' foreign space
-   under `MarkRegion` will, so that both trace an object by this code — with the walk of a unit's link
+   `GcVisitor` implements and so does the arenas' foreign space under
+   `MarkRegion` (`heap/arena_space.rs`'s `ArenaTrace`), so that both trace
+   an object by this code; the heap's own roots (`trace_heap_roots`) and
+   that space's mark, trace and link-table edge (`heap/arena_space.rs`) are
+   listed too — with the walk of a unit's link
    table (`visit_link_table`, #943); core's walks of the structures shared
    off the heap in `heap/walks.rs` (`env`, `continuation`, `cont_env`,
    `expr_literals`, `drain`, `visit_env`, `visit_env_chain`; D1 (b) on
@@ -2685,6 +2688,18 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   marker's comparison with a marking by rounds over random mixed graphs,
   at stacks of one entry, two and the default, and by
   `a_major_lent_a_foreign_space_marks_breaks_judges_and_sweeps_it`.
+  Core's arenas are such a space (`heap/arena_space.rs`, `ArenaSpace`):
+  it holds the heap shared and its own `MarkBits`, marks an arena word in
+  them, and traces an object by core's object trace, its values reported
+  back to the marker and its host payloads traced inline, since
+  `major_with_foreign` lends the marker no payload table, which would
+  only count the id. Holding the heap shared, it records the ephemerons
+  the marker breaks and its sweep, and `mark_with_region` breaks them and
+  answers the bits for `Heap::sweep` once the major returns, as
+  `run_mark_phase` does. `heap::fixpoint_tests` holds its marking to
+  `run_mark_phase`'s: marks, breaks, counts, live bytes and the scope-set
+  and document entries kept, on every shape there, link tables, handles,
+  the default prompt tag and captured frames among them.
   Production does not lend one before the switch.
   Still to come: the poison fill of holes (#1054, D5).
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
