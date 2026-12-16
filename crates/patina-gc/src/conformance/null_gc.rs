@@ -7,11 +7,12 @@
 //! not.
 
 use super::{Outcome, UnderTest};
+use crate::collector::MutatorSet;
 use crate::collector::WeakRegistry;
 use crate::mark_region::STEPS;
 use crate::reservation::Reservation;
 use crate::roots::Roots;
-use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
+use crate::space::sos::Spaces;
 use crate::test_model::TestModel;
 use crate::weak::test_table::TestHosts;
 use crate::word::Word;
@@ -38,14 +39,15 @@ impl UnderTest for NullGc {
 
     fn collect(
         &mut self,
-        buffers: &[(&BumpBuffer, &LocalAllocator)],
+        mutators: &mut MutatorSet,
         roots: &Roots<'_, TestModel>,
         _: &mut WeakRegistry,
         _: &mut TestHosts,
     ) -> Outcome {
         assert!(roots.ready());
         // Clause 4: every buffer retired, though nothing is freed.
-        for &(buf, l) in buffers {
+        for mutator in mutators.mutators() {
+            let (buf, l) = self.spaces.local(mutator);
             self.spaces.retire(buf, l);
         }
         Outcome {

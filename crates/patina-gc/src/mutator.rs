@@ -39,7 +39,9 @@
 //! embedder can unbalance it.
 //!
 //! **Reserved words.** The rest stay zero until the stage that needs each:
-//! - the allocation buffer, `ap` and `alloc_limit`, at 5a;
+//! - the allocation buffer at 0x00 and the record at 0x50, at 5a: each
+//!   collector's to write (Q-N2 (b) on #1053), `MarkRegion`'s through its
+//!   space's `bind` once a carrier is bound to it;
 //! - the barrier's words, `meta_bias`, `remset_cur` and `remset_soft`, at 7,
 //!   and its mode, a cell so a collector can set it through `&Mutator`
 //!   (5a.3);
@@ -64,7 +66,8 @@
 
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering, fence};
 
-use crate::cells::{Bool, I32, Ptr, U8, U32, Usize};
+use crate::cells::{Bool, I32, Ptr, U8, U32};
+use crate::space::sos::BumpBuffer;
 
 /// The events a poll services, one bit each (`PRD/GC_PRD.md` §12). Today
 /// only [`GC_MAJOR`](event::GC_MAJOR) is posted; the others are named here
@@ -109,10 +112,11 @@ pub mod event {
 #[repr(C, align(128))]
 #[derive(Debug)]
 pub struct Mutator {
-    /// 0x00. The allocation buffer's next free byte (5a).
-    ap: Usize,
-    /// 0x08. The allocation buffer's end (5a).
-    alloc_limit: Usize,
+    /// 0x00. The allocation buffer: its next free byte at 0x00, its end at
+    /// 0x08 (5a), the words the inline fast path bumps. One
+    /// [`BumpBuffer`] since Q-N2 (b) on #1053, so the space's allocator
+    /// takes the carrier's own buffer.
+    buffer: BumpBuffer,
     /// 0x10. The metadata table's bias, a per-heap constant the barrier's
     /// fast path loads once (7).
     meta_bias: usize,
@@ -145,8 +149,13 @@ pub struct Mutator {
     safepoint_state: AtomicU8,
     /// 0x48. The running green thread (9).
     thread: Ptr<()>,
-    /// 0x50. The heap's shared part, for helpers (5a).
-    heap: *const (),
+    /// 0x50. The carrier's record in its collector (Q-N2 (b) on #1053):
+    /// what Rust alone reads of its allocation state, and later the heap's
+    /// shared part, for helpers. Untyped (D9), so a collector names its own
+    /// record; null until [`Collector::bind_mutator`](crate::Collector::bind_mutator)
+    /// writes it and after `unbind_mutator` clears it, on a carrier not
+    /// shared.
+    record: *const (),
     /// 0x58. A `Leaf` helper's error, and the `Oom` status (§8).
     status: U32,
     /// 0x60. Reserved (C1): rule 4's standalone-fence variant, if stage 6
@@ -225,8 +234,9 @@ impl EmbedderWords {
 // crate compiles, so moving a word fails the build.
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
-    assert!(offset_of!(Mutator, ap) == 0x00);
-    assert!(offset_of!(Mutator, alloc_limit) == 0x08);
+    assert!(offset_of!(Mutator, buffer) == 0x00);
+    // `ap` at 0x00 and the limit at 0x08: `BumpBuffer`'s own asserts.
+    assert!(size_of::<BumpBuffer>() == 16);
     assert!(offset_of!(Mutator, meta_bias) == 0x10);
     assert!(offset_of!(Mutator, remset_cur) == 0x18);
     assert!(offset_of!(Mutator, remset_soft) == 0x20);
@@ -238,7 +248,7 @@ const _: () = {
     assert!(offset_of!(Mutator, barrier_mode) == 0x44);
     assert!(offset_of!(Mutator, safepoint_state) == 0x45);
     assert!(offset_of!(Mutator, thread) == 0x48);
-    assert!(offset_of!(Mutator, heap) == 0x50);
+    assert!(offset_of!(Mutator, record) == 0x50);
     assert!(offset_of!(Mutator, status) == 0x58);
     assert!(offset_of!(Mutator, fenced_ap) == 0x60);
     assert!(offset_of!(Mutator, quiesce_epoch) == 0x68);
@@ -272,8 +282,7 @@ impl Mutator {
     #[inline]
     pub fn new() -> Self {
         Self {
-            ap: Usize::default(),
-            alloc_limit: Usize::default(),
+            buffer: BumpBuffer::new(),
             meta_bias: 0,
             remset_cur: Ptr::new(std::ptr::null_mut()),
             remset_soft: Ptr::new(std::ptr::null_mut()),
@@ -285,7 +294,7 @@ impl Mutator {
             barrier_mode: U8::default(),
             safepoint_state: AtomicU8::new(0),
             thread: Ptr::new(std::ptr::null_mut()),
-            heap: std::ptr::null(),
+            record: std::ptr::null(),
             status: U32::default(),
             fenced_ap: 0,
             quiesce_epoch: 0,
@@ -296,6 +305,27 @@ impl Mutator {
                 live_cx: U32::default(),
             },
         }
+    }
+
+    /// The allocation buffer at 0x00, which the inline fast path bumps: a
+    /// collector's to refill and retire, through `&Mutator`, since its
+    /// words are cells (the `Collector` contract's seventh clause).
+    #[inline(always)]
+    pub fn buffer(&self) -> &BumpBuffer {
+        &self.buffer
+    }
+
+    /// The record at 0x50, null where none is bound.
+    #[inline(always)]
+    pub(crate) fn record(&self) -> *const () {
+        self.record
+    }
+
+    /// Write the record at 0x50: a plain word, so only through `&mut`, on
+    /// a carrier not yet shared (bind before share, D7 (a)).
+    #[inline]
+    pub(crate) fn set_record(&mut self, record: *const ()) {
+        self.record = record;
     }
 
     /// Whether a poll has work: `reg_limit` reads zero, so something is
@@ -484,6 +514,52 @@ impl Mutator {
 impl Default for Mutator {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// A carrier on the heap held by a raw pointer, for the tests' heaps: a
+/// holder that moves retags nothing, so the pointer a
+/// [`MutatorSet`](crate::MutatorSet) holds stays valid. A `Box<Mutator>`
+/// would not do: moving the struct that holds it retags the box unique,
+/// which [`MutatorSet::register`](crate::MutatorSet::register)'s contract
+/// forbids, and Miri reports.
+#[cfg(test)]
+pub(crate) struct TestCarrier(std::ptr::NonNull<Mutator>);
+
+#[cfg(test)]
+impl TestCarrier {
+    pub(crate) fn new() -> Self {
+        Self(std::ptr::NonNull::from(Box::leak(Box::new(Mutator::new()))))
+    }
+
+    /// The carrier, shared.
+    pub(crate) fn get(&self) -> &Mutator {
+        // SAFETY: the box `new` leaked, freed only by `drop`.
+        unsafe { self.0.as_ref() }
+    }
+
+    /// The pointer to register.
+    pub(crate) fn ptr(&self) -> std::ptr::NonNull<Mutator> {
+        self.0
+    }
+
+    /// The carrier, exclusively: to bind it before it is registered, or
+    /// unbind it once its set is cleared.
+    ///
+    /// # Safety
+    ///
+    /// No reference a set yielded from the pointer is still in use.
+    pub(crate) unsafe fn get_mut(&mut self) -> &mut Mutator {
+        // SAFETY: the box `new` leaked; the caller keeps the rest.
+        unsafe { self.0.as_mut() }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestCarrier {
+    fn drop(&mut self) {
+        // SAFETY: the box `new` leaked, freed here once.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
     }
 }
 

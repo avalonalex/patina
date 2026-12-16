@@ -65,6 +65,7 @@
 use crate::cells::{U16, U32, Usize};
 use crate::layout::GRANULE;
 use crate::meta::{END, Epoch, MetaByte, STATE, STATE_FREE};
+use crate::mutator::Mutator;
 use crate::reservation::Reservation;
 use crate::space::blocks::{
     BLOCK, BlockIndex, BlockPool, GRANULES_PER_BLOCK, MEDIUM_MAX, RECYCLABLE_MIN_FREE, Regions,
@@ -149,9 +150,9 @@ enum Class {
 
 /// An allocation buffer: the next free byte and the end of the bytes a
 /// mutator may bump into. `(0, 0)`, the value it starts with, is retired:
-/// every request misses it. `repr(C)`, 16 B, so a `Mutator` embeds it at its
-/// offsets 0 and 8 (§14; [`Mutator`](crate::Mutator) keeps `ap` and
-/// `alloc_limit` there today, as two words).
+/// every request misses it. `repr(C)`, 16 B, so a [`Mutator`](crate::Mutator)
+/// embeds it at its offsets 0 and 8 (§14), where the inline fast path reads
+/// it ([`Mutator::buffer`](crate::Mutator::buffer)).
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct BumpBuffer {
@@ -166,6 +167,12 @@ const _: () = {
 };
 
 impl BumpBuffer {
+    /// A retired buffer, `(0, 0)`.
+    #[inline]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// The next free byte, 0 where the buffer is retired.
     #[inline(always)]
     pub fn ap(&self) -> usize {
@@ -244,6 +251,21 @@ impl LocalAllocator {
     }
 }
 
+/// A carrier's record in one [`Spaces`], which its `Mutator`'s word at
+/// 0x50 points to while it is bound (Q-N2 (b) on #1053): the spaces it
+/// belongs to, and what only Rust reads of its allocation state. The
+/// buffer the fast path bumps stays in the `Mutator`, at 0x00.
+#[derive(Debug)]
+struct MutatorRecord {
+    /// The [`Spaces::id`] it was bound by.
+    owner: u64,
+    local: LocalAllocator,
+}
+
+/// The next [`Spaces::id`]: an id is never reused, as a reservation's
+/// address may be once its heap is gone.
+static NEXT_SPACES_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 fn index(plus_one: u32) -> Option<BlockIndex> {
     plus_one.checked_sub(1).map(BlockIndex::new)
 }
@@ -260,6 +282,12 @@ pub struct Spaces {
     /// The majors completed, mod 256: what a block's stamps are compared
     /// with.
     major: u8,
+    /// This heap's own, of every heap the process has made: what a
+    /// carrier's record names, so a carrier bound to another heap is
+    /// refused.
+    id: u64,
+    /// The carriers bound and not yet unbound.
+    bound: Usize,
 }
 
 impl Spaces {
@@ -270,7 +298,88 @@ impl Spaces {
             pool: BlockPool::new(reservation)?,
             epoch: Epoch::FIRST,
             major: 0,
+            id: NEXT_SPACES_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            bound: Usize::default(),
         })
+    }
+
+    /// This heap's id, which no other heap of the process has.
+    #[inline]
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Bind `mutator` to these spaces (Q-N2 (b) on #1053): make its record,
+    /// an empty allocator, and write its word at 0x50, its buffer retired.
+    /// Through `&mut`, on a carrier not yet shared (D7 (a)); then it
+    /// allocates through [`Self::local`] and is retired by a major from
+    /// the [`MutatorSet`](crate::MutatorSet) it is registered with.
+    ///
+    /// # Panics
+    ///
+    /// If `mutator` is bound already, to these spaces or others.
+    pub fn bind(&self, mutator: &mut Mutator) {
+        assert!(
+            mutator.record().is_null(),
+            "a carrier bound twice: unbind it from its collector first"
+        );
+        mutator.buffer().set(0, 0);
+        let record = Box::new(MutatorRecord {
+            owner: self.id,
+            local: LocalAllocator::default(),
+        });
+        mutator.set_record(Box::into_raw(record).cast_const().cast());
+        self.bound.set(self.bound.get() + 1);
+    }
+
+    /// Unbind `mutator`: retire its buffers, so the blocks they held go
+    /// back to the cycle as `FULL` ones do, free its record and clear its
+    /// word at 0x50. It may be bound again, here or elsewhere, afterwards.
+    /// Through `&mut`, so nothing else is reading the carrier: unregister
+    /// it from its `MutatorSet` first.
+    ///
+    /// # Panics
+    ///
+    /// If `mutator` is not bound to these spaces.
+    pub fn unbind(&self, mutator: &mut Mutator) {
+        let (buf, l) = self.local(mutator);
+        self.retire(buf, l);
+        let record = mutator.record().cast::<MutatorRecord>().cast_mut();
+        mutator.set_record(std::ptr::null());
+        // SAFETY: `local` checked the record is one `bind` made here, from
+        // `Box::into_raw`, and only `unbind` frees it, once: the word is
+        // cleared above, and `&mut` excludes another reader.
+        drop(unsafe { Box::from_raw(record) });
+        self.bound.set(self.bound.get() - 1);
+    }
+
+    /// The carriers bound to these spaces and not yet unbound.
+    #[inline]
+    pub fn bound(&self) -> usize {
+        self.bound.get()
+    }
+
+    /// `mutator`'s buffer and allocator, as [`Self::alloc_small`] and
+    /// [`Self::retire`] take them.
+    ///
+    /// # Panics
+    ///
+    /// If `mutator` is not bound to these spaces.
+    #[inline]
+    pub fn local<'m>(&self, mutator: &'m Mutator) -> (&'m BumpBuffer, &'m LocalAllocator) {
+        let record = mutator.record().cast::<MutatorRecord>();
+        assert!(!record.is_null(), "a carrier not bound to a collector");
+        // SAFETY: a non-null word at 0x50 is a record `bind` made from
+        // `Box::into_raw` (only `bind` and `unbind` write it, `pub(crate)`),
+        // which `unbind` alone frees, through `&mut Mutator`: so it lives
+        // while `mutator` is borrowed, and is read only through `&`, its
+        // words being cells.
+        let record = unsafe { &*record };
+        assert_eq!(
+            record.owner, self.id,
+            "a carrier bound to another heap's collector"
+        );
+        (mutator.buffer(), &record.local)
     }
 
     /// The mark epoch.
@@ -1063,6 +1172,82 @@ mod tests {
         };
         regions.meta(at(p)).fetch_or(HASHED);
         spaces.mark_span(&span);
+    }
+
+    /// A carrier's record (Q-N2 (b) on #1053): `bind` writes the word at
+    /// 0x50 and counts the carrier, allocation goes through the record and
+    /// the carrier's own buffer at 0x00, and `unbind` retires both buffers,
+    /// frees the record and clears the word, after which it binds again.
+    #[test]
+    fn a_carrier_binds_allocates_through_its_record_and_unbinds() {
+        let spaces = spaces();
+        let mut mutator = Mutator::new();
+        assert!(mutator.record().is_null());
+        spaces.bind(&mut mutator);
+        assert!(!mutator.record().is_null());
+        assert_eq!(spaces.bound(), 1);
+        let (buf, l) = spaces.local(&mutator);
+        assert!(std::ptr::eq(buf, mutator.buffer()));
+        let small = spaces.alloc_small(buf, l, 16);
+        let big = spaces.alloc_slow(buf, l, 512);
+        let (block, over) = (block_of(&spaces, small), block_of(&spaces, big));
+        assert_eq!((l.block(), l.overflow_block()), (Some(block), Some(over)));
+        assert_ne!(buf.ap(), 0);
+        spaces.unbind(&mut mutator);
+        assert!(mutator.record().is_null());
+        assert_eq!(spaces.bound(), 0);
+        assert_eq!((mutator.buffer().ap(), mutator.buffer().limit()), (0, 0));
+        for b in [block, over] {
+            assert_eq!(spaces.regions().entry(b).state(), block_state::FULL);
+        }
+        spaces.bind(&mut mutator);
+        assert_eq!(spaces.local(&mutator).1.block(), None, "a fresh record");
+        spaces.unbind(&mut mutator);
+    }
+
+    /// A carrier bound to `spaces`, unbound when it drops, a panic's
+    /// unwinding included, so the refusals below leak no record (Miri's
+    /// leak check).
+    struct Bound<'s> {
+        spaces: &'s Spaces,
+        mutator: Mutator,
+    }
+
+    impl<'s> Bound<'s> {
+        fn new(spaces: &'s Spaces) -> Self {
+            let mut mutator = Mutator::new();
+            spaces.bind(&mut mutator);
+            Self { spaces, mutator }
+        }
+    }
+
+    impl Drop for Bound<'_> {
+        fn drop(&mut self) {
+            self.spaces.unbind(&mut self.mutator);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "a carrier bound twice")]
+    fn a_carrier_bound_twice_is_refused() {
+        let (first, second) = (spaces(), spaces());
+        let mut bound = Bound::new(&first);
+        second.bind(&mut bound.mutator);
+    }
+
+    #[test]
+    #[should_panic(expected = "a carrier bound to another heap's collector")]
+    fn a_carrier_of_another_heap_is_refused() {
+        let (first, second) = (spaces(), spaces());
+        let bound = Bound::new(&first);
+        assert_ne!(first.id(), second.id());
+        second.local(&bound.mutator);
+    }
+
+    #[test]
+    #[should_panic(expected = "a carrier not bound to a collector")]
+    fn an_unbound_carrier_is_refused() {
+        spaces().local(&Mutator::new());
     }
 
     #[test]

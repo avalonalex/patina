@@ -35,11 +35,13 @@
 //! `Mutator`s, the suite retires both buffers; their logs come with stage
 //! 7 too.
 
+use crate::collector::MutatorSet;
 use crate::collector::WeakRegistry;
 use crate::finalize::FinalKind;
 use crate::layout::{GRANULE, KindLayout};
 use crate::mark_region::{EpilogueStep, MarkRegion};
 use crate::meta::STATE;
+use crate::mutator::TestCarrier;
 use crate::reservation::Reservation;
 use crate::roots::{RootSet, Roots};
 use crate::space::blocks::{GRANULES_PER_BLOCK, MEDIUM_MAX};
@@ -88,11 +90,12 @@ pub(crate) trait UnderTest: Sized {
     /// The spaces it allocates in.
     fn spaces(&self) -> &Spaces;
 
-    /// A complete-or-not major: retire `buffers`, trace `roots`, run the
-    /// epilogue, classifying `weak`'s entries and pruning `hosts`.
+    /// A complete-or-not major: retire the buffers of every carrier of
+    /// `mutators`, each bound to the collector's spaces, trace `roots`, run
+    /// the epilogue, classifying `weak`'s entries and pruning `hosts`.
     fn collect(
         &mut self,
-        buffers: &[(&BumpBuffer, &LocalAllocator)],
+        mutators: &mut MutatorSet,
         roots: &Roots<'_, TestModel>,
         weak: &mut WeakRegistry,
         hosts: &mut TestHosts,
@@ -118,12 +121,12 @@ impl UnderTest for MarkRegion<TestModel> {
 
     fn collect(
         &mut self,
-        buffers: &[(&BumpBuffer, &LocalAllocator)],
+        mutators: &mut MutatorSet,
         roots: &Roots<'_, TestModel>,
         weak: &mut WeakRegistry,
         hosts: &mut TestHosts,
     ) -> Outcome {
-        let stats = self.major_with_hosts(buffers, roots, &mut (), weak, Some(hosts));
+        let stats = self.major_with_hosts(mutators, roots, &mut (), weak, Some(hosts));
         let counts = self.last_mark().counts;
         Outcome {
             complete: stats.complete,
@@ -169,24 +172,51 @@ unsafe impl RootProvider<TestModel> for Words {
     }
 }
 
-/// A heap under a collector `C`: its spaces, two buffers, as two mutators
-/// would hold, the registry and the payload table.
+/// A heap under a collector `C`: its spaces, two carriers bound to them
+/// and registered with the set a collection is lent (declared first, so it
+/// goes first), the registry and the payload table.
 pub(crate) struct Heap<C: UnderTest> {
     gc: C,
-    bufs: [(BumpBuffer, LocalAllocator); 2],
+    mutators: MutatorSet,
+    carriers: [TestCarrier; 2],
     weak: WeakRegistry,
     hosts: TestHosts,
+}
+
+impl<C: UnderTest> Drop for Heap<C> {
+    fn drop(&mut self) {
+        self.mutators = MutatorSet::new();
+        for carrier in &mut self.carriers {
+            // SAFETY: the set is cleared above.
+            self.gc.spaces().unbind(unsafe { carrier.get_mut() });
+        }
+    }
 }
 
 impl<C: UnderTest> Heap<C> {
     fn of(bytes: usize) -> Self {
         let reservation = Reservation::new_in(Box::new(VecBacked), bytes, bytes).unwrap();
-        Self {
+        let mut heap = Self {
             gc: C::with_reservation(reservation),
-            bufs: Default::default(),
+            mutators: MutatorSet::new(),
+            carriers: [TestCarrier::new(), TestCarrier::new()],
             weak: WeakRegistry::default(),
             hosts: TestHosts::default(),
+        };
+        for carrier in &mut heap.carriers {
+            // SAFETY: not registered yet.
+            heap.gc.spaces().bind(unsafe { carrier.get_mut() });
+            // SAFETY: a `TestCarrier` stays at its address for the heap's
+            // life, and the set is cleared before it is unbound or dropped;
+            // nothing takes `&mut` to it meanwhile.
+            unsafe { heap.mutators.register(carrier.ptr()) };
         }
+        heap
+    }
+
+    /// Carrier `m`'s buffer and allocator.
+    fn local(&self, m: usize) -> (&BumpBuffer, &LocalAllocator) {
+        self.gc.spaces().local(self.carriers[m].get())
     }
 
     fn new() -> Self {
@@ -198,7 +228,7 @@ impl<C: UnderTest> Heap<C> {
     fn alloc_by(&self, m: usize, kind: &KindLayout, len: usize) -> Word {
         let bytes = kind.size_for(len).unwrap();
         let spaces = self.gc.spaces();
-        let (buf, l) = &self.bufs[m];
+        let (buf, l) = self.local(m);
         let p = if bytes > MEDIUM_MAX {
             spaces.alloc_slow(buf, l, bytes)
         } else {
@@ -266,7 +296,6 @@ impl<C: UnderTest> Heap<C> {
         let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
         let set = RootSet::default();
         let view = Roots::new(&lent, &set);
-        let [(b0, l0), (b1, l1)] = &self.bufs;
         let dropped = self.hosts.dropped;
         // The verifier, clean before the collection (5a.9) ...
         let hosts: &dyn HostEdges<TestModel> = &self.hosts;
@@ -277,12 +306,9 @@ impl<C: UnderTest> Heap<C> {
             Some(hosts),
         );
         assert!(before.is_clean(), "verify before: {:?}", before.violations);
-        let outcome = self.gc.collect(
-            &[(b0, l0), (b1, l1)],
-            &view,
-            &mut self.weak,
-            &mut self.hosts,
-        );
+        let outcome = self
+            .gc
+            .collect(&mut self.mutators, &view, &mut self.weak, &mut self.hosts);
         // Clause 1: §9.9's steps, every one, in order.
         // Held to §9.9's numbers, not to `STEPS`, which a reorder would
         // move with it.
@@ -886,11 +912,13 @@ pub(crate) fn two_mutators<C: UnderTest>() {
     let a = heap.alloc_by(0, &Pair::LAYOUT, 0);
     let b = heap.alloc_by(1, &Pair::LAYOUT, 0);
     heap.set(a, 0, b);
-    for (buf, _) in &heap.bufs {
+    for m in 0..2 {
+        let buf = heap.local(m).0;
         assert_ne!((buf.ap(), buf.limit()), (0, 0));
     }
     heap.collect(&[a]);
-    for (buf, _) in &heap.bufs {
+    for m in 0..2 {
+        let buf = heap.local(m).0;
         assert_eq!((buf.ap(), buf.limit()), (0, 0), "a buffer not retired");
     }
     assert!(heap.gc.kept(a) && heap.gc.kept(b));
