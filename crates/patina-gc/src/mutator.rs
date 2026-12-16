@@ -517,6 +517,52 @@ impl Default for Mutator {
     }
 }
 
+/// A carrier on the heap held by a raw pointer, for the tests' heaps: a
+/// holder that moves retags nothing, so the pointer a
+/// [`MutatorSet`](crate::MutatorSet) holds stays valid. A `Box<Mutator>`
+/// would not do: moving the struct that holds it retags the box unique,
+/// which [`MutatorSet::register`](crate::MutatorSet::register)'s contract
+/// forbids, and Miri reports.
+#[cfg(test)]
+pub(crate) struct TestCarrier(std::ptr::NonNull<Mutator>);
+
+#[cfg(test)]
+impl TestCarrier {
+    pub(crate) fn new() -> Self {
+        Self(std::ptr::NonNull::from(Box::leak(Box::new(Mutator::new()))))
+    }
+
+    /// The carrier, shared.
+    pub(crate) fn get(&self) -> &Mutator {
+        // SAFETY: the box `new` leaked, freed only by `drop`.
+        unsafe { self.0.as_ref() }
+    }
+
+    /// The pointer to register.
+    pub(crate) fn ptr(&self) -> std::ptr::NonNull<Mutator> {
+        self.0
+    }
+
+    /// The carrier, exclusively: to bind it before it is registered, or
+    /// unbind it once its set is cleared.
+    ///
+    /// # Safety
+    ///
+    /// No reference a set yielded from the pointer is still in use.
+    pub(crate) unsafe fn get_mut(&mut self) -> &mut Mutator {
+        // SAFETY: the box `new` leaked; the caller keeps the rest.
+        unsafe { self.0.as_mut() }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestCarrier {
+    fn drop(&mut self) {
+        // SAFETY: the box `new` leaked, freed here once.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Mutator, event};

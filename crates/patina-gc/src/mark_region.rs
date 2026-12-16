@@ -573,6 +573,7 @@ mod tests {
     use crate::finalize::{FinalCounts, FinalKind};
     use crate::foreign::test_space::{Object as Foreign, TestForeign};
     use crate::meta::STATE;
+    use crate::mutator::TestCarrier;
     use crate::roots::RootSet;
     use crate::space::blocks::GRANULES_PER_BLOCK;
     use crate::test_model::{Ephemeron, HostHandle, TestModel, Vector, init_headered, init_pair};
@@ -633,14 +634,15 @@ mod tests {
     struct Heap {
         gc: MarkRegion<TestModel>,
         mutators: MutatorSet,
-        mutator: Box<Mutator>,
+        mutator: TestCarrier,
         weak: WeakRegistry,
     }
 
     impl Drop for Heap {
         fn drop(&mut self) {
             self.mutators = MutatorSet::new();
-            self.gc.unbind_mutator(&mut self.mutator);
+            // SAFETY: the set is cleared above.
+            self.gc.unbind_mutator(unsafe { self.mutator.get_mut() });
         }
     }
 
@@ -651,28 +653,29 @@ mod tests {
             Self {
                 gc: MarkRegion::with_reservation(reservation).unwrap(),
                 mutators: MutatorSet::new(),
-                mutator: Box::new(Mutator::new()),
+                mutator: TestCarrier::new(),
                 weak: WeakRegistry::default(),
             }
             .bound()
         }
 
         fn bound(mut self) -> Self {
-            self.gc.bind_mutator(&mut self.mutator);
-            // SAFETY: the carrier is boxed, so at a fixed address, for the
-            // heap's life, and the set is cleared before it is unbound or
-            // dropped; nothing takes `&mut` to it meanwhile.
-            unsafe { self.mutators.register(NonNull::from(&*self.mutator)) };
+            // SAFETY: not registered yet.
+            self.gc.bind_mutator(unsafe { self.mutator.get_mut() });
+            // SAFETY: a `TestCarrier` stays at its address for the heap's
+            // life, and the set is cleared before it is unbound or dropped;
+            // nothing takes `&mut` to it meanwhile.
+            unsafe { self.mutators.register(self.mutator.ptr()) };
             self
         }
 
         /// The carrier's buffer.
         fn buf(&self) -> &BumpBuffer {
-            self.mutator.buffer()
+            self.mutator.get().buffer()
         }
 
         fn pair(&self, car: Word, cdr: Word) -> Word {
-            let p = self.gc.alloc(&self.mutator, 16);
+            let p = self.gc.alloc(self.mutator.get(), 16);
             // SAFETY: 16 new bytes of the spaces' data, unread.
             unsafe { init_pair(p, car, cdr) };
             Word::from_raw(p.addr().get() as u64 | PAIR)
@@ -680,7 +683,7 @@ mod tests {
 
         fn vector(&self, elements: &[Word]) -> Word {
             let bytes = Vector::LAYOUT.size_for(elements.len()).unwrap();
-            let p = self.gc.alloc(&self.mutator, bytes);
+            let p = self.gc.alloc(self.mutator.get(), bytes);
             // SAFETY: `bytes` new bytes of the spaces' data, unread.
             unsafe { init_headered(p, Vector::LAYOUT.id, elements.len()) };
             let v = Word::from_raw(p.addr().get() as u64 | VECTOR);
@@ -692,7 +695,7 @@ mod tests {
 
         /// An ephemeron of `key` and `datum`, its link at rest.
         fn ephemeron(&self, key: Word, datum: Word) -> Word {
-            let p = self.gc.alloc(&self.mutator, 32);
+            let p = self.gc.alloc(self.mutator.get(), 32);
             // SAFETY: 32 new bytes of the spaces' data, unread.
             unsafe { init_headered(p, Ephemeron::LAYOUT.id, 0) };
             let e = Word::from_raw(p.addr().get() as u64 | OTHER);
@@ -704,7 +707,7 @@ mod tests {
 
         /// A host object whose host field is `word`.
         fn host(&self, word: Word) -> Word {
-            let p = self.gc.alloc(&self.mutator, 16);
+            let p = self.gc.alloc(self.mutator.get(), 16);
             // SAFETY: 16 new bytes of the spaces' data, unread.
             unsafe { init_headered(p, HostHandle::LAYOUT.id, 0) };
             let h = Word::from_raw(p.addr().get() as u64 | OTHER);

@@ -369,7 +369,7 @@ mod tests {
     use crate::collector::WeakRegistry;
     use crate::layout::KindLayout;
     use crate::mark_region::MarkRegion;
-    use crate::mutator::Mutator;
+    use crate::mutator::TestCarrier;
     use crate::reservation::Reservation;
     use crate::roots::RootSet;
     use crate::test_model::{
@@ -378,7 +378,6 @@ mod tests {
     use crate::visit::RootProvider;
     use crate::vm::VecBacked;
     use crate::weak::test_table::TestHosts;
-    use std::ptr::NonNull;
 
     fn fixnum(n: u64) -> Word {
         Word::from_raw(n << 3)
@@ -403,14 +402,15 @@ mod tests {
     struct Heap {
         gc: MarkRegion<TestModel>,
         mutators: MutatorSet,
-        mutator: Box<Mutator>,
+        mutator: TestCarrier,
         hosts: TestHosts,
     }
 
     impl Drop for Heap {
         fn drop(&mut self) {
             self.mutators = MutatorSet::new();
-            self.gc.unbind_mutator(&mut self.mutator);
+            // SAFETY: the set is cleared above.
+            self.gc.unbind_mutator(unsafe { self.mutator.get_mut() });
         }
     }
 
@@ -421,20 +421,21 @@ mod tests {
             let mut heap = Self {
                 gc: MarkRegion::with_reservation(reservation).unwrap(),
                 mutators: MutatorSet::new(),
-                mutator: Box::new(Mutator::new()),
+                mutator: TestCarrier::new(),
                 hosts: TestHosts::default(),
             };
-            heap.gc.bind_mutator(&mut heap.mutator);
-            // SAFETY: the carrier is boxed, so at a fixed address, for the
-            // heap's life, and the set is cleared before it is unbound or
-            // dropped; nothing takes `&mut` to it meanwhile.
-            unsafe { heap.mutators.register(NonNull::from(&*heap.mutator)) };
+            // SAFETY: not registered yet.
+            heap.gc.bind_mutator(unsafe { heap.mutator.get_mut() });
+            // SAFETY: a `TestCarrier` stays at its address for the heap's
+            // life, and the set is cleared before it is unbound or dropped;
+            // nothing takes `&mut` to it meanwhile.
+            unsafe { heap.mutators.register(heap.mutator.ptr()) };
             heap
         }
 
         fn alloc(&self, kind: &KindLayout, len: usize) -> Word {
             let bytes = kind.size_for(len).unwrap();
-            let p = self.gc.alloc(&self.mutator, bytes);
+            let p = self.gc.alloc(self.mutator.get(), bytes);
             if kind.id == Pair::LAYOUT.id {
                 // SAFETY: 16 new bytes of the spaces' data, unread.
                 unsafe { init_pair(p, fixnum(0), fixnum(0)) };

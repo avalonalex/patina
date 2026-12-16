@@ -41,7 +41,7 @@ use crate::finalize::FinalKind;
 use crate::layout::{GRANULE, KindLayout};
 use crate::mark_region::{EpilogueStep, MarkRegion};
 use crate::meta::STATE;
-use crate::mutator::Mutator;
+use crate::mutator::TestCarrier;
 use crate::reservation::Reservation;
 use crate::roots::{RootSet, Roots};
 use crate::space::blocks::{GRANULES_PER_BLOCK, MEDIUM_MAX};
@@ -55,7 +55,6 @@ use crate::vm::VecBacked;
 use crate::weak::HostEdges;
 use crate::weak::test_table::TestHosts;
 use crate::word::{Address, BWP, Word};
-use std::ptr::NonNull;
 
 mod null_gc;
 mod reference;
@@ -179,7 +178,7 @@ unsafe impl RootProvider<TestModel> for Words {
 pub(crate) struct Heap<C: UnderTest> {
     gc: C,
     mutators: MutatorSet,
-    carriers: [Box<Mutator>; 2],
+    carriers: [TestCarrier; 2],
     weak: WeakRegistry,
     hosts: TestHosts,
 }
@@ -188,7 +187,8 @@ impl<C: UnderTest> Drop for Heap<C> {
     fn drop(&mut self) {
         self.mutators = MutatorSet::new();
         for carrier in &mut self.carriers {
-            self.gc.spaces().unbind(carrier);
+            // SAFETY: the set is cleared above.
+            self.gc.spaces().unbind(unsafe { carrier.get_mut() });
         }
     }
 }
@@ -199,23 +199,24 @@ impl<C: UnderTest> Heap<C> {
         let mut heap = Self {
             gc: C::with_reservation(reservation),
             mutators: MutatorSet::new(),
-            carriers: [Box::new(Mutator::new()), Box::new(Mutator::new())],
+            carriers: [TestCarrier::new(), TestCarrier::new()],
             weak: WeakRegistry::default(),
             hosts: TestHosts::default(),
         };
         for carrier in &mut heap.carriers {
-            heap.gc.spaces().bind(carrier);
-            // SAFETY: the carrier is boxed, so at a fixed address, for the
-            // heap's life, and the set is cleared before it is unbound or
-            // dropped; nothing takes `&mut` to it meanwhile.
-            unsafe { heap.mutators.register(NonNull::from(&**carrier)) };
+            // SAFETY: not registered yet.
+            heap.gc.spaces().bind(unsafe { carrier.get_mut() });
+            // SAFETY: a `TestCarrier` stays at its address for the heap's
+            // life, and the set is cleared before it is unbound or dropped;
+            // nothing takes `&mut` to it meanwhile.
+            unsafe { heap.mutators.register(carrier.ptr()) };
         }
         heap
     }
 
     /// Carrier `m`'s buffer and allocator.
     fn local(&self, m: usize) -> (&BumpBuffer, &LocalAllocator) {
-        self.gc.spaces().local(&self.carriers[m])
+        self.gc.spaces().local(self.carriers[m].get())
     }
 
     fn new() -> Self {

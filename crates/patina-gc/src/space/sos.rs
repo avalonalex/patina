@@ -1205,23 +1205,43 @@ mod tests {
         spaces.unbind(&mut mutator);
     }
 
+    /// A carrier bound to `spaces`, unbound when it drops, a panic's
+    /// unwinding included, so the refusals below leak no record (Miri's
+    /// leak check).
+    struct Bound<'s> {
+        spaces: &'s Spaces,
+        mutator: Mutator,
+    }
+
+    impl<'s> Bound<'s> {
+        fn new(spaces: &'s Spaces) -> Self {
+            let mut mutator = Mutator::new();
+            spaces.bind(&mut mutator);
+            Self { spaces, mutator }
+        }
+    }
+
+    impl Drop for Bound<'_> {
+        fn drop(&mut self) {
+            self.spaces.unbind(&mut self.mutator);
+        }
+    }
+
     #[test]
     #[should_panic(expected = "a carrier bound twice")]
     fn a_carrier_bound_twice_is_refused() {
         let (first, second) = (spaces(), spaces());
-        let mut mutator = Mutator::new();
-        first.bind(&mut mutator);
-        second.bind(&mut mutator);
+        let mut bound = Bound::new(&first);
+        second.bind(&mut bound.mutator);
     }
 
     #[test]
     #[should_panic(expected = "a carrier bound to another heap's collector")]
     fn a_carrier_of_another_heap_is_refused() {
         let (first, second) = (spaces(), spaces());
-        let mut mutator = Mutator::new();
-        first.bind(&mut mutator);
+        let bound = Bound::new(&first);
         assert_ne!(first.id(), second.id());
-        second.local(&mutator);
+        second.local(&bound.mutator);
     }
 
     #[test]

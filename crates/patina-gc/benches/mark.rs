@@ -109,14 +109,19 @@ unsafe impl RootProvider<TestModel> for Frames {
 struct Heap {
     gc: MarkRegion<TestModel>,
     mutators: MutatorSet,
-    mutator: Box<Mutator>,
+    /// A leaked box, freed by `drop`: held by a raw pointer, so moving
+    /// the heap retags nothing and the set's pointer stays valid, as a
+    /// `Box` field would not (`MutatorSet::register`).
+    mutator: NonNull<Mutator>,
     weak: WeakRegistry,
 }
 
 impl Drop for Heap {
     fn drop(&mut self) {
         self.mutators = MutatorSet::new();
-        self.gc.unbind_mutator(&mut self.mutator);
+        // SAFETY: the box `new` leaked, which the set no longer reaches.
+        let mut mutator = unsafe { Box::from_raw(self.mutator.as_ptr()) };
+        self.gc.unbind_mutator(&mut mutator);
     }
 }
 
@@ -127,19 +132,26 @@ impl Heap {
         let mut heap = Self {
             gc: MarkRegion::with_reservation(reservation).expect("a collector"),
             mutators: MutatorSet::new(),
-            mutator: Box::new(Mutator::new()),
+            mutator: NonNull::from(Box::leak(Box::new(Mutator::new()))),
             weak: WeakRegistry::default(),
         };
-        heap.gc.bind_mutator(&mut heap.mutator);
-        // SAFETY: the carrier is boxed, so at a fixed address, for the
-        // heap's life, and the set is cleared before it is unbound or
-        // dropped; nothing takes `&mut` to it meanwhile.
-        unsafe { heap.mutators.register(NonNull::from(&*heap.mutator)) };
+        // SAFETY: the box just leaked, not registered yet.
+        heap.gc.bind_mutator(unsafe { heap.mutator.as_mut() });
+        // SAFETY: the leaked box stays at its address for the heap's life,
+        // and the set is cleared before it is unbound and freed; nothing
+        // takes `&mut` to it meanwhile.
+        unsafe { heap.mutators.register(heap.mutator) };
         heap
     }
 
+    /// The carrier, shared.
+    fn mutator(&self) -> &Mutator {
+        // SAFETY: the box `new` leaked, freed only by `drop`.
+        unsafe { self.mutator.as_ref() }
+    }
+
     fn pair(&self, car: Word, cdr: Word) -> Word {
-        let p = self.gc.alloc(&self.mutator, 16);
+        let p = self.gc.alloc(self.mutator(), 16);
         // SAFETY: 16 new bytes of the spaces' data, 16-aligned, unread.
         unsafe { init_pair(p, car, cdr) };
         Word::from_raw(p.addr().get() as u64 | PAIR)
@@ -148,7 +160,7 @@ impl Heap {
     /// A new object of `kind` with a tail of `len`, its words fixnum 0.
     fn headered(&self, kind: KindLayout, tag: u64, len: usize) -> Word {
         let bytes = kind.size_for(len).expect("a size");
-        let p = self.gc.alloc(&self.mutator, bytes);
+        let p = self.gc.alloc(self.mutator(), bytes);
         // SAFETY: `bytes` new bytes of the spaces' data, 16-aligned, every
         // request a multiple of 16, unread.
         unsafe { init_headered(p, kind.id, len) };
