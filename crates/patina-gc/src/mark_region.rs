@@ -5,12 +5,14 @@
 //! **What it is now.** An inherent [`MarkRegion::major`], not yet an
 //! `unsafe impl Collector` (decision 12 of 5a.6's plan on #1053). The
 //! contract's sixth clause traces each host edge inside one fixpoint, and
-//! its fourth retires every mutator's buffer through the [`MutatorSet`]; the
+//! its fourth retires every mutator's buffer through the [`MutatorSet`]. The
+//! second is in place: each carrier is bound by
+//! [`MarkRegion::bind_mutator`], its record at word 0x50 (Q-N2 (b) on
+//! #1053), and `major` retires every carrier of the set it is lent. The
 //! first is in place since 5a.7's PR 3, crate-private until the public
-//! seam's form is ruled (Q4, Q-W1 and T2-B on #1053), the second waits for
-//! where the allocator's state lives (Q-N2 on #1053). So `major` is lent
-//! the buffers themselves, and lends the marking no payload table: it
-//! cannot trace a payload's edges, nor learn which payloads died, so it
+//! seam's form is ruled (Q4, Q-W1 and T2-B on #1053): `major` lends the
+//! marking no payload table, so it cannot trace a payload's edges, nor
+//! learn which payloads died, so it
 //! reports every major incomplete ([`GcStats::complete`]). Only tests
 //! instantiate it before core's heap moves onto it at 5a.12c, and only
 //! they lend a table (`MarkRegion::major_with_hosts`), with which a
@@ -27,17 +29,19 @@
 //! [`MutatorSet`]: crate::MutatorSet
 
 use std::marker::PhantomData;
+use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 use crate::budget::{HEAP_RESERVATION_FLOOR, MemoryLimits};
-use crate::collector::{HeapError, WeakRegistry};
+use crate::collector::{HeapError, MutatorSet, WeakRegistry};
 use crate::config::HeapConfig;
 use crate::finalize::FinalRegistry;
 use crate::foreign::{ForeignSpace, NoForeign};
 use crate::layout::{GRANULE, ObjectModel};
+use crate::mutator::Mutator;
 use crate::reservation::Reservation;
 use crate::roots::Roots;
-use crate::space::blocks::{BlockIndex, block_state, space_id};
+use crate::space::blocks::{BlockIndex, MEDIUM_MAX, block_state, space_id};
 use crate::space::marker::{MarkCounts, Marker};
 use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
 use crate::stats::{GcStats, PhaseTimes};
@@ -260,11 +264,52 @@ impl<M: ObjectModel> MarkRegion<M> {
         })
     }
 
-    /// The small-object space it collects, which allocates through
-    /// [`Spaces::alloc_small`] until the contract's allocation methods come
-    /// with the `Collector` impl.
+    /// The small-object space it collects.
     pub fn spaces(&self) -> &Spaces {
         &self.spaces
+    }
+
+    /// Bind `mutator` to this collector ([`Spaces::bind`]): its record at
+    /// 0x50, its buffer at 0x00 retired. The contract's `bind_mutator`,
+    /// inherent until the `Collector` impl. Bind before share (D7 (a)),
+    /// then register the carrier with the [`MutatorSet`] the majors are
+    /// lent.
+    ///
+    /// # Panics
+    ///
+    /// If `mutator` is bound already.
+    pub fn bind_mutator(&self, mutator: &mut Mutator) {
+        self.spaces.bind(mutator);
+    }
+
+    /// Unbind `mutator` ([`Spaces::unbind`]): its buffers retired, its
+    /// record freed (Q-N2 (b) on #1053, so a carrier that goes leaks
+    /// nothing). Unregister it from its [`MutatorSet`] first; a carrier
+    /// dropped bound leaks its record.
+    ///
+    /// # Panics
+    ///
+    /// If `mutator` is not bound to this collector.
+    pub fn unbind_mutator(&self, mutator: &mut Mutator) {
+        self.spaces.unbind(mutator);
+    }
+
+    /// The first byte of `bytes` new bytes for `mutator`, bound to this
+    /// collector: the fast path's bump of its buffer, else
+    /// [`Spaces::alloc_slow`]. Never collects. The contract's `alloc_slow`
+    /// comes with the `Collector` impl.
+    ///
+    /// # Panics
+    ///
+    /// If `mutator` is not bound here, or as [`Spaces::alloc_slow`] does.
+    #[inline]
+    pub fn alloc(&self, mutator: &Mutator, bytes: usize) -> NonNull<u8> {
+        let (buf, l) = self.spaces.local(mutator);
+        if bytes <= MEDIUM_MAX {
+            self.spaces.alloc_small(buf, l, bytes)
+        } else {
+            self.spaces.alloc_slow(buf, l, bytes)
+        }
     }
 
     /// The cumulative statistics: [`GcStats::collections`] and
@@ -289,9 +334,10 @@ impl<M: ObjectModel> MarkRegion<M> {
         &self.steps_run
     }
 
-    /// A major collection (the module comment has its order). `buffers`
-    /// are every buffer that allocates in this collector's spaces, each
-    /// with its allocator; each is retired, and allocates afresh after.
+    /// A major collection (the module comment has its order). `mutators`
+    /// are every carrier that allocates in this collector's spaces, each
+    /// bound to it ([`Self::bind_mutator`]); each one's buffers are
+    /// retired (the contract's fourth clause), and allocate afresh after.
     /// `roots` is the view made for this collection, `walks` the walk state
     /// made for this marking, which it drains whenever its own work is
     /// done, and `weak` the heap's registry, whose finalization entries
@@ -303,14 +349,25 @@ impl<M: ObjectModel> MarkRegion<M> {
     /// Where `roots` is not ready ([`Roots::ready`]): a provider could not
     /// report now, and the embedder's driver waits for a later safe point
     /// before it collects.
+    ///
+    /// Where a carrier of `mutators` is not bound to this collector.
     pub fn major(
         &mut self,
-        buffers: &[(&BumpBuffer, &LocalAllocator)],
+        mutators: &mut MutatorSet,
         roots: &Roots<'_, M>,
         walks: &mut M::Walks,
         weak: &mut WeakRegistry,
     ) -> GcStats {
-        self.major_lent::<NoForeign, ()>(buffers, roots, walks, weak, None, None, &mut ())
+        let buffers = self.locals(mutators);
+        self.major_lent::<NoForeign, ()>(&buffers, roots, walks, weak, None, None, &mut ())
+    }
+
+    /// Each carrier's buffer and allocator, as the space retires them.
+    fn locals<'s>(
+        &self,
+        mutators: &'s mut MutatorSet,
+    ) -> Vec<(&'s BumpBuffer, &'s LocalAllocator)> {
+        mutators.mutators().map(|m| self.spaces.local(m)).collect()
     }
 
     /// [`Self::major`], with the embedder's objects outside the blocks
@@ -324,14 +381,15 @@ impl<M: ObjectModel> MarkRegion<M> {
     #[doc(hidden)]
     pub fn major_with_foreign(
         &mut self,
-        buffers: &[(&BumpBuffer, &LocalAllocator)],
+        mutators: &mut MutatorSet,
         roots: &Roots<'_, M>,
         walks: &mut M::Walks,
         weak: &mut WeakRegistry,
         foreign: &mut impl ForeignSpace<M>,
         steps: &mut impl EmbedderSteps<M>,
     ) -> GcStats {
-        self.major_lent(buffers, roots, walks, weak, None, Some(foreign), steps)
+        let buffers = self.locals(mutators);
+        self.major_lent(&buffers, roots, walks, weak, None, Some(foreign), steps)
     }
 
     /// [`Self::major`], with the embedder's payload table lent as `hosts`:
@@ -341,20 +399,21 @@ impl<M: ObjectModel> MarkRegion<M> {
     #[cfg(test)]
     pub(crate) fn major_with_hosts(
         &mut self,
-        buffers: &[(&BumpBuffer, &LocalAllocator)],
+        mutators: &mut MutatorSet,
         roots: &Roots<'_, M>,
         walks: &mut M::Walks,
         weak: &mut WeakRegistry,
         hosts: Option<&mut dyn HostEdges<M>>,
     ) -> GcStats {
-        self.major_lent::<NoForeign, ()>(buffers, roots, walks, weak, hosts, None, &mut ())
+        let buffers = self.locals(mutators);
+        self.major_lent::<NoForeign, ()>(&buffers, roots, walks, weak, hosts, None, &mut ())
     }
 
     /// [`Self::major`], lending the embedder's epilogue steps alone.
     #[cfg(test)]
     pub(crate) fn major_with_steps(
         &mut self,
-        buffers: &[(&BumpBuffer, &LocalAllocator)],
+        mutators: &mut MutatorSet,
         roots: &Roots<'_, M>,
         weak: &mut WeakRegistry,
         steps: &mut impl EmbedderSteps<M>,
@@ -362,7 +421,8 @@ impl<M: ObjectModel> MarkRegion<M> {
     where
         M: ObjectModel<Walks = ()>,
     {
-        self.major_lent::<NoForeign, _>(buffers, roots, &mut (), weak, None, None, steps)
+        let buffers = self.locals(mutators);
+        self.major_lent::<NoForeign, _>(&buffers, roots, &mut (), weak, None, None, steps)
     }
 
     /// A major with what the embedder lends: a payload table, a foreign
@@ -514,7 +574,7 @@ mod tests {
     use crate::foreign::test_space::{Object as Foreign, TestForeign};
     use crate::meta::STATE;
     use crate::roots::RootSet;
-    use crate::space::blocks::{GRANULES_PER_BLOCK, MEDIUM_MAX};
+    use crate::space::blocks::GRANULES_PER_BLOCK;
     use crate::test_model::{Ephemeron, HostHandle, TestModel, Vector, init_headered, init_pair};
     use crate::visit::{RootProvider, SlotVisitor};
     use crate::vm::VecBacked;
@@ -567,12 +627,21 @@ mod tests {
         }
     }
 
-    /// The tests' heap: a collector over 2 MiB and one buffer.
+    /// The tests' heap: a collector over 2 MiB and one carrier bound to
+    /// it, registered with the set its majors are lent. The set is
+    /// declared before the carrier, so it goes first.
     struct Heap {
         gc: MarkRegion<TestModel>,
-        buf: BumpBuffer,
-        l: LocalAllocator,
+        mutators: MutatorSet,
+        mutator: Box<Mutator>,
         weak: WeakRegistry,
+    }
+
+    impl Drop for Heap {
+        fn drop(&mut self) {
+            self.mutators = MutatorSet::new();
+            self.gc.unbind_mutator(&mut self.mutator);
+        }
     }
 
     impl Heap {
@@ -581,14 +650,29 @@ mod tests {
             let reservation = Reservation::new_in(Box::new(VecBacked), size, size).unwrap();
             Self {
                 gc: MarkRegion::with_reservation(reservation).unwrap(),
-                buf: BumpBuffer::default(),
-                l: LocalAllocator::default(),
+                mutators: MutatorSet::new(),
+                mutator: Box::new(Mutator::new()),
                 weak: WeakRegistry::default(),
             }
+            .bound()
+        }
+
+        fn bound(mut self) -> Self {
+            self.gc.bind_mutator(&mut self.mutator);
+            // SAFETY: the carrier is boxed, so at a fixed address, for the
+            // heap's life, and the set is cleared before it is unbound or
+            // dropped; nothing takes `&mut` to it meanwhile.
+            unsafe { self.mutators.register(NonNull::from(&*self.mutator)) };
+            self
+        }
+
+        /// The carrier's buffer.
+        fn buf(&self) -> &BumpBuffer {
+            self.mutator.buffer()
         }
 
         fn pair(&self, car: Word, cdr: Word) -> Word {
-            let p = self.gc.spaces().alloc_small(&self.buf, &self.l, 16);
+            let p = self.gc.alloc(&self.mutator, 16);
             // SAFETY: 16 new bytes of the spaces' data, unread.
             unsafe { init_pair(p, car, cdr) };
             Word::from_raw(p.addr().get() as u64 | PAIR)
@@ -596,12 +680,7 @@ mod tests {
 
         fn vector(&self, elements: &[Word]) -> Word {
             let bytes = Vector::LAYOUT.size_for(elements.len()).unwrap();
-            let spaces = self.gc.spaces();
-            let p = if bytes > MEDIUM_MAX {
-                spaces.alloc_slow(&self.buf, &self.l, bytes)
-            } else {
-                spaces.alloc_small(&self.buf, &self.l, bytes)
-            };
+            let p = self.gc.alloc(&self.mutator, bytes);
             // SAFETY: `bytes` new bytes of the spaces' data, unread.
             unsafe { init_headered(p, Vector::LAYOUT.id, elements.len()) };
             let v = Word::from_raw(p.addr().get() as u64 | VECTOR);
@@ -613,7 +692,7 @@ mod tests {
 
         /// An ephemeron of `key` and `datum`, its link at rest.
         fn ephemeron(&self, key: Word, datum: Word) -> Word {
-            let p = self.gc.spaces().alloc_small(&self.buf, &self.l, 32);
+            let p = self.gc.alloc(&self.mutator, 32);
             // SAFETY: 32 new bytes of the spaces' data, unread.
             unsafe { init_headered(p, Ephemeron::LAYOUT.id, 0) };
             let e = Word::from_raw(p.addr().get() as u64 | OTHER);
@@ -625,7 +704,7 @@ mod tests {
 
         /// A host object whose host field is `word`.
         fn host(&self, word: Word) -> Word {
-            let p = self.gc.spaces().alloc_small(&self.buf, &self.l, 16);
+            let p = self.gc.alloc(&self.mutator, 16);
             // SAFETY: 16 new bytes of the spaces' data, unread.
             unsafe { init_headered(p, HostHandle::LAYOUT.id, 0) };
             let h = Word::from_raw(p.addr().get() as u64 | OTHER);
@@ -674,9 +753,8 @@ mod tests {
             let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
             let set = RootSet::default();
             let roots = Roots::new(&lent, &set);
-            let (buf, l) = (&self.buf, &self.l);
             self.gc
-                .major_with_hosts(&[(buf, l)], &roots, &mut (), &mut self.weak, hosts)
+                .major_with_hosts(&mut self.mutators, &roots, &mut (), &mut self.weak, hosts)
         }
 
         /// [`Self::major`], lending `foreign`.
@@ -686,9 +764,8 @@ mod tests {
             let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
             let set = RootSet::default();
             let roots = Roots::new(&lent, &set);
-            let (buf, l) = (&self.buf, &self.l);
             self.gc.major_with_foreign(
-                &[(buf, l)],
+                &mut self.mutators,
                 &roots,
                 &mut (),
                 &mut self.weak,
@@ -704,9 +781,8 @@ mod tests {
             let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
             let set = RootSet::default();
             let roots = Roots::new(&lent, &set);
-            let (buf, l) = (&self.buf, &self.l);
             self.gc
-                .major_with_steps(&[(buf, l)], &roots, &mut self.weak, steps)
+                .major_with_steps(&mut self.mutators, &roots, &mut self.weak, steps)
         }
 
         /// Register `object` for finalization as a port with id `id`.
@@ -974,9 +1050,12 @@ mod tests {
         let _r2 = set.register(Box::new(Words::new("registered b", vec![], &log)));
         let lent: [&dyn RootProvider<TestModel>; 2] = [&a, &b];
         let roots = Roots::new(&lent, &set);
-        let (buf, l) = (&heap.buf, &heap.l);
-        heap.gc
-            .major(&[(buf, l)], &roots, &mut (), &mut WeakRegistry::default());
+        heap.gc.major(
+            &mut heap.mutators,
+            &roots,
+            &mut (),
+            &mut WeakRegistry::default(),
+        );
         assert_eq!(
             *log.borrow(),
             ["lent a", "lent b", "registered a", "registered b"]
@@ -993,18 +1072,21 @@ mod tests {
         let set: Rc<RootSet<TestModel>> = Rc::default();
         let _token = set.register(Box::new(busy));
         let roots = Roots::new(&[], &set);
-        let (buf, l) = (&heap.buf, &heap.l);
-        heap.gc
-            .major(&[(buf, l)], &roots, &mut (), &mut WeakRegistry::default());
+        heap.gc.major(
+            &mut heap.mutators,
+            &roots,
+            &mut (),
+            &mut WeakRegistry::default(),
+        );
     }
 
     #[test]
     fn a_major_retires_the_buffers_it_is_lent() {
         let mut heap = Heap::new();
         let root = heap.pair(fixnum(0), fixnum(0));
-        assert_ne!((heap.buf.ap(), heap.buf.limit()), (0, 0));
+        assert_ne!((heap.buf().ap(), heap.buf().limit()), (0, 0));
         heap.major(&[root]);
-        assert_eq!((heap.buf.ap(), heap.buf.limit()), (0, 0));
+        assert_eq!((heap.buf().ap(), heap.buf().limit()), (0, 0));
         // It allocates afresh, and not over the survivor.
         let next = heap.pair(fixnum(1), fixnum(0));
         assert_ne!(next.raw(), root.raw());

@@ -40,8 +40,8 @@ use std::rc::Rc;
 
 use patina_gc::foreign::{ForeignSpace, ForeignVisitor};
 use patina_gc::{
-    Address, HeapSlot, HostId, MarkRegion, RootPass, RootProvider, RootSet, Roots, SlotVisitor,
-    WeakRegistry, Word,
+    Address, HeapSlot, HostId, MarkRegion, MutatorSet, RootPass, RootProvider, RootSet, Roots,
+    SlotVisitor, WeakRegistry, Word,
 };
 use rustc_hash::FxHashSet;
 
@@ -375,7 +375,7 @@ unsafe impl RootProvider<CoreModel> for HeapRoots<'_> {
 /// before `roots`, the ephemerons it left unretained broken once it
 /// returns, and the bits answered for `Heap::sweep`, which must follow, as
 /// it must follow `run_mark_phase`. No object is in the collector's blocks
-/// yet, so it is lent no buffers.
+/// yet, so it is lent no carrier: an empty `MutatorSet`.
 pub(crate) fn mark_with_region(
     collector: &mut MarkRegion<CoreModel>,
     heap: &mut Heap,
@@ -391,7 +391,15 @@ pub(crate) fn mark_with_region(
         let registered = RootSet::default();
         let view = Roots::new(&lent, &registered);
         let mut weak = WeakRegistry::default();
-        collector.major_with_foreign(&[], &view, &mut walks, &mut weak, &mut space, &mut ());
+        let mut mutators = MutatorSet::new();
+        collector.major_with_foreign(
+            &mut mutators,
+            &view,
+            &mut walks,
+            &mut weak,
+            &mut space,
+            &mut (),
+        );
         let (marks, broken) = space.finish();
         (marks, broken, walks.take_frame_bytes())
     };

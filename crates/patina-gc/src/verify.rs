@@ -365,18 +365,20 @@ unsafe impl<M: ObjectModel> SlotVisitor<M> for Walk<'_, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collector::MutatorSet;
     use crate::collector::WeakRegistry;
     use crate::layout::KindLayout;
     use crate::mark_region::MarkRegion;
+    use crate::mutator::Mutator;
     use crate::reservation::Reservation;
     use crate::roots::RootSet;
-    use crate::space::sos::{BumpBuffer, LocalAllocator};
     use crate::test_model::{
         CodeDesc, Ephemeron, HostHandle, Pair, TestModel, Vector, init_headered, init_pair,
     };
     use crate::visit::RootProvider;
     use crate::vm::VecBacked;
     use crate::weak::test_table::TestHosts;
+    use std::ptr::NonNull;
 
     fn fixnum(n: u64) -> Word {
         Word::from_raw(n << 3)
@@ -395,29 +397,44 @@ mod tests {
         }
     }
 
-    /// A collector over 2 MiB, one buffer, and a payload table.
+    /// A collector over 2 MiB, one carrier bound to it and registered
+    /// with the set a major is lent (declared first, so it goes first),
+    /// and a payload table.
     struct Heap {
         gc: MarkRegion<TestModel>,
-        buf: BumpBuffer,
-        l: LocalAllocator,
+        mutators: MutatorSet,
+        mutator: Box<Mutator>,
         hosts: TestHosts,
+    }
+
+    impl Drop for Heap {
+        fn drop(&mut self) {
+            self.mutators = MutatorSet::new();
+            self.gc.unbind_mutator(&mut self.mutator);
+        }
     }
 
     impl Heap {
         fn new() -> Self {
             let size = 2 << 20;
             let reservation = Reservation::new_in(Box::new(VecBacked), size, size).unwrap();
-            Self {
+            let mut heap = Self {
                 gc: MarkRegion::with_reservation(reservation).unwrap(),
-                buf: BumpBuffer::default(),
-                l: LocalAllocator::default(),
+                mutators: MutatorSet::new(),
+                mutator: Box::new(Mutator::new()),
                 hosts: TestHosts::default(),
-            }
+            };
+            heap.gc.bind_mutator(&mut heap.mutator);
+            // SAFETY: the carrier is boxed, so at a fixed address, for the
+            // heap's life, and the set is cleared before it is unbound or
+            // dropped; nothing takes `&mut` to it meanwhile.
+            unsafe { heap.mutators.register(NonNull::from(&*heap.mutator)) };
+            heap
         }
 
         fn alloc(&self, kind: &KindLayout, len: usize) -> Word {
             let bytes = kind.size_for(len).unwrap();
-            let p = self.gc.spaces().alloc_small(&self.buf, &self.l, bytes);
+            let p = self.gc.alloc(&self.mutator, bytes);
             if kind.id == Pair::LAYOUT.id {
                 // SAFETY: 16 new bytes of the spaces' data, unread.
                 unsafe { init_pair(p, fixnum(0), fixnum(0)) };
@@ -454,9 +471,8 @@ mod tests {
             let provider = Words(roots.to_vec());
             let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
             let set = RootSet::default();
-            let (buf, l) = (&self.buf, &self.l);
             self.gc.major_with_hosts(
-                &[(buf, l)],
+                &mut self.mutators,
                 &Roots::new(&lent, &set),
                 &mut (),
                 &mut WeakRegistry::default(),

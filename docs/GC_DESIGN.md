@@ -2646,7 +2646,9 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   counted. A marker dropped early (a panic) unchains what waits. Since 5a.6's PR 3,
   `MarkRegion<M>` (`patina_gc::mark_region`) holds the spaces and runs a
   major, an inherent method beside the contract until the `Collector`
-  impl (Q-N2 on #1053): it retires the buffers it is lent, catches up and
+  impl: it retires the buffers of every carrier of the `MutatorSet` it
+  is lent, each bound by `bind_mutator` with its record at word 0x50
+  (Q-N2 (b) on #1053; `unbind_mutator` frees it), catches up and
   flips (`begin_major`), traces each provider of the `Roots` view once,
   lent ones first, then runs §9.9's steps in order (`STEPS`, recorded in
   check and test builds): the marker's drain; step 2 the one fixpoint

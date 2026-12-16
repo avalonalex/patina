@@ -14,6 +14,7 @@
 //! ([`Spaces::classify_rest`]), so its marks free what `MarkRegion`'s would.
 
 use super::{Outcome, UnderTest, marked, start_of};
+use crate::collector::MutatorSet;
 use crate::collector::WeakRegistry;
 use crate::host::HostId;
 use crate::layout::{FieldRole, GRANULE, HeaderRule, KindLayout, Tag, TagDispatch, TailRole};
@@ -21,7 +22,7 @@ use crate::mark_region::{EpilogueStep, STEPS};
 use crate::reservation::Reservation;
 use crate::roots::Roots;
 use crate::slot::HeapSlot;
-use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
+use crate::space::sos::Spaces;
 use crate::test_model::{TABLE, TestModel};
 use crate::visit::{RootPass, SlotVisitor};
 use crate::weak::HostEdges;
@@ -171,13 +172,14 @@ impl UnderTest for Reference {
 
     fn collect(
         &mut self,
-        buffers: &[(&BumpBuffer, &LocalAllocator)],
+        mutators: &mut MutatorSet,
         roots: &Roots<'_, TestModel>,
         weak: &mut WeakRegistry,
         hosts: &mut TestHosts,
     ) -> Outcome {
         assert!(roots.ready());
-        self.spaces.begin_major(buffers);
+        let buffers: Vec<_> = mutators.mutators().map(|m| self.spaces.local(m)).collect();
+        self.spaces.begin_major(&buffers);
         let mut gather = Gather::default();
         roots.for_each(|provider| provider.trace_roots(RootPass::Major, &mut gather));
         assert!(gather.hosts.is_empty(), "a root reported a payload");

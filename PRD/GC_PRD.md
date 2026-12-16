@@ -1037,7 +1037,7 @@ the machine beneath a `Cx`, so its evaluation runs under `NoGcScope` and its all
 - **The VM and tree-walker cores are a trusted island**: their loops hold the driver, or a `NoGcScope`, and raw
   `Word`s in VM-managed memory, resting on the root-provider contract, generated traces (`declare_layouts!` for heap
   kinds, §6; the `Trace` derive for every Rust structure a root provider walks, §14), the verifier, the poison lanes
-  and zeal. JIT entry passes the heap's shared part as a raw pointer (the `Mutator`'s word at 0x50, §14), through
+  and zeal. JIT entry passes the heap's shared part as a raw pointer (through the record at the `Mutator`'s word 0x50, §14), through
   which each helper takes a shared reference (Stacked Borrows, checked by Miri on the Rust twins). The one exclusive
   reference is the driver's to the collector, for `collect` alone, under its token: one driver per carrier,
   `no_gc_depth == 0`, and no live `Cx` (counted in check builds). Until 5e the heap is behind a checked `RefCell`
@@ -1508,8 +1508,8 @@ pub struct PinToken { /* table: Weak<PinTable>, obj: Address */ }
 /// 3. The walk state: the marker's visitor answers `walks` from `walks()`, and the collector drains it through
 ///    `M::drain_walks` until it answers false, before step 2's fixpoint ends; any other visitor owns a default one.
 /// 4. Safety, always (the obligations table below), including: retire every mutator's allocation buffer, and drain or
-///    drop its logs (vacuous until those words have accessors: the buffers' once Q-N2 on [#1053] places the
-///    allocator's state, the logs' at stage 7; 5a.6's inherent major is lent the buffers themselves).
+///    drop its logs (the buffer at 0x00 and the record `bind_mutator` made at 0x50, reached through `mutators`,
+///    Q-N2 (b) on [#1053]; the logs' at stage 7).
 /// 5. Completeness, in a collection reported `complete` (the obligations table below).
 /// 6. Host edges reported through `host(id)` traced through the embedder's payload trace, on the collecting thread,
 ///    inside step 2's one fixpoint.
@@ -1557,8 +1557,8 @@ reset (`MutatorSet`), the roots of this collection as one view (`Roots`: the pro
 registered ones; D6 (a)), the walk state its driver made for the marking, and the weak registry. `patina-gc` declares
 the traits and these types at 5a.3; nothing implements `Collector` outside a test before 5a.8's `NullGc` and 5a.12c's
 `MarkRegion`, and core's own collector keeps its crate-private trait until then (D18). `MarkRegion` exists from 5a.6 with
-an inherent major beside the contract, lent the buffers themselves until the allocator's state is placed (Q-N2 on
-[#1053]); only tests instantiate it before 5a.12c. `VirtualMemory` is a trait so
+an inherent major beside the contract, lent the carriers as a `MutatorSet`, each bound to it, its record at 0x50 (Q-N2 (b)
+on [#1053]); only tests instantiate it before 5a.12c. `VirtualMemory` is a trait so
 that Miri can run on a `Vec`.
 
 **Weak processing and finalization are part of the contract.** Every implementation of `Collector` (`MarkRegion`, the
@@ -1681,8 +1681,8 @@ after the spike.
 
 | Offset | Field | Type | Read by |
 |---|---|---|---|
-| 0x00 | `ap` | `Cell<usize>` | inline allocation (MMTk `BumpPointer` offset) |
-| 0x08 | `alloc_limit` | `Cell<usize>` | inline allocation |
+| 0x00 | `buffer.ap` | `Cell<usize>`, in one `BumpBuffer` with the limit (Q-N2 on [#1053]) | inline allocation (MMTk `BumpPointer` offset) |
+| 0x08 | `buffer.limit` | `Cell<usize>` | inline allocation |
 | 0x10 | `meta_bias` | `usize` (per-heap constant, written only by `bind_mutator`, before sharing) | barrier fast path (hoisted) |
 | 0x18 | `remset_cur` | `Cell<*mut usize>` | barrier slow path |
 | 0x20 | `remset_soft` | `Cell<*mut usize>` | barrier slow path |
@@ -1694,7 +1694,7 @@ after the spike.
 | 0x44 | `barrier_mode` | `Cell<u8>` | slow paths only (0 generational; reserved: incremental update, SATB); a cell since 5a.3 (D7 (a) on [#1053]), so a collector sets it through the `&Mutator` that `MutatorSet` yields |
 | 0x45 | `safepoint_state` | `AtomicU8` | protocol (`Running`/`AtSafepoint`/`InSafeRegion`) |
 | 0x48 | `thread` | `Cell<*mut GreenThread>` | helpers |
-| 0x50 | `heap` | `*const ()` until the heap's shared part has a type `patina-gc` can name (D9 on [#1053]); written only by `bind_mutator`, before sharing | helpers |
+| 0x50 | `record` | `*const ()` (D9 on [#1053]): the carrier's record in its collector, what Rust alone reads of its allocation state and later the heap's shared part (Q-N2 (b)); written only by `bind_mutator` and `unbind_mutator`, on a carrier not shared | slow paths, helpers |
 | 0x58 | `status` | `Cell<u32>` | `Leaf` helper error and `Oom` status |
 | 0x60 | `fenced_ap` | `usize`, reserved | §18 rule 4's standalone-fence variant, if stage 6 chooses it |
 | 0x68 | `quiesce_epoch` | `u64`, reserved | deferred code-memory reuse under N carriers |

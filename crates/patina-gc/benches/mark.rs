@@ -59,11 +59,12 @@ use std::time::{Duration, Instant};
 
 use patina_gc::layout::KindLayout;
 use patina_gc::space::blocks::BLOCK;
-use patina_gc::space::{BumpBuffer, LocalAllocator};
 use patina_gc::test_model::{CodeDesc, TestModel, Vector, init_headered, init_pair};
+use std::ptr::NonNull;
+
 use patina_gc::{
-    Address, HeapSlot, MarkRegion, Reservation, RootPass, RootProvider, RootSet, Roots,
-    SlotVisitor, WeakRegistry, Word, default_vm,
+    Address, HeapSlot, MarkRegion, Mutator, MutatorSet, Reservation, RootPass, RootProvider,
+    RootSet, Roots, SlotVisitor, WeakRegistry, Word, default_vm,
 };
 
 const MIB: usize = 1 << 20;
@@ -102,28 +103,43 @@ unsafe impl RootProvider<TestModel> for Frames {
     }
 }
 
-/// A collector over a reservation of `MiB`s, with one buffer.
+/// A collector over a reservation of `MiB`s, with one carrier bound to it
+/// and registered with the set its majors are lent (declared first, so it
+/// goes first).
 struct Heap {
     gc: MarkRegion<TestModel>,
-    buf: BumpBuffer,
-    l: LocalAllocator,
+    mutators: MutatorSet,
+    mutator: Box<Mutator>,
     weak: WeakRegistry,
+}
+
+impl Drop for Heap {
+    fn drop(&mut self) {
+        self.mutators = MutatorSet::new();
+        self.gc.unbind_mutator(&mut self.mutator);
+    }
 }
 
 impl Heap {
     fn new(mib: usize) -> Self {
         let reservation = Reservation::new_in(default_vm(), mib * MIB, mib * MIB)
             .expect("the bench's reservation");
-        Self {
+        let mut heap = Self {
             gc: MarkRegion::with_reservation(reservation).expect("a collector"),
-            buf: BumpBuffer::default(),
-            l: LocalAllocator::default(),
+            mutators: MutatorSet::new(),
+            mutator: Box::new(Mutator::new()),
             weak: WeakRegistry::default(),
-        }
+        };
+        heap.gc.bind_mutator(&mut heap.mutator);
+        // SAFETY: the carrier is boxed, so at a fixed address, for the
+        // heap's life, and the set is cleared before it is unbound or
+        // dropped; nothing takes `&mut` to it meanwhile.
+        unsafe { heap.mutators.register(NonNull::from(&*heap.mutator)) };
+        heap
     }
 
     fn pair(&self, car: Word, cdr: Word) -> Word {
-        let p = self.gc.spaces().alloc_small(&self.buf, &self.l, 16);
+        let p = self.gc.alloc(&self.mutator, 16);
         // SAFETY: 16 new bytes of the spaces' data, 16-aligned, unread.
         unsafe { init_pair(p, car, cdr) };
         Word::from_raw(p.addr().get() as u64 | PAIR)
@@ -132,7 +148,7 @@ impl Heap {
     /// A new object of `kind` with a tail of `len`, its words fixnum 0.
     fn headered(&self, kind: KindLayout, tag: u64, len: usize) -> Word {
         let bytes = kind.size_for(len).expect("a size");
-        let p = self.gc.spaces().alloc_small(&self.buf, &self.l, bytes);
+        let p = self.gc.alloc(&self.mutator, bytes);
         // SAFETY: `bytes` new bytes of the spaces' data, 16-aligned, every
         // request a multiple of 16, unread.
         unsafe { init_headered(p, kind.id, len) };
@@ -149,9 +165,11 @@ impl Heap {
         let lent: [&dyn RootProvider<TestModel>; 1] = [frames];
         let set = RootSet::default();
         let roots = Roots::new(&lent, &set);
-        let (buf, l) = (&self.buf, &self.l);
         let start = Instant::now();
-        black_box(self.gc.major(&[(buf, l)], &roots, &mut (), &mut self.weak));
+        black_box(
+            self.gc
+                .major(&mut self.mutators, &roots, &mut (), &mut self.weak),
+        );
         start.elapsed()
     }
 

@@ -118,10 +118,10 @@ pub enum CollectionKind {
 ///    never calls a host payload off the collecting thread; leaves every
 ///    ephemeron link word at fixnum 0; and retires every mutator's
 ///    allocation buffer and drains or drops every mutator's logs. (Before
-///    stage 7 there is no log. The buffers' words are private to
-///    [`Mutator`] until where the allocator's state lives is ruled (Q-N2 on
-///    #1053): 5a.6's inherent `MarkRegion::major` is lent the buffers
-///    themselves, and retires each.)
+///    stage 7 there is no log. A carrier's buffer is its word at 0x00,
+///    [`Mutator::buffer`], and the rest of its allocation state is the
+///    record [`Self::bind_mutator`] made, at 0x50 (Q-N2 (b) on #1053), so
+///    the buffers are reached through `mutators`.)
 /// 5. **Completeness.** A collection whose [`GcStats::complete`] it
 ///    reports true broke every ephemeron with an unreachable key and queued
 ///    every unreachable registered object and payload.
@@ -132,8 +132,9 @@ pub enum CollectionKind {
 /// 7. **The mutators.** Through `mutators`, and through every `&Mutator` a
 ///    method is passed, it writes only the [`Mutator`]'s cell and atomic
 ///    words, and it keeps no reference to one past the call.
-///    [`Self::bind_mutator`] alone writes the plain words (`meta_bias`,
-///    `heap`), on a `Mutator` not yet shared (D7 (a)).
+///    [`Self::bind_mutator`] and [`Self::unbind_mutator`] alone write the
+///    plain words (`meta_bias`, the record at 0x50), on a `Mutator` not
+///    shared (D7 (a)).
 /// 8. **Allocation.** `alloc_slow`, `try_alloc` and `alloc_old` never
 ///    collect. Each answers memory of at least `bytes` bytes, aligned to the
 ///    heap's granule, that no live object occupies.
@@ -165,6 +166,7 @@ pub enum CollectionKind {
 ///     fn new(_: &HeapConfig, _: Box<dyn VirtualMemory>) -> Result<Self, HeapError> { Ok(Gc) }
 ///     fn attrs(&self) -> GcAttrs { GcAttrs::ARENA }
 ///     fn bind_mutator(&self, _: &mut Mutator) {}
+///     fn unbind_mutator(&self, _: &mut Mutator) {}
 ///     fn alloc_slow(&self, _: &Mutator, _: usize, _: AllocKind) -> NonNull<u8> { unimplemented!() }
 ///     fn try_alloc(&self, _: &Mutator, _: usize, _: AllocKind) -> Result<NonNull<u8>, Oom> { unimplemented!() }
 ///     fn alloc_old(&self, _: &Mutator, _: usize, _: AllocKind) -> NonNull<u8> { unimplemented!() }
@@ -201,6 +203,7 @@ pub enum CollectionKind {
 ///     fn new(_: &HeapConfig, _: Box<dyn VirtualMemory>) -> Result<Self, HeapError> { Ok(Gc) }
 ///     fn attrs(&self) -> GcAttrs { GcAttrs::ARENA }
 ///     fn bind_mutator(&self, _: &mut Mutator) {}
+///     fn unbind_mutator(&self, _: &mut Mutator) {}
 ///     fn alloc_slow(&self, _: &Mutator, _: usize, _: AllocKind) -> NonNull<u8> { unimplemented!() }
 ///     fn try_alloc(&self, _: &Mutator, _: usize, _: AllocKind) -> Result<NonNull<u8>, Oom> { unimplemented!() }
 ///     fn alloc_old(&self, _: &Mutator, _: usize, _: AllocKind) -> NonNull<u8> { unimplemented!() }
@@ -265,6 +268,14 @@ pub unsafe trait Collector<M: ObjectModel>: Sized + 'static {
     /// yet shared: bind before share (D7 (a) on #1053). The embedder then
     /// shares the carrier and registers it with its [`MutatorSet`].
     fn bind_mutator(&self, mutator: &mut Mutator);
+
+    /// Undo [`Self::bind_mutator`] for a carrier that goes: retire its
+    /// buffers and free what binding made for it (its record at word 0x50,
+    /// Q-N2 (b) on #1053), so nothing leaks. The embedder unregisters the
+    /// carrier from its [`MutatorSet`] first, and calls this through
+    /// `&mut`, with nothing else reading it. A carrier may be bound again
+    /// afterwards.
+    fn unbind_mutator(&self, mutator: &mut Mutator);
 
     /// Allocate `bytes` for an object of `kind` where `mutator`'s buffer
     /// cannot. Never collects.
@@ -687,6 +698,7 @@ mod tests {
             GcAttrs::ARENA
         }
         fn bind_mutator(&self, _: &mut Mutator) {}
+        fn unbind_mutator(&self, _: &mut Mutator) {}
         fn alloc_slow(&self, _: &Mutator, _: usize, _: AllocKind) -> NonNull<u8> {
             unimplemented!("the stub allocates nothing")
         }
