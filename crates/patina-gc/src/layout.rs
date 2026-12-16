@@ -45,9 +45,9 @@
 //! that may hold a value. An `ObjectModel` also names the walk state its
 //! visitors answer and the heap they lend ([`ObjectModel::Walks`],
 //! [`ObjectModel::Heap`]), the visitor contract's ([`crate::visit`], 5a.3),
-//! which the macro's `walks:` and `heap:` clauses declare. The methods §6
-//! and §14 give an `ObjectModel` (`size`, `trace`, `copy`, `verify`) come
-//! with the items that use them.
+//! which the macro's `walks:` and `heap:` clauses declare. It has no method
+//! that takes an object: a collector reads one by the table, through a span
+//! it validated (T2-A (d) and Q-N1 (c) on #1053).
 
 use crate::visit::{SlotVisitor, WalkState};
 
@@ -565,8 +565,9 @@ const fn check_kind(kind: &KindLayout) {
 /// implements it, from the Rust structures whose offsets the table holds,
 /// with [`Self::LAYOUT`] referring to a free `const`, which the build
 /// evaluates, and so checks, whether or not anything uses the model
-/// ([`LayoutTable::new`]). The methods §6 and §14 add (`size`, `trace`,
-/// `copy`, `verify`) answer from the same table.
+/// ([`LayoutTable::new`]). It has no method that takes an object: a
+/// collector reads one by the table, through a span it validated inside
+/// one block, whose words may be any bits (T2-A (d) and Q-N1 (c) on #1053).
 ///
 /// [`Self::drain_walks`] is provided, and delegates to [`Self::Walks`]'s
 /// drain ([`WalkState::drain`]): never override it, so that the drain a

@@ -480,7 +480,7 @@ sweep (`docs/GC_DESIGN.md` §4.5). Bignums keep inline limbs. A generated `const
 laid-out type needs `Drop`.
 
 **One layout specification.** `declare_layouts!` (defined in `patina-gc`, invoked in `patina-core`) generates the
-`ObjectModel` implementation (`size`, `trace`, `copy`, `verify`), the debug printer, the datum writer's kind view and
+`ObjectModel` implementation (the checked layout table every collector reads an object's size and values by, §14), the debug printer, the datum writer's kind view and
 the JIT offset table, as Chez's `mkgc.ss` does, so misfiling a value-bearing variant as a leaf becomes a compile error
 rather than today's use-after-free (`crates/patina-core/src/heap/mod.rs`: `HeapObjectData`'s doc comment [S]). The Rust
 structures that stay off the heap get the same guarantee from the `Trace` derive (§14).
@@ -1362,27 +1362,30 @@ emitter switches on is enough.
 // crate patina-gc: depends on libc only; no VM or core dependency; Miri-testable.
 
 /// Implemented by `declare_layouts!` in patina-core (`CoreModel`) and by a test model in the conformance suite.
-/// Through 5a.6 the model declares no `size`, `trace`, `copy_to` or `verify`: the marker interprets the layout table
-/// (`LAYOUT`) instead, and generated methods follow T2-A's ruling on [#1053] on the reference they take.
-/// Every method that takes `obj` requires it to be the start of a live object of this heap, which is why each is
-/// `unsafe`; `drain_walks`, provided and never overridden, takes none.
+/// The model is data: it declares no method that takes an object (T2-A (d) and Q-N1 (c) on [#1053], the owner's
+/// ruling of 2026-12-15). A collector, inside `patina-gc` (not a catalogue), reads an object by `LAYOUT` through a
+/// span it validated (`Regions::object_at`, `span_of`) and the checked accessors of the block it lies in: its size,
+/// `HASH_MOVED`'s 16 bytes included, its values by role, a continuation word by word, an ephemeron only through
+/// `ephemeron`. The marker, the verifier and the conformance reference all do (5a.6, 5a.9, 5a.8), and stage 8's copy
+/// will. What such a reader may assume of a word: an extent validated inside one block of this heap, whose words may
+/// be any bits, so the reader never panics on them and never reads past the extent (decision 3 of 5a.6's plan).
+/// So no provenance reaches the model; 5b's store funnel takes up the question for core's reads of a moved kind.
 /// The macro's data-only `walks:` and `heap:` clauses name `Walks` and `Heap` (`()` where left out); `CoreModel`'s
-/// are `TreeWalks` and its arena heap (5a.3's PR 4b).
-pub unsafe trait ObjectModel: Sized + 'static {
+/// are `TreeWalks` and its arena heap (5a.3's PR 4b). `LayoutPromise` is the declarer's `unsafe impl` of what the
+/// table's checks cannot test (T2-C (a′)): roles, `never_barrier`, foreign tags.
+pub unsafe trait ObjectModel: LayoutPromise + Sized + 'static {
     const LAYOUT: &'static LayoutTable;                                    // tags, header types, JIT offsets
     type Walks: WalkState<Self>;           // the walk state every visitor answers (D1 (b), Q2 (B) on #1053)
     type Heap: 'static;                    // what a visitor lends a provider (Q1 (d)); core's arena heap, until 5e
     fn drain_walks<V: SlotVisitor<Self> + ?Sized>(v: &mut V) -> bool {      // provided, never overridden:
         <Self::Walks as WalkState<Self>>::drain(v)                         // the walk state's drain
     }
-    unsafe fn size(obj: Address, tag: Tag, meta: u8) -> usize;             // + 16 if HASH_MOVED; meta a raw byte
-                                                                           // (decision 13 of 5a.6's plan on [#1053])
-    unsafe fn trace<V: SlotVisitor<Self> + ?Sized>(obj: Address, tag: Tag, v: &mut V);
-                                                                           // writable slots; T_CONT word by word;
-                                                                           // T_EPHEMERON only through `ephemeron`
-    unsafe fn copy_to(obj: Address, tag: Tag, to: Address, extra: usize);
-    unsafe fn verify(obj: Address, tag: Tag) -> Result<(), LayoutError>;
 }
+
+/// The declarer's promise of what `declare_layouts!`' checks cannot test (T2-C (a′) on [#1053]): no `fixnum`, `host`
+/// or `link` field holds a reference, a `never_barrier` kind is written only by its initializing stores, and
+/// `foreign_tags` names every tag whose words name a foreign object. Written beside the declaration with its reasons.
+pub unsafe trait LayoutPromise {}
 
 /// A model's walk state: the dedup sets and queues of the structures the embedder shares off the heap through `Rc`
 /// (the tree-walker's, below), which a collection walks once. The drain lives with its state, as in boa_gc and

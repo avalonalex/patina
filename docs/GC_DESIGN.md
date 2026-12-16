@@ -1678,8 +1678,12 @@ kind's `#[repr(C)]` structure and a layout table checked where it compiles
 (a kind's tag, header, words and tail, Invariant W, no `Drop`, `RawBits`
 raw words, and since 5a.6 a headerless kind of value and fixnum words only,
 which the marker's rescan reads as values, until 5c's dispatch through word
-0). It generates no trace yet; 5a.6's marker reads the table instead, and
-the generated `size` and `trace` wait for T2-A on #1053. Until each arena
+0). It generates no trace, and will not: the model is data, and a
+collector reads an object by the table through a span it validated inside
+one block, whose words may be any bits (T2-A (d) and Q-N1 (c) on #1053,
+the owner's ruling of 2026-12-15), as 5a.6's marker, 5a.9's verifier and
+5a.8's reference collector do; 5a.6's PR 4, which would have generated
+`size` and `trace`, is dropped. Until each arena
 kind moves into blocks (5b to 5d), it is traced by `trace_object_children`
 under the two rules above. Core declares `CoreModel` (`heap/layouts.rs`)
 with the pair alone, whose table nothing reads yet, and with its `walks:`
