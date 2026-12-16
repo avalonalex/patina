@@ -1611,7 +1611,12 @@ a traced struct, or a root provider meets two rules:
    `scripts/check_gc_trace_names.py` enforces both in CI's Clippy job, over
    the functions it lists: `trace_object_children`, `trace_children`, the
    marker's `drain`, the host payload edge (`trace_host`, every kind by
-   name) and `run_mark_phase` in `heap/gc.rs`, with the walk of a unit's link
+   name) and `run_mark_phase` in `heap/gc.rs` — the first two and
+   `trace_host` free functions generic over `ArenaEdges`, what the trace
+   reports beside a `SlotVisitor`'s (a value, payload bytes, a scope set's
+   and a document entry's ids, a link table, an ephemeron), which core's
+   `GcVisitor` implements and, from 5a.12c, the arenas' foreign space
+   under `MarkRegion` will, so that both trace an object by this code — with the walk of a unit's link
    table (`visit_link_table`, #943); core's walks of the structures shared
    off the heap in `heap/walks.rs` (`env`, `continuation`, `cont_env`,
    `expr_literals`, `drain`, `visit_env`, `visit_env_chain`; D1 (b) on

@@ -1769,7 +1769,13 @@ impl<'h> GcVisitor<'h> {
     fn drain(&mut self) {
         loop {
             if let Some(tv) = self.worklist.pop() {
-                self.trace_children(tv);
+                // Its ephemerons wake as it is traced, not as it is
+                // marked, which keeps `visit` small (5a.12b); the drain
+                // pops every object it marked before it ends, so each wakes
+                // in the same drain.
+                self.wake(tv);
+                let heap = self.heap;
+                trace_children(self, heap, tv);
             } else if let Some(word) = self.pending.next_woken() {
                 self.resolve_woken(word);
             } else if !CoreModel::drain_walks(self) {
@@ -1777,83 +1783,125 @@ impl<'h> GcVisitor<'h> {
             }
         }
     }
+}
 
-    /// The payload edge (§14's `host(id)`, #987-#992, #1026): what a heap
-    /// object holds in Rust, its `Rc`s cloned out of the host payload table
-    /// under one short access and traced with the table closed, here,
-    /// inside `drain` and the mark phase's one fixpoint (`PRD/GC_PRD.md`
-    /// §9.5): so a payload that only an ephemeron's datum reaches, or that
-    /// alone reaches an ephemeron's key, is traced before the round that
-    /// resolves the key. Every kind is named: a new one does not compile here
-    /// until it says how it is traced.
-    ///
-    /// The read matches whatever kind the entry holds (`clone_out`), with no
-    /// typed accessor's wrong-kind panic; a check build instead holds the
-    /// entry's recorded owner to the object being traced, which an entry
-    /// another object's id named would fail.
-    fn trace_host(&mut self, id: HostId) {
-        let payloads = self.heap.handles.payloads();
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        payloads.check_owner(id, self.tracing);
-        match payloads.clone_out(id) {
-            // A capture's continuation (#987, #988), queued.
-            HostPayload::Continuation(k) => self.walks.push_continuation(k),
-            // A closure's shape and frame (#990): the shape's derived trace
-            // walks its body's literals once however many closures share it
-            // (#989), and the frame is queued.
-            HostPayload::Closure { shape, env } => {
-                shape.trace(self);
-                self.walks.push_env(env);
-            }
-            // A specifier's environment (#992), queued.
-            HostPayload::Environment(env) => self.walks.push_env(env),
-            // A macro's body and its carried relinks' records (#1026, #837),
-            // by its derived trace.
-            HostPayload::Macro(payload) => payload.trace(self),
+/// What core's object trace reports to the marking that runs it, beside
+/// what a [`patina_gc::SlotVisitor`] is shown (a payload's id, a walked
+/// structure): a value an arena object holds, the bytes it holds outside
+/// its slot, the ids of the scope sets and document entries it names, a VM
+/// unit's link table, and an ephemeron with its pair. [`GcVisitor`]
+/// implements it today; from 5a.12c the arenas' foreign space under
+/// `MarkRegion` will too (#1053), so that the two markings trace an object
+/// by the same code. [`trace_children`], [`trace_object_children`] and
+/// [`trace_host`] are generic over it, and monomorphized for each.
+pub(crate) trait ArenaEdges: patina_gc::SlotVisitor<CoreModel> {
+    /// A value the object holds: marked, and traced in turn.
+    fn value(&mut self, tv: TaggedValue);
+
+    /// Bytes the object holds outside its slot, counted live with it (the
+    /// byte account, `heap/account.rs`).
+    fn payload(&mut self, bytes: usize);
+
+    /// The index of a scope set the object names, which the sweep keeps
+    /// (#788, #789).
+    fn scope_set(&mut self, index: usize);
+
+    /// The index of a document entry the object names, which the sweep
+    /// keeps (#791).
+    fn source(&mut self, index: usize);
+
+    /// A VM unit's link table a code descriptor holds (#836, #943).
+    fn link_table(&mut self, links: &Rc<crate::link_table::LinkTable>);
+
+    /// An ephemeron, with its pair, `None` once broken (SRFI 124): its key
+    /// and datum are not edges, and the marking decides what to trace.
+    fn arena_ephemeron(&mut self, tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>);
+
+    /// The object being traced, recorded for a check build's owner check
+    /// of the payloads it reports ([`trace_host`]).
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    fn set_tracing(&mut self, tv: TaggedValue);
+
+    /// The object [`Self::set_tracing`] recorded.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    fn tracing(&self) -> TaggedValue;
+}
+
+/// The payload edge (§14's `host(id)`, #987-#992, #1026): what a heap
+/// object holds in Rust, its `Rc`s cloned out of the host payload table
+/// under one short access and traced with the table closed, here,
+/// inside `drain` and the mark phase's one fixpoint (`PRD/GC_PRD.md`
+/// §9.5): so a payload that only an ephemeron's datum reaches, or that
+/// alone reaches an ephemeron's key, is traced before the round that
+/// resolves the key. Every kind is named: a new one does not compile here
+/// until it says how it is traced.
+///
+/// The read matches whatever kind the entry holds (`clone_out`), with no
+/// typed accessor's wrong-kind panic; a check build instead holds the
+/// entry's recorded owner to the object being traced, which an entry
+/// another object's id named would fail.
+pub(crate) fn trace_host<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap, id: HostId) {
+    let payloads = heap.handles.payloads();
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    payloads.check_owner(id, edges.tracing());
+    match payloads.clone_out(id) {
+        // A capture's continuation (#987, #988), queued.
+        HostPayload::Continuation(k) => edges.walks().push_continuation(k),
+        // A closure's shape and frame (#990): the shape's derived trace
+        // walks its body's literals once however many closures share it
+        // (#989), and the frame is queued.
+        HostPayload::Closure { shape, env } => {
+            shape.trace(edges);
+            edges.walks().push_env(env);
         }
+        // A specifier's environment (#992), queued.
+        HostPayload::Environment(env) => edges.walks().push_env(env),
+        // A macro's body and its carried relinks' records (#1026, #837),
+        // by its derived trace.
+        HostPayload::Macro(payload) => payload.trace(edges),
     }
+}
 
-    fn trace_children(&mut self, tv: TaggedValue) {
-        // Its ephemerons wake as it is traced, not as it is marked, which
-        // keeps `visit` small (5a.12b); the drain pops every object it
-        // marked before it ends, so each wakes in the same drain.
-        self.wake(tv);
-        let heap = self.heap;
-        let idx = tv.heap_index() as usize;
-        if tv.is_pair() {
-            let (car, cdr) = heap.pairs[idx];
-            self.visit(car);
-            self.visit(cdr);
-        } else if tv.is_vector() {
-            let elements = &heap.vectors[idx];
-            self.marks.live_payload += account::vector_payload(elements);
-            for &element in elements {
-                self.visit(element);
-            }
-        } else if tv.is_object() {
-            self.trace_object_children(&heap.objects[idx], tv);
+/// Trace the children of `tv`, an object of an arena that `edges` marked:
+/// a pair's car and cdr, a vector's elements, and an object's by its arm.
+pub(crate) fn trace_children<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap, tv: TaggedValue) {
+    let idx = tv.heap_index() as usize;
+    if tv.is_pair() {
+        let (car, cdr) = heap.pairs[idx];
+        edges.value(car);
+        edges.value(cdr);
+    } else if tv.is_vector() {
+        let elements = &heap.vectors[idx];
+        edges.payload(account::vector_payload(elements));
+        for &element in elements {
+            edges.value(element);
         }
+    } else if tv.is_object() {
+        trace_object_children(edges, &heap.objects[idx], tv);
     }
+}
 
-    /// Trace one object's children.
-    ///
-    /// Every variant is matched, and every variant with named fields is taken
-    /// apart by name (#623): a new variant fails to compile here until it has
-    /// an arm, and a new field until the arm names it — traced, or written
-    /// `field: _` with the reason it holds no value. The sentinel tests in
-    /// `heap/trace_sentinels.rs` put a fresh value in each traced field and
-    /// read it back after a collection; deleting a field's trace fails its
-    /// test.
-    fn trace_object_children(&mut self, data: &'h HeapObjectData, tv: TaggedValue) {
-        // The byte account (`heap/account.rs`): the payload outside the
-        // slot, counted live with the object, a VM continuation's words
-        // among it (#945, D6 on #782).
-        self.marks.live_payload += data.payload_bytes();
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        {
-            self.tracing = tv;
-        }
-        match data {
+/// Trace one object's children.
+///
+/// Every variant is matched, and every variant with named fields is taken
+/// apart by name (#623): a new variant fails to compile here until it has
+/// an arm, and a new field until the arm names it — traced, or written
+/// `field: _` with the reason it holds no value. The sentinel tests in
+/// `heap/trace_sentinels.rs` put a fresh value in each traced field and
+/// read it back after a collection; deleting a field's trace fails its
+/// test.
+pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
+    edges: &mut E,
+    data: &HeapObjectData,
+    tv: TaggedValue,
+) {
+    // The byte account (`heap/account.rs`): the payload outside the
+    // slot, counted live with the object, a VM continuation's words
+    // among it (#945, D6 on #782).
+    edges.payload(data.payload_bytes());
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    edges.set_tracing(tv);
+    match data {
             // Leaves: no embedded heap references. Filing a variant here that
             // holds a value is a use-after-free, not a compile error
             // (`HeapObjectData`'s doc comment), so each payload says what it
@@ -1889,7 +1937,7 @@ impl<'h> GcVisitor<'h> {
             // would make the pair strong, and tracing the datum would let a
             // dead key keep it alive. `meet_ephemeron` traces both only once
             // the key is marked some other way: now, or when a mark wakes it.
-            HeapObjectData::Ephemeron(pair) => self.meet_ephemeron(tv, *pair),
+            HeapObjectData::Ephemeron(pair) => edges.arena_ephemeron(tv, *pair),
 
             // A VM continuation's payload (#945): the VM's head, its
             // extents' vectors and fixnums, and its copy of the register
@@ -1899,7 +1947,7 @@ impl<'h> GcVisitor<'h> {
             HeapObjectData::VmContinuation { words }
             | HeapObjectData::VmDelimitedContinuation { words } => {
                 for &word in words.iter() {
-                    self.visit(word);
+                    edges.value(word);
                 }
             }
 
@@ -1918,19 +1966,19 @@ impl<'h> GcVisitor<'h> {
                 // A flag: whether `name` is a relinked spelling's symbol.
                 relinked: _,
             }) => {
-                self.visit(*name);
-                self.marks.scope_sets.set(scopes.index());
+                edges.value(*name);
+                edges.scope_set(scopes.index());
                 // No value: the id of its location's entry, recorded so
                 // that the sweep keeps the entry (#791). The document
                 // tables hold spans and chains, and are no root. An
                 // identifier with no location sets bit 0, which is no
                 // entry's and is never read.
-                self.marks.sources.set(source.index());
+                edges.source(source.index());
             }
 
             HeapObjectData::Complex { real, imag } => {
-                self.visit(*real);
-                self.visit(*imag);
+                edges.value(*real);
+                edges.value(*imag);
             }
             HeapObjectData::Exception {
                 // Which kind of condition; `Custom` carries a string.
@@ -1940,7 +1988,7 @@ impl<'h> GcVisitor<'h> {
                 irritants,
             } => {
                 for &irritant in irritants {
-                    self.visit(irritant);
+                    edges.value(irritant);
                 }
             }
             HeapObjectData::Procedure(p) => {
@@ -1964,21 +2012,21 @@ impl<'h> GcVisitor<'h> {
             } => {
                 // The payload edge (#1026): its body and its carried
                 // relinks' records (#837), traced by `trace_host`.
-                self.host(*id);
+                edges.host(*id);
                 for &literal in literals.iter() {
-                    self.visit(literal);
+                    edges.value(literal);
                 }
                 // No value: the id of the set of scopes its compiled
                 // templates hold, recorded as an identifier's is so that the
                 // sweep keeps it while the macro lives (#789).
-                self.marks.scope_sets.set(scopes.index());
+                edges.scope_set(scopes.index());
             }
             // Its name and its fields' names, symbols (4g.5, #1023):
             // interned, and so roots until 5c, but traced as any value is.
             HeapObjectData::RecordType { name, fields } => {
-                self.visit(*name);
+                edges.value(*name);
                 for &field in fields.iter() {
-                    self.visit(field);
+                    edges.value(field);
                 }
             }
             HeapObjectData::Record {
@@ -1986,26 +2034,26 @@ impl<'h> GcVisitor<'h> {
                 fields,
             } => {
                 // Its type's object (4g.4, #1022), which a record keeps alive.
-                self.visit(*record_type);
+                edges.value(*record_type);
                 for &field in fields.iter() {
-                    self.visit(field);
+                    edges.value(field);
                 }
             }
             HeapObjectData::Parameter { value, converter } => {
-                self.visit(*value);
+                edges.value(*value);
                 if let Some(converter) = converter {
-                    self.visit(*converter);
+                    edges.value(*converter);
                 }
             }
             // Its box (4g.3, #1021), which a `delay-force` chain shares.
-            HeapObjectData::Promise(promise_box) => self.visit(*promise_box),
+            HeapObjectData::Promise(promise_box) => edges.value(*promise_box),
             // The thunk, or the value once forced.
             HeapObjectData::PromiseBox(PromiseState::Delayed(value) | PromiseState::Forced(value)) => {
-                self.visit(*value);
+                edges.value(*value);
             }
             HeapObjectData::Values(values) => {
                 for &value in values {
-                    self.visit(value);
+                    edges.value(value);
                 }
             }
             HeapObjectData::EnvironmentSpecifier {
@@ -2015,10 +2063,10 @@ impl<'h> GcVisitor<'h> {
             } => {
                 // The payload edge (#992): the environment, traced by
                 // `trace_host`.
-                self.host(*id);
+                edges.host(*id);
             }
             HeapObjectData::MutableCell(value) => {
-                self.visit(*value);
+                edges.value(*value);
             }
             // The name, a symbol: interned, and so a root until 5c's weak
             // table, but traced here as every value field is (4g.2, #1020).
@@ -2027,7 +2075,7 @@ impl<'h> GcVisitor<'h> {
                 id: _,
                 name,
             } => {
-                self.visit(*name);
+                edges.value(*name);
             }
             HeapObjectData::VmClosure {
                 // The code's descriptor (#942), whose trace reports its
@@ -2038,9 +2086,9 @@ impl<'h> GcVisitor<'h> {
                 free_vars,
             } => {
                 for &free_var in free_vars {
-                    self.visit(free_var);
+                    edges.value(free_var);
                 }
-                self.visit(*code);
+                edges.value(*code);
             }
             HeapObjectData::VmCode {
                 // The descriptor's entry in the heap's code store, which
@@ -2066,10 +2114,10 @@ impl<'h> GcVisitor<'h> {
                     released_code_reached(tv, entry);
                 }
                 for &constant in constants.iter() {
-                    self.visit(constant);
+                    edges.value(constant);
                 }
                 if let Some(links) = links {
-                    self.visit_link_table(links);
+                    edges.link_table(links);
                 }
             }
             HeapObjectData::Continuation {
@@ -2082,15 +2130,14 @@ impl<'h> GcVisitor<'h> {
                 // `run_mark_phase` calls after the roots and in every
                 // ephemeron round, so inside the one fixpoint
                 // (`PRD/GC_PRD.md` §9.5).
-                self.host(*id);
+                edges.host(*id);
             }
             HeapObjectData::Closure { id } => {
                 // The payload edge (#990): the shape and the frame, traced by
                 // `trace_host`.
-                self.host(*id);
+                edges.host(*id);
             }
         }
-    }
 }
 
 // ============================================================================
@@ -2845,6 +2892,50 @@ pub fn collect_for_tests(heap: &mut Heap, roots: &[&dyn RootProvider<CoreModel>]
     MarkSweepCollector::new().collect(heap, roots)
 }
 
+/// Core's marking as its object trace reports to it: each value visited,
+/// each id's bit set in its own mark bits, each ephemeron met.
+impl ArenaEdges for GcVisitor<'_> {
+    #[inline(always)]
+    fn value(&mut self, tv: TaggedValue) {
+        self.visit(tv);
+    }
+
+    #[inline(always)]
+    fn payload(&mut self, bytes: usize) {
+        self.marks.live_payload += bytes;
+    }
+
+    #[inline(always)]
+    fn scope_set(&mut self, index: usize) {
+        self.marks.scope_sets.set(index);
+    }
+
+    #[inline(always)]
+    fn source(&mut self, index: usize) {
+        self.marks.sources.set(index);
+    }
+
+    #[inline(always)]
+    fn link_table(&mut self, links: &Rc<crate::link_table::LinkTable>) {
+        self.visit_link_table(links);
+    }
+
+    #[inline(always)]
+    fn arena_ephemeron(&mut self, tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>) {
+        self.meet_ephemeron(tv, pair);
+    }
+
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    fn set_tracing(&mut self, tv: TaggedValue) {
+        self.tracing = tv;
+    }
+
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    fn tracing(&self) -> TaggedValue {
+        self.tracing
+    }
+}
+
 // ============================================================================
 // Continuation-value tracing
 // ============================================================================
@@ -2876,7 +2967,8 @@ unsafe impl GcSlotVisitor<CoreModel> for GcVisitor<'_> {
 
     #[inline]
     fn host(&mut self, id: HostId) {
-        self.trace_host(id);
+        let heap = self.heap;
+        trace_host(self, heap, id);
     }
 
     /// Both marked strongly: the key and the datum are retained, which can

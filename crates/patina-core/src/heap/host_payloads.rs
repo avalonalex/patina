@@ -46,7 +46,7 @@
 //! - **Tracing**: each entry records its owner, the word its object was
 //!   allocated as (5a.0.7b, #1053),
 //!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
-//!   owner's trace arm (`GcVisitor::trace_object_children`) reports the id
+//!   owner's trace arm (`trace_object_children`) reports the id
 //!   (`SlotVisitor::host`), and `GcVisitor::trace_host`, one arm per kind,
 //!   clones the payload's `Rc`s out (a capture's one, a closure's two, a
 //!   specifier's one, a macro's one) under one short access
