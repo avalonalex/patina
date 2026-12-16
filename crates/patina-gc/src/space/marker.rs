@@ -2048,6 +2048,10 @@ mod tests {
                 fields { car: value, cdr: value }
             }
         }
+        // SAFETY: no field declared fixnum, host or link holds a reference, no kind
+        // is written after its initialization unless it has a barrier, and no
+        // tag names a foreign object but those `foreign_tags:` names.
+        unsafe impl crate::LayoutPromise for WalkModel {}
     }
 
     /// The walk state is drained once the stack and the rescans are empty,
@@ -2500,6 +2504,10 @@ mod tests {
         type Heap = ();
         const FOREIGN_TAGS: u8 = 1 << 0b011;
     }
+
+    // SAFETY: test-only; `TestModel`'s kinds, whose promise holds, with the
+    // foreign tag its tests' foreign objects carry named.
+    unsafe impl crate::LayoutPromise for ForeignPairs {}
 
     /// The same graphs, their foreign objects of tag `011`, under a model
     /// that names it: without `FOREIGN_TAGS` the marker would take them for

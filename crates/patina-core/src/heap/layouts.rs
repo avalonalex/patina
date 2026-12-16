@@ -31,9 +31,10 @@
 //! The declaration's structure is checked where it compiles: the table is a
 //! free `const`, which Rust always evaluates, so a kind that breaks a rule
 //! of `LayoutTable::new`'s, or a field whose type needs `Drop`, fails the
-//! build of this crate. Its roles are a promise the checks cannot test: a
-//! word declared `value` is traced, and one declared otherwise never is
-//! (`docs/GC_DESIGN.md` §7).
+//! build of this crate. What the checks cannot test, the roles, the barrier
+//! exemptions and the foreign tags, is promised beside it, in an `unsafe
+//! impl patina_gc::LayoutPromise` with its reasons (T2-C (a′) on #1053,
+//! `docs/GC_DESIGN.md` §7).
 
 patina_gc::declare_layouts! {
     pub model CoreModel;
@@ -48,6 +49,16 @@ patina_gc::declare_layouts! {
         fields { car: value, cdr: value }
     }
 }
+
+// SAFETY: the promises a declaration makes that its checks cannot test
+// (T2-C (a′) on #1053): (1) the pair's two fields are both `value`, so
+// every word it declares is traced, and it declares no `fixnum`, `host` or
+// `link` field to keep a reference from; (2) no kind is `never_barrier`;
+// (3) of the tags whose bit 2 is clear, `000` (fixnum), `001` (special)
+// and `010` (character) are immediates, and `011`, the arena pair's, is
+// the one that names an object of the arenas, which `foreign_tags` names;
+// the arenas' other tags, `100` to `111`, have bit 2 set.
+unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
 mod tests {
