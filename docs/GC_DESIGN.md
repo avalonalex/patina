@@ -2660,7 +2660,11 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   (`major_with_foreign`, `patina_gc::foreign`, both `#[doc(hidden)]` and
   outside the contract stage 6 freezes, deleted at #1057): the
   embedder's objects outside the blocks, core's four arenas until they
-  go. A reference the blocks refuse is the foreign space's to mark
+  go. A reference is the model's (`ObjectModel::is_reference`): bit 2
+  set, or a tag of `ObjectModel::FOREIGN_TAGS`, which `CoreModel` sets
+  to the arena pair's `011` (`declare_layouts!`' `foreign_tags:`), since
+  the marker would otherwise take a pair for an immediate and its sweep
+  free it. A reference the blocks refuse is the foreign space's to mark
   (`ForeignSpace::mark`); a word it marks is queued, unbounded as core's
   worklist is today, so the space needs no overflow rescan, and traced
   through it with the marker as visitor once the stack and the rescans

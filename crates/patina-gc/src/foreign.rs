@@ -6,7 +6,9 @@
 //!
 //! The marker asks the blocks first: a word they validate is theirs, and
 //! any other reference goes to the foreign space, whose answer of `None`
-//! refuses it. A foreign object is marked when it is reached, queued, and
+//! refuses it. A reference is the model's (`ObjectModel::is_reference`):
+//! bit 2 set, or a tag the model names in `ObjectModel::FOREIGN_TAGS`, as
+//! core names its arena pair's `011`. A foreign object is marked when it is reached, queued, and
 //! traced through the space with the marker as its visitor, so what it
 //! reaches is marked wherever it lives. Its ephemerons are the marker's to
 //! resolve, by the word of their key, in the same fixpoint as the blocks'
@@ -86,7 +88,7 @@ pub(crate) mod test_space {
     //! word of the given tag at an address no reservation holds.
 
     use super::ForeignSpace;
-    use crate::test_model::TestModel;
+    use crate::layout::ObjectModel;
     use crate::visit::SlotVisitor;
     use crate::word::Word;
 
@@ -128,7 +130,7 @@ pub(crate) mod test_space {
         /// The index `word` names, where it names a live object.
         pub(crate) fn index(&self, word: Word) -> Option<usize> {
             let raw = word.raw() & !15;
-            if word.raw() & 0b100 == 0 || raw < BASE {
+            if raw < BASE {
                 return None;
             }
             let i = ((raw - BASE) / 16) as usize;
@@ -144,7 +146,7 @@ pub(crate) mod test_space {
 
     // SAFETY: test-only; it keeps its marks as the clauses ask, reports
     // every value a node holds, and frees only the unmarked at its sweep.
-    unsafe impl ForeignSpace<TestModel> for TestForeign {
+    unsafe impl<M: ObjectModel> ForeignSpace<M> for TestForeign {
         fn mark(&mut self, word: Word) -> Option<bool> {
             let i = self.index(word)?;
             Some(!std::mem::replace(&mut self.marks[i], true))
@@ -161,7 +163,7 @@ pub(crate) mod test_space {
             }
         }
 
-        fn trace(&mut self, word: Word, visitor: &mut dyn SlotVisitor<TestModel>) {
+        fn trace(&mut self, word: Word, visitor: &mut dyn SlotVisitor<M>) {
             let i = self.index(word).expect("a live foreign object");
             assert!(self.marks[i], "traced before it was marked");
             self.traced.push(i);

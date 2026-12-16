@@ -22,6 +22,12 @@
 //! layout's `Tag` cannot express (its heap bit, bit 2, is clear), so how a
 //! moved pair is described before 5f is 5b's to decide.
 //!
+//! Its `foreign_tags` name the arena pair's tag, `011`, as a reference
+//! (`ObjectModel::FOREIGN_TAGS`): a marker of the model hands a word of
+//! that tag to the foreign space, the arenas from 5a.12c to #1057, where it
+//! would otherwise take it for an immediate. The arenas' other tags have
+//! bit 2 set.
+//!
 //! The declaration's structure is checked where it compiles: the table is a
 //! free `const`, which Rust always evaluates, so a kind that breaks a rule
 //! of `LayoutTable::new`'s, or a field whose type needs `Drop`, fails the
@@ -34,6 +40,9 @@ patina_gc::declare_layouts! {
     pub table CORE_LAYOUT;
     walks: crate::heap::TreeWalks;
     heap: crate::heap::Heap;
+    // The arena pair's tag, `011`, whose bit 2 is clear: a reference to
+    // the foreign space core lends a major from 5a.12c to #1057.
+    foreign_tags: 1 << 0b011;
     kind Pair = 0 {
         tag: 0b0100,
         fields { car: value, cdr: value }
@@ -43,6 +52,7 @@ patina_gc::declare_layouts! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TaggedValue;
     use patina_gc::layout::{FieldRole, HeaderRule, KindLayout};
     use patina_gc::{ObjectModel, Tag};
 
@@ -70,5 +80,34 @@ mod tests {
             fields,
             [("car", -4, FieldRole::Value), ("cdr", 4, FieldRole::Value)]
         );
+    }
+
+    /// The model's reference predicate agrees with the arena values' own,
+    /// for every tag: the pair's `011`, whose bit 2 is clear, through its
+    /// `foreign_tags`, the other heap tags through bit 2, and no immediate.
+    #[test]
+    fn every_arena_reference_is_one_of_the_model() {
+        let mut heap = crate::heap::Heap::new();
+        let pair = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+        let values = [
+            TaggedValue::fixnum(-7),
+            TaggedValue::fixnum(5),
+            TaggedValue::NULL,
+            TaggedValue::TRUE,
+            TaggedValue::character('x'),
+            pair,
+            heap.alloc_vector(vec![pair]),
+            heap.alloc_string("s".to_owned()),
+            heap.intern_symbol("a-symbol"),
+        ];
+        for value in values {
+            assert_eq!(
+                CoreModel::is_reference(value.to_word()),
+                value.is_heap_pointer(),
+                "{:#x}",
+                value.to_word().raw()
+            );
+        }
+        assert_eq!(<CoreModel as ObjectModel>::FOREIGN_TAGS, 1 << 0b011);
     }
 }

@@ -589,6 +589,25 @@ pub unsafe trait ObjectModel: Sized + 'static {
     /// delete it.
     type Heap: 'static;
 
+    /// The low three bits of a word that names an object of a foreign space
+    /// (`crate::foreign`) though its bit 2 is clear, a bit for each tag
+    /// (bit `k` for tag `k`): core's transitional pair tag `011` until
+    /// stage 5f (#1058), which a layout's `Tag` cannot express. The marker
+    /// hands such a word to the foreign space, never to the blocks, and
+    /// takes any other word with bit 2 clear for an immediate. 0, the
+    /// default, for every model but core's; `declare_layouts!`'
+    /// `foreign_tags:` clause sets it. 5a.12c's, deleted at 5f.
+    #[doc(hidden)]
+    const FOREIGN_TAGS: u8 = 0;
+
+    /// Whether `word` names an object, in the blocks or a foreign space:
+    /// bit 2 set, or a tag of [`Self::FOREIGN_TAGS`]. Never override it.
+    #[doc(hidden)]
+    #[inline(always)]
+    fn is_reference(word: crate::Word) -> bool {
+        word.raw() & 0b100 != 0 || Self::FOREIGN_TAGS & (1 << (word.raw() & 0b111)) != 0
+    }
+
     /// One step of the walk state's drain, for a visitor over this model:
     /// [`WalkState::drain`] of [`Self::Walks`], answering whether there was
     /// work. A collector calls it whenever its own worklist is empty, until
@@ -1000,6 +1019,27 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///     walks: NotState;
 /// }
 /// ```
+///
+/// A `foreign_tags:` clause that names tag 0, a fixnum's, fails the build
+/// (`ObjectModel::FOREIGN_TAGS`):
+///
+/// ```compile_fail,E0080
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     foreign_tags: 1 | 1 << 0b011;
+/// }
+/// ```
+///
+/// Its twin, naming tag `011` alone, compiles:
+///
+/// ```
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     foreign_tags: 1 << 0b011;
+/// }
+/// ```
 #[macro_export]
 macro_rules! declare_layouts {
     // A model's walk state or heap: the type its clause names, or `()`.
@@ -1084,6 +1124,7 @@ macro_rules! declare_layouts {
         $tvis:vis table $table:ident;
         $(walks: $walks:ty;)?
         $(heap: $heap:ty;)?
+        $(foreign_tags: $ftags:expr;)?
         $(
             kind $kind:ident = $id:literal {
                 tag: $tag:expr,
@@ -1172,7 +1213,15 @@ macro_rules! declare_layouts {
             const LAYOUT: &'static $crate::layout::LayoutTable = &$table;
             type Walks = $crate::declare_layouts!(@or_unit $($walks)?);
             type Heap = $crate::declare_layouts!(@or_unit $($heap)?);
+            const FOREIGN_TAGS: u8 = 0 $(| $ftags)?;
         }
+
+        // A fixnum's tag, 0, is never an object's: the marker parks a block
+        // ephemeron by its address, a word of that tag.
+        const _: () = ::core::assert!(
+            <$model as $crate::layout::ObjectModel>::FOREIGN_TAGS & 1 == 0,
+            "layout: foreign_tags names tag 0, a fixnum's"
+        );
     };
 }
 
