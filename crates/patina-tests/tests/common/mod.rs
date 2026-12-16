@@ -208,6 +208,22 @@ pub fn tree_walker_interpreter_zeal() -> TreeWalkInterpreter {
     tree_walker_interpreter_with(Interpreter::new(TreeWalker::with_gc_mode(GcMode::Zeal)))
 }
 
+/// [`vm_interpreter_zeal`] with the verifier on before and after every
+/// collection (`GcMode::ZealMajor`, what `PATINA_GC_ZEAL=major` selects;
+/// Q-Z1 (b) on #1053): a collection whose walks find a reference to a
+/// freed or reused slot panics there. Its verifier reads the
+/// stale-reference checks, which a debug test build has.
+pub fn vm_interpreter_zeal_major() -> Interpreter<VmBackend> {
+    vm_interpreter_with(VmBackend::with_gc_mode(GcMode::ZealMajor))
+}
+
+/// The tree-walker half of [`vm_interpreter_zeal_major`].
+pub fn tree_walker_interpreter_zeal_major() -> TreeWalkInterpreter {
+    tree_walker_interpreter_with(Interpreter::new(TreeWalker::with_gc_mode(
+        GcMode::ZealMajor,
+    )))
+}
+
 /// A path inside a caller-owned [`tempfile::TempDir`], which deletes the
 /// whole directory when it drops. Tests that hand a path to a Scheme program
 /// need it as a `String`; the guard stays with the caller so the directory

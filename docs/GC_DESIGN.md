@@ -2132,7 +2132,15 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   | Off | `PATINA_GC=0` *(testing lanes only — the no-collection reference run the differential suite diffs against, §11)* | collect only when `(gc)` has been called, or an open or a library read has run out of descriptors (#607, #783); no descriptor pressure |
   | Null | `PATINA_GC=null` *(measurement only — the GC benchmark set's lower bound, GC_PRD §16; 5a.9)* | never collect: no threshold is armed, `(gc)` and a descriptor retry do nothing, and a collection posted anyway (descriptor pressure, a nested loop's `(gc)`) is dropped at the next safe point. Memory grows without bound |
   | Stress | `PATINA_GC_STRESS[=n]` | collect once `n` allocations (default 1) have happened, whatever their size, **bypassing the adaptive `2·L` floor**; it still counts allocations, so the stress lanes' pinned counts do not depend on the byte account |
-  | Zeal | `PATINA_GC_ZEAL=entry` *(the zeal lane, §11 item 7)* | collect at **every** outermost safe point, allocation or not: the threshold is 0, so the collection that lowers the pending flag re-installs it and raises the flag again. Any other value panics; `entry` is GC_PRD §14's name, and the PRD's other zeal modes come with the redesign |
+  | Zeal | `PATINA_GC_ZEAL=entry` *(the zeal lane, §11 item 7)* | collect at **every** outermost safe point, allocation or not: the threshold is 0, so the collection that lowers the pending flag re-installs it and raises the flag again. Any other value but `major` panics; `entry` is GC_PRD §14's name, and the PRD's other zeal modes come with the redesign |
+  | Zeal-major | `PATINA_GC_ZEAL=major` *(5a.9; a check build's mode)* | zeal's trigger, with the verifier on before and after every collection (§11 item 7; Q-Z1 (b) on #1053): every collection is a major until stage 7's minors, so the name says what is collected, not when. It panics in a build without the stale-reference checks, which its verifier reads |
+
+  The verifier is a switch beside the mode, not a mode: `PATINA_GC_VERIFY=1`
+  walks the heap around each collection, and `PATINA_GC_VERIFY_ROOTS=1` the
+  roots alone (§11 item 7). Each takes `1`, or `0`, empty or unset; any
+  other value panics, and so does either one in a build without the checks.
+  A backend reads them whatever mode it was made in, since they change no
+  output.
 
   Stress deliberately ignores the adaptive floor: 8 MiB is half a million
   pairs, which is the opposite of what a stress lane wants.
@@ -4755,6 +4763,34 @@ visitor exists, and the stress lane is the real safety net.
    1000 iterations under zeal and fewer than 100 with no GC variable set.
    GC_PRD's zeal-`entry` replaces this mode at stage 3, collecting at every
    poll site, nested ones included.
+
+   **Zeal-major and the verifier (5a.9 on #1053).** `PATINA_GC_ZEAL=major`
+   collects as `entry` does, with the verifier on before and after every
+   collection (Q-Z1 (b), the owner's ruling of 2026-12-15), and the lane
+   runs under it with `scripts/run_gc_zeal.sh BINARY major`. The verifier
+   (`crates/patina-core/src/heap/verify.rs`) walks, from the providers the
+   collection is lent and the heap's own roots, every word they report and,
+   under `PATINA_GC_VERIFY`, every arena object they reach, by the marker's
+   own trace and a walk state with no frame account, so it re-stamps no
+   frame (#991). Until #1054 nothing is in blocks, so it checks each
+   reference against the arenas' stale-reference stamps (#621): not past
+   its arena, not free, not freed and reused since. Before the collection a
+   failure is a reference the mutator kept past its object's death, which
+   the marker's checks would report too once marking reached it, here with
+   its holder named; after it, a reference the marking missed and the
+   sweep freed while something reachable still names it, which the
+   accessors would report only when the program read it. It traces as the
+   marker does, so a field the trace omits it omits too; the sentinels
+   (item 8) guard that. Each verdict has a control in
+   `heap/verify.rs`'s tests, from a root, a field and a frame, and the
+   driver's two placements each have one (a root the marking misses, and
+   its twin with the verifier off, which runs clean). The same walk over
+   `patina-gc`'s blocks (`patina_gc::verify`, start granules, `END` bits,
+   invariant W, live counts) joins at #1054, when pairs move into blocks.
+   `hygiene_matrix.rs`'s
+   `an_introduced_definition_only_templates_reach_survives_zeal_major` runs
+   GC_PRD §17.4's `def-getter` shape under zeal-major on both backends,
+   which 5c's reclaiming of introduced definitions is held to.
 8. **Every traced field named, and tested with a sentinel (#623, §5.4).**
    The differential and zeal lanes see a missed trace edge only when no
    other path reaches the value; #47's `resume` was also stored in the

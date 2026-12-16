@@ -68,6 +68,7 @@ pub mod trace;
 pub(crate) mod trace_sentinels;
 // Core's walks of the structures shared off the heap through `Rc`, and the
 // walk state every slot visitor answers (D1 (b) on #1053).
+mod verify;
 pub(crate) mod walks;
 pub use walks::TreeWalks;
 // The adapter a crate that forbids unsafe code registers what it owns

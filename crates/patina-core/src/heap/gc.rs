@@ -82,6 +82,7 @@ use super::layouts::CoreModel;
 use super::mutator::Carrier;
 use super::telemetry::{CollectReason, CollectionRecord, PhaseTimes};
 use super::trace::Trace;
+use super::verify::{self, GcVerify};
 use super::walks::TreeWalks;
 use super::{
     GC_CHECK, Heap, HeapObjectData, HostId, HostPayload, IdentifierData, PromiseState, SharedHeap,
@@ -435,7 +436,7 @@ pub(crate) trait Collector {
     /// so with no record to keep the sweep's reading.
     #[cfg(any(test, feature = "test-support"))]
     fn collect(&mut self, heap: &mut Heap, roots: &[&dyn RootProvider<CoreModel>]) -> GcStats {
-        drive_collection(self, heap, roots).0
+        drive_collection(self, heap, roots, GcVerify::OFF).0
     }
 }
 
@@ -456,7 +457,9 @@ pub(crate) struct Collected {
 /// `patina_gc::Collector::collect`):
 /// 1. the copy of the registered providers, taken now, after the
 ///    controller asked them `ready` with nothing registered since;
-/// 2. the collection, from the lent providers, then the copy;
+/// 2. the collection, from the lent providers, then the copy, with the
+///    verifier's walks before and after it where `verify` asks for them
+///    (`heap/verify.rs`, 5a.9), from the same providers;
 /// 3. the frame account's settlement (`Heap::settle_frames`), from the
 ///    frame bytes the marking counted, which left the sweep at 5a.3;
 /// 4. the copy's drop. It can be a holder's last owner: a provider whose
@@ -476,6 +479,7 @@ pub(crate) fn drive_collection<C: Collector + ?Sized>(
     collector: &mut C,
     heap: &mut Heap,
     lent: &[&dyn RootProvider<CoreModel>],
+    verify: GcVerify,
 ) -> (GcStats, usize) {
     // The providers registered with the heap, beside those the machine
     // lends this collection (#682).
@@ -483,7 +487,9 @@ pub(crate) fn drive_collection<C: Collector + ?Sized>(
     let providers: Vec<&dyn RootProvider<CoreModel>> = (lent.iter().copied())
         .chain(registered.iter().map(|provider| &**provider))
         .collect();
+    verify::run(heap, &providers, verify, verify::Phase::Before);
     let collected = collector.collect_accounted(heap, &providers);
+    verify::run(heap, &providers, verify, verify::Phase::After);
     heap.settle_frames(collected.frame_bytes, false);
     drop(providers);
     drop(registered);
@@ -904,6 +910,16 @@ pub enum GcMode {
     /// `PATINA_GC_STRESS=1`. A torture lane, about 7x slower than stress 1:
     /// it runs on a subset of the suite (`scripts/run_gc_zeal.sh`).
     Zeal,
+    /// Collect as [`GcMode::Zeal`] does, with the verifier on before and
+    /// after every collection, the heap's walk and the roots' both
+    /// (`PATINA_GC_ZEAL=major`; Q-Z1 (b) on #1053, the owner's ruling of
+    /// 2026-12-15; `heap/verify.rs`). Every collection is a major until
+    /// stage 7's minors, and `entry` already collects at every outermost
+    /// poll, so the two differ only in the verifier until then; the name
+    /// says what is collected, so that `major`, `minor` and `alternate`
+    /// stay one family at stage 7. Its verifier reads the stale-reference
+    /// checks: a check build's mode.
+    ZealMajor,
     /// Never collect, `(gc)` and a descriptor retry included
     /// (`PATINA_GC=null`; `PRD/GC_PRD.md` §16, 5a.9 on #1053): the lower
     /// bound the GC benchmark set reads its collectors against, as
@@ -924,11 +940,13 @@ impl GcMode {
     /// follows an allocation; larger values trade coverage for runtime), and
     /// `PATINA_GC_ZEAL=entry` collects at every outermost safe point.
     ///
-    /// Zeal wins over stress, and stress over `PATINA_GC=0`. `entry` is the
-    /// one zeal mode today's collector has, spelled as GC_PRD §14 spells it;
-    /// the PRD's others (`major`, `minor`, `alternate`, `move-all`) come with
-    /// the redesign. Any other value panics rather than run a torture lane
-    /// that is quietly not torturing anything.
+    /// Zeal wins over stress, and stress over `PATINA_GC=0`. `entry` and
+    /// `major` ([`GcMode::ZealMajor`], 5a.9) are the zeal modes today's
+    /// collector has, spelled as GC_PRD §14 spells them; the PRD's others
+    /// (`minor`, `alternate`, `move-all`) come with the redesign. Any other
+    /// value panics rather than run a torture lane that is quietly not
+    /// torturing anything, and so does `major` in a build without the
+    /// stale-reference checks, which its verifier reads.
     ///
     /// `PATINA_GC` takes `0`, `null` ([`GcMode::Null`], 5a.9), and `1` for
     /// the default; unset or empty is the default too. Any other value
@@ -969,10 +987,15 @@ impl GcMode {
         if let Some(v) = flag("PATINA_GC_ZEAL") {
             match v.as_str() {
                 "entry" => GcMode::Zeal,
+                "major" => {
+                    verify::require_checks("PATINA_GC_ZEAL=major");
+                    GcMode::ZealMajor
+                }
                 other => panic!(
-                    "PATINA_GC_ZEAL={other}: today's collector has one zeal mode, \
-                     `entry` (collect at every outermost safe point); GC_PRD §14's \
-                     others come with the redesign"
+                    "PATINA_GC_ZEAL={other}: today's collector has two zeal modes, \
+                     `entry` (collect at every outermost safe point) and `major` \
+                     (the same, with the verifier on); GC_PRD §14's others come \
+                     with the redesign"
                 ),
             }
         } else if let Some(v) = flag("PATINA_GC_STRESS") {
@@ -994,6 +1017,7 @@ impl std::fmt::Display for GcMode {
             GcMode::On => f.write_str("adaptive"),
             GcMode::Stress(n) => write!(f, "PATINA_GC_STRESS={n}"),
             GcMode::Zeal => f.write_str("PATINA_GC_ZEAL=entry"),
+            GcMode::ZealMajor => f.write_str("PATINA_GC_ZEAL=major"),
             GcMode::Null => f.write_str("PATINA_GC=null"),
         }
     }
@@ -1006,6 +1030,10 @@ impl std::fmt::Display for GcMode {
 pub struct GcController {
     mode: GcMode,
     collector: MarkSweepCollector,
+    /// The verifier's walks around each collection (`heap/verify.rs`):
+    /// what `PATINA_GC_VERIFY` and `PATINA_GC_VERIFY_ROOTS` ask for, and
+    /// both under [`GcMode::ZealMajor`].
+    verify: GcVerify,
 }
 
 impl GcController {
@@ -1019,12 +1047,21 @@ impl GcController {
     /// backends' `with_gc_mode` constructors, which a test that compares
     /// collecting with not collecting uses (#626). Not an interface: an
     /// embedder's interpreter collects in the mode the environment selects.
+    ///
+    /// The verifier is read from the environment whatever the mode: it
+    /// changes no output, only panics where a check fails, so a test that
+    /// names its mode still runs it in a verifying lane.
     #[doc(hidden)]
     pub fn new(mode: GcMode) -> Self {
         count_log::open_if_asked();
+        let by_mode = match mode {
+            GcMode::ZealMajor => GcVerify::ALL,
+            _ => GcVerify::OFF,
+        };
         Self {
             mode,
             collector: MarkSweepCollector::new(),
+            verify: by_mode.union(GcVerify::from_env()),
         }
     }
 
@@ -1060,7 +1097,7 @@ impl GcController {
             GcMode::Stress(n) => GcThreshold::allocations(n),
             // Already crossed: installing it raises the pending flag, and
             // `collect` re-installs it after every sweep.
-            GcMode::Zeal => GcThreshold::allocations(0),
+            GcMode::Zeal | GcMode::ZealMajor => GcThreshold::allocations(0),
         };
         threshold.with_descriptors(account::descriptor_pressure_threshold())
     }
@@ -1104,7 +1141,7 @@ impl GcController {
         let allocated = heap.bytes_since_gc() as u64;
         let reclaimed = heap.bytes_reclaimed();
         let (wait_bytes, wait) = heap.take_collection_wait(started);
-        let (stats, external) = drive_collection(&mut self.collector, heap, roots);
+        let (stats, external) = drive_collection(&mut self.collector, heap, roots, self.verify);
         count_log::note_collection();
         // Sweep lowered the pending flag; re-arm the threshold that raises it.
         // This is what lets `note_alloc` compare against a stored number
@@ -1194,7 +1231,7 @@ impl GcController {
     fn reason(&self, heap: &Heap) -> CollectReason {
         let threshold = heap.gc_threshold;
         if heap.allocs_since_gc >= threshold.allocations {
-            if matches!(self.mode, GcMode::Zeal) {
+            if matches!(self.mode, GcMode::Zeal | GcMode::ZealMajor) {
                 CollectReason::Zeal
             } else {
                 CollectReason::Stress
@@ -5202,6 +5239,10 @@ mod tests {
             bytes: 1 << 20,
         };
         let mut controller = GcController::new(GcMode::On);
+        // This provider's trace gives bytes back, once a trace: the
+        // verifier's walks (`PATINA_GC_VERIFY`) trace each provider twice
+        // more, and would give back what is not charged.
+        controller.verify = GcVerify::OFF;
         controller.collect(&mut shared.borrow_mut(), &[&roots], false);
         assert_eq!(handle.held(), 1 << 20);
         assert_eq!(shared.borrow().live_bytes(), 1 << 20);
@@ -5322,6 +5363,7 @@ mod tests {
             GcMode::On,
             GcMode::Stress(3),
             GcMode::Zeal,
+            GcMode::ZealMajor,
             GcMode::Null,
         ] {
             let (shared, gc, _roots, handle, marked) = collected_and_unfinished(mode);
@@ -5337,12 +5379,20 @@ mod tests {
             );
             let bytes = match mode {
                 GcMode::On => DEFAULT_MIN_BYTES,
-                GcMode::Off | GcMode::Stress(_) | GcMode::Zeal | GcMode::Null => usize::MAX,
+                GcMode::Off
+                | GcMode::Stress(_)
+                | GcMode::Zeal
+                | GcMode::ZealMajor
+                | GcMode::Null => usize::MAX,
             };
             assert_eq!(heap.gc_threshold().bytes, bytes, "{mode}");
             // Zeal's collection is posted again by the collection itself,
             // and the finish posts none of its own.
-            assert_eq!(posted, matches!(mode, GcMode::Zeal), "{mode}");
+            assert_eq!(
+                posted,
+                matches!(mode, GcMode::Zeal | GcMode::ZealMajor),
+                "{mode}"
+            );
             assert_eq!(heap.mutator().gc_posted(), posted, "{mode}");
         }
     }
@@ -6113,6 +6163,7 @@ mod tests {
         let mut controller = GcController {
             mode: GcMode::On,
             collector: MarkSweepCollector::with_min_bytes(1),
+            verify: GcVerify::OFF,
         };
 
         // Two live pairs held by a root, one garbage.
@@ -6233,6 +6284,7 @@ mod tests {
         let gc = RefCell::new(GcController {
             mode: GcMode::Zeal,
             collector: MarkSweepCollector::new(),
+            verify: GcVerify::OFF,
         });
         let no_roots = TestRoots::default();
         let mut driver = GcDriver::acquire(&shared).expect("the carrier's driver is free");

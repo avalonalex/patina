@@ -579,7 +579,12 @@ fi
 # still above its count without stress. The counts before it had moved from
 # the figures above between 4f.7 and that PR, unrecorded then:
 # gc_tree_walker 183029 to 185440 at 16 and 149457 to 148849 without
-# stress, gc_vm 67752 to 70704 and 40156 to 40083)
+# stress, gc_vm 67752 to 70704 and 40156 to 40083); and hygiene_matrix's
+# test count re-pinned 2026-12-16 for 5a.9's third PR (#1053), which adds
+# an_introduced_definition_only_templates_reach_survives_zeal_major: the
+# def-getter shape under zeal-major on both backends, whose 241
+# collections count whatever the lane's variable says, so its count at 16
+# from 23699 to 23940 and without stress from 14 to 255, the minimum left
 TARGETS=(
     "callability 16 31 13"                    # 2201 (0)
     "control_flow_matrix 16 340 3"            # 5146 (0)
@@ -590,7 +595,7 @@ TARGETS=(
     "gc_tree_walker 16 160000 45"             # 186729 (148850)
     "gc_vm 16 44833 58"                       # 71993 (40084)
     "host_environments 16 83806 36"           # 167968 (766)
-    "hygiene_matrix 16 11136 28"              # 23699 (14)
+    "hygiene_matrix 16 11136 29"              # 23940 (255)
     "interpreter_api 16 138 28"               # 3139 (8)
     "library_loading 16 46 9"                 # 131 (0): see the header
     "macro_definition_env 16 16626 62"        # 41184 (167): see the header
