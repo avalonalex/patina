@@ -329,7 +329,7 @@ impl<M: ObjectModel> MarkRegion<M> {
                 EpilogueStep::BreakEphemerons => marker.break_ephemerons(),
                 EpilogueStep::Finalization => {
                     let mut refused = 0;
-                    stats.finals_queued = weak.finals.classify_major(|word| {
+                    stats.finals_queued = weak.finals.classify_major(|word, _, _| {
                         // A word validation refuses is kept, and counted.
                         marker.liveness(word).unwrap_or_else(|| {
                             refused += 1;

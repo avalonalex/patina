@@ -240,7 +240,7 @@ impl UnderTest for Reference {
                     weak.finals.queue_found(&dead);
                 }
                 EpilogueStep::Finalization => {
-                    weak.finals.classify_major(|word| self.reached(word));
+                    weak.finals.classify_major(|word, _, _| self.reached(word));
                 }
                 EpilogueStep::PostPause => self.spaces.classify_rest(),
                 _ => {}
