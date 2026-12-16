@@ -2587,10 +2587,12 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   major more empty. A block taken this cycle, which the overflow
   allocator can take off the free list ahead of the scan, carries this
   major in `swept_epoch`, and the scan skips it, so a block in use is
-  never classified. Since 5a.6's PR 1, `mark_object` sets an object's
+  never classified. Since 5a.6's PR 1, the mark (`mark_span` since Q-B1
+  (b) on #1053, `mark_object` before) sets an object's
   `STATE` to the epoch, keeping bits 3–7, sets `END` on its last granule
   and adds its granules to its block's live count, re-stamped where the
-  count is an earlier major's; and `Regions::object_at` validates the
+  count is an earlier major's, from the start byte and the block its
+  validation read, so the two load the byte once; and `Regions::object_at` validates the
   extent a word names before anything is traced (`space::mark`): a
   reference on a tag the table uses, in a block of the small-object space,
   a header the table knows on a headered tag, a size from the kind (a

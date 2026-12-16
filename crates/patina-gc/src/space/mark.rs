@@ -29,8 +29,9 @@ const REFERENCE_BIT: u64 = 0b0100;
 pub(crate) const HEADER_LOW: u64 = 0x81;
 
 /// An object of the small-object space, as validation found it: where it
-/// starts, how many granules it covers, its kind and its block. The extent
-/// lies inside the block.
+/// starts, how many granules it covers, its kind and its block, and its
+/// start granule's metadata byte as validation read it. The extent lies
+/// inside the block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ObjSpan {
     /// Its first byte, on a granule.
@@ -41,6 +42,12 @@ pub(crate) struct ObjSpan {
     pub(crate) kind: KindId,
     /// The block it lies in.
     pub(crate) block: BlockIndex,
+    /// Its start granule's metadata byte, read once by validation (for
+    /// `HASH_MOVED`) and again by nothing: the marker marks the span at
+    /// once, from this byte and this block (`Spaces::mark_span`; Q-B1 (b)
+    /// on #1053, the one lever of (a) that costs no check). A span kept
+    /// across a mark, or a write to the byte, holds a stale one.
+    pub(crate) meta: u8,
 }
 
 /// Whether `word` is a heap reference's: bit 2 of its tag set (§5).
@@ -119,7 +126,8 @@ impl Regions {
             // `LayoutTable::new` refuses a tail with no header.
             (HeaderRule::Headerless, Some(_)) => return None,
         };
-        let size = if self.meta(start).load() & HASH_MOVED != 0 {
+        let meta = self.meta(start).load();
+        let size = if meta & HASH_MOVED != 0 {
             size + GRANULE
         } else {
             size
@@ -133,6 +141,7 @@ impl Regions {
             granules: (size / GRANULE) as u16,
             kind,
             block,
+            meta,
         })
     }
 }
