@@ -103,6 +103,13 @@ impl FinalRegistry {
 
     /// Classification: queue every entry whose object `live` says is dead,
     /// and answer those it queued.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the reference classification the tests hold MarkRegion's epilogue to, since the switch (5a.12c)"
+        )
+    )]
     fn queue_dead(
         &self,
         mut live: impl FnMut(TaggedValue, FinalKind, u32) -> bool,
@@ -224,6 +231,13 @@ impl Heap {
     /// queued payload's `CompiledMacro`, which the drain drops (#1026).
     /// The give-up is idempotent, so the namespace's drop gives nothing back
     /// a second time.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the reference classification the tests hold MarkRegion's epilogue to, since the switch (5a.12c)"
+        )
+    )]
     pub(crate) fn queue_dead_finals(&mut self, marks: &MarkBits) {
         let objects = &self.objects;
         let queued = self.handles.finals().queue_dead(|object, kind, id| {

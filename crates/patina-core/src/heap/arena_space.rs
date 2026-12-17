@@ -28,17 +28,10 @@
 //! finalization lists, which its step 7 classifies; the sweep that follows
 //! runs only what is left ([`Heap::sweep_after_epilogue`]).
 //!
-//! Nothing in production drives it yet: the switch (5a.12c) does. Until
-//! then the tests hold it to `run_mark_phase` followed by core's
-//! classification and sweep (`heap/fixpoint_tests.rs`).
-
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "5a.12c's switch drives it; until then only the tests"
-    )
-)]
+//! It drives every production collection since the switch (5a.12c, #1053):
+//! `MarkSweepCollector` lends it the heap's collector. The tests hold it to
+//! `run_mark_phase` followed by core's classification and sweep, which
+//! they keep as the reference (`heap/fixpoint_tests.rs`).
 
 use std::rc::Rc;
 
@@ -171,7 +164,17 @@ unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
     #[inline]
     fn ephemeron(&self, word: Word) -> Option<Option<(Word, Word)>> {
         let tv = self.arena_value(word)?;
-        let pair = self.heap.ephemeron_state(tv)?;
+        // Read raw, as the object trace reads a slot: a word naming a freed
+        // slot is the sweep's to diagnose (`mark_free_slots`, "marking
+        // reached it"), not an accessor's use-after-free, which would name
+        // the program's read rather than the marking's reach.
+        if !tv.is_object() {
+            return None;
+        }
+        let super::HeapObjectData::Ephemeron(pair) = self.heap.objects[tv.heap_index() as usize]
+        else {
+            return None;
+        };
         let broken = self
             .broken_bits
             .as_ref()
