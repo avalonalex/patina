@@ -1600,7 +1600,11 @@ impl FinalRegistry {
 
 4f builds this table in an interim form ([#987], the 4f start's D2 on [#782]): a typed slab inside core, its entries a
 closed internal enum stored inline and keyed by a `u32` `HostId` (with a generation in check builds), all
-`pub(crate)`, rather than `Box<dyn HostPayload>`; the form 5a's trait takes is left to 5a's plan.
+`pub(crate)`, rather than `Box<dyn HostPayload>`; the form 5a's trait takes is left to 5a's plan. Before 5c, whose
+tree-walker lambda is the first host owner in blocks, the id became one word in every build (T2-B (a) on [#1053], the
+owner's ruling of 2026-12-15): the index in bits 0–31 and a generation masked to 29 bits in bits 32–60, zero in a
+release build, so the id is a fixnum's payload and a host field holds it (`HostId::to_word`, `from_word`). An id kept
+past `2^29` reuses of its slot reads as current; core's `check_owner` catches that case independently.
 
 5a.7 departs from the sketch in three places so far. Its PR 1 keeps the pending ephemerons in the marker, for one
 marking, their chains in the ephemerons' own link words, so `WeakRegistry` has no `ephemerons` field. Its PR 2 builds

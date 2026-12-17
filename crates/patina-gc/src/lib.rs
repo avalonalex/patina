@@ -124,7 +124,7 @@ pub use collector::{
 };
 pub use config::{HeapConfig, HeapPolicy};
 pub use finalize::{FinalCounts, FinalKind, FinalRegistry};
-pub use host::{Generation, HostId};
+pub use host::{GENERATION_BITS, Generation, HostId};
 pub use layout::{LayoutPromise, LayoutTable, ObjectModel, Tag};
 pub use mark_region::{EmbedderSteps, EpilogueStep, MarkRegion, MarkStats};
 pub use meta::MetaByte;

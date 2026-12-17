@@ -854,8 +854,11 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   account, #991)
   (`heap/host_payloads.rs`): a typed slab behind one `HeapTable`, each entry
   an internal enum inline with its owner's word (which carries the entry's
-  queued flag in a spare bit, so the slot stays four words; 5a.0.7b, #1053), keyed by a `u32`
-  `HostId` with a generation in a check build, so a stale id panics. The
+  queued flag in a spare bit, so the slot stays four words; 5a.0.7b, #1053), keyed by a
+  `HostId`, one word in every build (T2-B (a) on #1053): a `u32` index and, in a check build, a
+  29-bit generation, so a stale id panics, the two together a fixnum's payload, so that a block
+  object's host field can hold the id itself (`HostId::to_word`, `from_word`; zero generation
+  bits in a release build, where the id is still a word). The
   slab's capacity is charged as external bytes (`(gc-stats)`'s
   `host-payload-bytes`, the part of `external-bytes` that is the slab's),
   and given back as it shrinks, once per collection, below a quarter of the

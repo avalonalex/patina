@@ -1362,14 +1362,18 @@ mod tests {
             heap.pair(fixnum(3), fixnum(0)),
         );
         let (_, first) = hosts.add(fixnum(0), vec![a]);
-        let (reported, _) = hosts.add(fixnum(0), vec![b]);
+        let (reported, reported_word) = hosts.add(fixnum(0), vec![b]);
         let (_, gone) = hosts.add(fixnum(0), vec![c]);
         hosts.get_mut(2).queue_for_test();
+        let stamp = crate::host::Generation::default();
+        // Slot 1's index under the first registration's generation: stale.
+        let stale = HostId::from_parts(1, stamp).to_word();
         let roots = [
             host_naming(&heap, first),
             host_naming(&heap, first),
-            host_naming(&heap, TestHosts::word(1)),
-            host_naming(&heap, TestHosts::word(9)),
+            host_naming(&heap, reported_word),
+            host_naming(&heap, HostId::from_parts(9, stamp).to_word()),
+            host_naming(&heap, stale),
             host_naming(&heap, gone),
         ];
         heap.start();
@@ -1398,7 +1402,8 @@ mod tests {
                 counts.stale_host_words,
                 counts.hosts_untraced
             ),
-            (2, 2, 0)
+            // The stale word is slot 1's own in a release build.
+            (2, if crate::GC_CHECK { 3 } else { 2 }, 0)
         );
     }
 
