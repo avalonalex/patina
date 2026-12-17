@@ -144,7 +144,8 @@ case "$LANE" in
     r6rs) RUN_DIR=tests/r6rs/run ;;
 esac
 
-# The interval a suite runs at, or "-" for a suite left out of the lane.
+# The interval a suite runs at. None is left out since ephemeron joined
+# (5a.12c, #1053).
 interval_for() {
     case "$LANE_NAME:$1" in
         r7rs-*:ephemeron) echo 262144 ;;
@@ -237,10 +238,6 @@ fail=0
 lane_start=$SECONDS
 for suite in "${SUITES[@]}"; do
     interval=$(interval_for "$suite")
-    if [ "$interval" = - ]; then
-        echo "SKIP $suite: left out of the lane (see the header)"
-        continue
-    fi
     run="$OUT/${suite//\//_}"
     rm -rf "$run"
     mkdir -p "$run/count"

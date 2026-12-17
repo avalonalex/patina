@@ -114,7 +114,7 @@ class Lanes(unittest.TestCase):
                 % (suite, suite))
         self.baseline = self.root / 'scheme_tests/reports/larceny_gc_stress.tsv'
         self.baseline.parent.mkdir(parents=True)
-        self.pin(['alpha', 'beta', 'stream'])
+        self.pin(['alpha', 'beta', 'stream', 'ephemeron'])
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
                         PATINA_BIN=str(self.bin / 'patina'), LARCENY_TESTS_DIR=str(self.lib))
         for name in ('PATINA_GC', 'PATINA_GC_STRESS', 'PATINA_GC_ZEAL', 'PATINA_GC_COUNT_DIR',
@@ -177,7 +177,7 @@ class Lanes(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('OK   alpha at 16: pass 10/10, 1000 collections', result.stdout)
         self.assertIn('OK   stream at 4096: pass 10/10', result.stdout)
-        self.assertIn('SKIP ephemeron', result.stdout)
+        self.assertIn('OK   ephemeron at 262144: pass 10/10', result.stdout)
 
     def test_nightly_lane_fails_a_changed_tally(self):
         result = self.run_script('run_larceny_gc_stress.sh', mode='tally')
@@ -194,7 +194,7 @@ class Lanes(unittest.TestCase):
                                'without stress pass 10/10: stress changed the tally')
 
     def test_nightly_lane_holds_only_the_total_of_a_row_with_dashes(self):
-        self.pin(['alpha', 'beta', 'stream'], status='-', passed='-')
+        self.pin(['alpha', 'beta', 'stream', 'ephemeron'], status='-', passed='-')
         for mode in ('ok', 'tally'):
             result = self.run_script('run_larceny_gc_stress.sh', mode=mode)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -208,13 +208,13 @@ class Lanes(unittest.TestCase):
             'exit status 139 after a pass tally, which exits 0')
 
     def test_nightly_lane_fails_a_run_on_the_other_backend(self):
-        self.pin(['alpha', 'beta', 'stream'], lane='r7rs-tree-walker')
+        self.pin(['alpha', 'beta', 'stream', 'ephemeron'], lane='r7rs-tree-walker')
         result = self.run_script('run_larceny_gc_stress.sh', '--tree-walker')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_lane_fails(
             self.run_script('run_larceny_gc_stress.sh', '--tree-walker', mode='other-backend'),
             'the process ran other than the tree-walker backend')
-        self.pin(['alpha', 'beta', 'stream'])
+        self.pin(['alpha', 'beta', 'stream', 'ephemeron'])
         self.assert_lane_fails(
             self.run_script('run_larceny_gc_stress.sh', mode='other-backend'),
             'the process ran other than the vm backend')
@@ -237,7 +237,7 @@ class Lanes(unittest.TestCase):
                                'the process ran under another mode')
 
     def test_nightly_lane_fails_a_suite_with_no_row_and_a_row_with_no_suite(self):
-        self.pin(['alpha', 'stream', 'gamma'])
+        self.pin(['alpha', 'stream', 'ephemeron', 'gamma'])
         result = self.run_script('run_larceny_gc_stress.sh')
         self.assert_lane_fails(result, 'no pinned row for r7rs-vm beta')
         self.assertIn('FAIL gamma: pinned in', result.stdout)
@@ -257,7 +257,7 @@ class Lanes(unittest.TestCase):
         rows = self.baseline.read_text().splitlines()
         self.assertEqual(rows[0], '# a comment')
         self.assertIn('r7rs-vm\talpha\tfail\t9\t10\t500', rows)
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(rows), 5)
 
     def test_nightly_lane_update_does_not_pin_a_failed_run(self):
         self.pin([])
