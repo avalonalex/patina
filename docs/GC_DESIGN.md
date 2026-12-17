@@ -249,7 +249,9 @@ roots live with their owners; policy is swappable.
 
 The contract's `Collector<M>`, `Roots`, `MutatorSet` and `PinToken` are
 `patina-gc`'s since 5a.3; core's collector implements its own
-crate-private trait until 5a.12c (D18 on #1053).
+crate-private trait (D18 on #1053), which since the switch (5a.12c) marks
+through `MarkRegion<CoreModel>` with the arenas as its foreign space
+(`heap/arena_space.rs`); the contract's `Collector` impl follows.
 
 ### 4.1 Traits
 
@@ -741,15 +743,16 @@ holds, before the sweep reads them to set L. Every collection is a major
 today, so every collection recycles; from stage 7 a minor prunes young
 entries only.
 
-*The passes' order deviates from `PRD/GC_PRD.md` §9.9's.* The ports', the
-namespaces' and the syntax tables' passes are step 6's (the weak tables), and
-all run inside `Heap::sweep`, so after classification, step 7
-(`queue_dead_finals`, which `MarkSweepCollector::collect` runs before the
-sweep): GC_PRD's order puts step 6 first. They touch nothing in common —
-classification reads the `FinalRegistry` and the objects' marks, the passes
-the port table's other entries, the stores and the syntax tables — so the
-order is not observable, and the passes stay where the mark bits are
-consumed (#818, #836, #788, #791).
+*The passes run in §9.9's order since the switch* (5a.12c, #1053). The
+ports', the placeholders' and the code store's passes are step 6's and step
+8's, and run inside `MarkRegion`'s major, beside the payload table's prune and
+before the registry's classification, step 7 (`CoreSteps`,
+`heap/arena_space.rs`); `Heap::sweep_after_epilogue` runs the rest. Until the
+switch they ran inside `Heap::sweep`, after classification
+(`queue_dead_finals`), which the tests keep as the reference: they touch
+nothing in common, so the order was not observable (#818, #836, #788, #791).
+The scope sets' and document tables' passes stay in the sweep: they are
+judged by bitsets the marking fills, not by a word's liveness.
 
 Sweep completion is the "collection happened" boundary: it resets the
 allocation counter and clears any pending `(gc)` request, so alternative
@@ -932,14 +935,14 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   (§6.2), counted in the pause and the MMU, so moving the flush out of the
   sweep moved time between columns and hid none. The census's
   `sweep_ns_per_slot` falls on I/O workloads for that reason alone.
-- **The order deviates from `PRD/GC_PRD.md` §9.9's.** The drain runs inside
-  the collection entry, so before the VM's code release, which the backend
-  runs once the entry returns (`VmState::after_collection`, then
-  `absorb_dead_code`). GC_PRD §9.9 puts code release (step 8) before the
-  finalizers (step 11). Stage 4e, which this text once said would restore
-  the order, made code release independent of the sweep but left it in the
-  backend, after the drain; no stage has moved it into the collector yet,
-  and §14's order obligation of every `Collector` is where it is due. The two share one
+- **The order, since the switch** (5a.12c, #1053). Code release is decided
+  at step 8, inside `MarkRegion`'s major, where the dead descriptors'
+  entries leave the code store for its pending list (`CoreSteps`); only the
+  bodies' drop waits for the VM, which drains the list once the entry
+  returns (`VmState::after_collection`, then `absorb_dead_code`), after the
+  finalization drain (the owner's ruling of 2026-12-16 on #1141). Until the
+  switch the release itself ran there, after the drain, against GC_PRD
+  §9.9's step 8 before the finalizers. The two share one
   thing since #992, a namespace a dead specifier's entry and a released
   unit's link table both hold, and its charge leaves once in either order:
   the give-up is idempotent, so whichever drops the last `Rc` gives it back,
@@ -2763,7 +2766,14 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   and the port table, code store and registry the epilogue leaves, on
   every shape there, link tables, handles, the default prompt tag,
   captured frames, ports, payload owners and code descriptors among them.
-  Production does not lend one before the switch.
+  Since the switch (5a.12c) every production collection is such a major:
+  the heap holds its `MarkRegion<CoreModel>`, over the heap's reservation,
+  and `MarkSweepCollector` lends it the heap (`Heap::take_region`), marks
+  through `mark_with_region` and sweeps with `sweep_after_epilogue`; the
+  collection's phases are the major's, with what `mark_with_region` does
+  around it and the arenas' sweep booked to the sweep, and its `complete` is
+  the major's judgment (`MarkStats::is_complete`). `run_mark_phase` and
+  core's classification are the tests' reference only.
   Still to come: the poison fill of holes (#1054, D5).
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
   unhinted try, the window's edges); 10,000 placed 16 GiB reservations,
