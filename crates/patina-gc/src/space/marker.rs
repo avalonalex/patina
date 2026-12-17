@@ -226,6 +226,12 @@ pub(crate) struct Marker<'a, M: ObjectModel, F: ForeignSpace<M> = NoForeign> {
     /// Every wait with a foreign side, by its key's word or, for a block
     /// key, its start.
     foreign_waits: PendingKeys,
+    /// The last reference [`Self::root`] marked, whose repeats need
+    /// nothing: a walk of frames reports one word again and again, a
+    /// deep recursion's closure in each frame. Marking is monotonic, so a
+    /// word marked once this marking stays marked; 0, a fixnum's word,
+    /// until the first.
+    last_root: Word,
 }
 
 impl<'a, M: ObjectModel> Marker<'a, M> {
@@ -286,6 +292,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             foreign_queue: Vec::new(),
             foreign_reported: Vec::new(),
             foreign_waits: PendingKeys::default(),
+            last_root: Word::from_raw(0),
         }
     }
 
@@ -554,6 +561,12 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         if !M::is_reference(word) {
             return None;
         }
+        // A foreign tag's word, bit 2 clear: `object_at`'s first refusal,
+        // without the call, as in `child`.
+        if !super::mark::is_reference(word) {
+            self.mark_foreign(word);
+            return None;
+        }
         let Some(span) = self.spaces.regions().object_at(M::LAYOUT, word) else {
             self.mark_foreign(word);
             return None;
@@ -721,10 +734,30 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     }
 
     /// Mark `word`, a value a visitor was shown, and push it to be scanned.
+    #[inline(always)]
     fn root(&mut self, word: Word) {
+        // An immediate, which marks nothing and leaves the last reference
+        // in place: a frame's live registers between two frames' closures.
+        if !M::is_reference(word) {
+            return;
+        }
+        // A repeat of the reference just marked: what marking it did (the
+        // push, the foreign space's queue, a refusal's count) is done.
+        if word == self.last_root {
+            return;
+        }
+        self.root_marked(word);
+    }
+
+    /// [`Self::root`] past its two checks, out of line: the checks are
+    /// inlined into every report a walk of frames makes, and this is
+    /// reached only for a reference that is not the last one's repeat.
+    #[inline(never)]
+    fn root_marked(&mut self, word: Word) {
         if let Some(span) = self.mark(word) {
             self.push(Entry::Object(span));
         }
+        self.last_root = word;
     }
 
     /// Push `entry`, or set its object aside where the stack is at its cap.

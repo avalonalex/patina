@@ -1947,6 +1947,10 @@ pub(crate) fn trace_host<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap, id:
 
 /// Trace the children of `tv`, an object of an arena that `edges` marked:
 /// a pair's car and cdr, a vector's elements, and an object's by its arm.
+/// Inlined into the marker's drain, the loop that runs it for every arena
+/// object marked: LLVM outlined it once the root path changed shape,
+/// costing earley's mark 14%.
+#[inline(always)]
 pub(crate) fn trace_children<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap, tv: TaggedValue) {
     let idx = tv.heap_index() as usize;
     if tv.is_pair() {
