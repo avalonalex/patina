@@ -2748,11 +2748,12 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   table's prune, the dead plain ports and placeholders and the namespace
   charges the queued payloads held; at step 7 the major classifies the
   lists; at step 8 the dead code descriptors' entries leave the code
-  store for its pending list. **Step 8, as proposed for the switch:** the
-  release is decided there, in order, under the collection's borrow, and
-  only the bodies' drop waits for the VM's drain after `collect` returns,
-  as the finalization drain waits; so the second deviation above narrows
-  to the drop. Once the major returns, `mark_with_region` takes the dead
+  store for its pending list. **Step 8** (the owner's ruling of
+  2026-12-16 on #1141, answering Q-N3's sub-question): the release is
+  decided there, in order, under the collection's borrow, and only the
+  bodies' drop waits for the VM's drain after `collect` returns, as the
+  finalization drain waits; so the second deviation above narrows to the
+  drop. Once the major returns, `mark_with_region` takes the dead
   file ports' charges and runs a check build's slot checks
   (`Heap::finish_lent_classification`), breaks the ephemerons, and
   answers the bits for `Heap::sweep_after_epilogue`, the sweep without

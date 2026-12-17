@@ -129,7 +129,8 @@ pub const STEPS: [EpilogueStep; 10] = [
 /// ([`MarkRegion::major_with_foreign`]), until the `Collector` impl gives
 /// `collect` its surface (Q-N2 on #1053). Core's (5a.12c) decides the VM's
 /// code release at step 8 and leaves only the bodies' drop to the VM's
-/// drain after `collect` (`docs/GC_DESIGN.md` §4.6).
+/// drain after `collect` (the owner's ruling of 2026-12-16 on #1141;
+/// `docs/GC_DESIGN.md` §4.6).
 #[doc(hidden)]
 pub trait EmbedderSteps<M: ObjectModel> {
     /// Step 5: drop the entries of weak-key tables and weak inline caches
