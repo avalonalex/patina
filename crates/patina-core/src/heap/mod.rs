@@ -3352,7 +3352,11 @@ impl Heap {
     ///
     /// Returns `None` if `closure` is not a `VmClosure` or the slot is out
     /// of range.
-    #[inline]
+    /// Inlined always: the VM's dispatch reads a free variable through it
+    /// on every closure reference, and LLVM stopped inlining it there once
+    /// the heap held its collector, which cost earley about 3% of its
+    /// instructions (5a.12c's budget, #1053).
+    #[inline(always)]
     pub fn get_vm_closure_free_var(
         &self,
         closure: TaggedValue,

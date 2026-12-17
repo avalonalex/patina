@@ -1000,14 +1000,22 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> SlotVisitor<M> for Marker<'_, M,
 }
 
 // SAFETY: (1) `child` answers `false` only where `object_at` refused a
-// reference, and otherwise marks it as `root` does, pushing what it marked;
-// (2) `foreign_marked` queues the word, and `drain` traces every queued
-// foreign word before it ends.
+// reference (a word with bit 2 clear is refused before it, as `object_at`
+// refuses it first), and otherwise marks it as `root` does, pushing what it
+// marked; (2) `foreign_marked` queues the word, and `drain` traces every
+// queued foreign word before it ends; `foreign_marked_leaf` wakes its
+// waiters as `queue_foreign` does, and queues nothing, which the space's
+// clause 2 allows only for an object whose trace would show nothing.
 unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_, M, F> {
     #[inline]
     fn child(&mut self, word: Word) -> bool {
         if !M::is_reference(word) {
             return true;
+        }
+        // A foreign tag's word, bit 2 clear: `object_at`'s first refusal,
+        // without the call (core's arena pairs, most of its edges).
+        if !super::mark::is_reference(word) {
+            return false;
         }
         let Some(span) = self.spaces.regions().object_at(M::LAYOUT, word) else {
             return false;
@@ -1021,6 +1029,14 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_,
     #[inline]
     fn foreign_marked(&mut self, word: Word) {
         self.queue_foreign(word);
+    }
+
+    #[inline]
+    fn foreign_marked_leaf(&mut self, word: Word) {
+        self.counts.foreign_marked += 1;
+        if !self.foreign_waits.is_empty() {
+            self.foreign_waits.wake(word);
+        }
     }
 }
 

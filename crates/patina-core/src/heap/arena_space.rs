@@ -130,7 +130,10 @@ impl<'h> ArenaSpace<'h> {
 // slots; (5) `heap` answers the heap the space borrows shared for the
 // major, whose arenas the marking's arena words name.
 unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
-    #[inline]
+    /// Inlined into every edge of the trace ([`ArenaTrace::value`]): out of
+    /// line it was 5% of earley's run on the VM, a quarter of its marking
+    /// (5a.12c's budget, #1053).
+    #[inline(always)]
     fn mark(&mut self, word: Word) -> Option<bool> {
         let tv = self.arena_value(word)?;
         let heap = self.heap;
@@ -163,14 +166,18 @@ unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
 
     #[inline]
     fn ephemeron(&self, word: Word) -> Option<Option<(Word, Word)>> {
-        let tv = self.arena_value(word)?;
+        // SAFETY: as `arena_value`'s; the tag is read first, so a pair,
+        // vector or string, which is most of what the marker asks about,
+        // answers with no bounds check, and an object's index is checked
+        // by the slice read below.
+        let tv = unsafe { TaggedValue::from_word(word) };
+        if !tv.is_object() {
+            return None;
+        }
         // Read raw, as the object trace reads a slot: a word naming a freed
         // slot is the sweep's to diagnose (`mark_free_slots`, "marking
         // reached it"), not an accessor's use-after-free, which would name
         // the program's read rather than the marking's reach.
-        if !tv.is_object() {
-            return None;
-        }
         let super::HeapObjectData::Ephemeron(pair) = self.heap.objects[tv.heap_index() as usize]
         else {
             return None;
@@ -186,9 +193,14 @@ unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
     }
 
     fn trace<V: ForeignVisitor<CoreModel> + ?Sized>(&mut self, word: Word, visitor: &mut V) {
-        let tv = self
-            .arena_value(word)
-            .expect("a traced word this space marked");
+        // A word this space marked, so `arena_value` took it already; the
+        // trace's slice reads check its index again.
+        debug_assert!(
+            self.arena_value(word).is_some(),
+            "a traced word this space marked"
+        );
+        // SAFETY: as `arena_value`'s.
+        let tv = unsafe { TaggedValue::from_word(word) };
         let heap = self.heap;
         let mut edges = ArenaTrace {
             out: visitor,
@@ -257,6 +269,11 @@ impl<V: ForeignVisitor<CoreModel> + ?Sized> ArenaEdges for ArenaTrace<'_, '_, '_
             return;
         }
         match ForeignSpace::mark(self.space, word) {
+            // A string holds nothing and is no ephemeron (clause 2 of
+            // `ForeignSpace`): its payload was counted as it was marked, so
+            // its waiters wake and it is not queued, as `GcVisitor::visit`
+            // never queues one.
+            Some(true) if tv.is_string() => self.out.foreign_marked_leaf(word),
             Some(true) => self.out.foreign_marked(word),
             Some(false) => {}
             None => self.out.pinned(word),
