@@ -2322,21 +2322,16 @@ impl Heap {
     ///
     /// Crate-private with the rest of the collector (#624).
     pub(crate) fn sweep(&mut self, marks: &mut MarkBits) -> (ArenaCounts, usize) {
-        // A marking and its sweep are a pair (#991): the bits are of this
-        // epoch, and no marking began after the one that made them.
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        {
-            assert_eq!(marks.frame_epoch, self.account.frame_epoch);
-            assert_eq!(
-                marks.marking,
-                self.account.markings.get(),
-                "a marking began between these mark bits and their sweep"
-            );
-        }
-        // Before the arenas are swept: `sweep_arena` sets the free slots'
-        // bits, which are not live.
-        let live = marks.live_bytes();
-        let live_objects = marks.marked().total();
+        self.prune_marked_tables(marks);
+        self.sweep_after_epilogue(marks)
+    }
+
+    /// The passes of [`Self::sweep`] before its arenas' sweep that a major
+    /// of `MarkRegion` runs in its epilogue instead, in contract order
+    /// (`CoreSteps` in `heap/arena_space.rs`, §9.9's steps 6 and 8): the
+    /// dead plain ports, the dead placeholders and the dead code
+    /// descriptors' entries, each judged by its object's mark.
+    fn prune_marked_tables(&self, marks: &MarkBits) {
         // The dead objects' ports, taken out of the table by their objects'
         // marks while the bits are complete, rather than by testing every
         // object the arena's sweep frees for a port, which cost 8–9
@@ -2375,6 +2370,27 @@ impl Heap {
         self.handles
             .code()
             .take_dead(|object| marks.is_marked(object).unwrap_or(true));
+    }
+
+    /// [`Self::sweep`] after a major of `MarkRegion` whose epilogue ran
+    /// [`Self::prune_marked_tables`]' passes (`mark_with_region`): the rest,
+    /// the provenance tables and the arenas.
+    pub(crate) fn sweep_after_epilogue(&mut self, marks: &mut MarkBits) -> (ArenaCounts, usize) {
+        // A marking and its sweep are a pair (#991): the bits are of this
+        // epoch, and no marking began after the one that made them.
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            assert_eq!(marks.frame_epoch, self.account.frame_epoch);
+            assert_eq!(
+                marks.marking,
+                self.account.markings.get(),
+                "a marking began between these mark bits and their sweep"
+            );
+        }
+        // Before the arenas are swept: `sweep_arena` sets the free slots'
+        // bits, which are not live.
+        let live = marks.live_bytes();
+        let live_objects = marks.marked().total();
         // Provenance is not a root. The scope sets (#788): every set no
         // marked identifier carries is freed, and its id reused.
         self.scope_sets.sweep(&marks.scope_sets);

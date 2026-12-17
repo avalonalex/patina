@@ -2731,24 +2731,37 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   asking a liveness callback that answers live for an immediate and for a
   word validation refuses, which it counts
   (`MarkStats::embedder_refused`) and which makes the marking
-  incomplete. `()` lends none, and core lends none yet: its own
-  collector still runs the step-6-like passes in its sweep and
-  classifies before it, and the VM releases code after the collection
-  returns (the second deviation above); whether step 8 moves under the
-  collection's borrow is the switch's to decide. Pinned by
+  incomplete. `()` lends none. Pinned by
   `the_embedders_steps_run_in_their_place_with_the_final_marks`.
   Core's arenas are such a space (`heap/arena_space.rs`, `ArenaSpace`):
   it holds the heap shared and its own `MarkBits`, marks an arena word in
   them, and traces an object by core's object trace, its values reported
-  back to the marker and its host payloads traced inline, since
-  `major_with_foreign` lends the marker no payload table, which would
-  only count the id. Holding the heap shared, it records the ephemerons
-  the marker breaks and its sweep, and `mark_with_region` breaks them and
-  answers the bits for `Heap::sweep` once the major returns, as
-  `run_mark_phase` does. `heap::fixpoint_tests` holds its marking to
-  `run_mark_phase`'s: marks, breaks, counts, live bytes and the scope-set
-  and document entries kept, on every shape there, link tables, handles,
-  the default prompt tag and captured frames among them.
+  back to the marker and its host payloads traced inline, counting what
+  they hold into its bits (scope sets, document entries, payload bytes),
+  which a trace through the marker could not reach. Holding the heap
+  shared, it records the ephemerons the marker breaks and its sweep.
+  `mark_with_region` (5a.12c's first PR) lends a major the space, core's
+  payload table as `CoreModel`'s `HostTable` (`CorePayloads`, which names
+  no payload by a word before 5c and so is never asked to trace one),
+  core's finalization lists (lent out of their table for the pause and
+  put back) and core's epilogue steps (`CoreSteps`): at step 6, after the
+  table's prune, the dead plain ports and placeholders and the namespace
+  charges the queued payloads held; at step 7 the major classifies the
+  lists; at step 8 the dead code descriptors' entries leave the code
+  store for its pending list. **Step 8, as proposed for the switch:** the
+  release is decided there, in order, under the collection's borrow, and
+  only the bodies' drop waits for the VM's drain after `collect` returns,
+  as the finalization drain waits; so the second deviation above narrows
+  to the drop. Once the major returns, `mark_with_region` takes the dead
+  file ports' charges and runs a check build's slot checks
+  (`Heap::finish_lent_classification`), breaks the ephemerons, and
+  answers the bits for `Heap::sweep_after_epilogue`, the sweep without
+  the passes the epilogue ran. `heap::fixpoint_tests` holds it to
+  `run_mark_phase` followed by core's classification and sweep: marks,
+  breaks, counts, live bytes, the scope-set and document entries kept,
+  and the port table, code store and registry the epilogue leaves, on
+  every shape there, link tables, handles, the default prompt tag,
+  captured frames, ports, payload owners and code descriptors among them.
   Production does not lend one before the switch.
   Still to come: the poison fill of holes (#1054, D5).
 - **Tests.** The search over a fake memory (hints, misses, refusals, the

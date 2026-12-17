@@ -153,6 +153,15 @@ impl FinalRegistry {
         &self.queued
     }
 
+    /// Every registered entry, young then old: its object, kind and id.
+    /// For an embedder's check build, which reads a dead entry's slot once
+    /// a collector's classification has queued it (core's, from 5a.12c,
+    /// when step 7 runs inside `MarkRegion`'s major).
+    #[doc(hidden)]
+    pub fn registered(&self) -> impl Iterator<Item = (Word, FinalKind, u32)> + '_ {
+        (self.young.iter().chain(&self.old)).map(|entry| (entry.object, entry.kind, entry.id))
+    }
+
     /// How many entries each list holds.
     pub fn counts(&self) -> FinalCounts {
         FinalCounts {
@@ -197,6 +206,19 @@ mod tests {
 
     fn word(n: u64) -> Word {
         Word::from_raw(n << 4 | 0b0100)
+    }
+
+    #[test]
+    fn the_registered_entries_are_listed_young_then_old() {
+        let mut registry = FinalRegistry::default();
+        registry.register(word(1), FinalKind::Port, 1);
+        registry.classify_major(|_, _, _| true);
+        registry.register(word(2), FinalKind::Port, 2);
+        let listed: Vec<_> = registry.registered().collect();
+        assert_eq!(
+            listed,
+            [(word(2), FinalKind::Port, 2), (word(1), FinalKind::Port, 1)]
+        );
     }
 
     /// A major queues the dead of both lists, and turns the live young old.

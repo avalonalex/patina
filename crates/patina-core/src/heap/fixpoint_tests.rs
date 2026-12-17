@@ -70,9 +70,24 @@ struct Outcome {
     counts: [usize; 4],
     live: usize,
     tables: [usize; 2],
+    /// After the collection: the port table's entries, the code store's
+    /// entries and pending bodies, and the registry's counts, which the
+    /// epilogue's steps 6 to 8 leave, wherever they ran.
+    ports: usize,
+    code: (usize, usize),
+    finals: (usize, usize),
 }
 
-fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits) -> (Outcome, u64) {
+/// How a marking's collection is finished: as `MarkSweepCollector`
+/// finishes one, or after a major of `MarkRegion` whose epilogue ran the
+/// classification and the table passes (`mark_with_region`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Finish {
+    Classify,
+    AfterEpilogue,
+}
+
+fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits, finish: Finish) -> (Outcome, u64) {
     let marked = shape.made.iter().map(|&v| marks.is_marked(v)).collect();
     let broken = shape
         .made
@@ -84,8 +99,15 @@ fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits) -> (Outcome, u64
     let live = marks.live_bytes();
     let tables = [marks.scope_sets.count_ones(), marks.sources.count_ones()];
     // Finish the collection, so that the heap is left as one leaves it.
-    heap.queue_dead_finals(&marks);
-    heap.sweep(&mut marks);
+    match finish {
+        Finish::Classify => {
+            heap.queue_dead_finals(&marks);
+            heap.sweep(&mut marks);
+        }
+        Finish::AfterEpilogue => {
+            heap.sweep_after_epilogue(&mut marks);
+        }
+    }
     let checks = heap.gc_last_ephemeron_checks();
     (
         Outcome {
@@ -94,6 +116,9 @@ fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits) -> (Outcome, u64
             counts,
             live,
             tables,
+            ports: heap.handles.ports().len(),
+            code: heap.handles.code().counts(),
+            finals: heap.handles.finals().counts(),
         },
         checks,
     )
@@ -113,14 +138,14 @@ fn compare_shared(build: impl Fn(&SharedHeap) -> Shape) -> (Outcome, u64, u64) {
     let shape = build(&shared);
     let mut by_key = shared.borrow_mut();
     let (marks, _) = run_mark_phase(&mut by_key, &[&Roots(shape.roots.clone())]);
-    let (ours, ours_checks) = outcome(&mut by_key, &shape, marks);
+    let (ours, ours_checks) = outcome(&mut by_key, &shape, marks, Finish::Classify);
     drop(by_key);
 
     let shared = new_shared_heap();
     let shape = build(&shared);
     let mut by_rounds = shared.borrow_mut();
     let marks = run_mark_phase_by_rounds(&mut by_rounds, &[&Roots(shape.roots.clone())]);
-    let (theirs, their_checks) = outcome(&mut by_rounds, &shape, marks);
+    let (theirs, their_checks) = outcome(&mut by_rounds, &shape, marks, Finish::Classify);
 
     assert_eq!(
         ours, theirs,
@@ -139,7 +164,7 @@ fn compare_shared(build: impl Fn(&SharedHeap) -> Shape) -> (Outcome, u64, u64) {
         &mut by_region,
         &[&Roots(shape.roots.clone())],
     );
-    let (region, _) = outcome(&mut by_region, &shape, marks);
+    let (region, _) = outcome(&mut by_region, &shape, marks, Finish::AfterEpilogue);
     assert_eq!(
         ours, region,
         "run_mark_phase and MarkRegion over the arenas differ"
@@ -399,5 +424,56 @@ fn the_heaps_own_roots_and_tables_mark_the_same() {
         outcome.marked,
         [true, true, false, true, false, true, true, true, true].map(Some),
         "the linked value, the handle's and the frame's kept, the dead identifiers not"
+    );
+}
+
+/// What the epilogue's steps 6 to 8 judge — plain and file ports, the
+/// owners of host payloads, code descriptors — finished alike, whether the
+/// classification and the table passes run around core's sweep or in
+/// `MarkRegion`'s epilogue, in contract order (5a.12c, #1053): the same
+/// entries queued, taken out and pending.
+#[test]
+fn the_epilogues_tables_finish_the_same() {
+    let fs = Rc::new(crate::vfs::MemoryFs::new());
+    let (outcome, ..) = compare(|heap| {
+        let kept_file =
+            heap.alloc_port(crate::port::Port::open_output_file("/kept", &*fs).expect("a file"));
+        let dead_file =
+            heap.alloc_port(crate::port::Port::open_output_file("/dead", &*fs).expect("a file"));
+        let kept_plain = heap.alloc_port(crate::port::Port::new_output_string());
+        let dead_plain = heap.alloc_port(crate::port::Port::new_input_string("x".into()));
+        let kept_closure = closure(heap, TaggedValue::NULL, TaggedValue::fixnum(1));
+        let dead_closure = closure(heap, TaggedValue::NULL, TaggedValue::fixnum(2));
+        let links = || Rc::new(LinkTable::new(Box::new([])));
+        let kept_code = heap.alloc_vm_code(Box::new(()), Box::new([]), 1, links());
+        let dead_code = heap.alloc_vm_code(Box::new(()), Box::new([]), 2, links());
+        Shape {
+            roots: vec![kept_file, kept_plain, kept_closure, kept_code],
+            made: vec![
+                kept_file,
+                dead_file,
+                kept_plain,
+                dead_plain,
+                kept_closure,
+                dead_closure,
+                kept_code,
+                dead_code,
+            ],
+            held: Vec::new(),
+        }
+    });
+    assert_eq!(
+        outcome.marked,
+        [true, false, true, false, true, false, true, false].map(Some),
+    );
+    assert_eq!(
+        outcome.ports, 3,
+        "the dead plain port taken out, the file kept for its drain"
+    );
+    assert_eq!(outcome.code, (1, 1), "the dead descriptor's body pending");
+    assert_eq!(
+        outcome.finals,
+        (1, 2),
+        "the live file registered; the dead file and the dead closure's payload queued"
     );
 }

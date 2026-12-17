@@ -121,6 +121,26 @@ impl FinalRegistry {
         })
     }
 
+    /// The lists, lent to a major of `MarkRegion`, whose step 7 classifies
+    /// them (5a.12c, `heap/arena_space.rs`): the table keeps an empty
+    /// registry until [`Self::restore`] puts them back, inside the same
+    /// pause, during which nothing registers.
+    pub(crate) fn lend(&self) -> patina_gc::FinalRegistry {
+        self.lists.with_mut(std::mem::take)
+    }
+
+    /// The lists [`Self::lend`] lent, back.
+    pub(crate) fn restore(&self, lists: patina_gc::FinalRegistry) {
+        self.lists.with_mut(|held| {
+            assert_eq!(
+                held.counts(),
+                patina_gc::FinalCounts::default(),
+                "an entry was registered while the registry was lent to a major"
+            );
+            *held = lists;
+        });
+    }
+
     /// Queue the host payloads in the slots `indices`, which their table's
     /// classification queued (#987), for the drain to take out with the
     /// ports, in one order.
@@ -245,6 +265,54 @@ impl Heap {
         drop(charges);
     }
 
+    /// The classification's part that a major of `MarkRegion` leaves to
+    /// the heap (5a.12c, `heap/arena_space.rs`), once its step 7 has queued
+    /// `queued` and before the sweep: each dead file port's charges taken
+    /// out of the account, as [`Self::queue_dead_finals`] takes them; and in
+    /// a check build, each dead registered object's slot, found in
+    /// `registered`, the entries as the major was lent them, and each dead
+    /// payload's owner's slot, held to what it was registered as.
+    pub(crate) fn finish_lent_classification(
+        &self,
+        queued: &[(FinalKind, u32)],
+        checks: &LentChecks,
+    ) {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            for &(kind, id) in queued {
+                if kind == FinalKind::HostPayload {
+                    continue;
+                }
+                let &(word, ..) = (checks.registered.iter())
+                    .find(|&&(_, k, i)| (k, i) == (kind, id))
+                    .expect("a queued entry the major was lent");
+                // SAFETY: `register` made the word from a value, and it
+                // goes only to the slot check, which bounds-checks its
+                // index.
+                let object = unsafe { TaggedValue::from_word(word) };
+                check_final_slot(&self.objects, object.heap_index(), kind, id);
+            }
+            for &(owner, id) in &checks.dead_payloads {
+                check_payload_slot(&self.objects, owner.heap_index(), id);
+            }
+        }
+        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+        let _ = checks;
+        let ids: Vec<PortId> = queued
+            .iter()
+            .filter_map(|&(kind, id)| match kind {
+                FinalKind::Port => Some(PortId::from_number(id)),
+                FinalKind::HostPayload => None,
+                other => not_cores(other),
+            })
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let charges = self.handles.ports().take_last_charges(&ids);
+        drop(charges);
+    }
+
     /// The sweep's part in a check build, once the object arena is swept:
     /// `finalized`, the dead ports the sweep left to the drain, were queued.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -266,6 +334,19 @@ impl Heap {
     pub(crate) fn finalize_queued(&mut self) {
         finalize(&self.handles);
     }
+}
+
+/// What a check build records around a major of `MarkRegion` for
+/// [`Heap::finish_lent_classification`]'s slot checks: empty in a release
+/// build.
+#[derive(Debug, Default)]
+pub(crate) struct LentChecks {
+    /// The registry's entries as the major was lent them.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(crate) registered: Vec<(patina_gc::Word, FinalKind, u32)>,
+    /// Each payload the major's step 6 queued, with its owner.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(crate) dead_payloads: Vec<(TaggedValue, HostId)>,
 }
 
 /// A check build's check of a dead registered object: its slot still holds
