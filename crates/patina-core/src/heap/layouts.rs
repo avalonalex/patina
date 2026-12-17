@@ -41,6 +41,9 @@ patina_gc::declare_layouts! {
     pub table CORE_LAYOUT;
     walks: crate::heap::TreeWalks;
     heap: crate::heap::Heap;
+    // Core's payload table, which a major of `MarkRegion` prunes at step 6
+    // (5a.12c, `heap/arena_space.rs`).
+    hosts: crate::heap::arena_space::CorePayloads;
     // The arena pair's tag, `011`, whose bit 2 is clear: a reference to
     // the foreign space core lends a major from 5a.12c to #1057.
     foreign_tags: 1 << 0b011;

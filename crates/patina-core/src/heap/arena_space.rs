@@ -20,13 +20,17 @@
 //! as a marking does, so [`ForeignSpace::break_ephemeron`] and
 //! [`ForeignSpace::sweep`] record and do not write: the caller breaks the
 //! recorded ephemerons and sweeps with the bits through `&mut Heap` once
-//! the major returns, inside the same pause, in the order
-//! [`run_mark_phase`](super::gc::run_mark_phase) keeps
-//! ([`mark_with_region`]).
+//! the major returns, inside the same pause ([`mark_with_region`]).
 //!
-//! Nothing in production drives it yet: the switch (5a.12c) does, once the
-//! open rulings it waits on are made. Until then the tests hold its
-//! marking to `run_mark_phase`'s (`heap/fixpoint_tests.rs`).
+//! **The epilogue runs in contract order** (§9.9): the major is lent
+//! core's payload table ([`CorePayloads`]), which its step 6 prunes,
+//! core's own tables' passes ([`CoreSteps`], steps 6 and 8) and core's
+//! finalization lists, which its step 7 classifies; the sweep that follows
+//! runs only what is left ([`Heap::sweep_after_epilogue`]).
+//!
+//! Nothing in production drives it yet: the switch (5a.12c) does. Until
+//! then the tests hold it to `run_mark_phase` followed by core's
+//! classification and sweep (`heap/fixpoint_tests.rs`).
 
 #![cfg_attr(
     not(test),
@@ -40,14 +44,16 @@ use std::rc::Rc;
 
 use patina_gc::foreign::{ForeignSpace, ForeignVisitor};
 use patina_gc::{
-    Address, HeapSlot, HostId, MarkRegion, MutatorSet, RootPass, RootProvider, RootSet, Roots,
-    SlotVisitor, WeakRegistry, Word,
+    Address, EmbedderSteps, FinalRegistry, HeapSlot, HostId, HostTable, MarkRegion, MutatorSet,
+    RootPass, RootProvider, RootSet, Roots, SlotVisitor, WeakRegistry, Word,
 };
 use rustc_hash::FxHashSet;
 
 use super::Heap;
 use super::account;
+use super::finalize::LentChecks;
 use super::gc::{ArenaEdges, BitSet, MarkBits, trace_children, trace_heap_roots, trace_host};
+use super::host_payloads::HostPayloadTable;
 use super::layouts::CoreModel;
 use super::trace::Trace;
 use super::walks::TreeWalks;
@@ -370,18 +376,145 @@ unsafe impl RootProvider<CoreModel> for HeapRoots<'_> {
     }
 }
 
-/// [`run_mark_phase`](super::gc::run_mark_phase) with `collector` doing the
-/// marking: `heap`'s arenas lent as its foreign space, the heap's own roots
-/// before `roots`, the ephemerons it left unretained broken once it
-/// returns, and the bits answered for `Heap::sweep`, which must follow, as
-/// it must follow `run_mark_phase`. No object is in the collector's blocks
-/// yet, so it is lent no carrier: an empty `MutatorSet`.
+/// Core's host payload table, as `CoreModel`'s [`HostTable`]
+/// ([`ObjectModel::Hosts`](patina_gc::ObjectModel::Hosts), Q-W1 (b) on
+/// #1053): lent to a major of `MarkRegion` through its [`WeakRegistry`],
+/// whose step 6 prunes it, queueing each payload whose owner died.
+///
+/// It names no payload by a word: until 5c no object in the collector's
+/// blocks holds a host field, and every payload is an arena object's,
+/// which [`ArenaSpace`] traces inline as it traces its owner, counting
+/// what it holds into the space's bits (scope sets, document entries,
+/// payload bytes), which a trace through the marker could not reach. So
+/// the marker is never handed a core payload's id, and [`HostTable::trace`]
+/// is not reached.
+#[doc(hidden)]
+pub struct CorePayloads {
+    table: Rc<HostPayloadTable>,
+    /// Each payload the last prune queued, with its owner, for a check
+    /// build's slot check once the major returns.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    dead: Vec<(TaggedValue, HostId)>,
+}
+
+impl CorePayloads {
+    /// The table of `heap`, to lend to one major.
+    fn of(heap: &Heap) -> Self {
+        Self {
+            table: Rc::clone(heap.handles.payloads()),
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            dead: Vec::new(),
+        }
+    }
+}
+
+// SAFETY: (1) `id_of` answers no payload, and no word names one: no block
+// object holds a host field before 5c; (2) every payload is an arena
+// object's, and `ArenaSpace` traces it inline whenever it traces its
+// owner (`ArenaTrace::host`), reporting every value it holds, so the
+// marker never holds a core payload's id and `trace` is never asked; it
+// panics if it is, rather than report nothing; (3) `prune` queues exactly
+// the payloads whose owner `live` answers dead, as the table's own
+// classification does (`HostPayloadTable::queue_dead`).
+unsafe impl HostTable<super::layouts::CoreModel> for CorePayloads {
+    fn id_of(&self, _: Word) -> Option<HostId> {
+        None
+    }
+
+    fn trace(&self, id: HostId, _: &mut dyn SlotVisitor<super::layouts::CoreModel>) {
+        unreachable!("the arena space traces core's payloads inline; the marker was handed {id:?}")
+    }
+
+    fn prune(&mut self, live: &mut dyn FnMut(Word) -> bool) -> Vec<u32> {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        let dead = &mut self.dead;
+        self.table.queue_dead(|owner, _id| {
+            let kept = live(owner.to_word());
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            if !kept {
+                dead.push((owner, _id));
+            }
+            kept
+        })
+    }
+}
+
+/// Core's epilogue steps (§9.9's 6 and 8; Q-N3 (ii) on #1053), lent to a
+/// major of `MarkRegion` beside its arenas: the passes `Heap::sweep` ran
+/// before its arenas' sweep, moved into contract order, each judging by
+/// the major's marks (`live`).
+struct CoreSteps<'h> {
+    heap: &'h Heap,
+}
+
+/// Whether `live` keeps `tv`: the marker's liveness of its word.
+fn keeps(live: &mut dyn FnMut(Word) -> bool, tv: TaggedValue) -> bool {
+    live(tv.to_word())
+}
+
+impl EmbedderSteps<CoreModel> for CoreSteps<'_> {
+    /// Step 6, after the payload table's prune: the plain ports and the
+    /// placeholders no marking reached, taken out of their tables as
+    /// `Heap::sweep` takes them; then each namespace whose every `Rc` the
+    /// queued payloads hold gives its charge up, as
+    /// `Heap::queue_dead_finals` gives it up after its payload prune (ruling
+    /// 6 (iv) on #782). A dead file port is the registry's, which step 7
+    /// classifies.
+    fn prune_tables(&mut self, live: &mut dyn FnMut(Word) -> bool, _: &mut FinalRegistry) {
+        let handles = &self.heap.handles;
+        let dead_ports = handles
+            .ports()
+            .take_dead_plain(|object| keeps(live, object));
+        drop(dead_ports);
+        let dead_placeholders = handles
+            .placeholders()
+            .take_dead(|record| keeps(live, record));
+        drop(dead_placeholders);
+        for namespace in handles.payloads().last_holder_namespaces() {
+            namespace.give_up_namespace_charge();
+        }
+    }
+
+    /// Step 8: the dead code descriptors' entries taken out of the code
+    /// store, their bodies and link tables onto its pending list, as
+    /// `Heap::sweep` takes them. The bodies drop after the collection,
+    /// when the VM drains the list with no borrow held
+    /// (`docs/GC_DESIGN.md` §4.6's second deviation, which this keeps: the
+    /// release is decided here, in order, and only the drop waits).
+    fn release_code(&mut self, live: &mut dyn FnMut(Word) -> bool) {
+        self.heap
+            .handles
+            .code()
+            .take_dead(|object| keeps(live, object));
+    }
+}
+
+/// A major of `collector` over `heap`'s arenas, its epilogue in contract
+/// order (§9.9; 5a.12c, #1053): the arenas lent as its foreign space, the
+/// heap's own roots before `roots`, core's payload table pruned at step 6
+/// with core's own tables ([`CoreSteps`]), the registry classified at step
+/// 7, the code store's dead entries taken at step 8. Once it returns, the
+/// classification's port charges are taken ([`Heap::finish_lent_classification`])
+/// and the ephemerons it broke are broken. Answers the bits for
+/// [`Heap::sweep_after_epilogue`], which must follow, as a sweep follows
+/// any marking (#991), and runs nothing the epilogue ran. No object is in
+/// the collector's blocks yet, so it is lent no carrier: an empty
+/// `MutatorSet`.
 pub(crate) fn mark_with_region(
     collector: &mut MarkRegion<CoreModel>,
     heap: &mut Heap,
     roots: &[&dyn RootProvider<CoreModel>],
 ) -> MarkBits {
-    let (mut marks, broken, frame_bytes) = {
+    let mut payloads = CorePayloads::of(heap);
+    let finals = heap.handles.finals().lend();
+    let before = finals.queued().len();
+    #[allow(unused_mut, reason = "written only in a check build")]
+    let mut checks = LentChecks::default();
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    {
+        checks.registered = finals.registered().collect();
+    }
+    let (mut marks, broken, frame_bytes, finals) = {
         let shared = &*heap;
         let mut walks = TreeWalks::marking(shared);
         let mut space = ArenaSpace::new(shared);
@@ -390,7 +523,8 @@ pub(crate) fn mark_with_region(
         lent.extend_from_slice(roots);
         let registered = RootSet::default();
         let view = Roots::new(&lent, &registered);
-        let mut weak = WeakRegistry::default();
+        let mut weak = WeakRegistry::with_hosts(&mut payloads);
+        weak.finals = finals;
         let mut mutators = MutatorSet::new();
         collector.major_with_foreign(
             &mut mutators,
@@ -398,12 +532,20 @@ pub(crate) fn mark_with_region(
             &mut walks,
             &mut weak,
             &mut space,
-            &mut (),
+            &mut CoreSteps { heap: shared },
         );
+        let finals = std::mem::take(&mut weak.finals);
         let (marks, broken) = space.finish();
-        (marks, broken, walks.take_frame_bytes())
+        (marks, broken, walks.take_frame_bytes(), finals)
     };
     marks.frame_bytes += frame_bytes;
+    let queued = finals.queued()[before..].to_vec();
+    heap.handles.finals().restore(finals);
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    {
+        checks.dead_payloads = std::mem::take(&mut payloads.dead);
+    }
+    heap.finish_lent_classification(&queued, &checks);
     for word in broken {
         // SAFETY: a word the space marked and the marker broke, an arena
         // ephemeron's own, which the shared borrow that just ended kept
@@ -455,7 +597,7 @@ mod tests {
         )
         .expect("a collector's reservation");
         let mut marks = mark_with_region(&mut collector, &mut heap, &[&provider]);
-        heap.sweep(&mut marks);
+        heap.sweep_after_epilogue(&mut marks);
         assert_eq!(lent.get(), Some(true), "the provider was lent this heap");
     }
 }
