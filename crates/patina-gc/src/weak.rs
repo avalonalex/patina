@@ -73,7 +73,8 @@ unsafe impl<M: ObjectModel> HostTable<M> for () {
 }
 
 /// A payload table for the tests: each payload holds words, reported as
-/// pinned, and counts its traces; a field names a payload by fixnum `slot`.
+/// pinned, and counts its traces; a field names a payload by its id's word
+/// ([`HostId::to_word`]), so a word of a stale generation names nothing.
 /// `TestModel`'s [`ObjectModel::Hosts`], so public with it.
 #[cfg(any(test, feature = "test-model"))]
 #[cfg_attr(
@@ -126,12 +127,8 @@ pub mod test_table {
                 queued: false,
                 traces: std::cell::Cell::new(0),
             }));
-            (HostId::from_parts(index, generation), Self::word(index))
-        }
-
-        /// The word a host field names slot `index` by: fixnum `index`.
-        pub(crate) fn word(index: u32) -> Word {
-            Word::from_raw(u64::from(index) << 3)
+            let id = HostId::from_parts(index, generation);
+            (id, id.to_word())
         }
 
         /// The payload in slot `index`.
@@ -168,12 +165,9 @@ pub mod test_table {
     // `id_of` answers each slot it holds and has not queued.
     unsafe impl<M: ObjectModel> HostTable<M> for TestHosts {
         fn id_of(&self, word: Word) -> Option<HostId> {
-            if word.raw() & 0b111 != 0 {
-                return None;
-            }
-            let index = u32::try_from(word.raw() >> 3).ok()?;
-            let entry = self.entries.get(index as usize)?.as_ref()?;
-            (!entry.queued).then(|| HostId::from_parts(index, entry.generation))
+            let id = HostId::from_word(word)?;
+            let entry = self.entries.get(id.index() as usize)?.as_ref()?;
+            (!entry.queued && entry.generation == id.generation()).then_some(id)
         }
 
         fn trace(&self, id: HostId, visitor: &mut dyn SlotVisitor<M>) {
