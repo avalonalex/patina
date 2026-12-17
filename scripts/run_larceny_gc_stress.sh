@@ -44,9 +44,14 @@
 # 16, as the chibi lanes do, and so does every (r6rs ...) suite. Five R7RS
 # suites that allocate heavily over a large live heap run at 4096, which
 # still collects every few thousand allocations: on the VM at 16 they took
-# from 300 s to over 900 s each (2026-10-01, #626). ephemeron is left out
-# until #609: every collection rescans the pending ephemerons, and it did not
-# finish in 900 s at 4096. Measured 2026-10-02 on an M-series Mac under other
+# from 300 s to over 900 s each (2026-10-01, #626). ephemeron joined with
+# the switch (5a.12c, #1053), which closes #609, at 262144: it allocates
+# about 100 million pairs to force a collection, so at 4096 it collected
+# 10,521 times in 600 s, about 57 ms each over the live heap its libraries
+# hold, and timed out, as it did at 16; at 262144 it collects 381 times and
+# takes 30 s on the VM, 326 s on the tree-walker (2026-12-17, an M-series
+# Mac under other load). Until the switch every collection also rescanned
+# the pending ephemerons, and it did not finish in 900 s at 4096. Measured 2026-10-02 on an M-series Mac under other
 # load, the R7RS lane took 307 s on the VM, the slowest suites text (165 s
 # at 16), stream (56 s) and char (54 s), and 855-1008 s on the tree-walker,
 # with stream (338-486 s), text (276-281 s) and char (155 s); the
@@ -142,7 +147,7 @@ esac
 # The interval a suite runs at, or "-" for a suite left out of the lane.
 interval_for() {
     case "$LANE_NAME:$1" in
-        r7rs-*:ephemeron) echo - ;;
+        r7rs-*:ephemeron) echo 262144 ;;
         r7rs-*:char | r7rs-*:flonum | r7rs-*:lazy | r7rs-*:sort | r7rs-*:stream) echo 4096 ;;
         *) echo 16 ;;
     esac
