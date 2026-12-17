@@ -113,7 +113,7 @@ struct Heap {
     /// the heap retags nothing and the set's pointer stays valid, as a
     /// `Box` field would not (`MutatorSet::register`).
     mutator: NonNull<Mutator>,
-    weak: WeakRegistry,
+    weak: WeakRegistry<'static, TestModel>,
 }
 
 impl Drop for Heap {

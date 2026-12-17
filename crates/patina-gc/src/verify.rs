@@ -33,9 +33,9 @@
 //! poisoning sweep. Each check is shown to fire by a test of its own (§16).
 //!
 //! **Host payloads.** [`verify`] lends no payload table, so a host field's
-//! word is not followed; a crate-private twin follows it through the table,
-//! until the seam's form is ruled (Q4, Q-W1 and T2-B on #1053), as
-//! `MarkRegion::major_with_hosts` does.
+//! word is not followed; a crate-private twin follows it through the
+//! model's table ([`HostTable`]), as a major lent one
+//! through its `WeakRegistry` does.
 
 use std::collections::{HashMap, HashSet};
 
@@ -48,7 +48,7 @@ use crate::space::blocks::space_id;
 use crate::space::mark::is_reference;
 use crate::space::sos::Spaces;
 use crate::visit::{RootPass, SlotVisitor};
-use crate::weak::HostEdges;
+use crate::weak::HostTable;
 use crate::word::{Address, Word};
 
 /// When a verification runs.
@@ -147,7 +147,7 @@ pub(crate) fn verify_with_hosts<M: ObjectModel>(
     spaces: &Spaces,
     roots: &Roots<'_, M>,
     phase: VerifyPhase,
-    hosts: Option<&dyn HostEdges<M>>,
+    hosts: Option<&dyn HostTable<M>>,
 ) -> VerifyReport {
     assert!(roots.ready(), "verify with roots that are not ready");
     let mut walk = Walk::<M> {
@@ -177,7 +177,7 @@ pub(crate) fn verify_with_hosts<M: ObjectModel>(
 /// The walk's state, and the visitor the roots and payloads report to.
 struct Walk<'a, M: ObjectModel> {
     spaces: &'a Spaces,
-    hosts: Option<&'a dyn HostEdges<M>>,
+    hosts: Option<&'a dyn HostTable<M>>,
     /// Words to check, each with the object whose field held it.
     work: Vec<(Word, Option<Address>)>,
     /// The objects reached: each start, with its granules.
@@ -459,7 +459,7 @@ mod tests {
             let provider = Words(roots.to_vec());
             let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
             let set = RootSet::default();
-            let hosts: &dyn HostEdges<TestModel> = &self.hosts;
+            let hosts: &dyn HostTable<TestModel> = &self.hosts;
             verify_with_hosts(
                 self.gc.spaces(),
                 &Roots::new(&lent, &set),
@@ -472,12 +472,11 @@ mod tests {
             let provider = Words(roots.to_vec());
             let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
             let set = RootSet::default();
-            self.gc.major_with_hosts(
+            self.gc.major(
                 &mut self.mutators,
                 &Roots::new(&lent, &set),
                 &mut (),
-                &mut WeakRegistry::default(),
-                Some(&mut self.hosts),
+                &mut WeakRegistry::with_hosts(&mut self.hosts),
             );
         }
 

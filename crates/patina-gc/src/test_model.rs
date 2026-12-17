@@ -45,9 +45,12 @@ use crate::layout::{GRANULE, KindId};
 use crate::word::Word;
 use std::ptr::NonNull;
 
+pub use crate::weak::test_table::TestHosts;
+
 crate::declare_layouts! {
     pub model TestModel;
     pub table TABLE;
+    hosts: TestHosts;
     kind Pair = 0 {
         tag: 0b0100,
         fields { car: value, cdr: value }

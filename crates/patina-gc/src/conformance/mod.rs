@@ -5,12 +5,12 @@
 //! **Its collectors.** §14 names four: `MarkRegion<TestModel>`, a
 //! `NullGc<TestModel>`, a complete reference collector over `TestModel`,
 //! and, from 5a.12c, `ActiveGc`. Nothing implements `Collector` before the
-//! allocator's state is placed (Q-N2 on #1053), and the host-payload seam is
-//! crate-private until Q4, Q-W1 and T2-B are ruled, so the suite drives
-//! each through [`UnderTest`], an adapter over what a collection is lent
-//! today: the buffers, the [`Roots`] view, the [`WeakRegistry`] and the
-//! payload table. It lives in the crate, under `cfg(test)`, for that seam;
-//! it moves to `tests/` over `Collector` once both rulings land.
+//! `MarkRegion` impl (Q-N2 (b) placed the allocator's state; the payload
+//! table is the model's since Q-W1 (b)), so the suite drives each through
+//! [`UnderTest`], an adapter over what a collection is lent today: the
+//! [`MutatorSet`], the [`Roots`] view and the [`WeakRegistry`], which
+//! lends the payload table. It lives in the crate, under `cfg(test)`, and
+//! moves to `tests/` over `Collector` with the impl.
 //!
 //! - [`MarkRegion`], through its inherent major with a table lent;
 //! - [`null_gc::NullGc`]: retires the buffers and frees nothing, so it
@@ -52,7 +52,7 @@ use crate::test_model::{
 use crate::verify::{VerifyPhase, verify_with_hosts};
 use crate::visit::{RootPass, RootProvider, SlotVisitor};
 use crate::vm::VecBacked;
-use crate::weak::HostEdges;
+use crate::weak::HostTable;
 use crate::weak::test_table::TestHosts;
 use crate::word::{Address, BWP, Word};
 
@@ -92,13 +92,13 @@ pub(crate) trait UnderTest: Sized {
 
     /// A complete-or-not major: retire the buffers of every carrier of
     /// `mutators`, each bound to the collector's spaces, trace `roots`, run
-    /// the epilogue, classifying `weak`'s entries and pruning `hosts`.
+    /// the epilogue, classifying `weak`'s entries and pruning the payload
+    /// table it lends.
     fn collect(
         &mut self,
         mutators: &mut MutatorSet,
         roots: &Roots<'_, TestModel>,
-        weak: &mut WeakRegistry,
-        hosts: &mut TestHosts,
+        weak: &mut WeakRegistry<'_, TestModel>,
     ) -> Outcome;
 
     /// Whether the last collection kept `object`, a word of an object
@@ -123,10 +123,9 @@ impl UnderTest for MarkRegion<TestModel> {
         &mut self,
         mutators: &mut MutatorSet,
         roots: &Roots<'_, TestModel>,
-        weak: &mut WeakRegistry,
-        hosts: &mut TestHosts,
+        weak: &mut WeakRegistry<'_, TestModel>,
     ) -> Outcome {
-        let stats = self.major_with_hosts(mutators, roots, &mut (), weak, Some(hosts));
+        let stats = self.major(mutators, roots, &mut (), weak);
         let counts = self.last_mark().counts;
         Outcome {
             complete: stats.complete,
@@ -179,7 +178,9 @@ pub(crate) struct Heap<C: UnderTest> {
     gc: C,
     mutators: MutatorSet,
     carriers: [TestCarrier; 2],
-    weak: WeakRegistry,
+    /// The registry between collections, lending no table: each
+    /// collection lends `hosts` through one made from it (`lend_hosts`).
+    weak: WeakRegistry<'static, TestModel>,
     hosts: TestHosts,
 }
 
@@ -298,7 +299,7 @@ impl<C: UnderTest> Heap<C> {
         let view = Roots::new(&lent, &set);
         let dropped = self.hosts.dropped;
         // The verifier, clean before the collection (5a.9) ...
-        let hosts: &dyn HostEdges<TestModel> = &self.hosts;
+        let hosts: &dyn HostTable<TestModel> = &self.hosts;
         let before = verify_with_hosts(
             self.gc.spaces(),
             &view,
@@ -306,9 +307,9 @@ impl<C: UnderTest> Heap<C> {
             Some(hosts),
         );
         assert!(before.is_clean(), "verify before: {:?}", before.violations);
-        let outcome = self
-            .gc
-            .collect(&mut self.mutators, &view, &mut self.weak, &mut self.hosts);
+        let mut weak = self.weak.lend_hosts(&mut self.hosts);
+        let outcome = self.gc.collect(&mut self.mutators, &view, &mut weak);
+        self.weak.take_back(weak);
         // Clause 1: §9.9's steps, every one, in order.
         // Held to §9.9's numbers, not to `STEPS`, which a reorder would
         // move with it.
@@ -326,7 +327,7 @@ impl<C: UnderTest> Heap<C> {
         } else {
             VerifyPhase::BeforeMajor
         };
-        let hosts: &dyn HostEdges<TestModel> = &self.hosts;
+        let hosts: &dyn HostTable<TestModel> = &self.hosts;
         let after = verify_with_hosts(self.gc.spaces(), &view, phase, Some(hosts));
         assert!(after.is_clean(), "verify after: {:?}", after.violations);
         // Fewer after: a broken ephemeron no longer reaches its key, which

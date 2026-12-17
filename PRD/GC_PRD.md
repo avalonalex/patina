@@ -1607,9 +1607,9 @@ marking, their chains in the ephemerons' own link words, so `WeakRegistry` has n
 `FinalRegistry` with `register(obj: Word, …)` and `queue(kind, id)`, as core's registry needs until 5b (Q-W2 (a) on
 [#1053], pending the owner's ruling; a ruling for (b) makes `register`'s key an `Address` and drops `queue`'s kind, so
 `queue` matches and dedups by id alone, which needs ids unique across kinds), and with drains that answer a `Vec`. Its
-PR 3 traces payloads through a crate-private seam, `HostEdges` (`id_of`, `trace`, `prune`), lent to `MarkRegion`'s
-major beside `WeakRegistry` rather than held in a `host` field, until the public form is ruled (Q4, Q-W1 and T2-B on
-[#1053]); and only an owner object reports a payload's id, never another payload's `trace_payload`, since step 6
+PR 3 traces payloads through `HostTable` (`id_of`, `trace`, `prune`), crate-private as `HostEdges` until Q-W1 (b) on
+[#1053] made it public: the model's `ObjectModel::Hosts`, named by `declare_layouts!`' `hosts:` clause, which
+`WeakRegistry<'h, M>` borrows for a collection and does not own (core keeps its table in an `Rc`); and only an owner object reports a payload's id, never another payload's `trace_payload`, since step 6
 judges a payload by its owner's mark alone (core's `check_owner` already refuses the shape).
 
 **Guardians** come at stage 7 or later (decision 11), but 5a's `SlotVisitor` and `Collector` traits reserve a
@@ -1669,7 +1669,8 @@ with linear work (counted); mark sets checked against a naive-fixpoint reference
 traced and an unreached payload queued; a young value stored into an old payload through `store` surviving the next
 minor; `drain` in id order, `drain_all` at teardown, nothing finalized inside `collect`; the epilogue order; with two
 `Mutator`s, both buffers retired and both logs drained.
-Until the `Collector` impls (Q-N2 on [#1053]) and the public host-payload seam (Q4, Q-W1 and T2-B), 5a.8's first PR
+Until the `Collector` impls (the allocator's state placed by Q-N2 (b) on [#1053], the host-payload table the model's by
+Q-W1 (b)), 5a.8's first PR
 runs it inside the crate, under `cfg(test)` (`patina-gc`'s `conformance` module), through an adapter over what a major
 is lent today, on `MarkRegion`'s inherent major, a `NullGc` and the reference collector; it moves to
 `crates/patina-gc/tests/` over `Collector` once both are ruled. Each entry checks soundness of every collector and,

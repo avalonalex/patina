@@ -25,8 +25,7 @@ use crate::slot::HeapSlot;
 use crate::space::sos::Spaces;
 use crate::test_model::{TABLE, TestModel};
 use crate::visit::{RootPass, SlotVisitor};
-use crate::weak::HostEdges;
-use crate::weak::test_table::TestHosts;
+use crate::weak::HostTable;
 use crate::word::{Address, BWP, Word};
 
 /// The reference collector.
@@ -174,9 +173,10 @@ impl UnderTest for Reference {
         &mut self,
         mutators: &mut MutatorSet,
         roots: &Roots<'_, TestModel>,
-        weak: &mut WeakRegistry,
-        hosts: &mut TestHosts,
+        weak: &mut WeakRegistry<'_, TestModel>,
     ) -> Outcome {
+        let WeakRegistry { finals, hosts } = weak;
+        let hosts = hosts.as_deref_mut().expect("the suite lends a table");
         assert!(roots.ready());
         let buffers: Vec<_> = mutators.mutators().map(|m| self.spaces.local(m)).collect();
         self.spaces.begin_major(&buffers);
@@ -211,7 +211,7 @@ impl UnderTest for Reference {
                             !live
                         });
                         for &word in &host_words {
-                            let edges: &dyn HostEdges<TestModel> = hosts;
+                            let edges: &dyn HostTable<TestModel> = hosts;
                             if let Some(id) = edges.id_of(word)
                                 && !traced.contains(&id)
                             {
@@ -238,11 +238,11 @@ impl UnderTest for Reference {
                 }
                 EpilogueStep::PruneTables => {
                     let dead =
-                        HostEdges::<TestModel>::prune(hosts, &mut |owner| self.reached(owner));
-                    weak.finals.queue_found(&dead);
+                        HostTable::<TestModel>::prune(hosts, &mut |owner| self.reached(owner));
+                    finals.queue_found(&dead);
                 }
                 EpilogueStep::Finalization => {
-                    weak.finals.classify_major(|word, _, _| self.reached(word));
+                    finals.classify_major(|word, _, _| self.reached(word));
                 }
                 EpilogueStep::PostPause => self.spaces.classify_rest(),
                 _ => {}
