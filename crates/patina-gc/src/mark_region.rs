@@ -85,7 +85,11 @@ pub enum EpilogueStep {
     /// 9. The post-pause work, run in the pause until #1057: block
     ///    classification ([`Spaces::classify_rest`]); the catch-up sweep ran
     ///    before the flip. A foreign space lent is swept here too, eagerly
-    ///    (`ForeignSpace::sweep`).
+    ///    (`ForeignSpace::sweep`). Check builds put what the major freed in
+    ///    quarantine before the classification ([`Spaces::quarantine`]),
+    ///    and after it poison every free granule ([`Spaces::poison_free`])
+    ///    and, where the heap asked, protect the runs whose blocks are all
+    ///    free ([`Spaces::protect_free_runs`]) (5b.1, #1054).
     PostPause = 9,
     /// 10. Statistics: [`MarkStats`], L being the marked bytes.
     Statistics = 10,
@@ -482,6 +486,11 @@ impl<M: ObjectModel> MarkRegion<M> {
                 EpilogueStep::CodeRelease => steps
                     .release_code(&mut |word| judged(&marker, word, &mut stats.embedder_refused)),
                 EpilogueStep::PostPause => {
+                    // Check builds hold what this major freed out of reuse
+                    // for two collections, before classification counts
+                    // free granules (5b.1, #1054; §16).
+                    #[cfg(any(debug_assertions, feature = "gc-check"))]
+                    spaces.quarantine();
                     spaces.classify_rest();
                     if let Some(space) = marker.foreign_mut() {
                         space.sweep();
@@ -490,7 +499,11 @@ impl<M: ObjectModel> MarkRegion<M> {
                     // marking has stamped what lives and no buffer is
                     // bound (5b.1, #1054; §16).
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
-                    spaces.poison_free();
+                    {
+                        spaces.poison_free();
+                        // Last, so the sweep has poisoned what it protects.
+                        spaces.protect_free_runs();
+                    }
                 }
                 EpilogueStep::Statistics => {
                     stats.counts = marker.counts();
@@ -572,6 +585,8 @@ mod tests {
     use crate::mutator::TestCarrier;
     use crate::roots::RootSet;
     use crate::space::blocks::GRANULES_PER_BLOCK;
+    #[cfg(all(unix, not(miri), any(debug_assertions, feature = "gc-check")))]
+    use crate::space::blocks::RUN_BLOCKS;
     use crate::test_model::{Ephemeron, HostHandle, TestModel, Vector, init_headered, init_pair};
     use crate::visit::{RootProvider, SlotVisitor};
     use crate::vm::VecBacked;
@@ -627,6 +642,11 @@ mod tests {
     /// The tests' heap: a collector over 2 MiB and one carrier bound to
     /// it, registered with the set its majors are lent. The set is
     /// declared before the carrier, so it goes first.
+    /// Whether a check build's quarantine holds a freed granule out of
+    /// reuse for the two majors after the one that freed it (5b.1, #1054):
+    /// reuse comes after them. A release build has no quarantine.
+    const QUARANTINE: bool = cfg!(any(debug_assertions, feature = "gc-check"));
+
     struct Heap {
         gc: MarkRegion<TestModel>,
         mutators: MutatorSet,
@@ -648,7 +668,11 @@ mod tests {
     impl Heap {
         fn new() -> Self {
             let size = 2 << 20;
-            let reservation = Reservation::new_in(Box::new(VecBacked), size, size).unwrap();
+            Self::over(Reservation::new_in(Box::new(VecBacked), size, size).unwrap())
+        }
+
+        /// A heap over `reservation`.
+        fn over(reservation: Reservation) -> Self {
             Self {
                 gc: MarkRegion::with_reservation(reservation).unwrap(),
                 mutators: MutatorSet::new(),
@@ -742,6 +766,16 @@ mod tests {
         /// A major from `roots`, lent by one provider.
         fn major(&mut self, roots: &[Word]) -> GcStats {
             self.major_hosts(roots, None)
+        }
+
+        /// The majors a check build's quarantine holds a freed granule for
+        /// (5b.1, #1054), run with `roots`: after them, what the major
+        /// before freed is free again. None in a release build.
+        fn past_quarantine(&mut self, roots: &[Word]) {
+            if QUARANTINE {
+                self.major(roots);
+                self.major(roots);
+            }
         }
 
         /// [`Self::major`], lending `hosts`.
@@ -977,6 +1011,213 @@ mod tests {
         heap.major(&[live, stale]);
     }
 
+    /// The `STATE` of the granule `object` starts at.
+    fn state_of(heap: &Heap, object: Word) -> u8 {
+        let at = Address::new((object.raw() & !15) as usize);
+        heap.gc.spaces().regions().meta(at).load() & STATE
+    }
+
+    /// 5b.1's quarantine (#1054): a granule a major freed is held out of
+    /// reuse through the next two majors, reading as poison, and handed
+    /// out after the third.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the quarantine runs in check builds only"
+    )]
+    fn a_freed_granule_is_held_for_two_majors_then_handed_out() {
+        use crate::meta::{STATE_QUARANTINED, STATE_QUARANTINED_OLD};
+        let mut heap = Heap::new();
+        let live = heap.pair(fixnum(1), fixnum(2));
+        let dead = heap.pair(fixnum(3), fixnum(4));
+        for (major, state) in [(1, STATE_QUARANTINED), (2, STATE_QUARANTINED_OLD)] {
+            heap.major(&[live]);
+            assert_eq!(state_of(&heap, dead), state, "after major {major}");
+            let fresh: Vec<u64> = (0..64)
+                .map(|k| heap.pair(fixnum(k), fixnum(0)).raw())
+                .collect();
+            assert!(
+                !fresh.contains(&dead.raw()),
+                "handed out after major {major}"
+            );
+            assert_eq!(heap.get(dead, 0), GC_POISON, "after major {major}");
+        }
+        heap.major(&[live]);
+        assert_eq!(state_of(&heap, dead), 0, "released by major 3");
+        let fresh: Vec<u64> = (0..64)
+            .map(|k| heap.pair(fixnum(k), fixnum(0)).raw())
+            .collect();
+        assert!(fresh.contains(&dead.raw()), "not handed out after major 3");
+        assert_eq!(heap.get(live, 0), fixnum(1));
+    }
+
+    /// The quarantine counts as occupied (5b.1, #1054): a block of nothing
+    /// but garbage stays full through the two majors after its objects
+    /// died, and is free at the third.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the quarantine runs in check builds only"
+    )]
+    fn a_block_of_garbage_is_free_once_its_quarantine_has_passed() {
+        let mut heap = Heap::new();
+        for k in 0..2 * GRANULES_PER_BLOCK {
+            heap.pair(fixnum(k as u64), fixnum(0));
+        }
+        let committed = heap.committed();
+        for major in 1..=3 {
+            heap.major(&[]);
+            let mark = heap.gc.last_mark();
+            let expected = if major < 3 {
+                (committed, 0, 0)
+            } else {
+                (0, 0, committed)
+            };
+            assert_eq!(
+                (mark.full_blocks, mark.recyclable_blocks, mark.free_blocks),
+                expected,
+                "major {major}: {mark:?}"
+            );
+        }
+    }
+
+    /// 5b.1's positive control for the quarantine (#1054): a pair that
+    /// died is not allocated over in the two majors after, so a stale
+    /// reference to it still reads poison at the third, where the marker
+    /// refuses it. In CI's controls step; with the quarantine deleted, or
+    /// releasing a granule a major early, the allocations take the dead
+    /// pair's granule and the stale reference reads a live pair's fields.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the quarantine runs in check builds only"
+    )]
+    #[should_panic(expected = "the marker read GC_POISON")]
+    fn a_stale_pair_reference_is_not_allocated_over_in_quarantine() {
+        let mut heap = Heap::new();
+        let live = heap.pair(fixnum(1), fixnum(2));
+        let stale = heap.pair(fixnum(3), fixnum(4));
+        for _ in 0..2 {
+            heap.major(&[live]);
+            for k in 0..64 {
+                heap.pair(fixnum(k), fixnum(k));
+            }
+        }
+        heap.major(&[live, stale]);
+    }
+
+    /// A heap over a mapping of 12 MiB, two whole runs of blocks, which
+    /// protects the runs whose blocks are all free.
+    #[cfg(all(unix, not(miri), any(debug_assertions, feature = "gc-check")))]
+    fn protecting_heap() -> Heap {
+        let size = 12 << 20;
+        let reservation = Reservation::new_in(Box::new(crate::vm::Mmap), size, size).unwrap();
+        let heap = Heap::over(reservation);
+        assert!(heap.gc.spaces().regions().blocks() >= 2 * RUN_BLOCKS);
+        heap.gc.spaces().set_protect_free_runs(true);
+        heap
+    }
+
+    /// Two runs of garbage, collected until their quarantine has passed:
+    /// the heap, and a pair of the first run.
+    #[cfg(all(unix, not(miri), any(debug_assertions, feature = "gc-check")))]
+    fn two_free_runs() -> (Heap, Word) {
+        let mut heap = protecting_heap();
+        let first = heap.pair(fixnum(0), fixnum(0));
+        for k in 1..2 * RUN_BLOCKS as usize * GRANULES_PER_BLOCK {
+            heap.pair(fixnum(k as u64), fixnum(0));
+        }
+        heap.major(&[]);
+        heap.past_quarantine(&[]);
+        (heap, first)
+    }
+
+    /// 5b.1's `PROT_NONE` (#1054): a run whose blocks are all free is
+    /// protected at the end of the pause, each block flagged, and the take
+    /// of one of its blocks lifts the protection of the run, and only of
+    /// that run, before the block is written.
+    #[test]
+    #[cfg(all(unix, not(miri)))]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "PROT_NONE runs in check builds only"
+    )]
+    fn a_wholly_free_run_is_protected_until_a_block_of_it_is_taken() {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            use crate::space::blocks::block_flags;
+            let (heap, first) = two_free_runs();
+            let regions = heap.gc.spaces().regions();
+            let protected =
+                |b: u32| regions.entry(BlockIndex::new(b)).flags() & block_flags::PROTECTED != 0;
+            assert!((0..2 * RUN_BLOCKS).all(protected), "both runs protected");
+            assert_eq!(heap.gc.last_mark().free_blocks, heap.committed());
+            // The free list is FIFO, so the next block is the first run's.
+            let fresh = heap.pair(fixnum(7), fixnum(8));
+            assert_eq!(fresh.raw(), first.raw(), "the first run's first granule");
+            assert_eq!(heap.get(fresh, 1), fixnum(8));
+            assert!(
+                (0..RUN_BLOCKS).all(|b| !protected(b)),
+                "the first run lifted"
+            );
+            assert!(
+                (RUN_BLOCKS..2 * RUN_BLOCKS).all(protected),
+                "the second kept"
+            );
+        }
+    }
+
+    /// The run the child reads into: `PATINA_GC_PROTECT_CHILD` set, as
+    /// [`a_stale_reference_into_a_protected_run_faults`] sets it, it reads
+    /// a stale reference's word in a protected run, which faults and stops
+    /// the process; unset, as a plain `--include-ignored` run leaves it,
+    /// it does nothing.
+    #[test]
+    #[cfg(all(unix, not(miri), any(debug_assertions, feature = "gc-check")))]
+    #[ignore = "run in a child process by a_stale_reference_into_a_protected_run_faults"]
+    fn protected_run_child() {
+        if std::env::var_os("PATINA_GC_PROTECT_CHILD").is_none() {
+            return;
+        }
+        let (heap, stale) = two_free_runs();
+        let word = heap.get(stale, 0);
+        println!("read {word:?} from a protected run");
+    }
+
+    /// 5b.1's positive control for `PROT_NONE` (#1054): a stale reference
+    /// into a run whose blocks are all free faults where it is read. The
+    /// read runs in a child process ([`protected_run_child`]), whose death
+    /// by `SIGSEGV` or `SIGBUS` is the pass. In CI's controls step; with
+    /// the protection deleted, the child reads the poison and exits 0.
+    #[test]
+    #[cfg(all(unix, not(miri)))]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "PROT_NONE runs in check builds only"
+    )]
+    fn a_stale_reference_into_a_protected_run_faults() {
+        use std::os::unix::process::ExitStatusExt;
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "mark_region::tests::protected_run_child",
+                "--include-ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("PATINA_GC_PROTECT_CHILD", "1")
+            .output()
+            .unwrap();
+        let signal = output.status.signal();
+        assert!(
+            matches!(signal, Some(libc::SIGSEGV | libc::SIGBUS)),
+            "the child ended with {:?}, not a fault: {}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[test]
     fn the_steps_are_section_9_9_s_in_its_order_and_a_major_runs_them_all() {
         assert_eq!(STEPS.map(|s| s as u8), [1, 2, 3, 5, 6, 7, 8, 9, 10, 11]);
@@ -1050,8 +1291,8 @@ mod tests {
         }
     }
 
-    /// What a major frees, the lazy sweep hands out again; what it keeps,
-    /// keeps its words.
+    /// What a major frees, the lazy sweep hands out again, after the
+    /// quarantine in a check build; what it keeps, keeps its words.
     #[test]
     fn freed_granules_are_reused_and_survivors_keep_their_words() {
         let mut heap = Heap::new();
@@ -1062,6 +1303,7 @@ mod tests {
         let committed = heap.committed();
         let survivors: Vec<Word> = objects.iter().copied().step_by(3).collect();
         heap.major(&survivors);
+        heap.past_quarantine(&survivors);
         // A third of each block lives: every block is recyclable.
         let mark = heap.gc.last_mark();
         assert_eq!(
@@ -1178,8 +1420,9 @@ mod tests {
     }
 
     /// The pause classifies every block (step 9, until #1057): a block of
-    /// garbage is free once the major returns, and the statistics count
-    /// the blocks by class.
+    /// garbage is free once the major returns (in a check build, once the
+    /// quarantine has passed), and the statistics count the blocks by
+    /// class.
     #[test]
     fn a_major_classifies_every_block_in_its_pause() {
         let mut heap = Heap::new();
@@ -1191,6 +1434,7 @@ mod tests {
         // The first block's pairs all live, the rest garbage.
         let kept = &objects[..per_block];
         heap.major(kept);
+        heap.past_quarantine(kept);
         let mark = heap.gc.last_mark();
         let committed = heap.committed();
         assert_eq!(
@@ -1262,7 +1506,10 @@ mod tests {
                 "round {round}"
             );
         }
-        // The dead key's and its datum's granules are handed out again.
+        // The dead key's and its datum's granules are handed out again, in
+        // a check build once the quarantine has passed: the loop's second
+        // major was one of its two.
+        heap.past_quarantine(&[holder, k1]);
         let fresh: Vec<u64> = (0..64)
             .map(|k| heap.pair(fixnum(k), fixnum(0)).raw())
             .collect();
@@ -1404,6 +1651,14 @@ mod tests {
         heap.register(late, 2);
         heap.major(&[late]);
         assert_eq!(heap.drained(), [1]);
+        // A check build's quarantine holds the granule for two majors, and
+        // a third keeps the numbering below on the first's epoch.
+        if QUARANTINE {
+            for _ in 0..3 {
+                heap.major(&[late]);
+                assert_eq!(heap.drained(), [] as [u32; 0]);
+            }
+        }
         // The dead pair's granule goes to a new pair, which a root keeps.
         let fresh: Vec<Word> = (0..64).map(|k| heap.pair(fixnum(k), fixnum(0))).collect();
         let reuse = *fresh

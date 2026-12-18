@@ -49,6 +49,14 @@
 # and so fails the run, on a reference to a freed or reused slot. Its walks
 # read the stale-reference checks, so it needs the check build too.
 #
+# The zeal runs of the suite files and of the lent load also set
+# PATINA_GC_PROTECT_FREE=1 (5b.1, #1054; PRD/GC_PRD.md §16): at the end of
+# each major the collector protects PROT_NONE every 4 MiB run of blocks that
+# are all free, so a stale reference into one faults where it is read. It is
+# a single-interpreter lane's detector: each run here is one interpreter in
+# one process. The check build is needed for it too. Until pairs move into
+# blocks (5b.5) core allocates nothing in blocks, so it protects nothing.
+#
 # Usage: scripts/run_gc_zeal.sh [path-to-patina-binary] [entry|major]
 # Default binary: target/release/patina (build it first).
 set -euo pipefail
@@ -58,7 +66,7 @@ export PATINA_ISOLATED_LIBRARIES=1
 # wins over stress and stress over PATINA_GC=0 (GcMode::from_env): one left
 # exported in the shell would turn the GC-off reference run into a collecting
 # one, and the comparison would prove nothing.
-unset PATINA_GC PATINA_GC_STRESS PATINA_GC_ZEAL PATINA_GC_VERIFY PATINA_GC_VERIFY_ROOTS
+unset PATINA_GC PATINA_GC_STRESS PATINA_GC_ZEAL PATINA_GC_VERIFY PATINA_GC_VERIFY_ROOTS PATINA_GC_PROTECT_FREE
 # Descriptor pressure posts a collection once min(128, soft RLIMIT_NOFILE / 4)
 # file ports opened since the last one are still open (#607), so the soft
 # limit decides when those collections come. Pin the threshold at 128, as
@@ -281,7 +289,7 @@ for backend_flag in "" "--tree-walker"; do
         (cd "$run" && PATINA_GC=0 "$BIN" $backend_flag "$base.scm") \
             > "$run/off.txt" 2>&1 || rc_off=$?
         start=$SECONDS
-        (cd "$run" && PATINA_GC_ZEAL="$MODE" "$BIN" $backend_flag "$base.scm") \
+        (cd "$run" && PATINA_GC_ZEAL="$MODE" PATINA_GC_PROTECT_FREE=1 "$BIN" $backend_flag "$base.scm") \
             > "$run/zeal.txt" 2>&1 || rc_zeal=$?
         took=$((SECONDS - start))
 
@@ -325,7 +333,7 @@ for backend_flag in "" "--tree-walker"; do
     write_lent_load "$run"
     rc_off=0 rc_zeal=0
     (cd "$run" && PATINA_GC=0 "$BIN" $backend_flag -A . lent-load.scm) > "$run/off.txt" 2>&1 || rc_off=$?
-    (cd "$run" && PATINA_GC_ZEAL="$MODE" "$BIN" $backend_flag -A . lent-load.scm) > "$run/zeal.txt" 2>&1 || rc_zeal=$?
+    (cd "$run" && PATINA_GC_ZEAL="$MODE" PATINA_GC_PROTECT_FREE=1 "$BIN" $backend_flag -A . lent-load.scm) > "$run/zeal.txt" 2>&1 || rc_zeal=$?
     label="$name lent-load"
     ok=1
     for lane in off zeal; do

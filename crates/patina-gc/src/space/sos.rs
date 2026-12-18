@@ -61,16 +61,34 @@
 //! [`Spaces::begin_major`] clears the earlier epochs' start bytes of every
 //! small-object block not swept to its end in this major or the one before
 //! (decision 9 of 5a.6's plan on #1053), and stamps it with this major.
+//!
+//! **Check builds** (debug and `gc-check`; 5b.1, #1054; `PRD/GC_PRD.md`
+//! §16) add three detectors at the end of each major's pause. The
+//! quarantine ([`Spaces::quarantine`]) holds every granule the major freed
+//! out of reuse for two collections, in the `STATE`s 6 and 7 that release
+//! builds never write: the lazy sweep passes such a granule without taking
+//! or zeroing it, and classification counts it as occupied. The poisoning
+//! sweep ([`Spaces::poison_free`]) fills every free granule with
+//! `GC_POISON`. Where the heap asks for it ([`Spaces::set_protect_free_runs`]),
+//! every run of [`RUN_BLOCKS`] blocks that are all free is protected
+//! `PROT_NONE` ([`Spaces::protect_free_runs`]), and the take of a block of
+//! it lifts the protection first.
 
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+use crate::cells::Bool;
 use crate::cells::{U16, U32, Usize};
 use crate::layout::GRANULE;
-use crate::meta::{END, Epoch, MetaByte, STATE, STATE_FREE};
+use crate::meta::{
+    END, Epoch, MetaByte, STATE, STATE_FREE, STATE_QUARANTINED, STATE_QUARANTINED_OLD,
+};
 use crate::mutator::Mutator;
 use crate::reservation::Reservation;
 use crate::space::blocks::{
     BLOCK, BlockIndex, BlockPool, GRANULES_PER_BLOCK, MEDIUM_MAX, RECYCLABLE_MIN_FREE, Regions,
     SMALL_MAX, block_state, space_id,
 };
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+use crate::space::blocks::{RUN_BLOCKS, block_flags};
 use crate::word::Address;
 #[cfg(any(debug_assertions, feature = "gc-check"))]
 use crate::word::GC_POISON;
@@ -88,7 +106,10 @@ pub(crate) struct Hole {
 /// the block has no more. A granule whose `STATE` is `epoch` starts a live
 /// object, skipped to the first `END` at or after it; any other run is a
 /// hole, and every hole passed is zeroed, one shorter than `min` too
-/// (decision D7 on #1053). It reads nothing but `meta`.
+/// (decision D7 on #1053). In check builds a granule in quarantine
+/// ([`STATE_QUARANTINED`], [`STATE_QUARANTINED_OLD`]) is neither: it is
+/// passed, kept, and ends the hole before it (5b.1, #1054). It reads
+/// nothing but `meta`.
 ///
 /// # Panics
 ///
@@ -103,8 +124,21 @@ pub(crate) fn next_hole(
     debug_assert_eq!(meta.len(), GRANULES_PER_BLOCK);
     let n = meta.len();
     let live = |i: usize| meta[i].load() & STATE == epoch.get();
+    // Only a check build writes either quarantine state, so a release
+    // build's sweep has no test to make.
+    let held = |i: usize| {
+        cfg!(any(debug_assertions, feature = "gc-check"))
+            && matches!(
+                meta[i].load() & STATE,
+                STATE_QUARANTINED | STATE_QUARANTINED_OLD
+            )
+    };
     let mut i = from as usize;
     while i < n {
+        if held(i) {
+            i += 1;
+            continue;
+        }
         if live(i) {
             match meta[i..].iter().position(|m| m.load() & END != 0) {
                 Some(k) => i += k + 1,
@@ -118,7 +152,7 @@ pub(crate) fn next_hole(
             continue;
         }
         let start = i;
-        while i < n && !live(i) {
+        while i < n && !live(i) && !held(i) {
             meta[i].store(0);
             i += 1;
         }
@@ -290,6 +324,23 @@ pub struct Spaces {
     id: u64,
     /// The carriers bound and not yet unbound.
     bound: Usize,
+    /// Whether each major ends by protecting the runs whose blocks are all
+    /// free ([`Self::protect_free_runs`]): set by the heap, in check builds
+    /// only.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    protect_free: Bool,
+}
+
+/// What [`Spaces::quarantine`] did at one major, in granules.
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Quarantined {
+    /// Freed by this major, now held: [`STATE_QUARANTINED`].
+    pub(crate) entered: u64,
+    /// Freed by the major before, still held: [`STATE_QUARANTINED_OLD`].
+    pub(crate) aged: u64,
+    /// Freed two majors ago, given back to the lazy sweep.
+    pub(crate) released: u64,
 }
 
 impl Spaces {
@@ -302,6 +353,8 @@ impl Spaces {
             major: 0,
             id: NEXT_SPACES_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             bound: Usize::default(),
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            protect_free: Bool::default(),
         })
     }
 
@@ -544,11 +597,159 @@ impl Spaces {
                         }
                     }
                 }
+                // A protected run's blocks were poisoned before it was
+                // protected, and a write would fault.
+                space_id::NONE if regions.entry(block).flags() & block_flags::PROTECTED != 0 => {}
                 space_id::NONE => (0..GRANULES_PER_BLOCK).for_each(|g| poison(base, g)),
                 _ => {}
             }
         }
         poisoned
+    }
+
+    /// The quarantine of freed holes (`PRD/GC_PRD.md` §16; 5b.1, #1054): a
+    /// granule this major freed is held out of reuse for two collections,
+    /// so that a stale reference to the object that was there reads the
+    /// poison the sweep leaves rather than an object allocated over it.
+    /// Run in the pause, in check builds, after marking and before
+    /// classification and the poisoning sweep.
+    ///
+    /// It walks each small-object block by the lazy sweep's rule (a start
+    /// granule of the epoch runs to its first `END`), and changes only the
+    /// `STATE` of the granules no live object covers, clearing their other
+    /// bits:
+    /// - one in [`STATE_QUARANTINED_OLD`] is released, to 0, which the lazy
+    ///   sweep takes as a hole: two majors have passed since it was freed;
+    /// - one in [`STATE_QUARANTINED`] becomes [`STATE_QUARANTINED_OLD`];
+    /// - any other whose two words are not both `GC_POISON` held an object
+    ///   that this major freed, and enters, as [`STATE_QUARANTINED`]. A
+    ///   granule the poisoning sweep filled at an earlier major, and that
+    ///   nothing was allocated over since, is free already and stays as it
+    ///   is: an allocation writes every word of its object, and
+    ///   `check_storable` refuses to store the poison.
+    ///
+    /// The lazy sweep passes a held granule without taking or zeroing it,
+    /// and classification counts it as occupied, so a block of nothing but
+    /// garbage goes to the free list two majors after its objects died.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(crate) fn quarantine(&self) -> Quarantined {
+        let regions = self.regions();
+        let epoch = self.epoch.get();
+        let mut done = Quarantined::default();
+        for k in 0..self.pool.committed_blocks() {
+            let block = BlockIndex::new(k);
+            if regions.entry(block).space() != space_id::SOS {
+                continue;
+            }
+            let base = regions.block_addr(block).get();
+            let meta = regions.block_meta(block);
+            let mut g = 0;
+            while g < GRANULES_PER_BLOCK {
+                let state = meta[g].load() & STATE;
+                if state == epoch {
+                    match meta[g..].iter().position(|m| m.load() & END != 0) {
+                        Some(n) => g += n + 1,
+                        None => break,
+                    }
+                    continue;
+                }
+                match state {
+                    STATE_QUARANTINED_OLD => {
+                        meta[g].store(0);
+                        done.released += 1;
+                    }
+                    STATE_QUARANTINED => {
+                        meta[g].store(STATE_QUARANTINED_OLD);
+                        done.aged += 1;
+                    }
+                    _ => {
+                        let at = base + g * GRANULE;
+                        let poisoned =
+                            |at: usize| regions.slot(Address::new(at)).load() == GC_POISON;
+                        if !(poisoned(at) && poisoned(at + 8)) {
+                            meta[g].store(STATE_QUARANTINED);
+                            done.entered += 1;
+                        }
+                    }
+                }
+                g += 1;
+            }
+        }
+        done
+    }
+
+    /// Whether each major ends by protecting every run whose blocks are
+    /// all free ([`Self::protect_free_runs`]). A heap whose memory cannot
+    /// protect ([`crate::vm::VecBacked`]) must leave it off: the first run
+    /// to protect would panic. Off unless set.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub fn set_protect_free_runs(&self, on: bool) {
+        self.protect_free.set(on);
+    }
+
+    /// Protect `PROT_NONE` the data of every run of [`RUN_BLOCKS`] blocks,
+    /// counted from the first, whose blocks are all free and that is not
+    /// protected already, and flag its blocks [`block_flags::PROTECTED`]
+    /// (`PRD/GC_PRD.md` §16; 5b.1, #1054): a stale reference into one then
+    /// faults where it is read, at once. Run last in the pause, after the
+    /// poisoning sweep, which skips a protected run, where
+    /// [`Self::set_protect_free_runs`] asked for it; the take of any block
+    /// of a run lifts the protection of all ([`Self::take_empty`]). Only
+    /// data is protected: the metadata and the entries stay readable.
+    /// Answers the runs it protected.
+    ///
+    /// # Panics
+    ///
+    /// Where the system refuses the protection.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(crate) fn protect_free_runs(&self) -> u32 {
+        if !self.protect_free.get() {
+            return 0;
+        }
+        let regions = self.regions();
+        let mut protected = 0;
+        for run in 0..self.pool.committed_blocks() / RUN_BLOCKS {
+            let blocks = (run * RUN_BLOCKS..(run + 1) * RUN_BLOCKS).map(BlockIndex::new);
+            let entries = || blocks.clone().map(|block| regions.entry(block));
+            if !entries().all(|e| e.space() == space_id::NONE)
+                || entries().all(|e| e.flags() & block_flags::PROTECTED != 0)
+            {
+                continue;
+            }
+            // SAFETY: every block of the run is free, so no object is in
+            // its data and no reference into it is live: the pause holds
+            // none, the buffers were retired, and an allocation takes a
+            // block only through `take_empty`, which lifts the protection
+            // first. Nothing else reads a free block's data but the
+            // poisoning sweep, which skips the flag set below.
+            let status = unsafe { regions.reservation().protect(regions.run_range(run), false) };
+            if let Err(error) = status {
+                panic!("PROT_NONE on run {run} of the heap's blocks: {error}");
+            }
+            entries().for_each(|e| e.set_flags(e.flags() | block_flags::PROTECTED));
+            protected += 1;
+        }
+        protected
+    }
+
+    /// Lift the protection of `block`'s run, if [`Self::protect_free_runs`]
+    /// set it, before the block is handed to allocation.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    fn unprotect_run_of(&self, block: BlockIndex) {
+        let regions = self.regions();
+        if regions.entry(block).flags() & block_flags::PROTECTED == 0 {
+            return;
+        }
+        let run = block.get() / RUN_BLOCKS;
+        // SAFETY: making pages accessible again breaks no reference.
+        let status = unsafe { regions.reservation().protect(regions.run_range(run), true) };
+        if let Err(error) = status {
+            panic!("lifting PROT_NONE from run {run} of the heap's blocks: {error}");
+        }
+        for b in run * RUN_BLOCKS..(run + 1) * RUN_BLOCKS {
+            let entry = regions.entry(BlockIndex::new(b));
+            entry.set_flags(entry.flags() & !block_flags::PROTECTED);
+        }
     }
 
     /// Classify every block the cycle's scan has not reached (decision D6):
@@ -752,7 +953,18 @@ impl Spaces {
             "block {} in use at its classification",
             block.get()
         );
-        if entry.counted_epoch() != self.major {
+        // In check builds the granules in quarantine are occupied (5b.1).
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        let held = self
+            .regions()
+            .block_meta(block)
+            .iter()
+            .filter(|m| matches!(m.load() & STATE, STATE_QUARANTINED | STATE_QUARANTINED_OLD))
+            .count() as u16;
+        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+        let held = 0;
+        let counted = entry.counted_epoch() == self.major;
+        if !counted && held == 0 {
             // Marking counted nothing in it: nothing is live. Re-stamped, so
             // its stamp never ages toward the wrap at 256.
             entry.set_state(block_state::FREE);
@@ -763,8 +975,9 @@ impl Spaces {
         }
         entry.set_empty_majors(0);
         // A count over 2048 is one aliased past the wrap: none free (D8).
-        let live = entry.live_granules().min(GRANULES_PER_BLOCK as u16);
-        if GRANULES_PER_BLOCK as u16 - live >= RECYCLABLE_MIN_FREE {
+        let live = if counted { entry.live_granules() } else { 0 };
+        let occupied = live.saturating_add(held).min(GRANULES_PER_BLOCK as u16);
+        if GRANULES_PER_BLOCK as u16 - occupied >= RECYCLABLE_MIN_FREE {
             Class::Recyclable
         } else {
             entry.set_state(block_state::FULL);
@@ -805,6 +1018,8 @@ impl Spaces {
         let regions = pool.regions();
         let block = match pool.pop_free().or_else(|| self.scan_for(Class::Empty)) {
             Some(block) => {
+                #[cfg(any(debug_assertions, feature = "gc-check"))]
+                self.unprotect_run_of(block);
                 // Per byte, through the cells (decision D10 on #1053).
                 for meta in regions.block_meta(block) {
                     meta.store(0);
@@ -812,6 +1027,18 @@ impl Spaces {
                 block
             }
             None => match pool.take_fresh() {
+                // A check build poisons a fresh block, so that every free
+                // granule reads as poison, as a freed one does, and the
+                // quarantine takes only what an object held (5b.1).
+                #[cfg(any(debug_assertions, feature = "gc-check"))]
+                Some(block) => {
+                    let base = regions.block_addr(block).get();
+                    for at in (base..base + BLOCK).step_by(8) {
+                        regions.slot(Address::new(at)).store(GC_POISON);
+                    }
+                    block
+                }
+                #[cfg(not(any(debug_assertions, feature = "gc-check")))]
                 Some(block) => block,
                 None => regions.exhausted(),
             },
@@ -1103,10 +1330,12 @@ mod tests {
         let meta = spaces.regions().block_meta(b);
         meta[0].store(1 | LOG);
         meta[GRANULES_PER_BLOCK - 1].store(END);
-        // An entry as a used block leaves it, which the take must reset.
+        // An entry as a used block leaves it, which the take must reset:
+        // every flag but `PROTECTED`, which only a protected run's blocks
+        // carry, and whose take lifts a protection.
         let entry = spaces.regions().entry(b);
         entry.set_live_granules(99);
-        entry.set_flags(0xff);
+        entry.set_flags(!crate::space::blocks::block_flags::PROTECTED);
         entry.set_counted_epoch(7);
         entry.set_swept_epoch(7);
         entry.set_empty_majors(3);

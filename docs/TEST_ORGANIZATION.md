@@ -261,6 +261,37 @@ the marker's field check (the pair control), its refused-target check (the
 vector control) and the verifier's check (both verifier controls). In a
 plain release build the four that need the sweep are ignored.
 
+The second pull request of 5b.1 adds two detectors (`docs/GC_DESIGN.md`
+§11 item 13). The quarantine holds every granule a major frees out of reuse
+for the next two majors, in every check build. `PROT_NONE` on runs of
+blocks that are all free is a heap's choice, which core makes from
+`PATINA_GC_PROTECT_FREE=1`, refused outside a check build. The zeal lane
+(`scripts/run_gc_zeal.sh`) sets it on its zeal runs, both modes, each one
+interpreter in one process; no cargo test lane does, since a test process
+holds many heaps and a fault ends every test in it. Their controls join the
+same CI line, whose `mark_region::tests::a_stale_` filter takes them (7 tests
+with PR 1's):
+
+- `mark_region::tests::a_stale_pair_reference_is_not_allocated_over_in_quarantine`:
+  a pair that died is not allocated over in the two majors after, so a stale
+  reference still reads poison at the third, and the marker refuses it;
+- `mark_region::tests::a_stale_reference_into_a_protected_run_faults`: a
+  stale reference into a protected run faults where it is read. The read is
+  made in a child process, the `#[ignore]`d `protected_run_child`, which
+  does nothing unless `PATINA_GC_PROTECT_CHILD` is set; the control asserts
+  the child died by `SIGSEGV` or `SIGBUS`. Unix only, and not under Miri.
+
+Each was run with its detector deleted, and failed: the quarantine's call,
+its release of a granule one major early, or the lazy sweep's test for a
+held granule (the quarantine control, with the behaviour test
+`a_freed_granule_is_held_for_two_majors_then_handed_out`); classification's
+count of held granules (`a_block_of_garbage_is_free_once_its_quarantine_has_passed`);
+and the protection's call (the `PROT_NONE` control). With the lift of the
+protection at a block's take deleted, the test binary dies by `SIGBUS`.
+Tests that counted on a freed granule's reuse after one major run the
+quarantine's two majors first in a check build (`QUARANTINE` in
+`mark_region::tests`).
+
 ### Miri over the collector's unsafe code (5a.0.4 and 5a.10, #1053)
 
 `scripts/run_miri_core_subset.sh` interprets under Miri, with strict

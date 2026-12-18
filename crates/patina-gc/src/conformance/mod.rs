@@ -719,7 +719,8 @@ pub(crate) fn random_graphs<C: UnderTest>() {
 
 /// Allocation and tracing: a list through every value kind survives a
 /// collection with its words, and what was garbage is allocated again in
-/// the blocks it held, not in new ones, by a collector that completes.
+/// the blocks it held, not in new ones, by a collector that completes
+/// (after a check build's quarantine).
 pub(crate) fn allocation_and_tracing<C: UnderTest>() {
     let mut heap = Heap::<C>::new();
     let cell = heap.alloc(&Cell::LAYOUT, 0);
@@ -739,6 +740,12 @@ pub(crate) fn allocation_and_tracing<C: UnderTest>() {
     }
     let committed = heap.committed();
     heap.collect(&[root]);
+    // A check build's quarantine holds what a collection freed for two
+    // more (5b.1, #1054): reuse comes after them.
+    if cfg!(any(debug_assertions, feature = "gc-check")) {
+        heap.collect(&[root]);
+        heap.collect(&[root]);
+    }
     for w in [root, cell, vector, cont, string] {
         assert!(heap.gc.kept(w), "{w:?} freed");
     }

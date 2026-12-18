@@ -248,6 +248,47 @@ impl Reservation {
         // through `&self`.
         unsafe { self.vm.decommit(first, end - start) }
     }
+
+    /// Make the whole pages inside `range`, in bytes from the base,
+    /// inaccessible where `access` is false, so that a read or write of
+    /// them faults and stops the process; or readable and writable again,
+    /// with what they held, where it is true. A page the range covers only
+    /// in part is left as it is. The check builds protect wholly free runs
+    /// of blocks with it (5b.1, #1054). An error is the system's, or
+    /// [`io::ErrorKind::Unsupported`] from a memory that cannot protect
+    /// ([`crate::vm::VecBacked`]); after one, each page is as it was or
+    /// changed.
+    ///
+    /// # Safety
+    ///
+    /// While a page of the range is inaccessible, nothing reads or writes
+    /// it and no reference into it is live: unlike [`Self::decommit`],
+    /// which takes the reservation exclusively, this takes it shared, so
+    /// the caller keeps the rule.
+    ///
+    /// # Panics
+    ///
+    /// If the range ends past the reservation or before it starts.
+    pub unsafe fn protect(&self, range: Range<usize>, access: bool) -> io::Result<()> {
+        assert!(
+            range.start <= range.end && range.end <= self.size,
+            "protect of {range:?} in a reservation of {} bytes",
+            self.size
+        );
+        let page = self.vm.page_size();
+        let start = range.start.next_multiple_of(page);
+        let end = range.end & !(page - 1);
+        if start >= end {
+            return Ok(());
+        }
+        // SAFETY: `start < end <= self.size`, so the address is inside the
+        // reservation.
+        let first = unsafe { self.base.add(start) };
+        // SAFETY: whole pages inside the region `self.vm` reserved, live
+        // while `self` is; the caller's contract keeps every reference out
+        // of them while they are inaccessible.
+        unsafe { self.vm.protect(first, end - start, access) }
+    }
 }
 
 impl Drop for Reservation {

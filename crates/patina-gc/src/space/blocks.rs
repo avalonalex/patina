@@ -55,6 +55,10 @@ pub const RECYCLABLE_MIN_FREE: u16 = 512;
 pub const BLOCK_ENTRY: usize = 16;
 /// What a block costs outside its data: its metadata bytes and its entry.
 pub const METADATA_PER_BLOCK: usize = GRANULES_PER_BLOCK + BLOCK_ENTRY;
+/// The blocks of a run, 4 MiB of data counted from `data_base`: what 5e
+/// decommits whole, and what the check builds protect whole once every
+/// block of it is free (5b.1, #1054).
+pub const RUN_BLOCKS: u32 = 128;
 
 const _: () = {
     assert!(GRANULES_PER_BLOCK == 2048);
@@ -177,6 +181,10 @@ pub mod block_flags {
     /// Holds an object the marker set aside when its stack was full
     /// (5a.6): rescanned by its start bytes.
     pub const RESCAN: u8 = 1 << 4;
+    /// A free block whose run's data is protected `PROT_NONE`, in check
+    /// builds that ask for it (5b.1, #1054): every block of the run has it,
+    /// and the take of any of them lifts the protection of all.
+    pub const PROTECTED: u8 = 1 << 5;
 }
 
 /// A block's entry in the block table: DESIGN H.3's fields, ordered to pack
@@ -443,6 +451,18 @@ impl Regions {
             "a pointer to {address:?}, outside the data"
         );
         self.pointer(address.get())
+    }
+
+    /// The data of run `run` ([`RUN_BLOCKS`] blocks from block
+    /// `run · RUN_BLOCKS`), in bytes from the reservation's base.
+    ///
+    /// # Panics
+    ///
+    /// If the run's last block is past the carve.
+    pub fn run_range(&self, run: u32) -> std::ops::Range<usize> {
+        self.check_block(BlockIndex((run + 1) * RUN_BLOCKS - 1));
+        let start = self.carve.data_off + (run * RUN_BLOCKS) as usize * BLOCK;
+        start..start + RUN_BLOCKS as usize * BLOCK
     }
 
     /// The end, in bytes from the base, of block `block`'s data: what a
