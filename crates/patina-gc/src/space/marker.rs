@@ -2189,6 +2189,14 @@ mod tests {
                 let blobs: Vec<Word> = (0..if cfg!(miri) { 2 } else { 12 })
                     .map(|_| heap.headered(Bytes::LAYOUT, BYTES, 8192 - 16))
                     .collect();
+                // Untouched bytevectors fill out the last block, 4 a block:
+                // a check build poisons a fresh block's bytes until they are
+                // allocated, and the marker refuses the poison where a stale
+                // extent reaches it (5b.1, #1054), which is not this test's
+                // garbage.
+                for _ in blobs.len()..blobs.len().next_multiple_of(4) {
+                    heap.headered(Bytes::LAYOUT, BYTES, 8192 - 16);
+                }
                 // Half of them pairs': a headerless tag, which validation
                 // takes at its word, whatever word 0 holds.
                 let aimed = |rng: &mut Lcg| {
