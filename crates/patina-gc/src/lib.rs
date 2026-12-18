@@ -141,7 +141,7 @@ pub use verify::{VerifyPhase, VerifyReport, Violation, verify};
 pub use visit::{RootPass, RootProvider, SlotVisitor, WalkState};
 pub use vm::{VirtualMemory, default_vm};
 pub use weak::HostTable;
-pub use word::{Address, BWP, STAMP_SHIFT, Word};
+pub use word::{Address, BWP, DEAD_SLOT, GC_POISON, STAMP_SHIFT, Word};
 
 /// Whether the stale-reference checks are compiled in (#621): in a debug
 /// build, and in a release build with the `gc-check` feature. Core's

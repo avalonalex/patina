@@ -776,6 +776,11 @@ impl fmt::Display for TaggedValue {
 const _: () = assert!(size_of::<TaggedValue>() == size_of::<patina_gc::Word>());
 #[cfg(any(debug_assertions, feature = "gc-check"))]
 const _: () = assert!(TaggedValue::GENERATION_SHIFT == patina_gc::STAMP_SHIFT);
+// The collector's poison and dead-register words are core's specials of the
+// same bits (5b.1, #1054): its poisoning sweep writes the one, and its
+// marker and verifier refuse both in an object.
+const _: () = assert!(TaggedValue::GC_POISON.0 == patina_gc::GC_POISON.raw());
+const _: () = assert!(TaggedValue::DEAD_SLOT.0 == patina_gc::DEAD_SLOT.raw());
 
 #[cfg(test)]
 mod tests {

@@ -231,6 +231,36 @@ Suite job and under Miri. `ActiveGc`, the production `MarkRegion<CoreModel>`,
 is not one of its collectors; `heap::fixpoint_tests` in `patina-core`
 holds the production path to core's own marking and sweep.
 
+### Poison under lazy sweep (5b.1, #1054)
+
+Check builds run a poisoning sweep at the end of every major's pause, which
+fills each granule a major leaves free with `GC_POISON`, and the marker and
+the verifier refuse the poison (`docs/GC_DESIGN.md` §11 item 13). Until
+pairs move into blocks at 5b.5 it runs on `TestModel` only. Its positive
+controls, in CI's "Positive controls for the checks" step on the release
+`gc-check` build (`cargo test --release -p patina-gc --features gc-check
+--lib -- --include-ignored …`, 5 tests):
+
+- `mark_region::tests::the_poisoning_sweep_poisons_the_dead_and_spares_the_live`:
+  a dead pair's and a dead vector's words read poison after a major, a
+  live object's do not, and a block nothing lives in is poisoned whole;
+- `mark_region::tests::a_stale_pair_reference_reads_poison_and_is_refused`:
+  a stale pair validates by its tag, and the marker refuses its poisoned
+  fields;
+- `mark_region::tests::a_stale_vector_reference_names_poison_and_is_refused`:
+  a stale vector's poisoned header makes validation refuse it, which a
+  check build turns into a panic;
+- `verify::tests::a_stale_reference_after_the_poisoning_sweep_is_reported`
+  and `verify::tests::a_poison_or_dead_slot_word_is_reported`: the
+  verifier's `Violation::Poison` and `NotAnObject` for both, and for a
+  poison or `DEAD_SLOT` word in a field or a root.
+
+Each was run with its detector deleted, and failed (#164's rule): the
+sweep's call or its fill (the first three and the verifier's stale control),
+the marker's field check (the pair control), its refused-target check (the
+vector control) and the verifier's check (both verifier controls). In a
+plain release build the four that need the sweep are ignored.
+
 ### Miri over the collector's unsafe code (5a.0.4 and 5a.10, #1053)
 
 `scripts/run_miri_core_subset.sh` interprets under Miri, with strict

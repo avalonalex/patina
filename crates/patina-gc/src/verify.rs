@@ -15,7 +15,12 @@
 //!   ephemeron's link, at rest outside a marking, must read as a fixnum
 //!   ([`Violation::NotAFixnum`]); a raw field is not read;
 //! - no reached object is forwarded: nothing moves before stage 8
-//!   ([`Violation::Forwarded`]).
+//!   ([`Violation::Forwarded`]);
+//! - no reached word, a root's or a field's, is [`GC_POISON`], which the
+//!   poisoning sweep writes into every free granule in check builds, or
+//!   [`DEAD_SLOT`], a retired register's fill ([`Violation::Poison`], 5b.1,
+//!   #1054). A stale reference to a dead headered object is refused as
+//!   [`Violation::NotAnObject`], its header being poison.
 //!
 //! After a major ([`VerifyPhase::AfterMajor`]), also, for a heap whose
 //! marking was lent its complete roots:
@@ -29,8 +34,8 @@
 //! **What it cannot see yet.** Without a start bitmap (K5), a word naming a
 //! granule inside a reached object of a headerless kind is
 //! indistinguishable from one naming an object there. Remembered-set
-//! completeness and watermarks come with stage 7, and poison words with 5b's
-//! poisoning sweep. Each check is shown to fire by a test of its own (§16).
+//! completeness and watermarks come with stage 7. Each check is shown to
+//! fire by a test of its own (§16).
 //!
 //! **Host payloads.** [`verify`] lends no payload table, so a host field's
 //! word is not followed; a crate-private twin follows it through the
@@ -49,7 +54,7 @@ use crate::space::mark::is_reference;
 use crate::space::sos::Spaces;
 use crate::visit::{RootPass, SlotVisitor};
 use crate::weak::HostTable;
-use crate::word::{Address, Word};
+use crate::word::{Address, DEAD_SLOT, GC_POISON, Word};
 
 /// When a verification runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +74,17 @@ pub enum Violation {
     /// table finds there; `from` is the object whose field held it, `None`
     /// for a root or a payload.
     NotAnObject {
+        /// The object whose field held it.
+        from: Option<Address>,
+        /// The word.
+        word: Word,
+    },
+    /// A reached word that is [`GC_POISON`], which only the poisoning sweep
+    /// writes into free granules, or [`DEAD_SLOT`], which only a retired
+    /// register holds (5b.1, #1054; §16): the object holding it (`from`)
+    /// is one a stale reference reached, or a store let a dead register's
+    /// fill through. `None` for a root or a payload.
+    Poison {
         /// The object whose field held it.
         from: Option<Address>,
         /// The word.
@@ -203,6 +219,12 @@ impl<M: ObjectModel> Walk<'_, M> {
     fn drain(&mut self) {
         let regions = self.spaces.regions();
         while let Some((word, from)) = self.work.pop() {
+            if word == GC_POISON || word == DEAD_SLOT {
+                self.report
+                    .violations
+                    .push(Violation::Poison { from, word });
+                continue;
+            }
             if !is_reference(word) {
                 continue;
             }
@@ -554,6 +576,72 @@ mod tests {
         assert_eq!(found.iter().filter(|f| f.is_none()).count(), 2);
     }
 
+    /// 5b.1 (#1054): a poison word or a dead register's fill, in a field or
+    /// a root, is reported where it is met.
+    #[test]
+    fn a_poison_or_dead_slot_word_is_reported() {
+        let heap = Heap::new();
+        let root = heap.alloc(&Vector::LAYOUT, 2);
+        heap.set(root, 1, GC_POISON);
+        heap.set(root, 2, DEAD_SLOT);
+        let report = heap.verify(&[root, GC_POISON], VerifyPhase::BeforeMajor);
+        let mut found = report.violations.clone();
+        found.sort_by_key(|v| format!("{v:?}"));
+        let from = Some(Heap::start(root));
+        let mut expected = vec![
+            Violation::Poison {
+                from,
+                word: GC_POISON,
+            },
+            Violation::Poison {
+                from,
+                word: DEAD_SLOT,
+            },
+            Violation::Poison {
+                from: None,
+                word: GC_POISON,
+            },
+        ];
+        expected.sort_by_key(|v| format!("{v:?}"));
+        assert_eq!(found, expected);
+    }
+
+    /// 5b.1's verifier control (#1054): once a major's poisoning sweep has
+    /// run, a stale reference to a dead pair reaches its poisoned fields,
+    /// and one to a dead vector names a poisoned header, which validation
+    /// refuses. In CI's controls step.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the poisoning sweep runs in check builds only"
+    )]
+    fn a_stale_reference_after_the_poisoning_sweep_is_reported() {
+        let mut heap = Heap::new();
+        let live = heap.alloc(&Pair::LAYOUT, 0);
+        let pair = heap.alloc(&Pair::LAYOUT, 0);
+        let vector = heap.alloc(&Vector::LAYOUT, 2);
+        heap.major(&[live]);
+        let report = heap.verify(&[live, pair, vector], VerifyPhase::BeforeMajor);
+        let from = Some(Heap::start(pair));
+        assert_eq!(
+            report.violations,
+            [
+                Violation::NotAnObject {
+                    from: None,
+                    word: vector
+                },
+                Violation::Poison {
+                    from,
+                    word: GC_POISON
+                },
+                Violation::Poison {
+                    from,
+                    word: GC_POISON
+                },
+            ]
+        );
+    }
+
     #[test]
     fn a_fixnum_field_or_a_link_holding_a_reference_breaks_invariant_w() {
         let mut heap = Heap::new();
@@ -606,8 +694,20 @@ mod tests {
         let root = heap.graph();
         let lost = heap.alloc(&Pair::LAYOUT, 0);
         heap.major(&[root]);
-        // Only the phase after a major reads marks.
-        assert!(heap.verify(&[lost], VerifyPhase::BeforeMajor).is_clean());
+        // Only the phase after a major reads marks. `lost` died at the
+        // major, so in a check build its two words are the poisoning
+        // sweep's (5b.1), which is all the phase before a major reports.
+        let before = heap.verify(&[lost], VerifyPhase::BeforeMajor);
+        let poisoned = Violation::Poison {
+            from: Some(Heap::start(lost)),
+            word: GC_POISON,
+        };
+        let expected = if cfg!(any(debug_assertions, feature = "gc-check")) {
+            vec![poisoned, poisoned]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(before.violations, expected);
         let report = heap.verify(&[root, lost], VerifyPhase::AfterMajor);
         assert!(
             report.violations.contains(&Violation::Unmarked {
