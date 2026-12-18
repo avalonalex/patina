@@ -3002,7 +3002,7 @@ gating it, and the smallest leak a round that the window can see.
 of known size: at 64 bytes a one-minute run fails on both backends (VM
 L 3.0 → 10.2 MiB over 787 majors, tree-walker 2.6 → 4.7 MiB over 456;
 2026-12-17), where without it both read flat. The first hour here (2026-12-17, an
-Apple M4 Pro) passed on both backends: on the VM 1,924,534 rounds and
+Apple M1 Max) passed on both backends: on the VM 1,924,534 rounds and
 85,535 majors, L between 1,413 and 1,524 KiB over the window, slope 0 B a
 major (the median of the window's last quarter 22 KiB above its first's,
 2% of the tolerance), so that a leak of 0.7 B a round would show; on the
