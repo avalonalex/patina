@@ -32,6 +32,7 @@ on:
       - 'scripts/larceny_report.py'
       - 'scheme_tests/reports/larceny_gc_stress.tsv'
       - 'scripts/run_steady_state.py'
+      - 'scripts/run_soak.py'
       - 'crates/patina-tests/bench_programs/gc/steady/**'
       - '.github/workflows/nightly.yml'
 
@@ -187,3 +188,47 @@ jobs:
       run: cargo build --release -p patina-repl --bin patina
     - name: Steady-state lane, every row
       run: python3 scripts/run_steady_state.py
+
+  # The soak (PRD/GC_PRD.md §17.4, "Soak"; #1053's 5a.13): an hour of the
+  # REPL reading rounds of top-level forms, L after every major slope-tested
+  # over the last three quarters (scripts/run_soak.py has the test and the
+  # round). One job per backend, so they run side by side. A pull request
+  # that changes the lane runs ten minutes of it, enough majors to test.
+  soak:
+    name: Soak (${{ matrix.backend }})
+    # A pull request in a GitHub stack runs this job only at the stack's bottom
+    # (its lowest unmerged pull request) and at its top, whose diff against
+    # the stack's base holds every change below it. Pushes, schedules and pull
+    # requests outside a stack run it as before. See
+    # docs/TEST_ORGANIZATION.md, "CI trigger scope".
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.stack == null
+      || github.event.pull_request.stack.position == github.event.pull_request.stack.size
+      || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [ vm, tree-walker ]
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install Rust
+      run: rustup show
+    - uses: Swatinem/rust-cache@v2
+    - name: Build release
+      run: cargo build --release -p patina-repl --bin patina
+    - name: Soak
+      run: >-
+        python3 scripts/run_soak.py --backend ${{ matrix.backend }}
+        --minutes ${{ github.event_name == 'pull_request' && '10' || '60' }}
+        --out ${{ runner.temp }}/soak
+    # The collection log, one line per major, and the verdict.
+    - name: Keep the results
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: soak-${{ matrix.backend }}
+        path: ${{ runner.temp }}/soak
+        retention-days: 30

@@ -2964,6 +2964,39 @@ a compiled template holds (`(user 42)`, through `(srfi 188)`'s
 decision 19 on #782 leaves to 5c: uncarried after the rebinding, while
 `(peek)` still answers 7.
 
+**The soak (#1053, 5a.13).** `scripts/run_soak.py` is `PRD/GC_PRD.md`
+§17.4's soak: an hour of the REPL (`patina -i`) reading rounds of top-level
+forms from its standard input, on each backend. A round mixes the shapes
+the steady-state lane holds green one row at a time: a procedure, a record
+type and every tenth round a library defined again (and the library
+imported), an `eval`'d lambda, `guard`, an escape through `dynamic-wind`,
+`parameterize`, a string port, a bignum, a bytevector, an SRFI 69 table and
+a weak SRFI 125 one, an ephemeron, a macro use, and 2,000 strings built and
+dropped, which pace the collections. It names no fresh symbol or unbound
+variable, and its macro introduces no top-level definition: those are
+`sym-churn`'s, `unbound-ref`'s and `hidden-define`'s shapes, red until
+stage 5c. `PATINA_GC_LOG` gives L (`live_bytes` plus `external_bytes`)
+after every collection, each a major, since the collector is whole-heap.
+The first quarter of the run is warm-up. Over the rest the runner takes
+the Theil–Sen slope of L against the major's number, and fails when the
+growth it gives over the tested majors passes max(1 MiB, 5% of the median
+L). It also fails on a non-zero exit, an `Error:` line, the resident-size
+cap (2 GiB), a REPL that stops reading, or fewer than 50 tested majors. It
+reports the resident size where the window starts and at its end, without
+gating it, and the smallest leak a round that the window can see.
+`--plant BYTES` keeps a string of that many characters each round, a leak
+of known size: at 64 bytes a one-minute run fails on both backends (VM
+L 3.0 → 10.2 MiB over 787 majors, tree-walker 2.6 → 4.7 MiB over 456;
+2026-12-17), where without it both read flat. The first hour here (2026-12-17, an
+Apple M4 Pro) passed on both backends: on the VM 1,924,534 rounds and
+85,535 majors, L between 1,413 and 1,524 KiB over the window, slope 0 B a
+major (the median of the window's last quarter 22 KiB above its first's,
+2% of the tolerance), so that a leak of 0.7 B a round would show; on the
+tree-walker 602,398 rounds and 36,145 majors, L at 1,904–1,905 KiB, slope
+0, a floor of 2.3 B a round. Resident size stayed at 22–29 MiB on both.
+`nightly.yml` runs it as one job per backend, ten minutes on a pull request
+that changes the lane; `scripts/tests/test_soak.py` holds its arithmetic.
+
 **GC benchmarks (#649).** `scripts/run_gc_benchmarks.sh` (the `gc` mode of
 `scripts/benchmarks.py`, in `scripts/gc_bench.py`) runs the workloads of
 `crates/patina-tests/bench_programs/gc/gbs.json`, the measurements each GC
