@@ -292,6 +292,43 @@ Tests that counted on a freed granule's reuse after one major run the
 quarantine's two majors first in a check build (`QUARANTINE` in
 `mark_region::tests`).
 
+The third pull request of 5b.1 adds the block-reference stamp (ruling
+T2-1 (a) on #1052; `docs/GC_DESIGN.md` §11 item 13): in every check build a
+block reference carries its granule's generation in bits 48–63, and a
+granule moves to its next generation where it enters the quarantine. Its
+controls join the same CI line, through `mark_region::tests::a_stale_`,
+`verify::tests::a_stale_reference_` and `space::marker::tests::a_stale_`
+(12 tests with PRs 1 and 2's):
+
+- `mark_region::tests::a_stale_reference_to_a_reused_granule_is_refused_by_the_marker`:
+  a stale reference to a pair whose granule holds another pair after the
+  quarantine, which no poison sees, is refused where the marker meets it
+  as a root;
+- `mark_region::tests::a_stale_reference_to_a_reused_granule_fails_its_accessor_check`:
+  `Regions::check_stamp`, which core's pair accessors call from 5b.2,
+  passes the live words and refuses the stale one;
+- `space::marker::tests::a_stale_reference_a_foreign_object_reports_is_refused`
+  and `space::marker::tests::a_stale_ephemeron_key_is_refused`: the
+  marker's same refusal on a foreign object's report and on an
+  ephemeron's key, the stale word made by moving its granule's generation
+  directly;
+- `verify::tests::a_stale_reference_to_a_reused_granule_is_reported`: the
+  verifier's `Violation::Stale`, the object there not walked from it.
+
+Each was run with its detector deleted, and failed: the generation's move
+at the quarantine's entry (the marker's and accessor's mark-region
+controls, the verifier's, and the behaviour test
+`a_freed_granule_moves_one_generation_and_a_survivor_none`); the marker's
+check at each of its three sites, each failing its own control; the
+assertion they share (all three marker controls); the accessor check's
+panic; and the verifier's report. Tests that fabricate a stale word to
+exercise validation or the rescan stamp it as its granule is
+(`Regions::stamped`), so the stamp passes it to what they test, and tests
+that tell a granule handed out again compare addresses
+(`Address::of_word`), not words. In a plain release build the stamp's tests
+are ignored, but for `a_word_is_stamped_with_its_granule_s_generation_in_a_check_build`,
+which shows that build stamps nothing.
+
 ### Miri over the collector's unsafe code (5a.0.4 and 5a.10, #1053)
 
 `scripts/run_miri_core_subset.sh` interprets under Miri, with strict

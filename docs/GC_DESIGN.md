@@ -5013,8 +5013,29 @@ visitor exists, and the stress lane is the real safety net.
    which the zeal lane sets) protects `PROT_NONE` the data of every 4 MiB
    run of blocks that are all free (`RUN_BLOCKS`), flagging its blocks
    `PROTECTED`: the poisoning sweep skips them, and the take of any block of
-   the run lifts the protection of all. The block-reference stamp (ruling
-   T2-1 (a) on #1052) is 5b.1's third pull request.
+   the run lifts the protection of all. The poison and the quarantine see a
+   stale reference for two collections only, two allocations at stress
+   interval 1, so check builds also stamp a block reference (5b.1's third
+   pull request; ruling T2-1 (a) on #1052). A check build's carve holds a
+   generation of 2 B per granule after the block table, in the same
+   reservation (the owner's ruling of 2026-12-18 on #1054): 107 blocks of
+   4 MiB against a release build's 120, and the `metadata-bytes` key does
+   not count it. A granule's stamp runs 1 to 65,535 and back to 1, never 0,
+   the table holding it less one, so a fresh page is generation 1 and a
+   word no allocator stamped is stale. `Regions::stamped` sets a new
+   reference's bits 48–63 to its granule's stamp, which `Address::of_word`
+   and so `HeapSlot` mask; a granule moves to its next generation where it
+   enters the quarantine (`Regions::next_generation`), as #621's sweep
+   bumps a freed slot. The marker refuses a reference whose stamp is not
+   its granule's, on a strong edge, a foreign object's report or an
+   ephemeron's key, where the granule's word 0 is not `GC_POISON`: a
+   granule in use by another object, which validation cannot tell from a
+   live one (`Regions::refuse_stale_stamp`); a stale reference to poisoned
+   granules is left to the poison's checks, which name what it reached. The
+   verifier reports the same case as `Violation::Stale`, and
+   `Regions::check_stamp` is the check core's pair accessors make once pairs
+   are in blocks (5b.2). A release build carves no generations, stamps
+   nothing and checks nothing.
 
 ---
 

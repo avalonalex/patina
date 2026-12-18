@@ -5,8 +5,8 @@
 //! **The carve.** A reservation of `n` blocks is laid out as
 //!
 //! ```text
-//! [ metadata: n × 2048 B ][ block table: n × 16 B ][ pad ][ data: n × 32 KiB ]
-//! ^ base                                                  ^ data_base, 32 KiB-aligned
+//! [ metadata: n × 2048 B ][ block table: n × 16 B ][ generations: n × 4 KiB ][ pad ][ data: n × 32 KiB ]
+//! ^ base                                                                     ^ data_base, 32 KiB-aligned
 //! ```
 //!
 //! with `n` the most that fit. The metadata byte of the granule at `a` is at
@@ -16,6 +16,14 @@
 //! then whole pages of data and of metadata on any page up to 32 KiB,
 //! counted from `data_base`, with no 4 MiB alignment that neither memory
 //! promises (decision D4 on #1053).
+//!
+//! **The generations** are a check build's only: 2 B a granule, the
+//! generation a reference's stamp is checked against (ruling T2-1 (a) on
+//! #1052; 5b.1 PR 3, #1054), carved into the same reservation (the owner's
+//! ruling of 2026-12-18 on Q-A of 5a.5's plan, on #1054). A release build's
+//! carve has none, so a check build's reservation holds fewer blocks: 107
+//! of 4 MiB against 120. The generation of the granule at `a` is at
+//! `gen_bias + 2 · (a >> 4)`, as its metadata byte is at `meta_bias + (a >> 4)`.
 //!
 //! **The block table** holds a 16 B [`BlockEntry`] a block, whose all-zero
 //! value is a free block of no space, so the table needs no initialising
@@ -34,7 +42,7 @@ use crate::layout::GRANULE;
 use crate::meta::MetaByte;
 use crate::reservation::Reservation;
 use crate::slot::HeapSlot;
-use crate::word::Address;
+use crate::word::{Address, STAMP_SHIFT, Word};
 use std::num::NonZeroUsize;
 use std::ptr::NonNull;
 
@@ -54,7 +62,19 @@ pub const RECYCLABLE_MIN_FREE: u16 = 512;
 /// A block table entry's size.
 pub const BLOCK_ENTRY: usize = 16;
 /// What a block costs outside its data: its metadata bytes and its entry.
+/// What the `metadata-bytes` key charges, the same in every build: a check
+/// build's generations are not counted ([`GENERATIONS_PER_BLOCK`]).
 pub const METADATA_PER_BLOCK: usize = GRANULES_PER_BLOCK + BLOCK_ENTRY;
+/// A block's generations, 2 B a granule, in a check build's carve only
+/// (5b.1 PR 3, #1054); 0 in a release build's.
+pub const GENERATIONS_PER_BLOCK: usize = if cfg!(any(debug_assertions, feature = "gc-check")) {
+    2 * GRANULES_PER_BLOCK
+} else {
+    0
+};
+/// What a block costs the carve outside its data: its metadata, its entry
+/// and, in a check build, its generations.
+pub const CARVE_PER_BLOCK: usize = METADATA_PER_BLOCK + GENERATIONS_PER_BLOCK;
 /// The blocks of a run, 4 MiB of data counted from `data_base`: what 5e
 /// decommits whole, and what the check builds protect whole once every
 /// block of it is free (5b.1, #1054).
@@ -73,6 +93,9 @@ const _: () = {
 pub struct Carve {
     /// The block table's first byte.
     pub table_off: usize,
+    /// The generations' first byte, where the table ends: a check build's
+    /// generations start here, and a release build has none.
+    pub generations_off: usize,
     /// The data's first byte, aligned to [`BLOCK`] as an address.
     pub data_off: usize,
     /// The number of blocks.
@@ -80,20 +103,20 @@ pub struct Carve {
 }
 
 /// The bytes a carve of `blocks` blocks needs from a reservation based at
-/// `base`: the metadata and the table, padded so the data starts on a
-/// block, then the data.
+/// `base`: the metadata, the table and a check build's generations, padded
+/// so the data starts on a block, then the data.
 pub const fn carve_bytes(base: usize, blocks: u32) -> usize {
     let n = blocks as usize;
-    let data = (base + n * METADATA_PER_BLOCK).next_multiple_of(BLOCK);
+    let data = (base + n * CARVE_PER_BLOCK).next_multiple_of(BLOCK);
     data - base + n * BLOCK
 }
 
 /// The carve of a reservation based at `base` of `size` bytes: the most
 /// blocks whose [`carve_bytes`] fit in `size`, or `None` where not one does.
 pub const fn carve(base: usize, size: usize) -> Option<Carve> {
-    // Each block costs at least `BLOCK + METADATA_PER_BLOCK`, so this is an
+    // Each block costs at least `BLOCK + CARVE_PER_BLOCK`, so this is an
     // upper bound, at most a block or two above the answer.
-    let most = size / (BLOCK + METADATA_PER_BLOCK);
+    let most = size / (BLOCK + CARVE_PER_BLOCK);
     // One below `u32::MAX`, so that a carve of the most blocks is still
     // maximal, and `blocks + 1` counts (a reservation that large, over
     // 136 TiB, is not made: the heap's is at most 16 GiB).
@@ -109,9 +132,10 @@ pub const fn carve(base: usize, size: usize) -> Option<Carve> {
         return None;
     }
     let table_off = n as usize * GRANULES_PER_BLOCK;
-    let data = (base + n as usize * METADATA_PER_BLOCK).next_multiple_of(BLOCK);
+    let data = (base + n as usize * CARVE_PER_BLOCK).next_multiple_of(BLOCK);
     Some(Carve {
         table_off,
+        generations_off: table_off + n as usize * BLOCK_ENTRY,
         data_off: data - base,
         blocks: n,
     })
@@ -292,7 +316,17 @@ pub struct Regions {
     carve: Carve,
     data_base: usize,
     meta_bias: usize,
+    /// `generations_base − 2 · (data_base >> 4)`, which a granule's
+    /// generation is reached by, as its metadata byte by `meta_bias`.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    gen_bias: usize,
 }
+
+/// The largest stamp: a granule's generation runs 1, 2, …, 65,535 and then
+/// 1 again, never 0, so that a word no allocation stamped matches no
+/// granule (5b.1 PR 3, #1054). The table holds the generation less one,
+/// so a page fresh from the reservation, all zero, is generation 1.
+pub const STAMP_MAX: u16 = u16::MAX;
 
 impl Regions {
     /// `reservation`, carved; `None` where it is too small for one block.
@@ -304,6 +338,8 @@ impl Regions {
             carve,
             data_base,
             meta_bias: base.wrapping_sub(data_base >> 4),
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            gen_bias: (base + carve.generations_off).wrapping_sub(2 * (data_base >> 4)),
             reservation,
         })
     }
@@ -392,6 +428,121 @@ impl Regions {
         // interior mutability; the slice is made from the reservation's
         // base and lives no longer than `&self` (the type's comment).
         unsafe { std::slice::from_raw_parts(first.as_ptr(), GRANULES_PER_BLOCK) }
+    }
+
+    /// The generation cell of the granule `address` is in: the
+    /// generation less one (`STAMP_MAX`'s comment).
+    ///
+    /// # Panics
+    ///
+    /// If `address` is not in the data.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    #[inline]
+    fn generation(&self, address: Address) -> &U16 {
+        assert!(
+            self.block_of(address).is_some(),
+            "the generation of {address:?}, outside the data"
+        );
+        let at = self.gen_bias.wrapping_add(2 * (address.get() >> 4));
+        // SAFETY: `address` is in the data, so `at` is its granule's cell
+        // in the generations, which a check build's carve places inside the
+        // reservation, at an even offset from its page-aligned base, and
+        // holds 2 B a granule; `U16` is valid for any bits, zero included,
+        // with interior mutability; the reference is made from the
+        // reservation's base and lives no longer than `&self`.
+        unsafe { self.at::<U16>(at) }
+    }
+
+    /// In a check build, the stamp of the granule `address` is in: what a
+    /// reference to an object that starts there carries in bits 48–63
+    /// while the object lives (ruling T2-1 (a) on #1052; 5b.1 PR 3, #1054).
+    /// Never 0.
+    ///
+    /// # Panics
+    ///
+    /// If `address` is not in the data.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    #[inline]
+    pub fn stamp_of(&self, address: Address) -> u16 {
+        self.generation(address).get() + 1
+    }
+
+    /// In a check build, move the granule `address` is in to its next
+    /// generation: the granule is free, so a reference stamped before
+    /// matches it no longer, whatever is allocated there next. 65,535
+    /// frees bring a stamp back (`STAMP_MAX`).
+    ///
+    /// # Panics
+    ///
+    /// If `address` is not in the data.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    #[inline]
+    pub(crate) fn next_generation(&self, address: Address) {
+        let cell = self.generation(address);
+        let g = cell.get();
+        cell.set(if g == STAMP_MAX - 1 { 0 } else { g + 1 });
+    }
+
+    /// `word`, a reference to the object that starts at the address it
+    /// names, as its allocator answers it: in a check build stamped with
+    /// that granule's stamp ([`Self::stamp_of`]) in bits 48–63, which
+    /// [`Address::of_word`] masks. A word that names no granule of the
+    /// data, and every word in a release build, is answered as it is.
+    ///
+    /// # Panics
+    ///
+    /// In a check build, where `word` names a granule of the data and
+    /// carries a stamp already.
+    #[inline]
+    #[track_caller]
+    pub fn stamped(&self, word: Word) -> Word {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            let address = Address::of_word(word);
+            if self.block_of(address).is_some() {
+                assert!(word.raw() >> STAMP_SHIFT == 0, "{word:?}, stamped already");
+                let stamp = u64::from(self.stamp_of(address));
+                return Word::from_raw(word.raw() | stamp << STAMP_SHIFT);
+            }
+        }
+        word
+    }
+
+    /// In a check build, the stamp of the granule `word` names, where it
+    /// is not the stamp `word` carries: `word`, a reference, names an
+    /// object freed since it was stamped, whose granule is free or holds
+    /// another object now (the case no poison sees), or was never stamped.
+    /// `None` where the two agree, where `word` names no granule of the
+    /// data, and in a release build always.
+    #[inline]
+    pub fn stale_stamp(&self, word: Word) -> Option<u16> {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            let address = Address::of_word(word);
+            if self.block_of(address).is_some() {
+                let stamp = self.stamp_of(address);
+                return (word.raw() >> STAMP_SHIFT != u64::from(stamp)).then_some(stamp);
+            }
+        }
+        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+        let _ = word;
+        None
+    }
+
+    /// In a check build, panic where `word`, a reference read by an
+    /// accessor, is stale ([`Self::stale_stamp`]): the block-side
+    /// equivalent of #621's slot checks, which core's pair accessors call
+    /// once pairs are in blocks (5b.2). A release build checks nothing.
+    #[inline]
+    #[track_caller]
+    pub fn check_stamp(&self, word: Word) {
+        if let Some(granule) = self.stale_stamp(word) {
+            panic!(
+                "a stale reference {word:?}: its stamp {} is not its granule's {granule}, so \
+                 the object it was made for has been freed (5b.1)",
+                word.raw() >> STAMP_SHIFT
+            );
+        }
     }
 
     /// Block `block`'s entry.
@@ -706,22 +857,122 @@ mod tests {
                     let c = carve(base, size).unwrap();
                     let n = c.blocks as usize;
                     assert_eq!(c.table_off, n * GRANULES_PER_BLOCK);
-                    assert!(c.table_off + n * BLOCK_ENTRY <= c.data_off);
+                    assert_eq!(c.generations_off, c.table_off + n * BLOCK_ENTRY);
+                    let end = c.generations_off + n * GENERATIONS_PER_BLOCK;
+                    assert_eq!(c.generations_off % 2, 0, "generations aligned");
+                    assert!(end <= c.data_off);
                     assert_eq!((base + c.data_off) % BLOCK, 0, "data aligned");
-                    assert!(c.data_off - (c.table_off + n * BLOCK_ENTRY) < BLOCK, "pad");
+                    assert!(c.data_off - end < BLOCK, "pad");
                     assert!(carve_bytes(base, c.blocks) <= size, "inside");
                     assert!(carve_bytes(base, c.blocks + 1) > size, "maximal");
                     assert_eq!(c.data_off + n * BLOCK, carve_bytes(base, c.blocks));
                 }
             }
         }
-        // 2 MiB holds 60 blocks where the metadata and table (123,840 B) pad
-        // to 4 blocks, at a base up to 7,232 B past a block, and 59 where
-        // they pad to 5.
-        assert_eq!(carve(1 << 40, 2 << 20).unwrap().blocks, 60);
-        assert_eq!(carve((1 << 40) + 4096, 2 << 20).unwrap().blocks, 60);
-        assert_eq!(carve((1 << 40) + 16384, 2 << 20).unwrap().blocks, 59);
+        // In a release build 2 MiB holds 60 blocks where the metadata and
+        // table (123,840 B) pad to 4 blocks, at a base up to 7,232 B past a
+        // block, and 59 where they pad to 5. A check build's generations
+        // (4 KiB a block) leave 53 at each base (5b.1 PR 3), and 107 blocks
+        // of 4 MiB against 120.
+        let counts = if cfg!(any(debug_assertions, feature = "gc-check")) {
+            [53, 53, 53, 107]
+        } else {
+            [60, 60, 59, 120]
+        };
+        assert_eq!(
+            [
+                carve(1 << 40, 2 << 20).unwrap().blocks,
+                carve((1 << 40) + 4096, 2 << 20).unwrap().blocks,
+                carve((1 << 40) + 16384, 2 << 20).unwrap().blocks,
+                carve(1 << 40, 4 << 20).unwrap().blocks,
+            ],
+            counts
+        );
         assert_eq!(carve(1 << 40, BLOCK), None);
+    }
+
+    /// In a check build, each granule's generation is its own 2 B of the
+    /// carve, between the table and the data, from the first granule of
+    /// the first block to the last of the last (5b.1 PR 3, #1054).
+    #[test]
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    fn each_granule_s_generation_is_its_own_between_the_table_and_the_data() {
+        let pool = pool();
+        let regions = pool.regions();
+        let base = regions.reservation().base().addr().get();
+        let c = regions.carve();
+        let granules = c.blocks as usize * GRANULES_PER_BLOCK;
+        let first = regions.block_addr(BlockIndex::new(0));
+        let last =
+            Address::new(regions.block_addr(BlockIndex::new(c.blocks - 1)).get() + BLOCK - GRANULE);
+        for (a, offset) in [
+            (first, c.generations_off),
+            (last, c.generations_off + 2 * (granules - 1)),
+        ] {
+            assert_eq!(
+                std::ptr::from_ref(regions.generation(a)).addr() - base,
+                offset
+            );
+        }
+        assert!(c.generations_off + 2 * granules <= c.data_off);
+        let next = Address::new(first.get() + GRANULE);
+        regions.next_generation(first);
+        assert_eq!((regions.stamp_of(first), regions.stamp_of(next)), (2, 1));
+        assert_eq!(regions.meta(first).load(), 0, "the metadata untouched");
+    }
+
+    /// In a check build, a granule's stamp starts at 1, from the zero a
+    /// fresh page holds, runs to `STAMP_MAX` and comes back to 1, never
+    /// to 0 (5b.1 PR 3, #1054).
+    #[test]
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    fn a_stamp_runs_from_1_to_the_max_and_never_to_0() {
+        let pool = pool();
+        let regions = pool.regions();
+        let a = regions.block_addr(BlockIndex::new(1));
+        assert_eq!(regions.stamp_of(a), 1);
+        for k in 2..=STAMP_MAX {
+            regions.next_generation(a);
+            assert_eq!(regions.stamp_of(a), k);
+        }
+        regions.next_generation(a);
+        assert_eq!(regions.stamp_of(a), 1);
+    }
+
+    /// A reference is stamped with its granule's generation in a check
+    /// build, a word outside the data is not, and a release build stamps
+    /// nothing (5b.1 PR 3, #1054).
+    #[test]
+    fn a_word_is_stamped_with_its_granule_s_generation_in_a_check_build() {
+        let pool = pool();
+        let regions = pool.regions();
+        let a = regions.block_addr(BlockIndex::new(2));
+        let word = Word::from_raw(a.get() as u64 | 0b0100);
+        let outside = Word::from_raw(0x10 | 0b0100);
+        assert_eq!(regions.stamped(outside), outside);
+        assert_eq!(regions.stale_stamp(outside), None);
+        let stamped = regions.stamped(word);
+        assert_eq!(Address::of_word(stamped), a);
+        assert_eq!(regions.stale_stamp(stamped), None);
+        regions.check_stamp(stamped);
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        {
+            assert_eq!(stamped.raw() >> STAMP_SHIFT, 1);
+            assert_eq!(
+                regions.stale_stamp(word),
+                Some(1),
+                "an unstamped word is stale"
+            );
+            regions.next_generation(a);
+            assert_eq!(regions.stale_stamp(stamped), Some(2));
+            assert_eq!(regions.stamped(word).raw() >> STAMP_SHIFT, 2);
+        }
+        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+        {
+            assert_eq!(stamped, word, "a release build stamps nothing");
+            assert_eq!(regions.stale_stamp(word), None);
+            assert_eq!(GENERATIONS_PER_BLOCK, 0);
+        }
     }
 
     #[test]

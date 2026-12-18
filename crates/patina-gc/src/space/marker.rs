@@ -573,6 +573,8 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             self.mark_foreign(word);
             return None;
         };
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        self.spaces.regions().refuse_stale_stamp(word, span.start);
         self.mark_span(span)
     }
 
@@ -656,6 +658,10 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
                 }
             };
         };
+        // A key whose object an earlier major freed was broken to `BWP`
+        // there, so a key the marker meets is current, as a strong edge is.
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        regions.refuse_stale_stamp(key, span.start);
         if regions.meta(span.start).load() & STATE == self.spaces.epoch().get() {
             Key::Live
         } else {
@@ -1063,6 +1069,8 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_,
             self.spaces.regions().refuse_poisoned_target(word);
             return false;
         };
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        self.spaces.regions().refuse_stale_stamp(word, span.start);
         if let Some(span) = self.mark_span(span) {
             self.push(Entry::Object(span));
         }
@@ -1135,7 +1143,9 @@ mod tests {
             let p = self.spaces.alloc_small(&self.buf, &self.l, 16);
             // SAFETY: 16 new bytes of the spaces' data, unread.
             unsafe { init_pair(p, car, cdr) };
-            Word::from_raw(p.addr().get() as u64 | PAIR as u64)
+            self.spaces
+                .regions()
+                .stamped(Word::from_raw(p.addr().get() as u64 | PAIR as u64))
         }
 
         /// A new headered object of `kind` with a tail of `len`, every word
@@ -1149,7 +1159,9 @@ mod tests {
             };
             // SAFETY: `bytes` new bytes of the spaces' data, unread.
             unsafe { init_headered(p, kind.id, len) };
-            Word::from_raw(p.addr().get() as u64 | tag as u64)
+            self.spaces
+                .regions()
+                .stamped(Word::from_raw(p.addr().get() as u64 | tag as u64))
         }
 
         /// An ephemeron of `key` and `datum`, its link at rest.
@@ -1171,12 +1183,12 @@ mod tests {
 
         /// Store `value` in word `k` of the object `object` names.
         fn set(&self, object: Word, k: usize, value: Word) {
-            let at = Address::new((object.raw() & !15) as usize + 8 * k);
+            let at = Address::new(Address::of_word(object).get() + 8 * k);
             self.spaces.regions().slot(at).store(value);
         }
 
         fn get(&self, object: Word, k: usize) -> Word {
-            let at = Address::new((object.raw() & !15) as usize + 8 * k);
+            let at = Address::new(Address::of_word(object).get() + 8 * k);
             self.spaces.regions().slot(at).load()
         }
 
@@ -1242,7 +1254,7 @@ mod tests {
         }
 
         fn marked(&self, object: Word) -> bool {
-            let at = Address::new((object.raw() & !15) as usize);
+            let at = Address::new(Address::of_word(object).get());
             self.spaces.regions().meta(at).load() & STATE == self.spaces.epoch().get()
         }
     }
@@ -1540,7 +1552,7 @@ mod tests {
         heap.start();
         let mut walks = ();
         let mut marker = Marker::<TestModel>::new(&heap.spaces, &mut walks);
-        let base = (holder.raw() & !15) as usize;
+        let base = Address::of_word(holder).get();
         let regions = heap.spaces.regions();
         let (k, d) = (
             regions.slot(Address::new(base + 8)),
@@ -1730,7 +1742,7 @@ mod tests {
         let mut marker = Marker::<TestModel>::new(&heap.spaces, &mut walks);
         let regions = heap.spaces.regions();
         let slots = |e: Word| {
-            let at = Address::new((e.raw() & !15) as usize);
+            let at = Address::new(Address::of_word(e).get());
             (
                 at,
                 regions.slot(Address::new(at.get() + 8)),
@@ -1780,8 +1792,9 @@ mod tests {
         let mut walks = ();
         let mut marker = Marker::<TestModel>::new(&heap.spaces, &mut walks);
         let regions = heap.spaces.regions();
-        let word = |o: Word, k: usize| regions.slot(Address::new((o.raw() & !15) as usize + 8 * k));
-        let at = |o: Word| Address::new((o.raw() & !15) as usize);
+        let word =
+            |o: Word, k: usize| regions.slot(Address::new(Address::of_word(o).get() + 8 * k));
+        let at = |o: Word| Address::new(Address::of_word(o).get());
         marker.ephemeron(at(e4), word(e4, 1), word(holder, 1));
         marker.ephemeron(at(e5), word(holder, 2), word(e5, 2));
         marker.drain();
@@ -1825,7 +1838,7 @@ mod tests {
         let mut walks = ();
         let mut marker = Marker::<TestModel>::new(&heap.spaces, &mut walks);
         let regions = heap.spaces.regions();
-        let base = (fake.raw() & !15) as usize;
+        let base = Address::of_word(fake).get();
         marker.ephemeron(
             Address::new(base + 8),
             regions.slot(Address::new(base + 16)),
@@ -1856,7 +1869,7 @@ mod tests {
         let mut walks = ();
         let mut marker = Marker::<TestModel>::new(&heap.spaces, &mut walks);
         let hint = || {
-            let at = Address::new((key.raw() & !15) as usize);
+            let at = Address::new(Address::of_word(key).get());
             heap.spaces.regions().meta(at).load() & KEYHINT
         };
         marker.pinned(e);
@@ -1946,7 +1959,7 @@ mod tests {
         assert!(at_rest(&heap, &es));
         let regions = heap.spaces.regions();
         for w in [key, other] {
-            let m = regions.meta(Address::new((w.raw() & !15) as usize)).load();
+            let m = regions.meta(Address::new(Address::of_word(w).get())).load();
             assert_eq!(m & KEYHINT, 0);
         }
     }
@@ -2049,7 +2062,10 @@ mod tests {
         let p = heap.spaces.alloc_small(&heap.buf, &heap.l, 32);
         // SAFETY: 32 new bytes of the spaces' data, unread.
         unsafe { init_pair(p, only, fixnum(0)) };
-        let moved = Word::from_raw(p.addr().get() as u64 | PAIR as u64);
+        let moved = heap
+            .spaces
+            .regions()
+            .stamped(Word::from_raw(p.addr().get() as u64 | PAIR as u64));
         heap.set(moved, 2, decoy);
         heap.set(moved, 3, decoy);
         let at = Address::new(p.addr().get());
@@ -2073,7 +2089,10 @@ mod tests {
         let first = heap.pair(child, fixnum(0));
         let elements: Vec<Word> = (0..7).map(|k| heap.pair(fixnum(k), fixnum(0))).collect();
         let v = heap.vector(&elements);
-        let stale = Word::from_raw(((v.raw() & !15) + 16) | PAIR as u64);
+        // Stamped as its granule is, in a check build, so that the stamp
+        // (5b.1 PR 3) passes it to the rescan this test is of.
+        let stale = Word::from_raw((Address::of_word(v).get() as u64 + 16) | PAIR as u64);
+        let stale = heap.spaces.regions().stamped(stale);
         // `v` passes a cap of one, so only the rescan scans it.
         let counts = heap.mark(&[first, v, stale], Some(1));
         assert!(counts.rescanned_blocks > 0, "{counts:?}");
@@ -2199,14 +2218,19 @@ mod tests {
                 }
                 // Half of them pairs': a headerless tag, which validation
                 // takes at its word, whatever word 0 holds.
+                // Stamped as the granule it names is, in a check build, so
+                // that the stamp (5b.1 PR 3) passes it to the validation
+                // this test is of.
                 let aimed = |rng: &mut Lcg| {
-                    let blob = blobs[rng.below(blobs.len() as u64) as usize].raw() & !15;
+                    let blob = Address::of_word(blobs[rng.below(blobs.len() as u64) as usize]);
                     let tag = if rng.below(2) == 0 {
                         PAIR as u64
                     } else {
                         rng.below(16)
                     };
-                    Word::from_raw((blob + 16 * (1 + rng.below(511))) | tag)
+                    let word =
+                        Word::from_raw((blob.get() as u64 + 16 * (1 + rng.below(511))) | tag);
+                    heap.spaces.regions().stamped(word)
                 };
                 for &blob in &blobs {
                     for k in 1..1024 {
@@ -2529,6 +2553,58 @@ mod tests {
         );
     }
 
+    /// `object`'s granule moved to its next generation, as a free moves it
+    /// (5b.1 PR 3, #1054): `object`'s word is stale from here on, while
+    /// the granule still holds it, so no poison sees it.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    fn stale(heap: &Heap, object: Word) -> Word {
+        heap.spaces
+            .regions()
+            .next_generation(Address::of_word(object));
+        object
+    }
+
+    /// 5b.1's positive control for the stamp on the foreign path (PR 3,
+    /// #1054): a stale word a foreign object reports is refused where the
+    /// marker meets it. In CI's controls step; with that check deleted,
+    /// the marker marks the pair.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the stamp is a check build's"
+    )]
+    #[should_panic(expected = "the marker followed a stale reference")]
+    fn a_stale_reference_a_foreign_object_reports_is_refused() {
+        let mut heap = Heap::new();
+        let mut foreign = TestForeign::default();
+        let pair = heap.pair(fixnum(1), fixnum(0));
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        stale(&heap, pair);
+        let node = foreign.add(Foreign::Node(vec![pair]), OTHER as u64);
+        let root = heap.vector(&[node]);
+        heap.mark_lent::<TestModel>(&[root], None, None, Some(&mut foreign));
+    }
+
+    /// 5b.1's positive control for the stamp on an ephemeron's key (PR 3,
+    /// #1054): a stale key is refused where the marker resolves it, as a
+    /// strong edge is. In CI's controls step; with that check deleted, the
+    /// ephemeron is traced as if its key were live.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the stamp is a check build's"
+    )]
+    #[should_panic(expected = "the marker followed a stale reference")]
+    fn a_stale_ephemeron_key_is_refused() {
+        let mut heap = Heap::new();
+        let key = heap.pair(fixnum(1), fixnum(0));
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        stale(&heap, key);
+        let datum = heap.pair(fixnum(2), fixnum(0));
+        let e = heap.ephemeron(key, datum);
+        heap.mark(&[e], None);
+    }
+
     /// A marker dropped before its break leaves no wait behind: a block
     /// ephemeron parked on a foreign key has its link at rest, and a block
     /// key a foreign ephemeron waits on has no `KEYHINT`.
@@ -2553,7 +2629,7 @@ mod tests {
         let meta = heap
             .spaces
             .regions()
-            .meta(Address::new((bkey.raw() & !15) as usize));
+            .meta(Address::new(Address::of_word(bkey).get()));
         assert_eq!(meta.load() & KEYHINT, 0);
     }
 

@@ -96,6 +96,27 @@ impl Regions {
         }
     }
 
+    /// In check builds, panic where `word`, a reference that validation
+    /// admitted as the object at `start`, carries a stamp that is not its
+    /// granule's ([`Self::stale_stamp`]) while the granule's word 0 is not
+    /// [`GC_POISON`]: a stale reference to a granule that holds another
+    /// object now, which validation cannot tell from a live one (5b.1 PR 3,
+    /// #1054; ruling T2-1 (a) on #1052). A stale reference to granules the
+    /// poisoning sweep filled is left to the poison's detectors, which name
+    /// what it reached.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    #[track_caller]
+    pub(crate) fn refuse_stale_stamp(&self, word: Word, start: Address) {
+        if let Some(granule) = self.stale_stamp(word) {
+            assert!(
+                self.slot(start).load() == GC_POISON,
+                "the marker followed a stale reference {word:?}: its stamp {} is not its \
+                 granule's {granule}, and the granule holds another object now (5b.1)",
+                word.raw() >> crate::word::STAMP_SHIFT
+            );
+        }
+    }
+
     /// The object `word` names in the small-object space, validated against
     /// `table`; `None` where it is no reference, or none this check admits.
     /// In order:

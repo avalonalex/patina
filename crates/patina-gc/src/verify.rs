@@ -20,7 +20,11 @@
 //!   poisoning sweep writes into every free granule in check builds, or
 //!   [`DEAD_SLOT`], a retired register's fill ([`Violation::Poison`], 5b.1,
 //!   #1054). A stale reference to a dead headered object is refused as
-//!   [`Violation::NotAnObject`], its header being poison.
+//!   [`Violation::NotAnObject`], its header being poison;
+//! - in check builds, a reference to an object carries its granule's stamp
+//!   ([`Violation::Stale`], 5b.1 PR 3): one that does not names an object
+//!   freed since, whose granule may hold another object now, which no
+//!   other check here can tell from a live one.
 //!
 //! After a major ([`VerifyPhase::AfterMajor`]), also, for a heap whose
 //! marking was lent its complete roots:
@@ -89,6 +93,20 @@ pub enum Violation {
         from: Option<Address>,
         /// The word.
         word: Word,
+    },
+    /// In check builds, a reference whose stamp is not its granule's
+    /// (`Regions::stale_stamp`; ruling T2-1 (a) on #1052, 5b.1 PR 3,
+    /// #1054): it names an object freed since it was made, and the granule
+    /// holds another object, which is not walked from it. A stale reference
+    /// to granules the poisoning sweep filled is reported by their poison
+    /// instead ([`Violation::Poison`], [`Violation::NotAnObject`]).
+    Stale {
+        /// The object whose field held it.
+        from: Option<Address>,
+        /// The word.
+        word: Word,
+        /// The granule's stamp.
+        granule: u16,
     },
     /// A fixnum field, or an ephemeron's link, whose word does not read as
     /// a fixnum (invariant W).
@@ -234,6 +252,21 @@ impl<M: ObjectModel> Walk<'_, M> {
                     .push(Violation::NotAnObject { from, word });
                 continue;
             };
+            // A stale reference to granules the poisoning sweep filled is
+            // walked, and its poison reported, as the marker leaves it to
+            // the poison's detectors: the stamp speaks for the granules in
+            // use.
+            if let Some(granule) = regions
+                .stale_stamp(word)
+                .filter(|_| regions.slot(span.start).load() != GC_POISON)
+            {
+                self.report.violations.push(Violation::Stale {
+                    from,
+                    word,
+                    granule,
+                });
+                continue;
+            }
             if self.seen.insert(span.start.get(), span.granules).is_some() {
                 continue;
             }
@@ -465,11 +498,12 @@ mod tests {
                 // SAFETY: `bytes` new bytes of the spaces' data, unread.
                 unsafe { init_headered(p, kind.id, len) };
             }
-            Word::from_raw(p.addr().get() as u64 | u64::from(kind.tag.bits()))
+            let word = Word::from_raw(p.addr().get() as u64 | u64::from(kind.tag.bits()));
+            self.gc.spaces().regions().stamped(word)
         }
 
         fn start(word: Word) -> Address {
-            Address::new((word.raw() & !15) as usize)
+            Address::new(Address::of_word(word).get())
         }
 
         fn set(&self, object: Word, k: usize, value: Word) {
@@ -640,6 +674,37 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// In a check build, a reference to a granule freed and then allocated
+    /// over is reported stale, and the object there is not walked from it
+    /// (5b.1 PR 3, #1054).
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the stamp is a check build's"
+    )]
+    fn a_stale_reference_to_a_reused_granule_is_reported() {
+        let mut heap = Heap::new();
+        let live = heap.alloc(&Pair::LAYOUT, 0);
+        let stale = heap.alloc(&Pair::LAYOUT, 0);
+        for _ in 0..3 {
+            heap.major(&[live]);
+        }
+        let fresh = (0..64)
+            .map(|_| heap.alloc(&Pair::LAYOUT, 0))
+            .find(|&w| Heap::start(w) == Heap::start(stale))
+            .expect("the granule reused");
+        let report = heap.verify(&[live, fresh, stale], VerifyPhase::BeforeMajor);
+        assert_eq!(
+            report.violations,
+            [Violation::Stale {
+                from: None,
+                word: stale,
+                granule: 2
+            }]
+        );
+        assert_eq!(report.objects, 2);
     }
 
     #[test]

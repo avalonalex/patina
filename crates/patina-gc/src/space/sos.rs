@@ -628,6 +628,15 @@ impl Spaces {
     ///   is: an allocation writes every word of its object, and
     ///   `check_storable` refuses to store the poison.
     ///
+    /// A granule that enters moves to its next generation
+    /// ([`Regions::next_generation`]; 5b.1 PR 3): every reference stamped
+    /// while its object lived is stale from here on, and the marker, the
+    /// verifier and the accessors' [`Regions::check_stamp`] refuse it
+    /// whatever is allocated there after the quarantine. The quarantine and
+    /// the poison cover two collections; the stamp covers 65,535 reuses,
+    /// stress interval 1 included, where two collections are two
+    /// allocations.
+    ///
     /// The lazy sweep passes a held granule without taking or zeroing it,
     /// and classification counts it as occupied, so a block of nothing but
     /// garbage goes to the free list two majors after its objects died.
@@ -668,6 +677,7 @@ impl Spaces {
                             |at: usize| regions.slot(Address::new(at)).load() == GC_POISON;
                         if !(poisoned(at) && poisoned(at + 8)) {
                             meta[g].store(STATE_QUARANTINED);
+                            regions.next_generation(Address::new(at));
                             done.entered += 1;
                         }
                     }

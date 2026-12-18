@@ -697,11 +697,18 @@ mod tests {
             self.mutator.get().buffer()
         }
 
+        /// The reference with `tag` to the object just made at `p`,
+        /// stamped in a check build (5b.1 PR 3).
+        fn word(&self, p: NonNull<u8>, tag: u64) -> Word {
+            let word = Word::from_raw(p.addr().get() as u64 | tag);
+            self.gc.spaces().regions().stamped(word)
+        }
+
         fn pair(&self, car: Word, cdr: Word) -> Word {
             let p = self.gc.alloc(self.mutator.get(), 16);
             // SAFETY: 16 new bytes of the spaces' data, unread.
             unsafe { init_pair(p, car, cdr) };
-            Word::from_raw(p.addr().get() as u64 | PAIR)
+            self.word(p, PAIR)
         }
 
         fn vector(&self, elements: &[Word]) -> Word {
@@ -709,7 +716,7 @@ mod tests {
             let p = self.gc.alloc(self.mutator.get(), bytes);
             // SAFETY: `bytes` new bytes of the spaces' data, unread.
             unsafe { init_headered(p, Vector::LAYOUT.id, elements.len()) };
-            let v = Word::from_raw(p.addr().get() as u64 | VECTOR);
+            let v = self.word(p, VECTOR);
             for (k, &e) in elements.iter().enumerate() {
                 self.set(v, 1 + k, e);
             }
@@ -721,7 +728,7 @@ mod tests {
             let p = self.gc.alloc(self.mutator.get(), 32);
             // SAFETY: 32 new bytes of the spaces' data, unread.
             unsafe { init_headered(p, Ephemeron::LAYOUT.id, 0) };
-            let e = Word::from_raw(p.addr().get() as u64 | OTHER);
+            let e = self.word(p, OTHER);
             self.set(e, 1, key);
             self.set(e, 2, datum);
             self.set(e, 3, fixnum(0));
@@ -733,13 +740,13 @@ mod tests {
             let p = self.gc.alloc(self.mutator.get(), 16);
             // SAFETY: 16 new bytes of the spaces' data, unread.
             unsafe { init_headered(p, HostHandle::LAYOUT.id, 0) };
-            let h = Word::from_raw(p.addr().get() as u64 | OTHER);
+            let h = self.word(p, OTHER);
             self.set(h, 1, word);
             h
         }
 
         fn at(object: Word, k: usize) -> Address {
-            Address::new((object.raw() & !15) as usize + 8 * k)
+            Address::new(Address::of_word(object).get() + 8 * k)
         }
 
         fn set(&self, object: Word, k: usize, value: Word) {
@@ -1011,9 +1018,16 @@ mod tests {
         heap.major(&[live, stale]);
     }
 
+    /// The address `word` names, its stamp masked: what tells a granule
+    /// handed out again, since a check build stamps each object's word
+    /// with its granule's generation (5b.1 PR 3).
+    fn addr(word: Word) -> usize {
+        Address::of_word(word).get()
+    }
+
     /// The `STATE` of the granule `object` starts at.
     fn state_of(heap: &Heap, object: Word) -> u8 {
-        let at = Address::new((object.raw() & !15) as usize);
+        let at = Address::new(Address::of_word(object).get());
         heap.gc.spaces().regions().meta(at).load() & STATE
     }
 
@@ -1033,21 +1047,21 @@ mod tests {
         for (major, state) in [(1, STATE_QUARANTINED), (2, STATE_QUARANTINED_OLD)] {
             heap.major(&[live]);
             assert_eq!(state_of(&heap, dead), state, "after major {major}");
-            let fresh: Vec<u64> = (0..64)
-                .map(|k| heap.pair(fixnum(k), fixnum(0)).raw())
+            let fresh: Vec<usize> = (0..64)
+                .map(|k| addr(heap.pair(fixnum(k), fixnum(0))))
                 .collect();
             assert!(
-                !fresh.contains(&dead.raw()),
+                !fresh.contains(&addr(dead)),
                 "handed out after major {major}"
             );
             assert_eq!(heap.get(dead, 0), GC_POISON, "after major {major}");
         }
         heap.major(&[live]);
         assert_eq!(state_of(&heap, dead), 0, "released by major 3");
-        let fresh: Vec<u64> = (0..64)
-            .map(|k| heap.pair(fixnum(k), fixnum(0)).raw())
+        let fresh: Vec<usize> = (0..64)
+            .map(|k| addr(heap.pair(fixnum(k), fixnum(0))))
             .collect();
-        assert!(fresh.contains(&dead.raw()), "not handed out after major 3");
+        assert!(fresh.contains(&addr(dead)), "not handed out after major 3");
         assert_eq!(heap.get(live, 0), fixnum(1));
     }
 
@@ -1106,6 +1120,86 @@ mod tests {
         heap.major(&[live, stale]);
     }
 
+    /// A pair that died, collected past its quarantine, and the pair then
+    /// allocated over its granule: the stale word and the fresh one, which
+    /// name one address and, in a check build, carry different stamps.
+    fn reused_granule(heap: &mut Heap, live: Word) -> (Word, Word) {
+        let stale = heap.pair(fixnum(3), fixnum(4));
+        heap.major(&[live]);
+        heap.past_quarantine(&[live]);
+        let fresh = (0..64)
+            .map(|k| heap.pair(fixnum(k), fixnum(0)))
+            .find(|&w| addr(w) == addr(stale))
+            .expect("the granule reused");
+        (stale, fresh)
+    }
+
+    /// A granule moves one generation when the object on it dies (5b.1
+    /// PR 3, #1054): the pair allocated over it carries the next stamp,
+    /// and a survivor's word keeps passing the check.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the stamp is a check build's"
+    )]
+    fn a_freed_granule_moves_one_generation_and_a_survivor_none() {
+        let mut heap = Heap::new();
+        let live = heap.pair(fixnum(1), fixnum(2));
+        let (stale, fresh) = reused_granule(&mut heap, live);
+        let stamp = |w: Word| w.raw() >> crate::STAMP_SHIFT;
+        assert_eq!((stamp(live), stamp(stale), stamp(fresh)), (1, 1, 2));
+        let regions = heap.gc.spaces().regions();
+        assert_eq!(regions.stale_stamp(live), None);
+        assert_eq!(regions.stale_stamp(fresh), None);
+        assert_eq!(regions.stale_stamp(stale), Some(2));
+        heap.major(&[live, fresh]);
+        let regions = heap.gc.spaces().regions();
+        assert_eq!(
+            (regions.stale_stamp(live), regions.stale_stamp(fresh)),
+            (None, None)
+        );
+    }
+
+    /// 5b.1's positive control for the stamp at the marker (PR 3, #1054;
+    /// ruling T2-1 (a) on #1052): a stale reference to a pair whose
+    /// granule holds another pair now, which no poison sees, is refused
+    /// where the marker meets it. In CI's controls step; with the
+    /// generation's move or the marker's check deleted, the marker traces
+    /// the new pair as the stale word's.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the stamp is a check build's"
+    )]
+    #[should_panic(expected = "the marker followed a stale reference")]
+    fn a_stale_reference_to_a_reused_granule_is_refused_by_the_marker() {
+        let mut heap = Heap::new();
+        let live = heap.pair(fixnum(1), fixnum(2));
+        let (stale, fresh) = reused_granule(&mut heap, live);
+        heap.major(&[live, fresh, stale]);
+    }
+
+    /// 5b.1's positive control for the stamp at an accessor (PR 3, #1054):
+    /// `Regions::check_stamp`, which core's pair accessors call once pairs
+    /// are in blocks (5b.2), refuses the stale word and passes the live
+    /// ones. In CI's controls step; with the generation's move or the
+    /// check deleted, nothing panics.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the stamp is a check build's"
+    )]
+    #[should_panic(expected = "is not its granule's 2, so the object it was made for")]
+    fn a_stale_reference_to_a_reused_granule_fails_its_accessor_check() {
+        let mut heap = Heap::new();
+        let live = heap.pair(fixnum(1), fixnum(2));
+        let (stale, fresh) = reused_granule(&mut heap, live);
+        let regions = heap.gc.spaces().regions();
+        regions.check_stamp(live);
+        regions.check_stamp(fresh);
+        regions.check_stamp(stale);
+    }
+
     /// A heap over a mapping of 12 MiB, two whole runs of blocks, which
     /// protects the runs whose blocks are all free.
     #[cfg(all(unix, not(miri), any(debug_assertions, feature = "gc-check")))]
@@ -1154,7 +1248,7 @@ mod tests {
             assert_eq!(heap.gc.last_mark().free_blocks, heap.committed());
             // The free list is FIFO, so the next block is the first run's.
             let fresh = heap.pair(fixnum(7), fixnum(8));
-            assert_eq!(fresh.raw(), first.raw(), "the first run's first granule");
+            assert_eq!(addr(fresh), addr(first), "the first run's first granule");
             assert_eq!(heap.get(fresh, 1), fixnum(8));
             assert!(
                 (0..RUN_BLOCKS).all(|b| !protected(b)),
@@ -1311,20 +1405,20 @@ mod tests {
             (0, committed, 0),
             "{mark:?}"
         );
-        let dead: std::collections::HashSet<u64> = objects
+        let dead: std::collections::HashSet<usize> = objects
             .iter()
             .filter(|o| !survivors.contains(o))
-            .map(|o| o.raw())
+            .map(|&o| addr(o))
             .collect();
-        let kept: std::collections::HashSet<u64> = survivors.iter().map(|o| o.raw()).collect();
+        let kept: std::collections::HashSet<usize> = survivors.iter().map(|&o| addr(o)).collect();
         let fresh: Vec<Word> = (0..n)
             .map(|k| heap.pair(fixnum(n + k), fixnum(0)))
             .collect();
         assert!(
-            fresh.iter().all(|f| !kept.contains(&f.raw())),
+            fresh.iter().all(|&f| !kept.contains(&addr(f))),
             "a survivor's granule handed out"
         );
-        let reused = fresh.iter().filter(|f| dead.contains(&f.raw())).count() as u64;
+        let reused = fresh.iter().filter(|&&f| dead.contains(&addr(f))).count() as u64;
         assert!(reused >= n / 2, "{reused} of {n} reused");
         assert!(
             heap.committed() <= committed + 1,
@@ -1510,10 +1604,10 @@ mod tests {
         // a check build once the quarantine has passed: the loop's second
         // major was one of its two.
         heap.past_quarantine(&[holder, k1]);
-        let fresh: Vec<u64> = (0..64)
-            .map(|k| heap.pair(fixnum(k), fixnum(0)).raw())
+        let fresh: Vec<usize> = (0..64)
+            .map(|k| addr(heap.pair(fixnum(k), fixnum(0))))
             .collect();
-        assert!(fresh.contains(&dead.raw()) && fresh.contains(&d3.raw()));
+        assert!(fresh.contains(&addr(dead)) && fresh.contains(&addr(d3)));
     }
 
     /// A registered object a root reaches is not queued across five
@@ -1663,7 +1757,7 @@ mod tests {
         let fresh: Vec<Word> = (0..64).map(|k| heap.pair(fixnum(k), fixnum(0))).collect();
         let reuse = *fresh
             .iter()
-            .find(|&&w| w == early)
+            .find(|&&w| addr(w) == addr(early))
             .expect("the granule reused");
         for major in 2..=7 {
             let roots = if major < 4 {
