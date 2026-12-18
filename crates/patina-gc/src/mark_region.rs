@@ -486,6 +486,11 @@ impl<M: ObjectModel> MarkRegion<M> {
                     if let Some(space) = marker.foreign_mut() {
                         space.sweep();
                     }
+                    // Check builds poison every free granule, now that the
+                    // marking has stamped what lives and no buffer is
+                    // bound (5b.1, #1054; §16).
+                    #[cfg(any(debug_assertions, feature = "gc-check"))]
+                    spaces.poison_free();
                 }
                 EpilogueStep::Statistics => {
                     stats.counts = marker.counts();
@@ -571,7 +576,7 @@ mod tests {
     use crate::visit::{RootProvider, SlotVisitor};
     use crate::vm::VecBacked;
     use crate::weak::test_table::TestHosts;
-    use crate::word::{Address, BWP, Word};
+    use crate::word::{Address, BWP, GC_POISON, Word};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
@@ -895,6 +900,83 @@ mod tests {
     /// order and that none is skipped; that each does its work, the tests
     /// below hold (the drain by the reference, step 9 by classification,
     /// step 10 by the counts).
+    /// 5b.1's poisoning sweep (#1054; `PRD/GC_PRD.md` §16, "Poison under
+    /// lazy sweep"): after a major of a check build, every granule of a
+    /// dead object reads [`GC_POISON`], in a block that keeps a live
+    /// object and in one freed whole, and no live object's word does.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the poisoning sweep runs in check builds only"
+    )]
+    fn the_poisoning_sweep_poisons_the_dead_and_spares_the_live() {
+        let mut heap = Heap::new();
+        let live = heap.pair(fixnum(1), fixnum(2));
+        let dead = heap.pair(fixnum(3), fixnum(4));
+        let dead_vector = heap.vector(&[fixnum(5); 3]);
+        let kept = heap.vector(&[live, fixnum(6)]);
+        heap.major(&[kept]);
+        assert_eq!(
+            (heap.get(live, 0), heap.get(live, 1)),
+            (fixnum(1), fixnum(2))
+        );
+        assert_eq!((heap.get(kept, 1), heap.get(kept, 2)), (live, fixnum(6)));
+        assert_eq!(
+            (heap.get(dead, 0), heap.get(dead, 1)),
+            (GC_POISON, GC_POISON)
+        );
+        for k in 0..4 {
+            assert_eq!(
+                heap.get(dead_vector, k),
+                GC_POISON,
+                "word {k} of the dead vector"
+            );
+        }
+        // A block nothing lives in is freed by classification, and
+        // poisoned whole.
+        heap.major(&[]);
+        for object in [live, kept] {
+            assert_eq!(heap.get(object, 0), GC_POISON);
+        }
+    }
+
+    /// 5b.1's positive control for a stale reference to a headerless object
+    /// (#1054): a pair that died, whose block a live pair keeps, validates
+    /// by its tag alone, so a later major marks it and reads its poisoned
+    /// fields, and refuses them. In CI's controls step; with the sweep or
+    /// the marker's check deleted, it fails (#164's rule).
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the poisoning sweep runs in check builds only"
+    )]
+    #[should_panic(expected = "the marker read GC_POISON")]
+    fn a_stale_pair_reference_reads_poison_and_is_refused() {
+        let mut heap = Heap::new();
+        let live = heap.pair(fixnum(1), fixnum(2));
+        let stale = heap.pair(fixnum(3), fixnum(4));
+        heap.major(&[live]);
+        heap.major(&[live, stale]);
+    }
+
+    /// 5b.1's positive control for a stale reference to a headered object
+    /// (#1054): its poisoned header makes validation refuse it, which a
+    /// check build turns into a panic rather than a count. In CI's controls
+    /// step; with the sweep or the check deleted, it fails.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the poisoning sweep runs in check builds only"
+    )]
+    #[should_panic(expected = "whose word 0 is GC_POISON")]
+    fn a_stale_vector_reference_names_poison_and_is_refused() {
+        let mut heap = Heap::new();
+        let live = heap.pair(fixnum(1), fixnum(2));
+        let stale = heap.vector(&[fixnum(3), fixnum(4)]);
+        heap.major(&[live]);
+        heap.major(&[live, stale]);
+    }
+
     #[test]
     fn the_steps_are_section_9_9_s_in_its_order_and_a_major_runs_them_all() {
         assert_eq!(STEPS.map(|s| s as u8), [1, 2, 3, 5, 6, 7, 8, 9, 10, 11]);

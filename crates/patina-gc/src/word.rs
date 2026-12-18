@@ -28,6 +28,21 @@ impl Word {
 /// (§9.9), never a value a program sees (5a.7).
 pub const BWP: Word = Word::from_raw(0x31);
 
+/// `GC_POISON`, the special (`PRD/GC_PRD.md` §5, low byte `0xF9`) a check
+/// build writes into every granule its poisoning sweep finds free (§16,
+/// "Poison under lazy sweep"; 5b.1, #1054). No constructor makes it and no
+/// program sees it, so a reader that meets it in an object has followed a
+/// stale reference: the marker and the verifier refuse it. Core's
+/// `TaggedValue::GC_POISON` is asserted equal to it.
+pub const GC_POISON: Word = Word::from_raw(0xF9);
+
+/// `DEAD_SLOT`, the special (§5, low byte `0xE9`) a check build fills a
+/// register with once its liveness map retires it (#625). Never stored into
+/// an object: core's `check_storable` refuses it, and the verifier reports
+/// one it reaches in an object. Core's `TaggedValue::DEAD_SLOT` is asserted
+/// equal to it.
+pub const DEAD_SLOT: Word = Word::from_raw(0xE9);
+
 /// Where a check build keeps a reference's generation stamp: bits 48–63
 /// (#621; ruling T2-1 (a) on #1052, 2026-12-06, for a block address as for an
 /// arena index). Core's `TaggedValue::GENERATION_SHIFT` is asserted equal to

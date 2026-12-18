@@ -19,6 +19,8 @@
 use crate::layout::{GRANULE, HeaderRule, KindId, LayoutTable, Tag, TagDispatch};
 use crate::meta::HASH_MOVED;
 use crate::space::blocks::{BLOCK, BlockIndex, Regions, space_id};
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+use crate::word::GC_POISON;
 use crate::word::{Address, Word};
 
 /// Bit 2 of a word: set in every heap reference's tag (§5), clear in every
@@ -56,7 +58,44 @@ pub(crate) const fn is_reference(word: Word) -> bool {
     word.raw() & REFERENCE_BIT != 0
 }
 
+/// A value word read from the object at `start`, at `at`: in check builds,
+/// refused where it is [`GC_POISON`], which only the poisoning sweep writes
+/// (5b.1, #1054; `PRD/GC_PRD.md` §16), so that the object holding it is one
+/// a stale reference reached. Release builds read it unchecked.
+#[inline(always)]
+#[track_caller]
+pub(crate) fn checked_value(word: Word, at: Address, start: Address) -> Word {
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    assert!(
+        word != GC_POISON,
+        "the marker read GC_POISON at {at:?}, in the object at {start:?}: a stale reference \
+         reached granules the poisoning sweep freed (5b.1)"
+    );
+    #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+    let _ = (at, start);
+    word
+}
+
 impl Regions {
+    /// In check builds, panic where `word`, a reference whose validation
+    /// refused it, names a granule of the data whose word 0 is
+    /// [`GC_POISON`]: a stale reference to an object the poisoning sweep
+    /// freed, which a headered kind's poisoned header makes validation
+    /// refuse rather than read (5b.1, #1054). Any other refusal is left to
+    /// its caller, which counts it.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    #[track_caller]
+    pub(crate) fn refuse_poisoned_target(&self, word: Word) {
+        let start = Address::of_word(word);
+        if self.block_of(start).is_some() {
+            assert!(
+                self.slot(start).load() != GC_POISON,
+                "a reference {word:?} to {start:?}, whose word 0 is GC_POISON: a stale reference \
+                 to granules the poisoning sweep freed (5b.1)"
+            );
+        }
+    }
+
     /// The object `word` names in the small-object space, validated against
     /// `table`; `None` where it is no reference, or none this check admits.
     /// In order:

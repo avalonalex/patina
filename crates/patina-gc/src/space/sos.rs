@@ -72,6 +72,8 @@ use crate::space::blocks::{
     SMALL_MAX, block_state, space_id,
 };
 use crate::word::Address;
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+use crate::word::GC_POISON;
 use std::ptr::NonNull;
 
 /// A hole of a block, in granules: `start..end`.
@@ -488,6 +490,65 @@ impl Spaces {
             }
             entry.set_swept_epoch(self.major);
         }
+    }
+
+    /// The poisoning sweep (`PRD/GC_PRD.md` §16, "Poison under lazy
+    /// sweep"; 5b.1, #1054): every granule of the committed blocks that no
+    /// live object covers is filled with [`GC_POISON`], so that a stale
+    /// reference reads poison, which the marker and the verifier refuse,
+    /// where the lazy sweep would have left a dead object's words readable
+    /// until its hole is reused. Run at the end of a major's pause, in check
+    /// builds, after classification.
+    ///
+    /// It reads liveness by the lazy sweep's rule ([`next_hole`]): a
+    /// granule whose `STATE` is the epoch starts a live object, which runs
+    /// to the first `END` at or after it (where there is none, the rest of
+    /// the block is taken as live, which the verifier reports as
+    /// `MissingEnd`). Every other granule of a small-object block, and every
+    /// granule of a free one, is poisoned. Two facts make that sound at the
+    /// end of the pause: the marking has stamped every live object with the
+    /// epoch, and [`Self::begin_major`] retired every buffer, so no hole is
+    /// being allocated into. It writes only data: the metadata, which the
+    /// lazy sweep and the allocator read, is left as it is, and nothing an
+    /// allocation reads was in the poisoned words (an allocation writes
+    /// every word of its object).
+    ///
+    /// Answers the granules it poisoned.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(crate) fn poison_free(&self) -> u64 {
+        let regions = self.regions();
+        let epoch = self.epoch.get();
+        let mut poisoned = 0;
+        let mut poison = |base: usize, g: usize| {
+            let at = base + g * GRANULE;
+            regions.slot(Address::new(at)).store(GC_POISON);
+            regions.slot(Address::new(at + 8)).store(GC_POISON);
+            poisoned += 1;
+        };
+        for k in 0..self.pool.committed_blocks() {
+            let block = BlockIndex::new(k);
+            let base = regions.block_addr(block).get();
+            match regions.entry(block).space() {
+                space_id::SOS => {
+                    let meta = regions.block_meta(block);
+                    let mut g = 0;
+                    while g < GRANULES_PER_BLOCK {
+                        if meta[g].load() & STATE == epoch {
+                            match meta[g..].iter().position(|m| m.load() & END != 0) {
+                                Some(n) => g += n + 1,
+                                None => break,
+                            }
+                        } else {
+                            poison(base, g);
+                            g += 1;
+                        }
+                    }
+                }
+                space_id::NONE => (0..GRANULES_PER_BLOCK).for_each(|g| poison(base, g)),
+                _ => {}
+            }
+        }
+        poisoned
     }
 
     /// Classify every block the cycle's scan has not reached (decision D6):

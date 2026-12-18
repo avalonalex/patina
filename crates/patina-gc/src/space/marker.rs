@@ -83,7 +83,7 @@ use crate::meta::{END, HASH_MOVED, KEYHINT, STATE};
 use crate::pending::PendingKeys;
 use crate::slot::HeapSlot;
 use crate::space::blocks::{BlockIndex, GRANULES_PER_BLOCK, block_flags, space_id};
-use crate::space::mark::{HEADER_LOW, ObjSpan};
+use crate::space::mark::{HEADER_LOW, ObjSpan, checked_value};
 use crate::space::sos::Spaces;
 use crate::visit::SlotVisitor;
 use crate::weak::HostTable;
@@ -568,6 +568,8 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             return None;
         }
         let Some(span) = self.spaces.regions().object_at(M::LAYOUT, word) else {
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            self.spaces.regions().refuse_poisoned_target(word);
             self.mark_foreign(word);
             return None;
         };
@@ -673,8 +675,8 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     ) {
         self.counts.ephemerons_scanned += 1;
         let regions = self.spaces.regions();
-        match self.key(regions.slot(key).load()) {
-            Key::Live => self.child(regions.slot(datum).load(), first),
+        match self.key(checked_value(regions.slot(key).load(), key, e)) {
+            Key::Live => self.child(checked_value(regions.slot(datum).load(), datum, e), first),
             Key::Waiting(start) => {
                 let link = regions.slot(link);
                 if link.load() != AT_REST {
@@ -826,7 +828,10 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
                 );
                 let at = Address::new(span.start.get() + field.offset as usize);
                 match field.role {
-                    FieldRole::Value => self.child(regions.slot(at).load(), &mut first),
+                    FieldRole::Value => self.child(
+                        checked_value(regions.slot(at).load(), at, span.start),
+                        &mut first,
+                    ),
                     // The key, datum and link together, at the key's word.
                     FieldRole::EphemeronKey => {
                         let (key, datum, link) = kind
@@ -858,7 +863,10 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             }
             for k in start..end {
                 let at = Address::new(span.start.get() + tail.offset as usize + 8 * k as usize);
-                self.child(regions.slot(at).load(), &mut first);
+                self.child(
+                    checked_value(regions.slot(at).load(), at, span.start),
+                    &mut first,
+                );
             }
         }
         first
@@ -1051,6 +1059,8 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_,
             return false;
         }
         let Some(span) = self.spaces.regions().object_at(M::LAYOUT, word) else {
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            self.spaces.regions().refuse_poisoned_target(word);
             return false;
         };
         if let Some(span) = self.mark_span(span) {

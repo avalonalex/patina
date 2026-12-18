@@ -4980,6 +4980,28 @@ visitor exists, and the stress lane is the real safety net.
    feeds the REPL rounds of top-level forms for an hour on each backend and
    slope-tests L after every major, nightly (`docs/TEST_ORGANIZATION.md`,
    "The soak").
+13. **Poison under lazy sweep (5b.1, #1054; `PRD/GC_PRD.md` §16).** The
+   lazy sweep leaves a dead object's words readable until its hole is
+   reused, so a stale reference to a block object would read old contents
+   where #621's arena checks panic. In check builds (debug and
+   `gc-check`), the end of each major's pause runs a poisoning sweep
+   (`Spaces::poison_free`): every granule of a small-object block that no
+   live object covers, by the lazy sweep's own rule (a start granule of the
+   epoch runs to its first `END`), and every granule of a free block, is
+   filled with `GC_POISON` (`patina_gc::GC_POISON`, core's special of the
+   same bits). It writes data only; the metadata the lazy sweep and the
+   allocator read is left as it is, and an allocation writes every word of
+   its object. The marker refuses the poison in check builds: a value
+   field, a tail or an ephemeron's key or datum that reads `GC_POISON`
+   panics, as does a reference that validation refuses whose word 0 is
+   `GC_POISON` (a stale headered reference, whose header the sweep
+   poisoned). The verifier reports a reached `GC_POISON` or `DEAD_SLOT`
+   word as `Violation::Poison`. Until pairs move into blocks (5b.5), the
+   sweep and its checks run on `TestModel` and their controls only: core
+   allocates nothing in blocks, so its sweep finds no block to poison. The
+   quarantine of freed holes, `PROT_NONE` on wholly free runs and the
+   block-reference stamp (ruling T2-1 (a) on #1052) are 5b.1's later
+   pull requests.
 
 ---
 
