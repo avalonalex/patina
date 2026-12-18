@@ -283,7 +283,11 @@ jobs:
     # major leaves free with GC_POISON, a stale pair reference whose fields
     # the marker then reads as poison, a stale vector reference whose
     # poisoned header validation refuses, and the verifier's report of both
-    # and of a poison or DEAD_SLOT word (mark_region::tests:: and
+    # and of a poison or DEAD_SLOT word; the quarantine, which keeps a dead
+    # pair's granule from reuse for two majors, so a stale reference still
+    # reads poison at the third; and PROT_NONE on a run of blocks all free,
+    # where a stale reference faults, read in a child process whose death by
+    # SIGSEGV or SIGBUS the control asserts (mark_region::tests:: and
     # verify::tests::).
     #
     # The defer balance is the one check every build carries, so its control

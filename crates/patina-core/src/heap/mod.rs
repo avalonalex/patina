@@ -1177,6 +1177,10 @@ impl Heap {
         let region = patina_gc::MarkRegion::with_reservation(reservation).unwrap_or_else(|error| {
             panic!("patina: the heap's collector over its reservation: {error} (#1053)")
         });
+        if verify::protect_free_runs_from_env() {
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            region.spaces().set_protect_free_runs(true);
+        }
         Self {
             instance: Rc::new(crate::instance::Instance::default()),
             pairs: Vec::with_capacity(pairs),

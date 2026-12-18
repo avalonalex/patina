@@ -133,6 +133,29 @@ pub(crate) fn require_checks(asked: &str) {
     }
 }
 
+/// Whether `PATINA_GC_PROTECT_FREE=1` asks the heap's collector to protect
+/// `PROT_NONE` every run of blocks that are all free at the end of a major
+/// (5b.1, #1054; `patina_gc::Spaces::set_protect_free_runs`), so that a
+/// stale reference into one faults where it is read. A check build's
+/// detector, for lanes that run one interpreter a process: the zeal lane
+/// (`scripts/run_gc_zeal.sh`) sets it. It takes `1`, or `0`, empty or unset
+/// for off, as the verifier's variables do.
+///
+/// # Panics
+///
+/// On another value, or where it is set in a build without the checks.
+pub(crate) fn protect_free_runs_from_env() -> bool {
+    const NAME: &str = "PATINA_GC_PROTECT_FREE";
+    let on = switch(NAME);
+    if on && !GC_CHECK {
+        panic!(
+            "{NAME}=1: the protection of free runs is a check build's; use a debug \
+             build, or release built with `--features patina-core/gc-check`"
+        );
+    }
+    on
+}
+
 /// When a verification runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {

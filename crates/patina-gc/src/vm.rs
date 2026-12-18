@@ -33,7 +33,9 @@ use std::ptr::NonNull;
 /// - `decommit` leaves the pages of its range in the region, reading as
 ///   zero (or, after an error, each as it was or zero), and touches no
 ///   other byte;
-/// - `release` gives the region back, and touches nothing else.
+/// - `release` gives the region back, and touches nothing else;
+/// - `protect` changes only whether its range may be read and written,
+///   never what it holds, and touches no other byte.
 pub unsafe trait VirtualMemory: Send + Sync + Debug {
     /// The size in bytes of the pages a region is reserved and given back
     /// in: a power of two, the same on every call, within the bounds above.
@@ -66,6 +68,25 @@ pub unsafe trait VirtualMemory: Send + Sync + Debug {
     /// for a type that holds no state, any value of the type's) answered and
     /// was asked, released once and not used afterwards.
     unsafe fn release(&self, base: NonNull<u8>, size: usize);
+
+    /// Make the `len` bytes of whole pages at `first` inaccessible, where
+    /// `access` is false, so that any read or write of them stops the
+    /// process with a fault; or readable and writable again, holding what
+    /// they held, where it is true. The check builds' detectors use it on
+    /// wholly free runs of blocks (5b.1, #1054; `PRD/GC_PRD.md` §16). The
+    /// default answers [`io::ErrorKind::Unsupported`] and changes nothing:
+    /// an allocation cannot be protected.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::decommit`]'s: `first` and `len` are whole pages inside
+    /// one live region this object reserved (or any value, for a type that
+    /// holds no state), and no reference into them is live while they are
+    /// inaccessible.
+    unsafe fn protect(&self, first: NonNull<u8>, len: usize, access: bool) -> io::Result<()> {
+        let _ = (first, len, access);
+        Err(io::ErrorKind::Unsupported.into())
+    }
 
     /// Whether `reserve` places a region at its hint where the range there
     /// is free: a mapping's kernel does, an allocator does not.
@@ -171,7 +192,8 @@ const MAPPING: libc::c_int = libc::MAP_PRIVATE | libc::MAP_ANON;
 // as `PROTECTION` asks, zero until written, and the process's own until it
 // is unmapped; a hint without `MAP_FIXED` never replaces another mapping.
 // `decommit` replaces or drops whole pages of the range alone, which read as
-// zero afterwards, and `release` unmaps the region alone. `page_size` is
+// zero afterwards, `protect` changes their protection alone, and `release`
+// unmaps the region alone. `page_size` is
 // `sysconf`'s constant, checked a power of two.
 #[cfg(unix)]
 unsafe impl VirtualMemory for Mmap {
@@ -250,6 +272,21 @@ unsafe impl VirtualMemory for Mmap {
         // nothing uses it afterwards.
         let status = unsafe { libc::munmap(base.as_ptr().cast(), size) };
         debug_assert_eq!(status, 0, "munmap: {}", io::Error::last_os_error());
+    }
+
+    /// `mprotect` to `PROT_NONE`, or back to `PROTECTION`. It splits the
+    /// mapping where the range starts and ends (on Linux, a map entry each;
+    /// `vm.max_map_count` bounds them).
+    unsafe fn protect(&self, first: NonNull<u8>, len: usize, access: bool) -> io::Result<()> {
+        let protection = if access { PROTECTION } else { libc::PROT_NONE };
+        // SAFETY: the caller's contract: whole pages of a live region of
+        // this mapping, which nothing references while they are
+        // inaccessible; the call changes their protection alone, never
+        // their contents.
+        match unsafe { libc::mprotect(first.as_ptr().cast(), len, protection) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
     }
 
     fn honours_hints(&self) -> bool {

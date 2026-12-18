@@ -3,7 +3,7 @@
 //!
 //! | Bits | Field | Valid at | Writer |
 //! |---|---|---|---|
-//! | 0–2 | [`STATE`]: [`STATE_FREE`] (free, or young and unmarked); 1, 2, 3, the rotating mark [`Epoch`]s; [`STATE_FORWARDED`]; [`STATE_BUSY`], reserved for parallel evacuation; 6 and 7 reserved | start granule | collector |
+//! | 0–2 | [`STATE`]: [`STATE_FREE`] (free, or young and unmarked); 1, 2, 3, the rotating mark [`Epoch`]s; [`STATE_FORWARDED`]; [`STATE_BUSY`], reserved for parallel evacuation; in check builds [`STATE_QUARANTINED`] and [`STATE_QUARANTINED_OLD`], a granule in quarantine | start granule; in quarantine, every granule | collector |
 //! | 3 | [`END`]: the last granule of a marked object | last granule | marker |
 //! | 4 | [`KEYHINT`]: an ephemeron is pending on this key | start granule | collector |
 //! | 5 | [`HASHED`]: an identity hash was taken | start granule | mutator, through [`MetaByte`] |
@@ -34,6 +34,15 @@ pub const STATE_FORWARDED: u8 = 4;
 /// `STATE` 5: reserved for a future parallel evacuation's claim (§7); no
 /// stage plans one.
 pub const STATE_BUSY: u8 = 5;
+/// `STATE` 6, written in check builds only: a granule the latest major
+/// freed, which the quarantine holds out of reuse (5b.1, #1054;
+/// `PRD/GC_PRD.md` §16). Every granule of a freed object holds it, its other
+/// bits cleared; the lazy sweep neither takes nor zeroes it, and
+/// classification counts it as occupied.
+pub const STATE_QUARANTINED: u8 = 6;
+/// `STATE` 7, written in check builds only: a granule the major before the
+/// latest freed, still in quarantine. The next major frees it for reuse.
+pub const STATE_QUARANTINED_OLD: u8 = 7;
 /// Bit 3: the last granule of a marked object.
 pub const END: u8 = 1 << 3;
 /// Bit 4: an ephemeron is pending on the object as its key.

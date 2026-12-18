@@ -4998,10 +4998,23 @@ visitor exists, and the stress lane is the real safety net.
    poisoned). The verifier reports a reached `GC_POISON` or `DEAD_SLOT`
    word as `Violation::Poison`. Until pairs move into blocks (5b.5), the
    sweep and its checks run on `TestModel` and their controls only: core
-   allocates nothing in blocks, so its sweep finds no block to poison. The
-   quarantine of freed holes, `PROT_NONE` on wholly free runs and the
-   block-reference stamp (ruling T2-1 (a) on #1052) are 5b.1's later
-   pull requests.
+   allocates nothing in blocks, so its sweep finds no block to poison.
+   Before the classification, the quarantine (`Spaces::quarantine`) holds
+   every granule the major freed out of reuse for two collections. It uses
+   the two `STATE`s release builds never write: a free granule whose words
+   are not both `GC_POISON` held an object this major freed and enters as
+   `STATE_QUARANTINED`; the next major ages it to `STATE_QUARANTINED_OLD`,
+   and the one after releases it to 0. The lazy sweep passes a held granule
+   without taking or zeroing it, and classification counts it as occupied,
+   so a block of garbage is free at the third major after its objects died.
+   A fresh block is poisoned when it is taken, so that only what an object
+   held enters. Last in the pause, a heap that asked for it
+   (`Spaces::set_protect_free_runs`; core's `PATINA_GC_PROTECT_FREE=1`,
+   which the zeal lane sets) protects `PROT_NONE` the data of every 4 MiB
+   run of blocks that are all free (`RUN_BLOCKS`), flagging its blocks
+   `PROTECTED`: the poisoning sweep skips them, and the take of any block of
+   the run lifts the protection of all. The block-reference stamp (ruling
+   T2-1 (a) on #1052) is 5b.1's third pull request.
 
 ---
 
