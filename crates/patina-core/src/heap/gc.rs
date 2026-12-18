@@ -1603,6 +1603,13 @@ impl<'h> GcVisitor<'h> {
     /// marking re-stamps the frames it counts for the epoch its sweep starts
     /// (#991), so it is run only by [`run_mark_phase`], which a sweep
     /// follows, and a check build counts it (`ByteAccount`'s `markings`).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the reference marking the tests hold MarkRegion's to, since the switch (5a.12c)"
+        )
+    )]
     pub(crate) fn new(heap: &'h Heap) -> Self {
         let mut visitor = Self {
             heap,
@@ -1710,6 +1717,13 @@ impl<'h> GcVisitor<'h> {
     /// key is marked, and it is not broken, since nothing breaks one
     /// before marking ends.
     #[inline]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the reference marking the tests hold MarkRegion's to, since the switch (5a.12c)"
+        )
+    )]
     fn resolve_woken(&mut self, word: Word) {
         // SAFETY: a word `meet_ephemeron` parked, an ephemeron's own
         // (`TaggedValue::to_word`), which the visitor's borrow of the heap
@@ -1785,6 +1799,13 @@ impl<'h> GcVisitor<'h> {
     /// Finish marking: drain the worklists to a fixed point and return the
     /// mark bits, ready for `Heap::sweep`, with the frame bytes the walk
     /// state counted.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the reference marking the tests hold MarkRegion's to, since the switch (5a.12c)"
+        )
+    )]
     pub(crate) fn finish(mut self) -> MarkBits {
         self.drain();
         self.marks.frame_bytes += self.walks.take_frame_bytes();
@@ -1800,6 +1821,13 @@ impl<'h> GcVisitor<'h> {
     /// beside the walks, so a key that only a payload or a walked structure
     /// reaches wakes its ephemerons in the same loop, and the loop ends
     /// only when nothing marked can wake another.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the reference marking the tests hold MarkRegion's to, since the switch (5a.12c)"
+        )
+    )]
     fn drain(&mut self) {
         loop {
             if let Some(tv) = self.worklist.pop() {
@@ -1919,6 +1947,10 @@ pub(crate) fn trace_host<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap, id:
 
 /// Trace the children of `tv`, an object of an arena that `edges` marked:
 /// a pair's car and cdr, a vector's elements, and an object's by its arm.
+/// Inlined into the marker's drain, the loop that runs it for every arena
+/// object marked: LLVM outlined it once the root path changed shape,
+/// costing earley's mark 14%.
+#[inline(always)]
 pub(crate) fn trace_children<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap, tv: TaggedValue) {
     let idx = tv.heap_index() as usize;
     if tv.is_pair() {
@@ -2803,6 +2835,13 @@ impl Default for MarkSweepCollector {
 /// ephemeron, about n²/2 checks on a chain of n built against the marking's
 /// order (#609); the tests keep it as their reference
 /// (`run_mark_phase_by_rounds`).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the reference marking the tests hold MarkRegion's to, since the switch (5a.12c)"
+    )
+)]
 pub(crate) fn run_mark_phase(
     heap: &mut Heap,
     roots: &[&dyn RootProvider<CoreModel>],
@@ -2912,7 +2951,22 @@ impl Collector for MarkSweepCollector {
         heap: &mut Heap,
         providers: &[&dyn RootProvider<CoreModel>],
     ) -> Collected {
-        let (mut marks, mut phases) = run_mark_phase(heap, providers);
+        // The heap's collector marks (5a.12c, #1053): a major of
+        // `MarkRegion<CoreModel>` with the arenas lent as its foreign
+        // space, its epilogue in contract order, core's classification and
+        // table passes among it (`mark_with_region`).
+        let begun = Instant::now();
+        let mut region = heap.take_region();
+        let mut marks = super::arena_space::mark_with_region(&mut region, heap, providers);
+        let major = region.stats();
+        let complete = region.last_mark().is_complete();
+        heap.gc_last_ephemeron_checks = region.last_mark().counts.ephemerons_scanned;
+        heap.put_region(region);
+        let mut phases = major.last_phases;
+        // What `mark_with_region` did around the major (the registry's
+        // loan, the port charges, the breaks) is the sweep's, as core's
+        // classification was.
+        let around = begun.elapsed().saturating_sub(phases.total());
 
         // Between marking and sweeping, outside the pause's phases: the
         // census's own time is its log's `scan_us`.
@@ -2920,11 +2974,8 @@ impl Collector for MarkSweepCollector {
         heap.census_collection(&marks);
         let sweep = Instant::now();
         let marked = marks.marked();
-        // Classification, while the mark bits are complete and before the
-        // sweep reuses them (#785): timed as the sweep's.
-        heap.queue_dead_finals(&marks);
-        let (swept, external) = heap.sweep(&mut marks);
-        phases.sweep = sweep.elapsed();
+        let (swept, external) = heap.sweep_after_epilogue(&mut marks);
+        phases.sweep += around + sweep.elapsed();
 
         self.live_bytes_after_last = heap.live_bytes();
         self.stats.collections += 1;
@@ -2932,9 +2983,10 @@ impl Collector for MarkSweepCollector {
         self.stats.last_swept = swept;
         self.stats.last_pause_micros = phases.total().as_micros();
         self.stats.last_phases = phases;
-        // Every arena collection marks the whole heap (§14's completeness
-        // obligation).
-        self.stats.complete = true;
+        // The major's judgment (§14's completeness obligation): every arena
+        // collection marks the whole heap, so a major that reads incomplete
+        // is a defect the lanes see.
+        self.stats.complete = complete;
         Collected {
             stats: self.stats,
             external,

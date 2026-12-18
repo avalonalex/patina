@@ -1050,13 +1050,18 @@ pub struct Heap {
     /// process's heaps, and measured when it is the first.
     #[cfg(feature = "gc-census")]
     census: crate::census::imp::HeapCensus,
-    /// The heap's reservation of address space (5a.2, #1053;
-    /// `reservation::heap_reservation`), from which objects are allocated
-    /// once pairs move into blocks at stage 5b (#1054). Nothing reads it
-    /// before then but [`Heap::reservation_range`]; dropped with the heap,
-    /// it is unmapped. Last, so that it goes after everything else the heap
-    /// holds.
-    reservation: reservation::Reservation,
+    /// The range of the heap's reservation of address space (5a.2, #1053;
+    /// `reservation::heap_reservation`), which its collector holds:
+    /// [`Heap::reservation_range`].
+    reservation_range: std::ops::Range<usize>,
+    /// The heap's collector (5a.12c, #1053): `MarkRegion<CoreModel>` over
+    /// the heap's reservation, which drives every collection, with the
+    /// arenas lent as its foreign space (`heap/arena_space.rs`). No object
+    /// is in its blocks before pairs move at stage 5b (#1054). `None` only
+    /// while a collection has it out ([`Heap::take_region`]). Dropped with
+    /// the heap, its reservation is unmapped. Last, so that it goes after
+    /// everything else the heap holds.
+    region: Option<patina_gc::MarkRegion<layouts::CoreModel>>,
 }
 
 /// `eqv?` on two inexact reals: identical bit patterns, not IEEE `==`.
@@ -1166,6 +1171,12 @@ impl Heap {
         port_table::register(handles.ports());
         let scope_sets = ScopeSetTable::new(account.external_bytes_handle());
         let documents = DocumentTable::new(account.external_bytes_handle());
+        let reservation = reservation::heap_reservation();
+        let base = reservation.base().addr().get();
+        let reservation_range = base..base + reservation.size();
+        let region = patina_gc::MarkRegion::with_reservation(reservation).unwrap_or_else(|error| {
+            panic!("patina: the heap's collector over its reservation: {error} (#1053)")
+        });
         Self {
             instance: Rc::new(crate::instance::Instance::default()),
             pairs: Vec::with_capacity(pairs),
@@ -1203,8 +1214,24 @@ impl Heap {
             skip_safe_points: false,
             #[cfg(feature = "gc-census")]
             census: crate::census::imp::HeapCensus::new(),
-            reservation: reservation::heap_reservation(),
+            reservation_range,
+            region: Some(region),
         }
+    }
+
+    /// The heap's collector, out of the heap for one collection, which
+    /// lends it the heap beside it (`MarkSweepCollector`); put back with
+    /// [`Heap::put_region`].
+    pub(crate) fn take_region(&mut self) -> patina_gc::MarkRegion<layouts::CoreModel> {
+        self.region
+            .take()
+            .expect("the heap's collector, taken out by a collection already running")
+    }
+
+    /// The collector [`Heap::take_region`] took out, back.
+    pub(crate) fn put_region(&mut self, region: patina_gc::MarkRegion<layouts::CoreModel>) {
+        debug_assert!(self.region.is_none(), "a second collector put back");
+        self.region = Some(region);
     }
 
     /// The heap's reservation of address space, in bytes of the address
@@ -1214,8 +1241,7 @@ impl Heap {
     /// `heap::budget`'s test under a real address-space limit.
     #[doc(hidden)]
     pub fn reservation_range(&self) -> std::ops::Range<usize> {
-        let base = self.reservation.base().addr().get();
-        base..base + self.reservation.size()
+        self.reservation_range.clone()
     }
 
     /// The pair slots the next allocations take, the last first: a test's
@@ -3326,7 +3352,11 @@ impl Heap {
     ///
     /// Returns `None` if `closure` is not a `VmClosure` or the slot is out
     /// of range.
-    #[inline]
+    /// Inlined always: the VM's dispatch reads a free variable through it
+    /// on every closure reference, and LLVM stopped inlining it there once
+    /// the heap held its collector, which cost earley about 3% of its
+    /// instructions (5a.12c's budget, #1053).
+    #[inline(always)]
     pub fn get_vm_closure_free_var(
         &self,
         closure: TaggedValue,

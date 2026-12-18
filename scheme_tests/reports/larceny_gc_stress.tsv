@@ -29,6 +29,7 @@ r7rs-vm	charset	pass	93	93	1623
 r7rs-vm	comparator	pass	158	158	115
 r7rs-vm	complex	fail	68	69	41
 r7rs-vm	cxr	pass	28	28	10
+r7rs-vm	ephemeron	pass	6	6	190
 r7rs-vm	eval	pass	5	5	4
 r7rs-vm	file	fail	70	75	44
 r7rs-vm	flonum	fail	1278	1280	289
@@ -61,6 +62,7 @@ r7rs-tree-walker	charset	pass	93	93	1501
 r7rs-tree-walker	comparator	pass	158	158	142
 r7rs-tree-walker	complex	fail	68	69	54
 r7rs-tree-walker	cxr	pass	28	28	39
+r7rs-tree-walker	ephemeron	pass	6	6	190
 r7rs-tree-walker	eval	pass	5	5	38
 r7rs-tree-walker	file	fail	70	75	70
 r7rs-tree-walker	flonum	fail	1278	1280	255

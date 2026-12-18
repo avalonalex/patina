@@ -535,6 +535,16 @@ impl<M: ObjectModel> MarkRegion<M> {
     }
 }
 
+impl<M: ObjectModel> std::fmt::Debug for MarkRegion<M> {
+    /// Its statistics: the spaces are a reservation's worth of blocks.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MarkRegion")
+            .field("stats", &self.stats)
+            .field("last_mark", &self.last_mark)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The answer an embedder's step gets about `word`: its liveness, or live
 /// where validation refuses it, counted in `refused`.
 fn judged<M: ObjectModel, F: ForeignSpace<M>>(
