@@ -274,7 +274,20 @@ for f in $FILES; do
         pass=$(echo "$out" | grep -oE '# of expected passes +[0-9]+' | grep -oE '[0-9]+$' || true)
         fails=$(echo "$out" | grep -oE '# of unexpected failures +[0-9]+' | grep -oE '[0-9]+$' || true)
         skips=$(echo "$out" | grep -oE '# of skipped tests +[0-9]+' | grep -oE '[0-9]+$' || true)
-        actual=$(echo "$out" | grep -E '^FAIL ' | sed 's/^FAIL //' || true)
+        # Gauche prints a deprecation warning with no newline after it (SRFI
+        # 69's `hash`), so a FAIL line can start mid-line, after one: split it
+        # off first. The count check below catches any other way a row is
+        # missed.
+        actual=$(echo "$out" | sed -E 's/^WARNING: .*\.(FAIL )/\1/' \
+                     | grep -E '^FAIL ' | sed 's/^FAIL //' || true)
+        parsed=$(echo -n "$actual" | grep -c . || true)
+        if [ -n "$fails" ] && [ "$parsed" != "$fails" ]; then
+            printf "  %-42s %-7s ${RED}reported %s failures, the lane read %s${NC}\n" \
+                "$f" "$oracle" "$fails" "$parsed"
+            echo -e "      ${DIM}a FAIL line the parser did not recognise: read the oracle's output${NC}"
+            problems=$((problems + 1))
+            continue
+        fi
 
         expected=$(registered_rows "$f" "$oracle")
         expects_incomplete=0

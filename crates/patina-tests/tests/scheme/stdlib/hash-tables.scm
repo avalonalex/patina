@@ -30,6 +30,13 @@
 
 (import (scheme base) (srfi 125) (srfi 128) (prefix (srfi 69) s69:) (srfi 64))
 
+;; Each implementation's own collector, for the weak tables' rows below.
+(cond-expand
+  (patina (import (only (patina debug) gc) (only (srfi 124) make-ephemeron
+                                                  ephemeron-broken?)))
+  (chibi (import (only (chibi ast) gc)))
+  (gauche (import (only (gauche base) gc))))
+
 (test-begin "hash-tables")
 
 ;; ── SRFI 125 ───────────────────────────────────────────────────────────────
@@ -170,5 +177,159 @@
   (let ((ht (s69:make-hash-table eq?)))
     (s69:hash-table-set! ht (current-output-port) 'found)
     (s69:hash-table-ref/default ht (current-output-port) 'missing)))
+;; ── Weak and ephemeral tables (5a.12d, #1053) ─────────────────────────────
+;;
+;; SRFI 125 asks that `weak-keys`, `ephemeral-keys`, `weak-values` and
+;; `ephemeral-values` make tables that drop an entry once the collector
+;; finds its key or value unreachable, and lets an implementation use
+;; ephemeral references for weak ones. Patina does both; chibi 0.12 and
+;; Gauche 0.9.15 accept the symbols and keep every entry, which SRFI 125
+;; allows ("no mandated support"), so the rows where an entry goes are
+;; registered as `latitude`.
+;;
+;; Each entry is made inside `add!`, so no frame of the row's still holds
+;; its key or value when the row collects.
+
+(define (add! ht make-key make-value)
+  (hash-table-set! ht (make-key) (make-value)))
+
+(define (fresh) (list 'fresh))
+
+(define (after-collection ht)
+  (gc)
+  (list (hash-table-size ht) (hash-table-keys ht)))
+
+(test-equal "a weak-keys table drops an entry whose key nothing else holds"
+  '(0 ())
+  (let ((ht (make-hash-table (make-eq-comparator) 'weak-keys)))
+    (add! ht fresh (lambda () 'value))
+    (after-collection ht)))
+
+(test-equal "an ephemeral-keys table drops an entry whose key nothing else holds"
+  '(0 ())
+  (let ((ht (make-hash-table (make-equal-comparator) 'ephemeral-keys)))
+    (add! ht fresh (lambda () 'value))
+    (after-collection ht)))
+
+(test-equal "a weak-values table drops an entry whose value nothing else holds"
+  '(#f 0)
+  (let ((ht (make-hash-table (make-eq-comparator) 'weak-values))
+        (key (fresh)))
+    (add! ht (lambda () key) fresh)
+    (gc)
+    (list (hash-table-contains? ht key) (hash-table-size ht))))
+
+(test-equal "an ephemeral-values table drops an entry whose value nothing else holds"
+  '(#f 0)
+  (let ((ht (make-hash-table (make-eq-comparator) 'ephemeral-values))
+        (key (fresh)))
+    (add! ht (lambda () key) fresh)
+    (gc)
+    (list (hash-table-contains? ht key) (hash-table-size ht))))
+
+;; The value holds the key, which a weak reference to the key alone would
+;; keep alive through the table's strong hold on the value; an ephemeron's
+;; does not, and SRFI 125 lets an ephemeral key stand for a weak one.
+(test-equal "a weak key its own value refers to does not keep the entry"
+  '(0 ())
+  (let ((ht (make-hash-table (make-eq-comparator) 'weak-keys)))
+    (let ((key (fresh)))
+      (add! ht (lambda () key) (lambda () (list 'holds key)))
+      (set! key #f))
+    (after-collection ht)))
+
+(test-equal "weak keys and values: the entry goes when its value dies though its key lives"
+  '(#f 0)
+  (let ((ht (make-hash-table (make-eq-comparator) 'weak-keys 'weak-values))
+        (key (fresh)))
+    (add! ht (lambda () key) fresh)
+    (gc)
+    (list (hash-table-contains? ht key) (hash-table-size ht))))
+
+;; Kept: a key still held, and keys a program can make again with `eq?`
+;; identity, an interned symbol and a fixnum, which no weak reference breaks
+;; (PRD §9.5's canonicality rule).
+(test-equal "a weak-keys table keeps a held key's entry, and a symbol's and a fixnum's"
+  '(3 a b c)
+  (let ((ht (make-hash-table (make-eq-comparator) 'weak-keys))
+        (held (fresh)))
+    (hash-table-set! ht held 'a)
+    (add! ht (lambda () 'a-symbol) (lambda () 'b))
+    (add! ht (lambda () 42) (lambda () 'c))
+    (gc)
+    (list (hash-table-size ht)
+          (hash-table-ref/default ht held #f)
+          (hash-table-ref/default ht 'a-symbol #f)
+          (hash-table-ref/default ht 42 #f))))
+
+(test-equal "a weak table's copies are weak too"
+  '((0 ()) (0 ()) (0 ()))
+  (let* ((ht (make-hash-table (make-eq-comparator) 'weak-keys))
+         (copy (hash-table-copy ht #t))
+         (empty (hash-table-empty-copy ht)))
+    (add! ht fresh (lambda () 1))
+    (add! copy fresh (lambda () 2))
+    (add! empty fresh (lambda () 3))
+    (list (after-collection ht) (after-collection copy)
+          (after-collection empty))))
+
+(test-equal "alist->hash-table takes a weakness, and the first association wins"
+  '(first 0)
+  (let* ((key (fresh))
+         (ht (alist->hash-table (list (cons key 'first) (cons key 'second)
+                                      (cons (fresh) 'dropped))
+                                (make-eq-comparator) 'weak-keys)))
+    (gc)
+    (list (hash-table-ref/default ht key #f)
+          (begin (hash-table-delete! ht key) (hash-table-size ht)))))
+
+;; With every key held, a weak table answers as a strong one: the whole
+;; surface, run on both.
+(test-equal "a weak table with its keys held answers as a strong one"
+  #t
+  (let* ((keys (list (fresh) (fresh) (fresh) (fresh)))
+         (run
+          (lambda (ht)
+            (for-each (lambda (k) (hash-table-set! ht k (length keys))) keys)
+            (hash-table-update! ht (car keys) (lambda (v) (* v 10)))
+            (hash-table-update!/default ht (cadr keys) (lambda (v) (+ v 1)) 0)
+            (hash-table-delete! ht (list-ref keys 2))
+            (let ((intern (hash-table-intern! ht (list-ref keys 2) (lambda () 'back))))
+              (gc)
+              (list intern
+                    (hash-table-size ht)
+                    (map (lambda (k) (hash-table-ref/default ht k #f)) keys)
+                    (hash-table-contains? ht (list-ref keys 3))
+                    (hash-table-fold ht (lambda (k v acc) (+ acc 1)) 0)
+                    (hash-table-count (lambda (k v) (number? v)) ht)
+                    (length (hash-table->alist ht))
+                    (hash-table-mutable? (hash-table-copy ht))
+                    (hash-table? ht))))))
+    (equal? (run (make-hash-table (make-eq-comparator)))
+            (run (make-hash-table (make-eq-comparator) 'weak-keys 'weak-values)))))
+
+;; Upstream's equality-predicate form took its first optional argument as the
+;; hash function, whatever it was: the table's first insertion then applied
+;; the symbol.
+(test-equal "the equality-predicate form takes a weakness as an option, not a hash function"
+  'found
+  (let ((ht (make-hash-table eq? 'weak-keys))
+        (key (fresh)))
+    (hash-table-set! ht key 'found)
+    (hash-table-ref/default ht key 'missing)))
+
+;; `hash-table-copy`'s immutable copy is recorded in a table keyed by the
+;; copy (deviation 2 in `125.sld`), which held it for ever until that table
+;; became weak. Patina only: the row needs SRFI 124, and the registry is
+;; Patina's.
+(cond-expand
+  (patina
+   (test-equal "an immutable copy nothing holds is released" #t
+     (let ((watch
+            (let ((copy (hash-table-copy (make-hash-table (make-eq-comparator)))))
+              (make-ephemeron copy 'copy))))
+       (gc)
+       (ephemeron-broken? watch))))
+  (else))
 
 (test-end)
