@@ -790,7 +790,7 @@ fn cps_continuation_fields() {
 
     let mut heap = shared.borrow_mut();
     // Its payload in the host payload table (#988), reported by the
-    // object's arm and traced by `GcVisitor::trace_host`.
+    // object's arm and traced by `trace_host`.
     let root = heap.alloc_continuation(Rc::new(k));
     collect_from(&mut heap, &[root]);
     sentinels.assert_survived(&heap);

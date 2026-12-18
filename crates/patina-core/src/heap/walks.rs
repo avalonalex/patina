@@ -238,7 +238,7 @@ pub(crate) fn env<V: SlotVisitor + ?Sized>(visitor: &mut V, env: &Rc<Environment
 /// trampoline or nested in another continuation, a capture object's
 /// payload included. (`Captured` holds one too, but nothing constructs
 /// it.) A capture object's own continuation is its host payload, which the
-/// object's arm reports (`GcVisitor::trace_host`), not this. Recorded and
+/// object's arm reports (`trace_host`), not this. Recorded and
 /// queued, by `Rc` identity.
 #[inline]
 pub(crate) fn continuation<V: SlotVisitor + ?Sized>(visitor: &mut V, k: &Rc<CpsContinuation>) {

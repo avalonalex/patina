@@ -128,7 +128,7 @@ pub struct HandleTable {
     /// `root_set`'s reason.
     #[trace(
         skip,
-        reason = "weak by design: each entry names its owner by its word, never traced, and the owner's trace arm reports the payload's id, which the marker traces (`GcVisitor::trace_host`), inside the mark phase's one fixpoint (`heap/host_payloads.rs`); tracing it here would keep every payload alive"
+        reason = "weak by design: each entry names its owner by its word, never traced, and the owner's trace arm reports the payload's id, which the marker traces (`trace_host`), inside the mark phase's one fixpoint (`heap/host_payloads.rs`); tracing it here would keep every payload alive"
     )]
     payloads: Rc<HostPayloadTable>,
     /// The placeholder stores of the heap's namespaces, by `env_id` (#836):
@@ -603,7 +603,7 @@ mod tests {
             ports: PortTable::new(),
             finals: FinalRegistry::new(),
             // Weak, never traced (#987): its owners' arms report each
-            // payload, which the marker traces (`GcVisitor::trace_host`).
+            // payload, which the marker traces (`trace_host`).
             payloads: HostPayloadTable::new(h.external_bytes_handle()),
             // Weak, never traced (#836): it holds no value to keep.
             placeholders: PlaceholderList::new(),

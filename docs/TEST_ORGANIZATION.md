@@ -217,6 +217,20 @@ See the [cargo-fuzz tutorial](https://rust-fuzz.github.io/book/cargo-fuzz/tutori
 for running and reducing targets. There is no scheduled fuzz CI job; ordinary
 properties run in CI and this command is the bounded fuzz smoke lane.
 
+### The collector conformance suite (5a.8, #1053)
+
+`crates/patina-gc/src/conformance/` is `PRD/GC_PRD.md` §14's conformance
+suite: seven entries, each instantiated for `MarkRegion<TestModel>`,
+`NullGc<TestModel>` and a reference collector over `TestModel` (its
+`suite!` macro), so 21 tests, plus an eighth entry per collector, a young
+value surviving a minor, written and ignored until stage 7. Each entry
+judges soundness on every collector and completeness on a collector that
+reports a collection complete (`docs/GC_DESIGN.md` §11 item 10). It runs
+with `patina-gc`'s unit tests (`cargo test -p patina-gc`), in the Test
+Suite job and under Miri. `ActiveGc`, the production `MarkRegion<CoreModel>`,
+is not one of its collectors; `heap::fixpoint_tests` in `patina-core`
+holds the production path to core's own marking and sweep.
+
 ### Miri over the collector's unsafe code (5a.0.4 and 5a.10, #1053)
 
 `scripts/run_miri_core_subset.sh` interprets under Miri, with strict
@@ -2156,7 +2170,7 @@ the production path; the adapter's own tests are core's
 contracts' are `patina-gc`'s `roots::tests` and `visit::tests`, and the
 collector contract's are `collector::tests`, `pin::tests` and
 `roots::tests`. Each arm of the marker's host payload edge
-(`GcVisitor::trace_host`) has a payload sentinel in `heap::trace_sentinels`
+(`trace_host`) has a payload sentinel in `heap::trace_sentinels`
 that fails with the arm deleted. Core's walks of the structures shared off
 the heap (`heap/walks.rs`, D1 (b) on #1053) have theirs there too:
 `a_visitors_walks_queue_into_its_own_state`, that a visitor that marks
