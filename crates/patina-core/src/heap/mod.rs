@@ -687,7 +687,7 @@ pub enum HeapObjectData {
     /// An environment specifier (`environment`, `interaction-environment`,
     /// …): its environment is a host payload (#992, GC stage 4f.7), which
     /// the object's `HostId` names, reported by the object's arm and traced
-    /// by `GcVisitor::trace_host`, and dropped in the drain, never in the sweep (D4). `mutable` is read in
+    /// by `trace_host`, and dropped in the drain, never in the sweep (D4). `mutable` is read in
     /// the slot.
     EnvironmentSpecifier {
         id: HostId,

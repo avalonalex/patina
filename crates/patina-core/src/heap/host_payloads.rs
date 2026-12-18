@@ -47,7 +47,7 @@
 //!   allocated as (5a.0.7b, #1053),
 //!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
 //!   owner's trace arm (`trace_object_children`) reports the id
-//!   (`SlotVisitor::host`), and `GcVisitor::trace_host`, one arm per kind,
+//!   (`SlotVisitor::host`), and `trace_host`, one arm per kind,
 //!   clones the payload's `Rc`s out (a capture's one, a closure's two, a
 //!   specifier's one, a macro's one) under one short access
 //!   ([`HostPayloadTable::clone_out`]) and traces them with the table
@@ -528,7 +528,7 @@ impl HostPayloadTable {
     }
 
     /// The payload `id` names, its `Rc`s cloned out under one short access,
-    /// whatever its kind: for marking (`GcVisitor::trace_host`), which
+    /// whatever its kind: for marking (`trace_host`), which
     /// matches every kind. Unguarded, as the closure read is, since marking
     /// reaches every closure: marking a closure costs what it did when its
     /// arm read [`Self::closure`] (#990). A wrong kind is not refused here,
@@ -1644,7 +1644,7 @@ pub(crate) mod tests {
         s.assert_survived(&heap);
     }
 
-    /// Marking's read (`clone_out`, `GcVisitor::trace_host`) answers each
+    /// Marking's read (`clone_out`, `trace_host`) answers each
     /// kind's own `Rc`s, each cloned once, and leaves them in the entry:
     /// the witness, under Miri, of its unguarded access.
     #[test]

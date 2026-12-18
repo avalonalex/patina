@@ -7,13 +7,20 @@ heap objects (#945). The redesign that replaces it is designed and
 planned in [`PRD/GC_PRD.md`](../PRD/GC_PRD.md); this file is rewritten as
 that plan's stages land. Stage numbers here are the redesign's
 (`PRD/GC_PRD.md` §19).
-**Date:** 2026-07-31 (file/line references are as of this date)
+**Date:** first written 2026-07-31. §1–§3 are that design record, kept as
+history, with their file and line references as of that date; §3.0 is the
+heap as built. The rest is rewritten as each stage lands, last at the end of
+stage 5a (2026-12-18, #1053).
 **Supersedes:** `PRD/ARCHIVE/phase1_optimization_2026_02/GC_DESIGN.md` (pre-TaggedValue, proposed `rust-gc` over the deleted `Value` enum)
 **Extends:** `PRD/TRACK_P_PERFORMANCE_PRD.md` §P6 (VM-only mark-and-sweep sketch)
 
 ---
 
 ## 1. Problem Statement
+
+*History: the problem as it stood on 2026-07-31, before anything was
+collected. Both backends have collected since 2026-08-03 (#11); §3.0 has the
+heap as built.*
 
 Neither backend reclaims heap memory. The `Heap` has per-arena free lists that
 every `alloc_*` drains, but **nothing ever pushes to them** — long-running
@@ -43,6 +50,11 @@ Non-goals (v1):
 
 ## 2. Key Decisions (summary)
 
+*History: the decisions of 2026-07-31, row 8 updated at 4e.5. Where the
+redesign (`PRD/GC_PRD.md`) has moved a decision since, §4 and the sections
+it points to have it as built: since 5a the contract traits are
+`patina-gc`'s and marking runs on its `MarkRegion`.*
+
 | # | Decision | Rationale |
 |---|----------|-----------|
 | 1 | Non-moving stop-the-world mark-and-sweep | Indices escape `TaggedValue` (§3.4); free lists + in-place slot reuse already exist |
@@ -59,7 +71,61 @@ Non-goals (v1):
 
 ## 3. Ground Truth: Current Memory Architecture
 
+*History, except §3.0: the memory architecture of 2026-07-31, which the
+collector was designed against. Later stages amended §3.1–§3.3 in place
+where a fact changed, but their line references are that date's.*
+
+### 3.0 The heap as built (2026-12-18, after stage 5a)
+
+`Heap` (`crates/patina-core/src/heap/mod.rs`, `pub struct Heap`) keeps
+four arenas, each a `Vec` indexed by a value's `HeapIndex`, with a free
+list for each:
+
+```rust
+pairs:   Vec<(TaggedValue, TaggedValue)>,   // free_pairs
+vectors: Vec<Vec<TaggedValue>>,             // free_vectors
+strings: Vec<Vec<char>>,                    // free_strings
+objects: Vec<HeapObjectData>,               // free_objects and free_code_objects
+```
+
+- `HeapObjectData` has 29 variants beside `Free` (`pub enum
+  HeapObjectData`). A VM code descriptor's slot comes from a free list of
+  its own, `free_code_objects`, which no other object takes
+  (`Heap::alloc_code_object`, #942).
+- The allocators (`Heap::alloc_pair`, `alloc_vector`,
+  `alloc_string_chars`, and the private `alloc_object` beneath the typed
+  object allocators) pop a slot from the arena's free list, and push a new
+  one only when the list is empty. The sweep fills the lists:
+  `sweep_arena` (`heap/gc.rs`) pushes each unmarked slot and tombstones it
+  (§4.5).
+- A check build keeps each arena's stale-reference stamps beside it
+  (`pair_checks` to `object_checks`, §3.2, #621).
+- Beside the arenas the heap keeps:
+  - the intern table (`symbol_table`, name to the symbol's word), the
+    scope-set table (`scope_sets`, §9.9), the document tables
+    (`documents`) and the core-syntax markers (`core_syntax_table`);
+  - the byte account and the trigger (`account`, `gc_threshold`, §6) and
+    the telemetry (§6.2);
+  - the carrier (`mutator`, a pinned `Rc` the machines share, §7);
+  - the instance (`instance`: the features, the file system and the
+    current ports);
+  - the handle table (`handles`), which holds what more than one owner
+    reaches outside the heap's borrow, each behind a `HeapTable`
+    (`heap/table.rs`): the handles, the root set, the `PortTable`, the
+    `FinalRegistry`'s lists, the `HostPayloadTable`, the placeholder list
+    and the `CodeStore`.
+- Last, `region`: the heap's `MarkRegion<CoreModel>` over its reservation
+  of address space (`reservation_range`, §6.4). It drives every collection
+  since 5a.12c, with the arenas lent as its foreign space
+  (`heap/arena_space.rs`, §4). Its blocks hold nothing until pairs move
+  into them at stage 5b (#1054). This section grows as each kind moves,
+  and stage 5e deletes the arenas.
+
 ### 3.1 Heap layout
+
+*As of 2026-07-31 (#1045): the variant count, the line references and the
+free lists that were never filled are that date's. §3.0 has the heap as
+built.*
 
 `Heap` (`crates/patina-core/src/heap/mod.rs:241-268`) is four typed `Vec`
 arenas plus an intern table and four free lists:
@@ -231,7 +297,7 @@ roots live with their owners; policy is swappable.
 
 ```
 ┌────────────────────────────────────────────────────────┐
-│ Collector<M> contract (patina-gc, 5a.3; no impl yet)   │  policy: when / how
+│ Collector<M> contract (patina-gc, 5a.3; test impls)    │  policy: when / how
 │   └─ core's MarkSweepCollector (own pub(crate) trait)  │
 ├────────────────────────────────────────────────────────┤
 │ RootProvider trait + RootSet (patina-gc, since 5a.3)   │  what is live
@@ -251,7 +317,14 @@ The contract's `Collector<M>`, `Roots`, `MutatorSet` and `PinToken` are
 `patina-gc`'s since 5a.3; core's collector implements its own
 crate-private trait (D18 on #1053), which since the switch (5a.12c) marks
 through `MarkRegion<CoreModel>` with the arenas as its foreign space
-(`heap/arena_space.rs`); the contract's `Collector` impl follows.
+(`heap/arena_space.rs`), calling `MarkRegion`'s inherent
+`major_with_foreign`. Nothing outside a test implements `Collector<M>` at
+5a's end: `patina-gc`'s conformance suite (§11 item 10) drives
+`MarkRegion<TestModel>`, `NullGc` and its reference collector through an
+adapter over what a collection is lent today (`conformance::UnderTest`),
+and moves onto `Collector` with the impl. `ActiveGc`, `MarkRegion<CoreModel>`,
+is not in the suite: `heap::fixpoint_tests` holds it to core's own marking
+and sweep instead.
 
 ### 4.1 Traits
 
@@ -3700,6 +3773,11 @@ tree-walker's brand words. In these three crates and `patina-gc` an `unsafe` blo
 `// SAFETY:` comment fails clippy (`undocumented_unsafe_blocks`), and an
 unsafe operation in an `unsafe fn` needs a block of its own
 (`unsafe_op_in_unsafe_fn`), both set in each crate's `Cargo.toml` (#1053).
+At stage 5a's end (`a9867ae4`, 2026-12-18) the four crates hold 97 `unsafe`
+blocks in `patina-gc`, 86 in core, 35 in the VM and 9 in the tree-walker
+(counted as `unsafe {` in each crate's `src`, test modules included), and
+every other crate but the test crate `patina-tests` carries
+`#![forbid(unsafe_code)]`.
 The crates that reach
 the heap only through these carry `#![forbid(unsafe_code)]` at their roots:
 `patina-primitives`, `patina-frontend`, `patina-macros`, `patina-runtime`,
@@ -4172,9 +4250,11 @@ or inside another capture's continuation when one is captured mid-jump, so
 a payload's trace reaches the walk too. (`ContValue::Captured` holds one,
 but nothing constructs it.) A host payload is reported by its id,
 `host(id)`, declared on the trait since 5a.3: only the owner's arm in the
-marker's object trace reports one, and `GcVisitor::trace_host` clones the
-payload's `Rc`s out of the table and traces them, inside the one fixpoint
-(§4.6); what that trace meets, a nested continuation among it, goes through
+marker's object trace reports one, and `trace_host` (`heap/gc.rs`) clones
+the payload's `Rc`s out of the table and traces them, inside the one
+fixpoint (§4.6). It is generic over `ArenaEdges`, so the region path's
+`ArenaSpace`, which has traced every production collection's payloads since
+5a.12c, and `GcVisitor`, the reference its tests keep, run the same trace; what that trace meets, a nested continuation among it, goes through
 the walks above.
 
 **Dedup does not bound the Rust call stack.** Larceny family 6 exposed this
@@ -4873,6 +4953,33 @@ visitor exists, and the stress lane is the real safety net.
    `scripts/tests/test_gc_stress_lanes.py` keeps the failure paths of both
    scripts under test against fake binaries. `docs/TEST_ORGANIZATION.md`,
    "GC lanes", has each lane's interval and budget.
+10. **The conformance suite (5a.8, #1053; `PRD/GC_PRD.md` §14).**
+   `crates/patina-gc/src/conformance/` holds the entries every collector
+   over a model must pass, run on three collectors over `TestModel`:
+   `MarkRegion`, `NullGc`, which frees nothing and so never reports a
+   collection complete, and a reference collector that marks by a search
+   and resolves ephemerons and payloads in rounds, sharing no tracing code
+   with the marker. Each entry builds a heap, works out by a search over
+   the graph it built what a collection must keep, collects, and checks
+   soundness (nothing reached is freed, broken or queued) and, for a
+   collection that reports itself complete, completeness (what it keeps,
+   breaks and queues is exactly what the search says). The entries are
+   random graphs, allocation and tracing, live and dead ephemerons, an
+   ephemeron chain, host payloads, the finalization drain and two
+   mutators. The one about a minor is written and ignored until stage 7.
+   `ActiveGc` is not among the collectors (§4): `heap::fixpoint_tests`
+   holds the production path to `run_mark_phase` followed by core's
+   classification and sweep.
+11. **Miri (5a.0.4 and 5a.10, #1053).** `scripts/run_miri_core_subset.sh`
+   runs `patina-gc`'s unit tests and the `patina-core` modules that hold
+   `unsafe` code under Miri, with strict provenance, under Stacked Borrows
+   or Tree Borrows, each part held to pinned counts. CI's `miri` job runs it
+   on every pull request (`docs/TEST_ORGANIZATION.md`, "Miri over the
+   collector's unsafe code").
+12. **The soak (5a.13, #1053; `PRD/GC_PRD.md` §17.4).** `scripts/run_soak.py`
+   feeds the REPL rounds of top-level forms for an hour on each backend and
+   slope-tests L after every major, nightly (`docs/TEST_ORGANIZATION.md`,
+   "The soak").
 
 ---
 
