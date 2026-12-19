@@ -1266,15 +1266,19 @@ impl Heap {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn was_swept(&self, value: TaggedValue) -> bool {
-        let index = value.heap_index();
-        if value.is_pair() {
-            self.free_pairs.contains(&index)
+        // Read under the tag: a block pair's word has no index.
+        let index = || value.heap_index();
+        if self.is_block_pair(value) {
+            // A granule's answer comes with the move (5b.5's second PR).
+            false
+        } else if value.is_pair() {
+            self.free_pairs.contains(&index())
         } else if value.is_vector() {
-            self.free_vectors.contains(&index)
+            self.free_vectors.contains(&index())
         } else if value.is_string() {
-            self.free_strings.contains(&index)
+            self.free_strings.contains(&index())
         } else if value.is_object() {
-            self.free_objects.contains(&index) || self.free_code_objects.contains(&index)
+            self.free_objects.contains(&index()) || self.free_code_objects.contains(&index())
         } else {
             false
         }

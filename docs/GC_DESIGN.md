@@ -197,6 +197,18 @@ check build. The stamp is masked so that a check build hashes as a release
 build does. No `HASHED` bit: nothing moves before stage 8
 (`PRD/GC_PRD.md` §2 row 10).
 
+**The transitional tag alias** (5b.5, #1054). A layout `Tag` has bit 2
+set, and a pair's tag `011` has it clear until 5f gives the pair `0100`.
+So a model may alias a three-bit tag with bit 2 clear to one of its
+headerless kinds (`LayoutTable::with_alias`, `declare_layouts!`'s
+`alias_tags:`). `object_at`, the marker and the verifier then read a word
+of that tag as the kind's object at its address
+(`LayoutTable::dispatch_word`, `names_block_object`), and the model's
+`is_reference` counts it. A word with bit 3 set, which no 16-byte-aligned
+object's word has, stays no reference. Core's table aliases `011` to its
+pair when pairs move, in place of the foreign tag it names today; the alias
+goes at 5f (#1058).
+
 **Tests say "swept", not "on a free list"** (5b.4, #1054). A block pair is
 charged with the whole hole its refill takes, not 16 B at each `cons`, and
 never reaches the arena's free list. So a test shows that a collection

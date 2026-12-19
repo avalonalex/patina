@@ -1952,19 +1952,21 @@ pub(crate) fn trace_host<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap, id:
 /// costing earley's mark 14%.
 #[inline(always)]
 pub(crate) fn trace_children<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap, tv: TaggedValue) {
-    let idx = tv.heap_index() as usize;
+    // Read under each arena's tag, never before it: a block pair's word
+    // has no index (5b.5, #1054).
+    let idx = || tv.heap_index() as usize;
     if tv.is_pair() {
-        let (car, cdr) = heap.pairs[idx];
+        let (car, cdr) = heap.pairs[idx()];
         edges.value(car);
         edges.value(cdr);
     } else if tv.is_vector() {
-        let elements = &heap.vectors[idx];
+        let elements = &heap.vectors[idx()];
         edges.payload(account::vector_payload(elements));
         for &element in elements {
             edges.value(element);
         }
     } else if tv.is_object() {
-        trace_object_children(edges, &heap.objects[idx], tv);
+        trace_object_children(edges, &heap.objects[idx()], tv);
     }
 }
 

@@ -102,7 +102,7 @@ impl<'h> ArenaSpace<'h> {
         // bounds-checked below, and goes nowhere else: a word no heap made
         // is refused here (`TaggedValue::from_word`'s contract).
         let tv = unsafe { TaggedValue::from_word(word) };
-        let index = tv.heap_index() as usize;
+        // The tag first: a block pair's word has no index (5b.5, #1054).
         let len = if tv.is_pair() {
             self.heap.pairs.len()
         } else if tv.is_vector() {
@@ -114,7 +114,7 @@ impl<'h> ArenaSpace<'h> {
         } else {
             return None;
         };
-        (index < len).then_some(tv)
+        ((tv.heap_index() as usize) < len).then_some(tv)
     }
 }
 

@@ -19,8 +19,12 @@
 //!
 //! The pair's tag is §5's final one, `0100`, which stage 5f brings (#1058).
 //! Stages 5b to 5e decode a transitional tag map, whose pair tag `011` a
-//! layout's `Tag` cannot express (its heap bit, bit 2, is clear), so how a
-//! moved pair is described before 5f is 5b's to decide.
+//! layout's `Tag` cannot express (its heap bit, bit 2, is clear). 5b
+//! decided how a moved pair is described before 5f: an alias
+//! (`LayoutTable::with_alias`, the `alias_tags:` clause), under which a
+//! word of tag `011` names the pair in the blocks at its address. It
+//! replaces `foreign_tags:` below when pairs move (5b.5's second PR, #1054)
+//! and goes at 5f.
 //!
 //! Its `foreign_tags` name the arena pair's tag, `011`, as a reference
 //! (`ObjectModel::FOREIGN_TAGS`): a marker of the model hands a word of
