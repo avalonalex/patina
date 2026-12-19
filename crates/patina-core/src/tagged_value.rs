@@ -591,6 +591,19 @@ impl TaggedValue {
         (self.0 >> Self::TAG_BITS) as HeapIndex
     }
 
+    /// What a heap reference names, as bits, for its identity hash (5b.3,
+    /// #1054): the word less a check build's stamp, its tag shifted out. So
+    /// every build hashes an object alike, and every copy of a reference
+    /// hashes the same, as `eq?` compares them. An arena reference's is its
+    /// index ([`Self::heap_index`]), the same bits; a block pair's is its
+    /// address over 8, which `heap_index` would cut to 32 bits, or refuse in
+    /// a check build.
+    #[inline(always)]
+    pub(crate) fn identity_bits(self) -> u64 {
+        const STAMP: u64 = 0xFFFF << patina_gc::STAMP_SHIFT;
+        (self.0 & !STAMP) >> Self::TAG_BITS
+    }
+
     /// Get the raw tag of this value
     #[inline(always)]
     pub fn tag(self) -> u64 {

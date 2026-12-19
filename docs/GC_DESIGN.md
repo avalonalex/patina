@@ -187,6 +187,16 @@ names, so `car` and `cdr` test no range; the funnel's `PairCar` and
 `PairCdr` ask `Heap::is_block_pair` on the store path and take the twin for
 a block pair. 5b.5 deletes the index form and renames the twins.
 
+**The identity hash** (`Heap::tagged_value_hash_identity`, which `eq?`
+tables use) mixes a heap word's `identity_bits`: the word less a check
+build's stamp, its tag shifted out (5b.3, #1054). For an arena reference
+those bits are its index, so every arena object hashes as it did when the
+hash read `heap_index()`, and no table's order moved; a block pair hashes by
+its whole address, which `heap_index()` would cut to 32 bits or refuse in a
+check build. The stamp is masked so that a check build hashes as a release
+build does. No `HASHED` bit: nothing moves before stage 8
+(`PRD/GC_PRD.md` §2 row 10).
+
 ### 3.3 Environments live outside the heap
 
 `Environment` (`crates/patina-core/src/environment.rs:43-53`):

@@ -144,8 +144,9 @@ impl Site {
 pub enum IdentityHash {
     /// An immediate, hashed by its bits.
     Immediate,
-    /// A heap value, hashed by its slot number: every one since 4g.7
-    /// (#1025), which removed the third kind, by the address of an `Rc`.
+    /// A heap value, hashed by its word, which for an arena object is its
+    /// slot number (5b.3, #1054): every one since 4g.7 (#1025), which
+    /// removed the third kind, by the address of an `Rc`.
     Index,
 }
 
