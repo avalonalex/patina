@@ -43,7 +43,9 @@
 # process or `msync`, the one reservation test left in core (no
 # `sysctlbyname`, no `mincore`), and the memory budget's and configuration's
 # tests that read this machine's limits or a cgroup tree of their own (no
-# `sysctlbyname`, and no files under isolation). The passed and ignored counts of each part
+# `sysctlbyname`, and no files under isolation), and the block pair's test
+# that rests on the reservation's placement above 2³⁶, which Miri's plain
+# allocation does not have (5b.2). The passed and ignored counts of each part
 # are pinned below, for each system the script runs on, so that a filter
 # that stops matching, or one more ignore, does not go unnoticed. Tests that
 # are only slow there run smaller under `cfg(miri)`.
@@ -80,6 +82,7 @@ SUBSET=(
     heap::reservation::tests::
     placeholder_store::tests::
     binding_record::tests::
+    heap::block_pairs:: # the address form of a pair, its twins and funnel slots (5b.2)
 )
 
 cd "$(dirname "$0")/.."
@@ -113,11 +116,11 @@ if [[ $custom -eq 0 ]]; then
     fi
     case "$(uname -s)" in
         Darwin)
-            CORE_PASSED=199 CORE_IGNORED=2
+            CORE_PASSED=205 CORE_IGNORED=3
             GC_PASSED=313 GC_IGNORED=20
             ;;
         Linux)
-            CORE_PASSED=199 CORE_IGNORED=2
+            CORE_PASSED=205 CORE_IGNORED=3
             GC_PASSED=313 GC_IGNORED=21
             ;;
         *)

@@ -329,6 +329,28 @@ that tell a granule handed out again compare addresses
 are ignored, but for `a_word_is_stamped_with_its_granule_s_generation_in_a_check_build`,
 which shows that build stamps nothing.
 
+### The address form of a pair (5b.2, #1054)
+
+`heap::block_pairs::tests` reads and writes a block pair through every twin
+of an arena pair accessor and through both funnel slots, in debug, release
+`gc-check` and plain release, and under Miri (`scripts/run_miri_core_subset.sh`'s
+subset; the test of an arena accessor's refusal is ignored there, since it
+rests on the reservation's placement above 2³⁶, which Miri's allocation does
+not have). Its controls:
+
+- `a_word_outside_the_reservation_is_refused_in_every_build`: a pair word
+  whose address is outside the reservation's data panics at the twin, in the
+  plain release build too, where CI runs it beside the defer-balance
+  control;
+- `a_stale_block_pair_is_refused_by_its_twins`, `a_twin_refuses_to_read_gc_poison`
+  and `an_arena_accessor_refuses_a_block_pair`: a check build's refusals of a
+  stale stamp, of a `GC_POISON` word and of a block word at an arena
+  accessor, in CI's core `gc-check` controls line.
+
+Each was run with its detector deleted, and failed: the twins' stamp check,
+their poison check, `Regions::slot`'s range check, and either funnel slot's
+block branch (`both_funnel_slots_store_into_a_block_pair`).
+
 ### Miri over the collector's unsafe code (5a.0.4 and 5a.10, #1053)
 
 `scripts/run_miri_core_subset.sh` interprets under Miri, with strict

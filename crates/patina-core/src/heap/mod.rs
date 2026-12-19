@@ -25,6 +25,7 @@
 mod account;
 mod arena_space;
 pub mod attrs;
+mod block_pairs;
 pub mod budget;
 #[cfg(feature = "gc-census")]
 mod census;
