@@ -6,7 +6,7 @@ out of this file. See `docs/README.md` for maintenance and handoff guidance.
 
 ## Project Overview
 
-Patina is an R7RS-small Scheme interpreter written in Rust. The default backend is a register-based bytecode VM (`patina-vm`). A CPS tree-walking interpreter (`patina-tree-walker`) is also available via `--tree-walker`. Verify current compliance with the test commands below.
+Patina is an R7RS-small Scheme interpreter written in Rust, for Linux and macOS: Windows and other non-unix targets are not supported (owner ruling of 2026-12-19 on #1054), and CI builds neither. The default backend is a register-based bytecode VM (`patina-vm`). A CPS tree-walking interpreter (`patina-tree-walker`) is also available via `--tree-walker`. Verify current compliance with the test commands below.
 
 All runtime values are `TaggedValue` — 8-byte `Copy` words with a low 3-bit tag and a 61-bit payload, heap references being arena indices (`docs/GC_DESIGN.md` §3.2). No `Value` enum exists (fully removed). Macros and derived forms (`let`, `cond`, `do`, etc.) are implemented in Scheme (`lib/scheme/base/*.scm`), not as special forms.
 
