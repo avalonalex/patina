@@ -139,7 +139,15 @@ pub(crate) fn next_hole(
             i += 1;
             continue;
         }
-        if live(i) {
+        let byte = meta[i].load();
+        if byte & STATE == epoch.get() {
+            // A one-granule object, its `END` on its start byte: a pair,
+            // most of what a block holds since 5b.5 (#1054), skipped with
+            // the one read.
+            if byte & END != 0 {
+                i += 1;
+                continue;
+            }
             match meta[i..].iter().position(|m| m.load() & END != 0) {
                 Some(k) => i += k + 1,
                 None => {
@@ -165,6 +173,53 @@ pub(crate) fn next_hole(
         }
     }
     (None, n as u16)
+}
+
+/// The catch-up sweep's clear of one block's metadata: every byte whose
+/// `STATE` is an epoch other than `live` (1 to 3) gets `STATE_FREE`, its
+/// other bits kept. The plain build reads and tests eight bytes at a time
+/// and writes back only a word with a byte to clear: byte by byte, the
+/// sweep of the full blocks cost `eqtable` about 6 instructions a granule
+/// every other major (5b.5, #1054). The threaded build's atomics go byte
+/// by byte.
+fn clear_stale_states(meta: &[MetaByte], live: u8) {
+    #[cfg(not(feature = "threaded"))]
+    {
+        const ONES: u64 = 0x0101_0101_0101_0101;
+        const LOW7: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+        const HIGH: u64 = 0x8080_8080_8080_8080;
+        // Each byte of `x` that is zero, exactly, as its high bit.
+        let zero_bytes = |x: u64| !(((x & LOW7) + LOW7) | x) & HIGH;
+        let states = ONES * u64::from(STATE);
+        let lives = ONES * u64::from(live);
+        let (chunks, rest) = meta.as_chunks::<8>();
+        for chunk in chunks {
+            let word = u64::from_le_bytes(std::array::from_fn(|j| chunk[j].load()));
+            let state = word & states;
+            // Kept: free, live, or not an epoch (bit 2 set: 4 to 7).
+            let keep = zero_bytes(state) | zero_bytes(state ^ lives) | (state & (ONES * 4)) << 5;
+            let clear = !keep & HIGH;
+            if clear != 0 {
+                let new = word & !((clear >> 7) * u64::from(STATE));
+                for (byte, value) in chunk.iter().zip(new.to_le_bytes()) {
+                    byte.store(value);
+                }
+            }
+        }
+        clear_stale_states_bytewise(rest, live);
+    }
+    #[cfg(feature = "threaded")]
+    clear_stale_states_bytewise(meta, live);
+}
+
+/// [`clear_stale_states`] a byte at a time.
+fn clear_stale_states_bytewise(meta: &[MetaByte], live: u8) {
+    for meta in meta {
+        let state = meta.load() & STATE;
+        if state != STATE_FREE && state != live && state <= 3 {
+            meta.set_state(STATE_FREE);
+        }
+    }
 }
 
 /// What the classifier found a block to be.
@@ -427,6 +482,32 @@ impl Spaces {
         self.bound.get()
     }
 
+    /// [`Self::local`] without its checks, for a carrier its caller knows
+    /// is bound to this collector (5b.5, #1054: the checks were a tenth of
+    /// `cons`).
+    ///
+    /// # Safety
+    ///
+    /// `mutator` is bound to this collector ([`Self::bind`]), and stays
+    /// bound while the answer is borrowed.
+    #[inline(always)]
+    pub unsafe fn local_bound<'m>(
+        &self,
+        mutator: &'m Mutator,
+    ) -> (&'m BumpBuffer, &'m LocalAllocator) {
+        let record = mutator.record().cast::<MutatorRecord>();
+        debug_assert!(!record.is_null(), "a carrier not bound to a collector");
+        // SAFETY: the caller's: the word at 0x50 is a record `bind` made
+        // for this collector, which lives while `mutator` is borrowed bound,
+        // as in `local`.
+        let record = unsafe { &*record };
+        debug_assert_eq!(
+            record.owner, self.id,
+            "a carrier bound to another heap's collector"
+        );
+        (mutator.buffer(), &record.local)
+    }
+
     /// `mutator`'s buffer and allocator, as [`Self::alloc_small`] and
     /// [`Self::retire`] take them.
     ///
@@ -548,12 +629,7 @@ impl Spaces {
                 block_state::SOS_ACTIVE,
                 "block {k} in use at the catch-up sweep: a buffer not retired"
             );
-            for meta in regions.block_meta(block) {
-                let state = meta.load() & STATE;
-                if state != STATE_FREE && state != live && state <= 3 {
-                    meta.set_state(STATE_FREE);
-                }
-            }
+            clear_stale_states(regions.block_meta(block), live);
             entry.set_swept_epoch(self.major);
         }
     }
@@ -808,7 +884,16 @@ impl Spaces {
             && end <= buf.limit()
         {
             buf.ap.set(end);
-            return self.regions().ptr(Address::new(ap));
+            let regions = self.regions();
+            debug_assert!(
+                regions.block_of(Address::new(ap)).is_some(),
+                "a buffer outside the data"
+            );
+            // SAFETY: a buffer is set only by a refill, to a hole of a block
+            // of the data (`refill`, `alloc_slow`), and a retired one never
+            // gets here: so `ap` is in the data, inside the reservation.
+            // Its range check was a tenth of `cons` (5b.5, #1054).
+            return unsafe { regions.ptr_in_data(Address::new(ap)) };
         }
         self.alloc_slow(buf, l, bytes)
     }
@@ -1111,9 +1196,10 @@ impl Spaces {
     ///
     /// # Panics
     ///
-    /// If the span is not in the data; in debug builds, if the byte changed
-    /// since validation, or the extent leaves its block or is empty.
-    #[inline]
+    /// In debug builds, if the span is not in the data, the byte changed
+    /// since validation, or the extent leaves its block or is empty:
+    /// validation put it there, so release builds check it no more (5b.5).
+    #[inline(always)]
     pub(crate) fn mark_span(&self, span: &crate::space::mark::ObjSpan) -> Option<u8> {
         let regions = self.regions();
         let epoch = self.epoch.get();
@@ -1121,7 +1207,9 @@ impl Spaces {
         if old & STATE == epoch {
             return None;
         }
-        let start = regions.meta(span.start);
+        // SAFETY: validation put the span in its block, in the data
+        // (`Regions::object_at`, `span_of`).
+        let start = unsafe { regions.meta_in_data(span.start) };
         debug_assert_eq!(start.load(), old, "a span marked after its byte changed");
         debug_assert!(
             span.granules >= 1
@@ -1133,12 +1221,25 @@ impl Spaces {
             span.start
         );
         #[cfg(not(feature = "threaded"))]
-        start.store(old & !STATE | epoch);
+        if span.granules == 1 {
+            // One granule, its last too: the mark and its `END` in one
+            // store, as a pair is marked (5b.5, #1054).
+            start.store(old & !STATE | epoch | END);
+        } else {
+            start.store(old & !STATE | epoch);
+            let last = Address::new(span.start.get() + (span.granules as usize - 1) * GRANULE);
+            // SAFETY: the span's last granule, in its block (as above).
+            unsafe { regions.meta_in_data(last) }.fetch_or(END);
+        }
         #[cfg(feature = "threaded")]
-        start.set_state(epoch);
-        let last = Address::new(span.start.get() + (span.granules as usize - 1) * GRANULE);
-        regions.meta(last).fetch_or(END);
-        let entry = regions.entry(span.block);
+        {
+            start.set_state(epoch);
+            let last = Address::new(span.start.get() + (span.granules as usize - 1) * GRANULE);
+            // SAFETY: the span's last granule, in its block (as above).
+            unsafe { regions.meta_in_data(last) }.fetch_or(END);
+        }
+        // SAFETY: the span's block, which validation found in the data.
+        let entry = unsafe { regions.entry_of(span.block) };
         if entry.counted_epoch() != self.major {
             entry.set_live_granules(0);
             entry.set_counted_epoch(self.major);
@@ -1810,6 +1911,24 @@ mod tests {
         bytes[2047] = END;
         assert_eq!(sweep(&mut bytes, 0, 1), (hole(4, 2040), 2040));
         assert_eq!(sweep(&mut bytes, 2040, 1), (None, 2048));
+    }
+
+    /// The catch-up sweep's clear, eight bytes at a time (5b.5, #1054),
+    /// agrees with the byte-by-byte rule on every byte value at every
+    /// offset in a word, for each live epoch.
+    #[test]
+    fn the_stale_state_clear_matches_the_bytewise_rule() {
+        for live in 1..=3u8 {
+            let mut fast = [0u8; GRANULES_PER_BLOCK];
+            for (i, b) in fast.iter_mut().enumerate() {
+                *b = ((i * 37 + i / 256) % 256) as u8;
+            }
+            let mut slow = fast;
+            clear_stale_states(MetaByte::from_mut_slice(&mut fast), live);
+            clear_stale_states_bytewise(MetaByte::from_mut_slice(&mut slow), live);
+            assert_eq!(fast, slow, "live epoch {live}");
+            assert!(fast.iter().any(|&b| b & STATE == live));
+        }
     }
 
     #[test]

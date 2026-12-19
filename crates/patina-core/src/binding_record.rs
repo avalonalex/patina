@@ -11,7 +11,8 @@
 //! record and never moves it, so a slot names one record for the
 //! namespace's life.
 //!
-//! Both are ordinary pairs in the pair arena, so the collector marks
+//! Both are ordinary pairs, in the collector's blocks since 5b.5 (#1054),
+//! so the collector marks
 //! record → cell → value with no trace code of its own, and every read and
 //! write goes through [`Heap::car`], [`Heap::cdr`], [`Heap::store_cell`] or
 //! [`Heap::set_record_cell`], each of which the stale-reference check (#621)
@@ -173,8 +174,8 @@ impl BindingCell {
         crate::environment::BindingLocation::Cell(self.0.raw())
     }
 
-    /// The cell's word, stamp and all: for the tests that watch its slot
-    /// in the pair arena.
+    /// The cell's word, stamp and all: for the tests that watch its
+    /// granule.
     #[cfg(test)]
     pub(crate) fn word(self) -> TaggedValue {
         self.0

@@ -299,6 +299,29 @@ impl<M: ObjectModel> MarkRegion<M> {
         self.spaces.unbind(mutator);
     }
 
+    /// [`Self::alloc`] for a carrier its caller knows is bound to this
+    /// collector, without the check that it is: core's `cons`, whose heap
+    /// binds its own carrier when it is made and never unbinds it (5b.5,
+    /// #1054).
+    ///
+    /// # Safety
+    ///
+    /// `mutator` is bound to this collector ([`Self::bind_mutator`]).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::alloc`], for `bytes`.
+    #[inline(always)]
+    pub unsafe fn alloc_bound(&self, mutator: &Mutator, bytes: usize) -> NonNull<u8> {
+        // SAFETY: the caller's.
+        let (buf, l) = unsafe { self.spaces.local_bound(mutator) };
+        if bytes <= MEDIUM_MAX {
+            self.spaces.alloc_small(buf, l, bytes)
+        } else {
+            self.spaces.alloc_slow(buf, l, bytes)
+        }
+    }
+
     /// The first byte of `bytes` new bytes for `mutator`, bound to this
     /// collector: the fast path's bump of its buffer, else
     /// [`Spaces::alloc_slow`]. Never collects. The contract's `alloc_slow`
@@ -1375,7 +1398,8 @@ mod tests {
         assert_eq!(heap.gc.is_marked(live), Some(true));
         assert_eq!(heap.gc.is_marked(dead), Some(false));
         assert_eq!(heap.gc.is_marked(fixnum(5)), None, "no reference");
-        let outside = Word::from_raw(heap.gc.spaces().regions().data_base().get() as u64 - 64 | PAIR);
+        let outside =
+            Word::from_raw((heap.gc.spaces().regions().data_base().get() as u64 - 64) | PAIR);
         assert_eq!(heap.gc.is_marked(outside), None, "outside the data");
         let young = heap.pair(fixnum(6), fixnum(7));
         assert_eq!(heap.gc.is_marked(young), Some(false), "young and unmarked");

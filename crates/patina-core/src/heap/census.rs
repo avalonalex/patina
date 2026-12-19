@@ -159,11 +159,11 @@ impl Heap {
         if !self.census.on {
             return;
         }
-        let index = value.heap_index();
         if value.is_pair() {
+            imp::set_pair_base(self.regions().data_base().get() as u64);
             imp::alloc(
                 Arena::Pair,
-                index,
+                self.census_granule(value),
                 Variant(0),
                 0,
                 PAIR_SLOT_BYTES as u64,
@@ -171,6 +171,7 @@ impl Heap {
                 false,
             );
         } else if value.is_vector() {
+            let index = value.heap_index();
             let elements = &self.vectors[index as usize];
             let today = VECTOR_SLOT_BYTES + super::account::vector_payload(elements);
             let len = elements.len();
@@ -184,6 +185,7 @@ impl Heap {
                 false,
             );
         } else if value.is_string() {
+            let index = value.heap_index();
             let chars = &self.strings[index as usize];
             let today = STRING_SLOT_BYTES + super::account::string_payload(chars);
             let len = chars.len();
@@ -197,6 +199,13 @@ impl Heap {
                 false,
             );
         }
+    }
+
+    /// The census's slot of the pair `value`: its granule's number in the
+    /// data (5b.5, #1054).
+    fn census_granule(&self, value: TaggedValue) -> u32 {
+        let address = patina_gc::Address::of_word(value.to_word()).get();
+        ((address - self.regions().data_base().get()) / 16) as u32
     }
 
     /// Record an object just allocated as `value`, from what
@@ -231,11 +240,26 @@ impl Heap {
         }
         let start = Instant::now();
         let mut scan = Scan::default();
+        // A pair's slot is its granule in the data since pairs moved into
+        // the blocks (5b.5, #1054), and the slots are the committed
+        // granules; its mark is the collector's, as the sweep reads it.
+        let data = self.regions().data_base().get() as u64;
+        let granules = self.region.as_ref().map_or(0, |region| {
+            region.spaces().pool().committed_blocks() as usize
+                * patina_gc::space::blocks::GRANULES_PER_BLOCK
+        });
         imp::scan_arena(
             &mut scan,
             Arena::Pair,
-            self.pairs.len(),
-            |i| marks.pairs.get(i),
+            granules,
+            |i| {
+                let word = patina_gc::Word::from_raw((data + 16 * i as u64) | 0b011);
+                // SAFETY: a word only `survives` reads, which asks the
+                // collector whether the granule starts a marked object; the
+                // census asks only of a granule it recorded a pair in.
+                let pair = unsafe { TaggedValue::from_word(word) };
+                self.survives(marks, pair)
+            },
             |_| (16, 0),
         );
         imp::scan_arena(

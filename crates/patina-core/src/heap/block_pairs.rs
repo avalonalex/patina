@@ -12,9 +12,10 @@
 //! (`heap/layouts.rs`, 5b.5), so the marker follows it into the blocks.
 //!
 //! **What each accessor checks.** It reaches the pair's two words as
-//! `HeapSlot`s through `Regions::slot`, whose pointer is the reservation's
-//! base with the word's address (§2 decision 4), and which refuses, in
-//! every build, an address that is not a word of the data: the release
+//! `HeapSlot`s through `Regions::granule_slots_of`, whose pointers are the
+//! reservation's base with the word's address (§2 decision 4), and which
+//! refuses, in every build, an address that is not a granule of the data,
+//! with one check for both words: the release
 //! build's range check at the trust boundary (§11.3), where a forged or
 //! stale word would otherwise become a pointer. A check build also refuses
 //! a word whose stamp is not its granule's (`Regions::check_stamp`), the
@@ -32,7 +33,7 @@
 use super::{GC_CHECK, Heap, PAIR_SLOT_BYTES, check_storable};
 use crate::tagged_value::TaggedValue;
 use patina_gc::space::blocks::Regions;
-use patina_gc::{Address, GC_POISON, HeapSlot, Word};
+use patina_gc::{GC_POISON, HeapSlot, Word};
 
 /// A pair's tag: `011`, the transitional tag map's (`PRD/GC_PRD.md` §5),
 /// whose bit 2 is clear, aliased to the pair kind in core's layout table.
@@ -56,13 +57,12 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out ([`Heap::take_region`]).
-    #[inline]
+    #[inline(always)]
     pub(crate) fn regions(&self) -> &Regions {
-        self.region
-            .as_ref()
-            .expect("the heap's collector is out for a collection")
-            .spaces()
-            .regions()
+        match self.region.as_ref() {
+            Some(region) => region.spaces().regions(),
+            None => collector_out(),
+        }
     }
 
     /// The car's and the cdr's slots of the pair `ptr` names.
@@ -78,8 +78,7 @@ impl Heap {
         let regions = self.regions();
         let word = ptr.to_word();
         regions.check_stamp(word);
-        let at = Address::of_word(word);
-        (regions.slot(at), regions.slot(Address::new(at.get() + 8)))
+        regions.granule_slots_of(word)
     }
 
     /// The value `slot`, a word of the pair `ptr`, holds; in a check build,
@@ -112,18 +111,24 @@ impl Heap {
         check_storable(cdr, "pair");
         self.note_alloc(PAIR_SLOT_BYTES);
         self.pairs_since_gc += 1;
-        let region = self
-            .region
-            .as_ref()
-            .expect("the heap's collector is out for a collection");
-        let at = Address::new(region.alloc(&self.mutator, 16).addr().get());
+        let Some(region) = self.region.as_ref() else {
+            collector_out()
+        };
+        // SAFETY: the heap's carrier, bound to this collector when the heap
+        // was made (`Carrier::new_bound`), and never unbound.
+        let granule = unsafe { region.alloc_bound(&self.mutator, 16) }.cast::<Word>();
+        // SAFETY: initializing stores into the granule `alloc` just took
+        // for this heap's carrier: 16 bytes of the data, aligned to 16,
+        // reached through the reservation's provenance, and named by no
+        // word until this one is made (the raw access `HeapSlot::at`'s
+        // contract allows for an object's words written as it is made).
+        // Through slots, the range check was a tenth of `cons` (5b.5).
+        unsafe {
+            granule.write(car.to_word());
+            granule.add(1).write(cdr.to_word());
+        }
         let regions = region.spaces().regions();
-        // Initializing stores: the granule is new and its word unseen.
-        regions.slot(at).store(car.to_word());
-        regions
-            .slot(Address::new(at.get() + 8))
-            .store(cdr.to_word());
-        let word = regions.stamped(Word::from_raw(at.get() as u64 | PAIR_TAG));
+        let word = regions.stamped(Word::from_raw(granule.addr().get() as u64 | PAIR_TAG));
         // SAFETY: the word names the pair just made in this heap's spaces,
         // stamped as its granule is.
         let pair = unsafe { TaggedValue::from_word(word) };
@@ -137,7 +142,10 @@ impl Heap {
     #[track_caller]
     pub fn get_pair(&self, ptr: TaggedValue) -> (TaggedValue, TaggedValue) {
         let (car, cdr) = self.pair_slots(ptr);
-        (Self::read_pair_word(ptr, car), Self::read_pair_word(ptr, cdr))
+        (
+            Self::read_pair_word(ptr, car),
+            Self::read_pair_word(ptr, cdr),
+        )
     }
 
     /// Whether `word` names a live pair in the generation it was made in
@@ -235,12 +243,22 @@ impl Heap {
     }
 }
 
+/// The panic of a pair read while a collection has the collector out, out
+/// of line so that the accessors inline into the VM's dispatch (5b.5).
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn collector_out() -> ! {
+    panic!("the heap's collector is out for a collection")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::heap::cx::{PairCar, PairCdr};
     use crate::heap::new_shared_heap;
     use crate::{GcDriver, Instance, Value};
+    use patina_gc::Address;
 
     fn fixnum(n: i64) -> TaggedValue {
         TaggedValue::fixnum(n)

@@ -557,6 +557,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     /// Mark what `word` names, and answer it where it has words to scan:
     /// `None` for an immediate, a word validation refuses, an object marked
     /// already, or one with nothing to visit.
+    #[inline(always)]
     fn mark(&mut self, word: Word) -> Option<ObjSpan> {
         if !M::is_reference(word) {
             return None;
@@ -582,6 +583,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     /// queue where this marked it, its waiters woken. Kept for later while
     /// the space traces; refused and counted where there is none, or it
     /// names none of its objects.
+    #[inline(never)]
     fn mark_foreign(&mut self, word: Word) {
         if self.foreign_lent {
             self.foreign_reported.push(word);
@@ -611,6 +613,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
 
     /// [`Self::mark`] for an object validation found at `span`. A key an
     /// ephemeron waits on, which may be pointer-free, wakes its chain.
+    #[inline(always)]
     fn mark_span(&mut self, span: ObjSpan) -> Option<ObjSpan> {
         let old = self.spaces.mark_span(&span)?;
         self.counts.marked_objects += 1;
@@ -769,7 +772,24 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     }
 
     /// Push `entry`, or set its object aside where the stack is at its cap.
+    /// The common case inline, with room below both the cap and the
+    /// capacity: out of line, the call cost marking a pair whose car is an
+    /// object a tenth of its instructions (5b.5, #1054).
+    #[inline(always)]
     fn push(&mut self, entry: Entry) {
+        let len = self.stack.len();
+        if len < self.cap && len < self.stack.capacity() {
+            self.stack.push(entry);
+            self.counts.stack_peak = self.counts.stack_peak.max(len + 1);
+            return;
+        }
+        self.push_slow(entry);
+    }
+
+    /// [`Self::push`] where the stack must grow or is at its cap.
+    #[cold]
+    #[inline(never)]
+    fn push_slow(&mut self, entry: Entry) {
         if self.stack.len() < self.cap {
             if self.stack.len() == self.stack.capacity() {
                 // Doubled, but never past the cap.
@@ -795,6 +815,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     /// A child word of an object being scanned: marked, and kept in `first`
     /// where it is the first the scan marked, to be continued with, or
     /// pushed.
+    #[inline(always)]
     fn child(&mut self, word: Word, first: &mut Option<ObjSpan>) {
         if let Some(span) = self.mark(word) {
             if first.is_none() {
@@ -818,6 +839,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
 
     /// Scan `entry`'s words by its kind's roles, and answer the first child
     /// it marked, which the caller continues with.
+    #[inline(always)]
     fn scan(&mut self, entry: Entry) -> Option<ObjSpan> {
         let regions = self.spaces.regions();
         let (span, from) = match entry {
@@ -835,7 +857,13 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
                 let at = Address::new(span.start.get() + field.offset as usize);
                 match field.role {
                     FieldRole::Value => self.child(
-                        checked_value(regions.slot(at).load(), at, span.start),
+                        checked_value(
+                            // SAFETY: a field of the span, inside it, which
+                            // validation put in its block (asserted above).
+                            unsafe { regions.slot_in_data(at) }.load(),
+                            at,
+                            span.start,
+                        ),
                         &mut first,
                     ),
                     // The key, datum and link together, at the key's word.
@@ -870,7 +898,13 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             for k in start..end {
                 let at = Address::new(span.start.get() + tail.offset as usize + 8 * k as usize);
                 self.child(
-                    checked_value(regions.slot(at).load(), at, span.start),
+                    checked_value(
+                        // SAFETY: a tail word below the length held to the
+                        // span's extent above, so inside the span.
+                        unsafe { regions.slot_in_data(at) }.load(),
+                        at,
+                        span.start,
+                    ),
                     &mut first,
                 );
             }
@@ -1054,14 +1088,18 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> SlotVisitor<M> for Marker<'_, M,
 // waiters as `queue_foreign` does, and queues nothing, which the space's
 // clause 2 allows only for an object whose trace would show nothing.
 unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_, M, F> {
-    #[inline]
+    /// Inlined into the foreign space's trace: core's vectors and objects
+    /// hold most of their edges to pairs, which since 5b.5 are the
+    /// blocks' (#1054), and out of line the call was a tenth of
+    /// `eqtable`'s marking.
+    #[inline(always)]
     fn child(&mut self, word: Word) -> bool {
         if !M::is_reference(word) {
             return true;
         }
         // A foreign tag's word, bit 2 clear and no alias
         // (`LayoutTable::with_alias`): `object_at`'s first refusal, without
-        // the call (core's arena pairs, most of its edges, until 5b.5).
+        // the call.
         if !M::LAYOUT.names_block_object(word) {
             return false;
         }
@@ -2682,7 +2720,7 @@ mod tests {
 
     /// `TestModel`'s kinds, with tag `011` naming its pair in the blocks
     /// too ([`LayoutTable::with_alias`]): the transitional map under which
-    /// core's pairs move into blocks with their tag (5b.5, #1054).
+    /// core's pairs are in the blocks with their tag (5b.5, #1054).
     enum AliasedPairs {}
 
     const ALIASED: crate::layout::LayoutTable =
@@ -2759,7 +2797,7 @@ mod tests {
 
     /// A foreign object's child of an aliased tag is the blocks' object,
     /// marked as the foreign space reports it (`ForeignVisitor::child`):
-    /// core's arena objects holding block pairs, from 5b.5 to #1057.
+    /// core's arena objects holding pairs, from 5b.5 to #1057.
     #[test]
     fn a_foreign_objects_aliased_child_is_marked_in_the_blocks() {
         let mut heap = Heap::new();

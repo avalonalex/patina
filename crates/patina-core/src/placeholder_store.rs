@@ -7,7 +7,8 @@
 //! and nothing here is traced: a link table that names an entry marks it as
 //! a slot does, and the pass at the sweep's start drops every entry nothing
 //! marked ([`PlaceholderList::take_dead`]), while the mark bits are complete
-//! and before the pair arena's sweep frees its pairs. So a placeholder lives
+//! and before anything allocates over its pairs, which the collector's
+//! major freed (5b.5, #1054). So a placeholder lives
 //! exactly as long as code that links it, as the issue's R1 has it. A define
 //! or an import of the name adopts the entry into a slot, keeping its word,
 //! and takes it out of the store, so every entry the trace skips is one the

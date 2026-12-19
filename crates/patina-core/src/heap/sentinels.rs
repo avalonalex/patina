@@ -142,7 +142,7 @@ pub fn assert_freed(heap: &Heap, value: TaggedValue, what: &str) {
 }
 
 /// Whether `value` was swept by the last collection and not reused since
-/// ([`Heap::was_swept`], which answers for a block pair from 5b.5).
+/// ([`Heap::was_swept`], which answers for a pair from its granule).
 fn on_a_free_list(heap: &Heap, value: TaggedValue) -> bool {
     heap.was_swept(value)
 }

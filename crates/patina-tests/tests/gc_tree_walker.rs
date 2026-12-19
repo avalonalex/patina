@@ -247,24 +247,23 @@ fn a_specifier_namespace_is_given_back_once_whatever_else_holds_it() {
 }
 
 #[test]
-fn metadata_bytes_reads_zero_until_the_heap_allocates_in_its_reservation() {
+fn metadata_bytes_counts_the_blocks_the_pairs_claimed() {
     // `metadata-bytes` (5a.5, #1053) is the metadata and block table of the
-    // blocks the spaces have claimed. The heap claims none before #1054, so
-    // the key is there and reads 0: at the start, after allocating, and
-    // after a collection. `gc_vm.rs` has the same test for the VM.
+    // blocks the spaces have claimed, 2,064 B a block. The pairs are in
+    // them since 5b.5 (#1054): the startup's pairs claim some, 10,000 more
+    // pairs (160 KB) claim at least four blocks more, and a collection
+    // leaves them claimed, free or not. `gc_vm.rs` has the same test for the VM.
     let answer = eval_program_tree_walker(
         r#"
         (import (scheme base) (patina debug))
-        (define (metadata) (assq 'metadata-bytes (gc-stats)))
+        (define (metadata) (cdr (assq 'metadata-bytes (gc-stats))))
         (define m0 (metadata))
         (define junk (let loop ((i 0) (acc '())) (if (< i 10000) (loop (+ i 1) (cons (make-vector 4 i) acc)) acc)))
         (define m1 (metadata))
         (define m2 (begin (set! junk #f) (gc) (metadata)))
-        (list m0 m1 m2)
+        (list (> m0 0) (= 0 (modulo m0 2064)) (= 0 (modulo m1 2064))
+              (>= (- m1 m0) (* 4 2064)) (= m2 m1))
         "#,
     );
-    assert_eq!(
-        answer,
-        "((metadata-bytes . 0) (metadata-bytes . 0) (metadata-bytes . 0))"
-    );
+    assert_eq!(answer, "(#t #t #t #t #t)");
 }

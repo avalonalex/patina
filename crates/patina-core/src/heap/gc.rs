@@ -2462,8 +2462,9 @@ impl Heap {
         // The namespaces' weak entries (§9.9 step 6, as built; #836): every
         // placeholder, and every host read-through record over one, that no
         // traced link table marked, taken out of its namespace's store while
-        // the bits are complete and before the pair arena's sweep frees its
-        // pairs, which then frees them as the garbage they are. Their counts
+        // the bits are complete, judged by the collector's marks
+        // (`Heap::survives`), whose major freed their pairs as the garbage
+        // they are (5b.5, #1054). Their counts
         // and charges are given back borrow-free through each store's
         // account, before the account is settled, and their names dropped
         // after the list's access (`HeapTable`'s rule). One access over an
@@ -5036,8 +5037,13 @@ mod tests {
         // committed blocks (5b.5), every arena's capacity in slots and the
         // occupied slots' payloads.
         fn committed(heap: &Heap) -> usize {
-            heap.region.as_ref().unwrap().spaces().pool().committed_blocks() as usize
-                    * patina_gc::space::blocks::BLOCK
+            heap.region
+                .as_ref()
+                .unwrap()
+                .spaces()
+                .pool()
+                .committed_blocks() as usize
+                * patina_gc::space::blocks::BLOCK
                 + heap.vectors.capacity() * VECTOR_SLOT_BYTES
                 + heap.strings.capacity() * STRING_SLOT_BYTES
                 + heap.objects.capacity() * OBJECT_SLOT_BYTES

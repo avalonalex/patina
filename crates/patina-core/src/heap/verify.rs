@@ -27,9 +27,11 @@
 //! accessor's check would report only once the program read it, if ever.
 //! The walk follows an ephemeron's key and datum both, strongly: one the
 //! collection broke holds neither, and one whose key died unbroken is
-//! reported. `patina_gc::verify`'s block checks (start granules, `END`
-//! bits, invariant W, live counts) join the production walk at #1054, when
-//! pairs move into blocks.
+//! reported. A pair, in the collector's blocks since 5b.5 (#1054), is
+//! checked by its word: in the data, not poisoned, its stamp its
+//! granule's. `patina_gc::verify`'s walk of the blocks themselves (start
+//! granules, `END` bits, invariant W, live counts) is not run here yet; a
+//! later item of #1054 joins it.
 //!
 //! **What it shares with the marker, and so cannot see.** It traces an
 //! object by the marker's code, so a field that code omits is omitted

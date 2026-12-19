@@ -1058,8 +1058,8 @@ pub struct Heap {
     reservation_range: std::ops::Range<usize>,
     /// The heap's collector (5a.12c, #1053): `MarkRegion<CoreModel>` over
     /// the heap's reservation, which drives every collection, with the
-    /// arenas lent as its foreign space (`heap/arena_space.rs`). No object
-    /// is in its blocks before pairs move at stage 5b (#1054). `None` only
+    /// arenas lent as its foreign space (`heap/arena_space.rs`). Its blocks
+    /// hold the heap's pairs since 5b.5 (#1054). `None` only
     /// while a collection has it out ([`Heap::take_region`]). Dropped with
     /// the heap, its reservation is unmapped. Last, so that it goes after
     /// everything else the heap holds.
@@ -1241,12 +1241,16 @@ impl Heap {
     /// The collector [`Heap::take_region`] took out, back.
     pub(crate) fn put_region(&mut self, region: patina_gc::MarkRegion<layouts::CoreModel>) {
         debug_assert!(self.region.is_none(), "a second collector put back");
+        // The one this heap's carrier is bound to, which `alloc_pair`'s
+        // unchecked allocation relies on (`MarkRegion::alloc_bound`):
+        // `local` panics for any other.
+        let _ = region.spaces().local(&self.mutator);
         self.region = Some(region);
     }
 
     /// The heap's reservation of address space, in bytes of the address
-    /// space (5a.2, #1053): nothing is allocated from it before pairs move
-    /// into blocks at stage 5b (#1054). For the teardown test, the
+    /// space (5a.2, #1053), from which the pairs are allocated since 5b.5
+    /// (#1054). For the teardown test, the
     /// `many_heaps` probe and
     /// `heap::budget`'s test under a real address-space limit.
     #[doc(hidden)]
@@ -3408,11 +3412,18 @@ impl Heap {
     /// `(gc-stats)`'s `metadata-bytes` (`PRD/GC_PRD.md` §17.1): the
     /// metadata bytes and block table entries of the blocks the spaces have
     /// claimed, 2,064 B a block, reported apart from the footprint, which
-    /// leaves them out. 0 until the heap allocates in its reservation: no
-    /// block is claimed before #1054, which builds `patina_gc`'s `Spaces`
-    /// over it and answers their `metadata_bytes()` here.
+    /// leaves them out: the spaces' `metadata_bytes()`, whose blocks hold
+    /// the pairs since 5b.5 (#1054).
+    ///
+    /// # Panics
+    ///
+    /// While a collection has the collector out.
     pub fn metadata_bytes(&self) -> usize {
-        0
+        self.region
+            .as_ref()
+            .expect("the heap's collector, not out for a collection")
+            .spaces()
+            .metadata_bytes()
     }
 
     /// The host payloads held, queued ones included, and the queued ones.

@@ -92,7 +92,11 @@ fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits, finish: Finish) 
     let marked = shape
         .made
         .iter()
-        .map(|&v| marks.is_marked(v).or_else(|| Some(heap.survives(&marks, v))))
+        .map(|&v| {
+            marks
+                .is_marked(v)
+                .or_else(|| Some(heap.survives(&marks, v)))
+        })
         .collect();
     let broken = shape
         .made

@@ -234,13 +234,6 @@ mod unchecked {
 /// (`heap/verify.rs`, 5a.9 on #1053): the outcomes [`SlotChecks::check`]
 /// tells apart, answered rather than panicked on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(any(debug_assertions, feature = "gc-check")),
-    expect(
-        dead_code,
-        reason = "a plain build keeps no stamps, so only the bounds check answers"
-    )
-)]
 pub(crate) enum Verdict {
     /// The slot holds the object the reference was made for.
     Live,

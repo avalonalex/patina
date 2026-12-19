@@ -928,7 +928,8 @@ mod tests {
     /// a dead capture's namespace, held by it alone, with its rare tables
     /// and a placeholder store holding a placeholder that code linked. The
     /// sweep's pass empties the store of a namespace the collection did not
-    /// trace, before the pair arena frees what it held, so the drain drops
+    /// trace, before anything allocates over the pairs it held, so the drain
+    /// drops
     /// an empty store; its drop opens the placeholder list's table and the
     /// namespace gives its charge back, with no access open and nothing
     /// allocated (`finalizing`'s checks), and the heap's external bytes fall

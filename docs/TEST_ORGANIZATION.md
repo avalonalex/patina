@@ -235,8 +235,10 @@ holds the production path to core's own marking and sweep.
 
 Check builds run a poisoning sweep at the end of every major's pause, which
 fills each granule a major leaves free with `GC_POISON`, and the marker and
-the verifier refuse the poison (`docs/GC_DESIGN.md` §11 item 13). Until
-pairs move into blocks at 5b.5 it runs on `TestModel` only. Its positive
+the verifier refuse the poison (`docs/GC_DESIGN.md` §11 item 13). It runs
+on core's pairs since they moved into blocks at 5b.5, whose controls are
+#621's pair controls restated for a granule (`heap::check::`,
+`heap::block_pairs::`); `patina-gc`'s own run on `TestModel`. Its positive
 controls, in CI's "Positive controls for the checks" step on the release
 `gc-check` build (`cargo test --release -p patina-gc --features gc-check
 --lib -- --include-ignored …`, 5 tests):

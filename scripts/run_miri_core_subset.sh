@@ -82,7 +82,7 @@ SUBSET=(
     heap::reservation::tests::
     placeholder_store::tests::
     binding_record::tests::
-    heap::block_pairs:: # the address form of a pair, its twins and funnel slots (5b.2)
+    heap::block_pairs:: # pairs in the blocks: their accessors and funnel slots (5b.2, 5b.5)
 )
 
 cd "$(dirname "$0")/.."
@@ -117,11 +117,11 @@ if [[ $custom -eq 0 ]]; then
     case "$(uname -s)" in
         Darwin)
             CORE_PASSED=207 CORE_IGNORED=3
-            GC_PASSED=323 GC_IGNORED=20
+            GC_PASSED=329 GC_IGNORED=20
             ;;
         Linux)
             CORE_PASSED=207 CORE_IGNORED=3
-            GC_PASSED=323 GC_IGNORED=21
+            GC_PASSED=329 GC_IGNORED=21
             ;;
         *)
             echo "error: no pinned counts for $(uname -s); add them to $0," >&2
