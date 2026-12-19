@@ -154,7 +154,14 @@ impl<'gc> Slot<'gc> for PairCar<'gc> {
         if !self.0.is_pair() {
             return Err("a pair's car of a non-pair");
         }
-        heap.set_car(self.0.tagged(), v);
+        // A block pair's twin until 5b.5 moves every pair (#1054): a store
+        // pays the range test, `car` does not.
+        let pair = self.0.tagged();
+        if heap.is_block_pair(pair) {
+            heap.set_block_car(pair, v);
+        } else {
+            heap.set_car(pair, v);
+        }
         Ok(())
     }
 }
@@ -165,7 +172,14 @@ impl<'gc> Slot<'gc> for PairCdr<'gc> {
         if !self.0.is_pair() {
             return Err("a pair's cdr of a non-pair");
         }
-        heap.set_cdr(self.0.tagged(), v);
+        // A block pair's twin until 5b.5 moves every pair (#1054): a store
+        // pays the range test, `cdr` does not.
+        let pair = self.0.tagged();
+        if heap.is_block_pair(pair) {
+            heap.set_block_cdr(pair, v);
+        } else {
+            heap.set_cdr(pair, v);
+        }
         Ok(())
     }
 }

@@ -169,6 +169,24 @@ instead of reading the new tenant. Every copy of a value carries the same
 stamp, so `eq?` and the other raw-bit consumers still see one key per
 object.
 
+**The address form of a pair** (5b.2, #1054) is built beside the index form
+until 5b.5 moves every pair into blocks: a pair in a granule of the heap's
+small-object space is its 16-aligned address with the same tag, `011`, and
+in a check build its granule's stamp in bits 48–63 (5b.1 PR 3, §11 item 13).
+Only `Heap::alloc_block_pair` makes one, for a `patina_gc::Mutator` bound to
+the heap's collector, writing the car and cdr as initializing stores. Each
+arena pair accessor has a twin of the same signature in
+`heap/block_pairs.rs` (`block_car`, `set_block_car`, `block_store_cell` and
+the rest; the owner's ruling of 2026-12-18 on #1054), reaching the two words
+as `HeapSlot`s through `Regions::slot`, which refuses in every build an
+address outside the reservation's data: the release range check at the
+trust boundary (`PRD/GC_PRD.md` §11.3). A check build's twin also refuses a
+stale stamp and a `GC_POISON` word, and an arena accessor refuses a block
+word (`heap_index`, its bits 35–47 set). Production calls only the arena
+names, so `car` and `cdr` test no range; the funnel's `PairCar` and
+`PairCdr` ask `Heap::is_block_pair` on the store path and take the twin for
+a block pair. 5b.5 deletes the index form and renames the twins.
+
 ### 3.3 Environments live outside the heap
 
 `Environment` (`crates/patina-core/src/environment.rs:43-53`):
