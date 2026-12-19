@@ -114,6 +114,11 @@ The architecture is designed to support future exploration:
 
 ### Known Limitations
 
+- **Linux and macOS only; Windows is not supported.** CI builds and tests
+  only those two. The heap reserves its address space with `mmap`, and from
+  GC stage 5b.5 the core crate refuses to compile on a target other than
+  unix (owner ruling, 2026-12-19, on
+  [#1054](https://github.com/avalonalex/patina/issues/1054)).
 - **Garbage collection is stop-the-world.** A non-moving mark-and-sweep
   collector runs on both backends, after `max(8 MiB, 2 × live)` bytes of
   allocation, or once `min(128, ulimit -n / 4)` file ports opened since the
