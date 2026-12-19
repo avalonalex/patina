@@ -584,26 +584,38 @@ fi
 # an_introduced_definition_only_templates_reach_survives_zeal_major: the
 # def-getter shape under zeal-major on both backends, whose 241
 # collections count whatever the lane's variable says, so its count at 16
-# from 23699 to 23940 and without stress from 14 to 255, the minimum left
+# from 23699 to 23940 and without stress from 14 to 255, the minimum left;
+# and every count re-measured 2026-12-19 for GC 5b.6 (#1054), after pairs
+# moved into the blocks (5b.5), each still charging 16 B, so the byte
+# trigger did not move: the counts below are that day's, at the interval
+# and (in brackets) without stress, two pins of test counts raised to the
+# tests their targets have: escape_from_primitive's from 19 to 26 (its file
+# last changed by 5a.0.9, #1067) and ephemerons' from 30 to 32 (by 5a.12b,
+# #1126). Since their last pins: escape_from_primitive 10497 to 12746 at
+# 16; ephemerons 5955 to 6107, and 204 to 210 without; control_flow_matrix
+# 5146 to 5284; gc_tree_walker 186729 to 187981 and gc_vm 71993 to 73244 at
+# 16; scheme_suite 10761 to 14087 at 4096 and 390 to 647 without, as suite
+# files were added; the rest within a few collections. Every minimum left:
+# each is still above its target's count without stress.
 TARGETS=(
     "callability 16 31 13"                    # 2201 (0)
-    "control_flow_matrix 16 340 3"            # 5146 (0)
+    "control_flow_matrix 16 340 3"            # 5284 (0)
     "cps_features 16 530 3"                   # 1015 (2)
-    "ephemerons 16 289 30"                    # 5955 (204)
-    "escape_from_primitive 16 3669 19"        # 10497 (94)
+    "ephemerons 16 289 32"                    # 6107 (210)
+    "escape_from_primitive 16 3669 26"        # 12746 (94)
     "finished_forms_release_code 16 2040 12"  # 4164 (15)
-    "gc_tree_walker 16 160000 45"             # 186729 (148850)
-    "gc_vm 16 44833 58"                       # 71993 (40084)
-    "host_environments 16 83806 36"           # 167968 (766)
-    "hygiene_matrix 16 11136 29"              # 23940 (255)
+    "gc_tree_walker 16 160000 45"             # 187981 (148854)
+    "gc_vm 16 44833 58"                       # 73244 (40088)
+    "host_environments 16 83806 36"           # 167968 (771)
+    "hygiene_matrix 16 11136 29"              # 23999 (257)
     "interpreter_api 16 138 28"               # 3139 (8)
     "library_loading 16 46 9"                 # 131 (0): see the header
-    "macro_definition_env 16 16626 62"        # 41184 (167): see the header
+    "macro_definition_env 16 16626 62"        # 41184 (163): see the header
     "owned_handles 16 62714 9"                # 125671 (14)
     "raise_site_matrix 16 115277 7"           # 119281 (111441)
-    "rooted_loading 16 371 9"                 # 1668 (20)
+    "rooted_loading 16 371 9"                 # 1668 (22)
     "vm_callprimitive 16 545 23"              # 2004 (0)
-    "scheme_suite 4096 1534 11"               # 10761 (390): see the header
+    "scheme_suite 4096 1534 11"               # 14087 (647): see the header
 )
 
 OUT=$(mktemp -d)
