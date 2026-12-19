@@ -341,6 +341,9 @@ pub struct LayoutTable {
     by_tag: [TagDispatch; 16],
     /// The kind each type code names, or [`NO_KIND`].
     by_type: [u8; 256],
+    /// The four-bit tags with bit 2 clear that name a kind all the same
+    /// ([`Self::with_alias`]), one bit each.
+    aliased: u16,
 }
 
 impl LayoutTable {
@@ -403,7 +406,58 @@ impl LayoutTable {
             kinds,
             by_tag,
             by_type,
+            aliased: 0,
         }
+    }
+
+    /// This table, with the four bits `from`, whose bit 2 is clear, naming
+    /// the headerless kind `kind` too: the transitional tag map of stages
+    /// 5b to 5e (`PRD/GC_PRD.md` §5), under which a pair moved into the
+    /// blocks keeps its tag `011` until 5f gives it `0100` (#1054, #1058).
+    /// A word whose low four bits are `from` is then a reference to an
+    /// object of `kind` at its address: [`Self::dispatch_word`],
+    /// [`Self::names_block_object`] and [`ObjectModel::is_reference`] read
+    /// it so. An object aligned to 16 bytes has bit 3 of its word clear, so
+    /// `from` has it clear too, and a word with it set stays no reference.
+    ///
+    /// # Panics
+    ///
+    /// Where `from` is not four bits with bits 2 and 3 clear, is a
+    /// fixnum's or a special's tag (`000`, `001`), is aliased already, or
+    /// `kind` is not a headerless kind of the table.
+    pub const fn with_alias(mut self, from: u8, kind: KindId) -> Self {
+        assert!(
+            from < 16 && from & 0b1100 == 0 && from > 0b001,
+            "layout: an alias is a tag of three bits with bit 2 clear, neither a fixnum's nor a special's"
+        );
+        assert!(
+            self.aliased & (1 << from) == 0,
+            "layout: one kind to an aliased tag"
+        );
+        assert!(
+            kind.index() < self.kinds.len()
+                && matches!(self.kinds[kind.index()].header, HeaderRule::Headerless),
+            "layout: an aliased tag names a headerless kind of the table"
+        );
+        self.by_tag[from as usize] = TagDispatch::Kind(kind);
+        self.aliased |= 1 << from;
+        self
+    }
+
+    /// What the tag of `word`, its low four bits, names: [`Self::dispatch`]
+    /// for a heap tag, and for an aliased one ([`Self::with_alias`]) its
+    /// kind; `Unused` for any other word.
+    #[inline(always)]
+    pub const fn dispatch_word(&self, word: crate::Word) -> TagDispatch {
+        self.by_tag[(word.raw() & 0xF) as usize]
+    }
+
+    /// Whether `word` has a tag that may name an object in the blocks: bit
+    /// 2 set, or an aliased tag ([`Self::with_alias`]). The marker hands
+    /// any other reference to the foreign space.
+    #[inline(always)]
+    pub const fn names_block_object(&self, word: crate::Word) -> bool {
+        word.raw() & 0b100 != 0 || self.aliased & (1 << (word.raw() & 0xF)) != 0
     }
 
     /// The kind of an object whose reference has `tag`, and whose header,
@@ -613,7 +667,8 @@ pub unsafe trait ObjectModel: LayoutPromise + Sized + 'static {
     #[doc(hidden)]
     #[inline(always)]
     fn is_reference(word: crate::Word) -> bool {
-        word.raw() & 0b100 != 0 || Self::FOREIGN_TAGS & (1 << (word.raw() & 0b111)) != 0
+        Self::LAYOUT.names_block_object(word)
+            || Self::FOREIGN_TAGS & (1 << (word.raw() & 0b111)) != 0
     }
 
     /// One step of the walk state's drain, for a visitor over this model:
@@ -1287,6 +1342,7 @@ macro_rules! declare_layouts {
         $(heap: $heap:ty;)?
         $(hosts: $hosts:ty;)?
         $(foreign_tags: $ftags:expr;)?
+        $(alias_tags: $($afrom:literal => $akind:ident),+ ;)?
         $(
             kind $kind:ident = $id:literal {
                 tag: $tag:expr,
@@ -1365,7 +1421,8 @@ macro_rules! declare_layouts {
 
         #[doc = ::core::concat!("The kinds of `", ::core::stringify!($model), "`, checked.")]
         $tvis const $table: $crate::layout::LayoutTable =
-            $crate::layout::LayoutTable::new(::core::stringify!($model), &[$($kind::LAYOUT),*]);
+            $crate::layout::LayoutTable::new(::core::stringify!($model), &[$($kind::LAYOUT),*])
+                $($(.with_alias($afrom, $akind::KIND))+)?;
 
         // SAFETY: the table is made from the structures above, with the
         // compiler's offsets, and checked as it is made, in the free `const`
@@ -1391,6 +1448,71 @@ macro_rules! declare_layouts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`LayoutTable::with_alias`]'s refusals: a tag with bit 2 or bit 3
+    /// set, a fixnum's or a special's, one aliased twice, and a headered
+    /// kind.
+    #[test]
+    #[should_panic(expected = "an alias is a tag of three bits with bit 2 clear")]
+    fn an_alias_with_bit_2_set_is_refused() {
+        use crate::test_model::{Pair, TABLE};
+        let _ = TABLE.with_alias(0b0110, Pair::KIND);
+    }
+
+    #[test]
+    #[should_panic(expected = "an alias is a tag of three bits with bit 2 clear")]
+    fn an_alias_with_bit_3_set_is_refused() {
+        use crate::test_model::{Pair, TABLE};
+        let _ = TABLE.with_alias(0b1011, Pair::KIND);
+    }
+
+    #[test]
+    #[should_panic(expected = "an alias is a tag of three bits with bit 2 clear")]
+    fn a_fixnums_tag_is_never_an_alias() {
+        use crate::test_model::{Pair, TABLE};
+        let _ = TABLE.with_alias(0b000, Pair::KIND);
+    }
+
+    #[test]
+    #[should_panic(expected = "one kind to an aliased tag")]
+    fn an_alias_is_taken_once() {
+        use crate::test_model::{Pair, TABLE};
+        let _ = TABLE
+            .with_alias(0b011, Pair::KIND)
+            .with_alias(0b011, Pair::KIND);
+    }
+
+    #[test]
+    #[should_panic(expected = "an aliased tag names a headerless kind")]
+    fn an_alias_of_a_headered_kind_is_refused() {
+        use crate::test_model::{TABLE, Vector};
+        let _ = TABLE.with_alias(0b011, Vector::KIND);
+    }
+
+    /// The `alias_tags:` clause builds the table `with_alias` does.
+    #[test]
+    fn the_alias_clause_aliases_the_table() {
+        mod aliased {
+            crate::declare_layouts! {
+                pub model Aliased;
+                pub table ALIASED;
+                alias_tags: 0b011 => P;
+                kind P = 0 {
+                    tag: 0b0100,
+                    fields { car: value, cdr: value }
+                }
+            }
+            // SAFETY: test-only; one kind of two values, no foreign tag.
+            unsafe impl crate::LayoutPromise for Aliased {}
+        }
+        let word = crate::Word::from_raw(0x1000 | 0b011);
+        assert_eq!(
+            aliased::ALIASED.dispatch_word(word),
+            TagDispatch::Kind(aliased::P::KIND)
+        );
+        assert!(<aliased::Aliased as ObjectModel>::is_reference(word));
+        assert!(!aliased::ALIASED.names_block_object(crate::Word::from_raw(0x1000 | 0b010)));
+    }
 
     /// The `hosts:` clause names the model's table (Q-W1 (b) on #1053).
     #[test]

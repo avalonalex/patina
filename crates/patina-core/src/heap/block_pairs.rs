@@ -479,6 +479,20 @@ mod tests {
         assert_eq!(hash(unsafe { TaggedValue::from_word(bare) }), hash(pair));
     }
 
+    /// A block pair prints what it names, its address over 8, where an
+    /// arena pair prints its index: `{:?}` and `{}` read no index, which a
+    /// block word has none of, and a check build's `heap_index` would refuse
+    /// (5b.5, #1054). `was_swept` reads none either.
+    #[test]
+    fn a_block_pair_prints_its_address_and_reads_no_index() {
+        let bound = Bound::new();
+        let pair = bound.pair(fixnum(1), fixnum(2));
+        let bits = Address::of_word(pair.to_word()).get() as u64 >> 3;
+        assert!(format!("{pair:?}").starts_with(&format!("TaggedValue::pair({bits}")));
+        assert_eq!(format!("{pair}"), format!("#<pair:{bits}>"));
+        assert!(!bound.heap.borrow().was_swept(pair));
+    }
+
     /// An arena accessor refuses a block pair's word in a check build: its
     /// bits between an index and a stamp are set (`heap_index`, #1053), the
     /// reservation being placed between 2³⁶ and 2⁴⁸. Under Miri it is an

@@ -722,7 +722,9 @@ impl fmt::Debug for TaggedValue {
             } else {
                 "object"
             };
-            write!(f, "TaggedValue::{kind}({}", self.heap_index())?;
+            // What it names, as bits: an arena slot's index, or a block
+            // object's address over 8 (5b.5, #1054), which has no index.
+            write!(f, "TaggedValue::{kind}({}", self.identity_bits())?;
             // Two references to one slot differ only in their stamps once the
             // slot is reused, so a check build shows it: without it a failed
             // `assert_eq!` prints the same text on both sides.
@@ -763,16 +765,18 @@ impl fmt::Display for TaggedValue {
                 _ if !c.is_control() && !c.is_whitespace() => write!(f, "#\\{}", c),
                 _ => write!(f, "#\\x{:04x}", c as u32),
             }
+        // A heap reference shows what it names as bits, an arena slot's
+        // index or a block object's address over 8 (5b.5, #1054).
         } else if self.is_pair() {
-            write!(f, "#<pair:{}>", self.heap_index())
+            write!(f, "#<pair:{}>", self.identity_bits())
         } else if self.is_vector() {
-            write!(f, "#<vector:{}>", self.heap_index())
+            write!(f, "#<vector:{}>", self.identity_bits())
         } else if self.is_string() {
-            write!(f, "#<string:{}>", self.heap_index())
+            write!(f, "#<string:{}>", self.identity_bits())
         } else if self.is_closure() {
-            write!(f, "#<closure:{}>", self.heap_index())
+            write!(f, "#<closure:{}>", self.identity_bits())
         } else if self.is_object() {
-            write!(f, "#<object:{}>", self.heap_index())
+            write!(f, "#<object:{}>", self.identity_bits())
         } else {
             write!(f, "#<unknown:{:#x}>", self.0)
         }

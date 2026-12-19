@@ -23,10 +23,6 @@ use crate::space::blocks::{BLOCK, BlockIndex, Regions, space_id};
 use crate::word::GC_POISON;
 use crate::word::{Address, Word};
 
-/// Bit 2 of a word: set in every heap reference's tag (§5), clear in every
-/// immediate.
-const REFERENCE_BIT: u64 = 0b0100;
-
 /// The low byte of every header (§5's immediates, §6).
 pub(crate) const HEADER_LOW: u64 = 0x81;
 
@@ -50,12 +46,6 @@ pub(crate) struct ObjSpan {
     /// on #1053, the one lever of (a) that costs no check). A span kept
     /// across a mark, or a write to the byte, holds a stale one.
     pub(crate) meta: u8,
-}
-
-/// Whether `word` is a heap reference's: bit 2 of its tag set (§5).
-#[inline(always)]
-pub(crate) const fn is_reference(word: Word) -> bool {
-    word.raw() & REFERENCE_BIT != 0
 }
 
 /// A value word read from the object at `start`, at `at`: in check builds,
@@ -121,7 +111,8 @@ impl Regions {
     /// `table`; `None` where it is no reference, or none this check admits.
     /// In order:
     ///
-    /// 1. the word is a reference, and `table` has a kind on its tag;
+    /// 1. `table` has a kind on the word's tag, an aliased one included
+    ///    ([`LayoutTable::with_alias`]): no other word with bit 2 clear;
     /// 2. its address is in a block of the data whose entry says the
     ///    small-object space (an unclaimed block's entry is zero, no space);
     /// 3. on a headered tag, word 0's low byte is a header's, and its type
@@ -136,11 +127,7 @@ impl Regions {
     /// [`Self::block_of`], and [`Self::slot`] and [`Self::meta`] at the
     /// object's start, which step 2 put in the data.
     pub(crate) fn object_at(&self, table: &LayoutTable, word: Word) -> Option<ObjSpan> {
-        if !is_reference(word) {
-            return None;
-        }
-        let tag = Tag::new((word.raw() & 0xF) as u8);
-        let headerless = match table.dispatch(tag) {
+        let headerless = match table.dispatch_word(word) {
             TagDispatch::Unused => return None,
             TagDispatch::Kind(id) => Some(id),
             TagDispatch::ByHeaderType => None,
@@ -157,6 +144,9 @@ impl Regions {
                 if header & 0xFF != HEADER_LOW {
                     return None;
                 }
+                // A headered tag has bit 2 set: an alias names a
+                // headerless kind alone.
+                let tag = Tag::new((word.raw() & 0xF) as u8);
                 let id = table.kind_of(tag, Some((header >> 8) as u8))?;
                 (id, header >> 16)
             }
