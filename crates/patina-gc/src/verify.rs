@@ -54,7 +54,6 @@ use crate::meta::{END, STATE, STATE_FORWARDED};
 use crate::roots::Roots;
 use crate::slot::HeapSlot;
 use crate::space::blocks::space_id;
-use crate::space::mark::is_reference;
 use crate::space::sos::Spaces;
 use crate::visit::{RootPass, SlotVisitor};
 use crate::weak::HostTable;
@@ -243,7 +242,7 @@ impl<M: ObjectModel> Walk<'_, M> {
                     .push(Violation::Poison { from, word });
                 continue;
             }
-            if !is_reference(word) {
+            if !M::LAYOUT.names_block_object(word) {
                 continue;
             }
             let Some(span) = regions.object_at(M::LAYOUT, word) else {
@@ -443,12 +442,67 @@ mod tests {
 
     // SAFETY: test-only. It reports every word it holds, pinned, and keeps
     // nothing of the visitor.
-    unsafe impl RootProvider<TestModel> for Words {
-        fn trace_roots(&self, _: RootPass, visitor: &mut dyn SlotVisitor<TestModel>) {
+    unsafe impl<M: ObjectModel> RootProvider<M> for Words {
+        fn trace_roots(&self, _: RootPass, visitor: &mut dyn SlotVisitor<M>) {
             for &word in &self.0 {
                 visitor.pinned(word);
             }
         }
+    }
+
+    /// `TestModel`'s kinds with tag `011` naming its pair too
+    /// (`LayoutTable::with_alias`, 5b.5).
+    enum AliasedPairs {}
+
+    const ALIASED: crate::layout::LayoutTable =
+        crate::test_model::TABLE.with_alias(0b011, Pair::KIND);
+
+    // SAFETY: test-only; `TestModel`'s checked table with one alias, of a
+    // headerless kind, no walk state.
+    unsafe impl ObjectModel for AliasedPairs {
+        const LAYOUT: &'static crate::layout::LayoutTable = &ALIASED;
+        type Walks = ();
+        type Heap = ();
+        type Hosts = ();
+    }
+
+    // SAFETY: test-only; `TestModel`'s kinds, whose promise holds.
+    unsafe impl crate::LayoutPromise for AliasedPairs {}
+
+    /// The verifier follows an aliased word as its kind's object: clean
+    /// where it names a pair, and a stale one, or one into free space,
+    /// reported as the kind's own tag would be.
+    #[test]
+    fn the_verifier_checks_an_aliased_word_as_its_kind() {
+        let mut heap = Heap::new();
+        let alias = |w: Word| Word::from_raw((w.raw() & !0xF) | 0b011);
+        let live = heap.alloc(&Pair::LAYOUT, 0);
+        let held = heap.alloc(&Pair::LAYOUT, 0);
+        heap.set(live, 1, alias(held));
+        heap.major(&[live, held]);
+        let verify = |roots: &[Word]| {
+            let provider = Words(roots.to_vec());
+            let lent: [&dyn RootProvider<AliasedPairs>; 1] = [&provider];
+            let set = RootSet::default();
+            verify_with_hosts::<AliasedPairs>(
+                heap.gc.spaces(),
+                &Roots::new(&lent, &set),
+                VerifyPhase::BeforeMajor,
+                None,
+            )
+            .violations
+        };
+        assert_eq!(verify(&[alias(live)]), []);
+        // A word past the pair, poisoned by the sweep: the verdicts the
+        // pair's own tag gets, from the same object.
+        let past = Heap::start(held).get() as u64 + 32;
+        let verdicts = verify(&[Word::from_raw(past | 0b011)]);
+        assert!(!verdicts.is_empty());
+        assert_eq!(
+            verdicts,
+            heap.verify(&[Word::from_raw(past | 0b0100)], VerifyPhase::BeforeMajor)
+                .violations
+        );
     }
 
     /// A collector over 2 MiB, one carrier bound to it and registered

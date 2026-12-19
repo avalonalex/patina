@@ -561,9 +561,9 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         if !M::is_reference(word) {
             return None;
         }
-        // A foreign tag's word, bit 2 clear: `object_at`'s first refusal,
-        // without the call, as in `child`.
-        if !super::mark::is_reference(word) {
+        // A foreign tag's word, bit 2 clear and no alias: `object_at`'s
+        // first refusal, without the call, as in `child`.
+        if !M::LAYOUT.names_block_object(word) {
             self.mark_foreign(word);
             return None;
         }
@@ -1059,9 +1059,10 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_,
         if !M::is_reference(word) {
             return true;
         }
-        // A foreign tag's word, bit 2 clear: `object_at`'s first refusal,
-        // without the call (core's arena pairs, most of its edges).
-        if !super::mark::is_reference(word) {
+        // A foreign tag's word, bit 2 clear and no alias
+        // (`LayoutTable::with_alias`): `object_at`'s first refusal, without
+        // the call (core's arena pairs, most of its edges, until 5b.5).
+        if !M::LAYOUT.names_block_object(word) {
             return false;
         }
         let Some(span) = self.spaces.regions().object_at(M::LAYOUT, word) else {
@@ -2677,6 +2678,83 @@ mod tests {
             assert!(!model_says(fixnum(9)) && !model_says(BWP));
             assert!(model_says(Word::from_raw(0x1000 | OTHER as u64)));
         }
+    }
+
+    /// `TestModel`'s kinds, with tag `011` naming its pair in the blocks
+    /// too ([`LayoutTable::with_alias`]): the transitional map under which
+    /// core's pairs move into blocks with their tag (5b.5, #1054).
+    enum AliasedPairs {}
+
+    const ALIASED: crate::layout::LayoutTable =
+        crate::test_model::TABLE.with_alias(0b011, crate::test_model::Pair::KIND);
+
+    // SAFETY: test-only; `TestModel`'s checked table with one alias, of a
+    // headerless kind, no walk state.
+    unsafe impl ObjectModel for AliasedPairs {
+        const LAYOUT: &'static crate::layout::LayoutTable = &ALIASED;
+        type Walks = ();
+        type Heap = ();
+        type Hosts = ();
+    }
+
+    // SAFETY: test-only; `TestModel`'s kinds, whose promise holds; the
+    // alias adds no field.
+    unsafe impl crate::LayoutPromise for AliasedPairs {}
+
+    /// A pair's word under the alias: its address and tag `011`, its stamp
+    /// kept.
+    fn aliased(pair: Word) -> Word {
+        Word::from_raw((pair.raw() & !0xF) | 0b011)
+    }
+
+    /// An aliased word names its kind's object at its address, for the
+    /// model that declares the alias alone; a word with bit 3 set, which no
+    /// 16-byte-aligned object's word has, names nothing.
+    #[test]
+    fn an_aliased_tag_names_its_kind_for_its_model_alone() {
+        let heap = Heap::new();
+        let pair = aliased(heap.pair(fixnum(1), fixnum(2)));
+        assert!(AliasedPairs::is_reference(pair) && !TestModel::is_reference(pair));
+        assert_eq!(
+            ALIASED.dispatch_word(pair),
+            crate::layout::TagDispatch::Kind(crate::test_model::Pair::KIND)
+        );
+        let span = heap.spaces.regions().object_at(&ALIASED, pair).unwrap();
+        assert_eq!(span.start, Address::of_word(pair));
+        assert!(
+            heap.spaces
+                .regions()
+                .object_at(TestModel::LAYOUT, pair)
+                .is_none()
+        );
+        let unaligned = Word::from_raw(pair.raw() | 0b1000);
+        assert!(!AliasedPairs::is_reference(unaligned));
+        assert!(
+            heap.spaces
+                .regions()
+                .object_at(&ALIASED, unaligned)
+                .is_none()
+        );
+        assert!(!AliasedPairs::is_reference(fixnum(9)) && !AliasedPairs::is_reference(BWP));
+    }
+
+    /// The marker follows an aliased word, from a root and from a field,
+    /// and judges it by its mark, as it does its kind's own tag; under the
+    /// model without the alias the same graph's pairs read as immediates.
+    #[test]
+    fn marking_follows_aliased_pairs() {
+        let mut heap = Heap::new();
+        let leaf = heap.vector(&[fixnum(7)]);
+        let inner = aliased(heap.pair(leaf, fixnum(0)));
+        let outer = aliased(heap.pair(fixnum(1), inner));
+        let lost = aliased(heap.pair(fixnum(2), fixnum(3)));
+        let counts = heap.mark_lent::<AliasedPairs>(&[outer], None, None, None);
+        assert!(heap.marked(outer) && heap.marked(inner) && heap.marked(leaf));
+        assert!(!heap.marked(lost));
+        assert_eq!(counts.marked_objects, 3);
+
+        let counts = heap.mark_lent::<TestModel>(&[outer], None, None, None);
+        assert_eq!(counts.marked_objects, 0, "{counts:?}");
     }
 
     /// Steps 6 and 7 judge a foreign object of tag `011` by its mark,
