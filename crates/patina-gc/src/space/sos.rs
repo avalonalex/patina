@@ -91,7 +91,7 @@ use crate::space::blocks::{
 use crate::space::blocks::{RUN_BLOCKS, block_flags};
 use crate::word::Address;
 #[cfg(any(debug_assertions, feature = "gc-check"))]
-use crate::word::GC_POISON;
+use crate::word::{GC_POISON, Word};
 use std::ptr::NonNull;
 
 /// A hole of a block, in granules: `start..end`.
@@ -221,6 +221,10 @@ fn clear_stale_states_bytewise(meta: &[MetaByte], live: u8) {
         }
     }
 }
+
+/// A block's words of [`GC_POISON`], the poisoning sweep's source.
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+static POISON_BLOCK: [Word; BLOCK / 8] = [GC_POISON; BLOCK / 8];
 
 /// What the classifier found a block to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -661,11 +665,29 @@ impl Spaces {
         let regions = self.regions();
         let epoch = self.epoch.get();
         let mut poisoned = 0;
-        let mut poison = |base: usize, g: usize| {
-            let at = base + g * GRANULE;
-            regions.slot(Address::new(at)).store(GC_POISON);
-            regions.slot(Address::new(at + 8)).store(GC_POISON);
-            poisoned += 1;
+        // A run of free granules from `g`, poisoned with one copy: granule
+        // by granule, two checked stores each, a major's sweep of a heap's
+        // blocks cost a core test under Miri seconds (5b.5, #1054).
+        let mut poison = |base: usize, g: usize, run: usize| {
+            debug_assert!(g + run <= GRANULES_PER_BLOCK);
+            let at = Address::new(base + g * GRANULE);
+            debug_assert!(regions.block_of(at).is_some());
+            // SAFETY: `run` granules of one block of the data from `at`,
+            // inside the reservation, written through its base's
+            // provenance (`ptr_in_data`), from a static of as many words or
+            // more. The world is stopped (the pause), and no reference to
+            // a granule no live object covers is held across the sweep:
+            // every access to the words is through a `HeapSlot` made anew
+            // from the base, or a raw pointer from it (`HeapSlot::at`'s
+            // contract).
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    POISON_BLOCK.as_ptr(),
+                    regions.ptr_in_data(at).cast::<Word>().as_ptr(),
+                    2 * run,
+                );
+            }
+            poisoned += run as u64;
         };
         for k in 0..self.pool.committed_blocks() {
             let block = BlockIndex::new(k);
@@ -681,15 +703,19 @@ impl Spaces {
                                 None => break,
                             }
                         } else {
-                            poison(base, g);
-                            g += 1;
+                            let run = meta[g..]
+                                .iter()
+                                .position(|m| m.load() & STATE == epoch)
+                                .unwrap_or(GRANULES_PER_BLOCK - g);
+                            poison(base, g, run);
+                            g += run;
                         }
                     }
                 }
                 // A protected run's blocks were poisoned before it was
                 // protected, and a write would fault.
                 space_id::NONE if regions.entry(block).flags() & block_flags::PROTECTED != 0 => {}
-                space_id::NONE => (0..GRANULES_PER_BLOCK).for_each(|g| poison(base, g)),
+                space_id::NONE => poison(base, 0, GRANULES_PER_BLOCK),
                 _ => {}
             }
         }
@@ -741,6 +767,10 @@ impl Spaces {
             }
             let base = regions.block_addr(block).get();
             let meta = regions.block_meta(block);
+            // SAFETY: the block's first byte, in the data; the words read
+            // through it below are the block's, inside it. The pause has
+            // the world stopped, and nothing writes them meanwhile.
+            let words = unsafe { regions.ptr_in_data(Address::new(base)) }.cast::<Word>();
             let mut g = 0;
             while g < GRANULES_PER_BLOCK {
                 let state = meta[g].load() & STATE;
@@ -761,10 +791,16 @@ impl Spaces {
                         done.aged += 1;
                     }
                     _ => {
-                        let at = base + g * GRANULE;
-                        let poisoned =
-                            |at: usize| regions.slot(Address::new(at)).load() == GC_POISON;
-                        if !(poisoned(at) && poisoned(at + 8)) {
+                        // Read through the block's pointer: through a
+                        // checked slot each, the words cost a core test
+                        // under Miri seconds a major (5b.5, #1054).
+                        // SAFETY: granule `g`'s two words, inside the block,
+                        // aligned (the base is the block's); a raw read, as
+                        // `HeapSlot::at`'s contract allows beside slots.
+                        let (car, cdr) =
+                            unsafe { (words.add(2 * g).read(), words.add(2 * g + 1).read()) };
+                        if !(car == GC_POISON && cdr == GC_POISON) {
+                            let at = base + g * GRANULE;
                             meta[g].store(STATE_QUARANTINED);
                             regions.next_generation(Address::new(at));
                             done.entered += 1;
@@ -1141,8 +1177,21 @@ impl Spaces {
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
                 Some(block) => {
                     let base = regions.block_addr(block).get();
-                    for at in (base..base + BLOCK).step_by(8) {
-                        regions.slot(Address::new(at)).store(GC_POISON);
+                    // One copy: word by word through checked slots, a fresh
+                    // block cost a core test under Miri three seconds
+                    // (5b.5, #1054).
+                    // SAFETY: the block's `BLOCK` bytes, in the data, just
+                    // claimed and named by no word yet, written through the
+                    // reservation's provenance from a static of as many.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            POISON_BLOCK.as_ptr(),
+                            regions
+                                .ptr_in_data(Address::new(base))
+                                .cast::<Word>()
+                                .as_ptr(),
+                            BLOCK / 8,
+                        );
                     }
                     block
                 }

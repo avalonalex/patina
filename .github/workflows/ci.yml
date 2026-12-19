@@ -504,7 +504,12 @@ jobs:
     # slower than that Mac on the interpreter lanes. With 5a.6's marker and
     # MarkRegion (2026-12-11) the Mac took 152 s and 525 s, and this job
     # 23 minutes on the runner, setup included: about half the limit. The
-    # limit stops a test that a change makes crawl under the interpreter.
+    # limit stops a test that a change makes crawl under the interpreter:
+    # 5b.5's move of the pairs into the blocks (#1054) did, core's subset
+    # going from 392 s to 1335 s on the Mac, a check build's poisoning and
+    # quarantine walking each block a word at a time through checked slots,
+    # until they were written as one copy and read through one pointer
+    # (494 s).
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
