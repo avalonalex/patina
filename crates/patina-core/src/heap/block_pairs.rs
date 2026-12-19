@@ -456,6 +456,29 @@ mod tests {
         heap.block_cdr(pair);
     }
 
+    /// A block pair's identity hash is a mix of its address (5b.3, #1054),
+    /// which `heap_index` would have cut to 32 bits or refused: the same
+    /// for every copy, apart for two pairs, and blind to the stamp, so
+    /// that a check build hashes as a release build does.
+    #[test]
+    fn a_block_pair_hashes_by_its_address_and_not_its_stamp() {
+        let bound = Bound::new();
+        let pair = bound.pair(fixnum(1), fixnum(2));
+        let other = bound.pair(fixnum(1), fixnum(2));
+        let heap = bound.heap.borrow();
+        let hash = |w: TaggedValue| heap.tagged_value_hash_identity(w);
+        let address = Address::of_word(pair.to_word()).get() as u64;
+        assert_eq!(pair.identity_bits(), address >> 3);
+        let mixed = (address >> 3).wrapping_mul(0x9e3779b97f4a7c15);
+        assert_eq!(hash(pair), mixed ^ (mixed >> 32), "all of the address");
+        assert_eq!(hash(pair), hash(pair));
+        assert_ne!(hash(pair), hash(other));
+        assert_eq!(hash(restamped(pair)), hash(pair), "the stamp is masked");
+        let bare = Word::from_raw(pair.raw() & ((1 << patina_gc::STAMP_SHIFT) - 1));
+        // SAFETY: the pair's word without its stamp, only hashed.
+        assert_eq!(hash(unsafe { TaggedValue::from_word(bare) }), hash(pair));
+    }
+
     /// An arena accessor refuses a block pair's word in a check build: its
     /// bits between an index and a stamp are set (`heap_index`, #1053), the
     /// reservation being placed between 2³⁶ and 2⁴⁸. Under Miri it is an

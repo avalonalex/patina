@@ -4734,13 +4734,17 @@ impl Heap {
     /// procedure is hashable structurally) and a circular key an unbounded
     /// recursion. All three were live through `(make-hash-table eq?)`.
     ///
-    /// The heap index is a sound identity because the collector does not move
+    /// The word is a sound identity because the collector does not move
     /// objects — the same property [`Self::tagged_value_hash`] already relies
-    /// on for its own fallback. Every heap value hashes by its index, since
-    /// [`Self::values_eq`] compares words (4g.7, #1025): a primitive, a record
-    /// type and a record, which it compared by the `Rc` behind them until
-    /// 4g, are each their slot.
-    /// A tree-walker closure is its slot since #990, and hashes by index.
+    /// on for its own fallback. Every heap value hashes by its word
+    /// (`TaggedValue::identity_bits`: less a check build's stamp, the tag
+    /// shifted out), since [`Self::values_eq`] compares words (4g.7, #1025):
+    /// a primitive, a record type and a record, which it compared by the
+    /// `Rc` behind them until 4g, are each their slot. A tree-walker closure
+    /// is its slot since #990. For an arena reference the bits are its index,
+    /// so the hash is the one an index gave; a block pair hashes by its
+    /// address (5b.3, #1054), with no `HASHED` bit, since nothing moves
+    /// before stage 8.
     ///
     /// Immediates fall through to the structural hash, which for a fixnum,
     /// character, boolean or `()` already *is* the identity hash — `eq?`
@@ -4754,7 +4758,7 @@ impl Heap {
         }
         if tv.is_object() || tv.is_heap_pointer() {
             crate::census::identity_hash(crate::census::IdentityHash::Index);
-            return mix(tv.heap_index() as u64);
+            return mix(tv.identity_bits());
         }
         crate::census::identity_hash(crate::census::IdentityHash::Immediate);
         self.tagged_value_hash(tv)
@@ -5414,6 +5418,43 @@ pub struct HeapStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An arena object's identity hash is the one its index gave before
+    /// heap values hashed by word (5b.3, #1054), in every arena and in
+    /// every build, a check build's stamp included: no `eq?` table's order
+    /// moves.
+    #[test]
+    fn an_arena_object_hashes_as_its_index_did() {
+        let mut heap = Heap::new();
+        let pair = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+        let values = [
+            pair,
+            heap.alloc_vector(vec![pair]),
+            heap.alloc_string("s".to_owned()),
+            heap.intern_symbol("an-identity-key"),
+            heap.alloc_mutable_cell(TaggedValue::FALSE),
+        ];
+        let index_mix = |index: u64| {
+            let h = index.wrapping_mul(0x9e3779b97f4a7c15);
+            h ^ (h >> 32)
+        };
+        for value in values {
+            assert_eq!(value.identity_bits(), u64::from(value.heap_index()));
+            assert_eq!(
+                heap.tagged_value_hash_identity(value),
+                index_mix(u64::from(value.heap_index())),
+                "{:#018x}",
+                value.raw()
+            );
+            // A reused slot's stamp, which a fresh slot's generation 0
+            // leaves out, is masked.
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            assert_eq!(
+                value.with_generation(0xBEEF).identity_bits(),
+                value.identity_bits()
+            );
+        }
+    }
 
     #[test]
     fn test_heap_new() {
