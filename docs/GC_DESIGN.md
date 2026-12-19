@@ -75,31 +75,36 @@ it points to have it as built: since 5a the contract traits are
 collector was designed against. Later stages amended §3.1–§3.3 in place
 where a fact changed, but their line references are that date's.*
 
-### 3.0 The heap as built (2026-12-18, after stage 5a)
+### 3.0 The heap as built (2026-12-19, after stage 5b)
 
 `Heap` (`crates/patina-core/src/heap/mod.rs`, `pub struct Heap`) keeps
-four arenas, each a `Vec` indexed by a value's `HeapIndex`, with a free
+three arenas, each a `Vec` indexed by a value's `HeapIndex`, with a free
 list for each:
 
 ```rust
-pairs:   Vec<(TaggedValue, TaggedValue)>,   // free_pairs
 vectors: Vec<Vec<TaggedValue>>,             // free_vectors
 strings: Vec<Vec<char>>,                    // free_strings
 objects: Vec<HeapObjectData>,               // free_objects and free_code_objects
 ```
 
+Pairs are in none of them: since 5b.5 (#1054) a pair is a granule of the
+collector's blocks, below, and its word is the granule's address (§3.2).
+
 - `HeapObjectData` has 29 variants beside `Free` (`pub enum
   HeapObjectData`). A VM code descriptor's slot comes from a free list of
   its own, `free_code_objects`, which no other object takes
   (`Heap::alloc_code_object`, #942).
-- The allocators (`Heap::alloc_pair`, `alloc_vector`,
-  `alloc_string_chars`, and the private `alloc_object` beneath the typed
-  object allocators) pop a slot from the arena's free list, and push a new
-  one only when the list is empty. The sweep fills the lists:
-  `sweep_arena` (`heap/gc.rs`) pushes each unmarked slot and tombstones it
-  (§4.5).
+- The arenas' allocators (`Heap::alloc_vector`, `alloc_string_chars`, and
+  the private `alloc_object` beneath the typed object allocators) pop a
+  slot from the arena's free list, and push a new one only when the list is
+  empty. The sweep fills the lists: `sweep_arena` (`heap/gc.rs`) pushes each
+  unmarked slot and tombstones it (§4.5). `Heap::alloc_pair` allocates a
+  granule from the heap's carrier's buffer (`heap/block_pairs.rs`), and the
+  blocks are swept lazily, by the allocator (§4.5).
 - A check build keeps each arena's stale-reference stamps beside it
-  (`pair_checks` to `object_checks`, §3.2, #621).
+  (`vector_checks`, `string_checks`, `object_checks`, §3.2, #621), and a
+  generation for each granule of the blocks in the reservation (§11
+  item 13).
 - Beside the arenas the heap keeps:
   - the intern table (`symbol_table`, name to the symbol's word), the
     scope-set table (`scope_sets`, §9.9), the document tables
@@ -120,8 +125,10 @@ objects: Vec<HeapObjectData>,               // free_objects and free_code_object
   (`heap/arena_space.rs`, §4). Its blocks hold every pair since 5b.5
   (#1054), allocated for the heap's carrier, which is bound to it when the
   heap is made (`Carrier::new_bound`) and lent to each major in its
-  `MutatorSet`. This section grows as each kind moves, and stage 5e deletes
-  the arenas.
+  `MutatorSet`. This section grows as each kind moves: records and cells,
+  still pairs, leave the blocks for the non-moving space at 5c (#1055),
+  vectors and strings join the blocks at 5d (#1056), and stage 5e deletes
+  the arenas (#1057).
 
 ### 3.1 Heap layout
 
@@ -782,6 +789,21 @@ and the trampoline's step keep each linked record
 
 ### 4.5 Sweep and tombstoning
 
+**Pairs are swept lazily, in the blocks** (5b.5, #1054). Nothing in this
+section's sweep touches them, and there is no pair free list. A major
+marks a pair by writing its granule's metadata byte with the epoch (and
+`END`); the granules a major left unmarked become holes when the
+allocator's lazy sweep reaches their block (`next_hole`,
+`crates/patina-gc/src/space/sos.rs`), and their words stay as they were
+until then. Before the next major flips the epoch, the catch-up sweep
+(`Spaces::catch_up_sweep`) clears the stale states of every block the lazy
+sweep has not reached, so that the epoch, which cycles through three
+values, never aliases a granule marked two majors ago; at the pause's end
+classification (`Spaces::classify_rest`) counts each block's free granules.
+Both run inside the pause through 5d, a departure from `PRD/GC_PRD.md` §9.1 that #1057 ends.
+Check builds poison what the major freed and hold it in quarantine (§11
+item 13), in place of the arena's tombstone and its generation stamp.
+
 For each arena, every unmarked, not-already-free slot (sweep pre-marks
 free-list indices in the mark bits rather than building a separate
 already-free set):
@@ -789,10 +811,7 @@ already-free set):
 1. push its index onto the arena's free list;
 2. **tombstone the slot** — overwrite with a payload-free value:
    vectors/strings → `Vec::new()` (drops element storage); objects → the
-   dedicated `HeapObjectData::Free` variant. Pairs are `Copy` with nothing to
-   drop, so plain release builds skip the store entirely; check builds
-   (debug, or release with `gc-check`) write a reserved poison value
-   (`TaggedValue::GC_POISON`) instead.
+   dedicated `HeapObjectData::Free` variant.
 
 Tombstoning is not just hygiene: dropping the old `HeapObjectData` releases its
 `Rc` payloads (primitives) at sweep time rather than at
@@ -916,9 +935,9 @@ stamps into each reference (`heap/check.rs`). Marking refuses the same two
 cases: a free slot at sweep's pre-mark (§11 item 5), a reused one in
 `GcVisitor::visit`. The tombstones are no longer what detects a use after
 free — before #621, vector and string tombstones (empty) were legal values and
-a reused slot read as its new tenant, so those cases went undetected. Check
-builds also write the pair poison, so a stale pair that marking reaches traces
-nothing.
+a reused slot read as its new tenant, so those cases went undetected. A stale
+pair is the blocks' to refuse since 5b.5: its stamp, the poison and the
+quarantine (§11 item 13).
 
 ### 4.6 Finalization after the collection (#785)
 
@@ -5090,7 +5109,11 @@ visitor exists, and the stress lane is the real safety net.
    without taking or zeroing it, and classification counts it as occupied,
    so a block of garbage is free at the third major after its objects died.
    A fresh block is poisoned when it is taken, so that only what an object
-   held enters. Last in the pause, a heap that asked for it
+   held enters. The poison is written as one copy per fresh block and per
+   free run, from a static block of it, and the quarantine reads a
+   granule's words through its block's pointer: a word at a time through
+   checked slots, the three took core's Miri subset from 392 s to 1335 s
+   once every core heap claimed a block (5b.5, #1054). Last in the pause, a heap that asked for it
    (`Spaces::set_protect_free_runs`; core's `PATINA_GC_PROTECT_FREE=1`,
    which the zeal lane sets) protects `PROT_NONE` the data of every 4 MiB
    run of blocks that are all free (`RUN_BLOCKS`), flagging its blocks
