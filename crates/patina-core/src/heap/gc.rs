@@ -3185,17 +3185,19 @@ mod tests {
 
         assert_eq!(stats.last_marked.pairs, 1);
         assert_eq!(stats.last_swept.pairs, 1);
-        assert_eq!(heap.free_pairs, vec![dead.heap_index()]);
+        assert!(heap.was_swept(dead) && !heap.was_swept(live));
         assert_eq!(heap.car(live), TaggedValue::fixnum(1));
         assert_eq!(heap.cdr(live), TaggedValue::fixnum(2));
         // `live-objects` is the marking's count of every kind (5a.0.8b).
         assert_eq!(heap.gc_live_objects(), stats.last_marked.total());
         assert_eq!(heap.stats().gc_live_objects, 1);
 
-        // The freed slot is reused in place by the existing allocation path.
+        // The freed slot is reused in place by the arena's allocation path.
+        // A block pair's granule waits out a check build's quarantine
+        // first, so 5b.5 restates this half with #621's reuse controls.
         let reused = heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::fixnum(6));
         assert_eq!(reused.heap_index(), dead.heap_index());
-        assert!(heap.free_pairs.is_empty());
+        assert!(!heap.was_swept(dead));
     }
 
     /// Every collection the arenas run marks the whole heap, so its stats
@@ -3255,12 +3257,9 @@ mod tests {
             TaggedValue::fixnum(2),
             "and the datum"
         );
-        assert!(
-            heap.free_pairs.contains(&dead.heap_index()),
-            "and the collection ran"
-        );
-        assert!(!heap.free_pairs.contains(&key.heap_index()));
-        assert!(!heap.free_vectors.contains(&datum.heap_index()));
+        assert!(heap.was_swept(dead), "and the collection ran");
+        assert!(!heap.was_swept(key));
+        assert!(!heap.was_swept(datum));
     }
 
     /// An ephemeron whose key only it reaches is broken by the collection,
@@ -3290,10 +3289,7 @@ mod tests {
         collect(&mut heap, &roots);
 
         assert_eq!(heap.ephemeron_state(broken), Some(None), "broken");
-        assert!(
-            heap.free_pairs.contains(&dead_key.heap_index()),
-            "the dead key is swept"
-        );
+        assert!(heap.was_swept(dead_key), "the dead key is swept");
         assert!(
             heap.free_vectors.contains(&dead_datum.heap_index()),
             "the dead key's datum is swept"
@@ -3352,13 +3348,13 @@ mod tests {
 
         let stats = collect(&mut heap, &TestRoots::default());
         assert_eq!(stats.last_marked.pairs, 1);
-        assert!(heap.free_pairs.is_empty());
+        assert!(!heap.was_swept(held));
         assert_eq!(heap.car(held), TaggedValue::fixnum(1));
 
         drop(token);
         let stats = collect(&mut heap, &TestRoots::default());
         assert_eq!(stats.last_swept.pairs, 1);
-        assert_eq!(heap.free_pairs, vec![held.heap_index()]);
+        assert!(heap.was_swept(held));
     }
 
     #[test]
@@ -3399,7 +3395,8 @@ mod tests {
         let dead = heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::NULL);
         let stats = MarkSweepCollector::new().collect(&mut heap, &[&winds]);
         assert_eq!(stats.last_marked.pairs, 12);
-        assert_eq!(heap.free_pairs, vec![dead.heap_index()]);
+        assert_eq!(stats.last_swept.pairs, 1);
+        assert!(heap.was_swept(dead));
 
         // Removing the records must release the same payloads.
         winds.0.clear();
@@ -3444,7 +3441,7 @@ mod tests {
         let stats = collect(&mut heap, &roots);
 
         assert_eq!(stats.last_swept.pairs, 1);
-        assert_eq!(heap.free_pairs, vec![dead.heap_index()]);
+        assert!(heap.was_swept(dead));
         assert_eq!(heap.cdr(live), live);
     }
 
@@ -3500,7 +3497,8 @@ mod tests {
 
         // The binding's record and cell, each a pair (#834), and the value.
         assert_eq!(stats.last_marked.pairs, 3);
-        assert_eq!(heap.free_pairs, vec![dead.heap_index()]);
+        assert_eq!(stats.last_swept.pairs, 1);
+        assert!(heap.was_swept(dead));
         assert_eq!(heap.car(live), TaggedValue::fixnum(1));
     }
 
@@ -3521,7 +3519,7 @@ mod tests {
         let mut heap = shared.borrow_mut();
         collect(&mut heap, &roots);
 
-        assert!(heap.free_pairs.is_empty());
+        assert!(!heap.was_swept(live));
         assert_eq!(heap.car(live), TaggedValue::fixnum(1));
     }
 
@@ -3586,15 +3584,16 @@ mod tests {
     #[test]
     fn already_free_slots_are_not_double_freed() {
         let mut heap = Heap::new();
-        heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
-        heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
+        let first = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+        let second = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
 
-        collect(&mut heap, &TestRoots::default());
-        assert_eq!(heap.free_pairs.len(), 2);
+        let stats = collect(&mut heap, &TestRoots::default());
+        assert_eq!(stats.last_swept.pairs, 2);
+        assert!(heap.was_swept(first) && heap.was_swept(second));
 
         let stats = collect(&mut heap, &TestRoots::default());
         assert_eq!(stats.last_swept.pairs, 0);
-        assert_eq!(heap.free_pairs.len(), 2);
+        assert!(heap.was_swept(first) && heap.was_swept(second));
     }
 
     #[test]
@@ -3603,31 +3602,38 @@ mod tests {
         let mut collector = MarkSweepCollector::new();
         let roots = TestRoots::default();
 
+        let mut first = None;
         for _ in 0..10 {
             for i in 0..100 {
                 heap.alloc_pair(TaggedValue::fixnum(i), TaggedValue::NULL);
             }
             collector.collect(&mut heap, &[&roots]);
+            first.get_or_insert(heap.committed_bytes());
         }
-        // Every round's garbage is reclaimed, so the arena never grows past
-        // one round's worth of pairs.
-        assert_eq!(heap.pairs.len(), 100);
+        // Every round's garbage is reclaimed, so the heap commits no more
+        // after ten rounds than after one: one round's worth of pairs in
+        // the arena, and a round's 1,600 B well inside one block (5b.4,
+        // #1054, for pairs in blocks).
+        assert_eq!(Some(heap.committed_bytes()), first);
     }
 
+    /// The counter and the threshold, driven by empty vectors: each is
+    /// charged its slot at its allocation, where a block pair is charged
+    /// with its hole at the refill (5b.4, #1054).
     #[test]
     fn byte_counter_and_adaptive_threshold() {
         let mut heap = Heap::new();
-        let mut collector = MarkSweepCollector::with_min_bytes(10 * PAIR_SLOT_BYTES);
-        assert_eq!(collector.auto_threshold(), 10 * PAIR_SLOT_BYTES);
+        let mut collector = MarkSweepCollector::with_min_bytes(10 * VECTOR_SLOT_BYTES);
+        assert_eq!(collector.auto_threshold(), 10 * VECTOR_SLOT_BYTES);
 
-        for i in 0..9 {
-            heap.alloc_pair(TaggedValue::fixnum(i), TaggedValue::NULL);
+        for _ in 0..9 {
+            heap.alloc_vector_fill(0, TaggedValue::NULL);
         }
         assert_eq!(heap.allocs_since_gc(), 9);
-        assert_eq!(heap.bytes_since_gc(), 9 * PAIR_SLOT_BYTES);
+        assert_eq!(heap.bytes_since_gc(), 9 * VECTOR_SLOT_BYTES);
         assert!(heap.bytes_since_gc() < collector.auto_threshold());
 
-        heap.alloc_pair(TaggedValue::fixnum(9), TaggedValue::NULL);
+        heap.alloc_vector_fill(0, TaggedValue::NULL);
         assert!(heap.bytes_since_gc() >= collector.auto_threshold());
 
         collector.collect(&mut heap, &[&TestRoots::default()]);
@@ -3636,7 +3642,7 @@ mod tests {
         // Nothing survived (no roots), so the adaptive term stays at the
         // floor.
         assert_eq!(heap.live_bytes(), 0);
-        assert_eq!(collector.auto_threshold(), 10 * PAIR_SLOT_BYTES);
+        assert_eq!(collector.auto_threshold(), 10 * VECTOR_SLOT_BYTES);
 
         // A live vector of 100 elements: L is its slot and its elements, and
         // the next interval is twice that.
@@ -3665,10 +3671,6 @@ mod tests {
         let env = Rc::new(Environment::with_heap(&shared));
         let heap = &mut *shared.borrow_mut();
         let value = size_of::<TaggedValue>();
-        let pair = charged(heap, |h| {
-            h.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
-        });
-        assert_eq!(pair, PAIR_SLOT_BYTES);
         let vector = charged(heap, |h| {
             h.alloc_vector_fill(100_000, TaggedValue::fixnum(0));
         });
@@ -3740,9 +3742,20 @@ mod tests {
         });
         assert_eq!(primitive, OBJECT_SLOT_BYTES);
         // A closure's payload is charged with its slot, as one allocation,
-        // and its frame as none: fourteen objects, each continuation kind's
+        // and its frame as none: thirteen objects, each continuation kind's
         // among them (#945), and three closures.
-        assert_eq!(heap.allocs_since_gc(), 14);
+        assert_eq!(heap.allocs_since_gc(), 13);
+    }
+
+    /// An arena pair is charged its slot at its allocation. A block pair
+    /// is charged with the hole its refill takes (5b.5), so this goes with
+    /// the arena's pairs (5b.4, #1054).
+    #[test]
+    fn an_arena_pair_is_charged_its_slot() {
+        let mut heap = Heap::new();
+        let before = heap.bytes_since_gc();
+        heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+        assert_eq!(heap.bytes_since_gc() - before, PAIR_SLOT_BYTES);
     }
 
     /// A lambda's shape with parameters `params` and the rest parameter
@@ -5176,12 +5189,16 @@ mod tests {
         let nested = NoGcScope::enter(&shared);
         shared.borrow_mut().request_gc();
         let before = shared.borrow().bytes_allocated();
+        // Vectors, each charged at its allocation: a block pair is charged
+        // with its hole at the refill, which may fall outside the window
+        // (5b.4, #1054).
         for i in 0..1000 {
             shared
                 .borrow_mut()
-                .alloc_pair(TaggedValue::fixnum(i), TaggedValue::NULL);
+                .alloc_vector_fill(2, TaggedValue::fixnum(i));
         }
         let inside = shared.borrow().bytes_allocated() - before;
+        assert!(inside >= 1000 * VECTOR_SLOT_BYTES as u64, "{inside}");
         drop(nested);
         drop(holder);
         let deferral = shared.borrow().deferral_high_water();
@@ -6246,13 +6263,17 @@ mod tests {
         assert!(!mutator.gc_posted());
 
         // L is two pairs, so the re-armed threshold is max(1, 2·L), four
-        // pairs' worth: three allocations stay quiet, the fourth raises the
-        // flag.
-        for i in 0..3 {
-            heap.alloc_pair(TaggedValue::fixnum(i), TaggedValue::NULL);
+        // pairs' worth. Empty vectors cross it, each charged its slot at
+        // its allocation, where a block pair is charged with its hole at
+        // the refill (5b.4, #1054): those short of it stay quiet, the one
+        // that reaches it raises the flag.
+        let threshold = 2 * heap.live_bytes();
+        assert_eq!(threshold, 4 * PAIR_SLOT_BYTES);
+        for _ in 1..threshold.div_ceil(VECTOR_SLOT_BYTES) {
+            heap.alloc_vector_fill(0, TaggedValue::NULL);
         }
         assert!(!mutator.gc_posted());
-        heap.alloc_pair(TaggedValue::fixnum(9), TaggedValue::NULL);
+        heap.alloc_vector_fill(0, TaggedValue::NULL);
         assert!(mutator.gc_posted());
     }
 
@@ -6764,10 +6785,12 @@ mod tests {
             let outer = NoGcScope::enter(&shared);
             let inner = NoGcScope::enter(&shared);
             assert_eq!(depth(), 2);
+            // Vectors, charged at each allocation, where a block pair's hole
+            // is charged at its refill (5b.4, #1054).
             for i in 0..100 {
                 shared
                     .borrow_mut()
-                    .alloc_pair(TaggedValue::fixnum(i), TaggedValue::NULL);
+                    .alloc_vector_fill(2, TaggedValue::fixnum(i));
             }
             drop(inner);
             assert_eq!(depth(), 1);

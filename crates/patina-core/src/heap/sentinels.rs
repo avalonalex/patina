@@ -141,19 +141,8 @@ pub fn assert_freed(heap: &Heap, value: TaggedValue, what: &str) {
     );
 }
 
-/// Whether `value`'s slot is on its arena's free list: swept by the last
-/// collection and not reused since.
+/// Whether `value` was swept by the last collection and not reused since
+/// ([`Heap::was_swept`], which answers for a block pair from 5b.5).
 fn on_a_free_list(heap: &Heap, value: TaggedValue) -> bool {
-    let index = value.heap_index();
-    if value.is_pair() {
-        heap.free_pairs.contains(&index)
-    } else if value.is_vector() {
-        heap.free_vectors.contains(&index)
-    } else if value.is_string() {
-        heap.free_strings.contains(&index)
-    } else if value.is_object() {
-        heap.free_objects.contains(&index) || heap.free_code_objects.contains(&index)
-    } else {
-        false
-    }
+    heap.was_swept(value)
 }

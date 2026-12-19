@@ -1383,14 +1383,18 @@ macro_rules! gc_shared_tests {
             // `live-bytes` across the rounds shows the second: 4.7 KB, and
             // 64 KB with 99 pairs a round kept, which the slot count this
             // replaced, held under 5,000, did not see.
+            //
+            // The baseline is read after five rounds, not one: a check
+            // build holds a freed granule out of reuse for two majors, so
+            // once pairs are in blocks (5b.5) the first rounds commit the
+            // quarantine's blocks before the heap plateaus (5b.4, #1054).
             let [delta, kept, reclaimed] = integers(
                 $eval,
                 r#"(import (patina debug))
                    (define (churn n) (if (> n 0) (begin (cons n n) (churn (- n 1)))))
                    (define (rounds k)
                      (if (> k 0) (begin (churn 5000) (gc) (rounds (- k 1)))))
-                   (churn 5000)
-                   (gc)
+                   (rounds 5)
                    (define (stat key) (cdr (assq key (gc-stats))))
                    (define baseline (stat 'committed-bytes))
                    (define live (stat 'live-bytes))

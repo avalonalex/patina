@@ -853,11 +853,10 @@ mod tests {
         });
         {
             let h = heap.borrow();
-            let free = h.free_pair_slots();
-            assert!(!free.contains(&kept.heap_index()), "the linked placeholder");
-            assert!(!free.contains(&kept_cell.heap_index()), "and its cell");
-            for word in dropped.iter().chain(&dropped_cells) {
-                assert!(free.contains(&word.heap_index()), "an unlinked one's pair");
+            assert!(!h.was_swept(kept), "the linked placeholder");
+            assert!(!h.was_swept(kept_cell), "and its cell");
+            for &word in dropped.iter().chain(&dropped_cells) {
+                assert!(h.was_swept(word), "an unlinked one's pair");
             }
         }
         assert_eq!(

@@ -8682,13 +8682,9 @@ mod read_through_tests {
             crate::heap::walks::env(visitor, &global)
         });
         let h = heap.borrow();
-        let free = h.free_pair_slots();
-        assert!(
-            free.contains(&child.word().heap_index()),
-            "the child record"
-        );
-        assert!(free.contains(&unbound.word().heap_index()), "its cell");
-        assert!(!free.contains(&parent.word().heap_index()));
+        assert!(h.was_swept(child.word()), "the child record");
+        assert!(h.was_swept(unbound.word()), "its cell");
+        assert!(!h.was_swept(parent.word()));
         assert_eq!(parent.value(&h), n(1));
     }
 
@@ -8811,7 +8807,7 @@ mod placeholder_tests {
 
     /// Whether the pair `word` named was freed.
     fn freed(heap: &SharedHeap, word: TaggedValue) -> bool {
-        heap.borrow().free_pair_slots().contains(&word.heap_index())
+        heap.borrow().was_swept(word)
     }
 
     /// The global namespace binding `x` to 1, and a host namespace over it.
