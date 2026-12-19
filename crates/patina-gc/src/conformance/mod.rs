@@ -38,7 +38,7 @@
 use crate::collector::MutatorSet;
 use crate::collector::WeakRegistry;
 use crate::finalize::FinalKind;
-use crate::layout::{GRANULE, KindLayout};
+use crate::layout::KindLayout;
 use crate::mark_region::{EpilogueStep, MarkRegion};
 use crate::meta::STATE;
 use crate::mutator::TestCarrier;
@@ -145,9 +145,10 @@ pub(crate) fn marked(spaces: &Spaces, object: Word) -> bool {
     meta.load() & STATE == spaces.epoch().get()
 }
 
-/// The first byte of the object `word` names.
+/// The first byte of the object `word` names: its tag and, in a check
+/// build, its stamp masked.
 pub(crate) fn start_of(word: Word) -> Address {
-    Address::new((word.raw() & !(GRANULE as u64 - 1)) as usize)
+    Address::of_word(word)
 }
 
 fn fixnum(n: u64) -> Word {
@@ -242,7 +243,9 @@ impl<C: UnderTest> Heap<C> {
             // SAFETY: `bytes` new bytes of the spaces' data, unread.
             unsafe { init_headered(p, kind.id, len) };
         }
-        Word::from_raw(p.addr().get() as u64 | u64::from(kind.tag.bits()))
+        spaces.regions().stamped(Word::from_raw(
+            p.addr().get() as u64 | u64::from(kind.tag.bits()),
+        ))
     }
 
     fn alloc(&self, kind: &KindLayout, len: usize) -> Word {
