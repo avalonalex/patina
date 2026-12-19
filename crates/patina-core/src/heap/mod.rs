@@ -1268,7 +1268,7 @@ impl Heap {
     pub fn was_swept(&self, value: TaggedValue) -> bool {
         // Read under the tag: a block pair's word has no index.
         let index = || value.heap_index();
-        if self.is_block_pair(value) {
+        if value.is_pair() && self.is_block_pair(value) {
             // A granule's answer comes with the move (5b.5's second PR).
             false
         } else if value.is_pair() {

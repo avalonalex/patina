@@ -493,10 +493,11 @@ mod tests {
             .violations
         };
         assert_eq!(verify(&[alias(live)]), []);
-        // A word past the pair, poisoned by the sweep: the verdicts the
-        // pair's own tag gets, from the same object.
+        // A word past the pair, poisoned by a check build's sweep: the
+        // verdicts the pair's own tag gets, from the same object.
         let past = Heap::start(held).get() as u64 + 32;
         let verdicts = verify(&[Word::from_raw(past | 0b011)]);
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
         assert!(!verdicts.is_empty());
         assert_eq!(
             verdicts,
