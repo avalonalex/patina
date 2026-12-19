@@ -410,16 +410,17 @@ impl TaggedValue {
     // [`Self::split_flag`] and `Self::from_word` (a word a `SlotVisitor`
     // loaded or left in a slot, 5a.3), are `unsafe` too.
 
-    /// Create a pair pointer from a heap index.
+    /// The word of tag `011` over `bits`, for the encoding's own tests: no
+    /// pair is at an index since pairs moved into the collector's blocks,
+    /// whose words only `Heap::alloc_pair` makes (5b.5, #1054).
     ///
     /// # Safety
     ///
-    /// `index` is a slot of the pair arena that holds the pair the word is
-    /// to name, in the heap the word will be read through: the contract
-    /// above.
+    /// The word is never read through a heap.
+    #[cfg(test)]
     #[inline(always)]
-    pub(crate) unsafe fn pair(index: HeapIndex) -> Self {
-        Self(((index as u64) << Self::TAG_BITS) | Self::TAG_PAIR)
+    pub(crate) unsafe fn pair(bits: HeapIndex) -> Self {
+        Self(((bits as u64) << Self::TAG_BITS) | Self::TAG_PAIR)
     }
 
     /// Create a vector pointer from a heap index.

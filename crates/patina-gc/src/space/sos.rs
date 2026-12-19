@@ -298,6 +298,19 @@ struct MutatorRecord {
     local: LocalAllocator,
 }
 
+/// Free a record [`Spaces::bind`] made: [`Spaces::unbind`]'s, and the
+/// drop's of a carrier still bound (`Mutator`'s drop, 5b.5).
+///
+/// # Safety
+///
+/// `record` is a carrier's word at 0x50, non-null, which nothing has freed
+/// and nothing reads again.
+pub(crate) unsafe fn free_record(record: *const ()) {
+    // SAFETY: the caller's: a record `bind` made from `Box::into_raw`,
+    // freed once.
+    drop(unsafe { Box::from_raw(record.cast::<MutatorRecord>().cast_mut()) });
+}
+
 /// The next [`Spaces::id`]: an id is never reused, as a reservation's
 /// address may be once its heap is gone.
 static NEXT_SPACES_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -399,12 +412,12 @@ impl Spaces {
     pub fn unbind(&self, mutator: &mut Mutator) {
         let (buf, l) = self.local(mutator);
         self.retire(buf, l);
-        let record = mutator.record().cast::<MutatorRecord>().cast_mut();
+        let record = mutator.record();
         mutator.set_record(std::ptr::null());
-        // SAFETY: `local` checked the record is one `bind` made here, from
-        // `Box::into_raw`, and only `unbind` frees it, once: the word is
+        // SAFETY: `local` checked the record is one `bind` made here, and
+        // only `unbind` or the carrier's drop frees it, once: the word is
         // cleared above, and `&mut` excludes another reader.
-        drop(unsafe { Box::from_raw(record) });
+        unsafe { free_record(record) };
         self.bound.set(self.bound.get() - 1);
     }
 

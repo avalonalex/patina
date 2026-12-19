@@ -154,7 +154,9 @@ pub struct Mutator {
     /// shared part, for helpers. Untyped (D9), so a collector names its own
     /// record; null until [`Collector::bind_mutator`](crate::Collector::bind_mutator)
     /// writes it and after `unbind_mutator` clears it, on a carrier not
-    /// shared.
+    /// shared. A carrier dropped while bound frees it ([`Mutator`]'s drop):
+    /// core's carrier is shared with the machines, and outlives its heap's
+    /// collector, so nothing can unbind it (5b.5, #1054).
     record: *const (),
     /// 0x58. A `Leaf` helper's error, and the `Oom` status (§8).
     status: U32,
@@ -508,6 +510,23 @@ impl Mutator {
     #[inline]
     pub unsafe fn embedder_words(&self) -> &EmbedderWords {
         &self.embedder
+    }
+}
+
+/// A carrier dropped while still bound frees its record, which only its
+/// collector's `unbind` frees otherwise (Q-N2 (b) on #1053). Core's carrier
+/// is shared by a pinned `Rc` with the machines and may outlive its heap's
+/// collector, so nothing holds it exclusively to unbind it (5b.5, #1054).
+/// The record is a box of the collector's, which reads nothing of the
+/// spaces as it drops; a buffer it held simply goes with them.
+impl Drop for Mutator {
+    fn drop(&mut self) {
+        if !self.record.is_null() {
+            // SAFETY: a non-null record is one `Spaces::bind` made and
+            // nothing has freed (`unbind` clears the word as it frees it),
+            // and the drop's `&mut` excludes every other reader.
+            unsafe { crate::space::sos::free_record(self.record) };
+        }
     }
 }
 

@@ -9538,14 +9538,14 @@ mod gc_edge_tests {
             record.value(&h);
         });
         assert!(
-            read_record.contains("use-after-free"),
+            read_record.contains("has been freed"),
             "a freed record: {read_record}"
         );
         let read_cell = refused(|| {
             cell.value(&h);
         });
         assert!(
-            read_cell.contains("use-after-free"),
+            read_cell.contains("has been freed"),
             "a freed cell: {read_cell}"
         );
     }

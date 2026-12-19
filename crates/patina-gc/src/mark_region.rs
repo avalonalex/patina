@@ -37,6 +37,7 @@ use crate::config::HeapConfig;
 use crate::finalize::FinalRegistry;
 use crate::foreign::{ForeignSpace, NoForeign};
 use crate::layout::{GRANULE, ObjectModel};
+use crate::meta::STATE;
 use crate::mutator::Mutator;
 use crate::reservation::Reservation;
 use crate::roots::Roots;
@@ -287,8 +288,9 @@ impl<M: ObjectModel> MarkRegion<M> {
 
     /// Unbind `mutator` ([`Spaces::unbind`]): its buffers retired, its
     /// record freed (Q-N2 (b) on #1053, so a carrier that goes leaks
-    /// nothing). Unregister it from its [`MutatorSet`] first; a carrier
-    /// dropped bound leaks its record.
+    /// nothing). Unregister it from its [`MutatorSet`] first. A carrier
+    /// dropped bound frees its record as it drops (`Mutator`'s drop), as
+    /// core's does, which its heap cannot unbind (5b.5, #1054).
     ///
     /// # Panics
     ///
@@ -313,6 +315,21 @@ impl<M: ObjectModel> MarkRegion<M> {
         } else {
             self.spaces.alloc_slow(buf, l, bytes)
         }
+    }
+
+    /// Whether the last major marked the object `word` names in the
+    /// blocks: `None` where the blocks admit no object at it
+    /// ([`Regions::object_at`](crate::space::Regions)), as for a word of
+    /// the foreign space's. Read right after a major, before anything
+    /// allocates: an object allocated since is young and unmarked
+    /// ([`STATE_FREE`](crate::meta::STATE_FREE)), and reads as one the
+    /// major found dead. Core's sweep asks it of a pair, by which its
+    /// tables' passes keep or drop an entry, as the major's own steps ask
+    /// the marker (5b.5, #1054).
+    pub fn is_marked(&self, word: Word) -> Option<bool> {
+        let regions = self.spaces.regions();
+        let span = regions.object_at(M::LAYOUT, word)?;
+        Some(regions.meta(span.start).load() & STATE == self.spaces.epoch().get())
     }
 
     /// The cumulative statistics: [`GcStats::collections`] and
@@ -1325,6 +1342,45 @@ mod tests {
 
     /// Random graphs of pairs and vectors through the spaces: a major marks
     /// what a search of the generator's edges reaches, and reports it.
+    /// A carrier dropped while bound frees its record (`Mutator`'s drop),
+    /// as core's does, which is shared and outlives its heap's collector,
+    /// so that nothing unbinds it (5b.5, #1054). Its block stays in use,
+    /// so the collector runs no major after: core's carrier drops with or
+    /// after its heap, never before. Miri reports the record as a leak
+    /// without the drop.
+    #[test]
+    fn a_carrier_dropped_bound_frees_its_record() {
+        let size = 2 << 20;
+        let gc = MarkRegion::<TestModel>::with_reservation(
+            Reservation::new_in(Box::new(VecBacked), size, size).unwrap(),
+        )
+        .unwrap();
+        let mut carrier = Mutator::new();
+        gc.bind_mutator(&mut carrier);
+        gc.alloc(&carrier, 16);
+        drop(carrier);
+        drop(gc);
+    }
+
+    /// What core's sweep asks of a pair (5b.5, #1054): right after a
+    /// major, a survivor reads marked and garbage unmarked, and a word the
+    /// blocks admit no object at reads `None`. An object allocated since
+    /// reads unmarked, which is why it is read before anything allocates.
+    #[test]
+    fn is_marked_answers_the_last_major_s_marks() {
+        let mut heap = Heap::new();
+        let live = heap.pair(fixnum(1), fixnum(2));
+        let dead = heap.pair(fixnum(3), fixnum(4));
+        heap.major(&[live]);
+        assert_eq!(heap.gc.is_marked(live), Some(true));
+        assert_eq!(heap.gc.is_marked(dead), Some(false));
+        assert_eq!(heap.gc.is_marked(fixnum(5)), None, "no reference");
+        let outside = Word::from_raw(heap.gc.spaces().regions().data_base().get() as u64 - 64 | PAIR);
+        assert_eq!(heap.gc.is_marked(outside), None, "outside the data");
+        let young = heap.pair(fixnum(6), fixnum(7));
+        assert_eq!(heap.gc.is_marked(young), Some(false), "young and unmarked");
+    }
+
     #[test]
     fn a_major_marks_what_a_search_reaches() {
         let rounds = if cfg!(miri) { 2 } else { 20 };

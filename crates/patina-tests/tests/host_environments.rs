@@ -435,7 +435,8 @@ fn a_host_namespace_is_charged_as_a_namespace() {
 
 /// Once the handle is dropped, a value bound only in its environment is
 /// freed by the next collection: a check build reports a read of it as a
-/// use after free.
+/// use after free, the stale word of a pair whose granule moved a
+/// generation when it died (5b.5, #1054).
 fn reclaimed_once_dropped<B: Backend>(interp: Interpreter<B>) {
     interp.eval_program_owned(PRELUDE).unwrap();
     let env = interp.new_environment();
@@ -450,7 +451,7 @@ fn reclaimed_once_dropped<B: Backend>(interp: Interpreter<B>) {
     let message = panic_message(|| {
         heap.borrow().get_pair(raw);
     });
-    assert!(message.contains("use-after-free"), "{message}");
+    assert!(message.contains("has been freed"), "{message}");
 }
 
 #[test]

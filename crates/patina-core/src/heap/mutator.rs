@@ -131,14 +131,41 @@ impl Carrier {
     /// Pinned, since the cell holds its address (#1096); the carrier is
     /// `!Unpin`, so nothing in safe code moves it out of its `Rc`.
     pub fn new() -> Pin<Rc<Self>> {
-        let carrier = Rc::pin(Self {
+        Self::pinned(Rc::new(Self::unattached()))
+    }
+
+    /// A carrier bound to `region` (5b.5, #1054), the heap's collector,
+    /// which its pairs are allocated for: bound through `&mut` before it is
+    /// pinned and shared (bind before share, D7 (a) on #1053). Nothing
+    /// unbinds it: its drop frees its record (`Mutator`'s drop), with or
+    /// after its heap's.
+    pub(crate) fn new_bound(
+        region: &patina_gc::MarkRegion<super::layouts::CoreModel>,
+    ) -> Pin<Rc<Self>> {
+        let mut carrier = Rc::new(Self::unattached());
+        let unshared = Rc::get_mut(&mut carrier).expect("a carrier just made, unshared");
+        region.bind_mutator(&mut unshared.mutator);
+        Self::pinned(carrier)
+    }
+
+    /// A carrier with nothing posted, not yet in its pinned `Rc`.
+    fn unattached() -> Self {
+        Self {
             mutator: Mutator::new(),
             interrupt: Arc::new(InterruptCell::new()),
             _pin: std::marker::PhantomPinned,
             stack_limit: Cell::new(Mutator::NO_LIMIT),
             stack_cap: Cell::new(0),
             stack_committed: Cell::new(0),
-        });
+        }
+    }
+
+    /// `carrier`, pinned, with its interrupt cell pointing at it.
+    fn pinned(carrier: Rc<Self>) -> Pin<Rc<Self>> {
+        // SAFETY: what `Rc::pin` does: the carrier is moved into its `Rc`
+        // already, and the `Rc` goes nowhere but into the `Pin`, which
+        // hands out no `&mut`; nothing moves it out before it drops.
+        let carrier = unsafe { Pin::new_unchecked(carrier) };
         carrier.interrupt.attach(&carrier.mutator);
         carrier
     }

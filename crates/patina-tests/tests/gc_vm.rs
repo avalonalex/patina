@@ -690,9 +690,9 @@ fn a_bound_placeholder_is_never_dropped() {
 /// (`test_support::SkipLinkEntries`) has a collection pass over every
 /// unit's table, so that `(gc)` drops the placeholder `g`'s live unit links
 /// and the sweep frees its pairs. `(g)` then reads through
-/// the freed record, which a check build refuses: as a use after free, or,
-/// once a later allocation has reused the slot, as a stale reference
-/// (`heap::check`). Without the switch `(g)` raises an unbound-variable
+/// the freed record, which a check build refuses as a stale reference: the
+/// record is a pair, whose granule moved a generation when the collection
+/// freed it (5b.1 PR 3; 5b.5, #1054). Without the switch `(g)` raises an unbound-variable
 /// error. The program defines `g` before the switch goes on, so that `g`'s
 /// unit is linked first, and runs `(begin (gc) (g))` under it. Run in every
 /// check build: every debug `cargo test`, and a release one with this
@@ -730,8 +730,8 @@ fn a_check_build_refuses_a_placeholder_the_pass_dropped_while_linked() {
         .or_else(|| payload.downcast_ref::<&str>().map(|m| m.to_string()))
         .unwrap_or_default();
     assert!(
-        message.starts_with("use-after-free: pair slot")
-            || message.starts_with("stale pair reference"),
+        message.starts_with("a stale reference")
+            && message.contains("so the object it was made for has been freed"),
         "{message}"
     );
 }

@@ -884,9 +884,6 @@ pub enum SpineEnd<V = TaggedValue> {
 /// ```
 #[derive(Debug)]
 pub struct Heap {
-    /// Pair storage: (car, cdr) tuples
-    pairs: Vec<(TaggedValue, TaggedValue)>,
-
     /// Vector storage
     vectors: Vec<Vec<TaggedValue>>,
 
@@ -945,9 +942,6 @@ pub struct Heap {
     /// (#618), which teardown ([`teardown`]) puts back to the standard ones.
     instance: Rc<crate::instance::Instance>,
 
-    /// Free list for pairs (indices of freed pairs)
-    free_pairs: Vec<HeapIndex>,
-
     /// Free list for vectors
     free_vectors: Vec<HeapIndex>,
 
@@ -963,13 +957,20 @@ pub struct Heap {
 
     /// Each arena's stale-reference state — every slot's generation, and
     /// whether it is free (`heap/check.rs`). Zero-sized without the checks.
-    pair_checks: SlotChecks,
     vector_checks: SlotChecks,
     string_checks: SlotChecks,
     object_checks: SlotChecks,
 
     /// Allocations since the last GC: what `PATINA_GC_STRESS` counts.
     allocs_since_gc: usize,
+
+    /// Pairs allocated since the last collection, and the pairs the last
+    /// collection kept: what a sweep's count of the pairs it freed is
+    /// figured from (5b.5, #1054), the collector's blocks keeping no count
+    /// per collection of what they freed. Core counts every pair, so the
+    /// figure is exact.
+    pairs_since_gc: usize,
+    pairs_kept: usize,
 
     /// Bytes allocated, reclaimed and found live (`heap/account.rs`, #606):
     /// what the adaptive trigger counts and `(gc-stats)` reports.
@@ -1163,28 +1164,32 @@ impl Heap {
 
     /// Create a heap with pre-allocated capacity. Its `PortTable` is
     /// registered with the thread's registry of tables, for exit to write
-    /// out the file ports a program leaves open (#786).
+    /// out the file ports a program leaves open (#786). `pairs` is
+    /// ignored: pairs are in the collector's blocks since 5b.5 (#1054),
+    /// which claim what they need.
     pub fn with_capacity(pairs: usize, vectors: usize, strings: usize) -> Self {
-        let mutator = mutator::Carrier::new();
-        let telemetry = telemetry::Telemetry::new();
-        let account = ByteAccount::new(Pin::clone(&mutator));
-        let handles = HandleTable::new(telemetry.heap_id, account.external_bytes_handle());
-        port_table::register(handles.ports());
-        let scope_sets = ScopeSetTable::new(account.external_bytes_handle());
-        let documents = DocumentTable::new(account.external_bytes_handle());
+        let _ = pairs;
         let reservation = reservation::heap_reservation();
         let base = reservation.base().addr().get();
         let reservation_range = base..base + reservation.size();
         let region = patina_gc::MarkRegion::with_reservation(reservation).unwrap_or_else(|error| {
             panic!("patina: the heap's collector over its reservation: {error} (#1053)")
         });
+        // Bound before it is shared (D7 (a) on #1053): pairs are allocated
+        // for it (5b.5, #1054).
+        let mutator = mutator::Carrier::new_bound(&region);
+        let telemetry = telemetry::Telemetry::new();
+        let account = ByteAccount::new(Pin::clone(&mutator));
+        let handles = HandleTable::new(telemetry.heap_id, account.external_bytes_handle());
+        port_table::register(handles.ports());
+        let scope_sets = ScopeSetTable::new(account.external_bytes_handle());
+        let documents = DocumentTable::new(account.external_bytes_handle());
         if verify::protect_free_runs_from_env() {
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             region.spaces().set_protect_free_runs(true);
         }
         Self {
             instance: Rc::new(crate::instance::Instance::default()),
-            pairs: Vec::with_capacity(pairs),
             vectors: Vec::with_capacity(vectors),
             strings: Vec::with_capacity(strings),
             objects: Vec::new(),
@@ -1193,16 +1198,16 @@ impl Heap {
             documents,
             core_syntax_table: std::collections::HashMap::new(),
             default_prompt_tag: None,
-            free_pairs: Vec::new(),
             free_vectors: Vec::new(),
             free_strings: Vec::new(),
             free_objects: Vec::new(),
             free_code_objects: Vec::new(),
-            pair_checks: SlotChecks::new(),
             vector_checks: SlotChecks::new(),
             string_checks: SlotChecks::new(),
             object_checks: SlotChecks::new(),
             allocs_since_gc: 0,
+            pairs_since_gc: 0,
+            pairs_kept: 0,
             account,
             gc_threshold: GcThreshold::NEVER,
             mutator,
@@ -1249,30 +1254,32 @@ impl Heap {
         self.reservation_range.clone()
     }
 
-    /// The pair slots the next allocations take, the last first: a test's
-    /// view of the free list, for the tests of a key that must not outlive
-    /// its cell (#834; spike 4b.1's reuse test, #829).
-    #[cfg(test)]
-    pub(crate) fn free_pair_slots(&self) -> &[HeapIndex] {
-        &self.free_pairs
-    }
-
     /// Whether the last collection swept the object `value` named and
     /// nothing has been allocated in its place since: how a test shows a
     /// collection reclaimed something, in words that hold for every
     /// representation (5b.4, #1054). An arena slot answers from its free
-    /// list; a block pair answers from its granule once 5b.5 moves pairs.
-    /// Read right after a collection, before anything allocates.
+    /// list. A pair answers from its granule (5b.5): in a check build, the
+    /// granule moved a generation when the pair died, so the word's stamp
+    /// is stale; in a release build, which keeps no stamps, the granule is
+    /// unmarked, as one freed by the last major is and one allocated since
+    /// is too. So read it right after a collection, before anything
+    /// allocates.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn was_swept(&self, value: TaggedValue) -> bool {
-        // Read under the tag: a block pair's word has no index.
+        // Read under the tag: a pair's word has no index.
         let index = || value.heap_index();
-        if value.is_pair() && self.is_block_pair(value) {
-            // A granule's answer comes with the move (5b.5's second PR).
-            false
-        } else if value.is_pair() {
-            self.free_pairs.contains(&index())
+        if value.is_pair() {
+            let word = value.to_word();
+            if GC_CHECK {
+                self.regions().stale_stamp(word).is_some()
+            } else {
+                self.region
+                    .as_ref()
+                    .expect("the heap's collector, not out for a collection")
+                    .is_marked(word)
+                    == Some(false)
+            }
         } else if value.is_vector() {
             self.free_vectors.contains(&index())
         } else if value.is_string() {
@@ -1634,132 +1641,8 @@ impl Heap {
     // Pair Operations
     // =========================================================================
 
-    /// Allocate a new pair (cons cell).
-    ///
-    /// Callers may hold partial structures in Rust locals across `alloc_*`
-    /// calls: collection runs only at the backend loops' safe points, never
-    /// inside allocation (see `docs/GC_DESIGN.md` §6), so such partials
-    /// need no GC root.
-    #[inline]
-    pub fn alloc_pair(&mut self, car: TaggedValue, cdr: TaggedValue) -> TaggedValue {
-        check_storable(car, "pair");
-        check_storable(cdr, "pair");
-        self.note_alloc(PAIR_SLOT_BYTES);
-        let pair = if let Some(free) = self.free_pairs.pop() {
-            self.pairs[free as usize] = (car, cdr);
-            // SAFETY: `free` is the pair arena's slot just written with
-            // the new pair, in this heap.
-            self.pair_checks.reuse(unsafe { TaggedValue::pair(free) })
-        } else {
-            let index = self.pairs.len() as HeapIndex;
-            self.pairs.push((car, cdr));
-            self.pair_checks.push();
-            // SAFETY: `index` is the pair arena's slot just pushed with
-            // the new pair, in this heap.
-            unsafe { TaggedValue::pair(index) }
-        };
-        #[cfg(feature = "gc-census")]
-        self.census_alloc(pair);
-        pair
-    }
-
-    /// Get pair contents
-    #[inline(always)]
-    pub fn get_pair(&self, ptr: TaggedValue) -> (TaggedValue, TaggedValue) {
-        debug_assert!(ptr.is_pair());
-        self.pair_checks.check("pair", ptr);
-        self.pairs[ptr.heap_index() as usize]
-    }
-
-    /// Whether `word` names a live pair in the generation it was made in
-    /// (#621): false for a slot the sweep freed, and for one freed and
-    /// reused since, in a check build; true in a plain release build, which
-    /// keeps no generations. For a check build's own checks that a table
-    /// outside the arenas names no freed pair (`PlaceholderList::check_swept`,
-    /// #836), which report with their own message where the accessors would
-    /// panic with the stale-reference check's.
-    pub(crate) fn pair_is_live(&self, word: TaggedValue) -> bool {
-        debug_assert!(word.is_pair());
-        self.pair_checks.stamp(word) == word
-    }
-
-    /// Get car of a pair
-    #[inline(always)]
-    pub fn car(&self, ptr: TaggedValue) -> TaggedValue {
-        self.get_pair(ptr).0
-    }
-
-    /// Get cdr of a pair
-    #[inline(always)]
-    pub fn cdr(&self, ptr: TaggedValue) -> TaggedValue {
-        self.get_pair(ptr).1
-    }
-
-    /// Set car of a pair (for set-car!)
-    #[inline(always)]
-    pub(crate) fn set_car(&mut self, ptr: TaggedValue, value: TaggedValue) {
-        debug_assert!(ptr.is_pair());
-        self.pair_checks.check("pair", ptr);
-        check_storable(value, "pair");
-        crate::census::store(crate::census::Site::SetCar, Some(ptr), value);
-        store_word(&mut self.pairs[ptr.heap_index() as usize].0, value);
-    }
-
-    /// Set cdr of a pair (for set-cdr!)
-    #[inline(always)]
-    pub(crate) fn set_cdr(&mut self, ptr: TaggedValue, value: TaggedValue) {
-        debug_assert!(ptr.is_pair());
-        self.pair_checks.check("pair", ptr);
-        check_storable(value, "pair");
-        crate::census::store(crate::census::Site::SetCdr, Some(ptr), value);
-        store_word(&mut self.pairs[ptr.heap_index() as usize].1, value);
-    }
-
-    /// Store `value` into a binding cell's value word (#834,
-    /// `binding_record.rs`): the funnel's checks, then the census at `site`
-    /// with the cell as holder. Every store into a cell names its site: the
-    /// cell may be old and the value young, an old-to-young edge stage 7's
-    /// barrier must see. A cell is a pair, but this is not `set-car!`, so it
-    /// never counts as `SetCar`.
-    #[inline(always)]
-    pub(crate) fn store_cell(
-        &mut self,
-        cell: TaggedValue,
-        value: TaggedValue,
-        site: crate::census::Site,
-    ) {
-        debug_assert!(cell.is_pair());
-        self.pair_checks.check("pair", cell);
-        check_storable(value, "binding cell");
-        crate::census::store(site, Some(cell), value);
-        store_word(&mut self.pairs[cell.heap_index() as usize].0, value);
-    }
-
-    /// Re-point a binding record at `cell` (#834, `binding_record.rs`).
-    /// Logged at `EnvRecordRepoint` with the record as holder: the record
-    /// may be old and the cell young, an old-to-young edge stage 7's barrier
-    /// must see.
-    #[inline]
-    pub(crate) fn set_record_cell(&mut self, record: TaggedValue, cell: TaggedValue) {
-        debug_assert!(record.is_pair() && cell.is_pair());
-        self.pair_checks.check("pair", record);
-        self.pair_checks.check("pair", cell);
-        crate::census::store(crate::census::Site::EnvRecordRepoint, Some(record), cell);
-        store_word(&mut self.pairs[record.heap_index() as usize].0, cell);
-    }
-
-    /// A read-through record (#835), or a placeholder (#836), becomes a
-    /// record of its own over `cell` (`Record::adopt`): the cell in its car,
-    /// logged at `EnvRecordRepoint` as any re-point is, then the flags fixnum
-    /// 0 in its cdr where its parent's record or its placeholder flag was,
-    /// logged at the same site as an immediate store.
-    #[inline]
-    pub(crate) fn adopt_record(&mut self, record: TaggedValue, cell: TaggedValue) {
-        self.set_record_cell(record, cell);
-        let flags = TaggedValue::fixnum(0);
-        crate::census::store(crate::census::Site::EnvRecordRepoint, Some(record), flags);
-        store_word(&mut self.pairs[record.heap_index() as usize].1, flags);
-    }
+    // The pair accessors are in `heap/block_pairs.rs` since pairs moved
+    // into the small-object space (5b.5, #1054).
 
     // =========================================================================
     // Vector Operations
@@ -5367,12 +5250,12 @@ impl Heap {
     /// is for diagnostics, not a hot path.
     pub fn stats(&self) -> HeapStats {
         HeapStats {
-            pairs: self.pairs.len(),
+            pairs: self.pairs_kept + self.pairs_since_gc,
             vectors: self.vectors.len(),
             strings: self.strings.len(),
             objects: self.objects.len(),
             symbols: self.symbol_table.len(),
-            free_pairs: self.free_pairs.len(),
+            free_pairs: 0,
             free_vectors: self.free_vectors.len(),
             free_strings: self.free_strings.len(),
             free_objects: self.free_objects.len() + self.free_code_objects.len(),
@@ -5401,11 +5284,16 @@ impl Default for Heap {
 /// Heap statistics
 #[derive(Debug, Clone)]
 pub struct HeapStats {
+    /// The pairs the last collection kept and those allocated since: what
+    /// the collector's blocks hold, live or not yet found dead (5b.5,
+    /// #1054), as an arena's slots counted what it held.
     pub pairs: usize,
     pub vectors: usize,
     pub strings: usize,
     pub objects: usize,
     pub symbols: usize,
+    /// 0 since 5b.5 (#1054): the blocks keep no free list of pairs, and
+    /// their free granules are in `committed_bytes`.
     pub free_pairs: usize,
     pub free_vectors: usize,
     pub free_strings: usize,
@@ -5453,9 +5341,10 @@ mod tests {
     #[test]
     fn an_arena_object_hashes_as_its_index_did() {
         let mut heap = Heap::new();
+        // A pair is in the blocks since 5b.5 (#1054), and hashes by its
+        // address (`heap::block_pairs`'s test); an arena object by its index.
         let pair = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
         let values = [
-            pair,
             heap.alloc_vector(vec![pair]),
             heap.alloc_string("s".to_owned()),
             heap.intern_symbol("an-identity-key"),

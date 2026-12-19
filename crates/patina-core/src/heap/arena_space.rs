@@ -45,7 +45,9 @@ use rustc_hash::FxHashSet;
 use super::Heap;
 use super::account;
 use super::finalize::LentChecks;
-use super::gc::{ArenaEdges, BitSet, MarkBits, trace_children, trace_heap_roots, trace_host};
+use super::gc::{
+    ArenaEdges, BitSet, MarkBits, PairMarks, trace_children, trace_heap_roots, trace_host,
+};
 use super::host_payloads::HostPayloadTable;
 use super::layouts::CoreModel;
 use super::trace::Trace;
@@ -80,7 +82,10 @@ impl<'h> ArenaSpace<'h> {
     fn new(heap: &'h Heap) -> Self {
         Self {
             heap,
-            marks: MarkBits::begin_marking(heap),
+            marks: MarkBits {
+                pairs: PairMarks::Region { marked: 0 },
+                ..MarkBits::begin_marking(heap)
+            },
             seen_link_tables: FxHashSet::default(),
             last_link_table: 0,
             broken: Vec::new(),
@@ -102,10 +107,9 @@ impl<'h> ArenaSpace<'h> {
         // bounds-checked below, and goes nowhere else: a word no heap made
         // is refused here (`TaggedValue::from_word`'s contract).
         let tv = unsafe { TaggedValue::from_word(word) };
-        // The tag first: a block pair's word has no index (5b.5, #1054).
-        let len = if tv.is_pair() {
-            self.heap.pairs.len()
-        } else if tv.is_vector() {
+        // The tag first: a pair's word, in the blocks since 5b.5 (#1054),
+        // has no index, and the marker hands none here.
+        let len = if tv.is_vector() {
             self.heap.vectors.len()
         } else if tv.is_string() {
             self.heap.strings.len()
@@ -138,10 +142,7 @@ unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
         let tv = self.arena_value(word)?;
         let heap = self.heap;
         let index = tv.heap_index() as usize;
-        Some(if tv.is_pair() {
-            heap.pair_checks.check_reached("pair", tv);
-            self.marks.pairs.set(index)
-        } else if tv.is_vector() {
+        Some(if tv.is_vector() {
             heap.vector_checks.check_reached("vector", tv);
             self.marks.vectors.set(index)
         } else if tv.is_string() {
@@ -517,9 +518,11 @@ impl EmbedderSteps<CoreModel> for CoreSteps<'_> {
 /// classification's port charges are taken ([`Heap::finish_lent_classification`])
 /// and the ephemerons it broke are broken. Answers the bits for
 /// [`Heap::sweep_after_epilogue`], which must follow, as a sweep follows
-/// any marking (#991), and runs nothing the epilogue ran. No object is in
-/// the collector's blocks yet, so it is lent no carrier: an empty
-/// `MutatorSet`.
+/// any marking (#991), and runs nothing the epilogue ran. The heap's
+/// carrier, which pairs are allocated for (5b.5, #1054), is lent in the
+/// major's `MutatorSet`, which retires its buffers; the bits leave the
+/// pairs' marks to the collector, with their count
+/// ([`PairMarks::Region`]).
 pub(crate) fn mark_with_region(
     collector: &mut MarkRegion<CoreModel>,
     heap: &mut Heap,
@@ -546,6 +549,12 @@ pub(crate) fn mark_with_region(
         let mut weak = WeakRegistry::with_hosts(&mut payloads);
         weak.finals = finals;
         let mut mutators = MutatorSet::new();
+        // SAFETY: the carrier is pinned in its `Rc` for the heap's life and
+        // `!Unpin`, and the set drops at the end of this block, before
+        // anything could take `&mut` to it; the pointer is made from a
+        // reference to the whole `Mutator`. It is bound to `collector`, the
+        // heap's own, since the heap was made (`Carrier::new_bound`).
+        unsafe { mutators.register(std::ptr::NonNull::from(&**shared.mutator)) };
         collector.major_with_foreign(
             &mut mutators,
             &view,
@@ -559,6 +568,10 @@ pub(crate) fn mark_with_region(
         (marks, broken, walks.take_frame_bytes(), finals)
     };
     marks.frame_bytes += frame_bytes;
+    // Every object in the blocks is a pair until 5b.6 (#1054).
+    marks.pairs = PairMarks::Region {
+        marked: collector.last_mark().counts.marked_objects as usize,
+    };
     let queued = finals.queued()[before..].to_vec();
     heap.handles.finals().restore(finals);
     #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -611,12 +624,10 @@ mod tests {
             heap: &raw const heap,
             lent: &lent,
         };
-        let mut collector = MarkRegion::new(
-            &patina_gc::HeapConfig::default(),
-            patina_gc::vm::default_vm(),
-        )
-        .expect("a collector's reservation");
+        // The heap's own collector, which holds its pairs (5b.5, #1054).
+        let mut collector = heap.take_region();
         let mut marks = mark_with_region(&mut collector, &mut heap, &[&provider]);
+        heap.put_region(collector);
         heap.sweep_after_epilogue(&mut marks);
         assert_eq!(lent.get(), Some(true), "the provider was lent this heap");
     }
