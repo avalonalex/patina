@@ -113,20 +113,17 @@ mod tests {
 
         let stats = MarkSweepCollector::new().collect(&mut heap, &[]);
         assert_eq!(stats.last_marked.pairs, 2);
-        assert!(heap.free_pairs.is_empty());
+        assert!(!heap.was_swept(first) && !heap.was_swept(second));
         assert_eq!(heap.car(second), TaggedValue::fixnum(2));
 
         of.borrow_mut().pop();
         let stats = MarkSweepCollector::new().collect(&mut heap, &[]);
         assert_eq!(stats.last_swept.pairs, 1, "what `T` no longer holds goes");
-        assert_eq!(heap.free_pairs, vec![second.heap_index()]);
+        assert!(heap.was_swept(second) && !heap.was_swept(first));
 
         drop(of);
         let stats = MarkSweepCollector::new().collect(&mut heap, &[]);
         assert_eq!(stats.last_swept.pairs, 1, "a dropped `T` reports nothing");
-        assert_eq!(
-            heap.free_pairs,
-            vec![second.heap_index(), first.heap_index()]
-        );
+        assert!(heap.was_swept(first) && heap.was_swept(second));
     }
 }

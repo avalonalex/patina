@@ -197,6 +197,17 @@ check build. The stamp is masked so that a check build hashes as a release
 build does. No `HASHED` bit: nothing moves before stage 8
 (`PRD/GC_PRD.md` §2 row 10).
 
+**Tests say "swept", not "on a free list"** (5b.4, #1054). A block pair is
+charged with the whole hole its refill takes, not 16 B at each `cons`, and
+never reaches the arena's free list. So a test shows that a collection
+reclaimed something with `Heap::was_swept` (test-support), which 5b.5 answers
+for block pairs too. The sentinels' decoy and `assert_freed` go through it. A
+trigger or deferral-window test is driven by an arena kind, which is charged
+at each allocation, while pairs stay what such a test keeps live: L is still
+16 B a live pair. The tests that 5b.5 settles are listed on #1054: the
+balance checks with a pair in their window, the census, the byte account's
+arena measurement, teardown's slot count, and #621's pair controls.
+
 ### 3.3 Environments live outside the heap
 
 `Environment` (`crates/patina-core/src/environment.rs:43-53`):

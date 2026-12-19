@@ -548,11 +548,7 @@ mod tests {
         for (ns, placeholder) in namespaces.iter().zip(&placeholders) {
             let store = ns.weak_entries().expect("its store");
             assert_eq!(store.get("later"), None, "every store emptied");
-            assert!(
-                h.free_pair_slots()
-                    .contains(&placeholder.word().heap_index()),
-                "every placeholder freed"
-            );
+            assert!(h.was_swept(placeholder.word()), "every placeholder freed");
         }
         assert_eq!((h.binding_records(), h.cells()), (0, 0));
     }

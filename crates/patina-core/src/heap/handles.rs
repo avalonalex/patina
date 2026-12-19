@@ -640,7 +640,7 @@ mod tests {
         drop(copy);
         assert!(heap.handles.is_empty());
         collect_only(&mut heap, |_| {});
-        assert!(heap.free_pairs.contains(&value.heap_index()));
+        assert!(heap.was_swept(value));
     }
 
     #[test]
@@ -662,7 +662,7 @@ mod tests {
         drop(copy);
         assert!(heap.handles.is_empty());
         collect_only(&mut heap, |_| {});
-        assert!(heap.free_pairs.contains(&value.heap_index()));
+        assert!(heap.was_swept(value));
     }
 
     /// A handle holds only a namespace (#831's ruling on question 1, #835):
@@ -713,7 +713,7 @@ mod tests {
         drop(handle);
         assert!(heap.handles.is_empty());
         collect_only(&mut heap, |_| {});
-        assert!(heap.free_pairs.contains(&value.heap_index()));
+        assert!(heap.was_swept(value));
     }
 
     #[test]
@@ -733,7 +733,7 @@ mod tests {
         drop(env);
         collect_only(&mut heap, |_| {});
         assert_eq!(heap.handles.tracked(), 0, "forgotten once nothing holds it");
-        assert!(heap.free_pairs.contains(&value.heap_index()));
+        assert!(heap.was_swept(value));
     }
 
     #[test]

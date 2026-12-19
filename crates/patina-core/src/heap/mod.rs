@@ -1257,6 +1257,29 @@ impl Heap {
         &self.free_pairs
     }
 
+    /// Whether the last collection swept the object `value` named and
+    /// nothing has been allocated in its place since: how a test shows a
+    /// collection reclaimed something, in words that hold for every
+    /// representation (5b.4, #1054). An arena slot answers from its free
+    /// list; a block pair answers from its granule once 5b.5 moves pairs.
+    /// Read right after a collection, before anything allocates.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn was_swept(&self, value: TaggedValue) -> bool {
+        let index = value.heap_index();
+        if value.is_pair() {
+            self.free_pairs.contains(&index)
+        } else if value.is_vector() {
+            self.free_vectors.contains(&index)
+        } else if value.is_string() {
+            self.free_strings.contains(&index)
+        } else if value.is_object() {
+            self.free_objects.contains(&index) || self.free_code_objects.contains(&index)
+        } else {
+            false
+        }
+    }
+
     // =========================================================================
     // Handles (heap/handles.rs, #605)
     // =========================================================================

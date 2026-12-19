@@ -709,7 +709,7 @@ mod tests {
             GcVerify::OFF,
         );
         assert_eq!(roots.traces.get(), 2);
-        assert!(heap.free_pairs.contains(&value.heap_index()));
+        assert!(heap.was_swept(value));
     }
 
     /// The walk keeps no frame account, so a verified collection counts
