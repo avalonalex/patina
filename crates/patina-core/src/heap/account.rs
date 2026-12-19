@@ -1283,7 +1283,9 @@ impl Heap {
 
     /// The memory the arenas hold now, live or not: every arena's capacity in
     /// slots (occupied, free, or reserved by its `Vec`) and the payloads of
-    /// the occupied slots. A free slot holds a tombstone and no payload. It
+    /// the occupied slots; and the pairs' blocks, 32 KiB each block the
+    /// collector has committed, whatever it holds (5b.5, #1054), without
+    /// their metadata (`metadata-bytes`). A free slot holds a tombstone and no payload. It
     /// does not count the external bytes, which [`Heap::external_bytes`]
     /// reports apart (GC_PRD's footprint is the two together), the free
     /// lists, the mark bits of a collection in progress, the symbol table or
@@ -1296,7 +1298,16 @@ impl Heap {
     /// A walk of the arenas, not a running total: for `(gc-stats)`, not for
     /// a hot path.
     pub fn committed_bytes(&self) -> usize {
-        let slots = self.pairs.capacity() * PAIR_SLOT_BYTES
+        // The pairs' blocks, each whole, live or free (5b.5, #1054).
+        let pairs = self
+            .region
+            .as_ref()
+            .expect("the heap's collector, not out for a collection")
+            .spaces()
+            .pool()
+            .committed_blocks() as usize
+            * patina_gc::space::blocks::BLOCK;
+        let slots = pairs
             + self.vectors.capacity() * VECTOR_SLOT_BYTES
             + self.strings.capacity() * STRING_SLOT_BYTES
             + self.objects.capacity() * OBJECT_SLOT_BYTES;

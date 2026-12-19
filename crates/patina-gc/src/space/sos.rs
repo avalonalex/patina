@@ -91,7 +91,7 @@ use crate::space::blocks::{
 use crate::space::blocks::{RUN_BLOCKS, block_flags};
 use crate::word::Address;
 #[cfg(any(debug_assertions, feature = "gc-check"))]
-use crate::word::GC_POISON;
+use crate::word::{GC_POISON, Word};
 use std::ptr::NonNull;
 
 /// A hole of a block, in granules: `start..end`.
@@ -139,7 +139,15 @@ pub(crate) fn next_hole(
             i += 1;
             continue;
         }
-        if live(i) {
+        let byte = meta[i].load();
+        if byte & STATE == epoch.get() {
+            // A one-granule object, its `END` on its start byte: a pair,
+            // most of what a block holds since 5b.5 (#1054), skipped with
+            // the one read.
+            if byte & END != 0 {
+                i += 1;
+                continue;
+            }
             match meta[i..].iter().position(|m| m.load() & END != 0) {
                 Some(k) => i += k + 1,
                 None => {
@@ -166,6 +174,57 @@ pub(crate) fn next_hole(
     }
     (None, n as u16)
 }
+
+/// The catch-up sweep's clear of one block's metadata: every byte whose
+/// `STATE` is an epoch other than `live` (1 to 3) gets `STATE_FREE`, its
+/// other bits kept. The plain build reads and tests eight bytes at a time
+/// and writes back only a word with a byte to clear: byte by byte, the
+/// sweep of the full blocks cost `eqtable` about 6 instructions a granule
+/// every other major (5b.5, #1054). The threaded build's atomics go byte
+/// by byte.
+fn clear_stale_states(meta: &[MetaByte], live: u8) {
+    #[cfg(not(feature = "threaded"))]
+    {
+        const ONES: u64 = 0x0101_0101_0101_0101;
+        const LOW7: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+        const HIGH: u64 = 0x8080_8080_8080_8080;
+        // Each byte of `x` that is zero, exactly, as its high bit.
+        let zero_bytes = |x: u64| !(((x & LOW7) + LOW7) | x) & HIGH;
+        let states = ONES * u64::from(STATE);
+        let lives = ONES * u64::from(live);
+        let (chunks, rest) = meta.as_chunks::<8>();
+        for chunk in chunks {
+            let word = u64::from_le_bytes(std::array::from_fn(|j| chunk[j].load()));
+            let state = word & states;
+            // Kept: free, live, or not an epoch (bit 2 set: 4 to 7).
+            let keep = zero_bytes(state) | zero_bytes(state ^ lives) | (state & (ONES * 4)) << 5;
+            let clear = !keep & HIGH;
+            if clear != 0 {
+                let new = word & !((clear >> 7) * u64::from(STATE));
+                for (byte, value) in chunk.iter().zip(new.to_le_bytes()) {
+                    byte.store(value);
+                }
+            }
+        }
+        clear_stale_states_bytewise(rest, live);
+    }
+    #[cfg(feature = "threaded")]
+    clear_stale_states_bytewise(meta, live);
+}
+
+/// [`clear_stale_states`] a byte at a time.
+fn clear_stale_states_bytewise(meta: &[MetaByte], live: u8) {
+    for meta in meta {
+        let state = meta.load() & STATE;
+        if state != STATE_FREE && state != live && state <= 3 {
+            meta.set_state(STATE_FREE);
+        }
+    }
+}
+
+/// A block's words of [`GC_POISON`], the poisoning sweep's source.
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+static POISON_BLOCK: [Word; BLOCK / 8] = [GC_POISON; BLOCK / 8];
 
 /// What the classifier found a block to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -298,6 +357,19 @@ struct MutatorRecord {
     local: LocalAllocator,
 }
 
+/// Free a record [`Spaces::bind`] made: [`Spaces::unbind`]'s, and the
+/// drop's of a carrier still bound (`Mutator`'s drop, 5b.5).
+///
+/// # Safety
+///
+/// `record` is a carrier's word at 0x50, non-null, which nothing has freed
+/// and nothing reads again.
+pub(crate) unsafe fn free_record(record: *const ()) {
+    // SAFETY: the caller's: a record `bind` made from `Box::into_raw`,
+    // freed once.
+    drop(unsafe { Box::from_raw(record.cast::<MutatorRecord>().cast_mut()) });
+}
+
 /// The next [`Spaces::id`]: an id is never reused, as a reservation's
 /// address may be once its heap is gone.
 static NEXT_SPACES_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -399,12 +471,12 @@ impl Spaces {
     pub fn unbind(&self, mutator: &mut Mutator) {
         let (buf, l) = self.local(mutator);
         self.retire(buf, l);
-        let record = mutator.record().cast::<MutatorRecord>().cast_mut();
+        let record = mutator.record();
         mutator.set_record(std::ptr::null());
-        // SAFETY: `local` checked the record is one `bind` made here, from
-        // `Box::into_raw`, and only `unbind` frees it, once: the word is
+        // SAFETY: `local` checked the record is one `bind` made here, and
+        // only `unbind` or the carrier's drop frees it, once: the word is
         // cleared above, and `&mut` excludes another reader.
-        drop(unsafe { Box::from_raw(record) });
+        unsafe { free_record(record) };
         self.bound.set(self.bound.get() - 1);
     }
 
@@ -412,6 +484,32 @@ impl Spaces {
     #[inline]
     pub fn bound(&self) -> usize {
         self.bound.get()
+    }
+
+    /// [`Self::local`] without its checks, for a carrier its caller knows
+    /// is bound to this collector (5b.5, #1054: the checks were a tenth of
+    /// `cons`).
+    ///
+    /// # Safety
+    ///
+    /// `mutator` is bound to this collector ([`Self::bind`]), and stays
+    /// bound while the answer is borrowed.
+    #[inline(always)]
+    pub unsafe fn local_bound<'m>(
+        &self,
+        mutator: &'m Mutator,
+    ) -> (&'m BumpBuffer, &'m LocalAllocator) {
+        let record = mutator.record().cast::<MutatorRecord>();
+        debug_assert!(!record.is_null(), "a carrier not bound to a collector");
+        // SAFETY: the caller's: the word at 0x50 is a record `bind` made
+        // for this collector, which lives while `mutator` is borrowed bound,
+        // as in `local`.
+        let record = unsafe { &*record };
+        debug_assert_eq!(
+            record.owner, self.id,
+            "a carrier bound to another heap's collector"
+        );
+        (mutator.buffer(), &record.local)
     }
 
     /// `mutator`'s buffer and allocator, as [`Self::alloc_small`] and
@@ -535,12 +633,7 @@ impl Spaces {
                 block_state::SOS_ACTIVE,
                 "block {k} in use at the catch-up sweep: a buffer not retired"
             );
-            for meta in regions.block_meta(block) {
-                let state = meta.load() & STATE;
-                if state != STATE_FREE && state != live && state <= 3 {
-                    meta.set_state(STATE_FREE);
-                }
-            }
+            clear_stale_states(regions.block_meta(block), live);
             entry.set_swept_epoch(self.major);
         }
     }
@@ -572,11 +665,29 @@ impl Spaces {
         let regions = self.regions();
         let epoch = self.epoch.get();
         let mut poisoned = 0;
-        let mut poison = |base: usize, g: usize| {
-            let at = base + g * GRANULE;
-            regions.slot(Address::new(at)).store(GC_POISON);
-            regions.slot(Address::new(at + 8)).store(GC_POISON);
-            poisoned += 1;
+        // A run of free granules from `g`, poisoned with one copy: granule
+        // by granule, two checked stores each, a major's sweep of a heap's
+        // blocks cost a core test under Miri seconds (5b.5, #1054).
+        let mut poison = |base: usize, g: usize, run: usize| {
+            debug_assert!(g + run <= GRANULES_PER_BLOCK);
+            let at = Address::new(base + g * GRANULE);
+            debug_assert!(regions.block_of(at).is_some());
+            // SAFETY: `run` granules of one block of the data from `at`,
+            // inside the reservation, written through its base's
+            // provenance (`ptr_in_data`), from a static of as many words or
+            // more. The world is stopped (the pause), and no reference to
+            // a granule no live object covers is held across the sweep:
+            // every access to the words is through a `HeapSlot` made anew
+            // from the base, or a raw pointer from it (`HeapSlot::at`'s
+            // contract).
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    POISON_BLOCK.as_ptr(),
+                    regions.ptr_in_data(at).cast::<Word>().as_ptr(),
+                    2 * run,
+                );
+            }
+            poisoned += run as u64;
         };
         for k in 0..self.pool.committed_blocks() {
             let block = BlockIndex::new(k);
@@ -592,15 +703,19 @@ impl Spaces {
                                 None => break,
                             }
                         } else {
-                            poison(base, g);
-                            g += 1;
+                            let run = meta[g..]
+                                .iter()
+                                .position(|m| m.load() & STATE == epoch)
+                                .unwrap_or(GRANULES_PER_BLOCK - g);
+                            poison(base, g, run);
+                            g += run;
                         }
                     }
                 }
                 // A protected run's blocks were poisoned before it was
                 // protected, and a write would fault.
                 space_id::NONE if regions.entry(block).flags() & block_flags::PROTECTED != 0 => {}
-                space_id::NONE => (0..GRANULES_PER_BLOCK).for_each(|g| poison(base, g)),
+                space_id::NONE => poison(base, 0, GRANULES_PER_BLOCK),
                 _ => {}
             }
         }
@@ -652,6 +767,10 @@ impl Spaces {
             }
             let base = regions.block_addr(block).get();
             let meta = regions.block_meta(block);
+            // SAFETY: the block's first byte, in the data; the words read
+            // through it below are the block's, inside it. The pause has
+            // the world stopped, and nothing writes them meanwhile.
+            let words = unsafe { regions.ptr_in_data(Address::new(base)) }.cast::<Word>();
             let mut g = 0;
             while g < GRANULES_PER_BLOCK {
                 let state = meta[g].load() & STATE;
@@ -672,10 +791,16 @@ impl Spaces {
                         done.aged += 1;
                     }
                     _ => {
-                        let at = base + g * GRANULE;
-                        let poisoned =
-                            |at: usize| regions.slot(Address::new(at)).load() == GC_POISON;
-                        if !(poisoned(at) && poisoned(at + 8)) {
+                        // Read through the block's pointer: through a
+                        // checked slot each, the words cost a core test
+                        // under Miri seconds a major (5b.5, #1054).
+                        // SAFETY: granule `g`'s two words, inside the block,
+                        // aligned (the base is the block's); a raw read, as
+                        // `HeapSlot::at`'s contract allows beside slots.
+                        let (car, cdr) =
+                            unsafe { (words.add(2 * g).read(), words.add(2 * g + 1).read()) };
+                        if !(car == GC_POISON && cdr == GC_POISON) {
+                            let at = base + g * GRANULE;
                             meta[g].store(STATE_QUARANTINED);
                             regions.next_generation(Address::new(at));
                             done.entered += 1;
@@ -795,7 +920,16 @@ impl Spaces {
             && end <= buf.limit()
         {
             buf.ap.set(end);
-            return self.regions().ptr(Address::new(ap));
+            let regions = self.regions();
+            debug_assert!(
+                regions.block_of(Address::new(ap)).is_some(),
+                "a buffer outside the data"
+            );
+            // SAFETY: a buffer is set only by a refill, to a hole of a block
+            // of the data (`refill`, `alloc_slow`), and a retired one never
+            // gets here: so `ap` is in the data, inside the reservation.
+            // Its range check was a tenth of `cons` (5b.5, #1054).
+            return unsafe { regions.ptr_in_data(Address::new(ap)) };
         }
         self.alloc_slow(buf, l, bytes)
     }
@@ -1043,8 +1177,21 @@ impl Spaces {
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
                 Some(block) => {
                     let base = regions.block_addr(block).get();
-                    for at in (base..base + BLOCK).step_by(8) {
-                        regions.slot(Address::new(at)).store(GC_POISON);
+                    // One copy: word by word through checked slots, a fresh
+                    // block cost a core test under Miri three seconds
+                    // (5b.5, #1054).
+                    // SAFETY: the block's `BLOCK` bytes, in the data, just
+                    // claimed and named by no word yet, written through the
+                    // reservation's provenance from a static of as many.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            POISON_BLOCK.as_ptr(),
+                            regions
+                                .ptr_in_data(Address::new(base))
+                                .cast::<Word>()
+                                .as_ptr(),
+                            BLOCK / 8,
+                        );
                     }
                     block
                 }
@@ -1098,9 +1245,10 @@ impl Spaces {
     ///
     /// # Panics
     ///
-    /// If the span is not in the data; in debug builds, if the byte changed
-    /// since validation, or the extent leaves its block or is empty.
-    #[inline]
+    /// In debug builds, if the span is not in the data, the byte changed
+    /// since validation, or the extent leaves its block or is empty:
+    /// validation put it there, so release builds check it no more (5b.5).
+    #[inline(always)]
     pub(crate) fn mark_span(&self, span: &crate::space::mark::ObjSpan) -> Option<u8> {
         let regions = self.regions();
         let epoch = self.epoch.get();
@@ -1108,7 +1256,9 @@ impl Spaces {
         if old & STATE == epoch {
             return None;
         }
-        let start = regions.meta(span.start);
+        // SAFETY: validation put the span in its block, in the data
+        // (`Regions::object_at`, `span_of`).
+        let start = unsafe { regions.meta_in_data(span.start) };
         debug_assert_eq!(start.load(), old, "a span marked after its byte changed");
         debug_assert!(
             span.granules >= 1
@@ -1120,12 +1270,25 @@ impl Spaces {
             span.start
         );
         #[cfg(not(feature = "threaded"))]
-        start.store(old & !STATE | epoch);
+        if span.granules == 1 {
+            // One granule, its last too: the mark and its `END` in one
+            // store, as a pair is marked (5b.5, #1054).
+            start.store(old & !STATE | epoch | END);
+        } else {
+            start.store(old & !STATE | epoch);
+            let last = Address::new(span.start.get() + (span.granules as usize - 1) * GRANULE);
+            // SAFETY: the span's last granule, in its block (as above).
+            unsafe { regions.meta_in_data(last) }.fetch_or(END);
+        }
         #[cfg(feature = "threaded")]
-        start.set_state(epoch);
-        let last = Address::new(span.start.get() + (span.granules as usize - 1) * GRANULE);
-        regions.meta(last).fetch_or(END);
-        let entry = regions.entry(span.block);
+        {
+            start.set_state(epoch);
+            let last = Address::new(span.start.get() + (span.granules as usize - 1) * GRANULE);
+            // SAFETY: the span's last granule, in its block (as above).
+            unsafe { regions.meta_in_data(last) }.fetch_or(END);
+        }
+        // SAFETY: the span's block, which validation found in the data.
+        let entry = unsafe { regions.entry_of(span.block) };
         if entry.counted_epoch() != self.major {
             entry.set_live_granules(0);
             entry.set_counted_epoch(self.major);
@@ -1797,6 +1960,24 @@ mod tests {
         bytes[2047] = END;
         assert_eq!(sweep(&mut bytes, 0, 1), (hole(4, 2040), 2040));
         assert_eq!(sweep(&mut bytes, 2040, 1), (None, 2048));
+    }
+
+    /// The catch-up sweep's clear, eight bytes at a time (5b.5, #1054),
+    /// agrees with the byte-by-byte rule on every byte value at every
+    /// offset in a word, for each live epoch.
+    #[test]
+    fn the_stale_state_clear_matches_the_bytewise_rule() {
+        for live in 1..=3u8 {
+            let mut fast = [0u8; GRANULES_PER_BLOCK];
+            for (i, b) in fast.iter_mut().enumerate() {
+                *b = ((i * 37 + i / 256) % 256) as u8;
+            }
+            let mut slow = fast;
+            clear_stale_states(MetaByte::from_mut_slice(&mut fast), live);
+            clear_stale_states_bytewise(MetaByte::from_mut_slice(&mut slow), live);
+            assert_eq!(fast, slow, "live epoch {live}");
+            assert!(fast.iter().any(|&b| b & STATE == live));
+        }
     }
 
     #[test]

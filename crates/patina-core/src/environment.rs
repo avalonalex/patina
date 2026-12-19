@@ -875,7 +875,7 @@ fn flagged_record_in_a_slot(name: &str) -> ! {
 /// another table shares, as each identity's renamed global is its slot's
 /// name — and the values, which live in the arenas and are
 /// charged there, as are the binding records and cells (#834): each a pair,
-/// charged in the live bytes as the pair arena's and never here. An
+/// charged in the live bytes as every pair is and never here. An
 /// estimate, then, of the tables a namespace fills by
 /// the hundred, and close for those: allocator overhead is not modelled.
 /// Outside any namespace, and so not counted here: the VM's code units and
@@ -9538,14 +9538,14 @@ mod gc_edge_tests {
             record.value(&h);
         });
         assert!(
-            read_record.contains("use-after-free"),
+            read_record.contains("has been freed"),
             "a freed record: {read_record}"
         );
         let read_cell = refused(|| {
             cell.value(&h);
         });
         assert!(
-            read_cell.contains("use-after-free"),
+            read_cell.contains("has been freed"),
             "a freed cell: {read_cell}"
         );
     }

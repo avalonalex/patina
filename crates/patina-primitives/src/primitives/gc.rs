@@ -69,7 +69,7 @@
 //! - `metadata-bytes`: the metadata bytes and block table entries of the
 //!   blocks the spaces have claimed, 2,064 B a block (GC_PRD §17.1; 5a.5,
 //!   #1053). The footprint leaves them out; `max_heap` will count them
-//!   (stage 5e). 0 until the heap allocates in its reservation (#1054).
+//!   (stage 5e). The pairs' blocks since 5b.5 (#1054).
 //!
 //! The frames a tree-walker closure or capture holds are charged exactly
 //! (#991): each frame once, at its first capture in an epoch, at what it

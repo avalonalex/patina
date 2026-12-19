@@ -41,6 +41,18 @@
     )
 )]
 
+// Linux and macOS only (the owner's ruling D2 of 2026-12-19 on #1054): the
+// heap reserves its address space with `mmap` and commits and protects its
+// blocks with `mprotect` (`heap/reservation.rs`; patina-gc's `vm`), which
+// have no non-unix implementation, and CI builds neither Windows nor any
+// other non-unix target. Miri, on a unix host, reserves through an
+// allocation (`VecBacked`) instead.
+#[cfg(not(unix))]
+compile_error!(
+    "patina supports Linux and macOS only: the heap's reservation of address space needs mmap \
+     (#1054's D2)"
+);
+
 // `#[derive(Trace)]` names the trait it implements `::patina_core::Trace`,
 // which resolves inside this crate too through this alias (#686).
 extern crate self as patina_core;

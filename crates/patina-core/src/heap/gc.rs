@@ -143,7 +143,9 @@ impl BitSet {
 /// [`GcVisitor::finish`], consumed by `Heap::sweep`.
 #[derive(Debug)]
 pub struct MarkBits {
-    pub(crate) pairs: BitSet,
+    /// The pairs' marks, which the collector's blocks hold since pairs
+    /// moved there (5b.5, #1054).
+    pub(crate) pairs: PairMarks,
     pub(crate) vectors: BitSet,
     pub(crate) strings: BitSet,
     pub(crate) objects: BitSet,
@@ -180,8 +182,59 @@ pub struct MarkBits {
     pub(crate) marking: u64,
 }
 
+/// Where a marking's judgment of the pairs is (5b.5, #1054): the pairs
+/// are in the collector's blocks, whose marks the bits do not hold.
+#[derive(Debug)]
+pub(crate) enum PairMarks {
+    /// A major of the heap's collector marked them (`mark_with_region`),
+    /// `marked` of them: its marks answer for each one
+    /// ([`Heap::survives`]), until the next major.
+    Region { marked: usize },
+    /// The reference marker's (`run_mark_phase`, test builds): the
+    /// addresses of the pairs it marked.
+    #[cfg(test)]
+    Reference(FxHashSet<usize>),
+    /// No pair is live: teardown's bits ([`Heap::teardown`]).
+    Dead,
+}
+
+impl PairMarks {
+    /// How many pairs the marking found live.
+    fn count(&self) -> usize {
+        match self {
+            Self::Region { marked } => *marked,
+            #[cfg(test)]
+            Self::Reference(set) => set.len(),
+            Self::Dead => 0,
+        }
+    }
+
+    /// Whether `pair` was marked, where the bits know: `None` for the
+    /// region's, which [`Heap::survives`] asks.
+    #[inline(always)]
+    fn is_marked(&self, pair: TaggedValue) -> Option<bool> {
+        match self {
+            Self::Region { .. } => None,
+            #[cfg(test)]
+            Self::Reference(set) => Some(set.contains(&pair_address(pair))),
+            Self::Dead => {
+                let _ = pair;
+                Some(false)
+            }
+        }
+    }
+}
+
+/// The address of the granule `pair` names, without its stamp.
+#[cfg(test)]
+#[inline(always)]
+pub(crate) fn pair_address(pair: TaggedValue) -> usize {
+    patina_gc::Address::of_word(pair.to_word()).get()
+}
+
 impl MarkBits {
-    /// Whether `tv`'s cell is marked, or `None` if no arena tracks it.
+    /// Whether `tv`'s cell is marked, or `None` if no arena tracks it, nor
+    /// the bits a pair's mark (the region's: [`Heap::survives`]).
     ///
     /// The one place the tag → arena mapping is written for *reading*.
     /// `GcVisitor::visit` writes the same mapping but its arms differ per
@@ -196,7 +249,7 @@ impl MarkBits {
     #[inline(always)]
     pub(super) fn is_marked(&self, tv: TaggedValue) -> Option<bool> {
         if tv.is_pair() {
-            Some(self.pairs.get(tv.heap_index() as usize))
+            self.pairs.is_marked(tv)
         } else if tv.is_vector() {
             Some(self.vectors.get(tv.heap_index() as usize))
         } else if tv.is_string() {
@@ -213,7 +266,7 @@ impl MarkBits {
         // The empty set, id 0, is never given up.
         scope_sets.set(0);
         Self {
-            pairs: BitSet::new(heap.pairs.len()),
+            pairs: PairMarks::Dead,
             vectors: BitSet::new(heap.vectors.len()),
             strings: BitSet::new(heap.strings.len()),
             objects: BitSet::new(heap.objects.len()),
@@ -274,7 +327,7 @@ impl MarkBits {
     /// mark bits as scratch space.
     pub fn marked(&self) -> ArenaCounts {
         ArenaCounts {
-            pairs: self.pairs.count_ones(),
+            pairs: self.pairs.count(),
             vectors: self.vectors.count_ones(),
             strings: self.strings.count_ones(),
             objects: self.objects.count_ones(),
@@ -1611,9 +1664,14 @@ impl<'h> GcVisitor<'h> {
         )
     )]
     pub(crate) fn new(heap: &'h Heap) -> Self {
+        let marks = MarkBits {
+            #[cfg(test)]
+            pairs: PairMarks::Reference(FxHashSet::default()),
+            ..MarkBits::begin_marking(heap)
+        };
         let mut visitor = Self {
             heap,
-            marks: MarkBits::begin_marking(heap),
+            marks,
             worklist: Vec::new(),
             walks: TreeWalks::marking(heap),
             seen_link_tables: FxHashSet::default(),
@@ -1642,8 +1700,12 @@ impl<'h> GcVisitor<'h> {
     pub(crate) fn visit(&mut self, tv: TaggedValue) {
         let heap = self.heap;
         let newly_marked = if tv.is_pair() {
-            heap.pair_checks.check_reached("pair", tv);
-            self.marks.pairs.set(tv.heap_index() as usize)
+            heap.regions().check_stamp(tv.to_word());
+            match &mut self.marks.pairs {
+                #[cfg(test)]
+                PairMarks::Reference(set) => set.insert(pair_address(tv)),
+                _ => unreachable!("the reference marker marks into its own set"),
+            }
         } else if tv.is_vector() {
             heap.vector_checks.check_reached("vector", tv);
             self.marks.vectors.set(tv.heap_index() as usize)
@@ -1956,7 +2018,7 @@ pub(crate) fn trace_children<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap,
     // has no index (5b.5, #1054).
     let idx = || tv.heap_index() as usize;
     if tv.is_pair() {
-        let (car, cdr) = heap.pairs[idx()];
+        let (car, cdr) = heap.get_pair(tv);
         edges.value(car);
         edges.value(cdr);
     } else if tv.is_vector() {
@@ -2360,6 +2422,24 @@ impl Heap {
         self.sweep_after_epilogue(marks)
     }
 
+    /// Whether the object `tv` names survived the marking `marks` came
+    /// from: its bit, and for a pair the bits' judgment or, after a major
+    /// of the heap's collector, its mark in the blocks
+    /// ([`MarkRegion::is_marked`](patina_gc::MarkRegion::is_marked), 5b.5,
+    /// #1054). True for an immediate, and for a word nothing judges.
+    pub(super) fn survives(&self, marks: &MarkBits, tv: TaggedValue) -> bool {
+        match marks.is_marked(tv) {
+            Some(marked) => marked,
+            None if tv.is_pair() => self
+                .region
+                .as_ref()
+                .expect("the heap's collector, back after its major")
+                .is_marked(tv.to_word())
+                .unwrap_or(true),
+            None => true,
+        }
+    }
+
     /// The passes of [`Self::sweep`] before its arenas' sweep that a major
     /// of `MarkRegion` runs in its epilogue instead, in contract order
     /// (`CoreSteps` in `heap/arena_space.rs`, §9.9's steps 6 and 8): the
@@ -2377,13 +2457,14 @@ impl Heap {
         let dead_ports = self
             .handles
             .ports()
-            .take_dead_plain(|object| marks.is_marked(object).unwrap_or(true));
+            .take_dead_plain(|object| self.survives(marks, object));
         drop(dead_ports);
         // The namespaces' weak entries (§9.9 step 6, as built; #836): every
         // placeholder, and every host read-through record over one, that no
         // traced link table marked, taken out of its namespace's store while
-        // the bits are complete and before the pair arena's sweep frees its
-        // pairs, which then frees them as the garbage they are. Their counts
+        // the bits are complete, judged by the collector's marks
+        // (`Heap::survives`), whose major freed their pairs as the garbage
+        // they are (5b.5, #1054). Their counts
         // and charges are given back borrow-free through each store's
         // account, before the account is settled, and their names dropped
         // after the list's access (`HeapTable`'s rule). One access over an
@@ -2391,7 +2472,7 @@ impl Heap {
         let dead_placeholders = self
             .handles
             .placeholders()
-            .take_dead(|record| marks.is_marked(record).unwrap_or(true));
+            .take_dead(|record| self.survives(marks, record));
         drop(dead_placeholders);
         // The dead VM code descriptors' entries in the code store (#942),
         // taken out by their owners' marks while the bits are complete and
@@ -2403,7 +2484,7 @@ impl Heap {
         // entry, and this takes nothing for it.
         self.handles
             .code()
-            .take_dead(|object| marks.is_marked(object).unwrap_or(true));
+            .take_dead(|object| self.survives(marks, object));
     }
 
     /// [`Self::sweep`] after a major of `MarkRegion` whose epilogue ran
@@ -2460,21 +2541,14 @@ impl Heap {
         // The payloads of the slots freed, measured before their tombstones
         // drop them.
         let mut freed_payload = 0usize;
+        // The pairs are the collector's blocks', which its major swept: what
+        // it freed is what was there less what it kept (5b.5, #1054).
+        let pairs_kept = marks.pairs.count();
+        let pairs_freed = (self.pairs_kept + self.pairs_since_gc).saturating_sub(pairs_kept);
+        self.pairs_kept = pairs_kept;
+        self.pairs_since_gc = 0;
         let swept = ArenaCounts {
-            pairs: sweep_arena(
-                "pair",
-                &mut self.pairs,
-                &mut self.free_pairs,
-                &mut marks.pairs,
-                &mut self.pair_checks,
-                // SAFETY: `sweep_arena` passes only an index of this arena
-                // that it is freeing, and the word goes only to the slot
-                // checks, which unstamp it.
-                |index| unsafe { TaggedValue::pair(index) },
-                super::GC_CHECK,
-                || (TaggedValue::GC_POISON, TaggedValue::GC_POISON),
-                |_, _| true,
-            ),
+            pairs: pairs_freed,
             vectors: sweep_arena(
                 "vector",
                 &mut self.vectors,
@@ -2651,6 +2725,12 @@ impl Heap {
     /// charged with no heap borrow, as they do in any sweep. The interpreter's current ports go
     /// back to its standard ones first (#618), so a file port left current
     /// is let go of too, and written out with the rest.
+    ///
+    /// The pairs are not freed: they hold no `Rc`, so no cycle runs through
+    /// them, and their granules go with the reservation when the heap drops
+    /// (5b.5, #1054). The placeholder pass takes every record as dead
+    /// ([`PairMarks::Dead`]), so a namespace that outlives the heap keeps
+    /// none.
     ///
     /// What is left is an empty heap, every slot free and the interned
     /// symbols and core forms forgotten with them, since nothing marks them
@@ -3193,13 +3273,9 @@ mod tests {
         // `live-objects` is the marking's count of every kind (5a.0.8b).
         assert_eq!(heap.gc_live_objects(), stats.last_marked.total());
         assert_eq!(heap.stats().gc_live_objects, 1);
-
-        // The freed slot is reused in place by the arena's allocation path.
-        // A block pair's granule waits out a check build's quarantine
-        // first, so 5b.5 restates this half with #621's reuse controls.
-        let reused = heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::fixnum(6));
-        assert_eq!(reused.heap_index(), dead.heap_index());
-        assert!(!heap.was_swept(dead));
+        // A freed granule's reuse, which waits out a check build's
+        // quarantine first, is #621's reuse controls' since 5b.5 (#1054):
+        // `heap::check`'s `reused_pair`.
     }
 
     /// Every collection the arenas run marks the whole heap, so its stats
@@ -4941,7 +5017,8 @@ mod tests {
     #[test]
     fn the_byte_account_balances() {
         fn occupied(heap: &Heap) -> u64 {
-            let slots = (heap.pairs.len() - heap.free_pairs.len()) * PAIR_SLOT_BYTES
+            // The pairs the blocks hold, live or not yet found dead (5b.5).
+            let slots = heap.stats().pairs * PAIR_SLOT_BYTES
                 + (heap.vectors.len() - heap.free_vectors.len()) * VECTOR_SLOT_BYTES
                 + (heap.strings.len() - heap.free_strings.len()) * STRING_SLOT_BYTES
                 + (heap.objects.len() - heap.free_objects.len() - heap.free_code_objects.len())
@@ -4956,10 +5033,17 @@ mod tests {
                 + heap.account.frames_charged
                 + heap.account.shared.frames_grown()
         }
-        // What `committed_bytes` should report, measured: every arena's
-        // capacity in slots and the occupied slots' payloads.
+        // What `committed_bytes` should report, measured: the pairs'
+        // committed blocks (5b.5), every arena's capacity in slots and the
+        // occupied slots' payloads.
         fn committed(heap: &Heap) -> usize {
-            heap.pairs.capacity() * PAIR_SLOT_BYTES
+            heap.region
+                .as_ref()
+                .unwrap()
+                .spaces()
+                .pool()
+                .committed_blocks() as usize
+                * patina_gc::space::blocks::BLOCK
                 + heap.vectors.capacity() * VECTOR_SLOT_BYTES
                 + heap.strings.capacity() * STRING_SLOT_BYTES
                 + heap.objects.capacity() * OBJECT_SLOT_BYTES
@@ -5713,7 +5797,8 @@ mod tests {
             let vector = heap.alloc_vector(vec![symbol; 4]);
             // The heap now holds the environment, which holds the heap.
             heap.alloc_environment_specifier(env, false);
-            heap.alloc_pair(symbol, vector)
+            heap.alloc_pair(symbol, vector);
+            vector
         };
         let heap = shared.downgrade();
         assert_eq!(shared.borrow().namespaces(), 1);
@@ -5733,9 +5818,12 @@ mod tests {
             0,
             "a namespace outlived teardown"
         );
+        // An arena's value is refused once teardown has freed its slot. A
+        // pair is not: its granule, which holds no `Rc` to free, goes with
+        // the reservation when the heap drops (5b.5, #1054).
         if GC_CHECK {
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                shared.borrow().get_pair(kept);
+                shared.borrow().vector_len(kept);
             }));
             assert!(read.is_err(), "a value read after teardown");
         }
@@ -5980,12 +6068,33 @@ mod tests {
         )
     }
 
+    /// `word` with its stamp moved one on: what a reference to a pair whose
+    /// granule a major freed carries (5b.1 PR 3), in a check build.
+    fn stale(word: TaggedValue) -> TaggedValue {
+        // SAFETY: a forged word, which only a check that must refuse it
+        // reads.
+        unsafe {
+            TaggedValue::from_word(Word::from_raw(word.raw() ^ (1 << patina_gc::STAMP_SHIFT)))
+        }
+    }
+
+    /// The reference marker's bits with `kept` marked by hand, as a trace
+    /// that missed what they hold would leave them.
+    fn marked_by_hand(heap: &Heap, kept: &[TaggedValue]) -> MarkBits {
+        MarkBits {
+            pairs: PairMarks::Reference(kept.iter().map(|&pair| pair_address(pair)).collect()),
+            ..MarkBits::for_heap(heap)
+        }
+    }
+
     /// `check_swept`'s control for a placeholder kept over a freed cell
     /// (#836): the trace marks a kept record's car and cdr, so only marks
     /// made by hand, as a trace that missed the cell would leave them,
-    /// reach this. The pass keeps the marked record, the pair sweep frees
-    /// its cell, and the check refuses the entry before anything reads the
-    /// cell.
+    /// reach this. The pass keeps the marked record, whose cell is freed,
+    /// and the check refuses the entry before anything reads the cell.
+    /// Pairs are in blocks since 5b.5 (#1054), freed by the collector's
+    /// major alone, so the record names its cell by the stale word a
+    /// major's free leaves (5b.1 PR 3).
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
@@ -5998,15 +6107,18 @@ mod tests {
         let cell = BindingCell::new_own(&mut heap, TaggedValue::UNBOUND, 7);
         let record = Record::placeholder(&mut heap, cell);
         handle.store().insert(Rc::from("later"), record);
-        let mut marks = MarkBits::for_heap(&heap);
-        marks.pairs.set(record.word().heap_index() as usize);
+        let dead = stale(cell.word());
+        heap.regions()
+            .slot(patina_gc::Address::of_word(record.word().to_word()))
+            .store(dead.to_word());
+        let mut marks = marked_by_hand(&heap, &[record.word()]);
         heap.sweep(&mut marks);
     }
 
     /// The same for a weak read-through record kept over a freed parent
     /// (#836): marks made by hand keep the record and the cell it names,
-    /// and the pair sweep frees the parent placeholder under it, which the
-    /// check refuses.
+    /// and the parent placeholder under it is freed, named by the stale
+    /// word a major's free leaves (5b.5), which the check refuses.
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
@@ -6021,9 +6133,11 @@ mod tests {
         let unbound = BindingCell::free(&mut heap, TaggedValue::UNBOUND);
         let child = Record::read_through(&mut heap, unbound, parent);
         handle.store().insert(Rc::from("y"), child);
-        let mut marks = MarkBits::for_heap(&heap);
-        marks.pairs.set(child.word().heap_index() as usize);
-        marks.pairs.set(unbound.word().heap_index() as usize);
+        let at = patina_gc::Address::of_word(child.word().to_word());
+        heap.regions()
+            .slot(patina_gc::Address::new(at.get() + 8))
+            .store(stale(parent.word()).to_word());
+        let mut marks = marked_by_hand(&heap, &[child.word(), unbound.word()]);
         heap.sweep(&mut marks);
     }
 
@@ -6522,7 +6636,9 @@ mod tests {
         not(any(debug_assertions, feature = "gc-check")),
         ignore = "needs a check build"
     )]
-    #[should_panic(expected = "dangling reference: pair slot 0 is free, but marking reached it")]
+    // A pair's granule is poisoned when it is freed (5b.1), and the marker
+    // refuses the poison it reads through a root's word (5b.5, #1054).
+    #[should_panic(expected = "a stale reference reached granules the poisoning sweep freed")]
     fn marking_a_free_pair_panics() {
         collect_with_a_root_naming_a_free_slot(|heap| {
             heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL)
@@ -6566,7 +6682,8 @@ mod tests {
         not(any(debug_assertions, feature = "gc-check")),
         ignore = "needs a check build"
     )]
-    #[should_panic(expected = "use-after-free")]
+    // The granule moved a generation when the pair died (5b.1 PR 3, 5b.5).
+    #[should_panic(expected = "so the object it was made for has been freed")]
     fn swept_pair_access_panics_in_debug() {
         let mut heap = Heap::new();
         let dead = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);

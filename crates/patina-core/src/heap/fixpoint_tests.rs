@@ -32,7 +32,7 @@ use crate::heap::handles::Owned;
 use crate::link_table::LinkTable;
 use crate::scope::{ScopeId, ScopeSet as Scopes};
 use crate::tagged_value::TaggedValue;
-use patina_gc::{HeapConfig, MarkRegion, RootPass, RootProvider};
+use patina_gc::{RootPass, RootProvider};
 
 /// Roots, each reported pinned.
 struct Roots(Vec<TaggedValue>);
@@ -88,7 +88,16 @@ enum Finish {
 }
 
 fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits, finish: Finish) -> (Outcome, u64) {
-    let marked = shape.made.iter().map(|&v| marks.is_marked(v)).collect();
+    // A pair's mark is the region's after its major (5b.5, #1054).
+    let marked = shape
+        .made
+        .iter()
+        .map(|&v| {
+            marks
+                .is_marked(v)
+                .or_else(|| Some(heap.survives(&marks, v)))
+        })
+        .collect();
     let broken = shape
         .made
         .iter()
@@ -157,13 +166,14 @@ fn compare_shared(build: impl Fn(&SharedHeap) -> Shape) -> (Outcome, u64, u64) {
     let shared = new_shared_heap();
     let shape = build(&shared);
     let mut by_region = shared.borrow_mut();
-    let mut collector = MarkRegion::new(&HeapConfig::default(), patina_gc::vm::default_vm())
-        .expect("a collector's reservation");
+    // The heap's own collector, which holds its pairs (5b.5, #1054).
+    let mut collector = by_region.take_region();
     let marks = mark_with_region(
         &mut collector,
         &mut by_region,
         &[&Roots(shape.roots.clone())],
     );
+    by_region.put_region(collector);
     let (region, _) = outcome(&mut by_region, &shape, marks, Finish::AfterEpilogue);
     assert_eq!(
         ours, region,

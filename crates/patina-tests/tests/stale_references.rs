@@ -120,24 +120,28 @@ control!(
     read_after_a_collection(tree_walker_interpreter(), "(make-bytevector 3 7)")
 );
 
+// A pair is in the collector's blocks since 5b.5 (#1054). Its granule moves
+// a generation when the pair dies (5b.1 PR 3), so the held word's stamp is
+// stale whether or not another pair has taken the granule since; and the
+// granule is poisoned until one does, which the marker refuses.
 control!(
     held_pair_whose_slot_is_reused_vm,
-    "stale pair reference, slot",
+    "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
     read_after_its_slot_is_reused(vm_interpreter())
 );
 control!(
     held_pair_whose_slot_is_reused_tree_walker,
-    "stale pair reference, slot",
+    "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
     read_after_its_slot_is_reused(tree_walker_interpreter())
 );
 
 control!(
     stale_pair_bound_in_the_global_environment_vm,
-    "is free, but marking reached it",
+    "a stale reference reached granules the poisoning sweep freed",
     bind_and_collect(vm_interpreter())
 );
 control!(
     stale_pair_bound_in_the_global_environment_tree_walker,
-    "is free, but marking reached it",
+    "a stale reference reached granules the poisoning sweep freed",
     bind_and_collect(tree_walker_interpreter())
 );

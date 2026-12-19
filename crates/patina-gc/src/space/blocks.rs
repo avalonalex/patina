@@ -413,6 +413,62 @@ impl Regions {
         unsafe { self.at::<MetaByte>(byte) }
     }
 
+    /// [`Self::meta`] without its range check, for the marker's path, on
+    /// an address validation has put in the data (5b.5, #1054: the check
+    /// cost a third of marking a pair).
+    ///
+    /// # Safety
+    ///
+    /// `address` is in the data: [`Self::block_of`] answers `Some` for it.
+    #[inline(always)]
+    pub(crate) unsafe fn meta_in_data(&self, address: Address) -> &MetaByte {
+        debug_assert!(
+            self.block_of(address).is_some(),
+            "{address:?}, outside the data"
+        );
+        let byte = self.meta_bias.wrapping_add(address.get() >> 4);
+        // SAFETY: the caller's: `address` is in the data, so `byte` is its
+        // granule's metadata byte, as in `meta`.
+        unsafe { self.at::<MetaByte>(byte) }
+    }
+
+    /// [`Self::slot`] without its range check, for the marker's scan of an
+    /// object validation found (5b.5, #1054).
+    ///
+    /// # Safety
+    ///
+    /// `address` is an 8-aligned word of the data.
+    #[inline(always)]
+    pub(crate) unsafe fn slot_in_data(&self, address: Address) -> &HeapSlot {
+        debug_assert!(
+            address.is_aligned(8) && self.block_of(address).is_some(),
+            "a slot at {address:?}, not a word of the data"
+        );
+        // SAFETY: the caller's, and `slot`'s for the rest.
+        unsafe { HeapSlot::at(self.reservation.base(), address) }
+    }
+
+    /// [`Self::entry`] without its range check, for a block validation
+    /// answered (5b.5, #1054).
+    ///
+    /// # Safety
+    ///
+    /// `block` is below [`Self::blocks`].
+    #[inline(always)]
+    pub(crate) unsafe fn entry_of(&self, block: BlockIndex) -> &BlockEntry {
+        debug_assert!(
+            block.0 < self.carve.blocks,
+            "block {} of {}",
+            block.0,
+            self.carve.blocks
+        );
+        let at = self.reservation.base().addr().get()
+            + self.carve.table_off
+            + block.0 as usize * BLOCK_ENTRY;
+        // SAFETY: the caller's: the entry is inside the table, as `entry`'s.
+        unsafe { self.at::<BlockEntry>(at) }
+    }
+
     /// The 2048 metadata bytes of block `block`.
     ///
     /// # Panics
@@ -564,6 +620,57 @@ impl Regions {
         unsafe { self.at::<BlockEntry>(at) }
     }
 
+    /// The two words of the granule at `address` as slots, with one range
+    /// check for both: a pair's car and cdr, which core reads on every
+    /// `car` and `cdr` (5b.5, #1054).
+    ///
+    /// # Panics
+    ///
+    /// If `address` is not a 16-aligned granule of the data.
+    #[inline(always)]
+    pub fn granule_slots(&self, address: Address) -> (&HeapSlot, &HeapSlot) {
+        if !address.is_aligned(GRANULE) || self.block_of(address).is_none() {
+            refuse_granule(address);
+        }
+        let base = self.reservation.base();
+        // SAFETY: as `slot`'s, for each of the granule's two words: the
+        // granule is 16-aligned and in the data, so both its words are
+        // aligned words of the data, inside the reservation.
+        unsafe {
+            (
+                HeapSlot::at(base, address),
+                HeapSlot::at(base, Address::new(address.get() + 8)),
+            )
+        }
+    }
+
+    /// [`Self::granule_slots`] at the granule `word` names: its address
+    /// bits, which are 16-aligned whatever the word, so the range check is
+    /// the one test. Core's pair accessors read through it (5b.5, #1054).
+    ///
+    /// # Panics
+    ///
+    /// If the address is not in the data.
+    #[inline(always)]
+    pub fn granule_slots_of(&self, word: Word) -> (&HeapSlot, &HeapSlot) {
+        let address = Address::of_word(word);
+        if self.block_of(address).is_none() {
+            // Out of line, so that the accessors inline into their callers:
+            // with the panic's formatting in place, the VM's `car` and `cdr`
+            // were called as closures (5b.5, #1054).
+            refuse_granule(address);
+        }
+        let base = self.reservation.base();
+        // SAFETY: as `granule_slots`'s: `of_word` clears the low four bits,
+        // so the granule is 16-aligned, and it is in the data.
+        unsafe {
+            (
+                HeapSlot::at(base, address),
+                HeapSlot::at(base, Address::new(address.get() + 8)),
+            )
+        }
+    }
+
     /// The word at `address` as a slot.
     ///
     /// # Panics
@@ -602,6 +709,20 @@ impl Regions {
             "a pointer to {address:?}, outside the data"
         );
         self.pointer(address.get())
+    }
+
+    /// [`Self::ptr`] without its range check, for the allocator's fast
+    /// path (5b.5, #1054).
+    ///
+    /// # Safety
+    ///
+    /// `address` is in the data.
+    #[inline(always)]
+    pub(crate) unsafe fn ptr_in_data(&self, address: Address) -> NonNull<u8> {
+        // SAFETY: the caller's: in the data, so inside the reservation,
+        // whose base is not 0.
+        let addr = unsafe { NonZeroUsize::new_unchecked(address.get()) };
+        self.reservation.base().with_addr(addr)
     }
 
     /// The data of run `run` ([`RUN_BLOCKS`] blocks from block
@@ -657,12 +778,23 @@ impl Regions {
     /// `addr` is inside the reservation, aligned for `T`, with
     /// `size_of::<T>()` bytes inside it, which hold a valid `T` and are
     /// reached only through shared references to cells.
-    #[inline]
+    #[inline(always)]
     unsafe fn at<T>(&self, addr: usize) -> &T {
-        let pointer = self.pointer(addr).cast::<T>();
+        // SAFETY: `addr` is inside the reservation, whose base is not 0.
+        let addr = unsafe { NonZeroUsize::new_unchecked(addr) };
+        let pointer = self.reservation.base().with_addr(addr).cast::<T>();
         // SAFETY: the caller's contract.
         unsafe { pointer.as_ref() }
     }
+}
+
+/// The panic of [`Regions::granule_slots`] and
+/// [`Regions::granule_slots_of`], out of line.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn refuse_granule(address: Address) -> ! {
+    panic!("a granule at {address:?}, not a word of the data")
 }
 
 /// A block list, FIFO over the entries' `next`.
@@ -1066,6 +1198,39 @@ mod tests {
         // reservation's provenance.
         let read = unsafe { regions.ptr(at).cast::<u64>().read() };
         assert_eq!(read, 0xABCD);
+    }
+
+    /// A granule's two words are its slots, both reached by one check
+    /// (5b.5, #1054): the same words `slot` reaches one by one.
+    #[test]
+    fn a_granule_s_slots_are_its_two_words() {
+        let pool = pool();
+        let regions = pool.regions();
+        let at = Address::new(regions.block_addr(BlockIndex::new(1)).get() + 32);
+        let (car, cdr) = regions.granule_slots(at);
+        car.store(Word::from_raw(1));
+        cdr.store(Word::from_raw(2));
+        assert_eq!(regions.slot(at).load(), Word::from_raw(1));
+        assert_eq!(
+            regions.slot(Address::new(at.get() + 8)).load(),
+            Word::from_raw(2)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "not a word of the data")]
+    fn granule_slots_refuse_a_word_not_16_aligned() {
+        let pool = pool();
+        pool.regions()
+            .granule_slots(Address::new(pool.regions().data_base().get() + 8));
+    }
+
+    #[test]
+    #[should_panic(expected = "not a word of the data")]
+    fn granule_slots_refuse_an_address_outside_the_data() {
+        let pool = pool();
+        pool.regions()
+            .granule_slots(Address::new(pool.regions().data_base().get() - 16));
     }
 
     #[test]

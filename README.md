@@ -133,7 +133,7 @@ The architecture is designed to support future exploration:
   environment specifier or a macro holds that are not namespaces, #1003,
   #1026), `external-bytes`, `metadata-bytes` (the metadata and block
   table of the blocks the collector's spaces have claimed, outside the
-  footprint; 0 until the heap allocates in its reservation, #1053),
+  footprint; the blocks that hold the pairs, #1053, #1054),
   descriptor pressure and `ports`, its port objects' entries in the
   port table, `namespaces`, `binding-records` and
   `cells`, what the live namespaces hold, host namespaces among them

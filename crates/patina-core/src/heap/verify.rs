@@ -27,9 +27,11 @@
 //! accessor's check would report only once the program read it, if ever.
 //! The walk follows an ephemeron's key and datum both, strongly: one the
 //! collection broke holds neither, and one whose key died unbroken is
-//! reported. `patina_gc::verify`'s block checks (start granules, `END`
-//! bits, invariant W, live counts) join the production walk at #1054, when
-//! pairs move into blocks.
+//! reported. A pair, in the collector's blocks since 5b.5 (#1054), is
+//! checked by its word: in the data, not poisoned, its stamp its
+//! granule's. `patina_gc::verify`'s walk of the blocks themselves (start
+//! granules, `END` bits, invariant W, live counts) is not run here yet; a
+//! later item of #1054 joins it.
 //!
 //! **What it shares with the marker, and so cannot see.** It traces an
 //! object by the marker's code, so a field that code omits is omitted
@@ -218,7 +220,7 @@ pub(crate) fn walk(
     let mut verifier = Verifier {
         heap,
         follow,
-        pairs: BitSet::new(heap.pairs.len()),
+        pairs: FxHashSet::default(),
         vectors: BitSet::new(heap.vectors.len()),
         strings: BitSet::new(heap.strings.len()),
         objects: BitSet::new(heap.objects.len()),
@@ -265,12 +267,21 @@ fn failed(phase: Phase, report: &Report) -> ! {
             Some(object) => format!("a field of object {object:?}"),
             None => "a root, or a structure off the heap".to_string(),
         };
-        let _ = write!(
-            message,
-            "\n  {} slot {} {what}, held by {from}",
-            violation.arena,
-            violation.word.heap_index()
-        );
+        // A pair is named by its address (5b.5, #1054), which has no index.
+        let _ = if violation.word.is_pair() {
+            write!(
+                message,
+                "\n  pair at {:#x} {what}, held by {from}",
+                Address::of_word(violation.word.to_word()).get()
+            )
+        } else {
+            write!(
+                message,
+                "\n  {} slot {} {what}, held by {from}",
+                violation.arena,
+                violation.word.heap_index()
+            )
+        };
     }
     panic!("{message}")
 }
@@ -280,7 +291,8 @@ fn failed(phase: Phase, report: &Report) -> ! {
 struct Verifier<'h> {
     heap: &'h Heap,
     follow: bool,
-    pairs: BitSet,
+    /// The pairs reached, by address (5b.5, #1054).
+    pairs: FxHashSet<usize>,
     vectors: BitSet,
     strings: BitSet,
     objects: BitSet,
@@ -304,15 +316,11 @@ impl Verifier<'_> {
     /// slot of its own generation, and is queued, if new, to be traced.
     fn check(&mut self, tv: TaggedValue) {
         let heap = self.heap;
-        let (arena, len, checks, seen, leaf) = if tv.is_pair() {
-            (
-                "pair",
-                heap.pairs.len(),
-                &heap.pair_checks,
-                &mut self.pairs,
-                false,
-            )
-        } else if tv.is_vector() {
+        if tv.is_pair() {
+            self.check_pair(tv);
+            return;
+        }
+        let (arena, len, checks, seen, leaf) = if tv.is_vector() {
             (
                 "vector",
                 heap.vectors.len(),
@@ -360,6 +368,47 @@ impl Verifier<'_> {
             if !leaf {
                 self.worklist.push(tv);
             }
+        }
+    }
+
+    /// [`Self::check`] for a pair, in the collector's blocks since 5b.5
+    /// (#1054): its address must be a granule of the data, which is
+    /// checked before anything is read; in a check build its car must not
+    /// be `GC_POISON`, which the poisoning sweep wrote over every granule
+    /// it freed (5b.1), and its stamp must be its granule's, which moves
+    /// on when the pair dies, so that a stale word to a granule another
+    /// pair took reads as reused. A release
+    /// build tells a freed granule from a live one by neither, as it tells
+    /// a freed arena slot from a live one by nothing.
+    fn check_pair(&mut self, tv: TaggedValue) {
+        let regions = self.heap.regions();
+        let word = tv.to_word();
+        let at = Address::of_word(word);
+        self.report.words += 1;
+        let verdict = if regions.block_of(at).is_none() || !at.is_aligned(16) {
+            Verdict::OutOfRange
+        } else if GC_CHECK && regions.slot(at).load() == patina_gc::GC_POISON {
+            Verdict::Freed
+        } else if let Some(now) = regions.stale_stamp(word) {
+            Verdict::Reused {
+                was: (word.raw() >> patina_gc::STAMP_SHIFT) as u16,
+                now,
+            }
+        } else {
+            Verdict::Live
+        };
+        if verdict != Verdict::Live {
+            self.report.violations.push(Violation {
+                arena: "pair",
+                word: tv,
+                verdict,
+                from: self.from,
+            });
+            return;
+        }
+        if self.follow && self.pairs.insert(at.get()) {
+            self.report.objects += 1;
+            self.worklist.push(tv);
         }
     }
 
@@ -570,8 +619,15 @@ mod tests {
     fn a_root_naming_a_reused_slot_is_reported() {
         let mut heap = Heap::new();
         let dead = freed_pair(&mut heap);
-        let tenant = heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::fixnum(6));
-        assert_eq!(tenant.heap_index(), dead.heap_index());
+        // Past a check build's quarantine of the freed granule, then into
+        // it (5b.5, #1054).
+        MarkSweepCollector::new().collect(&mut heap, &[&Roots::default()]);
+        MarkSweepCollector::new().collect(&mut heap, &[&Roots::default()]);
+        let granule = |pair: TaggedValue| Address::of_word(pair.to_word());
+        let tenant = (0..1 << 16)
+            .map(|_| heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::fixnum(6)))
+            .find(|&tenant| granule(tenant) == granule(dead))
+            .expect("the granule is reused");
         let report = walk(&heap, &[&Roots::of(&[dead, tenant])], true);
         assert_eq!(
             report.violations,
@@ -602,18 +658,31 @@ mod tests {
         assert!(walk(&heap, &[&roots], false).violations.is_empty());
     }
 
-    /// A reference past its arena's end, reported, never read.
+    /// A reference past its arena's end, reported, never read; for a pair,
+    /// in the blocks since 5b.5 (#1054), an address outside their data.
     #[test]
     fn a_reference_past_its_arena_is_reported() {
         let heap = Heap::new();
-        let end = heap.pairs.len() as HeapIndex;
+        let end = heap.vectors.len() as HeapIndex;
         // SAFETY: the value goes only to the verifier, which bounds-checks
         // its index before it reads anything: the case under test.
-        let past = unsafe { TaggedValue::pair(end + 5) };
+        let past = unsafe { TaggedValue::vector(end + 5) };
+        let below = heap.regions().data_base().get() as u64 - 64;
+        // SAFETY: as `past`'s: the verifier checks the address is a
+        // granule of the data before it reads anything.
+        let outside = unsafe { TaggedValue::from_word(Word::from_raw(below | 0b011)) };
+        let report = walk(&heap, &[&Roots::of(&[outside])], true);
+        assert_eq!(
+            report.violations,
+            vec![violation(outside, Verdict::OutOfRange, None)]
+        );
         let report = walk(&heap, &[&Roots::of(&[past])], true);
         assert_eq!(
             report.violations,
-            vec![violation(past, Verdict::OutOfRange, None)]
+            vec![Violation {
+                arena: "vector",
+                ..violation(past, Verdict::OutOfRange, None)
+            }]
         );
     }
 

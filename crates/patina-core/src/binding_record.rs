@@ -11,7 +11,8 @@
 //! record and never moves it, so a slot names one record for the
 //! namespace's life.
 //!
-//! Both are ordinary pairs in the pair arena, so the collector marks
+//! Both are ordinary pairs, in the collector's blocks since 5b.5 (#1054),
+//! so the collector marks
 //! record → cell → value with no trace code of its own, and every read and
 //! write goes through [`Heap::car`], [`Heap::cdr`], [`Heap::store_cell`] or
 //! [`Heap::set_record_cell`], each of which the stale-reference check (#621)
@@ -173,8 +174,8 @@ impl BindingCell {
         crate::environment::BindingLocation::Cell(self.0.raw())
     }
 
-    /// The cell's word, stamp and all: for the tests that watch its slot
-    /// in the pair arena.
+    /// The cell's word, stamp and all: for the tests that watch its
+    /// granule.
     #[cfg(test)]
     pub(crate) fn word(self) -> TaggedValue {
         self.0
@@ -628,44 +629,44 @@ mod tests {
         TaggedValue::fixnum(i)
     }
 
-    /// A record's key is its slot's, whoever holds the slot: a record made
-    /// in a swept record's slot has the swept record's key, in a check build
-    /// too, where the two words differ by their generation stamps. So a map
-    /// keyed by records (a compilation's `OperandKey::Record`, #837) is
-    /// sound only while something roots every record it keys — the
+    /// A record's key is its granule's, whoever holds the granule: a
+    /// record made in a swept record's granule has the swept record's key,
+    /// in a check build too, where the two words differ by their stamps. So
+    /// a map keyed by records (a compilation's `OperandKey::Record`, #837)
+    /// is sound only while something roots every record it keys — the
     /// compilation's pool — and a test of that fails in CI's debug lane as
     /// in release (the rulings of 2026-11-03). Until 4b.10 a cell's key had
-    /// the same rule, for the import aliases' table it keyed.
+    /// the same rule, for the import aliases' table it keyed. A record is a
+    /// pair, in the collector's blocks since 5b.5 (#1054): its key is its
+    /// address with the pair's tag.
     #[test]
-    fn a_records_key_survives_slot_reuse_and_carries_no_stamp() {
+    fn a_records_key_survives_granule_reuse_and_carries_no_stamp() {
         let mut heap = Heap::new();
         let cell = BindingCell::free(&mut heap, n(1));
         let old = Record::new(&mut heap, cell);
         let key = old.key();
         assert_eq!(
             key,
-            TaggedValue::test_word(TaggedValue::pair, old.0.heap_index()).raw()
+            patina_gc::Address::of_word(old.0.to_word()).get() as u64 | 0b011
         );
 
         collect_from(&mut heap, &[cell.0]);
         assert!(
-            heap.free_pair_slots().contains(&old.0.heap_index()),
+            heap.was_swept(old.0),
             "nothing holds the record, so the collection swept it"
         );
-        while heap.free_pair_slots().last() != Some(&old.0.heap_index()) {
-            heap.alloc_pair(TaggedValue::UNSPECIFIED, TaggedValue::UNSPECIFIED);
-        }
-        let fresh = Record::new(&mut heap, cell);
-        assert_eq!(
-            fresh.0.heap_index(),
-            old.0.heap_index(),
-            "the slot is reused"
-        );
+        // A check build's quarantine holds a freed granule for two majors.
+        collect_from(&mut heap, &[cell.0]);
+        collect_from(&mut heap, &[cell.0]);
+        let fresh = (0..1 << 16)
+            .map(|_| Record::new(&mut heap, cell))
+            .find(|fresh| fresh.key() == key)
+            .expect("the granule is reused");
         assert_eq!(fresh.key(), key, "and the key with it");
         if GC_CHECK {
             assert_ne!(
                 fresh.0, old.0,
-                "a check build stamps the reused slot's word"
+                "a check build stamps the reused granule's word"
             );
         }
     }
@@ -879,12 +880,15 @@ mod tests {
 
     /// The stale-reference check (#621) guards every access: a store into a
     /// freed cell, or a re-point of a freed record, panics in a check build.
+    /// A cell and a record are pairs, whose granule moves a generation when
+    /// it is freed (5b.1 PR 3), so the block side's stamp check refuses
+    /// them (5b.5, #1054).
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
         ignore = "needs a check build"
     )]
-    #[should_panic(expected = "use-after-free: pair slot")]
+    #[should_panic(expected = "so the object it was made for has been freed")]
     fn a_store_into_a_freed_cell_is_refused_in_a_check_build() {
         let mut heap = Heap::new();
         let cell = BindingCell::new_own(&mut heap, n(1), 2);
@@ -897,7 +901,7 @@ mod tests {
         not(any(debug_assertions, feature = "gc-check")),
         ignore = "needs a check build"
     )]
-    #[should_panic(expected = "use-after-free: pair slot")]
+    #[should_panic(expected = "so the object it was made for has been freed")]
     fn a_repoint_of_a_freed_record_is_refused_in_a_check_build() {
         let mut heap = Heap::new();
         let cell = BindingCell::free(&mut heap, n(1));

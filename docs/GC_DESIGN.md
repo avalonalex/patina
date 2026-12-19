@@ -117,9 +117,11 @@ objects: Vec<HeapObjectData>,               // free_objects and free_code_object
 - Last, `region`: the heap's `MarkRegion<CoreModel>` over its reservation
   of address space (`reservation_range`, §6.4). It drives every collection
   since 5a.12c, with the arenas lent as its foreign space
-  (`heap/arena_space.rs`, §4). Its blocks hold nothing until pairs move
-  into them at stage 5b (#1054). This section grows as each kind moves,
-  and stage 5e deletes the arenas.
+  (`heap/arena_space.rs`, §4). Its blocks hold every pair since 5b.5
+  (#1054), allocated for the heap's carrier, which is bound to it when the
+  heap is made (`Carrier::new_bound`) and lent to each major in its
+  `MutatorSet`. This section grows as each kind moves, and stage 5e deletes
+  the arenas.
 
 ### 3.1 Heap layout
 
@@ -169,23 +171,43 @@ instead of reading the new tenant. Every copy of a value carries the same
 stamp, so `eq?` and the other raw-bit consumers still see one key per
 object.
 
-**The address form of a pair** (5b.2, #1054) is built beside the index form
-until 5b.5 moves every pair into blocks: a pair in a granule of the heap's
-small-object space is its 16-aligned address with the same tag, `011`, and
-in a check build its granule's stamp in bits 48–63 (5b.1 PR 3, §11 item 13).
-Only `Heap::alloc_block_pair` makes one, for a `patina_gc::Mutator` bound to
-the heap's collector, writing the car and cdr as initializing stores. Each
-arena pair accessor has a twin of the same signature in
-`heap/block_pairs.rs` (`block_car`, `set_block_car`, `block_store_cell` and
-the rest; the owner's ruling of 2026-12-18 on #1054), reaching the two words
-as `HeapSlot`s through `Regions::slot`, which refuses in every build an
-address outside the reservation's data: the release range check at the
-trust boundary (`PRD/GC_PRD.md` §11.3). A check build's twin also refuses a
-stale stamp and a `GC_POISON` word, and an arena accessor refuses a block
-word (`heap_index`, its bits 35–47 set). Production calls only the arena
-names, so `car` and `cdr` test no range; the funnel's `PairCar` and
-`PairCdr` ask `Heap::is_block_pair` on the store path and take the twin for
-a block pair. 5b.5 deletes the index form and renames the twins.
+**A pair is an address** since 5b.5 (#1054), which deleted the pair arena:
+a pair in a granule of the heap's small-object space is its 16-aligned
+address with the tag `011`, and in a check build its granule's stamp in
+bits 48–63 (5b.1 PR 3, §11 item 13). Only `Heap::alloc_pair` makes one, for
+the heap's carrier, writing the car and cdr as initializing stores. The
+accessors (`heap/block_pairs.rs`), built beside the arena's at 5b.2 as twins
+(the owner's ruling of 2026-12-18 on #1054) and renamed at the move, reach
+the two words as `HeapSlot`s through `Regions::granule_slots_of`, which refuses
+in every build, with one check for both words, an address that is not a
+granule of the reservation's data: the release range check at
+the trust boundary (`PRD/GC_PRD.md` §11.3). A check build also refuses a
+stale stamp, the block side of #621's slot checks, and a `GC_POISON` word,
+and `heap_index` refuses a pair's word (its bits 35–47 set). The pair
+accessors need the collector in the heap: while a collection has it out
+(`Heap::take_region`) nothing reads or allocates a pair.
+
+**What core counts of the pairs.** The blocks keep no free list of pairs
+and no count of what a major freed, so core counts them itself: every
+`alloc_pair`, and the pairs each major kept (`MarkStats`'s marked objects,
+every one a pair until another kind moves), from which a sweep's freed
+count is figured (`pairs_kept`, `pairs_since_gc`). So `last-marked` and
+`last-swept` still count pairs, L is still 16 B a live pair, and each `cons`
+still charges 16 B, as the arena's slot did: core counts every pair in Rust,
+so the trigger needs no slow-path switch on the carrier; that comes with
+inline allocation, when `LocalAllocator::refilled` will charge the holes.
+`(gc-stats)`'s `pairs` is the pairs kept and made since, `free-pairs` 0,
+`committed-bytes` counts each committed block whole, and `metadata-bytes`
+the blocks' metadata.
+
+**A pair's liveness after a major** is the collector's: the mark bits keep
+no pairs (`PairMarks`), and `Heap::survives` asks
+`MarkRegion::is_marked`, which reads the granule's mark against the epoch,
+right after the major and before anything allocates. Teardown's bits judge
+every pair dead (`PairMarks::Dead`), so its placeholder pass empties every
+store; it frees no pair, which holds no `Rc` and goes with the reservation
+when the heap drops. The reference marker of the tests
+(`run_mark_phase`) keeps its own set of the pairs' addresses.
 
 **The identity hash** (`Heap::tagged_value_hash_identity`, which `eq?`
 tables use) mixes a heap word's `identity_bits`: the word less a check
@@ -206,19 +228,21 @@ of that tag as the kind's object at its address
 (`LayoutTable::dispatch_word`, `names_block_object`), and the model's
 `is_reference` counts it. A word with bit 3 set, which no 16-byte-aligned
 object's word has, stays no reference. Core's table aliases `011` to its
-pair when pairs move, in place of the foreign tag it names today; the alias
-goes at 5f (#1058).
+pair since pairs moved (5b.5's second PR), in place of the foreign tag it
+named for the arena pair; the alias goes at 5f (#1058).
 
-**Tests say "swept", not "on a free list"** (5b.4, #1054). A block pair is
-charged with the whole hole its refill takes, not 16 B at each `cons`, and
-never reaches the arena's free list. So a test shows that a collection
-reclaimed something with `Heap::was_swept` (test-support), which 5b.5 answers
-for block pairs too. The sentinels' decoy and `assert_freed` go through it. A
-trigger or deferral-window test is driven by an arena kind, which is charged
-at each allocation, while pairs stay what such a test keeps live: L is still
-16 B a live pair. The tests that 5b.5 settles are listed on #1054: the
-balance checks with a pair in their window, the census, the byte account's
-arena measurement, teardown's slot count, and #621's pair controls.
+**Tests say "swept", not "on a free list"** (5b.4, #1054). A pair never
+reaches a free list, and will be charged with the whole hole its refill
+takes once allocation is inline. So a test shows that a collection reclaimed
+something with `Heap::was_swept` (test-support), which a pair answers from
+its granule (5b.5): in a check build its stamp is stale, the granule having
+moved a generation when the pair died; in a release build the granule is
+unmarked. So it is read right after the collection. The sentinels' decoy
+and `assert_freed` go through it. A trigger or deferral-window test is
+driven by an arena kind, while pairs stay what such a test keeps live. #621's
+pair controls read a freed pair's stale stamp, the poison the marker meets
+through a root naming one, and a granule reused by another pair past a
+check build's quarantine of two majors (`heap::check`'s `reused_pair`).
 
 ### 3.3 Environments live outside the heap
 
@@ -817,8 +841,9 @@ holds and no derived trace marks (§4.7). A namespace that holds one keeps them
 in its `PlaceholderStore`, and the heap lists the stores by `env_id` on its
 `HandleTable` (`PlaceholderList`, never traced, holding no namespace, carried
 across teardown). The pass takes out of each store every entry whose record's
-pair is unmarked, while the bits are complete and before the pair arena's
-sweep frees the pairs, gives back their counts and charges borrow-free
+pair is unmarked (`Heap::survives`, the collector's mark since 5b.5), while
+the bits are complete and before anything allocates over the pairs the
+major freed, gives back their counts and charges borrow-free
 through each store's account before the account is settled, and drops their
 names after the accesses (`PlaceholderList::take_dead`). It costs one access
 over the list and one per store, a step an entry: the stores' lengths, and
@@ -834,14 +859,11 @@ left in a store, a placeholder or a weak read-through record, which the
 sweep's own call of the check refuses
 (`placeholder_store::tests::a_check_build_refuses_a_bound_…`); and an entry
 the pass kept over a cell or a parent that marks made by hand left unmarked,
-as only a trace that missed one would
-(`heap::gc::tests::a_check_build_refuses_a_kept_…`). The slots' one writer,
+as only a trace that missed one would, the freed pair named by the stale
+word a major's free leaves (`heap::gc::tests::a_check_build_refuses_a_kept_…`).
+The slots' one writer,
 `Environment::append_slot`, refuses a flagged record in a check build too
-(`a_check_build_refuses_a_placeholder_in_a_slot`). Moving the pass to just
-after the pair arena's sweep, still before the check, is a change no test can
-see — a slot the sweep frees keeps its bit clear, so the pass would drop the
-same entries — so its place and its comment are what hold it before the pair
-sweep.
+(`a_check_build_refuses_a_placeholder_in_a_slot`).
 
 A dead specifier's namespace is not traced, so the pass empties its store as
 any other untraced namespace's, but the namespace drops in the drain, not the
@@ -1124,7 +1146,8 @@ that pin it stay out of the byte-identical differential lane.
 
 A namespace's binding is a **record** over a **cell**, as `PRD/GC_PRD.md`
 §11.6's variant R has it, in the home stage 4b's spike chose, (a′): two-word
-pairs in the pair arena (`crates/patina-core/src/binding_record.rs`). A cell
+pairs (`crates/patina-core/src/binding_record.rs`), in the collector's blocks
+since 5b.5. A cell
 is a binding's location, the pair `(value . owner)`, where owner is the
 fixnum `env_id << 4` of the namespace whose cell it is, or 0 for a free
 cell. A record is a namespace's hold on a location, the pair
@@ -1360,7 +1383,7 @@ record (below).
   went with early binding's aliases, and with it the condition's tests.
 
 What a namespace holds is counted by the `namespaces`, `binding-records` and
-`cells` keys (§6). Records and cells are charged in L as the pair arena's,
+`cells` keys (§6). Records and cells are charged in L as every pair is,
 never by `NamespaceCharge`. A namespace's placeholder store counts its
 entries in the same `binding-records` and `cells` sums, a placeholder and its
 cell or a weak read-through record, and charges its own buffer and names,
@@ -2099,7 +2122,7 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   apart from `NamespaceCharge`: its allocation, its table's buffer at
   capacity and the names it holds, settled as entries come and go and given
   back when it drops.
-  Binding records and cells (§4.7) are pairs, in L as the pair arena's and
+  Binding records and cells (§4.7) are pairs, in L as every pair is and
   never in a namespace's charge: since #834 each such expansion's record and
   cell add two pairs, 32 bytes a cycle, on both backends. An
   `(environment '(scheme base))` is charged about 32 KB since #834 took out
@@ -2326,8 +2349,8 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   second, so the two never overlap. `metadata-bytes`, the seventh, after
   `external-bytes`, is the metadata and block table of the blocks the
   spaces have claimed, 2,064 B a block (§6.4; GC_PRD §17.1): outside the
-  footprint, and counted against `max_heap` at stage 5e. It reads 0 until the heap allocates in its
-  reservation, since no block is claimed before #1054. The key set is
+  footprint, and counted against `max_heap` at stage 5e: the blocks the
+  pairs claimed since 5b.5 (#1054). The key set is
   diagnostic: a key may be added, renamed or removed between releases
   (owner ruling of 2026-12-03 on #782). Two keys report descriptor
   pressure (#607): `descriptors-since-gc`, the file ports opened since the
@@ -2650,8 +2673,7 @@ below, or `VecBacked`, the third, as `default_vm` picks for the build.
 
 **Each heap holds one** since 5a.2's third PR (#1053), made with the heap
 (`heap::reservation::heap_reservation`) and unmapped at its teardown, the
-field last in `Heap`. Nothing allocates from it before pairs move into
-blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
+field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
 
 - **Size.** `MemoryLimits::heap_reservation_bytes` (`patina_gc::budget`):
   min(16 GiB, 75%·B) (T2-5), and at most a quarter of a soft `RLIMIT_AS`, as
@@ -2680,8 +2702,8 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   since a `catch_unwind` above the claim would go on with the claim half
   made. The line's write error is dropped, where `eprintln!` would panic on
   a broken pipe. Like any abort it skips the exit flush of the ports a
-  program left open (#786). Nothing claims from the heap's reservation
-  before pairs move into blocks (#1054), so the abort first binds there;
+  program left open (#786). The pairs claim from the heap's reservation
+  since 5b.5 (#1054), so the abort binds there;
   until stage 5e (#1057) fits `max_heap` to the reservation it is the
   heap's limit. The line gives the bytes needed and reserved; how the size
   was chosen is the "Size" bullet's.
@@ -2727,10 +2749,17 @@ blocks at stage 5b (#1054): 5a.5's spaces are tested on a model first.
   reference on a tag the table uses, in a block of the small-object space,
   a header the table knows on a headered tag, a size from the kind (a
   tailless kind's header bits are a payload, not a length), 16 more for
-  `HASH_MOVED`, and an end inside the block. Every read is through the
-  checked accessors, so a stale word is never read or written outside its
-  block, though one that lands on a granule of a block in use may pass
-  (decision 3 of 5a.6's plan on #1053). `begin_major` retires the
+  `HASH_MOVED`, and an end inside the block. Validation's range check is
+  the one check: the entry, word 0 and the metadata byte it reads after
+  it, the bytes `mark_span` writes and the words the scan reads inside the
+  extent go through unchecked twins (`entry_of`, `meta_in_data`,
+  `slot_in_data`), whose contract is an address validation put in the
+  data (5b.5 on #1054: with pairs in the blocks the repeated checks cost
+  marking a pair 297 instructions against the arena's 102, and the twins
+  with the scan, the mark and the push inlined into the drain bring it to
+  122). So a stale word is never read
+  or written outside its block, though one that lands on a granule of a
+  block in use may pass (decision 3 of 5a.6's plan on #1053). `begin_major` retires the
   buffers, then runs the catch-up sweep, then flips: the epochs rotate
   through three values, so a start byte a major marked reads live again
   three flips later, and a block no sweep has taken to its end in this
@@ -4071,8 +4100,8 @@ reference, which the heap refuses to read, and dropping it does nothing
 starts takes them over, empty once the drain has run, so the heap keeps one
 of each for its life (#785). Nor does the `PlaceholderList` (#836): carried
 over, it lets the teardown sweep's pass, which finds nothing marked, empty
-the placeholder store of every namespace that outlives the heap before the
-pair arena's sweep frees what each held. The environments the
+the placeholder store of every namespace that outlives the heap, its bits
+judging every pair dead (5b.5). The environments the
 table holds go with it; until #704 each held
 the heap and closed the same cycle (#620), and
 `a_held_environment_does_not_keep_its_heap_alive` now pins that none does.
@@ -4950,7 +4979,9 @@ visitor exists, and the stress lane is the real safety net.
    driver's two placements each have one (a root the marking misses, and
    its twin with the verifier off, which runs clean). The same walk over
    `patina-gc`'s blocks (`patina_gc::verify`, start granules, `END` bits,
-   invariant W, live counts) joins at #1054, when pairs move into blocks.
+   invariant W, live counts) is not run on core's heap yet: core's walk
+   checks each pair's word since pairs moved (5b.5, #1054), and a later
+   item of #1054 joins the block walk.
    `hygiene_matrix.rs`'s
    `an_introduced_definition_only_templates_reach_survives_zeal_major` runs
    GC_PRD §17.4's `def-getter` shape under zeal-major on both backends,
@@ -5047,9 +5078,9 @@ visitor exists, and the stress lane is the real safety net.
    panics, as does a reference that validation refuses whose word 0 is
    `GC_POISON` (a stale headered reference, whose header the sweep
    poisoned). The verifier reports a reached `GC_POISON` or `DEAD_SLOT`
-   word as `Violation::Poison`. Until pairs move into blocks (5b.5), the
-   sweep and its checks run on `TestModel` and their controls only: core
-   allocates nothing in blocks, so its sweep finds no block to poison.
+   word as `Violation::Poison`. The sweep and its checks run on core's
+   pairs since they moved into blocks (5b.5, #1054), and their controls on
+   `TestModel` and on core's pairs (`heap::check`, `heap::block_pairs`).
    Before the classification, the quarantine (`Spaces::quarantine`) holds
    every granule the major freed out of reuse for two collections. It uses
    the two `STATE`s release builds never write: a free granule whose words

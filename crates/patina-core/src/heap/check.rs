@@ -95,13 +95,6 @@ mod checked {
             fresh.with_generation(*slot as u16)
         }
 
-        /// `tv`, built from the index of a live slot, stamped with that
-        /// slot's generation.
-        #[inline(always)]
-        pub(crate) fn stamp(&self, tv: TaggedValue) -> TaggedValue {
-            tv.with_generation(self.slots[tv.heap_index() as usize] as u16)
-        }
-
         /// Sweep frees `dead`'s slot: bump its generation and set `FREED`,
         /// so every reference to the dead object, which carries the
         /// generation the slot had until now, fails the accessors' check.
@@ -216,11 +209,6 @@ mod unchecked {
         }
 
         #[inline(always)]
-        pub(crate) fn stamp(&self, tv: TaggedValue) -> TaggedValue {
-            tv
-        }
-
-        #[inline(always)]
         pub(crate) fn free(&mut self, _dead: TaggedValue) {}
 
         #[inline(always)]
@@ -246,13 +234,6 @@ mod unchecked {
 /// (`heap/verify.rs`, 5a.9 on #1053): the outcomes [`SlotChecks::check`]
 /// tells apart, answered rather than panicked on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(any(debug_assertions, feature = "gc-check")),
-    expect(
-        dead_code,
-        reason = "a plain build keeps no stamps, so only the bounds check answers"
-    )
-)]
 pub(crate) enum Verdict {
     /// The slot holds the object the reference was made for.
     Live,
@@ -407,6 +388,32 @@ mod tests {
         (heap, dead)
     }
 
+    /// [`reused`] for a pair, in the collector's blocks since 5b.5
+    /// (#1054): its granule freed by a collection, held through a check
+    /// build's quarantine of two more, then taken by a pair allocated
+    /// since. The returned word carries stamp 1, the granule's generation
+    /// before the pair died; the granule is at 2, its tenant's.
+    fn reused_pair() -> (Heap, TaggedValue) {
+        let (mut heap, dead) = freed(pair);
+        collect(&mut heap, &[]);
+        collect(&mut heap, &[]);
+        let at = granule(dead);
+        let tenant = (0..1 << 16)
+            .map(|_| pair(&mut heap))
+            .find(|&tenant| granule(tenant) == at)
+            .expect("the granule is reused");
+        if crate::heap::GC_CHECK {
+            let stamp = tenant.raw() >> patina_gc::STAMP_SHIFT;
+            assert_eq!(stamp, 2, "a stamp of the next generation");
+        }
+        (heap, dead)
+    }
+
+    /// The address of the granule `pair` names.
+    fn granule(pair: TaggedValue) -> usize {
+        patina_gc::Address::of_word(pair.to_word()).get()
+    }
+
     fn pair(heap: &mut Heap) -> TaggedValue {
         heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::fixnum(2))
     }
@@ -432,8 +439,11 @@ mod tests {
     // ------------------------------------------------------------------------
 
     control!(
+        /// A pair's granule moves a generation when the pair dies (5b.1 PR 3),
+        /// so a word to it is stale at once: the block side of the slot check
+        /// (5b.5, #1054).
         get_pair_of_a_freed_pair,
-        "use-after-free: pair slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (heap, dead) = freed(pair);
             heap.get_pair(dead);
@@ -441,8 +451,11 @@ mod tests {
     );
 
     control!(
+        /// A pair's granule moves a generation when the pair dies (5b.1 PR 3),
+        /// so a word to it is stale at once: the block side of the slot check
+        /// (5b.5, #1054).
         set_car_of_a_freed_pair,
-        "use-after-free: pair slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (mut heap, dead) = freed(pair);
             heap.set_car(dead, TaggedValue::NULL);
@@ -450,8 +463,11 @@ mod tests {
     );
 
     control!(
+        /// A pair's granule moves a generation when the pair dies (5b.1 PR 3),
+        /// so a word to it is stale at once: the block side of the slot check
+        /// (5b.5, #1054).
         set_cdr_of_a_freed_pair,
-        "use-after-free: pair slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (mut heap, dead) = freed(pair);
             heap.set_cdr(dead, TaggedValue::NULL);
@@ -673,11 +689,12 @@ mod tests {
 
     control!(
         /// Before #621 this read the new tenant: `(1 . 2)` from a reference
-        /// to a dead pair, with no report in any build.
-        stale_pair_read_after_its_slot_was_reused,
-        "stale pair reference, slot 0 generation 1 (now 2): freed and reused since this value was made",
+        /// to a dead pair, with no report in any build. Its granule's since
+        /// 5b.5 (#1054): another pair holds it now.
+        stale_pair_read_after_its_granule_was_reused,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (heap, dead) = reused(pair);
+            let (heap, dead) = reused_pair();
             heap.get_pair(dead);
         }
     );
@@ -714,10 +731,12 @@ mod tests {
     // ------------------------------------------------------------------------
 
     control!(
-        marking_a_stale_pair_whose_slot_was_reused,
-        "dangling reference: pair slot 0 generation 1 (now 2) was freed and reused, but marking reached it",
+        /// The marker's stamp check (5b.1 PR 3), which a pair meets since
+        /// 5b.5 (#1054).
+        marking_a_stale_pair_whose_granule_was_reused,
+        "its stamp 1 is not its granule's 2, and the granule holds another object now",
         {
-            let (mut heap, dead) = reused(pair);
+            let (mut heap, dead) = reused_pair();
             collect(&mut heap, &[dead]);
         }
     );
@@ -793,8 +812,14 @@ mod tests {
         let live = pair(&mut heap);
         let dead = pair(&mut heap);
         collect(&mut heap, &[live]);
-        let tenant = pair(&mut heap);
-        assert_eq!(tenant.heap_index(), dead.heap_index());
+        // Past a check build's quarantine, then into the dead pair's
+        // granule (5b.5, #1054).
+        collect(&mut heap, &[live]);
+        collect(&mut heap, &[live]);
+        let tenant = (0..1 << 16)
+            .map(|_| pair(&mut heap))
+            .find(|&tenant| granule(tenant) == granule(dead))
+            .expect("the granule is reused");
         assert_eq!(
             heap.get_pair(tenant),
             (TaggedValue::fixnum(1), TaggedValue::fixnum(2))

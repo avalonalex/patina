@@ -138,9 +138,11 @@ impl HeapSlot {
             address.get() as u64 >> crate::word::STAMP_SHIFT == 0,
             "a slot at an address with stamp bits set"
         );
-        let Some(addr) = std::num::NonZeroUsize::new(address.get()) else {
-            panic!("a slot at address 0");
-        };
+        debug_assert!(address.get() != 0, "a slot at address 0");
+        // SAFETY: the caller's contract puts `address` inside an allocation
+        // `base` points into, and no allocation holds address 0. Checked,
+        // the test cost every pair accessor two instructions (5b.5, #1054).
+        let addr = unsafe { std::num::NonZeroUsize::new_unchecked(address.get()) };
         let slot = base.with_addr(addr).cast::<HeapSlot>();
         // SAFETY: the caller's contract: the pointer is aligned and inside
         // what `base`'s provenance covers, with write permission; for `'s`

@@ -625,6 +625,9 @@ pub(crate) mod imp {
         max_registers: u64,
         log: Option<std::io::BufWriter<std::fs::File>>,
         log_opened: bool,
+        /// The census's heap's data base, which a pair's slot counts its
+        /// granule from since pairs moved into the blocks (5b.5, #1054).
+        pair_base: u64,
     }
 
     impl State {
@@ -649,8 +652,13 @@ pub(crate) mod imp {
             } else {
                 return None;
             };
+            let index = if arena == Arena::Pair {
+                let address = patina_gc::Address::of_word(value.to_word()).get() as u64;
+                (address.wrapping_sub(self.pair_base) / 16) as usize
+            } else {
+                value.heap_index() as usize
+            };
             let arena = arena as usize;
-            let index = value.heap_index() as usize;
             let sequence = *self.sequence[arena].get(index)?;
             let collection = self.collection_of[arena][index];
             Some((sequence, collection, ((arena as u64) << 32) | index as u64))
@@ -692,6 +700,12 @@ pub(crate) mod imp {
     /// account charged, `headered` the bytes in §6's layout, and for an
     /// object whether its payload has `Drop` glue (#931; `false` for the
     /// other arenas, which do not read it).
+    /// Record the census's heap's data base, from which a pair's slot is
+    /// its granule's number (5b.5, #1054).
+    pub(crate) fn set_pair_base(base: u64) {
+        with_state(|s| s.pair_base = base);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn alloc(
         arena: Arena,

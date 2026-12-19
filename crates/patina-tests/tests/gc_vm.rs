@@ -690,9 +690,9 @@ fn a_bound_placeholder_is_never_dropped() {
 /// (`test_support::SkipLinkEntries`) has a collection pass over every
 /// unit's table, so that `(gc)` drops the placeholder `g`'s live unit links
 /// and the sweep frees its pairs. `(g)` then reads through
-/// the freed record, which a check build refuses: as a use after free, or,
-/// once a later allocation has reused the slot, as a stale reference
-/// (`heap::check`). Without the switch `(g)` raises an unbound-variable
+/// the freed record, which a check build refuses as a stale reference: the
+/// record is a pair, whose granule moved a generation when the collection
+/// freed it (5b.1 PR 3; 5b.5, #1054). Without the switch `(g)` raises an unbound-variable
 /// error. The program defines `g` before the switch goes on, so that `g`'s
 /// unit is linked first, and runs `(begin (gc) (g))` under it. Run in every
 /// check build: every debug `cargo test`, and a release one with this
@@ -730,8 +730,8 @@ fn a_check_build_refuses_a_placeholder_the_pass_dropped_while_linked() {
         .or_else(|| payload.downcast_ref::<&str>().map(|m| m.to_string()))
         .unwrap_or_default();
     assert!(
-        message.starts_with("use-after-free: pair slot")
-            || message.starts_with("stale pair reference"),
+        message.starts_with("a stale reference")
+            && message.contains("so the object it was made for has been freed"),
         "{message}"
     );
 }
@@ -827,30 +827,31 @@ fn a_check_build_refuses_an_unrooted_load_copy_across_a_collecting_load() {
         .or_else(|| payload.downcast_ref::<&str>().map(|m| m.to_string()))
         .unwrap_or_default();
     assert!(
-        message.starts_with("use-after-free") || message.starts_with("stale"),
+        message.starts_with("use-after-free")
+            || message.starts_with("stale")
+            || message.starts_with("a stale reference"),
         "{message}"
     );
 }
 
 #[test]
-fn metadata_bytes_reads_zero_until_the_heap_allocates_in_its_reservation() {
+fn metadata_bytes_counts_the_blocks_the_pairs_claimed() {
     // `metadata-bytes` (5a.5, #1053) is the metadata and block table of the
-    // blocks the spaces have claimed. The heap claims none before #1054, so
-    // the key is there and reads 0: at the start, after allocating, and
-    // after a collection. `gc_tree_walker.rs` has the same test for the tree-walker.
+    // blocks the spaces have claimed, 2,064 B a block. The pairs are in
+    // them since 5b.5 (#1054): the startup's pairs claim some, 10,000 more
+    // pairs (160 KB) claim at least four blocks more, and a collection
+    // leaves them claimed, free or not. `gc_tree_walker.rs` has the same test for the tree-walker.
     let answer = eval_program_vm(
         r#"
         (import (scheme base) (patina debug))
-        (define (metadata) (assq 'metadata-bytes (gc-stats)))
+        (define (metadata) (cdr (assq 'metadata-bytes (gc-stats))))
         (define m0 (metadata))
         (define junk (let loop ((i 0) (acc '())) (if (< i 10000) (loop (+ i 1) (cons (make-vector 4 i) acc)) acc)))
         (define m1 (metadata))
         (define m2 (begin (set! junk #f) (gc) (metadata)))
-        (list m0 m1 m2)
+        (list (> m0 0) (= 0 (modulo m0 2064)) (= 0 (modulo m1 2064))
+              (>= (- m1 m0) (* 4 2064)) (= m2 m1))
         "#,
     );
-    assert_eq!(
-        answer,
-        "((metadata-bytes . 0) (metadata-bytes . 0) (metadata-bytes . 0))"
-    );
+    assert_eq!(answer, "(#t #t #t #t #t)");
 }

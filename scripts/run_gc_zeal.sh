@@ -54,8 +54,8 @@
 # each major the collector protects PROT_NONE every 4 MiB run of blocks that
 # are all free, so a stale reference into one faults where it is read. It is
 # a single-interpreter lane's detector: each run here is one interpreter in
-# one process. The check build is needed for it too. Until pairs move into
-# blocks (5b.5) core allocates nothing in blocks, so it protects nothing.
+# one process. The check build is needed for it too. Core's pairs are in the
+# blocks since 5b.5 (#1054), so a run of blocks the pairs left protects.
 #
 # Usage: scripts/run_gc_zeal.sh [path-to-patina-binary] [entry|major]
 # Default binary: target/release/patina (build it first).

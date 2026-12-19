@@ -18,9 +18,8 @@ use patina_gc::vm::default_vm;
 /// heap: [`MemoryLimits::heap_reservation_bytes`] of the build's memory,
 /// placed between 2³⁶ and 2⁴⁸ ([`Reservation::placed`]), or its floor alone
 /// where the memory commits what it reserves (an allocation: under Miri,
-/// which has no budget to read either). Nothing is allocated from it before
-/// pairs move into blocks at stage 5b (#1054); the heap's teardown gives it
-/// back.
+/// which has no budget to read either). Its pairs are allocated from it
+/// since 5b.5 (#1054); the heap's drop gives it back.
 ///
 /// # Panics
 ///

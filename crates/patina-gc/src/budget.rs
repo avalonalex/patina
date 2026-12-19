@@ -154,11 +154,10 @@ impl MemoryLimits {
     /// GiB. A size the system refuses is halved where it is reserved, down
     /// to the floor (`Reservation`).
     ///
-    /// Nothing is allocated from the reservation before pairs move into
-    /// blocks at stage 5b (#1054). Until stage 5e fits `max_heap` to it,
-    /// it is the heap's
-    /// address space and no bound on its memory, which the arenas take
-    /// from `malloc`.
+    /// Core's pairs are allocated from it since 5b.5 (#1054), its other
+    /// objects still from `malloc` by the arenas. Until stage 5e fits
+    /// `max_heap` to it, it is the heap's address space and no bound on
+    /// its memory.
     pub fn heap_reservation_bytes(&self) -> u64 {
         let mut size = HEAP_RESERVATION_CEILING;
         if let Some(budget) = self.budget() {

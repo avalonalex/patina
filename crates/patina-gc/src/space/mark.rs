@@ -123,9 +123,11 @@ impl Regions {
     ///    `HASH_MOVED` is set (§14's `size`);
     /// 5. the extent ends inside the block.
     ///
-    /// Every read is through the checked accessors: [`Self::entry`] after
-    /// [`Self::block_of`], and [`Self::slot`] and [`Self::meta`] at the
-    /// object's start, which step 2 put in the data.
+    /// Step 2 is the one range check: the entry, word 0 and the metadata
+    /// byte are read after it without another (`entry_of`, `slot_in_data`,
+    /// `meta_in_data`; 5b.5 on #1054, where the repeated checks cost a
+    /// third of marking a pair).
+    #[inline(always)]
     pub(crate) fn object_at(&self, table: &LayoutTable, word: Word) -> Option<ObjSpan> {
         let headerless = match table.dispatch_word(word) {
             TagDispatch::Unused => return None,
@@ -134,13 +136,16 @@ impl Regions {
         };
         let start = Address::of_word(word);
         let block = self.block_of(start)?;
-        if self.entry(block).space() != space_id::SOS {
+        // SAFETY: `block_of` answered the block, below the carve's count.
+        if unsafe { self.entry_of(block) }.space() != space_id::SOS {
             return None;
         }
         let (kind, length) = match headerless {
             Some(id) => (id, 0),
             None => {
-                let header = self.slot(start).load().raw();
+                // SAFETY: `start` is in a block of the data (step 2), and
+                // 16-aligned, as every address `of_word` answers.
+                let header = unsafe { self.slot_in_data(start) }.load().raw();
                 if header & 0xFF != HEADER_LOW {
                     return None;
                 }
@@ -159,6 +164,7 @@ impl Regions {
     /// (0 for a headerless kind), where it ends inside the block. The
     /// marker's rescan, which reads a kind from word 0 and has no tag,
     /// validates with it too.
+    #[inline(always)]
     pub(crate) fn span_of(
         &self,
         table: &LayoutTable,
@@ -176,14 +182,18 @@ impl Regions {
             // `LayoutTable::new` refuses a tail with no header.
             (HeaderRule::Headerless, Some(_)) => return None,
         };
-        let meta = self.meta(start).load();
+        // SAFETY: `start` is in `block`, a block of the data, which both
+        // callers have found: `object_at` by `block_of`, a rescan by
+        // walking the block.
+        let meta = unsafe { self.meta_in_data(start) }.load();
         let size = if meta & HASH_MOVED != 0 {
             size + GRANULE
         } else {
             size
         };
-        let offset = start.get() - self.block_addr(block).get();
-        if size > BLOCK - offset {
+        // A granule at a granule's address ends inside its block: a pair
+        // needs no more (5b.5, #1054).
+        if size > GRANULE && size > BLOCK - (start.get() - self.block_addr(block).get()) {
             return None;
         }
         Some(ObjSpan {
