@@ -2757,6 +2757,19 @@ mod tests {
         assert_eq!(counts.marked_objects, 0, "{counts:?}");
     }
 
+    /// A foreign object's child of an aliased tag is the blocks' object,
+    /// marked as the foreign space reports it (`ForeignVisitor::child`):
+    /// core's arena objects holding block pairs, from 5b.5 to #1057.
+    #[test]
+    fn a_foreign_objects_aliased_child_is_marked_in_the_blocks() {
+        let mut heap = Heap::new();
+        let mut foreign = TestForeign::default();
+        let pair = aliased(heap.pair(fixnum(1), fixnum(2)));
+        let node = foreign.add(Foreign::Node(vec![pair]), OTHER as u64);
+        heap.mark_lent::<AliasedPairs>(&[node], None, None, Some(&mut foreign));
+        assert!(heap.marked(pair));
+    }
+
     /// Steps 6 and 7 judge a foreign object of tag `011` by its mark,
     /// under a model that names the tag: live where marking reached it,
     /// dead where it did not, and never refused.
