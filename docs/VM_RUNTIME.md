@@ -495,6 +495,25 @@ machine's state, and nothing is cleared where no collection runs. A capture
 clears its copy by the same walk, with the hole its `deliver_reg` names
 (`gc_roots::retire_snapshot`).
 
+**Where the capture walk's loop sits** (#1105). `retire_snapshot` is
+`#[cold]`, so it is linked among the binary's last functions, where its
+address follows the size of everything before it, core's collector
+included. Where its inner loop crossed a 4 KiB boundary, the capture probes
+cost 11 to 21% more cycles at equal instructions (`samedepth1000`,
+`capture-extents1000`, `escape1000`, `ctakdeep`, `pingpong1000`; `ctak` and
+`fibc` less). GC 5a.3 met it in the build with functions aligned to 64
+bytes, and 5c.1 (#1158) in the shipped build. On macOS the function has a
+section of its own, `__TEXT,__retire`, which the `patina` binary's build
+script aligns to a page (`-Wl,-sectalign,__TEXT,__retire,0x1000`,
+`crates/patina-repl/build.rs`): the loop's offset in its page no longer
+moves, at the cost of up to 4 KiB of padding. Against 39328b51 the
+capture probes then ran 9 to 13% fewer cycles in the shipped build, and the
+build with functions aligned to 64 bytes was flat on them. Other binaries that link the
+VM (tests, a host's) keep the section unaligned; Linux, where nothing is
+measured, has none. Rejected first, and recorded on #1105: dropping
+`#[cold]` (its 612 B moved the VM functions after it, and `reenter1000`
+went bimodal), `-align-loops`, forced inlining and a linker order file.
+
 **Interrupts** (#701). A poll also services a posted `SIGNAL`: Ctrl-C's,
 through the REPL's SIGINT handler, or a host's, through
 `Interpreter::interrupt_handle()` from another thread. Every loop services
