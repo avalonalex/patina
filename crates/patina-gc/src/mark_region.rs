@@ -2002,6 +2002,49 @@ mod tests {
         assert_eq!(heap.get(old, 1), tail);
     }
 
+    /// 5c.3 (#1055): a headered kind reached through the transitional
+    /// `111` word, whose low four bits are `0111`, is the kind its header
+    /// names on `1111` (`LayoutTable::with_header_alias`): an old code
+    /// descriptor a root reaches by that word is marked and its constants
+    /// traced, and one nothing reaches is freed, as through its `1111`
+    /// word.
+    #[test]
+    fn a_header_aliased_word_names_the_object_its_header_says() {
+        use crate::test_model::CodeDesc;
+        const ALIASED: u64 = 0b0111;
+        let mut heap = Heap::new();
+        let code = |constant: Word| {
+            let bytes = CodeDesc::LAYOUT.size_for(1).unwrap();
+            let p = heap.gc.alloc_old(heap.mutator.get(), bytes);
+            // SAFETY: `bytes` new bytes of the spaces' data, unread.
+            unsafe { init_headered(p, CodeDesc::LAYOUT.id, 1) };
+            let desc = heap.word(p, ALIASED);
+            heap.set(desc, 6, constant);
+            desc
+        };
+        let constant = heap.pair(fixnum(1), fixnum(0));
+        let live = code(constant);
+        let lost = heap.pair(fixnum(2), fixnum(0));
+        let dead = code(lost);
+        let table = &crate::test_model::TABLE;
+        assert!(
+            matches!(
+                table.dispatch_word(live),
+                crate::layout::TagDispatch::ByHeaderType
+            ) && table.names_block_object(live)
+        );
+        let root = heap.vector(&[live]);
+        heap.major(&[root]);
+        assert!(heap.marked(live) && heap.marked(constant));
+        // The dead one's granules are swept, its header among them, so the
+        // table names nothing there any more.
+        assert_eq!(heap.gc.is_marked(live), Some(true));
+        assert_ne!(heap.gc.is_marked(dead), Some(true));
+        assert!(!heap.marked(lost));
+        assert_eq!(heap.gc.last_mark().counts.refused_words, 0);
+        assert_eq!(heap.get(live, 6), constant);
+    }
+
     /// 5c.1 (#1055): an immortal object is live whatever reaches it, or
     /// nothing does, and a major neither marks, traces nor frees it: a key
     /// that is immortal keeps its ephemeron's datum, a registered one is

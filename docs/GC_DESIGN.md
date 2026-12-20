@@ -260,6 +260,19 @@ object's word has, stays no reference. Core's table aliases `011` to its
 pair since pairs moved (5b.5's second PR), in place of the foreign tag it
 named for the arena pair; the alias goes at 5f (#1058).
 
+**The header alias** (5c.3, #1055). A headered kind that moves into the
+blocks before 5f keeps the word the arenas give it: tag `111` at its
+address, whose low four bits are `0111`, which is §5's final record tag,
+headerless. So a model may read such a nibble, bit 2 set and bit 3 clear,
+as a headered tag (`LayoutTable::with_header_alias`, `declare_layouts!`'s
+`header_alias_tags:`): the word dispatches through its header, and
+`kind_of` answers whichever kind on the target tag the header's type code
+names. The kind is declared on its final tag, `1111`. No kind may be
+declared on an aliased nibble. `TestModel` takes `0111 => 1111`, so the
+collector's own tests reach its code descriptor through such a word. Core
+takes it with its first headered kind, the code descriptor (5c.3), and it
+goes at 5f with the pair's.
+
 **Tests say "swept", not "on a free list"** (5b.4, #1054). A pair never
 reaches a free list, and will be charged with the whole hole its refill
 takes once allocation is inline. So a test shows that a collection reclaimed
