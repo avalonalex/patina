@@ -1288,7 +1288,7 @@ impl Heap {
             self.free_vectors.contains(&index())
         } else if value.is_string() {
             self.free_strings.contains(&index())
-        } else if value.is_object() {
+        } else if value.is_arena_object() {
             self.free_objects.contains(&index()) || self.free_code_objects.contains(&index())
         } else {
             false
@@ -2049,7 +2049,7 @@ impl Heap {
         index: usize,
         value: TaggedValue,
     ) -> Result<(), &'static str> {
-        if !record.is_object() {
+        if !record.is_arena_object() {
             return Err("a record's field of a non-record");
         }
         self.object_checks.check("object", record);
@@ -2071,7 +2071,7 @@ impl Heap {
         &self,
         tagged: TaggedValue,
     ) -> Option<(&crate::error::ExceptionKind, &str, &[TaggedValue])> {
-        if !tagged.is_object() {
+        if !tagged.is_arena_object() {
             return None;
         }
         self.object_checks.check_if_present("object", tagged);
@@ -2125,7 +2125,7 @@ impl Heap {
     /// The form this value denotes, if it is a syntactic-keyword marker.
     #[inline]
     pub fn get_core_syntax(&self, tv: TaggedValue) -> Option<crate::core_syntax::CoreForm> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -2356,7 +2356,7 @@ impl Heap {
     }
 
     pub fn is_source_identifier(&self, value: TaggedValue) -> bool {
-        value.is_object()
+        value.is_arena_object()
             && matches!(
                 self.get_object(value),
                 HeapObjectData::Identifier(IdentifierData { written: true, .. })
@@ -2367,7 +2367,7 @@ impl Heap {
     /// is no identifier (#791).
     #[inline]
     pub(crate) fn identifier(&self, value: TaggedValue) -> Option<IdentifierData> {
-        if !value.is_object() {
+        if !value.is_arena_object() {
             return None;
         }
         match self.get_object(value) {
@@ -2709,7 +2709,7 @@ impl Heap {
 
     /// Get native Values contents as a slice, if it is one
     pub fn get_values(&self, tv: TaggedValue) -> Option<&[TaggedValue]> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -2727,7 +2727,7 @@ impl Heap {
     /// `#n#` before its `#n=` (#704).
     #[inline]
     pub fn label_placeholder(&self, tv: TaggedValue) -> Option<usize> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -2777,7 +2777,7 @@ impl Heap {
         &self,
         tv: TaggedValue,
     ) -> Option<(Rc<crate::environment::Environment>, bool)> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -2823,7 +2823,7 @@ impl Heap {
 
     /// A prompt tag's number and name symbol, if `tv` is a prompt tag.
     pub fn prompt_tag_parts(&self, tv: TaggedValue) -> Option<(u64, TaggedValue)> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -2857,7 +2857,7 @@ impl Heap {
     /// and because answering `ephemeron-broken?` should not cost a second
     /// walk of the object.
     pub fn ephemeron_state(&self, tv: TaggedValue) -> Option<Option<(TaggedValue, TaggedValue)>> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -2909,7 +2909,7 @@ impl Heap {
     ///
     /// Returns `None` if `ptr` does not point to a `MutableCell`.
     pub fn read_mutable_cell(&self, ptr: TaggedValue) -> Option<TaggedValue> {
-        if !ptr.is_object() {
+        if !ptr.is_arena_object() {
             return None;
         }
         match self.get_object(ptr) {
@@ -2923,7 +2923,7 @@ impl Heap {
     /// Returns `false` if `ptr` does not point to a `MutableCell`.
     #[inline]
     pub(crate) fn write_mutable_cell(&mut self, ptr: TaggedValue, val: TaggedValue) -> bool {
-        if !ptr.is_object() {
+        if !ptr.is_arena_object() {
             return false;
         }
         self.object_checks.check("object", ptr);
@@ -2941,7 +2941,7 @@ impl Heap {
     /// Returns `true` if `ptr` is a `MutableCell`.
     #[inline]
     pub fn is_mutable_cell(&self, ptr: TaggedValue) -> bool {
-        ptr.is_object() && matches!(self.get_object(ptr), HeapObjectData::MutableCell(_))
+        ptr.is_arena_object() && matches!(self.get_object(ptr), HeapObjectData::MutableCell(_))
     }
 
     // =========================================================================
@@ -2968,7 +2968,7 @@ impl Heap {
     ///
     /// Returns `None` if `val` is not a `VmClosure` object.
     pub fn get_vm_closure(&self, val: TaggedValue) -> Option<(TaggedValue, Vec<TaggedValue>)> {
-        if !val.is_object() {
+        if !val.is_arena_object() {
             return None;
         }
         match self.get_object(val) {
@@ -2983,7 +2983,7 @@ impl Heap {
     /// captured free variables: the call path's accessor.
     #[inline(always)]
     pub fn get_vm_closure_code(&self, val: TaggedValue) -> Option<TaggedValue> {
-        if !val.is_object() {
+        if !val.is_arena_object() {
             return None;
         }
         match self.get_object(val) {
@@ -3047,7 +3047,7 @@ impl Heap {
     /// owns its body.
     #[inline]
     pub fn is_vm_code(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::VmCode { .. })
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::VmCode { .. })
     }
 
     /// [`Heap::vm_code_parts`] for a word known to be a live descriptor
@@ -3111,7 +3111,7 @@ impl Heap {
     /// `None` for anything but a descriptor. For a formatter, which prints
     /// the number and reads nothing else of the descriptor (#1053).
     pub fn vm_code_unit(&self, desc: TaggedValue) -> Option<u64> {
-        if !desc.is_object() {
+        if !desc.is_arena_object() {
             return None;
         }
         match self.get_object(desc) {
@@ -3128,7 +3128,7 @@ impl Heap {
     /// the arena moves.
     #[inline(always)]
     pub fn vm_code_parts(&self, desc: TaggedValue) -> Option<VmCodeParts> {
-        if !desc.is_object() {
+        if !desc.is_arena_object() {
             return None;
         }
         match self.get_object(desc) {
@@ -3155,7 +3155,7 @@ impl Heap {
     /// [`VmCodeParts::links`] (#946). It answers a count of the table, not
     /// a borrow of the descriptor (5a.0.5, #1053).
     pub fn vm_code_links(&self, desc: TaggedValue) -> Option<Rc<crate::link_table::LinkTable>> {
-        if !desc.is_object() {
+        if !desc.is_arena_object() {
             return None;
         }
         match self.get_object(desc) {
@@ -3169,7 +3169,7 @@ impl Heap {
     /// build's test of the address the VM caches, and of the type it casts
     /// that address to: `alloc_vm_code` takes any body.
     pub fn vm_code_is_stored<T: std::any::Any>(&self, desc: TaggedValue) -> bool {
-        if !desc.is_object() {
+        if !desc.is_arena_object() {
             return false;
         }
         match self.get_object(desc) {
@@ -3200,7 +3200,7 @@ impl Heap {
     /// `body` is alive while its entry holds it, so no other body is at
     /// that address.
     pub fn release_vm_code(&mut self, desc: TaggedValue, body: *const ()) -> Option<ReleasedCode> {
-        if !desc.is_object() {
+        if !desc.is_arena_object() {
             return None;
         }
         self.object_checks.check_if_present("object", desc);
@@ -3230,7 +3230,7 @@ impl Heap {
     /// Whether `desc` is a descriptor the VM released before it died
     /// ([`Heap::release_vm_code`]): poisoned, owning no entry.
     pub fn is_released_vm_code(&self, desc: TaggedValue) -> bool {
-        desc.is_object()
+        desc.is_arena_object()
             && matches!(
                 self.get_object(desc),
                 HeapObjectData::VmCode { unit, .. } if *unit == Self::RELEASED_VM_CODE_UNIT
@@ -3260,7 +3260,7 @@ impl Heap {
     /// `VmClosure`, so it is checked only if present.
     #[inline(always)]
     fn vm_closure_slot(&self, closure: TaggedValue) -> Option<usize> {
-        if !closure.is_object() {
+        if !closure.is_arena_object() {
             return None;
         }
         self.object_checks.check_if_present("object", closure);
@@ -3337,7 +3337,7 @@ impl Heap {
     /// The payload of the full VM continuation `tv`, if it is one.
     #[inline]
     pub fn vm_continuation_words(&self, tv: TaggedValue) -> Option<&[TaggedValue]> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -3349,7 +3349,7 @@ impl Heap {
     /// The payload of the delimited VM continuation `tv`, if it is one.
     #[inline]
     pub fn vm_delimited_continuation_words(&self, tv: TaggedValue) -> Option<&[TaggedValue]> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -3360,7 +3360,7 @@ impl Heap {
 
     /// Returns true if `tv` is a VM continuation (full or delimited).
     pub fn is_vm_continuation(&self, tv: TaggedValue) -> bool {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return false;
         }
         matches!(
@@ -3475,15 +3475,22 @@ impl Heap {
     /// bytevector's bytes) until its kind moves to a block (stage 5d).
     #[inline(always)]
     pub(in crate::heap) fn get_object(&self, ptr: TaggedValue) -> &HeapObjectData {
-        debug_assert!(ptr.is_object());
+        debug_assert!(ptr.is_arena_object());
         self.object_checks.check("object", ptr);
         &self.objects[ptr.heap_index() as usize]
     }
 
-    /// Get object type
+    /// The kind of the object `ptr` names, a `111` word of this heap,
+    /// decoded by magnitude (5c.2, #1055): an arena object's variant, or a
+    /// block object's layout.
     #[inline]
     pub fn get_object_type(&self, ptr: TaggedValue) -> HeapObjectType {
-        self.get_object(ptr).object_type()
+        debug_assert!(ptr.is_object());
+        if ptr.is_arena_object() {
+            self.get_object(ptr).object_type()
+        } else {
+            block_object_type(ptr)
+        }
     }
 
     /// Get identifier data (name and scopes) from a native Identifier object:
@@ -3493,7 +3500,7 @@ impl Heap {
         &self,
         tv: TaggedValue,
     ) -> Option<(&Rc<str>, &crate::scope::ScopeSet)> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -3520,7 +3527,7 @@ impl Heap {
     /// interned every spelling, so that the datum is the symbol any reader
     /// of that spelling gets.
     pub fn identifier_datum(&mut self, tv: TaggedValue) -> Option<TaggedValue> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         let IdentifierData { name, relinked, .. } = self.identifier(tv)?;
@@ -3554,49 +3561,49 @@ impl Heap {
     /// Check if value is a symbol
     #[inline]
     pub fn is_symbol(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Symbol(_))
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Symbol(_))
     }
 
     /// Check if value is a BigInt
     #[inline]
     pub fn is_bigint(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::BigInt(_))
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::BigInt(_))
     }
 
     /// Check if value is a Rational
     #[inline]
     pub fn is_rational(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Rational(_))
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Rational(_))
     }
 
     /// Check if value is a Real (boxed f64)
     #[inline]
     pub fn is_real(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Real(_))
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Real(_))
     }
 
     /// Check if value is a Complex number
     #[inline]
     pub fn is_complex(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Complex { .. })
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Complex { .. })
     }
 
     /// Check if value is a bytevector
     #[inline]
     pub fn is_bytevector(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Bytevector(_))
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Bytevector(_))
     }
 
     /// Check if value is an exception
     #[inline]
     pub fn is_exception(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Exception { .. })
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Exception { .. })
     }
 
     /// Check if value is a promise
     #[inline]
     pub fn is_promise(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Promise(_))
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Promise(_))
     }
 
     /// Is this value callable? Covers the closure tag, the native `Procedure`
@@ -3619,7 +3626,7 @@ impl Heap {
     #[inline]
     pub fn is_procedure(&self, tv: TaggedValue) -> bool {
         tv.is_closure()
-            || (tv.is_object()
+            || (tv.is_arena_object()
                 && matches!(
                     self.get_object(tv),
                     HeapObjectData::Procedure(_)
@@ -3634,31 +3641,31 @@ impl Heap {
     /// Check if value is a macro
     #[inline]
     pub fn is_macro(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Macro { .. })
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Macro { .. })
     }
 
     /// Check if value is a port
     #[inline]
     pub fn is_port(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Port(_))
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Port(_))
     }
 
     /// Check if value is a record
     #[inline]
     pub fn is_record(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Record { .. })
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Record { .. })
     }
 
     /// Check if value is a record type
     #[inline]
     pub fn is_record_type(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::RecordType { .. })
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::RecordType { .. })
     }
 
     /// Check if value is an environment specifier
     #[inline]
     pub fn is_environment(&self, tv: TaggedValue) -> bool {
-        tv.is_object()
+        tv.is_arena_object()
             && matches!(
                 self.get_object(tv),
                 HeapObjectData::EnvironmentSpecifier { .. }
@@ -3668,7 +3675,7 @@ impl Heap {
     /// Check if value is an identifier
     #[inline]
     pub fn is_identifier(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Identifier(_))
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Identifier(_))
     }
 
     /// Get the name from a symbol or identifier
@@ -3678,7 +3685,7 @@ impl Heap {
     /// identifier names need to be checked.
     #[inline]
     pub fn get_symbol_or_identifier_name(&self, tv: TaggedValue) -> Option<&str> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -3719,7 +3726,7 @@ impl Heap {
     /// it asks for the payload, not the predicate.
     #[inline]
     pub fn is_continuation(&self, tv: TaggedValue) -> bool {
-        tv.is_object()
+        tv.is_arena_object()
             && matches!(
                 self.get_object(tv),
                 HeapObjectData::Continuation { .. }
@@ -3731,13 +3738,13 @@ impl Heap {
     /// Check if value is a continuation prompt tag
     #[inline]
     pub fn is_prompt_tag(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::PromptTag { .. })
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::PromptTag { .. })
     }
 
     /// Check if value is a parameter
     #[inline]
     pub fn is_parameter(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Parameter { .. })
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Parameter { .. })
     }
 
     /// The primitive `tv` is, if it is one. A tree-walker closure is no
@@ -3747,7 +3754,7 @@ impl Heap {
         &self,
         tv: TaggedValue,
     ) -> Option<std::rc::Rc<crate::procedure::Procedure>> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -3761,7 +3768,7 @@ impl Heap {
     /// access has ended (#785).
     #[inline(always)]
     pub fn get_port(&self, tv: TaggedValue) -> Option<Rc<crate::port::Port>> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -3780,7 +3787,7 @@ impl Heap {
     /// (#1026), or `None` if `tv` is no macro.
     #[inline]
     pub fn get_macro(&self, tv: TaggedValue) -> Option<Rc<crate::compiled_macro::CompiledMacro>> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -3802,7 +3809,7 @@ impl Heap {
         mac: TaggedValue,
         id: crate::compiled_macro::LiteralId,
     ) -> Option<TaggedValue> {
-        if !mac.is_object() {
+        if !mac.is_arena_object() {
             return None;
         }
         match self.get_object(mac) {
@@ -3819,7 +3826,7 @@ impl Heap {
         &self,
         mac: TaggedValue,
     ) -> Vec<crate::binding_record::CarriedRelink> {
-        if !mac.is_object() {
+        if !mac.is_arena_object() {
             return Vec::new();
         }
         match self.get_object(mac) {
@@ -3835,7 +3842,7 @@ impl Heap {
     /// word, or `None` if `tv` is no record type (4g.5, #1023).
     #[inline]
     pub fn record_type_parts(&self, tv: TaggedValue) -> Option<(TaggedValue, &[TaggedValue])> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -3857,7 +3864,7 @@ impl Heap {
     #[inline]
     #[allow(clippy::type_complexity)]
     pub(crate) fn get_record(&self, tv: TaggedValue) -> Option<(TaggedValue, &[TaggedValue])> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -3875,14 +3882,14 @@ impl Heap {
     /// answers `false` for the VM's.
     #[inline]
     pub fn is_tree_walker_continuation(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Continuation { .. })
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Continuation { .. })
     }
 
     /// Is this value a tree-walker closure? The variant alone, with no
     /// access to the host payload table (#990).
     #[inline]
     pub fn is_tree_walker_closure(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Closure { .. })
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Closure { .. })
     }
 
     /// The shape and frame of the tree-walker closure `tv` is, if it is one,
@@ -3895,7 +3902,7 @@ impl Heap {
         Rc<crate::cps_expr::LambdaShape>,
         Rc<crate::environment::Environment>,
     )> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -3910,7 +3917,7 @@ impl Heap {
         &self,
         tv: TaggedValue,
     ) -> Option<std::rc::Rc<crate::continuation::CpsContinuation>> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -3927,7 +3934,7 @@ impl Heap {
     /// written through [`ParamValue`](crate::ParamValue) (#708).
     #[inline]
     pub(crate) fn write_parameter(&mut self, tv: TaggedValue, val: TaggedValue) -> bool {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return false;
         }
         self.object_checks.check("object", tv);
@@ -3947,7 +3954,7 @@ impl Heap {
     /// [`MachinePromiseBox`](crate::MachinePromiseBox) (#708).
     #[inline]
     pub(crate) fn promise_box(&self, tv: TaggedValue) -> Option<TaggedValue> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -3976,7 +3983,7 @@ impl Heap {
     /// `None` if `tv` is none. A parameter holds one value since #930.
     #[inline]
     pub fn parameter_parts(&self, tv: TaggedValue) -> Option<(TaggedValue, Option<TaggedValue>)> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -3988,12 +3995,12 @@ impl Heap {
     /// Check if value is a Values (multiple return values)
     #[inline]
     pub fn is_values(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Values(_))
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Values(_))
     }
 
     /// Get the Values contents as Vec<TaggedValue>, if it is one
     pub fn get_values_as_tagged(&self, tv: TaggedValue) -> Option<Vec<TaggedValue>> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -4077,7 +4084,7 @@ impl Heap {
         }
 
         // Check object types
-        if tv.is_object() {
+        if tv.is_arena_object() {
             match self.get_object(tv) {
                 HeapObjectData::BigInt(_) => "integer",
                 HeapObjectData::Rational(_) => "rational",
@@ -4119,7 +4126,7 @@ impl Heap {
     #[inline]
     pub fn is_number(&self, tv: TaggedValue) -> bool {
         tv.is_fixnum()
-            || (tv.is_object()
+            || (tv.is_arena_object()
                 && matches!(
                     self.get_object(tv),
                     HeapObjectData::BigInt(_)
@@ -4133,7 +4140,7 @@ impl Heap {
     #[inline]
     pub fn is_integer(&self, tv: TaggedValue) -> bool {
         tv.is_fixnum()
-            || (tv.is_object() && matches!(self.get_object(tv), HeapObjectData::BigInt(_)))
+            || (tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::BigInt(_)))
     }
 
     /// Check if a number is exact (fixnum, BigInt, or Rational)
@@ -4142,7 +4149,7 @@ impl Heap {
         if tv.is_fixnum() {
             return true;
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return false;
         }
         matches!(
@@ -4158,7 +4165,7 @@ impl Heap {
         if tv.is_fixnum() {
             return false;
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return false;
         }
         match self.get_object(tv) {
@@ -4178,7 +4185,7 @@ impl Heap {
         if tv.is_fixnum() {
             return tv.as_fixnum_unchecked() == 0;
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return false;
         }
         match self.get_object(tv) {
@@ -4197,7 +4204,7 @@ impl Heap {
         if tv.is_fixnum() {
             return true;
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return false;
         }
         match self.get_object(tv) {
@@ -4216,7 +4223,7 @@ impl Heap {
         if tv.is_fixnum() {
             return true;
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return false;
         }
         match self.get_object(tv) {
@@ -4236,7 +4243,7 @@ impl Heap {
         if tv.is_fixnum() {
             return true;
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return false;
         }
         match self.get_object(tv) {
@@ -4280,7 +4287,7 @@ impl Heap {
         // Check if both are fixnums (already handled by raw comparison above)
         // If one is fixnum and other isn't, check for BigInt equivalence
         if a.is_fixnum() {
-            if b.is_object()
+            if b.is_arena_object()
                 && let Some(b_big) = self.bigint_ref(b)
             {
                 return BigInt::from(a.as_fixnum_unchecked()) == *b_big;
@@ -4288,7 +4295,7 @@ impl Heap {
             return false;
         }
         if b.is_fixnum() {
-            if a.is_object()
+            if a.is_arena_object()
                 && let Some(a_big) = self.bigint_ref(a)
             {
                 return *a_big == BigInt::from(b.as_fixnum_unchecked());
@@ -4297,7 +4304,7 @@ impl Heap {
         }
 
         // Both are heap objects - compare by type and value for numbers
-        if !a.is_object() || !b.is_object() {
+        if !a.is_arena_object() || !b.is_arena_object() {
             return false;
         }
 
@@ -4379,7 +4386,7 @@ impl Heap {
 
         // Handle fixnum vs BigInt
         if a.is_fixnum() {
-            if b.is_object()
+            if b.is_arena_object()
                 && let Some(b_big) = self.bigint_ref(b)
             {
                 return BigInt::from(a.as_fixnum_unchecked()) == *b_big;
@@ -4387,7 +4394,7 @@ impl Heap {
             return false;
         }
         if b.is_fixnum() {
-            if a.is_object()
+            if a.is_arena_object()
                 && let Some(a_big) = self.bigint_ref(a)
             {
                 return *a_big == BigInt::from(b.as_fixnum_unchecked());
@@ -4396,7 +4403,7 @@ impl Heap {
         }
 
         // Both are heap objects
-        if !a.is_object() || !b.is_object() {
+        if !a.is_arena_object() || !b.is_arena_object() {
             return false;
         }
 
@@ -4748,7 +4755,7 @@ impl Heap {
             return h;
         }
         // Heap objects
-        if tv.is_object() {
+        if tv.is_arena_object() {
             match self.get_object(tv) {
                 HeapObjectData::BigInt(n) => {
                     use std::hash::{Hash, Hasher};
@@ -4827,7 +4834,7 @@ impl Heap {
         if tv.is_fixnum() {
             return Some(true);
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -4851,7 +4858,7 @@ impl Heap {
         if tv.is_fixnum() {
             return Some(false);
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -4875,7 +4882,7 @@ impl Heap {
         if tv.is_fixnum() {
             return Some(false);
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -4900,7 +4907,7 @@ impl Heap {
     /// Get symbol name (if value is a symbol)
     #[inline]
     pub fn get_symbol_name(&self, tv: TaggedValue) -> Option<&str> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -4918,7 +4925,7 @@ impl Heap {
     /// A bigint's payload, lent to the heap module's own comparisons.
     #[inline]
     fn bigint_ref(&self, tv: TaggedValue) -> Option<&BigInt> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -4930,7 +4937,7 @@ impl Heap {
     /// Get Rational value (if value is a rational), as a copy, as
     /// [`Heap::get_bigint`] answers.
     pub fn get_rational(&self, tv: TaggedValue) -> Option<BigRational> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -4942,7 +4949,7 @@ impl Heap {
     /// Get Real value (if value is a boxed f64)
     #[inline]
     pub fn get_real(&self, tv: TaggedValue) -> Option<f64> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -4954,7 +4961,7 @@ impl Heap {
     /// Get Complex parts (if value is complex)
     #[inline]
     pub fn get_complex(&self, tv: TaggedValue) -> Option<(TaggedValue, TaggedValue)> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -4966,7 +4973,7 @@ impl Heap {
     /// Get bytevector bytes (if value is a native bytevector)
     #[inline]
     pub fn get_bytevector(&self, tv: TaggedValue) -> Option<&[u8]> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -4978,13 +4985,13 @@ impl Heap {
     /// Check if value is a bytevector
     #[inline]
     pub fn is_any_bytevector(&self, tv: TaggedValue) -> bool {
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Bytevector(_))
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Bytevector(_))
     }
 
     /// Get bytevector length, None if not a bytevector
     #[inline]
     pub fn bytevector_len(&self, tv: TaggedValue) -> Option<usize> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -4996,7 +5003,7 @@ impl Heap {
     /// Get byte at index, None if not bytevector or out of bounds
     #[inline]
     pub fn bytevector_u8_ref(&self, tv: TaggedValue, index: usize) -> Option<u8> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -5007,7 +5014,7 @@ impl Heap {
 
     /// Get bytevector bytes as cloned Vec<u8>
     pub fn get_bytevector_bytes(&self, tv: TaggedValue) -> Option<Vec<u8>> {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -5020,7 +5027,7 @@ impl Heap {
     /// Returns true if successful, false if not a bytevector.
     /// Panics if index is out of bounds (caller should validate).
     pub fn bytevector_u8_set(&mut self, tv: TaggedValue, index: usize, byte: u8) -> bool {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return false;
         }
         self.object_checks.check("object", tv);
@@ -5037,7 +5044,7 @@ impl Heap {
     /// Copy bytes into a bytevector at a given offset.
     /// Returns true if successful, false if not a bytevector.
     pub fn bytevector_copy_into(&mut self, tv: TaggedValue, at: usize, src: &[u8]) -> bool {
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return false;
         }
         self.object_checks.check("object", tv);
@@ -5340,6 +5347,16 @@ pub struct HeapStats {
 // ============================================================================
 // Tests
 // ============================================================================
+
+/// The kind of a block object under `111` ([`Heap::get_object_type`]):
+/// none yet. 5c.3 lays out the first kind, code descriptors, and its arm
+/// reads the layout the block records for it; until then a `111` block word
+/// names nothing this heap made.
+#[cold]
+#[inline(never)]
+fn block_object_type(ptr: TaggedValue) -> HeapObjectType {
+    panic!("no kind is laid out in a block under `111` yet (5c.3 lays out the first): {ptr:?}")
+}
 
 #[cfg(test)]
 mod tests {

@@ -336,7 +336,7 @@ impl Verifier<'_> {
                 &mut self.strings,
                 true,
             )
-        } else if tv.is_object() {
+        } else if tv.is_arena_object() {
             (
                 "object",
                 heap.objects.len(),

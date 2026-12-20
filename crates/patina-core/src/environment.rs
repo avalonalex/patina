@@ -6239,7 +6239,7 @@ mod shared_binding_tests {
             let h = heap.borrow();
             for &word in &shown.pinned {
                 assert!(
-                    word.is_pair(),
+                    Record::is_record(word),
                     "a namespace's slot holds a record: {word:?}"
                 );
                 assert_eq!(Record::from_word(word).cell(&h), cell);

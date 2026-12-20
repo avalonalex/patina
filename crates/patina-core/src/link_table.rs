@@ -616,7 +616,7 @@ mod tests {
         let linked = table(&["visible"]);
         linked.link_in(&heap, &ns);
         let word = linked.entry(0);
-        assert!(word.is_pair(), "a record, not `UNBOUND`");
+        assert!(Record::is_record(word), "a record, not `UNBOUND`");
         {
             let h = heap.borrow();
             assert_eq!(h.cdr(word), n(BY_NAME), "flagged by-name");

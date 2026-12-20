@@ -252,7 +252,7 @@ impl Heap {
         if tv.is_fixnum() {
             return false;
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return false;
         }
         match self.get_object(tv) {
@@ -273,7 +273,7 @@ impl Heap {
         if tv.is_fixnum() {
             return tv.as_fixnum_unchecked() == 0;
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return false;
         }
         match self.get_object(tv) {
@@ -293,7 +293,7 @@ impl Heap {
         if tv.is_fixnum() {
             return Ok(tv.as_fixnum_unchecked() as f64);
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return Err(NumericError::NotReal {
                 got: "non-numeric".into(),
             });
@@ -314,7 +314,7 @@ impl Heap {
         if tv.is_fixnum() {
             return false;
         }
-        tv.is_object() && matches!(self.get_object(tv), HeapObjectData::Real(_))
+        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Real(_))
     }
 
     // =========================================================================
@@ -376,7 +376,7 @@ impl Heap {
         if tv.is_fixnum() {
             return self.alloc_real(tv.as_fixnum_unchecked() as f64);
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return tv;
         }
         match self.get_object(tv) {
@@ -419,7 +419,7 @@ impl Heap {
         if tv.is_fixnum() {
             return Ok(NumData::Fixnum(tv.as_fixnum_unchecked()));
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return Err(NumericError::NotANumber {
                 got: "non-numeric".into(),
             });
@@ -439,7 +439,7 @@ impl Heap {
         if tv.is_fixnum() {
             return Ok(BigInt::from(tv.as_fixnum_unchecked()));
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return Err(NumericError::NotInteger {
                 got: "non-numeric".into(),
             });
@@ -461,7 +461,7 @@ impl Heap {
         if tv.is_fixnum() {
             return Some(tv.as_fixnum_unchecked());
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         match self.get_object(tv) {
@@ -476,7 +476,7 @@ impl Heap {
         if tv.is_fixnum() {
             return Ok(BigRational::from(BigInt::from(tv.as_fixnum_unchecked())));
         }
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return Err(NumericError::NotReal {
                 got: "non-numeric".into(),
             });
@@ -545,12 +545,12 @@ impl Heap {
         }
 
         // Both should be objects at this point
-        if !a.is_object() {
+        if !a.is_arena_object() {
             return Err(NumericError::NotANumber {
                 got: "non-numeric".into(),
             });
         }
-        if !b.is_object() {
+        if !b.is_arena_object() {
             return Err(NumericError::NotANumber {
                 got: "non-numeric".into(),
             });
@@ -590,7 +590,7 @@ impl Heap {
 
     /// Compare fixnum to an object for equality
     fn eq_fixnum_vs_object(&self, n: i64, obj: TaggedValue) -> Result<bool, NumericError> {
-        if !obj.is_object() {
+        if !obj.is_arena_object() {
             return Err(NumericError::NotANumber {
                 got: "non-numeric".into(),
             });
@@ -1337,7 +1337,7 @@ impl Heap {
         if a.is_fixnum() {
             return Ok(a);
         }
-        if !a.is_object() {
+        if !a.is_arena_object() {
             return Err(NumericError::NotANumber {
                 got: "non-numeric".into(),
             });
@@ -1358,7 +1358,7 @@ impl Heap {
         if a.is_fixnum() {
             return Ok(TaggedValue::fixnum(0));
         }
-        if !a.is_object() {
+        if !a.is_arena_object() {
             return Err(NumericError::NotANumber {
                 got: "non-numeric".into(),
             });

@@ -116,11 +116,11 @@ if [[ $custom -eq 0 ]]; then
     fi
     case "$(uname -s)" in
         Darwin)
-            CORE_PASSED=207 CORE_IGNORED=3
+            CORE_PASSED=207 CORE_IGNORED=5
             GC_PASSED=357 GC_IGNORED=26
             ;;
         Linux)
-            CORE_PASSED=207 CORE_IGNORED=3
+            CORE_PASSED=207 CORE_IGNORED=5
             GC_PASSED=357 GC_IGNORED=27
             ;;
         *)

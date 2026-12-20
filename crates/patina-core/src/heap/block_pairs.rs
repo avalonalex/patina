@@ -220,7 +220,7 @@ impl Heap {
     #[inline]
     #[track_caller]
     pub(crate) fn set_record_cell(&mut self, record: TaggedValue, cell: TaggedValue) {
-        debug_assert!(cell.is_pair());
+        debug_assert!(crate::binding_record::BindingCell::is_cell(cell));
         if GC_CHECK {
             self.regions().check_stamp(cell.to_word());
         }

@@ -799,7 +799,7 @@ impl HostPayloadTable {
                         // By index: the sweep names the slot it freed, and
                         // has no word for it.
                         *generation == id.generation()
-                            && owner.word().is_object()
+                            && owner.word().is_arena_object()
                             && owner.word().heap_index() == object
                             && owner.queued()
                     }
