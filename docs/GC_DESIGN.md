@@ -2969,6 +2969,48 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   the major's judgment (`MarkStats::is_complete`). `run_mark_phase` and
   core's classification are the tests' reference only.
   Still to come: the poison fill of holes (#1054, D5).
+- **The non-moving and immortal spaces** (5c.1, #1055; PRD §7), tested on
+  `TestModel` only until 5c.3 allocates the first production object
+  there. Each is a space id of the block table, `space_id::NMS` and
+  `space_id::IMMORTAL`. The non-moving space holds what must never move,
+  allocated old: a mutator's `LocalAllocator` has a lane for each swept
+  space, its block, cursor and overflow buffer, and the old allocator's
+  buffer beside the non-moving one's lane (no compiled code reads it, so
+  it is not in the `Mutator`). `Spaces::alloc_old` takes the small-object
+  space's steps over the non-moving space's own blocks: the next hole,
+  then a block off its own recyclable list (the pool keeps one a space),
+  then an empty block off the one free list, then a fresh one; over 256 B,
+  its own overflow block. A non-moving block is `NMS_ACTIVE` while an
+  allocator bumps into it and `RECYCLABLE` or `FULL` after, the entry's
+  space telling it from a small-object block. Marking, the catch-up
+  sweep, classification, the lazy sweep and a check build's quarantine
+  and poisoning treat its blocks as the small-object space's
+  (`space_id::is_swept`), and an empty one goes to the free list for
+  either space; it is swept at majors only, which until stage 7 is every
+  collection, and an object allocated old is no more than an object of
+  the space until then. The immortal space is the heap's one append-only
+  buffer (`Spaces::alloc_immortal`), never retired: a request that does
+  not fit takes an empty block, state `IMMORTAL`, the old block's tail
+  unused for good. No major classifies, sweeps, quarantines, poisons or
+  frees an immortal block, and none marks or scans an immortal object:
+  validation refuses it, saying why (`Regions::locate`'s
+  `Refusal::Immortal`, from the block's space that its range check reads
+  anyway), and the marker takes no such word for the foreign space's, so
+  an immortal word is live (`liveness`, `is_marked`, an ephemeron's key) and
+  counted in `MarkCounts::immortal_refs`, and a foreign object's immortal
+  child is not handed back to it. A second lookup of the refused word
+  instead cost ctakdeep 2.9% of its instructions: core's arena words of
+  tag 7 have bit 2 set, so validation refuses them, tens of thousands a
+  collection, until 5d moves their objects into the blocks. So nothing immortal may hold anything
+  mortal (M1): the verifier walks an immortal object it reaches
+  (`Regions::immortal_at`) and reports a reference it, or its payload,
+  holds to a small, old or foreign object (`ImmortalToMortal`). Each
+  immortal object gets `END` on its last granule and its block's live
+  count its granules, which nothing reads yet. The conformance suite runs
+  every entry twice on each collector: every object in the small-object
+  space, and every other object of each carrier in the non-moving space
+  (an ephemeron excepted, which lives only in the small-object space,
+  §9.5), with immortal leaves among the random graphs' nodes.
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
   unhinted try, the window's edges); 10,000 placed 16 GiB reservations,
   each the full size and in the window, which a leak would exhaust;

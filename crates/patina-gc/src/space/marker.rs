@@ -83,7 +83,7 @@ use crate::meta::{END, HASH_MOVED, KEYHINT, STATE};
 use crate::pending::PendingKeys;
 use crate::slot::HeapSlot;
 use crate::space::blocks::{BlockIndex, GRANULES_PER_BLOCK, block_flags, space_id};
-use crate::space::mark::{HEADER_LOW, ObjSpan, checked_value};
+use crate::space::mark::{HEADER_LOW, ObjSpan, Refusal, checked_value};
 use crate::space::sos::Spaces;
 use crate::visit::SlotVisitor;
 use crate::weak::HostTable;
@@ -152,6 +152,9 @@ pub struct MarkCounts {
     pub stale_host_words: u64,
     /// Objects of the foreign space it marked.
     pub foreign_marked: u64,
+    /// References to immortal objects it met, each time met: live, and
+    /// neither marked nor traced (5c.1, #1055).
+    pub immortal_refs: u64,
 }
 
 /// One entry of the mark stack.
@@ -554,11 +557,10 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             return Some(true);
         }
         let regions = self.spaces.regions();
-        match regions.object_at(M::LAYOUT, word) {
-            Some(span) => {
-                Some(regions.meta(span.start).load() & STATE == self.spaces.epoch().get())
-            }
-            None => self.foreign.as_deref()?.is_marked(word),
+        match regions.locate(M::LAYOUT, word) {
+            Ok(span) => Some(regions.meta(span.start).load() & STATE == self.spaces.epoch().get()),
+            Err(Refusal::Immortal) => Some(true),
+            Err(Refusal::Other) => self.foreign.as_deref()?.is_marked(word),
         }
     }
 
@@ -590,11 +592,12 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             self.mark_foreign(word);
             return None;
         }
-        let Some(span) = self.spaces.regions().object_at(M::LAYOUT, word) else {
-            #[cfg(any(debug_assertions, feature = "gc-check"))]
-            self.spaces.regions().refuse_poisoned_target(word);
-            self.mark_foreign(word);
-            return None;
+        let span = match self.spaces.regions().locate(M::LAYOUT, word) {
+            Ok(span) => span,
+            Err(refusal) => {
+                self.refused(word, refusal);
+                return None;
+            }
         };
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         self.spaces.regions().refuse_stale_stamp(word, span.start);
@@ -635,6 +638,20 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             block,
             meta,
         })
+    }
+
+    /// A word of a block object's tag that validation refused: an immortal
+    /// object's, live and nothing to do (5c.1, #1055), else the foreign
+    /// space's ([`Self::mark_foreign`]).
+    #[inline(never)]
+    fn refused(&mut self, word: Word, refusal: Refusal) {
+        if refusal == Refusal::Immortal {
+            self.counts.immortal_refs += 1;
+            return;
+        }
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        self.spaces.regions().refuse_poisoned_target(word);
+        self.mark_foreign(word);
     }
 
     /// A reference the blocks refused: the foreign space's to mark, and to
@@ -701,23 +718,27 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             return Key::Live;
         }
         let regions = self.spaces.regions();
-        let Some(span) = regions.object_at(M::LAYOUT, key) else {
-            debug_assert!(
-                !self.foreign_lent,
-                "a key resolved while the foreign space traces"
-            );
-            return match self
-                .foreign
-                .as_deref()
-                .and_then(|space| space.is_marked(key))
-            {
-                Some(true) => Key::Live,
-                Some(false) => Key::Foreign(key),
-                None => {
-                    self.counts.foreign_keys += 1;
-                    Key::Live
-                }
-            };
+        let span = match regions.locate(M::LAYOUT, key) {
+            Ok(span) => span,
+            Err(Refusal::Immortal) => return Key::Live,
+            Err(Refusal::Other) => {
+                debug_assert!(
+                    !self.foreign_lent,
+                    "a key resolved while the foreign space traces"
+                );
+                return match self
+                    .foreign
+                    .as_deref()
+                    .and_then(|space| space.is_marked(key))
+                {
+                    Some(true) => Key::Live,
+                    Some(false) => Key::Foreign(key),
+                    None => {
+                        self.counts.foreign_keys += 1;
+                        Key::Live
+                    }
+                };
+            }
         };
         // A key whose object an earlier major freed was broken to `BWP`
         // there, so a key the marker meets is current, as a strong edge is.
@@ -1240,10 +1261,18 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_,
         if !M::LAYOUT.names_block_object(word) {
             return false;
         }
-        let Some(span) = self.spaces.regions().object_at(M::LAYOUT, word) else {
-            #[cfg(any(debug_assertions, feature = "gc-check"))]
-            self.spaces.regions().refuse_poisoned_target(word);
-            return false;
+        let span = match self.spaces.regions().locate(M::LAYOUT, word) {
+            Ok(span) => span,
+            // An immortal object: live, and the blocks' to answer for.
+            Err(Refusal::Immortal) => {
+                self.counts.immortal_refs += 1;
+                return true;
+            }
+            Err(Refusal::Other) => {
+                #[cfg(any(debug_assertions, feature = "gc-check"))]
+                self.spaces.regions().refuse_poisoned_target(word);
+                return false;
+            }
         };
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         self.spaces.regions().refuse_stale_stamp(word, span.start);

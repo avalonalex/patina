@@ -178,9 +178,14 @@ pub mod block_state {
     pub const LOS_HEAD: u8 = 4;
     /// A later block of a large object's run (#1056).
     pub const LOS_TAIL: u8 = 5;
-    /// A non-moving space block (#1055).
-    pub const NMS: u8 = 6;
-    /// An immortal space block (#1055).
+    /// A block of the non-moving space that a mutator's old allocator
+    /// bumps into (5c.1, #1055): the non-moving space's
+    /// [`SOS_ACTIVE`]. Its other states are the small-object space's,
+    /// [`RECYCLABLE`] and [`FULL`], the entry's space telling the two
+    /// spaces' blocks apart.
+    pub const NMS_ACTIVE: u8 = 6;
+    /// A block of the immortal space (5c.1, #1055): allocated into, never
+    /// swept, never classified, never freed.
     pub const IMMORTAL: u8 = 7;
 }
 
@@ -190,6 +195,19 @@ pub mod space_id {
     pub const NONE: u8 = 0;
     /// The small-object space.
     pub const SOS: u8 = 1;
+    /// The non-moving space (5c.1, #1055): what must never move, allocated
+    /// old by `alloc_old`, marked and swept as the small-object space is.
+    pub const NMS: u8 = 2;
+    /// The immortal space (5c.1, #1055): never swept and never scanned.
+    pub const IMMORTAL: u8 = 3;
+
+    /// Whether a block of `space` holds objects a major marks and sweeps:
+    /// the small-object and non-moving spaces' (§7). Each is swept at
+    /// majors only, every collection being one until stage 7.
+    #[inline(always)]
+    pub const fn is_swept(space: u8) -> bool {
+        matches!(space, SOS | NMS)
+    }
 }
 
 /// A block's flags ([`BlockEntry::flags`]), each set by the stage named.
@@ -810,6 +828,8 @@ struct PoolState {
     frontier: u32,
     free: BlockList,
     recyclable: BlockList,
+    /// The non-moving space's recyclable blocks (5c.1, #1055).
+    old_recyclable: BlockList,
     /// The next block the cycle's scan classifies.
     scan: u32,
     /// The frontier at the last flip, where the scan stops: a block claimed
@@ -818,8 +838,8 @@ struct PoolState {
 }
 
 /// The blocks of a reservation, and which are claimed: the free list, then
-/// fresh blocks from the frontier; the small-object space's recyclable
-/// list; and the cycle's scan, which hands each block claimed before the
+/// fresh blocks from the frontier; the small-object and non-moving spaces'
+/// recyclable lists; and the cycle's scan, which hands each block claimed before the
 /// last flip to the classifier once.
 #[derive(Debug)]
 pub struct BlockPool {
@@ -893,22 +913,37 @@ impl BlockPool {
         self.state.with(|state| self.pop(&mut state.free))
     }
 
-    /// Put `block` at the end of the recyclable list, its state
-    /// [`block_state::RECYCLABLE`]; its space stays the small-object space's.
+    /// Put `block` at the end of its space's recyclable list, its state
+    /// [`block_state::RECYCLABLE`]; its space stays as it is, the
+    /// small-object space's or the non-moving space's.
     ///
     /// # Panics
     ///
-    /// If `block` is past the frontier.
+    /// If `block` is past the frontier, or of neither space.
     pub fn push_recyclable(&self, block: BlockIndex) {
+        let space = self.regions.entry(block).space();
         self.state.with(|state| {
-            self.push(state.frontier, &mut state.recyclable, block);
+            let list = match space {
+                space_id::SOS => &mut state.recyclable,
+                space_id::NMS => &mut state.old_recyclable,
+                _ => panic!("block {} of space {space} filed as recyclable", block.0),
+            };
+            self.push(state.frontier, list, block);
             self.regions.entry(block).set_state(block_state::RECYCLABLE);
         });
     }
 
-    /// Take the block at the head of the recyclable list, if any.
-    pub fn pop_recyclable(&self) -> Option<BlockIndex> {
-        self.state.with(|state| self.pop(&mut state.recyclable))
+    /// Take the block at the head of `space`'s recyclable list, if any.
+    ///
+    /// # Panics
+    ///
+    /// If `space` is neither the small-object nor the non-moving space.
+    pub fn pop_recyclable(&self, space: u8) -> Option<BlockIndex> {
+        self.state.with(|state| match space {
+            space_id::SOS => self.pop(&mut state.recyclable),
+            space_id::NMS => self.pop(&mut state.old_recyclable),
+            _ => panic!("no recyclable list for space {space}"),
+        })
     }
 
     /// The next block of the cycle's scan, which it passes: each block
@@ -924,7 +959,7 @@ impl BlockPool {
     }
 
     /// Start a cycle, at a flip: the scan restarts over every block claimed
-    /// so far, and the recyclable list is emptied, since each of its blocks
+    /// so far, and the recyclable lists are emptied, since each of their blocks
     /// is classified again. The free list is kept: its blocks belong to no
     /// space, and the scan counts each a major more empty as it passes.
     pub fn begin_cycle(&mut self) {
@@ -932,6 +967,7 @@ impl BlockPool {
             state.scan = 0;
             state.scan_end = state.frontier;
             state.recyclable = BlockList::default();
+            state.old_recyclable = BlockList::default();
         });
     }
 

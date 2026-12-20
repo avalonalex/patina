@@ -62,6 +62,17 @@
 //! small-object block not swept to its end in this major or the one before
 //! (decision 9 of 5a.6's plan on #1053), and stamps it with this major.
 //!
+//! **The non-moving and immortal spaces** (5c.1, #1055; §7). An object
+//! allocated old ([`Spaces::alloc_old`]) goes to the non-moving space,
+//! through the old allocator's buffer and a lane of its own in the
+//! [`LocalAllocator`], by the steps above over the non-moving space's own
+//! blocks and recyclable list; its blocks are marked, swept, classified
+//! and caught up as the small-object space's (`space_id::is_swept`), and
+//! an empty one goes on the one free list, for either space. The immortal
+//! space ([`Spaces::alloc_immortal`]) is one append-only buffer of the
+//! heap's, never retired: no major classifies, sweeps or frees its blocks,
+//! and none marks or scans its objects, which reference nothing mortal.
+//!
 //! **Check builds** (debug and `gc-check`; 5b.1, #1054; `PRD/GC_PRD.md`
 //! §16) add three detectors at the end of each major's pause. The
 //! quarantine ([`Spaces::quarantine`]) holds every granule the major freed
@@ -305,13 +316,12 @@ impl BumpBuffer {
     }
 }
 
-/// What only Rust reads of a mutator's allocation state: the block it
-/// allocates small objects in and the cursor past its current hole, its
-/// overflow buffer and block, and the bytes its refills handed out. It is
-/// used with one [`Spaces`], with one [`BumpBuffer`] beside it.
+/// One swept space's part of a [`LocalAllocator`]: the block it bumps
+/// objects up to 256 B into and the cursor past its current hole, and its
+/// overflow buffer and block, for those over 256 B.
 #[derive(Debug, Default)]
-pub struct LocalAllocator {
-    /// The block small objects go to, as its index plus one; 0 for none.
+struct Lane {
+    /// The block objects go to, as its index plus one; 0 for none.
     block: U32,
     /// The granule the current hole ends at, from which the next hole is
     /// looked for; 2048 once the block has no more.
@@ -320,8 +330,24 @@ pub struct LocalAllocator {
     over: BumpBuffer,
     /// The overflow allocator's block, as its index plus one; 0 for none.
     over_block: U32,
-    /// The bytes of the holes and overflow blocks handed out, for the
-    /// heap's `bytes_since_gc` (§8 step 5, #1054).
+}
+
+/// What only Rust reads of a mutator's allocation state: its lane in the
+/// small-object space, beside the [`BumpBuffer`] the fast path bumps,
+/// which the `Mutator` holds; its old allocator, a buffer and a lane in
+/// the non-moving space (5c.1, #1055); and the bytes its refills handed
+/// out. It is used with one [`Spaces`].
+#[derive(Debug, Default)]
+pub struct LocalAllocator {
+    /// The small-object space's lane.
+    small: Lane,
+    /// The old allocator's buffer, over `old.block`: no compiled code reads
+    /// it, so it lives here, not in the `Mutator`.
+    old_buf: BumpBuffer,
+    /// The non-moving space's lane.
+    old: Lane,
+    /// The bytes of the holes and overflow blocks handed out, in either
+    /// space, for the heap's `bytes_since_gc` (§8 step 5, #1054).
     refilled: Usize,
 }
 
@@ -329,13 +355,25 @@ impl LocalAllocator {
     /// The block small objects go to, if any.
     #[inline]
     pub fn block(&self) -> Option<BlockIndex> {
-        index(self.block.get())
+        index(self.small.block.get())
     }
 
     /// The overflow allocator's block, if any.
     #[inline]
     pub fn overflow_block(&self) -> Option<BlockIndex> {
-        index(self.over_block.get())
+        index(self.small.over_block.get())
+    }
+
+    /// The block the old allocator bumps objects up to 256 B into, if any.
+    #[inline]
+    pub fn old_block(&self) -> Option<BlockIndex> {
+        index(self.old.block.get())
+    }
+
+    /// The old allocator's overflow block, if any.
+    #[inline]
+    pub fn old_overflow_block(&self) -> Option<BlockIndex> {
+        index(self.old.over_block.get())
     }
 
     /// The bytes of the holes and overflow blocks handed out so far; it
@@ -378,12 +416,58 @@ fn index(plus_one: u32) -> Option<BlockIndex> {
     plus_one.checked_sub(1).map(BlockIndex::new)
 }
 
-/// A heap's spaces over its reservation: today the small-object space and
-/// the block pool it takes from; the non-moving and large-object spaces
-/// join it (#1055, #1056).
+/// The checks every request of the slow paths makes.
+///
+/// # Panics
+///
+/// If `bytes` is 0, not a multiple of 16, or over 8 KiB (the large-object
+/// space comes with #1056).
+#[track_caller]
+fn check_request(bytes: usize) {
+    assert!(
+        bytes != 0 && bytes.is_multiple_of(GRANULE),
+        "an allocation of {bytes} B, not a whole number of granules"
+    );
+    assert!(
+        bytes <= SMALL_MAX,
+        "an allocation of {bytes} B, over 8 KiB: the large-object space comes with #1056"
+    );
+}
+
+/// A swept space as the allocator takes blocks for it: its id, and the
+/// state a block an allocator bumps into has.
+#[derive(Clone, Copy, Debug)]
+struct Swept {
+    space: u8,
+    active: u8,
+}
+
+/// The small-object space.
+const SOS: Swept = Swept {
+    space: space_id::SOS,
+    active: block_state::SOS_ACTIVE,
+};
+
+/// The non-moving space (5c.1, #1055).
+const NMS: Swept = Swept {
+    space: space_id::NMS,
+    active: block_state::NMS_ACTIVE,
+};
+
+/// A heap's spaces over its reservation: the small-object, non-moving and
+/// immortal spaces (5c.1, #1055) and the block pool they take from; the
+/// large-object space joins them (#1056).
 #[derive(Debug)]
 pub struct Spaces {
     pool: BlockPool,
+    /// The immortal space's buffer: the heap's one, never retired, since a
+    /// major neither sweeps nor classifies an immortal block (5c.1).
+    immortal: BumpBuffer,
+    /// The immortal block `immortal` bumps into, as its index plus one; 0
+    /// for none.
+    immortal_block: U32,
+    /// The immortal space's blocks, all of which it keeps.
+    immortal_blocks: U32,
     /// The mark epoch: a granule whose `STATE` holds it starts an object
     /// the last major marked.
     epoch: Epoch,
@@ -421,6 +505,9 @@ impl Spaces {
     pub fn new(reservation: Reservation) -> Option<Self> {
         Some(Self {
             pool: BlockPool::new(reservation)?,
+            immortal: BumpBuffer::new(),
+            immortal_block: U32::default(),
+            immortal_blocks: U32::default(),
             epoch: Epoch::FIRST,
             major: 0,
             id: NEXT_SPACES_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -588,21 +675,29 @@ impl Spaces {
         self.pool.begin_cycle();
     }
 
-    /// Retire a mutator's buffers (§9.1): `buf` and the overflow buffer to
-    /// `(0, 0)`, and the blocks they held `FULL`, the rest of each left for
-    /// the next cycle. A block left partly swept stays unstamped.
+    /// Retire a mutator's buffers (§9.1): `buf`, the old allocator's and
+    /// both overflow buffers to `(0, 0)`, and the blocks they held `FULL`,
+    /// the rest of each left for the next cycle. A block left partly swept
+    /// stays unstamped.
     pub fn retire(&self, buf: &BumpBuffer, l: &LocalAllocator) {
         buf.set(0, 0);
-        if let Some(block) = l.block() {
+        self.retire_lane(&l.small);
+        l.old_buf.set(0, 0);
+        self.retire_lane(&l.old);
+    }
+
+    /// [`Self::retire`] for one space's lane.
+    fn retire_lane(&self, lane: &Lane) {
+        if let Some(block) = index(lane.block.get()) {
             self.regions().entry(block).set_state(block_state::FULL);
-            l.block.set(0);
-            l.cursor.set(0);
+            lane.block.set(0);
+            lane.cursor.set(0);
         }
-        if let Some(block) = l.overflow_block() {
+        if let Some(block) = index(lane.over_block.get()) {
             self.regions().entry(block).set_state(block_state::FULL);
-            l.over_block.set(0);
+            lane.over_block.set(0);
         }
-        l.over.set(0, 0);
+        lane.over.set(0, 0);
     }
 
     /// Clear the start bytes of earlier epochs in every small-object block
@@ -625,12 +720,16 @@ impl Spaces {
         for k in 0..self.pool.committed_blocks() {
             let block = BlockIndex::new(k);
             let entry = regions.entry(block);
-            if entry.space() != space_id::SOS || self.major.wrapping_sub(entry.swept_epoch()) < 2 {
+            if !space_id::is_swept(entry.space())
+                || self.major.wrapping_sub(entry.swept_epoch()) < 2
+            {
                 continue;
             }
-            debug_assert_ne!(
-                entry.state(),
-                block_state::SOS_ACTIVE,
+            debug_assert!(
+                !matches!(
+                    entry.state(),
+                    block_state::SOS_ACTIVE | block_state::NMS_ACTIVE
+                ),
                 "block {k} in use at the catch-up sweep: a buffer not retired"
             );
             clear_stale_states(regions.block_meta(block), live);
@@ -693,7 +792,7 @@ impl Spaces {
             let block = BlockIndex::new(k);
             let base = regions.block_addr(block).get();
             match regions.entry(block).space() {
-                space_id::SOS => {
+                space_id::SOS | space_id::NMS => {
                     let meta = regions.block_meta(block);
                     let mut g = 0;
                     while g < GRANULES_PER_BLOCK {
@@ -762,7 +861,7 @@ impl Spaces {
         let mut done = Quarantined::default();
         for k in 0..self.pool.committed_blocks() {
             let block = BlockIndex::new(k);
-            if regions.entry(block).space() != space_id::SOS {
+            if !space_id::is_swept(regions.entry(block).space()) {
                 continue;
             }
             let base = regions.block_addr(block).get();
@@ -951,70 +1050,163 @@ impl Spaces {
     #[cold]
     #[inline(never)]
     pub fn alloc_slow(&self, buf: &BumpBuffer, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
-        assert!(
-            bytes != 0 && bytes.is_multiple_of(GRANULE),
-            "an allocation of {bytes} B, not a whole number of granules"
-        );
-        assert!(
-            bytes <= SMALL_MAX,
-            "an allocation of {bytes} B, over 8 KiB: the large-object space comes with #1056"
-        );
+        self.slow(SOS, buf, &l.small, l, bytes)
+    }
+
+    /// The first byte of `bytes` new bytes in the non-moving space, for an
+    /// object allocated old (§7, §8; 5c.1, #1055): bumped from the old
+    /// allocator's buffer, or from its slow path, which takes the non-moving
+    /// space's holes and blocks by the small-object space's steps. Its words
+    /// are not initialized: the caller writes every one (§8). It never
+    /// collects and never runs Scheme. Before stage 7 an object allocated
+    /// old is an object of the non-moving space and no more: every
+    /// collection is a major, and the remember-whole list has nothing to do.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::alloc_slow`], for `bytes`.
+    #[inline]
+    pub fn alloc_old(&self, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
+        let buf = &l.old_buf;
+        let ap = buf.ap();
+        if bytes != 0
+            && bytes <= MEDIUM_MAX
+            && let Some(end) = ap.checked_add(bytes)
+            && end <= buf.limit()
+        {
+            debug_assert!(bytes.is_multiple_of(GRANULE), "an allocation of {bytes} B");
+            buf.ap.set(end);
+            return self.regions().ptr(Address::new(ap));
+        }
+        self.slow(NMS, buf, &l.old, l, bytes)
+    }
+
+    /// The first byte of `bytes` new bytes in the immortal space (§7; 5c.1,
+    /// #1055), bumped into its current block, or into a block taken empty
+    /// where it does not fit, the old block's tail left unused for good: the
+    /// space is append-only, never swept, never scanned, and holds only
+    /// what the binary and the program text bound (M1), which references
+    /// nothing mortal. The object's last granule gets `END` and its block's
+    /// live count its granules, so a check build can walk the block. Its
+    /// words are not initialized: the caller writes every one. It never
+    /// collects.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::alloc_slow`], for `bytes`.
+    pub fn alloc_immortal(&self, bytes: usize) -> NonNull<u8> {
+        check_request(bytes);
+        let buf = &self.immortal;
+        let ap = buf.ap();
+        let start = match ap.checked_add(bytes) {
+            Some(end) if ap != 0 && end <= buf.limit() => {
+                buf.ap.set(end);
+                ap
+            }
+            _ => {
+                let block = self.take_empty(space_id::IMMORTAL, block_state::IMMORTAL);
+                self.immortal_block.set(block.get() + 1);
+                self.immortal_blocks.set(self.immortal_blocks.get() + 1);
+                let start = self.regions().block_addr(block).get();
+                buf.set(start + bytes, start + BLOCK);
+                start
+            }
+        };
+        let regions = self.regions();
+        let granules = (bytes / GRANULE) as u16;
+        regions
+            .meta(Address::new(start + bytes - GRANULE))
+            .fetch_or(END);
+        let block = index(self.immortal_block.get()).expect("the immortal block");
+        let entry = regions.entry(block);
+        entry.set_live_granules(entry.live_granules() + granules);
+        regions.ptr(Address::new(start))
+    }
+
+    /// The immortal space's blocks, all claimed for good, in bytes.
+    pub fn immortal_bytes(&self) -> usize {
+        self.immortal_blocks.get() as usize * BLOCK
+    }
+
+    /// The slow path of one swept space (§8's steps 2 to 4), for
+    /// [`Self::alloc_slow`] and [`Self::alloc_old`]: `buf` and `lane` are
+    /// that space's in `l`. It refills `buf` from the lane's block's next
+    /// hole, then from a recyclable block of the space swept from its
+    /// start, then from an empty block (off the free list, or the scan's
+    /// next empty one), then from a fresh block; the cycle's scan classifies
+    /// and files each block it passes on the way. An object over 256 B goes
+    /// to the lane's overflow allocator instead.
+    fn slow(
+        &self,
+        space: Swept,
+        buf: &BumpBuffer,
+        lane: &Lane,
+        l: &LocalAllocator,
+        bytes: usize,
+    ) -> NonNull<u8> {
+        check_request(bytes);
         if bytes > MEDIUM_MAX {
-            return self.overflow(l, bytes);
+            return self.overflow(space, lane, l, bytes);
         }
         let regions = self.regions();
         let ap = buf.ap();
-        if let Some(block) = l.block() {
+        if let Some(block) = index(lane.block.get()) {
             // A lowered limit: the hole still has room, so bump into it and
             // leave the buffer lowered.
-            let hole_end = regions.block_addr(block).get() + l.cursor.get() as usize * GRANULE;
+            let hole_end = regions.block_addr(block).get() + lane.cursor.get() as usize * GRANULE;
             if ap != 0 && ap + bytes <= hole_end {
                 buf.set(ap + bytes, ap + bytes);
                 return regions.ptr(Address::new(ap));
             }
             // §8 step 3: the next hole of the current block.
-            if let Some(start) = self.refill(block, buf, l, bytes) {
+            if let Some(start) = self.refill(block, buf, lane, l, bytes) {
                 return start;
             }
             self.finish(block);
-            l.block.set(0);
+            lane.block.set(0);
         }
         // §8 step 4: a recyclable block, swept from its start; a block with
         // no hole that fits is finished, and the next one tried.
-        while let Some(block) = self.take_recyclable() {
-            l.block.set(block.get() + 1);
-            l.cursor.set(0);
-            if let Some(start) = self.refill(block, buf, l, bytes) {
+        while let Some(block) = self.take_recyclable(space) {
+            lane.block.set(block.get() + 1);
+            lane.cursor.set(0);
+            if let Some(start) = self.refill(block, buf, lane, l, bytes) {
                 return start;
             }
             self.finish(block);
-            l.block.set(0);
+            lane.block.set(0);
         }
         // Then an empty block, or a fresh one: either is one hole.
-        let block = self.take_empty();
+        let block = self.take_empty(space.space, space.active);
         let start = regions.block_addr(block).get();
-        l.block.set(block.get() + 1);
-        l.cursor.set(GRANULES_PER_BLOCK as u16);
+        lane.block.set(block.get() + 1);
+        lane.cursor.set(GRANULES_PER_BLOCK as u16);
         l.refilled.set(l.refilled.get() + BLOCK);
         buf.set(start + bytes, start + BLOCK);
         regions.ptr(Address::new(start))
     }
 
     /// Refill `buf` from the next hole of `block` at least `bytes` long,
-    /// sweeping from the cursor, and answer the request's first byte; or
-    /// `None` where the block has no such hole. A block swept to its end is
-    /// stamped swept.
+    /// sweeping from `lane`'s cursor, and answer the request's first byte;
+    /// or `None` where the block has no such hole. A block swept to its end
+    /// is stamped swept.
     fn refill(
         &self,
         block: BlockIndex,
         buf: &BumpBuffer,
+        lane: &Lane,
         l: &LocalAllocator,
         bytes: usize,
     ) -> Option<NonNull<u8>> {
         let regions = self.regions();
         let min = (bytes / GRANULE) as u16;
-        let (hole, cursor) = next_hole(regions.block_meta(block), l.cursor.get(), self.epoch, min);
-        l.cursor.set(cursor);
+        let (hole, cursor) = next_hole(
+            regions.block_meta(block),
+            lane.cursor.get(),
+            self.epoch,
+            min,
+        );
+        lane.cursor.set(cursor);
         if cursor as usize == GRANULES_PER_BLOCK {
             regions.entry(block).set_swept_epoch(self.major);
         }
@@ -1029,27 +1221,28 @@ impl Spaces {
         Some(regions.ptr(Address::new(start)))
     }
 
-    /// A recyclable block for a mutator, `SOS_ACTIVE`: off the recyclable
-    /// list, or the first the cycle's scan finds, the empty ones it passes
-    /// going on the free list.
-    fn take_recyclable(&self) -> Option<BlockIndex> {
+    /// A recyclable block of `space` for a mutator, in the space's active
+    /// state: off the space's recyclable list, or the first the cycle's
+    /// scan finds, the blocks it passes on the way filed.
+    fn take_recyclable(&self, space: Swept) -> Option<BlockIndex> {
         let block = self
             .pool
-            .pop_recyclable()
-            .or_else(|| self.scan_for(Class::Recyclable))?;
-        self.regions()
-            .entry(block)
-            .set_state(block_state::SOS_ACTIVE);
+            .pop_recyclable(space.space)
+            .or_else(|| self.scan_for(Class::Recyclable, space.space))?;
+        self.regions().entry(block).set_state(space.active);
         Some(block)
     }
 
-    /// Classify blocks of the cycle's scan until one is `want`, filing the
+    /// Classify blocks of the cycle's scan until one is `want`, of `space`
+    /// where it is recyclable (an empty block is any space's), filing the
     /// others ([`Self::file`]), and answer it unfiled; `None` once the scan
     /// is through.
-    fn scan_for(&self, want: Class) -> Option<BlockIndex> {
+    fn scan_for(&self, want: Class, space: u8) -> Option<BlockIndex> {
         while let Some(block) = self.pool.next_unclassified() {
             let class = self.classify(block);
-            if class == want {
+            if class == want
+                && (class != Class::Recyclable || self.regions().entry(block).space() == space)
+            {
                 return Some(block);
             }
             self.file(block, class);
@@ -1058,7 +1251,8 @@ impl Spaces {
     }
 
     /// Put a classified block on its list: an empty one on the free list, a
-    /// recyclable one on the recyclable list. The rest stay where they are.
+    /// recyclable one on its space's recyclable list. The rest stay where
+    /// they are.
     fn file(&self, block: BlockIndex, class: Class) {
         match class {
             Class::Empty => self.pool.push_free(block),
@@ -1070,13 +1264,15 @@ impl Spaces {
     /// The one classification rule (decisions D6 and D8 on #1053), which
     /// also writes the entry: an empty block's state, live count and stamp,
     /// a full block's state, and the run of empty majors of every block it
-    /// classifies (not one taken this cycle, nor another space's). It does
+    /// classifies (not one taken this cycle, nor an immortal one). It does
     /// not file the block: a recyclable one's state is set as it is filed
-    /// or taken.
+    /// or taken. A block of the non-moving space is classified by the
+    /// small-object space's rule (5c.1, #1055), and an empty one goes on the
+    /// one free list, for either space to take.
     fn classify(&self, block: BlockIndex) -> Class {
         let entry = self.regions().entry(block);
         match entry.space() {
-            space_id::SOS => {}
+            space_id::SOS | space_id::NMS => {}
             space_id::NONE => {
                 // On the free list since an earlier cycle.
                 entry.set_empty_majors(entry.empty_majors().saturating_add(1));
@@ -1091,9 +1287,11 @@ impl Spaces {
         if entry.swept_epoch() == self.major {
             return Class::Taken;
         }
-        debug_assert_ne!(
-            entry.state(),
-            block_state::SOS_ACTIVE,
+        debug_assert!(
+            !matches!(
+                entry.state(),
+                block_state::SOS_ACTIVE | block_state::NMS_ACTIVE
+            ),
             "block {} in use at its classification",
             block.get()
         );
@@ -1129,38 +1327,41 @@ impl Spaces {
         }
     }
 
-    /// An object over 256 B, bumped into the overflow block, or into a new
-    /// empty block where it does not fit, the old one's tail left for the
-    /// next cycle (§7: empty blocks only).
-    fn overflow(&self, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
-        let over = &l.over;
+    /// An object over 256 B, bumped into `lane`'s overflow block, or into a
+    /// new empty block of `space` where it does not fit, the old one's tail
+    /// left for the next cycle (§7: empty blocks only).
+    fn overflow(&self, space: Swept, lane: &Lane, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
+        let over = &lane.over;
         let ap = over.ap();
         if ap != 0 && ap + bytes <= over.limit() {
             over.ap.set(ap + bytes);
             return self.regions().ptr(Address::new(ap));
         }
-        if let Some(block) = l.overflow_block() {
+        if let Some(block) = index(lane.over_block.get()) {
             self.finish(block);
         }
-        let block = self.take_empty();
+        let block = self.take_empty(space.space, space.active);
         let start = self.regions().block_addr(block).get();
-        l.over_block.set(block.get() + 1);
+        lane.over_block.set(block.get() + 1);
         l.refilled.set(l.refilled.get() + BLOCK);
         over.set(start + bytes, start + BLOCK);
         self.regions().ptr(Address::new(start))
     }
 
-    /// A block taken empty, for allocation: off the free list, or the first
-    /// empty block the cycle's scan finds, the recyclable ones it passes
-    /// going on the recyclable list, either with its 2048 metadata bytes
-    /// cleared; or fresh from the frontier, whose bytes the reservation made
-    /// zero. Its entry is stamped with this major, and its live count, flags
-    /// and run of empty majors are reset; its pins are 0, since it holds no
-    /// object.
-    fn take_empty(&self) -> BlockIndex {
+    /// A block taken empty for `space`, in `state`: off the free list, or
+    /// the first empty block the cycle's scan finds, the recyclable ones it
+    /// passes going on their space's recyclable list, either with its 2048
+    /// metadata bytes cleared; or fresh from the frontier, whose bytes the
+    /// reservation made zero. Its entry is stamped with this major, and its
+    /// live count, flags and run of empty majors are reset; its pins are 0,
+    /// since it holds no object.
+    fn take_empty(&self, space: u8, state: u8) -> BlockIndex {
         let pool = &self.pool;
         let regions = pool.regions();
-        let block = match pool.pop_free().or_else(|| self.scan_for(Class::Empty)) {
+        let block = match pool
+            .pop_free()
+            .or_else(|| self.scan_for(Class::Empty, space))
+        {
             Some(block) => {
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
                 self.unprotect_run_of(block);
@@ -1202,8 +1403,8 @@ impl Spaces {
         };
         let entry = regions.entry(block);
         debug_assert_eq!(entry.pin_count(), 0, "an empty block with pins");
-        entry.set_space(space_id::SOS);
-        entry.set_state(block_state::SOS_ACTIVE);
+        entry.set_space(space);
+        entry.set_state(state);
         entry.set_flags(0);
         entry.set_live_granules(0);
         entry.set_counted_epoch(self.major);
@@ -2301,5 +2502,200 @@ mod tests {
             "free across the flip, a major more empty"
         );
         assert_eq!(spaces.pool().committed_blocks(), 3);
+    }
+
+    // --- The non-moving and immortal spaces (5c.1, #1055). ---
+
+    fn space_of(spaces: &Spaces, p: NonNull<u8>) -> (u8, u8) {
+        let entry = spaces.regions().entry(block_of(spaces, p));
+        (entry.space(), entry.state())
+    }
+
+    #[test]
+    fn an_old_object_goes_to_a_block_of_the_non_moving_space_and_a_small_one_never() {
+        let spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let small = spaces.alloc_small(&buf, &l, 16);
+        let old = spaces.alloc_old(&l, 32);
+        let old_next = spaces.alloc_old(&l, 16);
+        let small_next = spaces.alloc_small(&buf, &l, 16);
+        assert_eq!(
+            space_of(&spaces, small),
+            (space_id::SOS, block_state::SOS_ACTIVE)
+        );
+        assert_eq!(
+            space_of(&spaces, old),
+            (space_id::NMS, block_state::NMS_ACTIVE)
+        );
+        assert_ne!(block_of(&spaces, small), block_of(&spaces, old));
+        // Each bumps its own buffer.
+        assert_eq!(offset(&spaces, old_next), offset(&spaces, old) + 32);
+        assert_eq!(offset(&spaces, small_next), offset(&spaces, small) + 16);
+        assert_eq!(l.old_block(), Some(block_of(&spaces, old)));
+        assert_eq!(l.refilled(), 2 * BLOCK);
+        // Over 256 B: the old allocator's overflow block, a third.
+        let big = spaces.alloc_old(&l, 512);
+        assert_eq!(
+            space_of(&spaces, big),
+            (space_id::NMS, block_state::NMS_ACTIVE)
+        );
+        assert_eq!(l.old_overflow_block(), Some(block_of(&spaces, big)));
+        assert_eq!(spaces.pool().committed_blocks(), 3);
+    }
+
+    #[test]
+    fn a_retire_retires_the_old_allocator_too() {
+        let spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let old = spaces.alloc_old(&l, 16);
+        let big = spaces.alloc_old(&l, 512);
+        spaces.retire(&buf, &l);
+        assert_eq!((l.old_buf.ap(), l.old_buf.limit()), (0, 0));
+        assert_eq!((l.old_block(), l.old_overflow_block()), (None, None));
+        for p in [old, big] {
+            assert_eq!(space_of(&spaces, p), (space_id::NMS, block_state::FULL));
+        }
+    }
+
+    #[test]
+    fn a_recyclable_old_block_is_reused_by_old_objects_only_and_an_empty_one_by_either() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        // Two old blocks: the first keeps one granule, the second nothing.
+        let old: Vec<_> = (0..2 * GRANULES_PER_BLOCK)
+            .map(|_| spaces.alloc_old(&l, 16))
+            .collect();
+        let (kept, dead) = (block_of(&spaces, old[0]), block_of(&spaces, old[2048]));
+        spaces.begin_major(&[(&buf, &l)]);
+        spaces.mark_object(at(old[0]), 1);
+        spaces.classify_rest();
+        assert_eq!(
+            (
+                spaces.regions().entry(kept).space(),
+                spaces.regions().entry(kept).state()
+            ),
+            (space_id::NMS, block_state::RECYCLABLE)
+        );
+        assert_eq!(spaces.regions().entry(dead).space(), space_id::NONE);
+        // A small object takes the empty block off the free list, never the
+        // recyclable old one ...
+        let small = spaces.alloc_small(&buf, &l, 16);
+        assert_eq!(block_of(&spaces, small), dead);
+        assert_eq!(
+            space_of(&spaces, small),
+            (space_id::SOS, block_state::SOS_ACTIVE)
+        );
+        // ... which an old one takes, from its first hole, past the survivor.
+        let next = spaces.alloc_old(&l, 16);
+        assert_eq!(block_of(&spaces, next), kept);
+        assert_eq!(offset(&spaces, next), offset(&spaces, old[0]) + 16);
+        assert_eq!(spaces.pool().committed_blocks(), 2);
+    }
+
+    #[test]
+    fn the_scan_files_a_recyclable_block_of_the_other_space_on_the_way() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        // Block 0 small, block 1 old, each keeping one granule.
+        let small: Vec<_> = (0..GRANULES_PER_BLOCK)
+            .map(|_| spaces.alloc_small(&buf, &l, 16))
+            .collect();
+        let old = spaces.alloc_old(&l, 16);
+        spaces.begin_major(&[(&buf, &l)]);
+        spaces.mark_object(at(small[0]), 1);
+        spaces.mark_object(at(old), 1);
+        // An old object's slow path scans: block 0 is the small space's
+        // recyclable, filed on its list; block 1 is taken.
+        let next = spaces.alloc_old(&l, 16);
+        assert_eq!(block_of(&spaces, next), block_of(&spaces, old));
+        assert_eq!(
+            spaces.pool().pop_recyclable(space_id::SOS),
+            Some(BlockIndex::new(0))
+        );
+        assert_eq!(spaces.pool().pop_recyclable(space_id::NMS), None);
+    }
+
+    #[test]
+    fn an_old_block_is_caught_up_as_a_small_one_is_and_an_immortal_one_never() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let old = block_of(&spaces, spaces.alloc_old(&l, 16));
+        let immortal = block_of(&spaces, spaces.alloc_immortal(16));
+        spaces.retire(&buf, &l);
+        spaces.flip();
+        spaces.flip();
+        spaces.flip();
+        let regions = spaces.regions();
+        let (major, live) = (spaces.major(), spaces.epoch().get());
+        let dead = (1..=3).find(|&e| e != live).unwrap();
+        let bytes = [live | END, dead | END, HASHED];
+        for block in [old, immortal] {
+            for (meta, &b) in regions.block_meta(block).iter().zip(&bytes) {
+                meta.store(b);
+            }
+            regions.entry(block).set_swept_epoch(major.wrapping_sub(2));
+        }
+        spaces.catch_up_sweep();
+        let read = |block| -> Vec<u8> {
+            regions.block_meta(block)[..bytes.len()]
+                .iter()
+                .map(MetaByte::load)
+                .collect()
+        };
+        assert_eq!(read(old), [live | END, END, HASHED]);
+        assert_eq!(regions.entry(old).swept_epoch(), major);
+        assert_eq!(read(immortal), bytes, "an immortal block is never swept");
+    }
+
+    #[test]
+    fn immortal_objects_are_appended_with_their_end_and_a_full_block_is_left_for_good() {
+        let mut spaces = spaces();
+        let a = spaces.alloc_immortal(16);
+        let b = spaces.alloc_immortal(48);
+        assert_eq!(offset(&spaces, b), offset(&spaces, a) + 16);
+        let block = block_of(&spaces, a);
+        let entry = spaces.regions().entry(block);
+        assert_eq!(
+            (entry.space(), entry.state()),
+            (space_id::IMMORTAL, block_state::IMMORTAL)
+        );
+        assert_eq!(entry.live_granules(), 4);
+        // `END` on each object's last granule, and no epoch.
+        let meta = |spaces: &Spaces, k: usize| {
+            spaces
+                .regions()
+                .meta(Address::new(at(a).get() + 16 * k))
+                .load()
+        };
+        assert_eq!([0, 1, 2, 3].map(|k| meta(&spaces, k)), [END, 0, 0, END]);
+        // A request that does not fit takes a new block; the tail stays.
+        let big = spaces.alloc_immortal(SMALL_MAX);
+        let _ = spaces.alloc_immortal(SMALL_MAX);
+        let _ = spaces.alloc_immortal(SMALL_MAX);
+        let last = spaces.alloc_immortal(SMALL_MAX);
+        assert_eq!(block_of(&spaces, big), block);
+        assert_ne!(block_of(&spaces, last), block);
+        assert_eq!(spaces.immortal_bytes(), 2 * BLOCK);
+        // No major classifies, catches up or frees either block.
+        for _ in 0..4 {
+            spaces.begin_major(&[]);
+            spaces.classify_rest();
+        }
+        for p in [a, last] {
+            assert_eq!(
+                space_of(&spaces, p),
+                (space_id::IMMORTAL, block_state::IMMORTAL)
+            );
+        }
+        assert_eq!(meta(&spaces, 3), END);
+        assert_eq!(spaces.pool().pop_free(), None);
+        assert_eq!(spaces.pool().pop_recyclable(space_id::SOS), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "over 8 KiB")]
+    fn an_old_object_over_8_kib_is_refused() {
+        let spaces = spaces();
+        spaces.alloc_old(&LocalAllocator::default(), SMALL_MAX + GRANULE);
     }
 }

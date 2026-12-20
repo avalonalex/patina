@@ -118,6 +118,10 @@ impl Reference {
     /// record each ephemeron and host field met.
     fn search(&self, work: &mut Vec<Word>, ephemerons: &mut Vec<Address>, hosts: &mut Vec<Word>) {
         while let Some(word) = work.pop() {
+            // An immortal object is never marked nor traced (5c.1, #1055).
+            if self.spaces.regions().is_immortal(word) {
+                continue;
+            }
             let Some(obj) = object(&self.spaces, word) else {
                 continue;
             };

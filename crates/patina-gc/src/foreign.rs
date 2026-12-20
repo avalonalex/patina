@@ -126,7 +126,7 @@ pub unsafe trait ForeignSpace<M: ObjectModel> {
 pub unsafe trait ForeignVisitor<M: ObjectModel>: SlotVisitor<M> {
     /// A value the object being traced holds: marked as a report marks it,
     /// and `true`, where it is an immediate or the marker's own spaces hold
-    /// it; `false` where they refuse it, for the space to mark if it is one
+    /// it, the immortal space included (5c.1, #1055); `false` where they refuse it, for the space to mark if it is one
     /// of its objects (and then [`Self::foreign_marked`]), or report as a
     /// pinned value if it is not.
     fn child(&mut self, word: Word) -> bool;
@@ -212,6 +212,8 @@ pub(crate) mod test_space {
         pub(crate) survived: Vec<bool>,
         /// What `trace` was asked to trace, in order.
         pub(crate) traced: Vec<usize>,
+        /// The words `mark` was asked that name none of its objects.
+        pub(crate) not_ours: u64,
         live: u64,
     }
 
@@ -246,7 +248,10 @@ pub(crate) mod test_space {
     // every value a node holds, and frees only the unmarked at its sweep.
     unsafe impl<M: ObjectModel> ForeignSpace<M> for TestForeign {
         fn mark(&mut self, word: Word) -> Option<bool> {
-            let i = self.index(word)?;
+            let Some(i) = self.index(word) else {
+                self.not_ours += 1;
+                return None;
+            };
             Some(!std::mem::replace(&mut self.marks[i], true))
         }
 

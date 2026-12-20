@@ -1,5 +1,6 @@
 //! What the marker reads an object by (GC stage 5a.6, #1053; `PRD/GC_PRD.md`
-//! §9): the extent a word names in the small-object space, validated once
+//! §9): the extent a word names in the small-object or non-moving space
+//! (5c.1, #1055), validated once
 //! against the block table, the metadata and the layout table, before any
 //! of the object's words is traced.
 //!
@@ -25,6 +26,15 @@ use crate::word::{Address, Word};
 
 /// The low byte of every header (§5's immediates, §6).
 pub(crate) const HEADER_LOW: u64 = 0x81;
+
+/// Why [`Regions::locate`] refused a word (5c.1, #1055).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// Its address is in an immortal block: live, never marked or traced.
+    Immortal,
+    /// Any other word validation refuses: the foreign space's to answer.
+    Other,
+}
 
 /// An object of the small-object space, as validation found it: where it
 /// starts, how many granules it covers, its kind and its block, and its
@@ -114,7 +124,9 @@ impl Regions {
     /// 1. `table` has a kind on the word's tag, an aliased one included
     ///    ([`LayoutTable::with_alias`]): no other word with bit 2 clear;
     /// 2. its address is in a block of the data whose entry says the
-    ///    small-object space (an unclaimed block's entry is zero, no space);
+    ///    small-object or the non-moving space (an unclaimed block's entry
+    ///    is zero, no space; an immortal block's object is refused, as
+    ///    [`Self::locate`] says);
     /// 3. on a headered tag, word 0's low byte is a header's, and its type
     ///    code names a kind of `table` on that tag;
     /// 4. the size: a tailless kind's fixed size, whatever its header's 48
@@ -129,6 +141,54 @@ impl Regions {
     /// third of marking a pair).
     #[inline(always)]
     pub(crate) fn object_at(&self, table: &LayoutTable, word: Word) -> Option<ObjSpan> {
+        self.locate(table, word).ok()
+    }
+
+    /// [`Self::object_at`], with what a refusal found: [`Refusal::Immortal`]
+    /// where the word's address is in an immortal block (5c.1, #1055), an
+    /// object no major marks, traces or frees, so live whatever reaches it
+    /// and never stale, nothing there being freed; [`Refusal::Other`] for
+    /// any other word, the foreign space's to answer for. The block's
+    /// space is read once, by the check `object_at` makes: a second lookup
+    /// of each refused word cost ctakdeep 2.9% of its instructions, core's
+    /// arena words of tag 7 being refused tens of thousands of times a
+    /// collection until 5d moves their objects.
+    #[inline(always)]
+    pub(crate) fn locate(&self, table: &LayoutTable, word: Word) -> Result<ObjSpan, Refusal> {
+        let headerless = match table.dispatch_word(word) {
+            TagDispatch::Unused => return Err(Refusal::Other),
+            TagDispatch::Kind(id) => Some(id),
+            TagDispatch::ByHeaderType => None,
+        };
+        let start = Address::of_word(word);
+        let Some(block) = self.block_of(start) else {
+            return Err(Refusal::Other);
+        };
+        // SAFETY: `block_of` answered the block, below the carve's count.
+        let space = unsafe { self.entry_of(block) }.space();
+        if !space_id::is_swept(space) {
+            return Err(if space == space_id::IMMORTAL {
+                Refusal::Immortal
+            } else {
+                Refusal::Other
+            });
+        }
+        self.validate(table, word, headerless, start, block)
+            .ok_or(Refusal::Other)
+    }
+
+    /// Whether `word` names a granule of an immortal block (5c.1, #1055),
+    /// asked where no table is at hand; the marker asks [`Self::locate`].
+    #[inline]
+    pub(crate) fn is_immortal(&self, word: Word) -> bool {
+        self.block_of(Address::of_word(word))
+            .is_some_and(|block| self.entry(block).space() == space_id::IMMORTAL)
+    }
+
+    /// [`Self::object_at`] for an immortal block's object (5c.1, #1055),
+    /// validated by the same steps: the verifier walks what an immortal
+    /// object holds, to check that it is nothing mortal (M1).
+    pub(crate) fn immortal_at(&self, table: &LayoutTable, word: Word) -> Option<ObjSpan> {
         let headerless = match table.dispatch_word(word) {
             TagDispatch::Unused => return None,
             TagDispatch::Kind(id) => Some(id),
@@ -136,10 +196,24 @@ impl Regions {
         };
         let start = Address::of_word(word);
         let block = self.block_of(start)?;
-        // SAFETY: `block_of` answered the block, below the carve's count.
-        if unsafe { self.entry_of(block) }.space() != space_id::SOS {
+        if self.entry(block).space() != space_id::IMMORTAL {
             return None;
         }
+        self.validate(table, word, headerless, start, block)
+    }
+
+    /// Steps 3 to 5 of [`Self::object_at`], for `word`'s object at `start`
+    /// in `block`, a block of the data: its kind, where `headerless` is
+    /// none, from its header.
+    #[inline(always)]
+    fn validate(
+        &self,
+        table: &LayoutTable,
+        word: Word,
+        headerless: Option<KindId>,
+        start: Address,
+        block: BlockIndex,
+    ) -> Option<ObjSpan> {
         let (kind, length) = match headerless {
             Some(id) => (id, 0),
             None => {

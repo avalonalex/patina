@@ -1,5 +1,5 @@
 //! The heap verifier (`PRD/GC_PRD.md` §16; GC stage 5a.9, #1053): a walk of
-//! everything the roots reach in the small-object space, checking each word
+//! everything the roots reach in the blocks, checking each word
 //! it meets against the metadata and the layout table, before or after a
 //! major.
 //!
@@ -21,6 +21,10 @@
 //!   [`DEAD_SLOT`], a retired register's fill ([`Violation::Poison`], 5b.1,
 //!   #1054). A stale reference to a dead headered object is refused as
 //!   [`Violation::NotAnObject`], its header being poison;
+//! - an immortal object reached is walked, and what it holds, or its
+//!   payload holds, is an immediate or immortal: no reference to a small,
+//!   old or foreign object (M1; [`Violation::ImmortalToMortal`], 5c.1,
+//!   #1055), since no major scans it;
 //! - in check builds, a reference to an object carries its granule's stamp
 //!   ([`Violation::Stale`], 5b.1 PR 3): one that does not names an object
 //!   freed since, whose granule may hold another object now, which no
@@ -31,7 +35,7 @@
 //!
 //! - every reached object is marked ([`Violation::Unmarked`]);
 //! - its last granule carries `END` ([`Violation::MissingEnd`]);
-//! - each block's `live_granules`, under this major's count, is the sum of
+//! - each swept block's `live_granules`, under this major's count, is the sum of
 //!   the reached objects' granules in it ([`Violation::LiveCount`]): a
 //!   block that counts more holds a marked extent nothing reaches.
 //!
@@ -140,6 +144,16 @@ pub enum Violation {
         /// What the reached objects in it cover.
         reached: u32,
     },
+    /// A reference held by an immortal object to something mortal: an
+    /// object of a swept space or of the foreign space (M1; 5c.1, #1055).
+    /// A major never scans an immortal object, so what it holds would be
+    /// freed under it.
+    ImmortalToMortal {
+        /// The immortal object whose field held it.
+        from: Address,
+        /// The word.
+        word: Word,
+    },
 }
 
 /// What a verification walked, and what it found.
@@ -188,10 +202,12 @@ pub(crate) fn verify_with_hosts<M: ObjectModel>(
         hosts,
         work: Vec::new(),
         seen: HashMap::new(),
+        immortal: HashSet::new(),
         traced: HashSet::new(),
         granules: HashMap::new(),
         report: VerifyReport::default(),
         from: None,
+        immortal_from: None,
         walks: M::Walks::default(),
     };
     roots.for_each(|provider| provider.trace_roots(RootPass::Major, &mut walk));
@@ -211,10 +227,14 @@ pub(crate) fn verify_with_hosts<M: ObjectModel>(
 struct Walk<'a, M: ObjectModel> {
     spaces: &'a Spaces,
     hosts: Option<&'a dyn HostTable<M>>,
-    /// Words to check, each with the object whose field held it.
-    work: Vec<(Word, Option<Address>)>,
+    /// Words to check, each with the object whose field held it and, where
+    /// that object or the payload of one is immortal, the immortal object.
+    work: Vec<(Word, Option<Address>, Option<Address>)>,
     /// The objects reached: each start, with its granules.
     seen: HashMap<usize, u16>,
+    /// The immortal objects reached, by start: walked, and kept out of
+    /// `seen`, since no major marks or counts them (5c.1, #1055).
+    immortal: HashSet<usize>,
     /// The payloads traced, by slot.
     traced: HashSet<u32>,
     /// The granules of the reached objects, by block.
@@ -223,32 +243,57 @@ struct Walk<'a, M: ObjectModel> {
     /// The object whose fields are being reported, `None` for roots and
     /// payloads.
     from: Option<Address>,
+    /// The immortal object whose fields, or payload's words, are being
+    /// reported (5c.1, #1055).
+    immortal_from: Option<Address>,
     walks: M::Walks,
 }
 
 impl<M: ObjectModel> Walk<'_, M> {
     fn push(&mut self, word: Word) {
         self.report.words += 1;
-        self.work.push((word, self.from));
+        self.work.push((word, self.from, self.immortal_from));
     }
 
     /// Check every word queued, and the objects they reach.
     fn drain(&mut self) {
         let regions = self.spaces.regions();
-        while let Some((word, from)) = self.work.pop() {
+        while let Some((word, from, held_by_immortal)) = self.work.pop() {
             if word == GC_POISON || word == DEAD_SLOT {
                 self.report
                     .violations
                     .push(Violation::Poison { from, word });
                 continue;
             }
+            // M1: what an immortal object holds is an immediate or
+            // immortal.
+            if let Some(holder) = held_by_immortal
+                && M::is_reference(word)
+                && !regions.is_immortal(word)
+            {
+                self.report
+                    .violations
+                    .push(Violation::ImmortalToMortal { from: holder, word });
+                continue;
+            }
             if !M::LAYOUT.names_block_object(word) {
                 continue;
             }
             let Some(span) = regions.object_at(M::LAYOUT, word) else {
-                self.report
-                    .violations
-                    .push(Violation::NotAnObject { from, word });
+                match regions.immortal_at(M::LAYOUT, word) {
+                    Some(span) => {
+                        if self.immortal.insert(span.start.get()) {
+                            self.report.objects += 1;
+                            self.immortal_from = Some(span.start);
+                            self.fields(span.start, span.kind, span.granules);
+                            self.immortal_from = None;
+                        }
+                    }
+                    None => self
+                        .report
+                        .violations
+                        .push(Violation::NotAnObject { from, word }),
+                }
                 continue;
             };
             // A stale reference to granules the poisoning sweep filled is
@@ -370,7 +415,7 @@ impl<M: ObjectModel> Walk<'_, M> {
         let major = self.spaces.major();
         for b in 0..self.spaces.pool().committed_blocks() {
             let entry = regions.entry(crate::space::blocks::BlockIndex::new(b));
-            if entry.space() != space_id::SOS {
+            if !space_id::is_swept(entry.space()) {
                 continue;
             }
             let counted = if entry.counted_epoch() == major {
@@ -545,12 +590,29 @@ mod tests {
 
         fn alloc(&self, kind: &KindLayout, len: usize) -> Word {
             let bytes = kind.size_for(len).unwrap();
-            let p = self.gc.alloc(self.mutator.get(), bytes);
+            self.init(self.gc.alloc(self.mutator.get(), bytes), kind, len)
+        }
+
+        /// [`Self::alloc`] in the non-moving space.
+        fn old(&self, kind: &KindLayout, len: usize) -> Word {
+            let bytes = kind.size_for(len).unwrap();
+            self.init(self.gc.alloc_old(self.mutator.get(), bytes), kind, len)
+        }
+
+        /// [`Self::alloc`] in the immortal space.
+        fn immortal(&self, kind: &KindLayout, len: usize) -> Word {
+            let bytes = kind.size_for(len).unwrap();
+            self.init(self.gc.alloc_immortal(bytes), kind, len)
+        }
+
+        /// The new object of `kind` with a tail of `len` at `p`, its words
+        /// fixnum 0 but its header, as a word.
+        fn init(&self, p: std::ptr::NonNull<u8>, kind: &KindLayout, len: usize) -> Word {
             if kind.id == Pair::LAYOUT.id {
                 // SAFETY: 16 new bytes of the spaces' data, unread.
                 unsafe { init_pair(p, fixnum(0), fixnum(0)) };
             } else {
-                // SAFETY: `bytes` new bytes of the spaces' data, unread.
+                // SAFETY: the object's new bytes of the spaces' data, unread.
                 unsafe { init_headered(p, kind.id, len) };
             }
             let word = Word::from_raw(p.addr().get() as u64 | u64::from(kind.tag.bits()));
@@ -891,5 +953,50 @@ mod tests {
         assert!(report.is_clean());
         // All but the payload's pair.
         assert_eq!(report.objects, 6);
+    }
+
+    /// 5c.1 (#1055): the verifier walks an immortal object, counts no mark
+    /// of it, and reports a reference it holds to anything mortal, a
+    /// small or an old object's, directly or through its payload (M1); an
+    /// old object is checked after a major as a small one is.
+    #[test]
+    fn an_immortal_object_holding_a_mortal_reference_is_reported() {
+        let mut heap = Heap::new();
+        let inner = heap.immortal(&Pair::LAYOUT, 0);
+        let clean = heap.immortal(&Vector::LAYOUT, 2);
+        heap.set(clean, 1, inner);
+        heap.set(clean, 2, fixnum(7));
+        let small = heap.alloc(&Pair::LAYOUT, 0);
+        let old = heap.old(&Pair::LAYOUT, 0);
+        heap.set(old, 0, clean);
+        heap.set(small, 1, old);
+        heap.major(&[small]);
+        let report = heap.verify(&[small], VerifyPhase::AfterMajor);
+        assert_eq!(report.violations, []);
+        assert_eq!(
+            report.objects, 4,
+            "the old pair, the small one and both immortals"
+        );
+        // An immortal holding the small pair, and one whose payload holds
+        // the old pair.
+        let dirty = heap.immortal(&Vector::LAYOUT, 1);
+        heap.set(dirty, 1, small);
+        let h = heap.immortal(&HostHandle::LAYOUT, 0);
+        let (_, word) = heap.hosts.add(h, vec![old]);
+        heap.set(h, 1, word);
+        let report = heap.verify(&[dirty, h], VerifyPhase::BeforeMajor);
+        assert_eq!(
+            report.violations,
+            [
+                Violation::ImmortalToMortal {
+                    from: Heap::start(h),
+                    word: old
+                },
+                Violation::ImmortalToMortal {
+                    from: Heap::start(dirty),
+                    word: small
+                },
+            ]
+        );
     }
 }
