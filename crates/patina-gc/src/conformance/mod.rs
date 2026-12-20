@@ -139,8 +139,12 @@ impl UnderTest for MarkRegion<TestModel> {
     }
 }
 
-/// Whether `object`'s start granule carries this epoch's mark.
+/// Whether `object`'s start granule carries this epoch's mark, or it is
+/// immortal, which no major marks and none frees (5c.1, #1055).
 pub(crate) fn marked(spaces: &Spaces, object: Word) -> bool {
+    if spaces.regions().is_immortal(object) {
+        return true;
+    }
     let meta = spaces.regions().meta(start_of(object));
     meta.load() & STATE == spaces.epoch().get()
 }
@@ -172,11 +176,26 @@ unsafe impl RootProvider<TestModel> for Words {
     }
 }
 
+/// Where a suite heap allocates its objects (5c.1, #1055).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Placement {
+    /// Every object in the small-object space.
+    Small,
+    /// Every other object of each carrier in the non-moving space, an
+    /// ephemeron excepted, which is allocated only in the small-object
+    /// space (§9.5); and, in the random graphs, immortal leaves.
+    Mixed,
+}
+
 /// A heap under a collector `C`: its spaces, two carriers bound to them
 /// and registered with the set a collection is lent (declared first, so it
 /// goes first), the registry and the payload table.
 pub(crate) struct Heap<C: UnderTest> {
     gc: C,
+    placement: Placement,
+    /// Each carrier's allocations so far, which `Placement::Mixed`
+    /// alternates by.
+    allocated: [std::cell::Cell<u32>; 2],
     mutators: MutatorSet,
     carriers: [TestCarrier; 2],
     /// The registry between collections, lending no table: each
@@ -196,10 +215,12 @@ impl<C: UnderTest> Drop for Heap<C> {
 }
 
 impl<C: UnderTest> Heap<C> {
-    fn of(bytes: usize) -> Self {
+    fn of(bytes: usize, placement: Placement) -> Self {
         let reservation = Reservation::new_in(Box::new(VecBacked), bytes, bytes).unwrap();
         let mut heap = Self {
             gc: C::with_reservation(reservation),
+            placement,
+            allocated: Default::default(),
             mutators: MutatorSet::new(),
             carriers: [TestCarrier::new(), TestCarrier::new()],
             weak: WeakRegistry::default(),
@@ -221,26 +242,52 @@ impl<C: UnderTest> Heap<C> {
         self.gc.spaces().local(self.carriers[m].get())
     }
 
-    fn new() -> Self {
-        Self::of(2 << 20)
+    fn new(placement: Placement) -> Self {
+        Self::of(2 << 20, placement)
     }
 
     /// An object of `kind` with a tail of `len`, every word but its header
-    /// fixnum 0, allocated by mutator `m`.
+    /// fixnum 0, allocated by mutator `m`, where the heap's placement puts
+    /// it.
     fn alloc_by(&self, m: usize, kind: &KindLayout, len: usize) -> Word {
+        let n = self.allocated[m].get();
+        self.allocated[m].set(n + 1);
+        let old =
+            self.placement == Placement::Mixed && kind.id != Ephemeron::LAYOUT.id && n % 2 == 1;
+        self.alloc_in(m, kind, len, old)
+    }
+
+    /// An object of `kind` with a tail of `len` allocated by mutator `m`,
+    /// old (in the non-moving space) or not.
+    fn alloc_in(&self, m: usize, kind: &KindLayout, len: usize, old: bool) -> Word {
         let bytes = kind.size_for(len).unwrap();
         let spaces = self.gc.spaces();
         let (buf, l) = self.local(m);
-        let p = if bytes > MEDIUM_MAX {
+        let p = if old {
+            spaces.alloc_old(l, bytes)
+        } else if bytes > MEDIUM_MAX {
             spaces.alloc_slow(buf, l, bytes)
         } else {
             spaces.alloc_small(buf, l, bytes)
         };
+        self.init(p, kind, len)
+    }
+
+    /// An object of `kind` with a tail of `len` in the immortal space.
+    fn alloc_immortal(&self, kind: &KindLayout, len: usize) -> Word {
+        let p = self.gc.spaces().alloc_immortal(kind.size_for(len).unwrap());
+        self.init(p, kind, len)
+    }
+
+    /// The new object of `kind` with a tail of `len` at `p`, initialized,
+    /// as a word.
+    fn init(&self, p: std::ptr::NonNull<u8>, kind: &KindLayout, len: usize) -> Word {
+        let spaces = self.gc.spaces();
         if kind.id == Pair::LAYOUT.id {
             // SAFETY: 16 new bytes of the spaces' data, unread.
             unsafe { init_pair(p, fixnum(0), fixnum(0)) };
         } else {
-            // SAFETY: `bytes` new bytes of the spaces' data, unread.
+            // SAFETY: the object's new bytes of the spaces' data, unread.
             unsafe { init_headered(p, kind.id, len) };
         }
         spaces.regions().stamped(Word::from_raw(
@@ -374,6 +421,8 @@ enum Node {
     Host { slot: u32, holds: Vec<usize> },
     /// A string: no value slots.
     Leaf,
+    /// A string in the immortal space: live whatever reaches it (5c.1).
+    Immortal,
 }
 
 /// A graph built in a heap: its nodes' words, their edges, its roots, and
@@ -400,8 +449,15 @@ impl Graph {
     fn build<C: UnderTest>(heap: &mut Heap<C>, rng: &mut Lcg, n: usize) -> Self {
         let mut words = Vec::with_capacity(n);
         let mut shapes = Vec::with_capacity(n);
+        // A mixed heap's graphs have immortal leaves too; a small one's
+        // draw as they did before the immortal space.
+        let kinds = if heap.placement == Placement::Mixed {
+            9
+        } else {
+            8
+        };
         for _ in 0..n {
-            let (word, shape) = match rng.below(8) {
+            let (word, shape) = match rng.below(kinds) {
                 0 | 1 => (heap.alloc(&Pair::LAYOUT, 0), 0),
                 2 => {
                     let len = rng.below(4) as usize;
@@ -414,7 +470,8 @@ impl Graph {
                 }
                 5 => (heap.alloc(&Ephemeron::LAYOUT, 0), 30),
                 6 => (heap.alloc(&HostHandle::LAYOUT, 0), 40),
-                _ => (heap.alloc(&Str::LAYOUT, 3), 50),
+                7 => (heap.alloc(&Str::LAYOUT, 3), 50),
+                _ => (heap.alloc_immortal(&Str::LAYOUT, 3), 60),
             };
             words.push(word);
             shapes.push(shape);
@@ -444,6 +501,7 @@ impl Graph {
                     }
                 }
                 50 => Node::Leaf,
+                60 => Node::Immortal,
                 _ => {
                     // A pair's slots are words 0 and 1; a headered kind's
                     // start after its header.
@@ -494,7 +552,12 @@ impl Graph {
     /// shares nothing with any collector under test.
     fn expect(&self, roots: &[usize], gone: &Gone) -> Expected {
         let n = self.nodes.len();
-        let mut reached = vec![false; n];
+        // An immortal node is kept whatever reaches it.
+        let mut reached: Vec<bool> = self
+            .nodes
+            .iter()
+            .map(|node| matches!(node, Node::Immortal))
+            .collect();
         let mut work = roots.to_vec();
         loop {
             while let Some(i) = work.pop() {
@@ -504,7 +567,7 @@ impl Graph {
                 match &self.nodes[i] {
                     Node::Strong(edges) => work.extend(edges.iter().filter_map(|e| e.1)),
                     Node::Host { holds, .. } if !gone.weak[i] => work.extend(holds),
-                    Node::Host { .. } | Node::Ephemeron { .. } | Node::Leaf => {}
+                    Node::Host { .. } | Node::Ephemeron { .. } | Node::Leaf | Node::Immortal => {}
                 }
             }
             for (i, node) in self.nodes.iter().enumerate() {
@@ -558,7 +621,7 @@ impl Graph {
             Node::Strong(edges) => edges.iter().map(|&(k, _)| heap.get(w, k)).collect(),
             Node::Ephemeron { .. } => vec![heap.get(w, 1), heap.get(w, 2)],
             Node::Host { .. } => vec![heap.get(w, 1)],
-            Node::Leaf => vec![],
+            Node::Leaf | Node::Immortal => vec![],
         }
     }
 
@@ -695,11 +758,11 @@ fn collect_and_check<C: UnderTest>(
 /// Random graphs over every kind, collected three times from roots that
 /// shrink: what each collection keeps, breaks and queues is what the
 /// search says, and never less (soundness), whatever the collector.
-pub(crate) fn random_graphs<C: UnderTest>() {
+pub(crate) fn random_graphs<C: UnderTest>(placement: Placement) {
     let graphs = if cfg!(miri) { 2 } else { 40 };
     let n = if cfg!(miri) { 40 } else { 300 };
     for g in 0..graphs {
-        let mut heap = Heap::<C>::new();
+        let mut heap = Heap::<C>::new(placement);
         let mut rng = Lcg(g * 7919 + 1);
         let graph = Graph::build(&mut heap, &mut rng, n);
         let mut gone = Gone {
@@ -724,8 +787,8 @@ pub(crate) fn random_graphs<C: UnderTest>() {
 /// collection with its words, and what was garbage is allocated again in
 /// the blocks it held, not in new ones, by a collector that completes
 /// (after a check build's quarantine).
-pub(crate) fn allocation_and_tracing<C: UnderTest>() {
-    let mut heap = Heap::<C>::new();
+pub(crate) fn allocation_and_tracing<C: UnderTest>(placement: Placement) {
+    let mut heap = Heap::<C>::new(placement);
     let cell = heap.alloc(&Cell::LAYOUT, 0);
     let vector = heap.alloc(&Vector::LAYOUT, 2);
     let cont = heap.alloc(&Cont::LAYOUT, 1);
@@ -776,8 +839,8 @@ pub(crate) fn allocation_and_tracing<C: UnderTest>() {
 /// A live-key ephemeron is never broken, and its datum lives; a dead-key
 /// one is broken after a complete collection, its datum too, even where the
 /// datum refers to its own key.
-pub(crate) fn ephemerons_live_and_dead<C: UnderTest>() {
-    let mut heap = Heap::<C>::new();
+pub(crate) fn ephemerons_live_and_dead<C: UnderTest>(placement: Placement) {
+    let mut heap = Heap::<C>::new(placement);
     let key = heap.pair(fixnum(1), fixnum(0));
     let datum = heap.pair(fixnum(2), fixnum(0));
     let live = heap.ephemeron(key, datum);
@@ -805,11 +868,11 @@ pub(crate) fn ephemerons_live_and_dead<C: UnderTest>() {
 /// that claims linear work does it in at most two looks per ephemeron. A
 /// round-based one's count passes n²/8 in one of the orders, so the count
 /// tells the two apart.
-pub(crate) fn ephemeron_chain<C: UnderTest>() {
+pub(crate) fn ephemeron_chain<C: UnderTest>(placement: Placement) {
     let n = if cfg!(miri) { 200 } else { 16 * 1024 };
     let mut worst = 0;
     for reverse in [false, true] {
-        let mut heap = Heap::<C>::of(8 << 20);
+        let mut heap = Heap::<C>::of(8 << 20, placement);
         let keys: Vec<Word> = (0..=n)
             .map(|i| heap.pair(fixnum(i as u64), fixnum(0)))
             .collect();
@@ -847,8 +910,8 @@ pub(crate) fn ephemeron_chain<C: UnderTest>() {
 /// lives, through a chain of owners only a payload reaches; an unreached
 /// owner's payload is queued, joins the registry's queue, and is not
 /// dropped inside the collection.
-pub(crate) fn host_payloads<C: UnderTest>() {
-    let mut heap = Heap::<C>::new();
+pub(crate) fn host_payloads<C: UnderTest>(placement: Placement) {
+    let mut heap = Heap::<C>::new(placement);
     let leaf = heap.pair(fixnum(7), fixnum(0));
     let (inner, inner_slot) = heap.host(vec![leaf]);
     let (outer, outer_slot) = heap.host(vec![inner]);
@@ -880,8 +943,8 @@ pub(crate) fn host_payloads<C: UnderTest>() {
 /// Finalization: the drain answers the dead in id order, whatever order
 /// they were registered in, and only after the collection; teardown's
 /// `drain_all` answers the rest, each id once between the two.
-pub(crate) fn finalization_drain<C: UnderTest>() {
-    let mut heap = Heap::<C>::new();
+pub(crate) fn finalization_drain<C: UnderTest>(placement: Placement) {
+    let mut heap = Heap::<C>::new(placement);
     let ids = [40u32, 7, 23, 3, 31, 12];
     let objects: Vec<Word> = ids
         .iter()
@@ -918,8 +981,8 @@ pub(crate) fn finalization_drain<C: UnderTest>() {
 /// With two mutators, a collection retires both buffers, and each
 /// allocates afresh after; what each allocated lives where it is reached.
 /// (Their logs join at stage 7.)
-pub(crate) fn two_mutators<C: UnderTest>() {
-    let mut heap = Heap::<C>::new();
+pub(crate) fn two_mutators<C: UnderTest>(placement: Placement) {
+    let mut heap = Heap::<C>::new(placement);
     let a = heap.alloc_by(0, &Pair::LAYOUT, 0);
     let b = heap.alloc_by(1, &Pair::LAYOUT, 0);
     heap.set(a, 0, b);
@@ -938,45 +1001,79 @@ pub(crate) fn two_mutators<C: UnderTest>() {
     assert_eq!(heap.get(a, 0), b);
 }
 
-/// Instantiate every entry for one collector.
+/// One test per entry, for collector `$collector` in `$placement`.
+macro_rules! entries {
+    // Each entry ignored under Miri, for its time there: see `suite!`.
+    ($collector:ty, $placement:ident, not_on_miri, $($entry:ident),*) => {
+        $(
+            #[test]
+            #[cfg_attr(miri, ignore = "the small placement's run covers it under Miri (5c.1, #1055)")]
+            fn $entry() {
+                crate::conformance::$entry::<$collector>(
+                    crate::conformance::Placement::$placement,
+                );
+            }
+        )*
+    };
+    ($collector:ty, $placement:ident, $($entry:ident),*) => {
+        $(
+            #[test]
+            fn $entry() {
+                crate::conformance::$entry::<$collector>(
+                    crate::conformance::Placement::$placement,
+                );
+            }
+        )*
+    };
+}
+
+/// Instantiate every entry for one collector, in each placement: every
+/// object in the small-object space, and objects in the non-moving and
+/// immortal spaces too (5c.1, #1055).
 macro_rules! suite {
     ($name:ident, $collector:ty) => {
         mod $name {
             use super::*;
 
-            #[test]
-            fn random_graphs() {
-                super::random_graphs::<$collector>();
+            mod small {
+                use super::*;
+                entries!(
+                    $collector,
+                    Small,
+                    random_graphs,
+                    allocation_and_tracing,
+                    ephemerons_live_and_dead,
+                    ephemeron_chain,
+                    host_payloads,
+                    finalization_drain,
+                    two_mutators
+                );
             }
 
-            #[test]
-            fn allocation_and_tracing() {
-                super::allocation_and_tracing::<$collector>();
-            }
-
-            #[test]
-            fn ephemerons_live_and_dead() {
-                super::ephemerons_live_and_dead::<$collector>();
-            }
-
-            #[test]
-            fn ephemeron_chain() {
-                super::ephemeron_chain::<$collector>();
-            }
-
-            #[test]
-            fn host_payloads() {
-                super::host_payloads::<$collector>();
-            }
-
-            #[test]
-            fn finalization_drain() {
-                super::finalization_drain::<$collector>();
-            }
-
-            #[test]
-            fn two_mutators() {
-                super::two_mutators::<$collector>();
+            mod mixed {
+                use super::*;
+                entries!(
+                    $collector,
+                    Mixed,
+                    random_graphs,
+                    ephemerons_live_and_dead,
+                    host_payloads,
+                    finalization_drain,
+                    two_mutators
+                );
+                // Ignored under Miri, where the two cost 404 s of the
+                // suite's 942 (5c.1, #1055): the chain is ephemerons,
+                // which the mixed placement leaves in the small-object
+                // space, and both run in full natively. `random_graphs`
+                // stays, whose old and immortal nodes the mixed placement
+                // is for.
+                entries!(
+                    $collector,
+                    Mixed,
+                    not_on_miri,
+                    allocation_and_tracing,
+                    ephemeron_chain
+                );
             }
 
             #[test]

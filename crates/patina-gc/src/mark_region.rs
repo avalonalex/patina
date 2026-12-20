@@ -1,6 +1,7 @@
 //! `MarkRegion<M>`, the production collector's type (`PRD/GC_PRD.md` §9,
-//! §14; GC stage 5a.6, #1053): the small-object space and a major
-//! collection over it, by the marker (`space::marker`).
+//! §14; GC stage 5a.6, #1053): the small-object, non-moving and immortal
+//! spaces (5c.1, #1055) and a major collection over them, by the marker
+//! (`space::marker`).
 //!
 //! **What it is now.** An inherent [`MarkRegion::major`], not yet an
 //! `unsafe impl Collector` (decision 12 of 5a.6's plan on #1053). The
@@ -42,6 +43,7 @@ use crate::mutator::Mutator;
 use crate::reservation::Reservation;
 use crate::roots::Roots;
 use crate::space::blocks::{BlockIndex, MEDIUM_MAX, block_state, space_id};
+use crate::space::mark::Refusal;
 use crate::space::marker::{MarkCounts, Marker};
 use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
 use crate::stats::{GcStats, PhaseTimes};
@@ -268,7 +270,7 @@ impl<M: ObjectModel> MarkRegion<M> {
         })
     }
 
-    /// The small-object space it collects.
+    /// The spaces it collects.
     pub fn spaces(&self) -> &Spaces {
         &self.spaces
     }
@@ -340,8 +342,35 @@ impl<M: ObjectModel> MarkRegion<M> {
         }
     }
 
+    /// The first byte of `bytes` new bytes in the non-moving space, for an
+    /// object allocated old by `mutator`, bound to this collector
+    /// ([`Spaces::alloc_old`]; 5c.1, #1055). The contract's `alloc_old`
+    /// comes with the `Collector` impl. Never collects.
+    ///
+    /// # Panics
+    ///
+    /// If `mutator` is not bound here, or as [`Spaces::alloc_old`] does.
+    #[inline]
+    pub fn alloc_old(&self, mutator: &Mutator, bytes: usize) -> NonNull<u8> {
+        let (_, l) = self.spaces.local(mutator);
+        self.spaces.alloc_old(l, bytes)
+    }
+
+    /// The first byte of `bytes` new bytes in the immortal space
+    /// ([`Spaces::alloc_immortal`]; 5c.1, #1055), for an object the binary
+    /// or the program text bounds that references nothing mortal (M1).
+    /// Never collects; nothing allocated here is ever freed.
+    ///
+    /// # Panics
+    ///
+    /// As [`Spaces::alloc_immortal`] does.
+    pub fn alloc_immortal(&self, bytes: usize) -> NonNull<u8> {
+        self.spaces.alloc_immortal(bytes)
+    }
+
     /// Whether the last major marked the object `word` names in the
-    /// blocks: `None` where the blocks admit no object at it
+    /// blocks, `Some(true)` for an immortal object, which no major marks
+    /// and none frees: `None` where the blocks admit no object at it
     /// ([`Regions::object_at`](crate::space::Regions)), as for a word of
     /// the foreign space's. Read right after a major, before anything
     /// allocates: an object allocated since is young and unmarked
@@ -351,8 +380,12 @@ impl<M: ObjectModel> MarkRegion<M> {
     /// the marker (5b.5, #1054).
     pub fn is_marked(&self, word: Word) -> Option<bool> {
         let regions = self.spaces.regions();
-        let span = regions.object_at(M::LAYOUT, word)?;
-        Some(regions.meta(span.start).load() & STATE == self.spaces.epoch().get())
+        match regions.locate(M::LAYOUT, word) {
+            Ok(span) => Some(regions.meta(span.start).load() & STATE == self.spaces.epoch().get()),
+            // An immortal object is never marked, and never dead (5c.1).
+            Err(Refusal::Immortal) => Some(true),
+            Err(Refusal::Other) => None,
+        }
     }
 
     /// The cumulative statistics: [`GcStats::collections`] and
@@ -746,6 +779,22 @@ mod tests {
 
         fn pair(&self, car: Word, cdr: Word) -> Word {
             let p = self.gc.alloc(self.mutator.get(), 16);
+            // SAFETY: 16 new bytes of the spaces' data, unread.
+            unsafe { init_pair(p, car, cdr) };
+            self.word(p, PAIR)
+        }
+
+        /// A pair in the non-moving space (5c.1).
+        fn old_pair(&self, car: Word, cdr: Word) -> Word {
+            let p = self.gc.alloc_old(self.mutator.get(), 16);
+            // SAFETY: 16 new bytes of the spaces' data, unread.
+            unsafe { init_pair(p, car, cdr) };
+            self.word(p, PAIR)
+        }
+
+        /// A pair in the immortal space (5c.1).
+        fn immortal_pair(&self, car: Word, cdr: Word) -> Word {
+            let p = self.gc.alloc_immortal(16);
             // SAFETY: 16 new bytes of the spaces' data, unread.
             unsafe { init_pair(p, car, cdr) };
             self.word(p, PAIR)
@@ -1924,5 +1973,81 @@ mod tests {
         }
         assert_eq!(heap.drained(), [2]);
         assert_eq!(heap.gc.steps_run(), STEPS);
+    }
+
+    /// 5c.1 (#1055): an old object is marked, kept and freed as a small
+    /// one is, and its granules go back to old objects only.
+    #[test]
+    fn a_major_marks_and_frees_old_objects_as_small_ones() {
+        let mut heap = Heap::new();
+        let tail = heap.pair(fixnum(1), fixnum(0));
+        let old = heap.old_pair(fixnum(2), tail);
+        let dead = heap.old_pair(fixnum(3), fixnum(0));
+        let root = heap.vector(&[old]);
+        heap.major(&[root]);
+        assert!(heap.marked(old) && heap.marked(tail));
+        assert_eq!(
+            (heap.gc.is_marked(old), heap.gc.is_marked(dead)),
+            (Some(true), Some(false))
+        );
+        assert_eq!(heap.gc.last_mark().counts.marked_objects, 3);
+        assert_eq!((heap.get(old, 0), heap.get(old, 1)), (fixnum(2), tail));
+        heap.past_quarantine(&[root]);
+        // The dead pair's granule, reused by the next old object; a small
+        // one goes elsewhere.
+        let small = heap.pair(fixnum(4), fixnum(0));
+        let again = heap.old_pair(fixnum(5), fixnum(0));
+        assert_eq!(Address::of_word(again), Address::of_word(dead));
+        assert_ne!(Address::of_word(small), Address::of_word(dead));
+        assert_eq!(heap.get(old, 1), tail);
+    }
+
+    /// 5c.1 (#1055): an immortal object is live whatever reaches it, or
+    /// nothing does, and a major neither marks, traces nor frees it: a key
+    /// that is immortal keeps its ephemeron's datum, a registered one is
+    /// never queued, a foreign object's immortal child is no refusal, and
+    /// a check build's sweep never poisons one.
+    #[test]
+    fn an_immortal_object_is_live_unmarked_and_untraced() {
+        let mut heap = Heap::new();
+        let mut foreign = TestForeign::default();
+        let leaf = heap.immortal_pair(fixnum(1), fixnum(2));
+        let held = heap.immortal_pair(leaf, fixnum(3));
+        let unreached = heap.immortal_pair(fixnum(4), fixnum(0));
+        let datum = heap.pair(fixnum(5), fixnum(0));
+        let e = heap.ephemeron(unreached, datum);
+        let f = foreign.add(Foreign::Node(vec![leaf]), OTHER);
+        let root = heap.vector(&[held, e, f]);
+        heap.register(unreached, 1);
+        for round in 0..3 {
+            heap.major_foreign(&[root], &mut foreign);
+            let mark = heap.gc.last_mark();
+            // `held` from the vector, `leaf` from the foreign node; the
+            // ephemeron's key is judged, not marked; `held` is not scanned,
+            // so its `leaf` is not met through it.
+            assert_eq!(mark.counts.immortal_refs, 2, "round {round}");
+            assert_eq!(
+                (mark.counts.refused_words, mark.counts.foreign_keys),
+                (0, 0),
+                "round {round}"
+            );
+            assert_eq!(mark.finals_queued, 0, "round {round}");
+            // The foreign space is never asked about an immortal word.
+            assert_eq!(foreign.not_ours, 0, "round {round}");
+            assert!(heap.marked(datum), "round {round}");
+            assert_eq!((heap.get(e, 1), heap.get(e, 2)), (unreached, datum));
+            for w in [leaf, held, unreached] {
+                assert_eq!(heap.gc.is_marked(w), Some(true), "round {round}");
+                let state = heap.gc.spaces().regions().meta(Heap::at(w, 0)).load() & STATE;
+                assert_eq!(state, 0, "round {round}: an immortal object marked");
+            }
+            // Its words, never poisoned nor quarantined.
+            assert_eq!(
+                (heap.get(held, 0), heap.get(held, 1), heap.get(unreached, 0)),
+                (leaf, fixnum(3), fixnum(4)),
+                "round {round}"
+            );
+        }
+        assert!(heap.drained().is_empty());
     }
 }
