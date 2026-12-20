@@ -298,6 +298,20 @@ impl KindLayout {
         )
     }
 
+    /// Whether it has a pair's shape: headerless, 16 bytes, no tail, and
+    /// two fields, values both, at 0 and 8. The marker marks and scans an
+    /// object of such a kind on a path of its own (5b.7, #1054).
+    pub const fn is_two_values(&self) -> bool {
+        matches!(self.header, HeaderRule::Headerless)
+            && self.tail.is_none()
+            && self.fixed == 16
+            && self.fields.len() == 2
+            && self.fields[0].offset == 0
+            && matches!(self.fields[0].role, FieldRole::Value)
+            && self.fields[1].offset == 8
+            && matches!(self.fields[1].role, FieldRole::Value)
+    }
+
     /// Whether the collector has nothing to visit in it: no value, and no
     /// host id (§6's "pf"). Derived from the roles, never declared.
     pub const fn is_pointer_free(&self) -> bool {
@@ -344,6 +358,16 @@ pub struct LayoutTable {
     /// The four-bit tags with bit 2 clear that name a kind all the same
     /// ([`Self::with_alias`]), one bit each.
     aliased: u16,
+    /// The four-bit tags, aliased ones among them, whose kind is a pair's
+    /// shape ([`KindLayout::is_two_values`]), one bit each: the marker's
+    /// fast path (5b.7, #1054).
+    pair_tags: u16,
+    /// The kinds of that shape, one bit each by index.
+    pair_kinds: [u64; 4],
+    /// The kinds with something to visit (not [`KindLayout::is_pointer_free`]),
+    /// one bit each by index: read for every object the marker marks, where
+    /// walking a kind's fields each time cost instructions (5b.7).
+    traced_kinds: [u64; 4],
 }
 
 impl LayoutTable {
@@ -369,6 +393,9 @@ impl LayoutTable {
         );
         let mut by_tag = [TagDispatch::Unused; 16];
         let mut by_type = [NO_KIND; 256];
+        let mut pair_tags = 0u16;
+        let mut pair_kinds = [0u64; 4];
+        let mut traced_kinds = [0u64; 4];
         let mut i = 0;
         while i < kinds.len() {
             let kind = &kinds[i];
@@ -377,6 +404,12 @@ impl LayoutTable {
                 "layout: a kind's id is its index in the table"
             );
             check_kind(kind);
+            if !kind.is_pointer_free() {
+                traced_kinds[i / 64] |= 1 << (i % 64);
+            }
+            if kind.is_two_values() {
+                pair_kinds[i / 64] |= 1 << (i % 64);
+            }
             let tag = kind.tag.bits() as usize;
             match kind.header {
                 HeaderRule::Headerless => {
@@ -385,6 +418,9 @@ impl LayoutTable {
                         "layout: one headerless kind to a tag, until a dispatch through word 0 (stage 5c, #1055)"
                     );
                     by_tag[tag] = TagDispatch::Kind(kind.id);
+                    if kind.is_two_values() {
+                        pair_tags |= 1 << tag;
+                    }
                 }
                 HeaderRule::Typed { code } => {
                     assert!(
@@ -407,6 +443,9 @@ impl LayoutTable {
             by_tag,
             by_type,
             aliased: 0,
+            pair_tags,
+            pair_kinds,
+            traced_kinds,
         }
     }
 
@@ -441,7 +480,36 @@ impl LayoutTable {
         );
         self.by_tag[from as usize] = TagDispatch::Kind(kind);
         self.aliased |= 1 << from;
+        if self.kinds[kind.index()].is_two_values() {
+            self.pair_tags |= 1 << from;
+        }
         self
+    }
+
+    /// Whether `word`'s tag names a kind of a pair's shape
+    /// ([`KindLayout::is_two_values`]), directly or by an alias: the
+    /// marker's fast path, which validates and scans such an object with no
+    /// dispatch through the table (5b.7, #1054). Says nothing of whether
+    /// the word names an object at all.
+    #[inline(always)]
+    pub const fn names_pair(&self, word: crate::Word) -> bool {
+        self.pair_tags & (1 << (word.raw() & 0xF)) != 0
+    }
+
+    /// Whether `id` is a kind of a pair's shape.
+    #[inline(always)]
+    pub const fn is_pair(&self, id: KindId) -> bool {
+        let i = id.index();
+        self.pair_kinds[i / 64] & (1 << (i % 64)) != 0
+    }
+
+    /// Whether the collector has something to visit in a `id` object: not
+    /// [`KindLayout::is_pointer_free`], read from a bit set made with the
+    /// table.
+    #[inline(always)]
+    pub const fn is_traced(&self, id: KindId) -> bool {
+        let i = id.index();
+        self.traced_kinds[i / 64] & (1 << (i % 64)) != 0
     }
 
     /// What the tag of `word`, its low four bits, names: [`Self::dispatch`]
@@ -1487,6 +1555,36 @@ mod tests {
     fn an_alias_of_a_headered_kind_is_refused() {
         use crate::test_model::{TABLE, Vector};
         let _ = TABLE.with_alias(0b011, Vector::KIND);
+    }
+
+    /// The marker's fast path reads three bit sets the table makes (5b.7,
+    /// #1054): the tags of a pair's shape, an alias's among them; the kinds
+    /// of that shape; and the kinds with something to visit, which agree
+    /// with `is_pointer_free` for every kind.
+    #[test]
+    fn the_table_knows_its_pairs_and_its_traced_kinds() {
+        use crate::Word;
+        use crate::test_model::{Bytes, Cell, Ephemeron, Pair, Str, TABLE, Vector};
+        let word = |tag: u64| Word::from_raw(0x1000 | tag);
+        assert!(TABLE.names_pair(word(0b0100)));
+        for tag in [0b0011, 0b0110, 0b1100, 0b1111, 0b0000] {
+            assert!(!TABLE.names_pair(word(tag)), "tag {tag:#06b}");
+        }
+        let aliased = TABLE.with_alias(0b011, Pair::KIND);
+        assert!(aliased.names_pair(word(0b0011)) && aliased.names_pair(word(0b0100)));
+        assert!(TABLE.is_pair(Pair::KIND));
+        for kind in [Vector::KIND, Cell::KIND, Ephemeron::KIND, Str::KIND] {
+            assert!(!TABLE.is_pair(kind), "{kind:?}");
+        }
+        for (i, kind) in TABLE.kinds.iter().enumerate() {
+            assert_eq!(
+                TABLE.is_traced(KindId::new(i as u8)),
+                !kind.is_pointer_free(),
+                "{}",
+                kind.name
+            );
+        }
+        assert!(!TABLE.is_traced(Bytes::KIND) && TABLE.is_traced(Pair::KIND));
     }
 
     /// The `alias_tags:` clause builds the table `with_alias` does.

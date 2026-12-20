@@ -2776,7 +2776,22 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   data (5b.5 on #1054: with pairs in the blocks the repeated checks cost
   marking a pair 297 instructions against the arena's 102, and the twins
   with the scan, the mark and the push inlined into the drain bring it to
-  122). So a stale word is never read
+  122). A word whose tag names a kind of a pair's shape (headerless, 16
+  bytes, two values: `LayoutTable::names_pair`, an alias's tag among them)
+  takes a path of its own (5b.7, #1054): `Marker::pair_at` checks the
+  block and its space and reads the metadata byte, with no dispatch through
+  the table, and the scan reads the two words with no walk of the kind's
+  roles; a word it does not admit, or a pair whose `HASH_MOVED` gives it a
+  second granule, takes the general path. Whether a kind has anything to
+  visit is a bit the table makes, not a walk of its fields per object. A
+  pair scattered as a hash table's buckets cost 159 instructions to mark
+  through `object_at` and 118 so (the arena's 94). A foreign object's
+  trace reports its children through the general path: the fast path
+  there cost `gcold`, whose arena vectors hold few pairs, 2.8% of its
+  instructions, and a prefetch ring between the stack and the scan, which
+  cut a synthetic list's mark time by a third, lengthened `nboyer`'s,
+  `queue3`'s and `barrier-queue`'s pauses; neither was kept.
+  So a stale word is never read
   or written outside its block, though one that lands on a granule of a
   block in use may pass (decision 3 of 5a.6's plan on #1053). `begin_major` retires the
   buffers, then runs the catch-up sweep, then flips: the epochs rotate
@@ -2792,7 +2807,14 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   pushes the rest, so a pair continues with its car and pushes its cdr,
   and takes a tail of values 256 words a pop, its rest one range entry.
   Its stack is a `Vec` grown on demand to at most `max(1 MiB, committed
-  block bytes / 32)`. An object that would pass that cap, already marked,
+  block bytes / 32)`. A foreign object's trace reports every child at
+  once, where a block object's tail goes 256 words a pop, so while one
+  traces the marker drains the stack each time it reaches half its cap
+  (`push_from_foreign`, 5b.7): a hash table's arena vector of 100 k
+  buckets overflowed it, and `hashtable0`'s longest mark rescanned 179
+  blocks. A block ephemeron that drain meets waits for the trace's end
+  (`after_trace`), since its key may be the lent space's. Until 5d moves
+  vectors into the blocks. An object that would pass that cap, already marked,
   sets its block's `RESCAN` flag instead, and a block whose flag goes
   from 0 to 1 joins the rescan list. Once the stack is empty the marker
   rescans a flagged block, its flag cleared first, tracing every object of
