@@ -51,6 +51,12 @@ crate::declare_layouts! {
     pub model TestModel;
     pub table TABLE;
     hosts: TestHosts;
+    // The transitional map's `111` at a 16-aligned object, read as `1111`
+    // by its header (5c.3, #1055), which core's descriptors are named by
+    // until 5f (#1058): the model takes it too, so the collector's own
+    // tests reach a headered kind through such a word. No kind is on
+    // `0111`, §5's final record tag.
+    header_alias_tags: 0b0111 => 0b1111;
     kind Pair = 0 {
         tag: 0b0100,
         fields { car: value, cdr: value }
@@ -243,16 +249,18 @@ mod tests {
             assert_eq!(table.kind(kind.id), kind);
         }
         // Every headered tag but the symbol's is in use; the procedure's and
-        // the record's are not, until stages 5c and 5d. Asked of the tag
+        // the record's are not, until stages 5c and 5d, the record's read
+        // as `1111` by the header alias until 5f (5c.3). Asked of the tag
         // alone: `kind_of` with a code answers `None` for a kind on another
         // tag too.
-        for bits in [0b0101, 0b0111, 0b1101] {
+        for bits in [0b0101, 0b1101] {
             assert_eq!(
                 table.dispatch(Tag::new(bits)),
                 TagDispatch::Unused,
                 "{bits:04b}"
             );
         }
+        assert_eq!(table.dispatch(Tag::new(0b0111)), TagDispatch::ByHeaderType);
     }
 
     #[test]

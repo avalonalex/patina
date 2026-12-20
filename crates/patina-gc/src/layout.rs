@@ -358,6 +358,9 @@ pub struct LayoutTable {
     /// The four-bit tags with bit 2 clear that name a kind all the same
     /// ([`Self::with_alias`]), one bit each.
     aliased: u16,
+    /// The headered tag each of the sixteen dispatches as: its own, but
+    /// for a tag [`Self::with_header_alias`] reads as another's.
+    header_as: [u8; 16],
     /// The four-bit tags, aliased ones among them, whose kind is a pair's
     /// shape ([`KindLayout::is_two_values`]), one bit each: the marker's
     /// fast path (5b.7, #1054).
@@ -443,6 +446,7 @@ impl LayoutTable {
             by_tag,
             by_type,
             aliased: 0,
+            header_as: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
             pair_tags,
             pair_kinds,
             traced_kinds,
@@ -483,6 +487,42 @@ impl LayoutTable {
         if self.kinds[kind.index()].is_two_values() {
             self.pair_tags |= 1 << from;
         }
+        self
+    }
+
+    /// This table, with the four bits `from`, a three-bit tag with bit 2
+    /// set at a 16-aligned object, dispatching through the header as the
+    /// headered tag `to` does: the transitional tag map of stages 5c to 5e
+    /// (`PRD/GC_PRD.md` §5), under which a headered kind moved into the
+    /// blocks keeps the word core's arenas give it, tag `111` at its
+    /// address, whose low four bits are `0111`, until 5f gives it `1111`
+    /// (5c.3, #1055; #1058). The kind is declared on `to`, its final tag;
+    /// a word whose low four bits are `from` then names whichever of `to`'s
+    /// kinds its header's type code says, for the marker, the verifier and
+    /// [`ObjectModel::is_reference`] alike. `0111` is §5's final record
+    /// tag, headerless, which no kind may take while the alias holds.
+    ///
+    /// # Panics
+    ///
+    /// Where `from` is not four bits with bit 2 set and bit 3 clear, or a
+    /// kind is declared on it, or it is aliased already, or `to` is not a
+    /// headered tag.
+    pub const fn with_header_alias(mut self, from: u8, to: u8) -> Self {
+        assert!(
+            from < 16 && from & 0b1100 == 0b0100,
+            "layout: a header alias is a tag of three bits with bit 2 set"
+        );
+        assert!(
+            matches!(self.by_tag[from as usize], TagDispatch::Unused)
+                && self.header_as[from as usize] == from,
+            "layout: a header alias names no kind of its own, and one tag"
+        );
+        assert!(
+            Tag::new(to).is_headered(),
+            "layout: a header alias reads as a headered tag"
+        );
+        self.by_tag[from as usize] = TagDispatch::ByHeaderType;
+        self.header_as[from as usize] = to;
         self
     }
 
@@ -535,7 +575,9 @@ impl LayoutTable {
             (TagDispatch::Kind(id), None) => Some(id),
             (TagDispatch::ByHeaderType, Some(code)) => {
                 let index = self.by_type[code as usize];
-                if index == NO_KIND || self.kinds[index as usize].tag.bits() != tag.bits() {
+                if index == NO_KIND
+                    || self.kinds[index as usize].tag.bits() != self.header_as[tag.bits() as usize]
+                {
                     None
                 } else {
                     Some(KindId(index))
@@ -1411,6 +1453,7 @@ macro_rules! declare_layouts {
         $(hosts: $hosts:ty;)?
         $(foreign_tags: $ftags:expr;)?
         $(alias_tags: $($afrom:literal => $akind:ident),+ ;)?
+        $(header_alias_tags: $($hfrom:literal => $hto:literal),+ ;)?
         $(
             kind $kind:ident = $id:literal {
                 tag: $tag:expr,
@@ -1490,7 +1533,8 @@ macro_rules! declare_layouts {
         #[doc = ::core::concat!("The kinds of `", ::core::stringify!($model), "`, checked.")]
         $tvis const $table: $crate::layout::LayoutTable =
             $crate::layout::LayoutTable::new(::core::stringify!($model), &[$($kind::LAYOUT),*])
-                $($(.with_alias($afrom, $akind::KIND))+)?;
+                $($(.with_alias($afrom, $akind::KIND))+)?
+                $($(.with_header_alias($hfrom, $hto))+)?;
 
         // SAFETY: the table is made from the structures above, with the
         // compiler's offsets, and checked as it is made, in the free `const`
@@ -1548,6 +1592,79 @@ mod tests {
         let _ = TABLE
             .with_alias(0b011, Pair::KIND)
             .with_alias(0b011, Pair::KIND);
+    }
+
+    /// [`LayoutTable::with_header_alias`] (5c.3, #1055): the model's `0111`
+    /// reads as `1111` by its header, every kind on `1111` through it and
+    /// no other; and its refusals: a tag with bit 2 clear or bit 3 set, a
+    /// tag a kind is declared on, one aliased twice, and a headerless
+    /// target.
+    #[test]
+    fn a_header_alias_dispatches_as_its_target() {
+        use crate::test_model::{CodeDesc, Pair, TABLE, Vector};
+        let aliased = Tag::new(0b0111);
+        assert!(matches!(TABLE.dispatch(aliased), TagDispatch::ByHeaderType));
+        for kind in TABLE.kinds() {
+            let code = match kind.header {
+                HeaderRule::Typed { code } => code,
+                HeaderRule::Headerless => continue,
+            };
+            let expected = (kind.tag.bits() == 0b1111).then_some(kind.id);
+            assert_eq!(
+                TABLE.kind_of(aliased, Some(code)),
+                expected,
+                "{}",
+                kind.name
+            );
+            assert_eq!(
+                TABLE.kind_of(kind.tag, Some(code)),
+                Some(kind.id),
+                "{}",
+                kind.name
+            );
+        }
+        assert_eq!(
+            TABLE.kind_of(aliased, Some(46)),
+            Some(CodeDesc::KIND),
+            "the descriptor's own code"
+        );
+        // Its words name block objects; a vector's tag is no alias's.
+        assert!(TABLE.names_block_object(crate::Word::from_raw(0x1_0000_0007)));
+        assert_eq!(TABLE.kind_of(Tag::new(0b0110), Some(1)), Some(Vector::KIND));
+        assert_eq!(TABLE.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
+    }
+
+    #[test]
+    #[should_panic(expected = "a header alias is a tag of three bits with bit 2 set")]
+    fn a_header_alias_with_bit_2_clear_is_refused() {
+        let _ = LayoutTable::EMPTY.with_header_alias(0b0011, 0b1111);
+    }
+
+    #[test]
+    #[should_panic(expected = "a header alias is a tag of three bits with bit 2 set")]
+    fn a_header_alias_with_bit_3_set_is_refused() {
+        let _ = LayoutTable::EMPTY.with_header_alias(0b1101, 0b1111);
+    }
+
+    #[test]
+    #[should_panic(expected = "a header alias names no kind of its own, and one tag")]
+    fn a_header_alias_over_a_declared_tag_is_refused() {
+        use crate::test_model::TABLE;
+        // The vector's tag.
+        let _ = TABLE.with_header_alias(0b0110, 0b1111);
+    }
+
+    #[test]
+    #[should_panic(expected = "a header alias names no kind of its own, and one tag")]
+    fn a_header_alias_is_taken_once() {
+        use crate::test_model::TABLE;
+        let _ = TABLE.with_header_alias(0b0111, 0b1111);
+    }
+
+    #[test]
+    #[should_panic(expected = "a header alias reads as a headered tag")]
+    fn a_header_alias_to_a_headerless_tag_is_refused() {
+        let _ = LayoutTable::EMPTY.with_header_alias(0b0111, 0b0101);
     }
 
     #[test]
