@@ -236,8 +236,21 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
 /// PR 5); in the shipped build it then sat about 1.8 KiB short of one.
 /// Not cold costs more: among the VM's functions, its 612 bytes move every
 /// function after it, and `reenter1000`, whose own code did not move, fell
-/// into a mode 32% slower in most runs of either build. Which place keeps
-/// the loop whole is #1105.
+/// into a mode 32% slower in most runs of either build.
+///
+/// **On macOS, a section of its own** (#1105), which the `patina` binary
+/// aligns to a page (`crates/patina-repl/build.rs`): the loop's offset in
+/// its page is then fixed, whatever is linked before it, and the capture
+/// probes ran 9 to 13% fewer cycles than with the loop across a boundary
+/// (2026-12-20, against 39328b51). Other binaries and Linux keep the
+/// function cold, wherever it falls.
+// SAFETY: the section holds this function's code only, in the executable
+// `__TEXT` segment, with the attributes the linker gives code; no symbol
+// in it collides with another, and nothing reads it as data.
+#[cfg_attr(
+    target_os = "macos",
+    unsafe(link_section = "__TEXT,__retire,regular,pure_instructions")
+)]
 #[cold]
 #[inline(never)]
 pub(in crate::runtime) fn retire_snapshot(
