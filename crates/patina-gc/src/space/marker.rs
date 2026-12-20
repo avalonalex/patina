@@ -78,7 +78,7 @@ use std::collections::HashMap;
 
 use crate::foreign::{ForeignSpace, ForeignVisitor, NoForeign};
 use crate::host::HostId;
-use crate::layout::{FieldRole, GRANULE, ObjectModel, TailRole};
+use crate::layout::{FieldRole, GRANULE, ObjectModel, TagDispatch, TailRole};
 use crate::meta::{END, HASH_MOVED, KEYHINT, STATE};
 use crate::pending::PendingKeys;
 use crate::slot::HeapSlot;
@@ -223,6 +223,10 @@ pub(crate) struct Marker<'a, M: ObjectModel, F: ForeignSpace<M> = NoForeign> {
     /// Foreign words the foreign space's trace reported, to mark when it
     /// returns.
     foreign_reported: Vec<Word>,
+    /// Ephemerons in the blocks met by a drain inside a foreign trace
+    /// ([`Self::push_from_foreign`]), whose keys may be the lent space's,
+    /// which cannot answer then: scanned once the trace returns.
+    after_trace: Vec<Entry>,
     /// Every wait with a foreign side, by its key's word or, for a block
     /// key, its start.
     foreign_waits: PendingKeys,
@@ -291,6 +295,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             foreign_lent: false,
             foreign_queue: Vec::new(),
             foreign_reported: Vec::new(),
+            after_trace: Vec::new(),
             foreign_waits: PendingKeys::default(),
             last_root: Word::from_raw(0),
         }
@@ -361,6 +366,9 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
                 space.trace(word, self);
                 self.foreign_lent = false;
                 self.foreign = Some(space);
+                if !self.after_trace.is_empty() {
+                    self.requeue_after_trace();
+                }
                 // Each was a reference the blocks refused when it was
                 // reported, so it goes to the space without validating it
                 // again; and the buffer keeps its capacity for the next.
@@ -559,6 +567,20 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     /// already, or one with nothing to visit.
     #[inline(always)]
     fn mark(&mut self, word: Word) -> Option<ObjSpan> {
+        // A pair's tag, which is a reference's, first: validated with no
+        // dispatch through the table (5b.7, #1054). A word the fast path
+        // does not admit takes the general one below, which refuses it or
+        // hands it on as before.
+        if M::LAYOUT.names_pair(word)
+            && let Some(span) = self.pair_at(word)
+        {
+            // A pair's tag is a layout tag or an alias, both of which
+            // `names_block_object`, and so `is_reference`, admits.
+            debug_assert!(M::is_reference(word));
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            self.spaces.regions().refuse_stale_stamp(word, span.start);
+            return self.mark_span(span);
+        }
         if !M::is_reference(word) {
             return None;
         }
@@ -577,6 +599,42 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         self.spaces.regions().refuse_stale_stamp(word, span.start);
         self.mark_span(span)
+    }
+
+    /// The pair `word` names, a word whose tag names a kind of a pair's
+    /// shape (`LayoutTable::names_pair`): `Regions::object_at`'s checks
+    /// for that one shape, a block of the data whose entry says the
+    /// small-object space, and a granule's extent, which a granule's address
+    /// always has inside its block. `None` sends the word down the general
+    /// path, which refuses it, hands it to the foreign space, or validates
+    /// the rare pair whose `HASH_MOVED` gives it a second granule. Through
+    /// `object_at`, a scattered pair cost 159 instructions to mark and
+    /// scan, against the arena's 94 (5b.7, #1054).
+    #[inline(always)]
+    fn pair_at(&self, word: Word) -> Option<ObjSpan> {
+        let TagDispatch::Kind(kind) = M::LAYOUT.dispatch_word(word) else {
+            return None;
+        };
+        let regions = self.spaces.regions();
+        let start = Address::of_word(word);
+        let block = regions.block_of(start)?;
+        // SAFETY: `block_of` answered the block, below the carve's count.
+        if unsafe { regions.entry_of(block) }.space() != space_id::SOS {
+            return None;
+        }
+        // SAFETY: `start` is in `block`, a block of the data, and on a
+        // granule, as every address `of_word` answers.
+        let meta = unsafe { regions.meta_in_data(start) }.load();
+        if meta & HASH_MOVED != 0 {
+            return None;
+        }
+        Some(ObjSpan {
+            start,
+            granules: 1,
+            kind,
+            block,
+            meta,
+        })
     }
 
     /// A reference the blocks refused: the foreign space's to mark, and to
@@ -621,7 +679,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         if old & KEYHINT != 0 {
             self.wake(span.start);
         }
-        (!M::LAYOUT.kind(span.kind).is_pointer_free()).then_some(span)
+        M::LAYOUT.is_traced(span.kind).then_some(span)
     }
 
     /// The key at `start` was marked: its `KEYHINT` cleared and the chain
@@ -786,6 +844,66 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         self.push_slow(entry);
     }
 
+    /// Push a block object a foreign object's trace reported, and drain the
+    /// stack where it has reached half its cap. A foreign object reports
+    /// every child at once, where a block object's tail is pushed in
+    /// chunks of [`CHUNK`] words (`PRD/GC_PRD.md` §9.3): a hash table's
+    /// arena vector of 100 k buckets passed the cap, and `hashtable0`'s
+    /// longest mark rescanned 179 blocks after 21,273 overflows (5b.7,
+    /// #1054). Draining inside the trace is sound: the space is lent, so a
+    /// foreign word the drain meets is kept in `foreign_reported` for after
+    /// it, and the order of marking is no part of its meaning. Until 5d
+    /// moves vectors into the blocks.
+    #[inline(always)]
+    fn push_from_foreign(&mut self, span: ObjSpan) {
+        self.push(Entry::Object(span));
+        if self.stack.len() >= self.cap / 2 {
+            self.drain_foreign_children();
+        }
+    }
+
+    /// [`Self::push_from_foreign`]'s drain, out of line: [`Self::drain_stack`]
+    /// but that an ephemeron, whose key may be the lent space's, which
+    /// cannot answer while it traces, waits in `after_trace` for the trace
+    /// to return. Kept out of [`Self::scan`]: a test there for every object
+    /// doubled `queue3`'s longest mark, which is all foreign.
+    #[cold]
+    #[inline(never)]
+    fn drain_foreign_children(&mut self) {
+        debug_assert!(
+            self.foreign_lent,
+            "children of a foreign object are drained only inside its trace"
+        );
+        while let Some(entry) = self.stack.pop() {
+            let mut next = self.scan_in_trace(entry);
+            while let Some(span) = next {
+                next = self.scan_in_trace(Entry::Object(span));
+            }
+        }
+    }
+
+    /// [`Self::scan`] inside a foreign trace, an ephemeron set aside.
+    fn scan_in_trace(&mut self, entry: Entry) -> Option<ObjSpan> {
+        let span = match entry {
+            Entry::Object(span) | Entry::Range { span, .. } => span,
+        };
+        if M::LAYOUT.kind(span.kind).ephemeron_offsets().is_some() {
+            self.after_trace.push(entry);
+            return None;
+        }
+        self.scan(entry)
+    }
+
+    /// The ephemerons a drain inside the trace that just returned set
+    /// aside, pushed to be scanned now that their keys can be asked.
+    #[cold]
+    #[inline(never)]
+    fn requeue_after_trace(&mut self) {
+        while let Some(entry) = self.after_trace.pop() {
+            self.push(entry);
+        }
+    }
+
     /// [`Self::push`] where the stack must grow or is at its cap.
     #[cold]
     #[inline(never)]
@@ -842,6 +960,25 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     #[inline(always)]
     fn scan(&mut self, entry: Entry) -> Option<ObjSpan> {
         let regions = self.spaces.regions();
+        // A pair's two words, in field order, with no walk of its kind's
+        // roles (5b.7, #1054).
+        if let Entry::Object(span) = entry
+            && M::LAYOUT.is_pair(span.kind)
+        {
+            let mut first = None;
+            let cdr_at = Address::new(span.start.get() + 8);
+            // SAFETY: a pair's two words, inside its span, which validation
+            // put in its block.
+            let (car, cdr) = unsafe {
+                (
+                    regions.slot_in_data(span.start).load(),
+                    regions.slot_in_data(cdr_at).load(),
+                )
+            };
+            self.child(checked_value(car, span.start, span.start), &mut first);
+            self.child(checked_value(cdr, cdr_at, span.start), &mut first);
+            return first;
+        }
         let (span, from) = match entry {
             Entry::Object(span) => (span, None),
             Entry::Range { span, next } => (span, Some(next)),
@@ -1111,7 +1248,7 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_,
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         self.spaces.regions().refuse_stale_stamp(word, span.start);
         if let Some(span) = self.mark_span(span) {
-            self.push(Entry::Object(span));
+            self.push_from_foreign(span);
         }
         true
     }
@@ -2561,6 +2698,69 @@ mod tests {
         assert_eq!(traced, [0, 1]);
         assert_eq!((counts.foreign_marked, counts.refused_words), (2, 1));
         let _ = n3;
+    }
+
+    /// A foreign object that reports more block children than the cap
+    /// holds: the marker drains the stack inside the trace whenever it
+    /// reaches half its cap, so nothing overflows (5b.7, #1054). Without
+    /// that drain the pushes past the cap overflowed and rescanned blocks,
+    /// as a hash table's arena vector made `hashtable0`'s longest mark do.
+    #[test]
+    fn a_foreign_objects_children_past_the_cap_never_overflow() {
+        let mut heap = Heap::new();
+        let mut foreign = TestForeign::default();
+        let pairs: Vec<Word> = (0..200)
+            .map(|k| {
+                let car = heap.pair(fixnum(k), fixnum(0));
+                heap.pair(car, fixnum(0))
+            })
+            .collect();
+        // Index 0, an even node: its values go through `child`.
+        let node = foreign.add(Foreign::Node(pairs.clone()), OTHER as u64);
+        let root = heap.vector(&[node]);
+        let counts = heap.mark_lent::<TestModel>(&[root], Some(16), None, Some(&mut foreign));
+        assert!(
+            pairs
+                .iter()
+                .all(|&p| heap.marked(p) && heap.marked(heap.get(p, 0)))
+        );
+        assert_eq!(counts.marked_objects, 1 + 400);
+        assert_eq!(
+            (counts.overflows, counts.rescanned_blocks),
+            (0, 0),
+            "{counts:?}"
+        );
+        assert!(counts.stack_peak <= 16, "{counts:?}");
+    }
+
+    /// A block ephemeron that such a drain meets while the foreign space is
+    /// lent waits for the trace to return, when its foreign key can be
+    /// asked: the key, marked later in the same trace, keeps the datum, and
+    /// no key is taken for live unasked (`foreign_keys`). Scanned inside
+    /// the trace, the key's question had no space to answer it.
+    #[test]
+    fn a_block_ephemeron_met_inside_a_foreign_trace_waits_for_its_end() {
+        let mut heap = Heap::new();
+        let mut foreign = TestForeign::default();
+        // Index 0, traced through `child`; the key is index 1.
+        let node = foreign.add(Foreign::Node(Vec::new()), OTHER as u64);
+        let key = foreign.add(Foreign::Node(Vec::new()), OTHER as u64);
+        let datum = heap.pair(fixnum(7), fixnum(0));
+        let e = heap.ephemeron(key, datum);
+        let mut values = vec![e];
+        values.extend((0..20).map(|k| heap.pair(fixnum(k), fixnum(0))));
+        values.push(key);
+        foreign.set(node, Foreign::Node(values));
+        let root = heap.vector(&[node]);
+        let counts = heap.mark_lent::<TestModel>(&[root], Some(4), None, Some(&mut foreign));
+        assert!(heap.marked(e) && heap.marked(datum), "{counts:?}");
+        assert_eq!(
+            (counts.foreign_keys, counts.ephemerons_broken),
+            (0, 0),
+            "{counts:?}"
+        );
+        assert_eq!(counts.overflows, 0, "{counts:?}");
+        assert_eq!(heap.get(e, 2), datum);
     }
 
     /// An ephemeron of the blocks waiting on a foreign key, which a rescan
