@@ -194,6 +194,28 @@ and `heap_index` refuses a pair's word (its bits 35–47 set). The pair
 accessors need the collector in the heap: while a collection has it out
 (`Heap::take_region`) nothing reads or allocates a pair.
 
+**A `111` word is told by magnitude** since 5c.2 (#1055): any of its bits
+36–47 set means a block address, none an arena index (#1052's rule;
+`TaggedValue::BLOCK_BITS`). An arena reference is below 2³⁵ and a check
+build's stamp is in bits 48–63, while every reservation is placed between
+2³⁶ and 2⁴⁸ (below). `TaggedValue::is_arena_object` is the gate before
+anything reads the object arena by a word's index, one mask and one
+comparison as the tag test is (a plain build, which stamps nothing, masks
+every bit from 36 up, a single arm64 immediate; the check build's two runs
+of bits cost an `and` more, +0.47% instructions on the VM when measured):
+every kind's predicate and accessor asks it,
+so a block `111` word answers "not this kind" until its kind moves, and the
+kind's own arm reads the block then. `is_object` still answers the tag, and
+`is_block_object` the other half; `get_object_type` decodes the two, and a
+block word's arm has no kind yet (5c.3 lays out the first, code
+descriptors). Tags `011` and, from 5c.4, `110` are always addresses and need
+no test. Binding records and cells, still pairs, are asked about through
+`Record::is_record` and `BindingCell::is_cell`, the one test of their
+representation (`binding_record.rs`), so that 5c.8 changes those and no
+caller. Under Miri the reservation is an allocation with no placement, so a
+block address may have bits 36–47 clear: the decoding's tests are skipped
+there, and how a Miri run tells a block `111` word is 5c.3's to settle.
+
 **What core counts of the pairs.** The blocks keep no free list of pairs
 and no count of what a major freed, so core counts them itself: every
 `alloc_pair`, and the pairs each major kept (`MarkStats`'s marked objects,

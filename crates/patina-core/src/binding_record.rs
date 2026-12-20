@@ -138,6 +138,16 @@ pub(crate) const BY_NAME: i64 = 2;
 pub struct BindingCell(TaggedValue);
 
 impl BindingCell {
+    /// Whether `word` is a binding cell's word rather than an immediate in
+    /// its place: the one test of a cell's representation, so that 5c.8,
+    /// which makes a cell a 32 B object of the non-moving space, changes
+    /// this function and no caller (5c.2, #1055). A cell is a pair until
+    /// then.
+    #[inline(always)]
+    pub(crate) fn is_cell(word: TaggedValue) -> bool {
+        word.is_pair()
+    }
+
     /// A cell of the namespace numbered `env_id`, holding `value`.
     pub(crate) fn new_own(heap: &mut Heap, value: TaggedValue, env_id: u64) -> Self {
         BindingCell(heap.alloc_pair(value, owner_tag(env_id)))
@@ -183,6 +193,17 @@ impl BindingCell {
 }
 
 impl Record {
+    /// Whether `word` is a binding record's word rather than an immediate
+    /// in its place (`UNBOUND` in a link table's entry, the flags fixnum in
+    /// a record's second word): the one test of a record's representation,
+    /// so that 5c.8, which makes a record a 32 B object of the non-moving
+    /// space, changes this function and no caller (5c.2, #1055). A record
+    /// is a pair until then.
+    #[inline(always)]
+    pub(crate) fn is_record(word: TaggedValue) -> bool {
+        word.is_pair()
+    }
+
     /// A record over `cell`, with no flags set.
     pub(crate) fn new(heap: &mut Heap, cell: BindingCell) -> Self {
         Record(heap.alloc_pair(cell.0, TaggedValue::fixnum(0)))
@@ -220,7 +241,7 @@ impl Record {
     /// The record a namespace's slot or scoped entry holds as `word`.
     #[inline(always)]
     pub(crate) fn from_word(word: TaggedValue) -> Self {
-        debug_assert!(word.is_pair(), "a namespace's word is its record");
+        debug_assert!(Record::is_record(word), "a namespace's word is its record");
         Record(word)
     }
 
@@ -248,7 +269,7 @@ impl Record {
     #[inline]
     pub(crate) fn parent_record(self, heap: &Heap) -> Option<Record> {
         let flags = heap.cdr(self.0);
-        flags.is_pair().then_some(Record(flags))
+        Record::is_record(flags).then_some(Record(flags))
     }
 
     /// The cell this record's binding is now: its own, or for a read-through

@@ -439,7 +439,7 @@ fn check_entry(heap: &Heap, kind: StoreKind, name: &str, record: Record) {
             }
         }
         StoreKind::Children => {
-            if !cdr.is_pair() {
+            if !Record::is_record(cdr) {
                 bound_entry_kept(name);
             }
             if !heap.pair_is_live(car) || !heap.pair_is_live(cdr) {

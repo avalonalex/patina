@@ -647,7 +647,7 @@ pub(crate) mod imp {
                 Arena::Vector
             } else if value.is_string() {
                 Arena::String
-            } else if value.is_object() {
+            } else if value.is_arena_object() {
                 Arena::Object
             } else {
                 return None;

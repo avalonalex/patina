@@ -254,7 +254,7 @@ impl MarkBits {
             Some(self.vectors.get(tv.heap_index() as usize))
         } else if tv.is_string() {
             Some(self.strings.get(tv.heap_index() as usize))
-        } else if tv.is_object() {
+        } else if tv.is_arena_object() {
             Some(self.objects.get(tv.heap_index() as usize))
         } else {
             None
@@ -1717,7 +1717,7 @@ impl<'h> GcVisitor<'h> {
                 self.wake(tv);
             }
             false
-        } else if tv.is_object() {
+        } else if tv.is_arena_object() {
             heap.object_checks.check_reached("object", tv);
             self.marks.objects.set(tv.heap_index() as usize)
         } else {
@@ -2027,7 +2027,7 @@ pub(crate) fn trace_children<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap,
         for &element in elements {
             edges.value(element);
         }
-    } else if tv.is_object() {
+    } else if tv.is_arena_object() {
         trace_object_children(edges, &heap.objects[idx()], tv);
     }
 }

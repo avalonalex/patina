@@ -350,6 +350,53 @@ impl TaggedValue {
         (self.0 & Self::TAG_MASK) == Self::TAG_OBJECT
     }
 
+    /// Bits 36–47 of a word: any of them set in a `111` word means a block
+    /// address, none an arena index (5c.2, #1055; the rule is #1052's).
+    /// An arena index is below 2³² and the word `index << 3 | tag`, so an
+    /// arena reference sets nothing at or above bit 35; every reservation a
+    /// heap's blocks live in starts at or above 2³⁶ and ends at or below 2⁴⁸
+    /// (`patina_gc::reservation::PLACEMENT_LOWEST` and `PLACEMENT_END`),
+    /// so a block address sets one of them, and a check build's stamp sits
+    /// above them, in bits 48–63. The test goes with the arenas (#1057).
+    const BLOCK_BITS: u64 = (patina_gc::reservation::PLACEMENT_END - 1)
+        & !(patina_gc::reservation::PLACEMENT_LOWEST - 1);
+
+    /// Whether this is a `111` word that names an object of the object
+    /// arena: its tag, and none of [`Self::BLOCK_BITS`]. One mask and one
+    /// comparison, as [`Self::is_object`] is. The gate before anything reads
+    /// the object arena by a word's index ([`Self::heap_index`]): a `111`
+    /// word that is a block address names an object laid out in a block
+    /// (5c.3 lays out the first), which no arena holds. A kind's predicate
+    /// asks this, so a block word answers "not this kind" until its kind
+    /// moves, and the kind's own arm reads it then.
+    #[inline(always)]
+    pub fn is_arena_object(self) -> bool {
+        self.0 & Self::ARENA_GATE == Self::TAG_OBJECT
+    }
+
+    /// [`Self::is_arena_object`]'s mask: the tag, and the bits whose being
+    /// clear makes a `111` word an arena index. A check build asks
+    /// [`Self::BLOCK_BITS`], beneath its stamp; a plain build has no stamp,
+    /// and no `111` word of it sets a bit at or above 48, so it asks every
+    /// bit from 36 up, the same answer for every word it makes. That mask,
+    /// `0xFFFF_FFF0_0000_0007`, is one run of ones around the word, which
+    /// arm64 takes as a single logical immediate, as it does `is_object`'s
+    /// `7`; the check build's two runs cost an `and` more at every site
+    /// (+0.47% instructions on the VM's default sets, measured 2026-12-20).
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    const ARENA_GATE: u64 = Self::BLOCK_BITS | Self::TAG_MASK;
+    #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+    const ARENA_GATE: u64 = !(patina_gc::reservation::PLACEMENT_LOWEST - 1) | Self::TAG_MASK;
+
+    /// Whether this is a `111` word that is a block address, the other
+    /// half of [`Self::is_object`] beside [`Self::is_arena_object`]: the
+    /// two are the decoding by magnitude, and the encoding's tests hold
+    /// them together.
+    #[inline(always)]
+    pub fn is_block_object(self) -> bool {
+        self.is_object() && self.0 & Self::BLOCK_BITS != 0
+    }
+
     /// Check if this is the null value (empty list)
     #[inline(always)]
     pub fn is_null(self) -> bool {
@@ -799,10 +846,91 @@ const _: () = assert!(TaggedValue::GENERATION_SHIFT == patina_gc::STAMP_SHIFT);
 // marker and verifier refuse both in an object.
 const _: () = assert!(TaggedValue::GC_POISON.0 == patina_gc::GC_POISON.raw());
 const _: () = assert!(TaggedValue::DEAD_SLOT.0 == patina_gc::DEAD_SLOT.raw());
+// The magnitude test under `111` (5c.2, #1055): no arena reference sets a
+// block bit, at the index's top (`u32::MAX << 3`, bit 34) nor in a check
+// build's stamp, and the bits are exactly 36 to 47.
+const _: () = assert!(TaggedValue::BLOCK_BITS == 0x0000_FFF0_0000_0000);
+const _: () = assert!(((u32::MAX as u64) << TaggedValue::TAG_BITS) & TaggedValue::BLOCK_BITS == 0);
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+const _: () = assert!((0xFFFF_u64 << TaggedValue::GENERATION_SHIFT) & TaggedValue::BLOCK_BITS == 0);
+// The gate's mask asks the block bits and nothing an arena reference
+// sets; a plain build's asks the bits above them too, which only a stamp
+// would set, and a plain build stamps nothing.
+const _: () = assert!(TaggedValue::ARENA_GATE & TaggedValue::BLOCK_BITS == TaggedValue::BLOCK_BITS);
+const _: () = assert!(((u32::MAX as u64) << TaggedValue::TAG_BITS) & TaggedValue::ARENA_GATE == 0);
+const _: () = assert!(
+    TaggedValue::ARENA_GATE & (patina_gc::reservation::PLACEMENT_LOWEST - 1)
+        == TaggedValue::TAG_MASK
+);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `111` word at the address of a block object of `heap`: a pair's
+    /// granule with the tag of `111`. Never read through the heap; the
+    /// encoding's decoding of it is what is tested (5c.2, #1055).
+    fn block_object_word(heap: &mut crate::Heap) -> TaggedValue {
+        let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+        TaggedValue((pair.0 & !TaggedValue::TAG_MASK) | TaggedValue::TAG_OBJECT)
+    }
+
+    /// Both forms of a `111` word decode (5c.2, #1055): an arena index, an
+    /// arena object the heap made among them, as an index; a block
+    /// address, stamp and all in a check build, as the word. And a block
+    /// word answers no kind of the arena's: a predicate reads no index.
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri's reservation is an allocation with no placement")]
+    fn an_arena_and_a_block_111_word_both_decode() {
+        let mut heap = crate::Heap::new();
+        for arena in [
+            TaggedValue::test_word(TaggedValue::object, 0),
+            TaggedValue::test_word(TaggedValue::object, 5),
+            TaggedValue::test_word(TaggedValue::object, u32::MAX),
+            heap.intern_symbol("arena"),
+        ] {
+            assert!(arena.is_object() && arena.is_arena_object() && !arena.is_block_object());
+            assert_eq!(
+                arena.heap_index(),
+                (arena.0 >> TaggedValue::TAG_BITS) as HeapIndex
+            );
+        }
+
+        let block = block_object_word(&mut heap);
+        // The kinds' predicates first: with the magnitude test forced to
+        // "arena", each reads an index, and the check build panics there.
+        assert!(!heap.is_symbol(block) && !heap.is_procedure(block) && !heap.is_record(block));
+        assert!(block.is_object() && block.is_block_object() && !block.is_arena_object());
+        let address = patina_gc::Address::of_word(block.to_word()).get() as u64;
+        assert!(
+            (patina_gc::reservation::PLACEMENT_LOWEST..patina_gc::reservation::PLACEMENT_END)
+                .contains(&address),
+            "a block address is placed where the magnitude test sees it: {address:#x}"
+        );
+
+        for other in [
+            TaggedValue::fixnum(-1),
+            TaggedValue::NULL,
+            heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL),
+            TaggedValue::test_word(TaggedValue::vector, 3),
+        ] {
+            assert!(!other.is_arena_object() && !other.is_block_object());
+        }
+    }
+
+    /// The positive control of the decoding (5c.2, #1055): a block address
+    /// that reached [`TaggedValue::heap_index`] would index the object arena
+    /// with its low bits, so a check build refuses it there. With the
+    /// magnitude test forced to "arena", the test above panics here.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri's reservation is an allocation with no placement")]
+    #[should_panic(expected = "is not an arena index")]
+    fn a_block_address_reaching_heap_index_panics() {
+        let mut heap = crate::Heap::new();
+        let block = block_object_word(&mut heap);
+        let _ = block.heap_index();
+    }
 
     #[test]
     fn test_size() {

@@ -113,7 +113,7 @@ impl<'h> ArenaSpace<'h> {
             self.heap.vectors.len()
         } else if tv.is_string() {
             self.heap.strings.len()
-        } else if tv.is_object() {
+        } else if tv.is_arena_object() {
             self.heap.objects.len()
         } else {
             return None;
@@ -172,7 +172,7 @@ unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
         // answers with no bounds check, and an object's index is checked
         // by the slice read below.
         let tv = unsafe { TaggedValue::from_word(word) };
-        if !tv.is_object() {
+        if !tv.is_arena_object() {
             return None;
         }
         // Read raw, as the object trace reads a slot: a word naming a freed
