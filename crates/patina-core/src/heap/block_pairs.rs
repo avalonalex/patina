@@ -248,7 +248,7 @@ impl Heap {
 #[cold]
 #[inline(never)]
 #[track_caller]
-fn collector_out() -> ! {
+pub(super) fn collector_out() -> ! {
     panic!("the heap's collector is out for a collection")
 }
 

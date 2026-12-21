@@ -438,6 +438,8 @@ pub(crate) mod imp {
     pub(crate) const V_IDENTIFIER: usize = 12;
     pub(crate) const V_VALUES: usize = 17;
     pub(crate) const V_CELL: usize = 21;
+    /// A VM code descriptor (#942), in the non-moving space since 5c.3.
+    pub(crate) const V_CODE: usize = 28;
     pub(crate) const V_CLOSURE: usize = 23;
     pub(crate) const V_TW_CLOSURE: usize = 29;
 
@@ -716,15 +718,34 @@ pub(crate) mod imp {
         headered: u64,
         drops: bool,
     ) {
+        alloc_at(arena, index, arena, variant, len, today, headered, drops);
+    }
+
+    /// [`alloc`] of an object whose slot is `index` of `slots` and whose
+    /// counts are `arena`'s: a code descriptor, whose slot is its start
+    /// granule in the blocks, as a pair's is, and which is counted as the
+    /// object it was before it moved there (5c.3, #1055).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn alloc_at(
+        slots: Arena,
+        index: u32,
+        arena: Arena,
+        variant: Variant,
+        len: usize,
+        today: u64,
+        headered: u64,
+        drops: bool,
+    ) {
         with_state(|s| {
+            let slot = slots as usize;
             let a = arena as usize;
             let i = index as usize;
-            if s.sequence[a].len() <= i {
-                s.sequence[a].resize(i + 1, 0);
-                s.collection_of[a].resize(i + 1, FREE);
+            if s.sequence[slot].len() <= i {
+                s.sequence[slot].resize(i + 1, 0);
+                s.collection_of[slot].resize(i + 1, FREE);
             }
-            s.sequence[a][i] = s.allocations;
-            s.collection_of[a][i] = s.collections;
+            s.sequence[slot][i] = s.allocations;
+            s.collection_of[slot][i] = s.collections;
             s.allocations += 1;
             s.by_arena[a] += 1;
             s.headered_bytes_by_arena[a] += headered;

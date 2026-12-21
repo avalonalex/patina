@@ -59,11 +59,15 @@ SHARED_LIST = ROOT / 'crates/patina-interpreter/src/reentry_lint_control.rs'
 
 def shared_variants(text=None):
     """The variants `SHARED_PAYLOADS` names: each entry's part before the
-    dot, from the Rust source, comments skipped."""
+    dot, from the Rust source, comments skipped. Read from the opening
+    bracket, as `drop_listed_variants` reads its list, so that a list short
+    enough for rustfmt to put on its declaration's line is read too (5c.3
+    left two entries, which it did)."""
     text = SHARED_LIST.read_text() if text is None else text
-    start = text.index('const SHARED_PAYLOADS: &[&str] = &[')
+    head = 'const SHARED_PAYLOADS: &[&str] = &['
+    start = text.index(head) + len(head)
     body = text[start:text.index('];', start)]
-    lines = (line.split('//', 1)[0] for line in body.splitlines()[1:])
+    lines = (line.split('//', 1)[0] for line in body.splitlines())
     return sorted({entry.split('.')[0] for line in lines for entry in re.findall(r'"([^"]+)"', line)})
 
 

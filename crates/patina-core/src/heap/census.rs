@@ -67,12 +67,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         H::MutableCell(c) => nd(c),
         H::Ephemeron(e) => nd(e),
         H::VmClosure { code, free_vars } => nd(code) || nd(free_vars),
-        H::VmCode {
-            entry,
-            constants,
-            unit,
-            links,
-        } => nd(entry) || nd(constants) || nd(unit) || nd(links),
         H::VmContinuation { words } => nd(words),
         H::VmDelimitedContinuation { words } => nd(words),
         H::CoreSyntax(form) => nd(form),
@@ -146,7 +140,8 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         H::VmDelimitedContinuation { words } => (25, words.len(), 8 + 8 * words.len() as u64),
         H::CoreSyntax(_) => (26, 0, 16),
         H::Free => (27, 0, 0),
-        H::VmCode { constants, .. } => (28, constants.len(), 32 + 8 * constants.len() as u64),
+        // 28 is a code descriptor's, which is no arena object since 5c.3
+        // (#1055): `Heap::census_alloc_code` counts it.
         // A tree-walker closure (#990): its payload table entry's id.
         H::Closure { .. } => (29, 0, 16),
     };
@@ -199,6 +194,47 @@ impl Heap {
                 false,
             );
         }
+    }
+
+    /// Record the code descriptor `desc` just allocated, of `n` constants,
+    /// charged `bytes` (5c.3, #1055): its slot its start granule in the
+    /// blocks, as a pair's, and its counts the object variant it was
+    /// before it moved, with §6's bytes, and no `Drop`.
+    pub(super) fn census_alloc_code(&self, desc: TaggedValue, n: usize, bytes: usize) {
+        if !self.census.on {
+            return;
+        }
+        imp::set_pair_base(self.regions().data_base().get() as u64);
+        imp::alloc_at(
+            Arena::Pair,
+            self.census_granule(desc),
+            Arena::Object,
+            Variant(imp::V_CODE),
+            n,
+            bytes as u64,
+            48 + 8 * n as u64,
+            false,
+        );
+    }
+
+    /// The bytes and class of the code descriptor at granule `granule`, if
+    /// one starts there: what the survival scan of the blocks counts in
+    /// place of a pair's for it (5c.3, #1055). Validated as the marker
+    /// validates a word, and never refused with a panic, since the scan
+    /// asks of granules a collection may have freed.
+    fn census_code_at(&self, data: u64, granule: usize) -> Option<(u64, usize)> {
+        let word = patina_gc::Word::from_raw((data + 16 * granule as u64) | 0b111);
+        let (kind, start) = self
+            .regions()
+            .object_start(&super::layouts::CORE_LAYOUT, word)?;
+        if kind != super::layouts::Code::KIND {
+            return None;
+        }
+        // SAFETY: the header of the descriptor `object_start` found.
+        let header = unsafe { start.cast::<u64>().read() };
+        let n = (header >> 16) as usize;
+        let bytes = super::layouts::Code::LAYOUT.size_for(n)? as u64;
+        Some((bytes, imp::class_of(Arena::Object, Variant(imp::V_CODE))))
     }
 
     /// The census's slot of the pair `value`: its granule's number in the
@@ -260,7 +296,8 @@ impl Heap {
                 let pair = unsafe { TaggedValue::from_word(word) };
                 self.survives(marks, pair)
             },
-            |_| (16, 0),
+            // A code descriptor's start granule is its slot too (5c.3).
+            |i| self.census_code_at(data, i).unwrap_or((16, 0)),
         );
         imp::scan_arena(
             &mut scan,
@@ -351,16 +388,6 @@ mod tests {
                 HeapObjectData::VmClosure {
                     code: TaggedValue::FALSE,
                     free_vars: vec![],
-                },
-                true,
-            ),
-            (
-                "VmCode",
-                HeapObjectData::VmCode {
-                    entry: crate::heap::CodeEntry::RELEASED,
-                    constants: Box::new([]),
-                    unit: 7,
-                    links: None,
                 },
                 true,
             ),

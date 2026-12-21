@@ -43,7 +43,7 @@ below). A frame is a header of five words followed by its window, in
 ```text
 fp+0   ret      0 in an interpreter's frame
 fp+8   link     distance to the caller in bytes [3–34] | nregs [35–50] | flags [51–62]
-fp+16  code     the code's descriptor (HeapObjectData::VmCode, #942)
+fp+16  code     the code's descriptor (a `T_CODE` object, #942, #1055)
 fp+24  meta     pc [3–31] | return_reg [35–50]
 fp+32  closure  the VmClosure, or CallFrame::NO_CLOSURE
 fp+40  r0 … rₙ₋₁

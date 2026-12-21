@@ -249,7 +249,7 @@ fn every_vm_state_root_is_traced() {
     let kept = s.pair(h, "ExecutionState.exception_handlers: HandlerStack.extent");
     let answered = s.pair(h, "ExecutionState.answer");
     let escaping = s.pair(h, "VmState.pending_escape");
-    let constant = s.vector(h, "a frame's code word: VmCode.constants");
+    let constant = s.vector(h, "a frame's code word: its descriptor's constants");
     let running = s.object(h, "ExecutionState.running");
     let stubs: Vec<TaggedValue> = [
         "VmState.wind_jump_code",

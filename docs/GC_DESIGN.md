@@ -84,16 +84,16 @@ list for each:
 ```rust
 vectors: Vec<Vec<TaggedValue>>,             // free_vectors
 strings: Vec<Vec<char>>,                    // free_strings
-objects: Vec<HeapObjectData>,               // free_objects and free_code_objects
+objects: Vec<HeapObjectData>,               // free_objects
 ```
 
 Pairs are in none of them: since 5b.5 (#1054) a pair is a granule of the
 collector's blocks, below, and its word is the granule's address (§3.2).
 
-- `HeapObjectData` has 29 variants beside `Free` (`pub enum
-  HeapObjectData`). A VM code descriptor's slot comes from a free list of
-  its own, `free_code_objects`, which no other object takes
-  (`Heap::alloc_code_object`, #942).
+- `HeapObjectData` has 28 variants beside `Free` (`pub enum
+  HeapObjectData`). A VM code descriptor is none of them since 5c.3
+  (#1055): it is a `T_CODE` object in the non-moving space (§5.2's "Code
+  descriptors").
 - The arenas' allocators (`Heap::alloc_vector`, `alloc_string_chars`, and
   the private `alloc_object` beneath the typed object allocators) pop a
   slot from the arena's free list, and push a new one only when the list is
@@ -207,14 +207,18 @@ every kind's predicate and accessor asks it,
 so a block `111` word answers "not this kind" until its kind moves, and the
 kind's own arm reads the block then. `is_object` still answers the tag, and
 `is_block_object` the other half; `get_object_type` decodes the two, and a
-block word's arm has no kind yet (5c.3 lays out the first, code
-descriptors). Tags `011` and, from 5c.4, `110` are always addresses and need
+block word's arm is a code descriptor's since 5c.3, the first kind to
+move (§5.2's "Code descriptors"). Tags `011` and, from 5c.4, `110` are always addresses and need
 no test. Binding records and cells, still pairs, are asked about through
 `Record::is_record` and `BindingCell::is_cell`, the one test of their
 representation (`binding_record.rs`), so that 5c.8 changes those and no
 caller. Under Miri the reservation is an allocation with no placement, so a
-block address may have bits 36–47 clear: the decoding's tests are skipped
-there, and how a Miri run tells a block `111` word is 5c.3's to settle.
+block address may have bits 36–47 clear. 5c.3 settles how a Miri run tells
+the two: there an arena `111` word sets bit 35 (`TaggedValue::MIRI_ARENA`),
+which no arena index reaches, and `is_arena_object` asks for it; Miri's
+allocations measured below 2²⁵ (a 64 MiB one at about 0x118_a642), and
+`Heap::alloc_vm_code` asserts that every descriptor's address is below
+2³⁵. So the decoding's tests run under Miri too.
 
 **What core counts of the pairs.** The blocks keep no free list of pairs
 and no count of what a major freed, so core counts them itself: every
@@ -270,8 +274,8 @@ as a headered tag (`LayoutTable::with_header_alias`, `declare_layouts!`'s
 names. The kind is declared on its final tag, `1111`. No kind may be
 declared on an aliased nibble. `TestModel` takes `0111 => 1111`, so the
 collector's own tests reach its code descriptor through such a word. Core
-takes it with its first headered kind, the code descriptor (5c.3), and it
-goes at 5f with the pair's.
+takes it with its first headered kind, the code descriptor (5c.3,
+`heap/layouts.rs`), and it goes at 5f with the pair's.
 
 **Tests say "swept", not "on a free list"** (5b.4, #1054). A pair never
 reaches a free list, and will be charged with the whole hole its refill
@@ -790,13 +794,13 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | `Values` | each element |
 | `MutableCell` | inner value |
 | `VmClosure` | each of `free_vars` + its code's descriptor (#942); no environment: its unit's link table holds the namespace, which the descriptor traces (#836, #943) |
-| `VmCode` | each of its `constants`, nested descriptors among them, and its unit's link table, once a collection however many of the unit's descriptors are marked (`GcVisitor::visit_link_table`, #943); its entry and its unit are numbers. A check build refuses a released descriptor that marking reaches (#943, "Code descriptors" in §5.2) |
+| a code descriptor (5c.3: no arena variant) | traced by the marker from core's layout table, not by `trace_object_children`: each of its constants, the kind's tail, nested descriptors among them, and through its host field its code store entry's link table, once a major however many of the unit's descriptors are marked, and any constants the entry holds (`CorePayloads::trace`, #943, #1055); the reference marker and the verifier by `trace_children` (`Heap::trace_vm_code`). A check build refuses a released descriptor that marking reaches (#943, "Code descriptors" in §5.2) |
 | `Procedure` | nothing: a primitive, its name, arity and registry index (a tree-walker closure is `Closure` since #990) |
 | `Macro` | each of its `literals`, which its patterns and templates name by index (#718, §9.6); no value but its `scopes`, the id of its template scopes' set, whose bit it sets in `MarkBits::scope_sets` as an identifier does (§9.9, #789), and `carried`, a count; and its host payload (4g.8, #1026), the `Rc<MacroPayload>` the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones it out under one short access and traces it with the table closed, inside `drain` and the one fixpoint (§4.6), by its derived trace: its body, `CompiledMacro`, with `definition_env` and each `foreign_expansions` environment (`walks::env`, queued) — the latter traced since #623; the registry also roots each while its library is registered, and since #834 nothing else need once a redefinition replaces it, since an importer holds the library's cells and not its environment (`CompiledMacro`'s derived trace, #686) — and each of its relinks' records (#837, §9.6: `CarriedRelink`'s derived trace, its spellings and scope id skipped by name) |
 | `Continuation` | its host payload (#988), the `Rc<CpsContinuation>` the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones it out under one short access and queues it in the walk state, walked inside `drain` and the one fixpoint (§4.6): env (`walks::env`, queued), `dynamic_winds` — each record's before/after thunks and the handler stack it captured at its `dynamic-wind` call (`WindRecord`'s derived trace, the one tracing point for a record wherever it sits: a stack, a continuation, a prompt frame, or a `DynamicWindSetup`/`Jump` cont value), `exception_handlers`, `prompt_stack` — each frame's handler and the continuation below it (derived; the tag is a word, 4g.2), `captured_cont_env` (deduplicated worklist), `resume` (`ContValue`'s derived trace), body literals (§4.4) |
 | `Closure` | its host payload (#990), the shape's and the frame's `Rc`s the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones them out under one short access and traces them with the table closed, inside `drain` and the one fixpoint (§4.6): the shape's derived trace, its **body-expression literals** (§4.4), walked once however many closures share the shape (#989), and the captured env (queued in the walk state) |
 | `EnvironmentSpecifier` | its environment, a host payload (#992), the `Rc` the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones it out under one short access and queues it in the walk state, walked inside `drain` and the one fixpoint (§4.6); `mutable` is a flag |
-| `VmContinuation`, `VmDelimitedContinuation` | every word of `words`, the payload (#945): the VM's head — its three extents, each a heap vector or `()` (#944), and fixnums — a full one's re-entry boundary ids, and its copy of the register stack, frames' code words and closures and registers among fixnums; a retired register (`DEAD_SLOT` in a check build) is no reference, and `visit` passes over it as over a fixnum. Until 4e.5 these were `VmContinuationRef`/`VmDelimitedContinuationRef`, **weak keys** whose payload in `VmState`'s side tables was traced only for the ids marking reached, through the `RootProvider::trace_weak_ids` fixpoint (§9.5). A unit's link table is not traced by id since #943: the code descriptors that hold it (`HeapObjectData::VmCode`) trace it as an edge, in the drain that marks them (`visit_link_table`) |
+| `VmContinuation`, `VmDelimitedContinuation` | every word of `words`, the payload (#945): the VM's head — its three extents, each a heap vector or `()` (#944), and fixnums — a full one's re-entry boundary ids, and its copy of the register stack, frames' code words and closures and registers among fixnums; a retired register (`DEAD_SLOT` in a check build) is no reference, and `visit` passes over it as over a fixnum. Until 4e.5 these were `VmContinuationRef`/`VmDelimitedContinuationRef`, **weak keys** whose payload in `VmState`'s side tables was traced only for the ids marking reached, through the `RootProvider::trace_weak_ids` fixpoint (§9.5). A unit's link table is not traced by id since #943: the code descriptors whose entries hold it trace it as an edge, in the drain that marks them (`CorePayloads::trace` since 5c.3) |
 | `Ephemeron` | **weak key** — neither field is traced on arrival unless its key is marked already; otherwise the pair waits on its key in the marker's pending map (`patina_gc::PendingKeys`, by the key's word; 5a.12b, #609), and its key *and* datum are traced when a mark of the key wakes it, in the same `drain`, so the work is linear in either order. Until 5a.12b the fixpoint ran in rounds after marking, each rescanning every pending pair, quadratic on a chain built against the marking's order. Unretained pairs are broken (both fields cleared) before the sweep, so a dead key's datum stops being a root: once the fixpoint is over and the visitor's borrow has ended, through `&mut Heap`, since the pair is a plain field (4g.1, #1019). Stage 5 writes `BWP` into both instead (PRD §9.9); until its tag map, a broken pair is `None`. The fixpoint in `run_mark_phase` is the ephemerons' alone since 4e.5 (#945): until then it shared its rounds with the continuation ids of the row above, since separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124); a continuation is now an ordinary edge, which a retention's drain reaches. A closure only an ephemeron's datum reaches has its descriptor, and the unit's table, traced in the drain that follows the retention |
 
 ### 4.4 Expression-tree literals
@@ -1333,9 +1337,9 @@ record (below).
   store, whose entries are weak (#836); `Library`'s reports each export's
   cell, and a `LinkTable`'s each linked entry and the namespace it was
   linked in (`link_table_fields`), which the collector traces from the
-  unit's code descriptors, once a collection (`visit_link_table`, #943,
-  §5.2's "Code descriptors"), never from the code store, which roots
-  nothing. A pinned entry (#837), which pass 5
+  unit's code descriptors, once a collection, through each one's code
+  store entry (`CorePayloads::trace` since 5c.3, #943, §5.2's "Code
+  descriptors"); the store roots nothing. A pinned entry (#837), which pass 5
   presets with the record a linked operand names
   (`LinkTable::with_links`), is an entry like the rest, kept by the same
   trace once its unit is loaded (the trace itself covers it before the
@@ -1490,7 +1494,7 @@ inventory below names a frame's parts as its view does (`CallFrame`).
 | the stack's registers | **yes** | Slots (`Cell`s, #682), reported by the walk of the frames (`gc_roots::trace_frames`, #906), which `trace_roots` runs after the derived trace, whose `ExecutionState` skips the register stack for it: for each frame, top first, the registers the per-PC compiler map at its pc keeps, a run at a time, and every other register of its window, a completed expression temporary (#423), overwritten as the walk passes it ("Temporary retirement" below); local bindings remain conservative. Every word lies in a frame (`PRD/GC_PRD.md` §11.1, invariant 1; #714): a frame is its header and its window, the walk goes from one frame to the next by the distance its header records, and a debug build first checks that the frames tile the buffer (`FrameStack::assert_frames_tile`). A push fills each register no argument or operand writes, a reused window's too. Until #908 the registers were a vector of their own, and the walk reported a register it found outside every window with the rest. Until #714 two words lay outside, rooted by the whole-vector trace of the time and left alone by retirement, which read only windows: the window a finished wind step left behind (`finish_wind_step`) and `run_apply_proc`'s scratch slot past the caller's window |
 | `answer` | **yes** | Pinned (#714). The value `return_into` was handed for a destination of `CallFrame::NO_RETURN`, a higher-order primitive's callback, which writes no register: `call_any` takes back an immediate callee's at once, with no safe point between; the loop a callback's frame runs on takes its own at its exit. A value nobody is there to take (a continuation that re-entered the callback after its primitive returned) is not stored: `return_into` refuses it (`DeadReturn`, #972). Beside it `answer_floor`, a depth and no value: where a live callback's value is taken |
 | a frame's `closure` | **yes** | A slot, the word of the frame's header below its first register, reported by the walk as the registers are (#908; by the frame's own derived trace while frames were a vector): the frame's `VmClosure`, or the immediate `CallFrame::NO_CLOSURE` (`types/mod.rs`). A bare `Option<ObjectIndex>` with a visitor method of its own until #683 |
-| a frame's `code`, `running` | **yes** (#942) | Slots. Each frame's header holds its code's descriptor (`HeapObjectData::VmCode`, "Code descriptors" below) as its `code` word, which the walk reports where it lives, for every frame (#908 made the header; until #942 the word was an address the walk read as a fixnum); and `RunningCode` (`execution_state.rs`) holds the descriptor of the code the dispatch loop's cache reads, written where the cache changes and put back when a nested loop ends,
+| a frame's `code`, `running` | **yes** (#942) | Slots. Each frame's header holds its code's descriptor (a `T_CODE` object, "Code descriptors" below) as its `code` word, which the walk reports where it lives, for every frame (#908 made the header; until #942 the word was an address the walk read as a fixnum); and `RunningCode` (`execution_state.rs`) holds the descriptor of the code the dispatch loop's cache reads, written where the cache changes and put back when a nested loop ends,
 from a Rust local the nested loop keeps: beneath a nested loop with no
 driver nothing collects, and beneath the one nested loop that may, a load
 stub's lent load (#948), that word is always the load stub's descriptor,
@@ -1507,35 +1511,83 @@ check build at the lend and at the loop). The walk reads each frame's register m
 | `library_registry` | yes | §5.3 |
 | `primitive_registry`, `shadowed_primitives`, `fs` | no | No TaggedValues. `trace_epoch`, which counted the collections the state was lent to for the tables traced by code id, went at 4e.3 (#943) |
 
-**Code descriptors (#942).** A compiled procedure is a heap object, its
-descriptor, `HeapObjectData::VmCode { entry, constants, unit, links }`: its
-constants, a boxed slice outside the arena, nested descriptors among them
-(a `MakeClosure` names its lambda's descriptor by an index into the maker's
-constants, so `load_unit` makes each descriptor after the ones it holds);
-`links`, its unit's link table, which every member's descriptor holds and
-traces (#943); `unit`, the VM's id of the code, which the sweep that frees
-the descriptor reports; and `entry`, the number of the entry it owns in the
-heap's code store (`heap/code_store.rs`, behind `HeapTable`, on the handle
-table) and the address of the body that entry holds, a `Box<dyn Any>` the VM
-made and the entry owns alone: the instructions and maps, which core cannot
-name. The body is a `CodeBody` (4e.6, #946): a `CodeObject`, what the
-compiler hands the VM, is split at the load into it, which goes into the
-store, and its constants and link table, which go into the descriptor. It
-holds no heap value and no link table, its name and its unit's register maps
-are `Arc`s and its unit's escaped bit an `Arc<AtomicBool>`, so it is
+**Code descriptors (#942; in the blocks since 5c.3, #1055).** A compiled
+procedure is a heap object, its descriptor: a `T_CODE` object in the
+non-moving space (`heap/block_code.rs`, core's layout kind `Code`), named
+by its address with the tag `111`, which the header alias reads as `1111`
+(§3's "The header alias"). Its words are a header, whose length is the
+constants it holds inline; the body's address; its unit's link table's;
+its first constant's; the fixnum of its constants' number; `unit`, the
+VM's id of the code, which step 8 reports once it finds the descriptor
+dead; and a host word naming the entry it owns in the heap's code store
+(`heap/code_store.rs`, behind `HeapTable`, on the handle table). Then come
+its constants, nested descriptors among them (a `MakeClosure` names its
+lambda's descriptor by an index into the maker's constants, so `load_unit`
+makes each descriptor after the ones it holds). The kind is
+`never_barrier`: every word is written as the object is made, and only a
+release and step 8 write one again, none of them a value. The entry holds
+what the object cannot: the body, a `Box<dyn Any>` the VM made and the entry
+owns alone, the instructions and maps, which core cannot name; the unit's
+link table, an `Rc` every member's entry shares (O3 (a) on #1055: no raw
+pointer on the body, no `Rc` in the object); and, for a descriptor too
+large for the space's 8 KiB (about 1,015 constants; 5 of Larceny's 28,825
+descriptors), its constants, until the large-object space (#1056). The
+marker scans a descriptor's constants as its kind's tail and traces its
+entry through the host field (`CorePayloads::trace`): the link table once a
+major however many of the unit's descriptors are marked, and any
+out-of-line constants. The body is a `CodeBody` (4e.6, #946): a
+`CodeObject`, what the compiler hands the VM, is split at the load into it,
+which goes into the store, and its constants and link table. It holds no
+heap value and no link table, its name and its unit's register maps are
+`Arc`s and its unit's escaped bit an `Arc<AtomicBool>`, so it is
 `Send + Sync`, asserted where it is defined (C11, §9.8). The entry keeps the
-box as the pointer `Box::into_raw` made of it, and the descriptor's address,
-the VM's slot's and its caches' all derive from that pointer, so that no
-move of a `Box`, which Stacked Borrows treats as unique, invalidates the
-addresses the dispatch loop reads through; the box is rebuilt only where the
-body leaves the entry. The dispatch loop caches the running descriptor's
-body, constants and link table (`CurCode`), reads constants and globals
-through that cache and never through a pointer into the arena (decision D3
-on #782), and refreshes it where the top frame's code word is not the cached
-descriptor, a compare against `running`, a traced root, so that a freed and
-reused descriptor cannot match. A descriptor's object slot comes from a free
-list of the descriptors' own (`Heap::alloc_code_object`), which anticipates
-their place in the non-moving space (stage 5c).
+box as the pointer `Box::into_raw` made of it, and the descriptor's
+address, written as a pointer so that it keeps that provenance, the VM's
+slot's and its caches' all derive from that pointer, so that no move of a
+`Box`, which Stacked Borrows treats as unique, invalidates the addresses
+the dispatch loop reads through; the box is rebuilt only where the body
+leaves the entry. The dispatch loop caches the running descriptor's body,
+constants and link table (`CurCode`), reads constants and globals through
+that cache, and refreshes it where the top frame's code word is not the
+cached descriptor, a compare against `running`, a traced root.
+
+The reads of a frame's code word, the frame switch's
+(`ExecutionState::switch_code`), the escape landing's (`CurCode::read`),
+a capture's walk of its copy and the collection's walk of the frames
+(`CodeRef::of_frame_word`), and a closure call's (`CodeRef::of_closure`),
+are unchecked in a plain build (`Heap::vm_code_parts_unchecked`): each word
+is a live descriptor its frame or closure roots, and the checked read
+validates it as the marker does, which cost the capture probes up to 4.7%
+of their instructions (5c.3). A check build checks each.
+
+`CurCode`'s safety argument, as the move leaves it: the cache is read
+through raw pointers that hold while the running descriptor names its
+entry. The running descriptor is marked while it runs, by the top frame's
+code word and by `running`, so step 8 never takes its entry; its unit is
+in use while it runs, so the VM never releases it; and the non-moving space
+never moves it, so its inline constants stay where the cache points. A
+switch of code compares words, and a descriptor's word is its address, so
+a freed and reused descriptor's granules could match only a word that
+outlived its object, which the frames and `running` never hold.
+
+**What keeps a stale word from reading as a new descriptor** (O4 on
+#1055, PRD §19). Until 5c.3 a descriptor's object slot came from a free
+list of the descriptors' own, so that no other object's slot became a
+descriptor's and a value a host held past its collection did not read as
+the next form's code. The non-moving space keeps that property: it holds
+descriptors alone, since no other kind is allocated old until a later
+stage moves one there, and that stage gives the descriptors a class of
+their own in it. A stale word of another kind is a pair's `011` or an arena
+index, neither of which names a block object under `111`. A stale word of
+a dead descriptor reads as no live descriptor: step 8 writes `DEAD_STORE`
+into its host word in every build (`Heap::forget_dead_descriptors`), and a
+check build's sweep poisons its granules, which the accessors refuse. Its
+granules taken by a new descriptor, it reads as that one, as a freed arena
+slot did. `trace_sentinels::a_stale_word_never_reads_as_a_new_descriptor`
+holds it in every build, the release build included.
+`Heap::vm_code_parts_unchecked` checks nothing in a plain release build,
+as before; the safe accessors validate the word as the marker does
+(`Regions::object_start`).
 
 **Code liveness follows the marks (#943, `PRD/GC_PRD.md` §9.7).** A unit
 lives while any of its descriptors is marked: by a frame's code word, live
@@ -1545,11 +1597,13 @@ body, the count of a code's live closures and the register stack's side
 vector of the frames' code, which 4e.2 kept beside the descriptors, went at
 4e.3, with the closure's copy of its code id and the retired-closure marker.
 A body leaves its entry once, by whichever of two paths comes first:
-- **the code-release hook** (decision D10 on #782). The sweep's pass, run
-  while the mark bits are complete and before the object arena's sweep
-  frees any slot, moves each dead descriptor's body to the store's pending
-  list with its unit, and the arena's sweep moves its link table there too,
-  so that no body or table drops in the sweep. The VM drains the list after
+- **the code-release hook** (decision D10 on #782). A major's step 8, run
+  while its marks are complete and before step 9 sweeps, poisons or frees
+  any granule, moves each dead descriptor's body and link table to the
+  store's pending list with its unit, so that no body or table drops in the
+  collection, and leaves the descriptor naming no entry. That is also the
+  link table's cycle route (5c.3): a table goes when its last
+  descriptor's entry does. The VM drains the list after
   the collection, before the collection's record is finished
   (`VmState::absorb_dead_code`, from `after_collection`): it empties each
   body's slot, lets go of a unit whose last member has gone, and drops the
@@ -1577,19 +1631,23 @@ A body leaves its entry once, by whichever of two paths comes first:
   descriptor (`Heap::release_vm_code`), with no collection, unless the unit
   escaped, or the stack stands above where the unit's frame was pushed, as
   an error that left a nested run leaves it, which counts as escaping. The
-  released descriptor stays until a sweep frees it, poisoned: no entry, no
-  table, `Heap::RELEASED_VM_CODE_UNIT` for its unit, and in a check build a
-  body address no allocation has. Nothing may reference it, and a check
-  build's marker refuses one it reaches (`released_code_reached`), with a
-  positive control on each side
+  released descriptor stays until the non-moving space's sweep frees it,
+  poisoned: no entry (`RELEASED_STORE` in its host word), no table,
+  `Heap::RELEASED_VM_CODE_UNIT` for its unit, and in a check build a body
+  address no allocation has. Nothing may reference it, and a check build's
+  marker refuses one it reaches, where the payload table reads its host
+  word (`CorePayloads::id_of`, `released_code_reached`), as does the
+  reference marker's trace (`Heap::trace_vm_code`), with a positive control
+  on each side
   (`trace_sentinels::a_check_build_refuses_a_released_descriptor_marking_reaches`,
   `vm_state::tests::a_check_build_refuses_a_released_unit_a_root_still_names`).
 
 Each release drains the hook's buffer first, so the descriptors it hands the
 heap are live; the path that comes second finds the entry free or another's,
-and takes nothing. A check build's sweep refuses a freed descriptor that
-still owns an entry (`CodeStore::check_swept`). `HeapObjectData` is not
-`Clone`, so no copy of a descriptor's payload names an entry it does not own.
+and takes nothing. Step 8 takes the entry of every dead descriptor that owns
+one, by the code store's own list of owners, so no freed descriptor keeps
+an entry: the arena's check of that (`CodeStore::check_swept`) went with
+the arena variant.
 
 **What a link table's trace must reach (#836).** A unit's table is traced
 from its descriptors, so every unit something can run has its table traced,
@@ -1827,7 +1885,8 @@ a traced struct, or a root provider meets two rules:
    an object by this code; the heap's own roots (`trace_heap_roots`) and
    that space's mark, trace and link-table edge (`heap/arena_space.rs`) are
    listed too — with the walk of a unit's link
-   table (`visit_link_table`, #943); core's walks of the structures shared
+   table (`visit_link_table`, #943, the reference marker's, and
+   `CorePayloads::trace`, a major's since 5c.3); core's walks of the structures shared
    off the heap in `heap/walks.rs` (`env`, `continuation`, `cont_env`,
    `expr_literals`, `drain`, `visit_env`, `visit_env_chain`; D1 (b) on
    #1053); and a VM continuation's words in
@@ -2825,7 +2884,15 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   there cost `gcold`, whose arena vectors hold few pairs, 2.8% of its
   instructions, and a prefetch ring between the stack and the scan, which
   cut a synthetic list's mark time by a third, lengthened `nboyer`'s,
-  `queue3`'s and `barrier-queue`'s pauses; neither was kept.
+  `queue3`'s and `barrier-queue`'s pauses; neither was kept. Any other
+  block word the general path has located and marked in this major is
+  kept in a 16-slot cache by the address's granule (`Marker::recent`,
+  5c.3, #1055), and a repeat needs no lookup, marking being monotonic, as
+  for the walk of frames' repeated root (`last_root`): a retained
+  continuation copies a code descriptor's word into every frame, and
+  validating each by its header cost `ctakdeep` 10% of its instructions
+  where an arena slot's bit test had cost next to nothing; with the cache,
+  2.6% (a 64-slot cache measured the same).
   So a stale word is never read
   or written outside its block, though one that lands on a granule of a
   block in use may pass (decision 3 of 5a.6's plan on #1053). `begin_major` retires the
@@ -4428,7 +4495,8 @@ snapshots and `CodeObject` sharing have the same potential: every frame of a
 deep recursion names the same descriptor, which the marker marks once, and
 a unit's members share one link table, which the marker traces once a
 collection, passing over a repeat of the last table it traced before it
-asks its set of link tables (`GcVisitor::visit_link_table`, #943).
+asks its set of link tables (`CorePayloads::trace` since 5c.3, as
+`GcVisitor::visit_link_table` did, #943).
 Until 4e.3 a frame handed its code over by id, through a method of its own,
 `SlotVisitor::code` (#836). The tree-walker's walks are kept:
 its frames remain `Rc<Environment>` (`PRD/GC_PRD.md` §11.4), and 4f's host
@@ -4743,7 +4811,8 @@ from growing.
   as it was of `CarriedRelink`, whose two spellings put `Macro.relinks` on
   the list (#837). 4g.8 moved a macro's body and relinks into its host
   payload (#1026), which took `Macro.body` and `Macro.relinks` off
-  `SHARED_PAYLOADS`, now `Procedure.0`, `Symbol.0` and `VmCode.links`, and
+  `SHARED_PAYLOADS`, then `Procedure.0`, `Symbol.0` and `VmCode.links`
+  (5c.3 took the last off, #1055), and
   left `SHARED_WRAPPERS` empty; the scan takes the wrappers as a parameter,
   and its positive control passes `CarriedRelink` to it. Beside
   `SHARED_PAYLOADS`, `DROP_PAYLOADS` holds every payload field whose type

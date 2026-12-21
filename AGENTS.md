@@ -8,7 +8,7 @@ out of this file. See `docs/README.md` for maintenance and handoff guidance.
 
 Patina is an R7RS-small Scheme interpreter written in Rust, for Linux and macOS: Windows and other non-unix targets are not supported (owner ruling of 2026-12-19 on #1054), and CI builds neither. The default backend is a register-based bytecode VM (`patina-vm`). A CPS tree-walking interpreter (`patina-tree-walker`) is also available via `--tree-walker`. Verify current compliance with the test commands below.
 
-All runtime values are `TaggedValue` — 8-byte `Copy` words with a low 3-bit tag and a 61-bit payload, a heap reference an arena index, except a pair's, which since GC stage 5b is the address of its granule in the collector's blocks (`docs/GC_DESIGN.md` §3.2). No `Value` enum exists (fully removed). Macros and derived forms (`let`, `cond`, `do`, etc.) are implemented in Scheme (`lib/scheme/base/*.scm`), not as special forms.
+All runtime values are `TaggedValue` — 8-byte `Copy` words with a low 3-bit tag and a 61-bit payload, a heap reference an arena index, except a pair's, which since GC stage 5b is the address of its granule in the collector's blocks, and a VM code descriptor's, which since 5c.3 is its address in the non-moving space (`docs/GC_DESIGN.md` §3.2). No `Value` enum exists (fully removed). Macros and derived forms (`let`, `cond`, `do`, etc.) are implemented in Scheme (`lib/scheme/base/*.scm`), not as special forms.
 
 ## Workspace Structure
 

@@ -17,7 +17,7 @@
 //! ```
 //!
 //! **Every word is a value.** `ret`, `link` and `meta` are fixnums, and
-//! `code` is a reference to the code's descriptor (`HeapObjectData::VmCode`,
+//! `code` is a reference to the code's descriptor (a `T_CODE` object, #1055,
 //! #942), which keeps the code's constants and its unit's link table traced
 //! while the frame, or a captured copy of it, lives. So a copy of the buffer
 //! can be traced word by word, with no knowledge of frames.

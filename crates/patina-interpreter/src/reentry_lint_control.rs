@@ -264,14 +264,7 @@ fn no_crate_declares_a_static_mut() {
 /// a `RefCell` only core could borrow, until 4g.6 deleted it, #1024). Rule 3 (`PRD/GC_PRD.md` §18.2) takes them out of the
 /// heap by stage 5 (§18.3), and an entry comes off as its payload goes. A new
 /// one is added on purpose: the test below fails until it is listed (C9).
-const SHARED_PAYLOADS: &[&str] = &[
-    "Procedure.0",
-    "Symbol.0",
-    // The unit's link table, which every member's descriptor holds and
-    // traces (#943), and the code body no longer does (4e.6, #946, C11):
-    // stage 5 takes it out of the payload.
-    "VmCode.links",
-];
+const SHARED_PAYLOADS: &[&str] = &["Procedure.0", "Symbol.0"];
 
 /// The payloads of `HeapObjectData` holding an `Rc`, a `RefCell` or a
 /// `Cell` are the ones `SHARED_PAYLOADS` lists (C9). The scan reads
@@ -322,9 +315,6 @@ const DROP_PAYLOADS: &[(&str, &str)] = &[
     ("Record.fields", "5d"),
     ("Values.0", "5d"),
     ("VmClosure.free_vars", "5c"),
-    // The descriptors (§11.2): its constants, and the unit's link table.
-    ("VmCode.constants", "5c"),
-    ("VmCode.links", "5c"),
     ("VmContinuation.words", "5d"),
     ("VmDelimitedContinuation.words", "5d"),
 ];

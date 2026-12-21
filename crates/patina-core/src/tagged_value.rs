@@ -371,8 +371,23 @@ impl TaggedValue {
     /// moves, and the kind's own arm reads it then.
     #[inline(always)]
     pub fn is_arena_object(self) -> bool {
-        self.0 & Self::ARENA_GATE == Self::TAG_OBJECT
+        self.0 & (Self::ARENA_GATE | Self::MIRI_ARENA) == Self::TAG_OBJECT | Self::MIRI_ARENA
     }
+
+    /// The bit an arena `111` word sets under Miri, and nothing elsewhere
+    /// (5c.3, #1055). Miri's reservation is an allocation it places where
+    /// it likes, a few megabytes up, so its block addresses set none of
+    /// [`Self::BLOCK_BITS`], and an arena index could fall inside it. Under
+    /// Miri an arena `111` word sets bit 35, which no index reaches
+    /// (`index << 3` ends at bit 34) and no address of its reservation
+    /// does (`Heap::alloc_vm_code` asserts it): so the gate tells the two
+    /// apart there as the magnitude test does in every other build, and an
+    /// arena word lies outside the blocks, where the marker reads it as the
+    /// foreign space's. [`Self::heap_index`]'s cast drops the bit.
+    #[cfg(miri)]
+    pub(crate) const MIRI_ARENA: u64 = 1 << 35;
+    #[cfg(not(miri))]
+    pub(crate) const MIRI_ARENA: u64 = 0;
 
     /// [`Self::is_arena_object`]'s mask: the tag, and the bits whose being
     /// clear makes a `111` word an arena index. A check build asks
@@ -394,7 +409,7 @@ impl TaggedValue {
     /// them together.
     #[inline(always)]
     pub fn is_block_object(self) -> bool {
-        self.is_object() && self.0 & Self::BLOCK_BITS != 0
+        self.is_object() && !self.is_arena_object()
     }
 
     /// Check if this is the null value (empty list)
@@ -518,7 +533,7 @@ impl TaggedValue {
     /// above.
     #[inline(always)]
     pub(crate) unsafe fn object(index: HeapIndex) -> Self {
-        Self(((index as u64) << Self::TAG_BITS) | Self::TAG_OBJECT)
+        Self(((index as u64) << Self::TAG_BITS) | Self::TAG_OBJECT | Self::MIRI_ARENA)
     }
 
     /// The word `make` builds from `index`, for a test that compares words
@@ -551,7 +566,7 @@ impl TaggedValue {
     /// Bits 35–47 of the word: above an arena index, below a check build's
     /// stamp. No arena reference sets one.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
-    const BETWEEN_INDEX_AND_STAMP: u64 = ((1 << 13) - 1) << 35;
+    const BETWEEN_INDEX_AND_STAMP: u64 = (((1 << 13) - 1) << 35) & !Self::MIRI_ARENA;
 
     /// This reference with its generation stamp set to `generation` (#621).
     /// Only the heap stamps, with the generation of the slot it names.
@@ -630,8 +645,12 @@ impl TaggedValue {
         // is left, so a word that is not an arena index is refused first
         // (#1053). Until stage 5 moves a kind into blocks no heap makes one.
         #[cfg(any(debug_assertions, feature = "gc-check"))]
+        // Under Miri a block address sets none of those bits, and a `111`
+        // word is an index only with `MIRI_ARENA` set.
         assert!(
-            self.is_immediate() || self.0 & Self::BETWEEN_INDEX_AND_STAMP == 0,
+            self.is_immediate()
+                || (self.0 & Self::BETWEEN_INDEX_AND_STAMP == 0
+                    && (Self::MIRI_ARENA == 0 || !self.is_object() || self.is_arena_object())),
             "a heap reference with a bit set between its index and its stamp \
              is not an arena index: {:#018x}",
             self.0
@@ -880,7 +899,6 @@ mod tests {
     /// address, stamp and all in a check build, as the word. And a block
     /// word answers no kind of the arena's: a predicate reads no index.
     #[test]
-    #[cfg_attr(miri, ignore = "Miri's reservation is an allocation with no placement")]
     fn an_arena_and_a_block_111_word_both_decode() {
         let mut heap = crate::Heap::new();
         for arena in [
@@ -902,10 +920,16 @@ mod tests {
         assert!(!heap.is_symbol(block) && !heap.is_procedure(block) && !heap.is_record(block));
         assert!(block.is_object() && block.is_block_object() && !block.is_arena_object());
         let address = patina_gc::Address::of_word(block.to_word()).get() as u64;
+        // Miri places its reservation below the bit its arena words set
+        // (`MIRI_ARENA`); every other build, where the magnitude test sees.
+        let placed = if cfg!(miri) {
+            0..TaggedValue::MIRI_ARENA
+        } else {
+            patina_gc::reservation::PLACEMENT_LOWEST..patina_gc::reservation::PLACEMENT_END
+        };
         assert!(
-            (patina_gc::reservation::PLACEMENT_LOWEST..patina_gc::reservation::PLACEMENT_END)
-                .contains(&address),
-            "a block address is placed where the magnitude test sees it: {address:#x}"
+            placed.contains(&address),
+            "a block address is placed where the gate sees it: {address:#x}"
         );
 
         for other in [
@@ -924,7 +948,6 @@ mod tests {
     /// magnitude test forced to "arena", the test above panics here.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     #[test]
-    #[cfg_attr(miri, ignore = "Miri's reservation is an allocation with no placement")]
     #[should_panic(expected = "is not an arena index")]
     fn a_block_address_reaching_heap_index_panics() {
         let mut heap = crate::Heap::new();
@@ -1395,6 +1418,10 @@ mod tests {
             for reference in references {
                 assert_eq!(reference.with_generation(u16::MAX).heap_index(), 7);
                 for bit in 35..48 {
+                    // Under Miri an arena `111` word sets bit 35 itself.
+                    if 1 << bit == TaggedValue::MIRI_ARENA {
+                        continue;
+                    }
                     let word = TaggedValue(reference.0 | 1 << bit);
                     let refused = std::panic::catch_unwind(|| word.heap_index());
                     let message = refused.expect_err("heap_index accepted the word");

@@ -49,7 +49,7 @@ fp+40  r0 … rₙ₋₁
 - `link`: how far below this frame's header its caller's is, in bytes, and
   the window's size. The bottom frame's distance is its own header's size.
   Its flags are zero until stage 7 has one to set.
-- `code`: the code's descriptor (`HeapObjectData::VmCode`, #942), a
+- `code`: the code's descriptor (a `T_CODE` object in the non-moving space, #942, #1055), a
   reference, which keeps the code's unit loaded while the frame or a
   captured copy of it lives (#943).
 - `meta`: the pc the frame resumes at, an instruction index below 2²⁹, and
@@ -118,7 +118,7 @@ suspended at (#905). Runtime stubs map every register live at every pc;
 
 The compiler names code by a label, which `MakeClosure` in the code around it
 uses too. `VmState::load_unit` gives each code object a slot and an id in
-place of its label, and a descriptor (`HeapObjectData::VmCode`) that holds
+place of its label, and a descriptor (a `T_CODE` object) that holds
 its constants and its unit's link table; it rewrites each `MakeClosure`'s
 label to the index of the child's descriptor in the maker's constants
 (§4.3), so it makes each descriptor after the ones it holds. A slot whose
@@ -156,7 +156,7 @@ link table is traced from its descriptors, never from the code store
 ```rust
 // Stored in the heap as HeapObjectData::VmClosure
 HeapObjectData::VmClosure {
-    code: TaggedValue,               // the code's descriptor, a VmCode (#943)
+    code: TaggedValue,               // the code's descriptor, a T_CODE object (#943)
     free_vars: Vec<TaggedValue>,     // captured values, indexed by slot
 }
 ```

@@ -138,7 +138,7 @@ impl Arity {
 ///
 /// The load splits it (#946): the body goes into the heap's code store, and
 /// the constants and the link table into the code's descriptor
-/// (`HeapObjectData::VmCode`, #942, #943), which holds and traces both. Code
+/// (a `T_CODE` object and its code store entry, #942, #943, #1055), which hold and trace both. Code
 /// read through a descriptor ([`CodeRef`]) is its body alone, which holds no
 /// heap value and no shared state.
 ///
@@ -172,7 +172,7 @@ pub struct CodeObject {
     /// serves its names alone.
     #[trace(
         skip,
-        reason = "traced by each of its unit's code descriptors once loaded, which hold it beside the body (`HeapObjectData::VmCode`, #943), never from a code store (4b's start decision 3); a table not loaded links nothing"
+        reason = "traced by each of its unit's code descriptors once loaded, whose code store entries hold it beside the body (#943, #1055), never from a code store (4b's start decision 3); a table not loaded links nothing"
     )]
     pub links: Rc<LinkTable>,
 }
@@ -301,7 +301,7 @@ impl Escaped {
 impl TraceThroughRc for CodeObject {}
 
 /// Loaded code as the machine names it since #942: its heap descriptor
-/// (`HeapObjectData::VmCode`), the word a frame's header and a closure
+/// (a `T_CODE` object, #1055), the word a frame's header and a closure
 /// hold, and its body (#946), read out of the descriptor.
 ///
 /// **The body pointer.** The body is the value of a `Box<CodeBody>` the
@@ -335,12 +335,55 @@ impl CodeRef {
         })
     }
 
+    /// The code a frame's code word `desc` names, read unchecked in a plain
+    /// build: what a walk of frames reads where the word changes, as the
+    /// frame switch reads it (`ExecutionState::switch_code`). Since 5c.3
+    /// (#1055) the checked read [`Self::of`] validates the word as the
+    /// marker does, which a capture's walk paid at every run of frames
+    /// (`ctakdeep` +10% instructions). `None` for a word that is no block
+    /// object.
+    ///
+    /// # Safety
+    ///
+    /// `desc`, if a block object, is a live descriptor whose body its entry
+    /// holds: a frame's code word, on the stack or in a copy of it, which
+    /// the frame roots and whose unit the frame keeps in use (`CodeRef`'s
+    /// comment). A check build checks it.
+    #[inline(always)]
+    pub unsafe fn of_frame_word(heap: &patina_core::Heap, desc: TaggedValue) -> Option<CodeRef> {
+        if !desc.is_block_object() {
+            return None;
+        }
+        // SAFETY: the caller's contract.
+        let parts = unsafe { heap.vm_code_parts_unchecked(desc) };
+        Some(CodeRef {
+            desc,
+            body: body_pointer(heap, desc, parts.body),
+        })
+    }
+
     /// The code the VM closure `closure` runs, or `None` if it is not a VM
     /// closure, or one retired: the call path's one read of the closure and
     /// one of its descriptor, under one borrow.
     #[inline(always)]
     pub fn of_closure(heap: &patina_core::Heap, closure: TaggedValue) -> Option<CodeRef> {
-        Self::of(heap, heap.get_vm_closure_code(closure)?)
+        let word = heap.get_vm_closure_code(closure)?;
+        // A retired closure's code word is `#f`.
+        if !word.is_block_object() {
+            return None;
+        }
+        // SAFETY: a closure's code word that is a block object is a live
+        // descriptor, which the closure keeps alive, and whose unit escaped
+        // when the closure was made (`CodeBody::escaped`), so it is not
+        // released before the descriptor dies (#943), as for
+        // `of_closure_word`. Unchecked since 5c.3 (#1055), as that read
+        // is: the checked read validates the word as the marker does, which
+        // the call path need not repeat. A check build checks it.
+        let parts = unsafe { heap.vm_code_parts_unchecked(word) };
+        Some(CodeRef {
+            desc: word,
+            body: body_pointer(heap, word, parts.body),
+        })
     }
 
     /// The code that `word`, a VM closure's code word, names: the running
@@ -365,10 +408,10 @@ impl CodeRef {
                 body: unsafe { std::ptr::NonNull::new_unchecked(cur_body.cast_mut()) },
             });
         }
-        if !word.is_object() {
+        if !word.is_block_object() {
             return None;
         }
-        // SAFETY: a closure's code word that is an object is a live
+        // SAFETY: a closure's code word that is a block object is a live
         // descriptor, which the closure keeps alive, and whose unit escaped
         // when the closure was made (`CodeBody::escaped`), so it is not
         // released before the descriptor dies (#943). A debug build checks

@@ -33,6 +33,7 @@
 //! `run_mark_phase` followed by core's classification and sweep, which
 //! they keep as the reference (`heap/fixpoint_tests.rs`).
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use patina_gc::foreign::{ForeignSpace, ForeignVisitor};
@@ -44,6 +45,7 @@ use rustc_hash::FxHashSet;
 
 use super::Heap;
 use super::account;
+use super::code_store::CodeStore;
 use super::finalize::LentChecks;
 use super::gc::{
     ArenaEdges, BitSet, MarkBits, PairMarks, trace_children, trace_heap_roots, trace_host,
@@ -402,16 +404,30 @@ unsafe impl RootProvider<CoreModel> for HeapRoots<'_> {
 /// #1053): lent to a major of `MarkRegion` through its [`WeakRegistry`],
 /// whose step 6 prunes it, queueing each payload whose owner died.
 ///
-/// It names no payload by a word: until 5c no object in the collector's
-/// blocks holds a host field, and every payload is an arena object's,
-/// which [`ArenaSpace`] traces inline as it traces its owner, counting
-/// what it holds into the space's bits (scope sets, document entries,
-/// payload bytes), which a trace through the marker could not reach. So
-/// the marker is never handed a core payload's id, and [`HostTable::trace`]
-/// is not reached.
+/// Two tables answer through it. The payload table's entries are all
+/// arena objects', which [`ArenaSpace`] traces inline as it traces their
+/// owners, counting what they hold into the space's bits (scope sets,
+/// document entries, payload bytes), which a trace through the marker
+/// could not reach: so no word names one, and the marker is never handed
+/// one's id. The host field of a code descriptor, the one object in the
+/// blocks that has one (5c.3, #1055), names its entry in the code store
+/// ([`CodeStore::id_of`]), whose link table and out-of-line constants
+/// [`HostTable::trace`] reports, the table once a major however many of its
+/// unit's descriptors are marked, as `GcVisitor::visit_link_table` traced
+/// it. The ids are the code store's alone until a later stage moves a
+/// payload table owner into the blocks, which then tells the two apart. A
+/// code entry is never queued here: step 8 takes a dead descriptor's
+/// ([`CoreSteps::release_code`]).
 #[doc(hidden)]
 pub struct CorePayloads {
     table: Rc<HostPayloadTable>,
+    code: Rc<CodeStore>,
+    /// The link tables traced this major, by `Rc` address, and the last.
+    links: RefCell<(usize, FxHashSet<usize>)>,
+    /// The descriptors whose entries this major traced, and their bytes:
+    /// each live descriptor's, once, which the account counts live
+    /// ([`MarkBits`]' `code`).
+    marked_code: Cell<(usize, usize)>,
     /// Each payload the last prune queued, with its owner, for a check
     /// build's slot check once the major returns.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -419,31 +435,73 @@ pub struct CorePayloads {
 }
 
 impl CorePayloads {
-    /// The table of `heap`, to lend to one major.
+    /// The tables of `heap`, to lend to one major.
     fn of(heap: &Heap) -> Self {
         Self {
             table: Rc::clone(heap.handles.payloads()),
+            code: Rc::clone(heap.handles.code()),
+            links: RefCell::new((0, FxHashSet::default())),
+            marked_code: Cell::new((0, 0)),
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             dead: Vec::new(),
         }
     }
 }
 
-// SAFETY: (1) `id_of` answers no payload, and no word names one: no block
-// object holds a host field before 5c; (2) every payload is an arena
-// object's, and `ArenaSpace` traces it inline whenever it traces its
-// owner (`ArenaTrace::host`), reporting every value it holds, so the
-// marker never holds a core payload's id and `trace` is never asked; it
-// panics if it is, rather than report nothing; (3) `prune` queues exactly
-// the payloads whose owner `live` answers dead, as the table's own
-// classification does (`HostPayloadTable::queue_dead`).
+// SAFETY: (1) `id_of` answers a code store entry the store holds, for the
+// host field of the descriptor that owns it, and no other id; no word
+// names a payload table entry, every owner of which is an arena object;
+// a code entry is never queued; (2) `trace` reports every value an entry
+// holds: its out-of-line constants, as pinned, and its link table's
+// entries and namespace, through the table's own trace, skipped only for a
+// table this major traced already (every value it holds was reported
+// then), or under the positive control's switch (#836), a test build's;
+// every payload table entry is an arena object's, and `ArenaSpace` traces
+// it inline whenever it traces its owner (`ArenaTrace::host`), so the
+// marker never holds one's id; (3) `prune` queues exactly the payloads
+// whose owner `live` answers dead, as the table's own classification does
+// (`HostPayloadTable::queue_dead`).
 unsafe impl HostTable<super::layouts::CoreModel> for CorePayloads {
-    fn id_of(&self, _: Word) -> Option<HostId> {
-        None
+    fn id_of(&self, word: Word) -> Option<HostId> {
+        // A released descriptor's unit never escaped, so nothing may
+        // reference it (#943, `PRD/GC_PRD.md` §9.7): a check build refuses
+        // it here, where whatever reached it is marking it.
+        if super::GC_CHECK && word == super::block_code::RELEASED_STORE {
+            super::block_code::released_code_reached();
+        }
+        self.code.id_of(word)
     }
 
-    fn trace(&self, id: HostId, _: &mut dyn SlotVisitor<super::layouts::CoreModel>) {
-        unreachable!("the arena space traces core's payloads inline; the marker was handed {id:?}")
+    fn trace(&self, id: HostId, visitor: &mut dyn SlotVisitor<super::layouts::CoreModel>) {
+        let traced = self.code.traced(id);
+        let (count, bytes) = self.marked_code.get();
+        self.marked_code.set((count + 1, bytes + traced.bytes));
+        if let Some(constants) = traced.constants {
+            // SAFETY: the constants the entry holds, as `Box::into_raw`
+            // made them, which nothing frees or writes while a major marks.
+            for &constant in unsafe { constants.as_ref() } {
+                constant.trace(visitor);
+            }
+        }
+        let Some(links) = traced.links else {
+            return;
+        };
+        let identity = Rc::as_ptr(&links) as usize;
+        {
+            let mut seen = self.links.borrow_mut();
+            if identity == seen.0 || !seen.1.insert(identity) {
+                seen.0 = identity;
+                return;
+            }
+            seen.0 = identity;
+        }
+        // The positive control's switch passes over the table's entries, so
+        // that the placeholders it links go unmarked (#836,
+        // `test_switches::SkipLinkEntries`).
+        if crate::test_switches::skip_link_entries() {
+            return;
+        }
+        links.trace(visitor);
     }
 
     fn prune(&mut self, live: &mut dyn FnMut(Word) -> bool) -> Vec<u32> {
@@ -466,6 +524,10 @@ unsafe impl HostTable<super::layouts::CoreModel> for CorePayloads {
 /// the major's marks (`live`).
 struct CoreSteps<'h> {
     heap: &'h Heap,
+    /// The reservation's base, for step 8's writes to the dead
+    /// descriptors while the major holds the collector
+    /// ([`Heap::forget_dead_descriptors`]).
+    base: std::ptr::NonNull<u8>,
 }
 
 /// Whether `live` keeps `tv`: the marker's liveness of its word.
@@ -503,10 +565,12 @@ impl EmbedderSteps<CoreModel> for CoreSteps<'_> {
     /// (`docs/GC_DESIGN.md` §4.6's second deviation, which this keeps: the
     /// release is decided here, in order, and only the drop waits).
     fn release_code(&mut self, live: &mut dyn FnMut(Word) -> bool) {
-        self.heap
+        let dead = self
+            .heap
             .handles
             .code()
             .take_dead(|object| keeps(live, object));
+        Heap::forget_dead_descriptors(self.base, &dead);
     }
 }
 
@@ -529,6 +593,7 @@ pub(crate) fn mark_with_region(
     roots: &[&dyn RootProvider<CoreModel>],
 ) -> MarkBits {
     let mut payloads = CorePayloads::of(heap);
+    let base = collector.spaces().regions().reservation().base();
     let finals = heap.handles.finals().lend();
     let before = finals.queued().len();
     #[allow(unused_mut, reason = "written only in a check build")]
@@ -561,16 +626,19 @@ pub(crate) fn mark_with_region(
             &mut walks,
             &mut weak,
             &mut space,
-            &mut CoreSteps { heap: shared },
+            &mut CoreSteps { heap: shared, base },
         );
         let finals = std::mem::take(&mut weak.finals);
         let (marks, broken) = space.finish();
         (marks, broken, walks.take_frame_bytes(), finals)
     };
     marks.frame_bytes += frame_bytes;
-    // Every object in the blocks is a pair until 5b.6 (#1054).
+    // Every object in the blocks is a pair but the code descriptors (5c.3,
+    // #1055), each of which the major traced its entry for, once.
+    let (code, code_bytes) = payloads.marked_code.get();
+    marks.code = (code, code_bytes);
     marks.pairs = PairMarks::Region {
-        marked: collector.last_mark().counts.marked_objects as usize,
+        marked: collector.last_mark().counts.marked_objects as usize - code,
     };
     let queued = finals.queued()[before..].to_vec();
     heap.handles.finals().restore(finals);

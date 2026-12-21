@@ -23,6 +23,15 @@ const SHARED_PAYLOADS: &[&str] = &[
 '''
         self.assertEqual(gc_census.shared_variants(text), ['Continuation', 'Macro', 'Symbol'])
 
+    def test_a_list_on_its_declarations_line_is_read(self):
+        # rustfmt puts a short list on one line, as it did when 5c.3 left
+        # two entries: the parser skipped the declaration's line.
+        text = '''
+const SHARED_PAYLOADS: &[&str] = &["Procedure.0", "Symbol.0"];
+const OTHER: &[&str] = &["Nope.0"];
+'''
+        self.assertEqual(gc_census.shared_variants(text), ['Procedure', 'Symbol'])
+
     def test_the_real_list_names_variants_the_census_knows(self):
         names = set(gc_census.shared_variants())
         self.assertIn('Procedure', names)

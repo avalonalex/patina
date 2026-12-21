@@ -316,7 +316,9 @@ impl Verifier<'_> {
     /// slot of its own generation, and is queued, if new, to be traced.
     fn check(&mut self, tv: TaggedValue) {
         let heap = self.heap;
-        if tv.is_pair() {
+        // A pair, or a code descriptor in the non-moving space (5c.3,
+        // #1055): a block object, checked by its word.
+        if tv.is_pair() || tv.is_block_object() {
             self.check_pair(tv);
             return;
         }
@@ -399,7 +401,7 @@ impl Verifier<'_> {
         };
         if verdict != Verdict::Live {
             self.report.violations.push(Violation {
-                arena: "pair",
+                arena: if tv.is_pair() { "pair" } else { "code" },
                 word: tv,
                 verdict,
                 from: self.from,

@@ -198,6 +198,16 @@ pub(crate) fn default_cap(blocks: u32) -> usize {
 /// [`Spaces::begin_major`] set. It is shown words as a [`SlotVisitor`],
 /// marks what they reach as it goes, and [`Self::drain`] finishes the
 /// marking.
+/// The slots of [`Marker`]'s cache of block references marked.
+const RECENT: usize = 16;
+
+/// `word`'s slot in [`Marker`]'s cache: the address's granule number,
+/// modulo [`RECENT`].
+#[inline(always)]
+fn recent_slot(word: Word) -> usize {
+    (word.raw() >> 4) as usize & (RECENT - 1)
+}
+
 pub(crate) struct Marker<'a, M: ObjectModel, F: ForeignSpace<M> = NoForeign> {
     spaces: &'a Spaces,
     walks: &'a mut M::Walks,
@@ -239,6 +249,16 @@ pub(crate) struct Marker<'a, M: ObjectModel, F: ForeignSpace<M> = NoForeign> {
     /// word marked once this marking stays marked; 0, a fixnum's word,
     /// until the first.
     last_root: Word,
+    /// Block references this marking has located and marked, by a hash of
+    /// the word ([`recent_slot`]): a repeat needs no lookup, since marking
+    /// is monotonic and what marking it did is done, as for
+    /// [`Self::last_root`]. Pairs take their own fast path and are not
+    /// kept. Core's code descriptors made it worth having (5c.3, #1055):
+    /// a retained continuation copies a descriptor's word into every frame,
+    /// and validating each by its header cost `ctakdeep` a tenth of its
+    /// instructions where an arena slot's bit test had cost next to
+    /// nothing. 0, a fixnum's word, in every slot until it is filled.
+    recent: [Word; RECENT],
 }
 
 impl<'a, M: ObjectModel> Marker<'a, M> {
@@ -301,6 +321,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             after_trace: Vec::new(),
             foreign_waits: PendingKeys::default(),
             last_root: Word::from_raw(0),
+            recent: [Word::from_raw(0); RECENT],
         }
     }
 
@@ -592,6 +613,10 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             self.mark_foreign(word);
             return None;
         }
+        let slot = recent_slot(word);
+        if self.recent[slot] == word {
+            return None;
+        }
         let span = match self.spaces.regions().locate(M::LAYOUT, word) {
             Ok(span) => span,
             Err(refusal) => {
@@ -601,6 +626,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         };
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         self.spaces.regions().refuse_stale_stamp(word, span.start);
+        self.recent[slot] = word;
         self.mark_span(span)
     }
 
@@ -1261,6 +1287,10 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_,
         if !M::LAYOUT.names_block_object(word) {
             return false;
         }
+        let slot = recent_slot(word);
+        if self.recent[slot] == word {
+            return true;
+        }
         let span = match self.spaces.regions().locate(M::LAYOUT, word) {
             Ok(span) => span,
             // An immortal object: live, and the blocks' to answer for.
@@ -1276,6 +1306,7 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_,
         };
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         self.spaces.regions().refuse_stale_stamp(word, span.start);
+        self.recent[slot] = word;
         if let Some(span) = self.mark_span(span) {
             self.push_from_foreign(span);
         }

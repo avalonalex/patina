@@ -78,6 +78,10 @@ TRACE_FUNCTIONS = {
         "link_table",
         "mark_with_region",
     ],
+    # A code descriptor's trace for the reference marker and the verifier
+    # (5c.3, #1055); a major traces it by the layout table and the code
+    # store entry (`CorePayloads::trace`, in arena_space.rs).
+    "crates/patina-core/src/heap/block_code.rs": ["trace_vm_code"],
     # Core's walks of the structures shared off the heap through `Rc` (D1
     # (b), #1053): the walk state's queues and the drain, environments with
     # the frame account.

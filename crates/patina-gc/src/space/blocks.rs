@@ -730,13 +730,14 @@ impl Regions {
     }
 
     /// [`Self::ptr`] without its range check, for the allocator's fast
-    /// path (5b.5, #1054).
+    /// path (5b.5, #1054), and an embedder's read of an object it knows is
+    /// live in the blocks (core's switch of code, 5c.3, #1055).
     ///
     /// # Safety
     ///
     /// `address` is in the data.
     #[inline(always)]
-    pub(crate) unsafe fn ptr_in_data(&self, address: Address) -> NonNull<u8> {
+    pub unsafe fn ptr_in_data(&self, address: Address) -> NonNull<u8> {
         // SAFETY: the caller's: in the data, so inside the reservation,
         // whose base is not 0.
         let addr = unsafe { NonZeroUsize::new_unchecked(address.get()) };
