@@ -85,7 +85,7 @@ impl Regions {
     /// its caller, which counts it.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     #[track_caller]
-    pub(crate) fn refuse_poisoned_target(&self, word: Word) {
+    pub fn refuse_poisoned_target(&self, word: Word) {
         let start = Address::of_word(word);
         if self.block_of(start).is_some() {
             assert!(
@@ -175,6 +175,24 @@ impl Regions {
         }
         self.validate(table, word, headerless, start, block)
             .ok_or(Refusal::Other)
+    }
+
+    /// The kind and first byte of the object `word` names in a swept space,
+    /// validated by [`Self::object_at`]'s five steps against `table`, or
+    /// `None` where they refuse it: for an embedder's safe accessor of a
+    /// kind it lays out in the blocks, which takes any word and reads the
+    /// object's words only once this has found them (core's code
+    /// descriptors, 5c.3, #1055). The pointer is the reservation's, so a
+    /// read through it keeps the reservation's provenance.
+    #[inline(always)]
+    pub fn object_start(
+        &self,
+        table: &LayoutTable,
+        word: Word,
+    ) -> Option<(KindId, std::ptr::NonNull<u8>)> {
+        let span = self.object_at(table, word)?;
+        // SAFETY: `object_at` found the object in a block of the data.
+        Some((span.kind, unsafe { self.ptr_in_data(span.start) }))
     }
 
     /// Whether `word` names a granule of an immortal block (5c.1, #1055),

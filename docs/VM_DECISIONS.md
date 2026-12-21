@@ -53,7 +53,7 @@ no conversion is the right baseline.
 ```rust
 // Stored on heap as HeapObjectData::VmClosure
 HeapObjectData::VmClosure {
-    code: TaggedValue,               // the code's descriptor (HeapObjectData::VmCode, #942)
+    code: TaggedValue,               // the code's descriptor (a `T_CODE` object, #942, #1055)
     free_vars: Vec<TaggedValue>,     // captured values by index, O(1) access
 }
 ```

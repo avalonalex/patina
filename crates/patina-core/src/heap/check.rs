@@ -626,12 +626,13 @@ mod tests {
 
     control!(
         /// The VM's eager release of a unit's body writes into the
-        /// descriptor's slot (#943): with that slot freed, and taken since by
-        /// another descriptor, an unchecked release would poison the
-        /// tenant. `Heap::release_vm_code`'s own check refuses it before it
-        /// reads the slot.
+        /// descriptor's words (#943): with its granules freed, and taken
+        /// since by another descriptor, an unchecked release would poison
+        /// the tenant. `Heap::release_vm_code`'s own check refuses the
+        /// stale word before it writes, as the poison the sweep left in its
+        /// header says (5b.1, 5c.3).
         release_vm_code_of_a_freed_descriptor,
-        "use-after-free: object slot 0 was reclaimed by the GC",
+        "whose word 0 is GC_POISON",
         {
             let mut heap = Heap::new();
             let dead = heap.alloc_vm_code(

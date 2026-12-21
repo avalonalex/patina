@@ -692,7 +692,7 @@ weakly. Each descriptor holds and traces its unit's link table, once a collectio
 body and table to a pending list with its unit, and the VM drains it after the collection, before the collection's
 record is finished: the code-release hook, through which an escaped unit is let go.
 
-**The representation, chosen by 4e.2's spike ([#942]).** A descriptor is a heap object, `HeapObjectData::VmCode`,
+**The representation, chosen by 4e.2's spike ([#942]).** A descriptor is a heap object, `HeapObjectData::VmCode` until 5c.3 moved it into the non-moving space as §6's `T_CODE` ([#1055]),
 holding its unit's id and its constants, a boxed slice outside the arena. The immutable body lives in a per-heap
 `CodeStore` behind `HeapTable`, in the slot the descriptor names. The sweep moves the bodies of the descriptors it
 frees to a pending list, and the VM drops them after the collection, outside the sweep and any borrow. The other
@@ -2933,6 +2933,7 @@ from them on these known points before filing it:
 [#1052]: https://github.com/avalonalex/patina/issues/1052
 [#1053]: https://github.com/avalonalex/patina/issues/1053
 [#1054]: https://github.com/avalonalex/patina/issues/1054
+[#1055]: https://github.com/avalonalex/patina/issues/1055
 [#1113]: https://github.com/avalonalex/patina/issues/1113
 [#1059]: https://github.com/avalonalex/patina/issues/1059
 [#1057]: https://github.com/avalonalex/patina/issues/1057

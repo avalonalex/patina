@@ -66,7 +66,7 @@ pub struct CallFrame<'a> {
     /// When there is no caller (top-level), this field is unused.
     pub return_reg: Reg,
     /// The frame's `code` word: the descriptor of the code it executes
-    /// (`HeapObjectData::VmCode`, #942), a value, which keeps the
+    /// (a `T_CODE` object, #942, #1055), a value, which keeps the
     /// descriptor, its constants, its unit's link table and its body alive
     /// while the frame or a captured copy of it lives (#943), and which the
     /// walk of the frames reports. Its body is read through the heap

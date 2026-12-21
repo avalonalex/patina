@@ -1189,20 +1189,21 @@ fn vm_closure_free_variables() {
     );
 }
 
-/// A VM code descriptor, every field (#942, #943): its constants are
-/// visited, a nested descriptor among them, and so is its unit's link
-/// table, which keeps the value it links and the namespace it was linked
-/// in. Its entry, a number and an address, and its unit, a number, hold no
-/// value. Made by `alloc_vm_code`, which alone can give it a code store
-/// entry; every traced field is an argument.
+/// A VM code descriptor, every field (#942, #943): its constants, the
+/// kind's tail, are visited, a nested descriptor among them, and so is its
+/// unit's link table, which its code store entry holds (5c.3, #1055), and
+/// which keeps the value it links and the namespace it was linked in. Its
+/// body's address, its count, its unit and its host word hold no value.
+/// Made by `alloc_vm_code`, which alone can give it a code store entry;
+/// every traced field is an argument.
 #[test]
 fn vm_code_constants_and_link_table() {
     let shared = new_shared_heap();
     let (s, constant, linked) = {
         let mut heap = shared.borrow_mut();
         let mut s = Sentinels::new(&mut heap);
-        let constant = s.vector(&mut heap, "HeapObjectData::VmCode.constants");
-        let linked = s.pair(&mut heap, "HeapObjectData::VmCode.links");
+        let constant = s.vector(&mut heap, "a code descriptor's constants");
+        let linked = s.pair(&mut heap, "a code descriptor's link table");
         (s, constant, linked)
     };
     let links = table_linking(&shared, linked);
@@ -1218,7 +1219,7 @@ fn vm_code_constants_and_link_table() {
     s.assert_survived(&heap);
     assert!(
         heap.vm_code_parts(nested).is_some() && heap.vm_code_is_stored::<TestBody>(nested),
-        "HeapObjectData::VmCode.constants: the nested descriptor survives, with its body"
+        "a code descriptor's constants: the nested descriptor survives, with its body"
     );
 }
 
@@ -1354,8 +1355,8 @@ fn a_released_descriptor_owns_nothing_and_its_sweep_takes_nothing() {
 /// descriptor the VM released, its unit having never escaped, is still
 /// reached by a root, which is what a holder the escape bit missed would
 /// leave. A check build refuses it as marking reaches it; with the check
-/// gone (the `VmCode` arm's test of `RELEASED_VM_CODE_UNIT` in
-/// `trace_object_children`) the collection passes, and this fails.
+/// gone (`CorePayloads::id_of`'s test of `RELEASED_STORE`, on blocks since
+/// 5c.3, #1055) the collection passes, and this fails.
 #[test]
 #[cfg_attr(
     not(any(debug_assertions, feature = "gc-check")),
@@ -1373,21 +1374,52 @@ fn a_check_build_refuses_a_released_descriptor_marking_reaches() {
     MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![code])]);
 }
 
-/// A descriptor's object slot comes from the descriptors' own free list,
-/// and its freed slot goes back to it, never to another object
-/// (`Heap::alloc_code_object`, #942): the slot an object's collection freed
-/// last stays free for the next object, whatever descriptors are made
-/// between.
+/// The release-build property the descriptors' own free list gave (O4 on
+/// #1055, PRD §19), as the non-moving space keeps it (5c.3): a stale word
+/// of another kind never reads as a new descriptor, and a descriptor takes
+/// no other object's room. In every build: the descriptor is in the
+/// non-moving space, which nothing else is allocated in; a stale arena
+/// object's word and a stale pair's are no descriptor, whatever
+/// descriptors are made after their collection, and the arena slot an
+/// object's collection freed is left to an object; and a dead
+/// descriptor's own word, read before anything reuses its granules, reads
+/// as no live descriptor (step 8's `DEAD_STORE` in a plain build, the
+/// poisoning sweep's refusal in a check build).
 #[test]
-fn a_descriptor_takes_only_a_descriptors_freed_slot() {
+fn a_stale_word_never_reads_as_a_new_descriptor() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
-    let code = vm_code(&mut heap, 1, Vec::new());
+    let dead_code = vm_code(&mut heap, 1, vec![TaggedValue::fixnum(1)]);
     let object = heap.alloc_bytevector(vec![1]);
+    let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+    let regions = heap.regions();
+    let block = regions
+        .block_of(patina_gc::Address::of_word(dead_code.to_word()))
+        .expect("a block of the data");
+    assert_eq!(
+        regions.entry(block).space(),
+        patina_gc::space::blocks::space_id::NMS,
+        "a descriptor is the non-moving space's"
+    );
     MarkSweepCollector::new().collect(&mut heap, &[]);
     drop(heap.take_dead_vm_code());
-    let next_code = vm_code(&mut heap, 2, Vec::new());
-    assert_eq!(next_code.heap_index(), code.heap_index(), "a descriptor's");
+    if super::GC_CHECK {
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            heap.vm_code_parts(dead_code)
+        }));
+        assert!(read.is_err(), "a check build refuses the poisoned header");
+    } else {
+        assert!(heap.vm_code_parts(dead_code).is_none(), "names no entry");
+        assert!(!heap.is_released_vm_code(dead_code));
+    }
+    let made: Vec<TaggedValue> = (2..40)
+        .map(|unit| vm_code(&mut heap, unit, vec![TaggedValue::fixnum(unit as i64)]))
+        .collect();
+    for &code in &made {
+        assert!(code.is_block_object() && heap.is_vm_code(code));
+    }
+    assert!(!heap.is_vm_code(object) && heap.vm_code_parts(object).is_none());
+    assert!(!heap.is_vm_code(pair) && heap.vm_code_parts(pair).is_none());
     let next_object = heap.alloc_bytevector(vec![2]);
     assert_eq!(
         next_object.heap_index(),

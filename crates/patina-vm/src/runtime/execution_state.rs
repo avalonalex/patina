@@ -361,13 +361,22 @@ impl CurCode {
         unsafe { &*self.links }
     }
 
-    /// The cache of the code the live descriptor `desc` names, read from
-    /// `heap`. Panics if `desc` is not a descriptor whose body is held.
+    /// The cache of the code the top frame's code word `desc` names, read
+    /// from `heap`: where a loop starts and where an escape lands. Panics if
+    /// `desc` is no block object; a check build also checks that it is a
+    /// descriptor whose body is held.
     #[inline(always)]
     pub(super) fn read(heap: &Heap, desc: TaggedValue) -> CurCode {
-        let parts = heap
-            .vm_code_parts(desc)
-            .expect("a frame's code word is a descriptor whose body is held");
+        assert!(
+            desc.is_block_object(),
+            "a frame's code word is a descriptor whose body is held"
+        );
+        // SAFETY: the top frame's code word (`VmState::current_code`, its
+        // one caller): a live descriptor, which the frame roots, and whose
+        // unit the frame keeps in use, so not released, as for the frame
+        // switch's read (`ExecutionState::switch_code`). Unchecked in a plain
+        // build since 5c.3 (#1055), as that read is.
+        let parts = unsafe { heap.vm_code_parts_unchecked(desc) };
         CurCode {
             desc,
             body: crate::types::code_object::body_pointer(heap, desc, parts.body).as_ptr(),

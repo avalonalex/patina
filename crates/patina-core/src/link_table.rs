@@ -49,7 +49,7 @@
 //! re-pointed by nothing, which reads that cell.
 //!
 //! The table is traced from its unit's code descriptors, which hold it
-//! (`HeapObjectData::VmCode`, #943), once a collection however many of them
+//! (their code store entries, #943, #1055), once a collection however many of them
 //! marking reaches, and never from a code store; with it the records,
 //! placeholders and weak read-through records it links and the namespace it
 //! holds: a placeholder lives exactly as long as code that links it can run. A pinned entry is an

@@ -149,6 +149,10 @@ pub struct MarkBits {
     pub(crate) vectors: BitSet,
     pub(crate) strings: BitSet,
     pub(crate) objects: BitSet,
+    /// The code descriptors marking found live, in the non-moving space
+    /// since 5c.3 (#1055), and their bytes: counted with the objects, and
+    /// their bytes in place of a slot's.
+    pub(crate) code: (usize, usize),
     /// One bit per entry of the heap's scope-set table (#788): set for id 0
     /// when it is made, so that the empty set is never freed, and for the
     /// set of each identifier marking traces. The sweep frees the entries
@@ -248,7 +252,7 @@ impl MarkBits {
     /// ephemeron met (`GcVisitor::meet_ephemeron`).
     #[inline(always)]
     pub(super) fn is_marked(&self, tv: TaggedValue) -> Option<bool> {
-        if tv.is_pair() {
+        if tv.is_pair() || tv.is_block_object() {
             self.pairs.is_marked(tv)
         } else if tv.is_vector() {
             Some(self.vectors.get(tv.heap_index() as usize))
@@ -270,6 +274,7 @@ impl MarkBits {
             vectors: BitSet::new(heap.vectors.len()),
             strings: BitSet::new(heap.strings.len()),
             objects: BitSet::new(heap.objects.len()),
+            code: (0, 0),
             scope_sets,
             sources: BitSet::new(heap.documents.entries()),
             live_payload: 0,
@@ -318,7 +323,8 @@ impl MarkBits {
         marked.pairs * PAIR_SLOT_BYTES
             + marked.vectors * VECTOR_SLOT_BYTES
             + marked.strings * STRING_SLOT_BYTES
-            + marked.objects * OBJECT_SLOT_BYTES
+            + (marked.objects - self.code.0) * OBJECT_SLOT_BYTES
+            + self.code.1
             + self.live_payload
             + self.frame_bytes
     }
@@ -327,10 +333,16 @@ impl MarkBits {
     /// mark bits as scratch space.
     pub fn marked(&self) -> ArenaCounts {
         ArenaCounts {
-            pairs: self.pairs.count(),
+            // The reference marker's set holds the descriptors it marked
+            // too, which it counts apart (`GcVisitor::visit`).
+            pairs: match &self.pairs {
+                #[cfg(test)]
+                PairMarks::Reference(_) => self.pairs.count() - self.code.0,
+                _ => self.pairs.count(),
+            },
             vectors: self.vectors.count_ones(),
             strings: self.strings.count_ones(),
-            objects: self.objects.count_ones(),
+            objects: self.objects.count_ones() + self.code.0,
         }
     }
 }
@@ -1699,12 +1711,27 @@ impl<'h> GcVisitor<'h> {
     #[inline]
     pub(crate) fn visit(&mut self, tv: TaggedValue) {
         let heap = self.heap;
-        let newly_marked = if tv.is_pair() {
+        // A pair, or a code descriptor in the non-moving space (5c.3): the
+        // blocks' objects, marked into one set by address.
+        let newly_marked = if tv.is_pair() || tv.is_block_object() {
             heap.regions().check_stamp(tv.to_word());
-            match &mut self.marks.pairs {
+            let MarkBits { pairs, code, .. } = &mut self.marks;
+            match pairs {
                 #[cfg(test)]
-                PairMarks::Reference(set) => set.insert(pair_address(tv)),
-                _ => unreachable!("the reference marker marks into its own set"),
+                PairMarks::Reference(set) => {
+                    let newly = set.insert(pair_address(tv));
+                    // A descriptor is counted apart from the pairs, as a
+                    // major counts it; its bytes are its trace's payload
+                    // (`Heap::trace_vm_code`).
+                    if newly && !tv.is_pair() {
+                        code.0 += 1;
+                    }
+                    newly
+                }
+                _ => {
+                    let _ = code;
+                    unreachable!("the reference marker marks into its own set")
+                }
             }
         } else if tv.is_vector() {
             heap.vector_checks.check_reached("vector", tv);
@@ -2029,6 +2056,9 @@ pub(crate) fn trace_children<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap,
         }
     } else if tv.is_arena_object() {
         trace_object_children(edges, &heap.objects[idx()], tv);
+    } else if tv.is_block_object() {
+        // A code descriptor, the one kind under `111` in the blocks (5c.3).
+        heap.trace_vm_code(edges, tv);
     }
 }
 
@@ -2229,8 +2259,9 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                 edges.value(*name);
             }
             HeapObjectData::VmClosure {
-                // The code's descriptor (#942), whose trace reports its
-                // constants and its unit's link table (#836, #943). The
+                // The code's descriptor (#942), in the non-moving space since
+                // 5c.3: the marker scans its constants and traces its unit's
+                // link table through its code store entry (#836, #943). The
                 // namespace the code reads is its unit's link table's: the
                 // closure holds no environment of its own (#836).
                 code,
@@ -2240,36 +2271,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                     edges.value(free_var);
                 }
                 edges.value(*code);
-            }
-            HeapObjectData::VmCode {
-                // The descriptor's entry in the heap's code store, which
-                // refers to this object weakly by its word (#942), and the
-                // body's address in it: a number and an address. The body,
-                // the VM's `CodeBody`, holds instructions and maps, none of
-                // them a value; the link table is this object's, traced
-                // below (#946).
-                entry,
-                constants,
-                // A number: what the sweep that frees this object reports
-                // with its body (#943).
-                unit,
-                // The unit's link table, which the unit's members share,
-                // traced once a collection (#943); none once released.
-                links,
-            } => {
-                // A released descriptor's unit never escaped, so nothing
-                // may reference it (#943, `PRD/GC_PRD.md` §9.7): a check
-                // build refuses it here, where whatever reached it is
-                // marking it.
-                if super::GC_CHECK && *unit == Heap::RELEASED_VM_CODE_UNIT {
-                    released_code_reached(tv, entry);
-                }
-                for &constant in constants.iter() {
-                    edges.value(constant);
-                }
-                if let Some(links) = links {
-                    edges.link_table(links);
-                }
             }
             HeapObjectData::Continuation {
                 id,
@@ -2325,9 +2326,7 @@ fn sweep_arena<T>(
         if !marks.get(i) {
             checks.free(reference(i as HeapIndex));
             // Before the tombstone, so a consumer can see what died. A slot
-            // it answers `false` for is the consumer's to list: the object
-            // arena keeps the code descriptors' slots on a list of their own
-            // (`Heap::alloc_code_object`, #942).
+            // it answers `false` for is the consumer's to list.
             let listed = record_freed(i as HeapIndex, slot);
             if write_tombstone {
                 *slot = tombstone();
@@ -2349,20 +2348,6 @@ fn mark_free_slots(arena_name: &'static str, free_list: &[HeapIndex], marks: &mu
             free_slot_reached_by_marking(arena_name, idx);
         }
     }
-}
-
-/// A check build's refusal of a released VM code descriptor that marking
-/// reached (#943, `PRD/GC_PRD.md` §9.7): the VM released its unit at its
-/// form's end because the unit never escaped, so nothing can reference it,
-/// and whatever marked it holds a descriptor with no body.
-#[cold]
-#[inline(never)]
-fn released_code_reached(desc: TaggedValue, entry: &super::CodeEntry) -> ! {
-    panic!(
-        "GC check: marking reached code descriptor {desc:?}, which the VM released at its \
-         form's end (entry {entry:?}): a reference to a unit that never escaped outlived its \
-         form (#943)"
-    )
 }
 
 /// The panic of `sweep_arena`'s pre-mark check, out of line so the loop
@@ -2436,6 +2421,15 @@ impl Heap {
                 .expect("the heap's collector, back after its major")
                 .is_marked(tv.to_word())
                 .unwrap_or(true),
+            // A code descriptor (5c.3, #1055): one the major found dead is
+            // refused by a check build once its sweep has poisoned its
+            // header, and dead either way.
+            None if tv.is_block_object() => self
+                .region
+                .as_ref()
+                .expect("the heap's collector, back after its major")
+                .is_marked(tv.to_word())
+                .unwrap_or(false),
             None => true,
         }
     }
@@ -2482,9 +2476,15 @@ impl Heap {
         // the VM drains after the collection, so that no body drops in the
         // sweep. A descriptor whose body the VM released already owns no
         // entry, and this takes nothing for it.
-        self.handles
+        let dead = self
+            .handles
             .code()
             .take_dead(|object| self.survives(marks, object));
+        // Not after a collection that panicked, which dropped the region
+        // and unmapped the reservation; teardown then frees what is left.
+        if self.region.is_some() {
+            Self::forget_dead_descriptors(self.reservation_base, &dead);
+        }
     }
 
     /// [`Self::sweep`] after a major of `MarkRegion` whose epilogue ran
@@ -2515,29 +2515,16 @@ impl Heap {
         // below, once the object arena's sweep has made the dead ones
         // tombstones.
         let renumbering = self.documents.sweep(&marks.sources);
-        // The link tables of the dead descriptors, which go on the code
-        // store's pending list with their bodies rather than drop in the
-        // sweep (#943).
-        let mut dead_links = Vec::new();
         // A check build's record of the dead port objects the object arena's
         // sweep frees, whose entries the pass above took out, but the
         // `FinalRegistry`'s, which the drain takes out (#785, #818).
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         let mut dead_ports = Vec::new();
-        // And of the dead code descriptors, whose entries the pass above
-        // took out (#942): each one's word and entry.
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        let mut dead_code = Vec::new();
         // And of the dead owners of host payloads (#987): each one's slot
         // and the id it held, whose entry classification queued and the
         // drain takes out. Tombstoning the slot drops no payload.
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         let mut dead_payloads = Vec::new();
-        // The descriptors' own free list (`Heap::alloc_code_object`): the
-        // object arena's sweep passes over its slots as over the main
-        // list's, and gives it the descriptors' slots it frees.
-        mark_free_slots("object", &self.free_code_objects, &mut marks.objects);
-        let free_code_objects = &mut self.free_code_objects;
         // The payloads of the slots freed, measured before their tombstones
         // drop them.
         let mut freed_payload = 0usize;
@@ -2595,7 +2582,7 @@ impl Heap {
                 |index| unsafe { TaggedValue::object(index) },
                 true,
                 || HeapObjectData::Free,
-                |index, old| {
+                |_index, old| {
                     freed_payload += old.payload_bytes();
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
                     if let HeapObjectData::Port(id) = old {
@@ -2612,25 +2599,12 @@ impl Heap {
                         carried: _,
                     } = old
                     {
-                        dead_payloads.push((index, *id));
-                    }
-                    // A descriptor's slot goes to the descriptors' own list,
-                    // its link table to the code store's pending list, and a
-                    // check build records its entry.
-                    if let HeapObjectData::VmCode { entry, links, .. } = old {
-                        #[cfg(any(debug_assertions, feature = "gc-check"))]
-                        dead_code.push((index, entry.index()));
-                        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
-                        let _ = entry;
-                        dead_links.extend(links.take());
-                        free_code_objects.push(index);
-                        return false;
+                        dead_payloads.push((_index, *id));
                     }
                     true
                 },
             ),
         };
-        self.handles.code().defer(dead_links);
         // The document table compacted (#791): each live identifier takes
         // its entry's new id. A pass over the object arena, only in a sweep
         // that freed an entry below a live one, which a collection that
@@ -2651,14 +2625,23 @@ impl Heap {
             let finalized = self.handles.ports().check_swept(&dead_ports);
             self.assert_finals_queued(&finalized);
             self.handles.placeholders().check_swept(self);
-            self.handles.code().check_swept(&dead_code);
             self.handles.payloads().assert_queued(&dead_payloads);
         }
+        // The code descriptors freed since the last sweep, by step 8 or a
+        // release, whose granules the non-moving space's sweep frees (5c.3,
+        // #1055): counted with the objects, their bytes in place of a
+        // slot's.
+        let (code_freed, code_bytes) = self.handles.code().take_swept();
         let freed_bytes = swept.pairs * PAIR_SLOT_BYTES
             + swept.vectors * VECTOR_SLOT_BYTES
             + swept.strings * STRING_SLOT_BYTES
             + swept.objects * OBJECT_SLOT_BYTES
+            + code_bytes
             + freed_payload;
+        let swept = ArenaCounts {
+            objects: swept.objects + code_freed,
+            ..swept
+        };
         let account = &mut self.account;
         account.reclaimed += freed_bytes as u64;
         // The frame account is not settled here: its driver settles it
@@ -5021,8 +5004,9 @@ mod tests {
             let slots = heap.stats().pairs * PAIR_SLOT_BYTES
                 + (heap.vectors.len() - heap.free_vectors.len()) * VECTOR_SLOT_BYTES
                 + (heap.strings.len() - heap.free_strings.len()) * STRING_SLOT_BYTES
-                + (heap.objects.len() - heap.free_objects.len() - heap.free_code_objects.len())
-                    * OBJECT_SLOT_BYTES;
+                + (heap.objects.len() - heap.free_objects.len()) * OBJECT_SLOT_BYTES
+                // The code descriptors the non-moving space holds (5c.3).
+                + heap.handles.code().occupied_bytes();
             (slots + payloads(heap) + frames(heap)) as u64
         }
         // The frame account: what marking counted, which a check build's

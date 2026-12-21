@@ -77,7 +77,6 @@ payload_fields! {
     MutableCell { 0 }
     Ephemeron { 0 }
     VmClosure { code, free_vars }
-    VmCode { entry, constants, unit, links }
     VmContinuation { words }
     VmDelimitedContinuation { words }
     CoreSyntax { 0 }
@@ -107,23 +106,18 @@ mod tests {
     #[test]
     fn the_list_reads_each_fields_type() {
         let found = payload_fields_needing_drop();
-        for owning in [
-            "Symbol.0",
-            "Exception.message",
-            "VmCode.constants",
-            "VmCode.links",
-        ] {
+        for owning in ["Symbol.0", "Exception.message", "VmClosure.free_vars"] {
             assert!(
                 found.contains(&owning),
                 "{owning} owns a Rust value: {found:?}"
             );
         }
-        for plain in ["Real.0", "VmCode.entry", "VmCode.unit", "Macro.id", "Free"] {
+        for plain in ["Real.0", "VmClosure.code", "Macro.id", "Free"] {
             assert!(
                 !found.iter().any(|f| f.starts_with(plain)),
                 "{plain}: {found:?}"
             );
         }
-        assert_eq!(FIELDS.len(), 45, "every field of every variant");
+        assert_eq!(FIELDS.len(), 41, "every field of every variant");
     }
 }
