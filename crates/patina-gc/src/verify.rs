@@ -472,7 +472,8 @@ mod tests {
     use crate::reservation::Reservation;
     use crate::roots::RootSet;
     use crate::test_model::{
-        CodeDesc, Ephemeron, HostHandle, Pair, TestModel, Vector, init_headered, init_pair,
+        CodeDesc, Ephemeron, HostHandle, Pair, Proc, TestModel, Vector, init_headered, init_pair,
+        init_proc, proc_meta,
     };
     use crate::visit::RootProvider;
     use crate::vm::VecBacked;
@@ -619,6 +620,21 @@ mod tests {
             self.gc.spaces().regions().stamped(word)
         }
 
+        /// A procedure of the descriptor `code`, which counts `free.len()`,
+        /// whose free variables are `free`.
+        fn procedure(&self, code: Word, free: &[Word]) -> Word {
+            let bytes = Proc::LAYOUT.size_for(free.len()).unwrap();
+            let p = self.gc.alloc(self.mutator.get(), bytes);
+            // SAFETY: the object's new bytes of the spaces' data, unread.
+            unsafe { init_proc(p, code, free.len()) };
+            let word = Word::from_raw(p.addr().get() as u64 | u64::from(Proc::LAYOUT.tag.bits()));
+            let f = self.gc.spaces().regions().stamped(word);
+            for (k, &w) in free.iter().enumerate() {
+                self.set(f, 1 + k, w);
+            }
+            f
+        }
+
         fn start(word: Word) -> Address {
             Address::new(Address::of_word(word).get())
         }
@@ -699,6 +715,36 @@ mod tests {
         let fresh = heap.alloc(&Pair::LAYOUT, 0);
         heap.set(root, 1, fresh);
         assert!(heap.verify(&[root], VerifyPhase::BeforeMajor).is_clean());
+    }
+
+    /// A procedure (5c.4, #1055), sized by its descriptor's count: clean
+    /// before and after a major, its descriptor and free variables reached
+    /// and its granules counted as the marker marked them; one whose word
+    /// 0 names no descriptor is no object.
+    #[test]
+    fn a_procedure_verifies_by_its_descriptor_s_count() {
+        let mut heap = Heap::new();
+        let code = heap.old(&CodeDesc::LAYOUT, 0);
+        heap.set(code, std::mem::offset_of!(CodeDesc, meta) / 8, proc_meta(3));
+        let free: Vec<Word> = (0..3).map(|_| heap.alloc(&Pair::LAYOUT, 0)).collect();
+        let f = heap.procedure(code, &free);
+        let before = heap.verify(&[f], VerifyPhase::BeforeMajor);
+        assert!(before.is_clean(), "{:?}", before.violations);
+        assert_eq!(before.objects, 5);
+        heap.major(&[f]);
+        let after = heap.verify(&[f], VerifyPhase::AfterMajor);
+        assert!(after.is_clean(), "{:?}", after.violations);
+        assert_eq!(after.objects, 5);
+        let bad = heap.procedure(free[0], &[free[1]]);
+        let report = heap.verify(&[bad], VerifyPhase::BeforeMajor);
+        assert!(
+            matches!(
+                report.violations[..],
+                [Violation::NotAnObject { from: None, word }] if word == bad
+            ),
+            "{:?}",
+            report.violations
+        );
     }
 
     #[test]

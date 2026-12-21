@@ -37,14 +37,14 @@ use crate::collector::{HeapError, MutatorSet, WeakRegistry};
 use crate::config::HeapConfig;
 use crate::finalize::FinalRegistry;
 use crate::foreign::{ForeignSpace, NoForeign};
-use crate::layout::{GRANULE, ObjectModel};
+use crate::layout::{GRANULE, KindId, ObjectModel};
 use crate::meta::STATE;
 use crate::mutator::Mutator;
 use crate::reservation::Reservation;
 use crate::roots::Roots;
 use crate::space::blocks::{BlockIndex, MEDIUM_MAX, block_state, space_id};
 use crate::space::mark::Refusal;
-use crate::space::marker::{MarkCounts, Marker};
+use crate::space::marker::{KINDS, KindMarks, MarkCounts, Marker};
 use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
 use crate::stats::{GcStats, PhaseTimes};
 use crate::visit::RootPass;
@@ -222,6 +222,10 @@ pub struct MarkRegion<M: ObjectModel> {
     spaces: Spaces,
     stats: GcStats,
     last_mark: MarkStats,
+    /// What the last major marked, by its kind's index (5c.4, #1055),
+    /// boxed: the collector moves with its heap, and a loan of it should
+    /// not copy 4 KiB.
+    last_kinds: Box<[KindMarks; KINDS]>,
     /// The steps the last major ran, in check and test builds.
     #[cfg(any(test, debug_assertions, feature = "gc-check"))]
     steps_run: Vec<EpilogueStep>,
@@ -264,6 +268,7 @@ impl<M: ObjectModel> MarkRegion<M> {
             spaces,
             stats: GcStats::default(),
             last_mark: MarkStats::default(),
+            last_kinds: Box::new([KindMarks::default(); KINDS]),
             #[cfg(any(test, debug_assertions, feature = "gc-check"))]
             steps_run: Vec::new(),
             model: PhantomData,
@@ -402,6 +407,14 @@ impl<M: ObjectModel> MarkRegion<M> {
     /// What the last major marked.
     pub fn last_mark(&self) -> MarkStats {
         self.last_mark
+    }
+
+    /// What the last major marked of `kind` (5c.4, #1055), objects and
+    /// granules: what an embedder tells the kinds it keeps in the blocks
+    /// apart by, core its pairs from its closures. Their sums over the
+    /// table are the last major's `marked_objects` and `marked_granules`.
+    pub fn last_marked_of(&self, kind: KindId) -> KindMarks {
+        self.last_kinds[kind.index()]
     }
 
     /// The steps the last major ran, in order: check and test builds.
@@ -580,6 +593,7 @@ impl<M: ObjectModel> MarkRegion<M> {
                 }
                 EpilogueStep::Statistics => {
                     stats.counts = marker.counts();
+                    self.last_kinds.copy_from_slice(marker.kind_counts());
                     stats.marked_bytes = stats.counts.marked_granules * GRANULE as u64;
                     stats.foreign_bytes =
                         marker.foreign_mut().map_or(0, |space| space.live_bytes());
@@ -660,7 +674,9 @@ mod tests {
     use crate::space::blocks::GRANULES_PER_BLOCK;
     #[cfg(all(unix, not(miri), any(debug_assertions, feature = "gc-check")))]
     use crate::space::blocks::RUN_BLOCKS;
-    use crate::test_model::{Ephemeron, HostHandle, TestModel, Vector, init_headered, init_pair};
+    use crate::test_model::{
+        Ephemeron, HostHandle, Pair, TestModel, Vector, init_headered, init_pair,
+    };
     use crate::visit::{RootProvider, SlotVisitor};
     use crate::vm::VecBacked;
     use crate::weak::test_table::TestHosts;
@@ -1973,6 +1989,42 @@ mod tests {
         }
         assert_eq!(heap.drained(), [2]);
         assert_eq!(heap.gc.steps_run(), STEPS);
+    }
+
+    /// 5c.4 (#1055): what a major marked, by kind, summing to what it
+    /// marked, and each major's own.
+    #[test]
+    fn a_major_counts_what_it_marked_by_kind() {
+        let mut heap = Heap::new();
+        let a = heap.pair(fixnum(1), fixnum(0));
+        let b = heap.pair(a, fixnum(0));
+        let _dead = heap.pair(fixnum(2), fixnum(0));
+        let root = heap.vector(&[b, a]);
+        heap.major(&[root]);
+        let marked = |kind| heap.gc.last_marked_of(kind);
+        assert_eq!(
+            marked(Pair::KIND),
+            KindMarks {
+                objects: 2,
+                granules: 2
+            }
+        );
+        // A header and two elements: 24 bytes, two granules.
+        assert_eq!(
+            marked(Vector::KIND),
+            KindMarks {
+                objects: 1,
+                granules: 2
+            }
+        );
+        let counts = heap.gc.last_mark().counts;
+        assert_eq!((counts.marked_objects, counts.marked_granules), (3, 4));
+        heap.major(&[a]);
+        let marked = |kind| heap.gc.last_marked_of(kind);
+        assert_eq!(
+            (marked(Pair::KIND).objects, marked(Vector::KIND)),
+            (1, KindMarks::default())
+        );
     }
 
     /// 5c.1 (#1055): an old object is marked, kept and freed as a small

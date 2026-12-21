@@ -17,7 +17,9 @@
 //! clauses 8 and 10 leave out (a heap whose every collection was lent its
 //! complete roots). K5's start bitmap and 5a.9's verifier are its detectors.
 
-use crate::layout::{GRANULE, HeaderRule, KindId, LayoutTable, Tag, TagDispatch};
+use crate::layout::{
+    GRANULE, HeaderRule, KindId, LayoutTable, ReferentLength, Tag, TagDispatch, TailLength,
+};
 use crate::meta::HASH_MOVED;
 use crate::space::blocks::{BLOCK, BlockIndex, Regions, space_id};
 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -130,9 +132,11 @@ impl Regions {
     /// 3. on a headered tag, word 0's low byte is a header's, and its type
     ///    code names a kind of `table` on that tag;
     /// 4. the size: a tailless kind's fixed size, whatever its header's 48
-    ///    bits hold (an identifier's payload), or a tailed kind's for the
-    ///    length those bits hold; 16 more where the start granule's
-    ///    `HASH_MOVED` is set (§14's `size`);
+    ///    bits hold (an identifier's payload), a tailed kind's for the
+    ///    length those bits hold, or a headerless tailed kind's for the
+    ///    length its word 0's referent holds, the referent validated by
+    ///    steps 1 to 3 (`Self::referent_length`; 5c.4, #1055); 16 more
+    ///    where the start granule's `HASH_MOVED` is set (§14's `size`);
     /// 5. the extent ends inside the block.
     ///
     /// Step 2 is the one range check: the entry, word 0 and the metadata
@@ -271,8 +275,14 @@ impl Regions {
             // length (`HeaderRule::Typed`).
             (_, None) => layout.size_for(0)?,
             (HeaderRule::Typed { .. }, Some(_)) => layout.size_for(length as usize)?,
-            // `LayoutTable::new` refuses a tail with no header.
-            (HeaderRule::Headerless, Some(_)) => return None,
+            // A headerless kind's tail is as long as its referent says
+            // (5c.4, #1055); `LayoutTable::new` refuses any other.
+            (HeaderRule::Headerless, Some(tail)) => match tail.length {
+                TailLength::Referent(rule) => {
+                    layout.size_for(self.referent_length(table, rule, start)? as usize)?
+                }
+                TailLength::Header => return None,
+            },
         };
         // SAFETY: `start` is in `block`, a block of the data, which both
         // callers have found: `object_at` by `block_of`, a rescan by
@@ -295,6 +305,79 @@ impl Regions {
             block,
             meta,
         })
+    }
+
+    /// The tail length the headerless object at `start`, in a block of the
+    /// data, takes from the object its word 0 references, by `rule` (5c.4,
+    /// #1055): a VM closure's free variables, which its descriptor counts.
+    /// The referent is validated as [`Self::object_at`] validates a word,
+    /// by steps 1 to 3 (a kind on its tag, an address in a block of a swept
+    /// space, a header whose type code names `rule.of` on that tag), with
+    /// its fixed words inside its block, since one of them is all this
+    /// reads; an immortal one is read too, live and never freed. `None`
+    /// where it refuses the referent, and in a check build a panic where
+    /// the referent's granule holds [`GC_POISON`], as for any stale
+    /// reference the marker meets.
+    ///
+    /// A live object's referent is always readable: the marker reaches the
+    /// object before it marks the referent, but a sweep frees only what the
+    /// marking before it left unmarked, and the object, which reaches its
+    /// referent, was marked then too.
+    #[inline]
+    fn referent_length(
+        &self,
+        table: &LayoutTable,
+        rule: ReferentLength,
+        start: Address,
+    ) -> Option<u64> {
+        // SAFETY: `start` is in a block of the data, `span_of`'s callers'
+        // contract, and on a granule.
+        let word = unsafe { self.slot_in_data(start) }.load();
+        let length = self
+            .referent_word(table, rule, word)
+            .map(|w| rule.length_in(w));
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        if length.is_none() {
+            self.refuse_poisoned_target(word);
+        }
+        length
+    }
+
+    /// The word of the referent `word` names that `rule` reads, validated
+    /// as [`Self::referent_length`] says.
+    #[inline]
+    fn referent_word(&self, table: &LayoutTable, rule: ReferentLength, word: Word) -> Option<Word> {
+        if !matches!(table.dispatch_word(word), TagDispatch::ByHeaderType) {
+            return None;
+        }
+        let at = Address::of_word(word);
+        let block = self.block_of(at)?;
+        // SAFETY: `block_of` answered the block, below the carve's count.
+        let space = unsafe { self.entry_of(block) }.space();
+        if !space_id::is_swept(space) && space != space_id::IMMORTAL {
+            return None;
+        }
+        // SAFETY: `at` is in `block`, a block of the data, and 16-aligned,
+        // as every address `of_word` answers.
+        let header = unsafe { self.slot_in_data(at) }.load().raw();
+        if header & 0xFF != HEADER_LOW {
+            return None;
+        }
+        // A header-dispatched tag has bit 2 set (`LayoutTable::new`,
+        // `with_header_alias`).
+        let tag = Tag::new((word.raw() & 0xF) as u8);
+        if table.kind_of(tag, Some((header >> 8) as u8))? != rule.of {
+            return None;
+        }
+        // The referent's fixed words inside its block; the word read is one
+        // of them (`LayoutTable::new`).
+        if table.kind(rule.of).fixed as usize > BLOCK - (at.get() - self.block_addr(block).get()) {
+            return None;
+        }
+        let word_at = Address::new(at.get() + rule.offset as usize);
+        // SAFETY: a fixed word of the referent, inside its block, checked
+        // above.
+        Some(unsafe { self.slot_in_data(word_at) }.load())
     }
 }
 

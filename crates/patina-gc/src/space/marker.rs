@@ -78,7 +78,7 @@ use std::collections::HashMap;
 
 use crate::foreign::{ForeignSpace, ForeignVisitor, NoForeign};
 use crate::host::HostId;
-use crate::layout::{FieldRole, GRANULE, ObjectModel, TagDispatch, TailRole};
+use crate::layout::{FieldRole, GRANULE, ObjectModel, TagDispatch, TailLength, TailRole};
 use crate::meta::{END, HASH_MOVED, KEYHINT, STATE};
 use crate::pending::PendingKeys;
 use crate::slot::HeapSlot;
@@ -105,15 +105,20 @@ pub(crate) const FOREIGN_WAIT: Word = Word::from_raw(2 << 3);
 /// scanned in chunks, its rest one range entry (§9.3).
 pub(crate) const CHUNK: u32 = 256;
 
+/// The kinds a table may hold, a `u8`'s values: the marker's counts by
+/// kind (5c.4, #1055).
+pub(crate) const KINDS: usize = 256;
+
 /// The least the stack's cap is, in bytes: 1 MiB (decision 7).
 const CAP_FLOOR_BYTES: usize = 1 << 20;
 
 /// What the marker counted in one marking.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MarkCounts {
-    /// Objects it marked.
+    /// Objects it marked: the sum of its counts by kind
+    /// ([`MarkRegion::last_marked_of`](crate::MarkRegion::last_marked_of)).
     pub marked_objects: u64,
-    /// The granules of those objects.
+    /// The granules of those objects, summed by kind as they are.
     pub marked_granules: u64,
     /// The most entries the stack held at once.
     pub stack_peak: usize,
@@ -155,6 +160,16 @@ pub struct MarkCounts {
     /// References to immortal objects it met, each time met: live, and
     /// neither marked nor traced (5c.1, #1055).
     pub immortal_refs: u64,
+}
+
+/// What one marking marked of one kind (5c.4, #1055): the marker counts
+/// by kind, and its totals are the sums.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KindMarks {
+    /// Objects of the kind it marked.
+    pub objects: u64,
+    /// Their granules.
+    pub granules: u64,
 }
 
 /// One entry of the mark stack.
@@ -249,6 +264,12 @@ pub(crate) struct Marker<'a, M: ObjectModel, F: ForeignSpace<M> = NoForeign> {
     /// word marked once this marking stays marked; 0, a fixnum's word,
     /// until the first.
     last_root: Word,
+    /// What it marked, by its kind's index: what [`Self::counts`] sums
+    /// into `marked_objects` and `marked_granules`, counted in their stead
+    /// with as many writes, so that an embedder reads what each kind kept
+    /// (core's pairs apart from its closures; 5c.4, #1055). A table holds
+    /// at most 255 kinds, so a kind's `u8` index needs no bounds check.
+    by_kind: [KindMarks; KINDS],
     /// Block references this marking has located and marked, by a hash of
     /// the word ([`recent_slot`]): a repeat needs no lookup, since marking
     /// is monotonic and what marking it did is done, as for
@@ -321,6 +342,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             after_trace: Vec::new(),
             foreign_waits: PendingKeys::default(),
             last_root: Word::from_raw(0),
+            by_kind: [KindMarks::default(); KINDS],
             recent: [Word::from_raw(0); RECENT],
         }
     }
@@ -333,7 +355,20 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
 
     /// What it has counted so far.
     pub(crate) fn counts(&self) -> MarkCounts {
-        self.counts
+        let (objects, granules) = self
+            .by_kind
+            .iter()
+            .fold((0, 0), |(o, g), k| (o + k.objects, g + k.granules));
+        MarkCounts {
+            marked_objects: objects,
+            marked_granules: granules,
+            ..self.counts
+        }
+    }
+
+    /// What it has marked so far, by kind's index.
+    pub(crate) fn kind_counts(&self) -> &[KindMarks; KINDS] {
+        &self.by_kind
     }
 
     /// Queue the host payload `id` names for the fixpoint, once per
@@ -717,8 +752,9 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     #[inline(always)]
     fn mark_span(&mut self, span: ObjSpan) -> Option<ObjSpan> {
         let old = self.spaces.mark_span(&span)?;
-        self.counts.marked_objects += 1;
-        self.counts.marked_granules += span.granules as u64;
+        let marks = &mut self.by_kind[span.kind.index()];
+        marks.objects += 1;
+        marks.granules += span.granules as u64;
         if old & KEYHINT != 0 {
             self.wake(span.start);
         }
@@ -1070,10 +1106,22 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         if let Some(tail) = kind.tail
             && tail.role == TailRole::Values
         {
-            // The header's length, held to the extent: a word past the
-            // object is never read.
             let room = (span.granules as usize * GRANULE).saturating_sub(tail.offset as usize) / 8;
-            let length = (regions.slot(span.start).load().raw() >> 16).min(room as u64) as u32;
+            let length = match tail.length {
+                // The header's length, held to the extent: a word past the
+                // object is never read.
+                TailLength::Header => {
+                    (regions.slot(span.start).load().raw() >> 16).min(room as u64) as u32
+                }
+                // Every word to the extent's end, which validation sized by
+                // the referent's length (5c.4, #1055), but a moved hash's
+                // trailing granule: a padding word is fixnum 0 (Invariant
+                // W), and the referent is not read again.
+                TailLength::Referent(_) => {
+                    let hash = if span.meta & HASH_MOVED != 0 { 2 } else { 0 };
+                    room.saturating_sub(hash) as u32
+                }
+            };
             let start = from.unwrap_or(0);
             let end = length.min(start.saturating_add(CHUNK));
             if end < length {
@@ -1337,13 +1385,14 @@ mod tests {
     use crate::space::blocks::MEDIUM_MAX;
     use crate::space::sos::{BumpBuffer, LocalAllocator};
     use crate::test_model::{
-        Bytes, Cell, CodeDesc, Cont, Ephemeron, Flonum, HostHandle, Str, TestModel, Vector,
-        init_headered, init_pair,
+        Bytes, Cell, CodeDesc, Cont, Ephemeron, Flonum, HostHandle, Pair, Proc, Str, TestModel,
+        Vector, init_headered, init_pair, init_proc, proc_meta,
     };
     use crate::vm::VecBacked;
     use crate::weak::test_table::TestHosts;
 
     const PAIR: u8 = 0b0100;
+    const PROC: u8 = 0b0101;
     const VECTOR: u8 = 0b0110;
     const STR: u8 = 0b1100;
     const BYTES: u8 = 0b1110;
@@ -1354,11 +1403,13 @@ mod tests {
         Word::from_raw(n << 3)
     }
 
-    /// The tests' heap: spaces of 2 MiB and one allocator.
+    /// The tests' heap: spaces of 2 MiB and one allocator, and what the
+    /// last marking marked of each kind.
     struct Heap {
         spaces: Spaces,
         buf: BumpBuffer,
         l: LocalAllocator,
+        kinds: [KindMarks; KINDS],
     }
 
     impl Heap {
@@ -1372,6 +1423,7 @@ mod tests {
                 spaces: Spaces::new(reservation).unwrap(),
                 buf: BumpBuffer::default(),
                 l: LocalAllocator::default(),
+                kinds: [KindMarks::default(); KINDS],
             }
         }
 
@@ -1407,6 +1459,39 @@ mod tests {
             self.set(e, 2, datum);
             self.set(e, 3, fixnum(0));
             e
+        }
+
+        /// A descriptor of no constants whose procedures have `nfree` free
+        /// variables (its `meta`).
+        fn descriptor(&self, nfree: u16) -> Word {
+            let d = self.headered(CodeDesc::LAYOUT, OTHER, 0);
+            self.set(
+                d,
+                std::mem::offset_of!(CodeDesc, meta) / 8,
+                proc_meta(nfree),
+            );
+            d
+        }
+
+        /// A procedure of `code`, a descriptor counting `free.len()`, whose
+        /// free variables are `free`.
+        fn procedure(&self, code: Word, free: &[Word]) -> Word {
+            let bytes = Proc::LAYOUT.size_for(free.len()).unwrap();
+            let p = if bytes > MEDIUM_MAX {
+                self.spaces.alloc_slow(&self.buf, &self.l, bytes)
+            } else {
+                self.spaces.alloc_small(&self.buf, &self.l, bytes)
+            };
+            // SAFETY: `bytes` new bytes of the spaces' data, unread.
+            unsafe { init_proc(p, code, free.len()) };
+            let w = self
+                .spaces
+                .regions()
+                .stamped(Word::from_raw(p.addr().get() as u64 | PROC as u64));
+            for (k, &f) in free.iter().enumerate() {
+                self.set(w, 1 + k, f);
+            }
+            w
         }
 
         fn vector(&self, elements: &[Word]) -> Word {
@@ -1471,6 +1556,13 @@ mod tests {
                 "the stack grew past its cap"
             );
             let counts = marker.counts();
+            self.kinds = *marker.kind_counts();
+            let sum = |f: fn(&KindMarks) -> u64| self.kinds.iter().map(f).sum::<u64>();
+            assert_eq!(
+                (sum(|k| k.objects), sum(|k| k.granules)),
+                (counts.marked_objects, counts.marked_granules),
+                "the counts by kind sum to what was marked"
+            );
             let regions = self.spaces.regions();
             for b in 0..self.spaces.pool().committed_blocks() {
                 let flags = regions.entry(BlockIndex::new(b)).flags();
@@ -2313,6 +2405,186 @@ mod tests {
         // granule is not followed.
         assert!(heap.marked(moved) && heap.marked(child) && heap.marked(only));
         assert!(!heap.marked(decoy));
+    }
+
+    /// A procedure (5c.4, #1055): marked with its descriptor, which word 0
+    /// references, and its free variables, as many as the descriptor
+    /// counts, its extent sized by them; each counted under its kind.
+    #[test]
+    fn a_procedure_is_marked_with_its_descriptor_and_free_variables() {
+        let mut heap = Heap::new();
+        let free: Vec<Word> = (0..5).map(|k| heap.pair(fixnum(k), fixnum(0))).collect();
+        let code = heap.descriptor(5);
+        let lost = heap.pair(fixnum(9), fixnum(0));
+        let f = heap.procedure(code, &free);
+        let counts = heap.mark(&[f], None);
+        assert!(heap.marked(f) && heap.marked(code));
+        assert!(free.iter().all(|&p| heap.marked(p)));
+        assert!(!heap.marked(lost));
+        // The procedure's 8 + 40 bytes, the descriptor's 48, five pairs.
+        assert_eq!(counts.marked_objects, 7);
+        assert_eq!(counts.marked_granules, 3 + 3 + 5);
+        assert_eq!(
+            heap.kinds[Proc::KIND.index()],
+            KindMarks {
+                objects: 1,
+                granules: 3
+            }
+        );
+        assert_eq!(
+            heap.kinds[CodeDesc::KIND.index()],
+            KindMarks {
+                objects: 1,
+                granules: 3
+            }
+        );
+        assert_eq!(
+            heap.kinds[Pair::KIND.index()],
+            KindMarks {
+                objects: 5,
+                granules: 5
+            }
+        );
+        assert_eq!(counts.refused_words, 0, "{counts:?}");
+    }
+
+    /// Procedures of each count up to a few granules: the descriptor's
+    /// count, never the object's padding, which is fixnum 0, is its length.
+    #[test]
+    fn a_procedure_s_length_is_its_descriptor_s_count() {
+        for n in 0..6u16 {
+            let mut heap = Heap::new();
+            let free: Vec<Word> = (0..n)
+                .map(|k| heap.pair(fixnum(k.into()), fixnum(0)))
+                .collect();
+            let code = heap.descriptor(n);
+            let f = heap.procedure(code, &free);
+            let counts = heap.mark(&[f], None);
+            assert!(free.iter().all(|&p| heap.marked(p)), "{n}");
+            let granules = Proc::LAYOUT.size_for(n.into()).unwrap() / GRANULE;
+            assert_eq!(
+                counts.marked_granules,
+                granules as u64 + 3 + u64::from(n),
+                "{n}"
+            );
+        }
+    }
+
+    /// A procedure of more free variables than a chunk is scanned in
+    /// chunks, each rest sized by its extent, as the first was.
+    #[test]
+    fn a_procedure_longer_than_a_chunk_is_scanned_in_chunks() {
+        let mut heap = Heap::new();
+        let n = CHUNK as usize * 2 + 5;
+        let free: Vec<Word> = (0..n)
+            .map(|k| heap.pair(fixnum(k as u64), fixnum(0)))
+            .collect();
+        let code = heap.descriptor(n as u16);
+        let f = heap.procedure(code, &free);
+        let counts = heap.mark(&[f], None);
+        assert!(free.iter().all(|&p| heap.marked(p)));
+        assert_eq!(counts.marked_objects, n as u64 + 2);
+    }
+
+    /// Word 0 names no descriptor (a cell, a fixnum, a pair): no length,
+    /// so the procedure is refused, and nothing it holds is followed.
+    #[test]
+    fn a_procedure_whose_word_0_names_no_descriptor_is_refused() {
+        let mut heap = Heap::new();
+        let child = heap.pair(fixnum(1), fixnum(0));
+        let cell = heap.headered(Cell::LAYOUT, OTHER, 0);
+        let pair = heap.pair(fixnum(2), fixnum(0));
+        let codes = [cell, fixnum(3), pair];
+        let procs: Vec<Word> = codes
+            .iter()
+            .map(|&code| heap.procedure(code, &[child]))
+            .collect();
+        let counts = heap.mark(&procs, None);
+        assert!(procs.iter().all(|&f| !heap.marked(f)));
+        assert!(!heap.marked(child) && !heap.marked(cell) && !heap.marked(pair));
+        assert_eq!(counts.refused_words, 3, "{counts:?}");
+        assert_eq!(counts.marked_objects, 0);
+    }
+
+    /// A descriptor whose count would take its procedure past the block is
+    /// refused, as a header's length past the block is: validation holds
+    /// the extent to the block whatever the referent says.
+    #[test]
+    fn a_count_past_the_block_is_refused() {
+        let mut heap = Heap::new();
+        let child = heap.pair(fixnum(1), fixnum(0));
+        let code = heap.descriptor(1);
+        let f = heap.procedure(code, &[child]);
+        heap.set(
+            code,
+            std::mem::offset_of!(CodeDesc, meta) / 8,
+            proc_meta(u16::MAX),
+        );
+        let counts = heap.mark(&[f], None);
+        assert!(!heap.marked(f) && !heap.marked(child) && !heap.marked(code));
+        assert_eq!(counts.refused_words, 1, "{counts:?}");
+    }
+
+    /// A procedure's moved hash's trailing granule is no free variable: the
+    /// scan stops at the extent less the granule.
+    #[test]
+    fn a_procedure_s_scan_skips_a_moved_hash_s_granule() {
+        let mut heap = Heap::new();
+        let decoy = heap.pair(fixnum(0), fixnum(0));
+        let child = heap.pair(fixnum(1), fixnum(0));
+        let code = heap.descriptor(1);
+        let p = heap.spaces.alloc_small(&heap.buf, &heap.l, 32);
+        // SAFETY: 32 new bytes of the spaces' data, unread: a procedure of
+        // one free variable and a hash's granule.
+        unsafe { init_proc(p, code, 3) };
+        let moved = heap
+            .spaces
+            .regions()
+            .stamped(Word::from_raw(p.addr().get() as u64 | PROC as u64));
+        heap.set(moved, 1, child);
+        heap.set(moved, 2, decoy);
+        heap.set(moved, 3, decoy);
+        let at = Address::new(p.addr().get());
+        heap.spaces.regions().meta(at).fetch_or(HASH_MOVED);
+        let counts = heap.mark(&[moved], None);
+        assert!(heap.marked(moved) && heap.marked(child) && heap.marked(code));
+        assert!(!heap.marked(decoy));
+        assert_eq!(counts.marked_granules, 2 + 3 + 1);
+    }
+
+    /// Procedures past a cap of one are rescanned, word by word to their
+    /// `END`, with no descriptor read, and mark all the same.
+    #[test]
+    fn procedures_past_the_cap_are_rescanned_by_their_words() {
+        let mut heap = Heap::new();
+        let code = heap.descriptor(2);
+        let n = CHUNK as usize + 9;
+        let mut all = vec![code];
+        let procs: Vec<Word> = (0..n)
+            .map(|k| {
+                let a = heap.pair(fixnum(k as u64), fixnum(0));
+                let b = heap.pair(a, fixnum(0));
+                all.extend([a, b]);
+                heap.procedure(code, &[a, b])
+            })
+            .collect();
+        all.extend(&procs);
+        let v = heap.vector(&procs);
+        all.push(v);
+        let counts = heap.mark(&[v], Some(1));
+        assert!(
+            counts.overflows > 0 && counts.rescanned_blocks > 0,
+            "{counts:?}"
+        );
+        assert!(all.iter().all(|&o| heap.marked(o)));
+        assert_eq!(counts.marked_objects, all.len() as u64);
+        assert_eq!(
+            heap.kinds[Proc::KIND.index()],
+            KindMarks {
+                objects: n as u64,
+                granules: 2 * n as u64
+            }
+        );
     }
 
     /// A stale word that marks a granule inside a live vector plants an

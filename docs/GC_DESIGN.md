@@ -222,9 +222,11 @@ allocations measured below 2²⁵ (a 64 MiB one at about 0x118_a642), and
 
 **What core counts of the pairs.** The blocks keep no free list of pairs
 and no count of what a major freed, so core counts them itself: every
-`alloc_pair`, and the pairs each major kept (`MarkStats`'s marked objects,
-every one a pair until another kind moves), from which a sweep's freed
-count is figured (`pairs_kept`, `pairs_since_gc`). So `last-marked` and
+`alloc_pair`, and the pairs each major kept, which the marker counts by
+kind (`MarkRegion::last_marked_of`, 5c.4: objects and granules by kind,
+counted in place of its two totals with as many writes, and summed into
+`MarkStats`'s), from which a sweep's freed count is figured (`pairs_kept`,
+`pairs_since_gc`). So `last-marked` and
 `last-swept` still count pairs, L is still 16 B a live pair, and each `cons`
 still charges 16 B, as the arena's slot did: core counts every pair in Rust,
 so the trigger needs no slow-path switch on the carrier; that comes with
@@ -254,15 +256,43 @@ build does. No `HASHED` bit: nothing moves before stage 8
 
 **The transitional tag alias** (5b.5, #1054). A layout `Tag` has bit 2
 set, and a pair's tag `011` has it clear until 5f gives the pair `0100`.
-So a model may alias a three-bit tag with bit 2 clear to one of its
+So a model may alias a three-bit tag at a 16-aligned object to one of its
 headerless kinds (`LayoutTable::with_alias`, `declare_layouts!`'s
 `alias_tags:`). `object_at`, the marker and the verifier then read a word
 of that tag as the kind's object at its address
 (`LayoutTable::dispatch_word`, `names_block_object`), and the model's
 `is_reference` counts it. A word with bit 3 set, which no 16-byte-aligned
-object's word has, stays no reference. Core's table aliases `011` to its
-pair since pairs moved (5b.5's second PR), in place of the foreign tag it
-named for the arena pair; the alias goes at 5f (#1058).
+object's word has, is not the alias: no reference where bit 2 is clear
+too. Core's table aliases `011` to its pair since pairs moved (5b.5's
+second PR), in place of the foreign tag it named for the arena pair; the
+alias goes at 5f (#1058). Since 5c.4 the tag may have bit 2 set, as the VM
+closure's `110` has, whose four bits read `0110`, §5's final vector tag,
+while its kind is declared on `0101`: no kind may be declared on such a
+nibble, nor another alias or a header alias take it.
+
+**A length in the referent** (5c.4, #1055). §6's VM closure has no
+header: word 0 references its code descriptor, which counts its free
+variables. So a headerless kind with a tail of values may say where its
+length is read instead of a header (`TailLength::Referent`,
+`declare_layouts!`'s `length: bits LO..HI of KIND.FIELD`): bits of a fixed
+word, fixnum or raw, of the object its word 0 references, which must be of
+a headered kind of the table, never barriered (`LayoutTable::new` checks
+it). `object_at` sizes such an object by validating the referent as it
+validates any word (a kind on its tag, a block of a swept or the immortal
+space, a header of that kind, its fixed words inside the block) and reading
+the bits, so the extent stays inside the block whatever the referent says;
+a referent it refuses refuses the object, and a check build names a
+referent the poisoning sweep freed. The marker then scans the tail to the
+extent's end, less a moved hash's granule, without reading the referent
+again: a padding word is fixnum 0 (Invariant W). The rescan traces a
+headerless object's words to its `END` as before, and the lazy sweep
+reads no object. What no check can test, that the word read never changes
+under a live object and that word 0 is written only as the object is made,
+is the model's promise (`LayoutPromise`'s fourth clause). A live object's
+referent is always readable: a sweep frees only what the marking before it
+left unmarked, and the object, which reaches its referent, was marked
+then. `TestModel`'s `Proc` reads bits 3 to 19 of its `CodeDesc`'s `meta`;
+core's closure follows in 5c.4's second PR.
 
 **The header alias** (5c.3, #1055). A headered kind that moves into the
 blocks before 5f keeps the word the arenas give it: tag `111` at its

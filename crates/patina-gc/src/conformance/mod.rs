@@ -47,7 +47,8 @@ use crate::roots::{RootSet, Roots};
 use crate::space::blocks::{GRANULES_PER_BLOCK, MEDIUM_MAX};
 use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
 use crate::test_model::{
-    Cell, Cont, Ephemeron, HostHandle, Pair, Str, TestModel, Vector, init_headered, init_pair,
+    Cell, CodeDesc, Cont, Ephemeron, HostHandle, Pair, Proc, Str, TestModel, Vector, init_headered,
+    init_pair, init_proc, proc_meta,
 };
 use crate::verify::{VerifyPhase, verify_with_hosts};
 use crate::visit::{RootPass, RootProvider, SlotVisitor};
@@ -280,12 +281,16 @@ impl<C: UnderTest> Heap<C> {
     }
 
     /// The new object of `kind` with a tail of `len` at `p`, initialized,
-    /// as a word.
+    /// as a word. A procedure's word 0 is fixnum 0 until its maker writes
+    /// its descriptor ([`Self::procedure`]).
     fn init(&self, p: std::ptr::NonNull<u8>, kind: &KindLayout, len: usize) -> Word {
         let spaces = self.gc.spaces();
         if kind.id == Pair::LAYOUT.id {
             // SAFETY: 16 new bytes of the spaces' data, unread.
             unsafe { init_pair(p, fixnum(0), fixnum(0)) };
+        } else if kind.id == Proc::LAYOUT.id {
+            // SAFETY: the object's new bytes of the spaces' data, unread.
+            unsafe { init_proc(p, fixnum(0), len) };
         } else {
             // SAFETY: the object's new bytes of the spaces' data, unread.
             unsafe { init_headered(p, kind.id, len) };
@@ -297,6 +302,26 @@ impl<C: UnderTest> Heap<C> {
 
     fn alloc(&self, kind: &KindLayout, len: usize) -> Word {
         self.alloc_by(0, kind, len)
+    }
+
+    /// A descriptor of no constants whose procedures have `nfree` free
+    /// variables (5c.4, #1055).
+    fn descriptor(&self, nfree: u16) -> Word {
+        let d = self.alloc(&CodeDesc::LAYOUT, 0);
+        self.set(
+            d,
+            std::mem::offset_of!(CodeDesc, meta) / 8,
+            proc_meta(nfree),
+        );
+        d
+    }
+
+    /// A procedure of `code`, a descriptor counting `nfree`, its free
+    /// variables fixnum 0.
+    fn procedure(&self, code: Word, nfree: usize) -> Word {
+        let f = self.alloc(&Proc::LAYOUT, nfree);
+        self.set(f, 0, code);
+        f
     }
 
     fn pair(&self, car: Word, cdr: Word) -> Word {
@@ -408,8 +433,8 @@ impl Lcg {
 /// An object of a generated graph, and the edges it was given.
 #[derive(Clone, Debug)]
 enum Node {
-    /// A pair, vector, cell or continuation: the value slots, by word
-    /// index, and the node each holds, if any.
+    /// A pair, vector, cell, continuation, descriptor or procedure: the
+    /// value slots, by word index, and the node each holds, if any.
     Strong(Vec<(usize, Option<usize>)>),
     /// An ephemeron: its key node (none: an immediate key) and its datum.
     Ephemeron {
@@ -449,14 +474,13 @@ impl Graph {
     fn build<C: UnderTest>(heap: &mut Heap<C>, rng: &mut Lcg, n: usize) -> Self {
         let mut words = Vec::with_capacity(n);
         let mut shapes = Vec::with_capacity(n);
-        // A mixed heap's graphs have immortal leaves too; a small one's
-        // draw as they did before the immortal space.
+        // A mixed heap's graphs have immortal leaves too.
         let kinds = if heap.placement == Placement::Mixed {
-            9
+            10
         } else {
-            8
+            9
         };
-        for _ in 0..n {
+        while words.len() < n {
             let (word, shape) = match rng.below(kinds) {
                 0 | 1 => (heap.alloc(&Pair::LAYOUT, 0), 0),
                 2 => {
@@ -471,6 +495,18 @@ impl Graph {
                 5 => (heap.alloc(&Ephemeron::LAYOUT, 0), 30),
                 6 => (heap.alloc(&HostHandle::LAYOUT, 0), 40),
                 7 => (heap.alloc(&Str::LAYOUT, 3), 50),
+                // A descriptor, then a procedure of it, whose length the
+                // descriptor counts (5c.4, #1055); a pair where only one
+                // node is left to draw.
+                8 if words.len() + 2 <= n => {
+                    let nfree = rng.below(4) as u16;
+                    let code = heap.descriptor(nfree);
+                    words.push(code);
+                    shapes.push(70);
+                    let nfree = usize::from(nfree);
+                    (heap.procedure(code, nfree), 80 + nfree)
+                }
+                8 => (heap.alloc(&Pair::LAYOUT, 0), 0),
                 _ => (heap.alloc_immortal(&Str::LAYOUT, 3), 60),
             };
             words.push(word);
@@ -502,6 +538,19 @@ impl Graph {
                 }
                 50 => Node::Leaf,
                 60 => Node::Immortal,
+                // A descriptor of no constants: no value slot.
+                70 => Node::Strong(Vec::new()),
+                // A procedure: its descriptor, drawn just before it, at
+                // word 0, then its free variables.
+                s if s >= 80 => {
+                    let mut edges = vec![(0, Some(i - 1))];
+                    for k in 1..=s - 80 {
+                        let to = pick(rng);
+                        heap.set(w, k, to.map_or(fixnum(k as u64), |j| words[j]));
+                        edges.push((k, to));
+                    }
+                    Node::Strong(edges)
+                }
                 _ => {
                     // A pair's slots are words 0 and 1; a headered kind's
                     // start after its header.
