@@ -90,10 +90,11 @@ objects: Vec<HeapObjectData>,               // free_objects
 Pairs are in none of them: since 5b.5 (#1054) a pair is a granule of the
 collector's blocks, below, and its word is the granule's address (§3.2).
 
-- `HeapObjectData` has 28 variants beside `Free` (`pub enum
+- `HeapObjectData` has 27 variants beside `Free` (`pub enum
   HeapObjectData`). A VM code descriptor is none of them since 5c.3
   (#1055): it is a `T_CODE` object in the non-moving space (§5.2's "Code
-  descriptors").
+  descriptors"). Nor is a VM closure since 5c.4: it is a headerless object
+  of the small-object space, its word its address (§3.2).
 - The arenas' allocators (`Heap::alloc_vector`, `alloc_string_chars`, and
   the private `alloc_object` beneath the typed object allocators) pop a
   slot from the arena's free list, and push a new one only when the list is
@@ -194,6 +195,18 @@ and `heap_index` refuses a pair's word (its bits 35–47 set). The pair
 accessors need the collector in the heap: while a collection has it out
 (`Heap::take_region`) nothing reads or allocates a pair.
 
+**A VM closure is an address** since 5c.4 (#1055), which deleted its
+arena variant: its 16-aligned address in the small-object space with the
+tag `110`, and in a check build its granule's stamp, as a pair's. Only
+`Heap::alloc_vm_closure` and `alloc_vm_closure_unchecked` (the VM's
+`MakeClosure`) make one, writing its descriptor, its free variables and
+its padding as initializing stores (`heap/block_closures.rs`). Its length
+is its descriptor's count (§3's "A length in the referent"), which the
+allocation asserts in every build. The accessors check the same things a
+pair's do: in every build that the address is in the data, and that a free
+variable read in place is below its descriptor's count; in a check build a
+stale stamp and a `GC_POISON` word.
+
 **A `111` word is told by magnitude** since 5c.2 (#1055): any of its bits
 36–47 set means a block address, none an arena index (#1052's rule;
 `TaggedValue::BLOCK_BITS`). An arena reference is below 2³⁵ and a check
@@ -291,8 +304,17 @@ under a live object and that word 0 is written only as the object is made,
 is the model's promise (`LayoutPromise`'s fourth clause). A live object's
 referent is always readable: a sweep frees only what the marking before it
 left unmarked, and the object, which reaches its referent, was marked
-then. `TestModel`'s `Proc` reads bits 3 to 19 of its `CodeDesc`'s `meta`;
-core's closure follows in 5c.4's second PR.
+then. `TestModel`'s `Proc` reads bits 3 to 19 of its `CodeDesc`'s `meta`.
+Core's VM closure reads bits 23 to 39 of its descriptor's `meta` since
+5c.4's second PR: the descriptor packs its constants' number (bits 3–23),
+its closures' words after their descriptor's (23–39) and the free variables
+they hold in place (39–55) into the one fixnum word, so no descriptor grows
+(`heap/block_code.rs`' `ClosureCounts`). `Heap::alloc_vm_code` writes it as
+it makes the descriptor, and `release_vm_code` never touches it. A closure
+of more free variables than the small-object space's 8 KiB holds, more than
+1,022, keeps them all in a vector, its one word after the descriptor's,
+until the large-object space (#1056): its descriptor counts one word and
+none in place.
 
 **The header alias** (5c.3, #1055). A headered kind that moves into the
 blocks before 5f keeps the word the arenas give it: tag `111` at its
@@ -823,7 +845,7 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | `PromiseBox` | delayed thunk / forced value, a plain field written through the funnel |
 | `Values` | each element |
 | `MutableCell` | inner value |
-| `VmClosure` | each of `free_vars` + its code's descriptor (#942); no environment: its unit's link table holds the namespace, which the descriptor traces (#836, #943) |
+| a VM closure (5c.4: no arena variant) | traced by the marker from core's layout table, not by `trace_object_children`: word 0, its code's descriptor (#942), then its free variables, the kind's tail, as many as the descriptor's `meta` counts (§3's length in the referent), a spilled closure's vector among them; the reference walks trace it the same way (`Heap::trace_vm_closure`). No environment: its unit's link table holds the namespace, which the descriptor traces (#836, #943) |
 | a code descriptor (5c.3: no arena variant) | traced by the marker from core's layout table, not by `trace_object_children`: each of its constants, the kind's tail, nested descriptors among them, and through its host field its code store entry's link table, once a major however many of the unit's descriptors are marked, and any constants the entry holds (`CorePayloads::trace`, #943, #1055); the reference marker and the verifier by `trace_children` (`Heap::trace_vm_code`). A check build refuses a released descriptor that marking reaches (#943, "Code descriptors" in §5.2) |
 | `Procedure` | nothing: a primitive, its name, arity and registry index (a tree-walker closure is `Closure` since #990) |
 | `Macro` | each of its `literals`, which its patterns and templates name by index (#718, §9.6); no value but its `scopes`, the id of its template scopes' set, whose bit it sets in `MarkBits::scope_sets` as an identifier does (§9.9, #789), and `carried`, a count; and its host payload (4g.8, #1026), the `Rc<MacroPayload>` the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones it out under one short access and traces it with the table closed, inside `drain` and the one fixpoint (§4.6), by its derived trace: its body, `CompiledMacro`, with `definition_env` and each `foreign_expansions` environment (`walks::env`, queued) — the latter traced since #623; the registry also roots each while its library is registered, and since #834 nothing else need once a redefinition replaces it, since an importer holds the library's cells and not its environment (`CompiledMacro`'s derived trace, #686) — and each of its relinks' records (#837, §9.6: `CarriedRelink`'s derived trace, its spellings and scope id skipped by name) |
@@ -1523,7 +1545,7 @@ inventory below names a frame's parts as its view does (`CallFrame`).
 |-------|-------|-------|
 | the stack's registers | **yes** | Slots (`Cell`s, #682), reported by the walk of the frames (`gc_roots::trace_frames`, #906), which `trace_roots` runs after the derived trace, whose `ExecutionState` skips the register stack for it: for each frame, top first, the registers the per-PC compiler map at its pc keeps, a run at a time, and every other register of its window, a completed expression temporary (#423), overwritten as the walk passes it ("Temporary retirement" below); local bindings remain conservative. Every word lies in a frame (`PRD/GC_PRD.md` §11.1, invariant 1; #714): a frame is its header and its window, the walk goes from one frame to the next by the distance its header records, and a debug build first checks that the frames tile the buffer (`FrameStack::assert_frames_tile`). A push fills each register no argument or operand writes, a reused window's too. Until #908 the registers were a vector of their own, and the walk reported a register it found outside every window with the rest. Until #714 two words lay outside, rooted by the whole-vector trace of the time and left alone by retirement, which read only windows: the window a finished wind step left behind (`finish_wind_step`) and `run_apply_proc`'s scratch slot past the caller's window |
 | `answer` | **yes** | Pinned (#714). The value `return_into` was handed for a destination of `CallFrame::NO_RETURN`, a higher-order primitive's callback, which writes no register: `call_any` takes back an immediate callee's at once, with no safe point between; the loop a callback's frame runs on takes its own at its exit. A value nobody is there to take (a continuation that re-entered the callback after its primitive returned) is not stored: `return_into` refuses it (`DeadReturn`, #972). Beside it `answer_floor`, a depth and no value: where a live callback's value is taken |
-| a frame's `closure` | **yes** | A slot, the word of the frame's header below its first register, reported by the walk as the registers are (#908; by the frame's own derived trace while frames were a vector): the frame's `VmClosure`, or the immediate `CallFrame::NO_CLOSURE` (`types/mod.rs`). A bare `Option<ObjectIndex>` with a visitor method of its own until #683 |
+| a frame's `closure` | **yes** | A slot, the word of the frame's header below its first register, reported by the walk as the registers are (#908; by the frame's own derived trace while frames were a vector): the frame's VM closure, a `110` word in the blocks since 5c.4, or the immediate `CallFrame::NO_CLOSURE` (`types/mod.rs`). A bare `Option<ObjectIndex>` with a visitor method of its own until #683 |
 | a frame's `code`, `running` | **yes** (#942) | Slots. Each frame's header holds its code's descriptor (a `T_CODE` object, "Code descriptors" below) as its `code` word, which the walk reports where it lives, for every frame (#908 made the header; until #942 the word was an address the walk read as a fixnum); and `RunningCode` (`execution_state.rs`) holds the descriptor of the code the dispatch loop's cache reads, written where the cache changes and put back when a nested loop ends,
 from a Rust local the nested loop keeps: beneath a nested loop with no
 driver nothing collects, and beneath the one nested loop that may, a load
@@ -4831,7 +4853,8 @@ from growing.
   until it is listed, so it is added on purpose. A payload that changes after
   the object is made needs no `Rc`, `RefCell` or `Cell`: every mutator store arrives with
   `&mut Heap`, through the funnel or `Heap::promise_update`, so such a
-  payload can be a plain field, as `VmClosure.free_vars` is. So can the
+  payload can be a plain field, as `VmClosure.free_vars` was until 5c.4
+  moved the closure into the blocks (#1055). So can the
   ephemeron, which the mark phase breaks through `&mut Heap` once its visitor
   is done (4g.1, #1019), the record's fields (4g.6, #1024), and the
   promise's box, which `Heap::promise_update`
@@ -4846,8 +4869,9 @@ from growing.
   left `SHARED_WRAPPERS` empty; the scan takes the wrappers as a parameter,
   and its positive control passes `CarriedRelink` to it. Beside
   `SHARED_PAYLOADS`, `DROP_PAYLOADS` holds every payload field whose type
-  still needs `Drop`, plain fields such as `VmClosure.free_vars` among them,
-  each with the stage-5 sub-stage that takes it out, and its test holds it
+  still needs `Drop`, plain fields such as `Values.0` among them,
+  each with the stage-5 sub-stage that takes it out (5c.4 took
+  `VmClosure.free_vars` off, #1055), and its test holds it
   to the compiler's `needs_drop` both ways (GC stage 4g's gate, #1027).
 
 The last two are tests in

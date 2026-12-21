@@ -117,6 +117,6 @@ mod tests {
                 "{plain}: {found:?}"
             );
         }
-        assert_eq!(FIELDS.len(), 41, "every field of every variant");
+        assert_eq!(FIELDS.len(), 39, "every field of every variant");
     }
 }

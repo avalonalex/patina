@@ -3846,8 +3846,9 @@ mod tests {
         assert_eq!(primitive, OBJECT_SLOT_BYTES);
         // A closure's payload is charged with its slot, as one allocation,
         // and its frame as none: thirteen objects, each continuation kind's
-        // among them (#945), and three closures.
-        assert_eq!(heap.allocs_since_gc(), 13);
+        // among them (#945), and three closures; and since 5c.4 a second VM
+        // closure, and the two descriptors the VM closures are made of.
+        assert_eq!(heap.allocs_since_gc(), 16);
     }
 
     /// An arena pair is charged its slot at its allocation. A block pair

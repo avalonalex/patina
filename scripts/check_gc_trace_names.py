@@ -82,6 +82,9 @@ TRACE_FUNCTIONS = {
     # (5c.3, #1055); a major traces it by the layout table and the code
     # store entry (`CorePayloads::trace`, in arena_space.rs).
     "crates/patina-core/src/heap/block_code.rs": ["trace_vm_code"],
+    # A VM closure's trace for the same walks (5c.4, #1055); a major traces
+    # it by the layout table, its length read from its descriptor.
+    "crates/patina-core/src/heap/block_closures.rs": ["trace_vm_closure"],
     # Core's walks of the structures shared off the heap through `Rc` (D1
     # (b), #1053): the walk state's queues and the drain, environments with
     # the frame account.

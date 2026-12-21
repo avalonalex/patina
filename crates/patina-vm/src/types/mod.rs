@@ -90,10 +90,11 @@ impl CallFrame<'_> {
     /// its value: its return is refused (`DeadReturn`, #972).
     pub(crate) const NO_RETURN: Reg = Reg::MAX;
 
-    /// The closure this frame runs, if it runs one.
+    /// The closure this frame runs, if it runs one: a `110` word since
+    /// 5c.4 (#1055), where a frame that runs none holds an immediate.
     #[inline(always)]
     pub fn closure(&self) -> Option<TaggedValue> {
-        self.closure.is_object().then_some(self.closure)
+        self.closure.is_closure().then_some(self.closure)
     }
 }
 

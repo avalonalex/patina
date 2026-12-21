@@ -48,15 +48,32 @@ no conversion is the right baseline.
 
 ## 3. Closures: Flat Representation
 
-**Decision:** VM closures use a flat `free_vars: Vec<TaggedValue>` array.
+**Decision:** a VM closure is flat: its code's descriptor, then its free
+variables, inline, in one headerless object of the collector's small-object
+space (GC stage 5c.4, #1055; `PRD/GC_PRD.md` §6's procedure row).
 
-```rust
-// Stored on heap as HeapObjectData::VmClosure
-HeapObjectData::VmClosure {
-    code: TaggedValue,               // the code's descriptor (a `T_CODE` object, #942, #1055)
-    free_vars: Vec<TaggedValue>,     // captured values by index, O(1) access
-}
+```text
+a + 0    code     the code's descriptor, a `T_CODE` object (#942, #1055)
+a + 8    fv₀      captured values by index, O(1) access
+a + 16   fv₁
+…                 as many as the descriptor counts, `8 + 8n` bytes in all,
+                  padded to a granule with fixnum 0
 ```
+
+Its word is `a | 110`, its address with the transitional tag map's closure
+tag, which it keeps until 5f; in a check build the granule's stamp sits in
+bits 48–63, as a pair's. The low four bits of the word read `0110`, which core's
+layout table aliases to its closure kind, declared on `0101`, §5's procedure
+tag. The closure has no header, so its length is its descriptor's: the
+descriptor's `meta` word counts the free variables its code captures, which
+pass 5 records on the `CodeBody` (`num_free`) and `load_unit` hands to the
+descriptor, and the collector reads that count to size the closure (the kind's
+`length:` clause, `docs/GC_DESIGN.md` §3.5). A closure of more free variables
+than the space's 8 KiB holds, more than 1,022, keeps them all in a vector, its
+one word after the descriptor's, until the large-object space (#1056).
+`MakeClosure` writes its registers straight into the closure as it is made;
+`LoadClosure` reads one word, and the funnel's store (`ClosureFree`) writes
+one. A closure holds no `Rc` and needs no `Drop`.
 
 The code is a heap object, its descriptor (#942): the constants and its
 unit's link table, which it holds and traces (#943), the VM's id of the
@@ -82,7 +99,7 @@ emission, `link` indexing the name in the code unit's link table
 record it linked, in a pinned entry (#837, `docs/VM_COMPILER.md` §10.5).
 No runtime hash lookup for local/closure variables.
 
-**Global variables** are never captured into closure `free_vars` — `LoadGlobal`
+**Global variables** are never captured into a closure's free variables — `LoadGlobal`
 reads them at run time through the record the unit's link table linked at
 load, so a later definition or import of the name is seen
 (`docs/VM_ISA.md` §4.1).
@@ -116,7 +133,7 @@ fp+0   ret      0 in an interpreter's frame
 fp+8   link     distance to the caller in bytes | nregs | flags
 fp+16  code     the code's descriptor, a value (#942)
 fp+24  meta     pc | return_reg
-fp+32  closure  the VmClosure, or CallFrame::NO_CLOSURE
+fp+32  closure  the closure, a `110` word, or CallFrame::NO_CLOSURE
 fp+40  r0 … rₙ₋₁
 ```
 
