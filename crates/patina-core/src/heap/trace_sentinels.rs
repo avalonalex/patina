@@ -1193,7 +1193,10 @@ fn vm_closure_free_variables() {
         "Closure.code: the descriptor survives"
     );
     assert_eq!(heap.get_vm_closure_free_var(closure, 2), Some(last));
-    assert_eq!(heap.get_vm_closure_free_var(spilling, most - 1), Some(spilled));
+    assert_eq!(
+        heap.get_vm_closure_free_var(spilling, most - 1),
+        Some(spilled)
+    );
 }
 
 /// A VM code descriptor, every field (#942, #943): its constants, the

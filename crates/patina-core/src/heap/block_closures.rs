@@ -106,7 +106,11 @@ impl Heap {
     ///
     /// Where `code` is not a live descriptor of this heap, or its count is
     /// not `free_vars.len()`; while a collection has the collector out.
-    pub fn alloc_vm_closure(&mut self, code: TaggedValue, free_vars: &[TaggedValue]) -> TaggedValue {
+    pub fn alloc_vm_closure(
+        &mut self,
+        code: TaggedValue,
+        free_vars: &[TaggedValue],
+    ) -> TaggedValue {
         let counts = self
             .closure_counts(code)
             .unwrap_or_else(|| panic!("a closure of {code:?}, which is no live descriptor"));
@@ -203,7 +207,7 @@ impl Heap {
                     }
                 }
             }
-            if counts.words % 2 == 0 {
+            if counts.words.is_multiple_of(2) {
                 start.add(1 + counts.words).write(0);
             }
         }
@@ -290,7 +294,11 @@ impl Heap {
     /// on every closure reference (5a.12c's budget, #1053).
     #[inline(always)]
     #[track_caller]
-    pub fn get_vm_closure_free_var(&self, closure: TaggedValue, slot: usize) -> Option<TaggedValue> {
+    pub fn get_vm_closure_free_var(
+        &self,
+        closure: TaggedValue,
+        slot: usize,
+    ) -> Option<TaggedValue> {
         let (code, start) = self.closure_start(closure)?;
         let counts = self.counts_of_code(read_closure_word(closure, code));
         if slot < counts.inline {
@@ -320,7 +328,10 @@ impl Heap {
 
     /// A spilled closure's vector, its one word after its descriptor's.
     fn closure_spill(&self, closure: TaggedValue, start: Address) -> TaggedValue {
-        let vector = read_closure_word(closure, self.regions().word_slot(Address::new(start.get() + 8)));
+        let vector = read_closure_word(
+            closure,
+            self.regions().word_slot(Address::new(start.get() + 8)),
+        );
         assert!(
             vector.is_vector(),
             "a spilled closure {:#018x} holds no vector",
@@ -457,10 +468,16 @@ mod tests {
         let desc = code(&mut heap, n as u16);
         let free: Vec<TaggedValue> = (0..n).map(|k| TaggedValue::fixnum(k as i64)).collect();
         let closure = heap.alloc_vm_closure(desc, &free);
-        assert_eq!(heap.get_vm_closure_free_var(closure, n - 1), Some(free[n - 1]));
+        assert_eq!(
+            heap.get_vm_closure_free_var(closure, n - 1),
+            Some(free[n - 1])
+        );
         assert_eq!(heap.get_vm_closure_free_var(closure, n), None);
         assert!(heap.set_vm_closure_free_var(closure, 0, TaggedValue::TRUE));
-        assert_eq!(heap.get_vm_closure_free_var(closure, 0), Some(TaggedValue::TRUE));
+        assert_eq!(
+            heap.get_vm_closure_free_var(closure, 0),
+            Some(TaggedValue::TRUE)
+        );
         let (_, all) = heap.get_vm_closure(closure).unwrap();
         assert_eq!((all.len(), all[1]), (n, free[1]));
         // The closure itself is its descriptor and the vector.
@@ -470,7 +487,10 @@ mod tests {
         let most = ClosureCounts::MAX_INLINE;
         let desc = code(&mut heap, most as u16);
         let closure = heap.alloc_vm_closure(desc, &free[..most]);
-        assert_eq!(heap.get_vm_closure_free_var(closure, most - 1), Some(free[most - 1]));
+        assert_eq!(
+            heap.get_vm_closure_free_var(closure, most - 1),
+            Some(free[most - 1])
+        );
         assert!(!ClosureCounts::of(most).spills());
     }
 

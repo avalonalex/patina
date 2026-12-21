@@ -3153,11 +3153,12 @@ fn dispatch_one_instruction(
             // while the running descriptor, which `RunningCode` roots,
             // holds it; a check build checks it.
             let closure_val = unsafe {
-                state.heap.borrow_mut().alloc_vm_closure_unchecked(
-                    child,
-                    free_vars.len(),
-                    |i| state.reg_at(base, free_vars[i]),
-                )
+                state
+                    .heap
+                    .borrow_mut()
+                    .alloc_vm_closure_unchecked(child, free_vars.len(), |i| {
+                        state.reg_at(base, free_vars[i])
+                    })
             };
             // A closure can outlive the form: its unit, the maker's, which
             // every member shares, escapes (#943). One store.

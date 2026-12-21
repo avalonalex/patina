@@ -248,7 +248,8 @@ impl Heap {
         let address = data + 16 * granule as u64;
         let regions = self.regions();
         let table = &super::layouts::CORE_LAYOUT;
-        if let Some((kind, start)) = regions.object_start(table, patina_gc::Word::from_raw(address | 0b111))
+        if let Some((kind, start)) =
+            regions.object_start(table, patina_gc::Word::from_raw(address | 0b111))
             && kind == super::layouts::Code::KIND
         {
             // SAFETY: the header of the descriptor `object_start` found.
@@ -259,7 +260,8 @@ impl Heap {
         }
         // A closure, sized by its descriptor's count: `object_start`
         // validated the descriptor as the marker does.
-        let (kind, start) = regions.object_start(table, patina_gc::Word::from_raw(address | 0b110))?;
+        let (kind, start) =
+            regions.object_start(table, patina_gc::Word::from_raw(address | 0b110))?;
         if kind != super::layouts::Closure::KIND {
             return None;
         }

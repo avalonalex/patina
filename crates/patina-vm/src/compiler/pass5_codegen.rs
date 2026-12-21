@@ -1536,7 +1536,10 @@ fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<
     // captures `MakeClosure` below takes, a register of the maker's each, so
     // fewer than its registers' 2¹⁶.
     let num_free = u16::try_from(lam.captures.len()).map_err(|_| {
-        CompileError::Internal(format!("a closure of {} free variables", lam.captures.len()))
+        CompileError::Internal(format!(
+            "a closure of {} free variables",
+            lam.captures.len()
+        ))
     })?;
     let child_code = Member {
         id: child_id,
