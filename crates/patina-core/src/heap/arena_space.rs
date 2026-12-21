@@ -51,7 +51,7 @@ use super::gc::{
     ArenaEdges, BitSet, MarkBits, PairMarks, trace_children, trace_heap_roots, trace_host,
 };
 use super::host_payloads::HostPayloadTable;
-use super::layouts::CoreModel;
+use super::layouts::{Code, CoreModel, Pair};
 use super::trace::Trace;
 use super::walks::TreeWalks;
 use crate::tagged_value::TaggedValue;
@@ -633,13 +633,23 @@ pub(crate) fn mark_with_region(
         (marks, broken, walks.take_frame_bytes(), finals)
     };
     marks.frame_bytes += frame_bytes;
-    // Every object in the blocks is a pair but the code descriptors (5c.3,
-    // #1055), each of which the major traced its entry for, once.
+    // The code descriptors, each of which the major traced its entry for,
+    // once (5c.3, #1055), with the bytes they are charged; and the pairs, as
+    // the marker counted them by kind (5c.4).
     let (code, code_bytes) = payloads.marked_code.get();
     marks.code = (code, code_bytes);
-    marks.pairs = PairMarks::Region {
-        marked: collector.last_mark().counts.marked_objects as usize - code,
-    };
+    let pairs = collector.last_marked_of(Pair::KIND).objects as usize;
+    debug_assert_eq!(
+        collector.last_marked_of(Code::KIND).objects as usize,
+        code,
+        "every descriptor the major marked traced its entry, once"
+    );
+    debug_assert_eq!(
+        collector.last_mark().counts.marked_objects as usize,
+        pairs + code,
+        "every object in the blocks is a pair or a code descriptor"
+    );
+    marks.pairs = PairMarks::Region { marked: pairs };
     let queued = finals.queued()[before..].to_vec();
     heap.handles.finals().restore(finals);
     #[cfg(any(debug_assertions, feature = "gc-check"))]

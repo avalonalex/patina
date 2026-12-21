@@ -134,7 +134,7 @@ pub use pin::{PinTable, PinToken};
 pub use reservation::Reservation;
 pub use roots::{RootSet, RootToken, Roots};
 pub use slot::HeapSlot;
-pub use space::marker::MarkCounts;
+pub use space::marker::{KindMarks, MarkCounts};
 pub use stats::{ArenaCounts, GcStats, PhaseTimes};
 pub use table::HeapTable;
 pub use verify::{VerifyPhase, VerifyReport, Violation, verify};

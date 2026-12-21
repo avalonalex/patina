@@ -17,7 +17,9 @@ use super::{Outcome, UnderTest, marked, start_of};
 use crate::collector::MutatorSet;
 use crate::collector::WeakRegistry;
 use crate::host::HostId;
-use crate::layout::{FieldRole, GRANULE, HeaderRule, KindLayout, Tag, TagDispatch, TailRole};
+use crate::layout::{
+    FieldRole, GRANULE, HeaderRule, KindLayout, Tag, TagDispatch, TailLength, TailRole,
+};
 use crate::mark_region::{EpilogueStep, STEPS};
 use crate::reservation::Reservation;
 use crate::roots::Roots;
@@ -51,7 +53,27 @@ fn object(spaces: &Spaces, word: Word) -> Option<Object> {
     let tag = Tag::new((word.raw() & 0xF) as u8);
     let (kind, len) = match TABLE.dispatch(tag) {
         TagDispatch::Unused => return None,
-        TagDispatch::Kind(id) => (TABLE.kind(id), 0),
+        TagDispatch::Kind(id) => {
+            let kind = TABLE.kind(id);
+            // A headerless kind with a tail takes its length from the
+            // object its word 0 names (5c.4, #1055), read here as any other
+            // object is.
+            let len = match kind.tail {
+                Some(tail) => {
+                    let TailLength::Referent(rule) = tail.length else {
+                        return None;
+                    };
+                    let referent = object(spaces, spaces.regions().slot(start).load())?;
+                    if referent.kind.id != rule.of {
+                        return None;
+                    }
+                    let at = Address::new(referent.start.get() + rule.offset as usize);
+                    rule.length_in(spaces.regions().slot(at).load()) as usize
+                }
+                None => 0,
+            };
+            (kind, len)
+        }
         TagDispatch::ByHeaderType => {
             let header = spaces.regions().slot(start).load().raw();
             let kind = TABLE.kind(TABLE.kind_by_type_code((header >> 8) as u8)?);
@@ -63,7 +85,9 @@ fn object(spaces: &Spaces, word: Word) -> Option<Object> {
             (kind, len)
         }
     };
-    debug_assert!(matches!(kind.header, HeaderRule::Typed { .. }) || len == 0);
+    debug_assert!(
+        matches!(kind.header, HeaderRule::Typed { .. }) || kind.tail.is_some() || len == 0
+    );
     let granules = (kind.size_for(len)? / GRANULE) as u16;
     Some(Object {
         start,

@@ -20,7 +20,10 @@
 //! - a pointer-free kind on each pointer-free tag: string, symbol and
 //!   bytevector (§5, §6);
 //! - an ephemeron has exactly one key, one datum and one link;
-//! - a tail only after a header, which holds its length;
+//! - a tail's length is in its header, or, in a headerless kind, in its
+//!   word 0's referent ([`TailLength::Referent`], 5c.4): bits of a fixed
+//!   fixnum or raw word of a headered kind of the table that is never
+//!   barriered, and the tail is of values;
 //! - a headerless kind holds only value and fixnum words, until a dispatch
 //!   through word 0 (stage 5c, #1055): the marker's rescan (5a.6) finds an
 //!   object by its start granule alone, with no reference and so no tag,
@@ -31,12 +34,12 @@
 //!   #1053).
 //!
 //! **What it cannot describe yet.** §6 puts five headerless procedure kinds
-//! on `0101`, told apart by the descriptor word 0 references, and gives a VM
-//! closure and a record a variable length that their descriptor or record
-//! type holds, with no header. A dispatch through word 0's referent comes
-//! with the first of them to move into blocks: procedures at stage 5c
-//! (#1055), records at 5d (#1056). Until then the table refuses a second
-//! headerless kind on a tag, and a tail with no header.
+//! on `0101`, told apart by the descriptor word 0 references. A VM
+//! closure's variable length, which its descriptor holds, is described
+//! since 5c.4 (#1055), and a record's, which its record type holds, can be
+//! at 5d (#1056); a dispatch through word 0's referent comes with the
+//! second procedure kind to move into blocks. Until then the table refuses
+//! a second headerless kind on a tag.
 //!
 //! Nothing here reads or writes the heap: the data alone.
 //! [`declare_layouts!`](crate::declare_layouts) declares a model: it makes
@@ -191,7 +194,8 @@ pub enum TailRole {
 }
 
 /// The repeated part after a kind's fixed words, as long as its header
-/// says.
+/// says, or, in a headerless kind, as the object its word 0 references
+/// says ([`TailLength`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tail {
     /// Its offset in bytes from the object's address: the end of the fixed
@@ -201,6 +205,48 @@ pub struct Tail {
     pub unit: u8,
     /// What its units hold.
     pub role: TailRole,
+    /// Where its length is read.
+    pub length: TailLength,
+}
+
+/// Where a tail's length is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TailLength {
+    /// The header's 48 bits (§6): a headered kind's.
+    Header,
+    /// A word of the object the kind's word 0 references (§6's VM closure,
+    /// whose free variables its code descriptor counts; 5c.4, #1055): a
+    /// headerless kind's, which has no header to hold it.
+    Referent(ReferentLength),
+}
+
+/// A headerless kind's tail length, read from the object its word 0
+/// references (5c.4, #1055): bits `shift` to `shift + width` of the word
+/// at byte `offset` of an object of kind `of`. The collector sizes such an
+/// object by reading its referent first, which it validates as it
+/// validates any reference ([`LayoutTable::new`] checks the rule; the
+/// [`LayoutPromise`] says the word never changes under it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReferentLength {
+    /// The kind the referent is: a headered kind of the table, never
+    /// barriered.
+    pub of: KindId,
+    /// The byte offset in the referent of the word holding the length: one
+    /// of its fixed words, a fixnum or raw one.
+    pub offset: u16,
+    /// The length's lowest bit in that word.
+    pub shift: u8,
+    /// Its bits, 1 to 48, a header's length bits at most, with
+    /// `shift + width` at most 64.
+    pub width: u8,
+}
+
+impl ReferentLength {
+    /// The length the referent's word `word` holds.
+    #[inline(always)]
+    pub const fn length_in(&self, word: crate::Word) -> u64 {
+        (word.raw() >> self.shift) & ((1u64 << self.width) - 1)
+    }
 }
 
 /// One kind of heap object.
@@ -355,8 +401,9 @@ pub struct LayoutTable {
     by_tag: [TagDispatch; 16],
     /// The kind each type code names, or [`NO_KIND`].
     by_type: [u8; 256],
-    /// The four-bit tags with bit 2 clear that name a kind all the same
-    /// ([`Self::with_alias`]), one bit each.
+    /// The four-bit tags that name a kind by an alias
+    /// ([`Self::with_alias`]), one bit each: those with bit 2 clear name a
+    /// block object all the same ([`Self::names_block_object`]).
     aliased: u16,
     /// The headered tag each of the sixteen dispatches as: its own, but
     /// for a tag [`Self::with_header_alias`] reads as another's.
@@ -440,6 +487,40 @@ impl LayoutTable {
             }
             i += 1;
         }
+        // A length in the referent (5c.4, #1055) names a headered kind of
+        // the table, which validation finds by its header, never barriered,
+        // so written only as it is made, and one of its fixed words, a
+        // fixnum or raw one.
+        let mut i = 0;
+        while i < kinds.len() {
+            if let Some(Tail {
+                length: TailLength::Referent(rule),
+                ..
+            }) = kinds[i].tail
+            {
+                assert!(
+                    rule.of.index() < kinds.len(),
+                    "layout: a length in the referent names a kind of the table"
+                );
+                let of = &kinds[rule.of.index()];
+                assert!(
+                    matches!(of.header, HeaderRule::Typed { .. }) && of.never_barrier,
+                    "layout: a length's referent is a headered kind, never barriered"
+                );
+                assert!(
+                    rule.offset % 8 == 0 && (rule.offset as usize) < of.fields.len() * 8,
+                    "layout: a length's word is one of its referent's fixed words"
+                );
+                assert!(
+                    matches!(
+                        of.fields[rule.offset as usize / 8].role,
+                        FieldRole::Fixnum | FieldRole::Raw
+                    ),
+                    "layout: a length's word is a fixnum or raw field of its referent"
+                );
+            }
+            i += 1;
+        }
         Self {
             name,
             kinds,
@@ -453,29 +534,35 @@ impl LayoutTable {
         }
     }
 
-    /// This table, with the four bits `from`, whose bit 2 is clear, naming
-    /// the headerless kind `kind` too: the transitional tag map of stages
-    /// 5b to 5e (`PRD/GC_PRD.md` §5), under which a pair moved into the
-    /// blocks keeps its tag `011` until 5f gives it `0100` (#1054, #1058).
-    /// A word whose low four bits are `from` is then a reference to an
-    /// object of `kind` at its address: [`Self::dispatch_word`],
-    /// [`Self::names_block_object`] and [`ObjectModel::is_reference`] read
-    /// it so. An object aligned to 16 bytes has bit 3 of its word clear, so
-    /// `from` has it clear too, and a word with it set stays no reference.
+    /// This table, with the four bits `from`, a three-bit tag at a
+    /// 16-aligned object, naming the headerless kind `kind` too: the
+    /// transitional tag map of stages 5b to 5e (`PRD/GC_PRD.md` §5), under
+    /// which a kind moved into the blocks keeps the three-bit tag core's
+    /// words give it until 5f gives it its final four (#1058): a pair its
+    /// `011` (#1054), whose bit 2 is clear, and a VM closure its `110`
+    /// (5c.4, #1055), whose low four bits read `0110`, §5's final vector
+    /// tag, which no kind may take while the alias holds. A word whose low
+    /// four bits are `from` is then a reference to an object of `kind` at
+    /// its address: [`Self::dispatch_word`], [`Self::names_block_object`]
+    /// and [`ObjectModel::is_reference`] read it so. An object aligned to 16
+    /// bytes has bit 3 of its word clear, so `from` has it clear too, and a
+    /// word with it set is not the alias: no reference where bit 2 is clear
+    /// too, and whatever its four bits name where it is set.
     ///
     /// # Panics
     ///
-    /// Where `from` is not four bits with bits 2 and 3 clear, is a
-    /// fixnum's or a special's tag (`000`, `001`), is aliased already, or
-    /// `kind` is not a headerless kind of the table.
+    /// Where `from` is not four bits with bit 3 clear, is a fixnum's or a
+    /// special's tag (`000`, `001`), names a kind of its own, whether
+    /// declared on it or by an alias, or `kind` is not a headerless kind of
+    /// the table.
     pub const fn with_alias(mut self, from: u8, kind: KindId) -> Self {
         assert!(
-            from < 16 && from & 0b1100 == 0 && from > 0b001,
-            "layout: an alias is a tag of three bits with bit 2 clear, neither a fixnum's nor a special's"
+            from < 16 && from & 0b1000 == 0 && from > 0b001,
+            "layout: an alias is a tag of three bits, neither a fixnum's nor a special's"
         );
         assert!(
-            self.aliased & (1 << from) == 0,
-            "layout: one kind to an aliased tag"
+            matches!(self.by_tag[from as usize], TagDispatch::Unused),
+            "layout: one kind to an aliased tag, and none declared on it"
         );
         assert!(
             kind.index() < self.kinds.len()
@@ -693,10 +780,34 @@ const fn check_kind(kind: &KindLayout) {
         );
     }
     if let Some(tail) = kind.tail {
-        assert!(
-            headered,
-            "layout: a tail only after a header, which holds its length, until a length through word 0 (stage 5c, #1055)"
-        );
+        match tail.length {
+            TailLength::Header => assert!(
+                headered,
+                "layout: a tail's length is in its header, or, in a headerless kind, in its word 0's referent (a `length:` clause)"
+            ),
+            TailLength::Referent(rule) => {
+                assert!(
+                    !headered,
+                    "layout: a headered kind's tail length is in its header, not its referent"
+                );
+                assert!(
+                    matches!(tail.role, TailRole::Values),
+                    "layout: a length in the referent sizes a tail of values"
+                );
+                assert!(
+                    matches!(kind.fields[0].role, FieldRole::Value),
+                    "layout: a length in the referent needs word 0 a value, the reference to it"
+                );
+                assert!(
+                    rule.width >= 1 && rule.width <= 48,
+                    "layout: a length in the referent is 1 to 48 bits, a header's at most"
+                );
+                assert!(
+                    rule.shift as u32 + rule.width as u32 <= 64,
+                    "layout: a length in the referent is bits of one word"
+                );
+            }
+        }
         assert!(
             tail.offset == kind.fixed,
             "layout: a tail starts at the end of the fixed words"
@@ -825,6 +936,12 @@ pub unsafe trait ObjectModel: LayoutPromise + Sized + 'static {
 ///    (`crate::foreign`): the marker takes any other such word for an
 ///    immediate, and the foreign space's sweep frees what it left
 ///    unmarked.
+/// 4. **Lengths.** The word a `length:` clause names is written only by
+///    its object's initializing stores, and word 0 of a kind with such a
+///    clause only by its own (5c.4, #1055): the collector sizes the object
+///    by the referent's bits, and a length that changed under a live
+///    object would have it trace another object's words, or stop short of
+///    its own.
 ///
 /// A raw field's type carries its own promise, an `unsafe impl` of
 /// [`RawBits`], which the macro checks for.
@@ -942,11 +1059,17 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///     [never_barrier: true,]
 ///     fields { FIELD: ROLE, ... }
 ///     [, tail: values | units(U)]
+///     [, length: bits LO..HI of KIND.FIELD]
 /// }
 /// ```
 ///
 /// - `ID` is the kind's index in the table, which [`LayoutTable::new`]
 ///   checks.
+/// - `length:` says where a headerless kind's tail of values is as long
+///   as: bits `LO` to `HI` (`HI` excluded) of field `FIELD` of the kind
+///   `KIND` object its word 0 references ([`TailLength::Referent`]; 5c.4,
+///   #1055). A headered kind's tail is as long as its header says, and
+///   takes no `length:`.
 /// - A `ROLE` is `value`, `fixnum`, `host`, `key`, `datum`, `link` or
 ///   `raw(T)`, for [`FieldRole`]'s `Value`, `Fixnum`, `Host`,
 ///   `EphemeronKey`, `EphemeronDatum`, `Link` and `Raw`.
@@ -999,6 +1122,38 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 /// assert_eq!(Model::LAYOUT.kinds().len(), 1);
 /// ```
 ///
+/// A VM closure as §6 lays it out (5c.4, #1055): no header, word 0 its
+/// descriptor, its free variables as many as bits 35 to 59 of the
+/// descriptor's `meta` say:
+///
+/// ```
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Code = 0 {
+///         tag: 0b1111,
+///         header: 46,
+///         never_barrier: true,
+///         fields { body: raw(*const ()), meta: fixnum },
+///         tail: values
+///     }
+///     kind Closure = 1 {
+///         tag: 0b0101,
+///         fields { code: value },
+///         tail: values,
+///         length: bits 35..59 of Code.meta
+///     }
+/// }
+/// // SAFETY: no field declared fixnum, host or link holds a reference, a
+/// // descriptor is written only as it is made, as a closure's word 0 is, and
+/// // no tag names a foreign object.
+/// unsafe impl patina_gc::LayoutPromise for Model {}
+/// use patina_gc::layout::{ReferentLength, TailLength};
+/// let rule = ReferentLength { of: Code::KIND, offset: 16, shift: 35, width: 24 };
+/// assert_eq!(Closure::LAYOUT.tail.unwrap().length, TailLength::Referent(rule));
+/// assert_eq!(Closure::LAYOUT.size_for(3), Some(32));
+/// ```
+///
 /// **The checks.** The build fails where the table breaks a rule of
 /// [`LayoutTable::new`]'s, and:
 ///
@@ -1008,7 +1163,56 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 /// - where a raw field's type, or a tail's unit, is not [`RawBits`], where
 ///   a raw field is not one word, or a unit not 1, 2, 4 or 8 bytes, and
 ///   where a raw field names no type;
-/// - where `walks:` names a type that is not a [`WalkState`] of the model.
+/// - where `walks:` names a type that is not a [`WalkState`] of the model;
+/// - where a `length:` clause sizes no tail of values, or names a field its
+///   kind has not.
+///
+/// A `length:` clause on a tail of units fails the build:
+///
+/// ```compile_fail
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Code = 0 {
+///         tag: 0b1111,
+///         header: 46,
+///         never_barrier: true,
+///         fields { meta: fixnum }
+///     }
+///     kind Closure = 1 {
+///         tag: 0b0101,
+///         fields { code: value },
+///         tail: units(u8),
+///         length: bits 3..19 of Code.meta
+///     }
+/// }
+/// // SAFETY: only for the test.
+/// unsafe impl patina_gc::LayoutPromise for Model {}
+/// ```
+///
+/// and its twin, a tail of values, compiles:
+///
+/// ```
+/// patina_gc::declare_layouts! {
+///     pub model Model;
+///     pub table TABLE;
+///     kind Code = 0 {
+///         tag: 0b1111,
+///         header: 46,
+///         never_barrier: true,
+///         fields { meta: fixnum }
+///     }
+///     kind Closure = 1 {
+///         tag: 0b0101,
+///         fields { code: value },
+///         tail: values,
+///         length: bits 3..19 of Code.meta
+///     }
+/// }
+/// // SAFETY: a descriptor is written only as it is made, as a closure's word
+/// // 0 is, and no field declared fixnum holds a reference.
+/// unsafe impl patina_gc::LayoutPromise for Model {}
+/// ```
 ///
 /// A raw field that needs `Drop` fails the build:
 ///
@@ -1426,23 +1630,46 @@ macro_rules! declare_layouts {
         }
     };
 
-    // A kind's tail, after its structure.
-    (@tail $kind:ident []) => { ::core::option::Option::None };
-    (@tail $kind:ident [values]) => {
+    // A kind's tail, after its structure, and where its length is read:
+    // the header's 48 bits, or, with a `length:` clause, bits of a word of
+    // the object its word 0 references (5c.4, #1055).
+    (@tail $kind:ident [] []) => { ::core::option::Option::None };
+    (@tail $kind:ident [] [$($length:tt)+]) => {
+        ::core::compile_error!("layout: a `length:` clause sizes a tail of values, and the kind has no tail")
+    };
+    (@tail $kind:ident [values] []) => {
         ::core::option::Option::Some($crate::layout::Tail {
             offset: ::core::mem::size_of::<$kind>() as u16,
             unit: 8,
             role: $crate::layout::TailRole::Values,
+            length: $crate::layout::TailLength::Header,
         })
     };
-    (@tail $kind:ident [units($unit:ty)]) => {
+    (@tail $kind:ident [values] [$lo:literal, $hi:literal, $of:ident, $field:ident]) => {
+        ::core::option::Option::Some($crate::layout::Tail {
+            offset: ::core::mem::size_of::<$kind>() as u16,
+            unit: 8,
+            role: $crate::layout::TailRole::Values,
+            length: $crate::layout::TailLength::Referent($crate::layout::ReferentLength {
+                of: $of::KIND,
+                offset: ::core::mem::offset_of!($of, $field) as u16,
+                shift: $lo,
+                width: $hi - $lo,
+            }),
+        })
+    };
+    (@tail $kind:ident [units($unit:ty)] []) => {
         ::core::option::Option::Some($crate::layout::Tail {
             offset: ::core::mem::size_of::<$kind>() as u16,
             // The unit's checks, a free `const` beside the kind, hold its
             // size to 1, 2, 4 or 8 before this narrows it.
             unit: ::core::mem::size_of::<$unit>() as u8,
             role: $crate::layout::TailRole::Units,
+            length: $crate::layout::TailLength::Header,
         })
+    };
+    (@tail $kind:ident [units($unit:ty)] [$($length:tt)+]) => {
+        ::core::compile_error!("layout: a `length:` clause sizes a tail of values, not of units")
     };
 
     (
@@ -1461,6 +1688,7 @@ macro_rules! declare_layouts {
                 $(never_barrier: $nb:literal,)?
                 fields { $($field:ident : $role:ident $(($raw:ty))?),* $(,)? }
                 $(, tail: $trole:ident $(($unit:ty))?)?
+                $(, length: bits $llo:literal .. $lhi:literal of $lof:ident . $lfield:ident)?
                 $(,)?
             }
         )*
@@ -1521,7 +1749,9 @@ macro_rules! declare_layouts {
                             },
                         )*
                     ],
-                    tail: $crate::declare_layouts!(@tail $kind [$($trole $(($unit))?)?]),
+                    tail: $crate::declare_layouts!(
+                        @tail $kind [$($trole $(($unit))?)?] [$($llo, $lhi, $lof, $lfield)?]
+                    ),
                     never_barrier: false $(|| $nb)?,
                 };
             }
@@ -1561,25 +1791,25 @@ macro_rules! declare_layouts {
 mod tests {
     use super::*;
 
-    /// [`LayoutTable::with_alias`]'s refusals: a tag with bit 2 or bit 3
-    /// set, a fixnum's or a special's, one aliased twice, and a headered
-    /// kind.
+    /// [`LayoutTable::with_alias`]'s refusals: a tag with bit 3 set, a
+    /// fixnum's or a special's, one a kind is declared on, one aliased
+    /// twice or header-aliased, and a headered kind.
     #[test]
-    #[should_panic(expected = "an alias is a tag of three bits with bit 2 clear")]
-    fn an_alias_with_bit_2_set_is_refused() {
+    #[should_panic(expected = "one kind to an aliased tag, and none declared on it")]
+    fn an_alias_on_a_tag_a_kind_is_declared_on_is_refused() {
         use crate::test_model::{Pair, TABLE};
         let _ = TABLE.with_alias(0b0110, Pair::KIND);
     }
 
     #[test]
-    #[should_panic(expected = "an alias is a tag of three bits with bit 2 clear")]
+    #[should_panic(expected = "an alias is a tag of three bits")]
     fn an_alias_with_bit_3_set_is_refused() {
         use crate::test_model::{Pair, TABLE};
         let _ = TABLE.with_alias(0b1011, Pair::KIND);
     }
 
     #[test]
-    #[should_panic(expected = "an alias is a tag of three bits with bit 2 clear")]
+    #[should_panic(expected = "an alias is a tag of three bits")]
     fn a_fixnums_tag_is_never_an_alias() {
         use crate::test_model::{Pair, TABLE};
         let _ = TABLE.with_alias(0b000, Pair::KIND);
@@ -1592,6 +1822,50 @@ mod tests {
         let _ = TABLE
             .with_alias(0b011, Pair::KIND)
             .with_alias(0b011, Pair::KIND);
+    }
+
+    #[test]
+    #[should_panic(expected = "one kind to an aliased tag")]
+    fn a_header_aliased_tag_is_no_alias() {
+        use crate::test_model::{Pair, TABLE};
+        // The model reads `0111` as `1111` by its header (5c.3).
+        let _ = TABLE.with_alias(0b0111, Pair::KIND);
+    }
+
+    /// An alias with bit 2 set (5c.4, #1055): core's VM closure keeps the
+    /// transitional `110`, whose low four bits read `0110`, §5's final
+    /// vector tag, while its kind is declared on `0101`. The word names the
+    /// kind at its address, and a word of the same three bits with bit 3
+    /// set is not the alias.
+    #[test]
+    fn an_alias_with_bit_2_set_names_its_headerless_kind() {
+        static KINDS: [KindLayout; 2] = [
+            PAIR,
+            KindLayout {
+                name: "Closure",
+                id: KindId(1),
+                tag: Tag::new(0b0101),
+                header: HeaderRule::Headerless,
+                fixed: 8,
+                fields: &[word("code", 0, FieldRole::Value)],
+                tail: None,
+                never_barrier: false,
+            },
+        ];
+        let table = LayoutTable::new("test", &KINDS).with_alias(0b0110, KindId(1));
+        let word = |bits: u64| crate::Word::from_raw(0x1000 | bits);
+        assert_eq!(
+            table.dispatch_word(word(0b0110)),
+            TagDispatch::Kind(KindId(1))
+        );
+        assert_eq!(
+            table.dispatch_word(word(0b0101)),
+            TagDispatch::Kind(KindId(1))
+        );
+        assert!(table.names_block_object(word(0b0110)));
+        assert_eq!(table.dispatch_word(word(0b1110)), TagDispatch::Unused);
+        assert_eq!(table.kind_of(Tag::new(0b0110), None), Some(KindId(1)));
+        assert!(!table.names_pair(word(0b0110)));
     }
 
     /// [`LayoutTable::with_header_alias`] (5c.3, #1055): the model's `0111`
@@ -1773,6 +2047,7 @@ mod tests {
             offset: 8,
             unit: 8,
             role: TailRole::Values,
+            length: TailLength::Header,
         }),
         never_barrier: false,
     };
@@ -1788,6 +2063,7 @@ mod tests {
             offset: 8,
             unit: 4,
             role: TailRole::Units,
+            length: TailLength::Header,
         }),
         never_barrier: false,
     };
@@ -1803,6 +2079,7 @@ mod tests {
             offset: 8,
             unit: 1,
             role: TailRole::Units,
+            length: TailLength::Header,
         }),
         never_barrier: false,
     };
@@ -1867,6 +2144,7 @@ mod tests {
             offset: 24,
             unit: 8,
             role: TailRole::Values,
+            length: TailLength::Header,
         }),
         never_barrier: true,
     };
@@ -1883,6 +2161,7 @@ mod tests {
             offset: 8,
             unit: 8,
             role: TailRole::Units,
+            length: TailLength::Header,
         }),
         never_barrier: false,
     };
@@ -2184,6 +2463,7 @@ mod tests {
                 offset: 24,
                 unit: 1,
                 role: TailRole::Units,
+                length: TailLength::Header,
             }),
             ..FLONUM
         });
@@ -2198,6 +2478,7 @@ mod tests {
                 offset: 24,
                 unit: 1,
                 role: TailRole::Units,
+                length: TailLength::Header,
             }),
             fields: &[
                 word("header", 0, FieldRole::Header),
@@ -2217,6 +2498,7 @@ mod tests {
                 offset: 8,
                 unit: 8,
                 role: TailRole::Values,
+                length: TailLength::Header,
             }),
             ..STRING
         });
@@ -2286,6 +2568,7 @@ mod tests {
                 offset: 0,
                 unit: 8,
                 role: TailRole::Values,
+                length: TailLength::Header,
             }),
             ..VECTOR
         });
@@ -2333,6 +2616,7 @@ mod tests {
                 offset: 0,
                 unit: 8,
                 role: TailRole::Values,
+                length: TailLength::Header,
             }),
             ..VECTOR
         });
@@ -2346,6 +2630,7 @@ mod tests {
                 offset: 8,
                 unit: 3,
                 role: TailRole::Units,
+                length: TailLength::Header,
             }),
             ..BIGNUM
         });
@@ -2359,6 +2644,7 @@ mod tests {
                 offset: 8,
                 unit: 4,
                 role: TailRole::Values,
+                length: TailLength::Header,
             }),
             ..BIGNUM
         });
@@ -2377,6 +2663,7 @@ mod tests {
                 offset: 16,
                 unit: 8,
                 role: TailRole::Values,
+                length: TailLength::Header,
             }),
             ..VECTOR
         });
@@ -2390,6 +2677,7 @@ mod tests {
                 offset: 8,
                 unit: 1,
                 role: TailRole::Units,
+                length: TailLength::Header,
             }),
             ..STRING
         });
@@ -2405,16 +2693,225 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a tail only after a header")]
-    fn a_tail_without_a_header_is_refused() {
+    #[should_panic(expected = "a tail's length is in its header, or, in a headerless kind")]
+    fn a_header_length_without_a_header_is_refused() {
         let _ = with_pair!(KindLayout {
             tag: Tag::new(0b0111),
             tail: Some(Tail {
                 offset: 16,
                 unit: 8,
                 role: TailRole::Values,
+                length: TailLength::Header,
             }),
             ..PAIR
+        });
+    }
+
+    /// The tail [`CLOSURE`] has: values, counted by bits `shift` to
+    /// `shift + width` of the word at byte `offset` of a kind-`of` referent.
+    const fn counted(of: u8, offset: u16, shift: u8, width: u8) -> Option<Tail> {
+        Some(Tail {
+            offset: 8,
+            unit: 8,
+            role: TailRole::Values,
+            length: TailLength::Referent(ReferentLength {
+                of: KindId(of),
+                offset,
+                shift,
+                width,
+            }),
+        })
+    }
+
+    /// A headerless kind sized by its word 0's referent, [`CODE`] at index 2,
+    /// its `meta`'s fixnum bits 0 to 16 (5c.4, #1055): §6's VM closure.
+    const CLOSURE: KindLayout = KindLayout {
+        name: "Closure",
+        id: KindId(1),
+        tag: Tag::new(0b0101),
+        header: HeaderRule::Headerless,
+        fixed: 8,
+        fields: &[word("code", 0, FieldRole::Value)],
+        tail: counted(2, 16, 3, 16),
+        never_barrier: false,
+    };
+
+    /// The table of [`PAIR`], `closure` and `code`, with ids 0, 1 and 2,
+    /// `code` [`CODE`] where it is left out.
+    macro_rules! with_code {
+        ($closure:expr) => {
+            with_code!($closure, CODE)
+        };
+        ($closure:expr, $code:expr) => {{
+            static KINDS: [KindLayout; 3] = [
+                PAIR,
+                KindLayout {
+                    id: KindId(1),
+                    ..$closure
+                },
+                KindLayout {
+                    id: KindId(2),
+                    ..$code
+                },
+            ];
+            LayoutTable::new("test", &KINDS)
+        }};
+    }
+
+    /// A length in the referent (5c.4, #1055): a headerless kind with a
+    /// tail, its length read from its referent's word, which the kind holds
+    /// as data the collector reads.
+    #[test]
+    fn a_headerless_kind_takes_its_length_from_its_referent() {
+        let table = with_code!(CLOSURE);
+        let closure = table.kind(KindId(1));
+        assert_eq!(closure.header, HeaderRule::Headerless);
+        let Some(Tail {
+            length: TailLength::Referent(rule),
+            ..
+        }) = closure.tail
+        else {
+            panic!("{closure:?}");
+        };
+        assert_eq!((rule.of, rule.offset), (KindId(2), 16));
+        // Its referent's fixnum 5 holds 5; bits past the width are not the
+        // length's.
+        let fixnum = |n: u64| crate::Word::from_raw(n << 3);
+        assert_eq!(rule.length_in(fixnum(5)), 5);
+        assert_eq!(rule.length_in(fixnum(5 | 1 << 16)), 5);
+        // The descriptor reference and the free variables, rounded up.
+        assert_eq!(closure.size_for(0), Some(16));
+        assert_eq!(closure.size_for(1), Some(16));
+        assert_eq!(closure.size_for(2), Some(32));
+        assert!(closure.holds_values() && !closure.is_two_values());
+        assert!(table.is_traced(KindId(1)) && !table.is_pair(KindId(1)));
+        assert_eq!(
+            table.dispatch(Tag::new(0b0101)),
+            TagDispatch::Kind(KindId(1))
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a headered kind's tail length is in its header")]
+    fn a_length_in_the_referent_of_a_headered_kind_is_refused() {
+        let _ = with_code!(KindLayout {
+            tail: counted(2, 16, 3, 16),
+            ..VECTOR
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "a length in the referent sizes a tail of values")]
+    fn a_length_in_the_referent_of_units_is_refused() {
+        let _ = with_code!(KindLayout {
+            tail: Some(Tail {
+                role: TailRole::Units,
+                ..counted(2, 16, 3, 16).unwrap()
+            }),
+            ..CLOSURE
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "needs word 0 a value")]
+    fn a_length_in_the_referent_with_word_0_a_fixnum_is_refused() {
+        let _ = with_code!(KindLayout {
+            fields: &[word("code", 0, FieldRole::Fixnum)],
+            ..CLOSURE
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "1 to 48 bits")]
+    fn a_length_of_no_bits_is_refused() {
+        let _ = with_code!(KindLayout {
+            tail: counted(2, 16, 3, 0),
+            ..CLOSURE
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "1 to 48 bits")]
+    fn a_length_wider_than_a_headers_is_refused() {
+        let _ = with_code!(KindLayout {
+            tail: counted(2, 16, 3, 49),
+            ..CLOSURE
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "bits of one word")]
+    fn a_length_past_its_word_is_refused() {
+        let _ = with_code!(KindLayout {
+            tail: counted(2, 16, 20, 48),
+            ..CLOSURE
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "names a kind of the table")]
+    fn a_length_in_no_kind_is_refused() {
+        let _ = with_code!(KindLayout {
+            tail: counted(3, 16, 3, 16),
+            ..CLOSURE
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "a headered kind, never barriered")]
+    fn a_length_in_a_headerless_referent_is_refused() {
+        let _ = with_code!(KindLayout {
+            tail: counted(0, 8, 3, 16),
+            ..CLOSURE
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "a headered kind, never barriered")]
+    fn a_length_in_a_barriered_referent_is_refused() {
+        // A cell of a fixnum, which its barrier lets a store rewrite.
+        let _ = with_code!(
+            KindLayout {
+                tail: counted(2, 8, 3, 16),
+                ..CLOSURE
+            },
+            KindLayout {
+                fixed: 16,
+                fields: &[
+                    word("header", 0, FieldRole::Header),
+                    word("meta", 1, FieldRole::Fixnum),
+                ],
+                tail: None,
+                never_barrier: false,
+                ..CODE
+            }
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "one of its referent's fixed words")]
+    fn a_length_past_its_referents_fixed_words_is_refused() {
+        let _ = with_code!(KindLayout {
+            tail: counted(2, 24, 3, 16),
+            ..CLOSURE
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "one of its referent's fixed words")]
+    fn a_length_between_two_words_is_refused() {
+        let _ = with_code!(KindLayout {
+            tail: counted(2, 12, 3, 16),
+            ..CLOSURE
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "a fixnum or raw field of its referent")]
+    fn a_length_in_its_referents_header_is_refused() {
+        let _ = with_code!(KindLayout {
+            tail: counted(2, 0, 16, 16),
+            ..CLOSURE
         });
     }
 
@@ -2455,11 +2952,42 @@ mod tests {
                 fields { entry: raw(*const ()), meta: fixnum },
                 tail: values,
             }
+            kind Closure = 6 {
+                tag: 0b0101,
+                fields { code: value },
+                tail: values,
+                length: bits 35..59 of CodeDesc.meta,
+            }
         }
         // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-        // is written after its initialization unless it has a barrier, and no
-        // tag names a foreign object but those `foreign_tags:` names.
+        // is written after its initialization unless it has a barrier, no tag
+        // names a foreign object but those `foreign_tags:` names, and a
+        // descriptor's `meta` is written only as it is made, a closure's word 0
+        // only as it is made.
         unsafe impl crate::LayoutPromise for Model {}
+    }
+
+    /// A `length:` clause (5c.4, #1055): the referent's kind, the word's
+    /// offset by the compiler, and the bits, as the clause names them.
+    #[test]
+    fn a_declared_length_reads_its_referents_word() {
+        use declared::*;
+        assert_eq!(
+            Closure::LAYOUT.tail,
+            Some(Tail {
+                offset: 8,
+                unit: 8,
+                role: TailRole::Values,
+                length: TailLength::Referent(ReferentLength {
+                    of: CodeDesc::KIND,
+                    offset: core::mem::offset_of!(CodeDesc, meta) as u16,
+                    shift: 35,
+                    width: 24,
+                }),
+            })
+        );
+        assert_eq!(Closure::LAYOUT.header, HeaderRule::Headerless);
+        assert_eq!(core::mem::size_of::<Closure>(), 8);
     }
 
     #[test]
@@ -2510,7 +3038,8 @@ mod tests {
             Some(Tail {
                 offset: 8,
                 unit: 8,
-                role: TailRole::Values
+                role: TailRole::Values,
+                length: TailLength::Header,
             })
         );
         assert_eq!(
@@ -2518,7 +3047,8 @@ mod tests {
             Some(Tail {
                 offset: 8,
                 unit: 4,
-                role: TailRole::Units
+                role: TailRole::Units,
+                length: TailLength::Header,
             })
         );
         assert_eq!(Str::LAYOUT.size_for(3), Some(32));
@@ -2543,7 +3073,8 @@ mod tests {
                 "Str",
                 "Ephemeron",
                 "HostHandle",
-                "CodeDesc"
+                "CodeDesc",
+                "Closure"
             ]
         );
         for (i, kind) in table.kinds().iter().enumerate() {

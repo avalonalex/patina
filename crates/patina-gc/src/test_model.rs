@@ -29,16 +29,21 @@
 //! | [`HostHandle`] | `1111` | header, host id | 16 |
 //! | [`CodeDesc`] | `1111` | header(nconst), entry, resume, body, meta, unit, constants | 48 + 8n, never barriered |
 //! | [`Cont`] | `1111` | header(words), words | 8 + 8n |
+//! | [`Proc`] | `0101` | descriptor reference, free variables | 8 + 8n |
 //!
 //! Each size rounds up to 16. The host handle leaves out §6's optional
 //! literal vector, and the continuation (§6's design A) holds its meta,
 //! dynamic-state references and frame words as one tail of words, which the
 //! collector traces word by word (§13), since Invariant W makes each a
-//! value or a fixnum.
+//! value or a fixnum. The procedure is §6's VM closure: headerless, its
+//! free variables counted by its descriptor, bits 0 to 16 of the fixnum in
+//! [`CodeDesc`]'s `meta` (raw bits 3 to 19), which the collector reads to
+//! size it (a `length:` clause; 5c.4, #1055).
 //!
-//! [`init_headered`] and [`init_pair`] write every word of an object where
-//! the spaces allocated it (5a.5, §8): a headered kind's header, then
-//! fixnum 0; a pair's car and cdr. They are the model's own; production
+//! [`init_headered`], [`init_pair`] and [`init_proc`] write every word of an
+//! object where the spaces allocated it (5a.5, §8): a headered kind's
+//! header, then fixnum 0; a pair's car and cdr; a procedure's descriptor
+//! reference, then fixnum 0. They are the model's own; production
 //! constructors come with the kinds' moves.
 
 use crate::layout::{GRANULE, KindId};
@@ -118,10 +123,19 @@ crate::declare_layouts! {
         fields {},
         tail: values
     }
+    kind Proc = 10 {
+        tag: 0b0101,
+        fields { code: value },
+        tail: values,
+        length: bits 3..19 of CodeDesc.meta
+    }
 }
 // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-// is written after its initialization unless it has a barrier, and no
-// tag names a foreign object but those `foreign_tags:` names.
+// is written after its initialization unless it has a barrier, no tag names
+// a foreign object but those `foreign_tags:` names, and the word a
+// `length:` clause reads, a descriptor's `meta`, is written only as its
+// descriptor is made, as a procedure's word 0 is: the tests write either
+// only before the object is first reached.
 unsafe impl crate::LayoutPromise for TestModel {}
 
 /// Write the words of a new object of headered kind `kind` of [`TABLE`],
@@ -158,6 +172,38 @@ pub unsafe fn init_headered(at: NonNull<u8>, kind: KindId, len: usize) {
         // `at` is 16-aligned, written raw: the caller's contract.
         unsafe { words.add(k).write(word) };
     }
+}
+
+/// Write a new procedure of `nfree` free variables at `at`: its descriptor
+/// reference `code`, then fixnum 0 in every other word of its
+/// [`size_for`](crate::layout::KindLayout::size_for) bytes. The descriptor's
+/// `meta` is the caller's to have made count `nfree`.
+///
+/// # Panics
+///
+/// If `nfree` is no length of a procedure.
+///
+/// # Safety
+///
+/// As [`init_headered`]'s, of `Proc::LAYOUT.size_for(nfree)` bytes.
+pub unsafe fn init_proc(at: NonNull<u8>, code: Word, nfree: usize) {
+    debug_assert!(at.addr().get().is_multiple_of(GRANULE), "{at:?} unaligned");
+    let size = Proc::LAYOUT
+        .size_for(nfree)
+        .unwrap_or_else(|| panic!("a procedure has no length {nfree}"));
+    let words = at.cast::<Word>();
+    for k in 0..size / 8 {
+        let word = if k == 0 { code } else { Word::from_raw(0) };
+        // SAFETY: word `k` is inside the object's bytes, 8-aligned since
+        // `at` is 16-aligned, written raw: the caller's contract.
+        unsafe { words.add(k).write(word) };
+    }
+}
+
+/// The word of fixnum `n` in a descriptor's `meta`: a procedure of the
+/// descriptor has `n` free variables, bits 0 to 16 of the fixnum.
+pub const fn proc_meta(nfree: u16) -> Word {
+    Word::from_raw((nfree as u64) << 3)
 }
 
 /// Write a new pair's car and cdr at `at`.
@@ -202,6 +248,7 @@ mod tests {
             assert_eq!(Bytes::LAYOUT.size_for(n), Some(round(8 + n)), "{n}");
             assert_eq!(CodeDesc::LAYOUT.size_for(n), Some(round(48 + 8 * n)), "{n}");
             assert_eq!(Cont::LAYOUT.size_for(n), Some(round(8 + 8 * n)), "{n}");
+            assert_eq!(Proc::LAYOUT.size_for(n), Some(round(8 + 8 * n)), "{n}");
         }
     }
 
@@ -234,7 +281,7 @@ mod tests {
     #[test]
     fn each_kind_is_found_from_its_reference_and_header() {
         let table = <TestModel as ObjectModel>::LAYOUT;
-        assert_eq!(kinds().len(), 10);
+        assert_eq!(kinds().len(), 11);
         for kind in kinds() {
             let code = match kind.header {
                 HeaderRule::Headerless => None,
@@ -248,19 +295,16 @@ mod tests {
             );
             assert_eq!(table.kind(kind.id), kind);
         }
-        // Every headered tag but the symbol's is in use; the procedure's and
-        // the record's are not, until stages 5c and 5d, the record's read
-        // as `1111` by the header alias until 5f (5c.3). Asked of the tag
-        // alone: `kind_of` with a code answers `None` for a kind on another
-        // tag too.
-        for bits in [0b0101, 0b1101] {
-            assert_eq!(
-                table.dispatch(Tag::new(bits)),
-                TagDispatch::Unused,
-                "{bits:04b}"
-            );
-        }
+        // Every heap tag but the symbol's is in use: the procedure's since
+        // 5c.4, and the record's, until 5d, read as `1111` by the header
+        // alias until 5f (5c.3). Asked of the tag alone: `kind_of` with a
+        // code answers `None` for a kind on another tag too.
+        assert_eq!(table.dispatch(Tag::new(0b1101)), TagDispatch::Unused);
         assert_eq!(table.dispatch(Tag::new(0b0111)), TagDispatch::ByHeaderType);
+        assert_eq!(
+            table.dispatch(Tag::new(0b0101)),
+            TagDispatch::Kind(Proc::KIND)
+        );
     }
 
     #[test]
@@ -306,5 +350,33 @@ mod tests {
             ]
         );
         assert_eq!(Cont::LAYOUT.tail.unwrap().role, TailRole::Values);
+    }
+
+    /// The procedure (5c.4, #1055): its descriptor reference at `w − 5` and
+    /// free variable `i` at `w + 3 + 8i` (§5), as many as its descriptor's
+    /// `meta` counts.
+    #[test]
+    fn a_procedure_is_as_long_as_its_descriptor_says() {
+        use crate::layout::{ReferentLength, TailLength};
+        let layout = &Proc::LAYOUT;
+        assert_eq!(layout.header, HeaderRule::Headerless);
+        assert_eq!(layout.fields[0].displacement(layout.tag), -5);
+        let tail = layout.tail.unwrap();
+        assert_eq!(tail.offset as i32 - layout.tag.bits() as i32, 3);
+        let TailLength::Referent(rule) = tail.length else {
+            panic!("{tail:?}");
+        };
+        assert_eq!(
+            rule,
+            ReferentLength {
+                of: CodeDesc::KIND,
+                offset: std::mem::offset_of!(CodeDesc, meta) as u16,
+                shift: 3,
+                width: 16,
+            }
+        );
+        for n in [0, 1, 2, 255, u16::MAX] {
+            assert_eq!(rule.length_in(proc_meta(n)), u64::from(n));
+        }
     }
 }
