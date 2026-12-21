@@ -408,7 +408,7 @@ fn the_heaps_own_roots_and_tables_mark_the_same() {
         namespace.define(shared, "x", linked);
         table.link_in(shared, &namespace);
         let mut heap = shared.borrow_mut();
-        let code = heap.alloc_vm_code(Box::new(()), Box::new([]), 7, table);
+        let code = heap.alloc_vm_code(Box::new(()), Box::new([]), 7, table, 0);
         let plain = heap.alloc_identifier(Rc::from("plain"), scopes(&[921, 922]));
         let at = SourceLocation::new("fixpoint.scm", 3, 5);
         let sourced = heap
@@ -455,8 +455,8 @@ fn the_epilogues_tables_finish_the_same() {
         let kept_closure = closure(heap, TaggedValue::NULL, TaggedValue::fixnum(1));
         let dead_closure = closure(heap, TaggedValue::NULL, TaggedValue::fixnum(2));
         let links = || Rc::new(LinkTable::new(Box::new([])));
-        let kept_code = heap.alloc_vm_code(Box::new(()), Box::new([]), 1, links());
-        let dead_code = heap.alloc_vm_code(Box::new(()), Box::new([]), 2, links());
+        let kept_code = heap.alloc_vm_code(Box::new(()), Box::new([]), 1, links(), 0);
+        let dead_code = heap.alloc_vm_code(Box::new(()), Box::new([]), 2, links(), 0);
         Shape {
             roots: vec![kept_file, kept_plain, kept_closure, kept_code],
             made: vec![

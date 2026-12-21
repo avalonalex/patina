@@ -66,7 +66,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         H::LabelPlaceholder(n) => nd(n),
         H::MutableCell(c) => nd(c),
         H::Ephemeron(e) => nd(e),
-        H::VmClosure { code, free_vars } => nd(code) || nd(free_vars),
         H::VmContinuation { words } => nd(words),
         H::VmDelimitedContinuation { words } => nd(words),
         H::CoreSyntax(form) => nd(form),
@@ -134,7 +133,8 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         H::LabelPlaceholder(_) => (20, 0, 16),
         H::MutableCell(_) => (21, 0, 16),
         H::Ephemeron(_) => (22, 0, 24),
-        H::VmClosure { free_vars, .. } => (23, free_vars.len(), 16 + 8 * free_vars.len() as u64),
+        // 23 is a VM closure's, which is no arena object since 5c.4
+        // (#1055): `Heap::census_alloc_closure` counts it.
         // Its words, a value or a fixnum each (#945), as a vector's.
         H::VmContinuation { words } => (24, words.len(), 8 + 8 * words.len() as u64),
         H::VmDelimitedContinuation { words } => (25, words.len(), 8 + 8 * words.len() as u64),
@@ -217,24 +217,60 @@ impl Heap {
         );
     }
 
-    /// The bytes and class of the code descriptor at granule `granule`, if
-    /// one starts there: what the survival scan of the blocks counts in
-    /// place of a pair's for it (5c.3, #1055). Validated as the marker
-    /// validates a word, and never refused with a panic, since the scan
-    /// asks of granules a collection may have freed.
-    fn census_code_at(&self, data: u64, granule: usize) -> Option<(u64, usize)> {
-        let word = patina_gc::Word::from_raw((data + 16 * granule as u64) | 0b111);
-        let (kind, start) = self
-            .regions()
-            .object_start(&super::layouts::CORE_LAYOUT, word)?;
-        if kind != super::layouts::Code::KIND {
+    /// Record the VM closure `closure` just allocated, of `n` free
+    /// variables, charged `bytes` (5c.4, #1055): its slot its start granule
+    /// in the blocks, as a descriptor's, and its counts the object variant
+    /// it was before it moved, with §6's bytes, `8 + 8n` with no header,
+    /// and no `Drop`.
+    pub(super) fn census_alloc_closure(&self, closure: TaggedValue, n: usize, bytes: usize) {
+        if !self.census.on {
+            return;
+        }
+        imp::set_pair_base(self.regions().data_base().get() as u64);
+        imp::alloc_at(
+            Arena::Pair,
+            self.census_granule(closure),
+            Arena::Object,
+            Variant(imp::V_CLOSURE),
+            n,
+            bytes as u64,
+            8 + 8 * n as u64,
+            false,
+        );
+    }
+
+    /// The bytes and class of the code descriptor or VM closure at granule
+    /// `granule`, if one starts there: what the survival scan of the blocks
+    /// counts in place of a pair's for it (5c.3, 5c.4, #1055). Validated as
+    /// the marker validates a word, and never refused with a panic, since
+    /// the scan asks of granules a collection may have freed.
+    fn census_block_object_at(&self, data: u64, granule: usize) -> Option<(u64, usize)> {
+        let address = data + 16 * granule as u64;
+        let regions = self.regions();
+        let table = &super::layouts::CORE_LAYOUT;
+        if let Some((kind, start)) = regions.object_start(table, patina_gc::Word::from_raw(address | 0b111))
+            && kind == super::layouts::Code::KIND
+        {
+            // SAFETY: the header of the descriptor `object_start` found.
+            let header = unsafe { start.cast::<u64>().read() };
+            let n = (header >> 16) as usize;
+            let bytes = super::layouts::Code::LAYOUT.size_for(n)? as u64;
+            return Some((bytes, imp::class_of(Arena::Object, Variant(imp::V_CODE))));
+        }
+        // A closure, sized by its descriptor's count: `object_start`
+        // validated the descriptor as the marker does.
+        let (kind, start) = regions.object_start(table, patina_gc::Word::from_raw(address | 0b110))?;
+        if kind != super::layouts::Closure::KIND {
             return None;
         }
-        // SAFETY: the header of the descriptor `object_start` found.
-        let header = unsafe { start.cast::<u64>().read() };
-        let n = (header >> 16) as usize;
-        let bytes = super::layouts::Code::LAYOUT.size_for(n)? as u64;
-        Some((bytes, imp::class_of(Arena::Object, Variant(imp::V_CODE))))
+        // SAFETY: word 0 of the closure `object_start` found, its descriptor.
+        let code = unsafe { start.cast::<u64>().read() };
+        // SAFETY: a descriptor of this heap, which `object_start` validated,
+        // read only for its counts.
+        let code = unsafe { TaggedValue::from_word(patina_gc::Word::from_raw(code)) };
+        let words = self.counts_of_code(code).words;
+        let bytes = super::block_closures::closure_bytes(words) as u64;
+        Some((bytes, imp::class_of(Arena::Object, Variant(imp::V_CLOSURE))))
     }
 
     /// The census's slot of the pair `value`: its granule's number in the
@@ -296,8 +332,9 @@ impl Heap {
                 let pair = unsafe { TaggedValue::from_word(word) };
                 self.survives(marks, pair)
             },
-            // A code descriptor's start granule is its slot too (5c.3).
-            |i| self.census_code_at(data, i).unwrap_or((16, 0)),
+            // A code descriptor's start granule is its slot too (5c.3), and a
+            // VM closure's (5c.4).
+            |i| self.census_block_object_at(data, i).unwrap_or((16, 0)),
         );
         imp::scan_arena(
             &mut scan,
@@ -381,14 +418,6 @@ mod tests {
             (
                 "Values",
                 HeapObjectData::Values(vec![TaggedValue::NULL]),
-                true,
-            ),
-            (
-                "VmClosure",
-                HeapObjectData::VmClosure {
-                    code: TaggedValue::FALSE,
-                    free_vars: vec![],
-                },
                 true,
             ),
             (

@@ -1156,37 +1156,44 @@ fn table_linking(shared: &SharedHeap, value: TaggedValue) -> Rc<LinkTable> {
     table
 }
 
-/// A VM closure, every field: its free variables are visited, and so is
-/// its code's descriptor (#942), reachable only through it, whose trace
-/// reports the unit's link table (#943), which keeps the value it links.
-/// It holds no environment: the namespace its code reads is its unit's
-/// link table's.
+/// A VM closure, every word (5c.4, #1055): its free variables, the kind's
+/// tail, as many as its descriptor counts, are visited, the last one
+/// included, and so is its code's descriptor (#942), reachable only
+/// through it, whose trace reports the unit's link table (#943), which
+/// keeps the value it links. It holds no environment: the namespace its
+/// code reads is its unit's link table's. A closure of more free variables
+/// than the space holds in place spills them into a vector, its one word,
+/// which is visited too. Made by `alloc_vm_closure`, the one way to make
+/// one; every traced word is an argument.
 #[test]
 fn vm_closure_free_variables() {
     let shared = new_shared_heap();
-    let (s, free_var, linked) = {
+    let (s, first, last, spilled, linked) = {
         let mut heap = shared.borrow_mut();
         let mut s = Sentinels::new(&mut heap);
-        let free_var = s.pair(&mut heap, "HeapObjectData::VmClosure.free_vars");
-        let linked = s.vector(
-            &mut heap,
-            "HeapObjectData::VmClosure.code: its unit's table",
-        );
-        (s, free_var, linked)
+        let first = s.pair(&mut heap, "Closure's first free variable");
+        let last = s.vector(&mut heap, "Closure's last free variable");
+        let spilled = s.pair(&mut heap, "a spilled Closure's free variable");
+        let linked = s.vector(&mut heap, "Closure.code: its unit's table");
+        (s, first, last, spilled, linked)
     };
     let links = table_linking(&shared, linked);
     let mut heap = shared.borrow_mut();
-    let code = vm_code_linking(&mut heap, 7, Vec::new(), links);
-    let closure = heap.alloc_object(HeapObjectData::VmClosure {
-        code,
-        free_vars: vec![free_var],
-    });
-    MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![closure])]);
+    let code = vm_code_linking_capturing(&mut heap, 7, links, 3);
+    let closure = heap.alloc_vm_closure(code, &[first, TaggedValue::fixnum(5), last]);
+    let most = super::block_code::ClosureCounts::MAX_INLINE + 1;
+    let wide = vm_code_linking_capturing(&mut heap, 8, LinkTable::empty(), most as u16);
+    let mut free = vec![TaggedValue::NULL; most];
+    free[most - 1] = spilled;
+    let spilling = heap.alloc_vm_closure(wide, &free);
+    MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![closure, spilling])]);
     s.assert_survived(&heap);
     assert!(
-        heap.vm_code_parts(code).is_some(),
-        "HeapObjectData::VmClosure.code: the descriptor survives"
+        heap.vm_code_parts(code).is_some() && heap.vm_code_parts(wide).is_some(),
+        "Closure.code: the descriptor survives"
     );
+    assert_eq!(heap.get_vm_closure_free_var(closure, 2), Some(last));
+    assert_eq!(heap.get_vm_closure_free_var(spilling, most - 1), Some(spilled));
 }
 
 /// A VM code descriptor, every field (#942, #943): its constants, the
@@ -1214,6 +1221,7 @@ fn vm_code_constants_and_link_table() {
         vec![constant, nested].into_boxed_slice(),
         7,
         links,
+        0,
     );
     MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![code])]);
     s.assert_survived(&heap);
@@ -1266,6 +1274,7 @@ fn a_code_body_drops_after_its_descriptor_and_outside_the_sweep() {
         Vec::new().into_boxed_slice(),
         3,
         links,
+        0,
     );
     MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![code])]);
     assert!(
@@ -1319,7 +1328,7 @@ fn a_released_descriptor_owns_nothing_and_its_sweep_takes_nothing() {
     let links = LinkTable::empty();
     let table = Rc::downgrade(&links);
     let constant = heap.alloc_bytevector(vec![1]);
-    let code = heap.alloc_vm_code(body, vec![constant].into_boxed_slice(), 3, links);
+    let code = heap.alloc_vm_code(body, vec![constant].into_boxed_slice(), 3, links, 0);
     // The body's address as the store took it, read back from the
     // descriptor, as `store_loaded` reads it (#943).
     let at = heap.vm_code_parts(code).expect("stored").body;
@@ -1367,7 +1376,7 @@ fn a_check_build_refuses_a_released_descriptor_marking_reaches() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
     let body: Box<dyn std::any::Any> = Box::new(TestBody);
-    let code = heap.alloc_vm_code(body, Box::new([]), 3, LinkTable::empty());
+    let code = heap.alloc_vm_code(body, Box::new([]), 3, LinkTable::empty(), 0);
     let at = heap.vm_code_parts(code).expect("stored").body;
     let released = heap.release_vm_code(code, at).expect("released");
     drop(released);
@@ -1460,7 +1469,19 @@ fn vm_code_linking(
         constants.into_boxed_slice(),
         unit,
         links,
+        0,
     )
+}
+
+/// [`vm_code_linking`] of no constants, for closures of `nfree` free
+/// variables.
+fn vm_code_linking_capturing(
+    heap: &mut Heap,
+    unit: u64,
+    links: Rc<LinkTable>,
+    nfree: u16,
+) -> TaggedValue {
+    heap.alloc_vm_code(Box::new(TestBody), Box::new([]), unit, links, nfree)
 }
 
 /// A provider that roots its values, standing in for the VM.

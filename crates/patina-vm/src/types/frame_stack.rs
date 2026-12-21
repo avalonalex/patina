@@ -1327,6 +1327,7 @@ mod tests {
                 instructions: vec![],
                 num_regs,
                 arity: Arity::Fixed(0),
+                num_free: 0,
                 source_map: vec![],
                 register_roots: None,
                 escaped: Default::default(),

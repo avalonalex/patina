@@ -95,6 +95,8 @@ struct Member {
     constants: Vec<TaggedValue>,
     num_regs: u16,
     arity: Arity,
+    /// The free variables a closure of it captures (5c.4, #1055).
+    num_free: u16,
     source_map: Vec<(usize, Option<SourceLocation>)>,
     /// The possible roots at each pc, `register_root_maps`' answer, which
     /// the unit's maps index (`UnitMaps`).
@@ -113,6 +115,7 @@ impl Member {
                 instructions: self.instructions,
                 num_regs: self.num_regs,
                 arity: self.arity,
+                num_free: self.num_free,
                 source_map: self.source_map,
                 register_roots: Some(register_roots),
             },
@@ -379,6 +382,8 @@ impl Pass5Codegen {
             // Use the Pass 4 high-water mark so all temps are covered.
             num_regs: allocated.num_regs.max(1),
             arity: Arity::Fixed(0),
+            // No closure is made of a unit's top-level code.
+            num_free: 0,
             source_map: cg.source_map,
             pc_roots,
         };
@@ -1527,6 +1532,12 @@ fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<
 
     thread_returns(&mut child_cg.instructions);
     let pc_roots = register_root_maps(&child_cg, lam.num_regs, lam.num_params);
+    // The heap sizes a closure by the count its descriptor holds: the
+    // captures `MakeClosure` below takes, a register of the maker's each, so
+    // fewer than its registers' 2¹⁶.
+    let num_free = u16::try_from(lam.captures.len()).map_err(|_| {
+        CompileError::Internal(format!("a closure of {} free variables", lam.captures.len()))
+    })?;
     let child_code = Member {
         id: child_id,
         name: None,
@@ -1534,6 +1545,7 @@ fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<
         constants: child_cg.constants,
         num_regs: lam.num_regs,
         arity,
+        num_free,
         source_map: child_cg.source_map,
         pc_roots,
     };

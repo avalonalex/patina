@@ -1002,10 +1002,18 @@ impl VmState {
             links,
         } = code;
         let id = code.id;
+        // What its closures capture, which the descriptor counts for the
+        // collector and the heap's closure accessors (5c.4, #1055).
+        let num_free = code.num_free;
         let (desc, body) = {
             let mut heap = self.heap.borrow_mut();
-            let desc =
-                heap.alloc_vm_code(Box::new(code), constants.into_boxed_slice(), id.0, links);
+            let desc = heap.alloc_vm_code(
+                Box::new(code),
+                constants.into_boxed_slice(),
+                id.0,
+                links,
+                num_free,
+            );
             let parts = heap
                 .vm_code_parts(desc)
                 .expect("a descriptor just made owns its entry");
@@ -3115,8 +3123,6 @@ fn dispatch_one_instruction(
             code: child,
             ref free_vars,
         } => {
-            let captured: Vec<TaggedValue> =
-                free_vars.iter().map(|&r| state.reg_at(base, r)).collect();
             // The child's descriptor, one of this code's constants since its
             // load (#942): the operand is its index, read as `LoadConst`
             // reads one, through the cache.
@@ -3140,7 +3146,19 @@ fn dispatch_one_instruction(
                 "{:?} makes a closure of code that does not share its link table (#836)",
                 code.id
             );
-            let closure_val = state.heap.borrow_mut().alloc_vm_closure(child, captured);
+            // Its free variables go from the registers into the closure as
+            // it is made, in the blocks since 5c.4 (#1055).
+            // SAFETY: `child` is one of the running code's constants, the
+            // descriptor its unit's load made for the member (#942), live
+            // while the running descriptor, which `RunningCode` roots,
+            // holds it; a check build checks it.
+            let closure_val = unsafe {
+                state.heap.borrow_mut().alloc_vm_closure_unchecked(
+                    child,
+                    free_vars.len(),
+                    |i| state.reg_at(base, free_vars[i]),
+                )
+            };
             // A closure can outlive the form: its unit, the maker's, which
             // every member shares, escapes (#943). One store.
             code.escaped.set();
@@ -4362,6 +4380,7 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
             instructions,
             num_regs,
             arity,
+            num_free: 0,
             source_map: Vec::new(),
             register_roots: None,
         },
@@ -4379,7 +4398,7 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
                 vec![Instruction::Return { val: 2 }],
                 Vec::new(),
             ));
-            let closure = state.heap.borrow_mut().alloc_vm_closure(b, Vec::new());
+            let closure = state.heap.borrow_mut().alloc_vm_closure(b, &[]);
             let a = state.load(code(
                 "unwritten-control-a",
                 3,
@@ -4423,7 +4442,7 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
                 ],
                 Vec::new(),
             ));
-            let closure = state.heap.borrow_mut().alloc_vm_closure(c, Vec::new());
+            let closure = state.heap.borrow_mut().alloc_vm_closure(c, &[]);
             let c = state.code_ref(c).expect("the control's code is loaded");
             let base = state.execution.push_frame(c, closure, 0).unwrap();
             state.execution.init_arg(base, 0, closure);
@@ -4557,6 +4576,7 @@ mod tests {
                 instructions,
                 num_regs: 1,
                 arity: Arity::Fixed(0),
+                num_free: 0,
                 source_map: Vec::new(),
                 register_roots: None,
                 escaped: Default::default(),
@@ -5051,7 +5071,7 @@ mod tests {
         let nested = state.code_units[&top].members[1];
         let nested_desc = state.code_desc(nested).unwrap();
         let table = Rc::downgrade(&state.code_links(top));
-        let closure = (state.heap.borrow_mut()).alloc_vm_closure(nested_desc, Vec::new());
+        let closure = (state.heap.borrow_mut()).alloc_vm_closure(nested_desc, &[]);
         // What `MakeClosure` does beside the allocation.
         state.code_object(nested).unwrap().escaped.set();
         state.scratch_args.push(closure);

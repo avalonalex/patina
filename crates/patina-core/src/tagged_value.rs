@@ -412,6 +412,16 @@ impl TaggedValue {
         self.is_object() && !self.is_arena_object()
     }
 
+    /// Whether this word names an object in the collector's blocks: a pair
+    /// (`011`, since 5b.5), a VM closure (`110`, since 5c.4), or a `111`
+    /// block address, a code descriptor (since 5c.3). Each of those tags
+    /// names nothing else, but `111`, which the magnitude test splits
+    /// ([`Self::is_block_object`]).
+    #[inline(always)]
+    pub fn is_in_blocks(self) -> bool {
+        self.is_pair() || self.is_closure() || self.is_block_object()
+    }
+
     /// Check if this is the null value (empty list)
     #[inline(always)]
     pub fn is_null(self) -> bool {
@@ -509,9 +519,9 @@ impl TaggedValue {
         Self(((index as u64) << Self::TAG_BITS) | Self::TAG_STRING)
     }
 
-    /// Create a closure pointer from a heap index. No arena allocates a
-    /// `TAG_CLOSURE` value; the tag is reserved, and only the encoding's
-    /// tests build one.
+    /// Create a closure word from a heap index, for the encoding's tests. No
+    /// arena allocates a `TAG_CLOSURE` value: a VM closure is a `110` word
+    /// at its address in the blocks since 5c.4 (`heap/block_closures.rs`).
     ///
     /// # Safety
     ///

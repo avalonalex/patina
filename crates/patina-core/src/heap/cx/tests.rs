@@ -37,9 +37,17 @@ fn every_slot_kind_stores_through_the_funnel() {
     let heap: SharedHeap = new_shared_heap();
     let instance = Instance::default();
     let cell = heap.borrow_mut().alloc_mutable_cell(TaggedValue::FALSE);
-    let closure = heap
-        .borrow_mut()
-        .alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::FALSE]);
+    let closure = {
+        let mut heap = heap.borrow_mut();
+        let code = heap.alloc_vm_code(
+            Box::new(()),
+            Box::new([]),
+            1,
+            crate::link_table::LinkTable::empty(),
+            1,
+        );
+        heap.alloc_vm_closure(code, &[TaggedValue::FALSE])
+    };
     let mut driver = GcDriver::acquire(&heap).unwrap();
     driver.mutate(&instance, |cx| {
         let pair = cx.alloc_pair(Value::NULL, Value::NULL);

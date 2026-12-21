@@ -25,6 +25,7 @@
 mod account;
 mod arena_space;
 pub mod attrs;
+mod block_closures;
 mod block_code;
 mod block_pairs;
 pub mod budget;
@@ -376,7 +377,10 @@ pub enum HeapObjectType {
     Procedure = 18,
     Values = 19,
     LabelPlaceholder = 20,
-    /// VM bytecode closure (patina-vm Phase 2)
+    /// Reserved since 5c.4 (#1055): a VM closure is a `110` word, laid out
+    /// in the collector's blocks (`heap/block_closures.rs`), never an
+    /// object `Heap::get_object_type` reads, so no object has this type.
+    /// The number stays so that the others keep theirs.
     VmClosure = 21,
     /// Mutable cell for captured variables that are `set!` after capture (patina-vm Phase 2)
     MutableCell = 22,
@@ -663,18 +667,6 @@ pub enum HeapObjectData {
     /// writes it. PRD §9.9's form, `BWP` in key and datum, waits for stage
     /// 5's tag map.
     Ephemeron(Option<(TaggedValue, TaggedValue)>),
-    /// A VM bytecode closure: its code's descriptor + captured free
-    /// variables. It holds no environment: the namespace its code reads,
-    /// writes and defines in is its unit's link table's, set when the VM
-    /// loaded the unit, and the descriptor holds and traces that table
-    /// (#836, #942, #943).
-    VmClosure {
-        /// The code's descriptor, a `T_CODE` object in the non-moving space
-        /// (`heap/block_code.rs`, 5c.3): what keeps the code loaded while
-        /// the closure lives (#943).
-        code: TaggedValue,
-        free_vars: Vec<TaggedValue>,
-    },
     /// A full VM continuation (`call/cc`), as decision 18's interim shape
     /// has it (GC stage 4e.5, #945; Q1 (a) on #782): one object whose
     /// payload is a boxed slice of words, written once, when the object is
@@ -742,7 +734,6 @@ impl HeapObjectData {
             HeapObjectData::EnvironmentSpecifier { .. } => HeapObjectType::Environment,
             HeapObjectData::PromptTag { .. } => HeapObjectType::PromptTag,
             HeapObjectData::LabelPlaceholder(_) => HeapObjectType::LabelPlaceholder,
-            HeapObjectData::VmClosure { .. } => HeapObjectType::VmClosure,
             HeapObjectData::MutableCell(_) => HeapObjectType::MutableCell,
             HeapObjectData::Ephemeron(_) => HeapObjectType::Ephemeron,
             HeapObjectData::VmContinuation { .. } => HeapObjectType::VmContinuation,
@@ -881,6 +872,14 @@ pub struct Heap {
     /// figure is exact.
     pairs_since_gc: usize,
     pairs_kept: usize,
+
+    /// The same for the VM closures, in the blocks since 5c.4 (#1055), and
+    /// their bytes, which differ by closure: allocated since the last
+    /// collection, and kept by it.
+    closures_since_gc: usize,
+    closure_bytes_since_gc: usize,
+    closures_kept: usize,
+    closure_bytes_kept: usize,
 
     /// Bytes allocated, reclaimed and found live (`heap/account.rs`, #606):
     /// what the adaptive trigger counts and `(gc-stats)` reports.
@@ -1159,6 +1158,10 @@ impl Heap {
             allocs_since_gc: 0,
             pairs_since_gc: 0,
             pairs_kept: 0,
+            closures_since_gc: 0,
+            closure_bytes_since_gc: 0,
+            closures_kept: 0,
+            closure_bytes_kept: 0,
             account,
             gc_threshold: GcThreshold::NEVER,
             mutator,
@@ -2907,53 +2910,8 @@ impl Heap {
         ptr.is_arena_object() && matches!(self.get_object(ptr), HeapObjectData::MutableCell(_))
     }
 
-    // =========================================================================
-    // VM Closure Operations (patina-vm Phase 2)
-    // =========================================================================
-
-    /// Allocate a VM closure on the heap, of the code whose descriptor is
-    /// `code` (#942).
-    pub fn alloc_vm_closure(
-        &mut self,
-        code: TaggedValue,
-        free_vars: Vec<TaggedValue>,
-    ) -> TaggedValue {
-        if GC_CHECK {
-            free_vars
-                .iter()
-                .for_each(|&v| check_storable(v, "closure's free variable"));
-        }
-        self.alloc_object(HeapObjectData::VmClosure { code, free_vars })
-    }
-
-    /// Retrieve the `(code, free_vars)` pair from a VM closure pointer: its
-    /// code's descriptor.
-    ///
-    /// Returns `None` if `val` is not a `VmClosure` object.
-    pub fn get_vm_closure(&self, val: TaggedValue) -> Option<(TaggedValue, Vec<TaggedValue>)> {
-        if !val.is_arena_object() {
-            return None;
-        }
-        match self.get_object(val) {
-            HeapObjectData::VmClosure {
-                code, free_vars, ..
-            } => Some((*code, free_vars.clone())),
-            _ => None,
-        }
-    }
-
-    /// Get only the code descriptor of a VM closure, without cloning its
-    /// captured free variables: the call path's accessor.
-    #[inline(always)]
-    pub fn get_vm_closure_code(&self, val: TaggedValue) -> Option<TaggedValue> {
-        if !val.is_arena_object() {
-            return None;
-        }
-        match self.get_object(val) {
-            HeapObjectData::VmClosure { code, .. } => Some(*code),
-            _ => None,
-        }
-    }
+    // A VM closure's operations are in the blocks with it since 5c.4
+    // (`heap/block_closures.rs`, #1055).
 
     /// The unit of a released descriptor (#943): what
     /// [`Heap::release_vm_code`] leaves in it, and no unit the VM gives.
@@ -2973,65 +2931,6 @@ impl Heap {
     /// a drain (#942).
     pub fn vm_code_store_counts(&self) -> (usize, usize) {
         self.handles.code().counts()
-    }
-
-    /// The object-arena slot of `closure`, a VM frame's closure, for the
-    /// accessors below: `None` unless it is an object reference, since a
-    /// frame without a closure holds an immediate. A slot past the arena is
-    /// left to them, which answer it as they answer a value that is not a
-    /// `VmClosure`, so it is checked only if present.
-    #[inline(always)]
-    fn vm_closure_slot(&self, closure: TaggedValue) -> Option<usize> {
-        if !closure.is_arena_object() {
-            return None;
-        }
-        self.object_checks.check_if_present("object", closure);
-        Some(closure.heap_index() as usize)
-    }
-
-    /// Read one free-variable slot from a VM closure.
-    ///
-    /// Returns `None` if `closure` is not a `VmClosure` or the slot is out
-    /// of range.
-    /// Inlined always: the VM's dispatch reads a free variable through it
-    /// on every closure reference, and LLVM stopped inlining it there once
-    /// the heap held its collector, which cost earley about 3% of its
-    /// instructions (5a.12c's budget, #1053).
-    #[inline(always)]
-    pub fn get_vm_closure_free_var(
-        &self,
-        closure: TaggedValue,
-        slot: usize,
-    ) -> Option<TaggedValue> {
-        match self.objects.get(self.vm_closure_slot(closure)?)? {
-            HeapObjectData::VmClosure { free_vars, .. } => free_vars.get(slot).copied(),
-            _ => None,
-        }
-    }
-
-    /// Write one free-variable slot in a VM closure (for `set!` on captured vars).
-    ///
-    /// Returns `false` if `closure` is not a `VmClosure` or the slot is out
-    /// of range.
-    #[inline]
-    pub(crate) fn set_vm_closure_free_var(
-        &mut self,
-        closure: TaggedValue,
-        slot: usize,
-        val: TaggedValue,
-    ) -> bool {
-        let Some(index) = self.vm_closure_slot(closure) else {
-            return false;
-        };
-        match self.objects.get_mut(index) {
-            Some(HeapObjectData::VmClosure { free_vars, .. }) if slot < free_vars.len() => {
-                check_storable(val, "closure's free variable");
-                crate::census::store(crate::census::Site::ClosureFreeVar, Some(closure), val);
-                store_word(&mut free_vars[slot], val);
-                true
-            }
-            _ => false,
-        }
     }
 
     /// Allocate a full VM continuation whose payload is `words` (#945),
@@ -3330,7 +3229,6 @@ impl Heap {
                     self.get_object(tv),
                     HeapObjectData::Procedure(_)
                         | HeapObjectData::Closure { .. }
-                        | HeapObjectData::VmClosure { .. }
                         | HeapObjectData::VmContinuation { .. }
                         | HeapObjectData::VmDelimitedContinuation { .. }
                         | HeapObjectData::Parameter { .. }
@@ -3812,7 +3710,6 @@ impl Heap {
                 HeapObjectData::EnvironmentSpecifier { .. } => "environment",
                 HeapObjectData::PromptTag { .. } => "continuation-prompt-tag",
                 HeapObjectData::LabelPlaceholder(_) => "label-placeholder",
-                HeapObjectData::VmClosure { .. } => "procedure",
                 HeapObjectData::MutableCell(_) => "mutable-cell",
                 HeapObjectData::VmContinuation { .. } => "continuation",
                 HeapObjectData::VmDelimitedContinuation { .. } => "continuation",

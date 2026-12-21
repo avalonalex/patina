@@ -1734,6 +1734,7 @@ fn runtime_stub(
             instructions,
             num_regs,
             arity: Arity::Fixed(0),
+            num_free: 0,
             source_map: Vec::new(),
             register_roots,
         },

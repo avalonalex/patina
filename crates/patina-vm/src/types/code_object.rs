@@ -220,6 +220,12 @@ pub struct CodeBody {
     /// Arity (fixed or variadic).
     pub arity: Arity,
 
+    /// The free variables a closure of the code captures, `MakeClosure`'s
+    /// operands, which its descriptor counts for the collector and the
+    /// heap's closure accessors (5c.4, #1055): 0 for code no closure is made
+    /// of, a unit's top-level code.
+    pub num_free: u16,
+
     /// Maps instruction indices to source locations for error reporting.
     /// Sorted by pc; binary-search to resolve. An entry of no location
     /// (#792) marks code that has none, where an instruction would
