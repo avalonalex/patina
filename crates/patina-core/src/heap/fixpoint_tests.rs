@@ -226,6 +226,79 @@ fn chain(heap: &mut Heap, n: usize, forward: bool, from: usize) -> Shape {
     }
 }
 
+/// A VM closure is traced by its descriptor's count whichever marking
+/// reaches it (5c.4, #1055): the reference walk's `trace_vm_closure` and
+/// the region's scan of the layout's tail mark the same values, and count
+/// the same closures, descriptors and bytes. Closures of no free variable
+/// and of several, each holding values only it reaches; one that a closure
+/// holds; one whose free variables pass the space's largest object, in the
+/// vector it spills into; closures that die, with their descriptors; and
+/// ephemerons keyed by a closure and holding one.
+#[test]
+fn vm_closures_mark_the_same() {
+    let code = |heap: &mut Heap, unit: u64, nfree: usize| {
+        let nfree = u16::try_from(nfree).unwrap();
+        heap.alloc_vm_code(Box::new(()), Box::new([]), unit, LinkTable::empty(), nfree)
+    };
+    compare(|heap| {
+        let mut made = Vec::new();
+        let mut roots = Vec::new();
+        for (unit, n) in [
+            0usize,
+            1,
+            2,
+            3,
+            40,
+            super::block_code::ClosureCounts::MAX_INLINE + 1,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for keep in [true, false] {
+                let free: Vec<TaggedValue> = (0..n)
+                    .map(|i| match i % 3 {
+                        0 => pair(heap, i as i64),
+                        1 => {
+                            let held = pair(heap, i as i64);
+                            heap.alloc_vector(vec![held])
+                        }
+                        _ => TaggedValue::fixnum(i as i64),
+                    })
+                    .collect();
+                let desc = code(heap, 2 * unit as u64 + u64::from(keep), n);
+                let closure = heap.alloc_vm_closure(desc, &free);
+                made.extend(&free);
+                made.extend([desc, closure]);
+                if keep {
+                    roots.push(closure);
+                }
+            }
+        }
+        let inner_code = code(heap, 100, 0);
+        let inner = heap.alloc_vm_closure(inner_code, &[]);
+        let outer_code = code(heap, 101, 1);
+        let outer = heap.alloc_vm_closure(outer_code, &[inner]);
+        let datum = pair(heap, 7);
+        let kept_code = code(heap, 102, 1);
+        let kept_free = pair(heap, 8);
+        let kept = heap.alloc_vm_closure(kept_code, &[kept_free]);
+        let by_closure = heap.alloc_ephemeron(outer, kept);
+        let dead_code = code(heap, 103, 1);
+        let dead = heap.alloc_vm_closure(dead_code, &[datum]);
+        let broken = heap.alloc_ephemeron(dead, datum);
+        made.extend([
+            inner_code, inner, outer_code, outer, kept_code, kept_free, kept, dead_code, dead,
+            datum, by_closure, broken,
+        ]);
+        roots.extend([outer, by_closure, broken]);
+        Shape {
+            roots,
+            made,
+            ..Shape::default()
+        }
+    });
+}
+
 /// #609's chain, in either order, whole and with its first half dead: the
 /// same marking both ways, and by key one check per ephemeron, where the
 /// rounds take about n²/2 in one of the orders.

@@ -2425,16 +2425,17 @@ impl Heap {
     pub(super) fn survives(&self, marks: &MarkBits, tv: TaggedValue) -> bool {
         match marks.is_marked(tv) {
             Some(marked) => marked,
-            None if tv.is_pair() || tv.is_closure() => self
+            None if tv.is_pair() => self
                 .region
                 .as_ref()
                 .expect("the heap's collector, back after its major")
                 .is_marked(tv.to_word())
                 .unwrap_or(true),
-            // A code descriptor (5c.3, #1055): one the major found dead is
-            // refused by a check build once its sweep has poisoned its
-            // header, and dead either way.
-            None if tv.is_block_object() => self
+            // A VM closure (5c.4) or a code descriptor (5c.3, #1055): the
+            // blocks may refuse one the major found dead, a closure once
+            // its descriptor, which counts its words, died with it, either
+            // once a check build's sweep has poisoned it; dead either way.
+            None if tv.is_closure() || tv.is_block_object() => self
                 .region
                 .as_ref()
                 .expect("the heap's collector, back after its major")

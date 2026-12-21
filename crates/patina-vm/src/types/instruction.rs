@@ -167,9 +167,10 @@ pub enum Instruction {
     WriteCell { cell: Reg, src: Reg },
 
     // ── Closure Creation ──────────────────────────────────────────────────────
-    /// Allocate a `VmClosure { code, free_vars: regs.map(|r| reg[r]) }` on
-    /// the heap and store the heap pointer in `dst`, of the code `code`
-    /// names: from the load, a descriptor in the maker's constants (#942).
+    /// Allocate a closure of the code `code` names, from the load a
+    /// descriptor in the maker's constants (#942), with the registers
+    /// `free_vars` as its free variables, written in place (5c.4, #1055),
+    /// and store its word in `dst`.
     ///
     /// `free_vars` is a list of register indices whose current values are captured.
     /// Determined by free-variable analysis in Pass 1.
