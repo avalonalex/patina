@@ -188,8 +188,10 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
             16 * c.list("obj_variant")[2]
         );
         // Each variant's `Drop` flag, from its payload's types (#931): a
-        // flonum's payload is a word, a symbol's an `Rc<str>`, which the
-        // bootstrap allocates; a variant nothing allocated reads 0.
+        // flonum's payload is a word, a macro's holds its literals in a
+        // vector, and a symbol holds its name in the collector's blocks
+        // (5c.6), where nothing needs `Drop`. The bootstrap allocates the
+        // last two; a variant nothing allocated reads 0.
         let drops = c.list("variant_drop");
         assert_eq!(drops.len(), c.list("obj_variant").len(), "{backend:?}");
         // The last variant, a promise's box (4g.3), which the program's
@@ -197,7 +199,9 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
         // review of 4g's stack S found them a row short, which panicked).
         assert!(c.list("obj_variant")[30] >= 1, "{backend:?}: PromiseBox");
         assert_eq!(drops[2], 0, "{backend:?}: Real");
-        assert_eq!(drops[4], 1, "{backend:?}: Symbol");
+        assert!(c.list("obj_variant")[4] >= 1, "{backend:?}: symbols");
+        assert_eq!(drops[4], 0, "{backend:?}: Symbol");
+        assert_eq!(drops[9], 1, "{backend:?}: Macro");
         for (i, (&flag, &count)) in drops.iter().zip(c.list("obj_variant")).enumerate() {
             assert!(
                 flag <= 1 && (count > 0 || flag == 0),
