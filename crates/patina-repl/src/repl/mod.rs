@@ -253,6 +253,21 @@ pub fn session_lines() -> rustyline::Result<Lines> {
     Ok(Lines::Editing(Box::new(editor)))
 }
 
+/// Whether a signal cut the editor off (#1167). It handles SIGINT and
+/// SIGWINCH itself, for the session's life, with a handler that does not
+/// restart the system call it interrupts. It takes the signal where it waits
+/// for a key, but not where it sets the terminal up before that, as after a
+/// Ctrl-C typed as an evaluation ends, and answers the failed call there.
+fn was_interrupted(err: &ReadlineError) -> bool {
+    match err {
+        ReadlineError::Io(err) => err.kind() == std::io::ErrorKind::Interrupted,
+        ReadlineError::Errno(errno) => {
+            std::io::Error::from(*errno).kind() == std::io::ErrorKind::Interrupted
+        }
+        _ => false,
+    }
+}
+
 /// Run a generic REPL loop using a shared rustyline editor.
 ///
 /// `prompt` — the prompt string (e.g. `"patina> "` or `"patina/vm> "`).
@@ -324,6 +339,11 @@ where
                         break true;
                     }
                 }
+            }
+            // The form typed so far is gone, and the terminal has echoed it.
+            Err(err) if was_interrupted(&err) => {
+                lines.take_pending_input();
+                println!();
             }
             Err(err) => {
                 eprintln!("Error: {:?}", err);

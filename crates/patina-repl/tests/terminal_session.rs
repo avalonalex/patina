@@ -15,7 +15,7 @@ use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// A pseudo-terminal: the side a test types into and reads the screen from,
@@ -75,12 +75,13 @@ impl Drop for Session {
 }
 
 /// A session of the patina binary on a pseudo-terminal: the child, the
-/// keyboard to type into, and the screen it writes, chunk by chunk.
+/// keyboard to type into, and the screen it writes, chunk by chunk, which is
+/// not read while the lock is held.
 fn start_session(
     dir: &Path,
     backend: &[&str],
     controlling: bool,
-) -> (Session, File, mpsc::Receiver<Vec<u8>>) {
+) -> (Session, File, mpsc::Receiver<Vec<u8>>, Arc<Mutex<()>>) {
     let (controller, terminal) = open_pty();
     let mut command = common::patina_command(dir, backend, &[]);
     command
@@ -97,6 +98,8 @@ fn start_session(
     let mut answers = controller.try_clone().unwrap();
     let mut reader = controller;
     let (sender, screen) = mpsc::channel();
+    let paused = Arc::new(Mutex::new(()));
+    let pause = Arc::clone(&paused);
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         // Ends when the child is gone: the read fails or returns nothing.
@@ -109,9 +112,10 @@ fn start_session(
             if sender.send(chunk).is_err() {
                 break;
             }
+            drop(pause.lock());
         }
     });
-    (Session(child), keyboard, screen)
+    (Session(child), keyboard, screen, paused)
 }
 
 /// The child's exit status, waiting up to ten seconds for it to exit, or
@@ -167,6 +171,23 @@ fn screen_until(screen: &mpsc::Receiver<Vec<u8>>, seen: &mut Vec<u8>, expected: 
     text_of(seen)
 }
 
+/// Wait up to ten seconds for a prompt written after the last `after`.
+fn prompt_after(screen: &mpsc::Receiver<Vec<u8>>, seen: &mut Vec<u8>, after: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let text = text_of(seen);
+        let rest = text.rsplit(after).next().unwrap_or_default();
+        if text.contains(after) && rest.contains("patina> ") {
+            return;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        match screen.recv_timeout(left) {
+            Ok(chunk) => seen.extend(chunk),
+            Err(_) => panic!("no prompt after {after:?}:\n{text}"),
+        }
+    }
+}
+
 /// A form typed and then erased is gone: ending input on the empty line that
 /// is left ends the session cleanly, rather than reporting — and running —
 /// what was erased.
@@ -174,7 +195,7 @@ fn screen_until(screen: &mpsc::Receiver<Vec<u8>>, seen: &mut Vec<u8>, expected: 
 fn a_form_erased_before_the_end_of_input_is_not_reported() {
     for backend in BOTH_BACKENDS {
         let dir = tempfile::tempdir().unwrap();
-        let (mut child, mut keyboard, screen) = start_session(dir.path(), backend, false);
+        let (mut child, mut keyboard, screen, _) = start_session(dir.path(), backend, false);
 
         let mut seen = Vec::new();
         screen_until(&screen, &mut seen, "patina> ");
@@ -217,7 +238,7 @@ fn a_form_erased_before_the_end_of_input_is_not_reported() {
 fn ctrl_c_interrupts_an_evaluation_and_returns_to_the_prompt() {
     for backend in BOTH_BACKENDS {
         let dir = tempfile::tempdir().unwrap();
-        let (mut child, mut keyboard, screen) = start_session(dir.path(), backend, true);
+        let (mut child, mut keyboard, screen, _) = start_session(dir.path(), backend, true);
 
         let mut seen = Vec::new();
         screen_until(&screen, &mut seen, "patina> ");
@@ -239,6 +260,9 @@ fn ctrl_c_interrupts_an_evaluation_and_returns_to_the_prompt() {
         assert!(output.contains("42"), "{backend:?}: {output}");
 
         // At the prompt, Ctrl-C abandons what is being typed, as before.
+        // Once the prompt is back: until then the terminal echoes what is
+        // typed itself, and Ctrl-C is a SIGINT (the next test's).
+        prompt_after(&screen, &mut seen, "42");
         keyboard.write_all(b"(abandoned").unwrap();
         screen_until(&screen, &mut seen, "(abandoned");
         keyboard.write_all(b"\x03").unwrap();
@@ -252,5 +276,53 @@ fn ctrl_c_interrupts_an_evaluation_and_returns_to_the_prompt() {
         });
         assert!(status.success(), "{backend:?}: {status}: {output}");
         assert!(!output.contains("abandoned)"), "{backend:?}: {output}");
+    }
+}
+
+/// Ctrl-C typed after an evaluation has ended and before the prompt is back
+/// leaves the session running (#1167). The screen is not read meanwhile, so
+/// that on macOS the editor waits there, for the terminal to write out what
+/// the evaluation wrote; Linux does not wait for that, and the key may come
+/// at the prompt.
+#[test]
+fn ctrl_c_before_the_prompt_is_back_leaves_the_session_running() {
+    for backend in BOTH_BACKENDS {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut child, mut keyboard, screen, paused) = start_session(dir.path(), backend, true);
+
+        let mut seen = Vec::new();
+        screen_until(&screen, &mut seen, "patina> ");
+        // The form writes 42 once it runs, when the editor has given the
+        // terminal up, and goes on as the files appear.
+        keyboard
+            .write_all(
+                b"(import (scheme write) (scheme file)) \
+                  (let ((until (lambda (file) (let loop () (if (not (file-exists? file)) (loop))))))\
+                  (display (* 6 7)) (flush-output-port) (until \"first\")\
+                  (display (* 7 11)) (flush-output-port) (until \"second\") (* 9 11))\r",
+            )
+            .unwrap();
+        let output = screen_until(&screen, &mut seen, "42");
+        assert!(output.contains("42"), "{backend:?}: {output}");
+        // The reader may be waiting in a read already: 77 ends that one, and
+        // the lock keeps it from the next.
+        let reading = paused.lock().unwrap();
+        std::fs::write(dir.path().join("first"), "").unwrap();
+        let output = screen_until(&screen, &mut seen, "77");
+        assert!(output.contains("77"), "{backend:?}: {output}");
+        std::fs::write(dir.path().join("second"), "").unwrap();
+        // Long enough for the evaluation to end. On a slower machine Ctrl-C
+        // interrupts it, and the prompt comes back all the same.
+        std::thread::sleep(Duration::from_millis(300));
+        keyboard.write_all(b"\x03").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        drop(reading);
+        prompt_after(&screen, &mut seen, "77");
+
+        keyboard.write_all(b"(* 7 13)\r").unwrap();
+        prompt_after(&screen, &mut seen, "91");
+        keyboard.write_all(b"\x04").unwrap();
+        let status = exit_status(&mut child).expect("the session ended its input");
+        assert!(status.success(), "{backend:?}: {status}");
     }
 }
