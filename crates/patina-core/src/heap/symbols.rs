@@ -363,3 +363,116 @@ impl Heap {
             .is_some_and(|(header, _)| matches!(header & HEADER_CODE, SYMBOL | LONG_SYMBOL))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heap::finalize::finalize_after_collection;
+    use crate::heap::sentinels::assert_freed;
+    use crate::heap::trace_sentinels::collect_from;
+    use crate::{ScopeSet, SharedHeap};
+
+    /// A name of every length about the granule's and the longest one held
+    /// in place reads back, from a header's count or a payload, with its
+    /// hash, and interns to the one word. The last byte of each is one a
+    /// character of several bytes ends in, so a name cut short is no
+    /// UTF-8.
+    #[test]
+    fn a_name_of_any_length_reads_back() {
+        let mut heap = Heap::new();
+        let mut symbols = Vec::new();
+        for len in (2..=34).chain([INLINE_MAX - 1, INLINE_MAX, INLINE_MAX + 1, 3 * INLINE_MAX]) {
+            let name = format!("{}λ", "a".repeat(len - 2));
+            assert_eq!(name.len(), len);
+            let symbol = heap.intern_symbol(&name);
+            assert!(heap.is_symbol(symbol) && symbol.is_block_object());
+            assert_eq!(heap.long_name_id(symbol).is_some(), len > INLINE_MAX);
+            symbols.push((name, symbol));
+        }
+        symbols.push((String::new(), heap.intern_symbol("")));
+        collect_from(&mut heap, &[]);
+        for (name, symbol) in &symbols {
+            assert_eq!(heap.get_symbol_name(*symbol), Some(name.as_str()));
+            assert_eq!(heap.symbol_hash(*symbol), Some(symbol_name_hash(name)));
+            assert_eq!(heap.intern_symbol(name), *symbol);
+        }
+        assert_eq!(heap.stats().symbols, symbols.len());
+    }
+
+    /// The table finds each of its names across every growth, and answers
+    /// none for a name it was not given.
+    #[test]
+    fn the_table_finds_every_name_as_it_grows() {
+        let count = if cfg!(miri) { 200 } else { 3 * FIRST };
+        let mut heap = Heap::new();
+        let before = heap.stats().symbols;
+        let symbols: Vec<_> = (0..count)
+            .map(|i| heap.intern_symbol(&format!("name-{i}")))
+            .collect();
+        assert_eq!(heap.stats().symbols, before + count);
+        assert!(heap.intern_table.slots.len().is_power_of_two());
+        for (i, symbol) in symbols.iter().enumerate() {
+            assert_eq!(heap.intern_symbol(&format!("name-{i}")), *symbol);
+        }
+        assert_eq!(
+            heap.stats().symbols,
+            before + count,
+            "each found, none made"
+        );
+        let absent = "name";
+        assert_eq!(heap.interned(heap.intern_table.hash(absent), absent), None);
+    }
+
+    /// A symbol no table holds is `eqv?` and `equal?` to one of its name,
+    /// and is not the interned one; a symbol and an identifier are `eqv?`
+    /// where the identifier's name is the symbol, or its relinked spelling
+    /// the symbol's; and neither is one with an object of another kind.
+    #[test]
+    fn symbols_and_identifiers_compare_by_name() {
+        let mut heap = Heap::new();
+        let interned = heap.intern_symbol("x");
+        let alone = heap.alloc_symbol("x");
+        let other = heap.intern_symbol("y");
+        let written = heap.alloc_identifier("x".into(), ScopeSet::new());
+        let relinked = heap.alloc_relinked_identifier(alone, ScopeSet::new());
+        let bytes = heap.alloc_bytevector(b"x".to_vec());
+        assert!(heap.is_interned_symbol(interned) && !heap.is_interned_symbol(alone));
+        for (a, b, eqv, equal) in [
+            (interned, alone, true, true),
+            (interned, other, false, false),
+            (alone, other, false, false),
+            (interned, written, true, false),
+            (interned, relinked, true, false),
+            (alone, relinked, true, false),
+            (alone, written, false, false),
+            (other, written, false, false),
+            (other, relinked, false, false),
+            (interned, bytes, false, false),
+        ] {
+            for (a, b) in [(a, b), (b, a)] {
+                assert_eq!(heap.values_eqv(a, b), eqv, "eqv? {a:?} {b:?}");
+                assert_eq!(heap.values_equal(a, b), equal, "equal? {a:?} {b:?}");
+            }
+        }
+    }
+
+    /// A long name's payload, as the other host payloads: queued by the
+    /// collection that finds its symbol dead, dropped by the drain, not the
+    /// sweep. An interned symbol's is kept with it.
+    #[test]
+    fn a_dead_long_names_payload_is_dropped_by_the_drain_not_the_sweep() {
+        let shared: SharedHeap = crate::new_shared_heap();
+        let name = "n".repeat(INLINE_MAX + 1);
+        let (kept, dead) = {
+            let mut heap = shared.borrow_mut();
+            (heap.intern_symbol(&name), heap.alloc_symbol(&name))
+        };
+        assert_eq!(shared.borrow().host_payload_counts().0, 2);
+        collect_from(&mut shared.borrow_mut(), &[]);
+        assert_freed(&shared.borrow(), dead, "the symbol no root reaches");
+        assert_eq!(shared.borrow().host_payload_counts(), (2, 1));
+        finalize_after_collection(&shared);
+        assert_eq!(shared.borrow().host_payload_counts(), (1, 0));
+        assert_eq!(shared.borrow().get_symbol_name(kept), Some(&*name));
+    }
+}
