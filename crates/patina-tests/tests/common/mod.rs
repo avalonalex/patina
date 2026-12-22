@@ -1801,6 +1801,116 @@ macro_rules! gc_shared_tests {
             }
         }
 
+        /// A name interned again is the symbol the program still holds,
+        /// whatever holds it (ruling 8 (2) on #782, 5c.6): the symbol table
+        /// is weak, so a holder no marking reaches would let a collection
+        /// take the symbol, and the name would then make another. Each
+        /// symbol here is made from a string the program builds, so nothing
+        /// but the holder keeps it: no literal of its name is compiled until
+        /// the check, which interns it with `string->symbol` once the
+        /// collections and a churn that reuses freed granules are over. The
+        /// check walks each holder for its symbol and compares by `eq?`.
+        #[test]
+        fn a_name_interned_again_is_the_symbol_still_held() {
+            assert_gc_and_zeal_eval_to(
+                r#"
+                (import (scheme base) (scheme eval) (scheme lazy) (scheme hash-table)
+                        (scheme comparator) (scheme ephemeron) (patina debug))
+                (define (name n) (string-append "held-" (number->string n)))
+                (define (make n) (string->symbol (name n)))
+                (define-record-type box (make-box v) box? (v unbox))
+                (define in-variable (make 0))
+                (define in-pair (list 1 (make 1)))
+                (define in-vector (vector (make 2)))
+                (define in-record (make-box (make 3)))
+                (define in-closure (let ((s (make 4))) (lambda () s)))
+                (define in-assigned (let ((s #f)) (set! s (make 5)) (lambda () s)))
+                (define in-parameter (make-parameter (make 6)))
+                (define in-promise (make-promise (make 7)))
+                (define in-key
+                  (let ((t (make-hash-table (make-eq-comparator))))
+                    (hash-table-set! t (make 8) 'found) t))
+                (define in-error
+                  (guard (e (#t e)) (error "with an irritant" (make 9))))
+                (define in-code
+                  (eval (list 'lambda '() (list 'quote (make 10)))
+                        (environment '(scheme base))))
+                (define in-constant
+                  (eval (list 'lambda '() (list 'quote (list 'a (vector (make 11)))))
+                        (environment '(scheme base))))
+                (define in-continuation
+                  (let ((s (make 12)) (k #f))
+                    (call-with-current-continuation
+                      (lambda (return)
+                        (let ((again (call-with-current-continuation
+                                       (lambda (c) (set! k c) #f))))
+                          (if again (again s) (return k)))))))
+                (define in-ephemeron (make-ephemeron (make 13) (list 'datum)))
+                (define in-datum
+                  (let ((key (list 'key)))
+                    (cons key (make-ephemeron key (make 14)))))
+                (define in-expansion
+                  (eval (list 'let-syntax
+                              '((quoter (syntax-rules () ((_ x) (lambda () 'x)))))
+                              (list 'quoter (make 15)))
+                        (environment '(scheme base))))
+
+                (define (churn n)
+                  (if (> n 0)
+                      (begin (string->symbol (string-append "churn-" (number->string n)))
+                             (churn (- n 1)))))
+                (gc) (churn 60) (gc) (churn 60) (gc)
+
+                (define (check n held) (if (eq? (make n) held) '() (list n)))
+                (append
+                  (check 0 in-variable)
+                  (check 1 (cadr in-pair))
+                  (check 2 (vector-ref in-vector 0))
+                  (check 3 (unbox in-record))
+                  (check 4 (in-closure))
+                  (check 5 (in-assigned))
+                  (check 6 (in-parameter))
+                  (check 7 (force in-promise))
+                  (if (eq? (hash-table-ref/default in-key (make 8) #f) 'found) '() '(8))
+                  (check 9 (car (error-object-irritants in-error)))
+                  (check 10 (in-code))
+                  (check 11 (vector-ref (cadr (in-constant)) 0))
+                  (check 12 (call-with-current-continuation in-continuation))
+                  (check 13 (ephemeron-key in-ephemeron))
+                  (check 14 (ephemeron-datum (cdr in-datum)))
+                  (check 15 (in-expansion)))
+                "#,
+                "()",
+            );
+        }
+
+        /// What the prune frees, and what a program sees of it (5c.6): the
+        /// symbols of names nothing holds go with the next collection, in
+        /// every phase alike, and one made again of the same name hashes as
+        /// the dropped one did, so that nothing tells the two apart.
+        #[test]
+        fn a_name_nothing_holds_is_dropped_and_hashes_the_same_again() {
+            assert_gc_and_zeal_eval_to(
+                r#"
+                (import (scheme base) (srfi 69) (patina debug))
+                (define (symbols) (gc) (gc) (cdr (assq 'symbols (gc-stats))))
+                (define (churn from to)
+                  (if (< from to)
+                      (begin (string->symbol (string-append "dropped-" (number->string from)))
+                             (churn (+ from 1) to))))
+                (define before 0) (define after 0)
+                (define (hash-of) (hash-by-identity (string->symbol (string-append "hash" "ed"))))
+                (define hashed (hash-of))
+                (churn 0 10)
+                (set! before (symbols))
+                (churn 0 300)
+                (set! after (symbols))
+                (list (- after before) (= hashed (hash-of)))
+                "#,
+                "(0 #t)",
+            );
+        }
+
         #[test]
         fn a_redefined_library_is_released() {
             // #614's program 1 and its macro variant, each redefining the

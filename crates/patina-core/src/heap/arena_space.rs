@@ -192,6 +192,14 @@ unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
             .broken_bits
             .as_ref()
             .is_some_and(|bits| bits.get(tv.heap_index() as usize));
+        // A reference to an interned symbol is strong (ruling 8 on #782):
+        // the program can make the key again from its name, and would find
+        // the ephemeron broken.
+        //
+        // SAFETY: a marked ephemeron's key, which this major has not broken.
+        if pair.is_some_and(|(key, _)| !broken && unsafe { self.heap.is_strong_key(key) }) {
+            return None;
+        }
         Some(
             pair.filter(|_| !broken)
                 .map(|(key, datum)| (key.to_word(), datum.to_word())),
@@ -318,13 +326,21 @@ impl<V: ForeignVisitor<CoreModel> + ?Sized> ArenaEdges for ArenaTrace<'_, '_, '_
         links.trace(self);
     }
 
-    /// Not reached: the marker asks [`ForeignSpace::ephemeron`] before it
-    /// traces, and an ephemeron answers `Some`. Should it be, both are
-    /// reported strongly, which can only keep alive, never free, as
-    /// `GcVisitor`'s `SlotVisitor::ephemeron` does (decision 5 on #1053).
+    /// An ephemeron keyed by an interned symbol, which holds both of its
+    /// pair: [`ForeignSpace::ephemeron`] answers `None` for it, so the
+    /// marker traces it as any object. Every other answers `Some` there, and
+    /// is not traced. Should one be, both are reported strongly, which can
+    /// only keep alive, never free, as `GcVisitor`'s
+    /// `SlotVisitor::ephemeron` does (decision 5 on #1053).
     fn arena_ephemeron(&mut self, _tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>) {
-        debug_assert!(false, "an arena ephemeron traced through the foreign space");
         if let Some((key, datum)) = pair {
+            #[cfg(debug_assertions)]
+            {
+                // SAFETY: as `ArenaSpace::ephemeron`'s, which answered
+                // `None`.
+                let strong = unsafe { self.space.heap.is_strong_key(key) };
+                assert!(strong, "a weak ephemeron traced through the foreign space");
+            }
             self.value(key);
             self.value(datum);
         }
@@ -609,6 +625,10 @@ struct CoreSteps<'h> {
     /// descriptors while the major holds the collector
     /// ([`Heap::forget_dead_descriptors`]).
     base: std::ptr::NonNull<u8>,
+    /// The intern table's entries whose symbols died, which step 6 finds
+    /// and [`mark_with_region`] drops from the table once the major gives
+    /// the heap back.
+    dead_symbols: Vec<super::symbols::Slot>,
 }
 
 /// Whether `live` keeps `tv`: the marker's liveness of its word.
@@ -623,7 +643,8 @@ impl EmbedderSteps<CoreModel> for CoreSteps<'_> {
     /// queued payloads hold gives its charge up, as
     /// `Heap::queue_dead_finals` gives it up after its payload prune (ruling
     /// 6 (iv) on #782). A dead file port is the registry's, which step 7
-    /// classifies.
+    /// classifies. And the interned symbols that died, whose entries leave
+    /// the table when the major returns (5c.6, #1055).
     fn prune_tables(&mut self, live: &mut dyn FnMut(Word) -> bool, _: &mut FinalRegistry) {
         let handles = &self.heap.handles;
         let dead_ports = handles
@@ -637,6 +658,7 @@ impl EmbedderSteps<CoreModel> for CoreSteps<'_> {
         for namespace in handles.payloads().last_holder_namespaces() {
             namespace.give_up_namespace_charge();
         }
+        self.dead_symbols = self.heap.dead_interned(|symbol| keeps(live, symbol));
     }
 
     /// Step 8: the dead code descriptors' entries taken out of the code
@@ -683,7 +705,7 @@ pub(crate) fn mark_with_region(
     {
         checks.registered = finals.registered().collect();
     }
-    let (mut marks, broken, frame_bytes, finals) = {
+    let (mut marks, broken, frame_bytes, finals, dead_symbols) = {
         let shared = &*heap;
         let mut walks = TreeWalks::marking(shared);
         let mut space = ArenaSpace::new(shared);
@@ -701,18 +723,25 @@ pub(crate) fn mark_with_region(
         // reference to the whole `Mutator`. It is bound to `collector`, the
         // heap's own, since the heap was made (`Carrier::new_bound`).
         unsafe { mutators.register(std::ptr::NonNull::from(&**shared.mutator)) };
+        let mut steps = CoreSteps {
+            heap: shared,
+            base,
+            dead_symbols: Vec::new(),
+        };
         collector.major_with_foreign(
             &mut mutators,
             &view,
             &mut walks,
             &mut weak,
             &mut space,
-            &mut CoreSteps { heap: shared, base },
+            &mut steps,
         );
         let finals = std::mem::take(&mut weak.finals);
         let (marks, broken) = space.finish();
-        (marks, broken, walks.take_frame_bytes(), finals)
+        let frame_bytes = walks.take_frame_bytes();
+        (marks, broken, frame_bytes, finals, steps.dead_symbols)
     };
+    heap.intern_table.remove(&dead_symbols);
     marks.frame_bytes += frame_bytes;
     // The code descriptors, each of which the major traced its entry for,
     // once (5c.3, #1055), with the bytes they are charged; and the pairs, as

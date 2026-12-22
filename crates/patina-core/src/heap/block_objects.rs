@@ -50,7 +50,8 @@ use super::account;
 use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
 use super::layouts::{
-    Code, LongSymbol, Parameter, Primitive, Specifier, Symbol, TwClosure, TwContinuation,
+    Code, LoneSymbol, LongSymbol, Parameter, Primitive, Specifier, Symbol, TwClosure,
+    TwContinuation,
 };
 use super::{GC_CHECK, Heap, HeapObjectType, check_storable};
 use crate::procedure::{Arity, Procedure};
@@ -78,6 +79,7 @@ const TW_CONTINUATION: u64 = header_code(&TwContinuation::LAYOUT);
 const SPECIFIER: u64 = header_code(&Specifier::LAYOUT);
 pub(super) const SYMBOL: u64 = header_code(&Symbol::LAYOUT);
 pub(super) const LONG_SYMBOL: u64 = header_code(&LongSymbol::LAYOUT);
+pub(super) const LONE_SYMBOL: u64 = header_code(&LoneSymbol::LAYOUT);
 
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
@@ -93,7 +95,8 @@ pub(super) enum BlockObject {
     TwClosure,
     TwContinuation,
     Specifier,
-    /// A symbol, of a long name or not (`heap/symbols.rs`).
+    /// A symbol, interned or not, of a long name or not
+    /// (`heap/symbols.rs`).
     Symbol,
 }
 
@@ -199,7 +202,7 @@ impl Heap {
             TW_CLOSURE => Some(BlockObject::TwClosure),
             TW_CONTINUATION => Some(BlockObject::TwContinuation),
             SPECIFIER => Some(BlockObject::Specifier),
-            SYMBOL | LONG_SYMBOL => Some(BlockObject::Symbol),
+            SYMBOL | LONG_SYMBOL | LONE_SYMBOL => Some(BlockObject::Symbol),
             _ => None,
         }
     }

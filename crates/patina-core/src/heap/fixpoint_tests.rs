@@ -490,7 +490,7 @@ fn a_key_only_a_payload_reaches_wakes_its_ephemeron() {
     }
 }
 
-/// Keys of every kind: a string, a vector, an interned symbol (a root),
+/// Keys of every kind: a string, a vector, an interned symbol (held),
 /// an immediate, the ephemeron itself, and a key its own datum holds.
 #[test]
 fn keys_of_every_kind_mark_the_same() {

@@ -6,7 +6,7 @@
 //! the kept value then reads whatever comes to occupy it. An [`Owned`]
 //! handle roots its value until the handle is dropped. Each heap keeps one
 //! [`HandleTable`], which every collection traces as a root, on both
-//! backends: `GcVisitor::new` visits its entries beside the intern tables.
+//! backends: `GcVisitor::new` visits its entries beside the syntax markers.
 //!
 //! An environment a host builds is reachable from no root either, so its
 //! bindings went the same way (#620). An [`OwnedEnvironment`] handle roots
@@ -59,7 +59,7 @@ use crate::tagged_value::TaggedValue;
 /// port parameters (#608), which the heap keeps for the interpreter.
 ///
 /// Its trace (derived, #686) is the table's part of the root set, which
-/// `GcVisitor::new` visits beside the intern tables on either backend: every
+/// `GcVisitor::new` visits beside the syntax markers on either backend: every
 /// value a handle holds, visited rather than only marked so that marking
 /// traces what each reaches, and every tracked environment something still
 /// holds. Pinned by the sentinel test `handle_table_fields`.

@@ -596,7 +596,15 @@ fi
 # 5146 to 5284; gc_tree_walker 186729 to 187981 and gc_vm 71993 to 73244 at
 # 16; scheme_suite 10761 to 14087 at 4096 and 390 to 647 without, as suite
 # files were added; the rest within a few collections. Every minimum left:
-# each is still above its target's count without stress.
+# each is still above its target's count without stress; and 2026-12-22 for
+# 5c.6's fourth PR (#1055), which makes the symbol table weak and adds
+# a_name_interned_again_is_the_symbol_still_held and
+# a_name_nothing_holds_is_dropped_and_hashes_the_same_again to each of
+# gc_tree_walker and gc_vm, whose zeal halves collect at every safe point:
+# gc_tree_walker's test count from 45 to 47, its count at 16 to 214130 and
+# without stress to 173298, which passed the minimum, so that is midway
+# between the two; gc_vm's test count from 58 to 60, its counts to 77450 and
+# 42686, the minimum left, still above the second.
 TARGETS=(
     "callability 16 31 13"                    # 2201 (0)
     "control_flow_matrix 16 340 3"            # 5284 (0)
@@ -604,8 +612,8 @@ TARGETS=(
     "ephemerons 16 289 32"                    # 6107 (210)
     "escape_from_primitive 16 3669 26"        # 12746 (94)
     "finished_forms_release_code 16 2040 12"  # 4164 (15)
-    "gc_tree_walker 16 160000 45"             # 187981 (148854)
-    "gc_vm 16 44833 58"                       # 73244 (40088)
+    "gc_tree_walker 16 193714 47"             # 214130 (173298)
+    "gc_vm 16 44833 60"                       # 77450 (42686)
     "host_environments 16 83806 36"           # 167968 (771)
     "hygiene_matrix 16 11136 29"              # 23999 (257)
     "interpreter_api 16 138 28"               # 3139 (8)

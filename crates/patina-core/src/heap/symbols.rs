@@ -18,14 +18,29 @@
 //! (ruling 8 (4) on #782): the hash a symbol holds is fixed, so a program
 //! could choose names that collide under it. It names no symbol made outside
 //! it: a relinked spelling's (#837) and a prompt tag's name are symbols no
-//! table holds.
+//! table holds. A symbol's header says which it is, for good: one no table
+//! holds is of a kind of its own ([`LoneSymbol`]), or, where its name is
+//! long, has [`LONE`] in its header.
+//!
+//! **The table is weak** (SD2 and ruling 8 on #782): no marking takes it for
+//! a root. A major drops the entries of the symbols it found dead
+//! ([`Heap::dead_interned`], step 6 of its epilogue, and
+//! [`InternTable::remove`]), so a name interned again makes a new symbol, of
+//! the same hash. What a program can see of that is nothing, by three rules:
+//! whatever holds a symbol's word is traced, or holds it for no longer than
+//! a call beneath which nothing collects; an ephemeron holds an interned key
+//! as an ordinary field ([`Heap::is_strong_key`]), so that no program sees
+//! one broken whose key it can make again; and a symbol's hash is its
+//! name's. `docs/GC_DESIGN.md` §9.2 has the rules, and the tests that hold
+//! them.
 
 use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;
 
+use super::block_objects::{HEADER_CODE, LONE_SYMBOL, LONG_SYMBOL, SYMBOL};
 use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
-use super::layouts::{LongSymbol, Symbol};
+use super::layouts::{LoneSymbol, LongSymbol, Symbol};
 use super::{GC_CHECK, Heap};
 use crate::tagged_value::TaggedValue;
 use patina_gc::space::blocks::SMALL_MAX;
@@ -41,7 +56,12 @@ const LONG_NAME: usize = std::mem::offset_of!(LongSymbol, name);
 const _: () = {
     assert!(HASH == 8 && NAME == 16);
     assert!(std::mem::offset_of!(LongSymbol, hash) == 8 && LONG_NAME == 16);
+    assert!(std::mem::offset_of!(LoneSymbol, hash) == HASH && size_of::<LoneSymbol>() == NAME);
 };
+
+/// A long symbol's header payload where the intern table does not hold it;
+/// 0 where it does.
+const LONE: u64 = 1;
 
 /// The longest name a symbol holds in place.
 pub(super) const INLINE_MAX: usize = SMALL_MAX - NAME;
@@ -99,7 +119,7 @@ pub(super) struct InternTable {
 /// one, whose word is `()`. The hash spares a probe the read of a name
 /// that differs, and a growth every name.
 #[derive(Clone, Copy, Debug)]
-struct Slot {
+pub(super) struct Slot {
     hash: u64,
     symbol: TaggedValue,
 }
@@ -133,13 +153,6 @@ impl InternTable {
         self.len
     }
 
-    /// The symbols the table holds, in no order.
-    pub(super) fn symbols(&self) -> impl Iterator<Item = TaggedValue> + '_ {
-        (self.slots.iter())
-            .filter(|slot| !slot.is_empty())
-            .map(|slot| slot.symbol)
-    }
-
     /// Forget every symbol: the teardown's.
     pub(super) fn clear(&mut self) {
         self.slots = Vec::new();
@@ -171,14 +184,54 @@ impl InternTable {
     /// does not hold.
     fn insert(&mut self, hash: u64, symbol: TaggedValue) {
         if (self.len + 1) * 4 > self.slots.len() * 3 {
-            let size = (self.slots.len() * 2).max(FIRST);
-            let old = std::mem::replace(&mut self.slots, vec![EMPTY; size]);
-            for slot in old.into_iter().filter(|slot| !slot.is_empty()) {
-                Self::place(&mut self.slots, slot);
-            }
+            self.resize((self.slots.len() * 2).max(FIRST));
         }
         Self::place(&mut self.slots, Slot { hash, symbol });
         self.len += 1;
+    }
+
+    /// Forget the symbols of `dead`, slots of this table: each is found by
+    /// its hash and its word, no name read, since a major has freed them,
+    /// and the entries of its probe that follow it move up into its place. A
+    /// table left at most an eighth full, as a burst of names leaves one, is
+    /// made again at the size that holds what is left half full.
+    pub(super) fn remove(&mut self, dead: &[Slot]) {
+        for slot in dead {
+            self.remove_one(*slot);
+        }
+        let size = (self.len * 2).next_power_of_two().max(FIRST);
+        if !dead.is_empty() && size * 4 <= self.slots.len() {
+            self.resize(size);
+        }
+    }
+
+    fn remove_one(&mut self, dead: Slot) {
+        let mask = self.slots.len() - 1;
+        let mut hole = dead.hash as usize & mask;
+        while self.slots[hole].symbol != dead.symbol {
+            assert!(!self.slots[hole].is_empty(), "a slot of this table");
+            hole = (hole + 1) & mask;
+        }
+        let mut next = (hole + 1) & mask;
+        while !self.slots[next].is_empty() {
+            // It moves unless its probe starts after the hole.
+            let home = self.slots[next].hash as usize & mask;
+            if next.wrapping_sub(home) & mask >= next.wrapping_sub(hole) & mask {
+                self.slots[hole] = self.slots[next];
+                hole = next;
+            }
+            next = (next + 1) & mask;
+        }
+        self.slots[hole] = EMPTY;
+        self.len -= 1;
+    }
+
+    /// Make the table one of `size` slots, over the same symbols.
+    fn resize(&mut self, size: usize) {
+        let old = std::mem::replace(&mut self.slots, vec![EMPTY; size]);
+        for slot in old.into_iter().filter(|slot| !slot.is_empty()) {
+            Self::place(&mut self.slots, slot);
+        }
     }
 
     /// Put `slot` in the first empty one of its probe.
@@ -199,7 +252,7 @@ impl Heap {
         if let Some(symbol) = self.interned(hash, name) {
             return symbol;
         }
-        let symbol = self.alloc_symbol(name);
+        let symbol = self.make_symbol(name, true);
         self.intern_table.insert(hash, symbol);
         symbol
     }
@@ -211,20 +264,78 @@ impl Heap {
             .find(hash, |symbol| self.get_symbol_name(symbol) == Some(name))
     }
 
+    /// The slots of the interned symbols `live` answers dead, for
+    /// [`InternTable::remove`] to drop once the heap is not borrowed. It
+    /// allocates where there is one.
+    pub(super) fn dead_interned(&self, mut live: impl FnMut(TaggedValue) -> bool) -> Vec<Slot> {
+        (self.intern_table.slots.iter())
+            .filter(|slot| !slot.is_empty() && !live(slot.symbol))
+            .copied()
+            .collect()
+    }
+
     /// Whether `value` is a symbol the heap's intern table holds.
     pub(crate) fn is_interned_symbol(&self, value: TaggedValue) -> bool {
         self.get_symbol_name(value)
             .is_some_and(|name| self.interned(self.intern_table.hash(name), name) == Some(value))
     }
 
-    /// A symbol object named `name`, with its name's hash
-    /// ([`symbol_name_hash`]): the one constructor of a symbol, interned by
-    /// its caller or by none.
+    /// Whether an ephemeron whose key is `key` holds it as an ordinary
+    /// field: an interned symbol, which a program can make again from its
+    /// name (ruling 8 on #782). For the markings: a major has the heap's
+    /// collector out, so this reads the symbol's header by the reservation's
+    /// base, and only that, where [`Heap::is_interned_symbol`] asks the
+    /// table.
+    ///
+    /// # Safety
+    ///
+    /// `key` is a word of this heap that no collection has freed: the key of
+    /// an ephemeron marking reached and nothing has broken, whose key every
+    /// earlier major marked.
+    ///
+    /// # Panics
+    ///
+    /// Where `key`'s address is outside the heap's reservation.
+    pub(super) unsafe fn is_strong_key(&self, key: TaggedValue) -> bool {
+        if !key.is_block_object() {
+            return false;
+        }
+        let address = Address::of_word(key.to_word()).get();
+        assert!(
+            self.reservation_range.contains(&address),
+            "an ephemeron's key outside the heap's reservation"
+        );
+        // SAFETY: an address of the reservation, 16-aligned
+        // (`Address::of_word`), of an object the caller promises is there,
+        // so its header, the first word of every block object under `111`,
+        // is initialized, and a marking writes no object.
+        let header = unsafe {
+            self.reservation_base
+                .with_addr(std::num::NonZeroUsize::new_unchecked(address))
+                .cast::<u64>()
+                .read()
+        };
+        match header & HEADER_CODE {
+            SYMBOL => true,
+            LONG_SYMBOL => header >> 16 != LONE,
+            _ => false,
+        }
+    }
+
+    /// A symbol named `name` that the intern table does not hold: a relinked
+    /// spelling's, or a prompt tag's name.
     ///
     /// # Panics
     ///
     /// While a collection has the collector out.
     pub(super) fn alloc_symbol(&mut self, name: &str) -> TaggedValue {
+        self.make_symbol(name, false)
+    }
+
+    /// A symbol object named `name`, with its name's hash
+    /// ([`symbol_name_hash`]): the one constructor of a symbol. Its header
+    /// says whether its caller puts it in the intern table, `interned`.
+    fn make_symbol(&mut self, name: &str, interned: bool) -> TaggedValue {
         let bytes = symbol_bytes(name.len());
         let long = name.len() > INLINE_MAX;
         let charged = charged_bytes(name.len());
@@ -237,9 +348,12 @@ impl Heap {
         let start = region.alloc_old(&self.mutator, bytes);
         let (header, id) = if long {
             let id = (self.handles.payloads()).register(HostPayload::Name(Rc::from(name)));
-            (LongSymbol::LAYOUT.header_word(0), Some(id))
-        } else {
+            let payload = if interned { 0 } else { LONE };
+            (LongSymbol::LAYOUT.header_word(payload), Some(id))
+        } else if interned {
             (Symbol::LAYOUT.header_word(name.len() as u64), None)
+        } else {
+            (LoneSymbol::LAYOUT.header_word(name.len() as u64), None)
         };
         // SAFETY: initializing stores into the `bytes` bytes `alloc_old`
         // just took for this heap's carrier: 16-aligned, of the data,
@@ -274,7 +388,7 @@ impl Heap {
     #[inline]
     pub fn get_symbol_name(&self, tv: TaggedValue) -> Option<&str> {
         let (header, _) = self.headered(tv)?;
-        if header & super::block_objects::HEADER_CODE == super::block_objects::SYMBOL {
+        if matches!(header & HEADER_CODE, SYMBOL | LONE_SYMBOL) {
             // SAFETY: a symbol of this heap, by its header, which holds as
             // many bytes of UTF-8 after its hash as the header says
             // (`alloc_symbol` copied them from a `str`). Nothing writes them
@@ -305,7 +419,7 @@ impl Heap {
     /// The payload of the symbol `tv`'s name, if its name is a long one.
     pub(super) fn long_name_id(&self, tv: TaggedValue) -> Option<HostId> {
         let (header, _) = self.headered(tv)?;
-        if header & super::block_objects::HEADER_CODE != super::block_objects::LONG_SYMBOL {
+        if header & HEADER_CODE != LONG_SYMBOL {
             return None;
         }
         let at = Address::new(Address::of_word(tv.to_word()).get() + LONG_NAME);
@@ -315,9 +429,8 @@ impl Heap {
     /// The hash the symbol `tv` holds, or `None` if it is none.
     #[inline]
     pub(super) fn symbol_hash(&self, tv: TaggedValue) -> Option<u64> {
-        use super::block_objects::{HEADER_CODE, LONG_SYMBOL, SYMBOL};
         let (header, hash) = self.headered(tv)?;
-        matches!(header & HEADER_CODE, SYMBOL | LONG_SYMBOL).then(|| {
+        matches!(header & HEADER_CODE, SYMBOL | LONG_SYMBOL | LONE_SYMBOL).then(|| {
             let hash = hash.load();
             debug_assert!(!GC_CHECK || hash != patina_gc::GC_POISON);
             hash.raw()
@@ -358,9 +471,9 @@ impl Heap {
     /// Check if value is a symbol
     #[inline]
     pub fn is_symbol(&self, tv: TaggedValue) -> bool {
-        use super::block_objects::{HEADER_CODE, LONG_SYMBOL, SYMBOL};
-        self.headered(tv)
-            .is_some_and(|(header, _)| matches!(header & HEADER_CODE, SYMBOL | LONG_SYMBOL))
+        self.headered(tv).is_some_and(|(header, _)| {
+            matches!(header & HEADER_CODE, SYMBOL | LONG_SYMBOL | LONE_SYMBOL)
+        })
     }
 }
 
@@ -390,7 +503,8 @@ mod tests {
             symbols.push((name, symbol));
         }
         symbols.push((String::new(), heap.intern_symbol("")));
-        collect_from(&mut heap, &[]);
+        let held: Vec<_> = symbols.iter().map(|(_, symbol)| *symbol).collect();
+        collect_from(&mut heap, &held);
         for (name, symbol) in &symbols {
             assert_eq!(heap.get_symbol_name(*symbol), Some(name.as_str()));
             assert_eq!(heap.symbol_hash(*symbol), Some(symbol_name_hash(name)));
@@ -458,21 +572,136 @@ mod tests {
 
     /// A long name's payload, as the other host payloads: queued by the
     /// collection that finds its symbol dead, dropped by the drain, not the
-    /// sweep. An interned symbol's is kept with it.
+    /// sweep, of an interned symbol and of one no table holds alike. A live
+    /// symbol's is kept with it.
     #[test]
     fn a_dead_long_names_payload_is_dropped_by_the_drain_not_the_sweep() {
         let shared: SharedHeap = crate::new_shared_heap();
         let name = "n".repeat(INLINE_MAX + 1);
         let (kept, dead) = {
             let mut heap = shared.borrow_mut();
+            heap.intern_symbol(&"d".repeat(INLINE_MAX + 1));
             (heap.intern_symbol(&name), heap.alloc_symbol(&name))
         };
-        assert_eq!(shared.borrow().host_payload_counts().0, 2);
-        collect_from(&mut shared.borrow_mut(), &[]);
+        assert_eq!(shared.borrow().host_payload_counts().0, 3);
+        collect_from(&mut shared.borrow_mut(), &[kept]);
         assert_freed(&shared.borrow(), dead, "the symbol no root reaches");
-        assert_eq!(shared.borrow().host_payload_counts(), (2, 1));
+        assert_eq!(shared.borrow().host_payload_counts(), (3, 2));
         finalize_after_collection(&shared);
         assert_eq!(shared.borrow().host_payload_counts(), (1, 0));
         assert_eq!(shared.borrow().get_symbol_name(kept), Some(&*name));
+    }
+
+    /// A collection drops the entries of the symbols nothing holds and no
+    /// other: each held one is still found by its name, and each dropped one
+    /// is made again, another object of the same hash. The table gives back
+    /// what a burst of names took.
+    #[test]
+    fn a_collection_prunes_the_symbols_nothing_holds() {
+        let count = if cfg!(miri) { 60 } else { 3 * FIRST };
+        let mut heap = Heap::new();
+        let name = |i: usize| format!("name-{i}");
+        let made: Vec<_> = (0..count).map(|i| heap.intern_symbol(&name(i))).collect();
+        let grown = heap.intern_table.slots.len();
+        let held: Vec<_> = made.iter().copied().step_by(7).collect();
+        collect_from(&mut heap, &held);
+        assert_eq!(heap.stats().symbols, held.len());
+        for (i, &symbol) in made.iter().enumerate() {
+            let hash = symbol_name_hash(&name(i));
+            if i % 7 == 0 {
+                assert_eq!(heap.get_symbol_name(symbol), Some(&*name(i)));
+                assert_eq!(heap.intern_symbol(&name(i)), symbol);
+            } else {
+                let keyed = heap.intern_table.hash(&name(i));
+                assert_eq!(heap.interned(keyed, &name(i)), None, "{i} was dropped");
+                let again = heap.intern_symbol(&name(i));
+                assert_eq!(heap.symbol_hash(again), Some(hash));
+            }
+        }
+        assert_eq!(heap.stats().symbols, count);
+        collect_from(&mut heap, &[]);
+        assert_eq!(heap.stats().symbols, 0);
+        assert!(heap.intern_table.slots.len() == FIRST && grown >= FIRST);
+    }
+
+    /// The table against a model of it, through random inserts and removals
+    /// by batches, over hashes of few values so that the probes run long and
+    /// wrap: what is held is found, what is not is not.
+    #[test]
+    fn removals_keep_every_probe_whole() {
+        let rounds = if cfg!(miri) { 4 } else { 200 };
+        let mut table = InternTable::new();
+        let mut model: std::collections::BTreeMap<i64, u64> = Default::default();
+        let (mut state, mut next) = (1u64, 0i64);
+        let mut random = |below: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % below
+        };
+        for _ in 0..rounds {
+            for _ in 0..random(80) {
+                // Sixty homes about the table's end.
+                let hash = (FIRST as u64 - 30 + random(60)) | (random(4) << 32);
+                table.insert(hash, TaggedValue::fixnum(next));
+                model.insert(next, hash);
+                next += 1;
+            }
+            let dead: Vec<_> = (model.iter())
+                .filter(|_| random(2) == 0)
+                .map(|(&n, &hash)| Slot {
+                    hash,
+                    symbol: TaggedValue::fixnum(n),
+                })
+                .collect();
+            table.remove(&dead);
+            for slot in &dead {
+                model.remove(&slot.symbol.as_fixnum().unwrap());
+                assert_eq!(table.find(slot.hash, |held| held == slot.symbol), None);
+            }
+            assert_eq!(table.len(), model.len());
+            for (&n, &hash) in &model {
+                let symbol = TaggedValue::fixnum(n);
+                assert_eq!(table.find(hash, |held| held == symbol), Some(symbol));
+            }
+        }
+    }
+
+    /// An ephemeron keyed by an interned symbol keeps it, of a short name
+    /// and of a long one, though nothing else holds the key: a program would
+    /// make the key again from its name, and find the ephemeron broken
+    /// (ruling 8 on #782). One keyed by a symbol no table holds is broken as
+    /// any other.
+    #[test]
+    fn an_ephemeron_holds_an_interned_key() {
+        let mut heap = Heap::new();
+        let long = "k".repeat(INLINE_MAX + 1);
+        let keys = [
+            heap.intern_symbol("key"),
+            heap.intern_symbol(&long),
+            heap.alloc_symbol("key"),
+            heap.alloc_symbol(&long),
+        ];
+        for key in keys {
+            // SAFETY: a symbol just made.
+            let strong = unsafe { heap.is_strong_key(key) };
+            assert_eq!(strong, heap.is_interned_symbol(key), "by header and table");
+        }
+        let made = keys.map(|key| {
+            let datum = heap.alloc_pair(key, TaggedValue::fixnum(1));
+            (heap.alloc_ephemeron(key, datum), datum)
+        });
+        let roots = made.map(|(ephemeron, _)| ephemeron);
+        for _ in 0..2 {
+            collect_from(&mut heap, &roots);
+            for (i, (ephemeron, datum)) in made.into_iter().enumerate() {
+                let pair = (i < 2).then_some((keys[i], datum));
+                assert_eq!(heap.ephemeron_state(ephemeron), Some(pair), "key {i}");
+            }
+        }
+        assert_eq!(heap.intern_symbol("key"), keys[0]);
+        assert_eq!(heap.intern_symbol(&long), keys[1]);
+        collect_from(&mut heap, &[]);
+        assert_eq!(heap.stats().symbols, 0, "with their ephemerons");
     }
 }

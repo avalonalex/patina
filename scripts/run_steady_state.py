@@ -214,26 +214,15 @@ ROWS = [
         pin={'vm': 257, 'tree-walker': 129}),
     # Each cycle compiles a procedure that names a fresh unbound variable and
     # never calls it. Since #836 the VM links the reference at load to a
-    # placeholder, dropped once no code links it, so `SS5:cells` and
-    # `SS5:binding-records` read flat, unlabelled; SS1 and `SS5:symbols` stay
-    # red for stage 5c. The pins are the row's readings at this N with the
-    # linking (R9 on #782: pinned by the 4b PR that first moves the row):
-    # 84.35 B a cycle on the tree-walker (1,012,248 B over 12,000 cycles),
-    # 1.00x its reading before; on the VM, 101.55 B (1,218,560 B), the
-    # reading on CI's ubuntu runner (2026-11-12), where an Apple M4 Pro reads
-    # 84.48 B (1,013,760 B) in every run, as both read 84.5 B before. The
-    # difference is the placeholder store's table, charged at its capacity,
-    # which stays when the placeholders drop: L is about 205 KB higher at N
-    # on both machines, and on the runner the table steps once more before
-    # 4N (L 700 -> 1,890 KiB, against 700 -> 1,690 KiB on the Mac), as the
-    # hash table's group width and so its deleted slots differ between x86
-    # and ARM. The pin is the runner's, which the lane gates on. N stays
-    # 4,000, since that charge steps with N (at N = 8,000 a step of 409,600 B
-    # falls inside the window on the Mac), and only the owner raises a pin
-    # (K17).
-    Row('unbound-ref', 'REPL', 'unbound-ref.scm', {'vm': 4000, 'tree-walker': 4000}, clauses=REPL,
-        red={'SS1': 'stage 5c', 'SS5:symbols': 'stage 5c'},
-        pin={'vm': 101.55, 'tree-walker': 84.35}),
+    # placeholder, dropped once no code links it, and since 5c.6 (#1055) the
+    # symbol table is weak, so the name goes with the code: SS1 reads 0 B a
+    # cycle on both backends, from 84.35 B on the tree-walker and 84.48 on
+    # the VM (101.55 on CI's ubuntu runner), and `SS5:symbols` 0. Both were
+    # promoted then, and SS1's pin went, as library-stream's did: its bound,
+    # 13.5 B a cycle at this N, is below what the pin allowed. The sweep's
+    # pass cuts the placeholder store's table since then too: on the runner
+    # the VM's grew once more inside the window, by 204,800 B that stayed.
+    Row('unbound-ref', 'REPL', 'unbound-ref.scm', {'vm': 4000, 'tree-walker': 4000}, clauses=REPL),
     Row('load-repeat', 'REPL', 'load-repeat.scm', {'vm': 1000, 'tree-walker': 1000}, clauses=REPL),
     Row('reimport', 'REPL', 'reimport.scm', {'vm': 1000, 'tree-walker': 1000}, clauses=REPL),
     Row('record-redefine', 'REPL', 'record-redefine.scm', {'vm': 2000, 'tree-walker': 2000}, clauses=REPL),
@@ -291,9 +280,10 @@ ROWS = [
     Row('port-churn', 'server', 'port-churn.scm', {'vm': 60000, 'tree-walker': 10000}, pr=True),
     Row('file-port-churn', 'server', 'file-port-churn.scm', {'vm': 5000, 'tree-walker': 5000},
         ('{scratch}/file-port-churn.txt',)),
-    # Churn.
-    Row('sym-churn', 'churn', 'sym-churn.scm', {'vm': 20000, 'tree-walker': 20000}, clauses=REPL,
-        red={'SS1': 'stage 5c', 'SS5:symbols': 'stage 5c'}),
+    # Churn. Each cycle of sym-churn interns a fresh name and drops it: red
+    # for stage 5c until 5c.6 made the symbol table weak (#1055), and flat
+    # since, on both backends.
+    Row('sym-churn', 'churn', 'sym-churn.scm', {'vm': 20000, 'tree-walker': 20000}, clauses=REPL),
     Row('eval-fresh-names', 'churn', 'eval-fresh-names.scm', {'vm': 4000, 'tree-walker': 4000},
         clauses=('SS4',), per_cycle={'vm': 180, 'tree-walker': 180}),
     Row('env-churn', 'churn', 'env-churn.scm', {'vm': 500, 'tree-walker': 500}),

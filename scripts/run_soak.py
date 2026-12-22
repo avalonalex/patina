@@ -9,9 +9,10 @@ procedures, records and a library defined again, `eval`'d lambdas, `guard`,
 escapes through `dynamic-wind`, `parameterize`, string ports, bignums,
 bytevectors, SRFI 69 and weak SRFI 125 tables, ephemerons, a macro use, and
 a list of strings built and dropped, which paces the collections. It names
-no fresh symbol and no unbound variable, and its macro introduces no
-top-level definition: those shapes are red until stage 5c (`sym-churn`,
-`unbound-ref`, `hidden-define`).
+no fresh symbol and no unbound variable, whose shapes were red when it was
+written (`sym-churn`'s and `unbound-ref`'s, green since 5c.6 on #1055), and
+its macro introduces no top-level definition, `hidden-define`'s shape, red
+until a later part of stage 5c.
 
 `PATINA_GC_LOG` gives L (`live_bytes` plus `external_bytes`) after every
 collection. The collector is whole-heap, so each collection is a major.

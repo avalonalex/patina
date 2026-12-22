@@ -142,8 +142,9 @@
 //! Counts per owner: what one kind of holder keeps, each a count of things
 //! rather than bytes, which the steady-state lane holds flat (its SS5).
 //!
-//! - `symbols`: the interned symbols. The intern table is a root, so a
-//!   symbol, once interned, stays for the heap's life.
+//! - `symbols`: the interned symbols: after a collection those something
+//!   holds, since the intern table is weak (5c.6, #1055), and between
+//!   collections those and the ones interned since.
 //! - `ports`: the port objects' entries in the `PortTable`, above.
 //! - `namespaces`: the live namespaces, each of which charges its tables to
 //!   `external-bytes`: the global environment, each loaded library's, each

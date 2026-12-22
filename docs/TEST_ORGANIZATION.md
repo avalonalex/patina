@@ -2990,13 +2990,9 @@ tree-walker's, raised to 151 on 2026-12-04 for the host-payload slab's
 capacity stepping inside the window (#1009), set back to 129 the same day
 once #1015's slab, which after two `(gc)`s keeps at most twice its span,
 read 119.16;
-and `unbound-ref`'s from the 4b PR that first moves it
-(R9), #836's linking at load: 84.35 bytes on the tree-walker, 1.00× its
-reading before (84.4), since the placeholder a compiled reference to an
-unbound name links is dropped once no code links it, and 101.55 on the VM,
-its reading on CI's ubuntu runner, where an Apple M4 Pro reads 84.48 (both
-read 84.5 before): the placeholder store's table, charged at its capacity,
-steps once more inside the window on x86 than on ARM. No mark may name a
+`unbound-ref` had one from #836 (R9), 84.35 bytes on the tree-walker and
+101.55 on the VM, until 5c.6 made the symbol table weak (#1055) and
+promoted its SS1, with `sym-churn`'s: both read 0 bytes a cycle. No mark may name a
 pin, so a cost past it fails the lane until the owner raises it, and a
 pinned row that reaches the resident-size cap fails too. A pin holds at the
 row's own N only, and is not held under `--scale`: a namespace charges its
@@ -3118,9 +3114,9 @@ imported), an `eval`'d lambda, `guard`, an escape through `dynamic-wind`,
 `parameterize`, a string port, a bignum, a bytevector, an SRFI 69 table and
 a weak SRFI 125 one, an ephemeron, a macro use, and 2,000 strings built and
 dropped, which pace the collections. It names no fresh symbol or unbound
-variable, and its macro introduces no top-level definition: those are
-`sym-churn`'s, `unbound-ref`'s and `hidden-define`'s shapes, red until
-stage 5c. `PATINA_GC_LOG` gives L (`live_bytes` plus `external_bytes`)
+variable, `sym-churn`'s and `unbound-ref`'s shapes, red until 5c.6, and its
+macro introduces no top-level definition, `hidden-define`'s, red until a
+later part of stage 5c. `PATINA_GC_LOG` gives L (`live_bytes` plus `external_bytes`)
 after every collection, each a major, since the collector is whole-heap.
 The first quarter of the run is warm-up. Over the rest the runner takes
 the Theil–Sen slope of L against the major's number, and fails when the
