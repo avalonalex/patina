@@ -250,15 +250,18 @@ fn a_specifier_namespace_is_given_back_once_whatever_else_holds_it() {
 fn metadata_bytes_counts_the_blocks_the_pairs_claimed() {
     // `metadata-bytes` (5a.5, #1053) is the metadata and block table of the
     // blocks the spaces have claimed, 2,064 B a block. The pairs are in
-    // them since 5b.5 (#1054): the startup's pairs claim some, 10,000 more
-    // pairs (160 KB) claim at least four blocks more, and a collection
-    // leaves them claimed, free or not. `gc_vm.rs` has the same test for the VM.
+    // them since 5b.5 (#1054): the startup's pairs claim some, 20,000 more
+    // pairs (320 KB, ten blocks) claim at least four blocks more, and a
+    // collection leaves them claimed, free or not. The startup may leave
+    // claimed blocks empty for them to use first, since its closures die in
+    // blocks of their own (5c.5, #1055). `gc_vm.rs` has the same test for
+    // the VM.
     let answer = eval_program_tree_walker(
         r#"
         (import (scheme base) (patina debug))
         (define (metadata) (cdr (assq 'metadata-bytes (gc-stats))))
         (define m0 (metadata))
-        (define junk (let loop ((i 0) (acc '())) (if (< i 10000) (loop (+ i 1) (cons (make-vector 4 i) acc)) acc)))
+        (define junk (let loop ((i 0) (acc '())) (if (< i 20000) (loop (+ i 1) (cons (make-vector 4 i) acc)) acc)))
         (define m1 (metadata))
         (define m2 (begin (set! junk #f) (gc) (metadata)))
         (list (> m0 0) (= 0 (modulo m0 2064)) (= 0 (modulo m1 2064))

@@ -324,6 +324,8 @@ const _: () = assert!(super::GC_CHECK || std::mem::size_of::<CheckCell<u64>>() =
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use crate::error::ExceptionKind;
     use crate::heap::gc::{Collector, MarkSweepCollector};
     use crate::heap::{Heap, HeapObjectData, PromiseState};
@@ -722,6 +724,34 @@ mod tests {
         {
             let (heap, dead) = freed(parameter);
             heap.parameter_parts(dead);
+        }
+    );
+
+    control!(
+        /// A tree-walker closure, a handle over a host payload (5c.5): the
+        /// stale word is refused before the payload table is asked.
+        closure_parts_of_a_freed_tree_walker_closure,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(|heap| {
+                let env = Rc::new(crate::environment::Environment::namespace(heap));
+                let shape = crate::heap::fixpoint_tests::shape(TaggedValue::NULL);
+                heap.alloc_closure(shape, env)
+            });
+            heap.closure_parts(dead);
+        }
+    );
+
+    control!(
+        /// An environment specifier's, the same.
+        get_environment_specifier_of_a_freed_specifier,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(|heap| {
+                let env = Rc::new(crate::environment::Environment::namespace(heap));
+                heap.alloc_environment_specifier(env, true)
+            });
+            heap.get_environment_specifier(dead);
         }
     );
 

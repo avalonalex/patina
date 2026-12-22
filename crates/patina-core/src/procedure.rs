@@ -34,7 +34,7 @@ impl Procedure {
 /// (`docs/README.md`, "Changing the embedding API"), though
 /// `patina-interpreter` re-exports it. No promised signature names it. Since
 /// #990 it holds only primitives: a tree-walker closure is
-/// `HeapObjectData::Closure`, a host payload holding its lambda's shared
+/// a handle over a host payload holding its lambda's shared
 /// shape (#989) and its environment, read through `Heap::closure_parts`.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]

@@ -2,14 +2,16 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has five kinds: the pair (§6's first row: no header, car and cdr),
+//! It has eight kinds: the pair (§6's first row: no header, car and cdr),
 //! which every pair of the heap is since 5b.5 (#1054); the code descriptor
 //! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
 //! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
 //! its descriptor, then its free variables, as many as the descriptor
 //! counts), which every closure is since 5c.4 (`heap/block_closures.rs`);
 //! and the primitive procedure and the parameter object, headered on `1111`,
-//! since 5c.5 (`heap/block_objects.rs`).
+//! and the tree-walker's closure and continuation and the environment
+//! specifier, each an id in the host payload table, since 5c.5
+//! (`heap/block_objects.rs`).
 //! The collector's blocks hold them, and its marker reads this table to
 //! trace them. The other objects are still the
 //! arenas', foreign to a layout, which a major is lent as its foreign
@@ -120,6 +122,30 @@ patina_gc::declare_layouts! {
         header: 48,
         fields { value: value, converter: value }
     }
+    // The tree-walker's closure and its captured continuation, and an
+    // environment specifier (§6's host handles; 5c.5, #1055), in the
+    // small-object space: each the id of its entry in the host payload
+    // table, which holds what the kind is in Rust
+    // (`heap/host_payloads.rs`). A specifier's header payload says whether
+    // it is mutable. Written only by their initializing stores.
+    kind TwClosure = 5 {
+        tag: 0b1111,
+        header: 49,
+        never_barrier: true,
+        fields { payload: host }
+    }
+    kind TwContinuation = 6 {
+        tag: 0b1111,
+        header: 50,
+        never_barrier: true,
+        fields { payload: host }
+    }
+    kind Specifier = 7 {
+        tag: 0b1111,
+        header: 51,
+        never_barrier: true,
+        fields { payload: host }
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -150,7 +176,9 @@ patina_gc::declare_layouts! {
 // after. A primitive's one field is a fixnum, and it is `never_barrier`:
 // `Heap::alloc_procedure` writes it, and nothing writes one after; a
 // parameter's two fields are both `value`, its converter's word fixnum 0
-// where it has none.
+// where it has none. A tree-walker closure's, a continuation's and a
+// specifier's one field is its payload's id, which `CorePayloads::id_of`
+// reads back, and nothing writes one after its allocation.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
@@ -165,7 +193,7 @@ mod tests {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 5);
+        assert_eq!(kinds.len(), 8);
         let pair = &Pair::LAYOUT;
         assert_eq!(table.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
         assert_eq!(pair.header, HeaderRule::Headerless);
@@ -248,6 +276,9 @@ mod tests {
         for (layout, kind, bytes, pointer_free) in [
             (&Primitive::LAYOUT, Primitive::KIND, 16, true),
             (&Parameter::LAYOUT, Parameter::KIND, 32, false),
+            (&TwClosure::LAYOUT, TwClosure::KIND, 16, true),
+            (&TwContinuation::LAYOUT, TwContinuation::KIND, 16, true),
+            (&Specifier::LAYOUT, Specifier::KIND, 16, true),
         ] {
             assert_eq!(layout.never_barrier, pointer_free);
             let HeaderRule::Typed { code } = layout.header else {
@@ -271,6 +302,16 @@ mod tests {
                 ("converter", FieldRole::Value)
             ]
         );
+        for layout in [
+            &TwClosure::LAYOUT,
+            &TwContinuation::LAYOUT,
+            &Specifier::LAYOUT,
+        ] {
+            assert_eq!(
+                roles(layout),
+                [("header", FieldRole::Header), ("payload", FieldRole::Host)]
+            );
+        }
     }
 
     /// The model's reference predicate agrees with the heap values' own,
