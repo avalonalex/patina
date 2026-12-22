@@ -2897,6 +2897,21 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   holds no stale byte (one the catch-up sweep stamped keeps dead
   objects' bits 3–7 until a lazy sweep zeroes their holes, before
   anything is allocated there).
+  Objects that mostly die young have an **apart lane** (5c.4, #1055;
+  `Spaces::alloc_apart`), a buffer and a block of their own in the
+  `LocalAllocator`, since no compiled code reads it: core's VM closures.
+  It takes the current block's next hole, then an empty block, then a
+  recyclable one, then a fresh one. Empty blocks come first, the reverse
+  of the main lane's order, so that its garbage leaves no holes among the
+  objects a program keeps; holes come before a fresh block, so that a
+  program whose closures leave a survivor in every block commits no
+  memory the main lane would not. Over 256 B it is the main lane's
+  overflow allocator. With closures in the main lane, `earley`, which
+  keeps 1.3 M pairs alive while it makes closures by the million, took
+  23.5 ms to mark them at its peak where the arena build took 6.0, its
+  20 MiB of pairs spread over 104 MB of blocks where they had filled 66:
+  +7.9% cycles, and −14% with the lane. A stage that allocates closures
+  inline (stage 6) needs the buffer where its code can read it.
   Classification has one rule and one cursor (D6), the pool's scan over
   the blocks claimed before the last flip, which step 4 advances lazily
   and `classify_rest` drains for the collector's pause. The flip keeps the
@@ -2944,7 +2959,15 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   continuation copies a code descriptor's word into every frame, and
   validating each by its header cost `ctakdeep` 10% of its instructions
   where an arena slot's bit test had cost next to nothing; with the cache,
-  2.6% (a 64-slot cache measured the same).
+  2.6% (a 64-slot cache measured the same). A word the cache does not
+  hold whose start byte already carries this major's epoch names an
+  object marked already, and skips the validation too
+  (`Marker::is_marked_already`, 5c.4): the catch-up sweep clears every
+  older epoch before the flip, so the epoch is there only where this
+  marking put it. A closure is sized by its descriptor, so validating one
+  reads the descriptor, and a retained continuation holds a closure's word
+  in every frame: without this, `ctakdeep` ran 22.6% more instructions
+  than with closures in the arena, and with it 7.6% fewer.
   So a stale word is never read
   or written outside its block, though one that lands on a granule of a
   block in use may pass (decision 3 of 5a.6's plan on #1053). `begin_major` retires the
@@ -3128,7 +3151,8 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   there. Each is a space id of the block table, `space_id::NMS` and
   `space_id::IMMORTAL`. The non-moving space holds what must never move,
   allocated old: a mutator's `LocalAllocator` has a lane for each swept
-  space, its block, cursor and overflow buffer, and the old allocator's
+  space (and since 5c.4 an apart lane in the small-object one, above), its
+  block, cursor and overflow buffer, and the old allocator's
   buffer beside the non-moving one's lane (no compiled code reads it, so
   it is not in the `Mutator`). `Spaces::alloc_old` takes the small-object
   space's steps over the non-moving space's own blocks: the next hole,

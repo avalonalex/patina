@@ -183,7 +183,7 @@ impl Heap {
         };
         // SAFETY: the heap's carrier, bound to this collector when the heap
         // was made (`Carrier::new_bound`), and never unbound.
-        let start = unsafe { region.alloc_bound(&self.mutator, bytes) }.cast::<u64>();
+        let start = unsafe { region.alloc_apart_bound(&self.mutator, bytes) }.cast::<u64>();
         // SAFETY: initializing stores into the `bytes` bytes `alloc_bound`
         // just took for this heap's carrier: 16-aligned, of the data,
         // reached through the reservation's provenance, and named by no word
@@ -492,6 +492,33 @@ mod tests {
             Some(free[most - 1])
         );
         assert!(!ClosureCounts::of(most).spills());
+    }
+
+    /// Closures are made in blocks apart from the pairs', which stay a
+    /// granule apart however many closures come between them (5c.4,
+    /// #1055): closures mostly die young, and their garbage would otherwise
+    /// leave the pairs a program keeps spread thin.
+    #[test]
+    fn closures_leave_no_gaps_between_pairs() {
+        let mut heap = Heap::new();
+        let desc = code(&mut heap, 2);
+        let mut last: Option<Address> = None;
+        for k in 0..200 {
+            let pair = heap.alloc_pair(TaggedValue::fixnum(k), TaggedValue::NULL);
+            let closure = heap.alloc_vm_closure(desc, &[pair, TaggedValue::NULL]);
+            let at = Address::of_word(pair.to_word());
+            if let Some(last) = last
+                && at.get() / patina_gc::space::blocks::BLOCK
+                    == last.get() / patina_gc::space::blocks::BLOCK
+            {
+                assert_eq!(at.get() - last.get(), 16, "pair {k}");
+            }
+            assert_ne!(
+                Address::of_word(closure.to_word()).get() / patina_gc::space::blocks::BLOCK,
+                at.get() / patina_gc::space::blocks::BLOCK
+            );
+            last = Some(at);
+        }
     }
 
     /// The count a descriptor holds is the closure's: a closure of another
