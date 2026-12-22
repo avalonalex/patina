@@ -3393,8 +3393,9 @@ mod tests {
         collect(&mut heap, &TestRoots::default());
         assert!(heap.is_prompt_tag(tag), "the default tag is kept");
         let (_, name) = heap.prompt_tag_parts(tag).expect("a prompt tag");
-        assert!(
-            !heap.free_objects.contains(&name.heap_index()),
+        assert_eq!(
+            heap.get_symbol_name(name),
+            Some("default"),
             "and its name, which no table holds"
         );
         assert!(
