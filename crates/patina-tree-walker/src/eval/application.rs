@@ -42,7 +42,7 @@ impl Evaluator {
             self.debug.indent();
         }
 
-        // 1. Check for tree-walker closures (`HeapObjectData::Closure`, #990),
+        // 1. Check for tree-walker closures (#990),
         //    the variant alone, bound first to drop the heap borrow.
         let is_closure = heap.borrow().is_tree_walker_closure(proc);
         let result = if is_closure {

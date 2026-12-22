@@ -587,22 +587,20 @@ impl TaggedValue {
         Self((self.0 & !MASK) | (u64::from(generation) << Self::GENERATION_SHIFT))
     }
 
-    /// The bit a table sets in a heap reference's word to keep a flag of its
-    /// own beside the reference ([`Self::with_flag`]): bit 47, the highest
-    /// of those no arena reference sets (`BETWEEN_INDEX_AND_STAMP`), and
-    /// clear in every immediate a table keeps in a reference's place.
-    const TABLE_FLAG: u64 = 1 << 47;
+    /// The bit a table clears in an object's word to keep a flag of its own
+    /// beside it ([`Self::with_flag`]): bit 0, which an object's tag, `111`,
+    /// and `DEAD_SLOT`'s, `001`, both set. It was bit 47 until a payload's
+    /// owner could be in the blocks (5c.5, #1055), whose addresses use it.
+    const TABLE_FLAG: u64 = 1;
 
-    /// This word's bits with `flag` beside them, for a table that keeps a
-    /// reference and one flag in a word (the host payload table's owner and
-    /// its `queued`, 5a.0.7b, #1053). Not a value: nothing reads the bits
+    /// This word's bits with `flag` beside them, for a table that keeps an
+    /// object's word and one flag in a word (the host payload table's owner
+    /// and its `queued`, 5a.0.7b, #1053). Not a value: nothing reads the bits
     /// as a reference before [`Self::split_flag`] has taken the flag out.
-    /// Stage 5's block addresses use the bits between the index and the
-    /// stamp, so a table whose references become addresses moves its flag.
     #[inline(always)]
     pub(crate) fn with_flag(self, flag: bool) -> u64 {
-        debug_assert!(self.0 & Self::TABLE_FLAG == 0);
-        self.0 | if flag { Self::TABLE_FLAG } else { 0 }
+        debug_assert!(self.0 & Self::TABLE_FLAG != 0, "{self:?} is no object");
+        self.0 & !(flag as u64)
     }
 
     /// The word and the flag [`Self::with_flag`] packed into `bits`.
@@ -615,7 +613,7 @@ impl TaggedValue {
     /// answer is read as a reference (5a.0.8c, #1053).
     #[inline(always)]
     pub(crate) unsafe fn split_flag(bits: u64) -> (Self, bool) {
-        (Self(bits & !Self::TABLE_FLAG), bits & Self::TABLE_FLAG != 0)
+        (Self(bits | Self::TABLE_FLAG), bits & Self::TABLE_FLAG == 0)
     }
 
     /// This word's bits less a check build's generation stamp (#621): the
@@ -1329,6 +1327,8 @@ mod tests {
         for word in [
             object,
             TaggedValue::test_word(TaggedValue::object, 0),
+            // A block's address with every bit it can have (5c.5, #1055).
+            TaggedValue((patina_gc::reservation::PLACEMENT_END - 16) | 0b111),
             TaggedValue::DEAD_SLOT,
         ] {
             assert_eq!(

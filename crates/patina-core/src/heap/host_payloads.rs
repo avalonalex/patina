@@ -5,12 +5,14 @@
 //!
 //! An object of such a kind holds a [`HostId`], and the table holds the
 //! payload: a tree-walker capture's `Rc<CpsContinuation>`
-//! (`HeapObjectData::Continuation`, 4f.3, #988), and a tree-walker
-//! closure's shape and frame, two `Rc`s (`HeapObjectData::Closure`, 4f.5,
+//! (4f.3, #988), and a tree-walker
+//! closure's shape and frame, two `Rc`s (4f.5,
 //! #990), and an environment specifier's environment, a namespace's or a
-//! host's frame's `Rc` (`HeapObjectData::EnvironmentSpecifier`, 4f.7,
+//! host's frame's `Rc` (4f.7,
 //! #992), and a macro's compiled body and the relinks it carries, behind
-//! one `Rc` (`HeapObjectData::Macro`, 4g.8, #1026). Before the table the object held the `Rc` itself, and the sweep
+//! one `Rc` (`HeapObjectData::Macro`, 4g.8, #1026). The first three kinds'
+//! objects are in the collector's blocks since 5c.5 (#1055,
+//! `heap/block_objects.rs`). Before the table the object held the `Rc` itself, and the sweep
 //! that freed the object dropped it under the heap's mutable borrow, with
 //! whatever the last `Rc` held: a `ContEnv` chain as deep as a recursion,
 //! namespaces, placeholder stores. Now no payload of any kind drops in the
@@ -31,7 +33,7 @@
 //!   burst left large is charged, and held for one interval, not for good.
 //!   A registration takes the lowest free slot, so survivors stay at the
 //!   bottom and a burst's top is truncated, and a collection whose interval
-//!   registered nothing keeps at most twice the slab's span, its slots up
+//!   registered nothing keeps no more than the slab's span, its slots up
 //!   to the highest one held (#1015): so after a program's two `(gc)`s the
 //!   charge follows that span, where it read anywhere from one to four times
 //!   it by the intervals before, which moved the steady-state lane's
@@ -47,7 +49,9 @@
 //!   allocated as (5a.0.7b, #1053),
 //!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
 //!   owner's trace arm (`trace_object_children`) reports the id
-//!   (`SlotVisitor::host`), and `trace_host`, one arm per kind,
+//!   (`SlotVisitor::host`), or a major's marker reads it from a block
+//!   owner's host field (`CorePayloads`, `heap/arena_space.rs`), and
+//!   `trace_payload` traces what it holds, one arm per kind: the read
 //!   clones the payload's `Rc`s out (a capture's one, a closure's two, a
 //!   specifier's one, a macro's one) under one short access
 //!   ([`HostPayloadTable::clone_out`]) and traces them with the table
@@ -109,9 +113,9 @@ pub use patina_gc::HostId;
 /// What a host payload is: a closed enum, one arm a kind. Every kind since
 /// #992; 5a's trait replaces the enum (§14). Every match names its arms.
 pub(crate) enum HostPayload {
-    /// A tree-walker capture (`HeapObjectData::Continuation`).
+    /// A tree-walker capture.
     Continuation(Rc<CpsContinuation>),
-    /// A tree-walker closure (`HeapObjectData::Closure`, #990): its lambda's
+    /// A tree-walker closure (#990): its lambda's
     /// shape, shared by every closure of that lambda (#989), and the frame
     /// it captured.
     Closure {
@@ -119,7 +123,7 @@ pub(crate) enum HostPayload {
         env: Rc<Environment>,
     },
     /// An environment specifier's environment
-    /// (`HeapObjectData::EnvironmentSpecifier`, #992): a namespace,
+    /// (#992): a namespace,
     /// parentless or a host's, or, built by a host through
     /// `Cx::alloc_environment_specifier`, a raw frame (#835), which the VM
     /// refuses where it is used. Only a namespace carries a
@@ -251,7 +255,7 @@ struct Slab {
     /// Whether anything registered since the last shrink. An interval that
     /// registered nothing, as between a program's two `(gc)`s, gives the
     /// slab no reason to keep room for a churn, so its shrink keeps only
-    /// twice the slab's span (#1015).
+    /// the slab's span (#1015).
     registered: bool,
     /// The generation the next registration takes: one count for the whole
     /// table, so no two registrations share one, whatever slot each takes.
@@ -307,10 +311,13 @@ impl Slab {
     /// after an interval that registered nothing and kept nothing, or at
     /// teardown, to nothing. So a churn of payloads that die each interval
     /// finds its room again, and a burst's is given back one interval later.
-    /// After an interval that registered nothing it shrinks below half, not
-    /// a quarter, so a collection that follows another with no registration
-    /// between leaves the slab at most twice its span, whatever room the
-    /// intervals before kept (#1015).
+    /// After an interval that registered nothing there is no churn to keep
+    /// room for, and it shrinks to its span: a collection that follows
+    /// another with no registration between leaves it no larger, whatever
+    /// room the intervals before kept. It kept up to twice the span until
+    /// 5c.5 (#1015, #1055): where a program's last closure falls in its
+    /// interval sets the span, so two readings of L were up to that much
+    /// apart for no leak, past the steady-state lane's bound.
     fn shrink(&mut self) {
         let mut len = self.entries.len();
         while len > 0 && matches!(self.entries[len - 1], Slot::Vacant) {
@@ -322,13 +329,13 @@ impl Slab {
         }
         let need = len.max(self.peak);
         self.peak = len;
-        let slack = if std::mem::take(&mut self.registered) {
-            4
+        let (most, room) = if std::mem::take(&mut self.registered) {
+            (4 * need.max(FLOOR), 2 * need)
         } else {
-            2
+            (need.max(FLOOR), need)
         };
-        if need == 0 || self.entries.capacity() > slack * need.max(FLOOR) {
-            self.entries.shrink_to(2 * need);
+        if need == 0 || self.entries.capacity() > most {
+            self.entries.shrink_to(room);
             self.free.shrink_to(2 * self.free.len());
         }
     }
@@ -337,7 +344,8 @@ impl Slab {
 /// The entry count below which the shrink trigger stops falling: the slab
 /// shrinks, to twice the room it needs ([`Slab::shrink`]), once its capacity
 /// passes four times the larger of that and this. So a slab that needs one
-/// slot keeps up to 64, and shrinks to 2 past them.
+/// slot keeps up to 64, and shrinks to 2 past them. After an interval that
+/// registered nothing, a slab with room for this many or fewer keeps it.
 const FLOOR: usize = 16;
 
 /// A change to the slab's charge, made after the access.
@@ -996,13 +1004,14 @@ pub(crate) mod tests {
         assert_eq!(table.counts(), (65, 0));
     }
 
-    /// A shrink after an interval that registered nothing keeps at most
-    /// twice the slab's span, where one after a churn keeps up to four
-    /// times its need (#1015): 40 entries in slots 0..40, in room for 128,
-    /// which a busy interval keeps, go to room for 80 at the next
-    /// collection with no registration between.
+    /// A shrink after an interval that registered nothing keeps the slab's
+    /// span and no more, where one after a churn keeps up to four times its
+    /// need (#1015, #1055): 40 entries in slots 0..40, in room for 128,
+    /// which a busy interval keeps, go to room for 40 at the next
+    /// collection with no registration between, and stay there; the next
+    /// registration grows it again.
     #[test]
-    fn an_idle_intervals_shrink_keeps_twice_what_the_slab_holds() {
+    fn an_idle_intervals_shrink_keeps_what_the_slab_spans() {
         let shared = new_shared_heap();
         let k = capture(global(&shared), ContEnv::new());
         let table = table();
@@ -1014,10 +1023,13 @@ pub(crate) mod tests {
         table.queue_dead_slots(|owner, _| owner < 40);
         drop(table.take_queued());
         assert_eq!(room(&table), 128, "a busy interval's room is kept");
-        table.settle();
-        assert!(room(&table) <= 80, "room for {} slots", room(&table));
-        assert!(room(&table) >= 40);
+        for _ in 0..2 {
+            table.settle();
+            assert_eq!(room(&table), 40);
+        }
         assert_eq!(table.counts(), (40, 0));
+        table.register_at(200, HostPayload::Continuation(k));
+        assert!(room(&table) > 40);
     }
 
     /// Classification queues and moves nothing; the drain takes the payload
@@ -1119,11 +1131,8 @@ pub(crate) mod tests {
         let shared = new_shared_heap();
         let env = global(&shared);
         let mut heap = shared.borrow_mut();
-        // A slot freed and reused, so that a check build's word is stamped.
-        let first = heap.alloc_environment_specifier(Rc::clone(&env), false);
-        crate::heap::trace_sentinels::collect_from(&mut heap, &[]);
+        // In the blocks since 5c.5 (#1055), so a check build's word is stamped.
         let owner = heap.alloc_environment_specifier(Rc::clone(&env), false);
-        assert_eq!(owner.heap_index(), first.heap_index(), "the slot is reused");
         let mut asked = Vec::new();
         let table = Rc::clone(heap.handles.payloads());
         assert!(
@@ -1139,14 +1148,6 @@ pub(crate) mod tests {
         // names the same owner for the sweep's check.
         assert_eq!(table.queue_dead(|word, _| word != owner).len(), 1);
         assert!(table.queue_dead(|_, _| panic!("asked twice")).is_empty());
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        {
-            let HeapObjectData::EnvironmentSpecifier { id, mutable: _ } = heap.get_object(owner)
-            else {
-                panic!("not a specifier")
-            };
-            table.assert_queued(&[(owner.heap_index(), *id)]);
-        }
         drop(heap);
         drop(table.take_queued());
     }
@@ -1348,28 +1349,23 @@ pub(crate) mod tests {
         table.environment(id);
     }
 
-    /// The sweep's assertion reaches specifiers (#992): a specifier object
-    /// whose entry is owned by another slot dies, and classification, which
-    /// reads the owners, leaves it unqueued.
+    /// A major holds the payloads it traced to their owners (5c.5, #1055):
+    /// a live specifier naming the entry of another, which has died, has it
+    /// traced and queued both.
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
         ignore = "needs a check build"
     )]
-    #[should_panic(expected = "the collection did not queue")]
+    #[should_panic(expected = "is dead: an object naming another's entry")]
     fn a_check_build_refuses_a_specifier_left_unqueued() {
         let shared = new_shared_heap();
         let env = global(&shared);
         let mut heap = shared.borrow_mut();
         let owner = heap.alloc_environment_specifier(env, false);
-        let id = match heap.get_object(owner) {
-            HeapObjectData::EnvironmentSpecifier { id, mutable: _ } => *id,
-            _ => unreachable!(),
-        };
-        // A second object naming the first's entry: its death queues
-        // nothing, since the entry's owner lives.
-        heap.alloc_object(HeapObjectData::EnvironmentSpecifier { id, mutable: false });
-        crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
+        // A second object naming the first's entry, which alone lives.
+        let other = heap.alloc_handle_like(owner);
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[other]);
     }
 
     /// Classification's namespace count (ruling 6 (iv) on #782, #992), on
@@ -1426,28 +1422,21 @@ pub(crate) mod tests {
         assert!(table.last_holder_namespaces().is_empty(), "nothing queued");
     }
 
-    /// The sweep's assertion reaches closures (#990): a closure object
-    /// whose entry is owned by another slot dies, and classification, which
-    /// reads the owners, leaves it unqueued.
+    /// The same for a closure (#990).
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
         ignore = "needs a check build"
     )]
-    #[should_panic(expected = "the collection did not queue")]
+    #[should_panic(expected = "is dead: an object naming another's entry")]
     fn a_check_build_refuses_a_closure_left_unqueued() {
         let shared = new_shared_heap();
         let env = global(&shared);
         let mut heap = shared.borrow_mut();
         let owner = heap.alloc_closure(shape(crate::tagged_value::TaggedValue::NULL), env);
-        let id = match heap.get_object(owner) {
-            HeapObjectData::Closure { id } => *id,
-            _ => unreachable!(),
-        };
-        // A second object naming the first's entry: its death queues
-        // nothing, since the entry's owner lives.
-        heap.alloc_object(HeapObjectData::Closure { id });
-        crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
+        // A second object naming the first's entry, which alone lives.
+        let other = heap.alloc_handle_like(owner);
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[other]);
     }
 
     /// The sweep's assertion reaches macros (#1026): a macro object whose
@@ -1478,28 +1467,21 @@ pub(crate) mod tests {
         crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
     }
 
-    /// A check build's positive control for the sweep's assertion: a
-    /// continuation object whose entry is owned by another slot dies, and
-    /// classification, which reads the owners, leaves it unqueued.
+    /// The same for a captured continuation (#988).
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
         ignore = "needs a check build"
     )]
-    #[should_panic(expected = "the collection did not queue")]
+    #[should_panic(expected = "is dead: an object naming another's entry")]
     fn a_check_build_refuses_a_payload_left_unqueued() {
         let shared = new_shared_heap();
         let k = capture(global(&shared), ContEnv::new());
         let mut heap = shared.borrow_mut();
         let owner = heap.alloc_continuation(k);
-        let id = match heap.get_object(owner) {
-            HeapObjectData::Continuation { id, bytes: _ } => *id,
-            _ => unreachable!(),
-        };
-        // A second object naming the first's entry: its death queues
-        // nothing, since the entry's owner lives.
-        heap.alloc_object(HeapObjectData::Continuation { id, bytes: 0 });
-        crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
+        // A second object naming the first's entry, which alone lives.
+        let other = heap.alloc_handle_like(owner);
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[other]);
     }
 
     /// The positive control for classification's check of a dead entry's
@@ -1723,11 +1705,7 @@ pub(crate) mod tests {
         let env = global(&shared);
         let mut heap = shared.borrow_mut();
         let owner = heap.alloc_environment_specifier(env, false);
-        let id = match heap.get_object(owner) {
-            HeapObjectData::EnvironmentSpecifier { id, mutable: _ } => *id,
-            _ => unreachable!(),
-        };
-        let other = heap.alloc_object(HeapObjectData::EnvironmentSpecifier { id, mutable: false });
+        let other = heap.alloc_handle_like(owner);
         crate::heap::trace_sentinels::collect_from(&mut heap, &[owner, other]);
     }
 }

@@ -302,13 +302,13 @@ fn kept_tree_walker_captures_raise_the_interval() {
 /// shape. The first is charged the thousand levels and each later one its
 /// own allocation and the level its iteration made: since #991 that
 /// level's links, `LEVEL_LINK_BYTES`, its frame charged already by the
-/// `(lambda (k) k)` closure over it. The loop allocates about 1,225 bytes a
-/// capture (24.5 MB, 2 collections, debug, 2026-12-03), where it allocated
-/// about 2,160 under #656's 980-byte estimate a level. The lower bound,
-/// 1,130 bytes, sits between that and what the loop allocates when the
-/// level is not charged: about 1,033 bytes a capture with its links left
-/// out, and 994 with `charge_levels` charging nothing (scratch builds, the
-/// same day). Charged the whole chain each, it would allocate hundreds of
+/// `(lambda (k) k)` closure over it. The loop allocates about 1,120 bytes a
+/// capture (22.4 MB, 2 collections, debug, 2026-12-22), 105 fewer than
+/// before the capture and the closure became 16 B handles in the blocks
+/// (5c.5, #1055), where it allocated about 2,160 under #656's 980-byte
+/// estimate a level. The lower bound, 1,020 bytes, sits between that and
+/// what the loop allocates when the level's links are left out, about 200
+/// bytes a capture less, which fails it. Charged the whole chain each, it would allocate hundreds of
 /// kilobytes a capture, gigabytes in all, and collect hundreds of times.
 /// That a collection's marking re-stamps the tail, so that captures after it
 /// do not charge it again, is `patina-core`'s to show (`level_tests` and the
@@ -326,7 +326,7 @@ fn tree_walker_captures_over_one_tail_are_charged_for_it_once() {
     let r = run(&["--tree-walker"], workload);
     // Each capture is charged its own allocation and a level, and the first
     // the tail as well; none is charged the whole tail.
-    assert!(r.allocated > CAPTURES * 1_130, "{r:?}");
+    assert!(r.allocated > CAPTURES * 1_020, "{r:?}");
     assert!(r.allocated < CAPTURES * 8_000, "{r:?}");
     assert!(r.collections < 10, "{r:?}");
 }
@@ -552,7 +552,7 @@ fn a_define_into_a_captured_frame_is_charged_as_it_grows() {
 /// past capacity 3 and 7 to 14, 16 buckets, so 200 + 16 × 89 + 16 = 1,640 B
 /// (`patina-core`'s `frame_bytes_of_a_ten_parameter_frame`), and each
 /// closure is charged it, where #637's estimate charged 572; a closure costs
-/// 72 B more. Measured: 171.5 MB over the 100,000 calls, about 1,715 B a
+/// 16 B more since 5c.5, 72 before. Measured then: 171.5 MB over the 100,000 calls, about 1,715 B a
 /// call with the slab's growth, 20 collections, 97.6% reclaimed, and 3.6 MB
 /// of frames held after (debug, 2026-12-03).
 #[test]
@@ -571,13 +571,13 @@ fn a_wide_frame_closure_churn_is_bounded() {
 /// #637's remainder: a frame ten closures share is charged once. Of two
 /// loops of 20,000 calls, `ten` makes ten closures over each call's frame
 /// and `one` one: each call charges its frame once, 572 B, and the nine
-/// extra closures add a slot each, 72 B, and a pair each, so the difference
-/// lies between 9 × 72 B and 9 × 300 B a call; a frame charged per closure
+/// extra closures add a handle each, 16 B since 5c.5 (#1055), and a pair
+/// each, so the difference lies between 9 × 16 B and 9 × 300 B a call; a frame charged per closure
 /// would add 9 × 572 B a call more, above the upper bound. And the frame is
 /// charged, not only charged no more than once: `one` allocates over
-/// 572 + 72 B a call, which a closure charged its slot alone falls under.
-/// Measured: 31.17 MB and 13.76 MB, 870 B a call apart, `one` 688 B a call
-/// (debug, 2026-12-03).
+/// 572 + 16 B a call, which a closure charged its handle alone falls under.
+/// Measured: 517 B a call apart, `one` 638 B a call (debug, 2026-12-22),
+/// from 870 and 688 while a closure was a 72 B slot.
 #[test]
 fn a_frame_ten_closures_share_is_charged_once() {
     const CALLS: u64 = 20_000;
@@ -590,9 +590,9 @@ fn a_frame_ten_closures_share_is_charged_once() {
     let one = "(define (one x) (list (lambda () x)))
 (let loop ((i 0)) (when (< i 20000) (one i) (loop (+ i 1))))";
     let (r10, r1) = (run(&["--tree-walker"], &ten), run(&["--tree-walker"], one));
-    assert!(r1.allocated > CALLS * (572 + 72), "{r1:?}");
+    assert!(r1.allocated > CALLS * (572 + 16), "{r1:?}");
     let apart = r10.allocated - r1.allocated;
-    assert!(apart > CALLS * 9 * 72, "{r10:?} {r1:?}");
+    assert!(apart > CALLS * 9 * 16, "{r10:?} {r1:?}");
     assert!(apart < CALLS * 9 * 300, "{r10:?} {r1:?}");
 }
 

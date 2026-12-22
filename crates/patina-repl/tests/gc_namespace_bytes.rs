@@ -427,7 +427,9 @@ fn a_specifier_namespace_lives_while_code_compiled_in_it_does() {
 /// redefinition and two collections the namespaces are counted and charged
 /// as they were before it. The document tables' charge (#791) is taken out
 /// of the reading: it follows the locations that live, which the second
-/// load's forms need not leave as the first's did.
+/// load's forms need not leave as the first's did. So is the host payload
+/// table's: it follows its highest live entry (5c.5, #1055), and on the
+/// tree-walker the new `f`'s is made while the old one's is still held.
 #[test]
 fn a_replaced_library_with_a_procedure_is_released() {
     let program = "(define ns0 0)
@@ -439,13 +441,13 @@ fn a_replaced_library_with_a_procedure_is_released() {
 (gc)
 (gc)
 (set! ns0 (stat 'namespaces))
-(set! ext0 (- (stat 'external-bytes) (stat 'document-bytes)))
+(set! ext0 (- (stat 'external-bytes) (stat 'document-bytes) (stat 'host-payload-bytes)))
 (define-library (stream lib) (import (scheme base)) (export f) (begin (define (f) f)))
 (import (stream lib))
 (gc)
 (gc)
 (set! ns1 (stat 'namespaces))
-(set! ext1 (- (stat 'external-bytes) (stat 'document-bytes)))
+(set! ext1 (- (stat 'external-bytes) (stat 'document-bytes) (stat 'host-payload-bytes)))
 (write (list ns0 ns1 ext0 ext1 (if (eq? (f) f) 1 0)))
 (newline)";
     for backend in BOTH_BACKENDS {

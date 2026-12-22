@@ -30,6 +30,15 @@
 //! ([`Heap::shared_primitive`]). It references nothing, no major marks it,
 //! and the account counts it live from its allocation on.
 //!
+//! **A tree-walker closure, a captured continuation and an environment
+//! specifier** are 16 B in the small-object space, a header and the id of an
+//! entry in the host payload table (`heap/host_payloads.rs`), which holds
+//! what the kind is in Rust and records the object's word as its owner. The
+//! marker finds the entry through the layout's host field and has
+//! `CorePayloads` trace it, once a major. Closures and captures mostly die
+//! before the next major, so they go to the apart lane, as the VM's closures
+//! do; a specifier goes to the pairs'.
+//!
 //! **A parameter** is 32 B in the small-object space, in the pairs' lane,
 //! since a program keeps its parameters: its header, whose payload says
 //! whether it has a converter, its value and its converter. The layout is
@@ -37,12 +46,14 @@
 
 use std::rc::Rc;
 
+use super::account;
 use super::block_pairs::collector_out;
-use super::layouts::{Code, Parameter, Primitive};
+use super::host_payloads::HostPayload;
+use super::layouts::{Code, Parameter, Primitive, Specifier, TwClosure, TwContinuation};
 use super::{GC_CHECK, Heap, HeapObjectType, check_storable};
 use crate::procedure::{Arity, Procedure};
 use crate::tagged_value::TaggedValue;
-use patina_gc::{Address, GC_POISON, HeapSlot, Word};
+use patina_gc::{Address, GC_POISON, HeapSlot, HostId, Word};
 
 /// The transitional tag map's object tag, `111` (`PRD/GC_PRD.md` §5).
 const OBJECT_TAG: u64 = 0b111;
@@ -60,6 +71,12 @@ const HEADER_CODE: u64 = 0xFFFF;
 const PRIMITIVE: u64 = header_code(&Primitive::LAYOUT);
 const PARAMETER: u64 = header_code(&Parameter::LAYOUT);
 const CODE: u64 = header_code(&Code::LAYOUT);
+const TW_CLOSURE: u64 = header_code(&TwClosure::LAYOUT);
+const TW_CONTINUATION: u64 = header_code(&TwContinuation::LAYOUT);
+const SPECIFIER: u64 = header_code(&Specifier::LAYOUT);
+
+/// A specifier's header payload where its environment may be written.
+const MUTABLE: u64 = 1;
 
 /// The kinds a `111` block object can be. Every match names them all, so a
 /// kind that moves here has to be given its arm in each.
@@ -69,6 +86,9 @@ pub(super) enum BlockObject {
     Code,
     Primitive,
     Parameter,
+    TwClosure,
+    TwContinuation,
+    Specifier,
 }
 
 /// A parameter's header payload where it has a converter; 0 where it has
@@ -77,6 +97,8 @@ const HAS_CONVERTER: u64 = 1;
 
 pub(crate) const PRIMITIVE_BYTES: usize = kind_bytes(&Primitive::LAYOUT);
 pub(crate) const PARAMETER_BYTES: usize = kind_bytes(&Parameter::LAYOUT);
+/// A closure's, a continuation's and a specifier's.
+pub(crate) const HANDLE_BYTES: usize = kind_bytes(&TwClosure::LAYOUT);
 
 const fn kind_bytes(layout: &patina_gc::layout::KindLayout) -> usize {
     match layout.size_for(0) {
@@ -93,6 +115,11 @@ const PARAMETER_CONVERTER: usize = std::mem::offset_of!(Parameter, converter);
 const _: () = {
     assert!(std::mem::offset_of!(Primitive, index) == 8 && PRIMITIVE_BYTES == 16);
     assert!(PARAMETER_VALUE == 8 && PARAMETER_CONVERTER == 16 && PARAMETER_BYTES == 32);
+    assert!(std::mem::offset_of!(TwClosure, payload) == 8 && HANDLE_BYTES == 16);
+    assert!(std::mem::offset_of!(TwContinuation, payload) == 8);
+    assert!(std::mem::offset_of!(Specifier, payload) == 8);
+    assert!(kind_bytes(&TwContinuation::LAYOUT) == HANDLE_BYTES);
+    assert!(kind_bytes(&Specifier::LAYOUT) == HANDLE_BYTES);
 };
 
 /// The panic of an accessor that read `GC_POISON`.
@@ -163,6 +190,9 @@ impl Heap {
             PRIMITIVE => Some(BlockObject::Primitive),
             PARAMETER => Some(BlockObject::Parameter),
             CODE => Some(BlockObject::Code),
+            TW_CLOSURE => Some(BlockObject::TwClosure),
+            TW_CONTINUATION => Some(BlockObject::TwContinuation),
+            SPECIFIER => Some(BlockObject::Specifier),
             _ => None,
         }
     }
@@ -175,6 +205,9 @@ impl Heap {
             Some(BlockObject::Primitive) => HeapObjectType::Procedure,
             Some(BlockObject::Parameter) => HeapObjectType::Parameter,
             Some(BlockObject::Code) => HeapObjectType::VmCode,
+            Some(BlockObject::TwClosure) => HeapObjectType::Closure,
+            Some(BlockObject::TwContinuation) => HeapObjectType::Continuation,
+            Some(BlockObject::Specifier) => HeapObjectType::Environment,
             None => HeapObjectType::Free,
         }
     }
@@ -229,7 +262,12 @@ impl Heap {
         }
         let object = self.object_word(start);
         #[cfg(feature = "gc-census")]
-        self.census_alloc_block(object, crate::census::imp::V_PROCEDURE, PRIMITIVE_BYTES);
+        self.census_alloc_block(
+            object,
+            crate::census::imp::V_PROCEDURE,
+            PRIMITIVE_BYTES,
+            PRIMITIVE_BYTES,
+        );
         object
     }
 
@@ -317,8 +355,233 @@ impl Heap {
         }
         let object = self.object_word(start);
         #[cfg(feature = "gc-census")]
-        self.census_alloc_block(object, crate::census::imp::V_PARAMETER, PARAMETER_BYTES);
+        self.census_alloc_block(
+            object,
+            crate::census::imp::V_PARAMETER,
+            PARAMETER_BYTES,
+            PARAMETER_BYTES,
+        );
         object
+    }
+
+    /// Allocate a handle over the entry `id` (5c.5, #1055), an object of the
+    /// kind whose header is `header`, in the apart lane where `apart`. What
+    /// the entry charges beside it is the caller's to have counted.
+    #[inline]
+    fn alloc_handle(&mut self, header: u64, id: HostId, apart: bool) -> TaggedValue {
+        self.block_objects_since_gc += 1;
+        let Some(region) = self.region.as_ref() else {
+            collector_out()
+        };
+        // SAFETY: the heap's carrier, bound to this collector when the heap
+        // was made (`Carrier::new_bound`), and never unbound.
+        let start = unsafe {
+            if apart {
+                region.alloc_apart_bound(&self.mutator, HANDLE_BYTES)
+            } else {
+                region.alloc_bound(&self.mutator, HANDLE_BYTES)
+            }
+        };
+        // SAFETY: initializing stores into the 16 bytes just taken, as
+        // `alloc_procedure`'s.
+        unsafe {
+            let words = start.cast::<u64>();
+            words.write(header);
+            words.add(1).write(id.to_word().raw());
+        }
+        self.object_word(start)
+    }
+
+    /// The payload id the handle `tv` holds, if it is an object of the kind
+    /// whose header ends in `code`, beside its header's payload.
+    #[inline(always)]
+    #[track_caller]
+    fn handle(&self, tv: TaggedValue, code: u64) -> Option<(u64, HostId)> {
+        let (payload, id) = self.headered_as(tv, code)?;
+        Some((payload, HostId::from_word(id.load())?))
+    }
+
+    /// Allocate a native Continuation object (first-class continuation),
+    /// its payload charged for its own allocation and its stacks
+    /// (`account::cps_continuation_payload`), and the frame account for the
+    /// continuation levels and frames no capture in this epoch charged,
+    /// which this stamps (#991, `CpsContinuation::charge_levels`).
+    pub fn alloc_continuation(
+        &mut self,
+        k: Rc<crate::continuation::CpsContinuation>,
+    ) -> TaggedValue {
+        let bytes = HANDLE_BYTES + account::cps_continuation_payload(&k);
+        let levels = k.charge_levels(self.account.frame_epoch);
+        self.note_frames(levels.bytes);
+        self.note_alloc(bytes);
+        self.block_bytes_since_gc += bytes;
+        // The entry first, then the object naming it, whose word the entry
+        // records as its owner.
+        let id = (self.handles.payloads()).register(HostPayload::Continuation(k));
+        let object = self.alloc_handle(TW_CONTINUATION, id, true);
+        self.handles.payloads().set_owner(id, object);
+        #[cfg(feature = "gc-census")]
+        self.census_alloc_block(
+            object,
+            crate::census::imp::V_TW_CONTINUATION,
+            bytes,
+            HANDLE_BYTES,
+        );
+        object
+    }
+
+    /// Allocate a tree-walker closure of `shape` over `env` (#990): an entry
+    /// in the host payload table, and the object naming it, whose word the
+    /// entry records as its owner. The only way a closure enters the
+    /// heap, so the one place a closure's frame is charged: at its first
+    /// capture in the epoch, with every ancestor not yet charged
+    /// (`Environment::charge_captured`, #991); a closure over a namespace
+    /// charges none.
+    pub fn alloc_closure(
+        &mut self,
+        shape: Rc<crate::cps_expr::LambdaShape>,
+        env: Rc<crate::environment::Environment>,
+    ) -> TaggedValue {
+        let frames = env.charge_captured(self.account.frame_epoch);
+        self.note_frames(frames);
+        self.note_alloc(HANDLE_BYTES);
+        self.block_bytes_since_gc += HANDLE_BYTES;
+        let id = (self.handles.payloads()).register(HostPayload::Closure { shape, env });
+        let object = self.alloc_handle(TW_CLOSURE, id, true);
+        self.handles.payloads().set_owner(id, object);
+        #[cfg(feature = "gc-census")]
+        self.census_alloc_block(
+            object,
+            crate::census::imp::V_TW_CLOSURE,
+            HANDLE_BYTES,
+            HANDLE_BYTES,
+        );
+        object
+    }
+
+    /// Allocate a native EnvironmentSpecifier object.
+    ///
+    /// `env` may be any environment of this heap, but the VM's Scheme `eval`
+    /// and `load` evaluate only in a namespace: through a specifier over a
+    /// frame, each form they would compile in it answers an error naming its
+    /// kind
+    /// ([`Environment::frame_kind`](crate::environment::Environment::frame_kind)),
+    /// which a program's `guard` can catch, where the tree-walker evaluates
+    /// in the frame by name (#853). What `eval` refuses before the machine
+    /// compiles, a definition through an immutable specifier, answers its
+    /// own error, and a `load` of a file with no forms compiles nothing.
+    /// Every specifier the workspace makes holds a namespace.
+    ///
+    /// The environment is a host payload (#992): an entry in the host
+    /// payload table, whose owner is the specifier's word. A
+    /// specifier over a frame charges the frame as a closure's capture does
+    /// ([`Heap::alloc_closure`]): at its first capture in the epoch, with
+    /// every ancestor not yet charged (`Environment::charge_captured`,
+    /// #1003), so that marking counts it while the specifier lives; a
+    /// specifier over a namespace charges none, its `NamespaceCharge`
+    /// covering its tables.
+    pub fn alloc_environment_specifier(
+        &mut self,
+        env: Rc<crate::environment::Environment>,
+        mutable: bool,
+    ) -> TaggedValue {
+        let frames = env.charge_captured(self.account.frame_epoch);
+        self.note_frames(frames);
+        self.note_alloc(HANDLE_BYTES);
+        self.block_bytes_since_gc += HANDLE_BYTES;
+        let id = (self.handles.payloads()).register(HostPayload::Environment(env));
+        let header = if mutable { MUTABLE << 16 } else { 0 } | SPECIFIER;
+        let object = self.alloc_handle(header, id, false);
+        self.handles.payloads().set_owner(id, object);
+        #[cfg(feature = "gc-census")]
+        self.census_alloc_block(
+            object,
+            crate::census::imp::V_SPECIFIER,
+            HANDLE_BYTES,
+            HANDLE_BYTES,
+        );
+        object
+    }
+
+    /// Is this value a tree-walker continuation? Its header alone, with no
+    /// access to the host payload table and no `Rc` clone, for a dispatch
+    /// that only tests the kind (#987). Unlike [`Self::is_continuation`] it
+    /// answers `false` for the VM's.
+    #[inline]
+    pub fn is_tree_walker_continuation(&self, tv: TaggedValue) -> bool {
+        self.headered_as(tv, TW_CONTINUATION).is_some()
+    }
+
+    /// Is this value a tree-walker closure? Its header alone, with no access
+    /// to the host payload table (#990).
+    #[inline]
+    pub fn is_tree_walker_closure(&self, tv: TaggedValue) -> bool {
+        self.headered_as(tv, TW_CLOSURE).is_some()
+    }
+
+    /// The shape and frame of the tree-walker closure `tv` is, if it is one,
+    /// cloned out of the host payload table (#990).
+    #[inline]
+    pub fn closure_parts(
+        &self,
+        tv: TaggedValue,
+    ) -> Option<(
+        Rc<crate::cps_expr::LambdaShape>,
+        Rc<crate::environment::Environment>,
+    )> {
+        let (_, id) = self.handle(tv, TW_CLOSURE)?;
+        Some(self.handles.payloads().closure(id))
+    }
+
+    /// Get the CpsContinuation from a TaggedValue, if it is one
+    #[inline]
+    pub fn get_continuation(
+        &self,
+        tv: TaggedValue,
+    ) -> Option<Rc<crate::continuation::CpsContinuation>> {
+        let (_, id) = self.handle(tv, TW_CONTINUATION)?;
+        Some(self.handles.payloads().continuation(id))
+    }
+
+    /// Check if value is an environment specifier
+    #[inline]
+    pub fn is_environment(&self, tv: TaggedValue) -> bool {
+        self.headered_as(tv, SPECIFIER).is_some()
+    }
+
+    /// The environment and mutability of `tv`, if it is an environment
+    /// specifier: the environment's `Rc` cloned out of the host payload
+    /// table under one short access (#992).
+    pub fn get_environment_specifier(
+        &self,
+        tv: TaggedValue,
+    ) -> Option<(Rc<crate::environment::Environment>, bool)> {
+        let (payload, id) = self.handle(tv, SPECIFIER)?;
+        Some((
+            self.handles.payloads().environment(id),
+            payload & MUTABLE != 0,
+        ))
+    }
+
+    /// The payload id the handle `tv` of any kind holds.
+    #[cfg(test)]
+    pub(super) fn payload_id(&self, tv: TaggedValue) -> Option<HostId> {
+        [TW_CLOSURE, TW_CONTINUATION, SPECIFIER]
+            .into_iter()
+            .find_map(|code| self.handle(tv, code))
+            .map(|(_, id)| id)
+    }
+
+    /// A second handle of `like`'s kind naming `like`'s entry, which no
+    /// allocator makes: for the positive controls of the checks that refuse
+    /// one.
+    #[cfg(test)]
+    pub(crate) fn alloc_handle_like(&mut self, like: TaggedValue) -> TaggedValue {
+        let id = self.payload_id(like).expect("a handle");
+        let (header, _) = self.headered(like).expect("a handle");
+        self.note_alloc(HANDLE_BYTES);
+        self.block_bytes_since_gc += HANDLE_BYTES;
+        self.alloc_handle(header, id, false)
     }
 
     /// Check if value is a parameter
@@ -378,6 +641,12 @@ impl Heap {
                     edges.value(converter);
                 }
             }
+            // The payload edge (#987, #990, #992): what the entry holds,
+            // traced by `trace_host`, which a check build holds to this
+            // object as the entry's owner.
+            Some(BlockObject::TwClosure) => self.trace_handle(edges, tv, TW_CLOSURE),
+            Some(BlockObject::TwContinuation) => self.trace_handle(edges, tv, TW_CONTINUATION),
+            Some(BlockObject::Specifier) => self.trace_handle(edges, tv, SPECIFIER),
             // It holds an index and no value.
             Some(BlockObject::Primitive) => {}
             // A word that names no object holds nothing the walk can reach.
@@ -385,13 +654,34 @@ impl Heap {
         }
     }
 
-    /// The bytes the `111` block object `tv` takes, a code descriptor's
-    /// apart, as the marker's count by kind sees it.
+    /// Report the payload of the handle `tv`, of the kind whose header ends
+    /// in `code`.
+    fn trace_handle<E: super::gc::ArenaEdges + ?Sized>(
+        &self,
+        edges: &mut E,
+        tv: TaggedValue,
+        code: u64,
+    ) {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        edges.set_tracing(tv);
+        if let Some((_, id)) = self.handle(tv, code) {
+            edges.host(id);
+        }
+    }
+
+    /// The bytes the `111` block object `tv` is charged, a code descriptor's
+    /// apart: its granules, and a captured continuation's payload, as a
+    /// major counts them.
     #[cfg(test)]
     pub(crate) fn block_object_size(&self, tv: TaggedValue) -> usize {
         match self.block_object(tv) {
             Some(BlockObject::Primitive) => PRIMITIVE_BYTES,
             Some(BlockObject::Parameter) => PARAMETER_BYTES,
+            Some(BlockObject::TwClosure | BlockObject::Specifier) => HANDLE_BYTES,
+            Some(BlockObject::TwContinuation) => {
+                let k = self.get_continuation(tv).expect("a continuation");
+                HANDLE_BYTES + account::cps_continuation_payload(&k)
+            }
             Some(BlockObject::Code) | None => unreachable!("sized elsewhere, or no object"),
         }
     }

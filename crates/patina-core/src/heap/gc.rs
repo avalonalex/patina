@@ -2053,7 +2053,19 @@ pub(crate) fn trace_host<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap, id:
     let payloads = heap.handles.payloads();
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     payloads.check_owner(id, edges.tracing());
-    match payloads.clone_out(id) {
+    trace_payload(edges, payloads.clone_out(id));
+}
+
+/// Report what `payload` holds, cloned out of its entry, to `edges`: any
+/// visitor, since nothing in a payload needs more of the marking than a
+/// root provider does. [`trace_host`]'s, for the walks that trace by
+/// `trace_children`, and `CorePayloads::trace`'s, for a major, which hands
+/// it the payloads of the owners in the blocks (5c.5, #1055).
+pub(crate) fn trace_payload<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(
+    edges: &mut V,
+    payload: HostPayload,
+) {
+    match payload {
         // A capture's continuation (#987, #988), queued.
         HostPayload::Continuation(k) => edges.walks().push_continuation(k),
         // A closure's shape and frame (#990): the shape's derived trace
@@ -2264,15 +2276,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                     edges.value(value);
                 }
             }
-            HeapObjectData::EnvironmentSpecifier {
-                id,
-                // A flag.
-                mutable: _,
-            } => {
-                // The payload edge (#992): the environment, traced by
-                // `trace_host`.
-                edges.host(*id);
-            }
             HeapObjectData::MutableCell(value) => {
                 edges.value(*value);
             }
@@ -2284,23 +2287,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                 name,
             } => {
                 edges.value(*name);
-            }
-            HeapObjectData::Continuation {
-                id,
-                // What the account holds for the capture (#656): a number.
-                bytes: _,
-            } => {
-                // The payload edge (#987, #988): the capture's continuation,
-                // traced by `trace_host`, inside `drain`, which
-                // `run_mark_phase` calls after the roots and in every
-                // ephemeron round, so inside the one fixpoint
-                // (`PRD/GC_PRD.md` §9.5).
-                edges.host(*id);
-            }
-            HeapObjectData::Closure { id } => {
-                // The payload edge (#990): the shape and the frame, traced by
-                // `trace_host`.
-                edges.host(*id);
             }
         }
 }
@@ -2421,24 +2407,20 @@ impl Heap {
     }
 
     /// Whether the object `tv` names survived the marking `marks` came
-    /// from: its bit, and for a pair the bits' judgment or, after a major
-    /// of the heap's collector, its mark in the blocks
+    /// from: its bit, and for an object of the blocks the bits' judgment or,
+    /// after a major of the heap's collector, its mark in the blocks
     /// ([`MarkRegion::is_marked`](patina_gc::MarkRegion::is_marked), 5b.5,
     /// #1054). True for an immediate, and for a word nothing judges.
     pub(super) fn survives(&self, marks: &MarkBits, tv: TaggedValue) -> bool {
         match marks.is_marked(tv) {
             Some(marked) => marked,
-            None if tv.is_pair() => self
-                .region
-                .as_ref()
-                .expect("the heap's collector, back after its major")
-                .is_marked(tv.to_word())
-                .unwrap_or(true),
-            // A VM closure (5c.4) or a code descriptor (5c.3, #1055): the
-            // blocks may refuse one the major found dead, a closure once
-            // its descriptor, which counts its words, died with it, either
-            // once a check build's sweep has poisoned it; dead either way.
-            None if tv.is_closure() || tv.is_block_object() => self
+            // An object of the blocks. They refuse one the major found dead
+            // where nothing is left to say it was there: a pair or any
+            // other whose block emptied and went to the free list, a VM
+            // closure once its descriptor, which counts its words, died
+            // with it, and any once a check build's sweep has poisoned it.
+            // Dead each way: a live object is never refused.
+            None if tv.is_in_blocks() => self
                 .region
                 .as_ref()
                 .expect("the heap's collector, back after its major")
@@ -2614,10 +2596,7 @@ impl Heap {
                         dead_ports.push(*id);
                     }
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
-                    if let HeapObjectData::Continuation { id, bytes: _ }
-                    | HeapObjectData::Closure { id }
-                    | HeapObjectData::EnvironmentSpecifier { id, mutable: _ }
-                    | HeapObjectData::Macro {
+                    if let HeapObjectData::Macro {
                         id,
                         literals: _,
                         scopes: _,
@@ -3221,6 +3200,7 @@ mod tests {
     use crate::continuation::CpsContinuation;
     use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, LambdaShape};
     use crate::environment::Environment;
+    use crate::heap::HANDLE_BYTES;
     use crate::heap::walks;
     use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
     use crate::procedure::Procedure;
@@ -3830,13 +3810,13 @@ mod tests {
         let lambda = charged(heap, |h| {
             h.alloc_closure(Rc::clone(&shape), Rc::clone(&env));
         });
-        assert_eq!(lambda, OBJECT_SLOT_BYTES);
+        assert_eq!(lambda, HANDLE_BYTES);
         let frame = Rc::new(Environment::child_frame(Rc::clone(&env)));
         frame.bind("v", TaggedValue::NULL);
         let lambda = charged(heap, |h| {
             h.alloc_closure(shape, Rc::clone(&frame));
         });
-        assert_eq!(lambda, OBJECT_SLOT_BYTES + frame.frame_bytes());
+        assert_eq!(lambda, HANDLE_BYTES + frame.frame_bytes());
         assert!(
             heap.handles.payloads().capacity_bytes() >= 2 * crate::heap::host_payloads::SLOT_BYTES
         );
@@ -3913,7 +3893,7 @@ mod tests {
         let env = Rc::new(one_parameter_frame(&global));
         let frame = env.frame_bytes();
         #[cfg(target_pointer_width = "64")]
-        assert_eq!(OBJECT_SLOT_BYTES + frame, 644);
+        assert_eq!(HANDLE_BYTES + frame, 588);
         let heap = &mut *shared.borrow_mut();
         let shape = lambda_shape(&["a", "b", "c"], Some("rest"));
         let other = lambda_shape(&[], None);
@@ -3936,11 +3916,7 @@ mod tests {
         assert_ne!(closures[0], closures[1], "a slot each");
         assert_eq!(
             charges,
-            vec![
-                OBJECT_SLOT_BYTES + frame,
-                OBJECT_SLOT_BYTES,
-                OBJECT_SLOT_BYTES
-            ]
+            vec![HANDLE_BYTES + frame, HANDLE_BYTES, HANDLE_BYTES]
         );
     }
 
@@ -4008,7 +3984,7 @@ mod tests {
                 .push(closure_over(heap, &shape, Rc::clone(&frame)));
             charges.push(charged(heap) - before);
         }
-        let mut expected = vec![OBJECT_SLOT_BYTES; 10];
+        let mut expected = vec![HANDLE_BYTES; 10];
         expected[0] += fb;
         assert_eq!(charges, expected);
         MarkSweepCollector::new().collect(heap, &[&roots]);
@@ -4041,7 +4017,7 @@ mod tests {
         MarkSweepCollector::new().collect(heap, &[&roots]);
         assert_eq!(
             heap.bytes_reclaimed() - reclaimed,
-            (OBJECT_SLOT_BYTES + dropped_bytes) as u64
+            (HANDLE_BYTES + dropped_bytes) as u64
         );
         assert_eq!(heap.frame_account(), (kept_bytes, 0));
         assert_balances(heap);
@@ -4053,8 +4029,8 @@ mod tests {
         MarkSweepCollector::new().collect(heap, &[&roots]);
         assert_eq!(heap.live_bytes(), live);
         assert_eq!(heap.frame_account(), (kept_bytes, 0), "held once");
-        assert_eq!(heap.bytes_allocated(), allocated + OBJECT_SLOT_BYTES as u64);
-        assert_eq!(heap.bytes_reclaimed() - reclaimed, OBJECT_SLOT_BYTES as u64);
+        assert_eq!(heap.bytes_allocated(), allocated + HANDLE_BYTES as u64);
+        assert_eq!(heap.bytes_reclaimed() - reclaimed, HANDLE_BYTES as u64);
         assert_balances(heap);
     }
 
@@ -4131,11 +4107,7 @@ mod tests {
         };
         let first = made(heap, specifier_first);
         let second = made(heap, !specifier_first);
-        assert_eq!(
-            charges,
-            vec![OBJECT_SLOT_BYTES + fb, OBJECT_SLOT_BYTES],
-            "{case}"
-        );
+        assert_eq!(charges, vec![HANDLE_BYTES + fb, HANDLE_BYTES], "{case}");
         assert_eq!(heap.frame_account(), (0, fb), "{case}");
         assert_eq!(heap.host_frame_bytes(), fb, "{case}");
         let (specifier, closure) = if specifier_first {
@@ -4151,8 +4123,8 @@ mod tests {
         }
         assert_eq!(
             later,
-            vec![OBJECT_SLOT_BYTES; 2],
-            "{case}: a slot each, no frame"
+            vec![HANDLE_BYTES; 2],
+            "{case}: a handle each, no frame"
         );
         assert_eq!(heap.frame_account(), (0, fb), "{case}: charged once");
 
@@ -4356,14 +4328,8 @@ mod tests {
             assert_balances(heap);
         }
 
-        // The second took the first's slot, so a check build's word for it
-        // carries a stamp: it is forgotten by that word when it dies in its
-        // turn (5a.0.7b, #1053), and the third is made and charged anew.
-        assert_eq!(
-            second.heap_index(),
-            first.heap_index(),
-            "the slot is reused"
-        );
+        // It is forgotten by its word when it dies in its turn (5a.0.7b,
+        // #1053), and the third is made and charged anew.
         MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[&TestRoots::default()]);
         assert_eq!(shared.borrow().frame_account(), (0, 0));
         let third = frame.mutable_specifier(&shared);
@@ -5930,7 +5896,7 @@ mod tests {
             let heap = shared.borrow();
             assert_eq!(external(&heap), kept_charge);
             let slab = heap.host_payload_bytes();
-            assert!(heap.live_bytes() >= kept_charge + slab + OBJECT_SLOT_BYTES);
+            assert!(heap.live_bytes() >= kept_charge + slab + HANDLE_BYTES);
             assert!(heap.live_bytes() < kept_charge + slab + 4 * OBJECT_SLOT_BYTES);
             assert_eq!(
                 counts(&heap),

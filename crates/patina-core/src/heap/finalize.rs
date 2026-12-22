@@ -249,7 +249,9 @@ impl Heap {
         });
         let payloads = self.handles.payloads().queue_dead(|owner, id| {
             let live = marks.is_marked(owner).unwrap_or(true);
-            if GC_CHECK && !live {
+            // An owner in the blocks has no slot; a check build holds a
+            // major's to the payloads it traced (`CorePayloads::prune`).
+            if GC_CHECK && !live && owner.is_arena_object() {
                 check_payload_slot(objects, owner.heap_index(), id);
             }
             live
@@ -307,7 +309,9 @@ impl Heap {
                 check_final_slot(&self.objects, object.heap_index(), kind, id);
             }
             for &(owner, id) in &checks.dead_payloads {
-                check_payload_slot(&self.objects, owner.heap_index(), id);
+                if owner.is_arena_object() {
+                    check_payload_slot(&self.objects, owner.heap_index(), id);
+                }
             }
         }
         #[cfg(not(any(debug_assertions, feature = "gc-check")))]
@@ -386,20 +390,15 @@ fn check_final_slot(objects: &[HeapObjectData], object: HeapIndex, kind: FinalKi
     }
 }
 
-/// A check build's check of a dead payload's owner: its slot still holds
-/// the object that names the entry, as [`check_final_slot`] checks a
+/// A check build's check of a dead payload's owner in the object arena, a
+/// macro (the other kinds are in the blocks since 5c.5): its slot still
+/// holds the object that names the entry, as [`check_final_slot`] checks a
 /// port's.
 #[cold]
 #[inline(never)]
 fn check_payload_slot(objects: &[HeapObjectData], owner: HeapIndex, id: HostId) {
     match objects.get(owner as usize) {
-        Some(HeapObjectData::Continuation { id: held, bytes: _ }) if *held == id => {}
-        Some(HeapObjectData::Closure { id: held }) if *held == id => {}
         Some(HeapObjectData::Macro { id: held, .. }) if *held == id => {}
-        Some(HeapObjectData::EnvironmentSpecifier {
-            id: held,
-            mutable: _,
-        }) if *held == id => {}
         other => panic!(
             "host payload {id:?} names object slot {owner}, which holds {:?}: a payload's \
              owner was freed or reused without its entry being queued (#987)",

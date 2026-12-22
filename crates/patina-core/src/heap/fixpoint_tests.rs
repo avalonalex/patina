@@ -197,14 +197,18 @@ fn closure(heap: &mut Heap, literal: TaggedValue, held: TaggedValue) -> TaggedVa
 }
 
 fn closure_over(heap: &mut Heap, literal: TaggedValue, env: Rc<Environment>) -> TaggedValue {
-    let shape = Rc::new(LambdaShape {
+    heap.alloc_closure(shape(literal), env)
+}
+
+/// A lambda's shape whose body is `literal`.
+pub(super) fn shape(literal: TaggedValue) -> Rc<LambdaShape> {
+    Rc::new(LambdaShape {
         params: vec![],
         variadic: None,
         cont_param: Rc::from("k"),
         body: Rc::new(CpsExpr::new(CpsExprKind::Literal(literal))),
         binding_scopes: Rc::new(ScopeSet::new()),
-    });
-    heap.alloc_closure(shape, env)
+    })
 }
 
 /// `e_i = (make-ephemeron k_i k_(i+1))`, the program holding `k_from` and
@@ -358,6 +362,79 @@ fn parameters_and_primitives_mark_the_same() {
             ..Shape::default()
         }
     });
+}
+
+/// The handles over a host payload mark the same whichever marking reaches
+/// them (5c.5, #1055): a tree-walker closure, a captured continuation and an
+/// environment specifier, kept and dead, each holding a value only its
+/// payload reaches; the reference walk traces a payload from its owner, and
+/// the region from the id in the owner's host field, beside a VM closure's
+/// code entry of the same index, which the marker's ids must keep apart. A
+/// continuation's stacks count in the live bytes; closures of one lambda
+/// share its shape; and ephemerons keyed by a handle, and by a value only a
+/// payload holds, wait on the payload's trace.
+#[test]
+fn handles_over_host_payloads_mark_the_same() {
+    use super::host_payloads::tests::capture;
+    use crate::cont_value::ContEnv;
+    let (outcome, ..) = compare(|heap| {
+        let mut made = Vec::new();
+        let mut roots = Vec::new();
+        let namespace = |heap: &mut Heap, held: TaggedValue| {
+            let env = Rc::new(Environment::namespace(heap));
+            env.define_in(heap, "held", held);
+            env
+        };
+        for i in 0..6 {
+            let keep = i % 2 == 0;
+            let held: Vec<_> = (0..4).map(|k| pair(heap, 10 * i + k)).collect();
+            let closed = closure(heap, held[0], held[1]);
+            let env = namespace(heap, held[2]);
+            let mut k = capture(env, ContEnv::new());
+            Rc::get_mut(&mut k)
+                .expect("a capture of this test's")
+                .exception_handlers
+                .reserve(i as usize);
+            let k = heap.alloc_continuation(k);
+            let env = namespace(heap, held[3]);
+            let specifier = heap.alloc_environment_specifier(env, keep);
+            // A code entry at each index a payload has.
+            let nfree = 1;
+            let links = LinkTable::empty();
+            let code = heap.alloc_vm_code(Box::new(()), Box::new([]), i as u64, links, nfree);
+            let vm = heap.alloc_vm_closure(code, &[closed]);
+            if keep {
+                roots.extend([k, specifier, vm]);
+            }
+            made.extend(held);
+            made.extend([closed, k, specifier, code, vm]);
+        }
+        // Keys: a dead handle, and a value only a live payload holds.
+        let datum = pair(heap, 100);
+        let inner = pair(heap, 101);
+        let holder = closure(heap, inner, TaggedValue::NULL);
+        let by_inner = heap.alloc_ephemeron(inner, datum);
+        let dead_key = closure(heap, TaggedValue::NULL, TaggedValue::NULL);
+        let lost = pair(heap, 102);
+        let broken = heap.alloc_ephemeron(dead_key, lost);
+        made.extend([datum, inner, holder, by_inner, dead_key, lost, broken]);
+        roots.extend([by_inner, broken, holder]);
+        Shape {
+            roots,
+            made,
+            ..Shape::default()
+        }
+    });
+    // Each odd group is dead, its handles and what they held; the last seven
+    // are `datum` to `broken`.
+    let marked = |i: usize| outcome.marked[i] == Some(true);
+    for (group, values) in (0..6).zip((0..54).collect::<Vec<_>>().chunks(9)) {
+        for &i in values {
+            assert_eq!(marked(i), group % 2 == 0, "value {i} of group {group}");
+        }
+    }
+    let last: Vec<bool> = (54..61).map(marked).collect();
+    assert_eq!(last, [true, true, true, true, false, false, true]);
 }
 
 /// #609's chain, in either order, whole and with its first half dead: the

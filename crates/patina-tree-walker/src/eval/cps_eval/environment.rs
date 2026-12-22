@@ -197,7 +197,7 @@ impl<'a> CpsEvaluator<'a> {
 
     /// Create a CPS closure as TaggedValue
     ///
-    /// A tree-walker closure (`HeapObjectData::Closure`, #990) is a host
+    /// A tree-walker closure (#990) is a host
     /// payload holding its lambda node's shape, which every closure of that
     /// lambda shares (#989), and the environment it captures: making one
     /// costs two `Rc` bumps, a slab entry and a heap slot, and copies nothing

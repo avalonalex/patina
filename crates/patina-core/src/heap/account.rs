@@ -247,8 +247,9 @@ fn bigint_payload(n: &BigInt) -> usize {
 /// A tree-walker capture's payload: its `Rc<CpsContinuation>` allocation
 /// and the three stacks it copies, at capacity. Exact. Its frames and the
 /// links of the levels it holds are the frame account's (#991,
-/// `CpsContinuation::charge_levels`), so the capture's heap object carries
-/// only this, measured once, when it is made.
+/// `CpsContinuation::charge_levels`), so the capture's heap object is
+/// charged only this beside its granule. Nothing changes the stacks once the
+/// capture is made, so marking measures it again and gets the same.
 pub(crate) fn cps_continuation_payload(k: &CpsContinuation) -> usize {
     RC_COUNTS
         + size_of::<CpsContinuation>()
@@ -309,18 +310,6 @@ impl HeapObjectData {
             // snapshot a side table held.
             HeapObjectData::VmContinuation { words }
             | HeapObjectData::VmDelimitedContinuation { words } => words.len() * VALUE_BYTES,
-            // A tree-walker capture's own allocation and its stacks
-            // (`cps_continuation_payload`), measured when it was made: a
-            // field read, which keeps this match a leaf.
-            HeapObjectData::Continuation { id: _, bytes } => *bytes,
-            // Its slot alone: the shape is code (#989), the frame is
-            // charged to the frame account (#991), the slab charges itself
-            // as external bytes (#990). A constant, a leaf.
-            HeapObjectData::Closure { id: _ } => 0,
-            // Its slot alone: its environment is a host payload (#992): a
-            // namespace is charged by its own `NamespaceCharge`, a frame by
-            // the frame account, the slab entry by the slab. A leaf.
-            HeapObjectData::EnvironmentSpecifier { id: _, mutable: _ } => 0,
             // Nothing outside the slot. A port's slot holds its `PortTable`
             // entry's number; an open file port is charged as external bytes.
             // An identifier's holds its set's id in the heap's scope-set

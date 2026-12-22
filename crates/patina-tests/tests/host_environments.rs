@@ -794,10 +794,9 @@ fn procedure_freed_with_its_environment<B: Backend>(interp: Interpreter<B>) {
     interp.eval_program_owned("(gc)").unwrap();
     let heap = interp.backend().heap().clone();
     let message = panic_message(|| {
-        // Any reader of the object reaches the check; `get_object` itself
-        // is the heap module's own since 5a.0.5 (#1053). The VM's closure
-        // is in the collector's blocks since 5c.4 (#1055), and its readers
-        // check its granule's stamp in place of its slot's.
+        // Any reader of the object reaches the check. Both backends'
+        // closures are in the collector's blocks since 5c.5 (#1055), and
+        // their readers check the granule's stamp.
         let heap = heap.borrow();
         if raw.is_closure() {
             heap.get_vm_closure_code(raw);
@@ -805,11 +804,7 @@ fn procedure_freed_with_its_environment<B: Backend>(interp: Interpreter<B>) {
             heap.get_object_type(raw);
         }
     });
-    let refusal = if raw.is_closure() {
-        "so the object it was made for has been freed"
-    } else {
-        "use-after-free"
-    };
+    let refusal = "so the object it was made for has been freed";
     assert!(message.contains(refusal), "{message}");
 }
 

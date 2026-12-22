@@ -748,7 +748,7 @@ mod level_tests {
     use super::*;
     use crate::cps_expr::CpsExprKind;
     use crate::heap::trace_sentinels::collect_from;
-    use crate::heap::{Heap, OBJECT_SLOT_BYTES, cps_continuation_payload, new_shared_heap};
+    use crate::heap::{HANDLE_BYTES, Heap, cps_continuation_payload, new_shared_heap};
 
     fn namespace() -> Rc<Environment> {
         Rc::new(Environment::with_heap(&new_shared_heap()))
@@ -1201,7 +1201,7 @@ mod level_tests {
 
         let before = charged(heap);
         let first = heap.alloc_continuation(Rc::new(capture(&first_own, &chain)));
-        let firsts = OBJECT_SLOT_BYTES
+        let firsts = HANDLE_BYTES
             + own
             + first_own.frame_bytes()
             + sum_frames(&tail)
@@ -1209,7 +1209,7 @@ mod level_tests {
         assert_eq!(charged(heap) - before, firsts as u64);
         let before = charged(heap);
         let second = heap.alloc_continuation(Rc::new(capture(&second_own, &chain)));
-        let seconds = OBJECT_SLOT_BYTES + own + second_own.frame_bytes() + LEVEL_LINK_BYTES;
+        let seconds = HANDLE_BYTES + own + second_own.frame_bytes() + LEVEL_LINK_BYTES;
         assert_eq!(charged(heap) - before, seconds as u64);
         let first_frame = first_own.frame_bytes();
         drop(first_own);
@@ -1229,7 +1229,7 @@ mod level_tests {
         // The first's slot and allocation, its own frame and that level's
         // links: the tail's ten frames and links stay in L, held by the
         // second.
-        let dead = OBJECT_SLOT_BYTES + own + first_frame + LEVEL_LINK_BYTES;
+        let dead = HANDLE_BYTES + own + first_frame + LEVEL_LINK_BYTES;
         assert_eq!(both - heap.live_bytes(), dead);
         assert_eq!(heap.bytes_reclaimed() - reclaimed, dead as u64);
         assert_eq!(

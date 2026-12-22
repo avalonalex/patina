@@ -414,8 +414,8 @@ impl<M: ObjectModel> MarkRegion<M> {
 
     /// The cumulative statistics: [`GcStats::collections`] and
     /// [`GcStats::complete`], and the phases of the last major: `roots` the
-    /// providers' tracing, `mark` the drain, `weak` steps 2 and 3, `sweep`
-    /// the catch-up sweep before the flip and step 9's classification;
+    /// providers' tracing, `mark` the drain and step 2's fixpoint, `weak`
+    /// step 3, `sweep` the catch-up sweep before the flip and step 9's classification;
     /// `after` is zero, the post-pause work running in the pause until
     /// #1057. The pause's total also counts the retires, the flip and the
     /// other steps.
@@ -646,12 +646,15 @@ impl<M: ObjectModel> MarkRegion<M> {
         self.stats.collections += 1;
         self.stats.complete = stats.is_complete();
         self.stats.last_pause_micros = (end - start).as_micros();
-        // The catch-up sweep before the flip and the classification in the
-        // pause are sweep work; the rest of the epilogue only the total's.
+        // The fixpoint is marking: it drains what the trace left, and traces
+        // the host payloads, a tree-walker program's closures among them
+        // (5c.5, #1055), so its time is `mark`'s. The catch-up sweep before
+        // the flip and the classification in the pause are sweep work; the
+        // rest of the epilogue only the total's.
         self.stats.last_phases = PhaseTimes {
             roots: traced - flipped,
-            mark: time_of(EpilogueStep::Trace),
-            weak: time_of(EpilogueStep::Fixpoint) + time_of(EpilogueStep::BreakEphemerons),
+            mark: time_of(EpilogueStep::Trace) + time_of(EpilogueStep::Fixpoint),
+            weak: time_of(EpilogueStep::BreakEphemerons),
             sweep: (flipped - start) + time_of(EpilogueStep::PostPause),
             after: Duration::ZERO,
         };

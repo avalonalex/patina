@@ -30,6 +30,8 @@ mod block_code;
 mod block_objects;
 mod block_pairs;
 use block_objects::BlockObject;
+#[cfg(test)]
+pub(crate) use block_objects::HANDLE_BYTES;
 pub mod budget;
 #[cfg(feature = "gc-census")]
 mod census;
@@ -586,30 +588,6 @@ pub enum HeapObjectData {
         fields: Box<[TaggedValue]>,
     },
     Identifier(IdentifierData),
-    /// A tree-walker capture: a first-class continuation. Its
-    /// `Rc<CpsContinuation>` is a host payload, held by the heap's
-    /// `HostPayloadTable` under `id` (#988): the sweep that frees the object
-    /// drops nothing, and the drain after the collection drops the payload.
-    Continuation {
-        id: HostId,
-        /// What the account holds for it outside its slot: the
-        /// continuation's own allocation and its stacks at capacity
-        /// (`account::cps_continuation_payload`), measured when it was made,
-        /// as a VM capture carries what it copied (#635). Its frames and
-        /// levels are charged to the frame account (#991).
-        bytes: usize,
-    },
-    /// A tree-walker closure (#990): its lambda's shape and the frame it
-    /// captured are a host payload, held by the heap's `HostPayloadTable`
-    /// under `id`. The sweep that frees the object drops nothing, and the
-    /// drain after the collection drops the payload; a call clones both
-    /// `Rc`s out (`Heap::closure_parts`). Its payload is charged nothing,
-    /// a constant (`payload_bytes`): the shape is code, and the frame it
-    /// captured is charged to the frame account at its first capture in an
-    /// epoch (#991).
-    Closure {
-        id: HostId,
-    },
     /// A promise: the word of its box (SRFI 45, 4g.3, #1021). Forcing a
     /// `delay-force` chain re-points the inner promise at the outer's box
     /// (`Heap::promise_update`), so the two share one memoized value.
@@ -619,15 +597,6 @@ pub enum HeapObjectData {
     /// by the funnel's promise slots and by `Heap::promise_update`.
     PromiseBox(PromiseState),
     Values(Vec<TaggedValue>),
-    /// An environment specifier (`environment`, `interaction-environment`,
-    /// …): its environment is a host payload (#992, GC stage 4f.7), which
-    /// the object's `HostId` names, reported by the object's arm and traced
-    /// by `trace_host`, and dropped in the drain, never in the sweep (D4). `mutable` is read in
-    /// the slot.
-    EnvironmentSpecifier {
-        id: HostId,
-        mutable: bool,
-    },
     /// A continuation prompt tag. Its identity is its word: `abort-current-
     /// continuation` finds the innermost prompt whose tag is `eq?` to its
     /// argument, on both backends. Plain fields (4g.2, #1020): `name` is
@@ -716,12 +685,9 @@ impl HeapObjectData {
             HeapObjectData::RecordType { .. } => HeapObjectType::RecordType,
             HeapObjectData::Record { .. } => HeapObjectType::Record,
             HeapObjectData::Identifier(_) => HeapObjectType::Identifier,
-            HeapObjectData::Continuation { .. } => HeapObjectType::Continuation,
-            HeapObjectData::Closure { .. } => HeapObjectType::Closure,
             HeapObjectData::Promise(_) => HeapObjectType::Promise,
             HeapObjectData::PromiseBox(_) => HeapObjectType::PromiseBox,
             HeapObjectData::Values(_) => HeapObjectType::Values,
-            HeapObjectData::EnvironmentSpecifier { .. } => HeapObjectType::Environment,
             HeapObjectData::PromptTag { .. } => HeapObjectType::PromptTag,
             HeapObjectData::LabelPlaceholder(_) => HeapObjectType::LabelPlaceholder,
             HeapObjectData::MutableCell(_) => HeapObjectType::MutableCell,
@@ -1236,7 +1202,8 @@ impl Heap {
     /// nothing has been allocated in its place since: how a test shows a
     /// collection reclaimed something, in words that hold for every
     /// representation (5b.4, #1054). An arena slot answers from its free
-    /// list. A pair answers from its granule (5b.5): in a check build, the
+    /// list. A pair, or another object of the blocks, answers from its
+    /// granule (5b.5): in a check build, the
     /// granule moved a generation when the pair died, so the word's stamp
     /// is stale; in a release build, which keeps no stamps, the granule is
     /// unmarked, as one freed by the last major is and one allocated since
@@ -1247,7 +1214,7 @@ impl Heap {
     pub fn was_swept(&self, value: TaggedValue) -> bool {
         // Read under the tag: a pair's word has no index.
         let index = || value.heap_index();
-        if value.is_pair() {
+        if value.is_in_blocks() {
             let word = value.to_word();
             if GC_CHECK {
                 self.regions().stale_stamp(word).is_some()
@@ -1256,7 +1223,7 @@ impl Heap {
                     .as_ref()
                     .expect("the heap's collector, not out for a collection")
                     .is_marked(word)
-                    == Some(false)
+                    != Some(true)
             }
         } else if value.is_vector() {
             self.free_vectors.contains(&index())
@@ -2466,46 +2433,6 @@ impl Heap {
         self.documents.charged()
     }
 
-    /// Allocate a native Continuation object (first-class continuation),
-    /// its payload charged for its own allocation and its stacks
-    /// (`account::cps_continuation_payload`), and the frame account for the
-    /// continuation levels and frames no capture in this epoch charged,
-    /// which this stamps (#991, `CpsContinuation::charge_levels`).
-    pub fn alloc_continuation(
-        &mut self,
-        k: Rc<crate::continuation::CpsContinuation>,
-    ) -> TaggedValue {
-        let bytes = account::cps_continuation_payload(&k);
-        let levels = k.charge_levels(self.account.frame_epoch);
-        self.note_frames(levels.bytes);
-        // The entry first, then the object naming it, whose word the entry
-        // records as its owner.
-        let id = (self.handles.payloads()).register(HostPayload::Continuation(k));
-        let object = self.alloc_object(HeapObjectData::Continuation { id, bytes });
-        self.handles.payloads().set_owner(id, object);
-        object
-    }
-
-    /// Allocate a tree-walker closure of `shape` over `env` (#990): an entry
-    /// in the host payload table, and the object naming it, whose word the
-    /// entry records as its owner. The only way a closure enters the
-    /// heap, so the one place a closure's frame is charged: at its first
-    /// capture in the epoch, with every ancestor not yet charged
-    /// (`Environment::charge_captured`, #991); a closure over a namespace
-    /// charges none.
-    pub fn alloc_closure(
-        &mut self,
-        shape: Rc<crate::cps_expr::LambdaShape>,
-        env: Rc<crate::environment::Environment>,
-    ) -> TaggedValue {
-        let frames = env.charge_captured(self.account.frame_epoch);
-        self.note_frames(frames);
-        let id = (self.handles.payloads()).register(HostPayload::Closure { shape, env });
-        let object = self.alloc_object(HeapObjectData::Closure { id });
-        self.handles.payloads().set_owner(id, object);
-        object
-    }
-
     /// The parameter objects `current-input-port`, `current-output-port` and
     /// `current-error-port` are, indexed by [`CurrentPort`] (#608): made on
     /// the first call, and the same three on every later one, as
@@ -2674,58 +2601,6 @@ impl Heap {
         }
         match self.get_object(tv) {
             HeapObjectData::LabelPlaceholder(label) => Some(*label),
-            _ => None,
-        }
-    }
-
-    /// Allocate a native EnvironmentSpecifier object.
-    ///
-    /// `env` may be any environment of this heap, but the VM's Scheme `eval`
-    /// and `load` evaluate only in a namespace: through a specifier over a
-    /// frame, each form they would compile in it answers an error naming its
-    /// kind
-    /// ([`Environment::frame_kind`](crate::environment::Environment::frame_kind)),
-    /// which a program's `guard` can catch, where the tree-walker evaluates
-    /// in the frame by name (#853). What `eval` refuses before the machine
-    /// compiles, a definition through an immutable specifier, answers its
-    /// own error, and a `load` of a file with no forms compiles nothing.
-    /// Every specifier the workspace makes holds a namespace.
-    ///
-    /// The environment is a host payload (#992): an entry in the host
-    /// payload table, whose owner is the specifier's word. A
-    /// specifier over a frame charges the frame as a closure's capture does
-    /// ([`Heap::alloc_closure`]): at its first capture in the epoch, with
-    /// every ancestor not yet charged (`Environment::charge_captured`,
-    /// #1003), so that marking counts it while the specifier lives; a
-    /// specifier over a namespace charges none, its `NamespaceCharge`
-    /// covering its tables.
-    pub fn alloc_environment_specifier(
-        &mut self,
-        env: Rc<crate::environment::Environment>,
-        mutable: bool,
-    ) -> TaggedValue {
-        let frames = env.charge_captured(self.account.frame_epoch);
-        self.note_frames(frames);
-        let id = (self.handles.payloads()).register(HostPayload::Environment(env));
-        let object = self.alloc_object(HeapObjectData::EnvironmentSpecifier { id, mutable });
-        self.handles.payloads().set_owner(id, object);
-        object
-    }
-
-    /// The environment and mutability of `tv`, if it is an environment
-    /// specifier: the environment's `Rc` cloned out of the host payload
-    /// table under one short access (#992).
-    pub fn get_environment_specifier(
-        &self,
-        tv: TaggedValue,
-    ) -> Option<(Rc<crate::environment::Environment>, bool)> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::EnvironmentSpecifier { id, mutable } => {
-                Some((self.handles.payloads().environment(*id), *mutable))
-            }
             _ => None,
         }
     }
@@ -3188,7 +3063,7 @@ impl Heap {
     /// calling convention.
     ///
     /// Not the whole of "callable": tree-walker continuations
-    /// (`HeapObjectData::Continuation`) are callable too but live in
+    /// are callable too but live in
     /// [`Self::is_continuation`]. Callers who mean *any* callable want
     /// [`Self::is_callable`]; this one is the narrower question, and two
     /// callers still deliberately ask it (the `with-exception-handler` thunk
@@ -3203,13 +3078,12 @@ impl Heap {
             || (tv.is_arena_object()
                 && matches!(
                     self.get_object(tv),
-                    HeapObjectData::Closure { .. }
-                        | HeapObjectData::VmContinuation { .. }
+                    HeapObjectData::VmContinuation { .. }
                         | HeapObjectData::VmDelimitedContinuation { .. }
                 ))
             || matches!(
                 self.block_object(tv),
-                Some(BlockObject::Primitive | BlockObject::Parameter)
+                Some(BlockObject::Primitive | BlockObject::Parameter | BlockObject::TwClosure)
             )
     }
 
@@ -3235,16 +3109,6 @@ impl Heap {
     #[inline]
     pub fn is_record_type(&self, tv: TaggedValue) -> bool {
         tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::RecordType { .. })
-    }
-
-    /// Check if value is an environment specifier
-    #[inline]
-    pub fn is_environment(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object()
-            && matches!(
-                self.get_object(tv),
-                HeapObjectData::EnvironmentSpecifier { .. }
-            )
     }
 
     /// Check if value is an identifier
@@ -3301,13 +3165,13 @@ impl Heap {
     /// it asks for the payload, not the predicate.
     #[inline]
     pub fn is_continuation(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object()
-            && matches!(
-                self.get_object(tv),
-                HeapObjectData::Continuation { .. }
-                    | HeapObjectData::VmContinuation { .. }
-                    | HeapObjectData::VmDelimitedContinuation { .. }
-            )
+        self.is_tree_walker_continuation(tv)
+            || (tv.is_arena_object()
+                && matches!(
+                    self.get_object(tv),
+                    HeapObjectData::VmContinuation { .. }
+                        | HeapObjectData::VmDelimitedContinuation { .. }
+                ))
     }
 
     /// Check if value is a continuation prompt tag
@@ -3425,58 +3289,6 @@ impl Heap {
                 record_type,
                 fields,
             } => Some((*record_type, fields)),
-            _ => None,
-        }
-    }
-
-    /// Is this value a tree-walker continuation? The variant alone, with no
-    /// access to the host payload table and no `Rc` clone, for a dispatch
-    /// that only tests the kind (#987). Unlike [`Self::is_continuation`] it
-    /// answers `false` for the VM's.
-    #[inline]
-    pub fn is_tree_walker_continuation(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Continuation { .. })
-    }
-
-    /// Is this value a tree-walker closure? The variant alone, with no
-    /// access to the host payload table (#990).
-    #[inline]
-    pub fn is_tree_walker_closure(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Closure { .. })
-    }
-
-    /// The shape and frame of the tree-walker closure `tv` is, if it is one,
-    /// cloned out of the host payload table (#990).
-    #[inline]
-    pub fn closure_parts(
-        &self,
-        tv: TaggedValue,
-    ) -> Option<(
-        Rc<crate::cps_expr::LambdaShape>,
-        Rc<crate::environment::Environment>,
-    )> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Closure { id } => Some(self.handles.payloads().closure(*id)),
-            _ => None,
-        }
-    }
-
-    /// Get the CpsContinuation from a TaggedValue, if it is one
-    #[inline]
-    pub fn get_continuation(
-        &self,
-        tv: TaggedValue,
-    ) -> Option<std::rc::Rc<crate::continuation::CpsContinuation>> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Continuation { id, bytes: _ } => {
-                Some(self.handles.payloads().continuation(*id))
-            }
             _ => None,
         }
     }
@@ -3607,7 +3419,9 @@ impl Heap {
         // Check object types
         if tv.is_block_object() {
             return match self.block_object(tv) {
-                Some(BlockObject::Primitive) => "procedure",
+                Some(BlockObject::Primitive | BlockObject::TwClosure) => "procedure",
+                Some(BlockObject::TwContinuation) => "continuation",
+                Some(BlockObject::Specifier) => "environment",
                 Some(BlockObject::Parameter) => "parameter",
                 Some(BlockObject::Code) => "code",
                 None => "unknown",
@@ -3629,12 +3443,9 @@ impl Heap {
                 HeapObjectData::RecordType { .. } => "record-type",
                 HeapObjectData::Record { .. } => "record",
                 HeapObjectData::Identifier(_) => "identifier",
-                HeapObjectData::Continuation { .. } => "continuation",
-                HeapObjectData::Closure { .. } => "procedure",
                 HeapObjectData::Promise(_) => "promise",
                 HeapObjectData::PromiseBox(_) => "promise-box",
                 HeapObjectData::Values(_) => "values",
-                HeapObjectData::EnvironmentSpecifier { .. } => "environment",
                 HeapObjectData::PromptTag { .. } => "continuation-prompt-tag",
                 HeapObjectData::LabelPlaceholder(_) => "label-placeholder",
                 HeapObjectData::MutableCell(_) => "mutable-cell",
