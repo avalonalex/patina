@@ -913,7 +913,7 @@ mod tests {
             TaggedValue::test_word(TaggedValue::object, 0),
             TaggedValue::test_word(TaggedValue::object, 5),
             TaggedValue::test_word(TaggedValue::object, u32::MAX),
-            heap.intern_symbol("arena"),
+            heap.alloc_bytevector(vec![1]),
         ] {
             assert!(arena.is_object() && arena.is_arena_object() && !arena.is_block_object());
             assert_eq!(

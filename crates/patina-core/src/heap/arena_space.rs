@@ -54,7 +54,7 @@ use super::gc::{
 use super::host_payloads::{HostPayload, HostPayloadTable};
 use super::layouts::{Code, CoreModel, Pair};
 #[cfg(any(debug_assertions, feature = "gc-check"))]
-use super::layouts::{Specifier, TwClosure, TwContinuation};
+use super::layouts::{LongSymbol, Specifier, TwClosure, TwContinuation};
 use super::trace::Trace;
 use super::walks::TreeWalks;
 use crate::tagged_value::TaggedValue;
@@ -522,6 +522,11 @@ unsafe impl HostTable<super::layouts::CoreModel> for CorePayloads {
                 let bytes = account::cps_continuation_payload(k);
                 self.marked_payload.set(self.marked_payload.get() + bytes);
             }
+            // A long name, charged with its symbol (5c.6, #1055).
+            if let HostPayload::Name(name) = &payload {
+                self.marked_payload
+                    .set(self.marked_payload.get() + name.len());
+            }
             trace_payload(visitor, payload);
             return;
         }
@@ -734,10 +739,15 @@ pub(crate) fn mark_with_region(
     // naming one entry would trace it once.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     {
-        let handles: u64 = [TwClosure::KIND, TwContinuation::KIND, Specifier::KIND]
-            .map(|kind| collector.last_marked_of(kind).objects)
-            .iter()
-            .sum();
+        let handles: u64 = [
+            TwClosure::KIND,
+            TwContinuation::KIND,
+            Specifier::KIND,
+            LongSymbol::KIND,
+        ]
+        .map(|kind| collector.last_marked_of(kind).objects)
+        .iter()
+        .sum();
         assert_eq!(
             handles,
             payloads.traced.get_mut().len() as u64,

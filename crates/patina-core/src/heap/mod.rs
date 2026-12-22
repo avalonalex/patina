@@ -68,6 +68,7 @@ pub use source::ExpansionStamp;
 pub(crate) use source::Stamping;
 #[cfg(test)]
 mod fixpoint_tests;
+pub(crate) mod symbols;
 pub mod table;
 pub mod telemetry;
 pub mod trace;
@@ -539,13 +540,6 @@ pub enum HeapObjectData {
         real: TaggedValue,
         imag: TaggedValue,
     },
-    /// A symbol: its name, and the name's hash, which is its hash under
-    /// `eq?` and under `equal?` alike ([`symbol_name_hash`]). Made by
-    /// `Heap::alloc_symbol` alone.
-    Symbol {
-        name: Rc<str>,
-        hash: u64,
-    },
     Bytevector(Vec<u8>),
     /// Exception object with kind, message, and irritants (as TaggedValues)
     Exception {
@@ -683,7 +677,6 @@ impl HeapObjectData {
             HeapObjectData::Rational(_) => HeapObjectType::Rational,
             HeapObjectData::Real(_) => HeapObjectType::Real,
             HeapObjectData::Complex { .. } => HeapObjectType::Complex,
-            HeapObjectData::Symbol { .. } => HeapObjectType::Symbol,
             HeapObjectData::Bytevector(_) => HeapObjectType::Bytevector,
             HeapObjectData::Exception { .. } => HeapObjectType::Exception,
             HeapObjectData::Port(_) => HeapObjectType::Port,
@@ -760,12 +753,12 @@ pub struct Heap {
     /// Generic object storage (BigInt, Rational, Symbol, etc.)
     objects: Vec<HeapObjectData>,
 
-    /// Symbol intern table (name -> object index)
-    symbol_table: std::collections::HashMap<String, TaggedValue>,
+    /// The one symbol of each name interned (`heap/symbols.rs`).
+    intern_table: symbols::InternTable,
 
     /// Every scope set an identifier carries, once, by the id the identifier
     /// holds (`heap/scope_sets.rs`, #788). A plain field under the heap's
-    /// borrow, as `symbol_table` is: no id leaves core (decision 18 on #782,
+    /// borrow, as the intern table is: no id leaves core (decision 18 on #782,
     /// pending the owner's ruling).
     scope_sets: ScopeSetTable,
 
@@ -775,15 +768,14 @@ pub struct Heap {
     /// ruled 2026-11-26).
     documents: DocumentTable,
 
-    /// Syntactic-keyword intern table, the exact shape of `symbol_table`:
-    /// keyed by the thing being interned. Allocated lazily on first use and
+    /// Syntactic-keyword intern table, keyed by the thing being interned. Allocated lazily on first use and
     /// then permanent, because a marker *is* the identity of a form — two
     /// lookups of `begin` must return the same object however many
     /// environments it has been copied between.
     ///
-    /// Rooted in `GcVisitor::new` beside `symbol_table`, and for the same
-    /// reason — a dangling index here would break any collector, so it is a
-    /// heap invariant rather than collector policy.
+    /// Rooted in `MarkBits::begin_marking`: a dangling index here would
+    /// break any collector, so it is a heap invariant rather than collector
+    /// policy.
     ///
     /// [`CoreForm`]: crate::core_syntax::CoreForm
     core_syntax_table: std::collections::HashMap<crate::core_syntax::CoreForm, TaggedValue>,
@@ -1121,7 +1113,7 @@ impl Heap {
             vectors: Vec::with_capacity(vectors),
             strings: Vec::with_capacity(strings),
             objects: Vec::new(),
-            symbol_table: std::collections::HashMap::new(),
+            intern_table: symbols::InternTable::new(),
             scope_sets,
             documents,
             core_syntax_table: std::collections::HashMap::new(),
@@ -2015,28 +2007,6 @@ impl Heap {
         }
     }
 
-    /// Intern a symbol (returns existing if already interned)
-    pub fn intern_symbol(&mut self, name: &str) -> TaggedValue {
-        // The table holds the word the allocation answered (5a.0.7,
-        // #1053): a symbol is never freed, so that word is the symbol's for
-        // the heap's life, and no index is turned back into a reference.
-        if let Some(&symbol) = self.symbol_table.get(name) {
-            symbol
-        } else {
-            let tagged = self.alloc_symbol(Rc::from(name));
-            self.symbol_table.insert(name.to_string(), tagged);
-            tagged
-        }
-    }
-
-    /// A symbol object named `name`, with its name's hash
-    /// ([`symbol_name_hash`]): the one constructor of a symbol, interned by
-    /// its caller or by none.
-    fn alloc_symbol(&mut self, name: Rc<str>) -> TaggedValue {
-        let hash = symbol_name_hash(&name);
-        self.alloc_object(HeapObjectData::Symbol { name, hash })
-    }
-
     /// The marker bound to a syntactic keyword, interning it on first use.
     ///
     /// One object per form per heap, so `eqv?` answers yes for two references
@@ -2120,21 +2090,11 @@ impl Heap {
         }))
     }
 
-    /// Whether `value` is a symbol the heap's intern table holds: the
-    /// identifier allocators' assertion (#790).
-    pub(crate) fn is_interned_symbol(&self, value: TaggedValue) -> bool {
-        self.get_symbol_name(value).is_some_and(|name| {
-            self.symbol_table
-                .get(name)
-                .is_some_and(|&symbol| symbol == value)
-        })
-    }
-
     /// A relinked spelling's symbol (#837, #790): a symbol object the intern
     /// table does not hold, for [`Heap::alloc_relinked_identifier`]. Nothing
     /// but the identifiers that carry it holds it, so the sweep frees it
     /// with them and `symbols` never counts it.
-    pub(crate) fn alloc_relinked_name(&mut self, spelling: Rc<str>) -> TaggedValue {
+    pub(crate) fn alloc_relinked_name(&mut self, spelling: &str) -> TaggedValue {
         self.alloc_symbol(spelling)
     }
 
@@ -2629,7 +2589,7 @@ impl Heap {
         // counter for the process, as the written form needs no more.
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = self.alloc_symbol(Rc::from(name));
+        let name = self.alloc_symbol(name);
         self.alloc_object(HeapObjectData::PromptTag { id, name })
     }
 
@@ -2959,10 +2919,7 @@ impl Heap {
     /// Get identifier data (name and scopes) from a native Identifier object:
     /// its set lent from the heap's scope-set table (#788).
     #[inline]
-    pub fn get_identifier_data(
-        &self,
-        tv: TaggedValue,
-    ) -> Option<(&Rc<str>, &crate::scope::ScopeSet)> {
+    pub fn get_identifier_data(&self, tv: TaggedValue) -> Option<(&str, &crate::scope::ScopeSet)> {
         if !tv.is_arena_object() {
             return None;
         }
@@ -2977,11 +2934,9 @@ impl Heap {
     /// The spelling of `symbol`, an identifier's name (#790). It lends the
     /// symbol's payload, so it is the heap module's own (5a.0.5, #1053).
     #[inline]
-    pub(in crate::heap) fn symbol_spelling(&self, symbol: TaggedValue) -> &Rc<str> {
-        match self.get_object(symbol) {
-            HeapObjectData::Symbol { name, hash: _ } => name,
-            _ => unreachable!("an identifier's name is a symbol"),
-        }
+    pub(in crate::heap) fn symbol_spelling(&self, symbol: TaggedValue) -> &str {
+        self.get_symbol_name(symbol)
+            .expect("an identifier's name is a symbol")
     }
 
     /// The symbol the identifier `tv` stands for in quoted data (#790): its
@@ -2997,7 +2952,7 @@ impl Heap {
         if !relinked {
             return Some(name);
         }
-        let spelling = Rc::clone(self.symbol_spelling(name));
+        let spelling = self.symbol_spelling(name).to_owned();
         Some(self.intern_symbol(&spelling))
     }
 
@@ -3011,7 +2966,7 @@ impl Heap {
         tv: TaggedValue,
     ) -> Option<(Rc<str>, crate::scope::ScopeSet)> {
         let (name, scopes) = self.get_identifier_data(tv)?;
-        Some((name.clone(), scopes.clone()))
+        Some((Rc::from(name), scopes.clone()))
     }
 
     // =========================================================================
@@ -3020,12 +2975,6 @@ impl Heap {
     //
     // These methods check if a TaggedValue is a specific object type.
     // They provide TaggedValue parity with Value's type checking.
-
-    /// Check if value is a symbol
-    #[inline]
-    pub fn is_symbol(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Symbol { .. })
-    }
 
     /// Check if value is a BigInt
     #[inline]
@@ -3139,10 +3088,9 @@ impl Heap {
     #[inline]
     pub fn get_symbol_or_identifier_name(&self, tv: TaggedValue) -> Option<&str> {
         if !tv.is_arena_object() {
-            return None;
+            return self.get_symbol_name(tv);
         }
         match self.get_object(tv) {
-            HeapObjectData::Symbol { name, .. } => Some(name.as_ref()),
             HeapObjectData::Identifier(IdentifierData { name, .. }) => {
                 Some(self.symbol_spelling(*name))
             }
@@ -3438,6 +3386,7 @@ impl Heap {
                 Some(BlockObject::Specifier) => "environment",
                 Some(BlockObject::Parameter) => "parameter",
                 Some(BlockObject::Code) => "code",
+                Some(BlockObject::Symbol) => "symbol",
                 None => "unknown",
             };
         }
@@ -3447,7 +3396,6 @@ impl Heap {
                 HeapObjectData::Rational(_) => "rational",
                 HeapObjectData::Real(_) => "real",
                 HeapObjectData::Complex { .. } => "complex",
-                HeapObjectData::Symbol { .. } => "symbol",
                 HeapObjectData::Bytevector(_) => "bytevector",
                 HeapObjectData::Exception { .. } => "error-object",
                 HeapObjectData::Port(_) => "port",
@@ -3655,7 +3603,7 @@ impl Heap {
 
         // Both are heap objects - compare by type and value for numbers
         if !a.is_arena_object() || !b.is_arena_object() {
-            return false;
+            return a.is_object() && b.is_object() && self.names_eqv(a, b);
         }
 
         match (self.get_object(a), self.get_object(b)) {
@@ -3675,11 +3623,6 @@ impl Heap {
                     imag: b_imag,
                 },
             ) => self.values_eqv(*a_real, *b_real) && self.values_eqv(*a_imag, *b_imag),
-            // Symbol comparison - should have same raw if same symbol (interned)
-            // Already checked by raw comparison above
-            (HeapObjectData::Symbol { name: a, .. }, HeapObjectData::Symbol { name: b, .. }) => {
-                a == b
-            }
             // Native Identifier comparison (eqv? compares by name only, like
             // symbols): by the names' words, since each spelling is one
             // interned symbol (#790). A relinked identifier's name is a
@@ -3702,18 +3645,6 @@ impl Heap {
                 a == b
                     || ((*a_relinked || *b_relinked)
                         && self.symbol_spelling(*a) == self.symbol_spelling(*b))
-            }
-            (
-                HeapObjectData::Symbol { .. },
-                HeapObjectData::Identifier(IdentifierData { name, relinked, .. }),
-            ) => {
-                *name == a || (*relinked && self.symbol_spelling(a) == self.symbol_spelling(*name))
-            }
-            (
-                HeapObjectData::Identifier(IdentifierData { name, relinked, .. }),
-                HeapObjectData::Symbol { .. },
-            ) => {
-                *name == b || (*relinked && self.symbol_spelling(*name) == self.symbol_spelling(b))
             }
             // A procedure, a record type and a record are their slots
             // (4g.7, #1025), which the raw compare above answers.
@@ -3756,7 +3687,7 @@ impl Heap {
 
         // Both are heap objects
         if !a.is_arena_object() || !b.is_arena_object() {
-            return false;
+            return a.is_object() && b.is_object() && self.are_namesakes(a, b);
         }
 
         match (self.get_object(a), self.get_object(b)) {
@@ -3774,11 +3705,6 @@ impl Heap {
                     imag: b_imag,
                 },
             ) => self.values_equal(*a_real, *b_real) && self.values_equal(*a_imag, *b_imag),
-
-            // Symbol comparison
-            (HeapObjectData::Symbol { name: a, .. }, HeapObjectData::Symbol { name: b, .. }) => {
-                a == b
-            }
 
             // Native Bytevector comparison
             (HeapObjectData::Bytevector(a_bytes), HeapObjectData::Bytevector(b_bytes)) => {
@@ -4044,11 +3970,9 @@ impl Heap {
             h ^= h >> 32;
             h
         }
-        if tv.is_arena_object()
-            && let HeapObjectData::Symbol { name: _, hash } = self.get_object(tv)
-        {
+        if let Some(hash) = self.symbol_hash(tv) {
             crate::census::identity_hash(crate::census::IdentityHash::Name);
-            return *hash;
+            return hash;
         }
         if tv.is_object() || tv.is_heap_pointer() {
             crate::census::identity_hash(crate::census::IdentityHash::Index);
@@ -4120,6 +4044,10 @@ impl Heap {
             }
             return h;
         }
+        // Symbol, a block object
+        if let Some(hash) = self.symbol_hash(tv) {
+            return hash;
+        }
         // Heap objects
         if tv.is_arena_object() {
             match self.get_object(tv) {
@@ -4147,7 +4075,6 @@ impl Heap {
                     let h2 = self.tagged_value_hash_depth(*imag, depth);
                     return h1.wrapping_mul(31).wrapping_add(h2);
                 }
-                HeapObjectData::Symbol { name: _, hash } => return *hash,
                 HeapObjectData::Bytevector(bytes) => {
                     let mut h: u64 = 0xcbf29ce484222325;
                     for &b in bytes.iter() {
@@ -4262,18 +4189,6 @@ impl Heap {
     // =========================================================================
     //
     // These methods extract the underlying data from TaggedValues.
-
-    /// Get symbol name (if value is a symbol)
-    #[inline]
-    pub fn get_symbol_name(&self, tv: TaggedValue) -> Option<&str> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Symbol { name, .. } => Some(name.as_ref()),
-            _ => None,
-        }
-    }
 
     /// Get BigInt value (if value is a bigint), as a copy: nothing outside
     /// the heap module is lent the object's payload (5a.0.5, #1053).
@@ -4631,7 +4546,7 @@ impl Heap {
             vectors: self.vectors.len(),
             strings: self.strings.len(),
             objects: self.objects.len(),
-            symbols: self.symbol_table.len(),
+            symbols: self.intern_table.len(),
             free_pairs: 0,
             free_vectors: self.free_vectors.len(),
             free_strings: self.free_strings.len(),
@@ -4703,28 +4618,13 @@ pub struct HeapStats {
     pub external_bytes: usize,
 }
 
-/// A symbol's hash, of its name: FNV-1a over the name's characters, with a
-/// fixed seed, so that it is the same in every run and every heap, and the
-/// same for a symbol made again from its name after a collection took it
-/// (`PRD/GC_PRD.md` §9.8, row 11). It is what `equal?` hashing always gave a
-/// symbol; the symbol holds it, so neither hash reads the name. A program
-/// can choose names that collide, as it can choose strings; the intern
-/// table is not indexed by it.
-fn symbol_name_hash(name: &str) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325; // FNV offset basis
-    for c in name.chars() {
-        h ^= c as u64;
-        h = h.wrapping_mul(0x100000001b3); // FNV prime
-    }
-    h
-}
-
 // ============================================================================
 // Tests
 // ============================================================================
 
 #[cfg(test)]
 mod tests {
+    use super::symbols::symbol_name_hash;
     use super::*;
 
     /// A symbol hashes by its name, by identity and structurally, in two
@@ -4740,7 +4640,7 @@ mod tests {
         assert_ne!(a.identity_bits(), b.identity_bits(), "two slots");
         let hash = symbol_name_hash("list");
         assert_eq!(hash, 0xbf77_9aad_6974_8141);
-        let again = one.alloc_relinked_name(Rc::from("list"));
+        let again = one.alloc_relinked_name("list");
         for (heap, symbol) in [(&one, a), (&two, b), (&one, again)] {
             assert_eq!(heap.tagged_value_hash_identity(symbol), hash);
             assert_eq!(heap.tagged_value_hash(symbol), hash);

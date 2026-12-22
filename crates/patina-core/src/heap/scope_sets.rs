@@ -47,7 +47,7 @@
 //! no scopes, or whose last collection freed every set, has no charge.
 //!
 //! A plain field of `Heap`, read and written under the heap's borrow beside
-//! `symbol_table` (decision 18 on #782). No code outside `patina-core` names
+//! `intern_table` (decision 18 on #782). No code outside `patina-core` names
 //! an id, so every access already holds that borrow, and
 //! `Heap::get_identifier_data` lends a set out of the table.
 //!
@@ -352,7 +352,7 @@ mod tests {
         let second = heap.alloc_identifier("b".into(), spilled.clone());
         let written = heap.alloc_source_identifier("c".into());
         let (name, scopes) = heap.get_identifier_data(first).unwrap();
-        assert_eq!((&**name, scopes), ("a", &spilled));
+        assert_eq!((name, scopes), ("a", &spilled));
         assert_eq!(
             heap.get_identifier_data_any(second),
             Some(("b".into(), spilled))

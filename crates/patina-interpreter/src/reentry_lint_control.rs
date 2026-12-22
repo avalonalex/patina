@@ -264,7 +264,7 @@ fn no_crate_declares_a_static_mut() {
 /// a `RefCell` only core could borrow, until 4g.6 deleted it, #1024). Rule 3 (`PRD/GC_PRD.md` §18.2) takes them out of the
 /// heap by stage 5 (§18.3), and an entry comes off as its payload goes. A new
 /// one is added on purpose: the test below fails until it is listed (C9).
-const SHARED_PAYLOADS: &[&str] = &["Symbol.name"];
+const SHARED_PAYLOADS: &[&str] = &[];
 
 /// The payloads of `HeapObjectData` holding an `Rc`, a `RefCell` or a
 /// `Cell` are the ones `SHARED_PAYLOADS` lists (C9). The scan reads
@@ -302,7 +302,6 @@ const DROP_PAYLOADS: &[(&str, &str)] = &[
     // A ratnum is a fixed-size kind, but what needs `Drop` is its bignum
     // limbs, which move with the bignums.
     ("Rational.0", "5d"),
-    ("Symbol.name", "5c"),
     ("Bytevector.0", "5d"),
     // §6's condition: header(kind), message, irritants, extra.
     ("Exception.kind", "5c"),

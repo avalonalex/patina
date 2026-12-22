@@ -314,19 +314,12 @@ impl MarkBits {
         {
             marks.immortals = heap.immortals.0;
         }
-        // Interned symbols are roots in v1 (design §9.2). Rooted here rather
-        // than by the collector because a dangling intern-table index would
-        // break any collector — it is a heap invariant, not policy. Mark-only:
-        // symbol_table entries are Symbol leaves by construction, so the
-        // worklist round-trip would be pure overhead. Never traced, so their
-        // payload, the name, is counted here: the key is the same name.
-        for (name, &symbol) in &heap.symbol_table {
-            marks.objects.set(symbol.heap_index() as usize);
-            marks.live_payload += name.len();
-        }
-        // Syntactic-keyword markers are roots on the same terms: a marker is
-        // the identity of a form, so collecting one would let the next intern
-        // mint a different object for the same keyword. Leaves too.
+        // Syntactic-keyword markers are roots, only marked: a marker is the
+        // identity of a form, so collecting one would let the next intern
+        // mint a different object for the same keyword. Rooted here rather
+        // than by the collector because a dangling word in their table would
+        // break any collector — it is a heap invariant, not policy. Leaves,
+        // so the worklist round-trip would be pure overhead.
         for &marker in heap.core_syntax_table.values() {
             marks.objects.set(marker.heap_index() as usize);
         }
@@ -1981,8 +1974,9 @@ impl<'h> GcVisitor<'h> {
 /// environments, strong and weak, go to the walk state. And the default
 /// prompt tag, a root while the heap lives (#957), visited, not only
 /// marked: its name is a symbol no table holds, which only the tag's trace
-/// keeps (4g.2). The symbols and syntax markers are roots too, only marked
-/// ([`MarkBits::begin_marking`]).
+/// keeps (4g.2). And the interned symbols, in the collector's blocks since
+/// 5c.6 (#1055), which only its marker marks. The syntax markers are roots
+/// too, only marked ([`MarkBits::begin_marking`]).
 pub(crate) fn trace_heap_roots<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(
     heap: &Heap,
     visitor: &mut V,
@@ -1991,6 +1985,10 @@ pub(crate) fn trace_heap_roots<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(
     heap.handles.as_ref().trace(visitor);
     if let Some(tag) = heap.default_prompt_tag {
         visitor.pinned(tag.to_word());
+    }
+    // The intern table is strong until its prune (5c.6, #1055).
+    for symbol in heap.intern_table.symbols() {
+        visitor.pinned(symbol.to_word());
     }
 }
 
@@ -2080,6 +2078,8 @@ pub(crate) fn trace_payload<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(
         // A macro's body and its carried relinks' records (#1026, #837),
         // by its derived trace.
         HostPayload::Macro(payload) => payload.trace(edges),
+        // A symbol's name (5c.6, #1055): bytes.
+        HostPayload::Name(_) => {}
     }
 }
 
@@ -2151,12 +2151,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
             | HeapObjectData::Rational(_)
             // An `f64`.
             | HeapObjectData::Real(_)
-            | HeapObjectData::Symbol {
-                // Its name, a string.
-                name: _,
-                // The name's hash.
-                hash: _,
-            }
             // Bytes.
             | HeapObjectData::Bytevector(_)
             // The number of the port's entry in the heap's `PortTable`, which
@@ -2751,7 +2745,7 @@ impl Heap {
     pub(crate) fn teardown(&mut self) {
         self.queue_every_final();
         self.instance.reset_current_ports();
-        self.symbol_table.clear();
+        self.intern_table.clear();
         self.core_syntax_table.clear();
         self.default_prompt_tag = None;
         self.handles = self.handles.after_teardown();
@@ -3399,8 +3393,9 @@ mod tests {
         collect(&mut heap, &TestRoots::default());
         assert!(heap.is_prompt_tag(tag), "the default tag is kept");
         let (_, name) = heap.prompt_tag_parts(tag).expect("a prompt tag");
-        assert!(
-            !heap.free_objects.contains(&name.heap_index()),
+        assert_eq!(
+            heap.get_symbol_name(name),
+            Some("default"),
             "and its name, which no table holds"
         );
         assert!(

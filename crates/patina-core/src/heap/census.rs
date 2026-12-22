@@ -28,7 +28,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         H::Rational(r) => nd(r),
         H::Real(f) => nd(f),
         H::Complex { real, imag } => nd(real) || nd(imag),
-        H::Symbol { name, hash } => nd(name) || nd(hash),
         H::Bytevector(v) => nd(v),
         H::Exception {
             kind,
@@ -80,14 +79,13 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         H::Rational(r) => (1, 0, 8 + 8 * (digits(r.numer()) + digits(r.denom()))),
         H::Real(_) => (2, 0, 16),
         H::Complex { .. } => (3, 0, 24),
-        H::Symbol { .. } => (4, 0, 16),
         H::Bytevector(v) => (5, v.len(), 8 + round8(v.len() as u64)),
         H::Exception { irritants, .. } => {
             (6, irritants.len(), 8 + 8 * (2 + irritants.len() as u64))
         }
-        // 7 is a primitive's, 14 a parameter's, 13 a tree-walker capture's,
-        // 29 its closure's and 18 a specifier's, which are no arena objects
-        // since 5c.5 (#1055): `Heap::census_alloc_block` counts them.
+        // 4 is a symbol's since 5c.6, 7 a primitive's, 14 a parameter's, 13 a tree-walker capture's,
+        // 29 its closure's and 18 a specifier's, the rest since
+        // 5c.5, and no arena object's (#1055): `Heap::census_alloc_block` counts them.
         H::Port(_) => (8, 0, 16),
         // Its literals and its carried relinks' records (#837), a word
         // each: the headered layout models the record's word alone, where
@@ -287,6 +285,18 @@ impl Heap {
                 let bytes = super::block_objects::HANDLE_BYTES as u64;
                 return Some((bytes, imp::class_of(Arena::Object, Variant(variant))));
             }
+            // A symbol (5c.6), sized by its header; the scan does not count
+            // the name a long one's entry holds.
+            let symbol = imp::class_of(Arena::Object, Variant(imp::V_SYMBOL));
+            if kind == super::layouts::LongSymbol::KIND {
+                return Some((super::symbols::LONG_BYTES as u64, symbol));
+            }
+            if kind == super::layouts::Symbol::KIND {
+                // SAFETY: the header of the symbol `object_start` found.
+                let header = unsafe { start.cast::<u64>().read() };
+                let bytes = super::symbols::symbol_bytes((header >> 16) as usize);
+                return Some((bytes as u64, symbol));
+            }
             if kind != super::layouts::Code::KIND {
                 return None;
             }
@@ -408,7 +418,6 @@ impl Heap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::rc::Rc;
 
     /// A variant's `Drop` flag is its payload's types' (#931): owning a
     /// buffer or an `Rc` needs `Drop`, words, ids and flags do not. Each
@@ -429,14 +438,6 @@ mod tests {
                     imag: TaggedValue::fixnum(2),
                 },
                 false,
-            ),
-            (
-                "Symbol",
-                HeapObjectData::Symbol {
-                    name: Rc::from("s"),
-                    hash: 0,
-                },
-                true,
             ),
             // Plain since its location became an id in the document
             // tables (#791), and its scope set one in the scope-set table

@@ -49,7 +49,9 @@ use std::rc::Rc;
 use super::account;
 use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
-use super::layouts::{Code, Parameter, Primitive, Specifier, TwClosure, TwContinuation};
+use super::layouts::{
+    Code, LongSymbol, Parameter, Primitive, Specifier, Symbol, TwClosure, TwContinuation,
+};
 use super::{GC_CHECK, Heap, HeapObjectType, check_storable};
 use crate::procedure::{Arity, Procedure};
 use crate::tagged_value::TaggedValue;
@@ -67,13 +69,15 @@ const fn header_code(layout: &patina_gc::layout::KindLayout) -> u64 {
     }
 }
 
-const HEADER_CODE: u64 = 0xFFFF;
+pub(super) const HEADER_CODE: u64 = 0xFFFF;
 const PRIMITIVE: u64 = header_code(&Primitive::LAYOUT);
 const PARAMETER: u64 = header_code(&Parameter::LAYOUT);
 const CODE: u64 = header_code(&Code::LAYOUT);
 const TW_CLOSURE: u64 = header_code(&TwClosure::LAYOUT);
 const TW_CONTINUATION: u64 = header_code(&TwContinuation::LAYOUT);
 const SPECIFIER: u64 = header_code(&Specifier::LAYOUT);
+pub(super) const SYMBOL: u64 = header_code(&Symbol::LAYOUT);
+pub(super) const LONG_SYMBOL: u64 = header_code(&LongSymbol::LAYOUT);
 
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
@@ -89,6 +93,8 @@ pub(super) enum BlockObject {
     TwClosure,
     TwContinuation,
     Specifier,
+    /// A symbol, of a long name or not (`heap/symbols.rs`).
+    Symbol,
 }
 
 /// A parameter's header payload where it has a converter; 0 where it has
@@ -144,7 +150,7 @@ impl Heap {
     /// the data; in a check build, where it is stale.
     #[inline(always)]
     #[track_caller]
-    fn headered(&self, tv: TaggedValue) -> Option<(u64, &HeapSlot)> {
+    pub(super) fn headered(&self, tv: TaggedValue) -> Option<(u64, &HeapSlot)> {
         if !tv.is_block_object() {
             return None;
         }
@@ -193,6 +199,7 @@ impl Heap {
             TW_CLOSURE => Some(BlockObject::TwClosure),
             TW_CONTINUATION => Some(BlockObject::TwContinuation),
             SPECIFIER => Some(BlockObject::Specifier),
+            SYMBOL | LONG_SYMBOL => Some(BlockObject::Symbol),
             _ => None,
         }
     }
@@ -208,12 +215,13 @@ impl Heap {
             Some(BlockObject::TwClosure) => HeapObjectType::Closure,
             Some(BlockObject::TwContinuation) => HeapObjectType::Continuation,
             Some(BlockObject::Specifier) => HeapObjectType::Environment,
+            Some(BlockObject::Symbol) => HeapObjectType::Symbol,
             None => HeapObjectType::Free,
         }
     }
 
     /// The word of the object at `start`, just made.
-    fn object_word(&self, start: std::ptr::NonNull<u8>) -> TaggedValue {
+    pub(super) fn object_word(&self, start: std::ptr::NonNull<u8>) -> TaggedValue {
         let address = start.addr().get() as u64;
         // Under Miri an arena `111` word is told from this one by a bit no
         // address of Miri's reservation sets (`TaggedValue::MIRI_ARENA`).
@@ -647,6 +655,15 @@ impl Heap {
             Some(BlockObject::TwClosure) => self.trace_handle(edges, tv, TW_CLOSURE),
             Some(BlockObject::TwContinuation) => self.trace_handle(edges, tv, TW_CONTINUATION),
             Some(BlockObject::Specifier) => self.trace_handle(edges, tv, SPECIFIER),
+            // It holds no value; a long name's entry holds bytes, and is
+            // reported as every payload is.
+            Some(BlockObject::Symbol) => {
+                if let Some(id) = self.long_name_id(tv) {
+                    #[cfg(any(debug_assertions, feature = "gc-check"))]
+                    edges.set_tracing(tv);
+                    edges.host(id);
+                }
+            }
             // It holds an index and no value.
             Some(BlockObject::Primitive) => {}
             // A word that names no object holds nothing the walk can reach.
@@ -681,6 +698,9 @@ impl Heap {
             Some(BlockObject::TwContinuation) => {
                 let k = self.get_continuation(tv).expect("a continuation");
                 HANDLE_BYTES + account::cps_continuation_payload(&k)
+            }
+            Some(BlockObject::Symbol) => {
+                super::symbols::charged_bytes(self.get_symbol_name(tv).expect("a symbol").len())
             }
             Some(BlockObject::Code) | None => unreachable!("sized elsewhere, or no object"),
         }
