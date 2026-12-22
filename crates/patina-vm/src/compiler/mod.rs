@@ -107,8 +107,10 @@ type PrimitiveResolver<'a> = Option<(&'a SharedHeap, &'a Rc<Environment>, &'a Pr
 /// global in one way only: nothing the program imports or defines can
 /// redirect it — which is the whole reason the lowering references these as
 /// values rather than by name (Larceny triage family 34).
-/// The quasiquote constructors, each a fresh primitive procedure added to
-/// `literals`, which roots it from its allocation on (#705).
+/// The quasiquote constructors, each the heap's one shared primitive of its
+/// name (5c.5, #1055), added to `literals`, by which the lowered form names
+/// it (#705): a program can compile forms with a quasiquote without end, and
+/// a primitive is immortal.
 fn registry_constructors<'a>(
     heap: &'a SharedHeap,
     registry: &'a PrimitiveRegistry,
@@ -118,14 +120,13 @@ fn registry_constructors<'a>(
         let qualified_name = format!("scheme.base/{name}");
         let index = registry.resolve_index(&qualified_name)?;
         let prim = registry.get_by_index(index)?;
-        let proc = patina_core::procedure::Procedure::primitive(
+        let word = heap.borrow_mut().shared_primitive(
             prim.name,
             prim.arity.clone(),
-            Rc::from(qualified_name.as_str()),
+            &qualified_name,
             Some(index),
         );
-        let word = heap.borrow_mut().alloc_procedure(proc);
-        // SAFETY: allocated just now, and allocation never collects.
+        // SAFETY: a primitive of this heap, which no collection frees.
         Some(unsafe { literals.add_word(word) })
     }
 }

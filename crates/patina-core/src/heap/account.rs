@@ -343,11 +343,6 @@ impl HeapObjectData {
             | HeapObjectData::PromptTag { .. }
             | HeapObjectData::CoreSyntax(_)
             | HeapObjectData::Free => 0,
-            // Shared `Rc` payloads, or ones that change size after
-            // allocation: not charged (the module comment says why). A
-            // `Procedure` is a primitive, charged its slot alone.
-            HeapObjectData::Procedure(_)
-            | HeapObjectData::Parameter { .. } => 0,
         }
     }
 }

@@ -2,12 +2,14 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has three kinds: the pair (§6's first row: no header, car and cdr),
+//! It has five kinds: the pair (§6's first row: no header, car and cdr),
 //! which every pair of the heap is since 5b.5 (#1054); the code descriptor
 //! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
 //! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
 //! its descriptor, then its free variables, as many as the descriptor
-//! counts), which every closure is since 5c.4 (`heap/block_closures.rs`).
+//! counts), which every closure is since 5c.4 (`heap/block_closures.rs`);
+//! and the primitive procedure and the parameter object, headered on `1111`,
+//! since 5c.5 (`heap/block_objects.rs`).
 //! The collector's blocks hold them, and its marker reads this table to
 //! trace them. The other objects are still the
 //! arenas', foreign to a layout, which a major is lent as its foreign
@@ -101,6 +103,23 @@ patina_gc::declare_layouts! {
         tail: values,
         length: bits 23..39 of Code.meta
     }
+    // A primitive procedure (§6; 5c.5, #1055), immortal: the fixnum of its
+    // index in the heap's table of primitives. Pointer-free, and written
+    // only by its initializing stores (`heap/block_objects.rs`).
+    kind Primitive = 3 {
+        tag: 0b1111,
+        header: 47,
+        never_barrier: true,
+        fields { index: fixnum }
+    }
+    // A parameter object (§6's transitional layout; 5c.5), in the
+    // small-object space: its header's payload says whether it has a
+    // converter, whose word is fixnum 0 where it has none.
+    kind Parameter = 4 {
+        tag: 0b1111,
+        header: 48,
+        fields { value: value, converter: value }
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -128,7 +147,10 @@ patina_gc::declare_layouts! {
 // and nothing writes after (see (2)), and a closure's word 0, its
 // descriptor, is written only by its allocation's initializing stores
 // (`heap/block_closures.rs`): a free variable's store writes word 1 or
-// after.
+// after. A primitive's one field is a fixnum, and it is `never_barrier`:
+// `Heap::alloc_procedure` writes it, and nothing writes one after; a
+// parameter's two fields are both `value`, its converter's word fixnum 0
+// where it has none.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
@@ -139,11 +161,11 @@ mod tests {
     use patina_gc::{ObjectModel, Tag};
 
     #[test]
-    fn the_model_is_the_pair_the_descriptor_and_the_closure_of_section_6() {
+    fn the_model_is_the_kinds_of_section_6_built_so_far() {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 3);
+        assert_eq!(kinds.len(), 5);
         let pair = &Pair::LAYOUT;
         assert_eq!(table.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
         assert_eq!(pair.header, HeaderRule::Headerless);
@@ -171,7 +193,7 @@ mod tests {
         assert_eq!(code.header, HeaderRule::Typed { code: 46 });
         assert_eq!(table.kind_of(Tag::new(0b1111), Some(46)), Some(Code::KIND));
         assert_eq!(table.kind_of(Tag::new(0b0111), Some(46)), Some(Code::KIND));
-        assert_eq!(table.kind_of(Tag::new(0b0111), Some(47)), None);
+        assert_eq!(table.kind_of(Tag::new(0b0111), Some(200)), None);
         assert!(code.never_barrier);
         assert_eq!(code.size_for(0), Some(64));
         assert_eq!(code.size_for(1), Some(64));
@@ -216,6 +238,39 @@ mod tests {
         assert_eq!(closure.size_for(0), Some(16));
         assert_eq!(closure.size_for(1), Some(16));
         assert_eq!(closure.size_for(2), Some(32));
+
+        // The primitive and the parameter (5c.5, #1055), headered on `1111`
+        // and read through the header alias, each by its own type code.
+        let roles = |kind: &KindLayout| -> Vec<(&str, FieldRole)> {
+            (kind.fields.iter().map(|field| (field.name, field.role))).collect()
+        };
+        // A pointer-free kind here is the one nothing writes again.
+        for (layout, kind, bytes, pointer_free) in [
+            (&Primitive::LAYOUT, Primitive::KIND, 16, true),
+            (&Parameter::LAYOUT, Parameter::KIND, 32, false),
+        ] {
+            assert_eq!(layout.never_barrier, pointer_free);
+            let HeaderRule::Typed { code } = layout.header else {
+                panic!("{:?}", layout.header);
+            };
+            for tag in [0b1111, 0b0111] {
+                assert_eq!(table.kind_of(Tag::new(tag), Some(code)), Some(kind));
+            }
+            assert_eq!((layout.size_for(0), layout.tail), (Some(bytes), None));
+            assert_eq!(layout.holds_values(), !pointer_free);
+        }
+        assert_eq!(
+            roles(&Primitive::LAYOUT),
+            [("header", FieldRole::Header), ("index", FieldRole::Fixnum)]
+        );
+        assert_eq!(
+            roles(&Parameter::LAYOUT),
+            [
+                ("header", FieldRole::Header),
+                ("value", FieldRole::Value),
+                ("converter", FieldRole::Value)
+            ]
+        );
     }
 
     /// The model's reference predicate agrees with the heap values' own,

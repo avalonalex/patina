@@ -84,6 +84,7 @@ SUBSET=(
     binding_record::tests::
     heap::block_pairs:: # pairs in the blocks: their accessors and funnel slots (5b.2, 5b.5)
     heap::block_closures:: # VM closures in the blocks: their initializing stores and accessors (5c.4)
+    heap::block_objects:: # the small headered kinds: theirs (5c.5)
 )
 
 cd "$(dirname "$0")/.."
@@ -117,11 +118,11 @@ if [[ $custom -eq 0 ]]; then
     fi
     case "$(uname -s)" in
         Darwin)
-            CORE_PASSED=217 CORE_IGNORED=3
+            CORE_PASSED=221 CORE_IGNORED=4
             GC_PASSED=394 GC_IGNORED=26
             ;;
         Linux)
-            CORE_PASSED=217 CORE_IGNORED=3
+            CORE_PASSED=221 CORE_IGNORED=4
             GC_PASSED=394 GC_IGNORED=27
             ;;
         *)

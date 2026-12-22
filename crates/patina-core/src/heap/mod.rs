@@ -27,7 +27,9 @@ mod arena_space;
 pub mod attrs;
 mod block_closures;
 mod block_code;
+mod block_objects;
 mod block_pairs;
+use block_objects::BlockObject;
 pub mod budget;
 #[cfg(feature = "gc-census")]
 mod census;
@@ -494,9 +496,9 @@ pub struct IdentifierData {
 /// use patina_core::TaggedValue;
 /// use patina_core::heap::{Heap, HeapObjectData};
 ///
-/// fn read_by_hand(heap: &Heap, parameter: TaggedValue) -> Option<TaggedValue> {
-///     match heap.get_object(parameter) {
-///         HeapObjectData::Parameter { value, .. } => Some(*value),
+/// fn read_by_hand(heap: &Heap, cell: TaggedValue) -> Option<TaggedValue> {
+///     match heap.get_object(cell) {
+///         HeapObjectData::MutableCell(value) => Some(*value),
 ///         _ => None,
 ///     }
 /// }
@@ -508,9 +510,9 @@ pub struct IdentifierData {
 /// use patina_core::TaggedValue;
 /// use patina_core::heap::{Heap, HeapObjectType};
 ///
-/// fn read_by_accessor(heap: &Heap, parameter: TaggedValue) -> Option<TaggedValue> {
-///     match heap.get_object_type(parameter) {
-///         HeapObjectType::Parameter => heap.parameter_parts(parameter).map(|(value, _)| value),
+/// fn read_by_accessor(heap: &Heap, cell: TaggedValue) -> Option<TaggedValue> {
+///     match heap.get_object_type(cell) {
+///         HeapObjectType::MutableCell => heap.read_mutable_cell(cell),
 ///         _ => None,
 ///     }
 /// }
@@ -543,7 +545,6 @@ pub enum HeapObjectData {
         message: String,
         irritants: Vec<TaggedValue>,
     },
-    Procedure(Rc<crate::procedure::Procedure>),
     /// A port: its entry in the heap's `PortTable`, which holds the port
     /// itself (#785).
     Port(PortId),
@@ -608,15 +609,6 @@ pub enum HeapObjectData {
     /// epoch (#991).
     Closure {
         id: HostId,
-    },
-    Parameter {
-        /// Its value: a plain field, which only the funnel writes
-        /// ([`ParamValue`](crate::ParamValue)), through `&mut Heap` (#930).
-        /// A `parameterize` saves and restores it through
-        /// `%parameterize-swap!`, so a parameter holds one value, never a
-        /// stack of them.
-        value: TaggedValue,
-        converter: Option<TaggedValue>,
     },
     /// A promise: the word of its box (SRFI 45, 4g.3, #1021). Forcing a
     /// `delay-force` chain re-points the inner promise at the outer's box
@@ -719,7 +711,6 @@ impl HeapObjectData {
             HeapObjectData::Symbol(_) => HeapObjectType::Symbol,
             HeapObjectData::Bytevector(_) => HeapObjectType::Bytevector,
             HeapObjectData::Exception { .. } => HeapObjectType::Exception,
-            HeapObjectData::Procedure(_) => HeapObjectType::Procedure,
             HeapObjectData::Port(_) => HeapObjectType::Port,
             HeapObjectData::Macro { .. } => HeapObjectType::Macro,
             HeapObjectData::RecordType { .. } => HeapObjectType::RecordType,
@@ -727,7 +718,6 @@ impl HeapObjectData {
             HeapObjectData::Identifier(_) => HeapObjectType::Identifier,
             HeapObjectData::Continuation { .. } => HeapObjectType::Continuation,
             HeapObjectData::Closure { .. } => HeapObjectType::Closure,
-            HeapObjectData::Parameter { .. } => HeapObjectType::Parameter,
             HeapObjectData::Promise(_) => HeapObjectType::Promise,
             HeapObjectData::PromiseBox(_) => HeapObjectType::PromiseBox,
             HeapObjectData::Values(_) => HeapObjectType::Values,
@@ -873,13 +863,28 @@ pub struct Heap {
     pairs_since_gc: usize,
     pairs_kept: usize,
 
-    /// The same for the VM closures, in the blocks since 5c.4 (#1055), and
-    /// their bytes, which differ by closure: allocated since the last
-    /// collection, and kept by it.
-    closures_since_gc: usize,
-    closure_bytes_since_gc: usize,
-    closures_kept: usize,
-    closure_bytes_kept: usize,
+    /// The same for the blocks' other objects but the code descriptors,
+    /// whose store counts them, and their bytes: the VM closures since 5c.4
+    /// (#1055), the primitives and the parameters since 5c.5. Allocated
+    /// since the last collection, and kept by it.
+    block_objects_since_gc: usize,
+    block_bytes_since_gc: usize,
+    block_objects_kept: usize,
+    block_bytes_kept: usize,
+
+    /// The immortal objects among those, and their bytes: the primitives
+    /// (5c.5). No major marks one, so a marking counts them from its start
+    /// ([`MarkBits::begin_marking`](gc::MarkBits)).
+    immortals: (usize, usize),
+
+    /// The primitives, by the index their objects hold (5c.5, #1055), each
+    /// for the heap's life, as its object is. They hold no heap value and
+    /// no `Rc` of the heap, so a teardown leaves them to the heap's drop.
+    primitives: Vec<Rc<crate::procedure::Procedure>>,
+
+    /// The primitives a running program can ask for again, by qualified
+    /// name ([`Heap::shared_primitive`]).
+    shared_primitives: rustc_hash::FxHashMap<Rc<str>, TaggedValue>,
 
     /// Bytes allocated, reclaimed and found live (`heap/account.rs`, #606):
     /// what the adaptive trigger counts and `(gc-stats)` reports.
@@ -1158,10 +1163,13 @@ impl Heap {
             allocs_since_gc: 0,
             pairs_since_gc: 0,
             pairs_kept: 0,
-            closures_since_gc: 0,
-            closure_bytes_since_gc: 0,
-            closures_kept: 0,
-            closure_bytes_kept: 0,
+            block_objects_since_gc: 0,
+            block_bytes_since_gc: 0,
+            block_objects_kept: 0,
+            block_bytes_kept: 0,
+            immortals: (0, 0),
+            primitives: Vec::new(),
+            shared_primitives: Default::default(),
             account,
             gc_threshold: GcThreshold::NEVER,
             mutator,
@@ -1848,24 +1856,6 @@ impl Heap {
         })
     }
 
-    /// Allocate a primitive procedure, charged its slot alone (#637). A
-    /// tree-walker closure is [`Self::alloc_closure`]'s since #990.
-    ///
-    /// # Panics
-    ///
-    /// In a check build, if `proc` is shared: a procedure is its slot, which
-    /// `eq?` compares (4g.7, #1025), so no two slots may hold one `Rc`.
-    pub fn alloc_procedure(&mut self, proc: Rc<crate::procedure::Procedure>) -> TaggedValue {
-        if GC_CHECK {
-            assert_eq!(
-                Rc::strong_count(&proc),
-                1,
-                "alloc_procedure: a shared `Rc`, which another slot may hold"
-            );
-        }
-        self.alloc_object(HeapObjectData::Procedure(proc))
-    }
-
     /// Allocate a native port: an entry in the heap's `PortTable` holding
     /// `port`, and an object naming it (#785). An open file port is charged
     /// here, once, whichever primitive opened it: its buffer as external
@@ -2516,20 +2506,6 @@ impl Heap {
         object
     }
 
-    /// Allocate a native Parameter object whose value is `init`, with
-    /// `converter` if it has one. Only core writes its value afterwards,
-    /// through the funnel (#708).
-    pub fn alloc_parameter(
-        &mut self,
-        init: TaggedValue,
-        converter: Option<TaggedValue>,
-    ) -> TaggedValue {
-        self.alloc_object(HeapObjectData::Parameter {
-            value: init,
-            converter,
-        })
-    }
-
     /// The parameter objects `current-input-port`, `current-output-port` and
     /// `current-error-port` are, indexed by [`CurrentPort`] (#608): made on
     /// the first call, and the same three on every later one, as
@@ -3087,7 +3063,7 @@ impl Heap {
         if ptr.is_arena_object() {
             self.get_object(ptr).object_type()
         } else {
-            block_object_type(ptr)
+            self.block_object_type(ptr)
         }
     }
 
@@ -3227,12 +3203,14 @@ impl Heap {
             || (tv.is_arena_object()
                 && matches!(
                     self.get_object(tv),
-                    HeapObjectData::Procedure(_)
-                        | HeapObjectData::Closure { .. }
+                    HeapObjectData::Closure { .. }
                         | HeapObjectData::VmContinuation { .. }
                         | HeapObjectData::VmDelimitedContinuation { .. }
-                        | HeapObjectData::Parameter { .. }
                 ))
+            || matches!(
+                self.block_object(tv),
+                Some(BlockObject::Primitive | BlockObject::Parameter)
+            )
     }
 
     /// Check if value is a macro
@@ -3336,28 +3314,6 @@ impl Heap {
     #[inline]
     pub fn is_prompt_tag(&self, tv: TaggedValue) -> bool {
         tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::PromptTag { .. })
-    }
-
-    /// Check if value is a parameter
-    #[inline]
-    pub fn is_parameter(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Parameter { .. })
-    }
-
-    /// The primitive `tv` is, if it is one. A tree-walker closure is no
-    /// `Procedure` since #990: [`Self::closure_parts`] reads one.
-    #[inline]
-    pub fn get_procedure(
-        &self,
-        tv: TaggedValue,
-    ) -> Option<std::rc::Rc<crate::procedure::Procedure>> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Procedure(p) => Some(p.clone()),
-            _ => None,
-        }
     }
 
     /// The port `tv` is, if it is one: its `PortTable` entry's `Rc`, cloned
@@ -3525,25 +3481,6 @@ impl Heap {
         }
     }
 
-    /// Write `val` as the parameter object `tv`'s value. Returns `false`
-    /// if `tv` is no parameter. Crate-private, as the funnel's: outside
-    /// core a parameter is read by value ([`Self::parameter_parts`]) and
-    /// written through [`ParamValue`](crate::ParamValue) (#708).
-    #[inline]
-    pub(crate) fn write_parameter(&mut self, tv: TaggedValue, val: TaggedValue) -> bool {
-        if !tv.is_arena_object() {
-            return false;
-        }
-        self.object_checks.check("object", tv);
-        match &mut self.objects[tv.heap_index() as usize] {
-            HeapObjectData::Parameter { value, .. } => {
-                *value = val;
-                true
-            }
-            _ => false,
-        }
-    }
-
     /// The word of the promise `tv`'s box, if `tv` is a promise.
     /// Crate-private, as the funnel's: outside core a promise is read by
     /// value ([`Self::promise_state`]) and written through
@@ -3574,19 +3511,6 @@ impl Heap {
     pub fn promise_state(&self, tv: TaggedValue) -> Option<PromiseState> {
         let promise_box = self.promise_box(tv)?;
         Some(self.promise_box_state(promise_box))
-    }
-
-    /// The parameter object `tv`'s current value and its converter, or
-    /// `None` if `tv` is none. A parameter holds one value since #930.
-    #[inline]
-    pub fn parameter_parts(&self, tv: TaggedValue) -> Option<(TaggedValue, Option<TaggedValue>)> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Parameter { value, converter } => Some((*value, *converter)),
-            _ => None,
-        }
     }
 
     /// Check if value is a Values (multiple return values)
@@ -3681,8 +3605,13 @@ impl Heap {
         }
 
         // Check object types
-        if self.is_vm_code(tv) {
-            return "code";
+        if tv.is_block_object() {
+            return match self.block_object(tv) {
+                Some(BlockObject::Primitive) => "procedure",
+                Some(BlockObject::Parameter) => "parameter",
+                Some(BlockObject::Code) => "code",
+                None => "unknown",
+            };
         }
         if tv.is_arena_object() {
             match self.get_object(tv) {
@@ -3693,7 +3622,6 @@ impl Heap {
                 HeapObjectData::Symbol(_) => "symbol",
                 HeapObjectData::Bytevector(_) => "bytevector",
                 HeapObjectData::Exception { .. } => "error-object",
-                HeapObjectData::Procedure(_) => "procedure",
                 HeapObjectData::Port(_) => "port",
                 HeapObjectData::Ephemeron(_) => "ephemeron",
                 HeapObjectData::Macro { .. } => "macro",
@@ -3703,7 +3631,6 @@ impl Heap {
                 HeapObjectData::Identifier(_) => "identifier",
                 HeapObjectData::Continuation { .. } => "continuation",
                 HeapObjectData::Closure { .. } => "procedure",
-                HeapObjectData::Parameter { .. } => "parameter",
                 HeapObjectData::Promise(_) => "promise",
                 HeapObjectData::PromiseBox(_) => "promise-box",
                 HeapObjectData::Values(_) => "values",
@@ -3864,9 +3791,9 @@ impl Heap {
 
     /// R7RS eq? - identity: the two words compared (4g.7, #1025). Every
     /// heap value is its slot: a record type since 4g.5, a record since
-    /// 4g.6, and a primitive since each `alloc_procedure` takes a fresh `Rc`
-    /// ([`Self::alloc_procedure`] asserts it in a check build), so no heap is
-    /// read. The VM's inline `eq?` compares the words the same way.
+    /// 4g.6, and a primitive the object [`Self::alloc_procedure`] made,
+    /// whatever `Rc` it was handed (5c.5, #1055), so no heap is read. The
+    /// VM's inline `eq?` compares the words the same way.
     #[inline]
     pub fn values_eq(&self, a: TaggedValue, b: TaggedValue) -> bool {
         a.raw() == b.raw()
@@ -4945,19 +4872,6 @@ pub struct HeapStats {
 // ============================================================================
 // Tests
 // ============================================================================
-
-/// The kind of a block object under `111` ([`Heap::get_object_type`]):
-/// none yet. 5c.3 lays out the first kind, code descriptors, and its arm
-/// reads the layout the block records for it; until then a `111` block word
-/// names nothing this heap made.
-#[cold]
-#[inline(never)]
-fn block_object_type(ptr: TaggedValue) -> HeapObjectType {
-    // The one kind under `111` in the blocks (5c.3, #1055): the next kind
-    // to move there reads its header here.
-    let _ = ptr;
-    HeapObjectType::VmCode
-}
 
 #[cfg(test)]
 mod tests {

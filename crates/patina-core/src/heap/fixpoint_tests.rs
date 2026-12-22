@@ -93,8 +93,11 @@ fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits, finish: Finish) 
         .made
         .iter()
         .map(|&v| {
+            // The reference marker's set holds no immortal object, which is
+            // live without a mark (5c.5, #1055); the region answers for one.
             marks
                 .is_marked(v)
+                .map(|marked| marked || heap.is_immortal(v))
                 .or_else(|| Some(heap.survives(&marks, v)))
         })
         .collect();
@@ -291,6 +294,64 @@ fn vm_closures_mark_the_same() {
             datum, by_closure, broken,
         ]);
         roots.extend([outer, by_closure, broken]);
+        Shape {
+            roots,
+            made,
+            ..Shape::default()
+        }
+    });
+}
+
+/// Parameters and primitives mark the same whichever marking reaches them
+/// (5c.5, #1055): a parameter's value and converter are found by the
+/// reference walk's arm and by the region's scan of the layout, with and
+/// without a converter, kept and dead; a primitive is immortal, so it is
+/// live and counted whether or not anything reaches it, and an ephemeron it
+/// keys keeps its datum.
+#[test]
+fn parameters_and_primitives_mark_the_same() {
+    use crate::procedure::{Arity, Procedure};
+    compare(|heap| {
+        let primitive = |heap: &mut Heap| {
+            let name: Rc<str> = Rc::from("scheme.base/car");
+            heap.alloc_procedure(Procedure::primitive("car", Arity::Exact(1), name, None))
+        };
+        let (reached, unreached) = (primitive(heap), primitive(heap));
+        let mut made = vec![reached, unreached];
+        let mut roots = Vec::new();
+        for keep in [true, false] {
+            for converter in [None, Some(reached), Some(pair(heap, 3))] {
+                let held = pair(heap, 4);
+                let value = heap.alloc_vector(vec![held]);
+                let parameter = heap.alloc_parameter(value, converter);
+                made.extend([held, value, parameter]);
+                made.extend(converter);
+                if keep {
+                    roots.push(parameter);
+                }
+            }
+        }
+        // A parameter only another's value holds.
+        let inner_value = pair(heap, 5);
+        let inner = heap.alloc_parameter(inner_value, None);
+        let outer = heap.alloc_parameter(inner, None);
+        // Keys that are immortal, reached by nothing else, and a dead one.
+        let datum = pair(heap, 6);
+        let by_primitive = heap.alloc_ephemeron(unreached, datum);
+        let dead_key = heap.alloc_parameter(TaggedValue::NULL, None);
+        let lost = pair(heap, 7);
+        let broken = heap.alloc_ephemeron(dead_key, lost);
+        made.extend([
+            inner_value,
+            inner,
+            outer,
+            datum,
+            by_primitive,
+            dead_key,
+            lost,
+            broken,
+        ]);
+        roots.extend([outer, by_primitive, broken]);
         Shape {
             roots,
             made,

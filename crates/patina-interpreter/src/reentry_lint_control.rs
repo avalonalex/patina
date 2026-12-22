@@ -264,7 +264,7 @@ fn no_crate_declares_a_static_mut() {
 /// a `RefCell` only core could borrow, until 4g.6 deleted it, #1024). Rule 3 (`PRD/GC_PRD.md` §18.2) takes them out of the
 /// heap by stage 5 (§18.3), and an entry comes off as its payload goes. A new
 /// one is added on purpose: the test below fails until it is listed (C9).
-const SHARED_PAYLOADS: &[&str] = &["Procedure.0", "Symbol.0"];
+const SHARED_PAYLOADS: &[&str] = &["Symbol.0"];
 
 /// The payloads of `HeapObjectData` holding an `Rc`, a `RefCell` or a
 /// `Cell` are the ones `SHARED_PAYLOADS` lists (C9). The scan reads
@@ -308,7 +308,6 @@ const DROP_PAYLOADS: &[(&str, &str)] = &[
     ("Exception.kind", "5c"),
     ("Exception.message", "5c"),
     ("Exception.irritants", "5c"),
-    ("Procedure.0", "5c"),
     // §6's host handle: header(kind), host id, optional literal vector.
     ("Macro.literals", "5c"),
     ("RecordType.fields", "5c"),

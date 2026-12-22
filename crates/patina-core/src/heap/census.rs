@@ -35,7 +35,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
             message,
             irritants,
         } => nd(kind) || nd(message) || nd(irritants),
-        H::Procedure(p) => nd(p),
         H::Port(p) => nd(p),
         H::Macro {
             id,
@@ -57,7 +56,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         }) => nd(name) || nd(scopes) || nd(source) || nd(written) || nd(relinked),
         H::Continuation { id, bytes } => nd(id) || nd(bytes),
         H::Closure { id } => nd(id),
-        H::Parameter { value, converter } => nd(value) || nd(converter),
         H::Promise(p) => nd(p),
         H::PromiseBox(b) => nd(b),
         H::Values(v) => nd(v),
@@ -90,7 +88,8 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         H::Exception { irritants, .. } => {
             (6, irritants.len(), 8 + 8 * (2 + irritants.len() as u64))
         }
-        H::Procedure(_) => (7, 0, 16),
+        // 7 is a primitive's, and 14 a parameter's, which are no arena
+        // objects since 5c.5 (#1055): `Heap::census_alloc_block` counts them.
         H::Port(_) => (8, 0, 16),
         // Its literals and its carried relinks' records (#837), a word
         // each: the headered layout models the record's word alone, where
@@ -120,7 +119,6 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         }
         H::Identifier(_) => (12, 0, 24),
         H::Continuation { .. } => (13, 0, 16),
-        H::Parameter { .. } => (14, 0, 24),
         // The promise and its box (4g.3, #1021), as PRD §6 lays them out:
         // a header and the box's word, and the box's header, flag and value.
         H::Promise(_) => (15, 0, 16),
@@ -239,7 +237,28 @@ impl Heap {
         );
     }
 
-    /// The bytes and class of the code descriptor or VM closure at granule
+    /// Record the block object `object` of `bytes` bytes just allocated
+    /// (5c.5, #1055), of a fixed size and holding no variable part: its slot
+    /// its start granule, its counts those of `variant`, the object variant
+    /// it was before it moved, and no `Drop`.
+    pub(super) fn census_alloc_block(&self, object: TaggedValue, variant: usize, bytes: usize) {
+        if !self.census.on {
+            return;
+        }
+        imp::set_pair_base(self.regions().data_base().get() as u64);
+        imp::alloc_at(
+            Arena::Pair,
+            self.census_granule(object),
+            Arena::Object,
+            Variant(variant),
+            0,
+            bytes as u64,
+            bytes as u64,
+            false,
+        );
+    }
+
+    /// The bytes and class of the object other than a pair at granule
     /// `granule`, if one starts there: what the survival scan of the blocks
     /// counts in place of a pair's for it (5c.3, 5c.4, #1055). Validated as
     /// the marker validates a word, and never refused with a panic, since
@@ -250,8 +269,17 @@ impl Heap {
         let table = &super::layouts::CORE_LAYOUT;
         if let Some((kind, start)) =
             regions.object_start(table, patina_gc::Word::from_raw(address | 0b111))
-            && kind == super::layouts::Code::KIND
         {
+            // A parameter (5c.5). An immortal primitive is refused, as the
+            // marker refuses one, and reads as 16 B of the pair's class.
+            if kind == super::layouts::Parameter::KIND {
+                let bytes = super::block_objects::PARAMETER_BYTES as u64;
+                let class = imp::class_of(Arena::Object, Variant(imp::V_PARAMETER));
+                return Some((bytes, class));
+            }
+            if kind != super::layouts::Code::KIND {
+                return None;
+            }
             // SAFETY: the header of the descriptor `object_start` found.
             let header = unsafe { start.cast::<u64>().read() };
             let n = (header >> 16) as usize;
@@ -437,14 +465,6 @@ mod tests {
             (
                 "MutableCell",
                 HeapObjectData::MutableCell(TaggedValue::NULL),
-                false,
-            ),
-            (
-                "Parameter",
-                HeapObjectData::Parameter {
-                    value: TaggedValue::NULL,
-                    converter: None,
-                },
                 false,
             ),
             ("Free", HeapObjectData::Free, false),

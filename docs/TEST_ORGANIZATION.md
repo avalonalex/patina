@@ -343,7 +343,9 @@ not have). Its controls:
 - `a_word_outside_the_reservation_is_refused_in_every_build`: a pair word
   whose address is outside the reservation's data panics at the twin, in the
   plain release build too, where CI runs it beside the defer-balance
-  control;
+  control, and beside the same refusal of a VM closure's word (5c.4) and of
+  a small headered object's (`an_object_word_outside_the_data_is_refused_in_every_build`,
+  5c.5);
 - `a_stale_block_pair_is_refused_by_its_twins`, `a_twin_refuses_to_read_gc_poison`
   and `an_arena_accessor_refuses_a_block_pair`: a check build's refusals of a
   stale stamp, of a `GC_POISON` word and of a block word at an arena

@@ -418,6 +418,10 @@ mod tests {
         heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::fixnum(2))
     }
 
+    fn parameter(heap: &mut Heap) -> TaggedValue {
+        heap.alloc_parameter(TaggedValue::fixnum(1), None)
+    }
+
     fn vector(heap: &mut Heap) -> TaggedValue {
         heap.alloc_vector(vec![TaggedValue::fixnum(1), TaggedValue::fixnum(2)])
     }
@@ -707,6 +711,46 @@ mod tests {
         {
             let (mut heap, dead) = freed(vm_closure);
             heap.set_vm_closure_free_var(dead, 0, TaggedValue::NULL);
+        }
+    );
+
+    control!(
+        /// A parameter, a small headered object of the blocks (5c.5, #1055):
+        /// its granule's stamp moves on as it dies, as a pair's does.
+        parameter_parts_of_a_freed_parameter,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(parameter);
+            heap.parameter_parts(dead);
+        }
+    );
+
+    control!(
+        /// The same, through the store funnel's accessor.
+        write_parameter_of_a_freed_parameter,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (mut heap, dead) = freed(parameter);
+            heap.write_parameter(dead, TaggedValue::NULL);
+        }
+    );
+
+    control!(
+        /// The same, where only the kind is asked, as `procedure?` asks it.
+        is_procedure_of_a_freed_parameter,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(parameter);
+            heap.is_procedure(dead);
+        }
+    );
+
+    control!(
+        /// A retired register's fill is no parameter's value (#625).
+        a_parameter_made_of_a_retired_register_panics,
+        "store of a retired register into a parameter",
+        {
+            Heap::new().alloc_parameter(TaggedValue::DEAD_SLOT, None);
         }
     );
 

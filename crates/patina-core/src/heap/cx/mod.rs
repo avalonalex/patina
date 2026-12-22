@@ -526,7 +526,10 @@ impl<'gc> Cx<'gc> {
     }
 
     /// Bind `name` in `env` to the primitive `library`'s `name`, through the
-    /// namespace view ([`NamespaceView::define_primitive`](crate::NamespaceView::define_primitive)).
+    /// namespace view: the heap's one shared primitive of that name
+    /// ([`Heap::shared_primitive`](crate::Heap::shared_primitive); 5c.5,
+    /// #1055), since a running program can reach a primitive that defines
+    /// one again and again, and a primitive is immortal.
     #[inline]
     pub fn define_primitive(
         &mut self,
@@ -535,7 +538,11 @@ impl<'gc> Cx<'gc> {
         arity: crate::procedure::Arity,
         library: Vec<String>,
     ) {
-        crate::NamespaceView::of(env).define_primitive(self.heap, name, arity, library);
+        let qualified = format!("{}/{}", library.join("."), name);
+        // The borrow ends with its statement, before `define` takes the
+        // namespace step.
+        let shared = (self.heap.borrow_mut()).shared_primitive(name, arity, &qualified, None);
+        crate::NamespaceView::of(env).define(self.heap, name, shared);
     }
 
     /// What `name` is bound to in `env` or its parents, a lookup through the

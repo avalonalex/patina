@@ -201,8 +201,10 @@ impl Regions {
 
     /// Whether `word` names a granule of an immortal block (5c.1, #1055),
     /// asked where no table is at hand; the marker asks [`Self::locate`].
+    /// Core's reference walks ask it too, which the tests hold the marker
+    /// to (5c.5).
     #[inline]
-    pub(crate) fn is_immortal(&self, word: Word) -> bool {
+    pub fn is_immortal(&self, word: Word) -> bool {
         self.block_of(Address::of_word(word))
             .is_some_and(|block| self.entry(block).space() == space_id::IMMORTAL)
     }

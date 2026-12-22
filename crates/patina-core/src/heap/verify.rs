@@ -407,7 +407,7 @@ impl Verifier<'_> {
                 } else if tv.is_closure() {
                     "closure"
                 } else {
-                    "code"
+                    "block object"
                 },
                 word: tv,
                 verdict,
