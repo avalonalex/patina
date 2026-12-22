@@ -216,33 +216,29 @@ class Clauses(unittest.TestCase):
                 self.assertEqual(hidden.red_reason(f'SS5:{key}', backend), 'stage 5c', (key, backend))
             for key in held:
                 self.assertIsNone(hidden.red_reason(f'SS5:{key}', backend), (key, backend))
-            # A reference to an unbound name makes a placeholder, dropped
-            # once no code links it (#836).
-            for key in ('namespaces', 'cells', 'binding-records'):
-                self.assertIsNone(rows['unbound-ref'].red_reason(f'SS5:{key}', backend), (key, backend))
         # The owner's re-pin for the records (question 2 on #834); the
         # tree-walker's raise for the slab's capacity (#1009) was set back
         # once #1015's slab read under it.
         self.assertEqual(hidden.pin, {'vm': 257, 'tree-walker': 129})
-        # `unbound-ref`'s readings at its N with the linking (#836; R9), the
-        # VM's from CI's runner, where the placeholder store's table steps
-        # once more inside the window than on an Apple M4 Pro (84.48 B).
-        self.assertEqual(rows['unbound-ref'].pin, {'vm': 101.55, 'tree-walker': 84.35})
-        self.assertIn('pin', rows['unbound-ref'].checks())
 
-    def test_library_stream_is_promoted(self):
-        # Its SS1 passes since #834 and #838 promoted it (start decision 12 on
-        # #782): no mark, and no pin, since a green SS1 holds the row at its
-        # bound, which the pin's 1.05x equalled (question 4 on #834).
-        row = next(row for row in steady.ROWS if row.name == 'library-stream')
-        self.assertEqual(steady.mark_errors(row), [])
-        self.assertEqual(row.red, {})
-        self.assertIsNone(row.pin)
-        self.assertNotIn('pin', row.checks())
-        self.assertEqual(row.clauses, steady.REPL)
-        for backend in steady.BACKENDS:
-            for check in row.checks():
-                self.assertIsNone(row.red_reason(check, backend), (check, backend))
+    def test_promoted_rows_carry_no_mark_and_no_pin(self):
+        # library-stream's SS1 passes since #834 and #838 promoted it (start
+        # decision 12 on #782); unbound-ref's and sym-churn's, with their
+        # `SS5:symbols`, since 5c.6 made the symbol table weak (#1055). No
+        # mark, and no pin, since a green SS1 holds a row at its bound
+        # (question 4 on #834).
+        rows = {row.name: row for row in steady.ROWS}
+        for name in ('library-stream', 'unbound-ref', 'sym-churn'):
+            row = rows[name]
+            self.assertEqual(steady.mark_errors(row), [], name)
+            self.assertEqual(row.red, {}, name)
+            self.assertIsNone(row.pin, name)
+            self.assertNotIn('pin', row.checks(), name)
+            self.assertEqual(row.clauses, steady.REPL, name)
+            self.assertIn('SS5:symbols', row.checks(), name)
+            for backend in steady.BACKENDS:
+                for check in row.checks():
+                    self.assertIsNone(row.red_reason(check, backend), (name, check, backend))
         # No row carries #614's mark any more.
         self.assertFalse([r.name for r in steady.ROWS if '#614' in r.red.values()])
 

@@ -98,7 +98,7 @@ class Round(unittest.TestCase):
         self.assertIn('(make-string 64 #\\p)', soak.round_text(1, 64))
 
     def test_a_round_names_only_the_same_symbols(self):
-        # A fresh symbol a round is sym-churn's shape, red until stage 5c:
+        # A fresh symbol a round is sym-churn's shape, which that row holds:
         # only the round's numbers may differ.
         strip = lambda text: ''.join(c for c in text if not c.isdigit())
         self.assertEqual(strip(soak.round_text(11, 0)), strip(soak.round_text(13, 0)))
