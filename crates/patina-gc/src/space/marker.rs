@@ -684,7 +684,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     ///
     /// An immortal object's word has nothing left to do either (5c.1), and
     /// is answered here, counted: core's primitives are immortal (5c.5),
-    /// and a namespace's cells hold a couple of thousand of them.
+    /// and a namespace's cells hold hundreds of them.
     #[inline(always)]
     fn is_marked_already(&mut self, word: Word) -> bool {
         let regions = self.spaces.regions();
