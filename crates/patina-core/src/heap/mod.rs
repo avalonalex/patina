@@ -880,7 +880,7 @@ pub struct Heap {
     /// The values and environments hosts keep across evaluations, each
     /// rooted until its handle is dropped, and the environments hosts hold by
     /// their own `Rc` (`heap/handles.rs`, #605, #620). Rooted in
-    /// `GcVisitor::new`, beside the intern tables.
+    /// `GcVisitor::new`, beside the syntax markers.
     handles: Rc<HandleTable>,
 
     /// Open `AssertNoGc` scopes: windows that must not reach a GC poll

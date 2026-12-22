@@ -174,7 +174,7 @@ pub struct MarkBits {
     /// The payloads of the marked objects (`heap/account.rs`), counted as
     /// marking reaches each one: a vector's elements when it is traced, a
     /// string's characters when it is marked, an object's payload when it
-    /// is traced, an interned symbol's name when the visitor roots it.
+    /// is traced.
     pub(crate) live_payload: usize,
     /// The frames payloads captured that marking reached, at
     /// `Environment::frame_bytes`, and their levels' links (#991, ruling 6
@@ -1976,9 +1976,9 @@ impl<'h> GcVisitor<'h> {
 /// environments, strong and weak, go to the walk state. And the default
 /// prompt tag, a root while the heap lives (#957), visited, not only
 /// marked: its name is a symbol no table holds, which only the tag's trace
-/// keeps (4g.2). The syntax markers are roots too,
-/// only marked ([`MarkBits::begin_marking`]). The interned symbols are not:
-/// their table is weak (5c.6, #1055).
+/// keeps (4g.2). The syntax markers are roots too, only marked
+/// ([`MarkBits::begin_marking`]). The interned symbols are not: their table
+/// is weak (5c.6, #1055).
 pub(crate) fn trace_heap_roots<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(
     heap: &Heap,
     visitor: &mut V,
@@ -2185,9 +2185,8 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                 }
             }
 
-            // Its name's symbol (#790): interned, and so a root until the
-            // weak symbol table (5c), for every identifier but a relinked
-            // one, whose symbol no table holds and only this edge keeps.
+            // Its name's symbol (#790), which this edge keeps: the intern
+            // table is weak (5c.6), and holds no relinked one's.
             // Its set's id, recorded so that the sweep keeps the set (#788):
             // the table holds sets of scope ids, which hold no value, and is
             // no root.
@@ -2244,7 +2243,7 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                 edges.scope_set(scopes.index());
             }
             // Its name and its fields' names, symbols (4g.5, #1023):
-            // interned, and so roots until 5c, but traced as any value is.
+            // which these edges keep, the intern table being weak (5c.6).
             HeapObjectData::RecordType { name, fields } => {
                 edges.value(*name);
                 for &field in fields.iter() {
@@ -2275,8 +2274,8 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
             HeapObjectData::MutableCell(value) => {
                 edges.value(*value);
             }
-            // The name, a symbol: interned, and so a root until 5c's weak
-            // table, but traced here as every value field is (4g.2, #1020).
+            // The name, a symbol no table holds, which this edge alone
+            // keeps (4g.2, #1020).
             HeapObjectData::PromptTag {
                 // A number for the written form.
                 id: _,

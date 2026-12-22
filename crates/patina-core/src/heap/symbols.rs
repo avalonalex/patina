@@ -27,8 +27,10 @@
 //! the same hash. What a program can see of that is nothing, by three rules:
 //! whatever holds a symbol's word is traced, or holds it for no longer than
 //! a call beneath which nothing collects; an ephemeron holds an interned key
-//! as an ordinary field ([`Heap::is_strong_key`]), so that no program sees one broken whose key it can make again;
-//! and a symbol's hash is its name's.
+//! as an ordinary field ([`Heap::is_strong_key`]), so that no program sees
+//! one broken whose key it can make again; and a symbol's hash is its
+//! name's. `docs/GC_DESIGN.md` §9.2 has the rules, and the tests that hold
+//! them.
 
 use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;

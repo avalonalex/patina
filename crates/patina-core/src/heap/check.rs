@@ -961,7 +961,8 @@ mod tests {
         assert_eq!(heap.car(live), TaggedValue::fixnum(1));
         assert_eq!(heap.cdr(tenant), TaggedValue::fixnum(2));
         // The intern table holds its symbols' words: each must carry the
-        // stamp of the granule it names, or `eq?` on symbols would break.
+        // stamp of the granule it names, or `eq?` on symbols would break,
+        // while the symbol is held (the table is weak, 5c.6).
         let filler = bytevector(&mut heap);
         collect(&mut heap, &[]);
         let _ = filler;
