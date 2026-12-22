@@ -1328,7 +1328,7 @@ mod tests {
             object,
             TaggedValue::test_word(TaggedValue::object, 0),
             // A block's address with every bit it can have (5c.5, #1055).
-            TaggedValue(((patina_gc::reservation::PLACEMENT_END - 16) as u64) | 0b111),
+            TaggedValue((patina_gc::reservation::PLACEMENT_END - 16) | 0b111),
             TaggedValue::DEAD_SLOT,
         ] {
             assert_eq!(
