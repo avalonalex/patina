@@ -3063,7 +3063,7 @@ impl Heap {
     /// calling convention.
     ///
     /// Not the whole of "callable": tree-walker continuations
-    /// (`HeapObjectData::Continuation`) are callable too but live in
+    /// are callable too but live in
     /// [`Self::is_continuation`]. Callers who mean *any* callable want
     /// [`Self::is_callable`]; this one is the narrower question, and two
     /// callers still deliberately ask it (the `with-exception-handler` thunk

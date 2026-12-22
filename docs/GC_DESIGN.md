@@ -90,13 +90,14 @@ objects: Vec<HeapObjectData>,               // free_objects
 Pairs are in none of them: since 5b.5 (#1054) a pair is a granule of the
 collector's blocks, below, and its word is the granule's address (§3.2).
 
-- `HeapObjectData` has 25 variants beside `Free` (`pub enum
+- `HeapObjectData` has 22 variants beside `Free` (`pub enum
   HeapObjectData`). A VM code descriptor is none of them since 5c.3
   (#1055): it is a `T_CODE` object in the non-moving space (§5.2's "Code
   descriptors"). Nor is a VM closure since 5c.4: it is a headerless object
   of the small-object space, its word its address (§3.2). Nor are a
-  primitive procedure and a parameter since 5c.5: small headered objects of
-  the blocks, the primitive's immortal (§3.2).
+  primitive procedure, a parameter, the tree-walker's closure and
+  continuation and an environment specifier since 5c.5: small headered
+  objects of the blocks, the primitive's immortal (§3.2).
 - The arenas' allocators (`Heap::alloc_vector`, `alloc_string_chars`, and
   the private `alloc_object` beneath the typed object allocators) pop a
   slot from the arena's free list, and push a new one only when the list is
@@ -243,6 +244,14 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   since a program keeps its parameters: its value, then its converter, whose
   absence a bit of the header's payload says. The layout is transitional
   (§6): stage 9 puts a cell in the value's place.
+- **A tree-walker closure, a captured continuation and an environment
+  specifier** are 16 B in the small-object space: a header and the id of an
+  entry in the host payload table (§4.6), which holds what the kind is in
+  Rust. A bit of a specifier's header says whether it is mutable (§6 gives
+  it a third word for that, and 32 B). A continuation held the bytes of its
+  payload too, for the account; they are measured again from the payload
+  where a major traces it, since nothing changes a capture's stacks.
+  Closures and captures go to the apart lane, as the VM's closures do.
 
 **A `111` word is told by magnitude** since 5c.2 (#1055): any of its bits
 36–47 set means a block address, none an arena index (#1052's rule;
@@ -886,9 +895,9 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | a code descriptor (5c.3: no arena variant) | traced by the marker from core's layout table, not by `trace_object_children`: each of its constants, the kind's tail, nested descriptors among them, and through its host field its code store entry's link table, once a major however many of the unit's descriptors are marked, and any constants the entry holds (`CorePayloads::trace`, #943, #1055); the reference marker and the verifier by `trace_children` (`Heap::trace_vm_code`). A check build refuses a released descriptor that marking reaches (#943, "Code descriptors" in §5.2) |
 | a primitive (5c.5: no arena variant) | nothing: it is immortal, and holds the fixnum of its index in the heap's table of primitives, whose name, arity and registry index are no value (a tree-walker closure is `Closure` since #990) |
 | `Macro` | each of its `literals`, which its patterns and templates name by index (#718, §9.6); no value but its `scopes`, the id of its template scopes' set, whose bit it sets in `MarkBits::scope_sets` as an identifier does (§9.9, #789), and `carried`, a count; and its host payload (4g.8, #1026), the `Rc<MacroPayload>` the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones it out under one short access and traces it with the table closed, inside `drain` and the one fixpoint (§4.6), by its derived trace: its body, `CompiledMacro`, with `definition_env` and each `foreign_expansions` environment (`walks::env`, queued) — the latter traced since #623; the registry also roots each while its library is registered, and since #834 nothing else need once a redefinition replaces it, since an importer holds the library's cells and not its environment (`CompiledMacro`'s derived trace, #686) — and each of its relinks' records (#837, §9.6: `CarriedRelink`'s derived trace, its spellings and scope id skipped by name) |
-| `Continuation` | its host payload (#988), the `Rc<CpsContinuation>` the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones it out under one short access and queues it in the walk state, walked inside `drain` and the one fixpoint (§4.6): env (`walks::env`, queued), `dynamic_winds` — each record's before/after thunks and the handler stack it captured at its `dynamic-wind` call (`WindRecord`'s derived trace, the one tracing point for a record wherever it sits: a stack, a continuation, a prompt frame, or a `DynamicWindSetup`/`Jump` cont value), `exception_handlers`, `prompt_stack` — each frame's handler and the continuation below it (derived; the tag is a word, 4g.2), `captured_cont_env` (deduplicated worklist), `resume` (`ContValue`'s derived trace), body literals (§4.4) |
-| `Closure` | its host payload (#990), the shape's and the frame's `Rc`s the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones them out under one short access and traces them with the table closed, inside `drain` and the one fixpoint (§4.6): the shape's derived trace, its **body-expression literals** (§4.4), walked once however many closures share the shape (#989), and the captured env (queued in the walk state) |
-| `EnvironmentSpecifier` | its environment, a host payload (#992), the `Rc` the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones it out under one short access and queues it in the walk state, walked inside `drain` and the one fixpoint (§4.6); `mutable` is a flag |
+| a tree-walker capture (5c.5: no arena variant) | its host payload (#988), the `Rc<CpsContinuation>` the heap's `HostPayloadTable` holds under the object's `HostId`, named by its host field, which a major's marker hands to `CorePayloads` to trace, and the reference walks report by `host(id)` to `trace_host`, which clones it out under one short access and queues it in the walk state, walked inside `drain` and the one fixpoint (§4.6): env (`walks::env`, queued), `dynamic_winds` — each record's before/after thunks and the handler stack it captured at its `dynamic-wind` call (`WindRecord`'s derived trace, the one tracing point for a record wherever it sits: a stack, a continuation, a prompt frame, or a `DynamicWindSetup`/`Jump` cont value), `exception_handlers`, `prompt_stack` — each frame's handler and the continuation below it (derived; the tag is a word, 4g.2), `captured_cont_env` (deduplicated worklist), `resume` (`ContValue`'s derived trace), body literals (§4.4) |
+| a tree-walker closure (5c.5: no arena variant) | its host payload (#990), the shape's and the frame's `Rc`s the heap's `HostPayloadTable` holds under the object's `HostId`, named by its host field, which a major's marker hands to `CorePayloads` to trace, and the reference walks report by `host(id)` to `trace_host`, which clones them out under one short access and traces them with the table closed, inside `drain` and the one fixpoint (§4.6): the shape's derived trace, its **body-expression literals** (§4.4), walked once however many closures share the shape (#989), and the captured env (queued in the walk state) |
+| an environment specifier (5c.5: no arena variant) | its environment, a host payload (#992), the `Rc` the heap's `HostPayloadTable` holds under the object's `HostId`, named by its host field, which a major's marker hands to `CorePayloads` to trace, and the reference walks report by `host(id)` to `trace_host`, which clones it out under one short access and queues it in the walk state, walked inside `drain` and the one fixpoint (§4.6); whether it is mutable is a bit of its header |
 | `VmContinuation`, `VmDelimitedContinuation` | every word of `words`, the payload (#945): the VM's head — its three extents, each a heap vector or `()` (#944), and fixnums — a full one's re-entry boundary ids, and its copy of the register stack, frames' code words and closures and registers among fixnums; a retired register (`DEAD_SLOT` in a check build) is no reference, and `visit` passes over it as over a fixnum. Until 4e.5 these were `VmContinuationRef`/`VmDelimitedContinuationRef`, **weak keys** whose payload in `VmState`'s side tables was traced only for the ids marking reached, through the `RootProvider::trace_weak_ids` fixpoint (§9.5). A unit's link table is not traced by id since #943: the code descriptors whose entries hold it trace it as an edge, in the drain that marks them (`CorePayloads::trace` since 5c.3) |
 | `Ephemeron` | **weak key** — neither field is traced on arrival unless its key is marked already; otherwise the pair waits on its key in the marker's pending map (`patina_gc::PendingKeys`, by the key's word; 5a.12b, #609), and its key *and* datum are traced when a mark of the key wakes it, in the same `drain`, so the work is linear in either order. Until 5a.12b the fixpoint ran in rounds after marking, each rescanning every pending pair, quadratic on a chain built against the marking's order. Unretained pairs are broken (both fields cleared) before the sweep, so a dead key's datum stops being a root: once the fixpoint is over and the visitor's borrow has ended, through `&mut Heap`, since the pair is a plain field (4g.1, #1019). Stage 5 writes `BWP` into both instead (PRD §9.9); until its tag map, a broken pair is `None`. The fixpoint in `run_mark_phase` is the ephemerons' alone since 4e.5 (#945): until then it shared its rounds with the continuation ids of the row above, since separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124); a continuation is now an ordinary edge, which a retention's drain reaches. A closure only an ephemeron's datum reaches has its descriptor, and the unit's table, traced in the drain that follows the retention |
 
@@ -1150,7 +1159,9 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   account, #991)
   (`heap/host_payloads.rs`): a typed slab behind one `HeapTable`, each entry
   an internal enum inline with its owner's word (which carries the entry's
-  queued flag in a spare bit, so the slot stays four words; 5a.0.7b, #1053), keyed by a
+  queued flag in its lowest bit, which every object's tag sets, so the slot
+  stays four words; 5a.0.7b, #1053, and 5c.5, #1055, which moved it from
+  bit 47, a block address's), keyed by a
   `HostId`, one word in every build (T2-B (a) on #1053): a `u32` index and, in a check build, a
   29-bit generation, so a stale id panics, the two together a fixnum's payload, so that a block
   object's host field can hold the id itself (`HostId::to_word`, `from_word`; zero generation
@@ -1178,26 +1189,38 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   at capacity), from its registration until classification queues it,
   when it gives them back, before the sweep settles L (#1026; Q4 (a), the
   owner's ruling of 2026-12-04); they are part of `external-bytes` and not
-  of `host-payload-bytes`. The owner's trace arm reports the payload's id
-  (`SlotVisitor::host`), and the marker's `trace_host`, one arm per kind,
+  of `host-payload-bytes`. The owners are in the blocks since 5c.5 (#1055),
+  but a macro, an arena object until 5c.10. An owner in the blocks names its
+  entry in its layout's host field, and a major's marker, once its own stack
+  is empty, hands the field's id to `CorePayloads` (`heap/arena_space.rs`),
+  which traces the entry, each once a major. A code descriptor's host field
+  names an entry of the code store in the same way, so the store's ids carry
+  a bit that says so (`CODE_ID`), and the marker, which keeps one bit per
+  index it has traced, is handed the two tables' ids interleaved. A macro's
+  trace arm, and the reference walks for every kind, report the id
+  (`SlotVisitor::host`) to `trace_host`; both trace what the entry holds by
+  `trace_payload`, one arm per kind. The read
   clones the payload's `Rc`s out (a capture's one, a closure's two, a
   specifier's one, a macro's one) under one short unguarded access
   (`HostPayloadTable::clone_out`) and traces them with the table closed, in
   `drain`, which the mark phase runs in every ephemeron round, so payloads
   are inside the one fixpoint (`PRD/GC_PRD.md` §9.5). That read takes any
-  kind, so a check build holds the entry's recorded owner to the object
-  being traced instead (`HostPayloadTable::check_owner`, with its positive
-  control
-  `heap::host_payloads::tests::a_check_build_refuses_a_payload_reported_by_another_object`). Classification reads the table's
+  kind, so a check build holds an entry to its owner instead. Where a walk
+  reports the id, the entry's recorded owner must be the object being
+  traced (`HostPayloadTable::check_owner`). A major's marker has the id and
+  not the object, so it is held to two facts: as many handles were marked as
+  payloads traced, and at the prune, an entry's owner is live just where the
+  entry was traced (`CorePayloads::prune`). An object naming another's entry
+  breaks one or the other: both live, the first
+  (`heap::host_payloads::tests::a_check_build_refuses_a_payload_reported_by_another_object`);
+  the owner dead, the second (`a_check_build_refuses_a_payload_left_unqueued`,
+  and the closures' and specifiers' of the same name). Classification reads the table's
   own list by its owners' mark bits, queues the dead entries there and as
   `FinalKind::HostPayload` here, and moves and drops nothing; nothing
   registers a payload with the registry. A check build asserts, in the
-  object arena's sweep, that each dead owner's entry was queued, owned by
+  object arena's sweep, that each dead macro's entry was queued, owned by
   that slot (`HostPayloadTable::assert_queued`, with its positive control
-  `heap::host_payloads::tests::a_check_build_refuses_a_payload_left_unqueued`,
-  `a_check_build_refuses_a_closure_left_unqueued` for closures,
-  `a_check_build_refuses_a_specifier_left_unqueued` for specifiers and
-  `a_check_build_refuses_a_macro_left_unqueued` for macros).
+  `heap::host_payloads::tests::a_check_build_refuses_a_macro_left_unqueued`).
   The sweep that frees an owner drops nothing of its payload.
 - **The drain** (`finalize_after_collection`) is one out-of-line function
   that both collection entries call once a collection ran and `with_roots`

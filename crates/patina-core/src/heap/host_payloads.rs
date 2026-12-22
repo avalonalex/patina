@@ -5,12 +5,14 @@
 //!
 //! An object of such a kind holds a [`HostId`], and the table holds the
 //! payload: a tree-walker capture's `Rc<CpsContinuation>`
-//! (`HeapObjectData::Continuation`, 4f.3, #988), and a tree-walker
-//! closure's shape and frame, two `Rc`s (`HeapObjectData::Closure`, 4f.5,
+//! (4f.3, #988), and a tree-walker
+//! closure's shape and frame, two `Rc`s (4f.5,
 //! #990), and an environment specifier's environment, a namespace's or a
-//! host's frame's `Rc` (`HeapObjectData::EnvironmentSpecifier`, 4f.7,
+//! host's frame's `Rc` (4f.7,
 //! #992), and a macro's compiled body and the relinks it carries, behind
-//! one `Rc` (`HeapObjectData::Macro`, 4g.8, #1026). Before the table the object held the `Rc` itself, and the sweep
+//! one `Rc` (`HeapObjectData::Macro`, 4g.8, #1026). The first three kinds'
+//! objects are in the collector's blocks since 5c.5 (#1055,
+//! `heap/block_objects.rs`). Before the table the object held the `Rc` itself, and the sweep
 //! that freed the object dropped it under the heap's mutable borrow, with
 //! whatever the last `Rc` held: a `ContEnv` chain as deep as a recursion,
 //! namespaces, placeholder stores. Now no payload of any kind drops in the
@@ -47,7 +49,9 @@
 //!   allocated as (5a.0.7b, #1053),
 //!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
 //!   owner's trace arm (`trace_object_children`) reports the id
-//!   (`SlotVisitor::host`), and `trace_host`, one arm per kind,
+//!   (`SlotVisitor::host`), or a major's marker reads it from a block
+//!   owner's host field (`CorePayloads`, `heap/arena_space.rs`), and
+//!   `trace_payload` traces what it holds, one arm per kind: the read
 //!   clones the payload's `Rc`s out (a capture's one, a closure's two, a
 //!   specifier's one, a macro's one) under one short access
 //!   ([`HostPayloadTable::clone_out`]) and traces them with the table
@@ -109,9 +113,9 @@ pub use patina_gc::HostId;
 /// What a host payload is: a closed enum, one arm a kind. Every kind since
 /// #992; 5a's trait replaces the enum (§14). Every match names its arms.
 pub(crate) enum HostPayload {
-    /// A tree-walker capture (`HeapObjectData::Continuation`).
+    /// A tree-walker capture.
     Continuation(Rc<CpsContinuation>),
-    /// A tree-walker closure (`HeapObjectData::Closure`, #990): its lambda's
+    /// A tree-walker closure (#990): its lambda's
     /// shape, shared by every closure of that lambda (#989), and the frame
     /// it captured.
     Closure {
@@ -119,7 +123,7 @@ pub(crate) enum HostPayload {
         env: Rc<Environment>,
     },
     /// An environment specifier's environment
-    /// (`HeapObjectData::EnvironmentSpecifier`, #992): a namespace,
+    /// (#992): a namespace,
     /// parentless or a host's, or, built by a host through
     /// `Cx::alloc_environment_specifier`, a raw frame (#835), which the VM
     /// refuses where it is used. Only a namespace carries a
