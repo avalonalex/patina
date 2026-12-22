@@ -1719,17 +1719,14 @@ fn identifier_fields() {
 fn a_relinked_name_lives_and_dies_with_its_identifiers() {
     let mut heap = Heap::new();
     let symbols = heap.stats().symbols;
-    let name = heap.alloc_relinked_name(Rc::from("secret.9-1"));
+    let name = heap.alloc_relinked_name("secret.9-1");
     let first = heap.alloc_relinked_identifier(name, ScopeSet::new());
     let second = heap.alloc_relinked_identifier(name, scope_set_of(&[941]));
     let root = heap.alloc_pair(second, TaggedValue::NULL);
     collect_from(&mut heap, &[root]);
     super::sentinels::assert_freed(&heap, first, "the identifier no root reaches");
     assert_eq!(heap.get_symbol_name(name), Some("secret.9-1"));
-    assert_eq!(
-        heap.get_identifier_data(second).unwrap().0.as_ref(),
-        "secret.9-1"
-    );
+    assert_eq!(heap.get_identifier_data(second).unwrap().0, "secret.9-1");
     assert_eq!(heap.stats().symbols, symbols);
     collect_from(&mut heap, &[]);
     super::sentinels::assert_freed(&heap, second, "the last identifier");

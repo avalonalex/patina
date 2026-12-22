@@ -2,7 +2,7 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has eight kinds: the pair (§6's first row: no header, car and cdr),
+//! It has ten kinds: the pair (§6's first row: no header, car and cdr),
 //! which every pair of the heap is since 5b.5 (#1054); the code descriptor
 //! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
 //! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
@@ -11,7 +11,9 @@
 //! and the primitive procedure and the parameter object, headered on `1111`,
 //! and the tree-walker's closure and continuation and the environment
 //! specifier, each an id in the host payload table, since 5c.5
-//! (`heap/block_objects.rs`).
+//! (`heap/block_objects.rs`); and the symbol, headered on `1111` with its
+//! name in place, and that of a name too long for the space, since 5c.6
+//! (`heap/symbols.rs`).
 //! The collector's blocks hold them, and its marker reads this table to
 //! trace them. The other objects are still the
 //! arenas', foreign to a layout, which a major is lent as its foreign
@@ -146,6 +148,25 @@ patina_gc::declare_layouts! {
         never_barrier: true,
         fields { payload: host }
     }
+    // A symbol (§6; 5c.6, #1055), in the non-moving space: its name's
+    // fixed-seed hash, and the name in UTF-8, whose bytes the header counts.
+    // Pointer-free, and written only by its initializing stores
+    // (`heap/symbols.rs`). Its tag is `1101` from 5f.
+    kind Symbol = 8 {
+        tag: 0b1111,
+        header: 52,
+        never_barrier: true,
+        fields { hash: raw(u64) },
+        tail: units(u8)
+    }
+    // A symbol whose name is over the space's 8 KiB: the name is a host
+    // payload (E8 on #1055).
+    kind LongSymbol = 9 {
+        tag: 0b1111,
+        header: 53,
+        never_barrier: true,
+        fields { hash: raw(u64), name: host }
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -178,7 +199,9 @@ patina_gc::declare_layouts! {
 // parameter's two fields are both `value`, its converter's word fixnum 0
 // where it has none. A tree-walker closure's, a continuation's and a
 // specifier's one field is its payload's id, which `CorePayloads::id_of`
-// reads back, and nothing writes one after its allocation.
+// reads back, and nothing writes one after its allocation. A symbol's hash
+// and its name's bytes are no reference, and a long one's `name` is its
+// payload's id; `Heap::alloc_symbol` writes them, and nothing one after.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
@@ -193,7 +216,7 @@ mod tests {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 8);
+        assert_eq!(kinds.len(), 10);
         let pair = &Pair::LAYOUT;
         assert_eq!(table.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
         assert_eq!(pair.header, HeaderRule::Headerless);
@@ -312,6 +335,32 @@ mod tests {
                 [("header", FieldRole::Header), ("payload", FieldRole::Host)]
             );
         }
+
+        // The symbol (5c.6, #1055): its hash, then its name's bytes; and
+        // that of a long name, whose name is a payload.
+        for (layout, kind, code) in [
+            (&Symbol::LAYOUT, Symbol::KIND, 52),
+            (&LongSymbol::LAYOUT, LongSymbol::KIND, 53),
+        ] {
+            assert_eq!(layout.header, HeaderRule::Typed { code });
+            assert_eq!(table.kind_of(Tag::new(0b0111), Some(code)), Some(kind));
+            assert!(layout.never_barrier && !layout.holds_values());
+        }
+        assert_eq!(
+            roles(&Symbol::LAYOUT),
+            [("header", FieldRole::Header), ("hash", FieldRole::Raw)]
+        );
+        let sizes = [0, 1, 16, 17].map(|len| Symbol::LAYOUT.size_for(len));
+        assert_eq!(sizes, [16, 32, 32, 48].map(Some));
+        assert_eq!(
+            roles(&LongSymbol::LAYOUT),
+            [
+                ("header", FieldRole::Header),
+                ("hash", FieldRole::Raw),
+                ("name", FieldRole::Host)
+            ]
+        );
+        assert_eq!(LongSymbol::LAYOUT.size_for(0), Some(32));
     }
 
     /// The model's reference predicate agrees with the heap values' own,

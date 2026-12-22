@@ -135,6 +135,9 @@ pub(crate) enum HostPayload {
     /// 4g.8, #1026), behind one `Rc`, so that the arm is one word and the
     /// slot stays four (`a_slot_is_four_words_in_release`).
     Macro(Rc<MacroPayload>),
+    /// The name of a symbol too long for the non-moving space (5c.6, E8 on
+    /// #1055; `heap/symbols.rs`): bytes, which hold no value.
+    Name(Rc<str>),
 }
 
 /// What a macro object holds in Rust (4g.8, #1026): its compiled rules, and
@@ -400,7 +403,8 @@ impl HostPayloadTable {
             HostPayload::Macro(m) => m.bytes,
             HostPayload::Continuation(_)
             | HostPayload::Closure { shape: _, env: _ }
-            | HostPayload::Environment(_) => 0,
+            | HostPayload::Environment(_)
+            | HostPayload::Name(_) => 0,
         };
         let (id, change) = self.slab.with_mut(|slab| {
             let generation = slab.next_generation.advance();
@@ -487,7 +491,8 @@ impl HostPayloadTable {
             HostPayload::Continuation(k) => Rc::clone(k),
             HostPayload::Closure { shape: _, env: _ }
             | HostPayload::Environment(_)
-            | HostPayload::Macro(_) => wrong_kind(id),
+            | HostPayload::Macro(_)
+            | HostPayload::Name(_) => wrong_kind(id),
         })
     }
 
@@ -504,7 +509,8 @@ impl HostPayloadTable {
                 HostPayload::Closure { shape, env } => (Rc::clone(shape), Rc::clone(env)),
                 HostPayload::Continuation(_)
                 | HostPayload::Environment(_)
-                | HostPayload::Macro(_) => wrong_kind(id),
+                | HostPayload::Macro(_)
+                | HostPayload::Name(_) => wrong_kind(id),
             })
         }
     }
@@ -518,7 +524,8 @@ impl HostPayloadTable {
             HostPayload::Environment(env) => Rc::clone(env),
             HostPayload::Continuation(_)
             | HostPayload::Closure { shape: _, env: _ }
-            | HostPayload::Macro(_) => wrong_kind(id),
+            | HostPayload::Macro(_)
+            | HostPayload::Name(_) => wrong_kind(id),
         })
     }
 
@@ -531,7 +538,21 @@ impl HostPayloadTable {
             HostPayload::Macro(m) => Rc::clone(m),
             HostPayload::Continuation(_)
             | HostPayload::Closure { shape: _, env: _ }
-            | HostPayload::Environment(_) => wrong_kind(id),
+            | HostPayload::Environment(_)
+            | HostPayload::Name(_) => wrong_kind(id),
+        })
+    }
+
+    /// The symbol's name `id` names, its `Rc` cloned out under one short
+    /// access (5c.6, #1055).
+    #[track_caller]
+    pub(crate) fn name(&self, id: HostId) -> Rc<str> {
+        self.slab.with(|slab| match slab.slot(id) {
+            HostPayload::Name(name) => Rc::clone(name),
+            HostPayload::Continuation(_)
+            | HostPayload::Closure { shape: _, env: _ }
+            | HostPayload::Environment(_)
+            | HostPayload::Macro(_) => wrong_kind(id),
         })
     }
 
@@ -556,6 +577,7 @@ impl HostPayloadTable {
                 },
                 HostPayload::Environment(env) => HostPayload::Environment(Rc::clone(env)),
                 HostPayload::Macro(m) => HostPayload::Macro(Rc::clone(m)),
+                HostPayload::Name(name) => HostPayload::Name(Rc::clone(name)),
             })
         }
     }
@@ -627,7 +649,8 @@ impl HostPayloadTable {
                         HostPayload::Environment(_)
                         | HostPayload::Continuation(_)
                         | HostPayload::Closure { shape: _, env: _ }
-                        | HostPayload::Macro(_),
+                        | HostPayload::Macro(_)
+                        | HostPayload::Name(_),
                     )
                     | None => None,
                 })
@@ -652,7 +675,8 @@ impl HostPayloadTable {
                         HostPayload::Closure { shape: _, env: _ }
                         | HostPayload::Continuation(_)
                         | HostPayload::Environment(_)
-                        | HostPayload::Macro(_),
+                        | HostPayload::Macro(_)
+                        | HostPayload::Name(_),
                     )
                     | None => {}
                 }
@@ -720,7 +744,8 @@ impl HostPayloadTable {
                         // before the sweep settles L (#1026).
                         HostPayload::Macro(m) => released += m.bytes,
                         HostPayload::Continuation(_)
-                        | HostPayload::Closure { shape: _, env: _ } => {}
+                        | HostPayload::Closure { shape: _, env: _ }
+                        | HostPayload::Name(_) => {}
                     }
                 }
             }

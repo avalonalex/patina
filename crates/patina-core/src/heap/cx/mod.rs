@@ -424,7 +424,7 @@ impl<'gc> Cx<'gc> {
     pub fn get_identifier_data(&self, v: Value<'gc>) -> Option<(Rc<str>, ScopeSet)> {
         let heap = self.heap.borrow();
         let (name, scopes) = heap.get_identifier_data(v.tagged())?;
-        Some((Rc::clone(name), scopes.clone()))
+        Some((Rc::from(name), scopes.clone()))
     }
 
     /// [`Heap::get_macro`]: the body, cloned out of the macro's payload.
@@ -1307,7 +1307,7 @@ impl<'gc> Cx<'gc> {
     /// ([`Cx::alloc_relinked_identifier`]). No table holds it. Raw: it
     /// answers the raw [`RelinkedName`].
     pub fn relinked_name(&mut self, spelling: Rc<str>) -> RelinkedName<'gc> {
-        let word = self.heap.borrow_mut().alloc_relinked_name(spelling);
+        let word = self.heap.borrow_mut().alloc_relinked_name(&spelling);
         RelinkedName {
             name: self.brand(word),
         }

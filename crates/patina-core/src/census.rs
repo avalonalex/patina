@@ -439,6 +439,7 @@ pub(crate) mod imp {
     pub(crate) const V_RECORD: usize = 11;
     pub(crate) const V_IDENTIFIER: usize = 12;
     /// A primitive and a parameter, in the blocks since 5c.5.
+    pub(crate) const V_SYMBOL: usize = 4;
     pub(crate) const V_PROCEDURE: usize = 7;
     pub(crate) const V_PARAMETER: usize = 14;
     /// A tree-walker capture and an environment specifier, there too.

@@ -352,7 +352,7 @@ mod tests {
         let second = heap.alloc_identifier("b".into(), spilled.clone());
         let written = heap.alloc_source_identifier("c".into());
         let (name, scopes) = heap.get_identifier_data(first).unwrap();
-        assert_eq!((&**name, scopes), ("a", &spilled));
+        assert_eq!((name, scopes), ("a", &spilled));
         assert_eq!(
             heap.get_identifier_data_any(second),
             Some(("b".into(), spilled))

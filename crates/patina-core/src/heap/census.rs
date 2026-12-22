@@ -287,6 +287,18 @@ impl Heap {
                 let bytes = super::block_objects::HANDLE_BYTES as u64;
                 return Some((bytes, imp::class_of(Arena::Object, Variant(variant))));
             }
+            // A symbol (5c.6), sized by its header; the scan does not count
+            // the name a long one's entry holds.
+            let symbol = imp::class_of(Arena::Object, Variant(imp::V_SYMBOL));
+            if kind == super::layouts::LongSymbol::KIND {
+                return Some((super::symbols::LONG_BYTES as u64, symbol));
+            }
+            if kind == super::layouts::Symbol::KIND {
+                // SAFETY: the header of the symbol `object_start` found.
+                let header = unsafe { start.cast::<u64>().read() };
+                let bytes = super::symbols::symbol_bytes((header >> 16) as usize);
+                return Some((bytes as u64, symbol));
+            }
             if kind != super::layouts::Code::KIND {
                 return None;
             }
@@ -429,14 +441,6 @@ mod tests {
                     imag: TaggedValue::fixnum(2),
                 },
                 false,
-            ),
-            (
-                "Symbol",
-                HeapObjectData::Symbol {
-                    name: Rc::from("s"),
-                    hash: 0,
-                },
-                true,
             ),
             // Plain since its location became an id in the document
             // tables (#791), and its scope set one in the scope-set table
