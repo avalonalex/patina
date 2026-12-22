@@ -28,7 +28,7 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         H::Rational(r) => nd(r),
         H::Real(f) => nd(f),
         H::Complex { real, imag } => nd(real) || nd(imag),
-        H::Symbol(s) => nd(s),
+        H::Symbol { name, hash } => nd(name) || nd(hash),
         H::Bytevector(v) => nd(v),
         H::Exception {
             kind,
@@ -80,7 +80,7 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         H::Rational(r) => (1, 0, 8 + 8 * (digits(r.numer()) + digits(r.denom()))),
         H::Real(_) => (2, 0, 16),
         H::Complex { .. } => (3, 0, 24),
-        H::Symbol(_) => (4, 0, 16),
+        H::Symbol { .. } => (4, 0, 16),
         H::Bytevector(v) => (5, v.len(), 8 + round8(v.len() as u64)),
         H::Exception { irritants, .. } => {
             (6, irritants.len(), 8 + 8 * (2 + irritants.len() as u64))
@@ -430,7 +430,14 @@ mod tests {
                 },
                 false,
             ),
-            ("Symbol", HeapObjectData::Symbol(Rc::from("s")), true),
+            (
+                "Symbol",
+                HeapObjectData::Symbol {
+                    name: Rc::from("s"),
+                    hash: 0,
+                },
+                true,
+            ),
             // Plain since its location became an id in the document
             // tables (#791), and its scope set one in the scope-set table
             // (#788).

@@ -311,7 +311,11 @@ hash read `heap_index()`, and no table's order moved; a block pair hashes by
 its whole address, which `heap_index()` would cut to 32 bits or refuse in a
 check build. The stamp is masked so that a check build hashes as a release
 build does. No `HASHED` bit: nothing moves before stage 8
-(`PRD/GC_PRD.md` §2 row 10).
+(`PRD/GC_PRD.md` §2 row 10). A symbol hashes by its name instead (5c.6,
+#1055): a fixed-seed hash the symbol holds (`symbol_name_hash`), the one
+`equal-hash` gives it too, the same in every run and heap. A program can keep
+a symbol's hash and drop the symbol, and once the symbol table is weak the
+symbol it makes again from the name has another word.
 
 **The transitional tag alias** (5b.5, #1054). A layout `Tag` has bit 2
 set, and a pair's tag `011` has it clear until 5f gives the pair `0100`.

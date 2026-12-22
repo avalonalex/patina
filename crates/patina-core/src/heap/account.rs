@@ -267,7 +267,7 @@ impl HeapObjectData {
         match self {
             HeapObjectData::BigInt(n) => bigint_payload(n),
             HeapObjectData::Rational(r) => bigint_payload(r.numer()) + bigint_payload(r.denom()),
-            HeapObjectData::Symbol(name) => name.len(),
+            HeapObjectData::Symbol { name, hash: _ } => name.len(),
             HeapObjectData::Bytevector(bytes) => bytes.capacity(),
             HeapObjectData::Exception {
                 kind,
