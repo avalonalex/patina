@@ -198,15 +198,20 @@ pub mod space_id {
     /// The non-moving space (5c.1, #1055): what must never move, allocated
     /// old by `alloc_old`, marked and swept as the small-object space is.
     pub const NMS: u8 = 2;
+    /// The non-moving space's blocks for code descriptors, a class of their
+    /// own (5c.6, #1055): a hole of one is only ever a descriptor's again.
+    /// In all else [`NMS`]'s.
+    pub const CODE: u8 = 3;
     /// The immortal space (5c.1, #1055): never swept and never scanned.
-    pub const IMMORTAL: u8 = 3;
+    pub const IMMORTAL: u8 = 4;
 
     /// Whether a block of `space` holds objects a major marks and sweeps:
-    /// the small-object and non-moving spaces' (§7). Each is swept at
+    /// the small-object space's and the non-moving space's two classes'
+    /// (§7). Each is swept at
     /// majors only, every collection being one until stage 7.
     #[inline(always)]
     pub const fn is_swept(space: u8) -> bool {
-        matches!(space, SOS | NMS)
+        matches!(space, SOS | NMS | CODE)
     }
 }
 
@@ -850,6 +855,8 @@ struct PoolState {
     recyclable: BlockList,
     /// The non-moving space's recyclable blocks (5c.1, #1055).
     old_recyclable: BlockList,
+    /// The recyclable blocks of the descriptors' class (5c.6, #1055).
+    code_recyclable: BlockList,
     /// The next block the cycle's scan classifies.
     scan: u32,
     /// The frontier at the last flip, where the scan stops: a block claimed
@@ -946,6 +953,7 @@ impl BlockPool {
             let list = match space {
                 space_id::SOS => &mut state.recyclable,
                 space_id::NMS => &mut state.old_recyclable,
+                space_id::CODE => &mut state.code_recyclable,
                 _ => panic!("block {} of space {space} filed as recyclable", block.0),
             };
             self.push(state.frontier, list, block);
@@ -962,6 +970,7 @@ impl BlockPool {
         self.state.with(|state| match space {
             space_id::SOS => self.pop(&mut state.recyclable),
             space_id::NMS => self.pop(&mut state.old_recyclable),
+            space_id::CODE => self.pop(&mut state.code_recyclable),
             _ => panic!("no recyclable list for space {space}"),
         })
     }
@@ -988,6 +997,7 @@ impl BlockPool {
             state.scan_end = state.frontier;
             state.recyclable = BlockList::default();
             state.old_recyclable = BlockList::default();
+            state.code_recyclable = BlockList::default();
         });
     }
 

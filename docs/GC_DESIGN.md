@@ -1690,11 +1690,14 @@ outlived its object, which the frames and `running` never hold.
 #1055, PRD §19). Until 5c.3 a descriptor's object slot came from a free
 list of the descriptors' own, so that no other object's slot became a
 descriptor's and a value a host held past its collection did not read as
-the next form's code. The non-moving space keeps that property: it holds
-descriptors alone, since no other kind is allocated old until a later
-stage moves one there, and that stage gives the descriptors a class of
-their own in it. A stale word of another kind is a pair's `011` or an arena
-index, neither of which names a block object under `111`. A stale word of
+the next form's code. The non-moving space keeps that property by its
+blocks: the descriptors have a class of their own in it (`space_id::CODE`,
+`Spaces::alloc_code`; 5c.6, #1055), with its own buffer, lane and
+recyclable list, so that no other kind's object leaves a hole a descriptor
+is allocated in. Only a block with nothing live left passes from another
+kind to the descriptors, over the one free list. A stale word of a pair
+(`011`), of a VM closure (`110`) or of an arena index names no block object
+under `111` at all. A stale word of
 a dead descriptor reads as no live descriptor: step 8 writes `DEAD_STORE`
 into its host word in every build (`Heap::forget_dead_descriptors`), and a
 check build's sweep poisons its granules, which the accessors refuse. Its
