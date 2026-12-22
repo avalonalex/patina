@@ -291,7 +291,12 @@ impl Heap {
             if kind == super::layouts::LongSymbol::KIND {
                 return Some((super::symbols::LONG_BYTES as u64, symbol));
             }
-            if kind == super::layouts::Symbol::KIND {
+            if [
+                super::layouts::Symbol::KIND,
+                super::layouts::LoneSymbol::KIND,
+            ]
+            .contains(&kind)
+            {
                 // SAFETY: the header of the symbol `object_start` found.
                 let header = unsafe { start.cast::<u64>().read() };
                 let bytes = super::symbols::symbol_bytes((header >> 16) as usize);

@@ -18,7 +18,9 @@
 //! (ruling 8 (4) on #782): the hash a symbol holds is fixed, so a program
 //! could choose names that collide under it. It names no symbol made outside
 //! it: a relinked spelling's (#837) and a prompt tag's name are symbols no
-//! table holds.
+//! table holds. A symbol's header says which it is, for good: one no table
+//! holds is of a kind of its own ([`LoneSymbol`]), or, where its name is
+//! long, has [`LONE`] in its header.
 //!
 //! **The table is weak** (SD2 and ruling 8 on #782): no marking takes it for
 //! a root. A major drops the entries of the symbols it found dead
@@ -35,13 +37,14 @@
 use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;
 
+use super::block_objects::{HEADER_CODE, LONE_SYMBOL, LONG_SYMBOL, SYMBOL};
 use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
-use super::layouts::{LongSymbol, Symbol};
+use super::layouts::{LoneSymbol, LongSymbol, Symbol};
 use super::{GC_CHECK, Heap};
 use crate::tagged_value::TaggedValue;
 use patina_gc::space::blocks::SMALL_MAX;
-use patina_gc::{Address, HostId, Word};
+use patina_gc::{Address, HostId};
 
 /// The byte offsets of a symbol's words after its header.
 const HASH: usize = std::mem::offset_of!(Symbol, hash);
@@ -53,7 +56,12 @@ const LONG_NAME: usize = std::mem::offset_of!(LongSymbol, name);
 const _: () = {
     assert!(HASH == 8 && NAME == 16);
     assert!(std::mem::offset_of!(LongSymbol, hash) == 8 && LONG_NAME == 16);
+    assert!(std::mem::offset_of!(LoneSymbol, hash) == HASH && size_of::<LoneSymbol>() == NAME);
 };
+
+/// A long symbol's header payload where the intern table does not hold it;
+/// 0 where it does.
+const LONE: u64 = 1;
 
 /// The longest name a symbol holds in place.
 pub(super) const INLINE_MAX: usize = SMALL_MAX - NAME;
@@ -172,12 +180,6 @@ impl InternTable {
         }
     }
 
-    /// Whether the table holds `symbol`, whose name is `name`. It compares
-    /// words, and reads no symbol.
-    fn holds(&self, name: &str, symbol: TaggedValue) -> bool {
-        self.find(self.hash(name), |held| held == symbol).is_some()
-    }
-
     /// Add `symbol`, whose name's keyed hash is `hash` and which the table
     /// does not hold.
     fn insert(&mut self, hash: u64, symbol: TaggedValue) {
@@ -243,23 +245,6 @@ impl InternTable {
     }
 }
 
-/// The name of the symbol at `start`, whose header is `header`.
-///
-/// # Safety
-///
-/// `start` is the first byte of a [`Symbol`] of a heap's blocks, with its
-/// reservation's provenance, and nothing frees it for `'a`.
-#[inline(always)]
-unsafe fn name_at<'a>(start: std::ptr::NonNull<u8>, header: u64) -> &'a str {
-    // SAFETY: the caller's: a symbol holds as many bytes after its hash as
-    // its header says, which `alloc_symbol` copied from a `str` and nothing
-    // writes again.
-    unsafe {
-        let name = start.byte_add(NAME).as_ptr();
-        std::str::from_utf8_unchecked(std::slice::from_raw_parts(name, (header >> 16) as usize))
-    }
-}
-
 impl Heap {
     /// Intern a symbol (returns existing if already interned)
     pub fn intern_symbol(&mut self, name: &str) -> TaggedValue {
@@ -267,7 +252,7 @@ impl Heap {
         if let Some(symbol) = self.interned(hash, name) {
             return symbol;
         }
-        let symbol = self.alloc_symbol(name);
+        let symbol = self.make_symbol(name, true);
         self.intern_table.insert(hash, symbol);
         symbol
     }
@@ -292,14 +277,15 @@ impl Heap {
     /// Whether `value` is a symbol the heap's intern table holds.
     pub(crate) fn is_interned_symbol(&self, value: TaggedValue) -> bool {
         self.get_symbol_name(value)
-            .is_some_and(|name| self.intern_table.holds(name, value))
+            .is_some_and(|name| self.interned(self.intern_table.hash(name), name) == Some(value))
     }
 
     /// Whether an ephemeron whose key is `key` holds it as an ordinary
     /// field: an interned symbol, which a program can make again from its
     /// name (ruling 8 on #782). For the markings: a major has the heap's
-    /// collector out, so this reads the symbol by the reservation's base,
-    /// where [`Heap::is_interned_symbol`] asks the collector.
+    /// collector out, so this reads the symbol's header by the reservation's
+    /// base, and only that, where [`Heap::is_interned_symbol`] asks the
+    /// table.
     ///
     /// # Safety
     ///
@@ -311,7 +297,6 @@ impl Heap {
     ///
     /// Where `key`'s address is outside the heap's reservation.
     pub(super) unsafe fn is_strong_key(&self, key: TaggedValue) -> bool {
-        use super::block_objects::{HEADER_CODE, LONG_SYMBOL, SYMBOL};
         if !key.is_block_object() {
             return false;
         }
@@ -324,40 +309,33 @@ impl Heap {
         // (`Address::of_word`), of an object the caller promises is there,
         // so its header, the first word of every block object under `111`,
         // is initialized, and a marking writes no object.
-        let (start, header) = unsafe {
-            let start = self
-                .reservation_base
-                .with_addr(std::num::NonZeroUsize::new_unchecked(address));
-            (start, start.cast::<u64>().read())
+        let header = unsafe {
+            self.reservation_base
+                .with_addr(std::num::NonZeroUsize::new_unchecked(address))
+                .cast::<u64>()
+                .read()
         };
         match header & HEADER_CODE {
-            SYMBOL => {
-                // SAFETY: a symbol, by its header, whose name follows its
-                // hash, as `Heap::get_symbol_name` reads it.
-                let name = unsafe { name_at(start, header) };
-                self.intern_table.holds(name, key)
-            }
-            LONG_SYMBOL => {
-                // SAFETY: a long symbol, by its header: its third word is
-                // its payload's id, which `alloc_symbol` wrote.
-                let id = unsafe { start.byte_add(LONG_NAME).cast::<u64>().read() };
-                HostId::from_word(Word::from_raw(id)).is_some_and(|id| {
-                    self.intern_table
-                        .holds(&self.handles.payloads().name(id), key)
-                })
-            }
+            SYMBOL => true,
+            LONG_SYMBOL => header >> 16 != LONE,
             _ => false,
         }
     }
 
-    /// A symbol object named `name`, with its name's hash
-    /// ([`symbol_name_hash`]): the one constructor of a symbol, interned by
-    /// its caller or by none.
+    /// A symbol named `name` that the intern table does not hold: a relinked
+    /// spelling's, or a prompt tag's name.
     ///
     /// # Panics
     ///
     /// While a collection has the collector out.
     pub(super) fn alloc_symbol(&mut self, name: &str) -> TaggedValue {
+        self.make_symbol(name, false)
+    }
+
+    /// A symbol object named `name`, with its name's hash
+    /// ([`symbol_name_hash`]): the one constructor of a symbol. Its header
+    /// says whether its caller puts it in the intern table, `interned`.
+    fn make_symbol(&mut self, name: &str, interned: bool) -> TaggedValue {
         let bytes = symbol_bytes(name.len());
         let long = name.len() > INLINE_MAX;
         let charged = charged_bytes(name.len());
@@ -370,9 +348,12 @@ impl Heap {
         let start = region.alloc_old(&self.mutator, bytes);
         let (header, id) = if long {
             let id = (self.handles.payloads()).register(HostPayload::Name(Rc::from(name)));
-            (LongSymbol::LAYOUT.header_word(0), Some(id))
-        } else {
+            let payload = if interned { 0 } else { LONE };
+            (LongSymbol::LAYOUT.header_word(payload), Some(id))
+        } else if interned {
             (Symbol::LAYOUT.header_word(name.len() as u64), None)
+        } else {
+            (LoneSymbol::LAYOUT.header_word(name.len() as u64), None)
         };
         // SAFETY: initializing stores into the `bytes` bytes `alloc_old`
         // just took for this heap's carrier: 16-aligned, of the data,
@@ -407,14 +388,18 @@ impl Heap {
     #[inline]
     pub fn get_symbol_name(&self, tv: TaggedValue) -> Option<&str> {
         let (header, _) = self.headered(tv)?;
-        if header & super::block_objects::HEADER_CODE == super::block_objects::SYMBOL {
+        if matches!(header & HEADER_CODE, SYMBOL | LONE_SYMBOL) {
             // SAFETY: a symbol of this heap, by its header, which holds as
             // many bytes of UTF-8 after its hash as the header says
             // (`alloc_symbol` copied them from a `str`). Nothing writes them
             // again, and nothing frees them while the heap is borrowed.
             return Some(unsafe {
-                let at = Address::of_word(tv.to_word());
-                name_at(self.regions().ptr_in_data(at), header)
+                let at = Address::new(Address::of_word(tv.to_word()).get() + NAME);
+                let bytes = std::slice::from_raw_parts(
+                    self.regions().ptr_in_data(at).as_ptr(),
+                    (header >> 16) as usize,
+                );
+                std::str::from_utf8_unchecked(bytes)
             });
         }
         self.long_name(tv)
@@ -434,7 +419,7 @@ impl Heap {
     /// The payload of the symbol `tv`'s name, if its name is a long one.
     pub(super) fn long_name_id(&self, tv: TaggedValue) -> Option<HostId> {
         let (header, _) = self.headered(tv)?;
-        if header & super::block_objects::HEADER_CODE != super::block_objects::LONG_SYMBOL {
+        if header & HEADER_CODE != LONG_SYMBOL {
             return None;
         }
         let at = Address::new(Address::of_word(tv.to_word()).get() + LONG_NAME);
@@ -444,9 +429,8 @@ impl Heap {
     /// The hash the symbol `tv` holds, or `None` if it is none.
     #[inline]
     pub(super) fn symbol_hash(&self, tv: TaggedValue) -> Option<u64> {
-        use super::block_objects::{HEADER_CODE, LONG_SYMBOL, SYMBOL};
         let (header, hash) = self.headered(tv)?;
-        matches!(header & HEADER_CODE, SYMBOL | LONG_SYMBOL).then(|| {
+        matches!(header & HEADER_CODE, SYMBOL | LONG_SYMBOL | LONE_SYMBOL).then(|| {
             let hash = hash.load();
             debug_assert!(!GC_CHECK || hash != patina_gc::GC_POISON);
             hash.raw()
@@ -487,9 +471,9 @@ impl Heap {
     /// Check if value is a symbol
     #[inline]
     pub fn is_symbol(&self, tv: TaggedValue) -> bool {
-        use super::block_objects::{HEADER_CODE, LONG_SYMBOL, SYMBOL};
-        self.headered(tv)
-            .is_some_and(|(header, _)| matches!(header & HEADER_CODE, SYMBOL | LONG_SYMBOL))
+        self.headered(tv).is_some_and(|(header, _)| {
+            matches!(header & HEADER_CODE, SYMBOL | LONG_SYMBOL | LONE_SYMBOL)
+        })
     }
 }
 
@@ -698,6 +682,11 @@ mod tests {
             heap.alloc_symbol("key"),
             heap.alloc_symbol(&long),
         ];
+        for key in keys {
+            // SAFETY: a symbol just made.
+            let strong = unsafe { heap.is_strong_key(key) };
+            assert_eq!(strong, heap.is_interned_symbol(key), "by header and table");
+        }
         let made = keys.map(|key| {
             let datum = heap.alloc_pair(key, TaggedValue::fixnum(1));
             (heap.alloc_ephemeron(key, datum), datum)

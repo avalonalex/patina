@@ -259,8 +259,11 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   the non-moving space, since most symbols live as long as the program. A
   name over `INLINE_MAX` bytes, what is left of the space's 8 KiB, is an
   `Rc<str>` in the host payload table (E8 on #1055), and its symbol is of a
-  second kind, `LongSymbol`: the header, the hash and the entry's id. No
-  word of either changes once the symbol is made, so a name is lent for as
+  second kind, `LongSymbol`: the header, the hash and the entry's id. A
+  symbol the intern table does not hold (a relinked spelling's, a prompt
+  tag's name) is of a third, `LoneSymbol`, laid out as the first, or has a
+  bit of its header set where its name is long, so that a marking tells an
+  interned key by its header (§9.2). No word of any changes once the symbol is made, so a name is lent for as
   long as the heap is borrowed (`Heap::get_symbol_name`).
 
 **A `111` word is told by magnitude** since 5c.2 (#1055): any of its bits
@@ -4625,7 +4628,8 @@ A program cannot tell. Four rules hold that:
   string or traced. A symbol handed across a boundary no trace covers is held
   by a handle (`Owned`) or pinned, which `AGENTS.md` states as a rule.
 - **An interned symbol as an ephemeron's key is strong**
-  (`Heap::is_strong_key`): the program can make the key again from its name,
+  (`Heap::is_strong_key`, which reads the key's header and no name): the
+  program can make the key again from its name,
   and would find the pair broken, so an ephemeron keyed by one holds it and
   its datum as fields, as a weak table's entry does (`(srfi 125)`'s are
   ephemerons), and never breaks for it. One keyed by a symbol no table holds

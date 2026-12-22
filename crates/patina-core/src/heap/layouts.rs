@@ -2,7 +2,7 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has ten kinds: the pair (§6's first row: no header, car and cdr),
+//! It has eleven kinds: the pair (§6's first row: no header, car and cdr),
 //! which every pair of the heap is since 5b.5 (#1054); the code descriptor
 //! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
 //! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
@@ -12,8 +12,8 @@
 //! and the tree-walker's closure and continuation and the environment
 //! specifier, each an id in the host payload table, since 5c.5
 //! (`heap/block_objects.rs`); and the symbol, headered on `1111` with its
-//! name in place, and that of a name too long for the space, since 5c.6
-//! (`heap/symbols.rs`).
+//! name in place, that of a name too long for the space, and one the intern
+//! table does not hold, since 5c.6 (`heap/symbols.rs`).
 //! The collector's blocks hold them, and its marker reads this table to
 //! trace them. The other objects are still the
 //! arenas', foreign to a layout, which a major is lent as its foreign
@@ -167,6 +167,17 @@ patina_gc::declare_layouts! {
         never_barrier: true,
         fields { hash: raw(u64), name: host }
     }
+    // `Symbol` for one the intern table does not hold, a relinked spelling's
+    // or a prompt tag's name: a kind of its own so that a marking tells an
+    // interned key, which an ephemeron holds, by the header alone. A long
+    // one says so in its header's payload (`heap/symbols.rs`).
+    kind LoneSymbol = 10 {
+        tag: 0b1111,
+        header: 54,
+        never_barrier: true,
+        fields { hash: raw(u64) },
+        tail: units(u8)
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -216,7 +227,7 @@ mod tests {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 10);
+        assert_eq!(kinds.len(), 11);
         let pair = &Pair::LAYOUT;
         assert_eq!(table.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
         assert_eq!(pair.header, HeaderRule::Headerless);
@@ -341,17 +352,20 @@ mod tests {
         for (layout, kind, code) in [
             (&Symbol::LAYOUT, Symbol::KIND, 52),
             (&LongSymbol::LAYOUT, LongSymbol::KIND, 53),
+            (&LoneSymbol::LAYOUT, LoneSymbol::KIND, 54),
         ] {
             assert_eq!(layout.header, HeaderRule::Typed { code });
             assert_eq!(table.kind_of(Tag::new(0b0111), Some(code)), Some(kind));
             assert!(layout.never_barrier && !layout.holds_values());
         }
-        assert_eq!(
-            roles(&Symbol::LAYOUT),
-            [("header", FieldRole::Header), ("hash", FieldRole::Raw)]
-        );
-        let sizes = [0, 1, 16, 17].map(|len| Symbol::LAYOUT.size_for(len));
-        assert_eq!(sizes, [16, 32, 32, 48].map(Some));
+        for layout in [&Symbol::LAYOUT, &LoneSymbol::LAYOUT] {
+            assert_eq!(
+                roles(layout),
+                [("header", FieldRole::Header), ("hash", FieldRole::Raw)]
+            );
+            let sizes = [0, 1, 16, 17].map(|len| layout.size_for(len));
+            assert_eq!(sizes, [16, 32, 32, 48].map(Some));
+        }
         assert_eq!(
             roles(&LongSymbol::LAYOUT),
             [
