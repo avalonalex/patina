@@ -260,7 +260,7 @@ ROWS = [
     # charged less in the collector's blocks, and at 200,000 the peak and
     # deep rows held one, so their SS2 went vacuous. The VM's SS2 of
     # steady-alloc, deep-then-steady and stack-returned, red for #616 until
-    # then, reads 0.91, 0.98 and 0.98 (1.07, 1.10 and 1.10 before): the
+    # then, reads 0.90, 0.98 and 0.98 (1.07, 1.10 and 1.10 before): the
     # object arena's high-water no longer holds the closures, which made
     # the difference. The peak rows' SS2 stays #616's: their peak is
     # vectors.
