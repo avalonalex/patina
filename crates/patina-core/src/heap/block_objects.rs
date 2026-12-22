@@ -1,0 +1,497 @@
+//! The small headered kinds under `111` in the collector's blocks (GC stage
+//! 5c.5, #1055; `PRD/GC_PRD.md` §5 and §6): a header, whose type code says
+//! the kind, then a few fixed words. A primitive procedure and a parameter
+//! object are the first two; a code descriptor, headered too, has a module
+//! of its own (`heap/block_code.rs`).
+//!
+//! **The word.** The object's address with the transitional map's tag
+//! `111`, which core's layout table reads as `1111`, by its header, until 5f
+//! (`heap/layouts.rs`), and in a check build its granule's stamp in bits
+//! 48–63, as a pair's. §6 lays the procedure kinds out on `0101`, a
+//! descriptor's reference first; they stay headered under `111` until the
+//! final tag map (#1058, engineering call E5): under `110` a call through a
+//! closure would have to tell a closure's descriptor from the others', and
+//! that read is the call path's.
+//!
+//! **What each accessor checks.** [`Heap::headered`] refuses, in every
+//! build, an address that is not a granule of the reservation's data, with
+//! one check for the header and the word after it, and answers a kind's
+//! object only where the header's type code is the kind's; a check build
+//! refuses a stale stamp and a `GC_POISON` word too, as the pair's do. The
+//! kind is not validated further, as the marker would: every word read is
+//! reached through a range-checked slot, so a word that names no object
+//! reads some word of the data and never leaves it.
+//!
+//! **A primitive** is immortal, 16 B: its header and the fixnum of its index
+//! in the heap's table of primitives (`Heap::primitives`), which holds its
+//! [`Procedure`] for as long as the heap lives. The immortal space holds
+//! only what the binary and the program's text bound (M1), so a primitive
+//! made at run time is one of a name the machine shares
+//! ([`Heap::shared_primitive`]). It references nothing, no major marks it,
+//! and the account counts it live from its allocation on.
+//!
+//! **A parameter** is 32 B in the small-object space, in the pairs' lane,
+//! since a program keeps its parameters: its header, whose payload says
+//! whether it has a converter, its value and its converter. The layout is
+//! transitional (§6): stage 9's holds a cell in the value's place.
+
+use std::rc::Rc;
+
+use super::block_pairs::collector_out;
+use super::layouts::{Code, Parameter, Primitive};
+use super::{GC_CHECK, Heap, HeapObjectType, check_storable};
+use crate::procedure::{Arity, Procedure};
+use crate::tagged_value::TaggedValue;
+use patina_gc::{Address, GC_POISON, HeapSlot, Word};
+
+/// The transitional tag map's object tag, `111` (`PRD/GC_PRD.md` §5).
+const OBJECT_TAG: u64 = 0b111;
+
+/// The low 16 bits of a kind's header: its type code over the byte every
+/// header ends in. What is above them is the kind's own payload.
+const fn header_code(layout: &patina_gc::layout::KindLayout) -> u64 {
+    match layout.header_word(0) {
+        Some(header) => header.raw(),
+        None => panic!("a headered kind"),
+    }
+}
+
+const HEADER_CODE: u64 = 0xFFFF;
+const PRIMITIVE: u64 = header_code(&Primitive::LAYOUT);
+const PARAMETER: u64 = header_code(&Parameter::LAYOUT);
+const CODE: u64 = header_code(&Code::LAYOUT);
+
+/// The kinds a `111` block object can be. Every match names them all, so a
+/// kind that moves here has to be given its arm in each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BlockObject {
+    /// A VM code descriptor (`heap/block_code.rs`).
+    Code,
+    Primitive,
+    Parameter,
+}
+
+/// A parameter's header payload where it has a converter; 0 where it has
+/// none, and its converter's word is fixnum 0.
+const HAS_CONVERTER: u64 = 1;
+
+pub(crate) const PRIMITIVE_BYTES: usize = kind_bytes(&Primitive::LAYOUT);
+pub(crate) const PARAMETER_BYTES: usize = kind_bytes(&Parameter::LAYOUT);
+
+const fn kind_bytes(layout: &patina_gc::layout::KindLayout) -> usize {
+    match layout.size_for(0) {
+        Some(bytes) => bytes,
+        None => panic!("a fixed-size kind"),
+    }
+}
+
+const PARAMETER_VALUE: usize = std::mem::offset_of!(Parameter, value);
+const PARAMETER_CONVERTER: usize = std::mem::offset_of!(Parameter, converter);
+
+// Each kind's first field is the word `Heap::headered` answers beside the
+// header, with the one range check.
+const _: () = {
+    assert!(std::mem::offset_of!(Primitive, index) == 8 && PRIMITIVE_BYTES == 16);
+    assert!(PARAMETER_VALUE == 8 && PARAMETER_CONVERTER == 16 && PARAMETER_BYTES == 32);
+};
+
+/// The panic of an accessor that read `GC_POISON`.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn read_poison(object: TaggedValue) -> ! {
+    panic!(
+        "an object {:#018x} holds GC_POISON: a stale reference read granules the poisoning \
+         sweep freed (5b.1)",
+        object.raw()
+    )
+}
+
+impl Heap {
+    /// The header of the `111` block object `tv` names, and the slot of the
+    /// word after it, or `None` for any other word.
+    ///
+    /// # Panics
+    ///
+    /// In every build, where `tv` is a block's word whose address is not in
+    /// the data; in a check build, where it is stale.
+    #[inline(always)]
+    #[track_caller]
+    fn headered(&self, tv: TaggedValue) -> Option<(u64, &HeapSlot)> {
+        if !tv.is_block_object() {
+            return None;
+        }
+        let regions = self.regions();
+        let word = tv.to_word();
+        regions.check_stamp(word);
+        let (header, first) = regions.granule_slots_of(word);
+        let header = header.load();
+        if GC_CHECK && header == GC_POISON {
+            read_poison(tv);
+        }
+        Some((header.raw(), first))
+    }
+
+    /// The header's payload and the first field's slot of `tv`, if it is an
+    /// object of the kind whose header ends in `code`.
+    #[inline(always)]
+    #[track_caller]
+    fn headered_as(&self, tv: TaggedValue, code: u64) -> Option<(u64, &HeapSlot)> {
+        let (header, first) = self.headered(tv)?;
+        (header & HEADER_CODE == code).then_some((header >> 16, first))
+    }
+
+    /// The value `slot`, a word of the object `tv`, holds.
+    #[inline(always)]
+    #[track_caller]
+    fn read_object_word(tv: TaggedValue, slot: &HeapSlot) -> TaggedValue {
+        let word = slot.load();
+        if GC_CHECK && word == GC_POISON {
+            read_poison(tv);
+        }
+        // SAFETY: a value field of an object these allocators made, which
+        // only this module writes, each time with a value of this heap.
+        unsafe { TaggedValue::from_word(word) }
+    }
+
+    /// The kind of the `111` block object `tv`, by its header's type code:
+    /// `None` for any other word, one that names no object of core's among
+    /// them.
+    #[track_caller]
+    pub(super) fn block_object(&self, tv: TaggedValue) -> Option<BlockObject> {
+        match self.headered(tv)?.0 & HEADER_CODE {
+            PRIMITIVE => Some(BlockObject::Primitive),
+            PARAMETER => Some(BlockObject::Parameter),
+            CODE => Some(BlockObject::Code),
+            _ => None,
+        }
+    }
+
+    /// [`Heap::get_object_type`]'s answer for a `111` block object: a word
+    /// that names none reads as a tombstone, which no live value has.
+    #[track_caller]
+    pub(super) fn block_object_type(&self, tv: TaggedValue) -> HeapObjectType {
+        match self.block_object(tv) {
+            Some(BlockObject::Primitive) => HeapObjectType::Procedure,
+            Some(BlockObject::Parameter) => HeapObjectType::Parameter,
+            Some(BlockObject::Code) => HeapObjectType::VmCode,
+            None => HeapObjectType::Free,
+        }
+    }
+
+    /// The word of the object at `start`, just made.
+    fn object_word(&self, start: std::ptr::NonNull<u8>) -> TaggedValue {
+        let address = start.addr().get() as u64;
+        // Under Miri an arena `111` word is told from this one by a bit no
+        // address of Miri's reservation sets (`TaggedValue::MIRI_ARENA`).
+        #[cfg(miri)]
+        assert!(address < TaggedValue::MIRI_ARENA);
+        let word = self.regions().stamped(Word::from_raw(address | OBJECT_TAG));
+        // SAFETY: the word names the object its allocator just made in this
+        // heap's spaces, stamped as its granule is.
+        unsafe { TaggedValue::from_word(word) }
+    }
+
+    /// Allocate a primitive procedure (5c.5, #1055): `proc` goes into the
+    /// heap's table of primitives, for the heap's life, and an immortal
+    /// object names it. Each call makes a new procedure, `eq?` to no other,
+    /// whatever `Rc` it is handed: identity is the word.
+    ///
+    /// Nothing ever frees it, so it is for the primitives the binary and
+    /// its hosts bound: a library's as it is built, a host's as it is
+    /// registered. Code that a running program can reach again and again
+    /// takes [`Heap::shared_primitive`]'s.
+    ///
+    /// # Panics
+    ///
+    /// While a collection has the collector out.
+    pub fn alloc_procedure(&mut self, proc: Rc<Procedure>) -> TaggedValue {
+        let index = self.primitives.len();
+        self.primitives.push(proc);
+        self.note_alloc(PRIMITIVE_BYTES);
+        self.immortals.0 += 1;
+        self.immortals.1 += PRIMITIVE_BYTES;
+        self.block_objects_since_gc += 1;
+        self.block_bytes_since_gc += PRIMITIVE_BYTES;
+        let Some(region) = self.region.as_ref() else {
+            collector_out()
+        };
+        let start = region.alloc_immortal(PRIMITIVE_BYTES);
+        // SAFETY: initializing stores into the granule `alloc_immortal`
+        // just took: 16 bytes of the data, aligned to 16, reached through
+        // the reservation's provenance, and named by no word until this one
+        // is made (the raw access `HeapSlot::at`'s contract allows for an
+        // object's words written as it is made).
+        unsafe {
+            let words = start.cast::<u64>();
+            words.write(PRIMITIVE);
+            words.add(1).write(TaggedValue::fixnum(index as i64).raw());
+        }
+        let object = self.object_word(start);
+        #[cfg(feature = "gc-census")]
+        self.census_alloc_block(object, crate::census::imp::V_PROCEDURE, PRIMITIVE_BYTES);
+        object
+    }
+
+    /// The heap's one primitive of the qualified name `qualified_name`
+    /// ("library/name") among those a running program can have made again
+    /// and again, made on its first use (5c.5, #1055): the constructors a
+    /// quasiquote is lowered to, the handler an abort supplies where its
+    /// prompt has none, and the two names `null-environment` and
+    /// `scheme-report-environment` define in the namespace each call
+    /// builds. A primitive is immortal, so a fresh one a call would never be
+    /// given back.
+    ///
+    /// A library's own primitive of the name, made by
+    /// [`Heap::alloc_procedure`] as the library was built, is another
+    /// object, as it was when each call made one.
+    pub fn shared_primitive(
+        &mut self,
+        name: &'static str,
+        arity: Arity,
+        qualified_name: &str,
+        registry_index: Option<usize>,
+    ) -> TaggedValue {
+        if let Some(&shared) = self.shared_primitives.get(qualified_name) {
+            return shared;
+        }
+        let qualified: Rc<str> = Rc::from(qualified_name);
+        let proc = Procedure::primitive(name, arity, Rc::clone(&qualified), registry_index);
+        let shared = self.alloc_procedure(proc);
+        self.shared_primitives.insert(qualified, shared);
+        shared
+    }
+
+    /// The primitive `tv` is, if it is one. A tree-walker closure is no
+    /// `Procedure` since #990: [`Self::closure_parts`] reads one.
+    #[inline]
+    pub fn get_procedure(&self, tv: TaggedValue) -> Option<Rc<Procedure>> {
+        let (_, index) = self.headered_as(tv, PRIMITIVE)?;
+        // Its field is the fixnum of its index, which nothing writes again.
+        self.primitives
+            .get((index.load().raw() >> 3) as usize)
+            .cloned()
+    }
+
+    /// Allocate a native Parameter object whose value is `init`, with
+    /// `converter` if it has one. Only core writes its value afterwards,
+    /// through the funnel (#708).
+    ///
+    /// # Panics
+    ///
+    /// While a collection has the collector out.
+    pub fn alloc_parameter(
+        &mut self,
+        init: TaggedValue,
+        converter: Option<TaggedValue>,
+    ) -> TaggedValue {
+        check_storable(init, "parameter");
+        if let Some(converter) = converter {
+            check_storable(converter, "parameter");
+        }
+        self.note_alloc(PARAMETER_BYTES);
+        self.block_objects_since_gc += 1;
+        self.block_bytes_since_gc += PARAMETER_BYTES;
+        let Some(region) = self.region.as_ref() else {
+            collector_out()
+        };
+        // SAFETY: the heap's carrier, bound to this collector when the heap
+        // was made (`Carrier::new_bound`), and never unbound.
+        let start = unsafe { region.alloc_bound(&self.mutator, PARAMETER_BYTES) };
+        let payload = if converter.is_some() {
+            HAS_CONVERTER
+        } else {
+            0
+        };
+        // SAFETY: initializing stores into the 32 bytes `alloc_bound` just
+        // took, as `alloc_procedure`'s; the last word is padding, and holds
+        // fixnum 0, as an absent converter's does (Invariant W).
+        unsafe {
+            let words = start.cast::<u64>();
+            words.write(payload << 16 | PARAMETER);
+            words.byte_add(PARAMETER_VALUE).write(init.raw());
+            words
+                .byte_add(PARAMETER_CONVERTER)
+                .write(converter.map_or(0, TaggedValue::raw));
+            words.add(PARAMETER_BYTES / 8 - 1).write(0);
+        }
+        let object = self.object_word(start);
+        #[cfg(feature = "gc-census")]
+        self.census_alloc_block(object, crate::census::imp::V_PARAMETER, PARAMETER_BYTES);
+        object
+    }
+
+    /// Check if value is a parameter
+    #[inline]
+    pub fn is_parameter(&self, tv: TaggedValue) -> bool {
+        self.headered_as(tv, PARAMETER).is_some()
+    }
+
+    /// The parameter object `tv`'s current value and its converter, or
+    /// `None` if `tv` is none. A parameter holds one value since #930.
+    #[inline]
+    pub fn parameter_parts(&self, tv: TaggedValue) -> Option<(TaggedValue, Option<TaggedValue>)> {
+        let (payload, value) = self.headered_as(tv, PARAMETER)?;
+        let value = Self::read_object_word(tv, value);
+        let converter = (payload & HAS_CONVERTER != 0)
+            .then(|| Self::read_object_word(tv, self.converter_slot(tv)));
+        Some((value, converter))
+    }
+
+    /// The converter's slot of the parameter `tv`.
+    #[inline]
+    fn converter_slot(&self, tv: TaggedValue) -> &HeapSlot {
+        let at = Address::of_word(tv.to_word()).get() + PARAMETER_CONVERTER;
+        self.regions().word_slot(Address::new(at))
+    }
+
+    /// Write `val` as the parameter object `tv`'s value. Returns `false`
+    /// if `tv` is no parameter. Crate-private, as the funnel's: outside
+    /// core a parameter is read by value ([`Self::parameter_parts`]) and
+    /// written through [`ParamValue`](crate::ParamValue) (#708).
+    #[inline]
+    pub(crate) fn write_parameter(&mut self, tv: TaggedValue, val: TaggedValue) -> bool {
+        let Some((_, value)) = self.headered_as(tv, PARAMETER) else {
+            return false;
+        };
+        value.store(val.to_word());
+        true
+    }
+
+    /// The object trace of the `111` block object `tv`, for the walks that
+    /// trace by `trace_children`: the reference marker's (`GcVisitor`) and
+    /// the verifier's. A major traces it by the layout table instead, which
+    /// each arm matches.
+    pub(crate) fn trace_block_object<E: super::gc::ArenaEdges + ?Sized>(
+        &self,
+        edges: &mut E,
+        tv: TaggedValue,
+    ) {
+        match self.block_object(tv) {
+            Some(BlockObject::Code) => self.trace_vm_code(edges, tv),
+            Some(BlockObject::Parameter) => {
+                let (value, converter) = self
+                    .parameter_parts(tv)
+                    .expect("a parameter, by its header");
+                edges.value(value);
+                if let Some(converter) = converter {
+                    edges.value(converter);
+                }
+            }
+            // It holds an index and no value.
+            Some(BlockObject::Primitive) => {}
+            // A word that names no object holds nothing the walk can reach.
+            None => {}
+        }
+    }
+
+    /// The bytes the `111` block object `tv` takes, a code descriptor's
+    /// apart, as the marker's count by kind sees it.
+    #[cfg(test)]
+    pub(crate) fn block_object_size(&self, tv: TaggedValue) -> usize {
+        match self.block_object(tv) {
+            Some(BlockObject::Primitive) => PRIMITIVE_BYTES,
+            Some(BlockObject::Parameter) => PARAMETER_BYTES,
+            Some(BlockObject::Code) | None => unreachable!("sized elsewhere, or no object"),
+        }
+    }
+
+    /// Whether `tv` is an immortal object, which is live whatever a marking
+    /// reaches, for the reference walk.
+    pub(crate) fn is_immortal(&self, tv: TaggedValue) -> bool {
+        tv.is_block_object() && self.regions().is_immortal(tv.to_word())
+    }
+
+    /// How many primitives the heap holds, and the bytes of the immortal
+    /// objects, which are theirs: for the tests that a running program
+    /// makes no more of them.
+    #[doc(hidden)]
+    pub fn immortal_counts(&self) -> (usize, usize) {
+        self.immortals
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn primitive(name: &'static str) -> Rc<Procedure> {
+        Procedure::primitive(name, Arity::Exact(1), Rc::from(name), Some(7))
+    }
+
+    /// A primitive's word, its payload read back, its identity and its
+    /// bytes.
+    #[test]
+    fn a_primitive_is_an_immortal_object_naming_its_table_entry() {
+        let mut heap = Heap::new();
+        let before = heap.immortal_counts();
+        let proc = primitive("car");
+        // One `Rc` in two procedures: two words, so not `eq?` (#1025).
+        let a = heap.alloc_procedure(Rc::clone(&proc));
+        let b = heap.alloc_procedure(proc);
+        assert!(a.is_block_object() && !a.is_arena_object());
+        assert!(!heap.values_eq(a, b) && heap.values_eq(a, a));
+        assert!(Rc::ptr_eq(
+            &heap.get_procedure(a).unwrap(),
+            &heap.get_procedure(b).unwrap()
+        ));
+        assert_eq!(heap.get_object_type(a), HeapObjectType::Procedure);
+        assert!(heap.is_procedure(a) && !heap.is_parameter(a));
+        assert_eq!(heap.type_name(a), "procedure");
+        let after = heap.immortal_counts();
+        assert_eq!((after.0 - before.0, after.1 - before.1), (2, 32));
+        assert!(heap.get_procedure(TaggedValue::fixnum(7)).is_none());
+    }
+
+    /// The primitives a running program can ask for again are one a name.
+    #[test]
+    fn a_shared_primitive_is_made_once() {
+        let mut heap = Heap::new();
+        let cons = heap.shared_primitive("cons", Arity::Exact(2), "scheme.base/cons", Some(3));
+        let count = heap.immortal_counts();
+        for _ in 0..10 {
+            let again = heap.shared_primitive("cons", Arity::Exact(2), "scheme.base/cons", Some(3));
+            assert!(heap.values_eq(cons, again));
+        }
+        assert_eq!(heap.immortal_counts(), count);
+        let list = heap.shared_primitive("list", Arity::Min(0), "scheme.base/list", Some(4));
+        assert!(!heap.values_eq(cons, list));
+    }
+
+    /// A parameter's words, with a converter and without, `#f` as one, and
+    /// the store of its value.
+    #[test]
+    fn a_parameter_holds_its_value_and_its_converter() {
+        let mut heap = Heap::new();
+        let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+        for converter in [None, Some(TaggedValue::FALSE), Some(pair)] {
+            let parameter = heap.alloc_parameter(TaggedValue::fixnum(1), converter);
+            assert!(heap.is_parameter(parameter) && heap.is_procedure(parameter));
+            assert_eq!(heap.get_object_type(parameter), HeapObjectType::Parameter);
+            assert_eq!(heap.type_name(parameter), "parameter");
+            assert_eq!(
+                heap.parameter_parts(parameter),
+                Some((TaggedValue::fixnum(1), converter))
+            );
+            assert!(heap.write_parameter(parameter, pair));
+            assert_eq!(heap.parameter_parts(parameter), Some((pair, converter)));
+            assert!(heap.get_procedure(parameter).is_none());
+        }
+        assert!(!heap.write_parameter(pair, pair));
+        assert_eq!(heap.parameter_parts(TaggedValue::FALSE), None);
+    }
+
+    /// A word whose address is outside the data is refused in every build,
+    /// at the trust boundary (§11.3).
+    #[test]
+    #[should_panic(expected = "not a word of the data")]
+    #[cfg_attr(miri, ignore = "Miri's reservation is not placed above 2^36")]
+    fn an_object_word_outside_the_data_is_refused_in_every_build() {
+        let heap = Heap::new();
+        // SAFETY: deliberately a word no object has: a block address by its
+        // magnitude, and past every reservation's end; the accessor refuses
+        // it before it reads anything.
+        let past = unsafe { TaggedValue::from_word(Word::from_raw(((1 << 47) - 16) | 0b111)) };
+        heap.get_procedure(past);
+    }
+}

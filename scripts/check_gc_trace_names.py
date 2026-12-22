@@ -85,6 +85,9 @@ TRACE_FUNCTIONS = {
     # A VM closure's trace for the same walks (5c.4, #1055); a major traces
     # it by the layout table, its length read from its descriptor.
     "crates/patina-core/src/heap/block_closures.rs": ["trace_vm_closure"],
+    # The small headered block kinds' (5c.5, #1055), for the same walks; a
+    # major traces each by the layout table.
+    "crates/patina-core/src/heap/block_objects.rs": ["trace_block_object"],
     # Core's walks of the structures shared off the heap through `Rc` (D1
     # (b), #1053): the walk state's queues and the drain, environments with
     # the frame account.

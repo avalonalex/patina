@@ -719,15 +719,15 @@ pub(super) fn lower_quasiquotes_for(
         let qualified_name = format!("scheme.base/{name}");
         let index = registry.resolve_index(&qualified_name)?;
         let prim = registry.get_by_index(index)?;
-        let proc = patina_core::procedure::Procedure::primitive(
+        // The heap's one of the name (5c.5, #1055): a program can lower
+        // forms with a quasiquote without end, and a primitive is immortal.
+        let word = heap.borrow_mut().shared_primitive(
             prim.name,
             prim.arity.clone(),
-            Rc::from(qualified_name.as_str()),
+            &qualified_name,
             Some(index),
         );
-        let word = heap.borrow_mut().alloc_procedure(proc);
-        // SAFETY: allocated just now, and allocation never collects; from
-        // here the pool roots it (#705).
+        // SAFETY: a primitive of this heap, which no collection frees.
         Some(unsafe { literals.add_word(word) })
     };
     patina_frontend::lower_quasiquotes(expr, &constructors)

@@ -59,7 +59,6 @@ payload_fields! {
     Symbol { 0 }
     Bytevector { 0 }
     Exception { kind, message, irritants }
-    Procedure { 0 }
     Port { 0 }
     Macro { id, literals, scopes, carried }
     RecordType { name, fields }
@@ -67,7 +66,6 @@ payload_fields! {
     Identifier { 0 }
     Continuation { id, bytes }
     Closure { id }
-    Parameter { value, converter }
     Promise { 0 }
     PromiseBox { 0 }
     Values { 0 }
@@ -117,6 +115,6 @@ mod tests {
                 "{plain}: {found:?}"
             );
         }
-        assert_eq!(FIELDS.len(), 39, "every field of every variant");
+        assert_eq!(FIELDS.len(), 36, "every field of every variant");
     }
 }

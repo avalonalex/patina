@@ -288,6 +288,11 @@ impl<'e> NamespaceView<'e> {
     /// once, so this is an insert; it is [`define`](Self::define) all the
     /// same, so a name bound before is stored or re-pointed as `define`
     /// would. The qualified name is made once here, not on each call.
+    ///
+    /// It makes a new primitive, and a primitive is immortal (5c.5, #1055):
+    /// for a library as it is built, once a heap. A primitive that defines
+    /// one while a program runs goes through `Cx::define_primitive`, which
+    /// shares it.
     pub fn define_primitive(
         self,
         heap: &HeapCell,

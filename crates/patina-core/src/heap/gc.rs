@@ -88,7 +88,6 @@ use super::{
     GC_CHECK, Heap, HeapObjectData, HostId, HostPayload, IdentifierData, PromiseState, SharedHeap,
 };
 use crate::environment::next_epoch;
-use crate::procedure::Procedure;
 use crate::tagged_value::{HeapIndex, TaggedValue};
 use patina_gc::{Address, HeapSlot, ObjectModel, PendingKeys, Word};
 
@@ -153,10 +152,15 @@ pub struct MarkBits {
     /// since 5c.3 (#1055), and their bytes: counted with the objects, and
     /// their bytes in place of a slot's.
     pub(crate) code: (usize, usize),
-    /// The VM closures marking found live, in the blocks since 5c.4
-    /// (#1055), and their bytes: counted with the objects, as the
-    /// descriptors are.
-    pub(crate) closures: (usize, usize),
+    /// The blocks' other objects marking found live, and their bytes: the
+    /// VM closures since 5c.4 (#1055), the parameters since 5c.5, and the
+    /// immortal primitives, which no marking marks and which count from its
+    /// start. Counted with the objects, as the descriptors are.
+    pub(crate) blocks: (usize, usize),
+    /// How many of `blocks` are immortal, for the reference marker's count
+    /// of its set.
+    #[cfg(test)]
+    pub(crate) immortals: usize,
     /// One bit per entry of the heap's scope-set table (#788): set for id 0
     /// when it is made, so that the empty set is never freed, and for the
     /// set of each identifier marking traces. The sweep frees the entries
@@ -279,7 +283,9 @@ impl MarkBits {
             strings: BitSet::new(heap.strings.len()),
             objects: BitSet::new(heap.objects.len()),
             code: (0, 0),
-            closures: (0, 0),
+            blocks: (0, 0),
+            #[cfg(test)]
+            immortals: 0,
             scope_sets,
             sources: BitSet::new(heap.documents.entries()),
             live_payload: 0,
@@ -301,6 +307,13 @@ impl MarkBits {
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         heap.account.markings.set(heap.account.markings.get() + 1);
         let mut marks = Self::for_heap(heap);
+        // The immortal objects are live before anything is marked, and no
+        // marking marks one (5c.5, #1055).
+        marks.blocks = heap.immortals;
+        #[cfg(test)]
+        {
+            marks.immortals = heap.immortals.0;
+        }
         // Interned symbols are roots in v1 (design §9.2). Rooted here rather
         // than by the collector because a dangling intern-table index would
         // break any collector — it is a heap invariant, not policy. Mark-only:
@@ -328,9 +341,9 @@ impl MarkBits {
         marked.pairs * PAIR_SLOT_BYTES
             + marked.vectors * VECTOR_SLOT_BYTES
             + marked.strings * STRING_SLOT_BYTES
-            + (marked.objects - self.code.0 - self.closures.0) * OBJECT_SLOT_BYTES
+            + (marked.objects - self.code.0 - self.blocks.0) * OBJECT_SLOT_BYTES
             + self.code.1
-            + self.closures.1
+            + self.blocks.1
             + self.live_payload
             + self.frame_bytes
     }
@@ -339,17 +352,19 @@ impl MarkBits {
     /// mark bits as scratch space.
     pub fn marked(&self) -> ArenaCounts {
         ArenaCounts {
-            // The reference marker's set holds the descriptors and the
-            // closures it marked too, which it counts apart
-            // (`GcVisitor::visit`).
+            // The reference marker's set holds the blocks' other objects it
+            // marked too, which it counts apart (`GcVisitor::visit`), but no
+            // immortal one, which `blocks` counts from the start.
             pairs: match &self.pairs {
                 #[cfg(test)]
-                PairMarks::Reference(_) => self.pairs.count() - self.code.0 - self.closures.0,
+                PairMarks::Reference(_) => {
+                    self.pairs.count() + self.immortals - self.code.0 - self.blocks.0
+                }
                 _ => self.pairs.count(),
             },
             vectors: self.vectors.count_ones(),
             strings: self.strings.count_ones(),
-            objects: self.objects.count_ones() + self.code.0 + self.closures.0,
+            objects: self.objects.count_ones() + self.code.0 + self.blocks.0,
         }
     }
 }
@@ -1718,35 +1733,40 @@ impl<'h> GcVisitor<'h> {
     #[inline]
     pub(crate) fn visit(&mut self, tv: TaggedValue) {
         let heap = self.heap;
-        // A pair, a VM closure (5c.4), or a code descriptor in the
-        // non-moving space (5c.3): the blocks' objects, marked into one set
-        // by address.
-        let newly_marked = if tv.is_in_blocks() {
+        // An immortal object: live already, and holding nothing (5c.5).
+        let newly_marked = if heap.is_immortal(tv) {
+            false
+        // A pair, or another object of the blocks: marked into one set by
+        // address.
+        } else if tv.is_in_blocks() {
             heap.regions().check_stamp(tv.to_word());
             let MarkBits {
                 pairs,
                 code,
-                closures,
+                blocks,
                 ..
             } = &mut self.marks;
             match pairs {
                 #[cfg(test)]
                 PairMarks::Reference(set) => {
                     let newly = set.insert(pair_address(tv));
-                    // A descriptor or a closure is counted apart from the
-                    // pairs, as a major counts it by kind; a descriptor's
-                    // bytes are its trace's payload (`Heap::trace_vm_code`),
-                    // a closure's its size in the blocks.
+                    // Any but a pair is counted apart from the pairs, as a
+                    // major counts it by kind; a descriptor's bytes are its
+                    // trace's payload (`Heap::trace_vm_code`), another's its
+                    // size in the blocks.
                     if newly && tv.is_closure() {
-                        closures.0 += 1;
-                        closures.1 += heap.closure_size(tv);
-                    } else if newly && !tv.is_pair() {
+                        blocks.0 += 1;
+                        blocks.1 += heap.closure_size(tv);
+                    } else if newly && heap.is_vm_code(tv) {
                         code.0 += 1;
+                    } else if newly && !tv.is_pair() {
+                        blocks.0 += 1;
+                        blocks.1 += heap.block_object_size(tv);
                     }
                     newly
                 }
                 _ => {
-                    let _ = (code, closures);
+                    let _ = (code, blocks);
                     unreachable!("the reference marker marks into its own set")
                 }
             }
@@ -1874,7 +1894,7 @@ impl<'h> GcVisitor<'h> {
         // both land on the default — conservative in the safe direction: the
         // pair survives a collection it might have been broken by, and never
         // the reverse.
-        self.marks.is_marked(tv).unwrap_or(true)
+        self.marks.is_marked(tv).unwrap_or(true) || self.heap.is_immortal(tv)
     }
 
     /// Trace a VM unit's link table (#836), once a collection, from a
@@ -2081,8 +2101,9 @@ pub(crate) fn trace_children<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap,
     } else if tv.is_arena_object() {
         trace_object_children(edges, &heap.objects[idx()], tv);
     } else if tv.is_block_object() {
-        // A code descriptor, the one kind under `111` in the blocks (5c.3).
-        heap.trace_vm_code(edges, tv);
+        // A code descriptor (5c.3), a primitive or a parameter (5c.5), by
+        // its header.
+        heap.trace_block_object(edges, tv);
     }
 }
 
@@ -2196,18 +2217,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                     edges.value(irritant);
                 }
             }
-            HeapObjectData::Procedure(p) => {
-                let Procedure::Primitive {
-                    // A string.
-                    name: _,
-                    // Argument counts.
-                    arity: _,
-                    // A string.
-                    qualified_name: _,
-                    // An index into the primitive registry.
-                    registry_index: _,
-                } = p.as_ref();
-            }
             HeapObjectData::Macro {
                 id,
                 literals,
@@ -2242,12 +2251,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                 edges.value(*record_type);
                 for &field in fields.iter() {
                     edges.value(field);
-                }
-            }
-            HeapObjectData::Parameter { value, converter } => {
-                edges.value(*value);
-                if let Some(converter) = converter {
-                    edges.value(*converter);
                 }
             }
             // Its box (4g.3, #1021), which a `delay-force` chain shares.
@@ -2545,17 +2548,17 @@ impl Heap {
         let pairs_freed = (self.pairs_kept + self.pairs_since_gc).saturating_sub(pairs_kept);
         self.pairs_kept = pairs_kept;
         self.pairs_since_gc = 0;
-        // So are the VM closures since 5c.4 (#1055), with their bytes:
-        // counted with the objects, as the descriptors are.
-        let (closures_kept, closure_bytes_kept) = marks.closures;
-        let closures_freed =
-            (self.closures_kept + self.closures_since_gc).saturating_sub(closures_kept);
-        let closure_bytes_freed = (self.closure_bytes_kept + self.closure_bytes_since_gc)
-            .saturating_sub(closure_bytes_kept);
-        self.closures_kept = closures_kept;
-        self.closure_bytes_kept = closure_bytes_kept;
-        self.closures_since_gc = 0;
-        self.closure_bytes_since_gc = 0;
+        // So are the blocks' other objects since 5c.4 (#1055), with their
+        // bytes: counted with the objects, as the descriptors are.
+        let (blocks_kept, block_bytes_kept) = marks.blocks;
+        let blocks_freed =
+            (self.block_objects_kept + self.block_objects_since_gc).saturating_sub(blocks_kept);
+        let block_bytes_freed =
+            (self.block_bytes_kept + self.block_bytes_since_gc).saturating_sub(block_bytes_kept);
+        self.block_objects_kept = blocks_kept;
+        self.block_bytes_kept = block_bytes_kept;
+        self.block_objects_since_gc = 0;
+        self.block_bytes_since_gc = 0;
         let swept = ArenaCounts {
             pairs: pairs_freed,
             vectors: sweep_arena(
@@ -2659,10 +2662,10 @@ impl Heap {
             + swept.strings * STRING_SLOT_BYTES
             + swept.objects * OBJECT_SLOT_BYTES
             + code_bytes
-            + closure_bytes_freed
+            + block_bytes_freed
             + freed_payload;
         let swept = ArenaCounts {
-            objects: swept.objects + code_freed + closures_freed,
+            objects: swept.objects + code_freed + blocks_freed,
             ..swept
         };
         let account = &mut self.account;
@@ -3220,6 +3223,7 @@ mod tests {
     use crate::environment::Environment;
     use crate::heap::walks;
     use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
+    use crate::procedure::Procedure;
     use std::cell::RefCell;
     use std::mem::size_of;
 
@@ -3844,12 +3848,19 @@ mod tests {
                 None,
             ));
         });
-        assert_eq!(primitive, OBJECT_SLOT_BYTES);
+        // In the immortal space since 5c.5 (#1055), 16 B: a header and its
+        // index. And a parameter in the small-object space, 32.
+        assert_eq!(primitive, 16);
+        let parameter = charged(heap, |h| {
+            h.alloc_parameter(TaggedValue::NULL, Some(TaggedValue::TRUE));
+        });
+        assert_eq!(parameter, 32);
         // A closure's payload is charged with its slot, as one allocation,
         // and its frame as none: thirteen objects, each continuation kind's
         // among them (#945), and three closures; and since 5c.4 a second VM
-        // closure, and the two descriptors the VM closures are made of.
-        assert_eq!(heap.allocs_since_gc(), 16);
+        // closure, and the two descriptors the VM closures are made of; and
+        // since 5c.5 a parameter.
+        assert_eq!(heap.allocs_since_gc(), 17);
     }
 
     /// An arena pair is charged its slot at its allocation. A block pair
@@ -5051,10 +5062,10 @@ mod tests {
                 + (heap.objects.len() - heap.free_objects.len()) * OBJECT_SLOT_BYTES
                 // The code descriptors the non-moving space holds (5c.3).
                 + heap.handles.code().occupied_bytes()
-                // The VM closures the blocks hold, live or not yet found
-                // dead (5c.4).
-                + heap.closure_bytes_kept
-                + heap.closure_bytes_since_gc;
+                // The blocks' other objects, live or not yet found dead
+                // (5c.4), the immortal ones among them (5c.5).
+                + heap.block_bytes_kept
+                + heap.block_bytes_since_gc;
             (slots + payloads(heap) + frames(heap)) as u64
         }
         // The frame account: what marking counted, which a check build's

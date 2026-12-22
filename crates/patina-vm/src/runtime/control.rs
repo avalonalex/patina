@@ -3985,7 +3985,8 @@ pub(super) mod abort_step {
 ///
 /// # State contract
 ///
-/// Allocates the list and the default handler's procedure, if needed, and
+/// Allocates the list and, on its first use on a heap, the default
+/// handler's procedure, and
 /// nothing else. Polls nothing: the caller holds an `AssertNoGc` until the
 /// stub holds what this answers.
 fn abort_handler_call(
@@ -3995,12 +3996,13 @@ fn abort_handler_call(
 ) -> (TaggedValue, TaggedValue, TaggedValue, usize) {
     if prompt.handler == TaggedValue::FALSE {
         let mut heap = state.heap().borrow_mut();
-        let handler = heap.alloc_procedure(Procedure::primitive(
+        // One a heap, since a program can abort without end (5c.5, #1055).
+        let handler = heap.shared_primitive(
             "%default-prompt-handler",
             patina_core::procedure::Arity::Min(1),
-            std::rc::Rc::from(DEFAULT_PROMPT_HANDLER),
+            DEFAULT_PROMPT_HANDLER,
             None,
-        ));
+        );
         let args = heap.list_from_iter(std::iter::once(prompt.tag).chain(values.iter().copied()));
         return (handler, args, TaggedValue::UNSPECIFIED, abort_step::LIST);
     }

@@ -3,6 +3,7 @@ SHARED_PAYLOADS and DROP_PAYLOADS (#1027), and the shares it computes from a
 summary's variant counts and Drop flags, in all and by kind."""
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -33,8 +34,10 @@ const OTHER: &[&str] = &["Nope.0"];
         self.assertEqual(gc_census.shared_variants(text), ['Procedure', 'Symbol'])
 
     def test_the_real_list_names_variants_the_census_knows(self):
+        # `Symbol` until 5c.6 takes the last one off (#1055); a primitive's
+        # went at 5c.5.
         names = set(gc_census.shared_variants())
-        self.assertIn('Procedure', names)
+        self.assertIn('Symbol', names)
         self.assertNotIn('Identifier', names)
 
     def test_the_real_list_is_gc_stage_4gs_end_state(self):
@@ -81,6 +84,13 @@ def summary(obj_variant, drops, vectors=0, strings=0, pairs=0):
 
 
 class Shares(unittest.TestCase):
+    def setUp(self):
+        # Lists of the test's own: stage 5 takes the checkout's apart.
+        for name in ('shared_variants', 'drop_listed_variants'):
+            patch = mock.patch.object(gc_census, name, lambda text=None: ['Procedure', 'Symbol'])
+            patch.start()
+            self.addCleanup(patch.stop)
+
     def test_the_shares_count_objects_and_slots(self):
         # 10 objects: 2 Real (no Drop), 3 Symbol (Drop, shared), 4
         # Procedure (Drop, shared), 1 Identifier (neither); 5 vector and 5
@@ -94,7 +104,7 @@ class Shares(unittest.TestCase):
         self.assertEqual([n for n, _ in shares['drop_by_variant']], ['Procedure', 'Symbol'])
         self.assertAlmostEqual(shares['drop_by_variant'][0][1], 4 / 40)
         self.assertEqual([n for n, _ in shares['shared_by_variant']], ['Procedure', 'Symbol'])
-        # Both are in the checkout's DROP_PAYLOADS.
+        # Both are in DROP_PAYLOADS.
         self.assertEqual(shares['drop_unlisted'], [])
 
     def test_a_flag_seen_in_any_workload_counts(self):

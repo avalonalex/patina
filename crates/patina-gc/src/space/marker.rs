@@ -681,15 +681,24 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     /// nothing left to do whatever kind its tag says. A check build refuses
     /// a stale word here, as validation does: its stamp is not its
     /// granule's.
+    ///
+    /// An immortal object's word has nothing left to do either (5c.1), and
+    /// is answered here, counted: core's primitives are immortal (5c.5),
+    /// and a namespace's cells hold hundreds of them.
     #[inline(always)]
-    fn is_marked_already(&self, word: Word) -> bool {
+    fn is_marked_already(&mut self, word: Word) -> bool {
         let regions = self.spaces.regions();
         let start = Address::of_word(word);
         let Some(block) = regions.block_of(start) else {
             return false;
         };
         // SAFETY: `block_of` answered the block, below the carve's count.
-        if !space_id::is_swept(unsafe { regions.entry_of(block) }.space()) {
+        let space = unsafe { regions.entry_of(block) }.space();
+        if !space_id::is_swept(space) {
+            if space == space_id::IMMORTAL {
+                self.counts.immortal_refs += 1;
+                return true;
+            }
             return false;
         }
         // SAFETY: `start` is in `block`, a block of the data, and on a

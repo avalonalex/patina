@@ -90,11 +90,13 @@ objects: Vec<HeapObjectData>,               // free_objects
 Pairs are in none of them: since 5b.5 (#1054) a pair is a granule of the
 collector's blocks, below, and its word is the granule's address (§3.2).
 
-- `HeapObjectData` has 27 variants beside `Free` (`pub enum
+- `HeapObjectData` has 25 variants beside `Free` (`pub enum
   HeapObjectData`). A VM code descriptor is none of them since 5c.3
   (#1055): it is a `T_CODE` object in the non-moving space (§5.2's "Code
   descriptors"). Nor is a VM closure since 5c.4: it is a headerless object
-  of the small-object space, its word its address (§3.2).
+  of the small-object space, its word its address (§3.2). Nor are a
+  primitive procedure and a parameter since 5c.5: small headered objects of
+  the blocks, the primitive's immortal (§3.2).
 - The arenas' allocators (`Heap::alloc_vector`, `alloc_string_chars`, and
   the private `alloc_object` beneath the typed object allocators) pop a
   slot from the arena's free list, and push a new one only when the list is
@@ -206,6 +208,41 @@ allocation asserts in every build. The accessors check the same things a
 pair's do: in every build that the address is in the data, and that a free
 variable read in place is below its descriptor's count; in a check build a
 stale stamp and a `GC_POISON` word.
+
+**A primitive and a parameter are addresses under `111`** since 5c.5
+(#1055; `heap/block_objects.rs`): a header, whose type code says the kind,
+then fixed words. They are the first of the small headered kinds, and
+5c.10's follow their form. §6 lays the procedure kinds out on `0101` with a
+descriptor's reference first; they keep a header under `111` until the final
+tag map (#1058, engineering call E5 on #1055), since under `110` every call
+through a closure would first have to tell a closure's descriptor from a
+parameter's. An accessor (`Heap::headered`) checks, in every build, that the
+word's granule is in the data, once for the header and the word after it,
+and answers a kind's object only where the header's type code is the
+kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
+
+- **A primitive** is 16 B in the immortal space: its header and the index of
+  its `Procedure` in a table the heap keeps for its life
+  (`Heap::primitives`). No major marks, traces, sweeps or frees one: the
+  marker answers its word as live from its block's space
+  (`Marker::is_marked_already`), and a marking counts the immortal objects
+  live from its start (`MarkBits::blocks`). `eq?` compares words, and each
+  `Heap::alloc_procedure` makes a new one, whatever `Rc` it is handed, so
+  the check build's assertion that no two shared one (#1025) went.
+- **So a running program must not make one again and again.** The immortal
+  space holds what the binary, its hosts and the libraries bound (M1). Three
+  things made a fresh primitive each time, which the sweep used to give
+  back: a form with a quasiquote, whose constructors the compiler supplies
+  on either backend; an abort to a prompt with no handler; and the R5RS
+  environment procedures, each call defining their names in the namespace
+  it builds. Each now shares one a name (`Heap::shared_primitive`, which
+  `Cx::define_primitive` takes too), and `immortal_primitives.rs` holds
+  both backends to it. `Heap::alloc_procedure` is for a library as it is
+  built and a host's registration.
+- **A parameter** is 32 B in the small-object space, in the pairs' lane,
+  since a program keeps its parameters: its value, then its converter, whose
+  absence a bit of the header's payload says. The layout is transitional
+  (§6): stage 9 puts a cell in the value's place.
 
 **A `111` word is told by magnitude** since 5c.2 (#1055): any of its bits
 36–47 set means a block address, none an arena index (#1052's rule;
@@ -840,14 +877,14 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | `Exception` | each of `irritants` |
 | `RecordType` | `name` and each of `fields`, symbols (4g.5, #1023): interned, and so roots until 5c, but traced as any value field is; its identity is its word, which `define-record-type`'s generativity needs |
 | `Record` | `record_type`, its type's `RecordType` object (4g.4, #1022), which `%record-type-of` answers, so the type a program reads from a record is one object and an ephemeron keyed by it holds while the record lives; each of `fields`, a plain `Box<[TaggedValue]>` since 4g.6 (#1024) |
-| `Parameter` | `value` + `converter` (one value since #930) |
+| a parameter (5c.5: no arena variant) | traced by the marker from core's layout table, not by `trace_object_children`: its value and its converter, fixnum 0 where it has none; the reference walks trace it the same way (`Heap::trace_block_object`) |
 | `Promise` | its box, a `PromiseBox` (4g.3, #1021): promises that SRFI 45's iterative forcing joins share one box: `Heap::promise_update` copies the inner box's state into the outer promise's box and re-points the inner promise at the outer's box, both through the funnel |
 | `PromiseBox` | delayed thunk / forced value, a plain field written through the funnel |
 | `Values` | each element |
 | `MutableCell` | inner value |
 | a VM closure (5c.4: no arena variant) | traced by the marker from core's layout table, not by `trace_object_children`: word 0, its code's descriptor (#942), then its free variables, the kind's tail, as many as the descriptor's `meta` counts (§3's length in the referent), a spilled closure's vector among them; the reference walks trace it the same way (`Heap::trace_vm_closure`). No environment: its unit's link table holds the namespace, which the descriptor traces (#836, #943) |
 | a code descriptor (5c.3: no arena variant) | traced by the marker from core's layout table, not by `trace_object_children`: each of its constants, the kind's tail, nested descriptors among them, and through its host field its code store entry's link table, once a major however many of the unit's descriptors are marked, and any constants the entry holds (`CorePayloads::trace`, #943, #1055); the reference marker and the verifier by `trace_children` (`Heap::trace_vm_code`). A check build refuses a released descriptor that marking reaches (#943, "Code descriptors" in §5.2) |
-| `Procedure` | nothing: a primitive, its name, arity and registry index (a tree-walker closure is `Closure` since #990) |
+| a primitive (5c.5: no arena variant) | nothing: it is immortal, and holds the fixnum of its index in the heap's table of primitives, whose name, arity and registry index are no value (a tree-walker closure is `Closure` since #990) |
 | `Macro` | each of its `literals`, which its patterns and templates name by index (#718, §9.6); no value but its `scopes`, the id of its template scopes' set, whose bit it sets in `MarkBits::scope_sets` as an identifier does (§9.9, #789), and `carried`, a count; and its host payload (4g.8, #1026), the `Rc<MacroPayload>` the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones it out under one short access and traces it with the table closed, inside `drain` and the one fixpoint (§4.6), by its derived trace: its body, `CompiledMacro`, with `definition_env` and each `foreign_expansions` environment (`walks::env`, queued) — the latter traced since #623; the registry also roots each while its library is registered, and since #834 nothing else need once a redefinition replaces it, since an importer holds the library's cells and not its environment (`CompiledMacro`'s derived trace, #686) — and each of its relinks' records (#837, §9.6: `CarriedRelink`'s derived trace, its spellings and scope id skipped by name) |
 | `Continuation` | its host payload (#988), the `Rc<CpsContinuation>` the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones it out under one short access and queues it in the walk state, walked inside `drain` and the one fixpoint (§4.6): env (`walks::env`, queued), `dynamic_winds` — each record's before/after thunks and the handler stack it captured at its `dynamic-wind` call (`WindRecord`'s derived trace, the one tracing point for a record wherever it sits: a stack, a continuation, a prompt frame, or a `DynamicWindSetup`/`Jump` cont value), `exception_handlers`, `prompt_stack` — each frame's handler and the continuation below it (derived; the tag is a word, 4g.2), `captured_cont_env` (deduplicated worklist), `resume` (`ContValue`'s derived trace), body literals (§4.4) |
 | `Closure` | its host payload (#990), the shape's and the frame's `Rc`s the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones them out under one short access and traces them with the table closed, inside `drain` and the one fixpoint (§4.6): the shape's derived trace, its **body-expression literals** (§4.4), walked once however many closures share the shape (#989), and the captured env (queued in the walk state) |
@@ -4889,7 +4926,7 @@ from growing.
   the list (#837). 4g.8 moved a macro's body and relinks into its host
   payload (#1026), which took `Macro.body` and `Macro.relinks` off
   `SHARED_PAYLOADS`, then `Procedure.0`, `Symbol.0` and `VmCode.links`
-  (5c.3 took the last off, #1055), and
+  (5c.3 took the last off, #1055, and 5c.5 the first), and
   left `SHARED_WRAPPERS` empty; the scan takes the wrappers as a parameter,
   and its positive control passes `CarriedRelink` to it. Beside
   `SHARED_PAYLOADS`, `DROP_PAYLOADS` holds every payload field whose type

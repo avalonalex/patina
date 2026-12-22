@@ -1050,14 +1050,23 @@ fn record_fields() {
     });
 }
 
+/// A parameter object, in the blocks since 5c.5 (#1055), both its fields,
+/// and its value as the funnel's store left it. Made by `alloc_parameter`,
+/// the one way to make one; every traced field is an argument or stored.
 #[test]
 fn parameter_value_and_converter() {
-    objects_keep_their_sentinels(|_, heap, s| {
-        vec![HeapObjectData::Parameter {
-            value: s.pair(heap, "HeapObjectData::Parameter.value"),
-            converter: Some(s.vector(heap, "HeapObjectData::Parameter.converter")),
-        }]
-    });
+    let mut heap = Heap::new();
+    let mut s = Sentinels::new(&mut heap);
+    let value = s.pair(&mut heap, "Parameter.value");
+    let converter = s.vector(&mut heap, "Parameter.converter");
+    let stored = s.pair(&mut heap, "Parameter.value, written");
+    let made = heap.alloc_parameter(value, Some(converter));
+    let written = heap.alloc_parameter(TaggedValue::NULL, None);
+    assert!(heap.write_parameter(written, stored));
+    collect_from(&mut heap, &[made, written]);
+    s.assert_survived(&heap);
+    assert_eq!(heap.parameter_parts(made), Some((value, Some(converter))));
+    assert_eq!(heap.parameter_parts(written), Some((stored, None)));
 }
 
 /// Both states: the thunk of a delayed promise and the value of a forced one,

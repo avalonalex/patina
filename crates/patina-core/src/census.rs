@@ -436,6 +436,9 @@ pub(crate) mod imp {
     pub(crate) const V_REAL: usize = 2;
     pub(crate) const V_RECORD: usize = 11;
     pub(crate) const V_IDENTIFIER: usize = 12;
+    /// A primitive and a parameter, in the blocks since 5c.5.
+    pub(crate) const V_PROCEDURE: usize = 7;
+    pub(crate) const V_PARAMETER: usize = 14;
     pub(crate) const V_VALUES: usize = 17;
     pub(crate) const V_CELL: usize = 21;
     /// A VM code descriptor (#942), in the non-moving space since 5c.3.
