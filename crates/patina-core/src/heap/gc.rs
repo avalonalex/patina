@@ -2151,8 +2151,12 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
             | HeapObjectData::Rational(_)
             // An `f64`.
             | HeapObjectData::Real(_)
-            // The symbol's name.
-            | HeapObjectData::Symbol(_)
+            | HeapObjectData::Symbol {
+                // Its name, a string.
+                name: _,
+                // The name's hash.
+                hash: _,
+            }
             // Bytes.
             | HeapObjectData::Bytevector(_)
             // The number of the port's entry in the heap's `PortTable`, which

@@ -56,7 +56,7 @@ payload_fields! {
     Rational { 0 }
     Real { 0 }
     Complex { real, imag }
-    Symbol { 0 }
+    Symbol { name, hash }
     Bytevector { 0 }
     Exception { kind, message, irritants }
     Port { 0 }
@@ -100,7 +100,7 @@ mod tests {
     #[test]
     fn the_list_reads_each_fields_type() {
         let found = payload_fields_needing_drop();
-        for owning in ["Symbol.0", "Exception.message", "Values.0"] {
+        for owning in ["Symbol.name", "Exception.message", "Values.0"] {
             assert!(
                 found.contains(&owning),
                 "{owning} owns a Rust value: {found:?}"
@@ -112,6 +112,6 @@ mod tests {
                 "{plain}: {found:?}"
             );
         }
-        assert_eq!(FIELDS.len(), 31, "every field of every variant");
+        assert_eq!(FIELDS.len(), 32, "every field of every variant");
     }
 }
