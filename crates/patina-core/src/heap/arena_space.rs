@@ -334,11 +334,13 @@ impl<V: ForeignVisitor<CoreModel> + ?Sized> ArenaEdges for ArenaTrace<'_, '_, '_
     /// `SlotVisitor::ephemeron` does (decision 5 on #1053).
     fn arena_ephemeron(&mut self, _tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>) {
         if let Some((key, datum)) = pair {
-            // SAFETY: as `ArenaSpace::ephemeron`'s, which answered `None`.
-            debug_assert!(
-                unsafe { self.space.heap.is_strong_key(key) },
-                "a weak ephemeron traced through the foreign space"
-            );
+            #[cfg(debug_assertions)]
+            {
+                // SAFETY: as `ArenaSpace::ephemeron`'s, which answered
+                // `None`.
+                let strong = unsafe { self.space.heap.is_strong_key(key) };
+                assert!(strong, "a weak ephemeron traced through the foreign space");
+            }
             self.value(key);
             self.value(datum);
         }

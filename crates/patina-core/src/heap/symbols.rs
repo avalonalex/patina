@@ -606,11 +606,11 @@ mod tests {
         let held: Vec<_> = made.iter().copied().step_by(7).collect();
         collect_from(&mut heap, &held);
         assert_eq!(heap.stats().symbols, held.len());
-        for i in 0..count {
+        for (i, &symbol) in made.iter().enumerate() {
             let hash = symbol_name_hash(&name(i));
             if i % 7 == 0 {
-                assert_eq!(heap.get_symbol_name(made[i]), Some(&*name(i)));
-                assert_eq!(heap.intern_symbol(&name(i)), made[i]);
+                assert_eq!(heap.get_symbol_name(symbol), Some(&*name(i)));
+                assert_eq!(heap.intern_symbol(&name(i)), symbol);
             } else {
                 let keyed = heap.intern_table.hash(&name(i));
                 assert_eq!(heap.interned(keyed, &name(i)), None, "{i} was dropped");
