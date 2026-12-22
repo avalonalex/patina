@@ -967,7 +967,7 @@ mod tests {
         let _ = filler;
         let symbol = heap.intern_symbol("s");
         assert_eq!(heap.intern_symbol("s"), symbol);
-        collect(&mut heap, &[]);
+        collect(&mut heap, &[symbol]);
         assert_eq!(heap.intern_symbol("s"), symbol);
         assert_eq!(heap.get_symbol_name(symbol), Some("s"));
     }

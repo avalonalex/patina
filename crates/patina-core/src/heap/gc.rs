@@ -1809,8 +1809,9 @@ impl<'h> GcVisitor<'h> {
     }
 
     /// An ephemeron marking reached, with the pair it holds (SRFI 124):
-    /// where its key is marked already, or can never die, its key and datum
-    /// are traced now; otherwise it waits on the key, and its datum is
+    /// where its key is marked already, or can never die, or is an interned
+    /// symbol, which every reference holds (5c.6), its key and datum are
+    /// traced now; otherwise it waits on the key, and its datum is
     /// traced if a mark wakes it, and never otherwise. A broken one holds
     /// nothing. Marking reaches an ephemeron once, so this asks once.
     #[inline]
@@ -1824,7 +1825,8 @@ impl<'h> GcVisitor<'h> {
             return;
         }
         self.ephemeron_checks += 1;
-        if self.value_is_live(key) {
+        // SAFETY: the key of an ephemeron marking reached, not broken.
+        if self.value_is_live(key) || unsafe { self.heap.is_strong_key(key) } {
             self.visit(key);
             self.visit(datum);
         } else {
@@ -1974,9 +1976,9 @@ impl<'h> GcVisitor<'h> {
 /// environments, strong and weak, go to the walk state. And the default
 /// prompt tag, a root while the heap lives (#957), visited, not only
 /// marked: its name is a symbol no table holds, which only the tag's trace
-/// keeps (4g.2). And the interned symbols, in the collector's blocks since
-/// 5c.6 (#1055), which only its marker marks. The syntax markers are roots
-/// too, only marked ([`MarkBits::begin_marking`]).
+/// keeps (4g.2). The syntax markers are roots too,
+/// only marked ([`MarkBits::begin_marking`]). The interned symbols are not:
+/// their table is weak (5c.6, #1055).
 pub(crate) fn trace_heap_roots<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(
     heap: &Heap,
     visitor: &mut V,
@@ -1985,10 +1987,6 @@ pub(crate) fn trace_heap_roots<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(
     heap.handles.as_ref().trace(visitor);
     if let Some(tag) = heap.default_prompt_tag {
         visitor.pinned(tag.to_word());
-    }
-    // The intern table is strong until its prune (5c.6, #1055).
-    for symbol in heap.intern_table.symbols() {
-        visitor.pinned(symbol.to_word());
     }
 }
 
@@ -2401,6 +2399,8 @@ impl Heap {
     /// Crate-private with the rest of the collector (#624).
     pub(crate) fn sweep(&mut self, marks: &mut MarkBits) -> (ArenaCounts, usize) {
         self.prune_marked_tables(marks);
+        let dead_symbols = self.dead_interned(|symbol| self.survives(marks, symbol));
+        self.intern_table.remove(&dead_symbols);
         self.sweep_after_epilogue(marks)
     }
 
@@ -2983,7 +2983,8 @@ pub(crate) fn run_mark_phase_by_rounds(
                 continue;
             };
             visitor.ephemeron_checks += 1;
-            if visitor.value_is_live(key) {
+            // SAFETY: as `meet_ephemeron`'s.
+            if visitor.value_is_live(key) || unsafe { heap.is_strong_key(key) } {
                 visitor.visit(key);
                 visitor.visit(datum);
                 progressed = true;
@@ -3602,15 +3603,25 @@ mod tests {
         assert_eq!(heap.car(live), TaggedValue::fixnum(1));
     }
 
+    /// An interned symbol lives while something holds it, and no longer
+    /// (5c.6, #1055): its table is weak.
     #[test]
-    fn interned_symbols_are_immortal() {
+    fn an_interned_symbol_lives_while_it_is_held() {
         let mut heap = Heap::new();
-        let sym = heap.intern_symbol("kept-alive");
+        let kept = heap.intern_symbol("kept-alive");
+        let dropped = heap.intern_symbol("dropped");
+        let roots = TestRoots {
+            values: vec![kept],
+            ..Default::default()
+        };
 
-        let stats = collect(&mut heap, &TestRoots::default());
+        let stats = collect(&mut heap, &roots);
 
-        assert_eq!(stats.last_swept.objects, 0);
-        assert_eq!(heap.get_symbol_name(sym), Some("kept-alive"));
+        assert_eq!(stats.last_swept.objects, 1);
+        assert_eq!(heap.stats().symbols, 1);
+        assert_eq!(heap.get_symbol_name(kept), Some("kept-alive"));
+        assert_eq!(heap.intern_symbol("kept-alive"), kept);
+        super::super::sentinels::assert_freed(&heap, dropped, "the symbol nothing holds");
     }
 
     #[test]
