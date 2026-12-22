@@ -2840,7 +2840,14 @@ mod tests {
         let (mut plain, mut refused_at_the_end) = (0, 0);
         let mut walks = ();
         let mut marker = Marker::<PlainModel>::new(&heap.spaces, &mut walks);
-        for g in 0..GRANULES_PER_BLOCK {
+        // Each pairing of a word and a start byte comes round in 35 granules,
+        // which is what Miri asks of, and the last one.
+        let asked = if cfg!(miri) {
+            35
+        } else {
+            GRANULES_PER_BLOCK - 1
+        };
+        for g in (0..asked).chain([GRANULES_PER_BLOCK - 1]) {
             for tag in 0..16 {
                 let word = word_at(g, tag);
                 let located = regions.locate(table, word).ok();
@@ -2862,7 +2869,7 @@ mod tests {
                 }
             }
         }
-        assert!(plain > GRANULES_PER_BLOCK / 7, "{plain} plain objects");
+        assert!(plain > asked / 7, "{plain} plain objects");
         assert_eq!(
             refused_at_the_end, 16,
             "the last granule's object leaves the block"
