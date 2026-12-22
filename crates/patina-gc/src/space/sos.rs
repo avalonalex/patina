@@ -68,7 +68,10 @@
 //! [`LocalAllocator`], by the steps above over the non-moving space's own
 //! blocks and recyclable list; its blocks are marked, swept, classified
 //! and caught up as the small-object space's (`space_id::is_swept`), and
-//! an empty one goes on the one free list, for either space. The immortal
+//! an empty one goes on the one free list, for either space. Code
+//! descriptors have a class of their own in it ([`Spaces::alloc_code`];
+//! 5c.6, #1055): the same steps over blocks, a buffer, a lane and a
+//! recyclable list that no other kind uses. The immortal
 //! space ([`Spaces::alloc_immortal`]) is one append-only buffer of the
 //! heap's, never retired: no major classifies, sweeps or frees its blocks,
 //! and none marks or scans its objects, which reference nothing mortal.
@@ -354,6 +357,10 @@ pub struct LocalAllocator {
     old_buf: BumpBuffer,
     /// The non-moving space's lane.
     old: Lane,
+    /// The descriptors' buffer, over `code.block` (5c.6, #1055).
+    code_buf: BumpBuffer,
+    /// The lane of the descriptors' class of the non-moving space.
+    code: Lane,
     /// The bytes of the holes and overflow blocks handed out, in either
     /// space, for the heap's `bytes_since_gc` (§8 step 5, #1054).
     refilled: Usize,
@@ -388,6 +395,18 @@ impl LocalAllocator {
     #[inline]
     pub fn old_overflow_block(&self) -> Option<BlockIndex> {
         index(self.old.over_block.get())
+    }
+
+    /// The block descriptors up to 256 B are bumped into, if any.
+    #[inline]
+    pub fn code_block(&self) -> Option<BlockIndex> {
+        index(self.code.block.get())
+    }
+
+    /// The descriptors' overflow block, if any.
+    #[inline]
+    pub fn code_overflow_block(&self) -> Option<BlockIndex> {
+        index(self.code.over_block.get())
     }
 
     /// The bytes of the holes and overflow blocks handed out so far; it
@@ -465,6 +484,12 @@ const SOS: Swept = Swept {
 /// The non-moving space (5c.1, #1055).
 const NMS: Swept = Swept {
     space: space_id::NMS,
+    active: block_state::NMS_ACTIVE,
+};
+
+/// The non-moving space's class for code descriptors (5c.6, #1055).
+const CODE: Swept = Swept {
+    space: space_id::CODE,
     active: block_state::NMS_ACTIVE,
 };
 
@@ -690,7 +715,8 @@ impl Spaces {
     }
 
     /// Retire a mutator's buffers (§9.1): `buf`, the apart lane's, the old
-    /// allocator's and the overflow buffers to `(0, 0)`, and the blocks they
+    /// allocator's, the descriptors' and the overflow buffers to `(0, 0)`,
+    /// and the blocks they
     /// held `FULL`, the rest of each left for the next cycle. A block left
     /// partly swept stays unstamped.
     pub fn retire(&self, buf: &BumpBuffer, l: &LocalAllocator) {
@@ -700,6 +726,8 @@ impl Spaces {
         self.retire_lane(&l.apart);
         l.old_buf.set(0, 0);
         self.retire_lane(&l.old);
+        l.code_buf.set(0, 0);
+        self.retire_lane(&l.code);
     }
 
     /// [`Self::retire`] for one space's lane.
@@ -808,7 +836,7 @@ impl Spaces {
             let block = BlockIndex::new(k);
             let base = regions.block_addr(block).get();
             match regions.entry(block).space() {
-                space_id::SOS | space_id::NMS => {
+                space if space_id::is_swept(space) => {
                     let meta = regions.block_meta(block);
                     let mut g = 0;
                     while g < GRANULES_PER_BLOCK {
@@ -1147,7 +1175,34 @@ impl Spaces {
     /// As [`Self::alloc_slow`], for `bytes`.
     #[inline]
     pub fn alloc_old(&self, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
-        let buf = &l.old_buf;
+        self.old_in(NMS, &l.old_buf, &l.old, l, bytes)
+    }
+
+    /// [`Self::alloc_old`] for a code descriptor (5c.6, #1055): a block of
+    /// the descriptors' own class of the non-moving space, whose holes no
+    /// other kind's object is allocated in, nor a descriptor in another's.
+    /// Only a block the major found empty passes between the classes, over
+    /// the one free list.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::alloc_slow`], for `bytes`.
+    #[inline]
+    pub fn alloc_code(&self, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
+        self.old_in(CODE, &l.code_buf, &l.code, l, bytes)
+    }
+
+    /// `bytes` new bytes of `space`, a class of the non-moving space, from
+    /// its buffer and lane in `l`.
+    #[inline(always)]
+    fn old_in(
+        &self,
+        space: Swept,
+        buf: &BumpBuffer,
+        lane: &Lane,
+        l: &LocalAllocator,
+        bytes: usize,
+    ) -> NonNull<u8> {
         let ap = buf.ap();
         if bytes != 0
             && bytes <= MEDIUM_MAX
@@ -1158,7 +1213,7 @@ impl Spaces {
             buf.ap.set(end);
             return self.regions().ptr(Address::new(ap));
         }
-        self.slow(NMS, buf, &l.old, l, bytes)
+        self.slow(space, buf, lane, l, bytes)
     }
 
     /// The first byte of `bytes` new bytes in the immortal space (§7; 5c.1,
@@ -1367,7 +1422,7 @@ impl Spaces {
     fn classify(&self, block: BlockIndex) -> Class {
         let entry = self.regions().entry(block);
         match entry.space() {
-            space_id::SOS | space_id::NMS => {}
+            space if space_id::is_swept(space) => {}
             space_id::NONE => {
                 // On the free list since an earlier cycle.
                 entry.set_empty_majors(entry.empty_majors().saturating_add(1));
@@ -2780,6 +2835,51 @@ mod tests {
         assert_eq!(block_of(&spaces, next), kept);
         assert_eq!(offset(&spaces, next), offset(&spaces, old[0]) + 16);
         assert_eq!(spaces.pool().committed_blocks(), 2);
+    }
+
+    #[test]
+    fn a_hole_of_a_descriptors_block_is_only_ever_a_descriptors() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        // A block of each class, the first granule of each kept.
+        let old: Vec<_> = (0..GRANULES_PER_BLOCK)
+            .map(|_| spaces.alloc_old(&l, 16))
+            .collect();
+        let code: Vec<_> = (0..GRANULES_PER_BLOCK)
+            .map(|_| spaces.alloc_code(&l, 16))
+            .collect();
+        let big = spaces.alloc_code(&l, 512);
+        assert_eq!(
+            space_of(&spaces, code[0]),
+            (space_id::CODE, block_state::NMS_ACTIVE)
+        );
+        assert_eq!(l.code_block(), Some(block_of(&spaces, code[0])));
+        assert_eq!(l.code_overflow_block(), Some(block_of(&spaces, big)));
+        spaces.begin_major(&[(&buf, &l)]);
+        assert_eq!((l.code_buf.ap(), l.code_buf.limit()), (0, 0));
+        assert_eq!((l.code_block(), l.code_overflow_block()), (None, None));
+        for p in [old[0], code[0]] {
+            spaces.mark_object(at(p), 1);
+        }
+        spaces.classify_rest();
+        assert_eq!(
+            space_of(&spaces, code[0]),
+            (space_id::CODE, block_state::RECYCLABLE)
+        );
+        // Each class refills from its own block, past the survivor; the
+        // overflow block, empty, is on the one free list.
+        let (next_old, next_code) = (spaces.alloc_old(&l, 16), spaces.alloc_code(&l, 16));
+        assert_eq!(offset(&spaces, next_old), offset(&spaces, old[0]) + 16);
+        assert_eq!(offset(&spaces, next_code), offset(&spaces, code[0]) + 16);
+        assert_eq!(space_of(&spaces, big).0, space_id::NONE);
+        // With its own holes used up, a class takes an empty block, not the
+        // other's hole.
+        for _ in 0..GRANULES_PER_BLOCK - 2 {
+            spaces.alloc_old(&l, 16);
+        }
+        let past = spaces.alloc_old(&l, 16);
+        assert_eq!(block_of(&spaces, past), block_of(&spaces, big));
+        assert_eq!(space_of(&spaces, past).0, space_id::NMS);
     }
 
     #[test]

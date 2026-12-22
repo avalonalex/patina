@@ -1398,8 +1398,8 @@ fn a_check_build_refuses_a_released_descriptor_marking_reaches() {
 /// The release-build property the descriptors' own free list gave (O4 on
 /// #1055, PRD §19), as the non-moving space keeps it (5c.3): a stale word
 /// of another kind never reads as a new descriptor, and a descriptor takes
-/// no other object's room. In every build: the descriptor is in the
-/// non-moving space, which nothing else is allocated in; a stale arena
+/// no other object's room. In every build: the descriptor is in a block of
+/// the descriptors' class, whose holes nothing else is allocated in; a stale arena
 /// object's word and a stale pair's are no descriptor, whatever
 /// descriptors are made after their collection, and the arena slot an
 /// object's collection freed is left to an object; and a dead
@@ -1419,8 +1419,8 @@ fn a_stale_word_never_reads_as_a_new_descriptor() {
         .expect("a block of the data");
     assert_eq!(
         regions.entry(block).space(),
-        patina_gc::space::blocks::space_id::NMS,
-        "a descriptor is the non-moving space's"
+        patina_gc::space::blocks::space_id::CODE,
+        "a descriptor is in the descriptors' class"
     );
     MarkSweepCollector::new().collect(&mut heap, &[]);
     drop(heap.take_dead_vm_code());

@@ -380,6 +380,18 @@ impl<M: ObjectModel> MarkRegion<M> {
         self.spaces.alloc_old(l, bytes)
     }
 
+    /// [`Self::alloc_old`] for a code descriptor, in the descriptors' own
+    /// class of the non-moving space ([`Spaces::alloc_code`]; 5c.6, #1055).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::alloc_old`].
+    #[inline]
+    pub fn alloc_code(&self, mutator: &Mutator, bytes: usize) -> NonNull<u8> {
+        let (_, l) = self.spaces.local(mutator);
+        self.spaces.alloc_code(l, bytes)
+    }
+
     /// The first byte of `bytes` new bytes in the immortal space
     /// ([`Spaces::alloc_immortal`]; 5c.1, #1055), for an object the binary
     /// or the program text bounds that references nothing mortal (M1).
