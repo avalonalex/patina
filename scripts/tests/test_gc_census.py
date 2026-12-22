@@ -33,17 +33,17 @@ const OTHER: &[&str] = &["Nope.0"];
 '''
         self.assertEqual(gc_census.shared_variants(text), ['Procedure', 'Symbol'])
 
-    def test_the_real_list_names_variants_the_census_knows(self):
-        # `Symbol` until 5c.6 takes the last one off (#1055); a primitive's
-        # went at 5c.5.
-        names = set(gc_census.shared_variants())
-        self.assertIn('Symbol', names)
-        self.assertNotIn('Identifier', names)
+    def test_an_empty_list_is_read_and_a_missing_one_is_an_error(self):
+        # So that the real list's emptiness is read, not a failure to read.
+        self.assertEqual(gc_census.shared_variants('const SHARED_PAYLOADS: &[&str] = &[];\n'), [])
+        with self.assertRaises(ValueError):
+            gc_census.shared_variants('const OTHER: &[&str] = &["Nope.0"];\n')
 
-    def test_the_real_list_is_gc_stage_4gs_end_state(self):
-        # The owner's ruling Q1 (a) of 2026-12-04 (#1027): at most these
-        # three, so stage 5 can take each off without editing this test.
-        self.assertLessEqual(set(gc_census.shared_variants()), {'Procedure', 'Symbol', 'VmCode'})
+    def test_the_real_list_is_empty(self):
+        # Ruling Q1 (a) of 2026-12-04 (#1027) left three for stage 5 to take
+        # off: `VmCode` went at 5c.3, `Procedure` at 5c.5 and `Symbol`, the
+        # last, at 5c.6 (#1055).
+        self.assertEqual(gc_census.shared_variants(), [])
 
 
 class DropListed(unittest.TestCase):
