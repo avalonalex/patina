@@ -90,14 +90,15 @@ objects: Vec<HeapObjectData>,               // free_objects
 Pairs are in none of them: since 5b.5 (#1054) a pair is a granule of the
 collector's blocks, below, and its word is the granule's address (§3.2).
 
-- `HeapObjectData` has 22 variants beside `Free` (`pub enum
+- `HeapObjectData` has 21 variants beside `Free` (`pub enum
   HeapObjectData`). A VM code descriptor is none of them since 5c.3
   (#1055): it is a `T_CODE` object in the non-moving space (§5.2's "Code
   descriptors"). Nor is a VM closure since 5c.4: it is a headerless object
   of the small-object space, its word its address (§3.2). Nor are a
   primitive procedure, a parameter, the tree-walker's closure and
   continuation and an environment specifier since 5c.5: small headered
-  objects of the blocks, the primitive's immortal (§3.2).
+  objects of the blocks, the primitive's immortal (§3.2). Nor is a symbol
+  since 5c.6: a header, its hash and its name, in the non-moving space.
 - The arenas' allocators (`Heap::alloc_vector`, `alloc_string_chars`, and
   the private `alloc_object` beneath the typed object allocators) pop a
   slot from the arena's free list, and push a new one only when the list is
@@ -110,8 +111,7 @@ collector's blocks, below, and its word is the granule's address (§3.2).
   generation for each granule of the blocks in the reservation (§11
   item 13).
 - Beside the arenas the heap keeps:
-  - the intern table (`symbol_table`, name to the symbol's word), the
-    scope-set table (`scope_sets`, §9.9), the document tables
+  - the intern table (`intern_table`, §9.2), the scope-set table (`scope_sets`, §9.9), the document tables
     (`documents`) and the core-syntax markers (`core_syntax_table`);
   - the byte account and the trigger (`account`, `gc_threshold`, §6) and
     the telemetry (§6.2);
@@ -252,6 +252,15 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   payload too, for the account; they are measured again from the payload
   where a major traces it, since nothing changes a capture's stacks.
   Closures and captures go to the apart lane, as the VM's closures do.
+- **A symbol** (5c.6; `heap/symbols.rs`) is a header, its name's hash (§3.2's
+  "The identity hash") and its name in UTF-8, whose length in bytes is the
+  header's payload: 32 B for a name of up to 16 bytes. It is allocated in
+  the non-moving space, since most symbols live as long as the program. A
+  name over `INLINE_MAX` bytes, what is left of the space's 8 KiB, is an
+  `Rc<str>` in the host payload table (E8 on #1055), and its symbol is of a
+  second kind, `LongSymbol`: the header, the hash and the entry's id. No
+  word of either changes once the symbol is made, so a name is lent for as
+  long as the heap is borrowed (`Heap::get_symbol_name`).
 
 **A `111` word is told by magnitude** since 5c.2 (#1055): any of its bits
 36–47 set means a block address, none an arena index (#1052's rule;
@@ -493,7 +502,7 @@ trace or it is skipped with its reason.
 Raw indices escape `TaggedValue` into places a relocator cannot see or would
 have to be taught about:
 
-1. `Heap::symbol_table` mapped names to bare `HeapIndex` until 5a.0.7
+1. The heap's intern table mapped names to bare `HeapIndex` until 5a.0.7
    (#1053); it holds each symbol's word, as `core_syntax_table` does.
 2. Syntax provenance in `Heap` keyed the locations of lists, vectors and
    strings by `tv.raw_bits()` until #793 deleted it. An identifier holds its
@@ -828,7 +837,7 @@ Notes:
   add per-mutator young registration lists: C3's later half. A table
   reached only under the heap's borrow is a plain field of `Heap`, which
   that borrow already guards, and which a threaded build synchronizes with
-  the heap itself: `symbol_table`, `core_syntax_table`, the scope-set table
+  the heap itself: `intern_table`, `core_syntax_table`, the scope-set table
   (§9.9, #788), whose readers borrow a set out of it in the scope-edit
   walks, and the document tables (§9.1, #791).
 - Borrow discipline: `collect` needs `&mut Heap`, so the caller must hold the
@@ -862,9 +871,11 @@ The scope-set table's bitmap, `scope_sets`, has id 0's bit set when it is
 made: marking an identifier sets its set's bit, as marking a macro object sets
 its template scopes' (#789), and the sweep frees every entry whose bit is
 clear (§4.5, §9.9, #788). It was never the weak-id seam, which
-4e.5 deleted (#945). The visitor also roots the intern table at construction (a dangling
-`symbol_table` word would break *any* collector — heap invariant, not
-policy), marking symbols without a worklist round-trip since they are leaves
+4e.5 deleted (#945). The intern table is a root (a dangling word in it
+would break *any* collector — heap invariant, not policy): every trace of
+the heap's own roots reports its symbols (`Heap::trace_heap_roots`), which
+the marker marks in the blocks since 5c.6. The visitor marks the core-syntax
+markers at construction, without a worklist round-trip since they are leaves
 by construction. It visits the hosts' handles there too (§5.3), on the same
 terms; their values can be anything, so they take the worklist, and their
 environments are queued there and walked in the first drain.
@@ -883,7 +894,7 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 
 | Variant | Children |
 |---------|----------|
-| `BigInt`, `Rational`, `Real`, `Symbol`, `Bytevector`, `Port` (its `PortTable` entry's number, #785), `LabelPlaceholder` | leaf |
+| `BigInt`, `Rational`, `Real`, `Bytevector`, `Port` (its `PortTable` entry's number, #785), `LabelPlaceholder` | leaf |
 | `PromptTag` | `name`, a symbol of the name it was made with (4g.2, #1020), which the intern table does not hold, so this edge alone keeps it and a dead tag's name is swept with it; `id` numbers its written form. Identity is the word, on both backends: a VM prompt holds the tag's word, and so does a tree-walker `PromptFrame`, whose derived trace visits it |
 | `Identifier` | `name`, its spelling's symbol (§9.1, #790): interned, and so a root until 5c's weak table, for every identifier but a relinked one, whose symbol no table holds and only this edge keeps; and no value besides: `scopes` sets its set's bit in `MarkBits::scope_sets` (§4.2, §9.9, #788) and `source` its location entry's bit (§9.1, #791), which the sweep reads; `written` and `relinked` are flags |
 | `Complex` | `real`, `imag` |
@@ -898,6 +909,7 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | a VM closure (5c.4: no arena variant) | traced by the marker from core's layout table, not by `trace_object_children`: word 0, its code's descriptor (#942), then its free variables, the kind's tail, as many as the descriptor's `meta` counts (§3's length in the referent), a spilled closure's vector among them; the reference walks trace it the same way (`Heap::trace_vm_closure`). No environment: its unit's link table holds the namespace, which the descriptor traces (#836, #943) |
 | a code descriptor (5c.3: no arena variant) | traced by the marker from core's layout table, not by `trace_object_children`: each of its constants, the kind's tail, nested descriptors among them, and through its host field its code store entry's link table, once a major however many of the unit's descriptors are marked, and any constants the entry holds (`CorePayloads::trace`, #943, #1055); the reference marker and the verifier by `trace_children` (`Heap::trace_vm_code`). A check build refuses a released descriptor that marking reaches (#943, "Code descriptors" in §5.2) |
 | a primitive (5c.5: no arena variant) | nothing: it is immortal, and holds the fixnum of its index in the heap's table of primitives, whose name, arity and registry index are no value (a tree-walker closure is `Closure` since #990) |
+| a symbol (5c.6: no arena variant) | leaf: its hash and its name; a long name's host payload, an `Rc<str>`, holds no value, and a major marks it traced as it does any other owner's |
 | `Macro` | each of its `literals`, which its patterns and templates name by index (#718, §9.6); no value but its `scopes`, the id of its template scopes' set, whose bit it sets in `MarkBits::scope_sets` as an identifier does (§9.9, #789), and `carried`, a count; and its host payload (4g.8, #1026), the `Rc<MacroPayload>` the heap's `HostPayloadTable` holds under the object's `HostId`, reported by `host(id)` and traced by `trace_host`, which clones it out under one short access and traces it with the table closed, inside `drain` and the one fixpoint (§4.6), by its derived trace: its body, `CompiledMacro`, with `definition_env` and each `foreign_expansions` environment (`walks::env`, queued) — the latter traced since #623; the registry also roots each while its library is registered, and since #834 nothing else need once a redefinition replaces it, since an importer holds the library's cells and not its environment (`CompiledMacro`'s derived trace, #686) — and each of its relinks' records (#837, §9.6: `CarriedRelink`'s derived trace, its spellings and scope id skipped by name) |
 | a tree-walker capture (5c.5: no arena variant) | its host payload (#988), the `Rc<CpsContinuation>` the heap's `HostPayloadTable` holds under the object's `HostId`, named by its host field, which a major's marker hands to `CorePayloads` to trace, and the reference walks report by `host(id)` to `trace_host`, which clones it out under one short access and queues it in the walk state, walked inside `drain` and the one fixpoint (§4.6): env (`walks::env`, queued), `dynamic_winds` — each record's before/after thunks and the handler stack it captured at its `dynamic-wind` call (`WindRecord`'s derived trace, the one tracing point for a record wherever it sits: a stack, a continuation, a prompt frame, or a `DynamicWindSetup`/`Jump` cont value), `exception_handlers`, `prompt_stack` — each frame's handler and the continuation below it (derived; the tag is a word, 4g.2), `captured_cont_env` (deduplicated worklist), `resume` (`ContValue`'s derived trace), body literals (§4.4) |
 | a tree-walker closure (5c.5: no arena variant) | its host payload (#990), the shape's and the frame's `Rc`s the heap's `HostPayloadTable` holds under the object's `HostId`, named by its host field, which a major's marker hands to `CorePayloads` to trace, and the reference walks report by `host(id)` to `trace_host`, which clones them out under one short access and traces them with the table closed, inside `drain` and the one fixpoint (§4.6): the shape's derived trace, its **body-expression literals** (§4.4), walked once however many closures share the shape (#989), and the captured env (queued in the walk state) |
@@ -1947,7 +1959,7 @@ expansion runs in (§7; point C of `PRD/GC_PRD.md` §11.3).
 | `LibraryRegistry.libraries[*]` | `crates/patina-runtime/src/library_registry.rs` | Each `Library` has `exports: HashMap<String, BindingCell>` **and** `env: Rc<Environment>` — two root sets per library. **`LibraryRegistry::register_roots`** lives in `patina-runtime`, so both backends share the rule, and each registers the registry it makes with its heap through it (#682), as core's `WeakRoots` over the registry (Q3 (a) on #1053: the runtime forbids unsafe code and holds no provider impl), which holds it weakly, reports its derived trace and is not ready while a load holds it; each `Library`'s derived trace (#686) reports each export's cell, pinned: the cell its binding named when the library was built, resolved one hop to the owning cell, or a free cell for an export with no binding behind it (#834, §4.7) |
 | `LibraryRegistry.loading_stack[*]` | `crates/patina-runtime/src/library_registry.rs` | A library being loaded: the environment it is built in and the body forms it has not yet run, handed over by `ParsedLibrary::hand_to` and traced, pinned, by the same registered `WeakRoots` (#677). Each entry names the thread that started the load (#688), so a cycle is found per thread, and another thread's import of the same library will wait for the load once stage 9 has threads |
 | `ParsedLibrary.body` | `crates/patina-runtime/src/library_loader.rs` | Unevaluated forms between parsing and the hand-over to the load's entry, or for the whole load where nothing hands them over; covered by deferral |
-| `Heap.symbol_table` | `heap/mod.rs:255` | Treated as a root set in v1 → symbols immortal (§9.2) |
+| `Heap.intern_table` | `heap/symbols.rs` | A root set → interned symbols immortal (§9.2) |
 | `Heap.handles` | `heap/handles.rs` | What hosts keep across evaluations, each rooted until its handle is dropped: an `Owned` handle's value (#605) — what the `eval_*_owned` methods and `Interpreter::lookup` answer, and the last value of a program the interpreter is running — and an `OwnedEnvironment`'s namespace (#620) — a host namespace from `Interpreter::new_environment` (#835), or one `Heap::hold_namespace` held — queued by `walks::env` and walked in the drain with everything bound in it. Also the environments hosts hold by their own `Rc` and lend to the legacy pipeline, kept weakly and traced while anything holds them. Visited in `GcVisitor::new` beside the intern tables, so every collection on either backend traces them; visited, not only marked, since a handle's value can be anything. A handle holds its table weakly and keeps nothing alive |
 | `HandleTable.parameterize_each` | `heap/handles.rs` | The procedure `%parameterize-swap!` has the machine call for a `parameterize` whose bindings are not all parameter objects (#817): the loop, `%parameterize-each`, which the swap has the machine evaluate on its first use on the heap (`Step::Eval`) and keeps for the heap's life. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason, traced by its derive; pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown |
 | `HandleTable.standard_ports` | `heap/handles.rs` | The parameter objects `current-input-port`, `current-output-port` and `current-error-port` are bound to (#608): made once per heap on `(patina internal io)`'s first build (`Heap::standard_port_parameters`), each holding one port object and its converter, and kept for the heap's life, so a second build binds the same three. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason, so its derived trace reaches it when `GcVisitor::new` visits the table; visited, not only marked, since a parameter holds its port and its converter. Pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown. The port each one holds is also cached, by `Rc`, in the interpreter's `Instance` slots, which the store funnel refreshes at every assignment of one (`write_parameter`) |
@@ -1957,7 +1969,7 @@ expansion runs in (§7; point C of `PRD/GC_PRD.md` §11.3).
 | `HandleTable.payloads` | `heap/host_payloads.rs` | Not a root: the heap's `HostPayloadTable` (#987, §4.6), the tree-walker's captures and closures, environment specifiers' environments and macros' bodies with their relinks (#988, #990, #992, #1026), each entry a payload and its owner's word, never traced: the owner's trace arm reports the payload's id and the marker traces it (`trace_host`), so tracing the table would keep every payload alive. The closure read, on every tree-walker call, and marking's read of any kind (`clone_out`) do not mark the table borrowed (`HeapTable::with_unguarded`, as the port table's read, #818); the capture, specifier and macro reads and every write do. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown with the registry, whose queue names its entries |
 | `HandleTable.placeholders` | `placeholder_store.rs` | Not a root: the heap's `PlaceholderList` (#836), its namespaces' placeholder stores keyed by `env_id`, which the sweep's pass walks to drop every placeholder and weak read-through record no traced link table marked (§4.5, §4.7). Weak by design, so the derived trace skips the field: traced, it would keep every listed namespace's placeholders. It holds stores, never a namespace, by `Rc` or `Weak`; a namespace's drop takes its store off at once (`PlaceholderHandle`). On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown, so the teardown sweep's pass empties the store of every namespace that outlives the heap |
 | `HandleTable.by_name` | `heap/handles.rs` | The heap's by-name record (#836, `Heap::by_name_record`): the record a VM unit's link table links for a name its namespace reaches by a visible scoped definition, read by name (§4.7; or by a macro-expansion alias, until #837's second PR deleted them; the record outlives that stack for the shape that remains, which on a VM heap only the raw `Environment::define_scoped_definition` makes, and #892 owns it, #837's D5). Made once, the first time a link needs it, and rooted here for the heap's life, so that an entry naming it never names a freed pair whatever the tables traced; `None` on a heap no such link was made on, as on every tree-walker heap. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason. Uncounted. Pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown |
-| `Heap.core_syntax_table` | `heap/mod.rs` | Syntactic-keyword markers (`begin`, `if`, `else`, …). Rooted on the same terms as `symbol_table` and marked beside it in `GcVisitor::new`: a marker *is* the identity of a form, so collecting one would let the next intern mint a different object for the same keyword. Leaves, so mark-only. Should join the immortal set with the symbol table (§9.2) |
+| `Heap.core_syntax_table` | `heap/mod.rs` | Syntactic-keyword markers (`begin`, `if`, `else`, …). Rooted on the same terms as the intern table, and marked in `GcVisitor::new`: a marker *is* the identity of a form, so collecting one would let the next intern mint a different object for the same keyword. Leaves, so mark-only. Should join the immortal set with the symbol table (§9.2) |
 | `Heap.default_prompt_tag` | `heap/mod.rs` | The default continuation prompt tag (#957), made on first use: `(default-continuation-prompt-tag)` answers it and a prompt with no tag installs for it, so an abort to it must find the same object after any collection. Visited from `GcVisitor::new`, not only marked, since its name is a symbol no table holds, which only the tag's trace keeps (4g.2). Cleared at teardown |
 | A compilation's `LiteralPool` | `crates/patina-core/src/literal_pool.rs` | The heap literals of the form being compiled, from its expansion until the code that holds them is traced in its own right (§9.7, #705, #869): registered with the heap's root set for the pool's life, its entries reported as slots. The VM's `load_unit` takes the pool and drops it once the unit's descriptors hold its constants (#942), before the form runs; the tree-walker's `eval_in_env_with` once the form's run returns; and a `Step::Eval`'s is retired to a slot on the heap's `Instance` (`Evaluator::retire_pool`, at most one), released by the next retirement, the start of the driver's next collection, before it marks, or a run's return (§7). So it never holds more than one form's quoted text |
 | Macro literals, relinks and environments | `heap/mod.rs`, `heap/host_payloads.rs`, `binding_record.rs`, `compiled_macro.rs` | Reached via the `Macro` heap-variant trace rule when the macro binding is live: the literals the object holds (§9.6); and through its host payload (`MacroPayload`, #1026) the record of each relinked identifier it carries (`MacroPayload.relinks`, #837, §9.6), with the record's cell and the value the cell holds, and its body's `definition_env` and each `foreign_expansions` environment (§4.3). Pinned by the sentinel test `compiled_macro_fields`, whose carried record is in no slot and reachable only through the object, shown failing with the arm's `relinks` line deleted, when the object held them (#837), and again with `CarriedRelink::link` marked `skip`; `a_macros_relinks_die_with_the_macro` pins that the edge lasts exactly as long as the macro |
@@ -4595,10 +4607,17 @@ discarded.
 
 ### 9.2 Symbol table
 
-`symbol_table: HashMap<String, HeapIndex>` is traced as a root set → interned
-symbols are immortal. This is correct (symbols are `eq?`-identity-bearing) and
-cheap (symbols are small). A weak intern table with post-sweep pruning is
-future work; nothing in the design blocks it.
+The heap's intern table (`InternTable` in `heap/symbols.rs`, 5c.6, #1055) is
+traced as a root set → interned symbols are immortal. This is correct
+(symbols are `eq?`-identity-bearing) and cheap (symbols are small). 5c.6's
+last part makes the table weak, pruned after each marking.
+
+It is open addressing over a power of two of 16-byte slots, each a symbol's
+word and its name's *keyed* hash: std's SipHash under a key drawn for the
+heap, which a program cannot aim collisions at (ruling 8 (4) on #782), where
+the hash a symbol holds is fixed. A lookup compares the keyed hash, then the
+name in the symbol; a growth moves slots and reads no name. Until 5c.6 it
+was a `HashMap<String, TaggedValue>`, which held every name twice.
 
 Since #790 the table holds every spelling a program's text holds, since the
 reader interns each (§9.1): a spelling stays interned until 5c's weak table,
@@ -4900,7 +4919,7 @@ more than one carrier, which no lane runs before stage 9:
   registries, promise forcing, the source map. In the default build it is
   plain, behind one wrapper (`HeapTable`, #687), which the threaded build
   puts its lock in. A table reached only under the heap's borrow, as
-  `symbol_table` and the scope-set table are (§9.9), is a plain field of
+  the intern table and the scope-set table are (§9.9), is a plain field of
   `Heap` instead, synchronized with the heap itself (§4.1).
 - **Structures built in Scheme do not synchronize:** hashtables, records,
   vectors. Their users lock them, as in Chez.
@@ -5024,7 +5043,7 @@ id 0 with no lookup.
   nothing collects (#702, #707), so no id it holds is freed while it lives.
   `rename_identifier_tagged` and the desugarer's `rewrite_refs` intern per
   allocation.
-- **A plain field of `Heap`**, beside `symbol_table`, under the heap's
+- **A plain field of `Heap`**, beside the intern table, under the heap's
   borrow (decision 18 on #782; §4.1). Every access holds that borrow already,
   and `get_identifier_data` lends a set out of the table, which `HeapTable`'s
   closure could not.
