@@ -2368,7 +2368,8 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   A namespace's placeholder store (#836, §4.7) charges the same account
   apart from `NamespaceCharge`: its allocation, its table's buffer at
   capacity and the names it holds, settled as entries come and go and given
-  back when it drops.
+  back when it drops. The sweep's pass cuts a table a burst of names grew to
+  twice what is left (5c.6, #1055).
   Binding records and cells (§4.7) are pairs, in L as every pair is and
   never in a namespace's charge: since #834 each such expansion's record and
   cell add two pairs, 32 bytes a cycle, on both backends. An

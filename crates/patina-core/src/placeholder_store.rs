@@ -33,8 +33,10 @@
 //! through the namespace's `ExternalBytes` handle, raised as an entry is
 //! made and lowered as one leaves; and the store charges its own allocation,
 //! its table's buffer at its capacity and the names it holds, settled as
-//! each entry comes and goes. A store drops wherever its namespace's last
-//! `Rc` goes: in the drain for a host payload's (a specifier's, a closure's,
+//! each entry comes and goes. The pass cuts a table that a burst of names
+//! grew to what is left ([`StoreState::shrink`]).
+//!
+//! A store drops wherever its namespace's last `Rc` goes: in the drain for a host payload's (a specifier's, a closure's,
 //! a capture's, #992), at the VM's code release, and still inside a sweep
 //! for a dead macro's definition environment, which holds the heap mutably,
 //! so nothing here borrows the heap to count.
@@ -133,6 +135,21 @@ impl StoreState {
             account.release(charged - bytes);
         }
     }
+
+    /// Cut the table to the buffer that has room for twice what it holds,
+    /// where it has a larger one: a function of what lives, so that a stream
+    /// of names nothing keeps leaves the same charge after each collection.
+    /// Not to fit, since the next names would grow it again. `shrink_to`
+    /// judges by the buffer itself, where `capacity` leaves out the slots of
+    /// entries removed and so reads small just when a burst has gone.
+    ///
+    /// The buffer a burst reaches depends on the target too, by the width of
+    /// the table's groups: until this, `unbound-ref`'s stepped once more
+    /// inside the steady-state window on x86-64 than on ARM, by 204,800
+    /// bytes that stayed (5c.6, #1055).
+    fn shrink(&mut self) {
+        self.entries.shrink_to(self.entries.len() * 2);
+    }
 }
 
 impl PlaceholderStore {
@@ -224,8 +241,8 @@ impl PlaceholderStore {
 
     /// The pass's part for this store: take out every entry whose record
     /// `live` says is unmarked, its names pushed onto `dead` for the caller
-    /// to drop after the accesses, its counts given back and its charge
-    /// settled, borrow-free.
+    /// to drop after the accesses, its counts given back, its table cut to
+    /// what is left and its charge settled, borrow-free.
     fn take_dead(&self, live: &mut impl FnMut(TaggedValue) -> bool, dead: &mut Vec<Rc<str>>) {
         let gone = self.state.with_mut(|state| {
             let before = dead.len();
@@ -236,10 +253,9 @@ impl PlaceholderStore {
                     .map(|(key, _)| key),
             );
             let gone = &dead[before..];
-            if !gone.is_empty() {
-                state.names -= gone.iter().map(|key| RC_COUNTS + key.len()).sum::<usize>();
-                state.settle(&self.account);
-            }
+            state.names -= gone.iter().map(|key| RC_COUNTS + key.len()).sum::<usize>();
+            state.shrink();
+            state.settle(&self.account);
             gone.len()
         });
         if gone > 0 {
@@ -552,6 +568,33 @@ mod tests {
             assert!(h.was_swept(placeholder.word()), "every placeholder freed");
         }
         assert_eq!((h.binding_records(), h.cells()), (0, 0));
+    }
+
+    /// A burst of names nothing links leaves no room behind it: once a
+    /// collection has taken them, the store charges what it did before
+    /// them, whatever buffer they grew its table to, and the name still
+    /// linked is found.
+    #[test]
+    fn the_pass_gives_back_the_room_a_burst_of_names_took() {
+        let heap = new_shared_heap();
+        let ns = Rc::new(Environment::with_heap(&heap));
+        let kept = ns.link_record(&heap, "kept").expect("a placeholder");
+        // The record as its one root: what a link table's trace marks.
+        let collect = || collect_from(&mut heap.borrow_mut(), &[kept.word()]);
+        let store = ns.weak_entries().expect("its store");
+        collect();
+        let before = store.charged();
+        let bursts: &[usize] = if cfg!(miri) { &[100] } else { &[100, 1000] };
+        for &burst in bursts {
+            for i in 0..burst {
+                ns.link_record(&heap, format!("later-{i}").as_str())
+                    .expect("a placeholder");
+            }
+            assert!(store.charged() > before + burst * size_of::<(Rc<str>, Record)>());
+            collect();
+            assert_eq!(store.charged(), before, "after {burst} names");
+            assert_eq!(store.get("kept"), Some(kept));
+        }
     }
 
     /// `check_swept`'s positive control: a store entry over a pair a sweep

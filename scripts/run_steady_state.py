@@ -219,7 +219,9 @@ ROWS = [
     # cycle on both backends, from 84.35 B on the tree-walker and 84.48 on
     # the VM (101.55 on CI's ubuntu runner), and `SS5:symbols` 0. Both were
     # promoted then, and SS1's pin went, as library-stream's did: its bound,
-    # 13.5 B a cycle at this N, is below what the pin allowed.
+    # 13.5 B a cycle at this N, is below what the pin allowed. The sweep's
+    # pass cuts the placeholder store's table since then too: on the runner
+    # the VM's grew once more inside the window, by 204,800 B that stayed.
     Row('unbound-ref', 'REPL', 'unbound-ref.scm', {'vm': 4000, 'tree-walker': 4000}, clauses=REPL),
     Row('load-repeat', 'REPL', 'load-repeat.scm', {'vm': 1000, 'tree-walker': 1000}, clauses=REPL),
     Row('reimport', 'REPL', 'reimport.scm', {'vm': 1000, 'tree-walker': 1000}, clauses=REPL),
