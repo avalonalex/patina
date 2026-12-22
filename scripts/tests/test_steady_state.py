@@ -484,7 +484,9 @@ class Bounds(unittest.TestCase):
         self.assertGreater(low, 10_000_000 * 136)
         self.assertEqual(high, 8 << 30)
         self.assertEqual(row.bounds['stack-limit']['tree-walker'], (0, 0))
-        self.assertEqual(row.red, {'SS2/vm': '#616'})
+        # Its SS2 was #616's on the VM until 5c.4 moved closures out of the
+        # object arena (#1055).
+        self.assertEqual(row.red, {})
         self.assertEqual(steady.mark_errors(row), [])
         # Its program recurses, checks the answer and reads both keys after
         # two collections, before the steady loop.
