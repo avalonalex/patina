@@ -290,7 +290,6 @@ impl HeapObjectData {
                 fields,
             } => fields.len() * VALUE_BYTES,
             HeapObjectData::Values(values) => values.capacity() * VALUE_BYTES,
-            HeapObjectData::VmClosure { code: _, free_vars } => free_vars.capacity() * VALUE_BYTES,
             // The literals and the carried relinks (#837) are the object's
             // own, the relinks counted here though the payload holds them
             // (#1026); the body is the payload's; the template scopes' set is

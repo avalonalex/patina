@@ -551,23 +551,9 @@ fn format_object(tv: TaggedValue, heap: &Heap, buf: &mut String, printer: &mut P
             heap.label_placeholder(tv).expect(READ)
         )
         .unwrap(),
-        HeapObjectType::VmClosure => {
-            // The VM's `CodeObjectId`, its descriptor's unit (#942): its slot
-            // in the low half and its generation in the high, printed as the
-            // VM's traces print it. Read from the descriptor, which the
-            // closure keeps alive (#943).
-            let unit = heap
-                .get_vm_closure_code(tv)
-                .and_then(|code| heap.vm_code_unit(code))
-                .filter(|&unit| unit != Heap::RELEASED_VM_CODE_UNIT);
-            match unit.map(|unit| (unit as u32, (unit >> 32) as u32)) {
-                Some((slot, 0)) => write!(buf, "#<procedure:{slot}>").unwrap(),
-                Some((slot, generation)) => {
-                    write!(buf, "#<procedure:{slot}.{generation}>").unwrap()
-                }
-                None => buf.push_str("#<procedure>"),
-            }
-        }
+        // Reserved since 5c.4: a VM closure is a `110` word, which
+        // `format_vm_closure` writes.
+        HeapObjectType::VmClosure => buf.push_str("#<object>"),
         HeapObjectType::VmCode => {
             write!(buf, "#<code:{}>", heap.vm_code_unit(tv).expect(READ) as u32).unwrap()
         }
@@ -667,14 +653,36 @@ fn format_tagged_node(tv: TaggedValue, heap: &Heap, buf: &mut String, printer: &
         return;
     }
 
+    // VM closures, in the blocks with their own tag since 5c.4 (#1055)
+    if tv.is_closure() {
+        format_vm_closure(tv, heap, buf);
+        return;
+    }
+
     // Object types
     if tv.is_object() {
         format_object(tv, heap, buf, printer);
         return;
     }
 
-    // Closures or other unknown tags
+    // Other unknown tags
     buf.push_str("#<object>");
+}
+
+/// A VM closure, by the VM's `CodeObjectId`, its descriptor's unit (#942):
+/// its slot in the low half and its generation in the high, printed as the
+/// VM's traces print it. Read from the descriptor, which the closure keeps
+/// alive (#943).
+fn format_vm_closure(tv: TaggedValue, heap: &Heap, buf: &mut String) {
+    let unit = heap
+        .get_vm_closure_code(tv)
+        .and_then(|code| heap.vm_code_unit(code))
+        .filter(|&unit| unit != Heap::RELEASED_VM_CODE_UNIT);
+    match unit.map(|unit| (unit as u32, (unit >> 32) as u32)) {
+        Some((slot, 0)) => write!(buf, "#<procedure:{slot}>").unwrap(),
+        Some((slot, generation)) => write!(buf, "#<procedure:{slot}.{generation}>").unwrap(),
+        None => buf.push_str("#<procedure>"),
+    }
 }
 
 /// Format tagged list contents, handling dotted lists

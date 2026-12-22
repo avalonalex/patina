@@ -652,6 +652,10 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         if self.recent[slot] == word {
             return None;
         }
+        if self.is_marked_already(word) {
+            self.recent[slot] = word;
+            return None;
+        }
         let span = match self.spaces.regions().locate(M::LAYOUT, word) {
             Ok(span) => span,
             Err(refusal) => {
@@ -663,6 +667,40 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         self.spaces.regions().refuse_stale_stamp(word, span.start);
         self.recent[slot] = word;
         self.mark_span(span)
+    }
+
+    /// Whether the object at the granule `word` names is marked already,
+    /// from its start byte alone: a block object's word that repeats, as
+    /// one does in every frame of a retained continuation's copy, skips the
+    /// validation, which for a kind sized by its referent reads the
+    /// referent too (a VM closure's descriptor, 5c.4 on #1055: without this
+    /// `ctakdeep`'s collections marked 74% slower). The start granule's
+    /// `STATE` is this marking's epoch only where the marking marked an
+    /// object there, since the catch-up sweep clears every older one before
+    /// the flip; that object is traced already or queued, so the word has
+    /// nothing left to do whatever kind its tag says. A check build refuses
+    /// a stale word here, as validation does: its stamp is not its
+    /// granule's.
+    #[inline(always)]
+    fn is_marked_already(&self, word: Word) -> bool {
+        let regions = self.spaces.regions();
+        let start = Address::of_word(word);
+        let Some(block) = regions.block_of(start) else {
+            return false;
+        };
+        // SAFETY: `block_of` answered the block, below the carve's count.
+        if !space_id::is_swept(unsafe { regions.entry_of(block) }.space()) {
+            return false;
+        }
+        // SAFETY: `start` is in `block`, a block of the data, and on a
+        // granule, as every address `of_word` answers.
+        let meta = unsafe { regions.meta_in_data(start) }.load();
+        if meta & STATE != self.spaces.epoch().get() {
+            return false;
+        }
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        regions.refuse_stale_stamp(word, start);
+        true
     }
 
     /// The pair `word` names, a word whose tag names a kind of a pair's
@@ -1337,6 +1375,10 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_,
         }
         let slot = recent_slot(word);
         if self.recent[slot] == word {
+            return true;
+        }
+        if self.is_marked_already(word) {
+            self.recent[slot] = word;
             return true;
         }
         let span = match self.spaces.regions().locate(M::LAYOUT, word) {

@@ -53,6 +53,7 @@ fn code_holding(constants: Vec<TaggedValue>) -> Rc<CodeObject> {
             instructions: Vec::new(),
             num_regs: 1,
             arity: Arity::Fixed(0),
+            num_free: 0,
             source_map: Vec::new(),
             register_roots: None,
             escaped: Default::default(),
@@ -87,7 +88,13 @@ fn stand_in(code: &Rc<CodeObject>) -> TaggedValue {
 fn describe(heap: &mut Heap, code: &Rc<CodeObject>) -> TaggedValue {
     let constants = code.constants.clone().into_boxed_slice();
     let body: Box<dyn std::any::Any> = Box::new(code.body.clone());
-    heap.alloc_vm_code(body, constants, code.id.0, Rc::clone(&code.links))
+    heap.alloc_vm_code(
+        body,
+        constants,
+        code.id.0,
+        Rc::clone(&code.links),
+        code.body.num_free,
+    )
 }
 
 /// A frame running `code` for the closure `closure`, which the frame holds
@@ -1023,7 +1030,7 @@ fn a_closure_keeps_its_units_link_table() {
     let mut s = Sentinels::new(&mut state.heap.borrow_mut());
     let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
     let (_, desc) = load_linked(&mut state, super::tests::code(), &["x"], x, y);
-    let closure = (state.heap.borrow_mut()).alloc_vm_closure(desc, Vec::new());
+    let closure = (state.heap.borrow_mut()).alloc_vm_closure(desc, &[]);
     state.execution = running(vec![closure], Vec::new());
 
     collect(&state);
@@ -1162,6 +1169,7 @@ fn assembled(instructions: Vec<Instruction>, constants: Vec<TaggedValue>) -> Cod
             instructions,
             num_regs: 1,
             arity: Arity::Fixed(0),
+            num_free: 0,
             source_map: Vec::new(),
             register_roots: None,
             escaped: Default::default(),
@@ -1197,7 +1205,7 @@ fn zeal_with_callee() -> (VmState, TaggedValue) {
             literals,
         )
         .into_parts();
-    let closure = (state.heap.borrow_mut()).alloc_vm_closure(a, Vec::new());
+    let closure = (state.heap.borrow_mut()).alloc_vm_closure(a, &[]);
     state.code_ref(a).expect("loaded").escaped.set();
     // Unlike `eval_closure`, which keeps the unit's window open to the
     // `CALLEE` write, this closes it here, over a closure nothing roots yet:
@@ -1207,16 +1215,28 @@ fn zeal_with_callee() -> (VmState, TaggedValue) {
     (state, closure)
 }
 
-/// A closure of no code, `#f`, over a free variable that only it reaches,
-/// a vector; and the vector. A frame given the closure holds the vector
-/// until a tail call replaces the frame's closure (`tail_replace`), so a
-/// collection that frees it came after the replacement: the witness that a
-/// test's collection lands in the window it names. Its free variables are
-/// traced as any closure's, and it names no descriptor, so the frame's own
+/// A closure of code no frame runs over a free variable that only it
+/// reaches, a vector; and the vector. A frame given the closure holds the
+/// vector until a tail call replaces the frame's closure (`tail_replace`),
+/// so a collection that frees it came after the replacement: the witness
+/// that a test's collection lands in the window it names. Its free
+/// variables are traced as any closure's, and its descriptor is of a unit
+/// of its own, a copy of a body this machine did not load
+/// (`absorb_dead_code` drops it and changes nothing), so the frame's own
 /// code word is all that keeps the frame's unit.
 fn doomed_frame_closure(state: &VmState) -> (TaggedValue, TaggedValue) {
-    let doomed = (state.heap.borrow_mut()).alloc_vector(vec![TaggedValue::fixnum(7)]);
-    let closure = (state.heap.borrow_mut()).alloc_vm_closure(TaggedValue::FALSE, vec![doomed]);
+    let mut heap = state.heap.borrow_mut();
+    let doomed = heap.alloc_vector(vec![TaggedValue::fixnum(7)]);
+    let empty = code_holding(Vec::new());
+    let code = Rc::new(CodeObject {
+        body: CodeBody {
+            num_free: 1,
+            ..empty.body.clone()
+        },
+        ..(*empty).clone()
+    });
+    let desc = describe(&mut heap, &code);
+    let closure = heap.alloc_vm_closure(desc, &[doomed]);
     (closure, doomed)
 }
 

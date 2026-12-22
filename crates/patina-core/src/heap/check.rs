@@ -430,8 +430,48 @@ mod tests {
         heap.alloc_bytevector(vec![1, 2, 3])
     }
 
+    /// A descriptor of no constants whose closures hold `nfree` free
+    /// variables.
+    fn closure_code(heap: &mut Heap, nfree: u16) -> TaggedValue {
+        heap.alloc_vm_code(
+            Box::new(()),
+            Box::new([]),
+            1,
+            crate::link_table::LinkTable::empty(),
+            nfree,
+        )
+    }
+
+    /// A VM closure of one free variable, in the collector's blocks since
+    /// 5c.4 (#1055), of a descriptor nothing else holds.
     fn vm_closure(heap: &mut Heap) -> TaggedValue {
-        heap.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::fixnum(1)])
+        let code = closure_code(heap, 1);
+        heap.alloc_vm_closure(code, &[TaggedValue::fixnum(1)])
+    }
+
+    /// [`reused_pair`] for a VM closure (5c.4, #1055): one granule, as a
+    /// pair's, freed by a collection, held through a check build's
+    /// quarantine of two more, then taken by a closure of the same
+    /// descriptor, which the collections keep. The returned word carries
+    /// stamp 1; the granule is at 2, its tenant's.
+    fn reused_closure() -> (Heap, TaggedValue) {
+        let mut heap = Heap::new();
+        let code = closure_code(&mut heap, 1);
+        let closure = |heap: &mut Heap| heap.alloc_vm_closure(code, &[TaggedValue::fixnum(1)]);
+        let dead = closure(&mut heap);
+        for _ in 0..3 {
+            collect(&mut heap, &[code]);
+        }
+        let at = granule(dead);
+        let tenant = (0..1 << 16)
+            .map(|_| closure(&mut heap))
+            .find(|&tenant| granule(tenant) == at)
+            .expect("the granule is reused");
+        if crate::heap::GC_CHECK {
+            let stamp = tenant.raw() >> patina_gc::STAMP_SHIFT;
+            assert_eq!(stamp, 2, "a stamp of the next generation");
+        }
+        (heap, dead)
     }
 
     // ------------------------------------------------------------------------
@@ -640,6 +680,7 @@ mod tests {
                 Box::new([]),
                 0,
                 crate::link_table::LinkTable::empty(),
+                0,
             );
             let body = heap.vm_code_parts(dead).expect("a descriptor").body;
             collect(&mut heap, &[]);
@@ -649,8 +690,10 @@ mod tests {
     );
 
     control!(
+        /// A closure's granule moves a generation when it dies, as a pair's
+        /// does, so a word to it is stale at once (5c.4, #1055).
         get_vm_closure_free_var_of_a_freed_closure,
-        "use-after-free: object slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (heap, dead) = freed(vm_closure);
             heap.get_vm_closure_free_var(dead, 0);
@@ -658,11 +701,22 @@ mod tests {
     );
 
     control!(
+        /// The same, through the store funnel's accessor.
         set_vm_closure_free_var_of_a_freed_closure,
-        "use-after-free: object slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (mut heap, dead) = freed(vm_closure);
             heap.set_vm_closure_free_var(dead, 0, TaggedValue::NULL);
+        }
+    );
+
+    control!(
+        /// The same, through the call path's accessor.
+        get_vm_closure_code_of_a_freed_closure,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(vm_closure);
+            heap.get_vm_closure_code(dead);
         }
     );
 
@@ -774,19 +828,22 @@ mod tests {
     // ------------------------------------------------------------------------
 
     control!(
-        /// What a VM frame holds, through the accessor `LoadClosure` uses.
-        frame_closure_read_after_its_slot_was_reused,
-        "stale object reference, slot 0 generation 1 (now 2): freed and reused since this value was made",
+        /// What a VM frame holds, through the accessor `LoadClosure` uses:
+        /// its granule's since 5c.4 (#1055), which another closure holds
+        /// now.
+        frame_closure_read_after_its_granule_was_reused,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (heap, dead) = reused(vm_closure);
+            let (heap, dead) = reused_closure();
             heap.get_vm_closure_free_var(dead, 0);
         }
     );
 
     control!(
-        /// What the VM's root provider does with each frame's closure.
-        marking_a_frame_closure_whose_slot_was_reused,
-        "dangling reference: object slot 0 generation 1 (now 2) was freed and reused, but marking reached it",
+        /// What the VM's root provider does with each frame's closure: the
+        /// marker's stamp check, which a closure meets since 5c.4 (#1055).
+        marking_a_frame_closure_whose_granule_was_reused,
+        "its stamp 1 is not its granule's 2, and the granule holds another object now",
         {
             struct Frame(crate::ValueSlot);
             // SAFETY: test-only. It reports the value it holds as the slot
@@ -797,7 +854,7 @@ mod tests {
                     crate::Trace::trace(&self.0, visitor);
                 }
             }
-            let (mut heap, dead) = reused(vm_closure);
+            let (mut heap, dead) = reused_closure();
             let frame = Frame(crate::ValueSlot::new(dead));
             MarkSweepCollector::new().collect(&mut heap, &[&frame]);
         }
@@ -841,19 +898,30 @@ mod tests {
         heap.get_object(symbol);
     }
 
+    /// A closure's accessors answer `None` for any word not a closure's,
+    /// an object of the arena among them, and refuse a closure word whose
+    /// address is outside the blocks' data in every build: the trust
+    /// boundary's range check (§11.3), as the pair accessors' (5c.4, #1055).
     #[test]
-    fn closure_accessors_answer_an_index_past_the_arena() {
-        // Their documented answer for an index the arena does not have,
-        // which their check leaves to them rather than panicking on its own
-        // table.
+    fn closure_accessors_answer_a_word_of_another_kind() {
         let mut heap = Heap::new();
         let _ = vm_closure(&mut heap);
-        // SAFETY: deliberately outside the contract: no slot 5 exists, and
-        // the test is that the accessors refuse the word by bounds checking,
-        // as every accessor but `vm_code_parts_unchecked` does until 5b.
-        let past = unsafe { TaggedValue::object(5) };
-        assert_eq!(heap.get_vm_closure_free_var(past, 0), None);
-        assert!(!heap.set_vm_closure_free_var(past, 0, TaggedValue::NULL));
+        let object = heap.alloc_bytevector(vec![1]);
+        assert_eq!(heap.get_vm_closure_free_var(object, 0), None);
+        assert!(!heap.set_vm_closure_free_var(object, 0, TaggedValue::NULL));
+        assert_eq!(heap.get_vm_closure_code(object), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "not a word of the data")]
+    fn a_closure_word_outside_the_data_is_refused_in_every_build() {
+        let mut heap = Heap::new();
+        let _ = vm_closure(&mut heap);
+        // SAFETY: deliberately outside the contract: no closure is at
+        // address 40, and the test is that the accessor refuses the word by
+        // its range check before it reads anything.
+        let past = unsafe { TaggedValue::closure(5) };
+        heap.get_vm_closure_free_var(past, 0);
     }
 
     // ------------------------------------------------------------------------
@@ -971,7 +1039,8 @@ mod tests {
         "store of a retired register into a closure's free variable",
         {
             let mut heap = Heap::new();
-            heap.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::fixnum(1), TaggedValue::DEAD_SLOT]);
+            let code = closure_code(&mut heap, 2);
+            heap.alloc_vm_closure(code, &[TaggedValue::fixnum(1), TaggedValue::DEAD_SLOT]);
         }
     );
 

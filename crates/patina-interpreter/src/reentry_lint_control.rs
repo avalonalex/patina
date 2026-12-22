@@ -314,7 +314,6 @@ const DROP_PAYLOADS: &[(&str, &str)] = &[
     ("RecordType.fields", "5c"),
     ("Record.fields", "5d"),
     ("Values.0", "5d"),
-    ("VmClosure.free_vars", "5c"),
     ("VmContinuation.words", "5d"),
     ("VmDelimitedContinuation.words", "5d"),
 ];

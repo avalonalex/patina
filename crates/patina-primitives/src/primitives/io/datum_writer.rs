@@ -399,7 +399,8 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
         }
         // Every kind of procedure prints alike, so the two backends agree:
         // `Procedure` is both backends' primitives, `Closure` a `lambda` the
-        // tree-walker made (#990), `VmClosure` one compiled by the VM.
+        // tree-walker made (#990). One the VM compiled has its own tag and
+        // was written above; `VmClosure` is reserved since 5c.4 (#1055).
         HeapObjectType::Procedure | HeapObjectType::Closure | HeapObjectType::VmClosure => {
             out.push_str("#<procedure>")
         }

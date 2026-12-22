@@ -334,13 +334,21 @@ struct Lane {
 
 /// What only Rust reads of a mutator's allocation state: its lane in the
 /// small-object space, beside the [`BumpBuffer`] the fast path bumps,
-/// which the `Mutator` holds; its old allocator, a buffer and a lane in
-/// the non-moving space (5c.1, #1055); and the bytes its refills handed
-/// out. It is used with one [`Spaces`].
+/// which the `Mutator` holds; its apart lane there, a buffer and a block
+/// for objects that die young ([`Spaces::alloc_apart`]; 5c.4, #1055); its
+/// old allocator, a buffer and a lane in the non-moving space (5c.1,
+/// #1055); and the bytes its refills handed out. It is used with one
+/// [`Spaces`].
 #[derive(Debug, Default)]
 pub struct LocalAllocator {
     /// The small-object space's lane.
     small: Lane,
+    /// The apart lane's buffer, over `apart.block`: no compiled code reads
+    /// it, so it lives here, not in the `Mutator`.
+    apart_buf: BumpBuffer,
+    /// The apart lane, of the small-object space: its overflow buffer is
+    /// never used, since an object over 256 B goes to `small`'s.
+    apart: Lane,
     /// The old allocator's buffer, over `old.block`: no compiled code reads
     /// it, so it lives here, not in the `Mutator`.
     old_buf: BumpBuffer,
@@ -362,6 +370,12 @@ impl LocalAllocator {
     #[inline]
     pub fn overflow_block(&self) -> Option<BlockIndex> {
         index(self.small.over_block.get())
+    }
+
+    /// The block the apart lane bumps into, if any.
+    #[inline]
+    pub fn apart_block(&self) -> Option<BlockIndex> {
+        index(self.apart.block.get())
     }
 
     /// The block the old allocator bumps objects up to 256 B into, if any.
@@ -675,13 +689,15 @@ impl Spaces {
         self.pool.begin_cycle();
     }
 
-    /// Retire a mutator's buffers (§9.1): `buf`, the old allocator's and
-    /// both overflow buffers to `(0, 0)`, and the blocks they held `FULL`,
-    /// the rest of each left for the next cycle. A block left partly swept
-    /// stays unstamped.
+    /// Retire a mutator's buffers (§9.1): `buf`, the apart lane's, the old
+    /// allocator's and the overflow buffers to `(0, 0)`, and the blocks they
+    /// held `FULL`, the rest of each left for the next cycle. A block left
+    /// partly swept stays unstamped.
     pub fn retire(&self, buf: &BumpBuffer, l: &LocalAllocator) {
         buf.set(0, 0);
         self.retire_lane(&l.small);
+        l.apart_buf.set(0, 0);
+        self.retire_lane(&l.apart);
         l.old_buf.set(0, 0);
         self.retire_lane(&l.old);
     }
@@ -1053,6 +1069,70 @@ impl Spaces {
         self.slow(SOS, buf, &l.small, l, bytes)
     }
 
+    /// The first byte of `bytes` new bytes in the small-object space, for an
+    /// object that mostly dies before the next major (5c.4, #1055): core's
+    /// VM closures. They are bumped into blocks of their own, so that their
+    /// garbage leaves no holes among the objects the main lane lays out,
+    /// which a program keeps: with closures in the main lane, `earley`,
+    /// which keeps a million pairs and makes closures by the million,
+    /// marked four times slower at its peak, its pairs spread over 104 MB
+    /// where they had filled 66. Its words are not initialized: the caller
+    /// writes every one (§8). It never collects and never runs Scheme.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::alloc_slow`], for `bytes`.
+    #[inline(always)]
+    pub fn alloc_apart(&self, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
+        let buf = &l.apart_buf;
+        let ap = buf.ap();
+        // A retired buffer, `(0, 0)`, misses any request.
+        let end = ap + bytes;
+        if end <= buf.limit() && bytes <= MEDIUM_MAX {
+            buf.ap.set(end);
+            return self.regions().ptr(Address::new(ap));
+        }
+        self.apart_slow(l, bytes)
+    }
+
+    /// [`Self::alloc_apart`] past its buffer: the next hole of its block,
+    /// then an empty block, off the free list or the scan's next one, then
+    /// the holes of recyclable blocks, then a fresh block; over 256 B, the
+    /// main lane's overflow allocator. Empty blocks come first, the reverse
+    /// of [`Self::alloc_slow`]'s order, so that its objects stay among their
+    /// own; a fresh block comes last in both, so the lane commits memory
+    /// only where the main lane would: a program whose closures leave one
+    /// survivor in every block fills their holes before it grows.
+    #[inline(never)]
+    fn apart_slow(&self, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
+        check_request(bytes);
+        if bytes > MEDIUM_MAX {
+            return self.overflow(SOS, &l.small, l, bytes);
+        }
+        let (buf, lane) = (&l.apart_buf, &l.apart);
+        if let Some(block) = index(lane.block.get()) {
+            if let Some(start) = self.refill(block, buf, lane, l, bytes) {
+                return start;
+            }
+            self.finish(block);
+            lane.block.set(0);
+        }
+        if let Some(block) = self.take_free(SOS.space, SOS.active) {
+            return self.bump_whole(block, buf, lane, l, bytes);
+        }
+        while let Some(block) = self.take_recyclable(SOS) {
+            lane.block.set(block.get() + 1);
+            lane.cursor.set(0);
+            if let Some(start) = self.refill(block, buf, lane, l, bytes) {
+                return start;
+            }
+            self.finish(block);
+            lane.block.set(0);
+        }
+        let block = self.take_fresh(SOS.space, SOS.active);
+        self.bump_whole(block, buf, lane, l, bytes)
+    }
+
     /// The first byte of `bytes` new bytes in the non-moving space, for an
     /// object allocated old (§7, §8; 5c.1, #1055): bumped from the old
     /// allocator's buffer, or from its slow path, which takes the non-moving
@@ -1178,6 +1258,21 @@ impl Spaces {
         }
         // Then an empty block, or a fresh one: either is one hole.
         let block = self.take_empty(space.space, space.active);
+        self.bump_whole(block, buf, lane, l, bytes)
+    }
+
+    /// The first byte of `bytes` new bytes at the start of `block`, an
+    /// empty block taken for `lane`: one hole, which `buf` bumps from now
+    /// on.
+    fn bump_whole(
+        &self,
+        block: BlockIndex,
+        buf: &BumpBuffer,
+        lane: &Lane,
+        l: &LocalAllocator,
+        bytes: usize,
+    ) -> NonNull<u8> {
+        let regions = self.regions();
         let start = regions.block_addr(block).get();
         lane.block.set(block.get() + 1);
         lane.cursor.set(GRANULES_PER_BLOCK as u16);
@@ -1348,60 +1443,77 @@ impl Spaces {
         self.regions().ptr(Address::new(start))
     }
 
-    /// A block taken empty for `space`, in `state`: off the free list, or
-    /// the first empty block the cycle's scan finds, the recyclable ones it
-    /// passes going on their space's recyclable list, either with its 2048
-    /// metadata bytes cleared; or fresh from the frontier, whose bytes the
-    /// reservation made zero. Its entry is stamped with this major, and its
-    /// live count, flags and run of empty majors are reset; its pins are 0,
-    /// since it holds no object.
+    /// A block taken empty for `space`, in `state`: one that is empty
+    /// already ([`Self::take_free`]), or a fresh one.
     fn take_empty(&self, space: u8, state: u8) -> BlockIndex {
-        let pool = &self.pool;
-        let regions = pool.regions();
-        let block = match pool
+        self.take_free(space, state)
+            .unwrap_or_else(|| self.take_fresh(space, state))
+    }
+
+    /// An empty block taken for `space`, in `state`: off the free list, or
+    /// the first empty block the cycle's scan finds, the recyclable ones it
+    /// passes going on their space's recyclable list, with its 2048
+    /// metadata bytes cleared; `None` where there is neither. Stamped as
+    /// [`Self::stamp_taken`] says.
+    fn take_free(&self, space: u8, state: u8) -> Option<BlockIndex> {
+        let block = self
+            .pool
             .pop_free()
-            .or_else(|| self.scan_for(Class::Empty, space))
-        {
+            .or_else(|| self.scan_for(Class::Empty, space))?;
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        self.unprotect_run_of(block);
+        // Per byte, through the cells (decision D10 on #1053).
+        for meta in self.regions().block_meta(block) {
+            meta.store(0);
+        }
+        self.stamp_taken(block, space, state);
+        Some(block)
+    }
+
+    /// A block fresh from the frontier taken for `space`, in `state`, whose
+    /// metadata bytes the reservation made zero. Where every block is
+    /// claimed, the process stops (ruling T2-5 (a) on #1052). Stamped as
+    /// [`Self::stamp_taken`] says.
+    fn take_fresh(&self, space: u8, state: u8) -> BlockIndex {
+        let regions = self.regions();
+        let block = match self.pool.take_fresh() {
+            // A check build poisons a fresh block, so that every free
+            // granule reads as poison, as a freed one does, and the
+            // quarantine takes only what an object held (5b.1).
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
             Some(block) => {
-                #[cfg(any(debug_assertions, feature = "gc-check"))]
-                self.unprotect_run_of(block);
-                // Per byte, through the cells (decision D10 on #1053).
-                for meta in regions.block_meta(block) {
-                    meta.store(0);
+                let base = regions.block_addr(block).get();
+                // One copy: word by word through checked slots, a fresh
+                // block cost a core test under Miri three seconds
+                // (5b.5, #1054).
+                // SAFETY: the block's `BLOCK` bytes, in the data, just
+                // claimed and named by no word yet, written through the
+                // reservation's provenance from a static of as many.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        POISON_BLOCK.as_ptr(),
+                        regions
+                            .ptr_in_data(Address::new(base))
+                            .cast::<Word>()
+                            .as_ptr(),
+                        BLOCK / 8,
+                    );
                 }
                 block
             }
-            None => match pool.take_fresh() {
-                // A check build poisons a fresh block, so that every free
-                // granule reads as poison, as a freed one does, and the
-                // quarantine takes only what an object held (5b.1).
-                #[cfg(any(debug_assertions, feature = "gc-check"))]
-                Some(block) => {
-                    let base = regions.block_addr(block).get();
-                    // One copy: word by word through checked slots, a fresh
-                    // block cost a core test under Miri three seconds
-                    // (5b.5, #1054).
-                    // SAFETY: the block's `BLOCK` bytes, in the data, just
-                    // claimed and named by no word yet, written through the
-                    // reservation's provenance from a static of as many.
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            POISON_BLOCK.as_ptr(),
-                            regions
-                                .ptr_in_data(Address::new(base))
-                                .cast::<Word>()
-                                .as_ptr(),
-                            BLOCK / 8,
-                        );
-                    }
-                    block
-                }
-                #[cfg(not(any(debug_assertions, feature = "gc-check")))]
-                Some(block) => block,
-                None => regions.exhausted(),
-            },
+            #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+            Some(block) => block,
+            None => regions.exhausted(),
         };
-        let entry = regions.entry(block);
+        self.stamp_taken(block, space, state);
+        block
+    }
+
+    /// The entry of a block taken empty for `space`, in `state`: stamped
+    /// with this major, its live count, flags and run of empty majors reset;
+    /// its pins are 0, since it holds no object.
+    fn stamp_taken(&self, block: BlockIndex, space: u8, state: u8) {
+        let entry = self.regions().entry(block);
         debug_assert_eq!(entry.pin_count(), 0, "an empty block with pins");
         entry.set_space(space);
         entry.set_state(state);
@@ -1410,7 +1522,6 @@ impl Spaces {
         entry.set_counted_epoch(self.major);
         entry.set_swept_epoch(self.major);
         entry.set_empty_majors(0);
-        block
     }
 
     /// A block no more allocation goes to this cycle: `FULL`, swept this
@@ -1604,6 +1715,85 @@ mod tests {
         }
         let next = spaces.alloc_slow(&buf, &l, 304);
         assert_eq!(offset(&spaces, next), offset(&spaces, over) + 304);
+    }
+
+    /// The apart lane's objects share no block with the main lane's, whose
+    /// pairs stay one granule apart however many apart objects are made
+    /// between them; one over 256 B goes to the overflow block, as any does.
+    #[test]
+    fn apart_objects_keep_to_blocks_of_their_own() {
+        let spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let first = spaces.alloc_small(&buf, &l, 16);
+        for k in 1..if cfg!(miri) { 100 } else { 3000 } {
+            let apart = spaces.alloc_apart(&l, 32);
+            let pair = spaces.alloc_small(&buf, &l, 16);
+            if k < GRANULES_PER_BLOCK {
+                assert_eq!(offset(&spaces, pair), offset(&spaces, first) + 16 * k);
+            }
+            assert_ne!(block_of(&spaces, apart), block_of(&spaces, pair));
+        }
+        let over = spaces.alloc_apart(&l, 304);
+        assert_eq!(l.overflow_block(), Some(block_of(&spaces, over)));
+        assert_ne!(l.apart_block(), l.overflow_block());
+    }
+
+    /// The apart lane's order: an empty block, then a recyclable block's
+    /// holes, then a fresh block, where the main lane fills the holes first.
+    #[test]
+    fn the_apart_lane_takes_empty_blocks_then_holes_then_a_fresh_one() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let objects = fill_blocks(&spaces, &l, 3);
+        spaces.retire(&buf, &l);
+        spaces.flip();
+        // Block 0 keeps its second object, of 512 granules: 1,536 are free
+        // in two holes, 96 objects of 256 B. Blocks 1 and 2 keep nothing.
+        spaces.mark_object(at(objects[1]), 512);
+        let next = |spaces: &Spaces| block_of(spaces, spaces.alloc_apart(&l, 256)).get();
+        let taken: Vec<u32> = (0..2 * 128 + 96).map(|_| next(&spaces)).collect();
+        assert!(taken[..256].iter().all(|&b| b == 1 || b == 2), "{taken:?}");
+        assert!(taken[256..].iter().all(|&b| b == 0), "{taken:?}");
+        assert_eq!(spaces.pool().committed_blocks(), 3);
+        assert_eq!(next(&spaces), 3, "nothing left but a fresh block");
+    }
+
+    /// An apart lane's program that leaves a survivor for good in every
+    /// block's worth it allocates commits no block for that: later objects
+    /// fill the holes around the survivors, as the main lane's would. Two
+    /// blocks' worth a cycle, for eight cycles, stay in three.
+    #[test]
+    fn apart_survivors_do_not_cost_a_block_each() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let mut kept = Vec::new();
+        for _ in 0..8 {
+            for k in 0..2 * 128 {
+                let p = spaces.alloc_apart(&l, 256);
+                if k % 128 == 0 {
+                    kept.push(p);
+                }
+            }
+            spaces.retire(&buf, &l);
+            spaces.flip();
+            for &p in &kept {
+                spaces.mark_object(at(p), 16);
+            }
+        }
+        assert!(spaces.pool().committed_blocks() <= 3);
+    }
+
+    #[test]
+    fn retiring_takes_the_apart_lane_s_block() {
+        let spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let p = spaces.alloc_apart(&l, 32);
+        let block = l.apart_block().expect("the apart lane's block");
+        assert_eq!(block, block_of(&spaces, p));
+        spaces.retire(&buf, &l);
+        assert_eq!(l.apart_block(), None);
+        assert_eq!(spaces.regions().entry(block).state(), block_state::FULL);
+        assert_ne!(block_of(&spaces, spaces.alloc_apart(&l, 32)), block);
     }
 
     #[test]

@@ -255,17 +255,24 @@ ROWS = [
     # decision 12 on #782). The macro variant is held by `gc_vm`'s and
     # `gc_tree_walker`'s `a_redefined_library_is_released`.
     Row('library-stream', 'REPL', 'stream:library', {'vm': 250, 'tree-walker': 250}, clauses=REPL),
-    # Server-style.
-    Row('steady-alloc', 'server', 'steady-alloc.scm', {'vm': 100000, 'tree-walker': 50000}, pr=True,
-        red={'SS2/vm': '#616'}),
-    Row('peak-then-drop', 'server', 'peak-then-drop.scm', {'vm': 200000, 'tree-walker': 100000},
+    # Server-style. The VM's N leaves four paced collections in each
+    # segment, twice what SS2 takes, since 5c.4 (#1055): a VM closure is
+    # charged less in the collector's blocks, and at 200,000 the peak and
+    # deep rows held one, so their SS2 went vacuous. The VM's SS2 of
+    # steady-alloc, deep-then-steady and stack-returned, red for #616 until
+    # then, reads 0.90, 0.98 and 0.98 (1.07, 1.10 and 1.10 before): the
+    # object arena's high-water no longer holds the closures, which made
+    # the difference. The peak rows' SS2 stays #616's: their peak is
+    # vectors.
+    Row('steady-alloc', 'server', 'steady-alloc.scm', {'vm': 150000, 'tree-walker': 50000}, pr=True),
+    Row('peak-then-drop', 'server', 'peak-then-drop.scm', {'vm': 800000, 'tree-walker': 100000},
         ('2000000',), live_max=4 * MIB,
         red={'SS2': '#616'}),
-    Row('peak-then-sparse', 'server', 'peak-then-sparse.scm', {'vm': 200000, 'tree-walker': 100000},
+    Row('peak-then-sparse', 'server', 'peak-then-sparse.scm', {'vm': 800000, 'tree-walker': 100000},
         ('2000000',), live_max=4 * MIB,
         red={'SS2': '#616'}),
-    Row('deep-then-steady', 'server', 'deep-then-steady.scm', {'vm': 200000, 'tree-walker': 100000},
-        ('200000',), red={'SS2/vm': '#616'}),
+    Row('deep-then-steady', 'server', 'deep-then-steady.scm', {'vm': 800000, 'tree-walker': 100000},
+        ('200000',)),
     # The 10 M-deep recursion of row 4d's gate (§19) and of §17.4's limits
     # row, under the default cap: 10 M frames on the VM, 1.36 GB of register
     # stack, and 1 M on the tree-walker (10 M there would take about
@@ -274,12 +281,11 @@ ROWS = [
     # bound (#909), and above 0 on the VM, so that a key that stopped being
     # published does not pass for a stack given back; and `stack-limit`, the
     # default cap, between what the recursion needs and its ceiling of
-    # 8 GiB. The tree-walker keeps neither, and reads 0 for both. SS2 is red
-    # on the VM as it is on deep-then-steady, at the same 1.18: the arenas'
-    # high-water (#616), which the stack is no part of.
-    Row('stack-returned', 'server', 'stack-returned.scm', {'vm': 200000, 'tree-walker': 100000},
+    # 8 GiB. The tree-walker keeps neither, and reads 0 for both. Its SS2
+    # was red on the VM for the arenas' high-water (#616) until 5c.4, as
+    # deep-then-steady's was, at the same reading: the stack is no part of it.
+    Row('stack-returned', 'server', 'stack-returned.scm', {'vm': 800000, 'tree-walker': 100000},
         {'vm': ('10000000',), 'tree-walker': ('1000000',)},
-        red={'SS2/vm': '#616'},
         bounds={'committed-stack-bytes': {'vm': (1, MIB), 'tree-walker': (0, 0)},
                 'stack-limit': {'vm': (1400 * 1000 * 1000, 8 << 30), 'tree-walker': (0, 0)}}),
     Row('port-churn', 'server', 'port-churn.scm', {'vm': 60000, 'tree-walker': 10000}, pr=True),

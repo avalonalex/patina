@@ -5,7 +5,8 @@
 //!
 //! **The object.** [`Code`]'s words, then its constants: the header (the
 //! constants held inline), the body's address, the link table's, the first
-//! constant's, the fixnum of the constants' number, the unit, and the host
+//! constant's, `meta` (a fixnum: the constants' number, and what a closure
+//! of the code holds, [`ClosureCounts`]; 5c.4), the unit, and the host
 //! word naming the descriptor's entry in the code store
 //! (`heap/code_store.rs`), which holds the body, the link table and, for a
 //! descriptor too large for the space, the constants. Every word is written
@@ -61,7 +62,7 @@ const CODE_TAG: u64 = 0b111;
 const BODY: usize = std::mem::offset_of!(Code, body);
 const LINKS: usize = std::mem::offset_of!(Code, links);
 const CONSTANTS: usize = std::mem::offset_of!(Code, constants);
-const COUNT: usize = std::mem::offset_of!(Code, count);
+pub(super) const META: usize = std::mem::offset_of!(Code, meta);
 const UNIT: usize = std::mem::offset_of!(Code, unit);
 const STORE: usize = std::mem::offset_of!(Code, store);
 const TAIL: usize = size_of::<Code>();
@@ -76,12 +77,96 @@ const _: () = {
     let fields = LAYOUT.fields;
     assert!(fields.len() == 7 && fields[0].offset == 0);
     assert!(fields[1].offset as usize == BODY && fields[2].offset as usize == LINKS);
-    assert!(fields[3].offset as usize == CONSTANTS && fields[4].offset as usize == COUNT);
+    assert!(fields[3].offset as usize == CONSTANTS && fields[4].offset as usize == META);
     assert!(fields[5].offset as usize == UNIT && fields[6].offset as usize == STORE);
     match LAYOUT.tail {
         Some(tail) => assert!(tail.offset as usize == TAIL),
         None => panic!("a descriptor's constants are its tail"),
     }
+};
+
+/// The bits of a descriptor's `meta` (`PRD/GC_PRD.md` §6's `w4`), raw,
+/// past the fixnum's tag: the constants' number in 3 to 23, then a closure
+/// of the code's two counts ([`ClosureCounts`]): its words after the
+/// descriptor's in 23 to 39, which core's layout table reads to size it
+/// (the closure kind's `length:` clause, `heap/layouts.rs`), and the free
+/// variables it holds in place in 39 to 55.
+const NCONST_BITS: (u32, u32) = (3, 20);
+pub(super) const CLOSURE_WORDS_BITS: (u32, u32) = (23, 16);
+const CLOSURE_INLINE_BITS: (u32, u32) = (39, 16);
+
+/// Bits `(shift, width)` of `raw`.
+#[inline(always)]
+const fn bits(raw: u64, (shift, width): (u32, u32)) -> u64 {
+    (raw >> shift) & ((1 << width) - 1)
+}
+
+/// What a closure of a descriptor's code holds, from the number of free
+/// variables its code captures (5c.4, #1055): `words` after the
+/// descriptor's word, which the collector counts to size it, and `inline`
+/// free variables in place, which the accessors read. They are the number
+/// of free variables, unless the closure would pass the small-object
+/// space's 8 KiB (more than [`ClosureCounts::MAX_INLINE`]): then it holds
+/// one word, a vector of every free variable, and none in place, until the
+/// large-object space (#1056).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ClosureCounts {
+    /// The closure's words after the descriptor's.
+    pub(crate) words: usize,
+    /// Its free variables held in place, the first `inline` of them.
+    pub(crate) inline: usize,
+}
+
+impl ClosureCounts {
+    /// The most free variables a closure holds in place: its words in the
+    /// space's 8 KiB, the descriptor's among them.
+    pub(crate) const MAX_INLINE: usize = (SMALL_MAX - TAIL_OF_CLOSURE) / 8;
+
+    /// The counts of a closure of `nfree` free variables.
+    pub(crate) const fn of(nfree: usize) -> Self {
+        if nfree <= Self::MAX_INLINE {
+            Self {
+                words: nfree,
+                inline: nfree,
+            }
+        } else {
+            Self {
+                words: 1,
+                inline: 0,
+            }
+        }
+    }
+
+    /// Whether the closure keeps its free variables in a vector.
+    pub(crate) const fn spills(self) -> bool {
+        self.words != self.inline
+    }
+}
+
+/// A closure's fixed words: its descriptor's.
+const TAIL_OF_CLOSURE: usize = size_of::<super::layouts::Closure>();
+
+// The closure kind reads its length where `alloc_vm_code` writes it, and
+// the most a closure holds in place fills the space's largest object.
+const _: () = {
+    let rule = match super::layouts::Closure::LAYOUT.tail {
+        Some(patina_gc::layout::Tail {
+            length: patina_gc::layout::TailLength::Referent(rule),
+            ..
+        }) => rule,
+        _ => panic!("a closure's length is in its descriptor"),
+    };
+    assert!(rule.of.index() == Code::KIND.index() && rule.offset as usize == META);
+    assert!(rule.shift as u32 == CLOSURE_WORDS_BITS.0 && rule.width as u32 == CLOSURE_WORDS_BITS.1);
+    assert!(NCONST_BITS.0 + NCONST_BITS.1 == CLOSURE_WORDS_BITS.0);
+    assert!(CLOSURE_WORDS_BITS.0 + CLOSURE_WORDS_BITS.1 == CLOSURE_INLINE_BITS.0);
+    // A fixnum's payload, below its sign bit.
+    assert!(CLOSURE_INLINE_BITS.0 + CLOSURE_INLINE_BITS.1 <= 63);
+    match super::layouts::Closure::LAYOUT.size_for(ClosureCounts::MAX_INLINE) {
+        Some(bytes) => assert!(bytes == SMALL_MAX),
+        None => panic!("a closure of the most in place has a size"),
+    }
+    assert!(ClosureCounts::MAX_INLINE < 1 << CLOSURE_INLINE_BITS.1);
 };
 
 /// The host word of a descriptor the VM released before it died
@@ -236,7 +321,7 @@ impl Heap {
             VmCodeParts {
                 body: Self::code_pointer(start, BODY),
                 constants: Self::code_pointer(start, CONSTANTS).cast(),
-                len: (Self::code_word(start, COUNT) >> 3) as usize,
+                len: bits(Self::code_word(start, META), NCONST_BITS) as usize,
                 unit: Self::code_word(start, UNIT),
                 links: Self::code_pointer(start, LINKS).cast(),
             }
@@ -269,6 +354,10 @@ impl Heap {
     /// the VM gives the code, is what step 8 reports with its body once it
     /// finds the descriptor dead.
     ///
+    /// `nfree` is the number of free variables a closure of the code
+    /// captures, which its descriptor counts for the collector and the
+    /// accessors ([`ClosureCounts`]; 5c.4, #1055).
+    ///
     /// The body is the VM's, and the entry its one owner. It leaves the entry
     /// once, by whichever comes first: the VM's release of the code's unit
     /// ([`Heap::release_vm_code`]), which answers it, or the major whose
@@ -278,13 +367,15 @@ impl Heap {
     ///
     /// # Panics
     ///
-    /// While a collection has the collector out.
+    /// While a collection has the collector out, or for 2²⁰ constants or
+    /// more, which no code's operands index.
     pub fn alloc_vm_code(
         &mut self,
         body: Box<dyn std::any::Any>,
         constants: Box<[TaggedValue]>,
         unit: u64,
         links: Rc<LinkTable>,
+        nfree: u16,
     ) -> TaggedValue {
         if GC_CHECK {
             constants
@@ -293,6 +384,11 @@ impl Heap {
         }
         debug_assert_ne!(unit, Self::RELEASED_VM_CODE_UNIT);
         let n = constants.len();
+        assert!(n < 1 << NCONST_BITS.1, "a descriptor of {n} constants");
+        let closure = ClosureCounts::of(nfree.into());
+        let meta = (n as u64) << NCONST_BITS.0
+            | (closure.words as u64) << CLOSURE_WORDS_BITS.0
+            | (closure.inline as u64) << CLOSURE_INLINE_BITS.0;
         let (bytes, inline) = descriptor_size(n);
         // The entry's constants are the descriptor's too: charged with it.
         let spilled_bytes = if inline {
@@ -339,9 +435,7 @@ impl Heap {
             pointer(BODY).write(entry.body);
             pointer(LINKS).write(entry.links.cast());
             pointer(CONSTANTS).write(constants_address.cast());
-            words
-                .byte_add(COUNT)
-                .write(TaggedValue::fixnum(n as i64).raw());
+            words.byte_add(META).write(meta);
             words.byte_add(UNIT).write(unit);
             words.byte_add(STORE).write(entry.id.to_word().raw());
             let tail_words = words.byte_add(TAIL);
@@ -533,6 +627,50 @@ impl Heap {
 }
 
 impl Heap {
+    /// What a closure of the code whose descriptor `desc` is holds
+    /// ([`ClosureCounts`]), read from its `meta`; `None` for any word that
+    /// names no descriptor ([`Self::code_start`]'s validation).
+    pub(crate) fn closure_counts(&self, desc: TaggedValue) -> Option<ClosureCounts> {
+        let start = self.code_start(desc)?;
+        // SAFETY: `code_start` found a descriptor at it.
+        Some(Self::counts_in(unsafe { Self::code_word(start, META) }))
+    }
+
+    /// [`Self::closure_counts`] of a descriptor known to be live, with no
+    /// validation in a plain release build: a closure's word 0, or the
+    /// descriptor `MakeClosure` takes from its running code's constants.
+    ///
+    /// # Safety
+    ///
+    /// `desc` is a live descriptor of this heap. A check build checks it.
+    #[inline(always)]
+    pub(crate) unsafe fn closure_counts_unchecked(&self, desc: TaggedValue) -> ClosureCounts {
+        if GC_CHECK {
+            assert!(
+                self.code_start(desc).is_some(),
+                "{desc:?} is not a live descriptor"
+            );
+        }
+        let address = Address::of_word(desc.to_word()).get();
+        // SAFETY: the caller's contract: a live descriptor of this heap's
+        // blocks, so its address is in the reservation, and not 0.
+        let start = unsafe {
+            self.reservation_base
+                .with_addr(std::num::NonZeroUsize::new_unchecked(address))
+        };
+        // SAFETY: as above, its `meta` word.
+        Self::counts_in(unsafe { Self::code_word(start, META) })
+    }
+
+    /// The closure counts a `meta` word holds.
+    #[inline(always)]
+    pub(super) const fn counts_in(meta: u64) -> ClosureCounts {
+        ClosureCounts {
+            words: bits(meta, CLOSURE_WORDS_BITS) as usize,
+            inline: bits(meta, CLOSURE_INLINE_BITS) as usize,
+        }
+    }
+
     /// The object trace of the descriptor `desc`, for the walks that trace
     /// by `trace_children`: the reference marker's (`GcVisitor`) and the
     /// verifier's. A major of the heap's collector traces a descriptor by

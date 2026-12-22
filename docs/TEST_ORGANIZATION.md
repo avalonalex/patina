@@ -3012,9 +3012,10 @@ it returns and two `(gc)`s, `committed-stack-bytes` reads at most 1 MiB,
 and above 0 on the VM, so that a key no longer published does not pass for
 a stack given back (#909); and `stack-limit` reads the default cap, between
 what the recursion needs and its 8 GiB ceiling. Both read 0 on the
-tree-walker. Its SS2 is red on the VM for #616, as `deep-then-steady`'s is,
-at the same reading. Three runs take 1.8 s on the VM and 6.2 s on the
-tree-walker here (2026-11-25), at 1,308 and 924 MiB of peak resident size.
+tree-walker. Its SS2 was red on the VM for #616, as `deep-then-steady`'s
+was, at the same reading, until 5c.4 promoted both (below). Three runs take
+1.8 s on the VM and 6.2 s on the tree-walker here (2026-11-25, before the
+VM's N rose), at 1,308 and 924 MiB of peak resident size.
 A row runs on both backends unless its `backends` says otherwise: the one
 that does is `nested-churn` (#948, row 4e's gate), the driver run in the
 body of a library a program loads through `environment`, one 16-element
@@ -3042,6 +3043,12 @@ the lane began, and on the tree-walker since #833 counted the retention it
 already had, a re-baseline under its pins; so are its `SS5:cells` and
 `SS5:binding-records`, which grow one a cycle on both backends since #834
 counted each expansion's record and cell, a re-baseline under R1 on #782.
+The VM's SS2 of `steady-alloc`, `deep-then-steady` and `stack-returned`,
+red for #616, passed once 5c.4 (#1055) moved closures out of the object
+arena, whose high-water held them; it was promoted in that PR, with the VM's
+N of the server rows raised so that each segment still holds four paced
+collections: a closure is charged less in the blocks, and at the old N the
+peak and deep rows held one.
 `library-stream`'s SS1, red for #614 until #834 released it, an importer
 holding the library's cell and not its namespace, was promoted by #838, its
 pin with it: a green SS1 holds the row at its bound per cycle, which the

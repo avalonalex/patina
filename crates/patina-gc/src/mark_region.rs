@@ -330,6 +330,25 @@ impl<M: ObjectModel> MarkRegion<M> {
     }
 
     /// The first byte of `bytes` new bytes for `mutator`, bound to this
+    /// collector, for an object that mostly dies before the next major,
+    /// in blocks apart from the others' ([`Spaces::alloc_apart`]): core's VM
+    /// closures (5c.4, #1055), without the check that the carrier is bound.
+    ///
+    /// # Safety
+    ///
+    /// `mutator` is bound to this collector ([`Self::bind_mutator`]).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::alloc`], for `bytes`.
+    #[inline(always)]
+    pub unsafe fn alloc_apart_bound(&self, mutator: &Mutator, bytes: usize) -> NonNull<u8> {
+        // SAFETY: the caller's.
+        let (_, l) = unsafe { self.spaces.local_bound(mutator) };
+        self.spaces.alloc_apart(l, bytes)
+    }
+
+    /// The first byte of `bytes` new bytes for `mutator`, bound to this
     /// collector: the fast path's bump of its buffer, else
     /// [`Spaces::alloc_slow`]. Never collects. The contract's `alloc_slow`
     /// comes with the `Collector` impl.

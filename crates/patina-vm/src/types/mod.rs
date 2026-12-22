@@ -54,8 +54,9 @@ pub struct CallFrame<'a> {
     /// Number of registers this frame's window holds: its code's, or more
     /// where a tail call reused a larger window.
     pub num_regs: u16,
-    /// The closure this activation runs, a `VmClosure`, or
-    /// [`CallFrame::NO_CLOSURE`] for code that runs none: top-level code,
+    /// The closure this activation runs, a `110` word in the collector's
+    /// blocks (5c.4, #1055), or [`CallFrame::NO_CLOSURE`] for code that
+    /// runs none: top-level code,
     /// wherever it was compiled (the program, a library's body form, a host
     /// namespace's form), which reads through its unit's link table, and the
     /// stubs (#779, #836). Read only for a closure's free variables
@@ -90,30 +91,10 @@ impl CallFrame<'_> {
     /// its value: its return is refused (`DeadReturn`, #972).
     pub(crate) const NO_RETURN: Reg = Reg::MAX;
 
-    /// The closure this frame runs, if it runs one.
+    /// The closure this frame runs, if it runs one: a `110` word since
+    /// 5c.4 (#1055), where a frame that runs none holds an immediate.
     #[inline(always)]
     pub fn closure(&self) -> Option<TaggedValue> {
-        self.closure.is_object().then_some(self.closure)
+        self.closure.is_closure().then_some(self.closure)
     }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// VmClosure
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A flat closure: a code object plus a snapshot of captured free variables.
-///
-/// Stored in the heap as `HeapObjectData::VmClosure`, which names its code
-/// by descriptor (#942). Mutable captured
-/// variables are heap-boxed as `MutableCell` — the cell pointer is what appears
-/// in `free_vars`, not the variable's current value.
-///
-/// See VM_ISA.md §2.4.
-#[derive(Debug, Clone)]
-pub struct VmClosure {
-    /// The compiled code for this closure: its descriptor (#942).
-    pub code: TaggedValue,
-    /// Captured values indexed by closure slot.
-    /// Slot index corresponds to the `slot` operand in `LoadClosure`.
-    pub free_vars: Vec<TaggedValue>,
 }

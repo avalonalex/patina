@@ -51,7 +51,7 @@ use super::gc::{
     ArenaEdges, BitSet, MarkBits, PairMarks, trace_children, trace_heap_roots, trace_host,
 };
 use super::host_payloads::HostPayloadTable;
-use super::layouts::{Code, CoreModel, Pair};
+use super::layouts::{Closure, Code, CoreModel, Pair};
 use super::trace::Trace;
 use super::walks::TreeWalks;
 use crate::tagged_value::TaggedValue;
@@ -644,10 +644,16 @@ pub(crate) fn mark_with_region(
         code,
         "every descriptor the major marked traced its entry, once"
     );
+    // And the VM closures, with their bytes in the blocks (5c.4).
+    let closures = collector.last_marked_of(Closure::KIND);
+    marks.closures = (
+        closures.objects as usize,
+        closures.granules as usize * patina_gc::layout::GRANULE,
+    );
     debug_assert_eq!(
         collector.last_mark().counts.marked_objects as usize,
-        pairs + code,
-        "every object in the blocks is a pair or a code descriptor"
+        pairs + code + marks.closures.0,
+        "every object in the blocks is a pair, a closure or a code descriptor"
     );
     marks.pairs = PairMarks::Region { marked: pairs };
     let queued = finals.queued()[before..].to_vec();

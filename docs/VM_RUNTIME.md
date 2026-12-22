@@ -45,7 +45,7 @@ fp+0   ret      0 in an interpreter's frame
 fp+8   link     distance to the caller in bytes [3–34] | nregs [35–50] | flags [51–62]
 fp+16  code     the code's descriptor (a `T_CODE` object, #942, #1055)
 fp+24  meta     pc [3–31] | return_reg [35–50]
-fp+32  closure  the VmClosure, or CallFrame::NO_CLOSURE
+fp+32  closure  the closure, a `110` word, or CallFrame::NO_CLOSURE
 fp+40  r0 … rₙ₋₁
 ```
 
@@ -132,7 +132,7 @@ pub struct CallFrame<'a> {
     pub pc:            usize,           // program counter
     pub register_base: usize,           // the frame's r0, as a word of the stack
     pub num_regs:      u16,             // register window size
-    pub closure:       TaggedValue,     // the VmClosure, or CallFrame::NO_CLOSURE
+    pub closure:       TaggedValue,     // the closure, or CallFrame::NO_CLOSURE
     pub return_reg:    Reg,             // where to write result in caller
     pub desc:          TaggedValue,     // the code word: the code's descriptor
 }

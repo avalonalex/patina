@@ -2,11 +2,14 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has two kinds: the pair (§6's first row: no header, car and cdr),
-//! which every pair of the heap is since 5b.5 (#1054), and the code
-//! descriptor (`T_CODE`), which every descriptor is since 5c.3 (#1055,
-//! `heap/block_code.rs`). The collector's blocks hold them, and its marker
-//! reads this table to trace them. The other objects are still the
+//! It has three kinds: the pair (§6's first row: no header, car and cdr),
+//! which every pair of the heap is since 5b.5 (#1054); the code descriptor
+//! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
+//! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
+//! its descriptor, then its free variables, as many as the descriptor
+//! counts), which every closure is since 5c.4 (`heap/block_closures.rs`).
+//! The collector's blocks hold them, and its marker reads this table to
+//! trace them. The other objects are still the
 //! arenas', foreign to a layout, which a major is lent as its foreign
 //! space until #1057 (`heap/arena_space.rs`). What
 //! the workspace reads beside the table is its walk state and its heap
@@ -27,6 +30,11 @@
 //! alias replaced the `foreign_tags:` clause that named `011` as the arena
 //! pair's when pairs moved (5b.5's second PR), and goes at 5f. The arenas'
 //! other tags have bit 2 set, so the model needs no foreign tag.
+//!
+//! The closure's tag is `0101`, §5's procedure tag, but its word keeps the
+//! transitional map's `110` until 5f, whose low four bits read `0110`, §5's
+//! final vector tag: the table aliases it too (`alias_tags:`, 5c.4), as it
+//! does the pair's `011`.
 //!
 //! The descriptor's tag is `1111`, but its word keeps the transitional
 //! map's `111` until 5f, so the low four bits of a descriptor's word read
@@ -52,9 +60,11 @@ patina_gc::declare_layouts! {
     // Core's payload table, which a major of `MarkRegion` prunes at step 6
     // (5a.12c, `heap/arena_space.rs`).
     hosts: crate::heap::arena_space::CorePayloads;
-    // The transitional tag map's pair tag, `011`, whose bit 2 is clear:
-    // the pair in the blocks at the word's address, until 5f (#1058).
-    alias_tags: 0b011 => Pair;
+    // The transitional tag map's pair tag, `011`, whose bit 2 is clear,
+    // and its closure tag, `110` at a granule, which reads `0110`: the pair
+    // or the closure in the blocks at the word's address, until 5f
+    // (#1058).
+    alias_tags: 0b011 => Pair, 0b0110 => Closure;
     // The transitional map's `111` at a block address, read as `1111` by
     // its header (5c.3, #1055): the code descriptor's word, until 5f.
     header_alias_tags: 0b0111 => 0b1111;
@@ -75,18 +85,29 @@ patina_gc::declare_layouts! {
             body: raw(*const ()),
             links: raw(*const ()),
             constants: raw(*const ()),
-            count: fixnum,
+            meta: fixnum,
             unit: raw(u64),
             store: host,
         },
         tail: values
     }
+    // A VM closure (§6; 5c.4, #1055), in the small-object space: no header,
+    // its descriptor, then as many free variables as the descriptor's
+    // `meta` counts (`heap/block_closures.rs`, `heap/block_code.rs`'s
+    // `ClosureCounts`).
+    kind Closure = 2 {
+        tag: 0b0101,
+        fields { code: value },
+        tail: values,
+        length: bits 23..39 of Code.meta
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
 // (T2-C (a′) on #1053): (1) the pair's two fields are both `value`, so
-// every word it declares is traced; the descriptor's `count` holds the
-// fixnum of its constants' number, `store` its code store entry's id
+// every word it declares is traced, and so are a closure's descriptor and
+// free variables; the descriptor's `meta` holds a fixnum of its constants'
+// number and its closures' counts, `store` its code store entry's id
 // (`HostId::to_word`), which the payload table reads back
 // (`CorePayloads::id_of`), and its raw fields an address or a unit, none
 // a reference; its tail holds its constants, every one traced; (2) the
@@ -95,13 +116,19 @@ patina_gc::declare_layouts! {
 // `Heap::release_vm_code`, which writes the body, links and unit raw
 // fields and the `store` word, and step 8, which writes the `store` word
 // of a dead descriptor in every build (`Heap::forget_dead_descriptors`),
-// none of them a value; (3) of the tags whose bit 2 is clear, `000`
-// (fixnum), `001` (special) and `010` (character) are immediates, and
-// `011`, the pair's, names a pair in the blocks, which the alias says;
-// the arenas' tags, `100` to `111`, have bit 2 set, so no foreign tag is
-// needed: an arena `111` word sets none of the blocks' addresses
-// (`TaggedValue::is_arena_object`), so the marker finds no block object
-// there and hands it to the foreign space.
+// none of them a value, and never `meta`; (3) of the tags whose bit 2 is
+// clear, `000` (fixnum), `001` (special) and `010` (character) are
+// immediates, and `011`, the pair's, names a pair in the blocks, which the
+// alias says; the arenas' tags, `100` to `111`, have bit 2 set, so no
+// foreign tag is needed: an arena `111` word sets none of the blocks'
+// addresses (`TaggedValue::is_arena_object`), so the marker finds no block
+// object there and hands it to the foreign space, and no arena word has
+// tag `110`, the closure's; (4) a closure's length is in its descriptor's
+// `meta`, which `Heap::alloc_vm_code` writes as it makes the descriptor
+// and nothing writes after (see (2)), and a closure's word 0, its
+// descriptor, is written only by its allocation's initializing stores
+// (`heap/block_closures.rs`): a free variable's store writes word 1 or
+// after.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
@@ -112,11 +139,11 @@ mod tests {
     use patina_gc::{ObjectModel, Tag};
 
     #[test]
-    fn the_model_is_the_pair_and_the_descriptor_of_section_6() {
+    fn the_model_is_the_pair_the_descriptor_and_the_closure_of_section_6() {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 2);
+        assert_eq!(kinds.len(), 3);
         let pair = &Pair::LAYOUT;
         assert_eq!(table.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
         assert_eq!(pair.header, HeaderRule::Headerless);
@@ -161,11 +188,34 @@ mod tests {
                 ("body", FieldRole::Raw),
                 ("links", FieldRole::Raw),
                 ("constants", FieldRole::Raw),
-                ("count", FieldRole::Fixnum),
+                ("meta", FieldRole::Fixnum),
                 ("unit", FieldRole::Raw),
                 ("store", FieldRole::Host),
             ]
         );
+
+        // The VM closure (5c.4, #1055): on `0101`, §5's procedure tag, and
+        // on `0110`, the transitional map's `110` at a granule, by the
+        // alias; no header, its descriptor at `w − 5` and free variable `i`
+        // at `w + 3 + 8i` (§5), as many as the descriptor's `meta` counts.
+        let closure = &Closure::LAYOUT;
+        assert_eq!(closure.header, HeaderRule::Headerless);
+        assert_eq!(table.kind_of(Tag::new(0b0101), None), Some(Closure::KIND));
+        assert_eq!(table.kind_of(Tag::new(0b0110), None), Some(Closure::KIND));
+        assert!(!closure.never_barrier);
+        assert_eq!(closure.fields[0].displacement(closure.tag), -5);
+        let tail = closure.tail.expect("a closure's free variables");
+        assert_eq!(tail.offset as i32 - closure.tag.bits() as i32, 3);
+        let patina_gc::layout::TailLength::Referent(rule) = tail.length else {
+            panic!("{tail:?}");
+        };
+        assert_eq!(
+            (rule.of, rule.offset as usize),
+            (Code::KIND, std::mem::offset_of!(Code, meta))
+        );
+        assert_eq!(closure.size_for(0), Some(16));
+        assert_eq!(closure.size_for(1), Some(16));
+        assert_eq!(closure.size_for(2), Some(32));
     }
 
     /// The model's reference predicate agrees with the heap values' own,
