@@ -117,6 +117,19 @@ pub(crate) struct Inserted {
     pub(crate) constants: *const TaggedValue,
 }
 
+/// The bit of an id's index that says the entry is the code store's, not
+/// the host payload table's (5c.5, #1055): the host fields of both tables'
+/// owners are in the blocks, and the marker hands `CorePayloads::id_of` a
+/// field's word alone. No table reaches 2³¹ entries. The store's ids carry
+/// it, not the payload table's, whose reads are the tree-walker's calls.
+pub(crate) const CODE_ID: u32 = 1 << 31;
+
+/// The entry `id`, one of the store's, numbers.
+pub(crate) fn entry_index(id: HostId) -> u32 {
+    debug_assert!(id.index() & CODE_ID != 0, "{id:?} is a host payload's");
+    id.index() & !CODE_ID
+}
+
 #[derive(Default)]
 struct Entries {
     /// Each descriptor's body, as the pointer `Box::into_raw` made of its
@@ -201,7 +214,10 @@ impl Entries {
 
     /// The entry `id` names, where it is held under `id`'s registration.
     fn held(&self, id: HostId) -> Option<usize> {
-        let index = id.index() as usize;
+        if id.index() & CODE_ID == 0 {
+            return None;
+        }
+        let index = entry_index(id) as usize;
         (self.bodies.get(index)?.is_some() && self.generations[index] == id.generation())
             .then_some(index)
     }
@@ -268,7 +284,8 @@ impl CodeStore {
                     index
                 }
             };
-            (index, HostId::from_parts(index, generation))
+            debug_assert!(index & CODE_ID == 0, "2^31 code entries");
+            (index, HostId::from_parts(index | CODE_ID, generation))
         });
         Inserted {
             index,

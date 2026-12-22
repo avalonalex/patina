@@ -54,12 +54,9 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
             written,
             relinked,
         }) => nd(name) || nd(scopes) || nd(source) || nd(written) || nd(relinked),
-        H::Continuation { id, bytes } => nd(id) || nd(bytes),
-        H::Closure { id } => nd(id),
         H::Promise(p) => nd(p),
         H::PromiseBox(b) => nd(b),
         H::Values(v) => nd(v),
-        H::EnvironmentSpecifier { id, mutable } => nd(id) || nd(mutable),
         H::PromptTag { id, name } => nd(id) || nd(name),
         H::LabelPlaceholder(n) => nd(n),
         H::MutableCell(c) => nd(c),
@@ -88,8 +85,9 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         H::Exception { irritants, .. } => {
             (6, irritants.len(), 8 + 8 * (2 + irritants.len() as u64))
         }
-        // 7 is a primitive's, and 14 a parameter's, which are no arena
-        // objects since 5c.5 (#1055): `Heap::census_alloc_block` counts them.
+        // 7 is a primitive's, 14 a parameter's, 13 a tree-walker capture's,
+        // 29 its closure's and 18 a specifier's, which are no arena objects
+        // since 5c.5 (#1055): `Heap::census_alloc_block` counts them.
         H::Port(_) => (8, 0, 16),
         // Its literals and its carried relinks' records (#837), a word
         // each: the headered layout models the record's word alone, where
@@ -118,7 +116,6 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
             (11, n, 8 + 8 * n as u64)
         }
         H::Identifier(_) => (12, 0, 24),
-        H::Continuation { .. } => (13, 0, 16),
         // The promise and its box (4g.3, #1021), as PRD §6 lays them out:
         // a header and the box's word, and the box's header, flag and value.
         H::Promise(_) => (15, 0, 16),
@@ -126,7 +123,6 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         // 16 was `Library`, a variant nothing allocated (#930): reserved,
         // so that the others keep the numbers the study gave them.
         H::Values(v) => (17, v.len(), 8 + 8 * v.len() as u64),
-        H::EnvironmentSpecifier { .. } => (18, 0, 16),
         H::PromptTag { .. } => (19, 0, 16),
         H::LabelPlaceholder(_) => (20, 0, 16),
         H::MutableCell(_) => (21, 0, 16),
@@ -141,7 +137,6 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         // 28 is a code descriptor's, which is no arena object since 5c.3
         // (#1055): `Heap::census_alloc_code` counts it.
         // A tree-walker closure (#990): its payload table entry's id.
-        H::Closure { .. } => (29, 0, 16),
     };
     (Variant(variant), len, bytes)
 }
@@ -237,11 +232,17 @@ impl Heap {
         );
     }
 
-    /// Record the block object `object` of `bytes` bytes just allocated
-    /// (5c.5, #1055), of a fixed size and holding no variable part: its slot
+    /// Record the block object `object` just allocated, charged `bytes`
+    /// (5c.5, #1055), of a fixed size, `headered` in §6: its slot
     /// its start granule, its counts those of `variant`, the object variant
     /// it was before it moved, and no `Drop`.
-    pub(super) fn census_alloc_block(&self, object: TaggedValue, variant: usize, bytes: usize) {
+    pub(super) fn census_alloc_block(
+        &self,
+        object: TaggedValue,
+        variant: usize,
+        bytes: usize,
+        headered: usize,
+    ) {
         if !self.census.on {
             return;
         }
@@ -253,7 +254,7 @@ impl Heap {
             Variant(variant),
             0,
             bytes as u64,
-            bytes as u64,
+            headered as u64,
             false,
         );
     }
@@ -276,6 +277,15 @@ impl Heap {
                 let bytes = super::block_objects::PARAMETER_BYTES as u64;
                 let class = imp::class_of(Arena::Object, Variant(imp::V_PARAMETER));
                 return Some((bytes, class));
+            }
+            let handle = [
+                (super::layouts::TwClosure::KIND, imp::V_TW_CLOSURE),
+                (super::layouts::TwContinuation::KIND, imp::V_TW_CONTINUATION),
+                (super::layouts::Specifier::KIND, imp::V_SPECIFIER),
+            ];
+            if let Some((_, variant)) = handle.into_iter().find(|&(k, _)| k == kind) {
+                let bytes = super::block_objects::HANDLE_BYTES as u64;
+                return Some((bytes, imp::class_of(Arena::Object, Variant(variant))));
             }
             if kind != super::layouts::Code::KIND {
                 return None;
@@ -436,15 +446,6 @@ mod tests {
                 false,
             ),
             ("Bytevector", HeapObjectData::Bytevector(vec![1]), true),
-            // Plain since its environment became a host payload (#992).
-            (
-                "EnvironmentSpecifier",
-                HeapObjectData::EnvironmentSpecifier {
-                    id: crate::heap::host_payloads::tests::any_id(),
-                    mutable: false,
-                },
-                false,
-            ),
             (
                 "Values",
                 HeapObjectData::Values(vec![TaggedValue::NULL]),

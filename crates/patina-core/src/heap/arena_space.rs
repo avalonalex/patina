@@ -45,13 +45,16 @@ use rustc_hash::FxHashSet;
 
 use super::Heap;
 use super::account;
-use super::code_store::CodeStore;
+use super::code_store::{CODE_ID, CodeStore};
 use super::finalize::LentChecks;
 use super::gc::{
     ArenaEdges, BitSet, MarkBits, PairMarks, trace_children, trace_heap_roots, trace_host,
+    trace_payload,
 };
-use super::host_payloads::HostPayloadTable;
+use super::host_payloads::{HostPayload, HostPayloadTable};
 use super::layouts::{Code, CoreModel, Pair};
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+use super::layouts::{Specifier, TwClosure, TwContinuation};
 use super::trace::Trace;
 use super::walks::TreeWalks;
 use crate::tagged_value::TaggedValue;
@@ -404,18 +407,21 @@ unsafe impl RootProvider<CoreModel> for HeapRoots<'_> {
 /// #1053): lent to a major of `MarkRegion` through its [`WeakRegistry`],
 /// whose step 6 prunes it, queueing each payload whose owner died.
 ///
-/// Two tables answer through it. The payload table's entries are all
-/// arena objects', which [`ArenaSpace`] traces inline as it traces their
-/// owners, counting what they hold into the space's bits (scope sets,
-/// document entries, payload bytes), which a trace through the marker
-/// could not reach: so no word names one, and the marker is never handed
-/// one's id. The host field of a code descriptor, the one object in the
-/// blocks that has one (5c.3, #1055), names its entry in the code store
-/// ([`CodeStore::id_of`]), whose link table and out-of-line constants
+/// Two tables answer through it, and a host field's word says which: an id
+/// of the code store carries [`CODE_ID`]. The marker counts what it has
+/// traced by an id's index, one bit each, so the two tables' ids are
+/// interleaved before it sees one ([`marker_id`]).
+///
+/// A tree-walker closure, a captured continuation and an environment
+/// specifier, in the blocks since 5c.5 (#1055), name an entry of the payload
+/// table. A macro's entry is an arena object's until 5c.10, and
+/// [`ArenaSpace`] traces it inline as it traces its owner, so no word names
+/// it here. The host field of a code descriptor (5c.3) names its entry in
+/// the code store ([`CodeStore::id_of`]), whose link table and out-of-line
+/// constants
 /// [`HostTable::trace`] reports, the table once a major however many of its
 /// unit's descriptors are marked, as `GcVisitor::visit_link_table` traced
-/// it. The ids are the code store's alone until a later stage moves a
-/// payload table owner into the blocks, which then tells the two apart. A
+/// it. A
 /// code entry is never queued here: step 8 takes a dead descriptor's
 /// ([`CoreSteps::release_code`]).
 #[doc(hidden)]
@@ -428,6 +434,14 @@ pub struct CorePayloads {
     /// each live descriptor's, once, which the account counts live
     /// ([`MarkBits`]' `code`).
     marked_code: Cell<(usize, usize)>,
+    /// The bytes the captured continuations traced this major hold outside
+    /// their objects (`account::cps_continuation_payload`), which the
+    /// account counts with the blocks' objects.
+    marked_payload: Cell<usize>,
+    /// The payload entries this major traced, by index: a check build's,
+    /// which the prune holds to the owners the marking found live.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    traced: RefCell<FxHashSet<u32>>,
     /// Each payload the last prune queued, with its owner, for a check
     /// build's slot check once the major returns.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -442,23 +456,45 @@ impl CorePayloads {
             code: Rc::clone(heap.handles.code()),
             links: RefCell::new((0, FxHashSet::default())),
             marked_code: Cell::new((0, 0)),
+            marked_payload: Cell::new(0),
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            traced: RefCell::default(),
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             dead: Vec::new(),
         }
     }
 }
 
+/// The id the marker is handed for `id`, a table's own: its index doubled,
+/// with the low bit saying whether it is the code store's.
+#[inline(always)]
+fn marker_id(id: HostId) -> HostId {
+    let code = id.index() & CODE_ID != 0;
+    HostId::from_parts(id.index() << 1 | u32::from(code), id.generation())
+}
+
+/// The table's own id [`marker_id`] was made of.
+#[inline(always)]
+fn table_id(id: HostId) -> HostId {
+    let code = if id.index() & 1 != 0 { CODE_ID } else { 0 };
+    HostId::from_parts(id.index() >> 1 | code, id.generation())
+}
+
 // SAFETY: (1) `id_of` answers a code store entry the store holds, for the
-// host field of the descriptor that owns it, and no other id; no word
-// names a payload table entry, every owner of which is an arena object;
-// a code entry is never queued; (2) `trace` reports every value an entry
-// holds: its out-of-line constants, as pinned, and its link table's
-// entries and namespace, through the table's own trace, skipped only for a
-// table this major traced already (every value it holds was reported
-// then), or under the positive control's switch (#836), a test build's;
-// every payload table entry is an arena object's, and `ArenaSpace` traces
+// host field of the descriptor that owns it, or the payload table's entry a
+// handle's host field names, which its owner's allocation registered and
+// nothing frees while its owner is reachable: the drain frees only queued
+// entries, and an entry is queued only once its owner is dead (a released
+// slot's id is refused by `trace`'s read, in every build); no other id; a
+// code entry is never queued; (2) `trace` reports every value an entry
+// holds: a payload's, by the trace every walk of one runs
+// (`trace_payload`), or a code entry's out-of-line constants, as pinned, and
+// its link table's entries and namespace, through the table's own trace,
+// skipped only for a table this major traced already (every value it holds
+// was reported then), or under the positive control's switch (#836), a test
+// build's; a macro's payload is an arena object's, and `ArenaSpace` traces
 // it inline whenever it traces its owner (`ArenaTrace::host`), so the
-// marker never holds one's id; (3) `prune` queues exactly the payloads
+// marker never holds its id; (3) `prune` queues exactly the payloads
 // whose owner `live` answers dead, as the table's own classification does
 // (`HostPayloadTable::queue_dead`).
 unsafe impl HostTable<super::layouts::CoreModel> for CorePayloads {
@@ -469,10 +505,26 @@ unsafe impl HostTable<super::layouts::CoreModel> for CorePayloads {
         if super::GC_CHECK && word == super::block_code::RELEASED_STORE {
             super::block_code::released_code_reached();
         }
-        self.code.id_of(word)
+        let id = HostId::from_word(word)?;
+        if id.index() & CODE_ID == 0 {
+            return Some(marker_id(id));
+        }
+        self.code.id_of(word).map(marker_id)
     }
 
     fn trace(&self, id: HostId, visitor: &mut dyn SlotVisitor<super::layouts::CoreModel>) {
+        let id = table_id(id);
+        if id.index() & CODE_ID == 0 {
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            self.traced.borrow_mut().insert(id.index());
+            let payload = self.table.clone_out(id);
+            if let HostPayload::Continuation(k) = &payload {
+                let bytes = account::cps_continuation_payload(k);
+                self.marked_payload.set(self.marked_payload.get() + bytes);
+            }
+            trace_payload(visitor, payload);
+            return;
+        }
         let traced = self.code.traced(id);
         let (count, bytes) = self.marked_code.get();
         self.marked_code.set((count + 1, bytes + traced.bytes));
@@ -506,16 +558,40 @@ unsafe impl HostTable<super::layouts::CoreModel> for CorePayloads {
 
     fn prune(&mut self, live: &mut dyn FnMut(Word) -> bool) -> Vec<u32> {
         #[cfg(any(debug_assertions, feature = "gc-check"))]
-        let dead = &mut self.dead;
+        let (dead, traced) = (&mut self.dead, self.traced.get_mut());
         self.table.queue_dead(|owner, _id| {
             let kept = live(owner.to_word());
             #[cfg(any(debug_assertions, feature = "gc-check"))]
-            if !kept {
-                dead.push((owner, _id));
+            {
+                // An owner in the blocks is live just where its payload was
+                // traced: the marker hands an id over by its owner's field,
+                // so an object naming another's entry shows here.
+                if owner.is_block_object() && kept != traced.contains(&_id.index()) {
+                    traced_apart_from_its_owner(_id, owner, kept);
+                }
+                if !kept {
+                    dead.push((owner, _id));
+                }
             }
             kept
         })
     }
+}
+
+#[cfg(any(debug_assertions, feature = "gc-check"))]
+#[cold]
+#[inline(never)]
+fn traced_apart_from_its_owner(id: HostId, owner: TaggedValue, live: bool) -> ! {
+    if live {
+        panic!(
+            "host payload {id:?} was not traced, but its owner {owner:?} is live: its object \
+             names another's entry (5c.5, #1055)"
+        )
+    }
+    panic!(
+        "host payload {id:?} was traced, but its owner {owner:?} is dead: an object naming \
+         another's entry (5c.5, #1055)"
+    )
 }
 
 /// Core's epilogue steps (§9.9's 6 and 8; Q-N3 (ii) on #1053), lent to a
@@ -653,6 +729,21 @@ pub(crate) fn mark_with_region(
     }
     marks.blocks.0 += others.marked_objects as usize;
     marks.blocks.1 += others.marked_granules as usize * patina_gc::layout::GRANULE;
+    marks.blocks.1 += payloads.marked_payload.get();
+    // Each handle the major marked traced an entry of its own: two objects
+    // naming one entry would trace it once.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    {
+        let handles: u64 = [TwClosure::KIND, TwContinuation::KIND, Specifier::KIND]
+            .map(|kind| collector.last_marked_of(kind).objects)
+            .iter()
+            .sum();
+        assert_eq!(
+            handles,
+            payloads.traced.get_mut().len() as u64,
+            "handles marked against payloads traced: an object naming another's entry"
+        );
+    }
     marks.pairs = PairMarks::Region { marked: pairs };
     let queued = finals.queued()[before..].to_vec();
     heap.handles.finals().restore(finals);

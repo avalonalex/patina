@@ -46,6 +46,7 @@
 use std::ptr::NonNull;
 use std::rc::Rc;
 
+use super::code_store::entry_index;
 use super::layouts::{CORE_LAYOUT, Code};
 use super::{GC_CHECK, Heap, ReleasedCode, VmCodeParts, check_storable};
 use crate::link_table::LinkTable;
@@ -544,7 +545,7 @@ impl Heap {
     /// a borrow of the descriptor (5a.0.5, #1053).
     pub fn vm_code_links(&self, desc: TaggedValue) -> Option<Rc<LinkTable>> {
         let (_, id) = self.code_entry(desc)?;
-        self.handles.code().links(id.index(), desc)
+        self.handles.code().links(entry_index(id), desc)
     }
 
     /// Whether the descriptor `desc` and the code store agree: it names an
@@ -557,7 +558,7 @@ impl Heap {
         };
         // SAFETY: `code_entry` found a descriptor at it.
         let body = unsafe { Self::code_pointer(start, BODY) };
-        self.handles.code().holds::<T>(id.index(), desc, body)
+        self.handles.code().holds::<T>(entry_index(id), desc, body)
     }
 
     /// Release the body of the descriptor `desc` before the descriptor
@@ -583,7 +584,7 @@ impl Heap {
         if !std::ptr::addr_eq(unsafe { Self::code_pointer(start, BODY) }, body) {
             return None;
         }
-        let (body, links) = self.handles.code().release(id.index(), desc, body)?;
+        let (body, links) = self.handles.code().release(entry_index(id), desc, body)?;
         let poisoned_body = if GC_CHECK { POISONED_BODY } else { 0 };
         // SAFETY: a descriptor `code_entry` found, and its own words.
         unsafe {

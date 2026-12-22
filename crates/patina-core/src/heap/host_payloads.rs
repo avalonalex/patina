@@ -1119,11 +1119,8 @@ pub(crate) mod tests {
         let shared = new_shared_heap();
         let env = global(&shared);
         let mut heap = shared.borrow_mut();
-        // A slot freed and reused, so that a check build's word is stamped.
-        let first = heap.alloc_environment_specifier(Rc::clone(&env), false);
-        crate::heap::trace_sentinels::collect_from(&mut heap, &[]);
+        // In the blocks since 5c.5 (#1055), so a check build's word is stamped.
         let owner = heap.alloc_environment_specifier(Rc::clone(&env), false);
-        assert_eq!(owner.heap_index(), first.heap_index(), "the slot is reused");
         let mut asked = Vec::new();
         let table = Rc::clone(heap.handles.payloads());
         assert!(
@@ -1139,14 +1136,6 @@ pub(crate) mod tests {
         // names the same owner for the sweep's check.
         assert_eq!(table.queue_dead(|word, _| word != owner).len(), 1);
         assert!(table.queue_dead(|_, _| panic!("asked twice")).is_empty());
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        {
-            let HeapObjectData::EnvironmentSpecifier { id, mutable: _ } = heap.get_object(owner)
-            else {
-                panic!("not a specifier")
-            };
-            table.assert_queued(&[(owner.heap_index(), *id)]);
-        }
         drop(heap);
         drop(table.take_queued());
     }
@@ -1348,28 +1337,23 @@ pub(crate) mod tests {
         table.environment(id);
     }
 
-    /// The sweep's assertion reaches specifiers (#992): a specifier object
-    /// whose entry is owned by another slot dies, and classification, which
-    /// reads the owners, leaves it unqueued.
+    /// A major holds the payloads it traced to their owners (5c.5, #1055):
+    /// a live specifier naming the entry of another, which has died, has it
+    /// traced and queued both.
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
         ignore = "needs a check build"
     )]
-    #[should_panic(expected = "the collection did not queue")]
+    #[should_panic(expected = "is dead: an object naming another's entry")]
     fn a_check_build_refuses_a_specifier_left_unqueued() {
         let shared = new_shared_heap();
         let env = global(&shared);
         let mut heap = shared.borrow_mut();
         let owner = heap.alloc_environment_specifier(env, false);
-        let id = match heap.get_object(owner) {
-            HeapObjectData::EnvironmentSpecifier { id, mutable: _ } => *id,
-            _ => unreachable!(),
-        };
-        // A second object naming the first's entry: its death queues
-        // nothing, since the entry's owner lives.
-        heap.alloc_object(HeapObjectData::EnvironmentSpecifier { id, mutable: false });
-        crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
+        // A second object naming the first's entry, which alone lives.
+        let other = heap.alloc_handle_like(owner);
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[other]);
     }
 
     /// Classification's namespace count (ruling 6 (iv) on #782, #992), on
@@ -1426,28 +1410,21 @@ pub(crate) mod tests {
         assert!(table.last_holder_namespaces().is_empty(), "nothing queued");
     }
 
-    /// The sweep's assertion reaches closures (#990): a closure object
-    /// whose entry is owned by another slot dies, and classification, which
-    /// reads the owners, leaves it unqueued.
+    /// The same for a closure (#990).
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
         ignore = "needs a check build"
     )]
-    #[should_panic(expected = "the collection did not queue")]
+    #[should_panic(expected = "is dead: an object naming another's entry")]
     fn a_check_build_refuses_a_closure_left_unqueued() {
         let shared = new_shared_heap();
         let env = global(&shared);
         let mut heap = shared.borrow_mut();
         let owner = heap.alloc_closure(shape(crate::tagged_value::TaggedValue::NULL), env);
-        let id = match heap.get_object(owner) {
-            HeapObjectData::Closure { id } => *id,
-            _ => unreachable!(),
-        };
-        // A second object naming the first's entry: its death queues
-        // nothing, since the entry's owner lives.
-        heap.alloc_object(HeapObjectData::Closure { id });
-        crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
+        // A second object naming the first's entry, which alone lives.
+        let other = heap.alloc_handle_like(owner);
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[other]);
     }
 
     /// The sweep's assertion reaches macros (#1026): a macro object whose
@@ -1478,28 +1455,21 @@ pub(crate) mod tests {
         crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
     }
 
-    /// A check build's positive control for the sweep's assertion: a
-    /// continuation object whose entry is owned by another slot dies, and
-    /// classification, which reads the owners, leaves it unqueued.
+    /// The same for a captured continuation (#988).
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
         ignore = "needs a check build"
     )]
-    #[should_panic(expected = "the collection did not queue")]
+    #[should_panic(expected = "is dead: an object naming another's entry")]
     fn a_check_build_refuses_a_payload_left_unqueued() {
         let shared = new_shared_heap();
         let k = capture(global(&shared), ContEnv::new());
         let mut heap = shared.borrow_mut();
         let owner = heap.alloc_continuation(k);
-        let id = match heap.get_object(owner) {
-            HeapObjectData::Continuation { id, bytes: _ } => *id,
-            _ => unreachable!(),
-        };
-        // A second object naming the first's entry: its death queues
-        // nothing, since the entry's owner lives.
-        heap.alloc_object(HeapObjectData::Continuation { id, bytes: 0 });
-        crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
+        // A second object naming the first's entry, which alone lives.
+        let other = heap.alloc_handle_like(owner);
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[other]);
     }
 
     /// The positive control for classification's check of a dead entry's
@@ -1723,11 +1693,7 @@ pub(crate) mod tests {
         let env = global(&shared);
         let mut heap = shared.borrow_mut();
         let owner = heap.alloc_environment_specifier(env, false);
-        let id = match heap.get_object(owner) {
-            HeapObjectData::EnvironmentSpecifier { id, mutable: _ } => *id,
-            _ => unreachable!(),
-        };
-        let other = heap.alloc_object(HeapObjectData::EnvironmentSpecifier { id, mutable: false });
+        let other = heap.alloc_handle_like(owner);
         crate::heap::trace_sentinels::collect_from(&mut heap, &[owner, other]);
     }
 }

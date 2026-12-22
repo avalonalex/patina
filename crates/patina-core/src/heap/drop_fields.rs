@@ -64,12 +64,9 @@ payload_fields! {
     RecordType { name, fields }
     Record { record_type, fields }
     Identifier { 0 }
-    Continuation { id, bytes }
-    Closure { id }
     Promise { 0 }
     PromiseBox { 0 }
     Values { 0 }
-    EnvironmentSpecifier { id, mutable }
     PromptTag { id, name }
     LabelPlaceholder { 0 }
     MutableCell { 0 }
@@ -115,6 +112,6 @@ mod tests {
                 "{plain}: {found:?}"
             );
         }
-        assert_eq!(FIELDS.len(), 36, "every field of every variant");
+        assert_eq!(FIELDS.len(), 31, "every field of every variant");
     }
 }

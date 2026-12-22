@@ -439,6 +439,9 @@ pub(crate) mod imp {
     /// A primitive and a parameter, in the blocks since 5c.5.
     pub(crate) const V_PROCEDURE: usize = 7;
     pub(crate) const V_PARAMETER: usize = 14;
+    /// A tree-walker capture and an environment specifier, there too.
+    pub(crate) const V_TW_CONTINUATION: usize = 13;
+    pub(crate) const V_SPECIFIER: usize = 18;
     pub(crate) const V_VALUES: usize = 17;
     pub(crate) const V_CELL: usize = 21;
     /// A VM code descriptor (#942), in the non-moving space since 5c.3.
