@@ -29,6 +29,7 @@ mod block_closures;
 mod block_code;
 mod block_objects;
 mod block_pairs;
+mod block_records;
 use block_objects::BlockObject;
 #[cfg(test)]
 pub(crate) use block_objects::HANDLE_BYTES;
@@ -406,6 +407,10 @@ pub enum HeapObjectType {
     /// A promise's box, which `delay-force` shares between promises
     /// (SRFI 45, 4g.3, #1021). Internal: no program value has this type.
     PromiseBox = 30,
+    /// A binding's cell and record (5c.8, #1055), in the non-moving space.
+    /// Internal: no program value has either type.
+    GlobalCell = 31,
+    BindingRecord = 32,
 }
 
 /// What [`Heap::vm_code_parts`] answers: raw pointers to what a VM code
@@ -3387,6 +3392,8 @@ impl Heap {
                 Some(BlockObject::Parameter) => "parameter",
                 Some(BlockObject::Code) => "code",
                 Some(BlockObject::Symbol) => "symbol",
+                Some(BlockObject::GlobalCell) => "binding cell",
+                Some(BlockObject::BindingRecord) => "binding record",
                 None => "unknown",
             };
         }

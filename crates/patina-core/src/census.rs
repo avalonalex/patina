@@ -387,7 +387,7 @@ pub(crate) mod imp {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) struct Variant(pub usize);
 
-    pub(crate) const VARIANT_NAMES: [&str; 31] = [
+    pub(crate) const VARIANT_NAMES: [&str; 33] = [
         "BigInt",
         "Rational",
         "Real",
@@ -434,6 +434,10 @@ pub(crate) mod imp {
         // the state was the promise's `Rc`: a promise's count is now two
         // objects, `Promise` and `PromiseBox`.
         "PromiseBox",
+        // A binding's cell and record, in the non-moving space since 5c.8
+        // (#1055): pairs until then, and counted among them.
+        "GlobalCell",
+        "BindingRecord",
     ];
     pub(crate) const V_REAL: usize = 2;
     pub(crate) const V_RECORD: usize = 11;
@@ -452,6 +456,8 @@ pub(crate) mod imp {
     pub(crate) const V_CODE: usize = 28;
     pub(crate) const V_CLOSURE: usize = 23;
     pub(crate) const V_TW_CLOSURE: usize = 29;
+    pub(crate) const V_GLOBAL_CELL: usize = 31;
+    pub(crate) const V_BINDING_RECORD: usize = 32;
 
     /// The survival classes.
     const CLASS_NAMES: [&str; 9] = [

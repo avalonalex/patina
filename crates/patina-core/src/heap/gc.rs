@@ -78,6 +78,8 @@ use super::account::{
     self, GcThreshold, OBJECT_SLOT_BYTES, PAIR_SLOT_BYTES, STRING_SLOT_BYTES, VECTOR_SLOT_BYTES,
 };
 use super::check::SlotChecks;
+#[cfg(test)]
+use super::layouts::BindingRecord;
 use super::layouts::CoreModel;
 use super::mutator::Carrier;
 use super::telemetry::{CollectReason, CollectionRecord, PhaseTimes};
@@ -3544,7 +3546,8 @@ mod tests {
         {
             let mut heap = shared.borrow_mut();
             let stats = collect(&mut heap, &TestRoots::default());
-            assert_eq!(stats.last_swept.objects, 1);
+            // The specifier, and the binding's record and cell.
+            assert_eq!(stats.last_swept.objects, 3);
         }
         // The sweep freed the slot, and left the payload to the drain.
         assert_eq!(Rc::strong_count(&env), 2, "dropped in the sweep");
@@ -3574,8 +3577,8 @@ mod tests {
         let mut heap = shared.borrow_mut();
         let stats = collect(&mut heap, &roots);
 
-        // The binding's record and cell, each a pair (#834), and the value.
-        assert_eq!(stats.last_marked.pairs, 3);
+        // The value, and the binding's record and cell (#834).
+        assert_eq!((stats.last_marked.pairs, stats.last_marked.objects), (1, 2));
         assert_eq!(stats.last_swept.pairs, 1);
         assert!(heap.was_swept(dead));
         assert_eq!(heap.car(live), TaggedValue::fixnum(1));
@@ -6044,7 +6047,10 @@ mod tests {
             assert!(!heap.handles.placeholders().holds(dead_id), "off the list");
             assert_eq!(external(&heap), kept_charge);
             assert_eq!(counts(&heap), (1, 0, 0));
-            assert!(heap.pair_is_live(record.word()), "the rooted record lives");
+            assert!(
+                heap.block_word_is_live(record.word()),
+                "the rooted record lives"
+            );
         }
         controller.collect(&mut shared.borrow_mut(), &[&roots], false);
         assert_eq!(counts(&shared.borrow()), (1, 0, 0));
@@ -6108,14 +6114,19 @@ mod tests {
         }
     }
 
+    /// The address of the word at byte `at` of `record`.
+    fn word_of(record: Record, at: usize) -> patina_gc::Address {
+        let start = patina_gc::Address::of_word(record.word().to_word()).get();
+        patina_gc::Address::new(start + at)
+    }
+
     /// `check_swept`'s control for a placeholder kept over a freed cell
-    /// (#836): the trace marks a kept record's car and cdr, so only marks
-    /// made by hand, as a trace that missed the cell would leave them,
+    /// (#836): the trace marks a kept record's cell and parent, so only
+    /// marks made by hand, as a trace that missed the cell would leave them,
     /// reach this. The pass keeps the marked record, whose cell is freed,
-    /// and the check refuses the entry before anything reads the cell.
-    /// Pairs are in blocks since 5b.5 (#1054), freed by the collector's
-    /// major alone, so the record names its cell by the stale word a
-    /// major's free leaves (5b.1 PR 3).
+    /// and the check refuses the entry before anything reads the cell. The
+    /// blocks free by the collector's major alone, so the record names its
+    /// cell by the stale word a major's free leaves (5b.1 PR 3).
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
@@ -6130,7 +6141,7 @@ mod tests {
         handle.store().insert(Rc::from("later"), record);
         let dead = stale(cell.word());
         heap.regions()
-            .slot(patina_gc::Address::of_word(record.word().to_word()))
+            .slot(word_of(record, std::mem::offset_of!(BindingRecord, cell)))
             .store(dead.to_word());
         let mut marks = marked_by_hand(&heap, &[record.word()]);
         heap.sweep(&mut marks);
@@ -6154,9 +6165,8 @@ mod tests {
         let unbound = BindingCell::free(&mut heap, TaggedValue::UNBOUND);
         let child = Record::read_through(&mut heap, unbound, parent);
         handle.store().insert(Rc::from("y"), child);
-        let at = patina_gc::Address::of_word(child.word().to_word());
         heap.regions()
-            .slot(patina_gc::Address::new(at.get() + 8))
+            .slot(word_of(child, std::mem::offset_of!(BindingRecord, parent)))
             .store(stale(parent.word()).to_word());
         let mut marks = marked_by_hand(&heap, &[child.word(), unbound.word()]);
         heap.sweep(&mut marks);

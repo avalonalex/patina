@@ -86,6 +86,7 @@ SUBSET=(
     heap::block_closures:: # VM closures in the blocks: their initializing stores and accessors (5c.4)
     heap::block_objects:: # the small headered kinds: theirs (5c.5)
     heap::symbols:: # symbols: their stores, and the names lent from them (5c.6)
+    heap::block_records:: # cells and records: their initializing stores and accessors (5c.8)
 )
 
 cd "$(dirname "$0")/.."

@@ -285,6 +285,15 @@ impl Heap {
                 let bytes = super::block_objects::HANDLE_BYTES as u64;
                 return Some((bytes, imp::class_of(Arena::Object, Variant(variant))));
             }
+            // A binding's cell and record (5c.8).
+            let binding = [
+                (super::layouts::GlobalCell::KIND, imp::V_GLOBAL_CELL),
+                (super::layouts::BindingRecord::KIND, imp::V_BINDING_RECORD),
+            ];
+            if let Some((_, variant)) = binding.into_iter().find(|&(k, _)| k == kind) {
+                let bytes = super::block_records::RECORD_BYTES as u64;
+                return Some((bytes, imp::class_of(Arena::Object, Variant(variant))));
+            }
             // A symbol (5c.6), sized by its header; the scan does not count
             // the name a long one's entry holds.
             let symbol = imp::class_of(Arena::Object, Variant(imp::V_SYMBOL));

@@ -148,15 +148,15 @@ impl Heap {
         )
     }
 
-    /// Whether `word` names a live pair in the generation it was made in
+    /// Whether `word` names a live object of the blocks, in the generation it was made in
     /// (#621): false for a stale stamp in a check build, a granule freed
     /// and maybe reused since; true in a plain release build, which keeps
     /// no generations. For a check build's own checks that a table outside
-    /// the heap names no freed pair (`PlaceholderList::check_swept`, #836),
+    /// the heap names no freed record (`PlaceholderList::check_swept`, #836),
     /// which report with their own message where the accessors would panic
     /// with the stale-reference check's.
-    pub(crate) fn pair_is_live(&self, word: TaggedValue) -> bool {
-        debug_assert!(word.is_pair());
+    pub(crate) fn block_word_is_live(&self, word: TaggedValue) -> bool {
+        debug_assert!(word.is_in_blocks());
         self.regions().stale_stamp(word.to_word()).is_none()
     }
 
@@ -192,54 +192,6 @@ impl Heap {
         check_storable(value, "pair");
         crate::census::store(crate::census::Site::SetCdr, Some(ptr), value);
         self.pair_slots(ptr).1.store(value.to_word());
-    }
-
-    /// Store `value` into a binding cell's value word (#834,
-    /// `binding_record.rs`): the funnel's checks, then the census at `site`
-    /// with the cell as holder. Every store into a cell names its site: the
-    /// cell may be old and the value young, an old-to-young edge stage 7's
-    /// barrier must see. A cell is a pair, but this is not `set-car!`, so it
-    /// never counts as `SetCar`.
-    #[inline(always)]
-    #[track_caller]
-    pub(crate) fn store_cell(
-        &mut self,
-        cell: TaggedValue,
-        value: TaggedValue,
-        site: crate::census::Site,
-    ) {
-        check_storable(value, "binding cell");
-        crate::census::store(site, Some(cell), value);
-        self.pair_slots(cell).0.store(value.to_word());
-    }
-
-    /// Re-point a binding record at `cell` (#834, `binding_record.rs`).
-    /// Logged at `EnvRecordRepoint` with the record as holder: the record
-    /// may be old and the cell young, an old-to-young edge stage 7's barrier
-    /// must see.
-    #[inline]
-    #[track_caller]
-    pub(crate) fn set_record_cell(&mut self, record: TaggedValue, cell: TaggedValue) {
-        debug_assert!(crate::binding_record::BindingCell::is_cell(cell));
-        if GC_CHECK {
-            self.regions().check_stamp(cell.to_word());
-        }
-        crate::census::store(crate::census::Site::EnvRecordRepoint, Some(record), cell);
-        self.pair_slots(record).0.store(cell.to_word());
-    }
-
-    /// A read-through record (#835), or a placeholder (#836), becomes a
-    /// record of its own over `cell` (`Record::adopt`): the cell in its car,
-    /// logged at `EnvRecordRepoint` as any re-point is, then the flags fixnum
-    /// 0 in its cdr where its parent's record or its placeholder flag was,
-    /// logged at the same site as an immediate store.
-    #[inline]
-    #[track_caller]
-    pub(crate) fn adopt_record(&mut self, record: TaggedValue, cell: TaggedValue) {
-        self.set_record_cell(record, cell);
-        let flags = TaggedValue::fixnum(0);
-        crate::census::store(crate::census::Site::EnvRecordRepoint, Some(record), flags);
-        self.pair_slots(record).1.store(flags.to_word());
     }
 }
 
@@ -301,7 +253,7 @@ mod tests {
             (heap.car(other), heap.cdr(other)),
             (fixnum(3), TaggedValue::NULL)
         );
-        assert!(heap.pair_is_live(pair));
+        assert!(heap.block_word_is_live(pair));
 
         heap.set_car(pair, other);
         heap.set_cdr(pair, TaggedValue::TRUE);
@@ -311,18 +263,6 @@ mod tests {
             (fixnum(3), TaggedValue::NULL),
             "untouched"
         );
-
-        // A record over a cell, both pairs (#834's shape): the cell's
-        // value, the record re-pointed, then adopted.
-        let cell = heap.alloc_pair(fixnum(10), TaggedValue::NULL);
-        let record = heap.alloc_pair(cell, TaggedValue::TRUE);
-        heap.store_cell(cell, fixnum(11), crate::census::Site::EnvSetSlot);
-        assert_eq!(heap.car(cell), fixnum(11));
-        let next = heap.alloc_pair(fixnum(12), TaggedValue::NULL);
-        heap.set_record_cell(record, next);
-        assert_eq!(heap.get_pair(record), (next, TaggedValue::TRUE));
-        heap.adopt_record(record, cell);
-        assert_eq!(heap.get_pair(record), (cell, fixnum(0)));
     }
 
     #[test]
@@ -371,7 +311,7 @@ mod tests {
         let mut heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         let stale = restamped(pair);
-        assert!(heap.pair_is_live(pair) && !heap.pair_is_live(stale));
+        assert!(heap.block_word_is_live(pair) && !heap.block_word_is_live(stale));
         heap.car(stale);
     }
 

@@ -209,10 +209,16 @@ pub(crate) fn default_cap(blocks: u32) -> usize {
     bytes / size_of::<Entry>()
 }
 
-/// The marker of one major collection over `spaces`, at the epoch
-/// [`Spaces::begin_major`] set. It is shown words as a [`SlotVisitor`],
-/// marks what they reach as it goes, and [`Self::drain`] finishes the
-/// marking.
+/// What [`Marker::met`] finds at a word's granule.
+enum Met {
+    /// Marked already, or immortal: nothing left to do.
+    Done,
+    /// An unmarked object of a plain kind, validated.
+    Plain(ObjSpan),
+    /// Neither: the general path's to validate.
+    Other,
+}
+
 /// The slots of [`Marker`]'s cache of block references marked.
 const RECENT: usize = 16;
 
@@ -223,6 +229,10 @@ fn recent_slot(word: Word) -> usize {
     (word.raw() >> 4) as usize & (RECENT - 1)
 }
 
+/// The marker of one major collection over `spaces`, at the epoch
+/// [`Spaces::begin_major`] set. It is shown words as a [`SlotVisitor`],
+/// marks what they reach as it goes, and [`Self::drain`] finishes the
+/// marking.
 pub(crate) struct Marker<'a, M: ObjectModel, F: ForeignSpace<M> = NoForeign> {
     spaces: &'a Spaces,
     walks: &'a mut M::Walks,
@@ -652,16 +662,19 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         if self.recent[slot] == word {
             return None;
         }
-        if self.is_marked_already(word) {
-            self.recent[slot] = word;
-            return None;
-        }
-        let span = match self.spaces.regions().locate(M::LAYOUT, word) {
-            Ok(span) => span,
-            Err(refusal) => {
-                self.refused(word, refusal);
+        let span = match self.met(word) {
+            Met::Done => {
+                self.recent[slot] = word;
                 return None;
             }
+            Met::Plain(span) => span,
+            Met::Other => match self.spaces.regions().locate(M::LAYOUT, word) {
+                Ok(span) => span,
+                Err(refusal) => {
+                    self.refused(word, refusal);
+                    return None;
+                }
+            },
         };
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         self.spaces.regions().refuse_stale_stamp(word, span.start);
@@ -669,47 +682,78 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         self.mark_span(span)
     }
 
-    /// Whether the object at the granule `word` names is marked already,
-    /// from its start byte alone: a block object's word that repeats, as
-    /// one does in every frame of a retained continuation's copy, skips the
-    /// validation, which for a kind sized by its referent reads the
-    /// referent too (a VM closure's descriptor, 5c.4 on #1055: without this
-    /// `ctakdeep`'s collections marked 74% slower). The start granule's
-    /// `STATE` is this marking's epoch only where the marking marked an
-    /// object there, since the catch-up sweep clears every older one before
-    /// the flip; that object is traced already or queued, so the word has
-    /// nothing left to do whatever kind its tag says. A check build refuses
-    /// a stale word here, as validation does: its stamp is not its
+    /// What one look at the granule `word` names finds, for a word of a
+    /// block object's tag: nothing left to do, an unmarked object of a
+    /// plain kind, or neither, which the general path validates.
+    ///
+    /// **Done**, from the start byte alone: a block object's word that
+    /// repeats, as one does in every frame of a retained continuation's
+    /// copy, skips the validation, which for a kind sized by its referent
+    /// reads the referent too (a VM closure's descriptor, 5c.4 on #1055:
+    /// without this `ctakdeep`'s collections marked 74% slower). The start
+    /// granule's `STATE` is this marking's epoch only where the marking
+    /// marked an object there, since the catch-up sweep clears every older
+    /// one before the flip; that object is traced already or queued, so the
+    /// word has nothing left to do whatever kind its tag says. A check build
+    /// refuses a stale word here, as validation does: its stamp is not its
     /// granule's.
     ///
     /// An immortal object's word has nothing left to do either (5c.1), and
     /// is answered here, counted: core's primitives are immortal (5c.5),
     /// and a namespace's cells hold hundreds of them.
+    ///
+    /// **Plain** ([`crate::layout::Plain`]): a headered object of a fixed
+    /// size, validated by `Regions::object_at`'s steps from the block, the
+    /// byte and the header this has read. Through `locate`, which reads
+    /// them again and computes the size from the kind's layout, a binding
+    /// record or cell cost about 220 more instructions to mark and scan
+    /// than the pair it had been (5c.8, #1055).
     #[inline(always)]
-    fn is_marked_already(&mut self, word: Word) -> bool {
+    fn met(&mut self, word: Word) -> Met {
         let regions = self.spaces.regions();
         let start = Address::of_word(word);
         let Some(block) = regions.block_of(start) else {
-            return false;
+            return Met::Other;
         };
         // SAFETY: `block_of` answered the block, below the carve's count.
         let space = unsafe { regions.entry_of(block) }.space();
         if !space_id::is_swept(space) {
             if space == space_id::IMMORTAL {
                 self.counts.immortal_refs += 1;
-                return true;
+                return Met::Done;
             }
-            return false;
+            return Met::Other;
         }
         // SAFETY: `start` is in `block`, a block of the data, and on a
         // granule, as every address `of_word` answers.
-        let meta = unsafe { regions.meta_in_data(start) }.load();
-        if meta & STATE != self.spaces.epoch().get() {
-            return false;
+        let (meta, header) = unsafe {
+            (
+                regions.meta_in_data(start).load(),
+                regions.slot_in_data(start).load().raw(),
+            )
+        };
+        if meta & STATE == self.spaces.epoch().get() {
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            regions.refuse_stale_stamp(word, start);
+            return Met::Done;
         }
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        regions.refuse_stale_stamp(word, start);
-        true
+        if header & 0xFF != HEADER_LOW || meta & HASH_MOVED != 0 {
+            return Met::Other;
+        }
+        let Some((kind, granules)) = M::LAYOUT.plain_of(word.raw() as u8, (header >> 8) as u8)
+        else {
+            return Met::Other;
+        };
+        if granules as usize * GRANULE > regions.room_from(start) {
+            return Met::Other;
+        }
+        Met::Plain(ObjSpan {
+            start,
+            granules: granules as u16,
+            kind,
+            block,
+            meta,
+        })
     }
 
     /// The pair `word` names, a word whose tag names a kind of a pair's
@@ -1113,6 +1157,22 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             Entry::Object(span) => (span, None),
             Entry::Range { span, next } => (span, Some(next)),
         };
+        // A plain kind's value words, in field order, from its bits (5c.8,
+        // #1055). It has no tail, so it is never a `Range`.
+        let plain = M::LAYOUT.plain(span.kind);
+        if plain.granules != 0 {
+            let mut first = None;
+            let mut values = plain.values;
+            while values != 0 {
+                let at = Address::new(span.start.get() + 8 * values.trailing_zeros() as usize);
+                values &= values - 1;
+                // SAFETY: a fixed word of the span's kind, inside the span,
+                // which validation put in its block.
+                let word = unsafe { regions.slot_in_data(at) }.load();
+                self.child(checked_value(word, at, span.start), &mut first);
+            }
+            return first;
+        }
         let kind = M::LAYOUT.kind(span.kind);
         let mut first = None;
         if from.is_none() {
@@ -1386,22 +1446,25 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_,
         if self.recent[slot] == word {
             return true;
         }
-        if self.is_marked_already(word) {
-            self.recent[slot] = word;
-            return true;
-        }
-        let span = match self.spaces.regions().locate(M::LAYOUT, word) {
-            Ok(span) => span,
-            // An immortal object: live, and the blocks' to answer for.
-            Err(Refusal::Immortal) => {
-                self.counts.immortal_refs += 1;
+        let span = match self.met(word) {
+            Met::Done => {
+                self.recent[slot] = word;
                 return true;
             }
-            Err(Refusal::Other) => {
-                #[cfg(any(debug_assertions, feature = "gc-check"))]
-                self.spaces.regions().refuse_poisoned_target(word);
-                return false;
-            }
+            Met::Plain(span) => span,
+            Met::Other => match self.spaces.regions().locate(M::LAYOUT, word) {
+                Ok(span) => span,
+                // An immortal object: live, and the blocks' to answer for.
+                Err(Refusal::Immortal) => {
+                    self.counts.immortal_refs += 1;
+                    return true;
+                }
+                Err(Refusal::Other) => {
+                    #[cfg(any(debug_assertions, feature = "gc-check"))]
+                    self.spaces.regions().refuse_poisoned_target(word);
+                    return false;
+                }
+            },
         };
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         self.spaces.regions().refuse_stale_stamp(word, span.start);
@@ -2695,6 +2758,151 @@ mod tests {
         // is written after its initialization unless it has a barrier, and no
         // tag names a foreign object but those `foreign_tags:` names.
         unsafe impl crate::LayoutPromise for WalkModel {}
+    }
+
+    mod plain_model {
+        crate::declare_layouts! {
+            pub(super) model PlainModel;
+            pub(super) table PLAIN_TABLE;
+            header_alias_tags: 0b0111 => 0b1111;
+            kind Two = 0 {
+                tag: 0b1111,
+                header: 50,
+                fields { n: fixnum, a: value, b: value }
+            }
+            kind Leaf = 1 {
+                tag: 0b1101,
+                header: 51,
+                fields { bits: raw(u64) }
+            }
+            kind Tailed = 2 {
+                tag: 0b1111,
+                header: 52,
+                fields {},
+                tail: values
+            }
+            kind Held = 3 {
+                tag: 0b1111,
+                header: 53,
+                fields { id: host }
+            }
+        }
+        // SAFETY: no field declared fixnum, raw or host holds a reference, no
+        // kind is written after its initialization unless it has a barrier,
+        // and no tag names a foreign object.
+        unsafe impl crate::LayoutPromise for PlainModel {}
+    }
+
+    /// The marker's short path takes exactly the unmarked objects of a
+    /// plain kind that validation admits, and answers the span it answers:
+    /// asked of every tag at every granule of a block of headers, headers
+    /// of no kind, fixnums and references, some of the starts marked, some
+    /// with a moved hash, and one whose two granules would leave the block
+    /// (5c.8, #1055).
+    #[test]
+    fn the_short_path_answers_as_validation_does_for_every_tag() {
+        use crate::space::blocks::{BLOCK, GRANULES_PER_BLOCK};
+        use plain_model::PlainModel;
+        let table = PlainModel::LAYOUT;
+        let mut heap = Heap::new();
+        // Four bytevectors fill a block, whose every word but their headers
+        // is then this test's.
+        let blobs: Vec<Word> = (0..4)
+            .map(|_| heap.headered(Bytes::LAYOUT, BYTES, 8192 - 16))
+            .collect();
+        heap.start();
+        let base = Address::of_word(blobs[0]).get();
+        let regions = heap.spaces.regions();
+        assert_eq!(
+            regions.room_from(Address::new(base)),
+            BLOCK,
+            "the bytevectors start their block"
+        );
+        let word_at =
+            |g: usize, tag: u64| regions.stamped(Word::from_raw((base + g * GRANULE) as u64 | tag));
+        let epoch = heap.spaces.epoch().get();
+        for g in 0..GRANULES_PER_BLOCK {
+            let at = Address::new(base + g * GRANULE);
+            let last = g + 1 == GRANULES_PER_BLOCK;
+            let word = match if last { 0 } else { g % 7 } {
+                k @ 0..=3 => Word::from_raw((g as u64 % 3) << 16 | (50 + k as u64) << 8 | 0x81),
+                4 => Word::from_raw(99 << 8 | 0x81),
+                5 => fixnum(g as u64),
+                _ => word_at(g - 1, 0b1111),
+            };
+            regions.slot(at).store(word);
+            regions.meta(at).store(match g % 5 {
+                0 if !last => epoch,
+                1 if !last => HASH_MOVED,
+                _ => 0,
+            });
+        }
+        let (mut plain, mut refused_at_the_end) = (0, 0);
+        let mut walks = ();
+        let mut marker = Marker::<PlainModel>::new(&heap.spaces, &mut walks);
+        for g in 0..GRANULES_PER_BLOCK {
+            for tag in 0..16 {
+                let word = word_at(g, tag);
+                let located = regions.locate(table, word).ok();
+                let met = marker.met(word);
+                let marked = regions.meta(Address::new(base + g * GRANULE)).load() & STATE == epoch;
+                let expected = located.filter(|span| {
+                    !marked && span.meta & HASH_MOVED == 0 && table.plain(span.kind).granules != 0
+                });
+                match met {
+                    Met::Done => assert!(marked, "{word:?} at {g} is not marked"),
+                    Met::Plain(span) => {
+                        assert_eq!(Some(span), expected, "tag {tag:#b} at {g}");
+                        plain += 1;
+                    }
+                    Met::Other => {
+                        assert!(!marked && expected.is_none(), "tag {tag:#b} at {g}");
+                        refused_at_the_end += usize::from(g + 1 == GRANULES_PER_BLOCK);
+                    }
+                }
+            }
+        }
+        assert!(plain > GRANULES_PER_BLOCK / 7, "{plain} plain objects");
+        assert_eq!(
+            refused_at_the_end, 16,
+            "the last granule's object leaves the block"
+        );
+    }
+
+    /// A plain kind's values are followed and its other words are not,
+    /// whichever path reaches it (5c.8, #1055).
+    #[test]
+    fn a_plain_kinds_values_are_followed_and_its_fixnum_is_not() {
+        use plain_model::PlainModel;
+        let two = |heap: &Heap, n: Word, a: Word, b: Word| {
+            // The test model's allocator, for an object as long.
+            let object = heap.headered(Cont::LAYOUT, OTHER, 3);
+            let header = plain_model::Two::LAYOUT.header_word(0).unwrap();
+            for (k, word) in [header, n, a, b].into_iter().enumerate() {
+                heap.set(object, k, word);
+            }
+            object
+        };
+        let mut heap = Heap::new();
+        let [behind_n, behind_a, behind_b] =
+            [1, 2, 3].map(|n| two(&heap, fixnum(n), fixnum(0), fixnum(0)));
+        let root = two(&heap, behind_n, behind_a, behind_b);
+        heap.start();
+        let mut walks = ();
+        let mut marker = Marker::<PlainModel>::new(&heap.spaces, &mut walks);
+        marker.pinned(root);
+        marker.drain();
+        assert_eq!(marker.counts().marked_objects, 3);
+        assert_eq!(marker.counts().marked_granules, 6);
+        drop(marker);
+        for (object, marked) in [
+            (root, true),
+            (behind_a, true),
+            (behind_b, true),
+            (behind_n, false),
+        ] {
+            assert_eq!(heap.marked(object), marked, "{object:?}");
+        }
     }
 
     /// The walk state is drained once the stack and the rescans are empty,

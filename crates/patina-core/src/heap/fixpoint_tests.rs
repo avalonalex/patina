@@ -648,6 +648,43 @@ fn the_heaps_own_roots_and_tables_mark_the_same() {
     );
 }
 
+/// A binding record keeps its cell, the record it reads through and what
+/// each cell holds, and a dead one keeps nothing (5c.8, #1055): the
+/// sentinel of `trace_block_object`'s lines for the two, which fails with
+/// one deleted, as `block_records`' own is of the layout's roles.
+#[test]
+fn records_and_cells_mark_the_same() {
+    let (outcome, ..) = compare(|heap| {
+        let zero = TaggedValue::fixnum(0);
+        let [own, inherited, dead] = [1, 2, 3].map(|n| pair(heap, n));
+        let [own_cell, inherited_cell, dead_cell] =
+            [own, inherited, dead].map(|value| heap.alloc_global_cell(value, zero));
+        let parent = heap.alloc_binding_record(inherited_cell, None, zero);
+        let record = heap.alloc_binding_record(own_cell, Some(parent), zero);
+        let dead_record = heap.alloc_binding_record(dead_cell, Some(parent), zero);
+        Shape {
+            roots: vec![record],
+            made: vec![
+                record,
+                own_cell,
+                own,
+                parent,
+                inherited_cell,
+                inherited,
+                dead_record,
+                dead_cell,
+                dead,
+            ],
+            ..Shape::default()
+        }
+    });
+    assert_eq!(
+        outcome.marked,
+        [true, true, true, true, true, true, false, false, false].map(Some),
+        "what the record reaches, and nothing of the dead one's"
+    );
+}
+
 /// What the epilogue's steps 6 to 8 judge — plain and file ports, the
 /// owners of host payloads, code descriptors — finished alike, whether the
 /// classification and the table passes run around core's sweep or in

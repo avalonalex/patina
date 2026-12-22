@@ -50,8 +50,8 @@ use super::account;
 use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
 use super::layouts::{
-    Code, LoneSymbol, LongSymbol, Parameter, Primitive, Specifier, Symbol, TwClosure,
-    TwContinuation,
+    BindingRecord, Code, GlobalCell, LoneSymbol, LongSymbol, Parameter, Primitive, Specifier,
+    Symbol, TwClosure, TwContinuation,
 };
 use super::{GC_CHECK, Heap, HeapObjectType, check_storable};
 use crate::procedure::{Arity, Procedure};
@@ -80,6 +80,8 @@ const SPECIFIER: u64 = header_code(&Specifier::LAYOUT);
 pub(super) const SYMBOL: u64 = header_code(&Symbol::LAYOUT);
 pub(super) const LONG_SYMBOL: u64 = header_code(&LongSymbol::LAYOUT);
 pub(super) const LONE_SYMBOL: u64 = header_code(&LoneSymbol::LAYOUT);
+pub(super) const GLOBAL_CELL: u64 = header_code(&GlobalCell::LAYOUT);
+pub(super) const BINDING_RECORD: u64 = header_code(&BindingRecord::LAYOUT);
 
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
@@ -98,6 +100,10 @@ pub(super) enum BlockObject {
     /// A symbol, interned or not, of a long name or not
     /// (`heap/symbols.rs`).
     Symbol,
+    /// A binding's cell and record, never a value
+    /// (`heap/block_records.rs`).
+    GlobalCell,
+    BindingRecord,
 }
 
 /// A parameter's header payload where it has a converter; 0 where it has
@@ -203,6 +209,8 @@ impl Heap {
             TW_CONTINUATION => Some(BlockObject::TwContinuation),
             SPECIFIER => Some(BlockObject::Specifier),
             SYMBOL | LONG_SYMBOL | LONE_SYMBOL => Some(BlockObject::Symbol),
+            GLOBAL_CELL => Some(BlockObject::GlobalCell),
+            BINDING_RECORD => Some(BlockObject::BindingRecord),
             _ => None,
         }
     }
@@ -219,6 +227,8 @@ impl Heap {
             Some(BlockObject::TwContinuation) => HeapObjectType::Continuation,
             Some(BlockObject::Specifier) => HeapObjectType::Environment,
             Some(BlockObject::Symbol) => HeapObjectType::Symbol,
+            Some(BlockObject::GlobalCell) => HeapObjectType::GlobalCell,
+            Some(BlockObject::BindingRecord) => HeapObjectType::BindingRecord,
             None => HeapObjectType::Free,
         }
     }
@@ -667,6 +677,16 @@ impl Heap {
                     edges.host(id);
                 }
             }
+            // Its owner is a fixnum, and so is the word its name would
+            // have.
+            Some(BlockObject::GlobalCell) => edges.value(self.cell_value(tv)),
+            // Its flags are a fixnum.
+            Some(BlockObject::BindingRecord) => {
+                edges.value(self.record_cell(tv));
+                if let Some(parent) = self.record_parent(tv) {
+                    edges.value(parent);
+                }
+            }
             // It holds an index and no value.
             Some(BlockObject::Primitive) => {}
             // A word that names no object holds nothing the walk can reach.
@@ -704,6 +724,9 @@ impl Heap {
             }
             Some(BlockObject::Symbol) => {
                 super::symbols::charged_bytes(self.get_symbol_name(tv).expect("a symbol").len())
+            }
+            Some(BlockObject::GlobalCell | BlockObject::BindingRecord) => {
+                super::block_records::RECORD_BYTES
             }
             Some(BlockObject::Code) | None => unreachable!("sized elsewhere, or no object"),
         }

@@ -53,7 +53,7 @@ use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
-use crate::binding_record::{PLACEHOLDER, Record};
+use crate::binding_record::Record;
 use crate::environment::{RC_COUNTS, hash_table_bytes};
 use crate::heap::table::HeapTable;
 use crate::heap::{ExternalBytes, Heap};
@@ -116,7 +116,7 @@ struct StoreState {
 impl StoreState {
     /// What the store holds outside the arenas now: its allocation in its
     /// `Rc`, its table's buffer at its capacity, and the names. The records
-    /// and cells are pairs, charged in the live bytes.
+    /// and cells are objects of the heap, charged in the live bytes.
     fn bytes(&self) -> usize {
         RC_COUNTS
             + size_of::<PlaceholderStore>()
@@ -364,12 +364,12 @@ impl PlaceholderList {
     }
 
     /// A check build's part of the sweep, after the arenas, beside the port
-    /// table's: every entry the pass left names a live pair in its
-    /// generation, and so do the pairs it reaches, a placeholder's cell, and
+    /// table's: every entry the pass left names a live record in its
+    /// generation, which reaches live ones, a placeholder's cell, and
     /// a weak read-through record's cell and parent; and a placeholder is
     /// still one, flagged and over `UNBOUND`, as Rule 1 has every entry the
     /// trace skips (#836). A dead entry is one the pass left, which only a
-    /// pass that skipped it or ran after the pair sweep would leave.
+    /// pass that skipped it or ran after the blocks' sweep would leave.
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check", test)),
         expect(
@@ -440,25 +440,24 @@ impl Drop for PlaceholderHandle {
 /// each read only once its liveness is known, so a dead one is reported
 /// here rather than by the accessors' stale-reference check.
 fn check_entry(heap: &Heap, kind: StoreKind, name: &str, record: Record) {
-    let word = record.word();
-    if !heap.pair_is_live(word) {
+    if !heap.block_word_is_live(record.word()) {
         dead_entry_left(name);
     }
-    let (car, cdr) = (heap.car(word), heap.cdr(word));
+    let cell = record.held_cell(heap);
+    if !heap.block_word_is_live(cell.word()) {
+        dead_entry_left(name);
+    }
     match kind {
         StoreKind::Placeholders => {
-            if !heap.pair_is_live(car) {
-                dead_entry_left(name);
-            }
-            if cdr != TaggedValue::fixnum(PLACEHOLDER) || heap.car(car) != TaggedValue::UNBOUND {
+            if !record.is_placeholder(heap) || cell.value(heap) != TaggedValue::UNBOUND {
                 bound_entry_kept(name);
             }
         }
         StoreKind::Children => {
-            if !Record::is_record(cdr) {
-                bound_entry_kept(name);
-            }
-            if !heap.pair_is_live(car) || !heap.pair_is_live(cdr) {
+            let Some(parent) = record.parent_record(heap) else {
+                bound_entry_kept(name)
+            };
+            if !heap.block_word_is_live(parent.word()) {
                 dead_entry_left(name);
             }
         }
@@ -466,12 +465,12 @@ fn check_entry(heap: &Heap, kind: StoreKind, name: &str, record: Record) {
 }
 
 /// A check build's failure: an entry the sweep's pass left in its store
-/// names a pair the sweep freed.
+/// names a record or a cell the sweep freed.
 #[cold]
 #[inline(never)]
 fn dead_entry_left(name: &str) -> ! {
     panic!(
-        "the sweep's pass left a dead placeholder: {name:?}'s entry names a pair the sweep freed \
+        "the sweep's pass left a dead placeholder: {name:?}'s entry names what the sweep freed \
          (#836)"
     )
 }
@@ -597,12 +596,12 @@ mod tests {
         }
     }
 
-    /// `check_swept`'s positive control: a store entry over a pair a sweep
+    /// `check_swept`'s positive control: a store entry over a record a sweep
     /// freed, which only a pass that left it would leave. The store is on a
     /// list the heap's pass never sees, counted through the heap's account so
     /// that its drop as the panic unwinds gives back what it counted; the
-    /// collection frees the placeholder's pairs, and the check refuses the
-    /// entry with its own message, before any read of the freed pair could
+    /// collection frees the placeholder and its cell, and the check refuses the
+    /// entry with its own message, before any read of the freed record could
     /// panic with the stale-reference check's.
     #[test]
     #[cfg_attr(
