@@ -15,6 +15,7 @@ fn code_object_constructs() {
             instructions: vec![],
             num_regs: 4,
             arity: Arity::Fixed(2),
+            num_free: 0,
             source_map: vec![],
             register_roots: None,
             escaped: Default::default(),

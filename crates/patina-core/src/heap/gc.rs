@@ -153,6 +153,10 @@ pub struct MarkBits {
     /// since 5c.3 (#1055), and their bytes: counted with the objects, and
     /// their bytes in place of a slot's.
     pub(crate) code: (usize, usize),
+    /// The VM closures marking found live, in the blocks since 5c.4
+    /// (#1055), and their bytes: counted with the objects, as the
+    /// descriptors are.
+    pub(crate) closures: (usize, usize),
     /// One bit per entry of the heap's scope-set table (#788): set for id 0
     /// when it is made, so that the empty set is never freed, and for the
     /// set of each identifier marking traces. The sweep frees the entries
@@ -252,7 +256,7 @@ impl MarkBits {
     /// ephemeron met (`GcVisitor::meet_ephemeron`).
     #[inline(always)]
     pub(super) fn is_marked(&self, tv: TaggedValue) -> Option<bool> {
-        if tv.is_pair() || tv.is_block_object() {
+        if tv.is_in_blocks() {
             self.pairs.is_marked(tv)
         } else if tv.is_vector() {
             Some(self.vectors.get(tv.heap_index() as usize))
@@ -275,6 +279,7 @@ impl MarkBits {
             strings: BitSet::new(heap.strings.len()),
             objects: BitSet::new(heap.objects.len()),
             code: (0, 0),
+            closures: (0, 0),
             scope_sets,
             sources: BitSet::new(heap.documents.entries()),
             live_payload: 0,
@@ -323,8 +328,9 @@ impl MarkBits {
         marked.pairs * PAIR_SLOT_BYTES
             + marked.vectors * VECTOR_SLOT_BYTES
             + marked.strings * STRING_SLOT_BYTES
-            + (marked.objects - self.code.0) * OBJECT_SLOT_BYTES
+            + (marked.objects - self.code.0 - self.closures.0) * OBJECT_SLOT_BYTES
             + self.code.1
+            + self.closures.1
             + self.live_payload
             + self.frame_bytes
     }
@@ -333,16 +339,17 @@ impl MarkBits {
     /// mark bits as scratch space.
     pub fn marked(&self) -> ArenaCounts {
         ArenaCounts {
-            // The reference marker's set holds the descriptors it marked
-            // too, which it counts apart (`GcVisitor::visit`).
+            // The reference marker's set holds the descriptors and the
+            // closures it marked too, which it counts apart
+            // (`GcVisitor::visit`).
             pairs: match &self.pairs {
                 #[cfg(test)]
-                PairMarks::Reference(_) => self.pairs.count() - self.code.0,
+                PairMarks::Reference(_) => self.pairs.count() - self.code.0 - self.closures.0,
                 _ => self.pairs.count(),
             },
             vectors: self.vectors.count_ones(),
             strings: self.strings.count_ones(),
-            objects: self.objects.count_ones() + self.code.0,
+            objects: self.objects.count_ones() + self.code.0 + self.closures.0,
         }
     }
 }
@@ -1711,25 +1718,35 @@ impl<'h> GcVisitor<'h> {
     #[inline]
     pub(crate) fn visit(&mut self, tv: TaggedValue) {
         let heap = self.heap;
-        // A pair, or a code descriptor in the non-moving space (5c.3): the
-        // blocks' objects, marked into one set by address.
-        let newly_marked = if tv.is_pair() || tv.is_block_object() {
+        // A pair, a VM closure (5c.4), or a code descriptor in the
+        // non-moving space (5c.3): the blocks' objects, marked into one set
+        // by address.
+        let newly_marked = if tv.is_in_blocks() {
             heap.regions().check_stamp(tv.to_word());
-            let MarkBits { pairs, code, .. } = &mut self.marks;
+            let MarkBits {
+                pairs,
+                code,
+                closures,
+                ..
+            } = &mut self.marks;
             match pairs {
                 #[cfg(test)]
                 PairMarks::Reference(set) => {
                     let newly = set.insert(pair_address(tv));
-                    // A descriptor is counted apart from the pairs, as a
-                    // major counts it; its bytes are its trace's payload
-                    // (`Heap::trace_vm_code`).
-                    if newly && !tv.is_pair() {
+                    // A descriptor or a closure is counted apart from the
+                    // pairs, as a major counts it by kind; a descriptor's
+                    // bytes are its trace's payload (`Heap::trace_vm_code`),
+                    // a closure's its size in the blocks.
+                    if newly && tv.is_closure() {
+                        closures.0 += 1;
+                        closures.1 += heap.closure_size(tv);
+                    } else if newly && !tv.is_pair() {
                         code.0 += 1;
                     }
                     newly
                 }
                 _ => {
-                    let _ = code;
+                    let _ = (code, closures);
                     unreachable!("the reference marker marks into its own set")
                 }
             }
@@ -2054,6 +2071,13 @@ pub(crate) fn trace_children<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap,
         for &element in elements {
             edges.value(element);
         }
+    } else if tv.is_closure() {
+        // A VM closure, in the blocks since 5c.4 (#1055): its descriptor,
+        // whose trace keeps its code loaded (#943), and its free variables,
+        // as many as the descriptor counts. The namespace its code reads is
+        // its unit's link table's, which the descriptor holds: the closure
+        // holds no environment of its own (#836).
+        heap.trace_vm_closure(edges, tv);
     } else if tv.is_arena_object() {
         trace_object_children(edges, &heap.objects[idx()], tv);
     } else if tv.is_block_object() {
@@ -2258,20 +2282,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
             } => {
                 edges.value(*name);
             }
-            HeapObjectData::VmClosure {
-                // The code's descriptor (#942), in the non-moving space since
-                // 5c.3: the marker scans its constants and traces its unit's
-                // link table through its code store entry (#836, #943). The
-                // namespace the code reads is its unit's link table's: the
-                // closure holds no environment of its own (#836).
-                code,
-                free_vars,
-            } => {
-                for &free_var in free_vars {
-                    edges.value(free_var);
-                }
-                edges.value(*code);
-            }
             HeapObjectData::Continuation {
                 id,
                 // What the account holds for the capture (#656): a number.
@@ -2421,10 +2431,11 @@ impl Heap {
                 .expect("the heap's collector, back after its major")
                 .is_marked(tv.to_word())
                 .unwrap_or(true),
-            // A code descriptor (5c.3, #1055): one the major found dead is
-            // refused by a check build once its sweep has poisoned its
-            // header, and dead either way.
-            None if tv.is_block_object() => self
+            // A VM closure (5c.4) or a code descriptor (5c.3, #1055): the
+            // blocks may refuse one the major found dead, a closure once
+            // its descriptor, which counts its words, died with it, either
+            // once a check build's sweep has poisoned it; dead either way.
+            None if tv.is_closure() || tv.is_block_object() => self
                 .region
                 .as_ref()
                 .expect("the heap's collector, back after its major")
@@ -2534,6 +2545,17 @@ impl Heap {
         let pairs_freed = (self.pairs_kept + self.pairs_since_gc).saturating_sub(pairs_kept);
         self.pairs_kept = pairs_kept;
         self.pairs_since_gc = 0;
+        // So are the VM closures since 5c.4 (#1055), with their bytes:
+        // counted with the objects, as the descriptors are.
+        let (closures_kept, closure_bytes_kept) = marks.closures;
+        let closures_freed =
+            (self.closures_kept + self.closures_since_gc).saturating_sub(closures_kept);
+        let closure_bytes_freed = (self.closure_bytes_kept + self.closure_bytes_since_gc)
+            .saturating_sub(closure_bytes_kept);
+        self.closures_kept = closures_kept;
+        self.closure_bytes_kept = closure_bytes_kept;
+        self.closures_since_gc = 0;
+        self.closure_bytes_since_gc = 0;
         let swept = ArenaCounts {
             pairs: pairs_freed,
             vectors: sweep_arena(
@@ -2637,9 +2659,10 @@ impl Heap {
             + swept.strings * STRING_SLOT_BYTES
             + swept.objects * OBJECT_SLOT_BYTES
             + code_bytes
+            + closure_bytes_freed
             + freed_payload;
         let swept = ArenaCounts {
-            objects: swept.objects + code_freed,
+            objects: swept.objects + code_freed + closures_freed,
             ..swept
         };
         let account = &mut self.account;
@@ -3232,6 +3255,18 @@ mod tests {
         }
     }
 
+    /// A descriptor of no constants whose closures hold `nfree` free
+    /// variables (5c.4, #1055).
+    fn h_code(heap: &mut Heap, nfree: u16) -> TaggedValue {
+        heap.alloc_vm_code(
+            Box::new(()),
+            Box::new([]),
+            1,
+            crate::link_table::LinkTable::empty(),
+            nfree,
+        )
+    }
+
     fn collect(heap: &mut Heap, roots: &TestRoots) -> GcStats {
         MarkSweepCollector::new().collect(heap, &[roots])
     }
@@ -3757,10 +3792,18 @@ mod tests {
             h.alloc_values(vec![TaggedValue::NULL; 3]);
         });
         assert_eq!(values, OBJECT_SLOT_BYTES + 3 * value);
+        // A VM closure, in the blocks since 5c.4 (#1055): §6's 8 + 8n, its
+        // descriptor's word and its free variables, rounded up to a granule.
+        let code = h_code(heap, 7);
         let closure = charged(heap, |h| {
-            h.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::NULL; 7]);
+            h.alloc_vm_closure(code, &[TaggedValue::NULL; 7]);
         });
-        assert_eq!(closure, OBJECT_SLOT_BYTES + 7 * value);
+        assert_eq!(closure, 64);
+        let code = h_code(heap, 8);
+        let closure = charged(heap, |h| {
+            h.alloc_vm_closure(code, &[TaggedValue::NULL; 8]);
+        });
+        assert_eq!(closure, 80);
         // A VM continuation (#945): its slot and its words.
         let continuation = charged(heap, |h| {
             h.alloc_vm_continuation(vec![TaggedValue::NULL; 20_000]);
@@ -3804,8 +3847,9 @@ mod tests {
         assert_eq!(primitive, OBJECT_SLOT_BYTES);
         // A closure's payload is charged with its slot, as one allocation,
         // and its frame as none: thirteen objects, each continuation kind's
-        // among them (#945), and three closures.
-        assert_eq!(heap.allocs_since_gc(), 13);
+        // among them (#945), and three closures; and since 5c.4 a second VM
+        // closure, and the two descriptors the VM closures are made of.
+        assert_eq!(heap.allocs_since_gc(), 16);
     }
 
     /// An arena pair is charged its slot at its allocation. A block pair
@@ -5006,7 +5050,11 @@ mod tests {
                 + (heap.strings.len() - heap.free_strings.len()) * STRING_SLOT_BYTES
                 + (heap.objects.len() - heap.free_objects.len()) * OBJECT_SLOT_BYTES
                 // The code descriptors the non-moving space holds (5c.3).
-                + heap.handles.code().occupied_bytes();
+                + heap.handles.code().occupied_bytes()
+                // The VM closures the blocks hold, live or not yet found
+                // dead (5c.4).
+                + heap.closure_bytes_kept
+                + heap.closure_bytes_since_gc;
             (slots + payloads(heap) + frames(heap)) as u64
         }
         // The frame account: what marking counted, which a check build's
@@ -5087,7 +5135,10 @@ mod tests {
                 ),
                 heap.alloc_identifier(Rc::from("x"), scopes),
                 heap.alloc_values(vec![TaggedValue::NULL; 5]),
-                heap.alloc_vm_closure(TaggedValue::FALSE, vec![TaggedValue::NULL; 6]),
+                {
+                    let code = h_code(&mut heap, 6);
+                    heap.alloc_vm_closure(code, &[TaggedValue::NULL; 6])
+                },
                 heap.alloc_vm_continuation(vec![TaggedValue::NULL; 512]),
                 heap.alloc_vm_delimited_continuation(vec![TaggedValue::NULL; 256]),
                 heap.alloc_closure(lambda_shape(&["p", "q", "r"], Some("s")), Rc::clone(&env)),

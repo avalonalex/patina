@@ -219,8 +219,8 @@ fn kept_vm_captures_raise_the_interval() {
 /// and did not collect. The bound below is 500 bytes a closure, under the
 /// 644 bytes each is charged (129.4 MB for the 200,000, debug,
 /// 2026-12-02).
-/// The tree-walker only: a VM closure is a `VmClosure`, charged its free
-/// variables, and keeps no frame alive.
+/// The tree-walker only: a VM closure is charged its bytes in the blocks,
+/// its descriptor's word and its free variables, and keeps no frame alive.
 ///
 /// 200,000 closures since #990, where there were 100,000: the garbage made
 /// after the last collection is never reclaimed in the reading, up to one

@@ -595,6 +595,16 @@ pub fn format_value(tv: TaggedValue, heap: &SharedHeap) -> String {
         format!("{}", n)
     } else if tv.is_char() {
         format!("#\\{}", tv.as_char().unwrap_or('?'))
+    } else if tv.is_closure() {
+        // A VM closure, a `110` word in the blocks since 5c.4 (#1055).
+        let h = heap.borrow();
+        if let Some((code, fv)) = h.get_vm_closure(tv)
+            && let Some(parts) = h.vm_code_parts(code)
+        {
+            format!("VmClosure(#{}, {}cap)", CodeObjectId(parts.unit), fv.len())
+        } else {
+            "VmClosure(?)".to_string()
+        }
     } else if tv.is_object() {
         let h = heap.borrow();
         let ty = h.get_object_type(tv);
@@ -611,15 +621,6 @@ pub fn format_value(tv: TaggedValue, heap: &SharedHeap) -> String {
                     })
                     .unwrap_or_else(|| "???".into());
                 format!("MutableCell({})", inner)
-            }
-            patina_core::heap::HeapObjectType::VmClosure => {
-                if let Some((code, fv)) = h.get_vm_closure(tv)
-                    && let Some(parts) = h.vm_code_parts(code)
-                {
-                    format!("VmClosure(#{}, {}cap)", CodeObjectId(parts.unit), fv.len())
-                } else {
-                    "VmClosure(?)".to_string()
-                }
             }
             patina_core::heap::HeapObjectType::Symbol => {
                 let name = h.get_symbol_name(tv).unwrap_or("?");

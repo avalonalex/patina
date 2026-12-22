@@ -8,8 +8,8 @@
 //!
 //! The VM is organized into three layers:
 //!
-//! - **`types`** — `CodeObject`, `Instruction`, `CallFrame`, `VmClosure`, and
-//!   supporting types. These compile-time types define the VM's data model.
+//! - **`types`** — `CodeObject`, `Instruction`, `CallFrame`, and supporting
+//!   types. A closure is the heap's (`Heap::alloc_vm_closure`, VM_ISA.md §2.4). These compile-time types define the VM's data model.
 //! - **`compiler`** — 5-pass pipeline from `CoreExpr → CodeObject`.
 //! - **`runtime`** — `VmState`, execution loop, continuation machinery.
 //!

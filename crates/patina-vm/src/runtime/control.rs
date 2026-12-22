@@ -1734,6 +1734,7 @@ fn runtime_stub(
             instructions,
             num_regs,
             arity: Arity::Fixed(0),
+            num_free: 0,
             source_map: Vec::new(),
             register_roots,
         },
@@ -3324,7 +3325,7 @@ impl patina_primitives::ApplyContext for VmApplyContext {
     }
 }
 
-/// Apply a procedure (VmClosure or primitive) to args within the VM,
+/// Apply a procedure (a VM closure or a primitive) to args within the VM,
 /// running the execution loop if needed. Used by `VmApplyContext::apply_proc`.
 ///
 /// The call has no destination ([`CallFrame::NO_RETURN`], #714): a callee

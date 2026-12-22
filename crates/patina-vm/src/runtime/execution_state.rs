@@ -549,7 +549,7 @@ impl ExecutionState {
     #[inline(always)]
     pub(super) fn closure_of_top(&self, base: usize) -> Option<TaggedValue> {
         debug_assert_eq!(base, self.top_base());
-        Some(self.stack.closure_at(base)).filter(|closure| closure.is_object())
+        Some(self.stack.closure_at(base)).filter(|closure| closure.is_closure())
     }
     /// The top frame's code word, its descriptor, if there is a frame.
     #[inline(always)]

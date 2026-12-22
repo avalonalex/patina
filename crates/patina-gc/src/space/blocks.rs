@@ -689,6 +689,25 @@ impl Regions {
         }
     }
 
+    /// The word at `address`, its low three bits cleared, as a slot, with
+    /// [`Self::granule_slots_of`]'s one range check and its refusal out of
+    /// line: an embedder's accessor of a word past an object's first
+    /// granule, which core's VM closures' free variables are (5c.4,
+    /// #1055), inlined into its callers as a pair's are.
+    ///
+    /// # Panics
+    ///
+    /// If the address is not in the data.
+    #[inline(always)]
+    pub fn word_slot(&self, address: Address) -> &HeapSlot {
+        let address = Address::new(address.get() & !7);
+        if self.block_of(address).is_none() {
+            refuse_granule(address);
+        }
+        // SAFETY: as `slot`'s: an 8-aligned word of the data.
+        unsafe { HeapSlot::at(self.reservation.base(), address) }
+    }
+
     /// The word at `address` as a slot.
     ///
     /// # Panics

@@ -42,7 +42,7 @@ fp+0   ret      0 in an interpreter's frame
 fp+8   link     distance to the caller in bytes | nregs | flags
 fp+16  code     the code's descriptor, a value (#942)
 fp+24  meta     pc | return_reg
-fp+32  closure  the VmClosure, or CallFrame::NO_CLOSURE
+fp+32  closure  the closure, a `110` word, or CallFrame::NO_CLOSURE
 fp+40  r0 … rₙ₋₁
 ```
 
@@ -153,17 +153,17 @@ link table is traced from its descriptors, never from the code store
 
 ### 2.4 Flat Closures
 
-```rust
-// Stored in the heap as HeapObjectData::VmClosure
-HeapObjectData::VmClosure {
-    code: TaggedValue,               // the code's descriptor, a T_CODE object (#943)
-    free_vars: Vec<TaggedValue>,     // captured values, indexed by slot
-}
+```text
+a + 0    code     the code's descriptor, a T_CODE object (#943)
+a + 8    fv₀      captured values, indexed by slot
+a + 16   fv₁      … as many as the descriptor counts
 ```
 
-The closure holds its code's descriptor, which keeps the code loaded while
-the closure lives, and no environment: its code reads its globals through
-its unit's link table.
+A headerless object of the collector's small-object space since GC stage
+5c.4 (#1055), named by the word `a | 110` (`docs/VM_DECISIONS.md` §3). The
+closure holds its code's descriptor, which keeps the code loaded while the
+closure lives and counts the closure's free variables, and no environment:
+its code reads its globals through its unit's link table.
 
 Free-variable analysis at compile time determines which variables are captured.
 Mutable captured variables (`set!` after capture) are boxed in a
@@ -267,7 +267,7 @@ semantics, `set!` on captured vars).
 
 | Instruction | Operands | Semantics |
 |---|---|---|
-| `MakeClosure` | `dst: Reg, code: ClosureCode, free_vars: Vec<Reg>` | Read the child's descriptor from the running code's constants at `code`'s index, allocate `VmClosure { code: descriptor, free_vars: regs.map(\|r\| reg[r]) }`, store heap pointer in `dst`, and set the unit's escaped bit |
+| `MakeClosure` | `dst: Reg, code: ClosureCode, free_vars: Vec<Reg>` | Read the child's descriptor from the running code's constants at `code`'s index, allocate a closure of the descriptor, its free variables `regs.map(\|r\| reg[r])` written in place (the descriptor counts them), store its word in `dst`, and set the unit's escaped bit |
 
 `code` is the child's label as pass 5 emits it, and the index of the child's
 descriptor in the maker's constants once `load_unit` has loaded the unit

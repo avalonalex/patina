@@ -172,8 +172,8 @@ fn lambda_creates_closure() {
     let mut state = fresh_state();
     let top_id = load(&mut state, top, nested);
     let val = execute(&mut state, top_id).expect("execute");
-    // Result should be a procedure (VM closure).
-    assert!(val.is_object(), "expected closure object, got {:?}", val);
+    // Result should be a procedure (VM closure), a `110` word since 5c.4.
+    assert!(val.is_closure(), "expected closure object, got {:?}", val);
 }
 
 #[test]
@@ -491,6 +491,7 @@ fn a_shadowed_primitives_site_looks_up_its_operands_name() {
                 instructions,
                 num_regs: 2,
                 arity: Arity::Fixed(0),
+                num_free: 0,
                 source_map: Vec::new(),
                 register_roots: None,
                 escaped: Default::default(),
@@ -592,6 +593,7 @@ fn a_shadowed_primitives_site_reads_a_visible_scoped_operand_by_name() {
             ],
             num_regs: 2,
             arity: Arity::Fixed(0),
+            num_free: 0,
             source_map: Vec::new(),
             register_roots: None,
             escaped: Default::default(),
