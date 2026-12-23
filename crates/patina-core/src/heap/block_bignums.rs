@@ -15,8 +15,11 @@
 //!
 //! **No `num-bigint` value is in the heap.** `heap/numeric.rs` computes with
 //! them, copying the limbs of an operand out ([`Limbs::to_bigint`]) and a
-//! result's in ([`Heap::alloc_bigint`]). What needs no arithmetic, a sign, a
-//! comparison or a ratnum's parts, reads the object where it is.
+//! result's in ([`Heap::alloc_bigint`]). What takes no longer than such a
+//! copy reads the limbs where they are: a sign, a comparison, a sum, a
+//! difference ([`Heap::integer_sum`]) and a product by one limb
+//! ([`Heap::integer_product_by_a_limb`]), which through `num-bigint` took
+//! 2.5 times as long from 500 limbs on.
 
 use super::Heap;
 use super::block_objects::{
@@ -28,7 +31,7 @@ use crate::tagged_value::TaggedValue;
 use num_bigint::{BigInt, BigUint, Sign};
 use num_rational::BigRational;
 use num_traits::ToPrimitive;
-use patina_gc::{Address, HeapSlot};
+use patina_gc::{Address, HeapSlot, Word};
 use std::cmp::Ordering;
 
 pub(crate) const RATNUM_BYTES: usize = kind_bytes(&Ratnum::LAYOUT);
@@ -76,6 +79,13 @@ impl Limbs<'_> {
         self.limbs.is_empty()
     }
 
+    /// The order of the magnitudes.
+    fn cmp_magnitude(&self, other: &Self) -> Ordering {
+        let magnitude = |of: &Self| (of.limbs.iter().rev()).map(|limb| limb.load().raw());
+        (self.limbs.len().cmp(&other.limbs.len()))
+            .then_with(|| magnitude(self).cmp(magnitude(other)))
+    }
+
     /// The number, copied out.
     pub(super) fn to_bigint(self) -> BigInt {
         let halves = |limb: &HeapSlot| {
@@ -95,7 +105,10 @@ impl Limbs<'_> {
                 BigUint::from_slice(&digits[..2 * limbs.len()])
             }
             limbs => {
-                let digits: Vec<u32> = limbs.iter().flat_map(halves).collect();
+                let mut digits = vec![0u32; 2 * limbs.len()];
+                for (digits, limb) in digits.chunks_exact_mut(2).zip(limbs) {
+                    digits.copy_from_slice(&halves(limb));
+                }
                 BigUint::from_slice(&digits)
             }
         };
@@ -130,6 +143,84 @@ impl Limbs<'_> {
     }
 }
 
+/// An exact integer's sign and limbs, a fixnum's in a slot of its own.
+struct Operand<'h> {
+    negative: bool,
+    own: HeapSlot,
+    bignum: Option<&'h [HeapSlot]>,
+}
+
+impl Operand<'_> {
+    fn limbs(&self) -> Limbs<'_> {
+        let own = match self.own.load().raw() {
+            0 => &[],
+            _ => std::slice::from_ref(&self.own),
+        };
+        Limbs {
+            negative: self.negative,
+            limbs: self.bignum.unwrap_or(own),
+        }
+    }
+}
+
+/// The limbs an operation of this module makes, before it is known how many
+/// are not 0 at the top: on the stack where the operands are short.
+enum Made {
+    Short([u64; ON_THE_STACK + 1]),
+    Long(Vec<u64>),
+}
+
+impl Made {
+    fn of(len: usize) -> Self {
+        if len <= ON_THE_STACK + 1 {
+            Self::Short([0; ON_THE_STACK + 1])
+        } else {
+            Self::Long(vec![0; len])
+        }
+    }
+
+    fn limbs(&mut self) -> &mut [u64] {
+        match self {
+            Self::Short(limbs) => limbs,
+            Self::Long(limbs) => limbs,
+        }
+    }
+}
+
+/// The sum of two magnitudes, in `sum`, one limb longer than `long`, which
+/// is no shorter than `short`.
+fn add_magnitudes(long: &[HeapSlot], short: &[HeapSlot], sum: &mut [u64]) {
+    let (low, high) = long.split_at(short.len());
+    let (sum_low, sum_high) = sum.split_at_mut(short.len());
+    let mut carry = false;
+    for ((sum, x), y) in sum_low.iter_mut().zip(low).zip(short) {
+        let (partial, first) = x.load().raw().overflowing_add(y.load().raw());
+        let (limb, second) = partial.overflowing_add(u64::from(carry));
+        (*sum, carry) = (limb, first | second);
+    }
+    for (sum, x) in sum_high.iter_mut().zip(high) {
+        (*sum, carry) = x.load().raw().overflowing_add(u64::from(carry));
+    }
+    sum_high[high.len()] = u64::from(carry);
+}
+
+/// The difference of two magnitudes, `more` no less than `less`, in
+/// `difference`, as long as `more` at least.
+fn subtract_magnitudes(more: &[HeapSlot], less: &[HeapSlot], difference: &mut [u64]) {
+    let (low, high) = more.split_at(less.len());
+    let (difference_low, difference_high) = difference.split_at_mut(less.len());
+    let mut borrow = false;
+    for ((difference, x), y) in difference_low.iter_mut().zip(low).zip(less) {
+        let (partial, first) = x.load().raw().overflowing_sub(y.load().raw());
+        let (limb, second) = partial.overflowing_sub(u64::from(borrow));
+        (*difference, borrow) = (limb, first | second);
+    }
+    for (difference, x) in difference_high.iter_mut().zip(high) {
+        (*difference, borrow) = x.load().raw().overflowing_sub(u64::from(borrow));
+    }
+    debug_assert!(!borrow, "the greater magnitude first");
+}
+
 impl PartialEq for Limbs<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other).is_eq()
@@ -148,14 +239,9 @@ impl PartialOrd for Limbs<'_> {
 /// magnitude is the greater, and 0, of no limbs, is of the positive kind.
 impl Ord for Limbs<'_> {
     fn cmp(&self, other: &Self) -> Ordering {
-        let magnitude = |of: &Self| (of.limbs.iter().rev()).map(|limb| limb.load().raw());
-        let by_magnitude = || {
-            (self.limbs.len().cmp(&other.limbs.len()))
-                .then_with(|| magnitude(self).cmp(magnitude(other)))
-        };
         match (self.negative, other.negative) {
-            (false, false) => by_magnitude(),
-            (true, true) => by_magnitude().reverse(),
+            (false, false) => self.cmp_magnitude(other),
+            (true, true) => self.cmp_magnitude(other).reverse(),
             (true, false) => Ordering::Less,
             (false, true) => Ordering::Greater,
         }
@@ -184,6 +270,41 @@ impl Heap {
             written += 1;
         }
         assert_eq!(written, len, "a bignum's digits are as many as they say");
+        self.bignum_made(limbs, len)
+    }
+
+    /// The integer of the sign and the limbs given, 0 at the top or not: a
+    /// fixnum where it fits one.
+    fn integer_of_limbs(&mut self, negative: bool, limbs: &[u64]) -> TaggedValue {
+        let len = limbs
+            .iter()
+            .rposition(|&limb| limb != 0)
+            .map_or(0, |i| i + 1);
+        let small = match limbs[..len] {
+            [] => Some(0),
+            [limb] if negative => 0i64.checked_sub_unsigned(limb),
+            [limb] => i64::try_from(limb).ok(),
+            _ => None,
+        };
+        if let Some(n) = small
+            && TaggedValue::fits_fixnum(n)
+        {
+            return TaggedValue::fixnum(n);
+        }
+        let layout = if negative {
+            &NegativeBignum::LAYOUT
+        } else {
+            &Bignum::LAYOUT
+        };
+        let to = self.take_units::<u64>(layout, len, Lane::Apart);
+        // SAFETY: the `len` limbs `take_units` took, which no reference
+        // covers: a slice of the caller's is none of the heap's.
+        unsafe { to.copy_from_nonoverlapping(limbs.as_ptr(), len) };
+        self.bignum_made(to, len)
+    }
+
+    /// The word of the bignum whose `len` limbs, written, are at `limbs`.
+    fn bignum_made(&mut self, limbs: *mut u64, len: usize) -> TaggedValue {
         self.block_objects_since_gc += 1;
         let bignum = self.object_word(start_of(limbs));
         #[cfg(feature = "gc-census")]
@@ -191,7 +312,89 @@ impl Heap {
             let bytes = bignum_bytes(len);
             self.census_alloc_block(bignum, crate::census::imp::V_BIGINT, bytes, bytes);
         }
+        #[cfg(not(feature = "gc-census"))]
+        let _ = len;
         bignum
+    }
+
+    /// The exact integer `tv`, to be read limb by limb, or `None` for any
+    /// other value.
+    #[inline]
+    fn operand(&self, tv: TaggedValue) -> Option<Operand<'_>> {
+        if tv.is_fixnum() {
+            let n = tv.as_fixnum_unchecked();
+            return Some(Operand {
+                negative: n < 0,
+                own: HeapSlot::new(Word::from_raw(n.unsigned_abs())),
+                bignum: None,
+            });
+        }
+        let Limbs { negative, limbs } = self.limbs(tv)?;
+        Some(Operand {
+            negative,
+            own: HeapSlot::new(Word::from_raw(0)),
+            bignum: Some(limbs),
+        })
+    }
+
+    /// `a + b`, or `a - b` where `subtract`, of two exact integers, or
+    /// `None` where either is none.
+    pub(super) fn integer_sum(
+        &mut self,
+        a: TaggedValue,
+        b: TaggedValue,
+        subtract: bool,
+    ) -> Option<TaggedValue> {
+        let (x, y) = (self.operand(a)?, self.operand(b)?);
+        let (x, mut y) = (x.limbs(), y.limbs());
+        y.negative ^= subtract;
+        let mut made;
+        let negative = if x.negative == y.negative {
+            let (long, short) = if x.limbs.len() < y.limbs.len() {
+                (y, x)
+            } else {
+                (x, y)
+            };
+            made = Made::of(long.limbs.len() + 1);
+            add_magnitudes(long.limbs, short.limbs, made.limbs());
+            x.negative
+        } else {
+            let (more, less) = if x.cmp_magnitude(&y).is_lt() {
+                (y, x)
+            } else {
+                (x, y)
+            };
+            made = Made::of(more.limbs.len());
+            subtract_magnitudes(more.limbs, less.limbs, made.limbs());
+            more.negative
+        };
+        Some(self.integer_of_limbs(negative, made.limbs()))
+    }
+
+    /// `a * b` of two exact integers, one of them of one limb at most, or
+    /// `None` for any others.
+    pub(super) fn integer_product_by_a_limb(
+        &mut self,
+        a: TaggedValue,
+        b: TaggedValue,
+    ) -> Option<TaggedValue> {
+        let (x, y) = (self.operand(a)?, self.operand(b)?);
+        let (x, y) = (x.limbs(), y.limbs());
+        let (long, by) = match (x.limbs, y.limbs) {
+            (long, []) | ([], long) => (&long[..0], 0),
+            (long, [by]) | ([by], long) => (long, by.load().raw()),
+            _ => return None,
+        };
+        let mut made = Made::of(long.len() + 1);
+        let product = made.limbs();
+        let mut carry = 0;
+        for (product, limb) in product.iter_mut().zip(long) {
+            let wide = u128::from(limb.load().raw()) * u128::from(by) + u128::from(carry);
+            (*product, carry) = (wide as u64, (wide >> 64) as u64);
+        }
+        product[long.len()] = carry;
+        let negative = x.negative != y.negative;
+        Some(self.integer_of_limbs(negative, made.limbs()))
     }
 
     /// Allocate a Rational: a ratnum, whether or not `r` is an integer. Its
@@ -416,6 +619,71 @@ mod tests {
         assert_eq!(heap.compare_integers(real, one), None);
         assert_eq!(heap.compare_integers(one, real), None);
         assert!(!heap.values_eqv(one, real) && !heap.values_eqv(real, one));
+    }
+
+    /// A sum, a difference and a product by one limb, computed on the limbs
+    /// in place, are `num-bigint`'s, a fixnum where one fits: carries and
+    /// borrows through every limb, answers that lose limbs, each side of the
+    /// longest that is made on the stack, and either operand a fixnum.
+    #[test]
+    fn integers_are_added_in_place() {
+        let mut numbers: Vec<BigInt> = vec![0.into(), 1.into(), 7.into()];
+        let limbs: &[u64] = if cfg!(miri) {
+            &[1, 2, 33]
+        } else {
+            &[1, 2, 3, 31, 32, 33, 34, 200]
+        };
+        for &limbs in limbs {
+            let power = BigInt::from(1) << (64 * limbs);
+            let mixed = BigInt::from_biguint(
+                Sign::Plus,
+                magnitude(limbs as usize, &[u64::MAX, 0, GC_POISON.raw()]),
+            );
+            numbers.extend([&power - 1, &power + 1, power >> 1, mixed]);
+        }
+        numbers.extend([60, 63].map(|bits| BigInt::from(1) << bits));
+        let negated: Vec<BigInt> = numbers.iter().map(|n| -n).collect();
+        numbers.extend(negated);
+        let mut heap = Heap::new();
+        let words: Vec<_> = (numbers.iter())
+            .map(|n| heap.bigint_to_tagged(n.clone()))
+            .collect();
+        let limbs_of = |n: &BigInt| n.iter_u64_digits().len();
+        for (n, &a) in numbers.iter().zip(&words) {
+            let negated = heap.numeric_neg(a).expect("an integer");
+            let absolute = heap.numeric_abs(a).expect("an integer");
+            assert_eq!(heap.exact_integer(negated), Some(-n));
+            assert_eq!(
+                heap.exact_integer(absolute),
+                Some(n.magnitude().clone().into())
+            );
+            for (m, &b) in numbers.iter().zip(&words) {
+                let sum = heap.integer_sum(a, b, false).expect("two integers");
+                let difference = heap.integer_sum(a, b, true).expect("two integers");
+                let product = heap.integer_product_by_a_limb(a, b);
+                let by_a_limb = limbs_of(n).min(limbs_of(m)) <= 1;
+                assert_eq!(product.is_some(), by_a_limb, "{n} {m}");
+                let answers = [
+                    (Some(sum), n + m),
+                    (Some(difference), n - m),
+                    (product, n * m),
+                ];
+                for (answer, number) in answers {
+                    let Some(answer) = answer else { continue };
+                    assert_eq!(heap.exact_integer(answer).as_ref(), Some(&number));
+                    let fits = number.to_i64().is_some_and(TaggedValue::fits_fixnum);
+                    assert_eq!(answer.is_fixnum(), fits, "{n} {m}");
+                    // No limb is 0 at the top.
+                    let len = heap.limbs(answer).map(|view| view.limbs.len());
+                    assert!(len.is_none_or(|len| len == limbs_of(&number)));
+                }
+            }
+        }
+        let real = heap.alloc_real(1.0);
+        for (a, b) in [(real, words[0]), (words[0], real)] {
+            assert_eq!(heap.integer_sum(a, b, false), None);
+            assert_eq!(heap.integer_product_by_a_limb(a, b), None);
+        }
     }
 
     /// A ratnum holds its parts, each a fixnum where one fits, and two are

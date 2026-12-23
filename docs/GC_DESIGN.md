@@ -321,8 +321,11 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   Neither is written after it is made. The arithmetic is still `num-bigint`'s:
   an operation copies its operands' limbs out and its answer's in
   (`Limbs::to_bigint`, `Heap::alloc_bigint`), and no value of that crate is in
-  the heap. What needs no arithmetic reads the limbs where they are: `=`,
-  `eqv?`, the order of two integers, and the tests for zero.
+  the heap. What takes no longer than such a copy reads the limbs where they
+  are: `=`, `eqv?`, the order of two integers, the tests for zero, and a sum,
+  a difference, a negation and a product by one limb (`Heap::integer_sum`,
+  `Heap::integer_product_by_a_limb`), which through `num-bigint` took 2.5
+  times as long from 500 limbs on.
 - **Ephemerons** (5c.10; `heap/block_ephemerons.rs`), in the small-object
   space's pairs' lane, since a program keeps them in the lists and tables it
   keeps: 32 B, a header, the key, the datum and a link, the collector's own

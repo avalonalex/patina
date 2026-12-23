@@ -441,7 +441,9 @@ change something (none, each way the limbs are copied out, the small-object
 space's last, 1,023 limbs, and the large-object space's first), with
 `GC_POISON`'s bits, a reference's and 0 among its limbs; the order, `eqv?`,
 `equal?` and hash of integers read in place, against `num-bigint`'s, over
-pairs about the fixnum and `i64` edges; and a ratnum's parts. The sentinel is
+pairs about the fixnum and `i64` edges; sums, differences and products by one
+limb computed in place, against `num-bigint`'s, with carries and borrows
+through every limb; and a ratnum's parts. The sentinel is
 `heap::trace_sentinels::ratnum_parts`. The arithmetic itself is held to
 `num-bigint` by `heap::numeric::tests` (#1197, #1198).
 

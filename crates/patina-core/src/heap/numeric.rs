@@ -732,6 +732,9 @@ impl Heap {
         if let Some((x, y)) = self.two_flonums(a, b) {
             return Ok(self.alloc_flonum_result(x, y, x + y));
         }
+        if let Some(integer) = self.integer_sum(a, b, false) {
+            return Ok(integer);
+        }
 
         // NaN propagation
         if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
@@ -827,6 +830,9 @@ impl Heap {
 
         if let Some((x, y)) = self.two_flonums(a, b) {
             return Ok(self.alloc_flonum_result(x, y, x - y));
+        }
+        if let Some(integer) = self.integer_sum(a, b, true) {
+            return Ok(integer);
         }
 
         if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
@@ -933,6 +939,9 @@ impl Heap {
 
         if let Some((x, y)) = self.two_flonums(a, b) {
             return Ok(self.alloc_flonum_result(x, y, x * y));
+        }
+        if let Some(integer) = self.integer_product_by_a_limb(a, b) {
+            return Ok(integer);
         }
 
         if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
@@ -1185,6 +1194,10 @@ impl Heap {
                 return Ok(TaggedValue::fixnum(neg));
             }
             return Ok(self.alloc_bigint(-BigInt::from(n)));
+        }
+
+        if let Some(negated) = self.integer_sum(TaggedValue::fixnum(0), a, true) {
+            return Ok(negated);
         }
 
         // Extract data to avoid borrow issues
@@ -1715,6 +1728,12 @@ impl Heap {
         if a.is_fixnum() {
             let n = a.as_fixnum_unchecked();
             return Ok(self.i64_to_tagged(n.abs()));
+        }
+        if self.is_bigint(a) {
+            return match self.compare_integers(a, TaggedValue::fixnum(0)) {
+                Some(std::cmp::Ordering::Less) => self.neg_impl(a),
+                _ => Ok(a),
+            };
         }
 
         // Complex: abs is magnitude
