@@ -2978,7 +2978,9 @@ within 5 µs below the pause; a `prune_us` column, the VM's weak
 continuation tables' prune, went with the tables in 4e.5, #945), `wait_us` and `wait_bytes` (from the
 collection being posted to its start; zero at a call), `allocated_bytes`
 (since the collection before), `live_bytes`, `freed_bytes`,
-`external_bytes`, and the slots marked and swept per arena. `(gc-stats)`
+`external_bytes` (without the tree-walker's captured frames, which
+`(gc-stats)`'s `external-bytes` holds since 5c.11, #1055), and the slots
+marked and swept per arena. `(gc-stats)`
 reports the pause and MMU figures, K16's two high-water marks with their
 sites, and the process's `resident-bytes` and `cpu-us`.
 `crates/patina-repl/tests/gc_log.rs` pins the log and the keys on both

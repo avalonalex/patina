@@ -39,7 +39,7 @@ const IMPORTS: &str = "(import (scheme base) (scheme write) (scheme eval) (schem
 /// interval, not the namespaces, so the readings that hold the namespaces'
 /// charge to the byte take it out, as
 /// [`a_replaced_library_with_a_procedure_is_released`] takes out the
-/// document tables'; and so do they the frames those closures captured,
+/// document tables'. They take out the frames those closures captured too,
 /// external bytes since 5c.11 (#1055). The slab's figure also holds the live
 /// macros' bodies, which each macro's payload charges as external bytes
 /// (#1026): the imports above make the libraries' macros before any reading,
