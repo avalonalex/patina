@@ -484,7 +484,15 @@ choice.
   hash (`patina-core/src/heap/mod.rs`, about line 3518). `(length l)` costs 117 cycles an element, against 79 for a loop
   written in Scheme and run by the VM. Hashing takes at least 25% of `paraffins` and 17% of `destruc` [P]. Two functions
   in the same file, `spine` and `spine_is_circular`, find a cycle with a second pointer at half the speed and allocate
-  nothing; `list_len` and `is_list` could do the same.
+  nothing; `list_len` and `is_list` could do the same. Filed as
+  [#1204](https://github.com/avalonalex/patina/issues/1204).
+- **Without the closure of a `let`, nothing is collected while a deep recursion returns.** A return is not a poll site
+  (`docs/GC_DESIGN.md` §7, since #700), but a `let` calls a closure, and a call polls. `(+ (f (- n 1)) (vector-length
+  (make-vector 100 0)))` at a depth of 300,000 lets 225 MiB pile up and peaks at 298 MB. With a `let` around the
+  recursive call it peaks at 64 MB, and at 298 again once `let` is compiled in place [P]. If every return polls, a list
+  of 10⁶ built by recursion takes 25% longer and its longest pause goes from 4 ms to 12. If a return collects only once
+  the wait has passed 64 MiB, the first program peaks at 132 MB and the second is as before. The test costs 0.3% in
+  instructions over 39 programs [P]. Filed as [#1205](https://github.com/avalonalex/patina/issues/1205).
 - **Continuation capture is copying.** In `ctak` and `fibc`, 44–49% of the samples copy frames or retire snapshots. A
   JIT does not touch that.
 - **Start-up is loading, not running.** At `b17eea3f`, a script that only imports `(scheme base)` takes 41 M cycles, or

@@ -29,8 +29,8 @@ gave are in the report. Everything here was written for the study.
 | `r7rs/published.py` | Means over the published R7RS benchmark table (`all.csv` of ecraven.github.io/r7rs-benchmarks, not copied here) |
 | `callsites/` | Static counts for `research/scheme-compilers.md` §6, over `patina --dump` listings: `strip.py` drops a program's imports, `classify.py` and `groups.py` count call sites and fragments, `known.py` the callees a program defines once |
 | `patches/interp-steps.patch` | The three interpreter changes of section 2. A prototype: `let` in place needs `EXP_LET=1`, and no box for a procedure bound once `EXP_REC=1` as well |
-| `patches/fast-loop.patch` | The faster dispatch loop of section 2, on top of `interp-steps.patch`. A prototype. Variables set while building choose the variant: `FL_CHECK=1` keeps today's checks of registers, `FL_LEAN=heap` drops the range checks on heap reads, `FL_LEAN=1` is the leanest form |
-| `patches/dispatch-counter.patch` | The counting build, on top of the other patch. It prints under `XSTATS=1` |
+| `patches/fast-loop.patch` | The faster dispatch loop of section 2, on top of `interp-steps.patch`. A prototype. Variables set while building choose the variant: `FL_CHECK=1` keeps today's checks of registers, `FL_LEAN=heap` drops the range checks on heap reads, `FL_LEAN=1` is the leanest form. `FL_RETPOLL=1` collects at any return, `FL_RETPOLL=64` only after a wait of 64 MiB |
+| `patches/dispatch-counter.patch` | The counting build, on top of `interp-steps.patch`. It prints under `XSTATS=1` |
 
 The R7RS programs are read in place from a Larceny checkout (`R7RS`, by default
 `~/Project/reference/larceny/test/Benchmarking/R7RS`) and are not copied here.

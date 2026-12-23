@@ -43,9 +43,10 @@ what that redesign has built and still plans? In parts:
    held in part. The faster loop was built after the designs were written, so `design/` and some of the checks still use
    the figures of a modelled one.
 
-Two defects in today's VM turned up on the way and were filed:
-[#1200](https://github.com/avalonalex/patina/issues/1200) and
-[#1201](https://github.com/avalonalex/patina/issues/1201).
+Findings about today's VM were filed on the way: two wrong answers
+([#1200](https://github.com/avalonalex/patina/issues/1200), [#1201](https://github.com/avalonalex/patina/issues/1201)),
+and three about speed and memory ([#1203](https://github.com/avalonalex/patina/issues/1203),
+[#1204](https://github.com/avalonalex/patina/issues/1204), [#1205](https://github.com/avalonalex/patina/issues/1205)).
 
 ## Index
 

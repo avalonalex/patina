@@ -1,36 +1,61 @@
---- a/crates/patina-core/src/link_table.rs
-+++ b/crates/patina-core/src/link_table.rs
-@@ -285,6 +285,12 @@
-     #[inline]
-     pub fn namespace(&self) -> Option<&Rc<Environment>> {
-         self.namespace.get()
+diff --git a/crates/patina-core/src/heap/telemetry.rs b/crates/patina-core/src/heap/telemetry.rs
+index 80f228c4..b0d8e727 100644
+--- a/crates/patina-core/src/heap/telemetry.rs
++++ b/crates/patina-core/src/heap/telemetry.rs
+@@ -438,6 +438,14 @@ impl super::Heap {
+         self.account.shared.open_window.set(None);
+     }
+ 
++    /// THROWAWAY: whether a posted collection has waited for more than `line`
++    /// bytes of allocation.
++    #[cold]
++    #[inline(never)]
++    pub fn wait_past(&self, line: usize) -> bool {
++        self.account.shared.posted.get().is_some_and(|(at, _)| self.bytes_since_gc().saturating_sub(at) > line)
 +    }
 +
+     /// A collection starts at `now`: how long it waited since it was
+     /// posted, in bytes and in time, noted in K16's first high-water mark
+     /// and the time to safepoint. Zero for one nothing posted, which runs
+diff --git a/crates/patina-core/src/link_table.rs b/crates/patina-core/src/link_table.rs
+index 2c121c24..972a0922 100644
+--- a/crates/patina-core/src/link_table.rs
++++ b/crates/patina-core/src/link_table.rs
+@@ -287,6 +287,12 @@ impl LinkTable {
+         self.namespace.get()
+     }
+ 
 +    /// THROWAWAY (JIT study): the records, as words.
 +    #[inline(always)]
 +    pub fn raw_entries(&self) -> *const TaggedValue {
 +        self.entries.as_ptr().cast()
-     }
- 
-     /// What operand `k` names in a linked table, read through its record:
---- a/crates/patina-core/src/tagged_value.rs
-+++ b/crates/patina-core/src/tagged_value.rs
-@@ -330,6 +330,12 @@
-     #[inline(always)]
-     pub fn is_pair(self) -> bool {
-         (self.0 & Self::TAG_MASK) == Self::TAG_PAIR
 +    }
 +
+     /// What operand `k` names in a linked table, read through its record:
+     /// `link[k] → record → cell → value`, two loads and a test, with `heap`
+     /// borrowed (#836). `None` where that cell holds `UNBOUND`: a
+diff --git a/crates/patina-core/src/tagged_value.rs b/crates/patina-core/src/tagged_value.rs
+index 61bccd95..cf3441a0 100644
+--- a/crates/patina-core/src/tagged_value.rs
++++ b/crates/patina-core/src/tagged_value.rs
+@@ -332,6 +332,12 @@ impl TaggedValue {
+         (self.0 & Self::TAG_MASK) == Self::TAG_PAIR
+     }
+ 
 +    /// THROWAWAY (JIT study).
 +    #[inline(always)]
 +    pub fn is_unbound(self) -> bool {
 +        self.0 == Self::UNBOUND.0
-     }
- 
++    }
++
      /// Check if this is a vector
+     #[inline(always)]
+     pub fn is_vector(self) -> bool {
+diff --git a/crates/patina-vm/src/runtime/control.rs b/crates/patina-vm/src/runtime/control.rs
+index 5017cacb..8a5d34e7 100644
 --- a/crates/patina-vm/src/runtime/control.rs
 +++ b/crates/patina-vm/src/runtime/control.rs
-@@ -2266,7 +2266,7 @@
+@@ -2266,7 +2266,7 @@ fn display_word(heap: &SharedHeap, tv: TaggedValue) -> String {
  /// primitive call's hot path otherwise.
  #[cold]
  #[inline(never)]
@@ -39,9 +64,11 @@
      let diagnostic = e.diagnostic();
      VmError::Primitive(Box::new(e.without_diagnostic().clone())).with_diagnostic(diagnostic)
  }
+diff --git a/crates/patina-vm/src/runtime/execution_state.rs b/crates/patina-vm/src/runtime/execution_state.rs
+index 96b817c2..55d64216 100644
 --- a/crates/patina-vm/src/runtime/execution_state.rs
 +++ b/crates/patina-vm/src/runtime/execution_state.rs
-@@ -516,6 +516,11 @@
+@@ -516,6 +516,11 @@ impl ExecutionState {
      pub(super) fn stack(&self) -> &LiveStack {
          &self.stack
      }
@@ -53,9 +80,11 @@
      /// The frames, top first, each as a view of its header.
      #[inline(always)]
      pub(super) fn frames(&self) -> Frames<'_> {
+diff --git a/crates/patina-vm/src/runtime/vm_state.rs b/crates/patina-vm/src/runtime/vm_state.rs
+index c2b79918..cf6fbbca 100644
 --- a/crates/patina-vm/src/runtime/vm_state.rs
 +++ b/crates/patina-vm/src/runtime/vm_state.rs
-@@ -31,7 +31,7 @@
+@@ -31,7 +31,7 @@ use crate::types::continuation::{
  };
  use crate::types::frame_stack::NoRoom;
  use crate::types::instruction::{ClosureCode, ControlForm, Instruction, TestOp};
@@ -64,17 +93,17 @@
  use patina_core::environment::Environment;
  use patina_core::heap::SharedHeap;
  use patina_core::procedure::Procedure;
-@@ -2582,6 +2582,9 @@
-     if let Err(e) = poll(state) {
+@@ -2583,6 +2583,9 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
          route_error(state, e, exit_depth)?;
      }
-+
+ 
 +    // THROWAWAY (JIT study): a new window's fill, opaque as `fill_value` is.
 +    let fill = std::hint::black_box(TaggedValue::NULL);
- 
++
      loop {
          // No poll here (#700): the machine polls where `PRD/GC_PRD.md` §12
-@@ -2601,7 +2604,16 @@
+         // puts the poll sites, not before every instruction:
+@@ -2601,7 +2604,16 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
  
          patina_core::census::vm_instruction();
          state.execution.refresh_code(&mut cur_code, &state.heap);
@@ -92,16 +121,10 @@
              Ok(Some(val)) => {
                  state.execution.close_handlers(handlers_at_entry);
                  state.execution.close_prompts(prompts_at_entry);
-@@ -2974,10 +2986,680 @@
-                     $state, $base, $func_id, $link, &[$($arg),+], $dst, $exit_depth,
-                 )? {
-                     return Ok(Some(escaped));
-+                }
-+            }
-+        }
-+    };
-+}
-+
+@@ -2980,6 +2992,691 @@ macro_rules! inline_primitive {
+     };
+ }
+ 
 +// ── THROWAWAY (JIT study): the fast loop ─────────────────────────────────
 +
 +/// A build that counts, by kind, the instructions the fast loop runs and the
@@ -115,6 +138,18 @@
 +const FL_LEAN: bool = option_env!("FL_LEAN").is_some();
 +/// Keeps today's checks: a register's index and the pc (`FL_CHECK=1`).
 +const FL_CHECK: bool = option_env!("FL_CHECK").is_some();
++/// A return polls as well (`FL_RETPOLL=1`).
++const FL_RETPOLL: bool = option_env!("FL_RETPOLL").is_some();
++/// `FL_RETPOLL=1` collects at the first return after the post, `FL_RETPOLL=64`
++/// only once the wait has passed K16's 64 MiB.
++#[cold]
++#[inline(never)]
++fn return_collects(state: &VmState) -> bool {
++    match option_env!("FL_RETPOLL") {
++        Some("1") => true,
++        _ => state.heap.borrow().wait_past(64 << 20),
++    }
++}
 +#[cold]
 +#[inline(never)]
 +fn out_of_window() -> ! {
@@ -618,6 +653,9 @@
 +                    if header <= floor {
 +                        break 'run;
 +                    }
++                    if FL_RETPOLL && state.mutator.limit() == 0 && return_collects(state) {
++                        break 'run;
++                    }
 +                    let link = (*header.add(1)).raw();
 +                    let caller = regs.byte_sub((link >> 3) as u32 as usize);
 +                    let slot = caller.add(((*header.add(3)).raw() >> 35) as u16 as usize);
@@ -727,9 +765,9 @@
 +                    raised = Some(e);
 +                    ip = ip.add(1);
 +                    break 'run;
-                 }
-             }
-         }
++                }
++            }
++        }
 +
 +        if FL_COUNT && raised.is_none() {
 +            fl_count::count(&*ip, false);
@@ -764,22 +802,35 @@
 +    let registry = state.primitive_registry();
 +    let Some(handler) = registry.cx_handler(index) else {
 +        return Ok(None);
-     };
++    };
 +    registry
 +        .check_arity(index, args.len())
 +        .map_err(super::control::eval_to_vm_error)?;
 +    let value = state.call_cx(handler, args);
 +    value.map(Some).map_err(super::control::eval_to_vm_error)
- }
- 
++}
++
  /// Dispatch a single instruction. Returns `Ok(Some(val))` if the loop should
+ /// exit, `Ok(None)` to continue, or `Err` on error.
+ #[inline(always)]
+@@ -3337,6 +4034,9 @@ fn dispatch_one_instruction(
+                 .execution
+                 .return_into(ReturnFrame::Top, return_reg, result)?;
+             pop_resolved_extents(state, exit_depth);
++            if FL_RETPOLL && state.mutator.limit() == 0 && return_collects(state) {
++                poll_slow(state)?;
++            }
+         }
+ 
+         // ── call-with-values (instruction-level) ─────────────────────────
+diff --git a/crates/patina-vm/src/types/frame_stack.rs b/crates/patina-vm/src/types/frame_stack.rs
+index c7af6bc8..ff7e2d19 100644
 --- a/crates/patina-vm/src/types/frame_stack.rs
 +++ b/crates/patina-vm/src/types/frame_stack.rs
-@@ -593,6 +593,24 @@
-     #[inline(always)]
+@@ -594,6 +594,24 @@ impl LiveStack {
      pub(crate) fn top_address(&self) -> usize {
          self.words.top_address()
-+    }
+     }
 +
 +    /// THROWAWAY (JIT study): what the fast loop keeps in locals: the first
 +    /// word's address, then the base, the pc, the length and the granted
@@ -797,6 +848,7 @@
 +        self.pc = pc;
 +        self.words.len = len;
 +        self.top_code.set(code);
-     }
++    }
  }
  
+ /// A copy of a captured copy.
