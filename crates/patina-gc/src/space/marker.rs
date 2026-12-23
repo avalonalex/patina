@@ -3674,6 +3674,8 @@ mod tests {
             assert!(!heap.marked(pair) && !heap.marked(lost));
             assert_eq!((counts.ephemerons_pended, counts.ephemerons_broken), (1, 1));
 
+            // `mark_lent` clears the blocks' marks and leaves the foreign ones.
+            foreign.marks.fill(false);
             let counts = heap.mark_lent::<TestModel>(&[held], None, None, Some(&mut foreign));
             assert!(!heap.marked(cell) && !heap.marked(datum));
             assert_eq!(counts.ephemerons_broken, 1);
