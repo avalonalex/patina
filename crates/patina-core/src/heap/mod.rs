@@ -31,9 +31,11 @@ mod block_code;
 mod block_conditions;
 mod block_ephemerons;
 mod block_identifiers;
+mod block_macros;
 mod block_numbers;
 mod block_objects;
 mod block_pairs;
+mod block_ports;
 mod block_record_types;
 mod block_records;
 use block_numbers::HeapNumber;
@@ -548,29 +550,6 @@ pub enum HeapObjectData {
     BigInt(BigInt),
     Rational(BigRational),
     Bytevector(Vec<u8>),
-    /// A port: its entry in the heap's `PortTable`, which holds the port
-    /// itself (#785).
-    Port(PortId),
-    /// A `syntax-rules` transformer. Its compiled rules and the relinks it
-    /// carries are a host payload under `id` (`MacroPayload`, 4g.8, #1026),
-    /// traced from here and dropped in the drain, as a closure's are. The
-    /// literals the rules name by index (`LiteralId`) are this object's,
-    /// held and traced here so that no `CompiledMacro` holds a word (#718).
-    Macro {
-        id: HostId,
-        literals: Box<[TaggedValue]>,
-        /// The id of the set of every scope the body holds off the heap
-        /// (`CompiledMacro::template_scopes`), interned in the heap's
-        /// scope-set table when the object is made and marked when it is
-        /// traced, as an identifier's set is, so that the table's report
-        /// counts those scopes while the macro lives (#789). The empty
-        /// set's id, 0, for a macro whose templates hold no scope.
-        scopes: ScopeSetId,
-        /// How many relinked identifiers the payload carries (#837): so
-        /// that the account charges them as the object's own, and a macro
-        /// that carries none answers none without reading the table.
-        carried: u32,
-    },
     Record {
         /// Its type's word, a `RecordType` object (4g.4, #1022): traced, and
         /// what `%record-type-of` answers, so a type read from a record is
@@ -626,8 +605,6 @@ impl HeapObjectData {
             HeapObjectData::BigInt(_) => HeapObjectType::BigInt,
             HeapObjectData::Rational(_) => HeapObjectType::Rational,
             HeapObjectData::Bytevector(_) => HeapObjectType::Bytevector,
-            HeapObjectData::Port(_) => HeapObjectType::Port,
-            HeapObjectData::Macro { .. } => HeapObjectType::Macro,
             HeapObjectData::Record { .. } => HeapObjectType::Record,
             HeapObjectData::Values(_) => HeapObjectType::Values,
             HeapObjectData::VmContinuation { .. } => HeapObjectType::VmContinuation,
@@ -1737,110 +1714,6 @@ impl Heap {
         self.alloc_object(HeapObjectData::Bytevector(bytes))
     }
 
-    /// Allocate a native port: an entry in the heap's `PortTable` holding
-    /// `port`, and an object naming it (#785). An open file port is charged
-    /// here, once, whichever primitive opened it: its buffer as external
-    /// bytes, and its descriptor toward descriptor pressure
-    /// (`Heap::charge_file_port`, #607). It gives both back when it closes.
-    ///
-    /// An open file port's object is registered with the `FinalRegistry`
-    /// (`heap/finalize.rs`): the collection that finds it dead queues it,
-    /// and the drain after the collection drops the entry's `Rc`, which
-    /// writes the port out and closes it when it was the last (#785).
-    pub fn alloc_port(&mut self, port: Rc<crate::port::Port>) -> TaggedValue {
-        let file = port.hold_file_charge(|| self.charge_file_port());
-        let id = self.handles.ports().insert(port, file);
-        let object = self.alloc_object(HeapObjectData::Port(id));
-        self.handles.ports().set_owner(id, object);
-        if file {
-            (self.handles.finals()).register(object, finalize::FinalKind::Port, id.number());
-        }
-        object
-    }
-
-    /// Allocate a macro object: `body`, and the `literals` its patterns and
-    /// templates name by index (#718), with the set of the scopes `body`
-    /// holds interned in the scope-set table (#789). It carries no relinks,
-    /// whatever its body: `Cx::alloc_macro_with_relinks` makes one that does.
-    ///
-    /// The body and its relinks go into the host payload table, which
-    /// charges the body as external bytes until classification queues it
-    /// (`CompiledMacro::heap_bytes`), and the frames the body holds, its
-    /// definition frame and each foreign expansion's, are charged once in
-    /// the epoch, a namespace not at all (#1026; Q4 (a), the owner's ruling
-    /// of 2026-12-04; ruling 6 on #782).
-    pub fn alloc_macro(
-        &mut self,
-        body: Rc<crate::compiled_macro::CompiledMacro>,
-        literals: Vec<TaggedValue>,
-    ) -> TaggedValue {
-        self.alloc_macro_with_relinks(body, literals, Vec::new())
-    }
-
-    /// [`alloc_macro`](Self::alloc_macro) for a generated macro that
-    /// carries relinked identifiers (#837): `relinks` are the ones among
-    /// `literals`, each with the record a generator's expansion relinked it
-    /// to, which the object's host payload holds from here on, traced
-    /// through the object (#1026).
-    ///
-    /// A check build refuses a relink whose record is a placeholder, a
-    /// read-through record or the heap's by-name record
-    /// (`Record::refused_as_a_link`): a later expansion pins the record in
-    /// its unit's link table, where the linked read would find `UNBOUND`
-    /// through any of the three for good. No record `Cx::relink_link`
-    /// answers is one.
-    ///
-    /// Core's alone: a `CarriedRelink` is an unbranded record, live only
-    /// while something roots it, so the one way to store one from outside
-    /// this crate is `Cx::alloc_macro_with_relinks`, whose `Carried` a
-    /// context branded. The caller here keeps each record live until the
-    /// object holds it.
-    pub(crate) fn alloc_macro_with_relinks(
-        &mut self,
-        body: Rc<crate::compiled_macro::CompiledMacro>,
-        literals: Vec<TaggedValue>,
-        relinks: Vec<crate::binding_record::CarriedRelink>,
-    ) -> TaggedValue {
-        if GC_CHECK {
-            literals.iter().for_each(|&l| check_storable(l, "macro"));
-            for relink in &relinks {
-                // The read of the record's flags is what holds it to a live
-                // record of a kind a link names; its word is a pair's, never
-                // a retired register's, so `check_storable` has nothing to
-                // ask of it.
-                let record = relink.link().record();
-                if let Some(kind) = record.refused_as_a_link(self) {
-                    carried_record_of_the_wrong_kind(relink.spelling(), kind);
-                }
-            }
-        }
-        // Every macro object is made here, so every one's template scopes
-        // are in the table: id 0, with no lookup, where they are none.
-        let scopes = self.scope_sets.intern(body.template_scopes());
-        let carried = u32::try_from(relinks.len()).expect("more than 2^32 relinks in one macro");
-        // A frame the body holds, its definition frame or a foreign
-        // expansion's, is charged once in the epoch, as a closure's frame
-        // is (ruling 6 on #782; Q4 (a), the owner's ruling of 2026-12-04):
-        // a namespace, as every top-level and library macro's is, charges
-        // nothing, and the mark counts what lives (#1026).
-        let epoch = self.account.frame_epoch;
-        let frames: usize = (body.definition_env.iter())
-            .chain(body.foreign_expansions.iter().map(|(_, env)| env))
-            .map(|env| env.charge_captured(epoch))
-            .sum();
-        self.note_frames(frames);
-        let payload = host_payloads::MacroPayload::new(body, relinks.into_boxed_slice());
-        let id = (self.handles.payloads()).register(HostPayload::Macro(Rc::new(payload)));
-        let object = self.alloc_object(HeapObjectData::Macro {
-            id,
-            literals: literals.into_boxed_slice(),
-            scopes,
-            carried,
-        });
-        self.handles.payloads().set_owner(id, object);
-        object
-    }
-
     /// Allocate a native record instance of the type `record_type`, a
     /// `RecordType` object, its fields copied from `fields`: only the funnel
     /// writes them afterwards, through `&mut Heap` (#708, #1024).
@@ -2013,7 +1886,7 @@ impl Heap {
     /// **What counts:** every set in the table. That is each identifier's
     /// that the last collection marked, a macro object's literals among
     /// them, and each live macro object's template scopes
-    /// (`HeapObjectData::Macro.scopes`: its compiled templates'
+    /// (`heap/block_macros.rs`: its compiled templates'
     /// `definition_scopes`, symbols, inherited identifiers and foreign
     /// expansions, as one set), and every set interned since.
     ///
@@ -2680,18 +2553,6 @@ impl Heap {
             )
     }
 
-    /// Check if value is a macro
-    #[inline]
-    pub fn is_macro(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Macro { .. })
-    }
-
-    /// Check if value is a port
-    #[inline]
-    pub fn is_port(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Port(_))
-    }
-
     /// Check if value is a record
     #[inline]
     pub fn is_record(&self, tv: TaggedValue) -> bool {
@@ -2747,81 +2608,6 @@ impl Heap {
                     HeapObjectData::VmContinuation { .. }
                         | HeapObjectData::VmDelimitedContinuation { .. }
                 ))
-    }
-
-    /// The port `tv` is, if it is one: its `PortTable` entry's `Rc`, cloned
-    /// within one access of the table, so the caller's I/O runs after the
-    /// access has ended (#785).
-    #[inline(always)]
-    pub fn get_port(&self, tv: TaggedValue) -> Option<Rc<crate::port::Port>> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Port(id) => Some(self.handles.ports().get(*id, tv)),
-            _ => None,
-        }
-    }
-
-    /// The heap's port objects' entries in its `PortTable`, string ports
-    /// and the standard ports' included: `(gc-stats)`'s `ports` (#785).
-    pub fn port_entries(&self) -> usize {
-        self.handles.ports().len()
-    }
-
-    /// The compiled body of the macro `tv`, cloned out of its host payload
-    /// (#1026), or `None` if `tv` is no macro.
-    #[inline]
-    pub fn get_macro(&self, tv: TaggedValue) -> Option<Rc<crate::compiled_macro::CompiledMacro>> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Macro { id, .. } => Some(self.macro_body(*id)),
-            _ => None,
-        }
-    }
-
-    /// The compiled body of the macro whose payload `id` names (#1026).
-    pub(crate) fn macro_body(&self, id: HostId) -> Rc<crate::compiled_macro::CompiledMacro> {
-        Rc::clone(&self.handles.payloads().macro_payload(id).body)
-    }
-
-    /// The literal `id` of the macro object `mac`: `None` if `mac` is no
-    /// macro or has no such literal (#718).
-    #[inline]
-    pub fn macro_literal(
-        &self,
-        mac: TaggedValue,
-        id: crate::compiled_macro::LiteralId,
-    ) -> Option<TaggedValue> {
-        if !mac.is_arena_object() {
-            return None;
-        }
-        match self.get_object(mac) {
-            HeapObjectData::Macro { literals, .. } => literals.get(id.index()).copied(),
-            _ => None,
-        }
-    }
-
-    /// The relinked identifiers the macro object `mac` carries (#837),
-    /// cloned out of its payload (#1026): empty, without allocating or
-    /// reading the table, if `mac` is no macro or carries none.
-    #[inline]
-    pub(crate) fn macro_relinks(
-        &self,
-        mac: TaggedValue,
-    ) -> Vec<crate::binding_record::CarriedRelink> {
-        if !mac.is_arena_object() {
-            return Vec::new();
-        }
-        match self.get_object(mac) {
-            HeapObjectData::Macro { carried: 0, .. } => Vec::new(),
-            HeapObjectData::Macro { id, .. } => {
-                self.handles.payloads().macro_payload(*id).relinks.to_vec()
-            }
-            _ => Vec::new(),
-        }
     }
 
     /// The record `tv`'s type word and its fields, if it is a record.
@@ -2956,6 +2742,8 @@ impl Heap {
                 Some(BlockObject::Condition) => "error-object",
                 Some(BlockObject::RecordType) => "record-type",
                 Some(BlockObject::Identifier) => "identifier",
+                Some(BlockObject::Port) => "port",
+                Some(BlockObject::Macro) => "macro",
                 None => "unknown",
             };
         }
@@ -2964,8 +2752,6 @@ impl Heap {
                 HeapObjectData::BigInt(_) => "integer",
                 HeapObjectData::Rational(_) => "rational",
                 HeapObjectData::Bytevector(_) => "bytevector",
-                HeapObjectData::Port(_) => "port",
-                HeapObjectData::Macro { .. } => "macro",
                 HeapObjectData::Record { .. } => "record",
                 HeapObjectData::Values(_) => "values",
                 HeapObjectData::VmContinuation { .. } => "continuation",

@@ -273,28 +273,14 @@ impl HeapObjectData {
                 fields,
             } => fields.len() * VALUE_BYTES,
             HeapObjectData::Values(values) => values.capacity() * VALUE_BYTES,
-            // The literals and the carried relinks (#837) are the object's
-            // own, the relinks counted here though the payload holds them
-            // (#1026); the body is the payload's; the template scopes' set is
-            // the scope-set table's, which charges it as external bytes (#789).
-            HeapObjectData::Macro {
-                id: _,
-                literals,
-                scopes: _,
-                carried,
-            } => {
-                literals.len() * VALUE_BYTES
-                    + *carried as usize * size_of::<crate::binding_record::CarriedRelink>()
-            }
             // A VM continuation's words, its head and its copy of the
             // stack (#945): boxed at their length, so the box holds no
             // slack. Until 4e.5 its handle was charged the size of the
             // snapshot a side table held.
             HeapObjectData::VmContinuation { words }
             | HeapObjectData::VmDelimitedContinuation { words } => words.len() * VALUE_BYTES,
-            // Nothing outside the slot. A port's slot holds its `PortTable`
-            // entry's number; an open file port is charged as external bytes.
-            HeapObjectData::Port(_) | HeapObjectData::Free => 0,
+            // Nothing outside the slot.
+            HeapObjectData::Free => 0,
         }
     }
 }
@@ -1370,7 +1356,7 @@ mod tests {
     /// `BigInt`s at 32 each with the variant's tag in a niche. It was 72
     /// until 5c.10 (#1055) moved the exception, whose kind, message and
     /// irritants took 24 each. A carried relink (#837) is 48, which
-    /// `payload_bytes` charges a macro object per relink. Pinned exactly, so that a payload that moves the slot is
+    /// a macro is charged per relink (`block_macros::relink_bytes`). Pinned exactly, so that a payload that moves the slot is
     /// seen and measured before it is accepted.
     #[test]
     #[cfg(target_pointer_width = "64")]
@@ -1385,7 +1371,7 @@ mod tests {
     /// `CarriedRelink`s, and the collection that marks it finds that much
     /// more live, and the two records and two cells the relinks hold (a
     /// pair each), than the one that marks only the plain macro. The
-    /// records are in no slot and no table, so nothing but the macro keeps
+    /// records are in no object and no table, so nothing but the macro keeps
     /// them.
     #[test]
     fn a_macros_relinks_are_charged_and_counted_live() {
@@ -1435,7 +1421,8 @@ mod tests {
             (object, heap.bytes_allocated() - before - grown as u64)
         };
         let (plain, plain_bytes) = charged(&mut heap, &mut |h| h.alloc_macro(compiled(), vec![]));
-        assert_eq!(plain_bytes, OBJECT_SLOT_BYTES as u64, "a slot and no more");
+        let macro_bytes = crate::heap::block_macros::MACRO_BYTES;
+        assert_eq!(plain_bytes, macro_bytes as u64, "its words and no more");
         let mut relinks = Some(relinks);
         let (carrying, carrying_bytes) = charged(&mut heap, &mut |h| {
             h.alloc_macro_with_relinks(compiled(), vec![], relinks.take().unwrap())
@@ -1453,10 +1440,7 @@ mod tests {
         let body = bodies - heap.handles.payloads().macro_bytes();
         assert_eq!(
             both - heap.live_bytes(),
-            OBJECT_SLOT_BYTES
-                + 2 * relink_bytes
-                + 4 * crate::heap::block_records::RECORD_BYTES
-                + body,
+            macro_bytes + 2 * relink_bytes + 4 * crate::heap::block_records::RECORD_BYTES + body,
             "the macro, its relinks, their two records and two cells, and its body's \
              external bytes (#1026)"
         );

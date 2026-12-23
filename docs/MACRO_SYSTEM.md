@@ -286,7 +286,7 @@ list whose head heads a second list through a datum label, and quoted data
 given to `eval`; a report then names an enclosing form, the call that ran
 the code, or nothing, never a neighbour.
 
-A macro object holds a set's id too (#789): `HeapObjectData::Macro.scopes`,
+A macro object holds a set's id too (#789; `heap/block_macros.rs`):
 the union of every scope its `CompiledMacro` holds off the heap
 (`definition_scopes`, each `Template::Symbol`'s scopes, `inherited_identifiers`
 and `foreign_expansions`), interned when the object is made, so that a

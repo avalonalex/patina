@@ -3202,10 +3202,12 @@ stage is judged by (`PRD/GC_PRD.md` §16). The sets:
   most 300 MiB on the VM at #793), at about 524 MiB of
   footprint on the VM and 916 MiB on the tree-walker before 4c, in one deferral
   window of 275.5 MiB and 617.7 MiB (#787). It checks its own premise under
-  the default trigger, one collection and a window of at least 250 MiB, and
+  the default trigger, one collection and a window of at least 200 MiB, and
   fails once the load stops deferring, so a change to loading shows as a
   failure, not a smaller number. A PR that shrinks the window while the load
-  still defers re-pins that floor. And `nested-churn`, on both backends
+  still defers re-pins that floor, as 5c.10 did from 250 MiB (#1055: the
+  VM's window went from 325 MiB to 229 as the load's objects got smaller).
+  And `nested-churn`, on both backends
   (#948, row 4e's gate in `PRD/GC_PRD.md` §19, K16): a library body that
   allocates 2 M 16-element vectors, loaded through `environment` from the
   workload's own library directory (`libraries` in `gbs.json`, searched
@@ -3500,13 +3502,16 @@ and it records:
 - **`DROP_PAYLOADS`** (#1027), beside `SHARED_PAYLOADS` in
   `reentry_lint_control.rs`: each payload field whose type still needs
   `Drop`, as `Variant.field`, with the stage-5 sub-stage that takes it out
-  (5c or 5d). Its test, `heap_payloads_needing_drop_are_listed_with_their_owners`,
+  (5d for each, since 5c.10 took the last of 5c's off, #1055). Its test, `heap_payloads_needing_drop_are_listed_with_their_owners`,
   holds the list equal to `heap::payload_fields_needing_drop()`, the
   compiler's `needs_drop` of each field's type, both ways, and holds every
   `SHARED_PAYLOADS` entry among it. Core's list behind that function
   (`heap/drop_fields.rs`) also makes a match with no `..`, so a variant or
   field left off it fails to compile. `heap/census.rs`'s `Drop` test checks
-  the census's per-variant flags against that function's fields.
+  the census's per-variant flags against that function's fields. Beside it,
+  the census asserts at each allocation in the object arena that the variant is
+  one of #1056's (`ARENA_VARIANTS`), and
+  `the_object_arena_holds_5ds_kinds_alone` holds that list to the enum.
 - **GC stage 4g's gate** (Q1 (a), the owner's ruling of 2026-12-04 on
   #782) is read from these: the VM's shared share at or below 0.05% on the
   GBS, and both `Drop` shares, the VM's and the tree-walker's, reported

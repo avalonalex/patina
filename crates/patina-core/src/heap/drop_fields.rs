@@ -55,8 +55,6 @@ payload_fields! {
     BigInt { 0 }
     Rational { 0 }
     Bytevector { 0 }
-    Port { 0 }
-    Macro { id, literals, scopes, carried }
     Record { record_type, fields }
     Values { 0 }
     VmContinuation { words }
@@ -87,18 +85,18 @@ mod tests {
     #[test]
     fn the_list_reads_each_fields_type() {
         let found = payload_fields_needing_drop();
-        for owning in ["Bytevector.0", "Macro.literals", "Values.0"] {
+        for owning in ["Bytevector.0", "Record.fields", "Values.0"] {
             assert!(
                 found.contains(&owning),
                 "{owning} owns a Rust value: {found:?}"
             );
         }
-        for plain in ["Port.0", "Macro.id", "Free"] {
+        for plain in ["Record.record_type", "Free"] {
             assert!(
                 !found.iter().any(|f| f.starts_with(plain)),
                 "{plain}: {found:?}"
             );
         }
-        assert_eq!(FIELDS.len(), 13, "every field of every variant");
+        assert_eq!(FIELDS.len(), 8, "every field of every variant");
     }
 }

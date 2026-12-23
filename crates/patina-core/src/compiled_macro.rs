@@ -13,7 +13,7 @@
 //! - `LiteralId` - A literal of a macro's patterns or templates, by index
 //!
 //! None of them holds a value. The literals of a macro's patterns and
-//! templates are its macro object's (`HeapObjectData::Macro`), which traces
+//! templates are its macro object's (`heap/block_macros.rs`), which traces
 //! them, and a pattern or template names one by index (#718).
 
 use crate::Trace;
@@ -28,7 +28,7 @@ use std::rc::Rc;
 // ============================================================================
 
 /// A literal of a macro's patterns or templates: its index among the
-/// literals the macro object holds (`HeapObjectData::Macro`, #718).
+/// literals the macro object holds (`heap/block_macros.rs`, #718).
 ///
 /// The object traces its literals, and one is read through the macro's
 /// value (`Heap::macro_literal`, `Cx::macro_literal`). So no pattern or
@@ -529,7 +529,7 @@ pub struct CompiledRule {
 ///
 /// Contains all rules for a syntax-rules macro in compiled form: the body
 /// of a macro object, which holds the literals its rules name
-/// (`HeapObjectData::Macro`, #718). The object holds the body in its host
+/// (`heap/block_macros.rs`, #718). The object holds the body in its host
 /// payload (`MacroPayload`, 4g.8, #1026), beside the relinks it carries,
 /// and the payload drops in the drain after the collection that finds the
 /// object dead, not in the sweep.
@@ -542,7 +542,7 @@ pub struct CompiledRule {
 /// `Template::Symbol` identifier's scopes, the sets in
 /// `inherited_identifiers` and the scopes of `foreign_expansions`. The
 /// object interns their union once when it is made (`template_scopes`,
-/// `HeapObjectData::Macro.scopes`) and marks it as an identifier's set is,
+/// the object's `scopes` word) and marks it as an identifier's set is,
 /// so the heap's live-scope report,
 /// `Heap::scope_is_carried`, counts them while the macro lives (#789,
 /// `docs/GC_DESIGN.md` §9.10). Only binding scopes, which the desugarer
@@ -783,7 +783,7 @@ impl CompiledMacro {
     /// each `Template::Symbol` identifier's scopes, each set in
     /// `inherited_identifiers`, and each scope of `foreign_expansions`, as one
     /// set. Its macro object interns it when it is made and marks it as it
-    /// marks an identifier's (`HeapObjectData::Macro.scopes`), so that the
+    /// marks an identifier's (its `scopes` word), so that the
     /// heap's scope-set report counts it while the macro lives. Empty for a
     /// macro written at top level, which costs the table nothing.
     ///

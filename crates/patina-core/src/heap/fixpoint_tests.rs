@@ -857,6 +857,53 @@ fn identifiers_mark_the_same() {
     assert_eq!(outcome.tables, [2, 1]);
 }
 
+/// Macros and ports mark the same whichever marking reaches them (5c.10,
+/// #1055), as the tests above: a macro keeps its literals, what its payload
+/// holds and its template scopes' set, and is counted live with the relinks
+/// the payload carries, a port keeps nothing, a dead one of either nothing,
+/// and either keys an ephemeron, kept and dead.
+#[test]
+fn macros_and_ports_mark_the_same() {
+    use crate::binding_record::{BindingCell, BindingLink, CarriedRelink, Record};
+    let (outcome, ..) = compare(|heap| {
+        let (mut made, mut roots) = (Vec::new(), Vec::new());
+        for (keep, scope) in [(true, 951), (false, 952)] {
+            let (literal, held) = (pair(heap, 1), pair(heap, 2));
+            let cell = BindingCell::free(heap, held);
+            let record = Record::new(heap, cell);
+            let relink = CarriedRelink::new(
+                Rc::from("secret.1"),
+                ScopeId(1),
+                Rc::from("secret"),
+                BindingLink::new(record),
+            );
+            let mut body = (*super::host_payloads::tests::compiled_macro(None)).clone();
+            body.definition_scopes = scopes(&[scope]);
+            let mac = heap.alloc_macro_with_relinks(Rc::new(body), vec![literal], vec![relink]);
+            let port = heap.alloc_port(crate::port::Port::new_output_string());
+            for key in [mac, port] {
+                let datum = pair(heap, 3);
+                roots.push(heap.alloc_ephemeron(key, datum));
+                made.extend([key, datum]);
+                if keep {
+                    roots.push(key);
+                }
+            }
+            made.extend([literal, held]);
+        }
+        Shape {
+            roots,
+            made,
+            ..Shape::default()
+        }
+    });
+    let mut expected = vec![Some(true); 6];
+    expected.extend([Some(false); 6]);
+    assert_eq!(outcome.marked, expected, "what each reached object keeps");
+    // The empty set's bit and the kept macro's; and the kept port's entry.
+    assert_eq!((outcome.tables[0], outcome.ports), (2, 1));
+}
+
 /// What the epilogue's steps 6 to 8 judge — plain and file ports, the
 /// owners of host payloads, code descriptors — finished alike, whether the
 /// classification and the table passes run around core's sweep or in

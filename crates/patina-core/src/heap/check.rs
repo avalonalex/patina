@@ -799,6 +799,29 @@ mod tests {
     );
 
     control!(
+        /// A port (5c.10), as an operation on one reads it.
+        get_port_of_a_freed_port,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(|heap| heap.alloc_port(crate::port::Port::new_output_string()));
+            heap.get_port(dead);
+        }
+    );
+
+    control!(
+        /// A macro (5c.10), as the expander reads one.
+        get_macro_of_a_freed_macro,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(|heap| {
+                let body = crate::heap::host_payloads::tests::compiled_macro(None);
+                heap.alloc_macro(body, vec![])
+            });
+            heap.get_macro(dead);
+        }
+    );
+
+    control!(
         /// A record type (5c.10), in the non-moving space.
         record_type_name_of_a_freed_record_type,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",

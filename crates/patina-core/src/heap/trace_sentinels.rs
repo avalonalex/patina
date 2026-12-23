@@ -83,10 +83,10 @@ fn compiled_macro_fields() {
     let mut s = Sentinels::new(&mut heap);
     let h = &mut *heap;
     let literals = vec![
-        s.pair(h, "HeapObjectData::Macro.literals[0]: a pattern's"),
-        s.vector(h, "HeapObjectData::Macro.literals[1]: a template's"),
-        s.string(h, "HeapObjectData::Macro.literals[2]: rule 2's pattern's"),
-        s.object(h, "HeapObjectData::Macro.literals[3]: rule 2's template's"),
+        s.pair(h, "Macro.literals[0]: a pattern's"),
+        s.vector(h, "Macro.literals[1]: a template's"),
+        s.string(h, "Macro.literals[2]: rule 2's pattern's"),
+        s.object(h, "Macro.literals[3]: rule 2's template's"),
     ];
     let definition_value = s.pair(h, "MacroPayload.body: CompiledMacro.definition_env");
     let foreign_first = s.vector(h, "MacroPayload.body: CompiledMacro.foreign_expansions[0]");
@@ -1867,10 +1867,7 @@ fn a_check_build_refuses_a_free_scope_set() {
 
 /// The id of the macro object `mac`'s template scopes' set (#789).
 fn macro_scope_set_id(heap: &Heap, mac: TaggedValue) -> super::scope_sets::ScopeSetId {
-    match heap.get_object(mac) {
-        HeapObjectData::Macro { scopes, .. } => *scopes,
-        other => panic!("not a macro: {other:?}"),
-    }
+    heap.macro_words(mac).expect("a macro").2
 }
 
 /// A macro object's template scopes live with it, and are reported carried
@@ -1883,8 +1880,9 @@ fn macro_scope_set_id(heap: &Heap, mac: TaggedValue) -> super::scope_sets::Scope
 /// interned after the collection takes another, which it would not if the
 /// sweep had freed this one. Once the macro is unreachable, the collection
 /// that frees it frees its set, and none of the four is carried. A macro
-/// whose templates hold no scope takes the empty set, id 0. Fails with the
-/// `Macro` arm in `trace_object_children` recording nothing (#164's rule).
+/// whose templates hold no scope takes the empty set, id 0. Fails with
+/// `block_identifiers::note_entries`, which a marked macro's `entry` word
+/// goes to, recording nothing (#164's rule).
 #[test]
 fn a_macros_template_scopes_live_with_it() {
     use crate::compiled_macro::Identifier;
