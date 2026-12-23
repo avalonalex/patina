@@ -543,6 +543,16 @@ of more free variables than the small-object space's 8 KiB holds, more than
 until the large-object space (#1056): its descriptor counts one word and
 none in place.
 
+A record's length is its type's `nfields` (5d.5, #1056) by the same clause.
+The marker validates a referent once a marking, not once for every object
+that names it: it keeps the size it found, by the object's word 0
+(`Marker::counted`, 16 slots), and sizes the next object of the same kind and
+word 0 from there, since a marking frees nothing and nothing writes a count
+while it runs. It scans the two kinds as it scans a vector, every word a
+value. A million live records of four fields took 16.7 ms to mark without
+this and 13.3 with it, where vectors of their shape take 10.3, and in the
+object arena, before 5d.5, they took 8.2, and 0.4 to sweep (2026-12-23).
+
 **Tests say "swept", not "on a free list"** (5b.4, #1054). A pair never
 reaches a free list, and will be charged with the whole hole its refill
 takes once allocation is inline. So a test shows that a collection reclaimed
