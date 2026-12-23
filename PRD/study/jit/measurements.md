@@ -290,6 +290,12 @@ primitive. The compact interpreter's are 14, 7, 4, 4 and 12. Both sets were chos
 - Chez is 30 times as fast as today's VM on the same programs, so even the best row leaves a factor of about four. That
   remainder is the work of an optimizing compiler (inlining, known calls, loops without frames, unboxed arithmetic) and
   of faster primitives, not of machine code as such.
+- **The ceiling is low.** The compact interpreter would spend 59% of the median program's time on bytecode. Compiled code
+  that took no time at all would make that program 2.5 times as fast, and a quarter of the programs less than 1.7 times
+  (32 programs with every input at hand).
+- **The average leans on five call kernels.** Without `fib`, `tak`, `takl`, `ntakl` and `sum`, tier 1 is worth 1.64
+  times over the compact interpreter instead of 1.82, and 1.29 if its code is twice as dear. In 10 of the 32 programs
+  the gain is below 1.5 times.
 - The prediction is too high for `ctak`, whose interpreter share is largely copying of continuations.
 - Time outside the interpreter sets the limit. While it stays as it is, making the interpreted part 20 times as fast would
   still give only 5.7 times.

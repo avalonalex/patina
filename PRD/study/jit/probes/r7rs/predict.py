@@ -23,3 +23,7 @@ print('program    both-now  flat  t1+fill   t1   t1x2cost  t1,out/2  flat,out/2 
 for r in rows: print(f'{r[0]:10s} {r[1]:7.2f} {r[2]:6.2f} {r[3]:7.2f} {r[4]:6.2f} {r[5]:7.2f} {r[6]:8.2f} {r[7]:9.2f} {100*r[9]:5.0f}%')
 print('geomean', len(rows), [round(g([r[i] for r in rows]),2) for i in range(1,8)])
 print('t1 over flat', round(g([r[4]/r[2] for r in rows]),2),' t1+fill over flat',round(g([r[3]/r[2] for r in rows]),2),' t1(2x cost) over flat',round(g([r[5]/r[2] for r in rows]),2),' t1 over both-now',round(g([r[4]/r[1] for r in rows]),2), ' t1,out/2 over flat,out/2',round(g([r[6]/r[7] for r in rows]),2))
+q=lambda xs,p: sorted(xs)[int(len(xs)*p)]
+left=[1-r[8+1]*r[2] for r in rows]          # share of the compact interpreter's time that is still bytecode
+print('share of the compact interpreter\'s time in bytecode: quartiles',[round(q(left,p),2) for p in (.25,.5,.75)],' speed-up if compiled code took no time: quartiles',[round(1/(1-q(left,p)),1) for p in (.25,.5,.75)])
+for nm,i in (('t1',4),('t1+fill',3),('t1 at 2x cost',5)): print(f'{nm} over flat: programs under 1.5 times {sum(r[i]/r[2]<1.5 for r in rows)} of {len(rows)}; without the five call kernels',round(g([r[i]/r[2] for r in rows if r[0] not in ('fib','tak','takl','ntakl','sum')]),2))
