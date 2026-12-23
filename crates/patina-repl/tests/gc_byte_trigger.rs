@@ -556,9 +556,11 @@ fn a_define_into_a_captured_frame_is_charged_as_it_grows() {
 /// past capacity 3 and 7 to 14, 16 buckets, so 200 + 16 × 89 + 16 = 1,640 B
 /// (`patina-core`'s `frame_bytes_of_a_ten_parameter_frame`), and each
 /// closure is charged it, where #637's estimate charged 572; a closure costs
-/// 16 B more since 5c.5, 72 before. Measured then: 171.5 MB over the 100,000 calls, about 1,715 B a
-/// call with the slab's growth, 20 collections, 97.6% reclaimed, and 3.6 MB
-/// of frames held after (debug, 2026-12-03).
+/// 16 B more since 5c.5, 72 before. Measured: 165.9 MB over the 100,000
+/// calls, about 1,660 B a call, 19 collections, and 6.5 MB of frames held
+/// after, less than one interval's (debug, 2026-12-23). The frames let go are
+/// external bytes since 5c.11 (#1055), so `bytes-reclaimed` is the closures'
+/// own 16 B each.
 #[test]
 fn a_wide_frame_closure_churn_is_bounded() {
     const CALLS: u64 = 100_000;
@@ -567,7 +569,7 @@ fn a_wide_frame_closure_churn_is_bounded() {
     let r = run(&["--tree-walker"], workload);
     assert!(r.allocated > CALLS * 1_500, "{r:?}");
     assert!(r.collections >= r.allocated / FLOOR / 2, "{r:?}");
-    assert!(r.reclaimed > r.allocated * 9 / 10, "{r:?}");
+    assert!(r.reclaimed > CALLS * 16 * 9 / 10, "{r:?}");
     assert!(r.committed < 4 * FLOOR, "{r:?}");
     assert!(r.frames_after < FLOOR, "{r:?}");
 }

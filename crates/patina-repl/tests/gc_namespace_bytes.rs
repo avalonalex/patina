@@ -33,17 +33,18 @@ const IMPORTS: &str = "(import (scheme base) (scheme write) (scheme eval) (schem
 ";
 
 /// `namespace-bytes`, in [`IMPORTS`], is `external-bytes` less
-/// `host-payload-bytes` and `host-frame-bytes`, the frames the
-/// tree-walker's closures captured (5c.11, #1055), from one `(gc-stats)`: on the tree-walker the host
-/// payload table's slab holds a closure for every `let` (#990), and its room
-/// follows the closures made in the last interval, not the namespaces, so the
-/// readings that hold the namespaces' charge to the byte take it out, as
+/// `host-payload-bytes` and `host-frame-bytes`, from one `(gc-stats)`. On
+/// the tree-walker the host payload table's slab holds a closure for every
+/// `let` (#990), and its room follows the closures made in the last
+/// interval, not the namespaces, so the readings that hold the namespaces'
+/// charge to the byte take it out, as
 /// [`a_replaced_library_with_a_procedure_is_released`] takes out the
-/// document tables'. It also holds the live macros' bodies, which each
-/// macro's payload charges as external bytes (#1026): the imports above
-/// make the libraries' macros before any reading, and the programs that
-/// read it define no macro, so a difference of two readings leaves them
-/// out.
+/// document tables'; and so do they the frames those closures captured,
+/// external bytes since 5c.11 (#1055). The slab's figure also holds the live
+/// macros' bodies, which each macro's payload charges as external bytes
+/// (#1026): the imports above make the libraries' macros before any reading,
+/// and the programs that read it define no macro, so a difference of two
+/// readings leaves them out.
 ///
 /// Run `program` after [`IMPORTS`] on `backend`, in the default GC mode, and
 /// parse the list of counts it writes.
@@ -173,11 +174,11 @@ fn discarded_namespaces_collect_by_their_tables() {
 fn the_interaction_environment_is_charged_once() {
     let program = "(define (measure thunk)
   (gc)
-  (let ((c0 (stat 'collections)) (a0 (stat 'bytes-allocated)) (e0 (stat 'external-bytes)))
+  (let ((c0 (stat 'collections)) (a0 (stat 'bytes-allocated)) (e0 (namespace-bytes)))
     (let loop ((i 0))
       (when (< i 1000000) (thunk) (loop (+ i 1))))
     (list (- (stat 'collections) c0) (- (stat 'bytes-allocated) a0)
-          (- (stat 'external-bytes) e0))))
+          (- (namespace-bytes) e0))))
 (write (list (if (eq? (interaction-environment) (interaction-environment)) 1 0)
              (measure (lambda () (interaction-environment)))
              (measure (lambda () (cons 1 2)))))
@@ -300,7 +301,10 @@ fn a_namespace_charges_its_growth_and_a_frame_nothing() {
         } else {
             assert!(captured >= 100 * 500, "{what}");
         }
-        assert_eq!(rest, 0, "in `external-bytes` whole, and nothing else: {what}");
+        assert_eq!(
+            rest, 0,
+            "in `external-bytes` whole, and nothing else: {what}"
+        );
     }
 }
 
