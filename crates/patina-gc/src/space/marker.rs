@@ -1085,8 +1085,9 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     /// longest mark rescanned 179 blocks after 21,273 overflows (5b.7,
     /// #1054). Draining inside the trace is sound: the space is lent, so a
     /// foreign word the drain meets is kept in `foreign_reported` for after
-    /// it, and the order of marking is no part of its meaning. Until 5d
-    /// moves vectors into the blocks.
+    /// it, and the order of marking is no part of its meaning. Vectors are
+    /// in the blocks since 5d.2 (#1056); a continuation object, which has as
+    /// many children, is foreign until 5d.6.
     #[inline(always)]
     fn push_from_foreign(&mut self, span: ObjSpan) {
         self.push(Entry::Object(span));
@@ -1533,10 +1534,10 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> SlotVisitor<M> for Marker<'_, M,
 // waiters as `queue_foreign` does, and queues nothing, which the space's
 // clause 2 allows only for an object whose trace would show nothing.
 unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_, M, F> {
-    /// Inlined into the foreign space's trace: core's vectors and objects
-    /// hold most of their edges to pairs, which since 5b.5 are the
-    /// blocks' (#1054), and out of line the call was a tenth of
-    /// `eqtable`'s marking.
+    /// Inlined into the foreign space's trace: most edges of core's arena
+    /// objects are to pairs, which since 5b.5 are the blocks' (#1054), and
+    /// out of line the call was a tenth of `eqtable`'s marking, whose
+    /// vectors were in the arena then.
     #[inline(always)]
     fn child(&mut self, word: Word) -> bool {
         if !M::is_reference(word) {
