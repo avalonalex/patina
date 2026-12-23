@@ -132,7 +132,7 @@ Mutually recursive procedures keep their boxes.
 | `let` in place alone (41 programs) | 0.87 | 0.86 | 1.17 times |
 | no box, over both changes (35 programs) | 0.95 | not read | about 1.05 times |
 
-The third row's cycles were spoiled by other work on the machine; its instruction counts were not. **Published figures do
+The last row's cycles were spoiled by other work on the machine; its instruction counts were not. **Published figures do
 not carry over:** Chez's authors gained 1.44 times from the same transformation
 ([`scheme-compilers.md`](research/scheme-compilers.md) §6), where a direct call replaced an indirect one. Here the
 dispatch costs far more than the box, and the gain is 5%.
