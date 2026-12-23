@@ -1,0 +1,27 @@
+# Probes of the JIT study
+
+The programs behind [`measurements.md`](../measurements.md), run on 2026-12-23 against `main` at `a8469135`. They are a
+record, not a test suite: nothing runs them, and nobody keeps them working against later revisions. The numbers they
+gave are in the report. Everything here was written for the study.
+
+- They need macOS (`/usr/bin/time -l`, `/usr/bin/sample`), Python 3, and `clang` for the C files.
+- `WORK` names a scratch directory outside the repository. `PATINA` names the binary under test. A binary moved out of
+  its target directory also needs `PATINA_LIBRARY_PATH`.
+- Leave `Malloc…` variables out of the environment. The scripts drop them for the programs they start.
+
+| Path | What it is |
+|---|---|
+| `loops/` | Small loops, with and without `let`. `run.py` prints instructions and cycles per iteration |
+| `model/model.c` | Compiled code under the VM's frame rules, written by hand, beside a compact interpreter. Not Cranelift output |
+| `model/interp.rs` | The same interpreter in stable Rust, one `match` loop |
+| `model/retpred.c` | Returning by an indirect jump against a native return, with 1 to 64 call sites |
+| `r7rs/headroom.py` | Time of the R7RS benchmark programs on Patina, Chez, Gauche and Chibi |
+| `r7rs/ab.py` | Two binaries over the same programs |
+| `r7rs/profile_groups.py` | Share of samples in the interpreter, primitives, allocation and collection |
+| `r7rs/counts.py` | Bytecode mix, hot bodies, call-site and type stability, from a counting build |
+| `r7rs/predict.py` | The prediction of section 6, from the outputs of the other scripts |
+| `patches/interp-steps.patch` | The two interpreter changes of section 2. A prototype: `let` in place needs `EXP_LET=1` |
+| `patches/dispatch-counter.patch` | The counting build, on top of the other patch. It prints under `XSTATS=1` |
+
+The R7RS programs are read in place from a Larceny checkout (`R7RS`, by default
+`~/Project/reference/larceny/test/Benchmarking/R7RS`) and are not copied here.

@@ -1,0 +1,24 @@
+"""Instructions and cycles per call of model.c's variants, and of interp.rs. macOS only (/usr/bin/time -l).
+Build first, outside the repository:  clang -O2 -o $WORK/model model.c;  rustc -O -o $WORK/interp interp.rs
+usage: WORK=<directory> run_model.py"""
+import subprocess,re,os
+BIN=os.environ['WORK']
+from concurrent.futures import ThreadPoolExecutor
+def run(k,v,n,reps):
+    p=subprocess.run(['/usr/bin/time','-l']+([BIN+'/interp',k] if v=='rust' else [BIN+'/model',k,v])+[str(n),str(reps)],capture_output=True,text=True)
+    g=lambda pat:int(re.search(r'(\d+)\s+'+pat,p.stderr).group(1))
+    return g('instructions retired'),g('cycles elapsed')
+def fibcalls(n):
+    a,b=0,1
+    for _ in range(n+1): a,b=b,a+b
+    return 2*a-1
+W=[('fib',27,20,fibcalls(27),['rust','interp','interpnf','t0','t0nf','t1fill','t1fillv','t1','t1k','nat','natk','ideal']),
+   ('tak',18,200,63609,['rust','interp','interpnf','t1fill','t1fillv','t1','t1k','nat','natk','ideal']),
+   ('loop',1000000,40,1000000,['rust','interp','t0','t1','t1k']),('rev',2000,10000,2000,['interp','t1']),('memb',2000,10000,2000,['interp','t1'])]
+def one(a):
+    k,n,reps,unit,v=a
+    lo=[run(k,v,n,reps//5) for _ in range(4)]; hi=[run(k,v,n,reps) for _ in range(4)]
+    d=(reps-reps//5)*unit
+    return k,v,(min(x[0] for x in hi)-min(x[0] for x in lo))/d,(min(x[1] for x in hi)-min(x[1] for x in lo))/d
+with ThreadPoolExecutor(3) as ex:
+    for k,v,i,c in ex.map(one,[(k,n,r,u,v) for k,n,r,u,vs in W for v in vs]): print(f'{k:5s} {v:8s} instr {i:7.1f}  cycles {c:6.2f}',flush=True)

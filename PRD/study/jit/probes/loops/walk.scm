@@ -1,0 +1,5 @@
+(import (scheme base) (scheme write))
+(define l (make-list 1000 1))
+(define (len l n) (if (null? l) n (len (cdr l) (+ n 1))))
+(define (go n acc) (if (= n 0) acc (go (- n 1) (+ acc (len l 0)))))
+(display (go N 0))

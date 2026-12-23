@@ -1,0 +1,317 @@
+# What a JIT could win here: measurements and prototypes
+
+What limits the VM's speed today, what cheaper changes than a JIT buy, and how much is left for compiled code to win.
+
+- **Date and revision:** 2026-12-23, `main` at `a8469135`, plain release build.
+- **Machine:** Apple M4 Pro (8 performance and 4 efficiency cores), 24 GiB, macOS 27.2, Rust 1.97.1. Nothing was
+  measured on x86-64.
+- **Method:** instructions and cycles come from `/usr/bin/time -l`, as the difference of a long and a short run, so
+  that process start-up is subtracted. `Malloc…` variables were out of the environment. Other sessions were compiling
+  on the machine for part of the day. Instruction counts repeat to 0.5%. The cycle
+  ratio of one program repeats to about 10% (24% at worst), and the means below to about 2%.
+- **Programs:** the R7RS benchmark programs in a local Larceny checkout, read in place and not copied here, with inputs
+  cut so that an iteration takes milliseconds.
+- **Tags:** [P] measured here. [S] read in source. [I] inference or prediction.
+- **Probes:** [`probes/`](probes/README.md). The prototypes were throwaway builds and are not for merging.
+
+## Summary
+
+1. The VM takes **25 times** as long as Chez Scheme (geometric mean, 40 programs), 1.9 times as long as Gauche's bytecode
+   interpreter (44) and 0.55 times as long as Chibi's (41) [P].
+2. Most of the time is in the interpreter: 88% in the median of 40 programs, and 57–64% in the three that do little but
+   float arithmetic, where boxing and primitives take the rest [P].
+3. **Two small interpreter changes made the VM 1.58 times as fast** over 36 programs: inlining the dispatch function
+   (one attribute, 1.35 times alone) and compiling `let` in place instead of as a closure call [P].
+4. No Cranelift code was compiled. A hand-written C model of compiled code, under the frame rules of
+   `PRD/GC_PRD.md` §11, runs `fib` in 5.4 cycles a call against today's 102. An interpreter with a compact encoding,
+   written in stable Rust, needs 40 [P].
+5. **Filling each new window nearly doubles the cost of a compiled call**, even with vector stores [P].
+6. Returning by an indirect jump costs the same as a native return on this machine, except where one procedure returns to
+   many call sites in random order. There it costs 17–20 cycles more [P].
+7. Predicted for the suite, relative to today: a compact interpreter 2.7 times, tier 1 4.4–4.9 times, or 3.6 if its code
+   is half as good as assumed. **So tier 1 is worth about 1.4–1.8 times over a good interpreter**, and about 4 times on
+   call-bound programs [I].
+8. Hot code is small. At a threshold of 1,000 entries the median program compiles 12 bodies and 181 bytecodes [P].
+9. No arithmetic site saw both fixnums and other numbers in any program [P].
+
+## 1. Where the VM stands
+
+Time of one iteration, Patina over the other system. Chez ran each program as a script at its default optimization level,
+with top-level definitions open to change, which is the fairer comparison. As closed programs they ran 5% faster still.
+
+| Against | Programs | Geometric mean | Median |
+|---|---|---|---|
+| Chez 10.4.1, script | 40 | 25.0 | 28 |
+| Chez 10.4.1, closed program | 37 | 26.3 | 31 |
+| Gauche 0.9.15 | 44 | 1.89 | 2.3 |
+| Chibi 0.12.0 | 41 | 0.55 | 0.65 |
+
+`ack`, `earley`, `graphs`, `lattice` and `mperm` hit the limit of 25 s for a run and are left out. A dash marks a program
+that one system could not run or finish. Gambit is not installed here.
+
+**Interpreter** is the share of samples in the dispatch loop, calls, returns and frames; the rest is primitives,
+allocation and collection. Memory moves count as interpreter, which overstates it for `string` (string copying) and for
+`ctak` and `fibc`, where about 45% of all samples copy continuations. **Hot bodies** are procedure bodies entered at least
+1,000 times in a run of about 0.12 s, with their total bytecodes and non-tail calls.
+
+| Program | Time over Chez | over Gauche | over Chibi | Interpreter | Hot bodies | Their bytecodes | Their calls |
+|---|---|---|---|---|---|---|---|
+| array1 | 20 | 2.9 | 1.8 | 89% | 2 | 38 | 0 |
+| browse | 39 | 2.4 | 0.03 | 77% | 27 | 477 | 13 |
+| compiler | – | 2.3 | 0.65 | 90% | 405 | 5,480 | 374 |
+| conform | 29 | 2.0 | 0.64 | 94% | 71 | 985 | 102 |
+| cpstak | 47 | 1.00 | 0.51 | 92% | 4 | 56 | 0 |
+| ctak | 79 | 1.6 | 0.28 | 73% | 5 | 60 | 3 |
+| deriv | 69 | 1.0 | 0.44 | 88% | 11 | 196 | 15 |
+| destruc | 66 | 3.3 | 1.6 | 55% | 16 | 255 | 7 |
+| diviter | 25 | 1.9 | 0.84 | 78% | 6 | 82 | 3 |
+| divrec | 17 | 1.1 | 0.98 | 71% | 4 | 52 | 3 |
+| dynamic | 24 | 2.9 | 0.18 | 72% | 154 | 1,689 | 90 |
+| equal | 1.9 | 0.08 | – | – | 9 | 83 | 5 |
+| fft | 12 | 3.3 | 0.29 | 71% | 12 | 259 | 4 |
+| fib | 21 | 1.6 | 1.2 | 100% | 1 | 13 | 2 |
+| fibc | 82 | 1.9 | 0.51 | 89% | – | – | – |
+| fibfp | 12 | 2.4 | 0.78 | 57% | 1 | 16 | 2 |
+| gcbench | – | 1.3 | – | 60% | 13 | 166 | 12 |
+| matrix | 87 | 2.3 | 0.53 | 89% | 103 | 1,373 | 70 |
+| maze | 43 | 2.8 | 0.72 | 86% | 104 | 1,396 | 115 |
+| mazefun | 26 | 1.1 | 0.52 | 83% | 44 | 539 | 32 |
+| mbrot | 12 | 4.0 | 0.42 | 64% | 8 | 121 | 2 |
+| nboyer | 36 | 2.6 | 0.68 | 93% | 15 | 260 | 15 |
+| nqueens | 31 | 1.2 | 1.0 | 96% | – | – | – |
+| ntakl | 24 | 1.8 | 1.4 | 100% | 2 | 39 | 4 |
+| nucleic | 19 | 2.4 | 0.49 | 81% | 148 | 2,205 | 290 |
+| paraffins | 5.0 | 1.0 | – | 46% | 4 | 76 | 4 |
+| parsing | 44 | 0.70 | 0.06 | 78% | 63 | 993 | 56 |
+| peval | 59 | 2.8 | 0.62 | 87% | 85 | 1,653 | 91 |
+| pnpoly | 24 | 5.1 | 0.53 | 79% | 10 | 156 | 5 |
+| primes | 28 | 1.2 | 1.3 | 83% | 4 | 66 | 4 |
+| puzzle | 51 | 3.6 | 0.65 | 87% | 24 | 385 | 10 |
+| quicksort | – | 2.7 | 0.48 | 89% | 24 | 425 | 10 |
+| ray | 25 | 2.8 | 0.33 | – | – | – | – |
+| sboyer | 54 | 2.3 | 0.72 | 96% | 16 | 280 | 16 |
+| scheme | 23 | 1.5 | 0.44 | 92% | 92 | 1,185 | 57 |
+| simplex | 53 | 2.4 | 0.69 | 90% | 71 | 1,815 | 70 |
+| slatex | 2.5 | 1.2 | 0.28 | – | – | – | – |
+| string | 1.1 | 0.84 | 0.12 | 91% | 2 | 51 | 1 |
+| sum | 33 | 2.4 | 1.2 | 100% | 1 | 10 | 0 |
+| sumfp | 15 | 4.3 | 0.74 | 59% | 1 | 12 | 0 |
+| tail | – | 1.2 | 0.77 | – | – | – | – |
+| tak | 29 | 2.0 | 0.94 | 100% | 1 | 23 | 3 |
+| takl | 60 | 4.2 | 0.86 | 96% | 3 | 28 | 1 |
+| triangl | 44 | 4.3 | 1.1 | 98% | – | – | – |
+
+## 2. Two changes to the interpreter
+
+Both were built and measured in a throwaway copy ([`interp-steps.patch`](probes/patches/interp-steps.patch)).
+
+**Inline the dispatch function.** `dispatch_one_instruction` (`runtime/vm_state.rs:2985`) has one caller, the loop, and
+LLVM does not inline it because it is large. So every bytecode saves and restores twelve registers and returns a
+`Result<Option<_>>` through memory. `#[inline(always)]` removes that.
+
+**Compile `let` in place.** The expander turns `let` into `((lambda (x) …) e)`, and the compiler makes a closure, calls
+it and drops it. The prototype gives each variable a register of the enclosing frame. It handles only fixed-arity `let`
+whose variables are never assigned and whose body has no internal definition. So `letrec`, named `let` and `do` still go
+through an assigned, boxed variable.
+
+| 36 programs, geometric mean over today | Instructions | Cycles | Speed |
+|---|---|---|---|
+| dispatch inlined | 0.76 | 0.74 | 1.35 times |
+| dispatch inlined, `let` in place | 0.65 | 0.63 | **1.58 times** |
+| `let` in place alone (41 programs) | 0.87 | 0.86 | 1.17 times |
+
+The R7RS suite passed on both builds (1,226 of 1,226), and on the `let` build also under `PATINA_GC_STRESS=64` [P].
+Link-time optimization on top of the inlining gave nothing: fat LTO with one codegen unit retired 1% more instructions
+over ten programs, thin LTO with `panic=abort` 1% fewer [P].
+
+On loops of a few bytecodes, before inlining, per iteration:
+
+| Loop | Instructions | Cycles |
+|---|---|---|
+| global procedure calling itself | 679 | 77 |
+| the same with one `let` | 1,483 | 190 |
+| the same, `let` in place | 762 | 86 |
+| the same with three nested `let`s | 3,547 | 488 |
+| the same, `let`s in place | 946 | 112 |
+| named `let` | 799 | 93 |
+| `do` | 799 | 91 |
+| with a call to another procedure | 1,225 | 162 |
+
+Entering a named `let` costs 219 cycles more than calling a global procedure that loops: a closure, a box and an extra
+call [P].
+
+**What went wrong on the way matters to a JIT.** The first version answered wrong values once a collection ran. The
+liveness maps are derived from ranges of allocated registers, not from which registers are still read
+(`pass5_codegen.rs`, `register_root_maps`), so a register given out of stack order fell inside a range the maps called
+dead, and the collector overwrote it. Keeping stack order fixed it. A register allocator that does better than a bump
+allocator needs maps computed from real liveness first [S, P].
+
+Giving temporaries back earlier shrank frames (`fib` from 13 registers to 11, `tak` from 17 to 14) and changed nothing
+measurable in the interpreter. It would matter to compiled code, which fills or skips those slots (section 3).
+
+## 3. A model of compiled code
+
+[`model.c`](probes/model/model.c) writes out by hand, for two procedures, the code a compiler could emit under the frame
+and value contract: 40-byte headers, tagged values in frame slots at every call, overflow and tag checks, a limit check
+at each entry, and one C function for each fragment between calls, joined by guaranteed tail calls. clang compiled it.
+It is not Cranelift output, and Cranelift's code will be somewhat worse. Branches are predicted almost perfectly here,
+and two costs of the real thing are left out: the checks for a rebound primitive, and the return path's check for
+prompts and handlers.
+
+Instructions and cycles per call:
+
+| Variant | `fib` | `tak` |
+|---|---|---|
+| the VM today | 742 / 102 | 795 / 119 |
+| compact interpreter, stable Rust, one `match` loop | 206 / 40 | 210 / 33 |
+| compact interpreter, C, threaded by tail calls | 189 / 30 | 200 / 28 |
+| the same, new windows not filled | 137 / 24 | 160 / 25 |
+| fragments, every value through its frame slot | 101 / 17 | – |
+| fragments, values cached in registers between calls | 88 / 13 | 90 / 15 |
+| the same, windows filled with vector stores | 52 / 10 | 54 / 10 |
+| **the same, windows not filled** | **47 / 5.4** | **48 / 5.6** |
+| the same, callee known | 34 / 4.5 | 37 / 5.4 |
+| native call and return over the same frames | 48 / 5.5 | 52 / 6.0 |
+| native code without VM frames | 15 / 3 | 23 / 3.5 |
+| Chez, script | – / 4.4 | – / 4.0 |
+
+Per iteration of a loop over two variables: the VM today (named `let`) 799 / 91, the Rust interpreter 174 / 34, fragments
+through frame slots 49 / 8.2, cached 20 / 3.1. Reversing a list, one `cons` a step: C interpreter 180 / 27, cached
+fragments 24 / 15. Searching one: 184 / 23 and 18 / 3.3.
+
+- **The window fill is the largest single cost left.** Frame invariant 1 (`GC_PRD.md` §11.1) has every push fill the
+  registers that are not parameters. `fib` has 13 registers and one parameter. Without the fill a call takes 5.4 cycles
+  instead of 10–13.
+- **Fragments cost no more than native calls here.** With the callee known on both sides, the VM's frames cost 1–2 cycles
+  a call against native code that has none.
+- **Caching values between calls is worth 2–3 cycles a call** in these procedures, where almost every bytecode is next to
+  a call. Loops gain more.
+
+## 4. Returning by an indirect jump
+
+A fragment returns with an indirect jump, which the return-address predictor does not see.
+[`retpred.c`](probes/model/retpred.c) calls one small procedure from many sites. Cycles per call, loop included:
+
+| Call sites | Order | Branches in the callee | Indirect jump | Native return |
+|---|---|---|---|---|
+| 1 | – | 0 | 7.3 | 6.0 |
+| 8 | random | 0 | 38 | 36 |
+| 8 | random | 8 random | 47 | 45 |
+| 8 | repeating | 4 | 9.4 | 10.0 |
+| 64 | random | 0 | 55 | 39 |
+| 64 | random | 4 random | 64 | 45 |
+
+So the design is safe on this machine until one hot procedure is called from dozens of places in an unpredictable order,
+as a helper such as `memv` or a tree walker is. The choice must be measured again on x86-64 and with a many-site
+program, not only with `fib` and `tak` [I].
+
+## 5. What the bytecode looks like
+
+From a counting build ([`dispatch-counter.patch`](probes/patches/dispatch-counter.patch)), 38 programs, mean share of
+executed bytecodes, and the same for 36 of them with `let` in place:
+
+| Bytecode | Today | `let` in place |
+|---|---|---|
+| closure variables and boxes | 23% | 20% |
+| moves and constants | 16% | 16% |
+| tests and branches | 11% | 13% |
+| pairs, `eq?`, predicates (inline) | 9% | 11% |
+| fixnum arithmetic and comparison (inline) | 8% | 10% |
+| tail calls | 6% | 6% |
+| globals | 6% | 6% |
+| calls | 5% | 6% |
+| returns | 5% | 5% |
+| calls to primitives | 5% | 4% |
+| making closures | 2.5% | 0.9% |
+| vectors (inline) | 2% | 3% |
+
+- **`let` in place removes 15% of all bytecodes** (geometric mean of the 16 programs whose two runs did the same work).
+- **Procedures are short:** 8.7 bytecodes for each entry in the median program, in a window of 13 registers on average.
+- **The hot set is tiny.** Five bodies cover 90% of the bytecodes in the median program and ten cover 99%. The largest
+  hot body anywhere has 302 bytecodes. With a threshold of 1,000 entries the hot bodies cover at least 97.7% of
+  the bytecodes in every program but `string` (94.9%) and `compiler` (84.5%).
+- **Fragments are small too:** 2.0 for each hot body and 7.5 bytecodes in each, counting only non-tail calls as cuts.
+- **Types are stable.** No arithmetic bytecode met fixnums on some executions and anything else on others.
+- **Call sites are mostly fixed.** A closure call reached a second callee in more than 1% of calls in only nine programs:
+  `scheme` 60%, `cpstak` 29%, `deriv` 16%, `peval` 9%, `conform` 8%, `compiler` 2.5%, `mazefun`, `nucleic` and `matrix`
+  1–2%.
+
+## 6. Prediction for the suite
+
+For each program: the bytecodes it executes with `let` in place, times an assumed cost for each kind, plus the time it
+spends today outside the interpreter, unchanged ([`predict.py`](probes/r7rs/predict.py)) [I]. The compiled costs assume
+4 cycles for a call and 2 for a return, 0.8 for arithmetic with its checks, 1 for a global, and 6 for a call to a
+primitive. The compact interpreter's are 14, 7, 4, 4 and 12. Both sets were chosen to agree with section 3.
+
+| 36 programs, geometric mean | Over today | Over the compact interpreter |
+|---|---|---|
+| the two changes of section 2 (measured) | 1.58 | – |
+| compact interpreter | 2.7 | 1 |
+| tier 1, each compiled operation twice as dear as assumed | 3.6 | 1.4 |
+| tier 1, windows filled (12 cycles a call) | 4.4 | 1.65 |
+| tier 1 | 4.9 | 1.8 |
+| tier 1, and the time outside the interpreter halved | 7.3 | 2.1 (both halved) |
+
+- Chez is 30 times as fast as today's VM on the same programs, so even the best row leaves a factor of about four. That
+  remainder is the work of an optimizing compiler (inlining, known calls, loops without frames, unboxed arithmetic) and
+  of faster primitives, not of machine code as such.
+- The prediction is too high for `ctak`, whose interpreter share is largely copying of continuations.
+- Time outside the interpreter sets the limit. While it stays as it is, making the interpreted part 20 times as fast would
+  still give only 5.7 times.
+
+Speed over today's VM. The first two columns are measured, the other three predicted:
+
+| Program | Inlined | Inlined, `let` in place | Flat interpreter | Tier 1, windows filled | Tier 1 |
+|---|---|---|---|---|---|
+| array1 | 1.59 | 1.53 | 2.5 | 5.1 | 5.1 |
+| browse | 1.31 | 1.74 | 2.5 | 3.6 | 3.6 |
+| compiler | 1.29 | 1.80 | 4.2 | 6.5 | 7.2 |
+| conform | 1.31 | 1.54 | 3.4 | 6.1 | 7.9 |
+| cpstak | 1.36 | 1.42 | 3.1 | 6.6 | 6.6 |
+| ctak | 1.04 | 1.05 | 3.1 | 3.5 | 3.5 |
+| deriv | 1.49 | 1.41 | 2.6 | 4.2 | 5.0 |
+| destruc | 1.30 | 1.34 | 1.6 | 2.0 | 2.0 |
+| diviter | 1.49 | 1.45 | 2.0 | 3.2 | 3.2 |
+| divrec | 1.42 | 1.41 | 1.7 | 2.3 | 2.6 |
+| dynamic | 1.27 | 1.80 | 2.5 | 3.0 | 3.2 |
+| fft | 1.48 | 2.24 | 2.6 | 3.2 | 3.2 |
+| fib | 1.38 | 1.37 | 2.9 | 6.4 | 11.7 |
+| fibfp | 1.20 | 1.22 | 1.6 | 1.9 | 2.1 |
+| gcbench | 1.30 | 1.28 | 1.7 | 2.1 | 2.2 |
+| matrix | 1.38 | 1.85 | 3.4 | 5.6 | 6.0 |
+| maze | 1.35 | 1.84 | 2.9 | 4.5 | 5.0 |
+| mazefun | 1.29 | 1.41 | 2.5 | 4.2 | 4.4 |
+| mbrot | 1.26 | 1.97 | 2.2 | 2.6 | 2.6 |
+| nboyer | 1.41 | 1.62 | 3.2 | 6.3 | 7.3 |
+| ntakl | 1.43 | 1.38 | 3.4 | 11.2 | 13.6 |
+| nucleic | 1.23 | 1.58 | 2.6 | 3.6 | 4.1 |
+| paraffins | 1.27 | 1.21 | 1.4 | 1.7 | 1.7 |
+| parsing | 1.37 | 1.75 | 2.5 | 3.5 | 3.7 |
+| peval | 1.33 | 1.95 | 3.2 | 5.0 | 5.4 |
+| pnpoly | 1.37 | 2.30 | 2.9 | 4.0 | 4.0 |
+| primes | 1.49 | 1.49 | 2.2 | 3.5 | 3.9 |
+| puzzle | 1.38 | 2.21 | 2.9 | 5.2 | 5.2 |
+| quicksort | 1.39 | 2.45 | 3.5 | 5.6 | 6.1 |
+| sboyer | 1.33 | 1.32 | 3.5 | 7.9 | 9.6 |
+| scheme | 1.36 | 1.47 | 3.2 | 5.6 | 6.8 |
+| simplex | 1.43 | 1.50 | 3.2 | 5.7 | 6.3 |
+| sum | 1.45 | 1.28 | 3.1 | 13.0 | 13.0 |
+| sumfp | 1.14 | 1.17 | 1.7 | 2.2 | 2.2 |
+| tak | 1.39 | 1.41 | 3.2 | 8.2 | 13.9 |
+| takl | 1.45 | 2.68 | 4.5 | 10.6 | 11.4 |
+
+## 7. Side findings
+
+- **`length` hashes every pair.** `Heap::list_len` and `is_list` detect cycles with a `HashSet` under Rust's default
+  hash (`patina-core/src/heap/mod.rs`, about line 3518). `(length l)` costs 117 cycles an element, against 79 for a loop
+  written in Scheme and run by the VM. Hashing takes at least 25% of `paraffins` and 17% of `destruc` [P]. Two pointers
+  moving at different speeds would do the same check in a few cycles.
+- **Continuation capture is copying.** In `ctak` and `fibc`, 44–49% of the samples copy frames or retire snapshots. A JIT
+  does not touch that.
+
+## Not measured
+
+- Any code generated by Cranelift, its size, or its compile time.
+- x86-64, and Linux.
+- Compiled code's effect on programs that spend their time in allocation or primitives, beyond the prediction.
+- The compact interpreter on whole programs. Section 3 covers two kernels.

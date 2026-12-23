@@ -1,0 +1,125 @@
+diff --color -ruN a/crates/patina-vm/src/runtime/mod.rs b/crates/patina-vm/src/runtime/mod.rs
+--- a/crates/patina-vm/src/runtime/mod.rs	2026-12-23 13:01:54
++++ b/crates/patina-vm/src/runtime/mod.rs	2026-12-23 13:01:54
+@@ -9,6 +9,7 @@
+ pub(crate) mod control;
+ mod execution_state;
+ pub mod vm_state;
++pub mod xstats;
+ 
+ pub(crate) use execution_state::Registers;
+ 
+diff --color -ruN a/crates/patina-vm/src/runtime/vm_state.rs b/crates/patina-vm/src/runtime/vm_state.rs
+--- a/crates/patina-vm/src/runtime/vm_state.rs	2026-12-23 13:01:54
++++ b/crates/patina-vm/src/runtime/vm_state.rs	2026-12-23 13:01:54
+@@ -2532,6 +2532,7 @@
+ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmError> {
+     // The open `AssertNoGc` windows, checked at every poll (#624).
+     let assert_no_gc = AssertNoGcCount::of(&state.heap);
++    super::xstats::init();
+ 
+     // Loop-resident copy of the top frame's code object: dispatch borrows it
+     // instead of cloning the `Rc` out of the frame on every instruction (two
+@@ -3023,6 +3024,11 @@
+             instr,
+             depth,
+         );
++    }
++
++    if unsafe { super::xstats::ON } {
++        let h = state.heap.borrow();
++        super::xstats::step(&h, code, pc, instr, &|r| state.reg_at(base, r));
+     }
+ 
+     match *instr {
+diff --color -ruN a/crates/patina-vm/src/runtime/xstats.rs b/crates/patina-vm/src/runtime/xstats.rs
+--- a/crates/patina-vm/src/runtime/xstats.rs	1969-12-31 16:00:00
++++ b/crates/patina-vm/src/runtime/xstats.rs	2026-12-23 13:01:54
+@@ -0,0 +1,87 @@
++//! THROWAWAY dispatch statistics for the JIT study.
++#![allow(clippy::all, static_mut_refs)]
++use crate::types::{CodeBody, Instruction};
++use patina_core::{Heap, TaggedValue};
++use std::collections::HashMap;
++#[derive(Default)]
++struct Body { n: u64, entries: u64, len: usize, regs: u16, params: u32, self_tail: u64, calls: usize, prims: usize }
++#[derive(Default)]
++struct Site { first: u64, n: u64, miss: u64, kind: u8 }
++#[derive(Default)]
++struct Arith { fix: u64, flo: u64, other: u64 }
++#[derive(Default)]
++pub struct Stats { cls: [u64; 16], bodies: HashMap<u64, Body>, sites: HashMap<(u64, usize), Site>, ar: HashMap<(u64, usize), Arith>, last: (u64, *mut Body) }
++static mut S: Option<Stats> = None;
++pub static mut ON: bool = false;
++unsafe extern "C" { fn atexit(cb: extern "C" fn()) -> i32; }
++extern "C" fn at_exit() { report() }
++pub fn init() { unsafe { if S.is_none() { atexit(at_exit); S = Some(Stats { last: (u64::MAX, std::ptr::null_mut()), ..Default::default() }); ON = std::env::var_os("XSTATS").is_some(); } } }
++const NAMES: [&str; 16] = ["move/const", "global", "closure/cell", "make-closure", "jump", "test+branch", "call", "tail-call", "return", "inline arith", "inline pair/pred", "inline vector", "primitive call", "other", "", ""];
++pub fn step(heap: &Heap, code: &CodeBody, pc: usize, i: &Instruction, reg: &dyn Fn(u16) -> TaggedValue) {
++    use Instruction::*;
++    let s = unsafe { S.as_mut().unwrap() };
++    let id = code as *const CodeBody as u64;
++    if s.last.0 != id {
++        let b = s.bodies.entry(id).or_insert_with(|| Body { len: code.instructions.len(), regs: code.num_regs, calls: code.instructions.iter().filter(|i| matches!(i, Call { .. } | Apply { .. })).count(), prims: code.instructions.iter().filter(|i| matches!(i, CallPrimitive { .. } | CallPrimitiveDirect { .. })).count(), ..Default::default() });
++        s.last = (id, b as *mut Body);
++    }
++    // SAFETY: throwaway; the map's entries move only on insert, after which `last` is refreshed.
++    let b = s.bodies.get_mut(&id).unwrap();
++    b.n += 1;
++    if pc == 0 { b.entries += 1 }
++    let site = |s: &mut Stats, f: u16, tail: bool| {
++        let v = reg(f);
++        let (w, kind) = match heap.get_vm_closure_code(v) { Some(w) => (w.raw(), 1u8), None => (v.raw(), 2) };
++        let e = s.sites.entry((id, pc)).or_default();
++        if e.n == 0 { e.first = w; e.kind = kind }
++        e.n += 1;
++        if e.first != w { e.miss += 1 }
++        let _ = tail;
++    };
++    let c = match i {
++        LoadConst { .. } | LoadImmediate { .. } | Move { .. } => 0,
++        LoadGlobal { .. } | StoreGlobal { .. } | Define { .. } => 1,
++        LoadClosure { .. } | AllocCell { .. } | ReadCell { .. } | WriteCell { .. } => 2,
++        MakeClosure { .. } => 3,
++        Jump { .. } => 4,
++        JumpIf { .. } | JumpUnless { .. } | TestJumpUnless { .. } | JumpUnlessShadowed { .. } => 5,
++        Call { func, .. } => { site(s, *func, false); 6 }
++        TailCall { func, .. } => { site(s, *func, true); 7 }
++        Return { .. } => 8,
++        Add { .. } | Sub { .. } | Mul { .. } | Lt { .. } | NumEq { .. } | AddImm { .. } | SubImm { .. } | LtImm { .. } | NumEqImm { .. } => 9,
++        Cons { .. } | Car { .. } | Cdr { .. } | Not { .. } | NullP { .. } | PairP { .. } | VectorP { .. } | Eq { .. } => 10,
++        VectorRef { .. } | VectorSet { .. } => 11,
++        CallPrimitive { .. } | CallPrimitiveDirect { .. } => 12,
++        _ => 13,
++    };
++    let ab = match i {
++        Add { a, b, .. } | Sub { a, b, .. } | Mul { a, b, .. } | Lt { a, b, .. } | NumEq { a, b, .. } => Some((reg(*a), Some(reg(*b)))),
++        AddImm { a, .. } | SubImm { a, .. } | LtImm { a, .. } | NumEqImm { a, .. } => Some((reg(*a), None)),
++        _ => None,
++    };
++    if let Some((x, y)) = ab {
++        let e = s.ar.entry((id, pc)).or_default();
++        let fx = |v: TaggedValue| v.is_fixnum();
++        if fx(x) && y.map_or(true, fx) { e.fix += 1 } else if !fx(x) && x.as_fixnum().is_none() && heap.type_name(x) == "real" || y.is_some_and(|y| !fx(y)) { e.flo += 1 } else { e.other += 1 }
++    }
++    s.cls[c] += 1;
++}
++pub fn report() {
++    let Some(s) = (unsafe { S.as_mut() }) else { return };
++    if !unsafe { ON } { return }
++    let total: u64 = s.cls.iter().sum();
++    let mut bs: Vec<&Body> = s.bodies.values().collect();
++    bs.sort_by_key(|b| std::cmp::Reverse(b.n));
++    let cover = |q: f64| { let mut acc = 0u64; let mut k = 0; let mut len = 0; for b in &bs { if acc as f64 >= q * total as f64 { break } acc += b.n; k += 1; len += b.len } (k, len) };
++    let entries: u64 = bs.iter().map(|b| b.entries).sum();
++    let over = |t: u64| { let v: Vec<_> = bs.iter().filter(|b| b.entries >= t).collect(); (v.len(), v.iter().map(|b| b.len).sum::<usize>(), v.iter().map(|b| b.n).sum::<u64>() as f64 / total as f64, v.iter().map(|b| b.calls).sum::<usize>(), v.iter().map(|b| b.prims).sum::<usize>(), v.iter().map(|b| b.len).max().unwrap_or(0)) };
++    let sn: u64 = s.sites.values().filter(|x| x.kind == 1).map(|x| x.n).sum();
++    let sm: u64 = s.sites.values().filter(|x| x.kind == 1).map(|x| x.miss).sum();
++    let mono = s.sites.values().filter(|x| x.kind == 1 && x.miss == 0).map(|x| x.n).sum::<u64>();
++    let (mut af, mut al, mut ao, mut mixed) = (0u64, 0u64, 0u64, 0u64);
++    for a in s.ar.values() { af += a.fix; al += a.flo; ao += a.other; if a.fix > 0 && (a.flo + a.other) > 0 { mixed += a.fix + a.flo + a.other } }
++    let wregs: f64 = bs.iter().map(|b| b.regs as f64 * b.entries as f64).sum::<f64>() / entries.max(1) as f64;
++    let _ = bs.iter().map(|b| b.params as u64 + b.self_tail).sum::<u64>();
++    eprintln!("XSTATS {{\"total\":{total},\"entries\":{entries},\"cls\":{{{}}},\"bodies_run\":{},\"c90\":{:?},\"c99\":{:?},\"t100\":{:?},\"t1000\":{:?},\"t10000\":{:?},\"closure_calls\":{sn},\"site_miss\":{sm},\"mono_calls\":{mono},\"fix\":{af},\"flo\":{al},\"oth\":{ao},\"mixed\":{mixed},\"regs\":{wregs:.1}}}",
++        (0..14).map(|k| format!("\"{}\":{}", NAMES[k], s.cls[k])).collect::<Vec<_>>().join(","), bs.len(), cover(0.9), cover(0.99), over(100), over(1000), over(10000));
++}
