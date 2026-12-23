@@ -89,6 +89,8 @@ SUBSET=(
     heap::block_boxes:: # cells, promises, tags, placeholders and markers: theirs (5c.10)
     heap::block_numbers:: # flonums and complex numbers: theirs (5c.10)
     heap::block_ephemerons:: # ephemerons: theirs (5c.10)
+    heap::block_conditions:: # error objects: theirs (5c.10)
+    heap::block_record_types:: # record types: theirs (5c.10)
     heap::symbols:: # symbols: their stores, and the names lent from them (5c.6)
     heap::block_records:: # cells and records: their initializing stores and accessors (5c.8)
 )
@@ -124,11 +126,11 @@ if [[ $custom -eq 0 ]]; then
     fi
     case "$(uname -s)" in
         Darwin)
-            CORE_PASSED=248 CORE_IGNORED=4
+            CORE_PASSED=250 CORE_IGNORED=4
             GC_PASSED=399 GC_IGNORED=26
             ;;
         Linux)
-            CORE_PASSED=248 CORE_IGNORED=4
+            CORE_PASSED=250 CORE_IGNORED=4
             GC_PASSED=399 GC_IGNORED=27
             ;;
         *)

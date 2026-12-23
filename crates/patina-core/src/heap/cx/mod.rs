@@ -403,9 +403,9 @@ impl<'gc> Cx<'gc> {
         let heap = self.heap.borrow();
         let (kind, message, irritants) = heap.get_exception(v.tagged())?;
         Some((
-            kind.clone(),
-            message.to_string(),
-            irritants.iter().map(|&w| self.brand(w)).collect(),
+            kind,
+            message,
+            irritants.into_iter().map(|w| self.brand(w)).collect(),
         ))
     }
 
@@ -414,9 +414,7 @@ impl<'gc> Cx<'gc> {
     /// the message and the irritants [`Cx::get_exception`] makes.
     #[inline]
     pub fn exception_kind(&self, v: Value<'gc>) -> Option<ExceptionKind> {
-        let heap = self.heap.borrow();
-        heap.get_exception(v.tagged())
-            .map(|(kind, _, _)| kind.clone())
+        self.heap.borrow().exception_kind(v.tagged())
     }
 
     /// [`Heap::get_identifier_data`], owned.

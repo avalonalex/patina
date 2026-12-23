@@ -791,10 +791,8 @@ impl<'a> CpsEvaluator<'a> {
             // An interrupt no handler took, raised again by a declining
             // `guard`, leaves as the interrupt it is, for the runner that
             // ends a script on one (#701).
-            let interrupt = heap
-                .borrow()
-                .get_exception(exception_tagged)
-                .is_some_and(|(kind, _, _)| *kind == ExceptionKind::Interrupt);
+            let interrupt =
+                heap.borrow().exception_kind(exception_tagged) == Some(ExceptionKind::Interrupt);
             let err = if interrupt {
                 EvalError::Interrupt
             } else {

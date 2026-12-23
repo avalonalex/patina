@@ -91,7 +91,7 @@ objects: Vec<HeapObjectData>,               // free_objects
 Pairs are in none of them: since 5b.5 (#1054) a pair is a granule of the
 collector's blocks, below, and its word is the granule's address (§3.2).
 
-- `HeapObjectData` has 12 variants beside `Free` (`pub enum
+- `HeapObjectData` has 10 variants beside `Free` (`pub enum
   HeapObjectData`). A VM code descriptor is none of them since 5c.3
   (#1055): it is a `T_CODE` object in the non-moving space (§5.2's "Code
   descriptors"). Nor is a VM closure since 5c.4: it is a headerless object
@@ -104,7 +104,7 @@ collector's blocks, below, and its word is the granule's address (§3.2).
   object of the non-moving space since (§4.7). Nor, since 5c.10, are a
   captured variable's cell, a promise, its box, a prompt tag, a label
   placeholder and a syntactic keyword's marker, nor a flonum, a complex
-  number and an ephemeron (§3.2).
+  number, an ephemeron, an error object and a record type (§3.2).
 - The arenas' allocators (`Heap::alloc_vector`, `alloc_string_chars`, and
   the private `alloc_object` beneath the typed object allocators) pop a
   slot from the arena's free list, and push a new one only when the list is
@@ -306,6 +306,21 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   answers as broken: no program sees the word. The arenas have no ephemeron
   left, so the foreign space reports none; a key may still be an arena's (a
   string, a vector) until 5d.
+- **Error objects** (5c.10; `heap/block_conditions.rs`), §6's conditions, in
+  the small-object space's apart lane, since most are caught and dropped at
+  once: 32 B, a header, whose payload says which kind of error it is, the
+  message, a string, the irritants, a list, and a custom kind's name, a
+  string, or `#f`. The string and the list are the object's own:
+  `Heap::get_exception` copies them, so a program that changes what
+  `error-object-irritants` answered changes no error object. A predicate
+  reads the header alone (`Heap::exception_kind`).
+- **Record types** (5c.10; `heap/block_record_types.rs`), in the non-moving
+  space: §6's 64 B, of which the name, a symbol, the fields' names, a vector
+  of symbols that is the type's own, and their count are in use, and the
+  parent, the uid, the flags and the pointer mask are at rest until something
+  reads them. A record's `equal?` hash starts with its type's name's hash,
+  where it was the type's slot until 5c.10: an address would change a table's
+  order from run to run.
 
 **A `111` word is told by magnitude** since 5c.2 (#1055): any of its bits
 36–47 set means a block address, none an arena index (#1052's rule;
@@ -940,8 +955,8 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | a prompt tag (5c.10: no arena variant) | `name`, a symbol of the name it was made with (4g.2, #1020), which the intern table does not hold, so this edge alone keeps it and a dead tag's name is swept with it; `id` numbers its written form. Identity is the word, on both backends: a VM prompt holds the tag's word, and so does a tree-walker `PromptFrame`, whose derived trace visits it |
 | `Identifier` | `name`, its spelling's symbol (§9.1, #790): interned, for every identifier but a relinked one, whose symbol no table holds; either way this edge keeps it, since the table is weak (5c.6, §9.2); and no value besides: `scopes` sets its set's bit in `MarkBits::scope_sets` (§4.2, §9.9, #788) and `source` its location entry's bit (§9.1, #791), which the sweep reads; `written` and `relinked` are flags |
 | a complex number (5c.10: no arena variant, nor has a flonum, a leaf) | its real and imaginary parts |
-| `Exception` | each of `irritants` |
-| `RecordType` | `name` and each of `fields`, symbols (4g.5, #1023), which these edges keep, the intern table being weak (5c.6); its identity is its word, which `define-record-type`'s generativity needs |
+| an error object (5c.10: no arena variant) | its message, a string, its irritants, a list, and a custom kind's name, a string or `#f`; which kind it is, in its header, is no value |
+| a record type (5c.10: no arena variant) | its name, a symbol, and the vector of its fields' names, symbols (4g.5, #1023), which these edges keep, the intern table being weak (5c.6); its identity is its word, which `define-record-type`'s generativity needs |
 | `Record` | `record_type`, its type's `RecordType` object (4g.4, #1022), which `%record-type-of` answers, so the type a program reads from a record is one object and an ephemeron keyed by it holds while the record lives; each of `fields`, a plain `Box<[TaggedValue]>` since 4g.6 (#1024) |
 | a parameter (5c.5: no arena variant) | traced by the marker from core's layout table, not by `trace_object_children`: its value and its converter, fixnum 0 where it has none; the reference walks trace it the same way (`Heap::trace_block_object`) |
 | a promise (5c.10: no arena variant, nor has its box) | its box (4g.3, #1021): promises that SRFI 45's iterative forcing joins share one box: `Heap::promise_update` copies the inner box's state into the outer promise's box and re-points the inner promise at the outer's box, both through the funnel |
@@ -4937,7 +4952,7 @@ an unbranded record. A check build refuses a carried record that is a
 placeholder, a read-through record or the by-name record
 (`Record::refused_as_a_link`), as `LinkTable::link_in` refuses a pinned
 one, and a `Carried` whose handle early binding branded. The byte account charges a relink its 48 bytes, `carried` of them since
-#1026, and the object's slot is 72 bytes as before (`the_object_slots_size_is_watched`). The desugarer
+#1026, and the object's slot was 72 bytes as before, and is 64 since 5c.10 moved error objects (`the_object_slots_size_is_watched`). The desugarer
 makes one for each relinked identifier among the literals of a macro it
 compiles (`Desugarer::relinks_carried_by`), which only a generated macro
 has, and puts each back in the table of a form that expands the macro,

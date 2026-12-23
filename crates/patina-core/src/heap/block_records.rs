@@ -25,7 +25,6 @@
 //! [`BindingCell`]: crate::binding_record::BindingCell
 
 use super::block_objects::{BINDING_RECORD, GLOBAL_CELL, HEADER_CODE};
-use super::block_pairs::collector_out;
 use super::layouts::{BindingRecord, GlobalCell};
 use super::{GC_CHECK, Heap, check_storable};
 use crate::census::Site;
@@ -78,7 +77,7 @@ impl Heap {
     ) -> TaggedValue {
         check_storable(value, "binding cell");
         debug_assert!(owner.is_fixnum());
-        let cell = self.alloc_record_words([
+        let cell = self.alloc_old_words([
             GLOBAL_CELL,
             value.raw(),
             TaggedValue::fixnum(0).raw(),
@@ -107,7 +106,7 @@ impl Heap {
         flags: TaggedValue,
     ) -> TaggedValue {
         debug_assert!(flags.is_fixnum());
-        let record = self.alloc_record_words([
+        let record = self.alloc_old_words([
             BINDING_RECORD,
             cell.raw(),
             parent.unwrap_or(TaggedValue::fixnum(0)).raw(),
@@ -121,24 +120,6 @@ impl Heap {
             RECORD_BYTES,
         );
         record
-    }
-
-    /// An object of `words`, allocated old in the non-moving space.
-    fn alloc_record_words(&mut self, words: [u64; RECORD_BYTES / 8]) -> TaggedValue {
-        self.note_alloc(RECORD_BYTES);
-        self.block_objects_since_gc += 1;
-        self.block_bytes_since_gc += RECORD_BYTES;
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        let start = region.alloc_old(&self.mutator, RECORD_BYTES);
-        // SAFETY: initializing stores into the 32 bytes `alloc_old` just
-        // took for this heap's carrier: 16-aligned, of the data, reached
-        // through the reservation's provenance, and named by no word until
-        // this one is made (the raw access `HeapSlot::at`'s contract allows
-        // for an object's words written as it is made).
-        unsafe { start.cast().write(words) };
-        self.object_word(start)
     }
 
     /// The word after the header of the cell or record `word`, whose header

@@ -2200,17 +2200,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                 edges.source(source.index());
             }
 
-            HeapObjectData::Exception {
-                // Which kind of condition; `Custom` carries a string.
-                kind: _,
-                // A string.
-                message: _,
-                irritants,
-            } => {
-                for &irritant in irritants {
-                    edges.value(irritant);
-                }
-            }
             HeapObjectData::Macro {
                 id,
                 literals,
@@ -2228,14 +2217,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                 // templates hold, recorded as an identifier's is so that the
                 // sweep keeps it while the macro lives (#789).
                 edges.scope_set(scopes.index());
-            }
-            // Its name and its fields' names, symbols (4g.5, #1023):
-            // which these edges keep, the intern table being weak (5c.6).
-            HeapObjectData::RecordType { name, fields } => {
-                edges.value(*name);
-                for &field in fields.iter() {
-                    edges.value(field);
-                }
             }
             HeapObjectData::Record {
                 record_type,
