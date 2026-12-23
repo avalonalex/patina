@@ -60,7 +60,7 @@ struct Shape {
     held: Vec<Owned>,
 }
 
-/// What one marking found: each made value's mark, each ephemeron's
+/// What one marking found: each made value's mark, each marked ephemeron's
 /// brokenness, the arenas' counts, and the bytes it found live, payloads,
 /// frames, scope sets and document entries among them.
 #[derive(Debug, PartialEq, Eq)]
@@ -89,7 +89,7 @@ enum Finish {
 
 fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits, finish: Finish) -> (Outcome, u64) {
     // A pair's mark is the region's after its major (5b.5, #1054).
-    let marked = shape
+    let marked: Vec<Option<bool>> = shape
         .made
         .iter()
         .map(|&v| {
@@ -101,10 +101,13 @@ fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits, finish: Finish) 
                 .or_else(|| Some(heap.survives(&marks, v)))
         })
         .collect();
-    let broken = shape
-        .made
-        .iter()
-        .map(|&v| heap.ephemeron_state(v).map(|pair| pair.is_none()))
+    // Asked of the survivors alone: a major of `MarkRegion` has freed a dead
+    // ephemeron's granules by now (5c.10), and reading it is a stale read.
+    let broken = (shape.made.iter().zip(&marked))
+        .map(|(&v, &marked)| {
+            let state = (marked == Some(true)).then(|| heap.ephemeron_state(v))?;
+            state.map(|pair| pair.is_none())
+        })
         .collect();
     let m = marks.marked();
     let counts = [m.pairs, m.vectors, m.strings, m.objects];

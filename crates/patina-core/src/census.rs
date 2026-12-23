@@ -53,7 +53,6 @@ pub enum Site {
     MutableCell,
     ClosureFreeVar,
     PromiseUpdate,
-    BreakEphemeron,
     RecordSet,
     ParameterInstall,
     ParameterInstallConverted,
@@ -93,7 +92,7 @@ pub enum Site {
 }
 
 impl Site {
-    pub const ALL: [Site; 18] = [
+    pub const ALL: [Site; 17] = [
         Site::SetCar,
         Site::SetCdr,
         Site::VectorSet,
@@ -101,7 +100,6 @@ impl Site {
         Site::MutableCell,
         Site::ClosureFreeVar,
         Site::PromiseUpdate,
-        Site::BreakEphemeron,
         Site::RecordSet,
         Site::ParameterInstall,
         Site::ParameterInstallConverted,
@@ -124,7 +122,6 @@ impl Site {
             Site::MutableCell => "write_mutable_cell",
             Site::ClosureFreeVar => "set_vm_closure_free_var",
             Site::PromiseUpdate => "promise_update",
-            Site::BreakEphemeron => "break_ephemeron",
             Site::RecordSet => "record_set",
             Site::ParameterInstall => "parameter_install",
             Site::ParameterInstallConverted => "parameter_install_converted",
@@ -441,6 +438,7 @@ pub(crate) mod imp {
     ];
     pub(crate) const V_REAL: usize = 2;
     pub(crate) const V_COMPLEX: usize = 3;
+    pub(crate) const V_EPHEMERON: usize = 22;
     pub(crate) const V_RECORD: usize = 11;
     pub(crate) const V_IDENTIFIER: usize = 12;
     /// A symbol, in the blocks since 5c.6.

@@ -29,7 +29,7 @@
 //! the same hash. What a program can see of that is nothing, by three rules:
 //! whatever holds a symbol's word is traced, or holds it for no longer than
 //! a call beneath which nothing collects; an ephemeron holds an interned key
-//! as an ordinary field ([`Heap::is_strong_key`]), so that no program sees
+//! as an ordinary field (`heap/block_ephemerons.rs`), so that no program sees
 //! one broken whose key it can make again; and a symbol's hash is its
 //! name's. `docs/GC_DESIGN.md` §9.2 has the rules, and the tests that hold
 //! them.
@@ -61,7 +61,7 @@ const _: () = {
 
 /// A long symbol's header payload where the intern table does not hold it;
 /// 0 where it does.
-const LONE: u64 = 1;
+pub(super) const LONE: u64 = 1;
 
 /// The longest name a symbol holds in place.
 pub(super) const INLINE_MAX: usize = SMALL_MAX - NAME;
@@ -278,48 +278,6 @@ impl Heap {
     pub(crate) fn is_interned_symbol(&self, value: TaggedValue) -> bool {
         self.get_symbol_name(value)
             .is_some_and(|name| self.interned(self.intern_table.hash(name), name) == Some(value))
-    }
-
-    /// Whether an ephemeron whose key is `key` holds it as an ordinary
-    /// field: an interned symbol, which a program can make again from its
-    /// name (ruling 8 on #782). For the markings: a major has the heap's
-    /// collector out, so this reads the symbol's header by the reservation's
-    /// base, and only that, where [`Heap::is_interned_symbol`] asks the
-    /// table.
-    ///
-    /// # Safety
-    ///
-    /// `key` is a word of this heap that no collection has freed: the key of
-    /// an ephemeron marking reached and nothing has broken, whose key every
-    /// earlier major marked.
-    ///
-    /// # Panics
-    ///
-    /// Where `key`'s address is outside the heap's reservation.
-    pub(super) unsafe fn is_strong_key(&self, key: TaggedValue) -> bool {
-        if !key.is_block_object() {
-            return false;
-        }
-        let address = Address::of_word(key.to_word()).get();
-        assert!(
-            self.reservation_range.contains(&address),
-            "an ephemeron's key outside the heap's reservation"
-        );
-        // SAFETY: an address of the reservation, 16-aligned
-        // (`Address::of_word`), of an object the caller promises is there,
-        // so its header, the first word of every block object under `111`,
-        // is initialized, and a marking writes no object.
-        let header = unsafe {
-            self.reservation_base
-                .with_addr(std::num::NonZeroUsize::new_unchecked(address))
-                .cast::<u64>()
-                .read()
-        };
-        match header & HEADER_CODE {
-            SYMBOL => true,
-            LONG_SYMBOL => header >> 16 != LONE,
-            _ => false,
-        }
     }
 
     /// A symbol named `name` that the intern table does not hold: a relinked
@@ -683,8 +641,7 @@ mod tests {
             heap.alloc_symbol(&long),
         ];
         for key in keys {
-            // SAFETY: a symbol just made.
-            let strong = unsafe { heap.is_strong_key(key) };
+            let strong = heap.is_strong_key(key);
             assert_eq!(strong, heap.is_interned_symbol(key), "by header and table");
         }
         let made = keys.map(|key| {

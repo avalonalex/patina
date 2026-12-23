@@ -281,18 +281,24 @@ impl KindLayout {
     /// The byte offsets of an ephemeron kind's key, datum and link, or
     /// `None` for a kind that is not one: `LayoutTable::new` admits a kind
     /// with all three or none, and only a headered one (5a.7).
-    pub fn ephemeron_offsets(&self) -> Option<(u16, u16, u16)> {
-        let at = |role: FieldRole| {
-            self.fields
-                .iter()
-                .find(|f| f.role == role)
-                .map(|f| f.offset)
-        };
-        Some((
-            at(FieldRole::EphemeronKey)?,
-            at(FieldRole::EphemeronDatum)?,
-            at(FieldRole::Link)?,
-        ))
+    pub const fn ephemeron_offsets(&self) -> Option<(u16, u16, u16)> {
+        let (mut key, mut datum, mut link) = (0, 0, 0);
+        let mut i = 0;
+        while i < self.fields.len() {
+            let field = &self.fields[i];
+            match field.role {
+                FieldRole::EphemeronKey => key = field.offset,
+                FieldRole::EphemeronDatum => datum = field.offset,
+                FieldRole::Link => link = field.offset,
+                _ => {}
+            }
+            i += 1;
+        }
+        // Word 0 is the header, so an offset of 0 is one not found.
+        if key == 0 || datum == 0 || link == 0 {
+            return None;
+        }
+        Some((key, datum, link))
     }
 
     /// Its size in bytes with a tail of `len` units, rounded up to the
@@ -452,6 +458,11 @@ pub struct LayoutTable {
     /// of their fields: each by index, zero for any other
     /// ([`KindLayout::plain`]; 5c.8, #1055).
     plain: [Plain; 256],
+    /// Each ephemeron kind's key, datum and link, by the kind's index, as
+    /// the words' indices; zeros for any other kind, whose word 0 is no key
+    /// (an ephemeron is headered). Read for every ephemeron met and woken,
+    /// where searching the kind's fields each time cost (5c.10, #1055).
+    ephemerons: [[u8; 3]; 256],
 }
 
 /// What the marker needs of a kind of a fixed size whose words are values
@@ -505,6 +516,7 @@ impl LayoutTable {
         let mut pair_kinds = [0u64; 4];
         let mut traced_kinds = [0u64; 4];
         let mut plain = [Plain::NONE; 256];
+        let mut ephemerons = [[0u8; 3]; 256];
         let mut i = 0;
         while i < kinds.len() {
             let kind = &kinds[i];
@@ -514,6 +526,13 @@ impl LayoutTable {
             );
             check_kind(kind);
             plain[i] = kind.plain();
+            if let Some((key, datum, link)) = kind.ephemeron_offsets() {
+                assert!(
+                    key < 8 * 256 && datum < 8 * 256 && link < 8 * 256,
+                    "layout: an ephemeron's words are among its first 256"
+                );
+                ephemerons[i] = [(key / 8) as u8, (datum / 8) as u8, (link / 8) as u8];
+            }
             if !kind.is_pointer_free() {
                 traced_kinds[i / 64] |= 1 << (i % 64);
             }
@@ -592,6 +611,7 @@ impl LayoutTable {
             pair_kinds,
             traced_kinds,
             plain,
+            ephemerons,
         }
     }
 
@@ -698,6 +718,17 @@ impl LayoutTable {
     pub const fn is_traced(&self, id: KindId) -> bool {
         let i = id.index();
         self.traced_kinds[i / 64] & (1 << (i % 64)) != 0
+    }
+
+    /// [`KindLayout::ephemeron_offsets`] of `id`'s kind, read from what the
+    /// table made with it.
+    #[inline(always)]
+    pub(crate) const fn ephemeron_offsets(&self, id: KindId) -> Option<(u16, u16, u16)> {
+        let [key, datum, link] = self.ephemerons[id.index()];
+        if key == 0 {
+            return None;
+        }
+        Some((8 * key as u16, 8 * datum as u16, 8 * link as u16))
     }
 
     /// What the marker needs of `id`'s kind where it is plain, else a
@@ -973,6 +1004,18 @@ pub unsafe trait ObjectModel: LayoutPromise + Sized + 'static {
     fn is_reference(word: crate::Word) -> bool {
         Self::LAYOUT.names_block_object(word)
             || Self::FOREIGN_TAGS & (1 << (word.raw() & 0b111)) != 0
+    }
+
+    /// Whether an ephemeron holds its key as an ordinary field, where the
+    /// key is an object of the blocks with this header: one a program can
+    /// make again `eq?`-identically from data, core's interned symbols
+    /// (`PRD/GC_PRD.md` §9.5, "Canonicality"). The marker asks it of a key
+    /// not marked yet, of a headered kind alone, and then marks the key with
+    /// the datum. No kind's, the default; `declare_layouts!`' `held_keys:`
+    /// clause names the function (5c.10, #1055).
+    #[inline]
+    fn holds_key(_header: crate::Word) -> bool {
+        false
     }
 
     /// One step of the walk state's drain, for a visitor over this model:
@@ -1764,6 +1807,7 @@ macro_rules! declare_layouts {
         $(foreign_tags: $ftags:expr;)?
         $(alias_tags: $($afrom:literal => $akind:ident),+ ;)?
         $(header_alias_tags: $($hfrom:literal => $hto:literal),+ ;)?
+        $(held_keys: $held:path;)?
         $(
             kind $kind:ident = $id:literal {
                 tag: $tag:expr,
@@ -1859,6 +1903,12 @@ macro_rules! declare_layouts {
             type Heap = $crate::declare_layouts!(@or_unit $($heap)?);
             type Hosts = $crate::declare_layouts!(@or_unit $($hosts)?);
             const FOREIGN_TAGS: u8 = 0 $(| $ftags)?;
+            $(
+                #[inline]
+                fn holds_key(header: $crate::Word) -> bool {
+                    $held(header)
+                }
+            )?
         }
 
         // A fixnum's tag, 0, is never an object's: the marker parks a block
@@ -2059,6 +2109,13 @@ mod tests {
             );
         }
         assert!(!TABLE.is_traced(Bytes::KIND) && TABLE.is_traced(Pair::KIND));
+        // And each ephemeron kind's three words, for that kind alone.
+        for kind in TABLE.kinds {
+            let offsets = TABLE.ephemeron_offsets(kind.id);
+            assert_eq!(offsets, kind.ephemeron_offsets(), "{}", kind.name);
+            assert_eq!(offsets.is_some(), kind.id == Ephemeron::KIND);
+        }
+        assert_eq!(TABLE.ephemeron_offsets(Ephemeron::KIND), Some((8, 16, 24)));
     }
 
     /// The plain kinds are the headered ones with no tail and no word the

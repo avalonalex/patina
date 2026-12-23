@@ -741,11 +741,11 @@ mod tests {
             );
         }
 
-        assert_eq!(Site::ALL.len(), 18);
+        assert_eq!(Site::ALL.len(), 17);
         for (index, site) in Site::ALL.iter().enumerate() {
             assert_eq!(*site as usize, index, "{site:?}");
         }
-        assert_eq!(Site::TwContinuationDefine as usize, 16);
+        assert_eq!(Site::TwContinuationDefine as usize, 15);
         assert_eq!(Site::ALL.last(), Some(&Site::EnvRecordRepoint));
         assert_eq!(Site::EnvRecordRepoint.name(), "env_record_repoint");
     }

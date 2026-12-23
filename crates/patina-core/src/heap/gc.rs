@@ -1828,8 +1828,7 @@ impl<'h> GcVisitor<'h> {
             return;
         }
         self.ephemeron_checks += 1;
-        // SAFETY: the key of an ephemeron marking reached, not broken.
-        if self.value_is_live(key) || unsafe { self.heap.is_strong_key(key) } {
+        if self.value_is_live(key) || self.heap.is_strong_key(key) {
             self.visit(key);
             self.visit(datum);
         } else {
@@ -2023,7 +2022,7 @@ pub(crate) trait ArenaEdges: patina_gc::SlotVisitor<CoreModel> {
 
     /// An ephemeron, with its pair, `None` once broken (SRFI 124): its key
     /// and datum are not edges, and the marking decides what to trace.
-    fn arena_ephemeron(&mut self, tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>);
+    fn ephemeron_pair(&mut self, tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>);
 
     /// The object being traced, recorded for a check build's owner check
     /// of the payloads it reports ([`trace_host`]).
@@ -2140,6 +2139,9 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
     edges.payload(data.payload_bytes());
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     edges.set_tracing(tv);
+    // Named by the check builds alone.
+    #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+    let _ = tv;
     match data {
             // Leaves: no embedded heap references. Filing a variant here that
             // holds a value is a use-after-free, not a compile error
@@ -2161,14 +2163,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
             | HeapObjectData::Port(_)
             // A swept slot.
             | HeapObjectData::Free => {}
-
-            // Weak key, SRFI 124: neither field is traced as an edge. The
-            // datum must survive only as long as the *key* does, so tracing
-            // either one unconditionally would be wrong — tracing the key
-            // would make the pair strong, and tracing the datum would let a
-            // dead key keep it alive. `meet_ephemeron` traces both only once
-            // the key is marked some other way: now, or when a mark wakes it.
-            HeapObjectData::Ephemeron(pair) => edges.arena_ephemeron(tv, *pair),
 
             // A VM continuation's payload (#945): the VM's head, its
             // extents' vectors and fixnums, and its copy of the register
@@ -3009,8 +3003,7 @@ pub(crate) fn run_mark_phase_by_rounds(
                 continue;
             };
             visitor.ephemeron_checks += 1;
-            // SAFETY: as `meet_ephemeron`'s.
-            if visitor.value_is_live(key) || unsafe { heap.is_strong_key(key) } {
+            if visitor.value_is_live(key) || heap.is_strong_key(key) {
                 visitor.visit(key);
                 visitor.visit(datum);
                 progressed = true;
@@ -3147,7 +3140,7 @@ impl ArenaEdges for GcVisitor<'_> {
     }
 
     #[inline(always)]
-    fn arena_ephemeron(&mut self, tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>) {
+    fn ephemeron_pair(&mut self, tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>) {
         self.meet_ephemeron(tv, pair);
     }
 
@@ -3199,7 +3192,7 @@ unsafe impl GcSlotVisitor<CoreModel> for GcVisitor<'_> {
 
     /// Both marked strongly: the key and the datum are retained, which can
     /// only keep alive (the leak direction), never free. No path in core
-    /// reports an ephemeron here: the arena's ephemerons keep the marker's
+    /// reports an ephemeron here: the heap's ephemerons go to this marker's
     /// own pending map (`GcVisitor::meet_ephemeron`, 5a.12b),
     /// which breaks one whose key dies. But safe code can reach this, and a
     /// panic mid-marking would leave the frames it counted re-stamped

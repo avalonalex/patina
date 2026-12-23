@@ -6,8 +6,8 @@
 //!
 //! **How it splits the work with the marker.** The marker owns the
 //! traversal: it marks each arena word through [`ForeignSpace::mark`],
-//! queues it, asks [`ForeignSpace::ephemeron`] whether it is one, and
-//! resolves the ephemerons in its own fixpoint. The space owns the mark
+//! queues it, and resolves the ephemerons, which are all the blocks' since
+//! 5c.10 (#1055), in its own fixpoint. The space owns the mark
 //! bits ([`MarkBits`], sized to the arenas as core's marking sizes them)
 //! and the object trace. A value an object holds goes back to the marker
 //! as a pinned report; a host payload is traced here, inline, as
@@ -16,11 +16,10 @@
 //! #1053, 2026-12-15); scope sets, document entries and payload bytes are
 //! counted into the bits; a unit's link table is traced once a marking.
 //!
-//! **Nothing is freed or broken through it.** It holds the heap shared,
-//! as a marking does, so [`ForeignSpace::break_ephemeron`] and
-//! [`ForeignSpace::sweep`] record and do not write: the caller breaks the
-//! recorded ephemerons and sweeps with the bits through `&mut Heap` once
-//! the major returns, inside the same pause ([`mark_with_region`]).
+//! **Nothing is freed through it.** It holds the heap shared, as a marking
+//! does, so [`ForeignSpace::sweep`] records and does not write: the caller
+//! sweeps with the bits through `&mut Heap` once the major returns, inside
+//! the same pause ([`mark_with_region`]).
 //!
 //! **The epilogue runs in contract order** (§9.9): the major is lent
 //! core's payload table ([`CorePayloads`]), which its step 6 prunes,
@@ -48,8 +47,7 @@ use super::account;
 use super::code_store::{CODE_ID, CodeStore};
 use super::finalize::LentChecks;
 use super::gc::{
-    ArenaEdges, BitSet, MarkBits, PairMarks, trace_children, trace_heap_roots, trace_host,
-    trace_payload,
+    ArenaEdges, MarkBits, PairMarks, trace_children, trace_heap_roots, trace_host, trace_payload,
 };
 use super::host_payloads::{HostPayload, HostPayloadTable};
 use super::layouts::{Code, CoreModel, Pair};
@@ -69,11 +67,6 @@ pub(crate) struct ArenaSpace<'h> {
     /// The link table traced last, which spares a unit's members the
     /// set's probe (#943).
     last_link_table: usize,
-    /// The ephemerons the marker broke, for the caller to break.
-    broken: Vec<Word>,
-    /// One bit per object slot, set for each in `broken`: sized when the
-    /// first is broken.
-    broken_bits: Option<BitSet>,
     /// What the last sweep kept, for L.
     live: u64,
 }
@@ -93,15 +86,13 @@ impl<'h> ArenaSpace<'h> {
             },
             seen_link_tables: FxHashSet::default(),
             last_link_table: 0,
-            broken: Vec::new(),
-            broken_bits: None,
             live: 0,
         }
     }
 
-    /// The bits, and the ephemerons to break, once the major is done.
-    fn finish(self) -> (MarkBits, Vec<Word>) {
-        (self.marks, self.broken)
+    /// The bits, once the major is done.
+    fn finish(self) -> MarkBits {
+        self.marks
     }
 
     /// The value `word` names, where it is an arena's object of this heap:
@@ -132,8 +123,8 @@ impl<'h> ArenaSpace<'h> {
 // only for a word `arena_value` refuses, which names no arena object;
 // (2) `trace` runs core's object trace, which reports every value an
 // object holds (each arm names its fields, #623) and traces host payloads
-// inline, and reports no ephemeron's pair: the marker asks `ephemeron`
-// first and traces only what answers `None`; (3) `is_marked` reads the same
+// inline, and reports no ephemeron's pair, since no arena object is one;
+// (3) `is_marked` reads the same
 // bits; (4) `sweep` frees nothing: the caller sweeps with these bits after
 // the major (`mark_with_region`), and `Heap::sweep` frees only unmarked
 // slots; (5) `heap` answers the heap the space borrows shared for the
@@ -170,40 +161,11 @@ unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
         self.marks.is_marked(self.arena_value(word)?)
     }
 
-    #[inline]
-    fn ephemeron(&self, word: Word) -> Option<Option<(Word, Word)>> {
-        // SAFETY: as `arena_value`'s; the tag is read first, so a pair,
-        // vector or string, which is most of what the marker asks about,
-        // answers with no bounds check, and an object's index is checked
-        // by the slice read below.
-        let tv = unsafe { TaggedValue::from_word(word) };
-        if !tv.is_arena_object() {
-            return None;
-        }
-        // Read raw, as the object trace reads a slot: a word naming a freed
-        // slot is the sweep's to diagnose (`mark_free_slots`, "marking
-        // reached it"), not an accessor's use-after-free, which would name
-        // the program's read rather than the marking's reach.
-        let super::HeapObjectData::Ephemeron(pair) = self.heap.objects[tv.heap_index() as usize]
-        else {
-            return None;
-        };
-        let broken = self
-            .broken_bits
-            .as_ref()
-            .is_some_and(|bits| bits.get(tv.heap_index() as usize));
-        // A reference to an interned symbol is strong (ruling 8 on #782):
-        // the program can make the key again from its name, and would find
-        // the ephemeron broken.
-        //
-        // SAFETY: a marked ephemeron's key, which this major has not broken.
-        if pair.is_some_and(|(key, _)| !broken && unsafe { self.heap.is_strong_key(key) }) {
-            return None;
-        }
-        Some(
-            pair.filter(|_| !broken)
-                .map(|(key, datum)| (key.to_word(), datum.to_word())),
-        )
+    /// No arena object is one since 5c.10 (#1055): the marker resolves an
+    /// ephemeron of the blocks itself.
+    #[inline(always)]
+    fn ephemeron(&self, _word: Word) -> Option<Option<(Word, Word)>> {
+        None
     }
 
     fn trace<V: ForeignVisitor<CoreModel> + ?Sized>(&mut self, word: Word, visitor: &mut V) {
@@ -225,15 +187,8 @@ unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
         trace_children(&mut edges, heap, tv);
     }
 
-    fn break_ephemeron(&mut self, word: Word) {
-        let tv = self
-            .arena_value(word)
-            .expect("a broken word this space marked");
-        let objects = self.heap.objects.len();
-        self.broken_bits
-            .get_or_insert_with(|| BitSet::new(objects))
-            .set(tv.heap_index() as usize);
-        self.broken.push(word);
+    fn break_ephemeron(&mut self, _word: Word) {
+        unreachable!("an ephemeron of an arena, where `ephemeron` answers that none is")
     }
 
     fn sweep(&mut self) {
@@ -329,21 +284,12 @@ impl<V: ForeignVisitor<CoreModel> + ?Sized> ArenaEdges for ArenaTrace<'_, '_, '_
         links.trace(self);
     }
 
-    /// An ephemeron keyed by an interned symbol, which holds both of its
-    /// pair: [`ForeignSpace::ephemeron`] answers `None` for it, so the
-    /// marker traces it as any object. Every other answers `Some` there, and
-    /// is not traced. Should one be, both are reported strongly, which can
+    /// No arena object is an ephemeron (5c.10, #1055), so nothing traced here
+    /// reports one. Should something, both are reported strongly, which can
     /// only keep alive, never free, as `GcVisitor`'s
     /// `SlotVisitor::ephemeron` does (decision 5 on #1053).
-    fn arena_ephemeron(&mut self, _tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>) {
+    fn ephemeron_pair(&mut self, _tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>) {
         if let Some((key, datum)) = pair {
-            #[cfg(debug_assertions)]
-            {
-                // SAFETY: as `ArenaSpace::ephemeron`'s, which answered
-                // `None`.
-                let strong = unsafe { self.space.heap.is_strong_key(key) };
-                assert!(strong, "a weak ephemeron traced through the foreign space");
-            }
             self.value(key);
             self.value(datum);
         }
@@ -685,8 +631,8 @@ impl EmbedderSteps<CoreModel> for CoreSteps<'_> {
 /// heap's own roots before `roots`, core's payload table pruned at step 6
 /// with core's own tables ([`CoreSteps`]), the registry classified at step
 /// 7, the code store's dead entries taken at step 8. Once it returns, the
-/// classification's port charges are taken ([`Heap::finish_lent_classification`])
-/// and the ephemerons it broke are broken. Answers the bits for
+/// classification's port charges are taken
+/// ([`Heap::finish_lent_classification`]). Answers the bits for
 /// [`Heap::sweep_after_epilogue`], which must follow, as a sweep follows
 /// any marking (#991), and runs nothing the epilogue ran. The heap's
 /// carrier, which pairs are allocated for (5b.5, #1054), is lent in the
@@ -708,7 +654,7 @@ pub(crate) fn mark_with_region(
     {
         checks.registered = finals.registered().collect();
     }
-    let (mut marks, broken, frame_bytes, watch, finals, dead_symbols) = {
+    let (mut marks, frame_bytes, watch, finals, dead_symbols) = {
         let shared = &*heap;
         let mut walks = TreeWalks::marking(shared);
         let mut space = ArenaSpace::new(shared);
@@ -740,17 +686,10 @@ pub(crate) fn mark_with_region(
             &mut steps,
         );
         let finals = std::mem::take(&mut weak.finals);
-        let (marks, broken) = space.finish();
+        let marks = space.finish();
         let frame_bytes = walks.take_frame_bytes();
         let watch = walks.take_watch();
-        (
-            marks,
-            broken,
-            frame_bytes,
-            watch,
-            finals,
-            steps.dead_symbols,
-        )
+        (marks, frame_bytes, watch, finals, steps.dead_symbols)
     };
     heap.intern_table.remove(&dead_symbols);
     marks.frame_bytes += frame_bytes;
@@ -803,12 +742,6 @@ pub(crate) fn mark_with_region(
         checks.dead_payloads = std::mem::take(&mut payloads.dead);
     }
     heap.finish_lent_classification(&queued, &checks);
-    for word in broken {
-        // SAFETY: a word the space marked and the marker broke, an arena
-        // ephemeron's own, which the shared borrow that just ended kept
-        // unchanged: it is marked, so no sweep has freed it.
-        heap.break_ephemeron(unsafe { TaggedValue::from_word(word) });
-    }
     marks
 }
 

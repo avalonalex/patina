@@ -125,6 +125,12 @@ impl TaggedValue {
     /// that only display registers render it as `#<dead>`.
     pub const DEAD_SLOT: Self = Self(0xE8 | Self::TAG_SPECIAL);
 
+    /// What the collector writes into a broken ephemeron's key and datum
+    /// (5c.10, #1055). Never produced by any constructor and never handed
+    /// out: [`Heap::ephemeron_state`](crate::Heap::ephemeron_state), the one
+    /// read of either, answers that the ephemeron is broken instead.
+    pub(crate) const BWP: Self = Self(0x30 | Self::TAG_SPECIAL);
+
     // =========================================================================
     // Fixnum Constants and Operations
     // =========================================================================
@@ -873,6 +879,8 @@ const _: () = assert!(TaggedValue::GENERATION_SHIFT == patina_gc::STAMP_SHIFT);
 // marker and verifier refuse both in an object.
 const _: () = assert!(TaggedValue::GC_POISON.0 == patina_gc::GC_POISON.raw());
 const _: () = assert!(TaggedValue::DEAD_SLOT.0 == patina_gc::DEAD_SLOT.raw());
+// And the word its marker breaks an ephemeron with (5c.10, #1055).
+const _: () = assert!(TaggedValue::BWP.0 == patina_gc::BWP.raw());
 // The magnitude test under `111` (5c.2, #1055): no arena reference sets a
 // block bit, at the index's top (`u32::MAX << 3`, bit 34) nor in a check
 // build's stamp, and the bits are exactly 36 to 47.
@@ -1288,6 +1296,7 @@ mod tests {
             TaggedValue::GC_POISON,
             TaggedValue::IMPORTED,
             TaggedValue::UNBOUND,
+            TaggedValue::BWP,
         ] {
             assert_ne!(dead, other);
         }
@@ -1311,8 +1320,27 @@ mod tests {
             TaggedValue::GC_POISON,
             TaggedValue::IMPORTED,
             TaggedValue::DEAD_SLOT,
+            TaggedValue::BWP,
         ] {
             assert_ne!(unbound, other, "{other:?}");
+        }
+    }
+
+    /// A broken ephemeron's word (5c.10, #1055), likewise.
+    #[test]
+    fn bwp_is_a_distinct_immediate() {
+        let bwp = TaggedValue::BWP;
+        assert!(bwp.is_special() && bwp.is_immediate() && !bwp.is_heap_pointer());
+        for other in [
+            TaggedValue::FALSE,
+            TaggedValue::TRUE,
+            TaggedValue::NULL,
+            TaggedValue::EOF,
+            TaggedValue::UNSPECIFIED,
+            TaggedValue::GC_POISON,
+            TaggedValue::IMPORTED,
+        ] {
+            assert_ne!(bwp, other, "{other:?}");
         }
     }
 
