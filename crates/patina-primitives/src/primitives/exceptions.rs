@@ -150,8 +150,8 @@ pub(super) fn error_object_message<'gc>(
         });
     }
 
-    let message = match cx.get_exception(args[0]) {
-        Some((_kind, message, _irritants)) => message,
+    let message = match cx.exception_message(args[0]) {
+        Some(message) => message,
         None => {
             return Err(EvalError::TypeError(
                 "error-object-message: argument must be an error object".to_string(),
@@ -173,8 +173,8 @@ pub(super) fn error_object_irritants<'gc>(
         });
     }
 
-    let irritants = match cx.get_exception(args[0]) {
-        Some((_kind, _message, irritants)) => irritants,
+    let irritants = match cx.exception_irritants(args[0]) {
+        Some(irritants) => irritants,
         None => {
             return Err(EvalError::TypeError(
                 "error-object-irritants: argument must be an error object".to_string(),

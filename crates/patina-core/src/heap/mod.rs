@@ -1635,7 +1635,11 @@ impl Heap {
 
     /// Allocate a new string from a String (converts to Vec<char> internally)
     pub fn alloc_string(&mut self, s: String) -> TaggedValue {
-        self.alloc_string_chars(s.chars().collect())
+        // Sized first: `collect` would grow the buffer step by step, from a
+        // quarter of the bytes, and leave slack that is charged (5c.10).
+        let mut chars = Vec::with_capacity(s.chars().count());
+        chars.extend(s.chars());
+        self.alloc_string_chars(chars)
     }
 
     /// Allocate a new string from Vec<char> (primary method)

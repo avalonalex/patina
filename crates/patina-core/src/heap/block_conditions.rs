@@ -116,14 +116,29 @@ impl Heap {
         &self,
         tv: TaggedValue,
     ) -> Option<(ExceptionKind, String, Vec<TaggedValue>)> {
-        let kind = self.exception_kind(tv)?;
-        let (message, mut rest, _) = self.condition_words(tv)?;
+        Some((
+            self.exception_kind(tv)?,
+            self.exception_message(tv)?,
+            self.exception_irritants(tv)?,
+        ))
+    }
+
+    /// The error object `tv`'s message, copied out.
+    pub fn exception_message(&self, tv: TaggedValue) -> Option<String> {
+        let (_, message) = self.headered_as(tv, CONDITION)?;
+        Some(self.get_string_as_utf8(Self::read_object_word(tv, message)))
+    }
+
+    /// The error object `tv`'s irritants, copied out of its list.
+    pub fn exception_irritants(&self, tv: TaggedValue) -> Option<Vec<TaggedValue>> {
+        self.headered_as(tv, CONDITION)?;
+        let mut rest = Self::read_object_word(tv, self.second_slot(tv));
         let mut irritants = Vec::new();
         while rest.is_pair() {
             irritants.push(self.car(rest));
             rest = self.cdr(rest);
         }
-        Some((kind, self.get_string_as_utf8(message), irritants))
+        Some(irritants)
     }
 
     /// The error object `tv`'s message, its irritants' list and its custom
@@ -190,6 +205,8 @@ mod tests {
                 assert_eq!(heap.type_name(*e), "error-object");
                 assert_eq!(heap.exception_kind(*e).as_ref(), Some(&parts.0));
                 assert_eq!(heap.get_exception(*e).as_ref(), Some(parts));
+                assert_eq!(heap.exception_message(*e).as_ref(), Some(&parts.1));
+                assert_eq!(heap.exception_irritants(*e).as_ref(), Some(&parts.2));
             }
             collect_from(&mut heap, &roots);
         }
@@ -198,6 +215,8 @@ mod tests {
             assert!(!heap.is_exception(other));
             assert_eq!(heap.exception_kind(other), None);
             assert_eq!(heap.get_exception(other), None);
+            assert_eq!(heap.exception_message(other), None);
+            assert_eq!(heap.exception_irritants(other), None);
         }
     }
 }

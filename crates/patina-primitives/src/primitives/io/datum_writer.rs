@@ -392,7 +392,7 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
                  render its irritants: intercept it in the caller"
             );
             out.push_str(ERROR_OBJECT_OPEN);
-            if let Some((_kind, message, _irritants)) = cx.get_exception(tv) {
+            if let Some(message) = cx.exception_message(tv) {
                 out.push_str(&message);
             }
             out.push('>');
@@ -649,11 +649,7 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
             if !self.visit(addr) {
                 return;
             }
-            let irritants = self
-                .cx
-                .get_exception(tv)
-                .map(|(_, _, irritants)| irritants)
-                .unwrap_or_default();
+            let irritants = self.cx.exception_irritants(tv).unwrap_or_default();
             for irritant in irritants {
                 self.find_circular_tagged(irritant);
             }

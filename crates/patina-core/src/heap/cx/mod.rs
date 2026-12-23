@@ -409,6 +409,18 @@ impl<'gc> Cx<'gc> {
         ))
     }
 
+    /// [`Heap::exception_message`].
+    pub fn exception_message(&self, v: Value<'gc>) -> Option<String> {
+        self.heap.borrow().exception_message(v.tagged())
+    }
+
+    /// [`Heap::exception_irritants`], without the copy of the message
+    /// [`Cx::get_exception`] makes.
+    pub fn exception_irritants(&self, v: Value<'gc>) -> Option<Vec<Value<'gc>>> {
+        let irritants = self.heap.borrow().exception_irritants(v.tagged())?;
+        Some(irritants.into_iter().map(|w| self.brand(w)).collect())
+    }
+
     /// The kind of the error object `v`, or `None` if `v` is none: what the
     /// predicates (`error-object?`, `file-error?`) ask, without the copies of
     /// the message and the irritants [`Cx::get_exception`] makes.
