@@ -54,7 +54,7 @@ pub const GRANULES_PER_BLOCK: usize = BLOCK / GRANULE;
 /// the overflow allocator (§7, §8 step 2).
 pub const MEDIUM_MAX: usize = 256;
 /// The largest object of the small-object space; larger ones are the
-/// large-object space's (#1056).
+/// large-object space's ([`super::los`]).
 pub const SMALL_MAX: usize = 8 * 1024;
 /// The free granules at which a swept block is recyclable: 512, a quarter
 /// of the block (DESIGN H.3).
@@ -174,9 +174,12 @@ pub mod block_state {
     /// a request fits, held by a buffer that was retired, or classified too
     /// full to recycle.
     pub const FULL: u8 = 3;
-    /// The first block of a large object's run (#1056).
+    /// A block of the large-object space at whose first page a run starts
+    /// (5d.1, #1056).
     pub const LOS_HEAD: u8 = 4;
-    /// A later block of a large object's run (#1056).
+    /// Any other block of the large-object space: inside a run, or free in
+    /// its recycle cache, but for a run at its second page
+    /// ([`LOS_SECOND`](super::block_flags::LOS_SECOND)).
     pub const LOS_TAIL: u8 = 5;
     /// A block of the non-moving space that a mutator's old allocator
     /// bumps into (5c.1, #1055): the non-moving space's
@@ -204,6 +207,9 @@ pub mod space_id {
     pub const CODE: u8 = 3;
     /// The immortal space (5c.1, #1055): never swept and never scanned.
     pub const IMMORTAL: u8 = 4;
+    /// The large-object space (5d.1, #1056): marked, and swept by its own
+    /// list of runs, never by block.
+    pub const LOS: u8 = 5;
 
     /// Whether a block of `space` holds objects a major marks and sweeps:
     /// the small-object space's and the non-moving space's two classes'
@@ -232,6 +238,14 @@ pub mod block_flags {
     /// builds that ask for it (5b.1, #1054): every block of the run has it,
     /// and the take of any of them lifts the protection of all.
     pub const PROTECTED: u8 = 1 << 5;
+    /// A block of the large-object space at whose second page a run starts
+    /// (5d.1, #1056).
+    pub const LOS_SECOND: u8 = 1 << 6;
+    /// On the pool's free list, which sets and clears it under its lock
+    /// (5d.1, #1056): what a search for contiguous free blocks reads. A
+    /// block taken off the list, or claimed past the frontier, is not free
+    /// though no space has stamped it yet.
+    pub const LISTED_FREE: u8 = 1 << 7;
 }
 
 /// A block's entry in the block table: DESIGN H.3's fields, ordered to pack
@@ -241,7 +255,8 @@ pub mod block_flags {
 #[derive(Debug)]
 pub struct BlockEntry {
     /// The next block on the list this one is on, as its index plus one; 0
-    /// for none.
+    /// for none. In a block of the large-object space, which is on no list,
+    /// the pages of the run that starts in it ([`Self::run_pages`]).
     next: U32,
     pin_count: U16,
     live_granules: U16,
@@ -322,6 +337,21 @@ impl BlockEntry {
     #[inline(always)]
     pub fn set_next(&self, next: Option<BlockIndex>) {
         self.next.set(next.map_or(0, |b| b.0 + 1));
+    }
+
+    /// The pages of the run that starts in this block of the large-object
+    /// space, the second's where two do (5d.1, #1056).
+    #[inline(always)]
+    pub(crate) fn run_pages(&self) -> u32 {
+        debug_assert_eq!(self.space(), space_id::LOS);
+        self.next.get()
+    }
+
+    /// Set [`Self::run_pages`].
+    #[inline(always)]
+    pub(crate) fn set_run_pages(&self, pages: u32) {
+        debug_assert_eq!(self.space(), space_id::LOS);
+        self.next.set(pages);
     }
 }
 
@@ -794,8 +824,19 @@ impl Regions {
         self.carve.data_off + (block.0 as usize + 1) * BLOCK
     }
 
+    /// [`Self::exhausted`] for a request of `blocks` contiguous blocks that
+    /// the pool cannot answer: the message names what the reservation would
+    /// have had to hold.
+    pub(crate) fn exhausted_by(&self, blocks: usize) -> ! {
+        let base = self.reservation.base().addr().get();
+        let more = u32::try_from(blocks.max(1)).unwrap_or(u32::MAX);
+        self.reservation
+            .ensure_within(carve_bytes(base, self.carve.blocks.saturating_add(more)));
+        unreachable!("{blocks} blocks more than the carve's fit the reservation")
+    }
+
     /// Stops the process: every block is claimed (ruling T2-5 (a) on #1052;
-    /// the large-object space and 5e's limits come later). One block more
+    /// 5e's limits come later). One block more
     /// than the carve's would need more than the reservation has, by the
     /// carve's maximality, so the check cannot pass.
     pub(crate) fn exhausted(&self) -> ! {
@@ -860,6 +901,12 @@ struct PoolState {
     /// The blocks claimed so far, the prefix of the data a space has used.
     frontier: u32,
     free: BlockList,
+    /// The blocks on `free`.
+    free_blocks: u32,
+    /// The fewest contiguous blocks a search of the free ones has failed to
+    /// find since one was last freed, 0 for none: a request of as many or
+    /// more is not searched for again.
+    no_run_of: u32,
     recyclable: BlockList,
     /// The non-moving space's recyclable blocks (5c.1, #1055).
     old_recyclable: BlockList,
@@ -937,15 +984,115 @@ impl BlockPool {
     pub fn push_free(&self, block: BlockIndex) {
         self.state.with(|state| {
             self.push(state.frontier, &mut state.free, block);
+            state.free_blocks += 1;
+            state.no_run_of = 0;
             let entry = self.regions.entry(block);
             entry.set_state(block_state::FREE);
             entry.set_space(space_id::NONE);
+            entry.set_flags(entry.flags() | block_flags::LISTED_FREE);
         });
     }
 
     /// Take the block at the head of the free list, if any.
     pub fn pop_free(&self) -> Option<BlockIndex> {
-        self.state.with(|state| self.pop(&mut state.free))
+        self.state.with(|state| self.take_free(state))
+    }
+
+    /// [`Self::pop_free`], under the lock.
+    fn take_free(&self, state: &mut PoolState) -> Option<BlockIndex> {
+        let block = self.pop(&mut state.free)?;
+        self.unlisted(state, block);
+        Some(block)
+    }
+
+    /// Account for `block`, just taken off the free list, under the lock.
+    fn unlisted(&self, state: &mut PoolState, block: BlockIndex) {
+        state.free_blocks -= 1;
+        let entry = self.regions.entry(block);
+        entry.set_flags(entry.flags() & !block_flags::LISTED_FREE);
+    }
+
+    /// Take `blocks` contiguous blocks for a run of the large-object space
+    /// (5d.1, #1056): the lowest that are all free, or the free ones just
+    /// below the frontier with as many past it as are wanting; one block is
+    /// the free list's head, as any space takes it. Answers the first, and
+    /// the frontier from before, from which the blocks are fresh; `None`
+    /// where neither has them.
+    ///
+    /// More than one block costs a walk of the block table where that many
+    /// are free and no walk has failed to find as many since one was freed,
+    /// and a walk of the free list to unlink those taken.
+    ///
+    /// # Panics
+    ///
+    /// If `blocks` is 0.
+    pub(crate) fn take_run(&self, blocks: u32) -> Option<(BlockIndex, u32)> {
+        assert!(blocks != 0, "a run of no blocks");
+        self.state.with(|state| {
+            let frontier = state.frontier;
+            if blocks == 1
+                && let Some(block) = self.take_free(state)
+            {
+                return Some((block, frontier));
+            }
+            let first = match self.find_free_run(state, blocks) {
+                Some(first) => first,
+                None => {
+                    let below = (0..frontier).rev().take_while(|&b| self.listed_free(b));
+                    let first = frontier - below.count() as u32;
+                    if blocks > self.regions.blocks() - first {
+                        return None;
+                    }
+                    let last = BlockIndex(first + blocks - 1);
+                    self.regions
+                        .reservation
+                        .ensure_within(self.regions.claim_end(last));
+                    state.frontier = first + blocks;
+                    first
+                }
+            };
+            if first < frontier {
+                self.unlink_free(state, first..first + blocks);
+            }
+            Some((BlockIndex(first), frontier))
+        })
+    }
+
+    /// Whether `block` is on the free list.
+    fn listed_free(&self, block: u32) -> bool {
+        self.regions.entry(BlockIndex(block)).flags() & block_flags::LISTED_FREE != 0
+    }
+
+    /// The first of the lowest `blocks` contiguous free blocks, under the
+    /// lock.
+    fn find_free_run(&self, state: &mut PoolState, blocks: u32) -> Option<u32> {
+        let failed = state.no_run_of != 0 && blocks >= state.no_run_of;
+        if state.free_blocks < blocks || failed {
+            return None;
+        }
+        let mut run = 0;
+        for block in 0..state.frontier {
+            run = if self.listed_free(block) { run + 1 } else { 0 };
+            if run == blocks {
+                return Some(block + 1 - blocks);
+            }
+        }
+        state.no_run_of = blocks;
+        None
+    }
+
+    /// Take the blocks of `taken` off the free list, the others kept in
+    /// their order, under the lock.
+    fn unlink_free(&self, state: &mut PoolState, taken: std::ops::Range<u32>) {
+        let mut kept = BlockList::default();
+        while let Some(block) = self.pop(&mut state.free) {
+            if taken.contains(&block.0) {
+                self.unlisted(state, block);
+            } else {
+                self.push(state.frontier, &mut kept, block);
+            }
+        }
+        state.free = kept;
     }
 
     /// Put `block` at the end of its space's recyclable list, its state
@@ -1373,5 +1520,62 @@ mod tests {
             [Some(a), Some(c), Some(b), None]
         );
         assert_eq!(pool.committed_blocks(), 3, "a freed block stays claimed");
+    }
+
+    /// Contiguous blocks (5d.1, #1056): the lowest that are all free, the
+    /// free list keeping the others in their order; the free ones below the
+    /// frontier with fresh ones past it; and none where neither has them.
+    #[test]
+    fn contiguous_blocks_come_from_the_free_ones_then_the_frontier() {
+        let pool = pool();
+        let all = pool.regions().blocks();
+        let take = |n: u32| pool.take_run(n).map(|(first, fresh)| (first.get(), fresh));
+        assert_eq!(take(4), Some((0, 0)), "all fresh");
+        assert_eq!(take(6), Some((4, 4)));
+        let free = |blocks: &[u32]| blocks.iter().for_each(|&b| pool.push_free(BlockIndex(b)));
+        // Free: 1, 3, 4, 5 and 8, 9, which end at the frontier.
+        free(&[9, 4, 1, 8, 5, 3]);
+        assert_eq!(take(2), Some((3, 10)), "the lowest two");
+        assert_eq!(take(2), Some((8, 10)));
+        free(&[9, 8]);
+        // Three are free but not contiguous: two below the frontier, one
+        // past it.
+        assert_eq!(take(3), Some((8, 10)));
+        assert_eq!(pool.committed_blocks(), 11);
+        // One is the list's head, in the order freed.
+        assert_eq!(take(1), Some((1, 11)));
+        assert_eq!(take(1), Some((5, 11)));
+        assert_eq!(pool.pop_free(), None);
+        assert_eq!(take(1), Some((11, 11)));
+        assert_eq!(take(all - 12), Some((12, 12)));
+        assert_eq!(take(1), None);
+        assert_eq!(take(2), None);
+        free(&[20, 22]);
+        assert_eq!(take(2), None, "two free, not contiguous");
+        // A search that failed is not made again until a block is freed.
+        assert_eq!(pool.state.with(|state| state.no_run_of), 2);
+        free(&[21]);
+        assert_eq!(take(3), Some((20, all)));
+        assert_eq!(pool.state.with(|state| state.free_blocks), 0);
+        for block in 0..all {
+            let entry = pool.regions().entry(BlockIndex(block));
+            assert_eq!(entry.flags() & block_flags::LISTED_FREE, 0, "{block}");
+        }
+    }
+
+    /// A block taken and not yet stamped by its space is not free: a search
+    /// passes over it.
+    #[test]
+    fn a_block_taken_and_not_yet_stamped_is_not_free() {
+        let pool = pool();
+        pool.take_run(4).unwrap();
+        for b in 0..4 {
+            pool.push_free(BlockIndex(b));
+        }
+        assert_eq!(pool.pop_free(), Some(BlockIndex(0)));
+        let fresh = pool.take_fresh().unwrap();
+        assert_eq!(fresh, BlockIndex(4));
+        assert_eq!(pool.take_run(3), Some((BlockIndex(1), 5)));
+        assert_eq!(pool.take_run(2), Some((BlockIndex(5), 5)));
     }
 }

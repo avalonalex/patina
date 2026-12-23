@@ -319,7 +319,9 @@ jobs:
     # poison sees, refused by the marker on a strong edge, a foreign
     # object's report and an ephemeron's key, by the accessors' check, and
     # reported by the verifier (mark_region::tests::, space::marker::tests::
-    # and verify::tests::); and core's pairs, in the blocks since 5b.5,
+    # and verify::tests::); the same four on a freed run of the large-object
+    # space, with a reference into the middle of a run, which names no
+    # object's start (5d.1, #1056); and core's pairs, in the blocks since 5b.5,
     # whose accessors refuse a stale stamp and a GC_POISON word, and whose
     # word an index read refuses (heap::block_pairs::tests::), beside #621's
     # pair controls restated for a granule (heap::check::, heap::gc::tests::).
@@ -518,7 +520,7 @@ jobs:
         cargo test -p patina-core --lib --features gc-census -- heap::census::
 
   miri:
-    name: Miri (strict provenance)
+    name: Miri (strict provenance, ${{ matrix.part }})
     # A pull request in a GitHub stack runs this job only at the stack's bottom
     # (its lowest unmerged pull request) and at its top, whose diff against
     # the stack's base holds every change below it. Pushes, schedules and pull
@@ -540,8 +542,14 @@ jobs:
     # going from 392 s to 1335 s on the Mac, a check build's poisoning and
     # quarantine walking each block a word at a time through checked slots,
     # until they were written as one copy and read through one pointer
-    # (494 s).
+    # (494 s). By 5c's exit the two parts in one job took 20 to 43 minutes
+    # from runner to runner (2026-12-23), so each has a job of its own
+    # (5d.1, #1056): patina-gc's took 24 minutes of the 43.
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [core, gc]
     steps:
     - uses: actions/checkout@v4
     # Miri over the collector's unsafe code (5a.10, #1053; ruling Q2 (a)):
@@ -565,8 +573,8 @@ jobs:
         key: miri-sysroot-${{ runner.os }}-${{ env.MIRI_TOOLCHAIN }}
     - uses: Swatinem/rust-cache@v2
       with:
-        key: miri-${{ env.MIRI_TOOLCHAIN }}
+        key: miri-${{ matrix.part }}-${{ env.MIRI_TOOLCHAIN }}
     - name: Miri setup
       run: cargo "+$MIRI_TOOLCHAIN" miri setup
-    - name: Miri over patina-gc and core's subset
-      run: scripts/run_miri_core_subset.sh
+    - name: Miri over patina-gc or core's subset
+      run: scripts/run_miri_core_subset.sh --part ${{ matrix.part }}

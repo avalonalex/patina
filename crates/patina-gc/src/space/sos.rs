@@ -12,7 +12,7 @@
 //! lanes force the slow path) never loses it.
 //!
 //! **The slow path** never collects and never runs Scheme (§8). It takes,
-//! in order: over 8 KiB, nothing yet (the large-object space, #1056); over
+//! in order: over 8 KiB, the large-object space ([`super::los`]); over
 //! 256 B, the overflow allocator; otherwise the next hole of the current
 //! block (step 3), then a recyclable block, then an empty one, then a fresh
 //! block from the frontier (step 4), and then it stops the process. No
@@ -90,7 +90,7 @@
 
 #[cfg(any(debug_assertions, feature = "gc-check"))]
 use crate::cells::Bool;
-use crate::cells::{U16, U32, Usize};
+use crate::cells::{Guarded, U16, U32, Usize};
 use crate::layout::GRANULE;
 use crate::meta::{
     END, Epoch, MetaByte, STATE, STATE_FREE, STATE_QUARANTINED, STATE_QUARANTINED_OLD,
@@ -103,6 +103,7 @@ use crate::space::blocks::{
 };
 #[cfg(any(debug_assertions, feature = "gc-check"))]
 use crate::space::blocks::{RUN_BLOCKS, block_flags};
+use crate::space::los::LargeSpace;
 use crate::word::Address;
 #[cfg(any(debug_assertions, feature = "gc-check"))]
 use crate::word::{GC_POISON, Word};
@@ -409,11 +410,17 @@ impl LocalAllocator {
         index(self.code.over_block.get())
     }
 
-    /// The bytes of the holes and overflow blocks handed out so far; it
-    /// moves only at a refill.
+    /// The bytes of the holes and overflow blocks handed out so far, and of
+    /// the large objects; it moves only at a refill and a large allocation.
     #[inline]
     pub fn refilled(&self) -> usize {
         self.refilled.get()
+    }
+
+    /// Add `bytes` to [`Self::refilled`]: a large object's own, charged at
+    /// its allocation (§8 step 5; 5d.1, #1056).
+    pub(crate) fn charge(&self, bytes: usize) {
+        self.refilled.set(self.refilled.get() + bytes);
     }
 }
 
@@ -453,8 +460,9 @@ fn index(plus_one: u32) -> Option<BlockIndex> {
 ///
 /// # Panics
 ///
-/// If `bytes` is 0, not a multiple of 16, or over 8 KiB (the large-object
-/// space comes with #1056).
+/// If `bytes` is 0, not a multiple of 16, or over 8 KiB: the small-object
+/// space's callers send those to the large-object space first, and the
+/// non-moving and immortal spaces hold none.
 #[track_caller]
 fn check_request(bytes: usize) {
     assert!(
@@ -463,7 +471,7 @@ fn check_request(bytes: usize) {
     );
     assert!(
         bytes <= SMALL_MAX,
-        "an allocation of {bytes} B, over 8 KiB: the large-object space comes with #1056"
+        "an allocation of {bytes} B, over 8 KiB, in a space of small objects"
     );
 }
 
@@ -494,11 +502,13 @@ const CODE: Swept = Swept {
 };
 
 /// A heap's spaces over its reservation: the small-object, non-moving and
-/// immortal spaces (5c.1, #1055) and the block pool they take from; the
-/// large-object space joins them (#1056).
+/// immortal spaces (5c.1, #1055), the large-object space (5d.1, #1056) and
+/// the block pool they take from.
 #[derive(Debug)]
 pub struct Spaces {
     pool: BlockPool,
+    /// The large-object space's runs ([`super::los`]).
+    pub(super) large: Guarded<LargeSpace>,
     /// The immortal space's buffer: the heap's one, never retired, since a
     /// major neither sweeps nor classifies an immortal block (5c.1).
     immortal: BumpBuffer,
@@ -544,6 +554,7 @@ impl Spaces {
     pub fn new(reservation: Reservation) -> Option<Self> {
         Some(Self {
             pool: BlockPool::new(reservation)?,
+            large: Guarded::new(LargeSpace::default()),
             immortal: BumpBuffer::new(),
             immortal_block: U32::default(),
             immortal_blocks: U32::default(),
@@ -1083,17 +1094,20 @@ impl Spaces {
     /// swept from its start, then from an empty block (off the free list,
     /// or the scan's next empty one), then from a fresh block; the cycle's
     /// scan classifies and files each block it passes on the way. An object
-    /// over 256 B goes to the overflow allocator instead. It never collects
-    /// and never runs Scheme.
+    /// over 256 B goes to the overflow allocator instead, and one over 8 KiB
+    /// to the large-object space ([`Self::alloc_large`]; 5d.1, #1056). It
+    /// never collects and never runs Scheme.
     ///
     /// # Panics
     ///
-    /// If `bytes` is 0, not a multiple of 16, or over 8 KiB (the large-
-    /// object space comes with #1056). Where every block is claimed, the
-    /// process stops (ruling T2-5 (a) on #1052).
+    /// If `bytes` is 0 or not a multiple of 16. Where every block is
+    /// claimed, the process stops (ruling T2-5 (a) on #1052).
     #[cold]
     #[inline(never)]
     pub fn alloc_slow(&self, buf: &BumpBuffer, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
+        if bytes > SMALL_MAX {
+            return self.alloc_large(l, bytes);
+        }
         self.slow(SOS, buf, &l.small, l, bytes)
     }
 
@@ -1126,13 +1140,17 @@ impl Spaces {
     /// [`Self::alloc_apart`] past its buffer: the next hole of its block,
     /// then an empty block, off the free list or the scan's next one, then
     /// the holes of recyclable blocks, then a fresh block; over 256 B, the
-    /// main lane's overflow allocator. Empty blocks come first, the reverse
+    /// main lane's overflow allocator, and over 8 KiB the large-object
+    /// space. Empty blocks come first, the reverse
     /// of [`Self::alloc_slow`]'s order, so that its objects stay among their
     /// own; a fresh block comes last in both, so the lane commits memory
     /// only where the main lane would: a program whose closures leave one
     /// survivor in every block fills their holes before it grows.
     #[inline(never)]
     fn apart_slow(&self, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
+        if bytes > SMALL_MAX {
+            return self.alloc_large(l, bytes);
+        }
         check_request(bytes);
         if bytes > MEDIUM_MAX {
             return self.overflow(SOS, &l.small, l, bytes);
@@ -1172,7 +1190,9 @@ impl Spaces {
     ///
     /// # Panics
     ///
-    /// As [`Self::alloc_slow`], for `bytes`.
+    /// As [`Self::alloc_slow`], for `bytes`, and where `bytes` is over
+    /// 8 KiB: no kind is allocated old at that size, and one that must not
+    /// move has the large-object space.
     #[inline]
     pub fn alloc_old(&self, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
         self.old_in(NMS, &l.old_buf, &l.old, l, bytes)
@@ -1186,7 +1206,7 @@ impl Spaces {
     ///
     /// # Panics
     ///
-    /// As [`Self::alloc_slow`], for `bytes`.
+    /// As [`Self::alloc_old`], for `bytes`.
     #[inline]
     pub fn alloc_code(&self, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
         self.old_in(CODE, &l.code_buf, &l.code, l, bytes)
@@ -1228,7 +1248,7 @@ impl Spaces {
     ///
     /// # Panics
     ///
-    /// As [`Self::alloc_slow`], for `bytes`.
+    /// As [`Self::alloc_old`], for `bytes`.
     pub fn alloc_immortal(&self, bytes: usize) -> NonNull<u8> {
         check_request(bytes);
         let buf = &self.immortal;
@@ -1515,14 +1535,74 @@ impl Spaces {
             .pool
             .pop_free()
             .or_else(|| self.scan_for(Class::Empty, space))?;
+        self.clear_taken(block);
+        self.stamp_taken(block, space, state);
+        Some(block)
+    }
+
+    /// Ready a block taken off the free list: its run's protection lifted,
+    /// where a check build set it, and its metadata bytes cleared.
+    fn clear_taken(&self, block: BlockIndex) {
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         self.unprotect_run_of(block);
         // Per byte, through the cells (decision D10 on #1053).
         for meta in self.regions().block_meta(block) {
             meta.store(0);
         }
-        self.stamp_taken(block, space, state);
-        Some(block)
+    }
+
+    /// `blocks` contiguous blocks taken empty for `space`, in `state`, their
+    /// metadata cleared: free ones, or fresh ones past the frontier
+    /// ([`BlockPool::take_run`]; 5d.1, #1056). Where the pool has neither,
+    /// the process stops, as [`Self::take_fresh`] does.
+    pub(super) fn take_blocks(&self, blocks: u32, space: u8, state: u8) -> BlockIndex {
+        let Some((first, fresh)) = self.pool.take_run(blocks) else {
+            self.regions().exhausted_by(blocks as usize)
+        };
+        for block in (first.get()..first.get() + blocks).map(BlockIndex::new) {
+            if block.get() < fresh {
+                self.clear_taken(block);
+            } else {
+                #[cfg(any(debug_assertions, feature = "gc-check"))]
+                self.poison_words(self.regions().block_addr(block), BLOCK / 8);
+            }
+            self.stamp_taken(block, space, state);
+        }
+        first
+    }
+
+    /// Give `block`, of the large-object space, back to the pool, all of it
+    /// free: as classification files an empty block, one major empty.
+    pub(super) fn return_block(&self, block: BlockIndex) {
+        let entry = self.regions().entry(block);
+        debug_assert_eq!(entry.space(), space_id::LOS);
+        entry.set_flags(0);
+        entry.set_empty_majors(1);
+        self.pool.push_free(block);
+    }
+
+    /// Fill `words` words of the data from `at`, all in one block, with
+    /// [`GC_POISON`], in one copy: word by word through checked slots, a
+    /// fresh block cost a core test under Miri three seconds (5b.5, #1054).
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(super) fn poison_words(&self, at: Address, words: usize) {
+        let regions = self.regions();
+        assert!(at.is_aligned(8) && regions.block_of(at).is_some());
+        assert!(words * 8 <= regions.room_from(at));
+        // SAFETY: `words` words of one block of the data from `at`, checked
+        // above, inside the reservation, written through its base's
+        // provenance from a static of as many or more. The callers fill
+        // only bytes no live object covers: a block just claimed, which no
+        // word names yet, and a freed run, in the pause. Every access to
+        // them is through a `HeapSlot` made anew from the base, or a raw
+        // pointer from it (`HeapSlot::at`'s contract).
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                POISON_BLOCK.as_ptr(),
+                regions.ptr_in_data(at).cast::<Word>().as_ptr(),
+                words,
+            );
+        }
     }
 
     /// A block fresh from the frontier taken for `space`, in `state`, whose
@@ -1537,23 +1617,7 @@ impl Spaces {
             // quarantine takes only what an object held (5b.1).
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             Some(block) => {
-                let base = regions.block_addr(block).get();
-                // One copy: word by word through checked slots, a fresh
-                // block cost a core test under Miri three seconds
-                // (5b.5, #1054).
-                // SAFETY: the block's `BLOCK` bytes, in the data, just
-                // claimed and named by no word yet, written through the
-                // reservation's provenance from a static of as many.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        POISON_BLOCK.as_ptr(),
-                        regions
-                            .ptr_in_data(Address::new(base))
-                            .cast::<Word>()
-                            .as_ptr(),
-                        BLOCK / 8,
-                    );
-                }
+                self.poison_words(regions.block_addr(block), BLOCK / 8);
                 block
             }
             #[cfg(not(any(debug_assertions, feature = "gc-check")))]
@@ -1668,14 +1732,19 @@ impl Spaces {
     /// `address`, for the tests: the span made here, its byte and block
     /// read now, so the tests mark by the marker's path.
     #[cfg(test)]
-    pub(crate) fn mark_object(&self, address: Address, granules: u16) -> Option<u8> {
+    pub(crate) fn mark_object(&self, address: Address, granules: u32) -> Option<u8> {
         let regions = self.regions();
+        let block = regions.block_of(address).expect("an address in the data");
+        let meta = regions.meta(address).load();
+        if regions.entry(block).space() == space_id::LOS {
+            return self.mark_large(address, granules, meta);
+        }
         let span = crate::space::mark::ObjSpan {
             start: address,
-            granules,
+            granules: granules as u16,
             kind: crate::layout::KindId::new(0),
-            block: regions.block_of(address).expect("an address in the data"),
-            meta: regions.meta(address).load(),
+            block,
+            meta,
         };
         self.mark_span(&span)
     }
@@ -1874,12 +1943,26 @@ mod tests {
         assert_eq!(buf.ap(), 0, "the small buffer is untouched");
     }
 
+    /// Over 8 KiB an object goes to the large-object space, from either
+    /// lane, and takes nothing of either's buffers.
     #[test]
-    #[should_panic(expected = "the large-object space comes with #1056")]
-    fn an_object_over_8_kib_is_refused() {
+    fn an_object_over_8_kib_goes_to_the_large_object_space() {
         let spaces = spaces();
         let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
-        spaces.alloc_slow(&buf, &l, SMALL_MAX + 16);
+        for k in 1..=2 {
+            let p = if k == 1 {
+                spaces.alloc_slow(&buf, &l, SMALL_MAX + 16)
+            } else {
+                spaces.alloc_apart(&l, SMALL_MAX + 16)
+            };
+            let block = spaces
+                .regions()
+                .block_of(Address::new(p.addr().get()))
+                .unwrap();
+            assert_eq!(spaces.regions().entry(block).space(), space_id::LOS);
+            assert_eq!(spaces.large().objects, k);
+        }
+        assert_eq!(spaces.pool().committed_blocks(), 1, "a page each");
     }
 
     #[test]
@@ -2705,7 +2788,7 @@ mod tests {
             spaces.retire(&buf, &l);
             spaces.flip();
             for (k, &p) in first.iter().enumerate().filter(|(k, _)| k % 3 == 0) {
-                spaces.mark_object(at(p), (size(k) / 16) as u16);
+                spaces.mark_object(at(p), (size(k) / 16) as u32);
             }
             (0..600)
                 .map(|k| offset(&spaces, spaces.alloc_small(&buf, &l, size(7 * k))))

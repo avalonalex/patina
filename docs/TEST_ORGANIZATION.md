@@ -232,13 +232,14 @@ properties run in CI and this command is the bounded fuzz smoke lane.
 ### The collector conformance suite (5a.8, #1053)
 
 `crates/patina-gc/src/conformance/` is `PRD/GC_PRD.md` §14's conformance
-suite: eight entries, each instantiated for `MarkRegion<TestModel>`,
+suite: nine entries, each instantiated for `MarkRegion<TestModel>`,
 `NullGc<TestModel>` and a reference collector over `TestModel` (its
 `suite!` macro), in two placements, every object in the small-object space
-and objects in the non-moving and immortal spaces too (5c.1, #1055), so 48
-tests, plus a ninth entry per collector, a young
-value surviving a minor, written and ignored until stage 7. The eighth,
-`canonical_keys`, is 5c.12's (#1055): PRD §9.5's canonicality over the
+and objects in the non-moving and immortal spaces too (5c.1, #1055), so 54
+tests, plus a tenth entry per collector, a young
+value surviving a minor, written and ignored until stage 7. `large_objects`
+is 5d.1's (#1056), and the random graphs hold large vectors since.
+`canonical_keys` is 5c.12's (#1055): PRD §9.5's canonicality over the
 model. Core's three cases of it are
 `a_symbol_only_an_ephemeron_holds_is_made_again` and
 `a_type_only_its_record_leads_to_is_the_key_still` in
@@ -352,6 +353,31 @@ that tell a granule handed out again compare addresses
 are ignored, but for `a_word_is_stamped_with_its_granule_s_generation_in_a_check_build`,
 which shows that build stamps nothing.
 
+The large-object space's freed runs (5d.1, #1056) have the same detectors
+before any production kind is allocated there, and their controls join the
+same CI line by the same filters:
+
+- `mark_region::tests::the_poisoning_sweep_fills_a_freed_run_and_holds_it_for_two_majors`:
+  a freed run reads poison to its last word, and is handed out after the
+  third major and not before;
+- `mark_region::tests::a_stale_reference_to_a_freed_run_is_refused`: the
+  marker refuses a reference to it on its poison;
+- `mark_region::tests::a_stale_reference_to_a_reused_run_is_refused_by_its_stamp`
+  and `…_fails_its_accessor_check`: the run another object holds now, by the
+  stamp, at the marker and at an accessor;
+- `mark_region::tests::a_stale_reference_into_the_middle_of_a_run_is_refused`:
+  a reference to a dead object whose pages a longer run has joined, which
+  names no run's start;
+- `verify::tests::a_stale_reference_to_a_freed_run_is_reported`: the
+  verifier's report of a freed run.
+
+Each was run with its detector deleted, and failed: the fill, the hold
+shortened by a major, the generation's move, the marker's stamp check and
+its refusal of a page where no run starts. So was each step of the space
+that a test here is for (`space::los::tests`, `space::marker::tests`,
+`space::blocks::tests`): 31 mutations in all, each failing at least one
+test.
+
 ### The address form of a pair (5b.2, #1054)
 
 `heap::block_pairs::tests` reads and writes a block pair through every twin
@@ -405,7 +431,11 @@ spaces), core's subset took 127 s and `patina-gc` 29 s; on 2026-12-11, with
 5a.6's marker and `MarkRegion`, 152 s and 525 s under Stacked Borrows and
 181 s and 622 s under Tree Borrows; on 2026-12-14, with the budget sweeps
 cut (#1116), 184 s and 251 s under Stacked Borrows. The job's limit is 45
-minutes. Two of
+minutes. On 2026-12-23 the two parts in one job took 20 to 43 minutes, by
+the runner it drew, so each runs in a job of its own since 5d.1 (#1056),
+`--part core` and `--part gc`, which also run one part alone locally. The
+large objects' conformance entry walks fewer and smaller objects under
+`cfg(miri)`, and in one placement. Two of
 `patina-gc`'s tests write and read back every byte of up to sixteen pages,
 which took Miri nearly four minutes; under `cfg(miri)` they check the bytes
 near each page's edge and the range's ends, and every 97th. Two more,

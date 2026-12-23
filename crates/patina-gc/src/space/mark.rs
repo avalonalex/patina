@@ -21,7 +21,8 @@ use crate::layout::{
     GRANULE, HeaderRule, KindId, LayoutTable, ReferentLength, Tag, TagDispatch, TailLength,
 };
 use crate::meta::HASH_MOVED;
-use crate::space::blocks::{BLOCK, BlockIndex, Regions, space_id};
+use crate::space::blocks::{BLOCK, BlockIndex, Regions, SMALL_MAX, space_id};
+use crate::space::los::LARGE_PAGE;
 #[cfg(any(debug_assertions, feature = "gc-check"))]
 use crate::word::GC_POISON;
 use crate::word::{Address, Word};
@@ -46,7 +47,10 @@ pub(crate) enum Refusal {
 pub(crate) struct ObjSpan {
     /// Its first byte, on a granule.
     pub(crate) start: Address,
-    /// Its granules, its size over 16, at least 1 and at most 2048.
+    /// Its granules, its size over 16, at least 1 and at most 2048; or
+    /// [`ObjSpan::LARGE`] for a large object, whose extent
+    /// [`Regions::granules_of`] reads (5d.1, #1056): a span stays 16 B,
+    /// which the marker's stack holds.
     pub(crate) granules: u16,
     /// Its kind in the table it was validated against.
     pub(crate) kind: KindId,
@@ -58,6 +62,17 @@ pub(crate) struct ObjSpan {
     /// on #1053, the one lever of (a) that costs no check). A span kept
     /// across a mark, or a write to the byte, holds a stale one.
     pub(crate) meta: u8,
+}
+
+impl ObjSpan {
+    /// [`Self::granules`] of a large object, which a small one's never is.
+    pub(crate) const LARGE: u16 = 0;
+
+    /// Whether it is a large object's.
+    #[inline(always)]
+    pub(crate) fn is_large(&self) -> bool {
+        self.granules == Self::LARGE
+    }
 }
 
 /// A value word read from the object at `start`, at `at`: in check builds,
@@ -94,6 +109,15 @@ impl Regions {
                 self.slot(start).load() != GC_POISON,
                 "a reference {word:?} to {start:?}, whose word 0 is GC_POISON: a stale reference \
                  to granules the poisoning sweep freed (5b.1)"
+            );
+            // Nothing references the inside of an object, and a run that
+            // starts here was validated: so the object `word` was made for
+            // is gone, and another's run covers its first page (5d.1).
+            let block = self.block_of(start).expect("a block, found above");
+            assert!(
+                self.entry(block).space() != space_id::LOS,
+                "a reference {word:?} to {start:?}, a page of the large-object space at which \
+                 validation found no object: a stale reference to a freed run (5d.1)"
             );
         }
     }
@@ -171,14 +195,78 @@ impl Regions {
         // SAFETY: `block_of` answered the block, below the carve's count.
         let space = unsafe { self.entry_of(block) }.space();
         if !space_id::is_swept(space) {
-            return Err(if space == space_id::IMMORTAL {
-                Refusal::Immortal
-            } else {
-                Refusal::Other
-            });
+            return match space {
+                space_id::IMMORTAL => Err(Refusal::Immortal),
+                space_id::LOS => self
+                    .large_at(table, word, headerless, start, block)
+                    .ok_or(Refusal::Other),
+                _ => Err(Refusal::Other),
+            };
         }
         self.validate(table, word, headerless, start, block)
             .ok_or(Refusal::Other)
+    }
+
+    /// The large object `word` names at `start`, in `block`, a block of the
+    /// large-object space (5d.1, #1056): [`Self::object_at`]'s steps 3 to 5
+    /// for a run. A run starts at `start`, by the block's entry; the kind is
+    /// the tag's or the header's; and the size it gives is one the
+    /// allocator would have given the run's pages to, over 8 KiB and
+    /// ending in its last page. So the extent, which the marker scans to,
+    /// lies inside the run, whatever word 0 holds. The span's `granules` is
+    /// [`ObjSpan::LARGE`].
+    #[cold]
+    #[inline(never)]
+    fn large_at(
+        &self,
+        table: &LayoutTable,
+        word: Word,
+        headerless: Option<KindId>,
+        start: Address,
+        block: BlockIndex,
+    ) -> Option<ObjSpan> {
+        let pages = self.run_pages(start, block)?;
+        let (kind, length) = self.kind_at(table, word, headerless, start)?;
+        let size = self.size_at(table, kind, length, start)?;
+        if size <= SMALL_MAX || size.div_ceil(LARGE_PAGE) != pages as usize {
+            return None;
+        }
+        Some(ObjSpan {
+            start,
+            granules: ObjSpan::LARGE,
+            kind,
+            block,
+            meta: self.meta(start).load(),
+        })
+    }
+
+    /// The granules of the object at `span`, a large one's read again from
+    /// what validation sized it by: its header, which nothing writes once
+    /// the object is made, or its referent's length.
+    ///
+    /// # Panics
+    ///
+    /// Where a large object's size no longer reads: its span is stale.
+    #[inline(always)]
+    pub(crate) fn granules_of(&self, table: &LayoutTable, span: &ObjSpan) -> u32 {
+        if span.is_large() {
+            self.large_granules(table, span)
+        } else {
+            u32::from(span.granules)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn large_granules(&self, table: &LayoutTable, span: &ObjSpan) -> u32 {
+        let length = match table.kind(span.kind).header {
+            HeaderRule::Typed { .. } => self.slot(span.start).load().raw() >> 16,
+            HeaderRule::Headerless => 0,
+        };
+        let size = self
+            .size_at(table, span.kind, length, span.start)
+            .expect("a large object's span outlived its size");
+        (size / GRANULE) as u32
     }
 
     /// The kind and first byte of the object `word` names in a swept space,
@@ -238,23 +326,63 @@ impl Regions {
         start: Address,
         block: BlockIndex,
     ) -> Option<ObjSpan> {
-        let (kind, length) = match headerless {
-            Some(id) => (id, 0),
-            None => {
-                // SAFETY: `start` is in a block of the data (step 2), and
-                // 16-aligned, as every address `of_word` answers.
-                let header = unsafe { self.slot_in_data(start) }.load().raw();
-                if header & 0xFF != HEADER_LOW {
-                    return None;
-                }
-                // A headered tag has bit 2 set: an alias names a
-                // headerless kind alone.
-                let tag = Tag::new((word.raw() & 0xF) as u8);
-                let id = table.kind_of(tag, Some((header >> 8) as u8))?;
-                (id, header >> 16)
-            }
-        };
+        let (kind, length) = self.kind_at(table, word, headerless, start)?;
         self.span_of(table, kind, length, start, block)
+    }
+
+    /// Step 3 of [`Self::object_at`]: the kind of `word`'s object at
+    /// `start`, in a block of the data, with its header's 48 bits, 0 for a
+    /// headerless one.
+    #[inline(always)]
+    fn kind_at(
+        &self,
+        table: &LayoutTable,
+        word: Word,
+        headerless: Option<KindId>,
+        start: Address,
+    ) -> Option<(KindId, u64)> {
+        if let Some(id) = headerless {
+            return Some((id, 0));
+        }
+        // SAFETY: `start` is in a block of the data (step 2), and
+        // 16-aligned, as every address `of_word` answers.
+        let header = unsafe { self.slot_in_data(start) }.load().raw();
+        if header & 0xFF != HEADER_LOW {
+            return None;
+        }
+        // A headered tag has bit 2 set: an alias names a headerless kind
+        // alone.
+        let tag = Tag::new((word.raw() & 0xF) as u8);
+        let id = table.kind_of(tag, Some((header >> 8) as u8))?;
+        Some((id, header >> 16))
+    }
+
+    /// Step 4 of [`Self::object_at`], but for a moved hash's granule: the
+    /// size of an object of `kind` at `start`, in a block of the data, whose
+    /// header's 48 bits are `length`.
+    #[inline(always)]
+    fn size_at(
+        &self,
+        table: &LayoutTable,
+        kind: KindId,
+        length: u64,
+        start: Address,
+    ) -> Option<usize> {
+        let layout = table.kind(kind);
+        match (layout.header, layout.tail) {
+            // A tailless kind's 48 bits are a payload of its own, never a
+            // length (`HeaderRule::Typed`).
+            (_, None) => layout.size_for(0),
+            (HeaderRule::Typed { .. }, Some(_)) => layout.size_for(length as usize),
+            // A headerless kind's tail is as long as its referent says
+            // (5c.4, #1055); `LayoutTable::new` refuses any other.
+            (HeaderRule::Headerless, Some(tail)) => match tail.length {
+                TailLength::Referent(rule) => {
+                    layout.size_for(self.referent_length(table, rule, start)? as usize)
+                }
+                TailLength::Header => None,
+            },
+        }
     }
 
     /// Steps 4 and 5 of [`Self::object_at`]: the extent of an object of
@@ -271,21 +399,7 @@ impl Regions {
         start: Address,
         block: BlockIndex,
     ) -> Option<ObjSpan> {
-        let layout = table.kind(kind);
-        let size = match (layout.header, layout.tail) {
-            // A tailless kind's 48 bits are a payload of its own, never a
-            // length (`HeaderRule::Typed`).
-            (_, None) => layout.size_for(0)?,
-            (HeaderRule::Typed { .. }, Some(_)) => layout.size_for(length as usize)?,
-            // A headerless kind's tail is as long as its referent says
-            // (5c.4, #1055); `LayoutTable::new` refuses any other.
-            (HeaderRule::Headerless, Some(tail)) => match tail.length {
-                TailLength::Referent(rule) => {
-                    layout.size_for(self.referent_length(table, rule, start)? as usize)?
-                }
-                TailLength::Header => return None,
-            },
-        };
+        let size = self.size_at(table, kind, length, start)?;
         // SAFETY: `start` is in `block`, a block of the data, which both
         // callers have found: `object_at` by `block_of`, a rescan by
         // walking the block.

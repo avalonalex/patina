@@ -27,6 +27,12 @@
 //! walk state is drained ([`ObjectModel::drain_walks`]); the marking ends
 //! when all three are.
 //!
+//! A large object (5d.1, #1056) that would pass the cap is not rescanned:
+//! its entry, with what is left of its tail, goes on a list beside the
+//! stack, unbounded, since an object has one entry at a time and each is
+//! over 8 KiB: at most 24 B for each, under 0.3% of the bytes it stands
+//! for.
+//!
 //! **A rescan has no reference, so no tag** (decision 5). A start granule
 //! whose word 0 is a header with a type code the table knows is that kind's
 //! object, its extent validated as `object_at` validates one (its size for
@@ -123,6 +129,8 @@ pub struct MarkCounts {
     pub marked_objects: u64,
     /// The granules of those objects, summed by kind as they are.
     pub marked_granules: u64,
+    /// The large objects among them (5d.1, #1056).
+    pub large_objects: u64,
     /// The most entries the stack held at once.
     pub stack_peak: usize,
     /// Objects set aside because the stack was at its cap.
@@ -246,6 +254,9 @@ pub(crate) struct Marker<'a, M: ObjectModel, F: ForeignSpace<M> = NoForeign> {
     stack: Vec<Entry>,
     cap: usize,
     rescan: Vec<BlockIndex>,
+    /// Large objects set aside because the stack was at its cap, each with
+    /// what is left of it (5d.1, #1056).
+    large_aside: Vec<Entry>,
     counts: MarkCounts,
     /// Host payloads to trace, each queued once.
     host_queue: Vec<HostId>,
@@ -345,6 +356,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             stack: Vec::new(),
             cap,
             rescan: Vec::new(),
+            large_aside: Vec::new(),
             counts: MarkCounts::default(),
             host_queue: Vec::new(),
             host_seen: Vec::new(),
@@ -410,6 +422,10 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             self.drain_stack();
             if let Some(block) = self.rescan.pop() {
                 self.rescan_block(block);
+                continue;
+            }
+            if let Some(entry) = self.large_aside.pop() {
+                self.push(entry);
                 continue;
             }
             if let Some(word) = self.foreign_queue.pop() {
@@ -580,6 +596,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             self.pending.woken.is_empty()
                 && self.stack.is_empty()
                 && self.rescan.is_empty()
+                && self.large_aside.is_empty()
                 && self.host_queue.is_empty()
                 && self.host_words.is_empty()
                 && self.foreign_queue.is_empty(),
@@ -680,6 +697,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             }
             Met::Plain(span) => span,
             Met::Other => match self.spaces.regions().locate(M::LAYOUT, word) {
+                Ok(span) if span.is_large() => return self.mark_large(word, span),
                 Ok(span) => span,
                 Err(refusal) => {
                     self.refused(word, refusal);
@@ -857,6 +875,27 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         let marks = &mut self.by_kind[span.kind.index()];
         marks.objects += 1;
         marks.granules += span.granules as u64;
+        if old & KEYHINT != 0 {
+            self.wake(span.start);
+        }
+        M::LAYOUT.is_traced(span.kind).then_some(span)
+    }
+
+    /// [`Self::mark`] for the large object `word` names, which validation
+    /// found at `span` (5d.1, #1056).
+    #[cold]
+    #[inline(never)]
+    fn mark_large(&mut self, word: Word, span: ObjSpan) -> Option<ObjSpan> {
+        let regions = self.spaces.regions();
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        regions.refuse_stale_stamp(word, span.start);
+        self.recent[recent_slot(word)] = word;
+        let granules = regions.granules_of(M::LAYOUT, &span);
+        let old = self.spaces.mark_large(span.start, granules, span.meta)?;
+        let marks = &mut self.by_kind[span.kind.index()];
+        marks.objects += 1;
+        marks.granules += u64::from(granules);
+        self.counts.large_objects += 1;
         if old & KEYHINT != 0 {
             self.wake(span.start);
         }
@@ -1111,10 +1150,15 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             self.counts.stack_peak = self.counts.stack_peak.max(self.stack.len());
             return;
         }
-        let block = match entry {
-            Entry::Object(span) | Entry::Range { span, .. } => span.block,
+        let span = match entry {
+            Entry::Object(span) | Entry::Range { span, .. } => span,
         };
         self.counts.overflows += 1;
+        if span.is_large() {
+            self.large_aside.push(entry);
+            return;
+        }
+        let block = span.block;
         let entry = self.spaces.regions().entry(block);
         let flags = entry.flags();
         if flags & block_flags::RESCAN == 0 {
@@ -1197,7 +1241,8 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         if from.is_none() {
             for field in kind.fields {
                 debug_assert!(
-                    field.offset as usize + 8 <= span.granules as usize * GRANULE,
+                    span.is_large()
+                        || field.offset as usize + 8 <= span.granules as usize * GRANULE,
                     "{field:?} of {span:?}: every span is validated against its kind"
                 );
                 let at = Address::new(span.start.get() + field.offset as usize);
@@ -1237,7 +1282,8 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         if let Some(tail) = kind.tail
             && tail.role == TailRole::Values
         {
-            let room = (span.granules as usize * GRANULE).saturating_sub(tail.offset as usize) / 8;
+            let granules = regions.granules_of(M::LAYOUT, &span) as usize;
+            let room = (granules * GRANULE).saturating_sub(tail.offset as usize) / 8;
             let length = match tail.length {
                 // The header's length, held to the extent: a word past the
                 // object is never read.
@@ -1477,6 +1523,12 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_,
             }
             Met::Plain(span) => span,
             Met::Other => match self.spaces.regions().locate(M::LAYOUT, word) {
+                Ok(span) if span.is_large() => {
+                    if let Some(span) = self.mark_large(word, span) {
+                        self.push_from_foreign(span);
+                    }
+                    return true;
+                }
                 Ok(span) => span,
                 // An immortal object: live, and the blocks' to answer for.
                 Err(Refusal::Immortal) => {
@@ -2379,6 +2431,95 @@ mod tests {
         assert!([d1, child, k2, d2].iter().all(|&o| heap.marked(o)));
         assert_eq!((counts.chains_woken, counts.ephemerons_broken), (2, 0));
         assert!(at_rest(&heap, &[e1, e2]));
+    }
+
+    /// A large object the full stack has no room for is set aside, not
+    /// rescanned, and scanned from where it was left (5d.1, #1056): a long
+    /// tail of structure is marked whole through a stack of one entry, as
+    /// through the default one, whatever tag or path reached the object.
+    #[test]
+    fn a_large_object_is_marked_through_a_full_stack() {
+        for cap in [None, Some(1)] {
+            let mut heap = Heap::of(4 << 20);
+            let len = if cfg!(miri) { 1100 } else { 9000 };
+            let mut inner = Vec::new();
+            let mut elements = vec![fixnum(3); len];
+            for k in (0..len).step_by(if cfg!(miri) { 97 } else { 7 }) {
+                let a = heap.pair(fixnum(k as u64), fixnum(0));
+                let b = heap.pair(a, fixnum(0));
+                elements[k] = heap.pair(b, a);
+                inner.extend([a, b, elements[k]]);
+            }
+            let deep = heap.vector(&elements);
+            let mut outer = vec![deep; 1100];
+            outer[1099] = heap.pair(deep, fixnum(1));
+            let root = heap.vector(&outer);
+            // A traced object of the other large kinds: a procedure, whose
+            // descriptor counts its free variables.
+            let code = heap.descriptor(1200);
+            let mut free = vec![fixnum(0); 1200];
+            free[1199] = heap.pair(root, fixnum(2));
+            let f = heap.procedure(code, &free);
+            let counts = heap.mark(&[deep, f], cap);
+            assert!(inner.iter().all(|&o| heap.marked(o)), "{cap:?}");
+            assert!(
+                [deep, root, f, code, outer[1099], free[1199]]
+                    .iter()
+                    .all(|&o| heap.marked(o))
+            );
+            assert_eq!(counts.large_objects, 3);
+            assert_eq!(counts.marked_objects as usize, inner.len() + 6);
+            assert_eq!(cap.is_some(), counts.overflows > 0, "{counts:?}");
+            assert_eq!(counts.refused_words, 0);
+            for (object, granules) in [(deep, len / 2 + 1), (f, 601)] {
+                let last = Address::of_word(object).get() + (granules - 1) * GRANULE;
+                let meta = heap.spaces.regions().meta(Address::new(last)).load();
+                assert_ne!(meta & END, 0, "no END on its last granule");
+            }
+        }
+    }
+
+    /// A large object that holds no reference is marked and not scanned; and
+    /// a large key wakes the ephemerons that wait on it.
+    #[test]
+    fn a_large_leaf_is_not_scanned_and_a_large_key_wakes_its_chain() {
+        let mut heap = Heap::new();
+        let leaf = heap.headered(Str::LAYOUT, Str::LAYOUT.tag.bits(), 4096);
+        let key = heap.vector(&vec![fixnum(0); 1100]);
+        let datum = heap.pair(leaf, fixnum(0));
+        let e = heap.ephemeron(key, datum);
+        // The last root is scanned first: the ephemeron, before its key is
+        // marked.
+        let holder = heap.pair(key, fixnum(0));
+        let counts = heap.mark(&[holder, e], None);
+        assert!([leaf, key, datum, e].iter().all(|&o| heap.marked(o)));
+        assert_eq!((counts.chains_woken, counts.ephemerons_broken), (1, 0));
+        assert_eq!(counts.large_objects, 2);
+        assert!(at_rest(&heap, &[e]));
+    }
+
+    /// A large object a foreign object holds is marked and scanned, by the
+    /// path of a foreign child and by a report handed back after the trace.
+    #[test]
+    fn a_foreign_object_s_large_child_is_marked_and_scanned() {
+        let mut heap = Heap::new();
+        let held: Vec<Word> = (0..2).map(|k| heap.pair(fixnum(k), fixnum(0))).collect();
+        let large: Vec<Word> = held
+            .iter()
+            .map(|&h| {
+                let mut elements = vec![fixnum(0); 1100];
+                elements[1099] = h;
+                heap.vector(&elements)
+            })
+            .collect();
+        let mut foreign = TestForeign::default();
+        let roots: Vec<Word> = large
+            .iter()
+            .map(|&v| foreign.add(Foreign::Node(vec![v]), OTHER as u64))
+            .collect();
+        let counts = heap.mark_lent::<TestModel>(&roots, None, None, Some(&mut foreign));
+        assert!(large.iter().chain(&held).all(|&o| heap.marked(o)));
+        assert_eq!(counts.large_objects, 2);
     }
 
     /// A marker dropped with blocks still to rescan clears their flags: the

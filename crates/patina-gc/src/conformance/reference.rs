@@ -11,7 +11,7 @@
 //! `MarkRegion` is the space: the retire, catch-up sweep and flip before
 //! marking ([`Spaces::begin_major`]), the mark bits an object's extent
 //! takes ([`Spaces::mark_object`]), and the classification after
-//! ([`Spaces::classify_rest`]), so its marks free what `MarkRegion`'s would.
+//! ([`Spaces::classify_rest`], [`Spaces::sweep_large`]), so its marks free what `MarkRegion`'s would.
 
 use super::{Outcome, UnderTest, marked, start_of};
 use crate::collector::MutatorSet;
@@ -38,7 +38,7 @@ pub(crate) struct Reference {
 /// An object as the reference reads it.
 struct Object {
     start: Address,
-    granules: u16,
+    granules: u32,
     kind: &'static KindLayout,
     len: usize,
 }
@@ -88,7 +88,7 @@ fn object(spaces: &Spaces, word: Word) -> Option<Object> {
     debug_assert!(
         matches!(kind.header, HeaderRule::Typed { .. }) || kind.tail.is_some() || len == 0
     );
-    let granules = (kind.size_for(len)? / GRANULE) as u16;
+    let granules = (kind.size_for(len)? / GRANULE) as u32;
     Some(Object {
         start,
         granules,
@@ -281,7 +281,10 @@ impl UnderTest for Reference {
                 EpilogueStep::Finalization => {
                     finals.classify_major(|word, _, _| self.reached(word));
                 }
-                EpilogueStep::PostPause => self.spaces.classify_rest(),
+                EpilogueStep::PostPause => {
+                    self.spaces.classify_rest();
+                    self.spaces.sweep_large();
+                }
                 _ => {}
             }
             steps.push(step);

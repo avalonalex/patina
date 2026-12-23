@@ -55,9 +55,11 @@
 #
 # What it found when it first ran is #1072.
 #
-# Usage: scripts/run_miri_core_subset.sh [--tree-borrows] [FILTER...]
+# Usage: scripts/run_miri_core_subset.sh [--tree-borrows] [--part PART | FILTER...]
 #        scripts/run_miri_core_subset.sh --print-toolchain
 #   --tree-borrows     check under Tree Borrows instead of Stacked Borrows
+#   --part PART        one of the two parts alone, `core` or `gc`, held to its
+#                      counts: CI runs each in a job of its own
 #   FILTER...          test-name filters for core in place of the subset;
 #                      `patina-gc` is not run then
 #   --print-toolchain  print the pinned nightly and exit (for the CI job)
@@ -101,16 +103,30 @@ cd "$(dirname "$0")/.."
 
 flags="-Zmiri-strict-provenance"
 filters=()
-for arg in "$@"; do
+part=""
+while [[ $# -gt 0 ]]; do
+    arg=$1
+    shift
     case "$arg" in
         --print-toolchain) echo "$TOOLCHAIN"; exit 0 ;;
         --tree-borrows) flags="$flags -Zmiri-tree-borrows" ;;
+        --part)
+            part=${1:-}
+            case "$part" in
+                core | gc) shift ;;
+                *) echo "error: --part takes core or gc, not '$part'" >&2; exit 2 ;;
+            esac
+            ;;
         -*) echo "error: unknown option $arg" >&2; exit 2 ;;
         *) filters+=("$arg") ;;
     esac
 done
 custom=0
 if [[ ${#filters[@]} -gt 0 ]]; then
+    if [[ -n "$part" ]]; then
+        echo "error: --part runs a whole part; it takes no filters" >&2
+        exit 2
+    fi
     SUBSET=("${filters[@]}")
     custom=1
 fi
@@ -129,11 +145,11 @@ if [[ $custom -eq 0 ]]; then
     case "$(uname -s)" in
         Darwin)
             CORE_PASSED=257 CORE_IGNORED=4
-            GC_PASSED=406 GC_IGNORED=26
+            GC_PASSED=434 GC_IGNORED=31
             ;;
         Linux)
             CORE_PASSED=257 CORE_IGNORED=4
-            GC_PASSED=406 GC_IGNORED=27
+            GC_PASSED=434 GC_IGNORED=32
             ;;
         *)
             echo "error: no pinned counts for $(uname -s); add them to $0," >&2
@@ -194,9 +210,13 @@ run_part() {
 if [[ $custom -eq 1 ]]; then
     run_part "patina-core (filtered)" "" "" -p patina-core --lib -- "${SUBSET[@]}"
 else
-    run_part "patina-core's subset" "$CORE_PASSED" "$CORE_IGNORED" \
-        -p patina-core --lib -- "${SUBSET[@]}"
-    run_part "patina-gc" "$GC_PASSED" "$GC_IGNORED" -p patina-gc --lib
+    if [[ "$part" != gc ]]; then
+        run_part "patina-core's subset" "$CORE_PASSED" "$CORE_IGNORED" \
+            -p patina-core --lib -- "${SUBSET[@]}"
+    fi
+    if [[ "$part" != core ]]; then
+        run_part "patina-gc" "$GC_PASSED" "$GC_IGNORED" -p patina-gc --lib
+    fi
 fi
 for line in "${summary[@]}"; do
     echo "Miri: $line ($flags)"

@@ -43,6 +43,7 @@ use crate::mutator::Mutator;
 use crate::reservation::Reservation;
 use crate::roots::Roots;
 use crate::space::blocks::{BlockIndex, MEDIUM_MAX, block_state, space_id};
+use crate::space::los::{LargeCounts, LargeSwept};
 use crate::space::mark::{HEADER_LOW, Refusal};
 use crate::space::marker::{KINDS, KindMarks, MarkCounts, Marker};
 use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
@@ -177,6 +178,10 @@ pub struct MarkStats {
     pub recyclable_blocks: u32,
     /// The blocks classified full, or retired full.
     pub full_blocks: u32,
+    /// The large-object space after its sweep (5d.1, #1056).
+    pub large: LargeCounts,
+    /// What that sweep freed.
+    pub large_swept: LargeSwept,
     /// The bytes a foreign space lent kept at its sweep
     /// (`ForeignSpace::live_bytes`), beside `marked_bytes`; 0 with none.
     pub foreign_bytes: u64,
@@ -425,8 +430,8 @@ impl<M: ObjectModel> MarkRegion<M> {
     }
 
     /// Hand `f` the start of every object of `kind`, a headered one, that the
-    /// last major marked, by the small-object and non-moving blocks' start
-    /// bytes. For an embedder's table whose sweep renumbers its entries: each
+    /// last major marked: the small ones by the small-object and non-moving
+    /// blocks' start bytes, then the large ones, by the runs it kept. For an embedder's table whose sweep renumbers its entries: each
     /// live object that names one takes the new number (core's identifiers;
     /// 5c.10, #1055). It reads every such block's metadata, so it is run only
     /// where an entry moved. Read as [`Self::is_marked`] is: right after a
@@ -437,6 +442,9 @@ impl<M: ObjectModel> MarkRegion<M> {
         };
         let regions = self.spaces.regions();
         let (epoch, major) = (self.spaces.epoch().get(), self.spaces.major());
+        let of_kind = |start: Address| {
+            regions.slot(start).load().raw() & 0xFFFF == u64::from(code) << 8 | HEADER_LOW
+        };
         for k in 0..self.spaces.pool().committed_blocks() {
             let block = BlockIndex::new(k);
             let entry = regions.entry(block);
@@ -450,11 +458,16 @@ impl<M: ObjectModel> MarkRegion<M> {
                     continue;
                 }
                 let start = Address::new(base + g * GRANULE);
-                if regions.slot(start).load().raw() & 0xFFFF == u64::from(code) << 8 | HEADER_LOW {
+                if of_kind(start) {
                     f(start);
                 }
             }
         }
+        self.spaces.each_large(|start| {
+            if of_kind(start) {
+                f(start);
+            }
+        });
     }
 
     /// The cumulative statistics: [`GcStats::collections`] and
@@ -642,6 +655,7 @@ impl<M: ObjectModel> MarkRegion<M> {
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
                     spaces.quarantine();
                     spaces.classify_rest();
+                    stats.large_swept = spaces.sweep_large();
                     if let Some(space) = marker.foreign_mut() {
                         space.sweep();
                     }
@@ -661,6 +675,7 @@ impl<M: ObjectModel> MarkRegion<M> {
                     stats.marked_bytes = stats.counts.marked_granules * GRANULE as u64;
                     stats.foreign_bytes =
                         marker.foreign_mut().map_or(0, |space| space.live_bytes());
+                    stats.large = spaces.large();
                     let regions = spaces.regions();
                     for b in 0..spaces.pool().committed_blocks() {
                         let entry = regions.entry(BlockIndex::new(b));
@@ -738,9 +753,9 @@ mod tests {
     use crate::meta::STATE;
     use crate::mutator::TestCarrier;
     use crate::roots::RootSet;
-    use crate::space::blocks::GRANULES_PER_BLOCK;
     #[cfg(all(unix, not(miri), any(debug_assertions, feature = "gc-check")))]
     use crate::space::blocks::RUN_BLOCKS;
+    use crate::space::blocks::{BLOCK, GRANULES_PER_BLOCK};
     use crate::test_model::{
         Ephemeron, HostHandle, Pair, TestModel, Vector, init_headered, init_pair,
     };
@@ -2335,5 +2350,300 @@ mod tests {
             );
         }
         assert!(heap.drained().is_empty());
+    }
+
+    /// The lengths of a vector of one page of the large-object space, and of
+    /// two (5d.1, #1056).
+    const PAGE_1: usize = 1100;
+    const PAGE_2: usize = 2100;
+
+    /// A large vector of `len` slots, its last holding `last`.
+    fn large(heap: &Heap, len: usize, last: Word) -> Word {
+        let mut elements = vec![fixnum(0); len];
+        elements[len - 1] = last;
+        heap.vector(&elements)
+    }
+
+    /// 5d.1's acceptance (#1056): a large object is allocated, marked with
+    /// what it holds, kept where it is; one nothing reaches is found dead,
+    /// its pages cached and allocated over; and L, the blocks and their
+    /// metadata count what each leaves.
+    #[test]
+    fn a_large_object_is_kept_and_a_dead_one_s_pages_are_reused() {
+        let mut heap = Heap::new();
+        let child = heap.pair(fixnum(1), fixnum(2));
+        let live = large(&heap, PAGE_2, child);
+        let dead = large(&heap, PAGE_1, fixnum(5));
+        let (live_bytes, dead_bytes) = (8 * PAGE_2 as u64 + 16, 8 * PAGE_1 as u64 + 16);
+        let committed = heap.committed();
+        assert_eq!(heap.gc.spaces().large().bytes, live_bytes + dead_bytes);
+        heap.major(&[live]);
+        assert!(heap.marked(live) && heap.marked(child));
+        assert_eq!(heap.gc.is_marked(live), Some(true));
+        assert_eq!(heap.gc.is_marked(dead), None, "no run starts there now");
+        let regions = heap.gc.spaces().regions();
+        let start = Heap::at(dead, 0);
+        let block = regions.block_of(start).unwrap();
+        assert_eq!(regions.run_pages(start, block), None, "its record ended");
+        let mark = heap.gc.last_mark();
+        assert_eq!(mark.marked_bytes, live_bytes + 16);
+        assert_eq!(mark.counts.large_objects, 1);
+        assert_eq!((mark.large.objects, mark.large.bytes), (1, live_bytes));
+        assert_eq!(
+            (mark.large_swept.freed, mark.large_swept.freed_bytes),
+            (1, dead_bytes)
+        );
+        heap.past_quarantine(&[live]);
+        // Two pages of its block, one the dead object's: whole, and kept.
+        assert_eq!(heap.gc.spaces().large().cached_pages, 2);
+        let fresh = large(&heap, PAGE_1, fixnum(7));
+        assert_eq!(addr(fresh), addr(dead), "the dead one's page");
+        assert_eq!(heap.committed(), committed);
+        assert_eq!(heap.gc.is_marked(fresh), Some(false), "young and unmarked");
+        // Nothing moved, and nothing was written over the survivor.
+        assert_eq!(heap.get(live, PAGE_2), child);
+        assert_eq!(heap.get(child, 1), fixnum(2));
+        for _ in 0..4 {
+            heap.major(&[live, fresh]);
+            assert!(heap.marked(live) && heap.marked(fresh) && heap.marked(child));
+        }
+    }
+
+    /// A run allocated over a dead object's pages, large or small, starts
+    /// unmarked, however many majors lie between: the epoch comes round
+    /// every third, and a start byte left at it would read as marked
+    /// already, its object's children never traced.
+    #[test]
+    fn a_reused_run_starts_unmarked_whatever_the_epoch() {
+        for small in [false, true] {
+            // Miri runs the code; the count of majors is a native run's to vary.
+            for gap in 0..if cfg!(miri) { 1 } else { 7 } {
+                let mut heap = Heap::new();
+                let dead = if small {
+                    // A block of pairs, its first where a run would start.
+                    (0..GRANULES_PER_BLOCK as u64)
+                        .map(|k| heap.pair(fixnum(k), fixnum(0)))
+                        .collect()
+                } else {
+                    vec![large(&heap, PAGE_1, fixnum(5))]
+                };
+                heap.major(&dead);
+                heap.major(&[]);
+                heap.past_quarantine(&[]);
+                for _ in 0..gap {
+                    heap.major(&[]);
+                }
+                let fresh = large(&heap, PAGE_1, fixnum(0));
+                assert_eq!(addr(fresh), addr(dead[0]), "small {small}, gap {gap}");
+                let child = heap.pair(fixnum(1), fixnum(2));
+                heap.set(fresh, 1, child);
+                heap.major(&[fresh]);
+                assert!(heap.marked(child), "small {small}, gap {gap}");
+                heap.major(&[]);
+                assert_eq!(heap.gc.spaces().large().objects, 0);
+            }
+        }
+    }
+
+    /// The large objects of a kind are handed to an embedder's walk with the
+    /// small ones ([`MarkRegion::each_marked`]).
+    #[test]
+    fn each_marked_walks_the_large_objects_too() {
+        let mut heap = Heap::new();
+        let small = heap.vector(&[fixnum(1)]);
+        let live = large(&heap, PAGE_1, small);
+        let dead = large(&heap, PAGE_1, fixnum(0));
+        heap.major(&[live]);
+        let mut starts = Vec::new();
+        heap.gc
+            .each_marked(Vector::KIND, &mut |start| starts.push(start.get()));
+        assert_eq!(starts, [addr(small), addr(live)]);
+        assert!(!starts.contains(&addr(dead)));
+    }
+
+    /// A freed run is held out of reuse for two majors, reading as poison to
+    /// its last word, and handed out after the third, as a small object's
+    /// granule is.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the quarantine runs in check builds only"
+    )]
+    fn the_poisoning_sweep_fills_a_freed_run_and_holds_it_for_two_majors() {
+        let mut heap = Heap::new();
+        let dead = large(&heap, PAGE_2, fixnum(5));
+        for major in 1..=2 {
+            heap.major(&[]);
+            // Beside it, the last round's, dead at this major.
+            assert_eq!(heap.gc.spaces().large().held_pages, 2 * major);
+            for k in [0, 1, PAGE_2 / 2, PAGE_2, BLOCK / 8 - 1] {
+                assert_eq!(heap.get(dead, k), GC_POISON, "word {k} after {major}");
+            }
+            let fresh = large(&heap, PAGE_2, fixnum(0));
+            assert_ne!(addr(fresh), addr(dead), "handed out after {major}");
+        }
+        heap.major(&[]);
+        assert_eq!(heap.get(dead, PAGE_2), GC_POISON);
+        let fresh = large(&heap, PAGE_2, fixnum(0));
+        assert_eq!(addr(fresh), addr(dead), "not handed out after the third");
+    }
+
+    /// 5d.1's positive control for a freed run at the marker (#1056): a
+    /// reference to a large object that died is refused on its poison.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the poison is a check build's"
+    )]
+    #[should_panic(expected = "whose word 0 is GC_POISON")]
+    fn a_stale_reference_to_a_freed_run_is_refused() {
+        let mut heap = Heap::new();
+        let live = heap.pair(fixnum(1), fixnum(2));
+        let stale = large(&heap, PAGE_1, fixnum(5));
+        heap.major(&[live]);
+        heap.major(&[live, stale]);
+    }
+
+    /// A large object that died, and the one allocated over its pages once
+    /// its quarantine had passed: one address, and in a check build two
+    /// stamps.
+    fn reused_run(heap: &mut Heap) -> (Word, Word) {
+        let stale = large(heap, PAGE_1, fixnum(5));
+        heap.major(&[]);
+        heap.past_quarantine(&[]);
+        let fresh = large(heap, PAGE_1, fixnum(6));
+        assert_eq!(addr(fresh), addr(stale));
+        (stale, fresh)
+    }
+
+    /// 5d.1's positive control for the stamp at the marker (#1056): a
+    /// reference to a large object whose pages another holds now, which no
+    /// poison sees.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the stamp is a check build's"
+    )]
+    #[should_panic(expected = "is not its granule's 2, and the granule holds another object")]
+    fn a_stale_reference_to_a_reused_run_is_refused_by_its_stamp() {
+        let mut heap = Heap::new();
+        let (stale, fresh) = reused_run(&mut heap);
+        heap.major(&[fresh, stale]);
+    }
+
+    /// 5d.1's positive control for the stamp at an accessor (#1056).
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "the stamp is a check build's"
+    )]
+    #[should_panic(expected = "is not its granule's 2, so the object it was made for")]
+    fn a_stale_reference_to_a_reused_run_fails_its_accessor_check() {
+        let mut heap = Heap::new();
+        let (stale, fresh) = reused_run(&mut heap);
+        let regions = heap.gc.spaces().regions();
+        regions.check_stamp(fresh);
+        regions.check_stamp(stale);
+    }
+
+    /// 5d.1's positive control for a reference to a page inside another run
+    /// (#1056): the pages of two objects that died, joined and allocated as
+    /// one, where the second's word names no run's start, and the first
+    /// word it reads is a live object's.
+    #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "a release build drops such a reference"
+    )]
+    #[should_panic(expected = "a page of the large-object space at which")]
+    fn a_stale_reference_into_the_middle_of_a_run_is_refused() {
+        let mut heap = Heap::new();
+        let first = large(&heap, PAGE_1, fixnum(5));
+        let stale = large(&heap, PAGE_1, fixnum(6));
+        heap.major(&[]);
+        heap.past_quarantine(&[]);
+        let fresh = large(&heap, PAGE_2, fixnum(7));
+        assert_eq!(addr(fresh), addr(first));
+        assert_eq!(addr(stale), addr(first) + BLOCK / 2);
+        heap.major(&[fresh, stale]);
+    }
+
+    /// Ephemerons take a large key and a large datum as any others: a live
+    /// key keeps its datum, and a dead one breaks its ephemeron.
+    #[test]
+    fn an_ephemeron_holds_large_objects() {
+        let mut heap = Heap::new();
+        let held = heap.pair(fixnum(1), fixnum(2));
+        let key = large(&heap, PAGE_1, fixnum(0));
+        let datum = large(&heap, PAGE_1, held);
+        let gone = large(&heap, PAGE_1, fixnum(0));
+        // The key met before and after its ephemeron.
+        for order in [[0usize, 1], [1, 0]] {
+            let live = heap.ephemeron(key, datum);
+            let dead = heap.ephemeron(gone, datum);
+            let words = [key, live];
+            heap.major(&[words[order[0]], words[order[1]], dead]);
+            assert_eq!((heap.get(live, 1), heap.get(live, 2)), (key, datum));
+            assert!(heap.marked(datum) && heap.marked(held));
+            assert_eq!((heap.get(dead, 1), heap.get(dead, 2)), (BWP, BWP));
+            if order[0] == 0 {
+                break;
+            }
+        }
+    }
+
+    /// Past 32 MiB of free pages, a major gives whole blocks of the recycle
+    /// cache back to the pool, for either space.
+    #[test]
+    #[cfg(all(unix, not(miri)))]
+    fn the_recycle_cache_keeps_32_mib() {
+        let size = 128 << 20;
+        let reservation = Reservation::new_in(Box::new(crate::vm::Mmap), size, size).unwrap();
+        let mut heap = Heap::over(reservation);
+        // 48 MiB of dead objects, 1 MiB and a page each.
+        let len = ((1 << 20) + BLOCK / 2) / 8 - 1;
+        for _ in 0..48 {
+            large(&heap, len, fixnum(0));
+        }
+        let committed = heap.committed();
+        heap.major(&[]);
+        heap.past_quarantine(&[]);
+        let mark = heap.gc.last_mark();
+        assert_eq!(mark.large.cached_pages, 2048);
+        assert_eq!(mark.large.objects, 0);
+        let returned = committed - 1024;
+        assert_eq!(mark.large_swept.returned_blocks, returned);
+        assert_eq!(mark.free_blocks, returned);
+        // The small-object space takes them, and then the large-object
+        // space the rest, as contiguous blocks.
+        for k in 0..2 * GRANULES_PER_BLOCK as u64 {
+            heap.pair(fixnum(k), fixnum(0));
+        }
+        let three_quarters = 24 << 20;
+        for _ in 0..2 {
+            large(&heap, three_quarters / 8 - 1, fixnum(0));
+        }
+        assert!(heap.committed() <= committed + 768, "one from the cache");
+        assert_eq!(heap.gc.spaces().large().objects, 2);
+    }
+
+    /// The take of a run's blocks lifts the protection of the runs of
+    /// blocks they are in before anything is written there.
+    #[test]
+    #[cfg(all(unix, not(miri), any(debug_assertions, feature = "gc-check")))]
+    fn a_large_object_is_allocated_over_a_protected_run() {
+        use crate::space::blocks::block_flags;
+        let (heap, _) = two_free_runs();
+        let regions = heap.gc.spaces().regions();
+        let protected =
+            |b: u32| regions.entry(BlockIndex::new(b)).flags() & block_flags::PROTECTED != 0;
+        assert!((0..2 * RUN_BLOCKS).all(protected));
+        let committed = heap.committed();
+        let len = 3 * BLOCK / 8;
+        let v = large(&heap, len, fixnum(9));
+        assert_eq!(addr(v), regions.data_base().get());
+        assert_eq!(heap.get(v, len), fixnum(9));
+        assert_eq!(heap.committed(), committed);
+        assert!((0..RUN_BLOCKS).all(|b| !protected(b)) && protected(RUN_BLOCKS));
     }
 }
