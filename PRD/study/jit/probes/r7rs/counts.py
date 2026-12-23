@@ -33,3 +33,14 @@ for b,(n,s) in R.items():
     if s:
         for k,v in s['cls'].items(): tot.setdefault(k,[]).append(v/s['total'])
 print({k:round(100*sum(v)/len(v),1) for k,v in tot.items()})
+kinds=['let','cell','global','free variable','parameter','result','other']
+print('share of executed closure calls by origin of the callee: calls, always the same callee, calls to the running procedure itself; last column calls of other things')
+sh={k:[[],[],[]] for k in kinds}; nonc=[]
+for b,(n,s) in R.items():
+    if not s: continue
+    f=s['from']; T=max(1,sum(f[k][0] for k in kinds)); nc=sum(f[k][3] for k in kinds)
+    for k in kinds:
+        for j in range(3): sh[k][j].append(f[k][j]/T)
+    nonc.append(nc/(T+nc))
+    print(f"{b:10s} "+'  '.join(f"{k} {100*f[k][0]/T:5.1f}" for k in kinds)+f"  | non-closures {100*nc/(T+nc):4.1f}")
+print('mean      '+'  '.join(f"{k} {100*sum(sh[k][0])/len(nonc):5.1f} ({100*sum(sh[k][1])/len(nonc):.1f}, self {100*sum(sh[k][2])/len(nonc):.1f})" for k in kinds)+f"  | {100*sum(nonc)/len(nonc):4.1f}")

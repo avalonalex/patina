@@ -18,7 +18,7 @@ gave are in the report. Everything here was written for the study.
 | `r7rs/headroom.py` | Time of the R7RS benchmark programs on Patina, Chez, Gauche and Chibi |
 | `r7rs/ab.py` | Two binaries over the same programs |
 | `r7rs/profile_groups.py` | Share of samples in the interpreter, primitives, allocation and collection |
-| `r7rs/counts.py` | Bytecode mix, hot bodies, call-site and type stability, from a counting build |
+| `r7rs/counts.py` | Bytecode mix, hot bodies, origin of callees, call-site and type stability, from a counting build |
 | `r7rs/predict.py` | The prediction of section 6, from the outputs of the other scripts |
 | `patches/interp-steps.patch` | The two interpreter changes of section 2. A prototype: `let` in place needs `EXP_LET=1` |
 | `patches/dispatch-counter.patch` | The counting build, on top of the other patch. It prints under `XSTATS=1` |

@@ -3,7 +3,7 @@
 The programs are read in place from a local Larceny checkout; the adapted copies go to $WORK, outside the repository.
 usage: PATINA=<binary> WORK=<directory> headroom.py OUT.json THREADS bench[,bench...] [patina,chez-open,...]
 """
-import sys,os,re,json,subprocess,math
+import sys,os,re,json,subprocess,math,signal
 from concurrent.futures import ThreadPoolExecutor
 HERE=os.path.dirname(os.path.abspath(__file__))
 B=os.path.expanduser(os.environ.get('R7RS','~/Project/reference/larceny/test/Benchmarking/R7RS'))
@@ -45,13 +45,19 @@ IMPL={
  'chez-open':lambda b:['chez','--script',f'{W}/{b}.open.ss'],
  'chez-closed':lambda b:['chez','--program',f'{W}/{b}.closed.ss'],
 }
+def timed(cmd,stdin,limit):
+    """Run cmd under time -l. At the limit kill its process group: killing the wrapper alone leaves the program running."""
+    p=subprocess.Popen(['/usr/bin/time','-l']+cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,cwd=CWD,env=ENV,encoding='latin-1',start_new_session=True)
+    try: p.stdout_text,p.stderr_text=p.communicate(stdin,timeout=limit)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid,signal.SIGKILL); p.communicate(); return None
+    return p
 def once(b,impl,n,limit=25):
-    try:
-        p=subprocess.run(['/usr/bin/time','-l']+IMPL[impl](b),input=text(b,n),capture_output=True,text=True,cwd=CWD,env=ENV,timeout=limit,encoding='latin-1')
-    except subprocess.TimeoutExpired: return None,'timeout'
-    m=re.search(r'Elapsed time: ([\d.e+-]+)',p.stdout)
-    if 'ERROR' in p.stdout or not m: return None,(p.stdout[-160:]+p.stderr[:160]).replace('\n',' ')
-    g=lambda pat: int(re.search(r'(\d+)\s+'+pat,p.stderr).group(1))
+    p=timed(IMPL[impl](b),text(b,n),limit)
+    if p is None: return None,'timeout'
+    m=re.search(r'Elapsed time: ([\d.e+-]+)',p.stdout_text)
+    if 'ERROR' in p.stdout_text or not m: return None,(p.stdout_text[-160:]+p.stderr_text[:160]).replace('\n',' ')
+    g=lambda pat: int(re.search(r'(\d+)\s+'+pat,p.stderr_text).group(1))
     return (float(m.group(1)),g('instructions retired'),g('cycles elapsed')),None
 def job(a):
     b,impl=a

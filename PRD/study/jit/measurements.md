@@ -7,8 +7,8 @@ What limits the VM's speed today, what cheaper changes than a JIT buy, and how m
   measured on x86-64.
 - **Method:** instructions and cycles come from `/usr/bin/time -l`, as the difference of a long and a short run, so
   that process start-up is subtracted. `Malloc…` variables were out of the environment. Other sessions were compiling
-  on the machine for part of the day. Instruction counts repeat to 0.5%. The cycle
-  ratio of one program repeats to about 10% (24% at worst), and the means below to about 2%.
+  on the machine for part of the day. Instruction counts repeat to 0.5%. The cycle ratio of one program repeats to about
+  10% (24% at worst), and the means below to about 2%.
 - **Programs:** the R7RS benchmark programs in a local Larceny checkout, read in place and not copied here, with inputs
   cut so that an iteration takes milliseconds.
 - **Tags:** [P] measured here. [S] read in source. [I] inference or prediction.
@@ -32,7 +32,9 @@ What limits the VM's speed today, what cheaper changes than a JIT buy, and how m
    is half as good as assumed. **So tier 1 is worth about 1.4–1.8 times over a good interpreter**, and about 4 times on
    call-bound programs [I].
 8. Hot code is small. At a threshold of 1,000 entries the median program compiles 12 bodies and 181 bytecodes [P].
-9. No arithmetic site saw both fixnums and other numbers in any program [P].
+9. **93% of executed closure calls go to a callee that needs no profile to find** (mean of 41 programs): a `let`, a local
+   procedure in a cell, or a global. 43% are a procedure calling itself. No arithmetic site saw both fixnums and other
+   numbers in any program [P].
 
 ## 1. Where the VM stands
 
@@ -236,6 +238,23 @@ executed bytecodes, and the same for 36 of them with `let` in place:
 - **Call sites are mostly fixed.** A closure call reached a second callee in more than 1% of calls in only nine programs:
   `scheme` 60%, `cpstak` 29%, `deriv` 16%, `peval` 9%, `conform` 8%, `compiler` 2.5%, `mazefun`, `nucleic` and `matrix`
   1–2%.
+
+**Where the callee of an executed closure call comes from** (41 programs, mean share of calls, today's bytecode):
+
+| The callee is | Share | Of these, a procedure calling itself |
+|---|---|---|
+| the `lambda` of a `let` | 19% | – |
+| a local procedure in a cell (named `let`, `do`, `letrec`, internal `define`) | 39% | 27% |
+| a global | 35% | 15% |
+| a free variable | 4% | 0.1% |
+| a parameter | 2% | – |
+| the result of a call, or read from a pair or vector | 2% | – |
+
+- Every cell and global site met one callee in the whole run. That is an observation: a compiler can prove it for a cell
+  nothing assigns again, and for a global only under a guard.
+- The first three rows make up 99.6% of the calls in the median program. They are the minority only in `scheme` (27%),
+  an interpreter built from closures. `cpstak` (57%), `deriv` (64%), `matrix` (71%) and `equal` (73%) follow.
+- Between two transfers (closure call, tail call or return) the median program executes 6.6 bytecodes.
 
 ## 6. Prediction for the suite
 
