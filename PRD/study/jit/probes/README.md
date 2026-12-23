@@ -22,13 +22,14 @@ gave are in the report. Everything here was written for the study.
 | `r7rs/ab.py` | Two binaries over the same programs |
 | `r7rs/profile_groups.py` | Share of samples in the interpreter, primitives, allocation and collection |
 | `r7rs/counts.py` | Bytecode mix, hot bodies, origin of callees, call-site and type stability, from a counting build |
-| `r7rs/predict.py` | The prediction of section 6, from the outputs of the other scripts |
+| `r7rs/predict.py` | The first prediction, over an interpreter that was modelled too. Its table of assumed costs is still the one in use |
 | `r7rs/bodies.py` | Size, entries and executed bytecodes of each body, from the counting build |
-| `r7rs/tierup.py` | The simulation of section 7, from those counts |
-| `r7rs/plan.py` | The recommended design under other assumptions: faster runtime operations, dearer code, slower compiling |
+| `r7rs/tierup.py` | The simulation behind section 7: what a threshold and a compile cost do to a run, from those counts |
+| `r7rs/measured.py` | Sections 6 and 7: the compiled tier over the loop that was built, under every assumption the plan names. Kill criterion JK1 uses it |
 | `r7rs/published.py` | Means over the published R7RS benchmark table (`all.csv` of ecraven.github.io/r7rs-benchmarks, not copied here) |
 | `callsites/` | Static counts for `research/scheme-compilers.md` §6, over `patina --dump` listings: `strip.py` drops a program's imports, `classify.py` and `groups.py` count call sites and fragments, `known.py` the callees a program defines once |
 | `patches/interp-steps.patch` | The three interpreter changes of section 2. A prototype: `let` in place needs `EXP_LET=1`, and no box for a procedure bound once `EXP_REC=1` as well |
+| `patches/fast-loop.patch` | The faster dispatch loop of section 2, on top of `interp-steps.patch`. A prototype. Variables set while building choose the variant: `FL_CHECK=1` keeps today's checks of registers, `FL_LEAN=heap` drops the range checks on heap reads, `FL_LEAN=1` is the leanest form |
 | `patches/dispatch-counter.patch` | The counting build, on top of the other patch. It prints under `XSTATS=1` |
 
 The R7RS programs are read in place from a Larceny checkout (`R7RS`, by default

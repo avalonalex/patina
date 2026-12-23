@@ -9,8 +9,8 @@ The research record behind [`PRD/JIT_PRD.md`](../../JIT_PRD.md).
   builds. Nothing was measured on x86-64 or Linux.
 - **Status:** a dated record, not maintained. Where it differs from `PRD/JIT_PRD.md`, the PRD holds. Where a record in
   `research/` or `understand/` differs from the report on it in `checks/`, the check holds.
-- **Limit:** no Cranelift code was compiled, because fetching its packages needs the owner's approval. What compiled code
-  could reach is estimated from a hand-written C model.
+- **Limit:** no Cranelift code was compiled, because fetching its packages needs the owner's approval. What compiled
+  code could reach is estimated from a hand-written C model.
 
 ## Question
 
@@ -26,18 +26,22 @@ what that redesign has built and still plans? In parts:
 
 1. **Reading** (`understand/`). The GC plan was read as a contract that a JIT must meet, and the VM as the source a JIT
    would compile.
-2. **Measuring** ([`measurements.md`](measurements.md), `probes/`). The VM was profiled and compared with Chez, Gauche and
-   Chibi on the R7RS benchmark programs. Three changes to the interpreter were prototyped in a throwaway build. A C model
-   priced the design choices of compiled code. A computation from those figures predicted whole programs.
-3. **Research** (`research/`). Seven records, on Cranelift's code and project, languages that use it, JITs of other dynamic
-   languages, Scheme compilers, the alternatives, and platforms with testing.
-4. **Checking** (`checks/`). Four reviewers tried to refute 59 claims that the design rests on, at their primary sources.
-   None was refuted; 24 were right only in part, and the records were corrected.
-5. **Designing** (`design/`). Three designs were written independently, each from one starting point: the fastest result,
-   the least risk, and the case against a JIT. Two judges scored them, one for soundness and one for the owner's
+2. **Measuring** ([`measurements.md`](measurements.md), `probes/`). The VM was profiled and compared with Chez, Gauche
+   and Chibi on the R7RS benchmark programs. Four changes to the interpreter were prototyped in throwaway builds, the
+   last of them a faster dispatch loop. A C model priced the design choices of compiled code. A computation from those
+   figures predicted whole programs.
+3. **Research** (`research/`). Seven records, on Cranelift's code and project, languages that use it, JITs of other
+   dynamic languages, Scheme compilers, the alternatives, and platforms with testing.
+4. **Checking** (`checks/`). Four reviewers tried to refute 59 claims that the design rests on, at their primary
+   sources. None was refuted; 24 were right only in part, and the records were corrected.
+5. **Designing** (`design/`). Three designs were written independently, each from one starting point: the fastest
+   result, the least risk, and the case against a JIT. Two judges scored them, one for soundness and one for the owner's
    interests. Both preferred the design with the least risk. The PRD takes its compiled tier, the sceptic's order, and
    the changes the judges asked for.
-6. **Reviewing.** The PRD's draft was checked against the code, the GC plan and the sources.
+6. **Reviewing.** Six reviewers read the PRD's second draft, for the code, Cranelift, the GC plan, soundness (two) and
+   its reader. They made 72 findings, ten of them twice, and two others tried to refute each one. 69 held, and three
+   held in part. The faster loop was built after the designs were written, so `design/` and some of the checks still use
+   the figures of a modelled one.
 
 Two defects in today's VM turned up on the way and were filed:
 [#1200](https://github.com/avalonalex/patina/issues/1200) and
@@ -47,7 +51,7 @@ Two defects in today's VM turned up on the way and were filed:
 
 | File | What it holds |
 |---|---|
-| [`measurements.md`](measurements.md) | Every figure of our own: where the VM stands, the three interpreter changes, the C model, the prediction, compile time, and floats and calls for the GC plan's K6 and K7 |
+| [`measurements.md`](measurements.md) | Every figure of our own: where the VM stands, four changes to the interpreter, the C model, the prediction, compile time, and floats and calls for the GC plan's K6 and K7 |
 | [`understand/gc-contract.md`](understand/gc-contract.md) | What `GC_PRD.md` fixes for compiled code, and 25 gaps in it |
 | [`understand/patina-source.md`](understand/patina-source.md) | Every opcode with what it would compile to; calls, returns, primitives, tests and what a compiler could reuse |
 | [`research/cranelift-abi.md`](research/cranelift-abi.md) | Tail calls, frames, the pinned register, code shapes and alias rules, from Cranelift's source |

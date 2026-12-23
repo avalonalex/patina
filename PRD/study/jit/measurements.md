@@ -23,28 +23,28 @@ What limits the VM's speed today, what cheaper changes than a JIT buy, and how m
 3. **Two small interpreter changes made the VM 1.58 times as fast** over 36 programs: inlining the dispatch function
    (one attribute, 1.35 times alone) and compiling `let` in place instead of as a closure call. A third, no box for a
    local procedure bound once, removes 5% more of the instructions [P].
-4. No Cranelift code was compiled. A hand-written C model of compiled code, under the frame rules of `PRD/GC_PRD.md`
-   §11, runs `fib` in 5.4 cycles a call against today's 102. An interpreter with a compact encoding, written in stable
-   Rust, needs 40 [P].
-5. **Filling each new window nearly doubles the cost of a compiled call**, even with vector stores [P].
-6. Returning by an indirect jump costs the same as a native return on this machine, except where one procedure returns
+4. **A faster dispatch loop, also built, brings that to 2.3 times:** 2.2 if it keeps today's check of every register,
+   2.4 in its leanest form. It gained nothing until it ran calls and returns itself, because each exit from it costs
+   about 60 instructions [P].
+5. No Cranelift code was compiled. A hand-written C model of compiled code, under the frame rules of `PRD/GC_PRD.md`
+   §11, runs `fib` in 5.4 cycles a call. Today's VM takes 102 and the faster loop 46 [P].
+6. **Filling each new window nearly doubles the cost of a compiled call** in the model, even with vector stores [P].
+   Over the suite it costs the tier 5–8% [I].
+7. Returning by an indirect jump costs the same as a native return on this machine, except where one procedure returns
    to many call sites in random order. There it costs 17–20 cycles more [P].
-7. Predicted for the suite, relative to today: a compact interpreter 2.7 times, tier 1 4.4–4.9 times, or 3.6 if its code
-   is half as good as assumed. **So tier 1 is worth about 1.4–1.8 times over a good interpreter**, and about 4 times on
-   call-bound programs [I].
-8. **At Cranelift's published compile cost a hot body must be entered about 40,000 times before compiling it pays,** not
-   1,000. With a threshold set that way, Cranelift and a template JIT come within about 5% of each other in runs of
-   0.3 s or more. Compiling on a second thread closes the gap in shorter ones too [I].
-9. Hot code is small. At a threshold of 1,000 entries the median program compiles 12 bodies and 181 bytecodes [P].
-10. **93% of executed closure calls go to a callee that needs no profile to find** (mean of 41 programs): a `let`, a
+8. **Predicted: a first compiled tier makes the suite 2.0–2.1 times as fast as the faster loop,** in runs of 1 s with
+   compile time counted, or 1.5 times if its code is twice as dear as assumed. Programs that do little but call gain
+   about five times. Together with the interpreter's changes that is about five times today's speed [I].
+9. **At Cranelift's published compile cost a hot body must be entered about 25,000 times before compiling it pays,** not
+   1,000. With a rule that waits that long, templates are ahead of Cranelift in runs of up to a second and behind in
+   longer ones. With a second thread Cranelift is ahead from runs of 0.1 s [I].
+10. Hot code is small. At a threshold of 1,000 entries the median program compiles 12 bodies and 181 bytecodes [P].
+11. **93% of executed closure calls go to a callee that needs no profile to find** (mean of 41 programs): a `let`, a
     local procedure in a cell, or a global. 43% are a procedure calling itself. No arithmetic site saw both fixnums and
     other numbers in any program [P].
-11. **In compiled code, self-tagged flonums pay only if the compiler carries the decoded number beside the tagged
+12. **In compiled code, self-tagged flonums pay only if the compiler carries the decoded number beside the tagged
     word.** Then a float loop runs 3.3–6.1 times as fast as with boxes. Without that, it runs at 0.6–1.1 times their
     speed [P].
-12. **The design the PRD recommends** (every result stored at once, windows not filled) is predicted to run
-    1.6–1.7 times as fast as the compact interpreter in runs of 1 s with its compile time counted, and 1.24 times if its
-    code is twice as dear [I].
 
 ## 1. Where the VM stands
 
@@ -114,9 +114,10 @@ least 1,000 times in a run of about 0.12 s, with their total bytecodes and non-t
 | takl | 60 | 4.2 | 0.86 | 96% | 3 | 28 | 1 |
 | triangl | 44 | 4.3 | 1.1 | 98% | – | – | – |
 
-## 2. Three changes to the interpreter
+## 2. Changes to the interpreter
 
-They were built and measured in a throwaway copy ([`interp-steps.patch`](probes/patches/interp-steps.patch)).
+Four changes were built and measured in a throwaway copy. The first three are in
+[`interp-steps.patch`](probes/patches/interp-steps.patch).
 
 **Inline the dispatch function.** `dispatch_one_instruction` (`runtime/vm_state.rs:2985`) has one caller, the loop, and
 LLVM does not inline it because it is large. So every bytecode saves and restores twelve registers and returns a
@@ -171,6 +172,47 @@ liveness maps are derived from ranges of allocated registers, not from which reg
 (`pass5_codegen.rs`, `register_root_maps`), so a register given out of stack order fell inside a range the maps called
 dead, and the collector overwrote it. Keeping stack order fixed it. A register allocator that does better than a bump
 allocator needs maps computed from real liveness first [S, P].
+
+### A faster loop, built
+
+[`fast-loop.patch`](probes/patches/fast-loop.patch), on top of the other patch, adds a second dispatch loop of about 560
+lines. It keeps the program counter, the frame's registers and the code's tables in local variables. Each instruction
+does its work inside its arm. When the old loop has to take over, it leaves with a small code instead of a `Result`. The
+steps differ in which bytecodes it runs itself. All were built with `let` in place, on both sides of each comparison
+[P]:
+
+| Build | Bytecodes it runs itself | Instructions | Cycles | Speed over `let` in place | Over today |
+|---|---|---|---|---|---|
+| Step 1: those that stay in one frame | 70% | 0.89 | 1.01 | 0.99 | – |
+| Step 2: also calls, tail calls and returns | 85% | 0.74 | 0.84 | 1.19 | 1.9 |
+| **Step 3: nearly all** | 99.5% | 0.63 | 0.70 | **1.43** | **2.3** |
+| Step 3 with today's checks of each register and of the program counter | 99.5% | 0.70 | 0.74 | 1.36 | about 2.2 |
+| Step 3 without range checks on heap reads | 99.5% | 0.55 | 0.68 | 1.48 | – |
+| Leanest: also raw fixnum arithmetic and plain argument loops | 99.5% | 0.52 | 0.66 | 1.53 | 2.4 |
+
+39 programs, except the last column, which covers the 36 of the table above (over all 39 it reads 1.86, 2.25 and 2.38).
+The same binary against itself gave 1.00.
+
+- **Partial coverage gains nothing.** Leaving the loop and coming back costs about 60 instructions, because all that it
+  holds in local variables must be written back and read again. Step 1 ran 70% of all bytecodes itself and was no
+  faster. Compiled code that exits often would meet the same cost.
+- **Calls cost more than the kernels of section 3 say.** In step 3 a call of `fib` takes 311 instructions and 46 cycles,
+  and one of `tak` 339 and 61. The kernels take 33 and 33–36 cycles. Nobody has explained the difference in `tak`.
+- **What is left.** The time outside the loop is 29% on average and 22% in the median program. The one dispatch jump
+  that all bytecodes share takes 21% of the samples; asking LLVM to duplicate it changed nothing. Filling the window
+  takes 16% of `tak` in the leanest build. In `mbrot`, 30% goes to preparing a primitive's context and checking its
+  argument count.
+- **It is a prototype.** Every step passed the R7RS suite (1,226 of 1,226), with and without `let` in place, also with a
+  collection every 64 allocations. In a release build 875 integration tests passed. With `let` in place 874 did, and the
+  one that failed asserts how `let` compiles. The two forms without range checks read a closure with 1,000 or more free
+  variables wrongly. Not run on any form: debug and check builds, Clippy, Larceny's suites and the VM crate's own tests.
+- **What a clean version needs:** one way out that writes everything back, which a type should enforce
+  (`docs/VM_RUNTIME.md` §2.1 keeps the program counter in the frame stack on purpose); operands and jump targets checked
+  once, when code is loaded, if the check at each use is to go; one borrow of the heap for the loop's life instead of
+  one for each instruction; a primitive's address and argument count found at load; and the same loop in check builds,
+  or those would test another one.
+
+### Smaller frames
 
 Giving temporaries back earlier shrank frames (`fib` from 13 registers to 11, `tak` from 17 to 14) and changed nothing
 measurable in the interpreter. It would matter to compiled code, which fills or skips those slots (section 3).
@@ -308,144 +350,133 @@ executed bytecodes, and the same for 36 of them with `let` in place:
 
 ## 6. Prediction for the suite
 
-For each program: the bytecodes it executes with `let` in place, times an assumed cost for each kind, plus the time it
-spends today outside the interpreter, unchanged ([`predict.py`](probes/r7rs/predict.py)) [I]. The compiled costs assume
-4 cycles for a call and 2 for a return, 0.8 for arithmetic with its checks, 1 for a global, and 6 for a call to a
-primitive. The compact interpreter's are 14, 7, 4, 4 and 12. Both sets were chosen to agree with section 3.
+For each of 28 programs with every input at hand: the bytecodes it executes with `let` in place, times an assumed cost
+for each kind once compiled, plus the time it spends outside the dispatch loop, as measured on step 3 of section 2's
+prototype ([`measured.py`](probes/r7rs/measured.py)) [I].
 
-| 36 programs, geometric mean | Over today | Over the compact interpreter |
-|---|---|---|
-| the two changes of section 2 (measured) | 1.58 | – |
-| compact interpreter | 2.7 | 1 |
-| tier 1, each compiled operation twice as dear as assumed | 3.6 | 1.4 |
-| tier 1, windows filled (12 cycles a call) | 4.4 | 1.65 |
-| tier 1 | 4.9 | 1.8 |
-| tier 1, and the time outside the interpreter halved | 7.3 | 2.1 (both halved) |
+**The assumed costs** are 4 cycles for a call and 2 for a return, 0.8 for arithmetic with its checks, 1 for a global, 6
+for a call to a primitive, and 0.25 more for each result stored at once. They come to 11 cycles for a call of `fib`, 10
+for one of `tak` and 9.5 for a loop's turn: 1.6 times the C model's on average. "Dearer calls" takes 5.5 for a call, 3
+for a return, 1.1 for arithmetic and 14 for a primitive. Neither set was measured.
 
-- Chez is 30 times as fast as today's VM on the same programs, so even the best row leaves a factor of about four. That
-  remainder is the work of an optimizing compiler (inlining, known calls, loops without frames, unboxed arithmetic) and
-  of faster primitives, not of machine code as such.
-- **The ceiling is low.** The compact interpreter would spend 59% of the median program's time on bytecode. Compiled
-  code that took no time at all would make that program 2.5 times as fast, and a quarter of the programs less than
-  1.7 times (32 programs with every input at hand).
-- **Write-through frames cost about 6%.** With 0.25 cycles more for each result, the price of section 3, tier 1 is worth
-  1.72 times over the compact interpreter instead of 1.82 (32 programs). The dearer costs that one of the proposals
-  assumes (5.5 cycles for a call, 3 for a return, 14 for a primitive) give 1.60.
-- **The average leans on five call kernels.** Without `fib`, `tak`, `takl`, `ntakl` and `sum`, tier 1 is worth
-  1.64 times over the compact interpreter instead of 1.82, and 1.29 if its code is twice as dear. In 10 of the 32
-  programs the gain is below 1.5 times.
-- The prediction is too high for `ctak`, whose interpreter share is largely copying of continuations.
-- Time outside the interpreter sets the limit. While it stays as it is, making the interpreted part 20 times as fast
-  would still give only 5.7 times.
+The tier's speed over the interpreter, in runs of 1 s, compile time included (section 7). The second figure of a pair
+leaves out the call kernels (`tak`, `takl`, `ntakl` and `sum`; `fib` is not among the 28):
 
-Speed over today's VM. The first two columns are measured, the other three predicted:
+| Time outside the loop | The interpreter gains | Costs as assumed | Dearer calls | Twice as dear as assumed |
+|---|---|---|---|---|
+| as today | – | **2.14 / 1.86** | 1.97 / 1.71 | 1.53 / 1.41 |
+| a quarter less | 1.08 | **2.25 / 1.97** | 2.05 / 1.79 | 1.57 / 1.45 |
+| half | 1.18 | 2.40 / 2.12 | 2.17 / 1.90 | 1.61 / 1.50 |
+| as today, over the leanest loop | – | 1.99 / 1.75 | 1.84 / 1.61 | 1.42 / 1.32 |
+| a quarter less, over the leanest loop | 1.08 | 2.09 / 1.84 | 1.90 / 1.67 | 1.44 / 1.35 |
+| as today, over the build with `let` in place but without the new loop | – | 2.89 / 2.49 | 2.68 / 2.31 | – |
 
-| Program | Inlined | Inlined, `let` in place | Compact interpreter | Tier 1, windows filled | Tier 1 |
-|---|---|---|---|---|---|
-| array1 | 1.59 | 1.53 | 2.5 | 5.1 | 5.1 |
-| browse | 1.31 | 1.74 | 2.5 | 3.6 | 3.6 |
-| compiler | 1.29 | 1.80 | 4.2 | 6.5 | 7.2 |
-| conform | 1.31 | 1.54 | 3.4 | 6.1 | 7.9 |
-| cpstak | 1.36 | 1.42 | 3.1 | 6.6 | 6.6 |
-| ctak | 1.04 | 1.05 | 3.1 | 3.5 | 3.5 |
-| deriv | 1.49 | 1.41 | 2.6 | 4.2 | 5.0 |
-| destruc | 1.30 | 1.34 | 1.6 | 2.0 | 2.0 |
-| diviter | 1.49 | 1.45 | 2.0 | 3.2 | 3.2 |
-| divrec | 1.42 | 1.41 | 1.7 | 2.3 | 2.6 |
-| dynamic | 1.27 | 1.80 | 2.5 | 3.0 | 3.2 |
-| fft | 1.48 | 2.24 | 2.6 | 3.2 | 3.2 |
-| fib | 1.38 | 1.37 | 2.9 | 6.4 | 11.7 |
-| fibfp | 1.20 | 1.22 | 1.6 | 1.9 | 2.1 |
-| gcbench | 1.30 | 1.28 | 1.7 | 2.1 | 2.2 |
-| matrix | 1.38 | 1.85 | 3.4 | 5.6 | 6.0 |
-| maze | 1.35 | 1.84 | 2.9 | 4.5 | 5.0 |
-| mazefun | 1.29 | 1.41 | 2.5 | 4.2 | 4.4 |
-| mbrot | 1.26 | 1.97 | 2.2 | 2.6 | 2.6 |
-| nboyer | 1.41 | 1.62 | 3.2 | 6.3 | 7.3 |
-| ntakl | 1.43 | 1.38 | 3.4 | 11.2 | 13.6 |
-| nucleic | 1.23 | 1.58 | 2.6 | 3.6 | 4.1 |
-| paraffins | 1.27 | 1.21 | 1.4 | 1.7 | 1.7 |
-| parsing | 1.37 | 1.75 | 2.5 | 3.5 | 3.7 |
-| peval | 1.33 | 1.95 | 3.2 | 5.0 | 5.4 |
-| pnpoly | 1.37 | 2.30 | 2.9 | 4.0 | 4.0 |
-| primes | 1.49 | 1.49 | 2.2 | 3.5 | 3.9 |
-| puzzle | 1.38 | 2.21 | 2.9 | 5.2 | 5.2 |
-| quicksort | 1.39 | 2.45 | 3.5 | 5.6 | 6.1 |
-| sboyer | 1.33 | 1.32 | 3.5 | 7.9 | 9.6 |
-| scheme | 1.36 | 1.47 | 3.2 | 5.6 | 6.8 |
-| simplex | 1.43 | 1.50 | 3.2 | 5.7 | 6.3 |
-| sum | 1.45 | 1.28 | 3.1 | 13.0 | 13.0 |
-| sumfp | 1.14 | 1.17 | 1.7 | 2.2 | 2.2 |
-| tak | 1.39 | 1.41 | 3.2 | 8.2 | 13.9 |
-| takl | 1.45 | 2.68 | 4.5 | 10.6 | 11.4 |
+- **Over today's VM** the tier is then about 5 times as fast: 2.3 for the interpreter, times 1.97–2.14. Without the new
+  loop it would be 4.3–4.6. So once a tier exists, the loop adds about 7%.
+- **How dear may compiled code be?** The gain falls to 1.5 times once every compiled bytecode costs 2.1 times what is
+  assumed, at 25 µs a bytecode, or 1.8 times at 100 µs. That is about three times the C model's cycles.
+- **What limits it is the time outside the loop:** 14% in primitives, 8% in allocation, 5% in other runtime work and 1%
+  in collection, on average. The largest shares are `ctak` (88%, copying continuations), `destruc` (70%), `sumfp` (69%)
+  and `fibfp` (62%). Compiled code that took no time and cost nothing to make would run the suite 5.5 times as fast as
+  the loop, or 3.8 times without the call kernels.
+- **The gain is uneven.** `ctak` gains 1.1 times and six of the 28 programs gain less than 1.5, or ten with dearer
+  calls. The four call kernels gain about five times.
+- **Filling the windows** would cost the tier 5–8%: a compiled call takes 4.6 to 8 cycles more, and the gain falls from
+  2.14 to 1.98–2.04.
+
+Speed over today's VM. The first four columns and the share outside the loop are measured, the last two predicted (costs
+as assumed):
+
+| Program | Inlined | and `let` in place | and the loop | leanest loop | Outside the loop | Tier over the loop | Tier over today |
+|---|---|---|---|---|---|---|---|
+| array1 | 1.59 | 1.53 | 2.8 | 3.6 | 17% | 2.2 | 6.1 |
+| browse | 1.31 | 1.74 | 2.1 | 2.1 | 36% | 1.9 | 4.0 |
+| compiler | 1.29 | 1.80 | 2.1 | 2.2 | 33% | 1.3 | 2.8 |
+| conform | 1.31 | 1.54 | 2.1 | 2.2 | 8% | 3.0 | 6.3 |
+| cpstak | 1.36 | 1.42 | 2.4 | 2.4 | 1% | 4.6 | 10.8 |
+| ctak | 1.04 | 1.05 | 1.1 | 1.1 | 88% | 1.1 | 1.2 |
+| deriv | 1.49 | 1.41 | 1.8 | 1.8 | 18% | – | – |
+| destruc | 1.30 | 1.34 | 1.7 | 1.8 | 70% | 1.2 | 2.1 |
+| diviter | 1.49 | 1.45 | 2.7 | 3.1 | 28% | 1.8 | 4.8 |
+| divrec | 1.42 | 1.41 | 2.5 | 2.5 | 28% | 1.7 | 4.3 |
+| dynamic | 1.27 | 1.80 | 2.2 | 2.3 | 47% | 1.4 | 3.2 |
+| fft | 1.48 | 2.24 | 3.3 | 3.7 | 49% | 1.5 | 5.1 |
+| fib | 1.38 | 1.37 | 2.2 | 2.2 | 0% | – | – |
+| fibc | – | – | 1.3 | 1.3 | 76% | – | – |
+| fibfp | 1.20 | 1.22 | 1.7 | 1.8 | 62% | 1.4 | 2.4 |
+| gcbench | 1.30 | 1.28 | 1.9 | 2.0 | 57% | – | – |
+| matrix | 1.38 | 1.85 | 2.7 | 3.0 | 18% | 2.3 | 6.1 |
+| maze | 1.35 | 1.84 | 2.6 | 2.7 | 22% | 2.0 | 5.1 |
+| mazefun | 1.29 | 1.41 | 2.1 | 2.1 | 31% | 2.0 | 4.2 |
+| mbrot | 1.26 | 1.97 | 2.6 | 2.7 | 69% | – | – |
+| nboyer | 1.41 | 1.62 | 2.1 | 2.2 | 10% | – | – |
+| nqueens | – | – | 2.0 | 1.9 | 6% | – | – |
+| ntakl | 1.43 | 1.38 | 1.7 | 1.7 | 0% | 6.2 | 10.7 |
+| nucleic | 1.23 | 1.58 | 1.9 | 2.1 | 34% | – | – |
+| paraffins | 1.27 | 1.21 | 1.6 | 1.6 | 69% | – | – |
+| parsing | 1.37 | 1.75 | 2.7 | 3.0 | 38% | 1.6 | 4.1 |
+| peval | 1.33 | 1.95 | 2.7 | 2.8 | 22% | 2.0 | 5.4 |
+| pnpoly | 1.37 | 2.30 | 3.9 | 4.5 | 41% | 1.6 | 6.2 |
+| primes | 1.49 | 1.49 | 2.2 | 1.9 | 20% | 2.3 | 5.0 |
+| puzzle | 1.38 | 2.21 | 3.5 | 4.3 | 22% | 2.0 | 7.0 |
+| quicksort | 1.39 | 2.45 | 3.7 | 4.0 | 11% | 2.6 | 9.5 |
+| sboyer | 1.33 | 1.32 | 2.1 | 2.1 | 6% | – | – |
+| scheme | 1.36 | 1.47 | 2.0 | 2.4 | 17% | 2.5 | 5.0 |
+| simplex | 1.43 | 1.50 | 2.3 | 2.5 | 19% | 1.9 | 4.3 |
+| sum | 1.45 | 1.28 | 2.7 | 3.6 | 0% | 3.6 | 9.6 |
+| sumfp | 1.14 | 1.17 | 1.8 | 1.9 | 69% | 1.3 | 2.3 |
+| tak | 1.39 | 1.41 | 1.8 | 2.1 | 0% | 5.9 | 10.7 |
+| takl | 1.45 | 2.68 | 3.9 | 3.9 | 0% | 4.5 | 17.5 |
+| triangl | – | – | 2.8 | 3.0 | 1% | – | – |
+
+**An earlier form of this section** modelled the interpreter as well, from the kernels of section 3. It said 2.7 times
+today's speed for the loop where 2.3 was then measured, and so 1.4–1.8 times for the tier over it. The proposals and
+reviews in [`design/`](design/) and some of the checks were written against those figures.
+[`predict.py`](probes/r7rs/predict.py) computes them.
 
 ## 7. What compile time does to a run
 
-A computation, not a measurement ([`tierup.py`](probes/r7rs/tierup.py)) [I]. For 28 programs with all the inputs: the
-entries and executed bytecodes of each body ([`bodies.py`](probes/r7rs/bodies.py)) [P], the assumed costs of section 6,
-and a compile cost for each body that reaches the threshold. Compiling stops the program, except in the last three rows,
-where one spare core does it and the program goes on interpreting meanwhile. Speed is over the compact interpreter, by
-the time the run takes there; the worst program is in brackets.
+A computation, not a measurement [I], for the same 28 programs. It adds the entries and executed bytecodes of each body
+([`bodies.py`](probes/r7rs/bodies.py)) [P] and a compile cost for each body that reaches the threshold. Compiling stops
+the program, except in the rows for a second thread, where one spare core does it and the program goes on interpreting
+meanwhile. Speed is over the measured loop, by the time the run takes there; the worst program in a run of 0.03 s is in
+brackets.
 
 | Compile cost per bytecode, and when a body is compiled | 0.03 s | 0.1 s | 0.3 s | 1 s | 10 s |
 |---|---|---|---|---|---|
-| free | 1.82 | 1.82 | 1.82 | 1.82 | 1.82 |
-| 25 µs, at 1,000 entries | 1.16 (0.23) | 1.45 (0.37) | 1.64 (0.62) | 1.75 (1.01) | 1.81 |
-| 25 µs, at break-even | 1.39 (0.96) | 1.55 (1.00) | 1.67 (1.10) | 1.74 (1.13) | 1.81 |
-| 50 µs, at 1,000 entries | 0.91 (0.13) | 1.26 (0.21) | 1.52 (0.38) | 1.69 (0.72) | 1.80 |
-| 50 µs, at break-even | 1.29 (0.89) | 1.46 (0.98) | 1.60 (1.02) | 1.70 (1.13) | 1.80 |
-| 0.3 µs, code 1.18 times slower, at break-even | 1.68 (1.12) | 1.70 (1.12) | 1.71 (1.12) | 1.71 (1.12) | 1.72 |
-| **25 µs on a second thread,** at 1,000 entries | 1.68 (1.13) | 1.77 (1.13) | 1.80 (1.13) | 1.82 (1.13) | 1.82 |
-| 25 µs on a second thread, at break-even | 1.48 (1.01) | 1.63 (1.09) | 1.72 (1.13) | 1.78 (1.13) | 1.82 |
-| 50 µs on a second thread, at 1,000 entries | 1.61 (1.12) | 1.73 (1.13) | 1.78 (1.13) | 1.81 (1.13) | 1.82 |
+| free | 2.37 | 2.37 | 2.37 | 2.37 | 2.37 |
+| 25 µs, at 1,000 entries | 1.38 (0.35) | 1.78 | 2.07 | 2.24 | 2.35 |
+| 25 µs, at break-even | 1.58 (0.98) | 1.86 | 2.06 | 2.22 | 2.34 |
+| **25 µs, at 3,000 entries for each bytecode of the body** | 1.52 (0.99) | 1.75 | 1.96 | **2.14** | 2.31 |
+| the same with dearer calls | 1.46 (0.99) | 1.65 | 1.83 | 1.97 | 2.11 |
+| the same with code twice as dear as assumed | 1.25 (0.96) | 1.36 | 1.45 | 1.53 | 1.60 |
+| 25 µs, at 6,000 entries for each bytecode | 1.44 (0.99) | 1.66 | 1.87 | 2.07 | 2.29 |
+| 50 µs, at 6,000 entries for each bytecode | 1.40 (0.97) | 1.61 | 1.83 | 2.05 | 2.28 |
+| **25 µs on a second thread,** at 1,000 entries | 2.03 (1.11) | 2.22 | 2.31 | 2.35 | 2.37 |
+| the same with dearer calls | 1.89 (1.11) | 2.04 | 2.11 | 2.14 | 2.15 |
+| 50 µs on a second thread, at 1,000 entries | 1.88 (1.10) | 2.12 | 2.26 | 2.33 | 2.37 |
+| templates: 0.3 µs, code 1.18 times slower, at break-even | 2.11 (1.11) | 2.16 | 2.17 | 2.18 | 2.18 |
+| the same with dearer calls | 1.91 (1.11) | 1.95 | 1.96 | 1.97 | 1.97 |
 
-25–50 µs is what Teramim published for Cranelift; 0.3 µs and 1.18 are its figures for templates
-([`cranelift-languages.md`](research/cranelift-languages.md)). **Break-even** is the entry count at which the time
-already lost to interpreting equals the cost of compiling, so waiting for it never costs more than twice the best
+25–50 µs is what Teramim published for Cranelift, and 0.3 µs and 1.18 are its figures for templates
+([`cranelift-languages.md`](research/cranelift-languages.md)). The 1.18 compares whole runs, with Cranelift compiling on
+two other threads, so the templates' code alone may be slower by more. **Break-even** is the entry count at which the
+time already lost to interpreting equals the cost of compiling, so waiting for it never costs more than twice the best
 choice.
 
-- **1,000 entries is far too early for Cranelift.** A compiled bytecode saves 3.9 cycles in the median program, and
-  25 µs is 100,000 cycles. Hot bodies break even at 29,000 to 56,000 entries (quartiles; median 39,000), against 350 to
-  670 at 0.3 µs.
-- **A fixed low threshold makes some programs slower than the interpreter,** `compiler` by 2.7 times in a run of 0.1 s.
-  A threshold taken from the measured cost and the body's size does not.
-- **With such a threshold the choice of code generator matters little here.** Cranelift is behind in runs under about
-  half a second and ahead by about 5% in long ones.
-- **A second thread removes most of what is left,** and lets the threshold be low again: 1,000 entries is then the
-  better choice, no program loses, and Cranelift is ahead of templates from runs of 0.1 s. The compiling still costs
-  memory and a core: 8 ms in the median program and 392 ms in `compiler`, in a run of 1 s.
-- Without one, at break-even and 25 µs, a run of 1 s spends 7 ms compiling in the median program and 67 ms at most.
-- **The design the PRD recommends,** with every result stored at once, by the same computation:
-
-  | Assumed cost of compiled code | Compiled | 0.03 s | 0.1 s | 0.3 s | 1 s | 10 s |
-  |---|---|---|---|---|---|---|
-  | the model's, plus the stores | same thread, at break-even | 1.34 | 1.48 | 1.59 | 1.66 | 1.72 |
-  | | same thread, at 6,000 entries for each bytecode of the body | 1.31 | 1.43 | 1.53 | 1.62 | 1.71 |
-  | | second thread, at 1,000 entries | 1.61 | 1.68 | 1.71 | 1.73 | 1.73 |
-  | the dearer costs of [`proposal-cautious.md`](design/proposal-cautious.md) | same thread, at break-even | 1.30 | 1.41 | 1.50 | 1.55 | 1.60 |
-  | | same thread, at 6,000 entries for each bytecode of the body | 1.28 | 1.37 | 1.45 | 1.53 | 1.59 |
-  | | second thread, at 1,000 entries | 1.52 | 1.58 | 1.60 | 1.61 | 1.61 |
-  | twice the model's, stores included | same thread, at break-even or at 6,000 | 1.12 | 1.17 | 1.21 | 1.24 | 1.27 |
-
-  Without the call kernels the first row reads 1.49 at 1 s, and 13 of the 28 programs gain less than 1.5 times. The rule
-  of 6,000 entries is the one a compiler can apply, since it needs no knowledge of the future. Under it the 1 s column
-  reads 1.62 and 1.53; without the call kernels 1.45 and 1.36; and 15 and 19 programs gain less than 1.5 times. Over
-  today's VM that is 4.3 and 4.1 times, and 3.3 at twice the cost.
-- **Faster runtime operations help the interpreter and the tier alike.** Runs of 1 s, 6,000 entries for each bytecode,
-  [`plan.py`](probes/r7rs/plan.py) [I]. The second figure of a pair leaves out the five call kernels:
-
-  | Time outside bytecode | The interpreter gains | The tier gains over it: model's costs | dearer calls | twice the model's |
-  |---|---|---|---|---|
-  | as today | – | 1.62 / 1.45 | 1.53 / 1.36 | 1.24 / 1.18 |
-  | a quarter less | 1.12 | 1.70 / 1.53 | 1.59 / 1.42 | 1.26 / 1.20 |
-  | half | 1.27 | 1.82 / 1.65 | 1.68 / 1.51 | 1.30 / 1.24 |
-
-- **How dear may compiled code be?** The tier's gain falls to 1.5 times once every compiled bytecode costs 1.25 times
-  the model's figure, or 1.4 times once a quarter of the time outside bytecode is gone.
-- **Slower compiling matters less than dearer code.** At 50 µs a bytecode instead of 25 the tier loses 2–3% in runs of
-  1 s and 4–5% in runs of 0.1 s.
+- **1,000 entries is far too early for Cranelift** on the program's own thread. Half of the hot bodies break even
+  between 16,000 and 38,000 entries (median 25,000). At 1,000, `compiler` would take 2.9 times as long as interpreted in
+  a run of 0.03 s.
+- **A count that grows with the body's size is a rule a compiler can apply,** since it needs no knowledge of the future.
+  At 3,000 entries for each bytecode no program loses over 1%, and the median program spends 5 ms compiling in a run of
+  1 s, `compiler` 41. The number follows from the compile cost: at 50 µs it is 6,000.
+- **Slower compiling matters less than dearer code.** At 50 µs instead of 25 the tier loses 4% in runs of 1 s, and 8% in
+  runs of 0.1 s.
+- **On the program's own thread, templates are ahead in runs of up to a second and Cranelift by 6% in long ones.** With
+  a second thread Cranelift is ahead from runs of 0.1 s.
+- **A second thread lets the threshold be low again.** No program loses. The compiling still costs memory and a core.
 - The computation spreads each body's entries evenly over the run. A program with phases gains less. It leaves out the
-  cost of handing the code over and any slowing of the program by the other thread.
+  cost of handing the code over, and any slowing of the program by the other thread.
 
 ## 8. Side findings
 
@@ -498,6 +529,7 @@ fragment, and writes every result to a frame slot. Cycles per turn, two rounds w
 ## Not measured
 
 - Any code generated by Cranelift, its size, or its compile time.
+- What it costs to enter compiled code and to leave it.
 - x86-64, and Linux.
 - Compiled code's effect on programs that spend their time in allocation or primitives, beyond the prediction.
-- The compact interpreter on whole programs. Section 3 covers two kernels.
+- The faster loop in the form in which it could be merged, and in debug and check builds.
