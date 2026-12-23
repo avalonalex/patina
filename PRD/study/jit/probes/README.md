@@ -20,6 +20,8 @@ gave are in the report. Everything here was written for the study.
 | `r7rs/profile_groups.py` | Share of samples in the interpreter, primitives, allocation and collection |
 | `r7rs/counts.py` | Bytecode mix, hot bodies, origin of callees, call-site and type stability, from a counting build |
 | `r7rs/predict.py` | The prediction of section 6, from the outputs of the other scripts |
+| `r7rs/bodies.py` | Size, entries and executed bytecodes of each body, from the counting build |
+| `r7rs/tierup.py` | The simulation of section 7, from those counts |
 | `r7rs/published.py` | Means over the published R7RS benchmark table (`all.csv` of ecraven.github.io/r7rs-benchmarks, not copied here) |
 | `callsites/` | Static counts for `research/scheme-compilers.md` §6, over `patina --dump` listings: `strip.py` drops a program's imports, `classify.py` and `groups.py` count call sites and fragments, `known.py` the callees a program defines once |
 | `patches/interp-steps.patch` | The two interpreter changes of section 2. A prototype: `let` in place needs `EXP_LET=1` |

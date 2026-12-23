@@ -31,10 +31,13 @@ What limits the VM's speed today, what cheaper changes than a JIT buy, and how m
 7. Predicted for the suite, relative to today: a compact interpreter 2.7 times, tier 1 4.4–4.9 times, or 3.6 if its code
    is half as good as assumed. **So tier 1 is worth about 1.4–1.8 times over a good interpreter**, and about 4 times on
    call-bound programs [I].
-8. Hot code is small. At a threshold of 1,000 entries the median program compiles 12 bodies and 181 bytecodes [P].
-9. **93% of executed closure calls go to a callee that needs no profile to find** (mean of 41 programs): a `let`, a local
-   procedure in a cell, or a global. 43% are a procedure calling itself. No arithmetic site saw both fixnums and other
-   numbers in any program [P].
+8. **At Cranelift's published compile cost a hot body must be entered about 40,000 times before compiling it pays,** not
+   1,000. With a threshold set that way, Cranelift and a template JIT come within about 5% of each other in runs of 0.3 s
+   or more [I].
+9. Hot code is small. At a threshold of 1,000 entries the median program compiles 12 bodies and 181 bytecodes [P].
+10. **93% of executed closure calls go to a callee that needs no profile to find** (mean of 41 programs): a `let`, a local
+    procedure in a cell, or a global. 43% are a procedure calling itself. No arithmetic site saw both fixnums and other
+    numbers in any program [P].
 
 ## 1. Where the VM stands
 
@@ -320,7 +323,36 @@ Speed over today's VM. The first two columns are measured, the other three predi
 | tak | 1.39 | 1.41 | 3.2 | 8.2 | 13.9 |
 | takl | 1.45 | 2.68 | 4.5 | 10.6 | 11.4 |
 
-## 7. Side findings
+## 7. What compile time does to a run
+
+A computation, not a measurement ([`tierup.py`](probes/r7rs/tierup.py)) [I]. For 28 programs with all the inputs: the
+entries and executed bytecodes of each body ([`bodies.py`](probes/r7rs/bodies.py)) [P], the assumed costs of section 6,
+and a compile cost for each body that reaches the threshold. Compiling stops the program. Speed is over the compact
+interpreter, by the time the run takes there; the worst program is in brackets.
+
+| Compile cost per bytecode, and when a body is compiled | 0.03 s | 0.1 s | 0.3 s | 1 s | 10 s |
+|---|---|---|---|---|---|
+| free | 1.82 | 1.82 | 1.82 | 1.82 | 1.82 |
+| 25 µs, at 1,000 entries | 1.16 (0.23) | 1.45 (0.37) | 1.64 (0.62) | 1.75 (1.01) | 1.81 |
+| 25 µs, at break-even | 1.39 (0.96) | 1.55 (1.00) | 1.67 (1.10) | 1.74 (1.13) | 1.81 |
+| 50 µs, at 1,000 entries | 0.91 (0.13) | 1.26 (0.21) | 1.52 (0.38) | 1.69 (0.72) | 1.80 |
+| 50 µs, at break-even | 1.29 (0.89) | 1.46 (0.98) | 1.60 (1.02) | 1.70 (1.13) | 1.80 |
+| 0.3 µs, code 1.18 times slower, at break-even | 1.68 (1.12) | 1.70 (1.12) | 1.71 (1.12) | 1.71 (1.12) | 1.72 |
+
+25–50 µs is what Teramim published for Cranelift; 0.3 µs and 1.18 are its figures for templates
+([`cranelift-languages.md`](research/cranelift-languages.md)). **Break-even** is the entry count at which the time
+already lost to interpreting equals the cost of compiling, so waiting for it never costs more than twice the best choice.
+
+- **1,000 entries is far too early for Cranelift.** A compiled bytecode saves 3.9 cycles in the median program, and 25 µs
+  is 100,000 cycles. Hot bodies break even at 29,000 to 56,000 entries (quartiles; median 39,000), against 350 to 670 at
+  0.3 µs.
+- **A fixed low threshold makes some programs slower than the interpreter,** `compiler` by 2.7 times in a run of 0.1 s.
+  A threshold taken from the measured cost and the body's size does not.
+- **With such a threshold the choice of code generator matters little here.** Cranelift is behind in runs under about
+  half a second and ahead by about 5% in long ones.
+- At break-even and 25 µs, a run of 1 s spends 7 ms compiling in the median program and 67 ms at most.
+
+## 8. Side findings
 
 - **`length` hashes every pair.** `Heap::list_len` and `is_list` detect cycles with a `HashSet` under Rust's default
   hash (`patina-core/src/heap/mod.rs`, about line 3518). `(length l)` costs 117 cycles an element, against 79 for a loop
