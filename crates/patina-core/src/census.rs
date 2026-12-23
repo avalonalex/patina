@@ -141,10 +141,9 @@ impl Site {
 pub enum IdentityHash {
     /// An immediate, hashed by its bits.
     Immediate,
-    /// A heap value, hashed by its word, which for an arena object is its
-    /// slot number (5b.3, #1054): every one but a symbol since 4g.7
-    /// (#1025), which removed the kind hashed by the address of an `Rc`.
-    Index,
+    /// A heap object, any but a symbol, hashed by its place in the
+    /// collector's blocks (5c.7, #1055), or, in an arena, by its index.
+    Object,
     /// A symbol, hashed by its name (5c.6, #1055).
     Name,
 }
@@ -189,7 +188,7 @@ pub fn equal_hash_call() {
     imp::equal_hash_call();
 }
 
-/// `equal-hash` fell back to a slot number.
+/// `equal-hash` fell back to an object's identity hash.
 #[inline(always)]
 pub fn equal_hash_fallback() {
     #[cfg(feature = "gc-census")]

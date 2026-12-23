@@ -825,19 +825,6 @@ mod tests {
         }
     }
 
-    /// A vector hashes by its address, as a pair does, and not by its
-    /// stamp.
-    #[test]
-    fn a_vector_hashes_by_its_address() {
-        let mut heap = Heap::new();
-        let vector = heap.alloc_vector_fill(1, fixnum(1));
-        let other = heap.alloc_vector_fill(1, fixnum(1));
-        assert_eq!(vector.identity_bits(), address(vector).get() as u64 >> 3);
-        let hash = |w: TaggedValue| heap.tagged_value_hash_identity(w);
-        assert_eq!(hash(vector), hash(vector));
-        assert_ne!(hash(vector), hash(other));
-    }
-
     /// A collection counts the vectors it kept and freed, and their bytes,
     /// small and large, in the account's live bytes.
     #[test]

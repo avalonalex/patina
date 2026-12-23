@@ -371,3 +371,32 @@ fn a_library_cannot_export_a_relinked_spelling() {
         }
     }
 }
+
+/// A program that allocates alike hashes alike in every run, wherever the
+/// system places the heap (5c.7, #1055): the identity hash is of an object's
+/// place in the heap's data, not of its address.
+#[test]
+fn a_program_run_twice_hashes_its_objects_alike() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = "(import (scheme base) (scheme lazy) (scheme write) (srfi 69))
+(define kept
+  (list (list 1) (list 1) (vector 1 2) (make-vector 2000 0) 'name car
+        (lambda (x) x) (delay 1) (make-parameter 1) 1.5))
+(write (map hash-by-identity kept))
+(newline)";
+    fs::write(dir.path().join("hashes.scm"), program).unwrap();
+    for backend in [&["hashes.scm"][..], &["--tree-walker", "hashes.scm"]] {
+        let run = || {
+            let (stdout, stderr, ok) = run_patina(dir.path(), backend);
+            assert!(ok, "{backend:?}: {stderr}");
+            stdout
+        };
+        let first = run();
+        let hashes: std::collections::HashSet<&str> =
+            first.trim().trim_matches(['(', ')']).split(' ').collect();
+        assert_eq!(hashes.len(), 10, "one each: {first}");
+        for _ in 0..3 {
+            assert_eq!(run(), first, "{backend:?}");
+        }
+    }
+}

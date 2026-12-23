@@ -313,14 +313,15 @@ pub unsafe trait Collector<M: ObjectModel>: Sized + 'static {
     /// `start` lie within it. Provisional until stage 7 first calls it.
     unsafe fn log_range(&self, mutator: &Mutator, obj: Address, start: usize, len: usize);
 
-    /// `obj`'s identity hash, fixed for its life. Core's safe wrapper takes
-    /// a `Value<'gc>`.
+    /// `obj`'s identity hash, fixed for its life: the form
+    /// [`Regions::identity_hash`](crate::space::Regions::identity_hash) gives it
+    /// (O1 (a) on #1055), carried by the copy once stage 8 moves objects.
+    /// Core's safe wrapper takes a `Value<'gc>`.
     ///
     /// # Safety
     ///
     /// `mutator` is bound to this collector, and `obj` is an object this
-    /// collector allocated and has not freed. Provisional until the hash of
-    /// a moved object is settled with the non-moving space (#1055).
+    /// collector allocated and has not freed.
     unsafe fn identity_hash(&self, mutator: &Mutator, obj: Address) -> u64;
 
     /// Keep `obj` at its address while the token lives (the ninth clause).

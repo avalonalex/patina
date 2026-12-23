@@ -673,10 +673,10 @@ impl TaggedValue {
         (self.0 >> Self::TAG_BITS) as HeapIndex
     }
 
-    /// What a heap reference names, as bits, for its identity hash (5b.3,
-    /// #1054): the word less a check build's stamp, its tag shifted out. So
-    /// every build hashes an object alike, and every copy of a reference
-    /// hashes the same, as `eq?` compares them. An arena reference's is its
+    /// What a heap reference names, as bits, for the formatters and an arena
+    /// object's identity hash (5b.3, #1054): the word less a check build's
+    /// stamp, its tag shifted out. An object of the blocks hashes by its
+    /// place in the data (5c.7, #1055). An arena reference's is its
     /// index ([`Self::heap_index`]), the same bits; a block pair's is its
     /// address over 8, which `heap_index` would cut to 32 bits, or refuse in
     /// a check build.

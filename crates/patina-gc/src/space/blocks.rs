@@ -39,7 +39,7 @@
 
 use crate::cells::{Guarded, U8, U16, U32};
 use crate::layout::GRANULE;
-use crate::meta::MetaByte;
+use crate::meta::{HASH_MOVED, HASHED, MetaByte};
 use crate::reservation::Reservation;
 use crate::slot::HeapSlot;
 use crate::word::{Address, STAMP_SHIFT, Word};
@@ -381,6 +381,18 @@ pub struct Regions {
 /// so a page fresh from the reservation, all zero, is generation 1.
 pub const STAMP_MAX: u16 = u16::MAX;
 
+/// The mix of an identity hash: `offset`, under a fixed seed, through
+/// SplitMix64's finalizer, a bijection, so that no two offsets hash alike.
+/// The figure outlives the process once an image stores a hash table, so
+/// changing it is a change of format.
+const fn identity_mix(offset: u64) -> u64 {
+    const SEED: u64 = 0x9e37_79b9_7f4a_7c15;
+    let h = offset ^ SEED;
+    let h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 31)
+}
+
 impl Regions {
     /// `reservation`, carved; `None` where it is too small for one block.
     pub fn new(reservation: Reservation) -> Option<Self> {
@@ -472,6 +484,28 @@ impl Regions {
         // reference is to a cell, made from the reservation's base, and
         // lives no longer than `&self` (the type's comment).
         unsafe { self.at::<MetaByte>(byte) }
+    }
+
+    /// The identity hash of the object that starts at `start`, fixed for its
+    /// life (O1 (a) on #1055; `PRD/GC_PRD.md` §9.8): a mix of how far into
+    /// the data it lies, with [`HASHED`] set in its metadata byte, so that
+    /// what moves it later (stage 8) knows a hash was taken, and carries it.
+    ///
+    /// The distance is from the first data byte, not from the reservation's
+    /// base: the data starts on a block, so its distance from the base
+    /// follows where the system placed the reservation. So a program that
+    /// allocates alike hashes alike in every run.
+    ///
+    /// # Panics
+    ///
+    /// If `start` is not in the data. In a debug build, if the object has
+    /// moved since it was hashed: nothing moves before stage 8, which reads
+    /// the hash such an object carries.
+    #[inline]
+    pub fn identity_hash(&self, start: Address) -> u64 {
+        let old = self.meta(start).fetch_or(HASHED);
+        debug_assert!(old & HASH_MOVED == 0, "a moved object's hash (stage 8)");
+        identity_mix((start.get() - self.data_base) as u64)
     }
 
     /// [`Self::meta`] without its range check, for the marker's path, on
@@ -1268,6 +1302,41 @@ mod tests {
             counts
         );
         assert_eq!(carve(1 << 40, BLOCK), None);
+    }
+
+    /// An identity hash is of an object's distance from the first data byte,
+    /// whatever the reservation's base, and the figures are pinned, since a
+    /// stored table keeps them; it sets `HASHED` in the start byte, keeping
+    /// its other bits, and nowhere else (5c.7, #1055).
+    #[test]
+    fn an_identity_hash_is_of_the_place_in_the_data_and_marks_the_byte() {
+        for _ in 0..2 {
+            let pool = pool();
+            let regions = pool.regions();
+            let at = |bytes: usize| Address::new(regions.data_base().get() + bytes);
+            regions.meta(at(16)).store(1 | END);
+            let pinned = [
+                (0, 0xe220_a839_7b1d_cdaf),
+                (16, 0x4ac7_8209_f185_52c9),
+                (BLOCK, 0xbaef_e5ad_3266_9e7c),
+            ];
+            for (offset, hash) in pinned {
+                let before = regions.meta(at(offset)).load();
+                for _ in 0..2 {
+                    assert_eq!(regions.identity_hash(at(offset)), hash, "{offset}");
+                    assert_eq!(regions.meta(at(offset)).load(), before | HASHED);
+                }
+            }
+            assert_eq!(regions.meta(at(32)).load(), 0);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "outside the data")]
+    fn an_address_outside_the_data_has_no_identity_hash() {
+        let pool = pool();
+        let base = pool.regions().reservation().base().addr().get();
+        pool.regions().identity_hash(Address::new(base));
     }
 
     /// In a check build, each granule's generation is its own 2 B of the

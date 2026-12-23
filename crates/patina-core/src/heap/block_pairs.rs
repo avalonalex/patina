@@ -331,26 +331,30 @@ mod tests {
         heap.cdr(pair);
     }
 
-    /// A pair's identity hash is a mix of its address (5b.3, #1054), which
-    /// `heap_index` would have cut to 32 bits or refused: the same for
-    /// every copy, apart for two pairs, and blind to the stamp, so that a
-    /// check build hashes as a release build does.
+    /// A pair's identity hash is `Regions::identity_hash`'s of its address
+    /// (5c.7, #1055), the same for every copy of its word and apart for two
+    /// pairs.
     #[test]
-    fn a_pair_hashes_by_its_address_and_not_its_stamp() {
+    fn a_pair_hashes_by_its_place_in_the_data() {
         let mut heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         let other = heap.alloc_pair(fixnum(1), fixnum(2));
         let hash = |w: TaggedValue| heap.tagged_value_hash_identity(w);
-        let address = Address::of_word(pair.to_word()).get() as u64;
-        assert_eq!(pair.identity_bits(), address >> 3);
-        let mixed = (address >> 3).wrapping_mul(0x9e3779b97f4a7c15);
-        assert_eq!(hash(pair), mixed ^ (mixed >> 32), "all of the address");
+        let address = Address::of_word(pair.to_word());
+        assert_eq!(hash(pair), heap.regions().identity_hash(address));
         assert_eq!(hash(pair), hash(pair));
         assert_ne!(hash(pair), hash(other));
-        assert_eq!(hash(restamped(pair)), hash(pair), "the stamp is masked");
-        let bare = Word::from_raw(pair.raw() & ((1 << patina_gc::STAMP_SHIFT) - 1));
-        // SAFETY: the pair's word without its stamp, only hashed.
-        assert_eq!(hash(unsafe { TaggedValue::from_word(bare) }), hash(pair));
+    }
+
+    /// Hashing a stale pair would mark the metadata byte of whatever its
+    /// granule holds now: a check build refuses it, as an accessor does.
+    #[test]
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    #[should_panic(expected = "a stale reference")]
+    fn hashing_a_stale_pair_is_refused() {
+        let mut heap = Heap::new();
+        let pair = heap.alloc_pair(fixnum(1), fixnum(2));
+        heap.tagged_value_hash_identity(restamped(pair));
     }
 
     /// A pair prints what it names, its address over 8, where an arena
