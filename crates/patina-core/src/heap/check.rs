@@ -428,6 +428,11 @@ mod tests {
         heap.alloc_bytevector(vec![1, 2, 3])
     }
 
+    fn record(heap: &mut Heap) -> TaggedValue {
+        let record_type = heap.alloc_record_type("gone", &["x"]);
+        heap.alloc_record(record_type, &[TaggedValue::fixnum(1)])
+    }
+
     /// An object still in the arena, which 5d.6 moves (#1056).
     fn object(heap: &mut Heap) -> TaggedValue {
         heap.alloc_vm_continuation(vec![])
@@ -514,6 +519,45 @@ mod tests {
         {
             let (mut heap, dead) = freed(pair);
             heap.set_cdr(dead, TaggedValue::NULL);
+        }
+    );
+
+    control!(
+        /// A record's granule too (5d.5, #1056): the stamp is asked before
+        /// its type is read, from granules another object may hold.
+        record_type_of_a_freed_record,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(record);
+            heap.record_type_of(dead);
+        }
+    );
+
+    control!(
+        record_ref_of_a_freed_record,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(record);
+            heap.record_ref(dead, 0);
+        }
+    );
+
+    control!(
+        write_record_field_of_a_freed_record,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (mut heap, dead) = freed(record);
+            let _ = heap.write_record_field(dead, 0, TaggedValue::NULL);
+        }
+    );
+
+    control!(
+        /// And a `values` object's (5d.5).
+        get_values_of_freed_values,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(|heap| heap.alloc_values(vec![TaggedValue::NULL; 2]));
+            heap.get_values(dead);
         }
     );
 
