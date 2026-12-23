@@ -61,25 +61,15 @@ after a partial merge GitHub rebases the branches that remain. A skipped job
 satisfies no required check that a later policy might add: the caveat above
 holds here too.
 
-**Lanes moved off pull requests** (2026-12-22, temporary: undone at GC stage
-5c's exit check, #1055). Over the 54 pull-request runs before that day the CI
-took 22 minutes in the median and 41 at most, and the three slowest lanes set
-it: Miri (21 minutes in the median, 29 lately), GC zeal (19) and the Test Suite
-on macOS (19). Between them they had failed once, Miri's. Each is also part of
-the local gate, which runs on a Mac. So until then:
+**Lanes that were off pull requests** (2026-12-22 to 2026-12-23, #1178, undone
+at GC stage 5c's exit check, #1055). Miri, GC zeal and the macOS halves of the
+Test Suite and of GC stress ran only on the push to `main` while 5c's last
+pull requests landed: over the 54 pull-request runs before, the CI took 22
+minutes in the median and 41 at most, and those lanes set it (Miri 21 minutes
+in the median, zeal 19, the Test Suite on macOS 19). They run on every pull
+request again.
 
-- the `miri` and `zeal` jobs skip a pull request, and run on the push to `main`
-  that merges it, on their schedules and by hand as before;
-- the Test Suite and GC stress jobs run a pull request on ubuntu alone, and a
-  push to `main` on ubuntu and macos.
-
-A pull request's description says that its local gate ran Miri and zeal, where
-the change calls for them, and `main`'s run is read after each merge, since a
-failure of these lanes shows only there. To undo it, take the `if:` of the
-`miri` and `zeal` jobs back to the one the other jobs carry, and the two
-matrices back to `[ubuntu-latest, macos-latest]`.
-
-The GC stress lane left the Test Suite job for one of its own the same day,
+The GC stress lane left the Test Suite job for one of its own on 2026-12-22,
 which stays: on ubuntu the tests took 8.5 to 10 minutes and the lane after them
 5 to 6.
 
@@ -434,8 +424,7 @@ test Miri cannot run carries its reason in an `ignore`. Its first run found
 
 **CI's `miri` job** runs the script on ubuntu-latest for every pull request
 and push to `main` (5a.10; ruling Q2 (a) on #1053: a nightly pinned by date,
-for this job alone); since 2026-12-22, and for now, for pushes alone ("Lanes
-moved off pull requests", above). The job installs the nightly the script prints with
+for this job alone). The job installs the nightly the script prints with
 `--print-toolchain`, so the date has one copy, and caches Miri's standard
 library under that name. Locally, on the M4 Pro (2026-12-08, with 5a.5's
 spaces), core's subset took 127 s and `patina-gc` 29 s; on 2026-12-11, with
@@ -1799,7 +1788,7 @@ later as a wrong answer or not at all (#621, #624, #625).
 |---|---|---|---|---|---|
 | Differential | `scripts/run_gc_differential.sh [binary]` | the chibi suite under GC off, the adaptive default and stress, on both backends, with the tally pinned; plus two reclamation proofs per backend, in bytes (below); and the zeal lane's lent load (#948) in the three modes, the same values in each, and on the VM collections during the load under stress | `PATINA_GC_STRESS_INTERVAL`, default 16; 1 in the release lane | the release lane's step took 5.9 min on the runner and the debug lane's 1.1 min (2026-10-03) | `ci.yml`, every change: release `gc-check` at 1, and debug at 16 |
 | Zeal | `scripts/run_gc_zeal.sh [binary] [entry\|major]` | `tests/scheme/control/*.scm` except `tail-recursion.scm` under GC off and zeal, on both backends; each file must match, exit 0, print its SRFI 64 summary and have collected, and the binary must first pass a probe that it honours zeal (below); then the lent load (#948), a library loaded through `environment` whose body captures and re-enters, escapes a `dynamic-wind`, raises into a `guard`, calls `(gc)`, loads another library and churns, the same values under both, and on the VM at least 1,000 collections during the load under zeal | `PATINA_GC_ZEAL=entry`: every outermost safe point, which on the VM is a frame's entry or a generic call's return (#700); CI runs `major` since 5a.9 (#1053), the same trigger with the heap verifier walking before and after every collection (`heap/verify.rs`, `docs/GC_DESIGN.md` §11 item 7), whose panic on a freed or reused slot fails the run | 10 min on the runner under `entry` (2026-10-03); under `major` 716 s locally against `entry`'s 309 s on the same build (2026-12-16), about 2.3×, so about 23 min projected on the runner, within the job's 60 | `gc-zeal.yml`, release `gc-check`, when a change touches the VM's runtime, compiler or types, `patina-gc`, `patina-core`'s heap, `tagged_value.rs`, `environment.rs`, `library.rs`, `link_table.rs`, `placeholder_store.rs`, `literal_pool.rs` or `cps_expr.rs` (whose linked nodes hold binding records, #837), the library loader or registry, the runtime's `import_set.rs`, either backend's `backend.rs`, the tree-walker's evaluator, the toolchain, or the lane's own files, and weekly on `main`; it also runs `finished_forms_release_code` under zeal-major |
-| Stress, per PR | `scripts/run_gc_stress_tests.sh` | 17 `cargo test` targets that drive the collector, control flow and library loading through the embedding API (`callability`, `control_flow_matrix`, `cps_features`, `ephemerons`, `escape_from_primitive`, `finished_forms_release_code`, `gc_tree_walker`, `gc_vm`, `host_environments`, `hygiene_matrix`, `interpreter_api`, `library_loading`, `macro_definition_env`, `owned_handles`, `raise_site_matrix`, `rooted_loading`, `vm_callprimitive`), and `scheme_suite.rs`; each must run its pinned number of tests, none filtered out, pass, and report at least its pinned number of collections | `PATINA_GC_STRESS=16`; 4096 for `scheme_suite.rs` | about a minute: 66 s here (2026-11-07, and again 2026-11-09 with #836's placeholder tests) after `cargo test --all --lib --tests`, whose build it reuses, as CI runs it, 49 s of it the 16 targets, 27 s of those `gc_tree_walker`, nearly all one deep-recursion test, and 17 s `scheme_suite.rs`; 105–117 s that day in runs that had cargo build around each target first, their tests taking the same 67–68 s; the step's limit is 15 min | `ci.yml`'s GC stress job (a step of the Test Suite until 2026-12-22), every change, on ubuntu, and on macOS too on a push to `main`, in a debug build |
+| Stress, per PR | `scripts/run_gc_stress_tests.sh` | 17 `cargo test` targets that drive the collector, control flow and library loading through the embedding API (`callability`, `control_flow_matrix`, `cps_features`, `ephemerons`, `escape_from_primitive`, `finished_forms_release_code`, `gc_tree_walker`, `gc_vm`, `host_environments`, `hygiene_matrix`, `interpreter_api`, `library_loading`, `macro_definition_env`, `owned_handles`, `raise_site_matrix`, `rooted_loading`, `vm_callprimitive`), and `scheme_suite.rs`; each must run its pinned number of tests, none filtered out, pass, and report at least its pinned number of collections | `PATINA_GC_STRESS=16`; 4096 for `scheme_suite.rs` | about a minute: 66 s here (2026-11-07, and again 2026-11-09 with #836's placeholder tests) after `cargo test --all --lib --tests`, whose build it reuses, as CI runs it, 49 s of it the 16 targets, 27 s of those `gc_tree_walker`, nearly all one deep-recursion test, and 17 s `scheme_suite.rs`; 105–117 s that day in runs that had cargo build around each target first, their tests taking the same 67–68 s; the step's limit is 15 min | `ci.yml`'s GC stress job (a step of the Test Suite until 2026-12-22), every change, on ubuntu and macOS, in a debug build |
 | Stress, nightly | `scripts/run_larceny_gc_stress.sh [--tree-walker] [--r6rs]` | Larceny's R7RS and `(r6rs ...)` suites at the pinned commit, on both backends; each suite's tally must be its row in `scheme_tests/reports/larceny_gc_stress.tsv`, its exit status the one its tally implies, with no panic, no timeout, at least the row's pinned number of collections, and only the job's backend in its process | 16; 4096 for `char`, `flonum`, `lazy`, `sort` and `stream`; 262144 for `ephemeron`, which joined with the switch that closed #609 (5a.12c, #1053) and allocates about 100 million pairs, so at 4096 it timed out (10,521 collections in 600 s) | a job per backend, each limited to 75 min; on the runner (2026-10-03) the VM's R7RS lane took 434 s and its `(r6rs ...)` lane 24 s, a 9-minute job, and the tree-walker's 1774 s and 51 s, a 31-minute job, about 2.2 times the time on an M-series Mac (307 s, 20–22 s, 757–1008 s, 29–36 s); a suite may take 600 s on the VM and 1500 s on the tree-walker, whose slowest, `stream`, took 783 s | `nightly.yml`, release `gc-check`, daily on `main`, and on a pull request that changes the lane |
 
 Zeal costs about 7× stress 1, so it never runs the whole suite: the chibi suite

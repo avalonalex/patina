@@ -2,9 +2,8 @@
 # Miri over the collector's unsafe code (5a.0.4 and 5a.10, #1053): the unit
 # tests of `patina-gc`, all of them, and of the `patina-core` modules that
 # hold core's, interpreted under Stacked Borrows with strict provenance. The
-# CI job `miri` runs it on every push to main (5a.10, ruling Q2 (a) on
-# #1053), on ubuntu-latest, and until 2026-12-22 on every pull request too
-# (docs/TEST_ORGANIZATION.md, "Lanes moved off pull requests").
+# CI job `miri` runs it on every pull request and push to main (5a.10, ruling
+# Q2 (a) on #1053), on ubuntu-latest.
 #
 # The nightly is pinned here and nowhere else: the CI job installs the one
 # `--print-toolchain` names. `rust-toolchain.toml` stays the one compiler

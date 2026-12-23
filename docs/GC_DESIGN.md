@@ -76,7 +76,7 @@ it points to have it as built: since 5a the contract traits are
 collector was designed against. Later stages amended §3.1–§3.3 in place
 where a fact changed, but their line references are that date's.*
 
-### 3.0 The heap as built (2026-12-19, after stage 5b)
+### 3.0 The heap as built (2026-12-23, after stage 5c but for its identity hash)
 
 `Heap` (`crates/patina-core/src/heap/mod.rs`, `pub struct Heap`) keeps
 three arenas, each a `Vec` indexed by a value's `HeapIndex`, with a free
@@ -136,10 +136,23 @@ collector's blocks, below, and its word is the granule's address (§3.2).
   of address space (`reservation_range`, §6.4). It drives every collection
   since 5a.12c, with the arenas lent as its foreign space
   (`heap/arena_space.rs`, §4). Its blocks hold every pair since 5b.5
-  (#1054), allocated for the heap's carrier, which is bound to it when the
-  heap is made (`Carrier::new_bound`) and lent to each major in its
-  `MutatorSet`. This section grows as each kind moves: vectors and strings
-  join the blocks at 5d (#1056), and stage 5e deletes the arenas (#1057).
+  (#1054) and every kind 5c moved (#1055), allocated for the heap's
+  carrier, which is bound to it when the heap is made
+  (`Carrier::new_bound`) and lent to each major in its `MutatorSet`.
+  `heap/layouts.rs` declares each kind, and the module its layout's comment
+  names allocates and reads it. By space:
+  - the **small-object space** holds the pair, the closure, the parameter,
+    the tree-walker's closure and continuation and the environment
+    specifier, a captured variable's cell, a promise and its box, a prompt
+    tag, a label placeholder, a flonum, a complex number, an ephemeron, an
+    error object, an identifier, a port and a macro;
+  - the **non-moving space** holds the code descriptor, the symbol, the
+    global cell, the binding record and the record type;
+  - the **immortal space** holds the primitive and the syntactic keyword's
+    marker, which the binary and its hosts bound.
+
+  Vectors, strings and the seven kinds left join the blocks at 5d (#1056),
+  and stage 5e deletes the arenas (#1057).
 
 ### 3.1 Heap layout
 
@@ -4922,9 +4935,9 @@ the entire root-tracing phase** and ~19% of the pause. The cost is the hash-map
 walk and chasing scattered `Rc<CodeObject>`s, not the marking (only ~1.9
 constants each). Fix: append constants to one flat `Vec<TaggedValue>` at load
 time and report it once, or mark them into a persistent immortal bitmap
-seeded into `MarkBits::for_heap`. The same argument applies to the symbol
-table, which `GcVisitor::new` re-marks every collection; one immortal set
-covers both.
+seeded into `MarkBits::for_heap`. The same argument applied to the symbol
+table, which `GcVisitor::new` re-marked at every collection until 5c.6 made
+it weak (§9.2).
 
 **Continuation side tables — FIXED (2026-08-05, #19); deleted (4e.5, #945).**
 Since 4e.5 a continuation is a heap object whose payload is words, traced as
@@ -5667,7 +5680,7 @@ visitor exists, and the stress lane is the real safety net.
    runs `patina-gc`'s unit tests and the `patina-core` modules that hold
    `unsafe` code under Miri, with strict provenance, under Stacked Borrows
    or Tree Borrows, each part held to pinned counts. CI's `miri` job runs it
-   on every push to `main` (`docs/TEST_ORGANIZATION.md`, "Miri over the
+   on every pull request (`docs/TEST_ORGANIZATION.md`, "Miri over the
    collector's unsafe code").
 12. **The soak (5a.13, #1053; `PRD/GC_PRD.md` §17.4).** `scripts/run_soak.py`
    feeds the REPL rounds of top-level forms for an hour on each backend and
