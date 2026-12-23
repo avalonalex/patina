@@ -3779,22 +3779,25 @@ impl Heap {
     /// character, boolean or `()` already *is* the identity hash — `eq?`
     /// compares those by raw value.
     pub fn tagged_value_hash_identity(&self, tv: TaggedValue) -> u64 {
-        #[inline]
-        fn mix(x: u64) -> u64 {
-            let mut h = x.wrapping_mul(0x9e3779b97f4a7c15);
-            h ^= h >> 32;
-            h
-        }
         if let Some(hash) = self.symbol_hash(tv) {
             crate::census::identity_hash(crate::census::IdentityHash::Name);
             return hash;
         }
         if tv.is_object() || tv.is_heap_pointer() {
             crate::census::identity_hash(crate::census::IdentityHash::Index);
-            return mix(tv.identity_bits());
+            return Self::word_hash(tv);
         }
         crate::census::identity_hash(crate::census::IdentityHash::Immediate);
         self.tagged_value_hash(tv)
+    }
+
+    /// The hash of a heap value by its word: what `eq?` compares, and
+    /// `equal?` for an object with no contents it looks into.
+    #[inline]
+    fn word_hash(tv: TaggedValue) -> u64 {
+        let mut h = tv.identity_bits().wrapping_mul(0x9e3779b97f4a7c15);
+        h ^= h >> 32;
+        h
     }
 
     fn tagged_value_hash_depth(&self, tv: TaggedValue, depth: u32) -> u64 {
@@ -3917,11 +3920,15 @@ impl Heap {
                     }
                     return h;
                 }
-                _ => {
-                    crate::census::equal_hash_fallback();
-                    return tv.heap_index() as u64;
-                }
+                _ => {}
             }
+        }
+        // Any other object, in the arena or the blocks, is its slot to
+        // `equal?`: a procedure, a promise, a port. Until #1179 only an
+        // arena object's was hashed, and the blocks' all hashed alike.
+        if tv.is_object() || tv.is_heap_pointer() {
+            crate::census::equal_hash_fallback();
+            return Self::word_hash(tv);
         }
         // Unspecified, eof, etc.
         0
@@ -4441,6 +4448,40 @@ pub struct HeapStats {
 mod tests {
     use super::symbols::symbol_name_hash;
     use super::*;
+
+    /// `equal?`'s hash tells apart the objects `equal?` compares by their
+    /// slots, in the arena or in the blocks (#1179), and so does a list's
+    /// that holds one: a table keyed by either would be one bucket.
+    #[test]
+    fn equals_hash_tells_objects_without_contents_apart() {
+        let mut heap = Heap::new();
+        let links = crate::link_table::LinkTable::empty();
+        let code = heap.alloc_vm_code(Box::new(()), Box::new([]), 1, links, 1);
+        let mut objects = Vec::new();
+        for i in 0..8 {
+            let value = TaggedValue::fixnum(i);
+            objects.push(heap.alloc_promise(PromiseState::Forced(value)));
+            objects.push(heap.alloc_prompt_tag("t"));
+            objects.push(heap.alloc_parameter(value, None));
+            objects.push(heap.alloc_mutable_cell(value));
+            objects.push(heap.alloc_vm_closure(code, &[value]));
+            objects.push(heap.alloc_ephemeron(value, value));
+        }
+        let lists: Vec<TaggedValue> = (objects.iter())
+            .map(|&object| heap.alloc_pair(object, TaggedValue::NULL))
+            .collect();
+        for values in [&objects, &lists] {
+            let hashes: std::collections::HashSet<u64> =
+                values.iter().map(|&v| heap.tagged_value_hash(v)).collect();
+            assert_eq!(hashes.len(), values.len());
+        }
+        let again = heap.alloc_pair(objects[0], TaggedValue::NULL);
+        assert!(heap.tagged_values_equal(again, lists[0]));
+        assert_eq!(
+            heap.tagged_value_hash(again),
+            heap.tagged_value_hash(lists[0])
+        );
+    }
 
     /// A symbol hashes by its name, by identity and structurally, in two
     /// heaps where it has different slots, and whether or not the intern
