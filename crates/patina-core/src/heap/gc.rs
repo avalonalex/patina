@@ -2139,6 +2139,9 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
     edges.payload(data.payload_bytes());
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     edges.set_tracing(tv);
+    // Named by the check builds alone.
+    #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+    let _ = tv;
     match data {
             // Leaves: no embedded heap references. Filing a variant here that
             // holds a value is a use-after-free, not a compile error

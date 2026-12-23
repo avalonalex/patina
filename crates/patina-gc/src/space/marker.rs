@@ -76,8 +76,6 @@
 //! rescan does not park it twice. Step 2 resolves what a mark woke, step 3
 //! breaks the rest, the foreign ones through the space.
 
-use std::collections::HashMap;
-
 use crate::foreign::{ForeignSpace, ForeignVisitor, NoForeign};
 use crate::host::HostId;
 use crate::layout::{
@@ -92,6 +90,7 @@ use crate::space::sos::Spaces;
 use crate::visit::SlotVisitor;
 use crate::weak::HostTable;
 use crate::word::{Address, BWP, Word};
+use rustc_hash::FxHashMap;
 
 /// The link word of the last ephemeron of a chain: fixnum 1. A link at rest
 /// is fixnum 0, and one inside a chain names an ephemeron's 16-aligned
@@ -189,8 +188,9 @@ enum Entry {
 #[derive(Debug, Default)]
 struct Pending {
     /// Each key not yet marked, by its start, with the first ephemeron of
-    /// the chain waiting on it.
-    heads: HashMap<usize, Address>,
+    /// the chain waiting on it. Hashed as [`PendingKeys`] hashes: a key is an
+    /// address, and one is inserted and removed for each chain of a marking.
+    heads: FxHashMap<usize, Address>,
     /// Chains whose key was marked since, by their first ephemeron, for
     /// [`Marker::fixpoint`].
     woken: Vec<Address>,
@@ -969,7 +969,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             return None;
         }
         let kind = M::LAYOUT.kind_by_type_code((header >> 8) as u8)?;
-        let (key, datum, link) = M::LAYOUT.kind(kind).ephemeron_offsets()?;
+        let (key, datum, link) = M::LAYOUT.ephemeron_offsets(kind)?;
         let at = |offset: u16| Address::new(e.get() + offset as usize);
         Some((at(key), at(datum), at(link)))
     }
@@ -1080,7 +1080,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         let span = match entry {
             Entry::Object(span) | Entry::Range { span, .. } => span,
         };
-        if M::LAYOUT.kind(span.kind).ephemeron_offsets().is_some() {
+        if M::LAYOUT.ephemeron_offsets(span.kind).is_some() {
             self.after_trace.push(entry);
             return None;
         }
@@ -1214,8 +1214,8 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
                     ),
                     // The key, datum and link together, at the key's word.
                     FieldRole::EphemeronKey => {
-                        let (key, datum, link) = kind
-                            .ephemeron_offsets()
+                        let (key, datum, link) = M::LAYOUT
+                            .ephemeron_offsets(span.kind)
                             .expect("a kind with a key has a datum and a link");
                         let at = |offset: u16| Address::new(span.start.get() + offset as usize);
                         self.meet_ephemeron(span.start, (at(key), at(datum), at(link)), &mut first);
