@@ -143,7 +143,8 @@ not carry over:** Chez's authors gained 1.44 times from the same transformation
 dispatch costs far more than the box, and the gain is 5%.
 
 The R7RS suite passed (1,226 of 1,226) with inlining alone, with the first two changes, and with all three, the last two
-also under `PATINA_GC_STRESS=64` [P]. No other test was run on the prototypes.
+also under `PATINA_GC_STRESS=64` [P]. With inlining alone, a debug build also passed the VM crate's 191 tests and the 900
+integration tests that are not ignored [P]. No other test was run on the prototypes.
 Link-time optimization on top of the inlining gave nothing: fat LTO with one codegen unit retired 1% more instructions
 over ten programs, thin LTO with `panic=abort` 1% fewer [P].
 
@@ -206,6 +207,21 @@ Per iteration of a loop over two variables: the VM today (named `let`) 799 / 91,
 through frame slots 49 / 8.2, cached 20 / 3.1, cached with each result also written at once 29 / 4.8. With the loop's
 procedure known, cached is 11 / 2.2 and written at once 18 / 2.7. Reversing a list, one `cons` a step: C interpreter 180 / 27, cached
 fragments 24 / 15. Searching one: 184 / 23 and 18 / 3.3.
+
+**The interpreter gains from its loop, not from a denser instruction** ([`interp_enum.rs`](probes/model/interp_enum.rs)).
+The rows above decode packed 32-bit words. The same loop over typed instructions, a Rust `enum` with named fields, is as
+fast or faster, and at 24 bytes an instruction as fast as at 8 [P]:
+
+| Instructions | `fib` | `tak` | loop |
+|---|---|---|---|
+| packed 32-bit words | 205 / 40 | 214 / 33 | 174 / 33 |
+| `enum` of 8 bytes, one-byte registers | 191 / 33 | 198 / 33 | 162 / 22 |
+| `enum` of 8 bytes, 16-bit registers, arguments in the registers after the procedure | 224 / 40 | 214 / 40 | 146 / 25 |
+| `enum` of 24 bytes, 16-bit registers, a pointer to the argument list, as in the VM | 195 / 33 | 200 / 36 | 156 / 21 |
+
+What these loops share, and the VM lacks, is a program counter, a frame pointer and a code pointer in local variables,
+and arms that work on them without a call. The kernels fit any first-level cache, so a large program may still want
+smaller instructions; the VM's take up to 40 bytes.
 
 - **The window fill is the largest single cost left.** Frame invariant 1 (`GC_PRD.md` §11.1) has every push fill the
   registers that are not parameters. `fib` has 13 registers and one parameter. Without the fill a call takes 5.4 cycles

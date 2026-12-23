@@ -16,6 +16,7 @@ gave are in the report. Everything here was written for the study.
 | `control/` | Programs and a primitive count behind [`../checks/source.md`](../checks/source.md): prompts, handlers and continuations at the edges, register allocation, a redefined `car` |
 | `model/floats.c`, `run_floats.py` | Float loops with boxed, self-tagged and unboxed numbers, for the GC plan's K6 |
 | `model/interp.rs` | The same interpreter in stable Rust, one `match` loop |
+| `model/interp_enum.rs` | That interpreter with typed instructions of 8 and 24 bytes instead of packed words |
 | `model/retpred.c` | Returning by an indirect jump against a native return, with 1 to 64 call sites |
 | `r7rs/headroom.py` | Time of the R7RS benchmark programs on Patina, Chez, Gauche and Chibi |
 | `r7rs/ab.py` | Two binaries over the same programs |
