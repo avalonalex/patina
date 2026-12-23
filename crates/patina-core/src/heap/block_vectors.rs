@@ -114,6 +114,24 @@ fn read_element(slot: &HeapSlot) -> TaggedValue {
     unsafe { TaggedValue::from_word(word) }
 }
 
+/// Write the values of `run`, elements of a vector, as the elements from
+/// `at` of the vector being made at `start`.
+///
+/// # Safety
+///
+/// `start` is [`Heap::take_vector`]'s answer, its vector not named yet, and
+/// of `at + run.len()` elements at least; `run` is of the same heap.
+#[inline]
+#[track_caller]
+unsafe fn write_run(start: *mut u64, at: usize, run: &[HeapSlot]) {
+    for (i, slot) in run.iter().enumerate() {
+        let value = read_element(slot);
+        // SAFETY: element `at + i` of the vector being made (this function's
+        // contract), an initializing store as `take_vector`'s.
+        unsafe { start.add(1 + at + i).write(value.raw()) };
+    }
+}
+
 /// A vector's elements, read in place: what [`Heap::vector_elements`]
 /// answers. It borrows the heap, and each element is read by value as it is
 /// asked for.
@@ -307,6 +325,62 @@ impl Heap {
         len: usize,
         mut element: impl FnMut(usize) -> TaggedValue,
     ) -> TaggedValue {
+        let start = self.take_vector(len);
+        for i in 0..len {
+            let value = element(i);
+            check_storable(value, "vector");
+            // SAFETY: element `i` of the `len` that `take_vector` took.
+            unsafe { start.add(1 + i).write(value.raw()) };
+        }
+        // SAFETY: `take_vector`'s, its `len` elements written above.
+        unsafe { self.vector_made(start) }
+    }
+
+    /// Allocate a vector of the elements `range` of the vector `source`:
+    /// `vector-copy`, each element read from its slot and written once.
+    ///
+    /// # Panics
+    ///
+    /// Where the range passes the end of `source`.
+    #[track_caller]
+    pub fn vector_copy(&mut self, source: TaggedValue, range: Range<usize>) -> TaggedValue {
+        let start = self.take_vector(range.len());
+        let run = self.vector_slots(source, range);
+        // SAFETY: `take_vector`'s, of as many elements as the run has, all
+        // written here.
+        unsafe {
+            write_run(start, 0, run);
+            self.vector_made(start)
+        }
+    }
+
+    /// Allocate a vector of the elements of `sources`, one vector's after
+    /// another's: `vector-append`, each element read from its slot and
+    /// written once.
+    #[track_caller]
+    pub fn vector_append(&mut self, sources: &[TaggedValue]) -> TaggedValue {
+        // A sum past `usize` saturates, and `take_vector` refuses it.
+        let lengths = sources.iter().map(|&source| self.vector_len(source));
+        let start = self.take_vector(lengths.fold(0, usize::saturating_add));
+        let mut at = 0;
+        for &source in sources {
+            let run = self.vector_slots(source, 0..self.vector_len(source));
+            // SAFETY: `take_vector`'s, of as many elements as the sources
+            // have together, whose lengths nothing changes under this
+            // `&mut self`; `at` counts the sources' before this one.
+            unsafe { write_run(start, at, run) };
+            at += run.len();
+        }
+        // SAFETY: `take_vector`'s, every source's elements written above.
+        unsafe { self.vector_made(start) }
+    }
+
+    /// Take the space of a vector of `len` elements, charge it, and write
+    /// its header and its padding: its address, whose words 1 to `len` the
+    /// caller writes before [`Self::vector_made`] names it. Where the caller
+    /// unwinds first, no word names it, and the next collection frees it.
+    #[inline(always)]
+    fn take_vector(&mut self, len: usize) -> *mut u64 {
         let bytes = vector_bytes(len);
         self.note_alloc(bytes);
         self.vectors_since_gc += 1;
@@ -320,28 +394,33 @@ impl Heap {
         // SAFETY: initializing stores into the `bytes` bytes `alloc_bound`
         // just took for this heap's carrier: 16-aligned, of the data,
         // reached through the reservation's provenance, and named by no word
-        // until this one is made (the raw access `HeapSlot::at`'s contract
-        // allows for an object's words written as it is made), nor by any if
-        // `element` unwinds. `bytes` is the layout's size for `len`
-        // elements, so every word below is inside it; a word past the last
-        // is padding, which `size_for` rounded up to a granule, and holds
-        // fixnum 0.
+        // until `vector_made` (the raw access `HeapSlot::at`'s contract
+        // allows for an object's words written as it is made). `bytes` is
+        // the layout's size for `len` elements, so words 0 to `len` are
+        // inside it; a word past the last is padding, which `size_for`
+        // rounded up to a granule, and holds fixnum 0.
         unsafe {
             start.write(header_word(len));
-            for i in 0..len {
-                let value = element(i);
-                check_storable(value, "vector");
-                start.add(1 + i).write(value.raw());
-            }
             if len.is_multiple_of(2) {
                 start.add(1 + len).write(0);
             }
         }
-        let regions = region.spaces().regions();
-        let word = regions.stamped(Word::from_raw(start.addr().get() as u64 | VECTOR_TAG));
-        // SAFETY: the word names the vector just made in this heap's spaces,
-        // stamped as its granule is.
-        let vector = unsafe { TaggedValue::from_word(word) };
+        start.as_ptr()
+    }
+
+    /// The word of the vector at `start`.
+    ///
+    /// # Safety
+    ///
+    /// `start` is [`Self::take_vector`]'s answer on this heap, with no
+    /// collection since, and each of its elements has been written with a
+    /// value of this heap.
+    #[inline(always)]
+    unsafe fn vector_made(&mut self, start: *mut u64) -> TaggedValue {
+        let word = Word::from_raw(start.addr() as u64 | VECTOR_TAG);
+        // SAFETY: the word names the vector just made in this heap's spaces
+        // (this function's contract), stamped as its granule is.
+        let vector = unsafe { TaggedValue::from_word(self.regions().stamped(word)) };
         #[cfg(feature = "gc-census")]
         self.census_alloc(vector);
         vector
@@ -588,12 +667,44 @@ mod tests {
                 heap.alloc_vector_fill(len, fixnum(7)),
                 heap.alloc_vector_with(len, |_| fixnum(7)),
             ];
+            let copy = heap.vector_copy(made[0], 0..len);
+            let made = [made[0], made[1], made[2], copy, heap.vector_append(&[copy])];
             let charged = heap.bytes_allocated() - before;
-            assert_eq!(charged, 3 * vector_bytes(len) as u64, "{len}");
+            assert_eq!(charged, 5 * vector_bytes(len) as u64, "{len}");
             for vector in made {
                 assert_eq!(heap.vector_elements(vector).to_vec(), elements);
             }
         }
+    }
+
+    /// A copy holds its range of the source and no more, and a concatenation
+    /// its sources in order, one of them twice and one empty; the sources
+    /// keep theirs.
+    #[test]
+    fn a_copy_and_a_concatenation_hold_their_sources_elements() {
+        let mut heap = Heap::new();
+        let expect = |range: Range<usize>| range.map(|i| fixnum(i as i64)).collect::<Vec<_>>();
+        for len in LENGTHS {
+            let whole = heap.alloc_vector_with(len, |i| fixnum(i as i64));
+            for range in [0..len, len / 3..len, 0..len / 2, len..len] {
+                let copy = heap.vector_copy(whole, range.clone());
+                assert_eq!(heap.vector_elements(copy).to_vec(), expect(range));
+            }
+            let empty = heap.vector_append(&[]);
+            let few = heap.alloc_vector_with(3, |i| fixnum(i as i64));
+            let all = heap.vector_append(&[few, whole, empty, few]);
+            let expected = [expect(0..3), expect(0..len), expect(0..3)].concat();
+            assert_eq!(heap.vector_elements(all).to_vec(), expected);
+            assert_eq!(heap.vector_elements(whole).to_vec(), expect(0..len));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the vector's length is 3 but the index is 4")]
+    fn a_copy_past_the_end_is_refused() {
+        let mut heap = Heap::new();
+        let vector = heap.alloc_vector_fill(3, fixnum(1));
+        heap.vector_copy(vector, 1..4);
     }
 
     /// A store changes its element alone, through the funnel's one element

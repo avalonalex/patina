@@ -390,10 +390,8 @@ pub(super) fn vector_copy<'gc>(
         (start, end)
     };
 
-    // Phase 2: extract elements (all vectors are native)
-    let elements: Vec<Value<'gc>> = cx.vector_elements(args[0]).range(start..end).collect();
-
-    Ok(cx.alloc_vector(elements))
+    // Phase 2: copy the range (all vectors are native)
+    Ok(cx.vector_copy(args[0], start..end))
 }
 
 pub(super) fn vector_copy_bang<'gc>(
@@ -479,13 +477,7 @@ pub(super) fn vector_append<'gc>(
         }
     }
 
-    // Collect all elements
-    let mut all_elements: Vec<Value<'gc>> = Vec::new();
-    for &arg in args {
-        all_elements.extend(cx.vector_elements(arg).iter());
-    }
-
-    Ok(cx.alloc_vector(all_elements))
+    Ok(cx.vector_append(args))
 }
 
 pub(super) fn vector_fill<'gc>(

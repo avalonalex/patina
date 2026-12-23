@@ -10,6 +10,7 @@
 //! `Rc` payload a store could bypass the funnel through, are in the
 //! [parent module](super), reshaped.
 
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -1373,6 +1374,25 @@ impl<'gc> Cx<'gc> {
             .heap
             .borrow_mut()
             .values_from(values.into_iter().map(Value::tagged).collect());
+        self.brand(r)
+    }
+
+    /// [`Heap::vector_copy`](crate::Heap::vector_copy) on this context's heap.
+    #[inline]
+    #[track_caller]
+    pub fn vector_copy(&mut self, source: Value<'gc>, range: Range<usize>) -> Value<'gc> {
+        let r = self.heap.borrow_mut().vector_copy(source.tagged(), range);
+        self.brand(r)
+    }
+
+    /// [`Heap::vector_append`](crate::Heap::vector_append) on this context's heap.
+    #[inline]
+    #[track_caller]
+    pub fn vector_append(&mut self, sources: &[Value<'gc>]) -> Value<'gc> {
+        let r = self
+            .heap
+            .borrow_mut()
+            .vector_append(Value::tagged_slice(sources));
         self.brand(r)
     }
 
