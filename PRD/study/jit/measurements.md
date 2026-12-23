@@ -21,7 +21,8 @@ What limits the VM's speed today, what cheaper changes than a JIT buy, and how m
 2. Most of the time is in the interpreter: 88% in the median of 40 programs, and 57–64% in the three that do little but
    float arithmetic, where boxing and primitives take the rest [P].
 3. **Two small interpreter changes made the VM 1.58 times as fast** over 36 programs: inlining the dispatch function
-   (one attribute, 1.35 times alone) and compiling `let` in place instead of as a closure call [P].
+   (one attribute, 1.35 times alone) and compiling `let` in place instead of as a closure call. A third, no box for a
+   local procedure bound once, removes 5% more of the instructions [P].
 4. No Cranelift code was compiled. A hand-written C model of compiled code, under the frame rules of
    `PRD/GC_PRD.md` §11, runs `fib` in 5.4 cycles a call against today's 102. An interpreter with a compact encoding,
    written in stable Rust, needs 40 [P].
@@ -106,9 +107,9 @@ allocation and collection. Memory moves count as interpreter, which overstates i
 | takl | 60 | 4.2 | 0.86 | 96% | 3 | 28 | 1 |
 | triangl | 44 | 4.3 | 1.1 | 98% | – | – | – |
 
-## 2. Two changes to the interpreter
+## 2. Three changes to the interpreter
 
-Both were built and measured in a throwaway copy ([`interp-steps.patch`](probes/patches/interp-steps.patch)).
+They were built and measured in a throwaway copy ([`interp-steps.patch`](probes/patches/interp-steps.patch)).
 
 **Inline the dispatch function.** `dispatch_one_instruction` (`runtime/vm_state.rs:2985`) has one caller, the loop, and
 LLVM does not inline it because it is large. So every bytecode saves and restores twelve registers and returns a
@@ -119,14 +120,25 @@ it and drops it. The prototype gives each variable a register of the enclosing f
 whose variables are never assigned and whose body has no internal definition. So `letrec`, named `let` and `do` still go
 through an assigned, boxed variable.
 
+**No box for a procedure bound once.** `letrec`, named `let`, `do` and an internal `define` of a `lambda` put the
+procedure in a box, because the expander writes them with `set!`. If nothing assigns the name again and no earlier
+statement mentions it, the prototype keeps the procedure in a register, and the procedure finds itself in its own frame.
+Mutually recursive procedures keep their boxes.
+
 | 36 programs, geometric mean over today | Instructions | Cycles | Speed |
 |---|---|---|---|
 | dispatch inlined | 0.76 | 0.74 | 1.35 times |
 | dispatch inlined, `let` in place | 0.65 | 0.63 | **1.58 times** |
 | `let` in place alone (41 programs) | 0.87 | 0.86 | 1.17 times |
+| no box, over both changes (35 programs) | 0.95 | not read | about 1.05 times |
 
-The R7RS suite passed (1,226 of 1,226) with inlining alone, with both changes, and with both under
-`PATINA_GC_STRESS=64` [P]. No other test was run on the prototypes.
+The third row's cycles were spoiled by other work on the machine; its instruction counts were not. **Published figures do
+not carry over:** Chez's authors gained 1.44 times from the same transformation
+([`scheme-compilers.md`](research/scheme-compilers.md) §6), where a direct call replaced an indirect one. Here the
+dispatch costs far more than the box, and the gain is 5%.
+
+The R7RS suite passed (1,226 of 1,226) with inlining alone, with the first two changes, and with all three, the last two
+also under `PATINA_GC_STRESS=64` [P]. No other test was run on the prototypes.
 Link-time optimization on top of the inlining gave nothing: fat LTO with one codegen unit retired 1% more instructions
 over ten programs, thin LTO with `panic=abort` 1% fewer [P].
 

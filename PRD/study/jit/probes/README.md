@@ -24,7 +24,7 @@ gave are in the report. Everything here was written for the study.
 | `r7rs/tierup.py` | The simulation of section 7, from those counts |
 | `r7rs/published.py` | Means over the published R7RS benchmark table (`all.csv` of ecraven.github.io/r7rs-benchmarks, not copied here) |
 | `callsites/` | Static counts for `research/scheme-compilers.md` §6, over `patina --dump` listings: `strip.py` drops a program's imports, `classify.py` and `groups.py` count call sites and fragments, `known.py` the callees a program defines once |
-| `patches/interp-steps.patch` | The two interpreter changes of section 2. A prototype: `let` in place needs `EXP_LET=1` |
+| `patches/interp-steps.patch` | The three interpreter changes of section 2. A prototype: `let` in place needs `EXP_LET=1`, and no box for a procedure bound once `EXP_REC=1` as well |
 | `patches/dispatch-counter.patch` | The counting build, on top of the other patch. It prints under `XSTATS=1` |
 
 The R7RS programs are read in place from a Larceny checkout (`R7RS`, by default

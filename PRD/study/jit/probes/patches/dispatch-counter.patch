@@ -11,7 +11,7 @@ index 0ae8c0e..9167c5e 100644
  pub(crate) use execution_state::Registers;
  
 diff --git a/crates/patina-vm/src/runtime/vm_state.rs b/crates/patina-vm/src/runtime/vm_state.rs
-index b6fb648..0d34acc 100644
+index c2b7991..519354a 100644
 --- a/crates/patina-vm/src/runtime/vm_state.rs
 +++ b/crates/patina-vm/src/runtime/vm_state.rs
 @@ -2532,6 +2532,7 @@ pub(super) enum LoopDriver<'l> {
