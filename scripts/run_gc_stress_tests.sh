@@ -612,12 +612,14 @@ fi
 # two; and hygiene_matrix's test count from 29 to 31, its counts to 26088 and
 # 2162, the minimum left. The collections that settle that test's readings
 # (#1176) take gc_tree_walker's to 264478 and 219569 and gc_vm's to 96229 and
-# 57391, the minimums left.
+# 57391, the minimums left; and 2026-12-23 for 5c.12 (#1055), which adds two
+# tests of canonical keys to ephemerons: its test count from 32 to 34, its
+# counts to 6459 and 220, the minimum left.
 TARGETS=(
     "callability 16 31 13"                    # 2201 (0)
     "control_flow_matrix 16 340 3"            # 5284 (0)
     "cps_features 16 530 3"                   # 1015 (2)
-    "ephemerons 16 289 32"                    # 6107 (210)
+    "ephemerons 16 289 34"                    # 6459 (220)
     "escape_from_primitive 16 3669 26"        # 12746 (94)
     "finished_forms_release_code 16 2040 12"  # 4164 (15)
     "gc_tree_walker 16 241770 47"             # 264478 (219569)
