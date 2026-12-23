@@ -3402,7 +3402,11 @@ the seven continuation probes of the `probes` set, `reenter1000`,
 every capture replaced by a call that captures nothing, and is judged per
 operation: (probe − twin) / ops, where ops counts its captures, re-entries
 or applications. Its basis is `main` at 4e.1's merge, before stack D,
-whose figures the file keeps.
+whose figures the file keeps. A twin must charge
+what its probe charges once, since the figure divides that by ops too:
+`reenter1000`'s twin had a named `let` that its probe lacks, whose expansion
+read as −17 B per re-entry, and lost it on 2026-12-23, when that probe's basis
+was taken again from the same revision (#1188).
 
 - Each round runs every probe and its twin back to back on each side,
   base, branch, base, under one environment size, probe first in even
