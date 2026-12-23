@@ -498,7 +498,7 @@ fn a_key_only_a_payload_reaches_wakes_its_ephemeron() {
 #[test]
 fn keys_of_every_kind_mark_the_same() {
     compare(|heap| {
-        let string = heap.alloc_string("key".into());
+        let string = heap.alloc_str("key");
         let vector = heap.alloc_vector(vec![TaggedValue::fixnum(1)]);
         let symbol = heap.intern_symbol("fixpoint-test-key");
         let mut made = vec![string, vector];
@@ -510,7 +510,7 @@ fn keys_of_every_kind_mark_the_same() {
             roots.push(e);
         }
         // A string key reached only through a live ephemeron's datum.
-        let late = heap.alloc_string("late".into());
+        let late = heap.alloc_str("late");
         let holder = heap.alloc_vector(vec![late]);
         let waits = heap.alloc_ephemeron(late, TaggedValue::fixnum(9));
         let first = heap.alloc_ephemeron(vector, holder);

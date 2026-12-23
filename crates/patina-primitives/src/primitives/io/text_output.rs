@@ -150,14 +150,12 @@ pub(super) fn write_string<'gc>(
         });
     }
 
-    // Extract string chars
-    let chars: Vec<char> = if args[0].is_string() {
-        cx.get_string_chars(args[0]).to_vec()
-    } else {
-        cx.get_string_contents(args[0])
-            .map(|s| s.chars().collect())
-            .ok_or_else(|| EvalError::TypeError("write-string expects a string".to_string()))?
-    };
+    if !args[0].is_string() {
+        return Err(EvalError::TypeError(
+            "write-string expects a string".to_string(),
+        ));
+    }
+    let len = cx.string_char_len(args[0]);
 
     // Extract port
     let port = get_output_port(cx, args, 1)?;
@@ -184,19 +182,18 @@ pub(super) fn write_string<'gc>(
             ));
         }
     } else {
-        chars.len()
+        len
     };
 
     // Get substring by character indices (not byte indices)
-    if start > chars.len() || end > chars.len() || start > end {
+    if start > len || end > len || start > end {
         return Err(EvalError::IndexOutOfBounds(format!(
-            "write-string: index {} out of range for string of length {}",
-            if start > chars.len() { start } else { end },
-            chars.len()
+            "write-string: index {} out of range for string of length {len}",
+            if start > len { start } else { end },
         )));
     }
 
-    let substr: String = chars[start..end].iter().collect();
+    let substr = cx.string_chars(args[0]).view().range(start..end).to_utf8();
     port.write_string(&substr)
         .map_err(|e| EvalError::IOError(e.to_string()))?;
 

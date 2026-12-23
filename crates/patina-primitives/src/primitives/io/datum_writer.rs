@@ -738,14 +738,14 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
 
         // Native heap string
         if tv.is_string() {
-            let chars = self.cx.get_string_chars(tv);
+            let chars = self.cx.string_chars(tv);
             if self.display_mode {
-                for &c in chars.iter() {
+                for c in chars.iter() {
                     out.push(c);
                 }
             } else {
                 out.push('"');
-                for &c in chars.iter() {
+                for c in chars.iter() {
                     match c {
                         '"' => out.push_str("\\\""),
                         '\\' => out.push_str("\\\\"),
@@ -1075,12 +1075,12 @@ fn format_simple_recursive_tagged<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display: bo
 
     // Native heap string
     if tv.is_string() {
-        let chars = cx.get_string_chars(tv);
+        let chars = cx.string_chars(tv);
         if display {
-            return chars.iter().collect();
+            return chars.to_utf8();
         }
         let mut result = String::from("\"");
-        for &c in chars.iter() {
+        for c in chars.iter() {
             match c {
                 '"' => result.push_str("\\\""),
                 '\\' => result.push_str("\\\\"),

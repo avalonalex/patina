@@ -8,8 +8,9 @@
 //! numbers (`heap/block_numbers.rs`, 5c.10), an ephemeron
 //! (`heap/block_ephemerons.rs`, 5c.10), an error object
 //! (`heap/block_conditions.rs`, 5c.10), a record type
-//! (`heap/block_record_types.rs`, 5c.10) and an identifier
-//! (`heap/block_identifiers.rs`, 5c.10), have modules of their own.
+//! (`heap/block_record_types.rs`, 5c.10), an identifier
+//! (`heap/block_identifiers.rs`, 5c.10) and a bytevector
+//! (`heap/block_bytevectors.rs`, 5d.3), have modules of their own.
 //!
 //! **The word.** The object's address with the transitional map's tag
 //! `111`, which core's layout table reads as `1111`, by its header, until 5f
@@ -61,9 +62,10 @@ use super::block_numbers;
 use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
 use super::layouts::{
-    BindingRecord, Code, Complex, Condition, CoreSyntax, Ephemeron, Flonum, GlobalCell, Identifier,
-    LabelPlaceholder, LoneSymbol, LongSymbol, Macro, MutableCell, Parameter, Port, Primitive,
-    Promise, PromiseBox, PromptTag, RecordType, Specifier, Symbol, TwClosure, TwContinuation,
+    BindingRecord, Bytevector, Code, Complex, Condition, CoreSyntax, Ephemeron, Flonum, GlobalCell,
+    Identifier, LabelPlaceholder, LoneSymbol, LongSymbol, Macro, MutableCell, Parameter, Port,
+    Primitive, Promise, PromiseBox, PromptTag, RecordType, Specifier, Symbol, TwClosure,
+    TwContinuation,
 };
 use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, check_storable};
 use crate::procedure::{Arity, Procedure};
@@ -108,6 +110,7 @@ pub(super) const RECORD_TYPE: u64 = header_code(&RecordType::LAYOUT);
 pub(super) const IDENTIFIER: u64 = header_code(&Identifier::LAYOUT);
 pub(super) const PORT: u64 = header_code(&Port::LAYOUT);
 pub(super) const MACRO: u64 = header_code(&Macro::LAYOUT);
+pub(super) const BYTEVECTOR: u64 = header_code(&Bytevector::LAYOUT);
 
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
@@ -152,6 +155,8 @@ pub(super) enum BlockObject {
     Port,
     /// A macro (`heap/block_macros.rs`, 5c.10).
     Macro,
+    /// A bytevector (`heap/block_bytevectors.rs`, 5d.3).
+    Bytevector,
 }
 
 /// A parameter's header payload where it has a converter; 0 where it has
@@ -363,6 +368,7 @@ impl Heap {
             IDENTIFIER => Some(BlockObject::Identifier),
             PORT => Some(BlockObject::Port),
             MACRO => Some(BlockObject::Macro),
+            BYTEVECTOR => Some(BlockObject::Bytevector),
             _ => None,
         }
     }
@@ -395,6 +401,7 @@ impl Heap {
             Some(BlockObject::Identifier) => HeapObjectType::Identifier,
             Some(BlockObject::Port) => HeapObjectType::Port,
             Some(BlockObject::Macro) => HeapObjectType::Macro,
+            Some(BlockObject::Bytevector) => HeapObjectType::Bytevector,
             None => HeapObjectType::Free,
         }
     }
@@ -956,13 +963,15 @@ impl Heap {
             // A primitive's index, a datum label's number, which syntactic
             // keyword, an `f64`, and the number of a port's entry in the
             // `PortTable`, which holds a Rust port, buffers, a file handle,
-            // a position and flags (#785): no value.
+            // a position and flags (#785), and a bytevector's bytes: no
+            // value.
             Some(
                 BlockObject::Primitive
                 | BlockObject::LabelPlaceholder
                 | BlockObject::CoreSyntax
                 | BlockObject::Flonum
-                | BlockObject::Port,
+                | BlockObject::Port
+                | BlockObject::Bytevector,
             ) => {}
             // A word that names no object holds nothing the walk can reach.
             None => {}
@@ -1016,6 +1025,9 @@ impl Heap {
             Some(BlockObject::RecordType) => super::block_record_types::RECORD_TYPE_BYTES,
             Some(BlockObject::Identifier) => super::block_identifiers::IDENTIFIER_BYTES,
             Some(BlockObject::Port) => super::block_ports::PORT_BYTES,
+            Some(BlockObject::Bytevector) => {
+                super::bytevector_bytes(self.bytevector_len(tv).expect("a bytevector"))
+            }
             Some(BlockObject::Macro) => {
                 let (.., carried) = self.macro_words(tv).expect("a macro, by its header");
                 super::block_macros::MACRO_BYTES

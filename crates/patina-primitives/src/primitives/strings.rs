@@ -1,45 +1,47 @@
 //! String primitive operations with O(1) character access (R7RS Section 6.7)
 //!
-//! Implements string operations using Vec<char> for O(1) random access:
+//! A string holds its characters as UTF-32 units, in the collector's blocks
+//! (`patina-core`'s `heap/block_strings.rs`), so:
 //! - Character indexing is O(1)
 //! - Mutation via string-set! is O(1)
 //! - Comparison operations (case-sensitive and case-insensitive)
 //!
 //! Note: UTF-8 conversion happens at I/O boundaries.
 //!
-//! Each takes the context (#706). A read borrows the string's characters
-//! through the `Cx`, so a borrow held across an allocation does not
-//! compile, and the mutators write through the context's string stores
-//! (`Cx::string_set_char`, `string_fill`, `string_copy_chars`).
+//! Each takes the context (#706). A read takes one character, or a view of
+//! them that borrows the `Cx`, so a view held across an allocation does not
+//! compile; the mutators write through the context's string stores
+//! (`Cx::string_set_char`, `string_fill`, `string_copy_from`), and a copy or
+//! an append is written straight from its sources (`Cx::string_copy`,
+//! `Cx::string_append`), with no buffer between.
 
-use patina_core::{Cx, Value};
+use patina_core::{Chars, Cx, Value};
 use patina_runtime::EvalError;
-use std::cell::Ref;
+use std::cmp::Ordering;
 
 // ========== Argument Extraction Helpers ==========
 
-/// Borrow a string's characters for read operations.
+/// `tv`, refused where it is no string.
+fn expect_string(tv: Value<'_>, fn_name: &str) -> Result<(), EvalError> {
+    if tv.is_string() {
+        return Ok(());
+    }
+    Err(EvalError::TypeError(format!("{fn_name} expects a string")))
+}
+
+/// A string's characters, read in place.
 ///
-/// Borrowed, not copied: `string-ref` and `string-length` sit inside the
-/// `(scheme base)` higher-order loops, and a per-call copy of the whole
-/// string turned those loops quadratic. Callers that need an owned copy
-/// call `.to_vec()` at their own site. The borrow is tied to the context's,
-/// so one held across an allocation does not compile (#706).
+/// Viewed, not copied: a per-call copy of the whole string turned the
+/// `(scheme base)` higher-order loops quadratic. The view borrows the
+/// context, so one held across an allocation does not compile (#706), and a
+/// caller that allocates copies what it needs out of it.
 fn get_string_as_chars<'a, 'gc>(
     cx: &'a Cx<'gc>,
     tv: Value<'gc>,
     fn_name: &str,
-) -> Result<Ref<'a, [char]>, EvalError> {
-    // Native heap string path
-    if tv.is_string() {
-        return Ok(cx.get_string_chars(tv));
-    }
-
-    // Not a string
-    Err(EvalError::TypeError(format!(
-        "{} expects a string",
-        fn_name
-    )))
+) -> Result<Chars<'a>, EvalError> {
+    expect_string(tv, fn_name)?;
+    Ok(cx.string_chars(tv))
 }
 
 /// Extract an integer from a value
@@ -76,11 +78,6 @@ fn get_char(tv: Value<'_>, fn_name: &str) -> Result<char, EvalError> {
     )))
 }
 
-/// Helper to convert Vec<char> to String for comparison/output
-fn chars_to_string(chars: &[char]) -> String {
-    chars.iter().collect()
-}
-
 pub(super) fn string_length<'gc>(
     cx: &mut Cx<'gc>,
     args: &[Value<'gc>],
@@ -92,8 +89,8 @@ pub(super) fn string_length<'gc>(
         });
     }
 
-    let chars = get_string_as_chars(cx, args[0], "string-length")?;
-    Ok(Value::fixnum(chars.len() as i64))
+    expect_string(args[0], "string-length")?;
+    Ok(Value::fixnum(cx.string_char_len(args[0]) as i64))
 }
 
 pub(super) fn string_ref<'gc>(
@@ -107,7 +104,7 @@ pub(super) fn string_ref<'gc>(
         });
     }
 
-    let chars = get_string_as_chars(cx, args[0], "string-ref")?;
+    expect_string(args[0], "string-ref")?;
     let k = get_integer(cx, args[1], "string-ref")?;
 
     if k < 0 {
@@ -117,17 +114,14 @@ pub(super) fn string_ref<'gc>(
         )));
     }
 
-    let idx = k as usize;
-
-    if idx >= chars.len() {
-        return Err(EvalError::IndexOutOfBounds(format!(
+    match cx.string_char(args[0], k as usize) {
+        Some(ch) => Ok(Value::character(ch)),
+        None => Err(EvalError::IndexOutOfBounds(format!(
             "string-ref index {} out of bounds for string of length {}",
             k,
-            chars.len()
-        )));
+            cx.string_char_len(args[0])
+        ))),
     }
-
-    Ok(Value::character(chars[idx]))
 }
 
 pub(super) fn string_set<'gc>(
@@ -201,8 +195,7 @@ pub(super) fn make_string<'gc>(
         ' ' // Default fill character
     };
 
-    let chars: Vec<char> = std::iter::repeat_n(fill_char, k as usize).collect();
-    Ok(cx.alloc_string_chars(chars))
+    Ok(cx.alloc_string_fill(k as usize, fill_char))
 }
 
 pub(super) fn string<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
@@ -213,7 +206,7 @@ pub(super) fn string<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value
         chars.push(ch);
     }
 
-    Ok(cx.alloc_string_chars(chars))
+    Ok(cx.alloc_string_chars_from(&chars))
 }
 
 pub(super) fn string_equal<'gc>(
@@ -233,7 +226,7 @@ pub(super) fn string_equal<'gc>(
     // Compare all remaining strings
     for arg in &args[1..] {
         let s = get_string_as_chars(cx, *arg, "string=?")?;
-        if *s != *first {
+        if s.view() != first.view() {
             return Ok(Value::FALSE);
         }
     }
@@ -245,28 +238,28 @@ pub(super) fn string_less<'gc>(
     cx: &mut Cx<'gc>,
     args: &[Value<'gc>],
 ) -> Result<Value<'gc>, EvalError> {
-    string_compare(cx, args, |a, b| a < b, "string<?")
+    string_compare(cx, args, Ordering::is_lt, "string<?")
 }
 
 pub(super) fn string_greater<'gc>(
     cx: &mut Cx<'gc>,
     args: &[Value<'gc>],
 ) -> Result<Value<'gc>, EvalError> {
-    string_compare(cx, args, |a, b| a > b, "string>?")
+    string_compare(cx, args, Ordering::is_gt, "string>?")
 }
 
 pub(super) fn string_less_equal<'gc>(
     cx: &mut Cx<'gc>,
     args: &[Value<'gc>],
 ) -> Result<Value<'gc>, EvalError> {
-    string_compare(cx, args, |a, b| a <= b, "string<=?")
+    string_compare(cx, args, Ordering::is_le, "string<=?")
 }
 
 pub(super) fn string_greater_equal<'gc>(
     cx: &mut Cx<'gc>,
     args: &[Value<'gc>],
 ) -> Result<Value<'gc>, EvalError> {
-    string_compare(cx, args, |a, b| a >= b, "string>=?")
+    string_compare(cx, args, Ordering::is_ge, "string>=?")
 }
 
 fn string_compare<'gc, F>(
@@ -276,7 +269,7 @@ fn string_compare<'gc, F>(
     fn_name: &str,
 ) -> Result<Value<'gc>, EvalError>
 where
-    F: Fn(&[char], &[char]) -> bool,
+    F: Fn(Ordering) -> bool,
 {
     if args.len() < 2 {
         return Err(EvalError::WrongArity {
@@ -289,7 +282,7 @@ where
         let a = get_string_as_chars(cx, args[i], fn_name)?;
         let b = get_string_as_chars(cx, args[i + 1], fn_name)?;
 
-        if !cmp(&a, &b) {
+        if !cmp(a.view().cmp(&b.view())) {
             return Ok(Value::FALSE);
         }
     }
@@ -356,8 +349,8 @@ where
         // string-foldcase" — full case folding, so "Straße" and "STRASSE"
         // are equal. Lower-casing left ß as ß and said they were not.
         use unicode_casefold::UnicodeCaseFold;
-        let a_str: String = chars_to_string(&a_chars).case_fold().collect();
-        let b_str: String = chars_to_string(&b_chars).case_fold().collect();
+        let a_str: String = a_chars.iter().case_fold().collect();
+        let b_str: String = b_chars.iter().case_fold().collect();
 
         if !cmp(&a_str, &b_str) {
             return Ok(Value::FALSE);
@@ -371,14 +364,11 @@ pub(super) fn string_append<'gc>(
     cx: &mut Cx<'gc>,
     args: &[Value<'gc>],
 ) -> Result<Value<'gc>, EvalError> {
-    let mut result: Vec<char> = Vec::new();
-
     for &arg in args {
-        let chars = get_string_as_chars(cx, arg, "string-append")?;
-        result.extend(chars.iter());
+        expect_string(arg, "string-append")?;
     }
 
-    Ok(cx.alloc_string_chars(result))
+    Ok(cx.string_append(args))
 }
 
 pub(super) fn substring<'gc>(
@@ -392,7 +382,8 @@ pub(super) fn substring<'gc>(
         });
     }
 
-    let chars = get_string_as_chars(cx, args[0], "substring")?.to_vec();
+    expect_string(args[0], "substring")?;
+    let len = cx.string_char_len(args[0]);
     let start = get_integer(cx, args[1], "substring")?;
     let end = get_integer(cx, args[2], "substring")?;
 
@@ -411,16 +402,13 @@ pub(super) fn substring<'gc>(
     let start_idx = start as usize;
     let end_idx = end as usize;
 
-    if end_idx > chars.len() {
+    if end_idx > len {
         return Err(EvalError::IndexOutOfBounds(format!(
-            "substring end index {} out of bounds for string of length {}",
-            end,
-            chars.len()
+            "substring end index {end} out of bounds for string of length {len}"
         )));
     }
 
-    let substr: Vec<char> = chars[start_idx..end_idx].to_vec();
-    Ok(cx.alloc_string_chars(substr))
+    Ok(cx.string_copy(args[0], start_idx..end_idx))
 }
 
 pub(super) fn string_to_list<'gc>(
@@ -434,9 +422,9 @@ pub(super) fn string_to_list<'gc>(
         });
     }
 
-    // Extract chars and indices
-    let (chars, start, end) = {
-        let chars = get_string_as_chars(cx, args[0], "string->list")?.to_vec();
+    // The range's characters, copied out: the list allocates as it is made.
+    let chars = {
+        let chars = get_string_as_chars(cx, args[0], "string->list")?;
 
         let start = if args.len() >= 2 {
             get_integer(cx, args[1], "string->list")? as usize
@@ -456,10 +444,10 @@ pub(super) fn string_to_list<'gc>(
             ));
         }
 
-        (chars, start, end)
+        chars.view().range(start..end).to_vec()
     };
 
-    Ok(cx.list_from_iter(chars[start..end].iter().map(|&ch| Value::character(ch))))
+    Ok(cx.list_from_iter(chars.into_iter().map(Value::character)))
 }
 
 pub(super) fn list_to_string<'gc>(
@@ -485,7 +473,7 @@ pub(super) fn list_to_string<'gc>(
         }
         chars.push(tv.as_char_unchecked());
     }
-    Ok(cx.alloc_string_chars(chars))
+    Ok(cx.alloc_string_chars_from(&chars))
 }
 
 pub(super) fn string_copy<'gc>(
@@ -499,11 +487,12 @@ pub(super) fn string_copy<'gc>(
         });
     }
 
-    let chars = get_string_as_chars(cx, args[0], "string-copy")?.to_vec();
+    expect_string(args[0], "string-copy")?;
+    let len = cx.string_char_len(args[0]);
 
     if args.len() == 1 {
         // Simple copy
-        return Ok(cx.alloc_string_chars(chars));
+        return Ok(cx.string_copy(args[0], 0..len));
     }
 
     // Copy substring
@@ -512,17 +501,16 @@ pub(super) fn string_copy<'gc>(
     let end = if args.len() >= 3 {
         get_integer(cx, args[2], "string-copy")? as usize
     } else {
-        chars.len()
+        len
     };
 
-    if start > end || end > chars.len() {
+    if start > end || end > len {
         return Err(EvalError::IndexOutOfBounds(
             "string-copy indices out of bounds".to_string(),
         ));
     }
 
-    let substr: Vec<char> = chars[start..end].to_vec();
-    Ok(cx.alloc_string_chars(substr))
+    Ok(cx.string_copy(args[0], start..end))
 }
 
 // ========== String Case Conversion ==========
@@ -539,11 +527,10 @@ pub(super) fn string_upcase<'gc>(
         });
     }
 
-    let chars = get_string_as_chars(cx, args[0], "string-upcase")?.to_vec();
-
-    // Convert to String, uppercase, then back to Vec<char>
-    let upper: Vec<char> = chars_to_string(&chars).to_uppercase().chars().collect();
-    Ok(cx.alloc_string_chars(upper))
+    // The whole string's text, since a letter's case can depend on those
+    // around it (a final sigma's).
+    let text = get_string_as_chars(cx, args[0], "string-upcase")?.to_utf8();
+    Ok(cx.alloc_string(text.to_uppercase()))
 }
 
 /// (string-downcase string) - Convert string to lowercase
@@ -558,11 +545,10 @@ pub(super) fn string_downcase<'gc>(
         });
     }
 
-    let chars = get_string_as_chars(cx, args[0], "string-downcase")?.to_vec();
-
-    // Convert to String, lowercase, then back to Vec<char>
-    let lower: Vec<char> = chars_to_string(&chars).to_lowercase().chars().collect();
-    Ok(cx.alloc_string_chars(lower))
+    // The whole string's text, since a letter's case can depend on those
+    // around it (a final sigma's).
+    let text = get_string_as_chars(cx, args[0], "string-downcase")?.to_utf8();
+    Ok(cx.alloc_string(text.to_lowercase()))
 }
 
 /// (string-foldcase string) - Case-fold string for case-insensitive comparison
@@ -584,10 +570,11 @@ pub(super) fn string_foldcase<'gc>(
 
     use unicode_casefold::UnicodeCaseFold;
 
-    let chars = get_string_as_chars(cx, args[0], "string-foldcase")?.to_vec();
-
-    let folded: Vec<char> = chars_to_string(&chars).case_fold().collect();
-    Ok(cx.alloc_string_chars(folded))
+    let folded: Vec<char> = get_string_as_chars(cx, args[0], "string-foldcase")?
+        .iter()
+        .case_fold()
+        .collect();
+    Ok(cx.alloc_string_chars_from(&folded))
 }
 
 // ========== String Mutation ==========
@@ -664,8 +651,8 @@ pub(super) fn string_copy_mutate<'gc>(
         });
     }
 
-    // Extract at, source chars, start, end with immutable borrow
-    let (at, source_chars, start, end) = {
+    // Extract at, start, end
+    let (at, start, end) = {
         let at = get_integer(cx, args[1], "string-copy!")?;
         if at < 0 {
             return Err(EvalError::TypeError(
@@ -674,8 +661,8 @@ pub(super) fn string_copy_mutate<'gc>(
         }
         let at = at as usize;
 
-        let from = get_string_as_chars(cx, args[2], "string-copy!")?;
-        let from_len = from.len();
+        expect_string(args[2], "string-copy!")?;
+        let from_len = cx.string_char_len(args[2]);
 
         let start = if args.len() >= 4 {
             let n = get_integer(cx, args[3], "string-copy!")?;
@@ -707,7 +694,7 @@ pub(super) fn string_copy_mutate<'gc>(
             ));
         }
 
-        (at, from[start..end].to_vec(), start, end)
+        (at, start, end)
     };
 
     let copy_len = end - start;
@@ -719,7 +706,7 @@ pub(super) fn string_copy_mutate<'gc>(
                 "string-copy! destination index out of bounds".to_string(),
             ));
         }
-        cx.string_copy_chars(args[0], at, &source_chars);
+        cx.string_copy_from(args[0], at, args[2], start..end);
         return Ok(Value::UNSPECIFIED);
     }
 

@@ -312,23 +312,21 @@ fn an_interpreter_kept_in_a_thread_local_is_torn_down_at_the_thread_s_exit() {
 /// The contract teardown leaves: values do not outlive their interpreter. One
 /// kept past it names a freed slot, which a check build reports as a use
 /// after free rather than reading whatever comes to occupy the slot. A pair
-/// is not freed by teardown since 5b.5 (#1054), nor a vector since 5d.2
-/// (#1056): neither holds an `Rc`, and their granules go with the reservation
-/// when the heap drops, so a string is the arena value this reads.
+/// is not freed by teardown since 5b.5 (#1054), nor a vector or a string since
+/// 5d.2 and 5d.3 (#1056): none holds an `Rc`, and their granules go with the
+/// reservation when the heap drops, so a bignum is the arena value this reads.
 #[test]
 fn a_value_kept_past_its_interpreter_is_a_use_after_free() {
     if !patina_core::heap::GC_CHECK {
         return;
     }
     let interp = vm_interpreter();
-    let held = interp
-        .eval_str_owned("(make-string 3 #\\h)")
-        .expect("a string");
+    let held = interp.eval_str_owned("(expt 2 100)").expect("a bignum");
     let value = interp.raw_value(&held);
     let heap = interp.backend().heap().clone();
     drop(interp);
     let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        heap.borrow().get_string_chars(value);
+        heap.borrow().get_bigint(value);
     }));
     let message = read
         .expect_err("a value read after its interpreter was dropped")

@@ -37,7 +37,21 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::alloc_bytevector`](crate::Heap::alloc_bytevector) on this context's heap.
     #[inline]
     pub fn alloc_bytevector(&mut self, bytes: Vec<u8>) -> Value<'gc> {
+        self.alloc_bytevector_from(&bytes)
+    }
+
+    /// [`Self::alloc_bytevector`] of bytes a caller keeps, copied from the
+    /// slice once (5d.3, #1056).
+    #[inline]
+    pub fn alloc_bytevector_from(&mut self, bytes: &[u8]) -> Value<'gc> {
         let r = self.heap.borrow_mut().alloc_bytevector(bytes);
+        self.brand(r)
+    }
+
+    /// [`Heap::alloc_bytevector_fill`](crate::Heap::alloc_bytevector_fill) on this context's heap.
+    #[inline]
+    pub fn alloc_bytevector_fill(&mut self, len: usize, fill: u8) -> Value<'gc> {
+        let r = self.heap.borrow_mut().alloc_bytevector_fill(len, fill);
         self.brand(r)
     }
 
@@ -235,14 +249,35 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::alloc_string`](crate::Heap::alloc_string) on this context's heap.
     #[inline]
     pub fn alloc_string(&mut self, s: String) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_string(s);
+        self.alloc_str(&s)
+    }
+
+    /// [`Self::alloc_string`] of text a caller keeps, copied from it once
+    /// (5d.3, #1056).
+    #[inline]
+    pub fn alloc_str(&mut self, s: &str) -> Value<'gc> {
+        let r = self.heap.borrow_mut().alloc_str(s);
         self.brand(r)
     }
 
     /// [`Heap::alloc_string_chars`](crate::Heap::alloc_string_chars) on this context's heap.
     #[inline]
     pub fn alloc_string_chars(&mut self, chars: Vec<char>) -> Value<'gc> {
+        self.alloc_string_chars_from(&chars)
+    }
+
+    /// [`Self::alloc_string_chars`] of characters a caller keeps, copied
+    /// from the slice once (5d.3, #1056).
+    #[inline]
+    pub fn alloc_string_chars_from(&mut self, chars: &[char]) -> Value<'gc> {
         let r = self.heap.borrow_mut().alloc_string_chars(chars);
+        self.brand(r)
+    }
+
+    /// [`Heap::alloc_string_fill`](crate::Heap::alloc_string_fill) on this context's heap.
+    #[inline]
+    pub fn alloc_string_fill(&mut self, len: usize, fill: char) -> Value<'gc> {
+        let r = self.heap.borrow_mut().alloc_string_fill(len, fill);
         self.brand(r)
     }
 
@@ -299,6 +334,38 @@ impl<'gc> Cx<'gc> {
         self.heap.borrow().bytes_since_gc()
     }
 
+    /// [`Heap::bytevector_append`](crate::Heap::bytevector_append) on this context's heap.
+    #[inline]
+    pub fn bytevector_append(&mut self, sources: &[Value<'gc>]) -> Option<Value<'gc>> {
+        let r = (self.heap.borrow_mut()).bytevector_append(Value::tagged_slice(sources));
+        r.map(|v| self.brand(v))
+    }
+
+    /// [`Heap::bytevector_copy`](crate::Heap::bytevector_copy) on this context's heap.
+    #[inline]
+    #[track_caller]
+    pub fn bytevector_copy(
+        &mut self,
+        source: Value<'gc>,
+        range: Range<usize>,
+    ) -> Option<Value<'gc>> {
+        let r = (self.heap.borrow_mut()).bytevector_copy(source.tagged(), range);
+        r.map(|v| self.brand(v))
+    }
+
+    /// [`Heap::bytevector_copy_from`](crate::Heap::bytevector_copy_from) on this context's heap.
+    #[inline]
+    #[track_caller]
+    pub fn bytevector_copy_from(
+        &mut self,
+        to: Value<'gc>,
+        at: usize,
+        from: Value<'gc>,
+        range: Range<usize>,
+    ) -> bool {
+        (self.heap.borrow_mut()).bytevector_copy_from(to.tagged(), at, from.tagged(), range)
+    }
+
     /// [`Heap::bytevector_copy_into`](crate::Heap::bytevector_copy_into) on this context's heap.
     #[inline]
     pub fn bytevector_copy_into(&mut self, tv: Value<'gc>, at: usize, src: &[u8]) -> bool {
@@ -311,6 +378,13 @@ impl<'gc> Cx<'gc> {
     #[inline]
     pub fn bytevector_len(&self, tv: Value<'gc>) -> Option<usize> {
         self.heap.borrow().bytevector_len(tv.tagged())
+    }
+
+    /// [`Heap::bytevector_range`](crate::Heap::bytevector_range) on this context's heap.
+    #[inline]
+    #[track_caller]
+    pub fn bytevector_range(&self, tv: Value<'gc>, range: Range<usize>) -> Option<Vec<u8>> {
+        self.heap.borrow().bytevector_range(tv.tagged(), range)
     }
 
     /// [`Heap::bytevector_u8_ref`](crate::Heap::bytevector_u8_ref) on this context's heap.
@@ -1278,6 +1352,28 @@ impl<'gc> Cx<'gc> {
     #[inline]
     pub fn stats(&self) -> HeapStats {
         self.heap.borrow().stats()
+    }
+
+    /// [`Heap::string_append`](crate::Heap::string_append) on this context's heap.
+    #[inline]
+    #[track_caller]
+    pub fn string_append(&mut self, sources: &[Value<'gc>]) -> Value<'gc> {
+        let r = (self.heap.borrow_mut()).string_append(Value::tagged_slice(sources));
+        self.brand(r)
+    }
+
+    /// [`Heap::string_char`](crate::Heap::string_char) on this context's heap.
+    #[inline]
+    pub fn string_char(&self, ptr: Value<'gc>, index: usize) -> Option<char> {
+        self.heap.borrow().string_char(ptr.tagged(), index)
+    }
+
+    /// [`Heap::string_copy`](crate::Heap::string_copy) on this context's heap.
+    #[inline]
+    #[track_caller]
+    pub fn string_copy(&mut self, source: Value<'gc>, range: Range<usize>) -> Value<'gc> {
+        let r = self.heap.borrow_mut().string_copy(source.tagged(), range);
+        self.brand(r)
     }
 
     /// [`Heap::string_char_len`](crate::Heap::string_char_len) on this context's heap.

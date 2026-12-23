@@ -530,7 +530,7 @@ mod tests {
 
         let numbers = heap.alloc_pair(TaggedValue::fixnum(1), tail);
         let vector = heap.alloc_vector(vec![TaggedValue::fixnum(1)]);
-        let string = heap.alloc_string("s".into());
+        let string = heap.alloc_str("s");
         for (value, at) in [(numbers, (9, 14)), (vector, (15, 19)), (string, (19, 22))] {
             heap.record_source(value, map.location("test.scm", 1, at.0, 1, at.1));
             assert_eq!(heap.source(value), None);

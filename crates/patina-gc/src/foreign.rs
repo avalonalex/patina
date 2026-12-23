@@ -1,7 +1,8 @@
 //! A space the marker does not own (5a.12c's groundwork, #1053): the
 //! embedder's objects outside the blocks, which `MarkRegion` marks and
 //! traces through [`ForeignSpace`] while they last. In production these
-//! are core's four arenas, from the switch (5a.12c) until #1057 deletes
+//! are core's arenas, one of the four left since 5d.3 (#1056), from the switch
+//! (5a.12c) until #1057 deletes
 //! them and this trait with them.
 //!
 //! The marker asks the blocks first: a word they validate is theirs, and
@@ -49,9 +50,7 @@ use crate::word::Word;
 ///    not show: as a report, or through [`ForeignVisitor::child`], and
 ///    where that answers `false`, by marking it as [`Self::mark`] would and
 ///    handing it to [`ForeignVisitor::foreign_marked`] where that marked
-///    it, or reporting it where the word names none of its objects; it
-///    may hand it to [`ForeignVisitor::foreign_marked_leaf`] instead only
-///    where the object is no ephemeron and its trace would show nothing;
+///    it, or reporting it where the word names none of its objects;
 /// 3. answers [`Self::is_marked`] as its marks stand, for its own objects
 ///    alone;
 /// 4. frees, at [`Self::sweep`], only objects no mark reached this major;
@@ -134,16 +133,6 @@ pub unsafe trait ForeignVisitor<M: ObjectModel>: SlotVisitor<M> {
     /// An object of the lent space, which the space marked just now in its
     /// trace: queued to be traced in turn, and its waiters woken.
     fn foreign_marked(&mut self, word: Word);
-
-    /// An object of the lent space, which the space marked just now in its
-    /// trace, that is no ephemeron and holds nothing to trace (clause 2 of
-    /// [`ForeignSpace`]): its waiters woken, and not queued, since tracing
-    /// it would show nothing. Core's strings, which are most of what the
-    /// arenas' trace marks that it need not queue (5a.12c's budget, #1053).
-    #[inline]
-    fn foreign_marked_leaf(&mut self, word: Word) {
-        self.foreign_marked(word);
-    }
 }
 
 /// The space of a marking lent none: no value of it exists, so a marker

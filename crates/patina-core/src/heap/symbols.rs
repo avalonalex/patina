@@ -505,7 +505,7 @@ mod tests {
         let other = heap.intern_symbol("y");
         let written = heap.alloc_identifier("x".into(), ScopeSet::new());
         let relinked = heap.alloc_relinked_identifier(alone, ScopeSet::new());
-        let bytes = heap.alloc_bytevector(b"x".to_vec());
+        let bytes = heap.alloc_bytevector(b"x");
         assert!(heap.is_interned_symbol(interned) && !heap.is_interned_symbol(alone));
         for (a, b, eqv, equal) in [
             (interned, alone, true, true),

@@ -445,9 +445,11 @@ pub(crate) mod imp {
     pub(crate) const V_PORT: usize = 8;
     pub(crate) const V_MACRO: usize = 9;
     /// The kinds the object arena still holds, which #1056 moves: a bignum,
-    /// a ratnum, a bytevector, a record, a `values` object, and the VM's two
-    /// continuation objects.
-    pub(crate) const ARENA_VARIANTS: [usize; 7] = [0, 1, 5, V_RECORD, V_VALUES, 24, 25];
+    /// a ratnum, a record, a `values` object, and the VM's two continuation
+    /// objects.
+    pub(crate) const ARENA_VARIANTS: [usize; 6] = [0, 1, V_RECORD, V_VALUES, 24, 25];
+    /// A bytevector, in the blocks since 5d.3.
+    pub(crate) const V_BYTEVECTOR: usize = 5;
     /// A symbol, in the blocks since 5c.6.
     pub(crate) const V_SYMBOL: usize = 4;
     /// A primitive and a parameter, there since 5c.5.
@@ -702,8 +704,6 @@ pub(crate) mod imp {
             // its cell since 5c.8 among them (#1055).
             let arena = if value.is_in_blocks() {
                 Arena::Pair
-            } else if value.is_string() {
-                Arena::String
             } else if value.is_arena_object() {
                 Arena::Object
             } else {
