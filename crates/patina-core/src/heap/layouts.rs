@@ -19,7 +19,7 @@
 //! placeholder and a syntactic keyword's marker, since 5c.10
 //! (`heap/block_boxes.rs`), and flonums and complex numbers with them
 //! (`heap/block_numbers.rs`); and the vector, headered on §5's vector tag
-//! `0110`, since 5d.2 (#1056, `heap/vectors.rs`).
+//! `0110`, since 5d.2 (#1056, `heap/block_vectors.rs`).
 //! The collector's blocks hold them, and its marker reads this table to
 //! trace them. The other objects are still the
 //! arenas', foreign to a layout, which a major is lent as its foreign
@@ -335,7 +335,7 @@ patina_gc::declare_layouts! {
     }
     // A vector (§6; 5d.2, #1056), in the small-object space, or in the
     // large-object space over its 8 KiB: its elements, which the header
-    // counts (`heap/vectors.rs`).
+    // counts (`heap/block_vectors.rs`).
     kind Vector = 27 {
         tag: 0b0110,
         header: 1,

@@ -177,7 +177,7 @@ use crate::{CoreModel, RootProvider, RootToken};
 pub mod funnel;
 mod methods;
 
-pub use super::vectors::Elements;
+pub use super::block_vectors::Elements;
 pub use funnel::{
     CellValue, ClosureFree, ConvertedParamValue, Fresh, MachinePromiseBox, MachineVectorElem,
     PairCar, PairCdr, ParamValue, PromiseBox, RecordField, Slot, VectorElem,

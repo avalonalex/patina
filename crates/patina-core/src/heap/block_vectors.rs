@@ -117,6 +117,27 @@ fn read_element(slot: &HeapSlot) -> TaggedValue {
 /// A vector's elements, read in place: what [`Heap::vector_elements`]
 /// answers. It borrows the heap, and each element is read by value as it is
 /// asked for.
+///
+/// It is no slice of values, nor can one be had from it (the gate rule of
+/// 5d.2, #1056): the elements are an object's words, which a store writes
+/// through a slot.
+///
+/// ```
+/// use patina_core::{Heap, TaggedValue};
+///
+/// let mut heap = Heap::new();
+/// let vector = heap.alloc_vector_fill(2, TaggedValue::fixnum(7));
+/// let elements = heap.vector_elements(vector);
+/// assert_eq!(elements.at(1), TaggedValue::fixnum(7));
+/// ```
+///
+/// ```compile_fail,E0308
+/// use patina_core::{Heap, TaggedValue};
+///
+/// let mut heap = Heap::new();
+/// let vector = heap.alloc_vector_fill(2, TaggedValue::fixnum(7));
+/// let elements: &[TaggedValue] = &heap.vector_elements(vector);
+/// ```
 #[derive(Clone, Copy)]
 pub struct VectorElements<'h> {
     slots: &'h [HeapSlot],

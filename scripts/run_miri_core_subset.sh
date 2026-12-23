@@ -85,6 +85,7 @@ SUBSET=(
     placeholder_store::tests::
     binding_record::tests::
     heap::block_pairs:: # pairs in the blocks: their accessors and funnel slots (5b.2, 5b.5)
+    heap::block_vectors:: # vectors, small and large: their initializing stores, views and range stores (5d.2)
     heap::block_closures:: # VM closures in the blocks: their initializing stores and accessors (5c.4)
     heap::block_objects:: # the small headered kinds: theirs (5c.5)
     heap::block_boxes:: # cells, promises, tags, placeholders and markers: theirs (5c.10)

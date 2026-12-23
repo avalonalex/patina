@@ -504,7 +504,7 @@ impl TaggedValue {
 
     /// A vector's word of index-shaped bits, for the encoding's tests: no
     /// arena allocates one since vectors moved into the collector's blocks
-    /// (5d.2, #1056), whose words are addresses (`heap/vectors.rs`).
+    /// (5d.2, #1056), whose words are addresses (`heap/block_vectors.rs`).
     ///
     /// # Safety
     ///

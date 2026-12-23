@@ -38,10 +38,12 @@ mod block_pairs;
 mod block_ports;
 mod block_record_types;
 mod block_records;
+mod block_vectors;
 use block_numbers::HeapNumber;
 use block_objects::BlockObject;
 #[cfg(test)]
 pub(crate) use block_objects::HANDLE_BYTES;
+pub use block_vectors::{VectorElements, vector_bytes};
 pub mod budget;
 #[cfg(feature = "gc-census")]
 mod census;
@@ -86,9 +88,7 @@ pub mod trace;
 pub(crate) mod trace_sentinels;
 // Core's walks of the structures shared off the heap through `Rc`, and the
 // walk state every slot visitor answers (D1 (b) on #1053).
-mod vectors;
 mod verify;
-pub use vectors::{VectorElements, vector_bytes};
 pub(crate) mod walks;
 pub use walks::TreeWalks;
 // The adapter a crate that forbids unsafe code registers what it owns
@@ -1478,7 +1478,7 @@ impl Heap {
     // Vector Operations
     // =========================================================================
 
-    // The vector accessors are in `heap/vectors.rs` (5d.2, #1056).
+    // The vector accessors are in `heap/block_vectors.rs` (5d.2, #1056).
 
     // =========================================================================
     // String Operations
@@ -3842,7 +3842,7 @@ mod tests {
         let mut heap = Heap::new();
         // A pair is in the blocks since 5b.5 (#1054), and a vector since
         // 5d.2 (#1056), and hashes by its address (`heap::block_pairs`'s
-        // and `heap::vectors`'s tests); an arena object by its index.
+        // and `heap::block_vectors`'s tests); an arena object by its index.
         let values = [
             heap.alloc_string("s".to_owned()),
             heap.alloc_bytevector(vec![1]),
