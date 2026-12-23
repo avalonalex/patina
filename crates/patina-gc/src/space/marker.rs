@@ -3652,8 +3652,8 @@ mod tests {
         for foreign_e in [false, true] {
             let mut heap = Heap::new();
             let mut foreign = TestForeign::default();
-            let mut keyed = |heap: &Heap, key: Word| {
-                let datum = heap.pair(key, fixnum(1));
+            let mut keyed = |heap: &Heap, key: Word, within: Word| {
+                let datum = heap.pair(within, fixnum(1));
                 let e = if foreign_e {
                     foreign.add(Foreign::Ephemeron(Some((key, datum))), OTHER as u64)
                 } else {
@@ -3664,9 +3664,11 @@ mod tests {
             let under = heap.pair(fixnum(3), fixnum(4));
             let cell = heap.headered(Cell::LAYOUT, OTHER, 0);
             heap.set(cell, 1, under);
-            let (held, datum) = keyed(&heap, cell);
+            // The held key is reached through its ephemeron alone, not its
+            // datum; the weak one through its datum, which keeps neither.
+            let (held, datum) = keyed(&heap, cell, fixnum(2));
             let pair = heap.pair(fixnum(5), fixnum(6));
-            let (weak, lost) = keyed(&heap, pair);
+            let (weak, lost) = keyed(&heap, pair, pair);
 
             let roots = [held, weak];
             let counts = heap.mark_lent::<HeldCells>(&roots, None, None, Some(&mut foreign));
