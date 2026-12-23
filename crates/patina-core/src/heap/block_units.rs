@@ -9,7 +9,8 @@
 //! reads no unit, and a store into one owes no barrier and has no slot of
 //! the funnel.
 //!
-//! **What an accessor checks.** Every build refuses a word whose address is
+//! **What an accessor checks.** Every build refuses a word of another kind
+//! (#1196; a bytevector's answers `None`), and one whose address is
 //! not in the reservation's data, at the trust boundary (§11.3), and an
 //! index past the length, and reaches each unit through a slot that is
 //! range-checked too. A check build also refuses a stale stamp, #621's block

@@ -27,6 +27,7 @@
 //! since.
 
 use super::block_objects::HEADER_CODE;
+use super::block_pairs::another_kind;
 use super::block_units::{
     Extent, check_header, copy_units, past_the_end, start_of, unit_array_bytes, unit_array_header,
     units_equal, write_run,
@@ -392,12 +393,14 @@ impl Heap {
     ///
     /// # Panics
     ///
-    /// In a check build, where `ptr` is stale; in every build, where its
-    /// address is outside the data.
+    /// In a check build, where `ptr` is stale; in every build, where it is
+    /// no string, or its address is outside the data.
     #[inline(always)]
     #[track_caller]
     fn string_extent(&self, ptr: TaggedValue) -> Extent {
-        debug_assert!(ptr.is_string());
+        if !ptr.is_string() {
+            another_kind(WHAT, ptr);
+        }
         let regions = self.regions();
         let word = ptr.to_word();
         regions.check_stamp(word);
@@ -699,6 +702,50 @@ mod tests {
         // it.
         let forged = unsafe { TaggedValue::from_word(Word::from_raw(below | STRING_TAG)) };
         heap.string_char_len(forged);
+    }
+
+    /// A word of another kind is refused by each accessor, in every build
+    /// (#1196), as a pair's: a pair's cdr is no character, nor is it one to
+    /// write over.
+    #[test]
+    fn an_accessor_refuses_another_kind_in_every_build() {
+        let mut heap = Heap::new();
+        let string = heap.alloc_str("ab");
+        let one = TaggedValue::fixnum(1 << 40);
+        let pair = heap.alloc_pair(one, one);
+        let others = [
+            one,
+            pair,
+            heap.alloc_vector_fill(2, one),
+            heap.alloc_bytevector([1; 9]),
+            heap.values_from(vec![]),
+        ];
+        type Access = fn(&mut Heap, TaggedValue, TaggedValue);
+        let accesses: [Access; 11] = [
+            |heap, v, _| assert_eq!(heap.string_char_len(v), 0),
+            |heap, v, _| assert_eq!(heap.string_char(v, 0), None),
+            |heap, v, _| assert!(heap.string_chars(v).is_empty()),
+            |heap, v, _| drop(heap.get_string_as_utf8(v)),
+            |heap, v, _| heap.string_set_char(v, 0, 'a'),
+            |heap, v, _| heap.string_fill_chars(v, 0..1, 'a'),
+            |heap, v, _| heap.string_copy_chars(v, 0, &['a']),
+            |heap, v, s| heap.string_copy_from(v, 0, s, 0..1),
+            |heap, v, s| heap.string_copy_from(s, 0, v, 0..1),
+            |heap, v, _| {
+                let _ = heap.string_copy(v, 0..1);
+            },
+            |heap, v, s| {
+                let _ = heap.string_append(&[s, v]);
+            },
+        ];
+        for other in others {
+            for access in accesses {
+                let message = refusal(|| access(&mut heap, other, string));
+                assert!(message.contains("a string is expected"), "{message}");
+            }
+        }
+        assert_eq!((heap.car(pair), heap.cdr(pair)), (one, one));
+        assert_eq!(heap.get_string_as_utf8(string), "ab");
     }
 
     /// 5b.1's accessor assertion at a string's header, whose poison would

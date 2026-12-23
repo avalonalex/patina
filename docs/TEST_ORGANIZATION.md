@@ -424,7 +424,10 @@ controls are restated for a granule's stamp (`heap::check`,
 - `a_read_refuses_gc_poison_and_what_is_no_character` and
   `a_read_refuses_gc_poison`, a check build's. Half of a `GC_POISON` word is
   a legal character, so a poisoned string is refused by its header, and the
-  check of a unit refuses what is no character at all.
+  check of a unit refuses what is no character at all;
+- `an_accessor_refuses_another_kind_in_every_build`, for strings, vectors and
+  pairs (#1196): the kind was a `debug_assert!`, so a release build read a
+  pair's words as characters. In the plain release build too.
 
 Compile-fail doctests on `StringChars` and `Heap::get_bytevector_bytes` hold the rule
 that nothing lends a slice of either. The deprecated `Cx::get_string_chars`,
