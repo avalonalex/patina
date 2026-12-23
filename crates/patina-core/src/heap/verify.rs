@@ -267,11 +267,13 @@ fn failed(phase: Phase, report: &Report) -> ! {
             Some(object) => format!("a field of object {object:?}"),
             None => "a root, or a structure off the heap".to_string(),
         };
-        // A pair is named by its address (5b.5, #1054), which has no index.
-        let _ = if violation.word.is_pair() {
+        // An object of the blocks is named by its address, which has no
+        // index.
+        let _ = if violation.word.is_in_blocks() {
             write!(
                 message,
-                "\n  pair at {:#x} {what}, held by {from}",
+                "\n  {} at {:#x} {what}, held by {from}",
+                violation.arena,
                 Address::of_word(violation.word.to_word()).get()
             )
         } else {

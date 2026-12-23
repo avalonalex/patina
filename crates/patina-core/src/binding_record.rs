@@ -1,9 +1,9 @@
 //! Binding records and the cells they name (#834, 4b.6; `PRD/GC_PRD.md`
 //! §11.6, home (a′)).
 //!
-//! A **cell** is a binding's location: the pair `(value . owner)`. A
-//! **record** is a namespace's hold on a location: the pair
-//! `(cell . flags)`, the word in one of the namespace's slots or scoped
+//! A **cell** is a binding's location: its value, and its owner. A
+//! **record** is a namespace's hold on a location: its cell, and its flags,
+//! the word in one of the namespace's slots or scoped
 //! entries. A namespace's own binding is a record over a cell of its own; an
 //! import is a record over the exporter's cell, so the two share one
 //! location and what either assigns the other sees (R7RS §5.2, #406). A
@@ -11,33 +11,32 @@
 //! record and never moves it, so a slot names one record for the
 //! namespace's life.
 //!
-//! Both are ordinary pairs, in the collector's blocks since 5b.5 (#1054),
-//! so the collector marks
-//! record → cell → value with no trace code of its own, and every read and
-//! write goes through [`Heap::car`], [`Heap::cdr`], [`Heap::store_cell`] or
-//! [`Heap::set_record_cell`], each of which the stale-reference check (#621)
-//! guards: a freed record or cell panics with "use-after-free" in a debug or
-//! `gc-check` build. Only this crate makes or reads one; a program never
+//! Each is a 32 B object of the non-moving space (5c.8, #1055; pairs until
+//! then), which the collector marks by its layout, record → cell → value,
+//! with no trace code here, and which nothing moves, so code may name one by
+//! its address. `heap/block_records.rs` lays them out and is the one place
+//! that reads or writes their words, each access guarded in a check build by
+//! the stale-reference check (#621): a freed record or cell panics. Only
+//! this crate makes or reads one; a program never
 //! sees either as a value, since every read path of `Environment`
 //! dereferences it.
 //!
-//! A host namespace's read-through record (#835) is a third pair shape,
-//! `(unbound . parent)`: its parent namespace's record for the name in the
-//! cdr, where a record of its own holds its flags fixnum, and in the car a
-//! cell that names no binding. It is never in a slot. A define or an import
+//! A host namespace's **read-through record** (#835) also has a parent: its
+//! parent namespace's record for the name. Its cell names no binding, and
+//! holds `TaggedValue::UNBOUND`. It is never in a slot. A define or an import
 //! in the host namespace adopts it: the record becomes one of its own, in a
 //! slot, keeping its word.
 //!
 //! A **placeholder** (#836) is a record with [`PLACEHOLDER`] set in its
-//! flags, `(cell . PLACEHOLDER)`, over a cell of its namespace's own holding
+//! flags, over a cell of its namespace's own holding
 //! `TaggedValue::UNBOUND`: what code compiled in a parentless namespace links
 //! for a name the namespace does not bind yet. It is never in a slot either:
 //! the namespace's `PlaceholderStore` holds it, weakly. A define or an import
 //! of the name adopts it as a read-through record is adopted, into a slot,
 //! keeping its word, flags 0.
 //!
-//! The heap's **by-name record** (#836) is one more, `(cell . BY_NAME)` over
-//! a free cell holding `TaggedValue::UNBOUND`, one per heap
+//! The heap's **by-name record** (#836) is one more, flagged [`BY_NAME`],
+//! over a free cell holding `TaggedValue::UNBOUND`, one per heap
 //! (`Heap::by_name_record`): what a link table links for a name its
 //! namespace reaches by a visible scoped definition, which is read by name.
 //! It is in no slot and no store, and nothing adopts it or stores into its
@@ -55,7 +54,7 @@ use crate::scope::ScopeId;
 use crate::tagged_value::TaggedValue;
 use std::rc::Rc;
 
-/// What a cell of the namespace numbered `env_id` holds in its second word:
+/// What a cell of the namespace numbered `env_id` holds as its owner:
 /// the fixnum `env_id << 4`, the low bits left free: 4b.9's flags are a
 /// record's ([`PLACEHOLDER`]), not a cell's. A free cell holds the fixnum 0,
 /// which no namespace's tag is, since ids start at 1.
@@ -68,16 +67,16 @@ fn owner_tag(env_id: u64) -> TaggedValue {
     TaggedValue::fixnum((env_id << 4) as i64)
 }
 
-/// The identity of the pair `word` names, less a check build's generation
-/// stamp (#621): a pair made in a swept pair's slot has the swept pair's key
+/// The identity of the object `word` names, less a check build's generation
+/// stamp (#621): one made where a swept one was has the swept one's key
 /// in every build.
 #[inline(always)]
 fn stamp_free(word: TaggedValue) -> u64 {
     word.stamp_free_bits()
 }
 
-/// A namespace's binding record (#834, 4b.6, home (a′)): the pair
-/// `(cell . flags)`, where flags is a fixnum: 0 for every record in a slot
+/// A namespace's binding record (#834): its cell, the parent it reads
+/// through if it does, and its flags, a fixnum: 0 for every record in a slot
 /// or a scoped entry, and [`PLACEHOLDER`] for a placeholder, which is in
 /// neither (#836). A namespace slot's word, and a namespace scoped entry's
 /// word, is one of these. Never leaves this crate, and a program never sees
@@ -99,7 +98,7 @@ pub(crate) const PLACEHOLDER: i64 = 1;
 /// goes by name; never in a slot or a store, never adopted.
 pub(crate) const BY_NAME: i64 = 2;
 
-/// A location: the pair `(value . owner)`, where owner is the fixnum
+/// A location: its value and its owner, the fixnum
 /// `env_id << 4` for the namespace whose cell it is, or 0 for a free cell
 /// (an export with no binding behind it, a declaration's location).
 ///
@@ -138,30 +137,20 @@ pub(crate) const BY_NAME: i64 = 2;
 pub struct BindingCell(TaggedValue);
 
 impl BindingCell {
-    /// Whether `word` is a binding cell's word rather than an immediate in
-    /// its place: the one test of a cell's representation, so that 5c.8,
-    /// which makes a cell a 32 B object of the non-moving space, changes
-    /// this function and no caller (5c.2, #1055). A cell is a pair until
-    /// then.
-    #[inline(always)]
-    pub(crate) fn is_cell(word: TaggedValue) -> bool {
-        word.is_pair()
-    }
-
     /// A cell of the namespace numbered `env_id`, holding `value`.
     pub(crate) fn new_own(heap: &mut Heap, value: TaggedValue, env_id: u64) -> Self {
-        BindingCell(heap.alloc_pair(value, owner_tag(env_id)))
+        BindingCell(heap.alloc_global_cell(value, owner_tag(env_id)))
     }
 
     /// A free cell, which no namespace owns, holding `value`.
     pub(crate) fn free(heap: &mut Heap, value: TaggedValue) -> Self {
-        BindingCell(heap.alloc_pair(value, TaggedValue::fixnum(0)))
+        BindingCell(heap.alloc_global_cell(value, TaggedValue::fixnum(0)))
     }
 
     /// What the cell holds now.
     #[inline(always)]
     pub(crate) fn value(self, heap: &Heap) -> TaggedValue {
-        heap.car(self.0)
+        heap.cell_value(self.0)
     }
 
     /// Store `value` into the cell, logged at `site` with the cell as holder
@@ -174,7 +163,7 @@ impl BindingCell {
     /// Whether this is a cell of the namespace numbered `env_id`'s own.
     #[inline]
     pub(crate) fn owned_by(self, heap: &Heap, env_id: u64) -> bool {
-        heap.cdr(self.0) == owner_tag(env_id)
+        heap.cell_owner(self.0) == owner_tag(env_id)
     }
 
     /// The location this cell is, as `Environment::binding_location`
@@ -184,9 +173,8 @@ impl BindingCell {
         crate::environment::BindingLocation::Cell(self.0.raw())
     }
 
-    /// The cell's word, stamp and all: for the tests that watch its
-    /// granule.
-    #[cfg(test)]
+    /// The cell's word, stamp and all: for a check build's test that it is
+    /// live, and the tests that watch its granule.
     pub(crate) fn word(self) -> TaggedValue {
         self.0
     }
@@ -194,19 +182,17 @@ impl BindingCell {
 
 impl Record {
     /// Whether `word` is a binding record's word rather than an immediate
-    /// in its place (`UNBOUND` in a link table's entry, the flags fixnum in
-    /// a record's second word): the one test of a record's representation,
-    /// so that 5c.8, which makes a record a 32 B object of the non-moving
-    /// space, changes this function and no caller (5c.2, #1055). A record
-    /// is a pair until then.
+    /// in its place (`UNBOUND` in a link table's entry): the one test of a
+    /// record's representation (5c.2, #1055), an object of the collector's
+    /// blocks.
     #[inline(always)]
     pub(crate) fn is_record(word: TaggedValue) -> bool {
-        word.is_pair()
+        word.is_block_object()
     }
 
     /// A record over `cell`, with no flags set.
     pub(crate) fn new(heap: &mut Heap, cell: BindingCell) -> Self {
-        Record(heap.alloc_pair(cell.0, TaggedValue::fixnum(0)))
+        Record(heap.alloc_binding_record(cell.0, None, TaggedValue::fixnum(0)))
     }
 
     /// A placeholder over `cell` (#836): the record with [`PLACEHOLDER`]
@@ -214,7 +200,7 @@ impl Record {
     /// `TaggedValue::UNBOUND`.
     pub(crate) fn placeholder(heap: &mut Heap, cell: BindingCell) -> Self {
         debug_assert_eq!(cell.value(heap), TaggedValue::UNBOUND);
-        Record(heap.alloc_pair(cell.0, TaggedValue::fixnum(PLACEHOLDER)))
+        Record(heap.alloc_binding_record(cell.0, None, TaggedValue::fixnum(PLACEHOLDER)))
     }
 
     /// The heap's by-name record (#836): the record with [`BY_NAME`] set,
@@ -222,20 +208,27 @@ impl Record {
     /// into. Made once a heap, by `Heap::by_name_record`, which roots it.
     pub(crate) fn by_name(heap: &mut Heap) -> Self {
         let cell = BindingCell::free(heap, TaggedValue::UNBOUND);
-        Record(heap.alloc_pair(cell.0, TaggedValue::fixnum(BY_NAME)))
+        Record(heap.alloc_binding_record(cell.0, None, TaggedValue::fixnum(BY_NAME)))
     }
 
     /// Whether this record is the heap's by-name record ([`BY_NAME`]).
     #[inline]
     pub(crate) fn is_by_name(self, heap: &Heap) -> bool {
-        heap.cdr(self.0) == TaggedValue::fixnum(BY_NAME)
+        heap.record_flags(self.0) == TaggedValue::fixnum(BY_NAME)
     }
 
     /// Whether this record is a placeholder ([`PLACEHOLDER`]), not yet
     /// adopted (#836).
     #[inline]
     pub(crate) fn is_placeholder(self, heap: &Heap) -> bool {
-        heap.cdr(self.0) == TaggedValue::fixnum(PLACEHOLDER)
+        heap.record_flags(self.0) == TaggedValue::fixnum(PLACEHOLDER)
+    }
+
+    /// Whether this record is one a namespace's slot may hold (Rule 1,
+    /// #836): no flag, and no parent it reads through.
+    #[inline]
+    pub(crate) fn is_own(self, heap: &Heap) -> bool {
+        heap.record_flags(self.0) == TaggedValue::fixnum(0) && self.parent_record(heap).is_none()
     }
 
     /// The record a namespace's slot or scoped entry holds as `word`.
@@ -252,8 +245,8 @@ impl Record {
     }
 
     /// A host namespace's read-through record over `parent`, its parent
-    /// namespace's record for the same name (#835): the pair
-    /// `(unbound . parent)`. `unbound` is the host namespace's cell holding
+    /// namespace's record for the same name (#835), its cell `unbound` and
+    /// its parent `parent`. `unbound` is the host namespace's cell holding
     /// `TaggedValue::UNBOUND`, so a read that does not ask whether it reads
     /// through answers that marker rather than a stale value.
     pub(crate) fn read_through(heap: &mut Heap, unbound: BindingCell, parent: Record) -> Self {
@@ -262,14 +255,13 @@ impl Record {
             parent.parent_record(heap).is_none(),
             "a record reads through an own record"
         );
-        Record(heap.alloc_pair(unbound.0, parent.0))
+        Record(heap.alloc_binding_record(unbound.0, Some(parent.0), TaggedValue::fixnum(0)))
     }
 
     /// The record this one reads through, or `None` for a record of its own.
     #[inline]
     pub(crate) fn parent_record(self, heap: &Heap) -> Option<Record> {
-        let flags = heap.cdr(self.0);
-        Record::is_record(flags).then_some(Record(flags))
+        heap.record_parent(self.0).map(Record)
     }
 
     /// The cell this record's binding is now: its own, or for a read-through
@@ -292,10 +284,10 @@ impl Record {
         if crate::heap::GC_CHECK && self.parent_record(heap).is_some() {
             read_through_as_own();
         }
-        BindingCell(heap.car(self.0))
+        BindingCell(heap.record_cell(self.0))
     }
 
-    /// The cell in this record's car, unchecked: for a record of its own its
+    /// The cell this record holds, unchecked: for a record of its own its
     /// cell, and for a read-through record, the by-name record or a
     /// placeholder a cell holding `TaggedValue::UNBOUND`. For the linked
     /// reads and stores (`LinkTable::get`, `LinkTable::assignee`, #836),
@@ -303,8 +295,8 @@ impl Record {
     /// they skip [`Record::cell`]'s check-build refusal of a read-through
     /// record, which is for a read that would take that marker as a value.
     #[inline(always)]
-    pub(crate) fn car_cell(self, heap: &Heap) -> BindingCell {
-        BindingCell(heap.car(self.0))
+    pub(crate) fn held_cell(self, heap: &Heap) -> BindingCell {
+        BindingCell(heap.record_cell(self.0))
     }
 
     /// What the cell this record names holds now.
@@ -413,7 +405,7 @@ impl BindingLink {
     /// read-through record, the by-name record) does.
     #[inline(always)]
     pub fn value(self, heap: &Heap) -> Option<TaggedValue> {
-        let value = self.0.car_cell(heap).value(heap);
+        let value = self.0.held_cell(heap).value(heap);
         (value != TaggedValue::UNBOUND).then_some(value)
     }
 
@@ -426,7 +418,7 @@ impl BindingLink {
     #[inline]
     #[must_use = "`false` is an unbound variable, which the caller reports"]
     pub fn assign(self, heap: &mut Heap, value: TaggedValue) -> bool {
-        let cell = self.0.car_cell(heap);
+        let cell = self.0.held_cell(heap);
         if cell.value(heap) == TaggedValue::UNBOUND {
             return false;
         }
@@ -657,9 +649,9 @@ mod tests {
     /// is sound only while something roots every record it keys — the
     /// compilation's pool — and a test of that fails in CI's debug lane as
     /// in release (the rulings of 2026-11-03). Until 4b.10 a cell's key had
-    /// the same rule, for the import aliases' table it keyed. A record is a
-    /// pair, in the collector's blocks since 5b.5 (#1054): its key is its
-    /// address with the pair's tag.
+    /// the same rule, for the import aliases' table it keyed. A record is
+    /// an object of the collector's blocks: its key is its address with the
+    /// tag.
     #[test]
     fn a_records_key_survives_granule_reuse_and_carries_no_stamp() {
         let mut heap = Heap::new();
@@ -668,7 +660,7 @@ mod tests {
         let key = old.key();
         assert_eq!(
             key,
-            patina_gc::Address::of_word(old.0.to_word()).get() as u64 | 0b011
+            patina_gc::Address::of_word(old.0.to_word()).get() as u64 | 0b111
         );
 
         collect_from(&mut heap, &[cell.0]);
@@ -701,7 +693,7 @@ mod tests {
         assert!(!cell.owned_by(&heap, 5 << 1));
         assert_eq!(cell.value(&heap), n(10));
         assert_eq!(
-            heap.cdr(cell.0),
+            heap.cell_owner(cell.0),
             n(5 << 4),
             "the owner tag leaves four bits"
         );
@@ -711,14 +703,18 @@ mod tests {
     fn a_free_cell_belongs_to_no_namespace() {
         let mut heap = Heap::new();
         let cell = BindingCell::free(&mut heap, n(3));
-        assert_eq!(heap.cdr(cell.0), n(0));
+        assert_eq!(heap.cell_owner(cell.0), n(0));
         for env_id in [1, 2, 1 << 20, (1 << 56) - 1] {
             assert!(!cell.owned_by(&heap, env_id), "env {env_id}");
         }
         assert_eq!(cell.value(&heap), n(3));
         cell.store(&mut heap, n(4), Site::EnvSetSlot);
         assert_eq!(cell.value(&heap), n(4));
-        assert_eq!(heap.cdr(cell.0), n(0), "a store leaves the owner word");
+        assert_eq!(
+            heap.cell_owner(cell.0),
+            n(0),
+            "a store leaves the owner word"
+        );
     }
 
     /// `store_cell` writes the value word alone, under the census site
@@ -760,7 +756,7 @@ mod tests {
         let own = BindingCell::new_own(&mut heap, n(1), 4);
         let foreign = BindingCell::new_own(&mut heap, n(2), 8);
         let record = Record::new(&mut heap, own);
-        assert_eq!(heap.cdr(record.word()), n(0), "no flags are set");
+        assert_eq!(heap.record_flags(record.word()), n(0), "no flags are set");
         assert_eq!(Record::from_word(record.word()), record);
         assert_eq!(record.cell(&heap), own);
         assert_eq!(record.value(&heap), n(1));
@@ -773,8 +769,8 @@ mod tests {
         assert_eq!(own.value(&heap), n(1), "the old cell is left alone");
     }
 
-    /// A read-through record (#835) is the pair `(unbound . parent)`: it
-    /// answers its parent's record, and resolves to the cell that record
+    /// A read-through record (#835) names the cell `unbound` and its parent:
+    /// it answers its parent's record, and resolves to the cell that record
     /// names now, through a store into it and a re-point of it alike. A
     /// record of its own answers no parent and resolves to its own cell.
     #[test]
@@ -784,16 +780,8 @@ mod tests {
         let parent = Record::new(&mut heap, own);
         let unbound = BindingCell::free(&mut heap, TaggedValue::UNBOUND);
         let child = Record::read_through(&mut heap, unbound, parent);
-        assert_eq!(
-            heap.car(child.word()),
-            unbound.0,
-            "the car names no binding"
-        );
-        assert_eq!(
-            heap.cdr(child.word()),
-            parent.word(),
-            "the cdr is the parent"
-        );
+        assert_eq!(child.held_cell(&heap), unbound, "its cell names no binding");
+        assert_eq!(heap.record_flags(child.word()), n(0));
 
         assert_eq!(child.parent_record(&heap), Some(parent));
         assert_eq!(parent.parent_record(&heap), None);
@@ -838,7 +826,7 @@ mod tests {
         let own = BindingCell::new_own(&mut heap, n(9), 4);
         child.adopt(&mut heap, own);
         assert_eq!(child.word(), word, "an adoption moves no record");
-        assert_eq!(heap.cdr(child.word()), n(0), "its flags are cleared");
+        assert!(child.is_own(&heap), "it reads through nothing");
         assert_eq!(child.parent_record(&heap), None);
         assert_eq!(child.cell(&heap), own, "read as a record of its own");
         assert_eq!(child.resolved_cell(&heap), own);
@@ -871,7 +859,7 @@ mod tests {
                 "{message}"
             );
         } else {
-            let cell = read.expect("a plain release build reads the car");
+            let cell = read.expect("a plain release build reads its cell");
             assert_eq!(cell, unbound);
             assert_eq!(cell.value(&heap), TaggedValue::UNBOUND);
         }
@@ -901,9 +889,8 @@ mod tests {
 
     /// The stale-reference check (#621) guards every access: a store into a
     /// freed cell, or a re-point of a freed record, panics in a check build.
-    /// A cell and a record are pairs, whose granule moves a generation when
-    /// it is freed (5b.1 PR 3), so the block side's stamp check refuses
-    /// them (5b.5, #1054).
+    /// Their granules move a generation when they are freed (5b.1 PR 3), so
+    /// the block side's stamp check refuses them.
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),

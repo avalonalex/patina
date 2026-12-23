@@ -529,6 +529,8 @@ fn format_object(tv: TaggedValue, heap: &Heap, buf: &mut String, printer: &mut P
         HeapObjectType::Promise => buf.push_str("#<promise>"),
         // Internal: a promise's box, which no program holds.
         HeapObjectType::PromiseBox => buf.push_str("#<promise-box>"),
+        HeapObjectType::GlobalCell => buf.push_str("#<binding-cell>"),
+        HeapObjectType::BindingRecord => buf.push_str("#<binding-record>"),
         HeapObjectType::Values => {
             let count = heap.get_values(tv).expect(READ).len();
             for i in 0..count {

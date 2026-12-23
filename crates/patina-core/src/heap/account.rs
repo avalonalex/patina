@@ -1474,7 +1474,10 @@ mod tests {
         let body = bodies - heap.handles.payloads().macro_bytes();
         assert_eq!(
             both - heap.live_bytes(),
-            OBJECT_SLOT_BYTES + 2 * relink_bytes + 4 * PAIR_SLOT_BYTES + body,
+            OBJECT_SLOT_BYTES
+                + 2 * relink_bytes
+                + 4 * crate::heap::block_records::RECORD_BYTES
+                + body,
             "the macro, its relinks, their two records and two cells, and its body's \
              external bytes (#1026)"
         );

@@ -764,7 +764,7 @@ struct RareTables {
 /// child across the two.
 #[derive(Debug, Trace)]
 struct ReadThrough {
-    /// The free cell every record here names in its car: `(UNBOUND . 0)`.
+    /// The free cell every record here names, which holds `UNBOUND`.
     unbound: BindingCell,
     /// Each name's read-through record, keyed by the parent's slot name,
     /// shared.
@@ -874,8 +874,8 @@ fn flagged_record_in_a_slot(name: &str) -> ! {
 /// buffer — a scope set's spilled part, a scoped binding's name, and a name
 /// another table shares, as each identity's renamed global is its slot's
 /// name — and the values, which live in the arenas and are
-/// charged there, as are the binding records and cells (#834): each a pair,
-/// charged in the live bytes as every pair is and never here. An
+/// charged there, as are the binding records and cells (#834): each an
+/// object charged in the live bytes and never here. An
 /// estimate, then, of the tables a namespace fills by
 /// the hundred, and close for those: allocator overhead is not modelled.
 /// Outside any namespace, and so not counted here: the VM's code units and
@@ -2341,7 +2341,7 @@ impl Environment {
                 // A host namespace's read-through records (#835): the box and
                 // the table's buffer. Its keys are its parent's slot names,
                 // shared, and counted there; its records and their cell are
-                // pairs, charged in the live bytes.
+                // objects of the heap, charged in the live bytes.
                 + read_through.get().map_or(0, |table| {
                     size_of::<RefCell<ReadThrough>>()
                         + hash_table_bytes::<Rc<str>, Record>(table.borrow().records.capacity())
@@ -2543,10 +2543,10 @@ impl Environment {
     /// that no slot holds a placeholder or a read-through record: a record
     /// in a slot has flags 0 (Rule 1, #836), so every entry the trace skips
     /// is one the sweep's pass may drop, and no slot names a record the pass
-    /// dropped. Nothing writes a slot's record's cdr after this but
-    /// `Heap::adopt_record`, which writes 0.
+    /// dropped. Nothing writes a slot's record's flags or parent after this but
+    /// `Heap::adopt_record`, which clears both.
     fn append_slot(&self, heap: &Heap, name: Rc<str>, word: TaggedValue) -> u32 {
-        if crate::heap::GC_CHECK && heap.cdr(word) != TaggedValue::fixnum(0) {
+        if crate::heap::GC_CHECK && !Record::from_word(word).is_own(heap) {
             flagged_record_in_a_slot(&name);
         }
         let Inserted {
@@ -7950,7 +7950,7 @@ mod namespace_charge_tests {
 
     /// An `environment` is built by import: what it holds is its slots,
     /// their names and the index — each charged to the importer, none to
-    /// the library. Each import's record is a pair, charged in the live
+    /// the library. Each import's record is an object, charged in the live
     /// bytes and not here (#834).
     #[test]
     fn an_imported_binding_charges_the_importer() {
@@ -8688,7 +8688,7 @@ mod read_through_tests {
         assert_eq!(parent.value(&h), n(1));
     }
 
-    /// A read-through record's car names no binding, and a check build
+    /// A read-through record's cell names no binding, and a check build
     /// refuses to read it as a record of its own.
     #[test]
     #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -8805,7 +8805,7 @@ mod placeholder_tests {
         );
     }
 
-    /// Whether the pair `word` named was freed.
+    /// Whether the record or cell `word` named was freed.
     fn freed(heap: &SharedHeap, word: TaggedValue) -> bool {
         heap.borrow().was_swept(word)
     }
@@ -8836,7 +8836,7 @@ mod placeholder_tests {
         let heap = new_shared_heap();
         let ns = Rc::new(Environment::with_heap(&heap));
         let placeholder = ns.link_record(&heap, "later").expect("a placeholder");
-        let unbound = heap.borrow().car(placeholder.word());
+        let unbound = heap.borrow().record_cell(placeholder.word());
         let before = sums(&heap);
         let (records, cells) = ns.counted();
         assert_eq!(stored(&ns), (1, 1));
@@ -8855,7 +8855,7 @@ mod placeholder_tests {
         );
         {
             let h = heap.borrow();
-            assert_eq!(h.cdr(placeholder.word()), n(0), "its flag cleared");
+            assert!(placeholder.is_own(&h), "its flag cleared");
             let cell = placeholder.cell(&h);
             assert!(cell.owned_by(&h, ns.env_id()));
             assert_ne!(cell.word(), unbound, "a fresh cell");
@@ -8908,7 +8908,7 @@ mod placeholder_tests {
         );
         {
             let h = heap.borrow();
-            assert_eq!(h.cdr(placeholder.word()), n(0), "its flag cleared");
+            assert!(placeholder.is_own(&h), "its flag cleared");
             assert_eq!(placeholder.cell(&h), exported);
         }
         library.define(&heap, "v", n(21));
@@ -9113,7 +9113,7 @@ mod placeholder_tests {
         );
         {
             let h = heap.borrow();
-            assert_eq!(h.cdr(child.word()), n(0), "an own record now");
+            assert!(child.is_own(&h), "an own record now");
             assert!(child.cell(&h).owned_by(&h, host.env_id()));
             assert_eq!(child.value(&h), n(9));
         }
@@ -9146,7 +9146,7 @@ mod placeholder_tests {
         assert_eq!(host_store - store_charged(&host), name_bytes("y2"));
         {
             let h = heap.borrow();
-            assert_eq!(h.cdr(imported.word()), n(0), "an own record now");
+            assert!(imported.is_own(&h), "an own record now");
             assert_eq!(imported.cell(&h), exported);
         }
         assert_eq!(
@@ -9372,7 +9372,7 @@ mod gc_edge_tests {
     }
 
     /// A host namespace's read-through table (#835), every edge: the cell
-    /// its records name in their car, and each record, whose cdr is its
+    /// its records name, and each record, whose parent is its
     /// parent's record, which holds the parent's cell and its value. The
     /// parent namespace whose record it reads through is dropped and the
     /// host's own parent is empty, so the table alone reaches either

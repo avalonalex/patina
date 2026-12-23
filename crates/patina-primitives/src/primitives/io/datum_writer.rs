@@ -450,6 +450,8 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
         // variant added cannot quietly become `#<unknown>`.
         HeapObjectType::MutableCell => out.push_str("#<cell>"),
         HeapObjectType::PromiseBox => out.push_str("#<promise-box>"),
+        HeapObjectType::GlobalCell => out.push_str("#<binding-cell>"),
+        HeapObjectType::BindingRecord => out.push_str("#<binding-record>"),
         HeapObjectType::LabelPlaceholder => {
             let n = cx.label_placeholder(tv).expect("a label placeholder");
             write!(out, "#<label-placeholder:{}>", n).unwrap()

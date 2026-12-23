@@ -387,7 +387,7 @@ pub(crate) mod imp {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) struct Variant(pub usize);
 
-    pub(crate) const VARIANT_NAMES: [&str; 31] = [
+    pub(crate) const VARIANT_NAMES: [&str; 33] = [
         "BigInt",
         "Rational",
         "Real",
@@ -434,6 +434,10 @@ pub(crate) mod imp {
         // the state was the promise's `Rc`: a promise's count is now two
         // objects, `Promise` and `PromiseBox`.
         "PromiseBox",
+        // A binding's cell and record, in the non-moving space since 5c.8
+        // (#1055): pairs until then, and counted among them.
+        "GlobalCell",
+        "BindingRecord",
     ];
     pub(crate) const V_REAL: usize = 2;
     pub(crate) const V_RECORD: usize = 11;
@@ -452,6 +456,8 @@ pub(crate) mod imp {
     pub(crate) const V_CODE: usize = 28;
     pub(crate) const V_CLOSURE: usize = 23;
     pub(crate) const V_TW_CLOSURE: usize = 29;
+    pub(crate) const V_GLOBAL_CELL: usize = 31;
+    pub(crate) const V_BINDING_RECORD: usize = 32;
 
     /// The survival classes.
     const CLASS_NAMES: [&str; 9] = [
@@ -578,6 +584,29 @@ pub(crate) mod imp {
         max_registers: u64,
     }
 
+    /// One of each variant's: an array longer than the 32 entries the
+    /// standard library gives a `Default`.
+    struct PerVariant<T>([T; VARIANT_NAMES.len()]);
+
+    impl<T: Copy + Default> Default for PerVariant<T> {
+        fn default() -> Self {
+            Self([T::default(); VARIANT_NAMES.len()])
+        }
+    }
+
+    impl<T> std::ops::Deref for PerVariant<T> {
+        type Target = [T; VARIANT_NAMES.len()];
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl<T> std::ops::DerefMut for PerVariant<T> {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.0
+        }
+    }
+
     #[derive(Default)]
     struct State {
         // The allocation census.
@@ -589,14 +618,14 @@ pub(crate) mod imp {
         vector_len_bytes: [u64; NLEN],
         string_len: [u64; NLEN],
         string_len_bytes: [u64; NLEN],
-        by_variant: [u64; VARIANT_NAMES.len()],
-        variant_bytes: [u64; VARIANT_NAMES.len()],
+        by_variant: PerVariant<u64>,
+        variant_bytes: PerVariant<u64>,
         /// Each variant's payload has `Drop` glue (#931), by its payload's
         /// types (`heap::census::payload_needs_drop`): written at each
         /// object allocated, with the same answer for every object of a
         /// variant. A variant never allocated reads `false`, and its count
         /// is 0.
-        variant_drop: [bool; VARIANT_NAMES.len()],
+        variant_drop: PerVariant<bool>,
         closure_free_vars: [u64; NLEN],
         record_fields: [u64; NLEN],
         values_len: [u64; NLEN],
@@ -653,7 +682,10 @@ pub(crate) mod imp {
         /// The allocation and collection numbers of a heap value's slot,
         /// and a key naming the slot.
         fn epoch(&self, value: TaggedValue) -> Option<(u64, u32, u64)> {
-            let arena = if value.is_pair() {
+            // Whatever is in the blocks is recorded by its granule beside
+            // the pairs (`Heap::census_alloc_block`), a binding record and
+            // its cell since 5c.8 among them (#1055).
+            let arena = if value.is_in_blocks() {
                 Arena::Pair
             } else if value.is_vector() {
                 Arena::Vector
@@ -1091,8 +1123,8 @@ pub(crate) mod imp {
         let _ = writeln!(w, "str_len {:?}", s.string_len);
         let _ = writeln!(w, "str_len_bytes {:?}", s.string_len_bytes);
         let _ = writeln!(w, "variant_names {}", VARIANT_NAMES.join(","));
-        let _ = writeln!(w, "obj_variant {:?}", s.by_variant);
-        let _ = writeln!(w, "obj_variant_bytes {:?}", s.variant_bytes);
+        let _ = writeln!(w, "obj_variant {:?}", *s.by_variant);
+        let _ = writeln!(w, "obj_variant_bytes {:?}", *s.variant_bytes);
         let _ = writeln!(
             w,
             "variant_drop {:?}",

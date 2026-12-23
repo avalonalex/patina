@@ -297,7 +297,7 @@ impl Regions {
         };
         // A granule at a granule's address ends inside its block: a pair
         // needs no more (5b.5, #1054).
-        if size > GRANULE && size > BLOCK - (start.get() - self.block_addr(block).get()) {
+        if size > GRANULE && size > self.room_from(start) {
             return None;
         }
         Some(ObjSpan {

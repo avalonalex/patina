@@ -100,6 +100,8 @@ collector's blocks, below, and its word is the granule's address (§3.2).
   continuation and an environment specifier since 5c.5: small headered
   objects of the blocks, the primitive's immortal (§3.2). Nor is a symbol
   since 5c.6: a header, its hash and its name, in the non-moving space.
+  Nor is a global cell or a binding record, a pair until 5c.8 and a 32 B
+  object of the non-moving space since (§4.7).
 - The arenas' allocators (`Heap::alloc_vector`, `alloc_string_chars`, and
   the private `alloc_object` beneath the typed object allocators) pop a
   slot from the arena's free list, and push a new one only when the list is
@@ -130,10 +132,8 @@ collector's blocks, below, and its word is the granule's address (§3.2).
   (`heap/arena_space.rs`, §4). Its blocks hold every pair since 5b.5
   (#1054), allocated for the heap's carrier, which is bound to it when the
   heap is made (`Carrier::new_bound`) and lent to each major in its
-  `MutatorSet`. This section grows as each kind moves: records and cells,
-  still pairs, leave the blocks for the non-moving space at 5c (#1055),
-  vectors and strings join the blocks at 5d (#1056), and stage 5e deletes
-  the arenas (#1057).
+  `MutatorSet`. This section grows as each kind moves: vectors and strings
+  join the blocks at 5d (#1056), and stage 5e deletes the arenas (#1057).
 
 ### 3.1 Heap layout
 
@@ -227,7 +227,7 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   its `Procedure` in a table the heap keeps for its life
   (`Heap::primitives`). No major marks, traces, sweeps or frees one: the
   marker answers its word as live from its block's space
-  (`Marker::is_marked_already`), and a marking counts the immortal objects
+  (`Marker::met`), and a marking counts the immortal objects
   live from its start (`MarkBits::blocks`). `eq?` compares words, and each
   `Heap::alloc_procedure` makes a new one, whatever `Rc` it is handed, so
   the check build's assertion that no two shared one (#1025) went.
@@ -265,6 +265,11 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   bit of its header set where its name is long, so that a marking tells an
   interned key by its header (§9.2). No word of any changes once the symbol is made, so a name is lent for as
   long as the heap is borrowed (`Heap::get_symbol_name`).
+- **A global cell and a binding record** (5c.8; `heap/block_records.rs`,
+  §4.7) are 32 B each in the non-moving space, and neither is ever a
+  value. Their accessors differ from the other kinds': a release build
+  checks the address and reads no header, since a linked global reads one
+  of each.
 
 **A `111` word is told by magnitude** since 5c.2 (#1055): any of its bits
 36–47 set means a block address, none an arena index (#1052's rule;
@@ -281,10 +286,9 @@ kind's own arm reads the block then. `is_object` still answers the tag, and
 `is_block_object` the other half; `get_object_type` decodes the two, and a
 block word's arm is a code descriptor's since 5c.3, the first kind to
 move (§5.2's "Code descriptors"). Tags `011` and, from 5c.4, `110` are always addresses and need
-no test. Binding records and cells, still pairs, are asked about through
-`Record::is_record` and `BindingCell::is_cell`, the one test of their
-representation (`binding_record.rs`), so that 5c.8 changes those and no
-caller. Under Miri the reservation is an allocation with no placement, so a
+no test. A binding record is told from the frame-only import marker by
+`Record::is_record`, the one test of its representation
+(`binding_record.rs`). Under Miri the reservation is an allocation with no placement, so a
 block address may have bits 36–47 clear. 5c.3 settles how a Miri run tells
 the two: there an arena `111` word sets bit 35 (`TaggedValue::MIRI_ARENA`),
 which no arena index reaches, and `is_arena_object` asks for it; Miri's
@@ -1334,17 +1338,35 @@ that pin it stay out of the byte-identical differential lane.
 ### 4.7 Binding records and cells (#834)
 
 A namespace's binding is a **record** over a **cell**, as `PRD/GC_PRD.md`
-§11.6's variant R has it, in the home stage 4b's spike chose, (a′): two-word
-pairs (`crates/patina-core/src/binding_record.rs`), in the collector's blocks
-since 5b.5. A cell
-is a binding's location, the pair `(value . owner)`, where owner is the
+§11.6's variant R has it (`crates/patina-core/src/binding_record.rs`). A cell
+is a binding's location: its value, and its owner, the
 fixnum `env_id << 4` of the namespace whose cell it is, or 0 for a free
-cell. A record is a namespace's hold on a location, the pair
-`(cell . flags)`, whose flags are the fixnum 0 on every record in a slot or a
+cell. A record is a namespace's hold on a location: its cell, and its
+flags, the fixnum 0 on every record in a slot or a
 scoped entry, `PLACEHOLDER` on a placeholder, which is in neither, and
 `BY_NAME` on the heap's one by-name record, which is in no namespace (#836,
-below). A pair where the flags would be marks a host namespace's read-through
-record (below).
+below). A host namespace's read-through record (below) names its parent's
+record too.
+
+Each is a 32 B object of the non-moving space since 5c.8 (#1055;
+`crates/patina-core/src/heap/block_records.rs`), allocated old and never
+moved. Until then each was a two-word pair, the home stage 4b's spike chose,
+(a′), in the arena and from 5b.5 in the small-object space.
+
+| | word 0 | word 1 | word 2 | word 3 |
+|---|---|---|---|---|
+| cell | header | value | fixnum 0 | owner |
+| record | header | cell | the parent's record, or fixnum 0 | flags |
+
+`PRD/GC_PRD.md` §6 gives each a word for its name's symbol. Nothing reads
+one, and filling it would intern a name at every define and import, so a
+cell's stays fixnum 0 and a record's holds the parent, which keeps the flags
+a fixnum in every record. The word a linked read takes is the one after the
+header in both, so `Regions::granule_slots_of` reaches it with one range
+check. A release build checks no more, and reads no header: only
+`binding_record.rs` makes the words that reach an accessor. A check build
+also refuses a stale stamp and another kind's header
+(`a_cell_read_as_a_record_is_refused_in_a_check_build`).
 
 - **Where they live.** In a namespace of either kind, a parentless one or
   a host namespace (#835), the word in each slot of `Bindings`, and in each
@@ -1393,7 +1415,7 @@ record (below).
   across the two. Only `link_record` makes one, as a unit compiled in the
   host namespace is linked at load; the tree-walker makes none.
 - **Placeholders (#836).** For a name a parentless namespace does not bind,
-  `link_record` makes a placeholder: a record `(cell . PLACEHOLDER)` over a
+  `link_record` makes a placeholder: a record flagged `PLACEHOLDER` over a
   cell of the namespace's own holding `TaggedValue::UNBOUND`, the same one
   each time, kept in the namespace's `PlaceholderStore`
   (`RareTables::placeholders`, `crates/patina-core/src/placeholder_store.rs`)
@@ -1419,7 +1441,7 @@ record (below).
   scoped definition is read by name (as one it reached by a macro-expansion
   alias was, until #837's second PR deleted the alias; the record outlives
   that stack, #837's D5, #892), and a link table links the heap's by-name
-  record for it (`Heap::by_name_record`): `(cell . BY_NAME)`
+  record for it (`Heap::by_name_record`): one flagged `BY_NAME`
   over a free cell that holds `UNBOUND` for good, made once a heap, the
   first time a link needs it, and rooted in `HandleTable.by_name` (§5.3).
   So every linked entry is a record, and the hot read's `UNBOUND` test sends
@@ -1459,8 +1481,10 @@ record (below).
   A record or cell is made under one `&mut Heap`, which a collection needs,
   and allocation never collects (§6), so the cell held in a local between
   the two allocations needs no root.
-- **Trace.** Records and cells are pairs, so the collector marks record →
-  cell → value with no trace code of its own. `Environment`'s derived trace
+- **Trace.** The collector marks record → cell → value, and a read-through
+  record's parent, by the two kinds' layouts, with no trace code of its own
+  (`a_record_keeps_its_cell_its_parent_and_their_values`), on the marker's
+  short path for a plain kind (§4.5). `Environment`'s derived trace
   reports each slot's word and each scoped entry's, pinned, each cell in
   `frame_imports`, and a host namespace's read-through table
   (`RareTables::read_through`): its `unbound` cell and each read-through
@@ -1572,7 +1596,7 @@ record (below).
   went with early binding's aliases, and with it the condition's tests.
 
 What a namespace holds is counted by the `namespaces`, `binding-records` and
-`cells` keys (§6). Records and cells are charged in L as every pair is,
+`cells` keys (§6). Records and cells are charged in L, 32 bytes each,
 never by `NamespaceCharge`. A namespace's placeholder store counts its
 entries in the same `binding-records` and `cells` sums, a placeholder and its
 cell or a weak read-through record, and charges its own buffer and names,
@@ -2370,9 +2394,10 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   capacity and the names it holds, settled as entries come and go and given
   back when it drops. The sweep's pass cuts a table a burst of names grew to
   twice what is left (5c.6, #1055).
-  Binding records and cells (§4.7) are pairs, in L as every pair is and
-  never in a namespace's charge: since #834 each such expansion's record and
-  cell add two pairs, 32 bytes a cycle, on both backends. An
+  Binding records and cells (§4.7) are objects of the blocks, in L and
+  never in a namespace's charge: since #834 each such expansion adds a
+  record and a cell, 32 bytes a cycle on both backends while they were
+  pairs and 64 since 5c.8 (#1055). An
   `(environment '(scheme base))` is charged about 32 KB since #834 took out
   its import links and owners (about 40 KiB when the loop's figures below
   were measured), so a loop of them collects every 8 MiB of namespaces and
@@ -2639,7 +2664,8 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   namespace nothing else holds, and its drain or code release for the
   rest; a test-only
   `Environment::recount` checks them against the tables. Records and cells
-  are pairs, so `pairs` counts them too. `code-units` (#836) counts the
+  are block objects, counted with the other objects (`objects`), and with
+  the pairs until 5c.8. `code-units` (#836) counts the
   code units the VM has loaded and not released (`VmState::code_units`'
   entries): a unit is what one compilation loaded, a form's top code
   object with the code of the lambdas nested in it, kept and let go whole
@@ -3045,12 +3071,20 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   2.6% (a 64-slot cache measured the same). A word the cache does not
   hold whose start byte already carries this major's epoch names an
   object marked already, and skips the validation too
-  (`Marker::is_marked_already`, 5c.4): the catch-up sweep clears every
+  (`Marker::met`, 5c.4): the catch-up sweep clears every
   older epoch before the flip, so the epoch is there only where this
   marking put it. A closure is sized by its descriptor, so validating one
   reads the descriptor, and a retained continuation holds a closure's word
   in every frame: without this, `ctakdeep` ran 22.6% more instructions
   than with closures in the arena, and with it 7.6% fewer.
+  The same look takes an unmarked object of a **plain** kind, headered, with
+  no tail and nothing to visit but values (`LayoutTable::plain`), whose
+  granules and value words the table holds as bits, computed when it is
+  made: it is validated from the block, the byte and the header just read,
+  and scanned by its bits, with no walk of its fields (5c.8, #1055). A
+  binding record or a cell, met once a collection and about 1,400 of them in
+  a bare heap, cost some 220 more instructions than as a pair through the
+  general path, and about 70 more so.
   So a stale word is never read
   or written outside its block, though one that lands on a granule of a
   block in use may pass (decision 3 of 5a.6's plan on #1053). `begin_major` retires the

@@ -300,7 +300,7 @@ impl LinkTable {
     #[inline(always)]
     pub fn get(&self, heap: &Heap, k: LinkIdx) -> Option<TaggedValue> {
         let record = Record::from_word(self.entries[k as usize].get());
-        let value = record.car_cell(heap).value(heap);
+        let value = record.held_cell(heap).value(heap);
         (value != TaggedValue::UNBOUND).then_some(value)
     }
 
@@ -373,7 +373,7 @@ impl LinkTable {
     #[inline(always)]
     pub fn assignee(&self, heap: &Heap, k: LinkIdx) -> Option<(Assignee, TaggedValue)> {
         let record = Record::from_word(self.entries[k as usize].get());
-        let cell = record.car_cell(heap);
+        let cell = record.held_cell(heap);
         let old = cell.value(heap);
         if old != TaggedValue::UNBOUND {
             return Some((Assignee(cell), old));
@@ -515,7 +515,11 @@ mod tests {
         let later = first.entry(0);
         {
             let h = heap.borrow();
-            assert_eq!(h.cdr(later), TaggedValue::fixnum(PLACEHOLDER), "flagged");
+            assert_eq!(
+                h.record_flags(later),
+                TaggedValue::fixnum(PLACEHOLDER),
+                "flagged"
+            );
             let cell = Record::from_word(later).cell(&h);
             assert_eq!(cell.value(&h), TaggedValue::UNBOUND);
             assert!(cell.owned_by(&h, ns.env_id()), "a cell of its own");
@@ -619,8 +623,8 @@ mod tests {
         assert!(Record::is_record(word), "a record, not `UNBOUND`");
         {
             let h = heap.borrow();
-            assert_eq!(h.cdr(word), n(BY_NAME), "flagged by-name");
-            assert_eq!(h.car(h.car(word)), TaggedValue::UNBOUND);
+            assert_eq!(h.record_flags(word), n(BY_NAME), "flagged by-name");
+            assert_eq!(h.cell_value(h.record_cell(word)), TaggedValue::UNBOUND);
         }
         let second = table(&["other", "visible"]);
         second.link_in(&heap, &ns);
@@ -825,7 +829,7 @@ mod tests {
     /// The pass at the sweep's start (#836) keeps a placeholder a traced
     /// link table marks, in its store, with its pairs, and drops the ones
     /// nothing marks: out of the store, their counts and charges given back,
-    /// and their pairs freed by the sweep. The namespace is rooted too, so a
+    /// and freed by the sweep, their cells with them. The namespace is rooted too, so a
     /// store or list traced as a root would keep the unmarked ones and fail
     /// this; two are unmarked, so a pass that skipped one leaves it, which a
     /// check build's `check_swept` refuses.
@@ -838,7 +842,7 @@ mod tests {
         let kept = linked.entry(0);
         let dropped = ["dropped-1", "dropped-2"]
             .map(|name| ns.link_record(&heap, name).expect("a placeholder").word());
-        let cell = |record: TaggedValue| heap.borrow().car(record);
+        let cell = |record: TaggedValue| heap.borrow().record_cell(record);
         let kept_cell = cell(kept);
         let dropped_cells = dropped.map(cell);
         let store = ns.weak_entries().expect("the store");

@@ -417,6 +417,14 @@ impl Regions {
         (block < self.carve.blocks as usize).then_some(BlockIndex(block as u32))
     }
 
+    /// The bytes from `address`, in the data, to the end of its block:
+    /// arithmetic alone, for a caller that has found its block already
+    /// ([`Self::block_of`]).
+    #[inline(always)]
+    pub(crate) fn room_from(&self, address: Address) -> usize {
+        BLOCK - address.get().wrapping_sub(self.data_base) % BLOCK
+    }
+
     /// The metadata byte of the granule `address` is in.
     ///
     /// # Panics

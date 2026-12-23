@@ -2,7 +2,7 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has eleven kinds: the pair (§6's first row: no header, car and cdr),
+//! It has thirteen kinds: the pair (§6's first row: no header, car and cdr),
 //! which every pair of the heap is since 5b.5 (#1054); the code descriptor
 //! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
 //! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
@@ -13,7 +13,8 @@
 //! specifier, each an id in the host payload table, since 5c.5
 //! (`heap/block_objects.rs`); and the symbol, headered on `1111` with its
 //! name in place, that of a name too long for the space, and one the intern
-//! table does not hold, since 5c.6 (`heap/symbols.rs`).
+//! table does not hold, since 5c.6 (`heap/symbols.rs`); and a binding's cell
+//! and record, since 5c.8 (`heap/block_records.rs`).
 //! The collector's blocks hold them, and its marker reads this table to
 //! trace them. The other objects are still the
 //! arenas', foreign to a layout, which a major is lent as its foreign
@@ -178,6 +179,24 @@ patina_gc::declare_layouts! {
         fields { hash: raw(u64) },
         tail: units(u8)
     }
+    // A binding's location, a global cell (§6; 5c.8, #1055), in the
+    // non-moving space: its value, a word for its name's symbol that holds
+    // fixnum 0 until something reads one, and its owner, the fixnum
+    // `env_id << 4`, whose low bits are free. Never a program's value
+    // (`heap/block_records.rs`, `binding_record.rs`).
+    kind GlobalCell = 11 {
+        tag: 0b1111,
+        header: 55,
+        fields { value: value, name: fixnum, owner: fixnum }
+    }
+    // A namespace's hold on a location, a binding record (§6; 5c.8), there
+    // too: its cell, the record a host namespace's read-through record reads
+    // through, fixnum 0 in any other, and its flags. Never a value.
+    kind BindingRecord = 12 {
+        tag: 0b1111,
+        header: 56,
+        fields { cell: value, parent: value, flags: fixnum }
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -212,7 +231,10 @@ patina_gc::declare_layouts! {
 // specifier's one field is its payload's id, which `CorePayloads::id_of`
 // reads back, and nothing writes one after its allocation. A symbol's hash
 // and its name's bytes are no reference, and a long one's `name` is its
-// payload's id; `Heap::alloc_symbol` writes them, and nothing one after.
+// payload's id; `Heap::make_symbol` writes them, and nothing one after. A
+// global cell's `name` and `owner` and a record's `flags` are fixnums, and
+// their other fields `value`, a record's `parent` fixnum 0 where it has
+// none.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
@@ -227,7 +249,7 @@ mod tests {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 11);
+        assert_eq!(kinds.len(), 13);
         let pair = &Pair::LAYOUT;
         assert_eq!(table.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
         assert_eq!(pair.header, HeaderRule::Headerless);
@@ -375,6 +397,36 @@ mod tests {
             ]
         );
         assert_eq!(LongSymbol::LAYOUT.size_for(0), Some(32));
+
+        // A binding's cell and record (5c.8, #1055), 32 B each, their
+        // stores a barrier's.
+        for (layout, kind, code) in [
+            (&GlobalCell::LAYOUT, GlobalCell::KIND, 55),
+            (&BindingRecord::LAYOUT, BindingRecord::KIND, 56),
+        ] {
+            assert_eq!(layout.header, HeaderRule::Typed { code });
+            assert_eq!(table.kind_of(Tag::new(0b0111), Some(code)), Some(kind));
+            assert!(!layout.never_barrier && layout.holds_values());
+            assert_eq!((layout.size_for(0), layout.tail), (Some(32), None));
+        }
+        assert_eq!(
+            roles(&GlobalCell::LAYOUT),
+            [
+                ("header", FieldRole::Header),
+                ("value", FieldRole::Value),
+                ("name", FieldRole::Fixnum),
+                ("owner", FieldRole::Fixnum)
+            ]
+        );
+        assert_eq!(
+            roles(&BindingRecord::LAYOUT),
+            [
+                ("header", FieldRole::Header),
+                ("cell", FieldRole::Value),
+                ("parent", FieldRole::Value),
+                ("flags", FieldRole::Fixnum)
+            ]
+        );
     }
 
     /// The model's reference predicate agrees with the heap values' own,

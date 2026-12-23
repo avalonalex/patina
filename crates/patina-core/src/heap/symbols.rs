@@ -391,7 +391,7 @@ impl Heap {
         if matches!(header & HEADER_CODE, SYMBOL | LONE_SYMBOL) {
             // SAFETY: a symbol of this heap, by its header, which holds as
             // many bytes of UTF-8 after its hash as the header says
-            // (`alloc_symbol` copied them from a `str`). Nothing writes them
+            // (`make_symbol` copied them from a `str`). Nothing writes them
             // again, and nothing frees them while the heap is borrowed.
             return Some(unsafe {
                 let at = Address::new(Address::of_word(tv.to_word()).get() + NAME);

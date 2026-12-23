@@ -204,7 +204,7 @@ fn a_macros_relinks_die_with_the_macro() {
     let swept = collect(h, &[]);
     assert_eq!(
         (swept.pairs, swept.objects),
-        (3, 1),
+        (1, 3),
         "the macro was swept, and its relink's record, cell and value with it"
     );
 }
