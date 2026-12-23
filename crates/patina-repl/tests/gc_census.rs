@@ -17,19 +17,20 @@ use patina_core::census::GC_CENSUS;
 use std::collections::HashMap;
 use tempfile::TempDir;
 
-/// 100,000 iterations, each allocating a pair and a flonum, storing a fixnum
-/// with `set-car!` and the pair with `vector-set!` into a vector the program
-/// keeps: so at least 100,000 of each, and nothing the loop allocated
-/// survives longer than eight iterations.
+/// 400,000 iterations, each allocating a pair, a flonum and a closure,
+/// storing a fixnum with `set-car!` and the pair with `vector-set!` into a
+/// vector the program keeps: so at least 400,000 of each, enough to collect
+/// by default, and nothing the loop allocated survives longer than eight
+/// iterations.
 const CHURN: &str = "(import (scheme base) (scheme lazy) (scheme write))
 (define keep (make-vector 8 #f))
 (define (churn n)
   (when (> n 0)
-    (let ((p (cons n (* 1.5 n))))
+    (let ((p (cons (lambda () n) (* 1.5 n))))
       (set-car! p (+ n 1))
       (vector-set! keep (modulo n 8) p))
     (churn (- n 1))))
-(churn 100000)
+(churn 400000)
 (force (delay-force (delay 1)))
 (display \"done\")
 ";
@@ -244,8 +245,13 @@ fn survival_is_measured_per_collection_interval() {
             churn.list("young_alloc_class1"),
             churn.list("young_surv_class1"),
         );
-        // pair, flonum
-        for class in [0, 3] {
+        // Pair, flonum, closure: each counted as its own kind, a dead one
+        // whose block died with it too (#1180).
+        for class in [0, 3, 4] {
+            assert!(
+                allocated[class] >= 300_000,
+                "{backend:?}: class {class}: {allocated:?}"
+            );
             assert!(
                 survived[class] * 20 <= allocated[class],
                 "{backend:?}: class {class}: {survived:?} of {allocated:?}"
