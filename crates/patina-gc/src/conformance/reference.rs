@@ -25,7 +25,7 @@ use crate::reservation::Reservation;
 use crate::roots::Roots;
 use crate::slot::HeapSlot;
 use crate::space::sos::Spaces;
-use crate::test_model::{TABLE, TestModel};
+use crate::test_model::{Name, TABLE, TestModel};
 use crate::visit::{RootPass, SlotVisitor};
 use crate::weak::HostTable;
 use crate::word::{Address, BWP, Word};
@@ -176,6 +176,13 @@ impl Reference {
         }
     }
 
+    /// Whether an ephemeron holds the key `word` though nothing else does: a
+    /// name, which can be made again (§9.5). Asked of the kind the table
+    /// gives, not of the model's `holds_key`, which the marker asks.
+    fn held(&self, word: Word) -> bool {
+        object(&self.spaces, word).is_some_and(|key| key.kind.id == Name::KIND)
+    }
+
     /// Whether `word` is an immediate, or names an object marked this
     /// epoch.
     fn reached(&self, word: Word) -> bool {
@@ -233,8 +240,9 @@ impl UnderTest for Reference {
                         looks += waiting.len() as u64;
                         waiting.retain(|&e| {
                             let key = self.slot(e, key_at as usize).load();
-                            let live = self.reached(key);
+                            let live = self.reached(key) || self.held(key);
                             if live {
+                                work.push(key);
                                 work.push(self.slot(e, datum_at as usize).load());
                             }
                             !live

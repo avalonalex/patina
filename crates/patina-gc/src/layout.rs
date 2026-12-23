@@ -2163,7 +2163,7 @@ mod tests {
     /// words, found by a tag and a type code as `kind_of` finds a kind.
     #[test]
     fn the_table_knows_its_plain_kinds() {
-        use crate::test_model::{Cell, Flonum, TABLE};
+        use crate::test_model::{Cell, Flonum, Name, TABLE};
         let plain: Vec<_> = TABLE
             .kinds
             .iter()
@@ -2173,7 +2173,12 @@ mod tests {
                 (kind.id, plain.granules, plain.values)
             })
             .collect();
-        assert_eq!(plain, [(Flonum::KIND, 1, 0), (Cell::KIND, 1, 0b10)]);
+        let expected = [
+            (Flonum::KIND, 1, 0),
+            (Cell::KIND, 1, 0b10),
+            (Name::KIND, 1, 0),
+        ];
+        assert_eq!(plain, expected);
         for tag in 0..16 {
             for code in 0..=255 {
                 let kind = (tag & 0b100 != 0)
