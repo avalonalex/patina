@@ -2,7 +2,7 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has twenty-two kinds: the pair (§6's first row: no header, car and cdr),
+//! It has twenty-four kinds: the pair (§6's first row: no header, car and cdr),
 //! which every pair of the heap is since 5b.5 (#1054); the code descriptor
 //! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
 //! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
@@ -273,6 +273,33 @@ patina_gc::declare_layouts! {
         never_barrier: true,
         fields { key: key, datum: datum, link: link }
     }
+    // An error object, §6's condition (5c.10): which kind it is, in its
+    // header's payload, its message, its irritants' list, and a custom
+    // kind's name. Written only by its initializing stores
+    // (`heap/block_conditions.rs`).
+    kind Condition = 22 {
+        tag: 0b1111,
+        header: 66,
+        never_barrier: true,
+        fields { message: value, irritants: value, extra: value }
+    }
+    // A record type (§6; 5c.10), allocated old in the non-moving space. Its
+    // parent, uid, flags and mask are at rest until something reads them.
+    // Written only by its initializing stores (`heap/block_record_types.rs`).
+    kind RecordType = 23 {
+        tag: 0b1111,
+        header: 67,
+        never_barrier: true,
+        fields {
+            name: value,
+            parent: value,
+            uid: value,
+            field_names: value,
+            nfields: fixnum,
+            flags: fixnum,
+            pointer_mask: fixnum,
+        }
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -318,7 +345,10 @@ patina_gc::declare_layouts! {
 // reference, a complex number's parts are `value`, and `alloc_real` and
 // `alloc_complex` write them, and nothing after. An ephemeron's link is
 // fixnum 0, and `alloc_ephemeron` writes its three words, and nothing after
-// but the marker, which writes the link and breaks it.
+// but the marker, which writes the link and breaks it. A condition's three
+// words are `value`, and `alloc_condition` writes them, and nothing after; a
+// record type's count, flags and mask are fixnums, its other words `value`,
+// and `alloc_record_type_over` writes them all, and nothing after.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
@@ -334,7 +364,7 @@ mod tests {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 22);
+        assert_eq!(kinds.len(), 24);
         let pair = &Pair::LAYOUT;
         assert_eq!(table.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
         assert_eq!(pair.header, HeaderRule::Headerless);
@@ -524,7 +554,7 @@ mod tests {
             &'static [(&'static str, FieldRole)],
             bool,
         );
-        let rows: [Row; 9] = [
+        let rows: [Row; 11] = [
             (
                 &MutableCell::LAYOUT,
                 MutableCell::KIND,
@@ -598,6 +628,34 @@ mod tests {
                     ("key", FieldRole::EphemeronKey),
                     ("datum", FieldRole::EphemeronDatum),
                     ("link", FieldRole::Link),
+                ],
+                true,
+            ),
+            (
+                &Condition::LAYOUT,
+                Condition::KIND,
+                66,
+                32,
+                &[
+                    ("message", FieldRole::Value),
+                    ("irritants", FieldRole::Value),
+                    ("extra", FieldRole::Value),
+                ],
+                true,
+            ),
+            (
+                &RecordType::LAYOUT,
+                RecordType::KIND,
+                67,
+                64,
+                &[
+                    ("name", FieldRole::Value),
+                    ("parent", FieldRole::Value),
+                    ("uid", FieldRole::Value),
+                    ("field_names", FieldRole::Value),
+                    ("nfields", FieldRole::Fixnum),
+                    ("flags", FieldRole::Fixnum),
+                    ("pointer_mask", FieldRole::Fixnum),
                 ],
                 true,
             ),

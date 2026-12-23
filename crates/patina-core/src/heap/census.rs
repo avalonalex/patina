@@ -27,11 +27,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         H::BigInt(b) => nd(b),
         H::Rational(r) => nd(r),
         H::Bytevector(v) => nd(v),
-        H::Exception {
-            kind,
-            message,
-            irritants,
-        } => nd(kind) || nd(message) || nd(irritants),
         H::Port(p) => nd(p),
         H::Macro {
             id,
@@ -39,7 +34,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
             scopes,
             carried,
         } => nd(id) || nd(literals) || nd(scopes) || nd(carried),
-        H::RecordType { name, fields } => nd(name) || nd(fields),
         H::Record {
             record_type,
             fields,
@@ -71,9 +65,8 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         // 2 and 3 are a flonum's and a complex number's, no arena object's
         // since 5c.10 (#1055): `Heap::census_alloc_block` counts them.
         H::Bytevector(v) => (5, v.len(), 8 + round8(v.len() as u64)),
-        H::Exception { irritants, .. } => {
-            (6, irritants.len(), 8 + 8 * (2 + irritants.len() as u64))
-        }
+        // 6 is an error object's and 10 a record type's, whose fields' names
+        // are a vector counted as one, no arena object's since 5c.10 either.
         // 4 is a symbol's since 5c.6, 7 a primitive's, 14 a parameter's, 13 a tree-walker capture's,
         // 29 its closure's and 18 a specifier's, the rest since
         // 5c.5, and no arena object's (#1055): `Heap::census_alloc_block` counts them.
@@ -91,14 +84,6 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         } => {
             let n = literals.len() + *carried as usize;
             (9, n, 16 + 8 * n as u64)
-        }
-        // §6's record type, 64 B whatever its field count, whose field names
-        // are a vector of their own, 8 + 8n: the model's two objects, counted
-        // here as one. Its slots are its name and its fields' names, the
-        // words 4g.5 holds (#1023).
-        H::RecordType { fields, .. } => {
-            let n = fields.len();
-            (10, 1 + n, 64 + 8 + 8 * n as u64)
         }
         H::Record { fields, .. } => {
             let n = fields.len();
@@ -379,14 +364,6 @@ mod tests {
             ("Free", HeapObjectData::Free, false),
             // 4g's kinds still in the arena, owning a `Box` of words still
             // (4g.5, 4g.6, 4g.8).
-            (
-                "RecordType",
-                HeapObjectData::RecordType {
-                    name: TaggedValue::FALSE,
-                    fields: Box::new([]),
-                },
-                true,
-            ),
             (
                 "Record",
                 HeapObjectData::Record {

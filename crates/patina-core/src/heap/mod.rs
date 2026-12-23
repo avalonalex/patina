@@ -28,10 +28,12 @@ pub mod attrs;
 mod block_boxes;
 mod block_closures;
 mod block_code;
+mod block_conditions;
 mod block_ephemerons;
 mod block_numbers;
 mod block_objects;
 mod block_pairs;
+mod block_record_types;
 mod block_records;
 use block_numbers::HeapNumber;
 use block_objects::BlockObject;
@@ -545,12 +547,6 @@ pub enum HeapObjectData {
     BigInt(BigInt),
     Rational(BigRational),
     Bytevector(Vec<u8>),
-    /// Exception object with kind, message, and irritants (as TaggedValues)
-    Exception {
-        kind: crate::error::ExceptionKind,
-        message: String,
-        irritants: Vec<TaggedValue>,
-    },
     /// A port: its entry in the heap's `PortTable`, which holds the port
     /// itself (#785).
     Port(PortId),
@@ -573,13 +569,6 @@ pub enum HeapObjectData {
         /// that the account charges them as the object's own, and a macro
         /// that carries none answers none without reading the table.
         carried: u32,
-    },
-    /// A record type (4g.5, #1023): its name and its fields' names, each a
-    /// symbol's word, traced. Its identity is its word: `define-record-type`
-    /// is generative, and each `%make-record-type` allocates a new one.
-    RecordType {
-        name: TaggedValue,
-        fields: Box<[TaggedValue]>,
     },
     Record {
         /// Its type's word, a `RecordType` object (4g.4, #1022): traced, and
@@ -637,10 +626,8 @@ impl HeapObjectData {
             HeapObjectData::BigInt(_) => HeapObjectType::BigInt,
             HeapObjectData::Rational(_) => HeapObjectType::Rational,
             HeapObjectData::Bytevector(_) => HeapObjectType::Bytevector,
-            HeapObjectData::Exception { .. } => HeapObjectType::Exception,
             HeapObjectData::Port(_) => HeapObjectType::Port,
             HeapObjectData::Macro { .. } => HeapObjectType::Macro,
-            HeapObjectData::RecordType { .. } => HeapObjectType::RecordType,
             HeapObjectData::Record { .. } => HeapObjectType::Record,
             HeapObjectData::Identifier(_) => HeapObjectType::Identifier,
             HeapObjectData::Values(_) => HeapObjectType::Values,
@@ -1648,7 +1635,11 @@ impl Heap {
 
     /// Allocate a new string from a String (converts to Vec<char> internally)
     pub fn alloc_string(&mut self, s: String) -> TaggedValue {
-        self.alloc_string_chars(s.chars().collect())
+        // Sized first: `collect` would grow the buffer step by step, from a
+        // quarter of the bytes, and leave slack that is charged (5c.10).
+        let mut chars = Vec::with_capacity(s.chars().count());
+        chars.extend(s.chars());
+        self.alloc_string_chars(chars)
     }
 
     /// Allocate a new string from Vec<char> (primary method)
@@ -1745,22 +1736,6 @@ impl Heap {
     /// Allocate a bytevector
     pub fn alloc_bytevector(&mut self, bytes: Vec<u8>) -> TaggedValue {
         self.alloc_object(HeapObjectData::Bytevector(bytes))
-    }
-
-    /// Allocate an exception object
-    ///
-    /// Creates a native TaggedValue exception with the given kind, message, and irritants.
-    pub fn alloc_exception(
-        &mut self,
-        kind: crate::error::ExceptionKind,
-        message: String,
-        irritants: Vec<TaggedValue>,
-    ) -> TaggedValue {
-        self.alloc_object(HeapObjectData::Exception {
-            kind,
-            message,
-            irritants,
-        })
     }
 
     /// Allocate a native port: an entry in the heap's `PortTable` holding
@@ -1867,18 +1842,6 @@ impl Heap {
         object
     }
 
-    /// A new record type named `name` with the fields `fields`, each
-    /// interned as a symbol (4g.5, #1023). Generative: each call answers a
-    /// type no other is `eq?` to, whatever its name and fields.
-    pub fn alloc_record_type(&mut self, name: &str, fields: &[&str]) -> TaggedValue {
-        let name = self.intern_symbol(name);
-        let fields = fields
-            .iter()
-            .map(|field| self.intern_symbol(field))
-            .collect();
-        self.alloc_object(HeapObjectData::RecordType { name, fields })
-    }
-
     /// Allocate a native record instance of the type `record_type`, a
     /// `RecordType` object, its fields copied from `fields`: only the funnel
     /// writes them afterwards, through `&mut Heap` (#708, #1024).
@@ -1927,26 +1890,6 @@ impl Heap {
         crate::census::store(crate::census::Site::RecordSet, Some(record), value);
         *field = value;
         Ok(())
-    }
-
-    /// Get exception data from a TaggedValue (if it's an Exception object)
-    pub fn get_exception(
-        &self,
-        tagged: TaggedValue,
-    ) -> Option<(&crate::error::ExceptionKind, &str, &[TaggedValue])> {
-        if !tagged.is_arena_object() {
-            return None;
-        }
-        self.object_checks.check_if_present("object", tagged);
-        let index = tagged.heap_index() as usize;
-        match self.objects.get(index)? {
-            HeapObjectData::Exception {
-                kind,
-                message,
-                irritants,
-            } => Some((kind, message, irritants)),
-            _ => None,
-        }
     }
 
     /// Allocate a native identifier with scope set: its spelling interned
@@ -2761,12 +2704,6 @@ impl Heap {
         tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Bytevector(_))
     }
 
-    /// Check if value is an exception
-    #[inline]
-    pub fn is_exception(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Exception { .. })
-    }
-
     /// Is this value callable? Covers the closure tag, the native `Procedure`
     /// variant, VM closures, VM continuation refs, and parameter objects —
     /// R7RS §4.2.6 makes `make-parameter` return a procedure. Being callable is
@@ -2815,12 +2752,6 @@ impl Heap {
     #[inline]
     pub fn is_record(&self, tv: TaggedValue) -> bool {
         tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Record { .. })
-    }
-
-    /// Check if value is a record type
-    #[inline]
-    pub fn is_record_type(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::RecordType { .. })
     }
 
     /// Check if value is an identifier
@@ -2960,26 +2891,6 @@ impl Heap {
         }
     }
 
-    /// The record type `tv`'s name and its fields' names, each a symbol's
-    /// word, or `None` if `tv` is no record type (4g.5, #1023).
-    #[inline]
-    pub fn record_type_parts(&self, tv: TaggedValue) -> Option<(TaggedValue, &[TaggedValue])> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::RecordType { name, fields } => Some((*name, fields)),
-            _ => None,
-        }
-    }
-
-    /// The spelling of the record type `tv`'s name, or `None` if `tv` is no
-    /// record type.
-    pub fn record_type_name(&self, tv: TaggedValue) -> Option<&str> {
-        let (name, _) = self.record_type_parts(tv)?;
-        self.get_symbol_name(name)
-    }
-
     /// The record `tv`'s type word and its fields, if it is a record.
     /// Crate-private, as the funnel's: a record's field is written through
     /// [`RecordField`](crate::RecordField) (#708).
@@ -3109,6 +3020,8 @@ impl Heap {
                 Some(BlockObject::Flonum) => "real",
                 Some(BlockObject::Complex) => "complex",
                 Some(BlockObject::Ephemeron) => "ephemeron",
+                Some(BlockObject::Condition) => "error-object",
+                Some(BlockObject::RecordType) => "record-type",
                 None => "unknown",
             };
         }
@@ -3117,10 +3030,8 @@ impl Heap {
                 HeapObjectData::BigInt(_) => "integer",
                 HeapObjectData::Rational(_) => "rational",
                 HeapObjectData::Bytevector(_) => "bytevector",
-                HeapObjectData::Exception { .. } => "error-object",
                 HeapObjectData::Port(_) => "port",
                 HeapObjectData::Macro { .. } => "macro",
-                HeapObjectData::RecordType { .. } => "record-type",
                 HeapObjectData::Record { .. } => "record",
                 HeapObjectData::Identifier(_) => "identifier",
                 HeapObjectData::Values(_) => "values",
@@ -3770,14 +3681,16 @@ impl Heap {
                     }
                     return h;
                 }
-                // As `equal?` compares it (#1018): its type, by the type's
-                // slot, then its fields, the first eight, as a vector's
+                // As `equal?` compares it (#1018): its type, by the
+                // type's name, then its fields, the first eight, as a vector's
                 // elements are hashed.
                 HeapObjectData::Record {
                     record_type,
                     fields,
                 } => {
-                    let mut h = (record_type.heap_index() as u64).wrapping_mul(0x9e3779b97f4a7c15);
+                    let mut h = self
+                        .record_type_hash(*record_type)
+                        .wrapping_mul(0x9e3779b97f4a7c15);
                     if depth == 0 {
                         return h;
                     }

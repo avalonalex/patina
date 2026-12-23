@@ -477,7 +477,7 @@ fn format_object(tv: TaggedValue, heap: &Heap, buf: &mut String, printer: &mut P
         // it has labels now (#457), and the choice stands on its own — an
         // irritant list can be long, and this is a one-line summary.
         HeapObjectType::Exception => {
-            let (_kind, message, _irritants) = heap.get_exception(tv).expect(READ);
+            let message = heap.exception_message(tv).expect(READ);
             write!(buf, "#<error-object: {}>", message).unwrap()
         }
         HeapObjectType::Procedure => {

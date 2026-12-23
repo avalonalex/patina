@@ -268,23 +268,6 @@ impl HeapObjectData {
             HeapObjectData::BigInt(n) => bigint_payload(n),
             HeapObjectData::Rational(r) => bigint_payload(r.numer()) + bigint_payload(r.denom()),
             HeapObjectData::Bytevector(bytes) => bytes.capacity(),
-            HeapObjectData::Exception {
-                kind,
-                message,
-                irritants,
-            } => {
-                let custom = match kind {
-                    crate::error::ExceptionKind::Custom(name) => name.capacity(),
-                    crate::error::ExceptionKind::Error
-                    | crate::error::ExceptionKind::FileError
-                    | crate::error::ExceptionKind::ReadError
-                    | crate::error::ExceptionKind::Interrupt
-                    | crate::error::ExceptionKind::StackExhausted => 0,
-                };
-                custom + message.capacity() + irritants.capacity() * VALUE_BYTES
-            }
-            // Its fields' names, a word each (4g.5, #1023).
-            HeapObjectData::RecordType { name: _, fields } => fields.len() * VALUE_BYTES,
             HeapObjectData::Record {
                 record_type: _,
                 fields,
@@ -1387,18 +1370,16 @@ mod tests {
     use super::*;
 
     /// Every object is charged a slot, so the slot's size is a cost of
-    /// every flonum, closure and identifier: 72 bytes, measured at
-    /// 8e3fc0bc and here. That is the largest payload, an exception's
-    /// kind, message and irritants at 24 bytes each, with the variant's
-    /// tag in a niche; an identifier's is 64. A macro object's carried
-    /// relinks (#837) took its payload from 24 bytes to 40, under both,
-    /// and a carried relink is 48, which `payload_bytes` charges per
-    /// relink. Pinned exactly, so that a payload that moves the slot is
+    /// every bignum, record and identifier: 64 bytes, a ratnum's two
+    /// `BigInt`s at 32 each with the variant's tag in a niche. It was 72
+    /// until 5c.10 (#1055) moved the exception, whose kind, message and
+    /// irritants took 24 each. A carried relink (#837) is 48, which
+    /// `payload_bytes` charges a macro object per relink. Pinned exactly, so that a payload that moves the slot is
     /// seen and measured before it is accepted.
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_object_slots_size_is_watched() {
-        assert_eq!(OBJECT_SLOT_BYTES, 72);
+        assert_eq!(OBJECT_SLOT_BYTES, 64);
         assert_eq!(size_of::<crate::binding_record::CarriedRelink>(), 48);
     }
 

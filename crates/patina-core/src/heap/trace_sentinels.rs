@@ -20,7 +20,6 @@ use crate::cont_value::{ContEnv, ContValue, ExceptionHandler, PromptFrame};
 use crate::continuation::{CpsContinuation, WindRecord};
 use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, CpsPrimitive, LambdaShape};
 use crate::environment::Environment;
-use crate::error::ExceptionKind;
 use crate::link_table::LinkTable;
 use crate::scope::{ScopeId, ScopeSet};
 use crate::tagged_value::TaggedValue;
@@ -954,18 +953,23 @@ fn complex_parts() {
     assert_eq!(heap.get_complex(complex), Some((real, imag)));
 }
 
+/// An error object's three words (5c.10, #1055), a sentinel in each, which
+/// the object's one maker takes as words; and an irritant through the list.
 #[test]
-fn exception_irritants() {
-    objects_keep_their_sentinels(|_, heap, s| {
-        vec![HeapObjectData::Exception {
-            kind: ExceptionKind::Error,
-            message: String::from("sentinel"),
-            irritants: vec![
-                s.pair(heap, "HeapObjectData::Exception.irritants"),
-                s.string(heap, "HeapObjectData::Exception.irritants"),
-            ],
-        }]
-    });
+fn condition_words() {
+    let mut heap = Heap::new();
+    let mut s = Sentinels::new(&mut heap);
+    let message = s.string(&mut heap, "Condition.message");
+    let irritant = s.vector(&mut heap, "Condition.irritants' first");
+    let irritants = heap.alloc_pair(irritant, TaggedValue::NULL);
+    let extra = s.string(&mut heap, "Condition.extra");
+    let condition = heap.alloc_condition(5, message, irritants, extra);
+    collect_from(&mut heap, &[condition]);
+    s.assert_survived(&heap);
+    assert_eq!(
+        heap.condition_words(condition),
+        Some((message, irritants, extra))
+    );
 }
 
 /// A tree-walker closure's host payload (#990), both its fields: the
@@ -1024,21 +1028,25 @@ fn a_shared_shape_keeps_its_body_for_each_closure() {
     super::sentinels::assert_freed(&heap, held, "a shape no closure reaches");
 }
 
-/// A record type's name and fields' names (4g.5, #1023). They are interned
-/// symbols, roots until 5c, so the sentinels stand in values no table holds,
-/// as a prompt tag's name does: the trace must reach each.
+/// A record type's name and its fields' names (4g.5, #1023; 5c.10), a
+/// sentinel in place of each symbol, so that the trace alone keeps it.
 #[test]
 fn record_type_name_and_fields() {
-    objects_keep_their_sentinels(|_, heap, s| {
-        vec![HeapObjectData::RecordType {
-            name: s.pair(heap, "HeapObjectData::RecordType.name"),
-            fields: vec![
-                s.pair(heap, "HeapObjectData::RecordType.fields"),
-                s.vector(heap, "HeapObjectData::RecordType.fields"),
-            ]
-            .into_boxed_slice(),
-        }]
-    });
+    let mut heap = Heap::new();
+    let mut s = Sentinels::new(&mut heap);
+    let name = s.pair(&mut heap, "RecordType.name");
+    let fields = vec![
+        s.pair(&mut heap, "RecordType.field_names' first"),
+        s.vector(&mut heap, "RecordType.field_names' second"),
+    ];
+    let names = heap.alloc_vector(fields.clone());
+    let record_type = heap.alloc_record_type_over(name, names);
+    collect_from(&mut heap, &[record_type]);
+    s.assert_survived(&heap);
+    assert_eq!(
+        heap.record_type_parts(record_type),
+        Some((name, &fields[..]))
+    );
 }
 
 #[test]

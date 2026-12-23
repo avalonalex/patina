@@ -111,16 +111,12 @@ impl Sentinels {
                 let spelled = heap.get_string_as_utf8(*value);
                 assert_eq!(spelled, format!("sentinel {}", number.as_fixnum().unwrap()));
                 number
+            } else if let Some(name) = heap.record_type_name(*value) {
+                assert_eq!(name, format!("sentinel {}", number.as_fixnum().unwrap()));
+                number
             } else {
                 match heap.get_object(*value) {
                     HeapObjectData::Values(values) => values[0],
-                    HeapObjectData::RecordType { name, .. } => {
-                        assert_eq!(
-                            heap.get_symbol_name(*name),
-                            Some(&*format!("sentinel {}", number.as_fixnum().unwrap()))
-                        );
-                        number
-                    }
                     other => panic!("{field}: its sentinel became {other:?}"),
                 }
             };

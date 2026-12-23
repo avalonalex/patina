@@ -2594,8 +2594,8 @@ picks up by their prefix, each held to having allocated nothing, wherever
 the refused relink stands among the object's; `heap/check.rs`'s
 `a_macro_literal_that_is_a_retired_register_panics`, the control of the
 literals' check (#718) that the same allocator makes; and
-`account.rs`'s `the_object_slots_size_is_watched` (72 bytes, as before
-the payload grew) and `a_macros_relinks_are_charged_and_counted_live` (48
+`account.rs`'s `the_object_slots_size_is_watched` (64 bytes, 72
+until error objects left the arena in 5c.10) and `a_macros_relinks_are_charged_and_counted_live` (48
 bytes a relink at allocation, and live with the macro). The census's
 count of a relink as a word of the object is
 `a_macros_relinks_are_words_of_the_object`, in core's lib tests with the

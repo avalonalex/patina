@@ -781,6 +781,40 @@ fn numbers_mark_the_same() {
     assert_eq!(outcome.marked, expected, "what each reached number keeps");
 }
 
+/// Error objects and record types mark the same whichever marking reaches
+/// them (5c.10, #1055), as the tests above: an error object keeps its three
+/// words, a record type its name and its fields' names, a dead one nothing,
+/// and either keys an ephemeron, kept and dead.
+#[test]
+fn conditions_and_record_types_mark_the_same() {
+    let (outcome, ..) = compare(|heap| {
+        let (mut made, mut roots) = (Vec::new(), Vec::new());
+        for keep in [true, false] {
+            let [message, irritant, extra, name, field] = [1, 2, 3, 4, 5].map(|n| pair(heap, n));
+            let irritants = heap.alloc_pair(irritant, TaggedValue::NULL);
+            let condition = heap.alloc_condition(5, message, irritants, extra);
+            let names = heap.alloc_vector(vec![field]);
+            let record_type = heap.alloc_record_type_over(name, names);
+            let [by_condition, by_type] = [6, 7].map(|n| pair(heap, n));
+            roots.push(heap.alloc_ephemeron(condition, by_condition));
+            roots.push(heap.alloc_ephemeron(record_type, by_type));
+            made.extend([condition, message, irritants, irritant, extra]);
+            made.extend([record_type, name, names, field, by_condition, by_type]);
+            if keep {
+                roots.extend([condition, record_type]);
+            }
+        }
+        Shape {
+            roots,
+            made,
+            ..Shape::default()
+        }
+    });
+    let mut expected = vec![Some(true); 11];
+    expected.extend([Some(false); 11]);
+    assert_eq!(outcome.marked, expected, "what each reached holder keeps");
+}
+
 /// What the epilogue's steps 6 to 8 judge — plain and file ports, the
 /// owners of host payloads, code descriptors — finished alike, whether the
 /// classification and the table passes run around core's sweep or in

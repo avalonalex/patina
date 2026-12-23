@@ -303,13 +303,8 @@ const DROP_PAYLOADS: &[(&str, &str)] = &[
     // limbs, which move with the bignums.
     ("Rational.0", "5d"),
     ("Bytevector.0", "5d"),
-    // §6's condition: header(kind), message, irritants, extra.
-    ("Exception.kind", "5c"),
-    ("Exception.message", "5c"),
-    ("Exception.irritants", "5c"),
     // §6's host handle: header(kind), host id, optional literal vector.
     ("Macro.literals", "5c"),
-    ("RecordType.fields", "5c"),
     ("Record.fields", "5d"),
     ("Values.0", "5d"),
     ("VmContinuation.words", "5d"),

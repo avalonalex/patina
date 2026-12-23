@@ -5,8 +5,10 @@
 //! (`heap/block_code.rs`), a symbol (`heap/symbols.rs`), a binding's cell
 //! and record (`heap/block_records.rs`) and the kinds of a word or two that
 //! own nothing in Rust (`heap/block_boxes.rs`, 5c.10), flonums and complex
-//! numbers (`heap/block_numbers.rs`, 5c.10), and an ephemeron
-//! (`heap/block_ephemerons.rs`, 5c.10), have modules of their own.
+//! numbers (`heap/block_numbers.rs`, 5c.10), an ephemeron
+//! (`heap/block_ephemerons.rs`, 5c.10), an error object
+//! (`heap/block_conditions.rs`, 5c.10) and a record type
+//! (`heap/block_record_types.rs`, 5c.10), have modules of their own.
 //!
 //! **The word.** The object's address with the transitional map's tag
 //! `111`, which core's layout table reads as `1111`, by its header, until 5f
@@ -58,9 +60,9 @@ use super::block_numbers;
 use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
 use super::layouts::{
-    BindingRecord, Code, Complex, CoreSyntax, Ephemeron, Flonum, GlobalCell, LabelPlaceholder,
-    LoneSymbol, LongSymbol, MutableCell, Parameter, Primitive, Promise, PromiseBox, PromptTag,
-    Specifier, Symbol, TwClosure, TwContinuation,
+    BindingRecord, Code, Complex, Condition, CoreSyntax, Ephemeron, Flonum, GlobalCell,
+    LabelPlaceholder, LoneSymbol, LongSymbol, MutableCell, Parameter, Primitive, Promise,
+    PromiseBox, PromptTag, RecordType, Specifier, Symbol, TwClosure, TwContinuation,
 };
 use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, check_storable};
 use crate::procedure::{Arity, Procedure};
@@ -100,6 +102,8 @@ pub(super) const CORE_SYNTAX: u64 = header_code(&CoreSyntax::LAYOUT);
 pub(super) const FLONUM: u64 = header_code(&Flonum::LAYOUT);
 pub(super) const COMPLEX: u64 = header_code(&Complex::LAYOUT);
 pub(super) const EPHEMERON: u64 = header_code(&Ephemeron::LAYOUT);
+pub(super) const CONDITION: u64 = header_code(&Condition::LAYOUT);
+pub(super) const RECORD_TYPE: u64 = header_code(&RecordType::LAYOUT);
 
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
@@ -134,6 +138,10 @@ pub(super) enum BlockObject {
     Complex,
     /// An ephemeron (`heap/block_ephemerons.rs`, 5c.10).
     Ephemeron,
+    /// An error object (`heap/block_conditions.rs`, 5c.10).
+    Condition,
+    /// A record type (`heap/block_record_types.rs`, 5c.10).
+    RecordType,
 }
 
 /// A parameter's header payload where it has a converter; 0 where it has
@@ -239,7 +247,8 @@ impl Heap {
         }
         // SAFETY: a value or fixnum field of an object that an allocator of
         // this module or of a kind's own (`heap/block_boxes.rs`,
-        // `heap/block_numbers.rs`, `heap/block_ephemerons.rs`) made, which
+        // `heap/block_numbers.rs`, `heap/block_ephemerons.rs`,
+        // `heap/block_conditions.rs`, `heap/block_record_types.rs`) made, which
         // only those modules write, each time with a value of this heap or a
         // fixnum, and the marker, with `BWP`, an immediate.
         unsafe { TaggedValue::from_word(word) }
@@ -281,7 +290,32 @@ impl Heap {
         self.object_word(start)
     }
 
-    /// The second field's slot of `tv`, an object of 32 B,
+    /// An object of `words`, a whole kind's, header and padding included,
+    /// allocated old in the non-moving space.
+    ///
+    /// # Panics
+    ///
+    /// While a collection has the collector out.
+    pub(super) fn alloc_old_words<const N: usize>(&mut self, words: [u64; N]) -> TaggedValue {
+        const { assert!(N > 0 && N.is_multiple_of(2), "a kind of whole granules") };
+        let bytes = N * 8;
+        self.note_alloc(bytes);
+        self.block_objects_since_gc += 1;
+        self.block_bytes_since_gc += bytes;
+        let Some(region) = self.region.as_ref() else {
+            collector_out()
+        };
+        let start = region.alloc_old(&self.mutator, bytes);
+        // SAFETY: initializing stores into the `bytes` bytes `alloc_old`
+        // just took for this heap's carrier: 16-aligned, of the data,
+        // reached through the reservation's provenance, and named by no word
+        // until this one is made (the raw access `HeapSlot::at`'s contract
+        // allows for an object's words written as it is made).
+        unsafe { start.cast().write(words) };
+        self.object_word(start)
+    }
+
+    /// The second field's slot of `tv`, an object of two granules or more,
     /// whose header its caller has read.
     #[inline]
     #[track_caller]
@@ -314,6 +348,8 @@ impl Heap {
             FLONUM => Some(BlockObject::Flonum),
             COMPLEX => Some(BlockObject::Complex),
             EPHEMERON => Some(BlockObject::Ephemeron),
+            CONDITION => Some(BlockObject::Condition),
+            RECORD_TYPE => Some(BlockObject::RecordType),
             _ => None,
         }
     }
@@ -341,6 +377,8 @@ impl Heap {
             Some(BlockObject::Flonum) => HeapObjectType::Real,
             Some(BlockObject::Complex) => HeapObjectType::Complex,
             Some(BlockObject::Ephemeron) => HeapObjectType::Ephemeron,
+            Some(BlockObject::Condition) => HeapObjectType::Exception,
+            Some(BlockObject::RecordType) => HeapObjectType::RecordType,
             None => HeapObjectType::Free,
         }
     }
@@ -839,6 +877,27 @@ impl Heap {
                     .expect("an ephemeron, by its header");
                 edges.ephemeron_pair(tv, pair);
             }
+            // Its message, its irritants' list, and a custom kind's name.
+            // Not traced: which kind it is, in its header.
+            Some(BlockObject::Condition) => {
+                let (message, irritants, extra) = self
+                    .condition_words(tv)
+                    .expect("a condition, by its header");
+                edges.value(message);
+                edges.value(irritants);
+                edges.value(extra);
+            }
+            // Its name, a symbol, and its fields' names, a vector of them
+            // (4g.5, #1023), which these edges keep, the intern table being
+            // weak (5c.6). Its parent and its uid are `#f`, and its other
+            // words fixnums.
+            Some(BlockObject::RecordType) => {
+                let (name, fields) = self
+                    .record_type_words(tv)
+                    .expect("a record type, by its header");
+                edges.value(name);
+                edges.value(fields);
+            }
             // A primitive's index, a datum label's number, which syntactic
             // keyword, and an `f64`: no value.
             Some(
@@ -895,6 +954,8 @@ impl Heap {
             Some(BlockObject::Flonum) => block_numbers::FLONUM_BYTES,
             Some(BlockObject::Complex) => block_numbers::COMPLEX_BYTES,
             Some(BlockObject::Ephemeron) => super::block_ephemerons::EPHEMERON_BYTES,
+            Some(BlockObject::Condition) => super::block_conditions::CONDITION_BYTES,
+            Some(BlockObject::RecordType) => super::block_record_types::RECORD_TYPE_BYTES,
             Some(BlockObject::Code) | None => unreachable!("sized elsewhere, or no object"),
         }
     }

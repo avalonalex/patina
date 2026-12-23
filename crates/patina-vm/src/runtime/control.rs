@@ -1095,11 +1095,8 @@ pub(super) fn vm_raise_value(
         // An interrupt no handler took, whether a poll raised it or a
         // declining `guard` raised it again, leaves as the interrupt it is,
         // for the runner that ends a script on one (#701).
-        let interrupt = state
-            .heap()
-            .borrow()
-            .get_exception(exception)
-            .is_some_and(|(kind, _, _)| *kind == patina_core::ExceptionKind::Interrupt);
+        let interrupt = state.heap().borrow().exception_kind(exception)
+            == Some(patina_core::ExceptionKind::Interrupt);
         if interrupt {
             return Err(VmError::Interrupt);
         }

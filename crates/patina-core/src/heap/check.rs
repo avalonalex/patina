@@ -115,17 +115,6 @@ mod checked {
             }
         }
 
-        /// [`Self::check`] for an accessor that answers `None` for an index
-        /// past the arena rather than panicking, so that it still does.
-        #[inline]
-        pub(crate) fn check_if_present(&self, arena: &'static str, tv: TaggedValue) {
-            if let Some(&slot) = self.slots.get(tv.heap_index() as usize)
-                && slot != u32::from(tv.generation())
-            {
-                stale_reference(arena, tv, slot);
-            }
-        }
-
         /// The marker's check (`GcVisitor::visit`): panic if a root or a
         /// traced edge names a slot that was freed and reused since the
         /// reference was made, which sweep cannot see because the slot is
@@ -213,9 +202,6 @@ mod unchecked {
 
         #[inline(always)]
         pub(crate) fn check(&self, _arena: &'static str, _tv: TaggedValue) {}
-
-        #[inline(always)]
-        pub(crate) fn check_if_present(&self, _arena: &'static str, _tv: TaggedValue) {}
 
         #[inline(always)]
         pub(crate) fn check_reached(&self, _arena: &'static str, _tv: TaggedValue) {}
@@ -614,12 +600,13 @@ mod tests {
         }
     );
 
-    // The nine accessors that index the object arena directly, and answered
+    // The accessors that indexed the object arena directly, and answered
     // `None` or `false` for a freed slot before #621.
 
     control!(
+        /// An error object (5c.10), whose words are its own string and list.
         get_exception_of_a_freed_exception,
-        "use-after-free: object slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (heap, dead) =
                 freed(|heap| heap.alloc_exception(ExceptionKind::Error, "e".into(), vec![]));
@@ -797,6 +784,16 @@ mod tests {
         {
             let (heap, dead) = freed(|heap| heap.alloc_real(1.5));
             heap.get_real(dead);
+        }
+    );
+
+    control!(
+        /// A record type (5c.10), in the non-moving space.
+        record_type_name_of_a_freed_record_type,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(|heap| heap.alloc_record_type("gone", &["x"]));
+            heap.record_type_name(dead);
         }
     );
 
