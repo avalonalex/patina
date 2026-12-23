@@ -791,6 +791,27 @@ mod tests {
     );
 
     control!(
+        /// A flonum (5c.10), as arithmetic reads one.
+        get_real_of_a_freed_flonum,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(|heap| heap.alloc_real(1.5));
+            heap.get_real(dead);
+        }
+    );
+
+    control!(
+        /// A complex number (5c.10), through the read of any number.
+        numeric_nan_of_a_freed_complex,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) =
+                freed(|heap| heap.alloc_complex(TaggedValue::fixnum(1), TaggedValue::fixnum(2)));
+            heap.is_numeric_nan(dead);
+        }
+    );
+
+    control!(
         /// A promise read as `force` reads it (5c.10).
         promise_state_of_a_freed_promise,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",

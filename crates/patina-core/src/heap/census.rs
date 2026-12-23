@@ -26,8 +26,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
     match data {
         H::BigInt(b) => nd(b),
         H::Rational(r) => nd(r),
-        H::Real(f) => nd(f),
-        H::Complex { real, imag } => nd(real) || nd(imag),
         H::Bytevector(v) => nd(v),
         H::Exception {
             kind,
@@ -71,8 +69,8 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
     let (variant, len, bytes) = match data {
         H::BigInt(b) => (0, 0, 8 + 8 * digits(b)),
         H::Rational(r) => (1, 0, 8 + 8 * (digits(r.numer()) + digits(r.denom()))),
-        H::Real(_) => (2, 0, 16),
-        H::Complex { .. } => (3, 0, 24),
+        // 2 and 3 are a flonum's and a complex number's, no arena object's
+        // since 5c.10 (#1055): `Heap::census_alloc_block` counts them.
         H::Bytevector(v) => (5, v.len(), 8 + round8(v.len() as u64)),
         H::Exception { irritants, .. } => {
             (6, irritants.len(), 8 + 8 * (2 + irritants.len() as u64))
@@ -247,120 +245,6 @@ impl Heap {
         );
     }
 
-    /// The bytes and class of the object other than a pair at granule
-    /// `granule`, if one starts there: what the survival scan of the blocks
-    /// counts in place of a pair's for it (5c.3, 5c.4, #1055). Validated as
-    /// the marker validates a word, and never refused with a panic, since
-    /// the scan asks of granules a collection may have freed.
-    fn census_block_object_at(&self, data: u64, granule: usize) -> Option<(u64, usize)> {
-        let address = data + 16 * granule as u64;
-        let regions = self.regions();
-        let table = &super::layouts::CORE_LAYOUT;
-        if let Some((kind, start)) =
-            regions.object_start(table, patina_gc::Word::from_raw(address | 0b111))
-        {
-            // A parameter (5c.5). An immortal primitive is refused, as the
-            // marker refuses one, and reads as 16 B of the pair's class.
-            if kind == super::layouts::Parameter::KIND {
-                let bytes = super::block_objects::PARAMETER_BYTES as u64;
-                let class = imp::class_of(Arena::Object, Variant(imp::V_PARAMETER));
-                return Some((bytes, class));
-            }
-            let handle = [
-                (super::layouts::TwClosure::KIND, imp::V_TW_CLOSURE),
-                (super::layouts::TwContinuation::KIND, imp::V_TW_CONTINUATION),
-                (super::layouts::Specifier::KIND, imp::V_SPECIFIER),
-            ];
-            if let Some((_, variant)) = handle.into_iter().find(|&(k, _)| k == kind) {
-                let bytes = super::block_objects::HANDLE_BYTES as u64;
-                return Some((bytes, imp::class_of(Arena::Object, Variant(variant))));
-            }
-            // A binding's cell and record (5c.8).
-            let binding = [
-                (super::layouts::GlobalCell::KIND, imp::V_GLOBAL_CELL),
-                (super::layouts::BindingRecord::KIND, imp::V_BINDING_RECORD),
-            ];
-            if let Some((_, variant)) = binding.into_iter().find(|&(k, _)| k == kind) {
-                let bytes = super::block_records::RECORD_BYTES as u64;
-                return Some((bytes, imp::class_of(Arena::Object, Variant(variant))));
-            }
-            // The kinds of a word or two (5c.10); an immortal marker is
-            // refused as a primitive is.
-            use super::block_boxes as boxes;
-            let boxed = [
-                (
-                    super::layouts::MutableCell::KIND,
-                    imp::V_CELL,
-                    boxes::CELL_BYTES,
-                ),
-                (
-                    super::layouts::Promise::KIND,
-                    imp::V_PROMISE,
-                    boxes::PROMISE_BYTES,
-                ),
-                (
-                    super::layouts::PromiseBox::KIND,
-                    imp::V_PROMISE_BOX,
-                    boxes::PROMISE_BOX_BYTES,
-                ),
-                (
-                    super::layouts::PromptTag::KIND,
-                    imp::V_PROMPT_TAG,
-                    boxes::PROMPT_TAG_BYTES,
-                ),
-                (
-                    super::layouts::LabelPlaceholder::KIND,
-                    imp::V_PLACEHOLDER,
-                    boxes::PLACEHOLDER_BYTES,
-                ),
-            ];
-            if let Some((_, variant, bytes)) = boxed.into_iter().find(|&(k, ..)| k == kind) {
-                let class = imp::class_of(Arena::Object, Variant(variant));
-                return Some((bytes as u64, class));
-            }
-            // A symbol (5c.6), sized by its header; the scan does not count
-            // the name a long one's entry holds.
-            let symbol = imp::class_of(Arena::Object, Variant(imp::V_SYMBOL));
-            if kind == super::layouts::LongSymbol::KIND {
-                return Some((super::symbols::LONG_BYTES as u64, symbol));
-            }
-            if [
-                super::layouts::Symbol::KIND,
-                super::layouts::LoneSymbol::KIND,
-            ]
-            .contains(&kind)
-            {
-                // SAFETY: the header of the symbol `object_start` found.
-                let header = unsafe { start.cast::<u64>().read() };
-                let bytes = super::symbols::symbol_bytes((header >> 16) as usize);
-                return Some((bytes as u64, symbol));
-            }
-            if kind != super::layouts::Code::KIND {
-                return None;
-            }
-            // SAFETY: the header of the descriptor `object_start` found.
-            let header = unsafe { start.cast::<u64>().read() };
-            let n = (header >> 16) as usize;
-            let bytes = super::layouts::Code::LAYOUT.size_for(n)? as u64;
-            return Some((bytes, imp::class_of(Arena::Object, Variant(imp::V_CODE))));
-        }
-        // A closure, sized by its descriptor's count: `object_start`
-        // validated the descriptor as the marker does.
-        let (kind, start) =
-            regions.object_start(table, patina_gc::Word::from_raw(address | 0b110))?;
-        if kind != super::layouts::Closure::KIND {
-            return None;
-        }
-        // SAFETY: word 0 of the closure `object_start` found, its descriptor.
-        let code = unsafe { start.cast::<u64>().read() };
-        // SAFETY: a descriptor of this heap, which `object_start` validated,
-        // read only for its counts.
-        let code = unsafe { TaggedValue::from_word(patina_gc::Word::from_raw(code)) };
-        let words = self.counts_of_code(code).words;
-        let bytes = super::block_closures::closure_bytes(words) as u64;
-        Some((bytes, imp::class_of(Arena::Object, Variant(imp::V_CLOSURE))))
-    }
-
     /// The census's slot of the pair `value`: its granule's number in the
     /// data (5b.5, #1054).
     fn census_granule(&self, value: TaggedValue) -> u32 {
@@ -420,9 +304,7 @@ impl Heap {
                 let pair = unsafe { TaggedValue::from_word(word) };
                 self.survives(marks, pair)
             },
-            // A code descriptor's start granule is its slot too (5c.3), and a
-            // VM closure's (5c.4).
-            |i| self.census_block_object_at(data, i).unwrap_or((16, 0)),
+            |_| unreachable!("recorded at allocation"),
         );
         imp::scan_arena(
             &mut scan,
@@ -468,15 +350,6 @@ mod tests {
     #[test]
     fn a_variants_drop_flag_is_its_payloads_types() {
         let rows: Vec<(&str, HeapObjectData, bool)> = vec![
-            ("Real", HeapObjectData::Real(1.5), false),
-            (
-                "Complex",
-                HeapObjectData::Complex {
-                    real: TaggedValue::fixnum(1),
-                    imag: TaggedValue::fixnum(2),
-                },
-                false,
-            ),
             // Plain since its location became an id in the document
             // tables (#791), and its scope set one in the scope-set table
             // (#788).

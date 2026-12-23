@@ -4,7 +4,8 @@
 //! handles are here, and what every headered kind shares. A code descriptor
 //! (`heap/block_code.rs`), a symbol (`heap/symbols.rs`), a binding's cell
 //! and record (`heap/block_records.rs`) and the kinds of a word or two that
-//! own nothing in Rust (`heap/block_boxes.rs`, 5c.10) have modules of their
+//! own nothing in Rust (`heap/block_boxes.rs`, 5c.10), and flonums and
+//! complex numbers (`heap/block_numbers.rs`, 5c.10), have modules of their
 //! own.
 //!
 //! **The word.** The object's address with the transitional map's tag
@@ -52,12 +53,14 @@ use std::rc::Rc;
 use super::account;
 #[cfg(test)]
 use super::block_boxes;
+#[cfg(test)]
+use super::block_numbers;
 use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
 use super::layouts::{
-    BindingRecord, Code, CoreSyntax, GlobalCell, LabelPlaceholder, LoneSymbol, LongSymbol,
-    MutableCell, Parameter, Primitive, Promise, PromiseBox, PromptTag, Specifier, Symbol,
-    TwClosure, TwContinuation,
+    BindingRecord, Code, Complex, CoreSyntax, Flonum, GlobalCell, LabelPlaceholder, LoneSymbol,
+    LongSymbol, MutableCell, Parameter, Primitive, Promise, PromiseBox, PromptTag, Specifier,
+    Symbol, TwClosure, TwContinuation,
 };
 use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, check_storable};
 use crate::procedure::{Arity, Procedure};
@@ -94,6 +97,8 @@ pub(super) const PROMISE_BOX: u64 = header_code(&PromiseBox::LAYOUT);
 pub(super) const PROMPT_TAG: u64 = header_code(&PromptTag::LAYOUT);
 pub(super) const LABEL_PLACEHOLDER: u64 = header_code(&LabelPlaceholder::LAYOUT);
 pub(super) const CORE_SYNTAX: u64 = header_code(&CoreSyntax::LAYOUT);
+pub(super) const FLONUM: u64 = header_code(&Flonum::LAYOUT);
+pub(super) const COMPLEX: u64 = header_code(&Complex::LAYOUT);
 
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
@@ -123,6 +128,9 @@ pub(super) enum BlockObject {
     PromptTag,
     LabelPlaceholder,
     CoreSyntax,
+    /// The numbers of `heap/block_numbers.rs` (5c.10).
+    Flonum,
+    Complex,
 }
 
 /// A parameter's header payload where it has a converter; 0 where it has
@@ -155,6 +163,22 @@ const _: () = {
     assert!(kind_bytes(&TwContinuation::LAYOUT) == HANDLE_BYTES);
     assert!(kind_bytes(&Specifier::LAYOUT) == HANDLE_BYTES);
 };
+
+/// The second field of a kind of 32 B.
+pub(super) const SECOND: usize = 16;
+
+/// The word past a 32 B kind's last field: fixnum 0 (Invariant W).
+pub(super) const PADDING: u64 = 0;
+
+/// Where an allocation goes in the small-object space.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lane {
+    /// Beside the pairs: for what a program keeps as it keeps its pairs.
+    Pairs,
+    /// Apart, for what mostly dies before the next major
+    /// (`MarkRegion::alloc_apart_bound`, 5c.4).
+    Apart,
+}
 
 /// The panic of an accessor that read `GC_POISON`.
 #[cold]
@@ -211,9 +235,54 @@ impl Heap {
             read_poison(tv);
         }
         // SAFETY: a value or fixnum field of an object that this module's
-        // allocators or `heap/block_boxes.rs`'s made, which only those two
-        // modules write, each time with a value of this heap or a fixnum.
+        // allocators, `heap/block_boxes.rs`'s or `heap/block_numbers.rs`'s
+        // made, which only those modules write, each time with a value of this heap or a fixnum.
         unsafe { TaggedValue::from_word(word) }
+    }
+
+    /// An object of `words`, a whole kind's, header and padding included.
+    ///
+    /// # Panics
+    ///
+    /// While a collection has the collector out.
+    #[inline(always)]
+    pub(super) fn alloc_words<const N: usize>(
+        &mut self,
+        words: [u64; N],
+        lane: Lane,
+    ) -> TaggedValue {
+        const { assert!(N == 2 || N == 4, "a kind of one granule or two") };
+        let bytes = N * 8;
+        self.note_alloc(bytes);
+        self.block_objects_since_gc += 1;
+        self.block_bytes_since_gc += bytes;
+        let Some(region) = self.region.as_ref() else {
+            collector_out()
+        };
+        // SAFETY: the heap's carrier, bound to this collector when the heap
+        // was made (`Carrier::new_bound`), and never unbound.
+        let start = unsafe {
+            match lane {
+                Lane::Pairs => region.alloc_bound(&self.mutator, bytes),
+                Lane::Apart => region.alloc_apart_bound(&self.mutator, bytes),
+            }
+        };
+        // SAFETY: initializing stores into the `bytes` bytes the allocator
+        // just took: 16-aligned, of the data, reached through the
+        // reservation's provenance, and named by no word until this one is
+        // made (the raw access `HeapSlot::at`'s contract allows for an
+        // object's words written as it is made).
+        unsafe { start.cast().write(words) };
+        self.object_word(start)
+    }
+
+    /// The second field's slot of `tv`, an object of 32 B,
+    /// whose header its caller has read.
+    #[inline]
+    #[track_caller]
+    pub(super) fn second_slot(&self, tv: TaggedValue) -> &HeapSlot {
+        let start = Address::of_word(tv.to_word()).get();
+        self.regions().word_slot(Address::new(start + SECOND))
     }
 
     /// The kind of the `111` block object `tv`, by its header's type code:
@@ -237,6 +306,8 @@ impl Heap {
             PROMPT_TAG => Some(BlockObject::PromptTag),
             LABEL_PLACEHOLDER => Some(BlockObject::LabelPlaceholder),
             CORE_SYNTAX => Some(BlockObject::CoreSyntax),
+            FLONUM => Some(BlockObject::Flonum),
+            COMPLEX => Some(BlockObject::Complex),
             _ => None,
         }
     }
@@ -261,6 +332,8 @@ impl Heap {
             Some(BlockObject::PromptTag) => HeapObjectType::PromptTag,
             Some(BlockObject::LabelPlaceholder) => HeapObjectType::LabelPlaceholder,
             Some(BlockObject::CoreSyntax) => HeapObjectType::CoreSyntax,
+            Some(BlockObject::Flonum) => HeapObjectType::Real,
+            Some(BlockObject::Complex) => HeapObjectType::Complex,
             None => HeapObjectType::Free,
         }
     }
@@ -745,10 +818,18 @@ impl Heap {
                 let (_, name) = self.prompt_tag_parts(tv).expect("a tag, by its header");
                 edges.value(name);
             }
-            // A primitive's index, a datum label's number, and which
-            // syntactic keyword: no value.
+            Some(BlockObject::Complex) => {
+                let (real, imag) = self.get_complex(tv).expect("a complex, by its header");
+                edges.value(real);
+                edges.value(imag);
+            }
+            // A primitive's index, a datum label's number, which syntactic
+            // keyword, and an `f64`: no value.
             Some(
-                BlockObject::Primitive | BlockObject::LabelPlaceholder | BlockObject::CoreSyntax,
+                BlockObject::Primitive
+                | BlockObject::LabelPlaceholder
+                | BlockObject::CoreSyntax
+                | BlockObject::Flonum,
             ) => {}
             // A word that names no object holds nothing the walk can reach.
             None => {}
@@ -795,6 +876,8 @@ impl Heap {
             Some(BlockObject::PromptTag) => block_boxes::PROMPT_TAG_BYTES,
             Some(BlockObject::LabelPlaceholder) => block_boxes::PLACEHOLDER_BYTES,
             Some(BlockObject::CoreSyntax) => block_boxes::MARKER_BYTES,
+            Some(BlockObject::Flonum) => block_numbers::FLONUM_BYTES,
+            Some(BlockObject::Complex) => block_numbers::COMPLEX_BYTES,
             Some(BlockObject::Code) | None => unreachable!("sized elsewhere, or no object"),
         }
     }

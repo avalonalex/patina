@@ -28,9 +28,11 @@ pub mod attrs;
 mod block_boxes;
 mod block_closures;
 mod block_code;
+mod block_numbers;
 mod block_objects;
 mod block_pairs;
 mod block_records;
+use block_numbers::HeapNumber;
 use block_objects::BlockObject;
 #[cfg(test)]
 pub(crate) use block_objects::HANDLE_BYTES;
@@ -505,9 +507,9 @@ pub struct IdentifierData {
 /// use patina_core::TaggedValue;
 /// use patina_core::heap::{Heap, HeapObjectData};
 ///
-/// fn read_by_hand(heap: &Heap, real: TaggedValue) -> Option<f64> {
-///     match heap.get_object(real) {
-///         HeapObjectData::Real(value) => Some(*value),
+/// fn read_by_hand(heap: &Heap, bytes: TaggedValue) -> Option<usize> {
+///     match heap.get_object(bytes) {
+///         HeapObjectData::Bytevector(bytes) => Some(bytes.len()),
 ///         _ => None,
 ///     }
 /// }
@@ -519,9 +521,9 @@ pub struct IdentifierData {
 /// use patina_core::TaggedValue;
 /// use patina_core::heap::{Heap, HeapObjectType};
 ///
-/// fn read_by_accessor(heap: &Heap, real: TaggedValue) -> Option<f64> {
-///     match heap.get_object_type(real) {
-///         HeapObjectType::Real => heap.get_real(real),
+/// fn read_by_accessor(heap: &Heap, bytes: TaggedValue) -> Option<usize> {
+///     match heap.get_object_type(bytes) {
+///         HeapObjectType::Bytevector => heap.get_bytevector(bytes).map(<[u8]>::len),
 ///         _ => None,
 ///     }
 /// }
@@ -541,11 +543,6 @@ pub struct IdentifierData {
 pub enum HeapObjectData {
     BigInt(BigInt),
     Rational(BigRational),
-    Real(f64),
-    Complex {
-        real: TaggedValue,
-        imag: TaggedValue,
-    },
     Bytevector(Vec<u8>),
     /// Exception object with kind, message, and irritants (as TaggedValues)
     Exception {
@@ -653,8 +650,6 @@ impl HeapObjectData {
         match self {
             HeapObjectData::BigInt(_) => HeapObjectType::BigInt,
             HeapObjectData::Rational(_) => HeapObjectType::Rational,
-            HeapObjectData::Real(_) => HeapObjectType::Real,
-            HeapObjectData::Complex { .. } => HeapObjectType::Complex,
             HeapObjectData::Bytevector(_) => HeapObjectType::Bytevector,
             HeapObjectData::Exception { .. } => HeapObjectType::Exception,
             HeapObjectData::Port(_) => HeapObjectType::Port,
@@ -1762,16 +1757,6 @@ impl Heap {
         self.alloc_object(HeapObjectData::Rational(r))
     }
 
-    /// Allocate a Real (boxed f64)
-    pub fn alloc_real(&mut self, f: f64) -> TaggedValue {
-        self.alloc_object(HeapObjectData::Real(f))
-    }
-
-    /// Allocate a Complex number
-    pub fn alloc_complex(&mut self, real: TaggedValue, imag: TaggedValue) -> TaggedValue {
-        self.alloc_object(HeapObjectData::Complex { real, imag })
-    }
-
     /// Allocate a bytevector
     pub fn alloc_bytevector(&mut self, bytes: Vec<u8>) -> TaggedValue {
         self.alloc_object(HeapObjectData::Bytevector(bytes))
@@ -2845,18 +2830,6 @@ impl Heap {
         tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Rational(_))
     }
 
-    /// Check if value is a Real (boxed f64)
-    #[inline]
-    pub fn is_real(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Real(_))
-    }
-
-    /// Check if value is a Complex number
-    #[inline]
-    pub fn is_complex(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Complex { .. })
-    }
-
     /// Check if value is a bytevector
     #[inline]
     pub fn is_bytevector(&self, tv: TaggedValue) -> bool {
@@ -3208,6 +3181,8 @@ impl Heap {
                 Some(BlockObject::PromptTag) => "continuation-prompt-tag",
                 Some(BlockObject::LabelPlaceholder) => "label-placeholder",
                 Some(BlockObject::CoreSyntax) => "syntax",
+                Some(BlockObject::Flonum) => "real",
+                Some(BlockObject::Complex) => "complex",
                 None => "unknown",
             };
         }
@@ -3215,8 +3190,6 @@ impl Heap {
             match self.get_object(tv) {
                 HeapObjectData::BigInt(_) => "integer",
                 HeapObjectData::Rational(_) => "rational",
-                HeapObjectData::Real(_) => "real",
-                HeapObjectData::Complex { .. } => "complex",
                 HeapObjectData::Bytevector(_) => "bytevector",
                 HeapObjectData::Exception { .. } => "error-object",
                 HeapObjectData::Port(_) => "port",
@@ -3238,15 +3211,7 @@ impl Heap {
     /// Check if value is any kind of number (fixnum, bigint, rational, real, complex)
     #[inline]
     pub fn is_number(&self, tv: TaggedValue) -> bool {
-        tv.is_fixnum()
-            || (tv.is_arena_object()
-                && matches!(
-                    self.get_object(tv),
-                    HeapObjectData::BigInt(_)
-                        | HeapObjectData::Rational(_)
-                        | HeapObjectData::Real(_)
-                        | HeapObjectData::Complex { .. }
-                ))
+        tv.is_fixnum() || self.number(tv).is_some()
     }
 
     /// Check if value is an integer (fixnum or bigint)
@@ -3278,14 +3243,14 @@ impl Heap {
         if tv.is_fixnum() {
             return false;
         }
-        if !tv.is_arena_object() {
+        let Some(number) = self.number(tv) else {
             return false;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Real(_) => true,
-            HeapObjectData::Complex { real, imag } => {
+        };
+        match number {
+            HeapNumber::Real(_) => true,
+            HeapNumber::Complex { real, imag } => {
                 // Complex is inexact if either part is inexact
-                self.is_inexact_number(*real) || self.is_inexact_number(*imag)
+                self.is_inexact_number(real) || self.is_inexact_number(imag)
             }
             _ => false,
         }
@@ -3298,12 +3263,12 @@ impl Heap {
         if tv.is_fixnum() {
             return tv.as_fixnum_unchecked() == 0;
         }
-        if !tv.is_arena_object() {
+        let Some(number) = self.number(tv) else {
             return false;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(n) => n.sign() == num_bigint::Sign::NoSign,
-            HeapObjectData::Rational(r) => {
+        };
+        match number {
+            HeapNumber::BigInt(n) => n.sign() == num_bigint::Sign::NoSign,
+            HeapNumber::Rational(r) => {
                 use num_traits::Zero;
                 r.is_zero()
             }
@@ -3317,15 +3282,12 @@ impl Heap {
         if tv.is_fixnum() {
             return true;
         }
-        if !tv.is_arena_object() {
+        let Some(number) = self.number(tv) else {
             return false;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(_) | HeapObjectData::Rational(_) | HeapObjectData::Real(_) => {
-                true
-            }
-            HeapObjectData::Complex { imag, .. } => self.is_exact_zero(*imag),
-            _ => false,
+        };
+        match number {
+            HeapNumber::BigInt(_) | HeapNumber::Rational(_) | HeapNumber::Real(_) => true,
+            HeapNumber::Complex { imag, .. } => self.is_exact_zero(imag),
         }
     }
 
@@ -3336,16 +3298,15 @@ impl Heap {
         if tv.is_fixnum() {
             return true;
         }
-        if !tv.is_arena_object() {
+        let Some(number) = self.number(tv) else {
             return false;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(_) | HeapObjectData::Rational(_) => true,
-            HeapObjectData::Real(f) => f.is_finite(),
-            HeapObjectData::Complex { real, imag } => {
-                self.is_exact_zero(*imag) && self.numeric_is_finite(*real).unwrap_or(false)
+        };
+        match number {
+            HeapNumber::BigInt(_) | HeapNumber::Rational(_) => true,
+            HeapNumber::Real(f) => f.is_finite(),
+            HeapNumber::Complex { real, imag } => {
+                self.is_exact_zero(imag) && self.numeric_is_finite(real).unwrap_or(false)
             }
-            _ => false,
         }
     }
 
@@ -3356,20 +3317,19 @@ impl Heap {
         if tv.is_fixnum() {
             return true;
         }
-        if !tv.is_arena_object() {
+        let Some(number) = self.number(tv) else {
             return false;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(_) => true,
-            HeapObjectData::Rational(r) => {
+        };
+        match number {
+            HeapNumber::BigInt(_) => true,
+            HeapNumber::Rational(r) => {
                 use num_bigint::BigInt;
                 r.denom() == &BigInt::from(1)
             }
-            HeapObjectData::Real(f) => f.is_finite() && f.trunc() == *f,
-            HeapObjectData::Complex { real, imag } => {
-                self.is_exact_zero(*imag) && self.is_integer_r7rs(*real)
+            HeapNumber::Real(f) => f.is_finite() && f.trunc() == f,
+            HeapNumber::Complex { real, imag } => {
+                self.is_exact_zero(imag) && self.is_integer_r7rs(real)
             }
-            _ => false,
         }
     }
 
@@ -3418,6 +3378,9 @@ impl Heap {
 
         // Both are heap objects - compare by type and value for numbers
         if !a.is_arena_object() || !b.is_arena_object() {
+            if let Some(eqv) = self.block_numbers_eqv(a, b) {
+                return eqv;
+            }
             return a.is_object() && b.is_object() && self.names_eqv(a, b);
         }
 
@@ -3426,18 +3389,6 @@ impl Heap {
             (HeapObjectData::BigInt(a_val), HeapObjectData::BigInt(b_val)) => a_val == b_val,
             // Rational comparison
             (HeapObjectData::Rational(a_val), HeapObjectData::Rational(b_val)) => a_val == b_val,
-            (HeapObjectData::Real(a_val), HeapObjectData::Real(b_val)) => real_eqv(*a_val, *b_val),
-            // Complex comparison - recursively compare real and imaginary parts
-            (
-                HeapObjectData::Complex {
-                    real: a_real,
-                    imag: a_imag,
-                },
-                HeapObjectData::Complex {
-                    real: b_real,
-                    imag: b_imag,
-                },
-            ) => self.values_eqv(*a_real, *b_real) && self.values_eqv(*a_imag, *b_imag),
             // Native Identifier comparison (eqv? compares by name only, like
             // symbols): by the names' words, since each spelling is one
             // interned symbol (#790). A relinked identifier's name is a
@@ -3502,6 +3453,10 @@ impl Heap {
 
         // Both are heap objects
         if !a.is_arena_object() || !b.is_arena_object() {
+            // Numbers, by `eqv?`.
+            if let Some(eqv) = self.block_numbers_eqv(a, b) {
+                return eqv;
+            }
             return a.is_object() && b.is_object() && self.are_namesakes(a, b);
         }
 
@@ -3509,17 +3464,6 @@ impl Heap {
             // Numeric types - use eqv? semantics
             (HeapObjectData::BigInt(a_val), HeapObjectData::BigInt(b_val)) => a_val == b_val,
             (HeapObjectData::Rational(a_val), HeapObjectData::Rational(b_val)) => a_val == b_val,
-            (HeapObjectData::Real(a_val), HeapObjectData::Real(b_val)) => real_eqv(*a_val, *b_val),
-            (
-                HeapObjectData::Complex {
-                    real: a_real,
-                    imag: a_imag,
-                },
-                HeapObjectData::Complex {
-                    real: b_real,
-                    imag: b_imag,
-                },
-            ) => self.values_equal(*a_real, *b_real) && self.values_equal(*a_imag, *b_imag),
 
             // Native Bytevector comparison
             (HeapObjectData::Bytevector(a_bytes), HeapObjectData::Bytevector(b_bytes)) => {
@@ -3866,6 +3810,17 @@ impl Heap {
         if let Some(hash) = self.symbol_hash(tv) {
             return hash;
         }
+        // A flonum or a complex number, a block object
+        match self.block_number(tv) {
+            Some(HeapNumber::Real(f)) if f.is_nan() => return 0x7ff8000000000000,
+            Some(HeapNumber::Real(f)) => return f.to_bits(),
+            Some(HeapNumber::Complex { real, imag }) => {
+                let h1 = self.tagged_value_hash_depth(real, depth);
+                let h2 = self.tagged_value_hash_depth(imag, depth);
+                return h1.wrapping_mul(31).wrapping_add(h2);
+            }
+            _ => {}
+        }
         // Heap objects
         if tv.is_arena_object() {
             match self.get_object(tv) {
@@ -3881,17 +3836,6 @@ impl Heap {
                     r.numer().hash(&mut hasher);
                     r.denom().hash(&mut hasher);
                     return hasher.finish();
-                }
-                HeapObjectData::Real(f) => {
-                    if f.is_nan() {
-                        return 0x7ff8000000000000;
-                    }
-                    return f.to_bits();
-                }
-                HeapObjectData::Complex { real, imag } => {
-                    let h1 = self.tagged_value_hash_depth(*real, depth);
-                    let h2 = self.tagged_value_hash_depth(*imag, depth);
-                    return h1.wrapping_mul(31).wrapping_add(h2);
                 }
                 HeapObjectData::Bytevector(bytes) => {
                     let mut h: u64 = 0xcbf29ce484222325;
@@ -3942,19 +3886,16 @@ impl Heap {
         if tv.is_fixnum() {
             return Some(true);
         }
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(_) | HeapObjectData::Rational(_) => Some(true),
-            HeapObjectData::Real(f) => Some(f.is_finite()),
-            HeapObjectData::Complex { real, imag } => {
+        let number = self.number(tv)?;
+        match number {
+            HeapNumber::BigInt(_) | HeapNumber::Rational(_) => Some(true),
+            HeapNumber::Real(f) => Some(f.is_finite()),
+            HeapNumber::Complex { real, imag } => {
                 // Complex is finite if both parts are finite
-                let real_finite = self.numeric_is_finite(*real).unwrap_or(false);
-                let imag_finite = self.numeric_is_finite(*imag).unwrap_or(false);
+                let real_finite = self.numeric_is_finite(real).unwrap_or(false);
+                let imag_finite = self.numeric_is_finite(imag).unwrap_or(false);
                 Some(real_finite && imag_finite)
             }
-            _ => None,
         }
     }
 
@@ -3966,19 +3907,16 @@ impl Heap {
         if tv.is_fixnum() {
             return Some(false);
         }
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(_) | HeapObjectData::Rational(_) => Some(false),
-            HeapObjectData::Real(f) => Some(f.is_infinite()),
-            HeapObjectData::Complex { real, imag } => {
+        let number = self.number(tv)?;
+        match number {
+            HeapNumber::BigInt(_) | HeapNumber::Rational(_) => Some(false),
+            HeapNumber::Real(f) => Some(f.is_infinite()),
+            HeapNumber::Complex { real, imag } => {
                 // Complex is infinite if either part is infinite
-                let real_inf = self.numeric_is_infinite(*real).unwrap_or(false);
-                let imag_inf = self.numeric_is_infinite(*imag).unwrap_or(false);
+                let real_inf = self.numeric_is_infinite(real).unwrap_or(false);
+                let imag_inf = self.numeric_is_infinite(imag).unwrap_or(false);
                 Some(real_inf || imag_inf)
             }
-            _ => None,
         }
     }
 
@@ -3990,19 +3928,16 @@ impl Heap {
         if tv.is_fixnum() {
             return Some(false);
         }
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(_) | HeapObjectData::Rational(_) => Some(false),
-            HeapObjectData::Real(f) => Some(f.is_nan()),
-            HeapObjectData::Complex { real, imag } => {
+        let number = self.number(tv)?;
+        match number {
+            HeapNumber::BigInt(_) | HeapNumber::Rational(_) => Some(false),
+            HeapNumber::Real(f) => Some(f.is_nan()),
+            HeapNumber::Complex { real, imag } => {
                 // Complex is NaN if either part is NaN
-                let real_nan = self.numeric_is_nan(*real).unwrap_or(false);
-                let imag_nan = self.numeric_is_nan(*imag).unwrap_or(false);
+                let real_nan = self.numeric_is_nan(real).unwrap_or(false);
+                let imag_nan = self.numeric_is_nan(imag).unwrap_or(false);
                 Some(real_nan || imag_nan)
             }
-            _ => None,
         }
     }
 
@@ -4038,30 +3973,6 @@ impl Heap {
         }
         match self.get_object(tv) {
             HeapObjectData::Rational(r) => Some(r.clone()),
-            _ => None,
-        }
-    }
-
-    /// Get Real value (if value is a boxed f64)
-    #[inline]
-    pub fn get_real(&self, tv: TaggedValue) -> Option<f64> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Real(f) => Some(*f),
-            _ => None,
-        }
-    }
-
-    /// Get Complex parts (if value is complex)
-    #[inline]
-    pub fn get_complex(&self, tv: TaggedValue) -> Option<(TaggedValue, TaggedValue)> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Complex { real, imag } => Some((*real, *imag)),
             _ => None,
         }
     }
@@ -4525,7 +4436,7 @@ mod tests {
             heap.alloc_vector(vec![pair]),
             heap.alloc_string("s".to_owned()),
             heap.alloc_bytevector(vec![1]),
-            heap.alloc_real(1.5),
+            heap.alloc_bytevector(vec![1]),
         ];
         let index_mix = |index: u64| {
             let h = index.wrapping_mul(0x9e3779b97f4a7c15);

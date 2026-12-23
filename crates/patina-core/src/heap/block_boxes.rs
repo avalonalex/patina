@@ -24,9 +24,9 @@
 //! are (M1). No major marks one, and their table is no root.
 
 use super::block_objects::{
-    CORE_SYNTAX, LABEL_PLACEHOLDER, MUTABLE_CELL, PROMISE, PROMISE_BOX, PROMPT_TAG, kind_bytes,
+    CORE_SYNTAX, LABEL_PLACEHOLDER, Lane, MUTABLE_CELL, PADDING, PROMISE, PROMISE_BOX, PROMPT_TAG,
+    SECOND, kind_bytes,
 };
-use super::block_pairs::collector_out;
 use super::layouts::{
     CoreSyntax, LabelPlaceholder, MutableCell, Promise, PromiseBox, PromptTag as PromptTagLayout,
 };
@@ -34,7 +34,7 @@ use super::{Heap, PromiseState, check_storable};
 use crate::census::Site;
 use crate::core_syntax::{ALL_CORE_FORMS, CoreForm};
 use crate::tagged_value::TaggedValue;
-use patina_gc::{Address, HeapSlot, Word};
+use patina_gc::{HeapSlot, Word};
 
 pub(crate) const CELL_BYTES: usize = kind_bytes(&MutableCell::LAYOUT);
 pub(crate) const PROMISE_BYTES: usize = kind_bytes(&Promise::LAYOUT);
@@ -42,9 +42,6 @@ pub(crate) const PROMISE_BOX_BYTES: usize = kind_bytes(&PromiseBox::LAYOUT);
 pub(crate) const PROMPT_TAG_BYTES: usize = kind_bytes(&PromptTagLayout::LAYOUT);
 pub(crate) const PLACEHOLDER_BYTES: usize = kind_bytes(&LabelPlaceholder::LAYOUT);
 pub(crate) const MARKER_BYTES: usize = kind_bytes(&CoreSyntax::LAYOUT);
-
-/// The second field of a box and of a tag.
-const SECOND: usize = 16;
 
 // Each kind's first field is the word `Heap::headered` answers beside the
 // header; the words `alloc_words` writes are the kind's, in order.
@@ -64,61 +61,7 @@ const _: () = {
 const DONE: Word = Word::from_raw(1 << 3);
 const NOT_DONE: Word = Word::from_raw(0);
 
-/// The word past a 32 B kind's last field: fixnum 0 (Invariant W).
-const PADDING: u64 = 0;
-
-/// Where an allocation goes in the small-object space.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Lane {
-    /// Beside the pairs: for what a program keeps as it keeps its pairs.
-    Pairs,
-    /// Apart, for what mostly dies before the next major
-    /// (`MarkRegion::alloc_apart_bound`, 5c.4).
-    Apart,
-}
-
 impl Heap {
-    /// An object of `words`, a whole kind's, header and padding included.
-    ///
-    /// # Panics
-    ///
-    /// While a collection has the collector out.
-    #[inline(always)]
-    fn alloc_words<const N: usize>(&mut self, words: [u64; N], lane: Lane) -> TaggedValue {
-        const { assert!(N == 2 || N == 4, "a kind of one granule or two") };
-        let bytes = N * 8;
-        self.note_alloc(bytes);
-        self.block_objects_since_gc += 1;
-        self.block_bytes_since_gc += bytes;
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        // SAFETY: the heap's carrier, bound to this collector when the heap
-        // was made (`Carrier::new_bound`), and never unbound.
-        let start = unsafe {
-            match lane {
-                Lane::Pairs => region.alloc_bound(&self.mutator, bytes),
-                Lane::Apart => region.alloc_apart_bound(&self.mutator, bytes),
-            }
-        };
-        // SAFETY: initializing stores into the `bytes` bytes the allocator
-        // just took: 16-aligned, of the data, reached through the
-        // reservation's provenance, and named by no word until this one is
-        // made (the raw access `HeapSlot::at`'s contract allows for an
-        // object's words written as it is made).
-        unsafe { start.cast().write(words) };
-        self.object_word(start)
-    }
-
-    /// The second field's slot of `tv`, an object of this module's of 32 B,
-    /// whose header its caller has read.
-    #[inline]
-    #[track_caller]
-    fn second_slot(&self, tv: TaggedValue) -> &HeapSlot {
-        let start = Address::of_word(tv.to_word()).get();
-        self.regions().word_slot(Address::new(start + SECOND))
-    }
-
     // =====================================================================
     // Cells (set! on captured variables)
     // =====================================================================

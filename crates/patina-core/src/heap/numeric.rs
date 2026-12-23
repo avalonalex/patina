@@ -1,7 +1,7 @@
 //! Numeric operations for the Heap
 //!
 //! This module contains all numeric operations that work directly on TaggedValues.
-//! Each method operates on HeapObjectData types (BigInt, Rational, Real, Complex)
+//! Each method operates on a heap number's cases (`HeapNumber`: BigInt, Rational, Real, Complex)
 //! directly, with inline fixnum fast paths.
 //!
 //! Operations include:
@@ -13,7 +13,8 @@
 //! - Rounding: floor, ceiling, truncate, round
 //! - Transcendentals: sin, cos, tan, asin, acos, atan, atan2, exp, log, sqrt, expt
 
-use super::{Heap, HeapObjectData};
+use super::Heap;
+use super::block_numbers::HeapNumber;
 use crate::numeric::NumericError;
 use crate::tagged_value::TaggedValue;
 use num_bigint::{BigInt, Sign};
@@ -252,13 +253,13 @@ impl Heap {
         if tv.is_fixnum() {
             return false;
         }
-        if !tv.is_arena_object() {
+        let Some(number) = self.number(tv) else {
             return false;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Real(f) => f.is_nan(),
-            HeapObjectData::Complex { real, imag } => {
-                self.is_numeric_nan(*real) || self.is_numeric_nan(*imag)
+        };
+        match number {
+            HeapNumber::Real(f) => f.is_nan(),
+            HeapNumber::Complex { real, imag } => {
+                self.is_numeric_nan(real) || self.is_numeric_nan(imag)
             }
             _ => false,
         }
@@ -273,17 +274,16 @@ impl Heap {
         if tv.is_fixnum() {
             return tv.as_fixnum_unchecked() == 0;
         }
-        if !tv.is_arena_object() {
+        let Some(number) = self.number(tv) else {
             return false;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(n) => n.sign() == Sign::NoSign,
-            HeapObjectData::Rational(r) => r.is_zero(),
-            HeapObjectData::Real(f) => *f == 0.0,
-            HeapObjectData::Complex { real, imag } => {
-                self.is_numeric_zero_tv(*real) && self.is_numeric_zero_tv(*imag)
+        };
+        match number {
+            HeapNumber::BigInt(n) => n.sign() == Sign::NoSign,
+            HeapNumber::Rational(r) => r.is_zero(),
+            HeapNumber::Real(f) => f == 0.0,
+            HeapNumber::Complex { real, imag } => {
+                self.is_numeric_zero_tv(real) && self.is_numeric_zero_tv(imag)
             }
-            _ => false,
         }
     }
 
@@ -293,28 +293,19 @@ impl Heap {
         if tv.is_fixnum() {
             return Ok(tv.as_fixnum_unchecked() as f64);
         }
-        if !tv.is_arena_object() {
+        let Some(number) = self.number(tv) else {
             return Err(NumericError::NotReal {
                 got: "non-numeric".into(),
             });
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(n) => Ok(n.to_f64().unwrap_or(f64::INFINITY)),
-            HeapObjectData::Rational(r) => Ok(r.to_f64().unwrap_or(f64::INFINITY)),
-            HeapObjectData::Real(f) => Ok(*f),
+        };
+        match number {
+            HeapNumber::BigInt(n) => Ok(n.to_f64().unwrap_or(f64::INFINITY)),
+            HeapNumber::Rational(r) => Ok(r.to_f64().unwrap_or(f64::INFINITY)),
+            HeapNumber::Real(f) => Ok(f),
             _ => Err(NumericError::NotReal {
                 got: "complex or non-numeric".into(),
             }),
         }
-    }
-
-    /// Check if a TaggedValue is a Real (f64) heap object (not fixnum, not BigInt, etc.)
-    #[inline]
-    fn is_real_object(&self, tv: TaggedValue) -> bool {
-        if tv.is_fixnum() {
-            return false;
-        }
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Real(_))
     }
 
     // =========================================================================
@@ -376,26 +367,24 @@ impl Heap {
         if tv.is_fixnum() {
             return self.alloc_real(tv.as_fixnum_unchecked() as f64);
         }
-        if !tv.is_arena_object() {
+        let Some(number) = self.number(tv) else {
             return tv;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(n) => {
+        };
+        match number {
+            HeapNumber::BigInt(n) => {
                 let f = n.to_f64().unwrap_or(f64::INFINITY);
                 self.alloc_real(f)
             }
-            HeapObjectData::Rational(r) => {
+            HeapNumber::Rational(r) => {
                 let f = r.to_f64().unwrap_or(f64::INFINITY);
                 self.alloc_real(f)
             }
-            HeapObjectData::Real(_) => tv,
-            HeapObjectData::Complex { real, imag } => {
-                let (r, i) = (*real, *imag);
-                let ir = self.to_inexact_tagged(r);
-                let ii = self.to_inexact_tagged(i);
+            HeapNumber::Real(_) => tv,
+            HeapNumber::Complex { real, imag } => {
+                let ir = self.to_inexact_tagged(real);
+                let ii = self.to_inexact_tagged(imag);
                 self.alloc_complex(ir, ii)
             }
-            _ => tv,
         }
     }
 
@@ -410,6 +399,27 @@ impl Heap {
         self.to_inexact_tagged(result)
     }
 
+    /// The values of `a` and `b` where both are flonums: the operations' one
+    /// read of each on what most floating-point code gives them. The general
+    /// path asks each operand's kind anew at every step, about ten reads of
+    /// a header an operation, which cost more once a flonum moved out of the
+    /// arena (5c.10, #1055).
+    #[inline(always)]
+    fn two_flonums(&self, a: TaggedValue, b: TaggedValue) -> Option<(f64, f64)> {
+        Some((self.get_real(a)?, self.get_real(b)?))
+    }
+
+    /// The flonum `result`, an operation's answer for `x` and `y`: the one
+    /// NaN [`f64::NAN`] where either operand is a NaN, as on the general
+    /// path.
+    #[inline(always)]
+    fn alloc_flonum_result(&mut self, x: f64, y: f64, result: f64) -> TaggedValue {
+        if x.is_nan() || y.is_nan() {
+            return self.alloc_real(f64::NAN);
+        }
+        self.alloc_real(result)
+    }
+
     // =========================================================================
     // Data Extraction Helpers
     // =========================================================================
@@ -419,15 +429,15 @@ impl Heap {
         if tv.is_fixnum() {
             return Ok(NumData::Fixnum(tv.as_fixnum_unchecked()));
         }
-        if !tv.is_arena_object() {
+        let Some(number) = self.number(tv) else {
             return Err(NumericError::NotANumber {
                 got: "non-numeric".into(),
             });
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(n) => Ok(NumData::BigInt(n.clone())),
-            HeapObjectData::Rational(r) => Ok(NumData::Rational(r.clone())),
-            HeapObjectData::Real(f) => Ok(NumData::Real(*f)),
+        };
+        match number {
+            HeapNumber::BigInt(n) => Ok(NumData::BigInt(n.clone())),
+            HeapNumber::Rational(r) => Ok(NumData::Rational(r.clone())),
+            HeapNumber::Real(f) => Ok(NumData::Real(f)),
             _ => Err(NumericError::NotANumber {
                 got: "non-numeric".into(),
             }),
@@ -439,17 +449,15 @@ impl Heap {
         if tv.is_fixnum() {
             return Ok(BigInt::from(tv.as_fixnum_unchecked()));
         }
-        if !tv.is_arena_object() {
+        let Some(number) = self.number(tv) else {
             return Err(NumericError::NotInteger {
                 got: "non-numeric".into(),
             });
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(n) => Ok(n.clone()),
-            HeapObjectData::Rational(r) if r.is_integer() => Ok(r.numer().clone()),
-            HeapObjectData::Real(f) if f.fract() == 0.0 && f.is_finite() => {
-                Ok(BigInt::from(*f as i64))
-            }
+        };
+        match number {
+            HeapNumber::BigInt(n) => Ok(n.clone()),
+            HeapNumber::Rational(r) if r.is_integer() => Ok(r.numer().clone()),
+            HeapNumber::Real(f) if f.fract() == 0.0 && f.is_finite() => Ok(BigInt::from(f as i64)),
             _ => Err(NumericError::NotInteger {
                 got: "non-integer".into(),
             }),
@@ -461,12 +469,10 @@ impl Heap {
         if tv.is_fixnum() {
             return Some(tv.as_fixnum_unchecked());
         }
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(n) => n.to_i64(),
-            HeapObjectData::Rational(r) if r.is_integer() => r.numer().to_i64(),
+        let number = self.number(tv)?;
+        match number {
+            HeapNumber::BigInt(n) => n.to_i64(),
+            HeapNumber::Rational(r) if r.is_integer() => r.numer().to_i64(),
             _ => None,
         }
     }
@@ -476,14 +482,14 @@ impl Heap {
         if tv.is_fixnum() {
             return Ok(BigRational::from(BigInt::from(tv.as_fixnum_unchecked())));
         }
-        if !tv.is_arena_object() {
+        let Some(number) = self.number(tv) else {
             return Err(NumericError::NotReal {
                 got: "non-numeric".into(),
             });
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(n) => Ok(BigRational::from(n.clone())),
-            HeapObjectData::Rational(r) => Ok(r.clone()),
+        };
+        match number {
+            HeapNumber::BigInt(n) => Ok(BigRational::from(n.clone())),
+            HeapNumber::Rational(r) => Ok(r.clone()),
             _ => Err(NumericError::NotReal {
                 got: "non-exact-real".into(),
             }),
@@ -499,6 +505,10 @@ impl Heap {
         // Fast path: both fixnums
         if a.is_fixnum() && b.is_fixnum() {
             return Ok(a.as_fixnum_unchecked() == b.as_fixnum_unchecked());
+        }
+
+        if let Some((x, y)) = self.two_flonums(a, b) {
+            return Ok(x == y);
         }
 
         // NaN is never equal to anything
@@ -545,40 +555,31 @@ impl Heap {
         }
 
         // Both should be objects at this point
-        if !a.is_arena_object() {
+        let (Some(x), Some(y)) = (self.number(a), self.number(b)) else {
             return Err(NumericError::NotANumber {
                 got: "non-numeric".into(),
             });
-        }
-        if !b.is_arena_object() {
-            return Err(NumericError::NotANumber {
-                got: "non-numeric".into(),
-            });
-        }
-        let a_obj = self.get_object(a);
-        let b_obj = self.get_object(b);
-        match (a_obj, b_obj) {
-            (HeapObjectData::BigInt(x), HeapObjectData::BigInt(y)) => Ok(x == y),
-            (HeapObjectData::Rational(x), HeapObjectData::Rational(y)) => Ok(x == y),
-            (HeapObjectData::Real(x), HeapObjectData::Real(y)) => Ok(x == y),
+        };
+        match (x, y) {
+            (HeapNumber::BigInt(x), HeapNumber::BigInt(y)) => Ok(x == y),
+            (HeapNumber::Rational(x), HeapNumber::Rational(y)) => Ok(x == y),
+            (HeapNumber::Real(x), HeapNumber::Real(y)) => Ok(x == y),
 
             // BigInt vs Rational
-            (HeapObjectData::BigInt(x), HeapObjectData::Rational(y))
-            | (HeapObjectData::Rational(y), HeapObjectData::BigInt(x)) => {
+            (HeapNumber::BigInt(x), HeapNumber::Rational(y))
+            | (HeapNumber::Rational(y), HeapNumber::BigInt(x)) => {
                 Ok(BigRational::from(x.clone()) == *y)
             }
 
             // Real vs exact types
-            (HeapObjectData::Real(x), HeapObjectData::BigInt(y))
-            | (HeapObjectData::BigInt(y), HeapObjectData::Real(x)) => {
-                Self::compare_real_exact_bigint(*x, y)
-            }
-            (HeapObjectData::Real(x), HeapObjectData::Rational(y))
-            | (HeapObjectData::Rational(y), HeapObjectData::Real(x)) => {
-                if let Some(exact_real) = BigRational::from_float(*x) {
+            (HeapNumber::Real(x), HeapNumber::BigInt(y))
+            | (HeapNumber::BigInt(y), HeapNumber::Real(x)) => Self::compare_real_exact_bigint(x, y),
+            (HeapNumber::Real(x), HeapNumber::Rational(y))
+            | (HeapNumber::Rational(y), HeapNumber::Real(x)) => {
+                if let Some(exact_real) = BigRational::from_float(x) {
                     Ok(exact_real == *y)
                 } else {
-                    Ok(*x == y.to_f64().unwrap_or(f64::INFINITY))
+                    Ok(x == y.to_f64().unwrap_or(f64::INFINITY))
                 }
             }
 
@@ -590,15 +591,15 @@ impl Heap {
 
     /// Compare fixnum to an object for equality
     fn eq_fixnum_vs_object(&self, n: i64, obj: TaggedValue) -> Result<bool, NumericError> {
-        if !obj.is_arena_object() {
+        let Some(number) = self.number(obj) else {
             return Err(NumericError::NotANumber {
                 got: "non-numeric".into(),
             });
-        }
-        match self.get_object(obj) {
-            HeapObjectData::BigInt(y) => Ok(BigInt::from(n) == *y),
-            HeapObjectData::Rational(y) => Ok(BigRational::from(BigInt::from(n)) == *y),
-            HeapObjectData::Real(y) => Self::compare_real_exact_bigint(*y, &BigInt::from(n)),
+        };
+        match number {
+            HeapNumber::BigInt(y) => Ok(BigInt::from(n) == *y),
+            HeapNumber::Rational(y) => Ok(BigRational::from(BigInt::from(n)) == *y),
+            HeapNumber::Real(y) => Self::compare_real_exact_bigint(y, &BigInt::from(n)),
             _ => Err(NumericError::NotANumber {
                 got: "non-numeric".into(),
             }),
@@ -657,6 +658,9 @@ impl Heap {
         f64_cmp: impl Fn(f64, f64) -> bool,
         rat_cmp: impl Fn(&BigRational, &BigRational) -> bool,
     ) -> Result<bool, NumericError> {
+        if let Some((x, y)) = self.two_flonums(a, b) {
+            return Ok(f64_cmp(x, y));
+        }
         // NaN comparisons always return false
         if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
             return Ok(false);
@@ -668,7 +672,7 @@ impl Heap {
             });
         }
         // If either is Real, use f64 comparison
-        if self.is_real_object(a) || self.is_real_object(b) {
+        if self.is_real(a) || self.is_real(b) {
             let af = self.numeric_to_f64(a)?;
             let bf = self.numeric_to_f64(b)?;
             return Ok(f64_cmp(af, bf));
@@ -700,6 +704,10 @@ impl Heap {
             }
             let big = BigInt::from(x) + BigInt::from(y);
             return Ok(self.alloc_bigint(big));
+        }
+
+        if let Some((x, y)) = self.two_flonums(a, b) {
+            return Ok(self.alloc_flonum_result(x, y, x + y));
         }
 
         // NaN propagation
@@ -792,6 +800,10 @@ impl Heap {
             }
             let big = BigInt::from(x) - BigInt::from(y);
             return Ok(self.alloc_bigint(big));
+        }
+
+        if let Some((x, y)) = self.two_flonums(a, b) {
+            return Ok(self.alloc_flonum_result(x, y, x - y));
         }
 
         if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
@@ -896,6 +908,10 @@ impl Heap {
             return Ok(self.alloc_bigint(big));
         }
 
+        if let Some((x, y)) = self.two_flonums(a, b) {
+            return Ok(self.alloc_flonum_result(x, y, x * y));
+        }
+
         if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
             return Ok(self.alloc_real(f64::NAN));
         }
@@ -980,6 +996,10 @@ impl Heap {
         a: TaggedValue,
         b: TaggedValue,
     ) -> Result<TaggedValue, NumericError> {
+        if let Some((x, y)) = self.two_flonums(a, b) {
+            return Ok(self.alloc_flonum_result(x, y, x / y));
+        }
+
         // NaN propagation
         if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
             return Ok(self.alloc_real(f64::NAN));
@@ -1337,19 +1357,14 @@ impl Heap {
         if a.is_fixnum() {
             return Ok(a);
         }
-        if !a.is_arena_object() {
+        let Some(number) = self.number(a) else {
             return Err(NumericError::NotANumber {
                 got: "non-numeric".into(),
             });
-        }
-        match self.get_object(a) {
-            HeapObjectData::BigInt(_) | HeapObjectData::Rational(_) | HeapObjectData::Real(_) => {
-                Ok(a)
-            }
-            HeapObjectData::Complex { real, .. } => Ok(*real),
-            _ => Err(NumericError::NotANumber {
-                got: "non-numeric".into(),
-            }),
+        };
+        match number {
+            HeapNumber::BigInt(_) | HeapNumber::Rational(_) | HeapNumber::Real(_) => Ok(a),
+            HeapNumber::Complex { real, .. } => Ok(real),
         }
     }
 
@@ -1358,19 +1373,16 @@ impl Heap {
         if a.is_fixnum() {
             return Ok(TaggedValue::fixnum(0));
         }
-        if !a.is_arena_object() {
+        let Some(number) = self.number(a) else {
             return Err(NumericError::NotANumber {
                 got: "non-numeric".into(),
             });
-        }
-        match self.get_object(a) {
-            HeapObjectData::BigInt(_) | HeapObjectData::Rational(_) | HeapObjectData::Real(_) => {
+        };
+        match number {
+            HeapNumber::BigInt(_) | HeapNumber::Rational(_) | HeapNumber::Real(_) => {
                 Ok(TaggedValue::fixnum(0))
             }
-            HeapObjectData::Complex { imag, .. } => Ok(*imag),
-            _ => Err(NumericError::NotANumber {
-                got: "non-numeric".into(),
-            }),
+            HeapNumber::Complex { imag, .. } => Ok(imag),
         }
     }
 
@@ -2134,5 +2146,72 @@ impl Heap {
         let x_log = self.numeric_log(x)?;
         let base_log = self.numeric_log(base)?;
         self.numeric_div(x_log, base_log)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two flonums' answers, on the path of their own (`two_flonums`), are
+    /// the general path's, bit for bit: each operation against the
+    /// implementation it goes round, and a NaN operand's one NaN.
+    #[test]
+    fn two_flonums_answer_as_the_general_path_does() {
+        let mut heap = Heap::new();
+        let values = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.5,
+            0.1,
+            1e308,
+            -1e308,
+            5e-324,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            f64::from_bits(0xFFF0_0000_0000_0001),
+        ];
+        let bits = |heap: &Heap, v: TaggedValue| heap.get_real(v).expect("a flonum").to_bits();
+        for x in values {
+            for y in values {
+                let (a, b) = (heap.alloc_real(x), heap.alloc_real(y));
+                let fast = [
+                    heap.numeric_add(a, b),
+                    heap.numeric_sub(a, b),
+                    heap.numeric_mul(a, b),
+                    heap.numeric_div(a, b),
+                ]
+                .map(|v| v.unwrap());
+                let nan = x.is_nan() || y.is_nan();
+                if nan {
+                    for v in fast {
+                        assert_eq!(bits(&heap, v), f64::NAN.to_bits(), "{x} {y}");
+                    }
+                } else {
+                    let slow = [
+                        heap.add_impl(a, b),
+                        heap.sub_impl(a, b),
+                        heap.mul_impl(a, b),
+                        heap.div_impl(a, b),
+                    ]
+                    .map(|v| v.unwrap());
+                    for (v, w) in fast.into_iter().zip(slow) {
+                        assert_eq!(bits(&heap, v), bits(&heap, w), "{x} {y}");
+                    }
+                    assert_eq!(heap.numeric_eq_impl(a, b).unwrap(), x == y);
+                }
+                let compared = [
+                    heap.numeric_eq_cmp(a, b),
+                    heap.numeric_lt(a, b),
+                    heap.numeric_gt(a, b),
+                    heap.numeric_le(a, b),
+                    heap.numeric_ge(a, b),
+                ]
+                .map(|v| v.unwrap());
+                assert_eq!(compared, [x == y, x < y, x > y, x <= y, x >= y], "{x} {y}");
+            }
+        }
     }
 }

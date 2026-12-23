@@ -743,6 +743,41 @@ fn cells_promises_and_tags_mark_the_same() {
     assert_eq!(outcome.marked, expected, "what each reached holder keeps");
 }
 
+/// Flonums and complex numbers mark the same whichever marking reaches them
+/// (5c.10, #1055), as the test above: a complex number keeps its two parts,
+/// a flonum nothing, though its bits read as a reference to a pair, and
+/// either keys an ephemeron, kept and dead.
+#[test]
+fn numbers_mark_the_same() {
+    let (outcome, ..) = compare(|heap| {
+        let (mut made, mut roots) = (Vec::new(), Vec::new());
+        let named = pair(heap, 1);
+        let looks_like_it = heap.alloc_real(f64::from_bits(named.raw()));
+        for keep in [true, false] {
+            let (real, imag) = (heap.alloc_real(1.5), heap.alloc_real(2.5));
+            let complex = heap.alloc_complex(real, imag);
+            let datum = pair(heap, 2);
+            let ephemeron = heap.alloc_ephemeron(imag, datum);
+            made.extend([real, imag, complex, datum]);
+            roots.push(ephemeron);
+            if keep {
+                roots.push(complex);
+            }
+        }
+        made.extend([looks_like_it, named]);
+        roots.push(looks_like_it);
+        Shape {
+            roots,
+            made,
+            ..Shape::default()
+        }
+    });
+    let mut expected = vec![Some(true); 4];
+    expected.extend([Some(false); 4]);
+    expected.extend([Some(true), Some(false)]);
+    assert_eq!(outcome.marked, expected, "what each reached number keeps");
+}
+
 /// What the epilogue's steps 6 to 8 judge — plain and file ports, the
 /// owners of host payloads, code descriptors — finished alike, whether the
 /// classification and the table passes run around core's sweep or in

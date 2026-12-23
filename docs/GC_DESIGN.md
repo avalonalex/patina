@@ -91,7 +91,7 @@ objects: Vec<HeapObjectData>,               // free_objects
 Pairs are in none of them: since 5b.5 (#1054) a pair is a granule of the
 collector's blocks, below, and its word is the granule's address (§3.2).
 
-- `HeapObjectData` has 15 variants beside `Free` (`pub enum
+- `HeapObjectData` has 13 variants beside `Free` (`pub enum
   HeapObjectData`). A VM code descriptor is none of them since 5c.3
   (#1055): it is a `T_CODE` object in the non-moving space (§5.2's "Code
   descriptors"). Nor is a VM closure since 5c.4: it is a headerless object
@@ -103,7 +103,8 @@ collector's blocks, below, and its word is the granule's address (§3.2).
   Nor is a global cell or a binding record, a pair until 5c.8 and a 32 B
   object of the non-moving space since (§4.7). Nor, since 5c.10, are a
   captured variable's cell, a promise, its box, a prompt tag, a label
-  placeholder and a syntactic keyword's marker (§3.2).
+  placeholder and a syntactic keyword's marker, nor a flonum and a complex
+  number (§3.2).
 - The arenas' allocators (`Heap::alloc_vector`, `alloc_string_chars`, and
   the private `alloc_object` beneath the typed object allocators) pop a
   slot from the arena's free list, and push a new one only when the list is
@@ -283,6 +284,18 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   any `usize`. A **syntactic keyword's marker**, 16 B, is in the immortal
   space and holds its form's place in `ALL_CORE_FORMS`: there is one a form
   and heap, so the binary bounds them (M1).
+- **Flonums and complex numbers** (5c.10; `heap/block_numbers.rs`), in the
+  small-object space's apart lane, since most are a computation's, dead before
+  the next major. A **flonum**, 16 B, is a header and its `f64`, a raw word
+  that no walk reads and that may hold any bits, `GC_POISON`'s among them; a
+  **complex number**, 32 B, its two parts, each a real number. Bignums and
+  ratnums stay in the object arena until 5d (#1056), so `Heap::number` is the
+  one read of a number of either place. Arithmetic on two flonums reads each
+  once (`two_flonums` in `heap/numeric.rs`): the general path asks an
+  operand's kind about ten times an operation, and with a flonum in the blocks
+  that cost float code 7.7% more instructions on the VM, where the direct path
+  takes 29% fewer than the arena did (2026-12-22; `fibfp` and a Mandelbrot
+  loop).
 
 **A `111` word is told by magnitude** since 5c.2 (#1055): any of its bits
 36–47 set means a block address, none an arena index (#1052's rule;
@@ -914,10 +927,10 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 
 | Variant | Children |
 |---------|----------|
-| `BigInt`, `Rational`, `Real`, `Bytevector`, `Port` (its `PortTable` entry's number, #785) | leaf |
+| `BigInt`, `Rational`, `Bytevector`, `Port` (its `PortTable` entry's number, #785) | leaf |
 | a prompt tag (5c.10: no arena variant) | `name`, a symbol of the name it was made with (4g.2, #1020), which the intern table does not hold, so this edge alone keeps it and a dead tag's name is swept with it; `id` numbers its written form. Identity is the word, on both backends: a VM prompt holds the tag's word, and so does a tree-walker `PromptFrame`, whose derived trace visits it |
 | `Identifier` | `name`, its spelling's symbol (§9.1, #790): interned, for every identifier but a relinked one, whose symbol no table holds; either way this edge keeps it, since the table is weak (5c.6, §9.2); and no value besides: `scopes` sets its set's bit in `MarkBits::scope_sets` (§4.2, §9.9, #788) and `source` its location entry's bit (§9.1, #791), which the sweep reads; `written` and `relinked` are flags |
-| `Complex` | `real`, `imag` |
+| a complex number (5c.10: no arena variant, nor has a flonum, a leaf) | its real and imaginary parts |
 | `Exception` | each of `irritants` |
 | `RecordType` | `name` and each of `fields`, symbols (4g.5, #1023), which these edges keep, the intern table being weak (5c.6); its identity is its word, which `define-record-type`'s generativity needs |
 | `Record` | `record_type`, its type's `RecordType` object (4g.4, #1022), which `%record-type-of` answers, so the type a program reads from a record is one object and an ephemeron keyed by it holds while the record lives; each of `fields`, a plain `Box<[TaggedValue]>` since 4g.6 (#1024) |

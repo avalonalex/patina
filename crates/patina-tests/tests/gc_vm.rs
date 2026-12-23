@@ -844,6 +844,8 @@ fn metadata_bytes_counts_the_blocks_the_pairs_claimed() {
     // few claimed blocks empty for them to use first: its closures die in
     // blocks of their own since 5c.4 (#1055), two under GC stress. `gc_tree_walker.rs`
     // has the same test for the tree-walker.
+    // The collection may leave one block more: `gc-stats` answers a flonum,
+    // which is in the blocks since 5c.10 and claims its lane's first there.
     let answer = eval_program_vm(
         r#"
         (import (scheme base) (patina debug))
@@ -853,7 +855,7 @@ fn metadata_bytes_counts_the_blocks_the_pairs_claimed() {
         (define m1 (metadata))
         (define m2 (begin (set! junk #f) (gc) (metadata)))
         (list (> m0 0) (= 0 (modulo m0 2064)) (= 0 (modulo m1 2064))
-              (>= (- m1 m0) (* 4 2064)) (= m2 m1))
+              (>= (- m1 m0) (* 4 2064)) (<= m1 m2 (+ m1 2064)))
         "#,
     );
     assert_eq!(answer, "(#t #t #t #t #t)");

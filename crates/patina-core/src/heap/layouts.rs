@@ -2,7 +2,7 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has nineteen kinds: the pair (§6's first row: no header, car and cdr),
+//! It has twenty-one kinds: the pair (§6's first row: no header, car and cdr),
 //! which every pair of the heap is since 5b.5 (#1054); the code descriptor
 //! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
 //! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
@@ -17,7 +17,8 @@
 //! and record, since 5c.8 (`heap/block_records.rs`); and a captured
 //! variable's cell, a promise and its box, a prompt tag, the parser's label
 //! placeholder and a syntactic keyword's marker, since 5c.10
-//! (`heap/block_boxes.rs`).
+//! (`heap/block_boxes.rs`), and flonums and complex numbers with them
+//! (`heap/block_numbers.rs`).
 //! The collector's blocks hold them, and its marker reads this table to
 //! trace them. The other objects are still the
 //! arenas', foreign to a layout, which a major is lent as its foreign
@@ -246,6 +247,21 @@ patina_gc::declare_layouts! {
         never_barrier: true,
         fields { form: fixnum }
     }
+    // A flonum and a complex number (§6; 5c.10): the `f64`'s bits, raw, and
+    // the two parts, each a real number. Written only by their initializing
+    // stores (`heap/block_numbers.rs`).
+    kind Flonum = 19 {
+        tag: 0b1111,
+        header: 63,
+        never_barrier: true,
+        fields { value: raw(u64) }
+    }
+    kind Complex = 20 {
+        tag: 0b1111,
+        header: 64,
+        never_barrier: true,
+        fields { real: value, imag: value }
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -287,7 +303,9 @@ patina_gc::declare_layouts! {
 // a box's `done` a fixnum, whose stores `heap/block_boxes.rs` alone makes; a
 // prompt tag's `id` is a fixnum and its `name` a `value`, a placeholder's
 // label is no reference and a marker's `form` a fixnum, and their
-// allocations write them, and nothing after.
+// allocations write them, and nothing after. A flonum's bits are no
+// reference, a complex number's parts are `value`, and `alloc_real` and
+// `alloc_complex` write them, and nothing after.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
@@ -303,7 +321,7 @@ mod tests {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 19);
+        assert_eq!(kinds.len(), 21);
         let pair = &Pair::LAYOUT;
         assert_eq!(table.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
         assert_eq!(pair.header, HeaderRule::Headerless);
@@ -493,7 +511,7 @@ mod tests {
             &'static [(&'static str, FieldRole)],
             bool,
         );
-        let rows: [Row; 6] = [
+        let rows: [Row; 8] = [
             (
                 &MutableCell::LAYOUT,
                 MutableCell::KIND,
@@ -540,6 +558,22 @@ mod tests {
                 62,
                 16,
                 &[("form", FieldRole::Fixnum)],
+                true,
+            ),
+            (
+                &Flonum::LAYOUT,
+                Flonum::KIND,
+                63,
+                16,
+                &[("value", FieldRole::Raw)],
+                true,
+            ),
+            (
+                &Complex::LAYOUT,
+                Complex::KIND,
+                64,
+                32,
+                &[("real", FieldRole::Value), ("imag", FieldRole::Value)],
                 true,
             ),
         ];

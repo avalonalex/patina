@@ -2150,8 +2150,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
             HeapObjectData::BigInt(_)
             // A quotient of two of them.
             | HeapObjectData::Rational(_)
-            // An `f64`.
-            | HeapObjectData::Real(_)
             // Bytes.
             | HeapObjectData::Bytevector(_)
             // The number of the port's entry in the heap's `PortTable`, which
@@ -2208,10 +2206,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                 edges.source(source.index());
             }
 
-            HeapObjectData::Complex { real, imag } => {
-                edges.value(*real);
-                edges.value(*imag);
-            }
             HeapObjectData::Exception {
                 // Which kind of condition; `Custom` carries a string.
                 kind: _,
@@ -3819,7 +3813,13 @@ mod tests {
         let real = charged(heap, |h| {
             h.alloc_real(1.5);
         });
-        assert_eq!(real, OBJECT_SLOT_BYTES);
+        // In the blocks since 5c.10 (#1055), §6's 16 B, and a complex
+        // number's 32 beside its two parts.
+        assert_eq!(real, 16);
+        let complex = charged(heap, |h| {
+            h.alloc_complex(TaggedValue::fixnum(1), TaggedValue::fixnum(2));
+        });
+        assert_eq!(complex, 32);
         let values = charged(heap, |h| {
             h.alloc_values(vec![TaggedValue::NULL; 3]);
         });
@@ -3887,8 +3887,8 @@ mod tests {
         // and its frame as none: thirteen objects, each continuation kind's
         // among them (#945), and three closures; and since 5c.4 a second VM
         // closure, and the two descriptors the VM closures are made of; and
-        // since 5c.5 a parameter.
-        assert_eq!(heap.allocs_since_gc(), 17);
+        // since 5c.5 a parameter; and since 5c.10 a complex number.
+        assert_eq!(heap.allocs_since_gc(), 18);
     }
 
     /// An arena pair is charged its slot at its allocation. A block pair

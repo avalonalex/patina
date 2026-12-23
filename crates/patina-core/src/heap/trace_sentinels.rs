@@ -940,14 +940,18 @@ fn cont_value_variants() {
     s.assert_survived(&heap);
 }
 
+/// A complex number's parts (5c.10, #1055), with a pair and a vector in
+/// them, whose sweep a sentinel reads.
 #[test]
 fn complex_parts() {
-    objects_keep_their_sentinels(|_, heap, s| {
-        vec![HeapObjectData::Complex {
-            real: s.pair(heap, "HeapObjectData::Complex.real"),
-            imag: s.vector(heap, "HeapObjectData::Complex.imag"),
-        }]
-    });
+    let mut heap = Heap::new();
+    let mut s = Sentinels::new(&mut heap);
+    let real = s.pair(&mut heap, "Complex.real");
+    let imag = s.vector(&mut heap, "Complex.imag");
+    let complex = heap.alloc_complex(real, imag);
+    collect_from(&mut heap, &[complex]);
+    s.assert_survived(&heap);
+    assert_eq!(heap.get_complex(complex), Some((real, imag)));
 }
 
 #[test]
