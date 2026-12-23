@@ -45,7 +45,7 @@ use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, GC_POISON, HeapSlot, Word};
 
 /// A closure's tag: `110`, the transitional tag map's (`PRD/GC_PRD.md` §5),
-/// whose low four bits at a granule read `0110`, aliased to the closure
+/// whose low four bits at a granule read `0110`, mapped to the closure
 /// kind in core's layout table.
 const CLOSURE_TAG: u64 = 0b110;
 

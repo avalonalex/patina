@@ -64,7 +64,7 @@ crate::declare_layouts! {
     // until 5f (#1058): the model takes it too, so the collector's own
     // tests reach a headered kind through such a word. No kind is on
     // `0111`, §5's final record tag.
-    header_alias_tags: 0b0111 => 0b1111;
+    tag_map: 0b0111 => 0b1111;
     // A name, which a program can make again from its spelling (§9.5).
     held_keys: crate::test_model::holds_key;
     kind Pair = 0 {

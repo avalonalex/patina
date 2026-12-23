@@ -35,23 +35,20 @@
 //! The pair's tag is §5's final one, `0100`, which stage 5f brings (#1058).
 //! Stages 5b to 5e decode a transitional tag map, whose pair tag `011` a
 //! layout's `Tag` cannot express (its heap bit, bit 2, is clear). So the
-//! table aliases it (`LayoutTable::with_alias`, the `alias_tags:` clause,
-//! 5b.5): a word of tag `011` names the pair in the blocks at its address,
-//! for the marker, the verifier and `ObjectModel::is_reference` alike. The
-//! alias replaced the `foreign_tags:` clause that named `011` as the arena
-//! pair's when pairs moved (5b.5's second PR), and goes at 5f. The arenas'
-//! other tags have bit 2 set, so the model needs no foreign tag.
+//! table reads a word's tag through that map (`LayoutTable::with_tag_map`,
+//! the `tag_map:` clause; an alias at 5b.5, one map since 5d.2): a word of
+//! tag `011` names the pair in the blocks at its address, for the marker,
+//! the verifier and `ObjectModel::is_reference` alike. The map goes at 5f.
+//! The arenas' other tags have bit 2 set, so the model needs no foreign tag.
 //!
 //! The closure's tag is `0101`, §5's procedure tag, but its word keeps the
-//! transitional map's `110` until 5f, whose low four bits read `0110`, §5's
-//! final vector tag: the table aliases it too (`alias_tags:`, 5c.4), as it
-//! does the pair's `011`.
+//! transitional `110` until 5f, whose low four bits read `0110`, §5's final
+//! vector tag: the map reads it as `0101` (5c.4).
 //!
 //! The descriptor's tag is `1111`, but its word keeps the transitional
-//! map's `111` until 5f, so the low four bits of a descriptor's word read
-//! `0111`, §5's final record tag. The header alias (`0111 => 1111`, the
-//! `header_alias_tags:` clause, 5c.3) reads such a word as `1111`, by its
-//! header's type code. An arena's `111` word sets none of the blocks'
+//! `111` until 5f, so the low four bits of a descriptor's word read
+//! `0111`, §5's final record tag. The map reads such a word as `1111`, by
+//! its header's type code (5c.3). An arena's `111` word sets none of the blocks'
 //! addresses (`TaggedValue::is_arena_object`), so the marker finds no
 //! block object at it and hands it to the foreign space.
 //!
@@ -71,14 +68,11 @@ patina_gc::declare_layouts! {
     // Core's payload table, which a major of `MarkRegion` prunes at step 6
     // (5a.12c, `heap/arena_space.rs`).
     hosts: crate::heap::arena_space::CorePayloads;
-    // The transitional tag map's pair tag, `011`, whose bit 2 is clear,
-    // and its closure tag, `110` at a granule, which reads `0110`: the pair
-    // or the closure in the blocks at the word's address, until 5f
-    // (#1058).
-    alias_tags: 0b011 => Pair, 0b0110 => Closure;
-    // The transitional map's `111` at a block address, read as `1111` by
-    // its header (5c.3, #1055): the code descriptor's word, until 5f.
-    header_alias_tags: 0b0111 => 0b1111;
+    // The transitional tags of the kinds in the blocks, each a word's low
+    // four bits at a granule, and the final tag it stands for until 5f
+    // (#1058): the pair's `011`, the closure's `110` and a headered
+    // object's `111`.
+    tag_map: 0b011 => 0b0100, 0b0110 => 0b0101, 0b0111 => 0b1111;
     // An interned symbol, which an ephemeron holds (ruling 8 on #782).
     held_keys: crate::heap::block_ephemerons::holds_key;
     // An identifier's scope set and location, and a macro's template scopes'
@@ -424,7 +418,7 @@ mod tests {
 
         // The descriptor, `T_CODE` (5c.3, #1055): on `1111` by its header's
         // type code, and on `0111`, the transitional map's `111` at a block
-        // address, by the header alias; written only by its initializing
+        // address, by the tag map; written only by its initializing
         // stores; its constants the tail.
         let code = &Code::LAYOUT;
         assert_eq!(code.header, HeaderRule::Typed { code: 46 });
@@ -455,7 +449,7 @@ mod tests {
 
         // The VM closure (5c.4, #1055): on `0101`, §5's procedure tag, and
         // on `0110`, the transitional map's `110` at a granule, by the
-        // alias; no header, its descriptor at `w − 5` and free variable `i`
+        // map; no header, its descriptor at `w − 5` and free variable `i`
         // at `w + 3 + 8i` (§5), as many as the descriptor's `meta` counts.
         let closure = &Closure::LAYOUT;
         assert_eq!(closure.header, HeaderRule::Headerless);
@@ -736,8 +730,8 @@ mod tests {
     }
 
     /// The model's reference predicate agrees with the heap values' own,
-    /// for every tag: the pair's `011`, whose bit 2 is clear, through its
-    /// alias, the arenas' tags through bit 2, and no immediate.
+    /// for every tag: the pair's `011`, whose bit 2 is clear, through the
+    /// tag map, the arenas' tags through bit 2, and no immediate.
     #[test]
     fn every_arena_reference_is_one_of_the_model() {
         let mut heap = crate::heap::Heap::new();

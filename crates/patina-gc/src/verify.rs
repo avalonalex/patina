@@ -513,29 +513,30 @@ mod tests {
     }
 
     /// `TestModel`'s kinds with tag `011` naming its pair too
-    /// (`LayoutTable::with_alias`, 5b.5).
-    enum AliasedPairs {}
+    /// (`LayoutTable::with_tag_map`, 5b.5).
+    enum MappedPairs {}
 
-    const ALIASED: crate::layout::LayoutTable =
-        crate::test_model::TABLE.with_alias(0b011, Pair::KIND);
+    const MAPPED: crate::layout::LayoutTable =
+        crate::layout::LayoutTable::new("MappedPairs", crate::test_model::TABLE.kinds())
+            .with_tag_map(&[(0b011, 0b0100), (0b0111, 0b1111)]);
 
-    // SAFETY: test-only; `TestModel`'s checked table with one alias, of a
-    // headerless kind, no walk state.
-    unsafe impl ObjectModel for AliasedPairs {
-        const LAYOUT: &'static crate::layout::LayoutTable = &ALIASED;
+    // SAFETY: test-only; `TestModel`'s kinds in a checked table, no walk
+    // state.
+    unsafe impl ObjectModel for MappedPairs {
+        const LAYOUT: &'static crate::layout::LayoutTable = &MAPPED;
         type Walks = ();
         type Heap = ();
         type Hosts = ();
     }
 
     // SAFETY: test-only; `TestModel`'s kinds, whose promise holds.
-    unsafe impl crate::LayoutPromise for AliasedPairs {}
+    unsafe impl crate::LayoutPromise for MappedPairs {}
 
-    /// The verifier follows an aliased word as its kind's object: clean
+    /// The verifier follows a mapped word as its kind's object: clean
     /// where it names a pair, and a stale one, or one into free space,
     /// reported as the kind's own tag would be.
     #[test]
-    fn the_verifier_checks_an_aliased_word_as_its_kind() {
+    fn the_verifier_checks_a_mapped_word_as_its_kind() {
         let mut heap = Heap::new();
         let alias = |w: Word| Word::from_raw((w.raw() & !0xF) | 0b011);
         let live = heap.alloc(&Pair::LAYOUT, 0);
@@ -544,9 +545,9 @@ mod tests {
         heap.major(&[live, held]);
         let verify = |roots: &[Word]| {
             let provider = Words(roots.to_vec());
-            let lent: [&dyn RootProvider<AliasedPairs>; 1] = [&provider];
+            let lent: [&dyn RootProvider<MappedPairs>; 1] = [&provider];
             let set = RootSet::default();
-            verify_with_hosts::<AliasedPairs>(
+            verify_with_hosts::<MappedPairs>(
                 heap.gc.spaces(),
                 &Roots::new(&lent, &set),
                 VerifyPhase::BeforeMajor,
