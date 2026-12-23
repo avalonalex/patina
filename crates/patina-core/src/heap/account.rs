@@ -3,12 +3,12 @@
 //!
 //! The trigger used to count objects, so a 100,000-element vector cost it
 //! what a pair costs, and a VM continuation's snapshot of a thousand frames
-//! cost it one slot. Now every `alloc_*` charges **bytes**: the object's slot
-//! in its arena plus its *payload*, the memory it owns outright outside the
-//! slot — a vector's elements, a string's characters, a bytevector's bytes, a
-//! bignum's limbs, a record's fields, a closure's free variables, a VM
-//! continuation's words (#945), a tree-walker capture's own allocation and
-//! stacks. One function per arena measures a payload, and allocation,
+//! cost it one slot. Now every `alloc_*` charges **bytes**: an object's in the
+//! collector's blocks, a vector's elements, a string's characters and a
+//! bytevector's bytes among them, or its slot in the object arena, and its
+//! *payload*, the memory it owns outright outside them — a bignum's limbs, a
+//! record's fields, a VM continuation's words (#945), a tree-walker capture's
+//! own allocation and stacks. One function per arena measures a payload, and allocation,
 //! marking and sweep all call it, so what an object was charged at birth is
 //! what marking counts while it lives and what sweep credits when it dies.
 //! The frames a tree-walker closure or capture holds are not its payload:
@@ -18,10 +18,8 @@
 //!
 //! **Payloads do not grow after allocation**, so no growth is charged for
 //! them (a frame can, and the frame account charges it at the define, below).
-//! Vectors, strings and bytevectors hand out no `&mut` into their payload,
-//! and so never their `Vec`: each is written in place (`vector_set`,
-//! `string_set_char`, `bytevector_u8_set`, and their range forms), so their
-//! capacity is fixed by the type system; a record's field count and a
+//! A vector's, a string's and a bytevector's length is in its header, which
+//! nothing writes after its allocation; a record's field count and a
 //! closure's free variables are fixed at construction, and the heap writes
 //! them in place; the other payloads charged — a bignum's limbs, an
 //! exception's message and irritants, a `values` object, a symbol's name, a
@@ -166,8 +164,6 @@ use crate::tagged_value::TaggedValue;
 
 /// Bytes of one pair slot: the whole of a pair.
 pub const PAIR_SLOT_BYTES: usize = size_of::<(TaggedValue, TaggedValue)>();
-/// Bytes of one string slot, before the characters it owns.
-pub const STRING_SLOT_BYTES: usize = size_of::<Vec<char>>();
 /// Bytes of one object slot, before its payload.
 pub const OBJECT_SLOT_BYTES: usize = size_of::<HeapObjectData>();
 
@@ -223,13 +219,6 @@ pub fn descriptor_limit() -> Option<usize> {
     None
 }
 
-/// A string's payload: its character buffer, at capacity (4 bytes a
-/// character: strings are `Vec<char>` for O(1) indexing).
-#[inline]
-pub(crate) fn string_payload(chars: &Vec<char>) -> usize {
-    chars.capacity() * size_of::<char>()
-}
-
 /// A bignum's limbs, from its bit length: what `num-bigint` stores, in
 /// 64-bit digits, less any spare capacity it keeps, which it does not expose.
 fn bigint_payload(n: &BigInt) -> usize {
@@ -259,7 +248,6 @@ impl HeapObjectData {
         match self {
             HeapObjectData::BigInt(n) => bigint_payload(n),
             HeapObjectData::Rational(r) => bigint_payload(r.numer()) + bigint_payload(r.denom()),
-            HeapObjectData::Bytevector(bytes) => bytes.capacity(),
             HeapObjectData::Record {
                 record_type: _,
                 fields,
@@ -1252,15 +1240,10 @@ impl Heap {
             .pool()
             .committed_blocks() as usize
             * patina_gc::space::blocks::BLOCK;
-        let slots = pairs
-            + self.strings.capacity() * STRING_SLOT_BYTES
-            + self.objects.capacity() * OBJECT_SLOT_BYTES;
-        let payloads = self.strings.iter().map(string_payload).sum::<usize>()
-            + self
-                .objects
-                .iter()
-                .map(HeapObjectData::payload_bytes)
-                .sum::<usize>();
+        let slots = pairs + self.objects.capacity() * OBJECT_SLOT_BYTES;
+        let payloads = (self.objects.iter())
+            .map(HeapObjectData::payload_bytes)
+            .sum::<usize>();
         slots + payloads
     }
 

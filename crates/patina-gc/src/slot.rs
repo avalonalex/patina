@@ -1,4 +1,5 @@
-//! One word of the heap as a cell.
+//! One word of the heap as a cell, and one unit of a pointer-free object's
+//! tail as one.
 
 use crate::word::{Address, Word};
 use std::ptr::NonNull;
@@ -188,6 +189,108 @@ impl HeapSlot {
     }
 }
 
+/// What a pointer-free object's tail is an array of: `u8`, a bytevector's
+/// byte, or `u32`, a string's UTF-32 unit (`PRD/GC_PRD.md` §6). Sealed: each
+/// is valid for any bits, which [`UnitSlot::slice_at`] rests on.
+pub trait Unit: sealed::Unit + Eq {}
+
+impl Unit for u8 {}
+impl Unit for u32 {}
+
+mod sealed {
+    use crate::cells;
+
+    /// A unit's cell, of the unit's size and alignment and valid for any
+    /// bits, and how it is read and written.
+    pub trait Unit: Copy + 'static {
+        type Cell;
+        fn get(cell: &Self::Cell) -> Self;
+        fn set(cell: &Self::Cell, unit: Self);
+    }
+
+    macro_rules! unit {
+        ($unit:ty, $cell:ty) => {
+            const _: () = {
+                assert!(size_of::<$cell>() == size_of::<$unit>());
+                assert!(align_of::<$cell>() == align_of::<$unit>());
+            };
+
+            impl Unit for $unit {
+                type Cell = $cell;
+
+                #[inline(always)]
+                fn get(cell: &$cell) -> $unit {
+                    cell.get()
+                }
+
+                #[inline(always)]
+                fn set(cell: &$cell, unit: $unit) {
+                    cell.set(unit);
+                }
+            }
+        };
+    }
+
+    unit!(u8, cells::U8);
+    unit!(u32, cells::U32);
+}
+
+/// One unit of a pointer-free object's tail, shared: a character of a string
+/// or a byte of a bytevector (5d.3, #1056). A `Cell` in the plain build, and
+/// under `threaded` an atomic read and written relaxed, as a [`HeapSlot`] is.
+/// The collector reads none: it sizes such an object by its header.
+///
+/// `repr(transparent)` over the cell, so a run of units is a slice of them.
+#[repr(transparent)]
+pub struct UnitSlot<U: Unit>(U::Cell);
+
+impl<U: Unit> UnitSlot<U> {
+    /// The unit this slot holds.
+    #[inline(always)]
+    pub fn get(&self) -> U {
+        U::get(&self.0)
+    }
+
+    /// Hold `unit` in this slot.
+    #[inline(always)]
+    pub fn set(&self, unit: U) {
+        U::set(&self.0, unit);
+    }
+
+    /// The `len` units from `address`, inside the allocation `base` points
+    /// into.
+    ///
+    /// # Safety
+    ///
+    /// As [`HeapSlot::at`]'s, for the bytes of the `len` units, but that
+    /// `address` is aligned for a unit, and that every other access to them
+    /// is through a `UnitSlot`, a `HeapSlot` or a raw pointer derived from
+    /// `base`. In the threaded build no other thread reaches them through a
+    /// slot of another width while this one may.
+    #[inline(always)]
+    pub unsafe fn slice_at<'s>(
+        base: NonNull<u8>,
+        address: Address,
+        len: usize,
+    ) -> &'s [UnitSlot<U>] {
+        debug_assert!(
+            address.is_aligned(size_of::<U>()),
+            "units at an unaligned address"
+        );
+        debug_assert!(
+            address.get() as u64 >> crate::word::STAMP_SHIFT == 0,
+            "units at an address with stamp bits set"
+        );
+        let first = (base.as_ptr() as *const UnitSlot<U>).with_addr(address.get());
+        // SAFETY: the caller's contract, for every unit: aligned, inside what
+        // `base`'s provenance covers, mapped for `'s`, and reached only
+        // through cells and `base`'s own pointers meanwhile; a `UnitSlot` is
+        // valid for any bits (`Unit` is sealed), and has interior
+        // mutability, so the slices may overlap each other and a slot.
+        unsafe { std::slice::from_raw_parts(first, len) }
+    }
+}
+
 impl std::fmt::Debug for HeapSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("HeapSlot").field(&self.load()).finish()
@@ -254,6 +357,32 @@ mod tests {
         let again = unsafe { HeapSlot::of_word(base, word) };
         assert_eq!(again.load(), Word::from_raw(41));
         assert_eq!(words[k], 41);
+    }
+
+    /// A run of units is the bytes of the words it lies in, whichever way
+    /// each is written.
+    #[test]
+    fn units_are_the_parts_of_the_words_they_lie_in() {
+        let mut words = [0u64; 3];
+        let base = NonNull::new(words.as_mut_ptr()).unwrap().cast::<u8>();
+        let second = Address::new(base.addr().get() + 8);
+        // SAFETY: words 1 and 2 of `words`, aligned for each unit, which
+        // lives and is reached only through these slots until the last use
+        // of them.
+        let (slots, wide, bytes) = unsafe {
+            (
+                HeapSlot::slice_at(base, second, 2),
+                UnitSlot::<u32>::slice_at(base, second, 4),
+                UnitSlot::<u8>::slice_at(base, second, 16),
+            )
+        };
+        wide[1].set(7);
+        bytes[8].set(9);
+        assert_eq!((wide[1].get(), wide[2].get(), bytes[4].get()), (7, 9, 7));
+        assert_eq!(slots[0].load().raw(), 7 << 32);
+        slots[1].store(Word::from_raw(5 << 32));
+        assert_eq!((wide[2].get(), wide[3].get(), bytes[8].get()), (0, 5, 0));
+        assert_eq!(words, [0, 7 << 32, 5 << 32]);
     }
 
     #[test]

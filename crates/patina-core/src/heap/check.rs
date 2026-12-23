@@ -428,6 +428,11 @@ mod tests {
         heap.alloc_bytevector(vec![1, 2, 3])
     }
 
+    /// An object still in the arena, which 5d.6 moves (#1056).
+    fn object(heap: &mut Heap) -> TaggedValue {
+        heap.values_from(vec![])
+    }
+
     /// A descriptor of no constants whose closures hold `nfree` free
     /// variables.
     fn closure_code(heap: &mut Heap, nfree: u16) -> TaggedValue {
@@ -561,18 +566,38 @@ mod tests {
     );
 
     control!(
-        /// Read back as `""` before #621.
-        get_string_chars_of_a_freed_string,
-        "use-after-free: string slot 0 was reclaimed by the GC",
+        /// Read back as `""` before #621; a granule's stamp since strings
+        /// moved into the blocks (5d.3, #1056).
+        string_chars_of_a_freed_string,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (heap, dead) = freed(string);
-            heap.get_string_chars(dead);
+            heap.string_chars(dead);
+        }
+    );
+
+    control!(
+        string_char_of_a_freed_string,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(string);
+            heap.string_char(dead, 0);
+        }
+    );
+
+    control!(
+        string_copy_from_a_freed_string,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (mut heap, dead) = freed(string);
+            let to = string(&mut heap);
+            heap.string_copy_from(to, 0, dead, 0..1);
         }
     );
 
     control!(
         string_fill_chars_of_a_freed_string,
-        "use-after-free: string slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (mut heap, dead) = freed(string);
             heap.string_fill_chars(dead, 0..1, 'x');
@@ -581,7 +606,7 @@ mod tests {
 
     control!(
         string_copy_chars_into_a_freed_string,
-        "use-after-free: string slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (mut heap, dead) = freed(string);
             heap.string_copy_chars(dead, 0, &['x']);
@@ -590,7 +615,7 @@ mod tests {
 
     control!(
         string_set_char_of_a_freed_string,
-        "use-after-free: string slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (mut heap, dead) = freed(string);
             heap.string_set_char(dead, 0, 'x');
@@ -601,7 +626,7 @@ mod tests {
         get_object_of_a_freed_object,
         "use-after-free: object slot 0 was reclaimed by the GC",
         {
-            let (heap, dead) = freed(bytevector);
+            let (heap, dead) = freed(object);
             heap.get_object(dead);
         }
     );
@@ -917,8 +942,17 @@ mod tests {
     );
 
     control!(
+        bytevector_u8_ref_of_a_freed_bytevector,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(bytevector);
+            heap.bytevector_u8_ref(dead, 0);
+        }
+    );
+
+    control!(
         bytevector_u8_set_of_a_freed_bytevector,
-        "use-after-free: object slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (mut heap, dead) = freed(bytevector);
             heap.bytevector_u8_set(dead, 0, 9);
@@ -927,7 +961,7 @@ mod tests {
 
     control!(
         bytevector_copy_into_a_freed_bytevector,
-        "use-after-free: object slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (mut heap, dead) = freed(bytevector);
             heap.bytevector_copy_into(dead, 0, &[9]);
@@ -960,11 +994,20 @@ mod tests {
     );
 
     control!(
-        stale_string_read_after_its_slot_was_reused,
-        "stale string reference, slot 0 generation 1 (now 2): freed and reused since this value was made",
+        stale_string_read_after_its_granule_was_reused,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (heap, dead) = reused(string);
-            heap.get_string_chars(dead);
+            let (heap, dead) = reused_block(string);
+            heap.string_chars(dead);
+        }
+    );
+
+    control!(
+        stale_bytevector_read_after_its_granule_was_reused,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = reused_block(bytevector);
+            heap.bytevector_len(dead);
         }
     );
 
@@ -972,7 +1015,7 @@ mod tests {
         stale_object_read_after_its_slot_was_reused,
         "stale object reference, slot 0 generation 1 (now 2): freed and reused since this value was made",
         {
-            let (heap, dead) = reused(bytevector);
+            let (heap, dead) = reused(object);
             heap.get_object(dead);
         }
     );
@@ -1002,10 +1045,19 @@ mod tests {
     );
 
     control!(
-        marking_a_stale_string_whose_slot_was_reused,
-        "dangling reference: string slot 0 generation 1 (now 2) was freed and reused, but marking reached it",
+        marking_a_stale_string_whose_granule_was_reused,
+        "its stamp 1 is not its granule's 2, and the granule holds another object now",
         {
-            let (mut heap, dead) = reused(string);
+            let (mut heap, dead) = reused_block(string);
+            collect(&mut heap, &[dead]);
+        }
+    );
+
+    control!(
+        marking_a_stale_bytevector_whose_granule_was_reused,
+        "its stamp 1 is not its granule's 2, and the granule holds another object now",
+        {
+            let (mut heap, dead) = reused_block(bytevector);
             collect(&mut heap, &[dead]);
         }
     );
@@ -1014,7 +1066,7 @@ mod tests {
         marking_a_stale_object_whose_slot_was_reused,
         "dangling reference: object slot 0 generation 1 (now 2) was freed and reused, but marking reached it",
         {
-            let (mut heap, dead) = reused(bytevector);
+            let (mut heap, dead) = reused(object);
             collect(&mut heap, &[dead]);
         }
     );
@@ -1103,10 +1155,11 @@ mod tests {
     fn closure_accessors_answer_a_word_of_another_kind() {
         let mut heap = Heap::new();
         let _ = vm_closure(&mut heap);
-        let object = heap.alloc_bytevector(vec![1]);
-        assert_eq!(heap.get_vm_closure_free_var(object, 0), None);
-        assert!(!heap.set_vm_closure_free_var(object, 0, TaggedValue::NULL));
-        assert_eq!(heap.get_vm_closure_code(object), None);
+        for other in [object(&mut heap), bytevector(&mut heap), string(&mut heap)] {
+            assert_eq!(heap.get_vm_closure_free_var(other, 0), None);
+            assert!(!heap.set_vm_closure_free_var(other, 0, TaggedValue::NULL));
+            assert_eq!(heap.get_vm_closure_code(other), None);
+        }
     }
 
     #[test]

@@ -41,7 +41,7 @@ use crate::cells::{Guarded, U8, U16, U32};
 use crate::layout::GRANULE;
 use crate::meta::{HASH_MOVED, HASHED, MetaByte};
 use crate::reservation::Reservation;
-use crate::slot::HeapSlot;
+use crate::slot::{HeapSlot, Unit, UnitSlot};
 use crate::word::{Address, STAMP_SHIFT, Word};
 use std::num::NonZeroUsize;
 use std::ptr::NonNull;
@@ -811,6 +811,54 @@ impl Regions {
         unsafe { HeapSlot::slice_at(self.reservation.base(), first, len) }
     }
 
+    /// The `len` units from `address`, rounded down to a unit: an embedder's
+    /// accessor of a pointer-free object's tail, as core's strings'
+    /// characters and bytevectors' bytes are (5d.3, #1056). Checked at both
+    /// its ends, as [`Self::word_slots`] is.
+    ///
+    /// # Panics
+    ///
+    /// If a unit of the run is not in the data.
+    #[inline(always)]
+    pub fn units<U: Unit>(&self, address: Address, len: usize) -> &[UnitSlot<U>] {
+        let size = size_of::<U>();
+        let first = Address::new(address.get() & !(size - 1));
+        let Some(last) = len.checked_sub(1) else {
+            return &[];
+        };
+        let end = last
+            .checked_mul(size)
+            .and_then(|n| n.checked_add(first.get()));
+        if self.block_of(first).is_none()
+            || end.is_none_or(|end| self.block_of(Address::new(end)).is_none())
+        {
+            refuse_granule(first);
+        }
+        // SAFETY: each unit is aligned, and lies between two units of the
+        // data, whose ends are multiples of a block, so all of it is in the
+        // data; the rest is as `slot`'s: mapped while `&self` lives, reached
+        // only through slots and `base`'s own pointers, and by no other
+        // thread.
+        unsafe { UnitSlot::slice_at(self.reservation.base(), first, len) }
+    }
+
+    /// The unit at `address`, rounded down to one: [`Self::units`]' run of
+    /// one, with one range check.
+    ///
+    /// # Panics
+    ///
+    /// If `address` is not in the data.
+    #[inline(always)]
+    pub fn unit<U: Unit>(&self, address: Address) -> &UnitSlot<U> {
+        let address = Address::new(address.get() & !(size_of::<U>() - 1));
+        if self.block_of(address).is_none() {
+            refuse_granule(address);
+        }
+        // SAFETY: as `units`', for the one unit.
+        let run = unsafe { UnitSlot::slice_at(self.reservation.base(), address, 1) };
+        &run[0]
+    }
+
     /// The word at `address` as a slot.
     ///
     /// # Panics
@@ -1571,6 +1619,36 @@ mod tests {
         assert_eq!(run(base, usize::MAX / 4), None, "wrapping");
         assert_eq!(run(base, usize::MAX), None, "wrapping");
         assert_eq!(run(base - 8, 0), Some(0), "of no word");
+    }
+
+    /// So is a run of units (5d.3, #1056), to the data's last unit of either
+    /// width, and one unit alone.
+    #[test]
+    fn units_refuse_a_run_that_leaves_the_data() {
+        fn answered(read: impl FnOnce() -> usize) -> Option<usize> {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).ok()
+        }
+        let pool = pool();
+        let regions = pool.regions();
+        let base = regions.data_base().get();
+        let end = base + regions.blocks() as usize * BLOCK;
+        let wide = |at, len| answered(|| regions.units::<u32>(Address::new(at), len).len());
+        let bytes = |at, len| answered(|| regions.units::<u8>(Address::new(at), len).len());
+        assert_eq!((wide(base + 8, 5), bytes(base + 8, 5)), (Some(5), Some(5)));
+        assert_eq!((wide(end - 12, 3), bytes(end - 3, 3)), (Some(3), Some(3)));
+        assert_eq!((wide(end - 12, 4), bytes(end - 3, 4)), (None, None));
+        assert_eq!((wide(base - 4, 2), bytes(base - 1, 2)), (None, None));
+        assert_eq!(
+            (wide(base, usize::MAX), bytes(base, usize::MAX)),
+            (None, None)
+        );
+        assert_eq!(wide(base, usize::MAX / 4 + 2), None, "wrapping");
+        assert_eq!((wide(end, 0), bytes(end, 0)), (Some(0), Some(0)));
+        let one = |at| answered(|| size_of_val(regions.unit::<u32>(Address::new(at))));
+        assert_eq!(
+            (one(end - 4), one(end), one(base - 4)),
+            (Some(4), None, None)
+        );
     }
 
     #[test]

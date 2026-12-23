@@ -110,13 +110,13 @@ pub trait ApplyContext {
     ///     ctx: &dyn ApplyContext,
     ///     s: Value<'gc>,
     /// ) -> Result<Option<char>, EvalError> {
-    ///     let first = cx.get_string_chars(s).first().copied();
+    ///     let first = cx.string_chars(s).get(0);
     ///     ctx.load_scheme_library(cx, &["scheme".to_string(), "base".to_string()])?;
     ///     Ok(first)
     /// }
     /// ```
     ///
-    /// A slice held across the load:
+    /// A view held across the load:
     ///
     /// ```compile_fail,E0502
     /// use patina_core::{Cx, Value};
@@ -127,9 +127,9 @@ pub trait ApplyContext {
     ///     ctx: &dyn ApplyContext,
     ///     s: Value<'gc>,
     /// ) -> Result<Option<char>, EvalError> {
-    ///     let chars = cx.get_string_chars(s);
+    ///     let chars = cx.string_chars(s);
     ///     ctx.load_scheme_library(cx, &["scheme".to_string(), "base".to_string()])?;
-    ///     Ok(chars.first().copied())
+    ///     Ok(chars.get(0))
     /// }
     /// ```
     fn load_scheme_library(

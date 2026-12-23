@@ -133,7 +133,7 @@ pub use pending::{PendingCounts, PendingKeys};
 pub use pin::{PinTable, PinToken};
 pub use reservation::Reservation;
 pub use roots::{RootSet, RootToken, Roots};
-pub use slot::HeapSlot;
+pub use slot::{HeapSlot, Unit, UnitSlot};
 pub use space::marker::{KindMarks, MarkCounts};
 pub use stats::{ArenaCounts, GcStats, PhaseTimes};
 pub use table::HeapTable;

@@ -76,23 +76,22 @@ it points to have it as built: since 5a the contract traits are
 collector was designed against. Later stages amended §3.1–§3.3 in place
 where a fact changed, but their line references are that date's.*
 
-### 3.0 The heap as built (2026-12-23, after stage 5c and 5d.2)
+### 3.0 The heap as built (2026-12-23, after stage 5c, 5d.2 and 5d.3)
 
 `Heap` (`crates/patina-core/src/heap/mod.rs`, `pub struct Heap`) keeps
-two arenas, each a `Vec` indexed by a value's `HeapIndex`, with a free
-list for each:
+one arena, a `Vec` indexed by a value's `HeapIndex`, with a free list:
 
 ```rust
-strings: Vec<Vec<char>>,                    // free_strings
 objects: Vec<HeapObjectData>,               // free_objects
 ```
 
-Pairs and vectors are in neither: since 5b.5 (#1054) a pair is a granule of
-the collector's blocks, below, and its word is the granule's address, and
-since 5d.2 (#1056) a vector is an object of them, or of the large-object
-space, and its word its address too (§3.2).
+Pairs, vectors and strings are not in it: since 5b.5 (#1054) a pair is a
+granule of the collector's blocks, below, and its word is the granule's
+address, and since 5d.2 and 5d.3 (#1056) a vector and a string are objects of
+them, or of the large-object space, and their words their addresses too
+(§3.2).
 
-- `HeapObjectData` has 7 variants beside `Free` (`pub enum
+- `HeapObjectData` has 6 variants beside `Free` (`pub enum
   HeapObjectData`). A VM code descriptor is none of them since 5c.3
   (#1055): it is a `T_CODE` object in the non-moving space (§5.2's "Code
   descriptors"). Nor is a VM closure since 5c.4: it is a headerless object
@@ -106,21 +105,19 @@ space, and its word its address too (§3.2).
   captured variable's cell, a promise, its box, a prompt tag, a label
   placeholder and a syntactic keyword's marker, nor a flonum, a complex
   number, an ephemeron, an error object, a record type, an identifier, a
-  port and a macro (§3.2). Those left are #1056's: a bignum, a ratnum, a
-  bytevector, a record, a `values` object and the VM's two continuation
-  objects, which the census asserts are all the arena is given.
-- The arenas' allocators (`Heap::alloc_string_chars`, and
-  the private `alloc_object` beneath the typed object allocators) pop a
-  slot from the arena's free list, and push a new one only when the list is
-  empty. The sweep fills the lists: `sweep_arena` (`heap/gc.rs`) pushes each
-  unmarked slot and tombstones it (§4.5). `Heap::alloc_pair` allocates a
+  port and a macro, nor since 5d.3 a bytevector (§3.2). Those left are
+  #1056's: a bignum, a ratnum, a record, a `values` object and the VM's two
+  continuation objects, which the census asserts are all the arena is given.
+- The arena's allocator (the private `alloc_object` beneath the typed object
+  allocators) pops a slot from the arena's free list, and pushes a new one
+  only when the list is empty. The sweep fills the list: `sweep_arena`
+  (`heap/gc.rs`) pushes each unmarked slot and tombstones it (§4.5). `Heap::alloc_pair` allocates a
   granule from the heap's carrier's buffer (`heap/block_pairs.rs`), and the
   blocks are swept lazily, by the allocator (§4.5).
-- A check build keeps each arena's stale-reference stamps beside it
-  (`string_checks`, `object_checks`, §3.2, #621), and a
-  generation for each granule of the blocks in the reservation (§11
+- A check build keeps the arena's stale-reference stamps beside it
+  (`object_checks`, §3.2, #621), and a generation for each granule of the blocks in the reservation (§11
   item 13).
-- Beside the arenas the heap keeps:
+- Beside the arena the heap keeps:
   - the intern table (`intern_table`, §9.2), the scope-set table (`scope_sets`, §9.9), the document tables
     (`documents`) and the core-syntax markers (`core_syntax_table`);
   - the byte account and the trigger (`account`, `gc_threshold`, §6) and
@@ -135,7 +132,7 @@ space, and its word its address too (§3.2).
     and the `CodeStore`.
 - Last, `region`: the heap's `MarkRegion<CoreModel>` over its reservation
   of address space (`reservation_range`, §6.4). It drives every collection
-  since 5a.12c, with the arenas lent as its foreign space
+  since 5a.12c, with the arena lent as its foreign space
   (`heap/arena_space.rs`, §4). Its blocks hold every pair since 5b.5
   (#1054) and every kind 5c moved (#1055), allocated for the heap's
   carrier, which is bound to it when the heap is made
@@ -146,16 +143,17 @@ space, and its word its address too (§3.2).
     the tree-walker's closure and continuation and the environment
     specifier, a captured variable's cell, a promise and its box, a prompt
     tag, a label placeholder, a flonum, a complex number, an ephemeron, an
-    error object, an identifier, a port, a macro, and a vector of at most
-    8 KiB, 1,023 elements;
-  - the **large-object space** holds a vector over that (5d.2, #1056);
+    error object, an identifier, a port, a macro, and a vector, a string or
+    a bytevector of at most 8 KiB: 1,023 elements, 2,046 characters, 8,184
+    bytes;
+  - the **large-object space** holds one over that (5d.2 and 5d.3, #1056);
   - the **non-moving space** holds the code descriptor, the symbol, the
     global cell, the binding record and the record type;
   - the **immortal space** holds the primitive and the syntactic keyword's
     marker, which the binary and its hosts bound.
 
-  Strings and the seven kinds left join the blocks at 5d (#1056),
-  and stage 5e deletes the arenas (#1057).
+  The six kinds left join the blocks at 5d (#1056), and stage 5e deletes
+  the arena (#1057).
 
 ### 3.1 Heap layout
 
@@ -322,9 +320,9 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   it does any of its model's, on a chain through the links where the
   key is in the blocks too, and breaks one by writing `BWP`, `0x31`, into its
   key and datum, which `Heap::ephemeron_state`, the one read of the pair,
-  answers as broken: no program sees the word. The arenas have no ephemeron
+  answers as broken: no program sees the word. The arena has no ephemeron
   left, so the foreign space reports none; a key may still be an arena's (a
-  string, a bignum) until 5d.
+  record, a bignum) until 5d is done.
 - **Vectors** (5d.2, #1056; `heap/block_vectors.rs`): §6's `header(len),
   e₀…`, `8 + 8n` bytes rounded up to a granule, the padding fixnum 0. One of
   at most 8 KiB, 1,023 elements, is in the small-object space's pairs' lane,
@@ -334,6 +332,25 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   a function of the index (`Heap::alloc_vector_with`) or other vectors'
   slots (`vector_copy`, `vector_append`); none takes a `Vec`. An index past
   the length answers `None` or panics, and never reads the padding.
+- **Strings** (5d.3, #1056; `heap/block_strings.rs`): §6's `header(len),
+  u₀…`, a UTF-32 unit of four bytes a character (the owner's ruling D1a (a)
+  on #1056), `8 + 4n` bytes rounded up to a granule, the padding 0. One of at
+  most 8 KiB, 2,046 characters, is in the small-object space, and a longer
+  one in the large-object space. Its word is its address under the tag
+  `101`, read as §5's `1100` by the tag map below. A unit is always a
+  character: the constructors and the stores take a `char`, or copy a
+  string's units, so a release build reads one back unchecked and a check
+  build refuses one that is none. `string-ref` and `string-set!` take one
+  step whatever the character, and a store owes no barrier and is no slot of
+  the funnel, since a string holds no reference. A string port gathers its
+  text in a Rust buffer, as before, and makes a string when it is asked.
+- **Bytevectors** (5d.3; `heap/block_bytevectors.rs`): `header(len), b₀…`,
+  `8 + n` bytes rounded up, in the same spaces, 8,184 bytes the longest small
+  one. The word is a headered object's `111`, told by its type code. What the
+  two kinds share is in `heap/block_units.rs`: their allocation, which writes
+  each unit once from a slice, a fill, a function or other objects' slots;
+  the checks of an accessor; and a copy between two objects or within one,
+  right where the ranges overlap, with no buffer between.
 - **Error objects** (5c.10; `heap/block_conditions.rs`), §6's conditions, in
   the small-object space's apart lane, since most are caught and dropped at
   once: 32 B, a header, whose payload says which kind of error it is, the
@@ -446,8 +463,9 @@ final tag it stands for. `object_at`, the marker, the verifier and
 `is_reference` all read a word's tag so (`LayoutTable::dispatch_word`,
 `names_block_object`, `kind_of`). A tag the map does not name reads as
 itself. Core's map has the pair's `011 => 0100` (5b.5), the vector's
-`0100 => 0110` (5d.2), the VM closure's `0110 => 0101` (5c.4) and a headered object's `0111 => 1111` (5c.3), and
-goes at 5f (#1058).
+`0100 => 0110` (5d.2), the string's `0101 => 1100` (5d.3), the VM closure's
+`0110 => 0101` (5c.4) and a headered object's `0111 => 1111` (5c.3), and goes
+at 5f (#1058).
 
 A word's tag may be another kind's final one: the closure's `0110` is the
 vector's, a vector's `0100` is the pair's, and a string's `0101` is the
@@ -962,9 +980,9 @@ Notes:
 
 ### 4.2 Mark state
 
-Side bit-vectors, one per arena (`MarkBits`), strings' and objects' since
-5d.2 (a pair's and a vector's mark is in the collector's metadata bytes,
-§6.4, and `MarkBits` keeps their counts), sized to arena length at
+A side bit-vector for the arena (`MarkBits`), its objects' alone since 5d.3
+(a pair's, a vector's and a string's mark is in the collector's metadata
+bytes, §6.4, and `MarkBits` keeps their counts), sized to its length at
 collection start, and one each for the scope-set table (#788) and the
 document tables (#791), sized to the table, whose bits an identifier sets
 for the set and the location entry it carries. Owned by the `GcVisitor` and created fresh per collection —
@@ -996,13 +1014,14 @@ Iterative worklist; immediates (fixnum, special, char) are skipped by `visit`.
 |------|----------|
 | Pair | car, cdr |
 | Vector (5d.2: in the blocks) | each element: the marker, by the layout table's tail of values, 256 words a pop; the reference walks, by `Heap::vector_elements` |
-| String | leaf |
+| String (5d.3: in the blocks) | leaf |
 
 Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 
 | Variant | Children |
 |---------|----------|
-| `BigInt`, `Rational`, `Bytevector` | leaf |
+| `BigInt`, `Rational` | leaf |
+| a bytevector (5d.3: no arena variant) | leaf |
 | a port (5c.10: no arena variant) | leaf: its `PortTable` entry's number (#785) |
 | a prompt tag (5c.10: no arena variant) | `name`, a symbol of the name it was made with (4g.2, #1020), which the intern table does not hold, so this edge alone keeps it and a dead tag's name is swept with it; `id` numbers its written form. Identity is the word, on both backends: a VM prompt holds the tag's word, and so does a tree-walker `PromptFrame`, whose derived trace visits it |
 | an identifier (5c.10: no arena variant) | `name`, its spelling's symbol (§9.1, #790): interned, for every identifier but a relinked one, whose symbol no table holds; either way this edge keeps it, since the table is weak (5c.6, §9.2); and no value besides: `scopes` sets its set's bit in `MarkBits::scope_sets` (§4.2, §9.9, #788) and `source` its location entry's bit (§9.1, #791), which the sweep reads; `written` and `relinked` are flags |
@@ -1067,14 +1086,13 @@ Both run inside the pause through 5d, a departure from `PRD/GC_PRD.md` §9.1 tha
 Check builds poison what the major freed and hold it in quarantine (§11
 item 13), in place of the arena's tombstone and its generation stamp.
 
-For each arena, every unmarked, not-already-free slot (sweep pre-marks
+In the object arena, every unmarked, not-already-free slot (sweep pre-marks
 free-list indices in the mark bits rather than building a separate
 already-free set):
 
 1. push its index onto the arena's free list;
-2. **tombstone the slot** — overwrite with a payload-free value:
-   strings → `Vec::new()` (drops the characters); objects → the
-   dedicated `HeapObjectData::Free` variant.
+2. **tombstone the slot** — overwrite with the payload-free
+   `HeapObjectData::Free` variant.
 
 Tombstoning is not just hygiene: dropping the old `HeapObjectData` releases its
 `Rc` payloads (primitives) at sweep time rather than at
@@ -1196,8 +1214,9 @@ cases: a free slot at sweep's pre-mark (§11 item 5), a reused one in
 `GcVisitor::visit`. The tombstones are no longer what detects a use after
 free — before #621, vector and string tombstones (empty) were legal values and
 a reused slot read as its new tenant, so those cases went undetected. A stale
-pair is the blocks' to refuse since 5b.5, and a vector since 5d.2: its
-stamp, the poison and the quarantine (§11 item 13).
+pair is the blocks' to refuse since 5b.5, a vector since 5d.2, and a string
+and a bytevector since 5d.3: its stamp, the poison and the quarantine (§11
+item 13).
 
 ### 4.6 Finalization after the collection (#785)
 
@@ -2329,9 +2348,8 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
     arm, which no heap constructs before stages 7 and 6 fix their
     operands, so that the emitters match every arm from the start.
 - **The byte account (#606, `heap/account.rs`; GC_PRD §15).** An object
-  costs its slot in its arena plus its *payload*, the memory it owns outright
-  outside the slot: a string's characters (4 bytes
-  each), a bytevector's bytes, a bignum's limbs, a record's fields, an
+  costs its slot in the arena plus its *payload*, the memory it owns outright
+  outside the slot: a bignum's limbs, a record's fields, an
   exception's message and irritants, a closure's free variables, a
   `values` object's values, a spilled scope set, a symbol's name, and a VM
   continuation's words — its head and its copy of the register stack, 8
@@ -2341,14 +2359,16 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   exactly as long as the entry (§9.5). An object of the blocks costs its
   size there and has no payload of its own: a vector is charged §6's
   `8 + 8n` bytes, rounded up to a granule (`vector_bytes`, 5d.2, #1056),
-  where the arena charged a 24 B slot and 8 B an element. One function per arena measures a
+  a string `8 + 4n` and a bytevector `8 + n` (`string_bytes`,
+  `bytevector_bytes`, 5d.3), where the arenas charged a 24 B slot, or a
+  64 B one for a bytevector, and the elements beside it. One function measures a
   payload, and allocation, marking and sweep all call it: marking adds the
   payload of each object it reaches, sweep credits each dead slot's, and L, the
   **live bytes** after a collection, is the marked slots, their payloads and
   the external bytes held when the collection was finished, or when it
   swept if no backend finished it (§6.2). Payloads cannot grow after
-  allocation: strings and bytevectors hand out slices, never their `Vec`,
-  and a vector no slice at all (§7, "Coverage").
+  allocation, nor can a vector, a string or a bytevector, whose length is in
+  a header nothing writes again.
   **The frames a tree-walker payload or a macro captured (#991, ruling 6
   on #782)** are the **frame account**'s. A closure's `Closure` object is charged its
   slot alone (a constant arm of `payload_bytes`, a leaf; its parameters,
@@ -3303,8 +3323,8 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   For 5a.12c's switch, a major may be lent a **foreign space**
   (`major_with_foreign`, `patina_gc::foreign`, both `#[doc(hidden)]` and
   outside the contract stage 6 freezes, deleted at #1057): the
-  embedder's objects outside the blocks, core's four arenas until they
-  go. A reference is the model's (`ObjectModel::is_reference`): bit 2
+  embedder's objects outside the blocks, core's arenas until they
+  go, one of the four since 5d.3. A reference is the model's (`ObjectModel::is_reference`): bit 2
   set, or a tag of `ObjectModel::FOREIGN_TAGS`, which `CoreModel` sets
   to the arena pair's `011` (`declare_layouts!`' `foreign_tags:`), since
   the marker would otherwise take a pair for an immediate and its sweep
@@ -3432,8 +3452,9 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   (an ephemeron excepted, which lives only in the small-object space,
   §9.5), with immortal leaves among the random graphs' nodes.
 - **The large-object space** (5d.1, #1056; `patina_gc::space::los`), which
-  holds core's vectors of more than 1,023 elements since 5d.2, its one kind
-  of core's: what else would pass 8 KiB is kept out of the blocks (a
+  holds core's vectors of more than 1,023 elements since 5d.2, and its
+  strings of more than 2,046 characters and bytevectors of more than 8,184
+  bytes since 5d.3: what else would pass 8 KiB is kept out of the blocks (a
   closure's or a descriptor's tail, a symbol's name, go to a side payload). An object over 8 KiB has a
   run of 16 KiB pages to itself, half a block each, and never moves. The
   space takes whole contiguous blocks from the pool, and keeps account of
@@ -3744,7 +3765,7 @@ beside today's `SharedHeap` surface until they do.
   holds:
   - reads that handed out a reference into the heap answer owned
     (`get_bigint`, `get_exception`, `get_port`) or borrowed
-    (`get_string_chars`, `get_symbol_name`);
+    (`get_symbol_name`);
   - a vector's elements are read one at a time, copied, or through a view
     (`Cx::vector_elements`, `Heap::vector_elements`) that reads each as it
     is asked for. Nothing answers a `&[Value]` or `&[TaggedValue]` of
@@ -3753,11 +3774,19 @@ beside today's `SharedHeap` surface until they do.
     through a `HeapSlot`, and stage 5e's `&Cx` allows one while a reader
     holds its view, so such a slice would be undefined behaviour. A
     compile-fail doctest holds it;
+  - so are a string's characters, one at a time (`string_char`), copied, or
+    through a view (`Cx::string_chars`, `Heap::string_chars`), and nothing
+    answers a `&[char]` or a `&str` of them (5d.3, #1056) but the deprecated
+    `Cx::get_string_chars`, as `vector_slice`, until 5e; and a bytevector's
+    bytes, one at a time or copied, whole or a range (`bytevector_range`),
+    with nothing that answers a `&[u8]`. Each rule has its compile-fail
+    doctest;
   - records, parameters and promises are read and written as values: a
     payload that changes is a plain field, which only core writes, through
     `&mut Heap` (#708; an `Interior` held records' fields until 4g.6, #1024);
-  - `string_fill` and `string_copy_chars` write a string in place: the
-    heap hands out no `&mut` into a vector, string or bytevector, and
+  - `string_fill`, `string_copy_chars` and `string_copy_from` write a string
+    in place, and `bytevector_copy_from` a bytevector: the heap hands out no
+    `&mut` into a vector, string or bytevector, and
     `vector_slice_mut`, `get_string_chars_mut` and `get_bytevector_mut`
     are gone (#708).
 - **Checked.** Debug and `gc-check` builds count the live contexts on the

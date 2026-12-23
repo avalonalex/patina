@@ -3,10 +3,10 @@
 //! between marking and sweeping. Compiled only with the `gc-census`
 //! feature.
 
-use super::account::{OBJECT_SLOT_BYTES, PAIR_SLOT_BYTES, STRING_SLOT_BYTES};
+use super::account::{OBJECT_SLOT_BYTES, PAIR_SLOT_BYTES};
 use super::gc::MarkBits;
 use super::{Heap, HeapObjectData};
-use crate::census::imp::{self, Arena, Scan, Variant, round8, string_bytes, vector_bytes};
+use crate::census::imp::{self, Arena, Scan, Variant, string_bytes, vector_bytes};
 use crate::tagged_value::TaggedValue;
 use num_bigint::BigInt;
 use std::time::Instant;
@@ -26,7 +26,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
     match data {
         H::BigInt(b) => nd(b),
         H::Rational(r) => nd(r),
-        H::Bytevector(v) => nd(v),
         H::Record {
             record_type,
             fields,
@@ -50,7 +49,8 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         H::Rational(r) => (1, 0, 8 + 8 * (digits(r.numer()) + digits(r.denom()))),
         // 2 and 3 are a flonum's and a complex number's, no arena object's
         // since 5c.10 (#1055): `Heap::census_alloc_block` counts them.
-        H::Bytevector(v) => (5, v.len(), 8 + round8(v.len() as u64)),
+        // 5 is a bytevector's, no arena object since 5d.3 (#1056):
+        // `Heap::census_alloc_block` counts it.
         // 6 is an error object's, 8 a port's, 9 a macro's, whose literals are
         // a vector counted as one, 10 a record type's, whose fields' names
         // are too, and 12 an identifier's, no arena object's since 5c.10
@@ -114,16 +114,16 @@ impl Heap {
                 false,
             );
         } else if value.is_string() {
-            let index = value.heap_index();
-            let chars = &self.strings[index as usize];
-            let today = STRING_SLOT_BYTES + super::account::string_payload(chars);
-            let len = chars.len();
-            imp::alloc(
+            // As a vector's (5d.3).
+            let len = self.string_char_len(value);
+            imp::set_pair_base(self.regions().data_base().get() as u64);
+            imp::alloc_at(
+                Arena::Pair,
+                self.census_granule(value),
                 Arena::String,
-                index,
                 Variant(0),
                 len,
-                today as u64,
+                super::string_bytes(len) as u64,
                 string_bytes(len),
                 false,
             );
@@ -259,28 +259,30 @@ impl Heap {
             granules,
             |i| {
                 let at = data + 16 * i as u64;
-                // A large object is a vector (5d.2, #1056), whose run no
-                // pair's word names.
+                // A large object is a vector (5d.2, #1056), a string or a
+                // bytevector (5d.3), whose run only a word of its own tag
+                // names.
                 let regions = self.regions();
                 let block = regions.block_of(patina_gc::Address::new(at as usize));
                 let large = block.is_some_and(|block| {
                     regions.entry(block).space() == patina_gc::space::blocks::space_id::LOS
                 });
-                let word = patina_gc::Word::from_raw(at | if large { 0b100 } else { 0b011 });
-                // SAFETY: a word only `survives` reads, which asks the
-                // collector whether the granule starts a marked object; the
-                // census asks only of a granule it recorded an object in.
-                let pair = unsafe { TaggedValue::from_word(word) };
-                self.survives(marks, pair)
+                let tags: &[u64] = if large {
+                    &[0b100, 0b101, 0b111]
+                } else {
+                    &[0b011]
+                };
+                tags.iter().any(|tag| {
+                    let word = patina_gc::Word::from_raw(at | tag);
+                    // SAFETY: a word only `survives` reads, which asks the
+                    // collector whether the granule starts a marked object;
+                    // the census asks only of a granule it recorded an
+                    // object in.
+                    let object = unsafe { TaggedValue::from_word(word) };
+                    self.survives(marks, object)
+                })
             },
             |_| unreachable!("recorded at allocation"),
-        );
-        imp::scan_arena(
-            &mut scan,
-            Arena::String,
-            self.strings.len(),
-            |i| marks.strings.get(i),
-            |i| (string_bytes(self.strings[i].len()), 2),
         );
         imp::scan_arena(
             &mut scan,
@@ -312,7 +314,7 @@ mod tests {
     #[test]
     fn a_variants_drop_flag_is_its_payloads_types() {
         let rows: Vec<(&str, HeapObjectData, bool)> = vec![
-            ("Bytevector", HeapObjectData::Bytevector(vec![1]), true),
+            ("BigInt", HeapObjectData::BigInt(1.into()), true),
             (
                 "Values",
                 HeapObjectData::Values(vec![TaggedValue::NULL]),
@@ -354,7 +356,6 @@ mod tests {
         let kinds = [
             HeapObjectData::BigInt(1.into()),
             HeapObjectData::Rational(num_rational::BigRational::from_integer(1.into())),
-            HeapObjectData::Bytevector(vec![]),
             HeapObjectData::Record {
                 record_type: TaggedValue::FALSE,
                 fields: words(),

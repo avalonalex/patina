@@ -87,7 +87,8 @@ macro_rules! control {
     };
 }
 
-// A vector is in the collector's blocks since 5d.2 (#1056), as a pair is.
+// A vector is in the collector's blocks since 5d.2 (#1056), as a pair is, and
+// a string and a bytevector since 5d.3.
 control!(
     held_vector_vm,
     "so the object it was made for has been freed",
@@ -101,23 +102,23 @@ control!(
 
 control!(
     held_string_vm,
-    "use-after-free: string slot",
+    "so the object it was made for has been freed",
     read_after_a_collection(vm_interpreter(), "(make-string 3 #\\z)")
 );
 control!(
     held_string_tree_walker,
-    "use-after-free: string slot",
+    "so the object it was made for has been freed",
     read_after_a_collection(tree_walker_interpreter(), "(make-string 3 #\\z)")
 );
 
 control!(
     held_bytevector_vm,
-    "use-after-free: object slot",
+    "so the object it was made for has been freed",
     read_after_a_collection(vm_interpreter(), "(make-bytevector 3 7)")
 );
 control!(
     held_bytevector_tree_walker,
-    "use-after-free: object slot",
+    "so the object it was made for has been freed",
     read_after_a_collection(tree_walker_interpreter(), "(make-bytevector 3 7)")
 );
 

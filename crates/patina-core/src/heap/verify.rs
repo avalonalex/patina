@@ -221,7 +221,6 @@ pub(crate) fn walk(
         heap,
         follow,
         pairs: FxHashSet::default(),
-        strings: BitSet::new(heap.strings.len()),
         objects: BitSet::new(heap.objects.len()),
         worklist: Vec::new(),
         walks: TreeWalks::default(),
@@ -294,7 +293,6 @@ struct Verifier<'h> {
     follow: bool,
     /// The pairs reached, by address (5b.5, #1054).
     pairs: FxHashSet<usize>,
-    strings: BitSet,
     objects: BitSet,
     worklist: Vec<TaggedValue>,
     /// A walk state with no frame account: it records, queues and dedups,
@@ -323,46 +321,28 @@ impl Verifier<'_> {
             self.check_pair(tv);
             return;
         }
-        let (arena, len, checks, seen, leaf) = if tv.is_string() {
-            (
-                "string",
-                heap.strings.len(),
-                &heap.string_checks,
-                &mut self.strings,
-                true,
-            )
-        } else if tv.is_arena_object() {
-            (
-                "object",
-                heap.objects.len(),
-                &heap.object_checks,
-                &mut self.objects,
-                false,
-            )
-        } else {
+        if !tv.is_arena_object() {
             return;
-        };
+        }
         self.report.words += 1;
         let index = tv.heap_index() as usize;
-        let verdict = if index >= len {
+        let verdict = if index >= heap.objects.len() {
             Verdict::OutOfRange
         } else {
-            checks.verdict(tv)
+            heap.object_checks.verdict(tv)
         };
         if verdict != Verdict::Live {
             self.report.violations.push(Violation {
-                arena,
+                arena: "object",
                 word: tv,
                 verdict,
                 from: self.from,
             });
             return;
         }
-        if self.follow && seen.set(index) {
+        if self.follow && self.objects.set(index) {
             self.report.objects += 1;
-            if !leaf {
-                self.worklist.push(tv);
-            }
+            self.worklist.push(tv);
         }
     }
 
@@ -398,6 +378,8 @@ impl Verifier<'_> {
                     "pair"
                 } else if tv.is_vector() {
                     "vector"
+                } else if tv.is_string() {
+                    "string"
                 } else if tv.is_closure() {
                     "closure"
                 } else {
@@ -661,16 +643,16 @@ mod tests {
         assert!(walk(&heap, &[&roots], false).violations.is_empty());
     }
 
-    /// A reference past its arena's end, reported, never read; for a pair
-    /// and a vector, in the blocks since 5b.5 (#1054) and 5d.2 (#1056), an
-    /// address outside their data.
+    /// A reference past its arena's end, reported, never read; for a pair,
+    /// a vector and a string, in the blocks since 5b.5 (#1054), 5d.2 and
+    /// 5d.3 (#1056), an address outside their data.
     #[test]
     fn a_reference_past_its_arena_is_reported() {
         let heap = Heap::new();
-        let end = heap.strings.len() as HeapIndex;
+        let end = heap.objects.len() as HeapIndex;
         // SAFETY: the value goes only to the verifier, which bounds-checks
         // its index before it reads anything: the case under test.
-        let past = unsafe { TaggedValue::string(end + 5) };
+        let past = unsafe { TaggedValue::object(end + 5) };
         let below = heap.regions().data_base().get() as u64 - 64;
         // SAFETY: as `past`'s: the verifier checks the address is a
         // granule of the data before it reads anything.
@@ -680,21 +662,23 @@ mod tests {
             report.violations,
             vec![violation(outside, Verdict::OutOfRange, None)]
         );
-        // SAFETY: as `outside`'s.
-        let vector = unsafe { TaggedValue::from_word(Word::from_raw(below | 0b100)) };
-        let report = walk(&heap, &[&Roots::of(&[vector])], true);
-        assert_eq!(
-            report.violations,
-            vec![Violation {
-                arena: "vector",
-                ..violation(vector, Verdict::OutOfRange, None)
-            }]
-        );
+        for (tag, arena) in [(0b100, "vector"), (0b101, "string")] {
+            // SAFETY: as `outside`'s.
+            let word = unsafe { TaggedValue::from_word(Word::from_raw(below | tag)) };
+            let report = walk(&heap, &[&Roots::of(&[word])], true);
+            assert_eq!(
+                report.violations,
+                vec![Violation {
+                    arena,
+                    ..violation(word, Verdict::OutOfRange, None)
+                }]
+            );
+        }
         let report = walk(&heap, &[&Roots::of(&[past])], true);
         assert_eq!(
             report.violations,
             vec![Violation {
-                arena: "string",
+                arena: "object",
                 ..violation(past, Verdict::OutOfRange, None)
             }]
         );

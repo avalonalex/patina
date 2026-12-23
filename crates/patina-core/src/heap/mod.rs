@@ -26,6 +26,7 @@ mod account;
 mod arena_space;
 pub mod attrs;
 mod block_boxes;
+mod block_bytevectors;
 mod block_closures;
 mod block_code;
 mod block_conditions;
@@ -38,11 +39,15 @@ mod block_pairs;
 mod block_ports;
 mod block_record_types;
 mod block_records;
+mod block_strings;
+mod block_units;
 mod block_vectors;
+pub use block_bytevectors::bytevector_bytes;
 use block_numbers::HeapNumber;
 use block_objects::BlockObject;
 #[cfg(test)]
 pub(crate) use block_objects::HANDLE_BYTES;
+pub use block_strings::{StringChars, string_bytes};
 pub use block_vectors::{VectorElements, vector_bytes};
 pub mod budget;
 #[cfg(feature = "gc-census")]
@@ -103,7 +108,7 @@ pub(crate) use account::FilePortCharge;
 pub(crate) use account::cps_continuation_payload;
 pub use account::{
     ExternalAccounter, ExternalBytes, FILE_PORT_BYTES, GcThreshold, OBJECT_SLOT_BYTES,
-    PAIR_SLOT_BYTES, STRING_SLOT_BYTES, descriptor_limit, descriptor_pressure_threshold,
+    PAIR_SLOT_BYTES, descriptor_limit, descriptor_pressure_threshold,
 };
 pub use check::CheckCell;
 use check::SlotChecks;
@@ -489,9 +494,9 @@ pub struct IdentifierData {
 /// use patina_core::TaggedValue;
 /// use patina_core::heap::{Heap, HeapObjectData};
 ///
-/// fn read_by_hand(heap: &Heap, bytes: TaggedValue) -> Option<usize> {
-///     match heap.get_object(bytes) {
-///         HeapObjectData::Bytevector(bytes) => Some(bytes.len()),
+/// fn read_by_hand(heap: &Heap, values: TaggedValue) -> Option<usize> {
+///     match heap.get_object(values) {
+///         HeapObjectData::Values(values) => Some(values.len()),
 ///         _ => None,
 ///     }
 /// }
@@ -503,9 +508,9 @@ pub struct IdentifierData {
 /// use patina_core::TaggedValue;
 /// use patina_core::heap::{Heap, HeapObjectType};
 ///
-/// fn read_by_accessor(heap: &Heap, bytes: TaggedValue) -> Option<usize> {
-///     match heap.get_object_type(bytes) {
-///         HeapObjectType::Bytevector => heap.get_bytevector(bytes).map(<[u8]>::len),
+/// fn read_by_accessor(heap: &Heap, values: TaggedValue) -> Option<usize> {
+///     match heap.get_object_type(values) {
+///         HeapObjectType::Values => heap.get_values(values).map(|values| values.len()),
 ///         _ => None,
 ///     }
 /// }
@@ -525,7 +530,6 @@ pub struct IdentifierData {
 pub enum HeapObjectData {
     BigInt(BigInt),
     Rational(BigRational),
-    Bytevector(Vec<u8>),
     Record {
         /// Its type's word, a `RecordType` object (4g.4, #1022): traced, and
         /// what `%record-type-of` answers, so a type read from a record is
@@ -580,7 +584,6 @@ impl HeapObjectData {
         match self {
             HeapObjectData::BigInt(_) => HeapObjectType::BigInt,
             HeapObjectData::Rational(_) => HeapObjectType::Rational,
-            HeapObjectData::Bytevector(_) => HeapObjectType::Bytevector,
             HeapObjectData::Record { .. } => HeapObjectType::Record,
             HeapObjectData::Values(_) => HeapObjectType::Values,
             HeapObjectData::VmContinuation { .. } => HeapObjectType::VmContinuation,
@@ -635,9 +638,6 @@ pub enum SpineEnd<V = TaggedValue> {
 /// ```
 #[derive(Debug)]
 pub struct Heap {
-    /// String storage (mutable Vec<char> for O(1) character access)
-    strings: Vec<Vec<char>>,
-
     /// Generic object storage (BigInt, Rational, Symbol, etc.)
     objects: Vec<HeapObjectData>,
 
@@ -688,15 +688,11 @@ pub struct Heap {
     /// (#618), which teardown ([`teardown`]) puts back to the standard ones.
     instance: Rc<crate::instance::Instance>,
 
-    /// Free list for strings
-    free_strings: Vec<HeapIndex>,
-
     /// Free list for objects
     free_objects: Vec<HeapIndex>,
 
-    /// Each arena's stale-reference state — every slot's generation, and
+    /// The arena's stale-reference state — every slot's generation, and
     /// whether it is free (`heap/check.rs`). Zero-sized without the checks.
-    string_checks: SlotChecks,
     object_checks: SlotChecks,
 
     /// Allocations since the last GC: what `PATINA_GC_STRESS` counts.
@@ -714,6 +710,10 @@ pub struct Heap {
     /// other block objects', below.
     vectors_since_gc: usize,
     vectors_kept: usize,
+
+    /// The same for strings (5d.3, #1056).
+    strings_since_gc: usize,
+    strings_kept: usize,
 
     /// The same for the blocks' other objects but the code descriptors,
     /// whose store counts them, and their bytes: the VM closures since 5c.4
@@ -972,12 +972,12 @@ impl Heap {
 
     /// Create a heap with pre-allocated capacity. Its `PortTable` is
     /// registered with the thread's registry of tables, for exit to write
-    /// out the file ports a program leaves open (#786). `pairs`
-    /// and `vectors` are ignored: pairs are in the collector's blocks since
-    /// 5b.5 (#1054), and vectors since 5d.2 (#1056), which claim what they
-    /// need.
+    /// out the file ports a program leaves open (#786). The counts are
+    /// ignored: pairs are in the collector's blocks since 5b.5 (#1054), and
+    /// vectors and strings since 5d.2 and 5d.3 (#1056), which claim what
+    /// they need.
     pub fn with_capacity(pairs: usize, vectors: usize, strings: usize) -> Self {
-        let _ = (pairs, vectors);
+        let _ = (pairs, vectors, strings);
         let reservation = reservation::heap_reservation();
         let base = reservation.base().addr().get();
         let reservation_range = base..base + reservation.size();
@@ -1000,22 +1000,21 @@ impl Heap {
         }
         Self {
             instance: Rc::new(crate::instance::Instance::default()),
-            strings: Vec::with_capacity(strings),
             objects: Vec::new(),
             intern_table: symbols::InternTable::new(),
             scope_sets,
             documents,
             core_syntax_table: std::collections::HashMap::new(),
             default_prompt_tag: None,
-            free_strings: Vec::new(),
             free_objects: Vec::new(),
-            string_checks: SlotChecks::new(),
             object_checks: SlotChecks::new(),
             allocs_since_gc: 0,
             pairs_since_gc: 0,
             pairs_kept: 0,
             vectors_since_gc: 0,
             vectors_kept: 0,
+            strings_since_gc: 0,
+            strings_kept: 0,
             block_objects_since_gc: 0,
             block_bytes_since_gc: 0,
             block_objects_kept: 0,
@@ -1112,8 +1111,6 @@ impl Heap {
                     .is_marked(word)
                     != Some(true)
             }
-        } else if value.is_string() {
-            self.free_strings.contains(&index())
         } else if value.is_arena_object() {
             self.free_objects.contains(&index())
         } else {
@@ -1484,91 +1481,7 @@ impl Heap {
     // String Operations
     // =========================================================================
 
-    /// Allocate a new string from a String (converts to Vec<char> internally)
-    pub fn alloc_string(&mut self, s: String) -> TaggedValue {
-        // Sized first: `collect` would grow the buffer step by step, from a
-        // quarter of the bytes, and leave slack that is charged (5c.10).
-        let mut chars = Vec::with_capacity(s.chars().count());
-        chars.extend(s.chars());
-        self.alloc_string_chars(chars)
-    }
-
-    /// Allocate a new string from Vec<char> (primary method)
-    pub fn alloc_string_chars(&mut self, chars: Vec<char>) -> TaggedValue {
-        self.note_alloc(STRING_SLOT_BYTES + account::string_payload(&chars));
-        let string = if let Some(free) = self.free_strings.pop() {
-            self.strings[free as usize] = chars;
-            // SAFETY: `free` is the string arena's slot just written with
-            // the new string, in this heap.
-            self.string_checks
-                .reuse(unsafe { TaggedValue::string(free) })
-        } else {
-            let index = self.strings.len() as HeapIndex;
-            self.strings.push(chars);
-            self.string_checks.push();
-            // SAFETY: `index` is the string arena's slot just pushed with
-            // the new string, in this heap.
-            unsafe { TaggedValue::string(index) }
-        };
-        #[cfg(feature = "gc-census")]
-        self.census_alloc(string);
-        string
-    }
-
-    /// Allocate a string from a &str
-    pub fn alloc_str(&mut self, s: &str) -> TaggedValue {
-        self.alloc_string(s.to_string())
-    }
-
-    /// Get string characters as a slice (O(1) access)
-    #[inline(always)]
-    pub fn get_string_chars(&self, ptr: TaggedValue) -> &[char] {
-        debug_assert!(ptr.is_string());
-        self.string_checks.check("string", ptr);
-        &self.strings[ptr.heap_index() as usize]
-    }
-
-    /// Write `ch` into `range` of a native heap string, in place:
-    /// `string-fill!`'s write. Panics past the end.
-    #[inline]
-    pub(crate) fn string_fill_chars(
-        &mut self,
-        ptr: TaggedValue,
-        range: std::ops::Range<usize>,
-        ch: char,
-    ) {
-        debug_assert!(ptr.is_string());
-        self.string_checks.check("string", ptr);
-        self.strings[ptr.heap_index() as usize][range].fill(ch);
-    }
-
-    /// Write `chars` into a native heap string from `at`, in place:
-    /// `string-copy!`'s write. Panics past the end.
-    #[inline]
-    pub(crate) fn string_copy_chars(&mut self, ptr: TaggedValue, at: usize, chars: &[char]) {
-        debug_assert!(ptr.is_string());
-        self.string_checks.check("string", ptr);
-        self.strings[ptr.heap_index() as usize][at..at + chars.len()].copy_from_slice(chars);
-    }
-
-    /// Set a single character in a native heap string
-    #[inline]
-    pub fn string_set_char(&mut self, ptr: TaggedValue, index: usize, ch: char) {
-        debug_assert!(ptr.is_string());
-        self.string_checks.check("string", ptr);
-        self.strings[ptr.heap_index() as usize][index] = ch;
-    }
-
-    /// Convert a native heap string to a UTF-8 String (for I/O, file paths, etc.)
-    pub fn get_string_as_utf8(&self, ptr: TaggedValue) -> String {
-        self.get_string_chars(ptr).iter().collect()
-    }
-
-    /// Get string length in characters (O(1))
-    #[inline(always)]
-    pub fn string_char_len(&self, ptr: TaggedValue) -> usize {
-        self.get_string_chars(ptr).len()
-    }
+    // The string accessors are in `heap/block_strings.rs` (5d.3, #1056).
 
     // =========================================================================
     // Generic Object Operations
@@ -1582,11 +1495,6 @@ impl Heap {
     /// Allocate a Rational
     pub fn alloc_rational(&mut self, r: BigRational) -> TaggedValue {
         self.alloc_object(HeapObjectData::Rational(r))
-    }
-
-    /// Allocate a bytevector
-    pub fn alloc_bytevector(&mut self, bytes: Vec<u8>) -> TaggedValue {
-        self.alloc_object(HeapObjectData::Bytevector(bytes))
     }
 
     /// Allocate a native record instance of the type `record_type`, a
@@ -2390,12 +2298,6 @@ impl Heap {
         tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Rational(_))
     }
 
-    /// Check if value is a bytevector
-    #[inline]
-    pub fn is_bytevector(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Bytevector(_))
-    }
-
     /// Is this value callable? Covers the closure tag, the native `Procedure`
     /// variant, VM closures, VM continuation refs, and parameter objects —
     /// R7RS §4.2.6 makes `make-parameter` return a procedure. Being callable is
@@ -2619,6 +2521,7 @@ impl Heap {
                 Some(BlockObject::Identifier) => "identifier",
                 Some(BlockObject::Port) => "port",
                 Some(BlockObject::Macro) => "macro",
+                Some(BlockObject::Bytevector) => "bytevector",
                 None => "unknown",
             };
         }
@@ -2626,7 +2529,6 @@ impl Heap {
             match self.get_object(tv) {
                 HeapObjectData::BigInt(_) => "integer",
                 HeapObjectData::Rational(_) => "rational",
-                HeapObjectData::Bytevector(_) => "bytevector",
                 HeapObjectData::Record { .. } => "record",
                 HeapObjectData::Values(_) => "values",
                 HeapObjectData::VmContinuation { .. } => "continuation",
@@ -2864,6 +2766,9 @@ impl Heap {
             if let Some(eqv) = self.block_numbers_eqv(a, b) {
                 return eqv;
             }
+            if let Some(equal) = self.bytevectors_equal(a, b) {
+                return equal;
+            }
             return a.is_object() && b.is_object() && self.are_namesakes(a, b);
         }
 
@@ -2872,10 +2777,6 @@ impl Heap {
             (HeapObjectData::BigInt(a_val), HeapObjectData::BigInt(b_val)) => a_val == b_val,
             (HeapObjectData::Rational(a_val), HeapObjectData::Rational(b_val)) => a_val == b_val,
 
-            // Native Bytevector comparison
-            (HeapObjectData::Bytevector(a_bytes), HeapObjectData::Bytevector(b_bytes)) => {
-                a_bytes == b_bytes
-            }
             // Native Record - deep structural comparison for equal?
             (
                 HeapObjectData::Record {
@@ -3062,15 +2963,13 @@ impl Heap {
         }
 
         // Check for native bytevectors
-        if let (Some(a_bytes), Some(b_bytes)) =
-            (self.get_bytevector_bytes(a), self.get_bytevector_bytes(b))
-        {
-            return a_bytes == b_bytes;
+        if let Some(equal) = self.bytevectors_equal(a, b) {
+            return equal;
         }
 
         // Check for native strings
         if a.is_string() && b.is_string() {
-            return self.get_string_chars(a) == self.get_string_chars(b);
+            return self.string_chars(a) == self.string_chars(b);
         }
 
         // Check for characters
@@ -3186,9 +3085,8 @@ impl Heap {
         }
         // String (native)
         if tv.is_string() {
-            let chars = self.get_string_chars(tv);
             let mut h: u64 = 0xcbf29ce484222325; // FNV offset basis
-            for &c in chars {
+            for c in self.string_chars(tv).iter() {
                 h ^= c as u64;
                 h = h.wrapping_mul(0x100000001b3); // FNV prime
             }
@@ -3225,6 +3123,10 @@ impl Heap {
         if let Some(hash) = self.symbol_hash(tv) {
             return hash;
         }
+        // A bytevector, a block object
+        if let Some(hash) = self.bytevector_hash(tv) {
+            return hash;
+        }
         // A flonum or a complex number, a block object
         match self.block_number(tv) {
             Some(HeapNumber::Real(f)) if f.is_nan() => return 0x7ff8000000000000,
@@ -3251,14 +3153,6 @@ impl Heap {
                     r.numer().hash(&mut hasher);
                     r.denom().hash(&mut hasher);
                     return hasher.finish();
-                }
-                HeapObjectData::Bytevector(bytes) => {
-                    let mut h: u64 = 0xcbf29ce484222325;
-                    for &b in bytes.iter() {
-                        h ^= b as u64;
-                        h = h.wrapping_mul(0x100000001b3);
-                    }
-                    return h;
                 }
                 // As `equal?` compares it (#1018): its type, by the
                 // type's name, then its fields, the first eight, as a vector's
@@ -3394,93 +3288,8 @@ impl Heap {
         }
     }
 
-    /// Get bytevector bytes (if value is a native bytevector)
-    #[inline]
-    pub fn get_bytevector(&self, tv: TaggedValue) -> Option<&[u8]> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Bytevector(bytes) => Some(bytes),
-            _ => None,
-        }
-    }
-
-    /// Check if value is a bytevector
-    #[inline]
-    pub fn is_any_bytevector(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Bytevector(_))
-    }
-
-    /// Get bytevector length, None if not a bytevector
-    #[inline]
-    pub fn bytevector_len(&self, tv: TaggedValue) -> Option<usize> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Bytevector(bytes) => Some(bytes.len()),
-            _ => None,
-        }
-    }
-
-    /// Get byte at index, None if not bytevector or out of bounds
-    #[inline]
-    pub fn bytevector_u8_ref(&self, tv: TaggedValue, index: usize) -> Option<u8> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Bytevector(bytes) => bytes.get(index).copied(),
-            _ => None,
-        }
-    }
-
-    /// Get bytevector bytes as cloned Vec<u8>
-    pub fn get_bytevector_bytes(&self, tv: TaggedValue) -> Option<Vec<u8>> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Bytevector(bytes) => Some(bytes.clone()),
-            _ => None,
-        }
-    }
-
-    /// Set byte at index for a bytevector.
-    /// Returns true if successful, false if not a bytevector.
-    /// Panics if index is out of bounds (caller should validate).
-    pub fn bytevector_u8_set(&mut self, tv: TaggedValue, index: usize, byte: u8) -> bool {
-        if !tv.is_arena_object() {
-            return false;
-        }
-        self.object_checks.check("object", tv);
-        let obj = &mut self.objects[tv.heap_index() as usize];
-        match obj {
-            HeapObjectData::Bytevector(bytes) => {
-                bytes[index] = byte;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Copy bytes into a bytevector at a given offset.
-    /// Returns true if successful, false if not a bytevector.
-    pub fn bytevector_copy_into(&mut self, tv: TaggedValue, at: usize, src: &[u8]) -> bool {
-        if !tv.is_arena_object() {
-            return false;
-        }
-        self.object_checks.check("object", tv);
-        let obj = &mut self.objects[tv.heap_index() as usize];
-        match obj {
-            HeapObjectData::Bytevector(bytes) => {
-                bytes[at..at + src.len()].copy_from_slice(src);
-                true
-            }
-            _ => false,
-        }
-    }
+    // The bytevector accessors are in `heap/block_bytevectors.rs` (5d.3,
+    // #1056).
 
     // =========================================================================
     // List Operations (convenience methods)
@@ -3694,12 +3503,12 @@ impl Heap {
         HeapStats {
             pairs: self.pairs_kept + self.pairs_since_gc,
             vectors: self.vectors_kept + self.vectors_since_gc,
-            strings: self.strings.len(),
+            strings: self.strings_kept + self.strings_since_gc,
             objects: self.objects.len(),
             symbols: self.intern_table.len(),
             free_pairs: 0,
             free_vectors: 0,
-            free_strings: self.free_strings.len(),
+            free_strings: 0,
             free_objects: self.free_objects.len(),
             allocs_since_gc: self.allocs_since_gc,
             gc_collections: self.gc_collections,
@@ -3732,6 +3541,7 @@ pub struct HeapStats {
     pub pairs: usize,
     /// The same of vectors, since 5d.2 (#1056).
     pub vectors: usize,
+    /// And of strings, since 5d.3.
     pub strings: usize,
     pub objects: usize,
     pub symbols: usize,
@@ -3740,6 +3550,7 @@ pub struct HeapStats {
     pub free_pairs: usize,
     /// 0 since 5d.2 (#1056), as `free_pairs`.
     pub free_vectors: usize,
+    /// 0 since 5d.3 (#1056), as `free_pairs`.
     pub free_strings: usize,
     pub free_objects: usize,
     pub allocs_since_gc: usize,
@@ -3862,6 +3673,10 @@ mod tests {
                 // In the large-object space.
                 heap.alloc_vector_fill(2_000, one),
                 heap.alloc_vector_fill(2_000, one),
+                heap.alloc_str("s"),
+                heap.alloc_string_fill(4_000, 's'),
+                heap.alloc_bytevector([1]),
+                heap.alloc_bytevector_fill(9_000, 1),
                 heap.alloc_real(1.5),
                 heap.alloc_mutable_cell(one),
                 heap.alloc_promise(PromiseState::Forced(one)),
@@ -3886,11 +3701,11 @@ mod tests {
             assert!(hashed(&one, value), "kept by marking: {value:?}");
             assert_eq!(one.tagged_value_hash_identity(value), hash, "{value:?}");
         }
-        assert_eq!(one.tagged_value_hash(values[7]), hashes[7], "a promise");
+        let (promise, hash) = (values.last().unwrap(), hashes.last().unwrap());
+        assert_eq!(one.tagged_value_hash(*promise), *hash, "a promise");
     }
 
-    /// An arena object's identity hash is a mix of its index, in every arena
-    /// and in every build, a check build's stamp masked, until 5d moves its
+    /// An arena object's identity hash is a mix of its index, in every build, a check build's stamp masked, until 5d moves its
     /// kind into the blocks. A symbol's is its name's.
     #[test]
     fn an_arena_object_hashes_as_its_index_did() {
@@ -3898,9 +3713,9 @@ mod tests {
         // An object of the blocks hashes by its place in the data
         // (`an_object_of_the_blocks_keeps_one_hash_for_its_life`).
         let values = [
-            heap.alloc_string("s".to_owned()),
-            heap.alloc_bytevector(vec![1]),
-            heap.alloc_bytevector(vec![1]),
+            heap.alloc_bigint(1.into()),
+            heap.alloc_bigint(1.into()),
+            heap.values_from(vec![]),
         ];
         let index_mix = |index: u64| {
             let h = index.wrapping_mul(0x9e3779b97f4a7c15);
@@ -4138,7 +3953,7 @@ mod tests {
         let s = heap.alloc_string("hello".to_string());
 
         assert!(s.is_string());
-        assert_eq!(heap.get_string_chars(s), &['h', 'e', 'l', 'l', 'o']);
+        assert_eq!(heap.string_chars(s).to_vec(), ['h', 'e', 'l', 'l', 'o']);
         assert_eq!(heap.string_char_len(s), 5);
     }
 

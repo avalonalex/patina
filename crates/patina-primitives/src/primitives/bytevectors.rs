@@ -10,15 +10,10 @@ use patina_runtime::EvalError;
 
 // ========== Argument Extraction Helpers ==========
 
-/// Get bytevector bytes (cloned)
-fn get_bv_bytes<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, fn_name: &str) -> Result<Vec<u8>, EvalError> {
-    if let Some(bytes) = cx.get_bytevector_bytes(tv) {
-        return Ok(bytes);
-    }
-    Err(EvalError::TypeError(format!(
-        "{}: argument must be a bytevector",
-        fn_name
-    )))
+/// The length of the bytevector `tv`, refused where it is none.
+fn get_bv_len<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, fn_name: &str) -> Result<usize, EvalError> {
+    cx.bytevector_len(tv)
+        .ok_or_else(|| EvalError::TypeError(format!("{fn_name}: argument must be a bytevector")))
 }
 
 /// Extract a non-negative integer from a value
@@ -127,7 +122,7 @@ pub(super) fn make_bytevector<'gc>(
         0
     };
 
-    Ok(cx.alloc_bytevector(vec![fill; k]))
+    Ok(cx.alloc_bytevector_fill(k, fill))
 }
 
 /// (bytevector byte ...) - Construct bytevector from arguments
@@ -141,7 +136,7 @@ pub(super) fn bytevector<'gc>(
         bytes.push(byte);
     }
 
-    Ok(cx.alloc_bytevector(bytes))
+    Ok(cx.alloc_bytevector_from(&bytes))
 }
 
 /// (bytevector-length bytevector) - Get length
@@ -242,11 +237,11 @@ pub(super) fn bytevector_copy<'gc>(
         });
     }
 
-    let bytes = get_bv_bytes(cx, args[0], "bytevector-copy")?;
+    let len = get_bv_len(cx, args[0], "bytevector-copy")?;
 
     let start = if args.len() >= 2 {
         let s = get_index(args[1], "bytevector-copy")?;
-        if s > bytes.len() {
+        if s > len {
             return Err(EvalError::TypeError(format!(
                 "bytevector-copy: start index out of bounds: {}",
                 s
@@ -259,7 +254,7 @@ pub(super) fn bytevector_copy<'gc>(
 
     let end = if args.len() >= 3 {
         let e = get_index(args[2], "bytevector-copy")?;
-        if e < start || e > bytes.len() {
+        if e < start || e > len {
             return Err(EvalError::TypeError(format!(
                 "bytevector-copy: end index out of bounds or less than start: {}",
                 e
@@ -267,11 +262,11 @@ pub(super) fn bytevector_copy<'gc>(
         }
         e
     } else {
-        bytes.len()
+        len
     };
 
-    let copied = bytes[start..end].to_vec();
-    Ok(cx.alloc_bytevector(copied))
+    let copied = cx.bytevector_copy(args[0], start..end);
+    Ok(copied.expect("a bytevector, by its length"))
 }
 
 /// (bytevector-copy! to at from [start [end]]) - Copy bytes from one bytevector to another
@@ -288,12 +283,11 @@ pub(super) fn bytevector_copy_mut<'gc>(
 
     let at = get_index(args[1], "bytevector-copy!")?;
 
-    // Get source bytes
-    let from_bytes = get_bv_bytes(cx, args[2], "bytevector-copy!")?;
+    let from_len = get_bv_len(cx, args[2], "bytevector-copy!")?;
 
     let start = if args.len() >= 4 {
         let s = get_index(args[3], "bytevector-copy!")?;
-        if s > from_bytes.len() {
+        if s > from_len {
             return Err(EvalError::TypeError(format!(
                 "bytevector-copy!: start index out of bounds: {}",
                 s
@@ -306,7 +300,7 @@ pub(super) fn bytevector_copy_mut<'gc>(
 
     let end = if args.len() >= 5 {
         let e = get_index(args[4], "bytevector-copy!")?;
-        if e < start || e > from_bytes.len() {
+        if e < start || e > from_len {
             return Err(EvalError::TypeError(format!(
                 "bytevector-copy!: end index out of bounds or less than start: {}",
                 e
@@ -314,11 +308,10 @@ pub(super) fn bytevector_copy_mut<'gc>(
         }
         e
     } else {
-        from_bytes.len()
+        from_len
     };
 
-    let src_slice = &from_bytes[start..end];
-    let copy_len = src_slice.len();
+    let copy_len = end - start;
 
     // Validate destination has enough space
     let to_len = cx.bytevector_len(args[0]).ok_or_else(|| {
@@ -333,10 +326,8 @@ pub(super) fn bytevector_copy_mut<'gc>(
         )));
     }
 
-    // Copy into a temp buffer (src_slice already cloned via get_bv_bytes)
-    let temp = src_slice.to_vec();
-
-    if !cx.bytevector_copy_into(args[0], at, &temp) {
+    // Straight from one to the other, right where the ranges overlap.
+    if !cx.bytevector_copy_from(args[0], at, args[2], start..end) {
         return Err(EvalError::TypeError(
             "bytevector-copy!: first argument must be a bytevector".to_string(),
         ));
@@ -350,13 +341,14 @@ pub(super) fn bytevector_append<'gc>(
     cx: &mut Cx<'gc>,
     args: &[Value<'gc>],
 ) -> Result<Value<'gc>, EvalError> {
-    let mut result_bytes = Vec::new();
-    for (i, &arg) in args.iter().enumerate() {
-        let bytes = get_bv_bytes(cx, arg, &format!("bytevector-append argument {}", i))?;
-        result_bytes.extend_from_slice(&bytes);
+    if let Some(appended) = cx.bytevector_append(args) {
+        return Ok(appended);
     }
-
-    Ok(cx.alloc_bytevector(result_bytes))
+    let other = args.iter().position(|&arg| !cx.is_bytevector(arg));
+    let i = other.expect("one of them is no bytevector");
+    Err(EvalError::TypeError(format!(
+        "bytevector-append argument {i}: argument must be a bytevector"
+    )))
 }
 
 /// (utf8->string bytevector [start [end]]) - Decode UTF-8 bytevector to string
@@ -371,11 +363,11 @@ pub(super) fn utf8_to_string<'gc>(
         });
     }
 
-    let bytes = get_bv_bytes(cx, args[0], "utf8->string")?;
+    let len = get_bv_len(cx, args[0], "utf8->string")?;
 
     let start = if args.len() >= 2 {
         let s = get_index(args[1], "utf8->string")?;
-        if s > bytes.len() {
+        if s > len {
             return Err(EvalError::TypeError(format!(
                 "utf8->string: start index out of bounds: {}",
                 s
@@ -388,7 +380,7 @@ pub(super) fn utf8_to_string<'gc>(
 
     let end = if args.len() >= 3 {
         let e = get_index(args[2], "utf8->string")?;
-        if e < start || e > bytes.len() {
+        if e < start || e > len {
             return Err(EvalError::TypeError(format!(
                 "utf8->string: end index out of bounds or less than start: {}",
                 e
@@ -396,12 +388,12 @@ pub(super) fn utf8_to_string<'gc>(
         }
         e
     } else {
-        bytes.len()
+        len
     };
 
-    let slice = &bytes[start..end];
-    match std::str::from_utf8(slice) {
-        Ok(s) => Ok(cx.alloc_string(s.to_string())),
+    let bytes = cx.bytevector_range(args[0], start..end);
+    match std::str::from_utf8(&bytes.expect("a bytevector, by its length")) {
+        Ok(s) => Ok(cx.alloc_str(s)),
         Err(e) => Err(EvalError::TypeError(format!(
             "utf8->string: invalid UTF-8 sequence at byte {}",
             e.valid_up_to()
@@ -421,12 +413,12 @@ pub(super) fn string_to_utf8<'gc>(
         });
     }
 
-    let s = cx.get_string_contents(args[0]).ok_or_else(|| {
-        EvalError::TypeError("string->utf8: argument must be a string".to_string())
-    })?;
-
-    let chars: Vec<char> = s.chars().collect();
-    let char_count = chars.len();
+    if !args[0].is_string() {
+        return Err(EvalError::TypeError(
+            "string->utf8: argument must be a string".to_string(),
+        ));
+    }
+    let char_count = cx.string_char_len(args[0]);
 
     let start = if args.len() >= 2 {
         let idx = get_index(args[1], "string->utf8")?;
@@ -455,10 +447,8 @@ pub(super) fn string_to_utf8<'gc>(
     };
 
     // Extract the substring by character indices and encode to UTF-8
-    let substring: String = chars.iter().skip(start).take(end - start).collect();
-    let bytes = substring.into_bytes();
-
-    Ok(cx.alloc_bytevector(bytes))
+    let text = cx.string_chars(args[0]).view().range(start..end).to_utf8();
+    Ok(cx.alloc_bytevector_from(text.as_bytes()))
 }
 
 pub(super) fn register(registry: &mut crate::registry::PrimitiveRegistry) {

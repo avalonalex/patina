@@ -1463,7 +1463,7 @@ fn a_stale_word_never_reads_as_a_new_descriptor() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
     let dead_code = vm_code(&mut heap, 1, vec![TaggedValue::fixnum(1)]);
-    let object = heap.alloc_bytevector(vec![1]);
+    let object = heap.values_from(vec![]);
     let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
     let regions = heap.regions();
     let block = regions
@@ -1493,7 +1493,7 @@ fn a_stale_word_never_reads_as_a_new_descriptor() {
     }
     assert!(!heap.is_vm_code(object) && heap.vm_code_parts(object).is_none());
     assert!(!heap.is_vm_code(pair) && heap.vm_code_parts(pair).is_none());
-    let next_object = heap.alloc_bytevector(vec![2]);
+    let next_object = heap.values_from(vec![]);
     assert_eq!(
         next_object.heap_index(),
         object.heap_index(),

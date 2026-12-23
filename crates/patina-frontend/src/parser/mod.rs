@@ -440,14 +440,14 @@ impl Parser {
     /// let length = driver.mutate(&instance, |cx| {
     ///     let mut parser = Parser::new("\"ab\" (1 2)").unwrap();
     ///     let string = parser.parse(cx).unwrap();
-    ///     let length = cx.get_string_chars(string).len();
+    ///     let length = cx.string_char_len(string);
     ///     parser.parse(cx).unwrap();
     ///     length
     /// });
     /// assert_eq!(length, 2);
     /// ```
     ///
-    /// The slice held across the next parse:
+    /// A view of its characters held across the next parse:
     ///
     /// ```compile_fail,E0502
     /// use patina_core::{GcDriver, Instance, new_shared_heap};
@@ -459,7 +459,7 @@ impl Parser {
     /// driver.mutate(&instance, |cx| {
     ///     let mut parser = Parser::new("\"ab\" (1 2)").unwrap();
     ///     let string = parser.parse(cx).unwrap();
-    ///     let chars = cx.get_string_chars(string);
+    ///     let chars = cx.string_chars(string);
     ///     parser.parse(cx).unwrap();
     ///     chars.len()
     /// });

@@ -107,6 +107,16 @@ class Shares(unittest.TestCase):
         # Both are in DROP_PAYLOADS.
         self.assertEqual(shares['drop_unlisted'], [])
 
+    def test_a_slot_that_owns_no_buffer_needs_no_drop(self):
+        # GC stage 5d.3 (#1056): vectors and strings are in the blocks. A
+        # binary that says so for one of them counts the other's slots.
+        for flags, drop in (([0, 0], 7), ([0, 1], 12), ([1, 1], 17)):
+            d = summary([2, 3, 4, 1], [0, 1, 1, 0], vectors=5, strings=5, pairs=20)
+            d['slot_drop'] = flags
+            shares = gc_census.payload_shares({'w': d})
+            self.assertAlmostEqual(shares['drop_share_slots'], drop / 40)
+            self.assertAlmostEqual(shares['drop_share_objects'], 7 / 40)
+
     def test_a_flag_seen_in_any_workload_counts(self):
         a = summary([1, 0, 0, 0], [0, 0, 0, 0])
         b = summary([0, 1, 0, 0], [0, 1, 0, 0])

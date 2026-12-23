@@ -41,7 +41,7 @@
 //! its pairs, kept by a major (the marker's count by kind) and made since.
 
 use super::block_objects::HEADER_CODE;
-use super::block_pairs::collector_out;
+use super::block_pairs::{another_kind, collector_out};
 use super::layouts::Vector;
 use super::{GC_CHECK, Heap, check_storable};
 use crate::census::Site;
@@ -457,12 +457,14 @@ impl Heap {
     ///
     /// # Panics
     ///
-    /// In a check build, where `ptr` is stale; in every build, where its
-    /// address is outside the data.
+    /// In a check build, where `ptr` is stale; in every build, where it is
+    /// no vector, or its address is outside the data.
     #[inline(always)]
     #[track_caller]
     fn vector_start(&self, ptr: TaggedValue) -> (usize, Address) {
-        debug_assert!(ptr.is_vector());
+        if !ptr.is_vector() {
+            another_kind("vector", ptr);
+        }
         let regions = self.regions();
         let word = ptr.to_word();
         regions.check_stamp(word);
@@ -790,6 +792,48 @@ mod tests {
         // it.
         let forged = unsafe { TaggedValue::from_word(Word::from_raw(below | VECTOR_TAG)) };
         heap.vector_len(forged);
+    }
+
+    /// A word of another kind is refused by each accessor, in every build
+    /// (#1196), as a pair's: a string's characters are no elements.
+    #[test]
+    fn an_accessor_refuses_another_kind_in_every_build() {
+        let mut heap = Heap::new();
+        let vector = heap.alloc_vector_fill(1, fixnum(1));
+        let others = [
+            fixnum(1),
+            heap.alloc_pair(fixnum(1), fixnum(2)),
+            heap.alloc_str("abcd"),
+            heap.alloc_bytevector([1; 9]),
+            heap.values_from(vec![]),
+        ];
+        type Access = fn(&mut Heap, TaggedValue, TaggedValue);
+        let accesses: [Access; 9] = [
+            |heap, v, _| assert_eq!(heap.vector_len(v), 0),
+            |heap, v, _| {
+                let _ = heap.vector_ref(v, 0);
+            },
+            |heap, v, _| {
+                let _ = heap.vector_get(v, 0);
+            },
+            |heap, v, _| assert!(heap.vector_elements(v).is_empty()),
+            |heap, v, _| heap.vector_set(v, 0, fixnum(1)),
+            |heap, v, _| heap.vector_init(v, 0, fixnum(1)),
+            |heap, v, _| heap.vector_store_range(v, 0, [fixnum(1)].into_iter()),
+            |heap, v, _| {
+                let _ = heap.vector_copy(v, 0..1);
+            },
+            |heap, v, vector| {
+                let _ = heap.vector_append(&[vector, v]);
+            },
+        ];
+        for other in others {
+            for access in accesses {
+                let message =
+                    crate::heap::block_units::refusal(|| access(&mut heap, other, vector));
+                assert!(message.contains("a vector is expected"), "{message}");
+            }
+        }
     }
 
     /// 5b.1's accessor assertion at an element, read alone, through the view
