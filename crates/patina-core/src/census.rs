@@ -440,7 +440,6 @@ pub(crate) mod imp {
     pub(crate) const V_COMPLEX: usize = 3;
     pub(crate) const V_EPHEMERON: usize = 22;
     pub(crate) const V_EXCEPTION: usize = 6;
-    pub(crate) const V_IDENTIFIER: usize = 12;
     pub(crate) const V_RECORD_TYPE: usize = 10;
     pub(crate) const V_RECORD: usize = 11;
     pub(crate) const V_IDENTIFIER: usize = 12;
