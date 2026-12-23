@@ -440,6 +440,7 @@ pub(crate) mod imp {
         "BindingRecord",
     ];
     pub(crate) const V_REAL: usize = 2;
+    pub(crate) const V_COMPLEX: usize = 3;
     pub(crate) const V_RECORD: usize = 11;
     pub(crate) const V_IDENTIFIER: usize = 12;
     /// A symbol, in the blocks since 5c.6.

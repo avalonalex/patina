@@ -54,8 +54,6 @@ macro_rules! payload_fields {
 payload_fields! {
     BigInt { 0 }
     Rational { 0 }
-    Real { 0 }
-    Complex { real, imag }
     Bytevector { 0 }
     Exception { kind, message, irritants }
     Port { 0 }
@@ -99,12 +97,12 @@ mod tests {
                 "{owning} owns a Rust value: {found:?}"
             );
         }
-        for plain in ["Real.0", "Complex.real", "Macro.id", "Free"] {
+        for plain in ["Ephemeron.0", "Port.0", "Macro.id", "Free"] {
             assert!(
                 !found.iter().any(|f| f.starts_with(plain)),
                 "{plain}: {found:?}"
             );
         }
-        assert_eq!(FIELDS.len(), 23, "every field of every variant");
+        assert_eq!(FIELDS.len(), 20, "every field of every variant");
     }
 }

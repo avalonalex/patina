@@ -26,8 +26,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
     match data {
         H::BigInt(b) => nd(b),
         H::Rational(r) => nd(r),
-        H::Real(f) => nd(f),
-        H::Complex { real, imag } => nd(real) || nd(imag),
         H::Bytevector(v) => nd(v),
         H::Exception {
             kind,
@@ -71,8 +69,8 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
     let (variant, len, bytes) = match data {
         H::BigInt(b) => (0, 0, 8 + 8 * digits(b)),
         H::Rational(r) => (1, 0, 8 + 8 * (digits(r.numer()) + digits(r.denom()))),
-        H::Real(_) => (2, 0, 16),
-        H::Complex { .. } => (3, 0, 24),
+        // 2 and 3 are a flonum's and a complex number's, no arena object's
+        // since 5c.10 (#1055): `Heap::census_alloc_block` counts them.
         H::Bytevector(v) => (5, v.len(), 8 + round8(v.len() as u64)),
         H::Exception { irritants, .. } => {
             (6, irritants.len(), 8 + 8 * (2 + irritants.len() as u64))
@@ -313,6 +311,16 @@ impl Heap {
                     imp::V_PLACEHOLDER,
                     boxes::PLACEHOLDER_BYTES,
                 ),
+                (
+                    super::layouts::Flonum::KIND,
+                    imp::V_REAL,
+                    super::block_numbers::FLONUM_BYTES,
+                ),
+                (
+                    super::layouts::Complex::KIND,
+                    imp::V_COMPLEX,
+                    super::block_numbers::COMPLEX_BYTES,
+                ),
             ];
             if let Some((_, variant, bytes)) = boxed.into_iter().find(|&(k, ..)| k == kind) {
                 let class = imp::class_of(Arena::Object, Variant(variant));
@@ -468,15 +476,6 @@ mod tests {
     #[test]
     fn a_variants_drop_flag_is_its_payloads_types() {
         let rows: Vec<(&str, HeapObjectData, bool)> = vec![
-            ("Real", HeapObjectData::Real(1.5), false),
-            (
-                "Complex",
-                HeapObjectData::Complex {
-                    real: TaggedValue::fixnum(1),
-                    imag: TaggedValue::fixnum(2),
-                },
-                false,
-            ),
             // Plain since its location became an id in the document
             // tables (#791), and its scope set one in the scope-set table
             // (#788).
