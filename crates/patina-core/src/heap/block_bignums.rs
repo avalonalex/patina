@@ -205,6 +205,11 @@ impl Heap {
         let (num, den) = r.into_raw();
         let num = self.bigint_to_tagged(num);
         let den = self.bigint_to_tagged(den);
+        self.ratnum_of_words(num, den)
+    }
+
+    /// The ratnum of the exact integers `num` and `den`, in lowest terms.
+    pub(super) fn ratnum_of_words(&mut self, num: TaggedValue, den: TaggedValue) -> TaggedValue {
         let ratnum = self.alloc_words([RATNUM, num.raw(), den.raw(), PADDING], Lane::Apart);
         #[cfg(feature = "gc-census")]
         self.census_alloc_block(
@@ -310,5 +315,154 @@ impl Heap {
     pub fn get_rational(&self, tv: TaggedValue) -> Option<BigRational> {
         let (num, den) = self.ratnum_parts(tv)?;
         Some(self.rational_of(num, den))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::block_units::is_large;
+    use super::*;
+    use crate::heap::HeapObjectType;
+    use patina_gc::GC_POISON;
+
+    /// A magnitude of `limbs` limbs, whose top one is not 0: each limb a
+    /// word's bits, `GC_POISON`'s, a reference's and 0 among them.
+    fn magnitude(limbs: usize, words: &[u64]) -> BigUint {
+        let digits = (0..limbs).flat_map(|i| {
+            let word = if i + 1 == limbs {
+                1
+            } else {
+                words[i % words.len()]
+            };
+            [word as u32, (word >> 32) as u32]
+        });
+        BigUint::new(digits.collect())
+    }
+
+    /// The limbs the tests make bignums of: each way [`Limbs::to_bigint`]
+    /// copies, the inline bump's last size and the slow path's first, and
+    /// the small-object space's last (8 KiB) and the large-object space's
+    /// first. Under Miri, the fewest that take each path.
+    #[cfg(not(miri))]
+    const LIMBS: [usize; 15] = [
+        0, 1, 2, 3, 4, 30, 31, 32, 33, 34, 500, 1_023, 1_024, 2_049, 9_000,
+    ];
+    #[cfg(miri)]
+    const LIMBS: [usize; 6] = [0, 1, 2, 3, 33, 1_024];
+
+    /// A bignum holds its number, of either sign and any length, a poison
+    /// word's bits and a reference's among its limbs, and is charged §6's
+    /// bytes; one over 8 KiB is in the large-object space.
+    #[test]
+    fn a_bignum_holds_its_number() {
+        let mut heap = Heap::new();
+        let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+        let words = [GC_POISON.raw(), pair.raw(), 0, u64::MAX];
+        for limbs in LIMBS {
+            for sign in [Sign::Plus, Sign::Minus] {
+                let n = BigInt::from_biguint(sign, magnitude(limbs, &words));
+                let before = heap.bytes_allocated();
+                let big = heap.alloc_bigint(n.clone());
+                let charged = heap.bytes_allocated() - before;
+                assert_eq!(charged, bignum_bytes(limbs) as u64, "{limbs}");
+                assert_eq!(heap.block_object_size(big), bignum_bytes(limbs));
+                assert_eq!(heap.get_bigint(big).as_ref(), Some(&n), "{limbs}");
+                assert_eq!(heap.get_object_type(big), HeapObjectType::BigInt);
+                assert!(heap.is_bigint(big) && heap.is_integer(big) && !heap.is_rational(big));
+                assert_eq!(is_large(&heap, big), bignum_bytes(limbs) > 8192, "{limbs}");
+                let view = heap.limbs(big).expect("a bignum");
+                assert_eq!(view.is_zero(), limbs == 0);
+                assert_eq!(view.to_i64(), n.to_i64());
+                assert_eq!(Some(view.to_f64()), n.to_f64());
+            }
+        }
+        assert_eq!(heap.get_bigint(pair), None);
+        assert_eq!(heap.get_bigint(TaggedValue::fixnum(1)), None);
+    }
+
+    /// The order of two integers read in place is `num-bigint`'s, and so is
+    /// their equality, a fixnum's with a bignum of the same number too.
+    #[test]
+    fn integers_compare_as_their_numbers() {
+        let mut heap = Heap::new();
+        let mut numbers: Vec<BigInt> = vec![0.into(), 1.into(), 7.into()];
+        for bits in [60u32, 63, 64, 128, 200] {
+            let power = BigInt::from(2).pow(bits);
+            numbers.extend([&power - 1, power.clone(), power + 1]);
+        }
+        let negated: Vec<BigInt> = numbers.iter().map(|n| -n).collect();
+        numbers.extend(negated);
+        let mut words = Vec::new();
+        for n in &numbers {
+            words.push((n, heap.alloc_bigint(n.clone())));
+            words.push((n, heap.bigint_to_tagged(n.clone())));
+        }
+        for &(n, a) in &words {
+            for &(m, b) in &words {
+                assert_eq!(heap.compare_integers(a, b), Some(n.cmp(m)), "{n} {m}");
+                assert_eq!(heap.values_eqv(a, b), n == m, "{n} {m}");
+                assert_eq!(heap.values_equal(a, b), n == m, "{n} {m}");
+                if n == m && a.is_fixnum() == b.is_fixnum() {
+                    assert_eq!(heap.tagged_value_hash(a), heap.tagged_value_hash(b));
+                }
+            }
+        }
+        let real = heap.alloc_real(1.0);
+        let one = TaggedValue::fixnum(1);
+        assert_eq!(heap.compare_integers(real, one), None);
+        assert_eq!(heap.compare_integers(one, real), None);
+        assert!(!heap.values_eqv(one, real) && !heap.values_eqv(real, one));
+    }
+
+    /// A ratnum holds its parts, each a fixnum where one fits, and two are
+    /// `eqv?` where both parts are.
+    #[test]
+    fn a_ratnum_holds_its_parts() {
+        let mut heap = Heap::new();
+        let big = BigInt::from(7).pow(100);
+        let parts: [(BigInt, BigInt); 5] = [
+            (1.into(), 3.into()),
+            ((-22).into(), 7.into()),
+            (big.clone(), 2.into()),
+            (1.into(), big.clone()),
+            (-&big, &big + 1),
+        ];
+        let made: Vec<_> = (parts.iter().chain(&parts))
+            .map(|(num, den)| {
+                let number = BigRational::new(num.clone(), den.clone());
+                (heap.alloc_rational(number.clone()), number)
+            })
+            .collect();
+        for (a, number) in &made {
+            assert_eq!(heap.get_rational(*a).as_ref(), Some(number));
+            assert_eq!(heap.get_object_type(*a), HeapObjectType::Rational);
+            assert!(heap.is_rational(*a) && !heap.is_integer(*a) && heap.is_number(*a));
+            let (num, den) = heap.ratnum_parts(*a).expect("a ratnum");
+            for (part, of) in [(num, number.numer()), (den, number.denom())] {
+                let fits = of.to_i64().is_some_and(TaggedValue::fits_fixnum);
+                assert_eq!(part.is_fixnum(), fits, "{of}");
+                assert_eq!(heap.exact_integer(part).as_ref(), Some(of));
+            }
+            for (b, other) in &made {
+                assert_eq!(heap.values_eqv(*a, *b), number == other);
+            }
+        }
+        assert_eq!(heap.get_rational(TaggedValue::fixnum(1)), None);
+    }
+
+    /// A bignum and a ratnum nothing holds are swept, its parts with it.
+    #[test]
+    fn a_dead_bignum_is_swept() {
+        let mut heap = Heap::new();
+        let kept = heap.alloc_bigint(BigInt::from(3).pow(90));
+        let dead = heap.alloc_bigint(BigInt::from(3).pow(91));
+        let ratnum = heap.alloc_rational(BigRational::new(1.into(), BigInt::from(3).pow(92)));
+        let (_, part) = heap.ratnum_parts(ratnum).expect("a ratnum");
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[kept]);
+        assert!(!heap.was_swept(kept));
+        for freed in [dead, ratnum, part] {
+            assert!(heap.was_swept(freed));
+        }
+        assert_eq!(heap.get_bigint(kept), Some(BigInt::from(3).pow(90)));
     }
 }

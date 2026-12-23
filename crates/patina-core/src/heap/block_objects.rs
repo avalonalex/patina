@@ -61,7 +61,12 @@ use super::block_boxes;
 use super::block_numbers;
 use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
-use super::layouts::{Bignum, BindingRecord, Bytevector, Code, Complex, Condition, CoreSyntax, Ephemeron, Flonum, GlobalCell, Identifier, LabelPlaceholder, LoneSymbol, LongSymbol, Macro, MutableCell, NegativeBignum, Parameter, Port, Primitive, Promise, PromiseBox, PromptTag, Ratnum, RecordType, Specifier, Symbol, TwClosure, TwContinuation};
+use super::layouts::{
+    Bignum, BindingRecord, Bytevector, Code, Complex, Condition, CoreSyntax, Ephemeron, Flonum,
+    GlobalCell, Identifier, LabelPlaceholder, LoneSymbol, LongSymbol, Macro, MutableCell,
+    NegativeBignum, Parameter, Port, Primitive, Promise, PromiseBox, PromptTag, Ratnum, RecordType,
+    Specifier, Symbol, TwClosure, TwContinuation,
+};
 use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, check_storable};
 use crate::procedure::{Arity, Procedure};
 use crate::tagged_value::TaggedValue;

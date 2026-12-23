@@ -202,8 +202,8 @@ mod tests {
         assert_eq!(heap.get_object_type(complex), HeapObjectType::Complex);
         assert!(heap.is_complex(complex) && !heap.is_real(complex) && heap.is_number(complex));
         assert_eq!(heap.get_real(complex), None);
-        let big = heap.alloc_bigint(BigInt::from(1) << 80);
-        assert!(heap.is_number(big) && heap.block_number(big).is_none());
+        let big = heap.alloc_bigint(num_bigint::BigInt::from(1) << 80);
+        assert!(heap.is_number(big) && heap.get_real(big).is_none());
         let others = [
             TaggedValue::fixnum(1),
             TaggedValue::NULL,
@@ -229,7 +229,7 @@ mod tests {
         let one = TaggedValue::fixnum(1);
         let (z, z_too) = (heap.alloc_complex(one, a), heap.alloc_complex(one, b));
         let other = heap.alloc_complex(one, c);
-        let big = heap.alloc_bigint(BigInt::from(1) << 80);
+        let big = heap.alloc_bigint(num_bigint::BigInt::from(1) << 80);
         let name = heap.intern_symbol("x");
         let same = |x, y| {
             assert_eq!(heap.values_eqv(x, y), heap.values_equal(x, y));

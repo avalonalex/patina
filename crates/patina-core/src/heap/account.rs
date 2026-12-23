@@ -4,10 +4,10 @@
 //! The trigger used to count objects, so a 100,000-element vector cost it
 //! what a pair costs, and a VM continuation's snapshot of a thousand frames
 //! cost it one slot. Now every `alloc_*` charges **bytes**: an object's in the
-//! collector's blocks, a vector's elements, a string's characters and a
-//! bytevector's bytes among them, or its slot in the object arena, and its
-//! *payload*, the memory it owns outright outside them — a bignum's limbs, a
-//! record's fields, a VM continuation's words (#945), a tree-walker capture's
+//! collector's blocks, a vector's elements, a string's characters, a
+//! bytevector's bytes and a bignum's limbs among them, or its slot in the
+//! object arena, and its *payload*, the memory it owns outright outside them
+//! — a record's fields, a VM continuation's words (#945), a tree-walker capture's
 //! own allocation and stacks. One function per arena measures a payload, and allocation,
 //! marking and sweep all call it, so what an object was charged at birth is
 //! what marking counts while it lives and what sweep credits when it dies.
@@ -21,8 +21,7 @@
 //! A vector's, a string's and a bytevector's length is in its header, which
 //! nothing writes after its allocation; a record's field count and a
 //! closure's free variables are fixed at construction, and the heap writes
-//! them in place; the other payloads charged — a bignum's limbs, an
-//! exception's message and irritants, a `values` object, a symbol's name, a
+//! them in place; the other payloads charged — a `values` object, a
 //! continuation's snapshot — are never written after allocation. A
 //! parameter's value is a field of its slot (#930): a `parameterize`
 //! saves and restores it through `%parameterize-swap!`, in its own frames.
@@ -152,7 +151,6 @@ use std::mem::size_of;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::OnceLock;
-
 
 use super::mutator::{Carrier, event};
 use super::{Heap, HeapObjectData};
@@ -1326,16 +1324,15 @@ mod tests {
     use super::*;
 
     /// Every object is charged a slot, so the slot's size is a cost of
-    /// every bignum, record and identifier: 64 bytes, a ratnum's two
-    /// `BigInt`s at 32 each with the variant's tag in a niche. It was 72
-    /// until 5c.10 (#1055) moved the exception, whose kind, message and
-    /// irritants took 24 each. A carried relink (#837) is 48, which
+    /// every record, `values` object and continuation: 32 bytes, a record's
+    /// type and its boxed fields beside the variant's tag. It was 64 until
+    /// 5d.4 (#1056) moved the ratnum, whose two `BigInt`s took 32 each. A carried relink (#837) is 48, which
     /// a macro is charged per relink (`block_macros::relink_bytes`). Pinned exactly, so that a payload that moves the slot is
     /// seen and measured before it is accepted.
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_object_slots_size_is_watched() {
-        assert_eq!(OBJECT_SLOT_BYTES, 64);
+        assert_eq!(OBJECT_SLOT_BYTES, 32);
         assert_eq!(size_of::<crate::binding_record::CarriedRelink>(), 48);
     }
 

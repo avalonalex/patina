@@ -2138,42 +2138,42 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
     #[cfg(not(any(debug_assertions, feature = "gc-check")))]
     let _ = tv;
     match data {
-            // Leaves: no embedded heap references. Filing a variant here that
-            // holds a value is a use-after-free, not a compile error
-            // (`HeapObjectData`'s doc comment), so each payload says what it
-            // holds instead.
-            //
-            // A swept slot.
-            HeapObjectData::Free => {}
+        // Leaves: no embedded heap references. Filing a variant here that
+        // holds a value is a use-after-free, not a compile error
+        // (`HeapObjectData`'s doc comment), so each payload says what it
+        // holds instead.
+        //
+        // A swept slot.
+        HeapObjectData::Free => {}
 
-            // A VM continuation's payload (#945): the VM's head, its
-            // extents' vectors and fixnums, and its copy of the register
-            // stack, frames' code words and closures and registers among
-            // fixnums. Every word, as a vector's: a fixnum and a retired
-            // register are no reference, and `visit` passes over them.
-            HeapObjectData::VmContinuation { words }
-            | HeapObjectData::VmDelimitedContinuation { words } => {
-                for &word in words.iter() {
-                    edges.value(word);
-                }
-            }
-
-            HeapObjectData::Record {
-                record_type,
-                fields,
-            } => {
-                // Its type's object (4g.4, #1022), which a record keeps alive.
-                edges.value(*record_type);
-                for &field in fields.iter() {
-                    edges.value(field);
-                }
-            }
-            HeapObjectData::Values(values) => {
-                for &value in values {
-                    edges.value(value);
-                }
+        // A VM continuation's payload (#945): the VM's head, its
+        // extents' vectors and fixnums, and its copy of the register
+        // stack, frames' code words and closures and registers among
+        // fixnums. Every word, as a vector's: a fixnum and a retired
+        // register are no reference, and `visit` passes over them.
+        HeapObjectData::VmContinuation { words }
+        | HeapObjectData::VmDelimitedContinuation { words } => {
+            for &word in words.iter() {
+                edges.value(word);
             }
         }
+
+        HeapObjectData::Record {
+            record_type,
+            fields,
+        } => {
+            // Its type's object (4g.4, #1022), which a record keeps alive.
+            edges.value(*record_type);
+            for &field in fields.iter() {
+                edges.value(field);
+            }
+        }
+        HeapObjectData::Values(values) => {
+            for &value in values {
+                edges.value(value);
+            }
+        }
+    }
 }
 
 // ============================================================================
@@ -3688,7 +3688,16 @@ mod tests {
         let bignum = charged(heap, |h| {
             h.alloc_bigint(num_bigint::BigInt::from(1) << 200);
         });
-        assert_eq!(bignum, OBJECT_SLOT_BYTES + 32);
+        // In the blocks since 5d.4 (#1056): a header and the limbs. A
+        // ratnum is 32 B beside its parts, a fixnum here and a bignum.
+        assert_eq!(bignum, 48);
+        let ratnum = charged(heap, |h| {
+            h.alloc_rational(num_rational::BigRational::new(
+                1.into(),
+                num_bigint::BigInt::from(1) << 200,
+            ));
+        });
+        assert_eq!(ratnum, 32 + 48);
         let real = charged(heap, |h| {
             h.alloc_real(1.5);
         });
@@ -3766,8 +3775,9 @@ mod tests {
         // and its frame as none: thirteen objects, each continuation kind's
         // among them (#945), and three closures; and since 5c.4 a second VM
         // closure, and the two descriptors the VM closures are made of; and
-        // since 5c.5 a parameter; and since 5c.10 a complex number.
-        assert_eq!(heap.allocs_since_gc(), 18);
+        // since 5c.5 a parameter; and since 5c.10 a complex number; and since 5d.4 a ratnum and
+        // its bignum part.
+        assert_eq!(heap.allocs_since_gc(), 20);
     }
 
     /// An arena pair is charged its slot at its allocation. A block pair

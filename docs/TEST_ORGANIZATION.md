@@ -434,6 +434,17 @@ that nothing lends a slice of either. The deprecated `Cx::get_string_chars`,
 which does until 5e, has its own, and
 `heap::cx::tests::the_deprecated_slice_of_characters_reads_as_the_view_does`.
 
+### Bignums and ratnums in the blocks (5d.4, #1056)
+
+`heap::block_bignums::tests` checks a bignum of each sign at the lengths that
+change something (none, each way the limbs are copied out, the small-object
+space's last, 1,023 limbs, and the large-object space's first), with
+`GC_POISON`'s bits, a reference's and 0 among its limbs; the order, `eqv?`,
+`equal?` and hash of integers read in place, against `num-bigint`'s, over
+pairs about the fixnum and `i64` edges; and a ratnum's parts. The sentinel is
+`heap::trace_sentinels::ratnum_parts`. The arithmetic itself is held to
+`num-bigint` by `heap::numeric::tests` (#1197, #1198).
+
 ### The address form of a pair (5b.2, #1054)
 
 `heap::block_pairs::tests` reads and writes a block pair through every twin
@@ -3279,7 +3290,8 @@ stage is judged by (`PRD/GC_PRD.md` §16). The sets:
   stacks (`deep-unwind`, `deep-descent`, a 10 M-deep recursion),
   fragmentation, small heaps, ports, `parameterize`, the two loops that must
   poll every iteration under stress, #606's 500 large vectors, promises in
-  bulk (`promises`, #1043), #609's
+  bulk (`promises`, #1043), exact integers past the fixnums and ratnums
+  (`bignums`, 5d.4 on #1056), #609's
   ephemeron chain in both orders, and `many-heaps`, 300 interpreters in one
   process (the `many_heaps` example of `patina-interpreter`). And
   `libload-point-c`, on both backends: libload's libraries imported inside a

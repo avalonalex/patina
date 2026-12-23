@@ -2196,8 +2196,8 @@ impl Heap {
     /// kind laid out in a block has no `HeapObjectData` to lend, so nothing
     /// outside this module matches on one. Code outside asks the kind
     /// ([`Heap::get_object_type`]) and reads through the accessors: a
-    /// payload that changes is answered by value (#708, #930), and a bignum,
-    /// a rational and a descriptor's link table as a copy or a count. A
+    /// payload that changes is answered by value (#708, #930), and a
+    /// descriptor's link table as a count. A
     /// slice or a string that does not change is still lent by its own
     /// accessor (a values object's elements, a symbol's name, a
     /// bytevector's bytes) until its kind moves to a block (stage 5d).
@@ -3054,32 +3054,27 @@ impl Heap {
             }
             None => {}
         }
-        // Heap objects
-        if tv.is_arena_object() {
-            match self.get_object(tv) {
-                // As `equal?` compares it (#1018): its type, by the
-                // type's name, then its fields, the first eight, as a vector's
-                // elements are hashed.
-                HeapObjectData::Record {
-                    record_type,
-                    fields,
-                } => {
-                    let mut h = self
-                        .record_type_hash(*record_type)
-                        .wrapping_mul(0x9e3779b97f4a7c15);
-                    if depth == 0 {
-                        return h;
-                    }
-                    h = h.wrapping_add(fields.len() as u64);
-                    for &field in fields.iter().take(8) {
-                        h = h
-                            .wrapping_mul(31)
-                            .wrapping_add(self.tagged_value_hash_depth(field, depth - 1));
-                    }
-                    return h;
-                }
-                _ => {}
+        // As `equal?` compares it (#1018): its type, by the type's name, then
+        // its fields, the first eight, as a vector's elements are hashed.
+        if tv.is_arena_object()
+            && let HeapObjectData::Record {
+                record_type,
+                fields,
+            } = self.get_object(tv)
+        {
+            let mut h = self
+                .record_type_hash(*record_type)
+                .wrapping_mul(0x9e3779b97f4a7c15);
+            if depth == 0 {
+                return h;
             }
+            h = h.wrapping_add(fields.len() as u64);
+            for &field in fields.iter().take(8) {
+                h = h
+                    .wrapping_mul(31)
+                    .wrapping_add(self.tagged_value_hash_depth(field, depth - 1));
+            }
+            return h;
         }
         // Any other object, in the arena or the blocks, is itself alone to
         // `equal?`: a procedure, a promise, a port. Until #1179 only an
@@ -3589,8 +3584,8 @@ mod tests {
         // An object of the blocks hashes by its place in the data
         // (`an_object_of_the_blocks_keeps_one_hash_for_its_life`).
         let values = [
-            heap.alloc_bigint(1.into()),
-            heap.alloc_bigint(1.into()),
+            heap.values_from(vec![TaggedValue::NULL; 2]),
+            heap.values_from(vec![TaggedValue::NULL; 2]),
             heap.values_from(vec![]),
         ];
         let index_mix = |index: u64| {
@@ -3891,7 +3886,7 @@ mod tests {
     #[test]
     fn test_bigint_alloc() {
         let mut heap = Heap::new();
-        let n = heap.alloc_bigint(BigInt::from(12345));
+        let n = heap.alloc_bigint(12345.into());
 
         assert!(n.is_object());
         assert!(heap.is_bigint(n));
@@ -3902,7 +3897,7 @@ mod tests {
     fn test_rational_alloc() {
         use num_rational::Ratio;
         let mut heap = Heap::new();
-        let r = heap.alloc_rational(Ratio::new(BigInt::from(1), BigInt::from(2)));
+        let r = heap.alloc_rational(Ratio::new(1.into(), 2.into()));
 
         assert!(r.is_object());
         assert!(heap.is_rational(r));

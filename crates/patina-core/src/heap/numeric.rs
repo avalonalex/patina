@@ -19,7 +19,7 @@ use super::Heap;
 use super::block_numbers::HeapNumber;
 use crate::numeric::NumericError;
 use crate::tagged_value::TaggedValue;
-use num_bigint::{BigInt, Sign};
+use num_bigint::BigInt;
 use num_complex::Complex64;
 use num_rational::BigRational;
 use num_traits::{FromPrimitive, One, Pow, Signed, ToPrimitive, Zero};
@@ -464,9 +464,7 @@ impl Heap {
         };
         match number {
             HeapNumber::BigInt(n) => Ok(NumData::BigInt(n.to_bigint())),
-            HeapNumber::Rational { num, den } => {
-                Ok(NumData::Rational(self.rational_of(num, den)))
-            }
+            HeapNumber::Rational { num, den } => Ok(NumData::Rational(self.rational_of(num, den))),
             HeapNumber::Real(f) => Ok(NumData::Real(f)),
             _ => Err(NumericError::NotANumber {
                 got: "non-numeric".into(),

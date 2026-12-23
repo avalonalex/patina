@@ -76,7 +76,7 @@ it points to have it as built: since 5a the contract traits are
 collector was designed against. Later stages amended §3.1–§3.3 in place
 where a fact changed, but their line references are that date's.*
 
-### 3.0 The heap as built (2026-12-23, after stage 5c, 5d.2 and 5d.3)
+### 3.0 The heap as built (2026-12-23, after stage 5c and 5d.2 to 5d.4)
 
 `Heap` (`crates/patina-core/src/heap/mod.rs`, `pub struct Heap`) keeps
 one arena, a `Vec` indexed by a value's `HeapIndex`, with a free list:
@@ -105,9 +105,9 @@ them, or of the large-object space, and their words their addresses too
   captured variable's cell, a promise, its box, a prompt tag, a label
   placeholder and a syntactic keyword's marker, nor a flonum, a complex
   number, an ephemeron, an error object, a record type, an identifier, a
-  port and a macro, nor since 5d.3 a bytevector (§3.2). Those left are
-  #1056's: a bignum, a ratnum, a record, a `values` object and the VM's two
-  continuation objects, which the census asserts are all the arena is given.
+  port and a macro, nor since 5d.3 a bytevector, nor since 5d.4 a bignum and
+  a ratnum (§3.2). Those left are #1056's: a record, a `values` object and
+  the VM's two continuation objects, which the census asserts are all the arena is given.
 - The arena's allocator (the private `alloc_object` beneath the typed object
   allocators) pops a slot from the arena's free list, and pushes a new one
   only when the list is empty. The sweep fills the list: `sweep_arena`
@@ -305,14 +305,24 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   small-object space's apart lane, since most are a computation's, dead before
   the next major. A **flonum**, 16 B, is a header and its `f64`, a raw word
   that no walk reads and that may hold any bits, `GC_POISON`'s among them; a
-  **complex number**, 32 B, its two parts, each a real number. Bignums and
-  ratnums stay in the object arena until 5d (#1056), so `Heap::number` is the
-  one read of a number of either place. Arithmetic on two flonums reads each
+  **complex number**, 32 B, its two parts, each a real number.
+  `Heap::number` is the one read of a number that is no fixnum. Arithmetic on two flonums reads each
   once (`two_flonums` in `heap/numeric.rs`): the general path asks an
   operand's kind about ten times an operation, and with a flonum in the blocks
   that cost float code 7.7% more instructions on the VM, where the direct path
   takes 29% fewer than the arena did (2026-12-22; `fibfp` and a Mandelbrot
   loop).
+- **Bignums and ratnums** (5d.4, #1056; `heap/block_bignums.rs`), in the same
+  lane and for the same reason, a bignum over 8 KiB, 1,023 limbs, in the
+  large-object space. A **bignum** is `header(len), limb₀…`, `8 + 8n` bytes
+  rounded up: its magnitude's 64-bit limbs, least first, inline (the owner's
+  ruling D1b (a) on #1056), its sign its type code. A **ratnum**, 32 B, is its
+  numerator and denominator, each a fixnum or a bignum, in lowest terms.
+  Neither is written after it is made. The arithmetic is still `num-bigint`'s:
+  an operation copies its operands' limbs out and its answer's in
+  (`Limbs::to_bigint`, `Heap::alloc_bigint`), and no value of that crate is in
+  the heap. What needs no arithmetic reads the limbs where they are: `=`,
+  `eqv?`, the order of two integers, and the tests for zero.
 - **Ephemerons** (5c.10; `heap/block_ephemerons.rs`), in the small-object
   space's pairs' lane, since a program keeps them in the lists and tables it
   keeps: 32 B, a header, the key, the datum and a link, the collector's own
@@ -322,7 +332,7 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   key and datum, which `Heap::ephemeron_state`, the one read of the pair,
   answers as broken: no program sees the word. The arena has no ephemeron
   left, so the foreign space reports none; a key may still be an arena's (a
-  record, a bignum) until 5d is done.
+  record's) until 5d is done.
 - **Vectors** (5d.2, #1056; `heap/block_vectors.rs`): §6's `header(len),
   e₀…`, `8 + 8n` bytes rounded up to a granule, the padding fixnum 0. One of
   at most 8 KiB, 1,023 elements, is in the small-object space's pairs' lane,
@@ -1020,7 +1030,8 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 
 | Variant | Children |
 |---------|----------|
-| `BigInt`, `Rational` | leaf |
+| a bignum (5d.4: no arena variant, nor has a ratnum) | leaf |
+| a ratnum | its numerator and its denominator, each a fixnum or a bignum |
 | a bytevector (5d.3: no arena variant) | leaf |
 | a port (5c.10: no arena variant) | leaf: its `PortTable` entry's number (#785) |
 | a prompt tag (5c.10: no arena variant) | `name`, a symbol of the name it was made with (4g.2, #1020), which the intern table does not hold, so this edge alone keeps it and a dead tag's name is swept with it; `id` numbers its written form. Identity is the word, on both backends: a VM prompt holds the tag's word, and so does a tree-walker `PromptFrame`, whose derived trace visits it |
@@ -2349,9 +2360,7 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
     operands, so that the emitters match every arm from the start.
 - **The byte account (#606, `heap/account.rs`; GC_PRD §15).** An object
   costs its slot in the arena plus its *payload*, the memory it owns outright
-  outside the slot: a bignum's limbs, a record's fields, an
-  exception's message and irritants, a closure's free variables, a
-  `values` object's values, a spilled scope set, a symbol's name, and a VM
+  outside the slot: a record's fields, a `values` object's values, and a VM
   continuation's words — its head and its copy of the register stack, 8
   bytes a word (#945; its extents are heap vectors of their own, #944).
   Until 4e.5 a VM continuation's snapshot lived in a side table and was
