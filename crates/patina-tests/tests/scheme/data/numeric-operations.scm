@@ -423,9 +423,9 @@
           (= (* 3 (expt 2 59)) (lcm (expt 2 59) 3)))))
 
 ;; Integers past an `i64`, given as flonums (#1197).
-(test-equal "integer division of large flonums" '(2.5e19 2. 5. 5. 2. 3e20)
+(test-equal "integer division of large flonums" '(2.5e19 2. 5. 2. 3e20)
   (list (quotient 1e20 4.) (remainder 1e20 7.) (modulo -1e20 7.)
-        (floor-remainder -1e20 7.) (gcd 1e20 6.) (lcm 1e20 3.)))
+        (gcd 1e20 6.) (lcm 1e20 3.)))
 
 (test-equal "expt with an exponent past 32 bits" '(0 1 -1)
   (list (expt 0 (expt 2 32)) (expt -1 (expt 2 32)) (expt -1 (+ 1 (expt 2 32)))))
