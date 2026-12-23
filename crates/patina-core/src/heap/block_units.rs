@@ -28,6 +28,7 @@
 //! straight from other objects' slots. It charges the account the object's
 //! bytes, a large one's pages' slack apart.
 
+use super::block_objects::Lane;
 use super::block_pairs::collector_out;
 use super::{GC_CHECK, Heap};
 use patina_gc::layout::KindLayout;
@@ -146,7 +147,12 @@ impl Heap {
     ///
     /// While a collection has the collector out.
     #[inline(always)]
-    pub(super) fn take_units<U: Unit>(&mut self, layout: &KindLayout, len: usize) -> *mut U {
+    pub(super) fn take_units<U: Copy>(
+        &mut self,
+        layout: &KindLayout,
+        len: usize,
+        lane: Lane,
+    ) -> *mut U {
         let bytes = unit_array_bytes(layout, len);
         self.note_alloc(bytes);
         self.block_bytes_since_gc += bytes;
@@ -155,8 +161,13 @@ impl Heap {
         };
         // SAFETY: the heap's carrier, bound to this collector when the heap
         // was made (`Carrier::new_bound`), and never unbound.
-        let start = unsafe { region.alloc_bound(&self.mutator, bytes) };
-        // SAFETY: initializing stores into the `bytes` bytes `alloc_bound`
+        let start = unsafe {
+            match lane {
+                Lane::Pairs => region.alloc_bound(&self.mutator, bytes),
+                Lane::Apart => region.alloc_apart_bound(&self.mutator, bytes),
+            }
+        };
+        // SAFETY: initializing stores into the `bytes` bytes the allocator
         // just took for this heap's carrier: 16-aligned, of the data,
         // reached through the reservation's provenance, and named by no word
         // until the caller makes one (the raw access `HeapSlot::at`'s

@@ -314,7 +314,6 @@ mod tests {
     #[test]
     fn a_variants_drop_flag_is_its_payloads_types() {
         let rows: Vec<(&str, HeapObjectData, bool)> = vec![
-            ("BigInt", HeapObjectData::BigInt(1.into()), true),
             (
                 "Values",
                 HeapObjectData::Values(vec![TaggedValue::NULL]),
@@ -354,8 +353,6 @@ mod tests {
     fn the_object_arena_holds_5ds_kinds_alone() {
         let words = || Box::<[TaggedValue]>::from([]);
         let kinds = [
-            HeapObjectData::BigInt(1.into()),
-            HeapObjectData::Rational(num_rational::BigRational::from_integer(1.into())),
             HeapObjectData::Record {
                 record_type: TaggedValue::FALSE,
                 fields: words(),

@@ -2,7 +2,9 @@
 //!
 //! This module contains all numeric operations that work directly on TaggedValues.
 //! Each method operates on a heap number's cases (`HeapNumber`: BigInt, Rational, Real, Complex)
-//! directly, with inline fixnum fast paths.
+//! directly, with inline fixnum fast paths. It computes with `num-bigint`'s
+//! values, copying a bignum's digits out of its object and a result's into a
+//! new one: no such value is in the heap (`heap/block_bignums.rs`).
 //!
 //! Operations include:
 //! - Basic arithmetic: add, sub, mul, div, neg
@@ -290,8 +292,8 @@ impl Heap {
             return false;
         };
         match number {
-            HeapNumber::BigInt(n) => n.sign() == Sign::NoSign,
-            HeapNumber::Rational(r) => r.is_zero(),
+            HeapNumber::BigInt(n) => n.is_zero(),
+            HeapNumber::Rational { num, .. } => self.is_numeric_zero_tv(num),
             HeapNumber::Real(f) => f == 0.0,
             HeapNumber::Complex { real, imag } => {
                 self.is_numeric_zero_tv(real) && self.is_numeric_zero_tv(imag)
@@ -311,8 +313,11 @@ impl Heap {
             });
         };
         match number {
-            HeapNumber::BigInt(n) => Ok(n.to_f64().unwrap_or(f64::INFINITY)),
-            HeapNumber::Rational(r) => Ok(r.to_f64().unwrap_or(f64::INFINITY)),
+            HeapNumber::BigInt(n) => Ok(n.to_f64()),
+            HeapNumber::Rational { num, den } => {
+                let r = self.rational_of(num, den);
+                Ok(r.to_f64().unwrap_or(f64::INFINITY))
+            }
             HeapNumber::Real(f) => Ok(f),
             _ => Err(NumericError::NotReal {
                 got: "complex or non-numeric".into(),
@@ -337,7 +342,7 @@ impl Heap {
 
     /// Convert BigInt to tagged, using fixnum if it fits
     #[inline]
-    fn bigint_to_tagged(&mut self, n: BigInt) -> TaggedValue {
+    pub(super) fn bigint_to_tagged(&mut self, n: BigInt) -> TaggedValue {
         if let Some(i) = n.to_i64()
             && TaggedValue::fits_fixnum(i)
         {
@@ -395,12 +400,12 @@ impl Heap {
         };
         match number {
             HeapNumber::BigInt(n) => {
-                let f = n.to_f64().unwrap_or(f64::INFINITY);
+                let f = n.to_f64();
                 self.alloc_real(f)
             }
-            HeapNumber::Rational(r) => {
-                let f = r.to_f64().unwrap_or(f64::INFINITY);
-                self.alloc_real(f)
+            HeapNumber::Rational { num, den } => {
+                let f = self.rational_of(num, den).to_f64();
+                self.alloc_real(f.unwrap_or(f64::INFINITY))
             }
             HeapNumber::Real(_) => tv,
             HeapNumber::Complex { real, imag } => {
@@ -447,7 +452,7 @@ impl Heap {
     // Data Extraction Helpers
     // =========================================================================
 
-    /// Extract non-complex numeric data from a TaggedValue (clones BigInt/Rational)
+    /// Extract non-complex numeric data from a TaggedValue (copies a BigInt's or a Rational's digits out)
     fn extract_num_data(&self, tv: TaggedValue) -> Result<NumData, NumericError> {
         if tv.is_fixnum() {
             return Ok(NumData::Fixnum(tv.as_fixnum_unchecked()));
@@ -458,13 +463,23 @@ impl Heap {
             });
         };
         match number {
-            HeapNumber::BigInt(n) => Ok(NumData::BigInt(n.clone())),
-            HeapNumber::Rational(r) => Ok(NumData::Rational(r.clone())),
+            HeapNumber::BigInt(n) => Ok(NumData::BigInt(n.to_bigint())),
+            HeapNumber::Rational { num, den } => {
+                Ok(NumData::Rational(self.rational_of(num, den)))
+            }
             HeapNumber::Real(f) => Ok(NumData::Real(f)),
             _ => Err(NumericError::NotANumber {
                 got: "non-numeric".into(),
             }),
         }
+    }
+
+    /// The flonum `tv`, where every other kind of real number has been
+    /// answered.
+    fn real_operand(&self, tv: TaggedValue) -> Result<f64, NumericError> {
+        self.get_real(tv).ok_or_else(|| NumericError::NotANumber {
+            got: "non-numeric".into(),
+        })
     }
 
     /// Extract BigInt from a TaggedValue (for integer division operations)
@@ -478,8 +493,10 @@ impl Heap {
             });
         };
         match number {
-            HeapNumber::BigInt(n) => Ok(n.clone()),
-            HeapNumber::Rational(r) if r.is_integer() => Ok(r.numer().clone()),
+            HeapNumber::BigInt(n) => Ok(n.to_bigint()),
+            HeapNumber::Rational { num, den } if den == TaggedValue::fixnum(1) => {
+                self.extract_bigint(num)
+            }
             // `from_f64` answers none only for a flonum that is not finite.
             HeapNumber::Real(f) if f.fract() == 0.0 && f.is_finite() => BigInt::from_f64(f)
                 .ok_or_else(|| NumericError::NotInteger {
@@ -499,7 +516,9 @@ impl Heap {
         let number = self.number(tv)?;
         match number {
             HeapNumber::BigInt(n) => n.to_i64(),
-            HeapNumber::Rational(r) if r.is_integer() => r.numer().to_i64(),
+            HeapNumber::Rational { num, den } if den == TaggedValue::fixnum(1) => {
+                self.exponent_as_integer_tv(num)
+            }
             _ => None,
         }
     }
@@ -515,8 +534,8 @@ impl Heap {
             });
         };
         match number {
-            HeapNumber::BigInt(n) => Ok(BigRational::from(n.clone())),
-            HeapNumber::Rational(r) => Ok(r.clone()),
+            HeapNumber::BigInt(n) => Ok(BigRational::from(n.to_bigint())),
+            HeapNumber::Rational { num, den } => Ok(self.rational_of(num, den)),
             _ => Err(NumericError::NotReal {
                 got: "non-exact-real".into(),
             }),
@@ -566,81 +585,37 @@ impl Heap {
         }
     }
 
-    /// Equality for non-complex values
+    /// Equality for non-complex values, none a NaN: two flonums as flonums,
+    /// and an exact number with any other by what each is, not by the
+    /// flonum it rounds to.
     fn eq_real_values(&self, a: TaggedValue, b: TaggedValue) -> Result<bool, NumericError> {
-        // fixnum vs fixnum (already handled above, but just in case)
-        if a.is_fixnum() && b.is_fixnum() {
-            return Ok(a.as_fixnum_unchecked() == b.as_fixnum_unchecked());
-        }
-
-        // fixnum vs object
-        if a.is_fixnum() {
-            return self.eq_fixnum_vs_object(a.as_fixnum_unchecked(), b);
-        }
-        if b.is_fixnum() {
-            return self.eq_fixnum_vs_object(b.as_fixnum_unchecked(), a);
-        }
-
-        // Both should be objects at this point
-        let (Some(x), Some(y)) = (self.number(a), self.number(b)) else {
-            return Err(NumericError::NotANumber {
-                got: "non-numeric".into(),
-            });
+        let not_a_number = || NumericError::NotANumber {
+            got: "non-numeric".into(),
         };
-        match (x, y) {
-            (HeapNumber::BigInt(x), HeapNumber::BigInt(y)) => Ok(x == y),
-            (HeapNumber::Rational(x), HeapNumber::Rational(y)) => Ok(x == y),
-            (HeapNumber::Real(x), HeapNumber::Real(y)) => Ok(x == y),
-
-            // BigInt vs Rational
-            (HeapNumber::BigInt(x), HeapNumber::Rational(y))
-            | (HeapNumber::Rational(y), HeapNumber::BigInt(x)) => {
-                Ok(BigRational::from(x.clone()) == *y)
+        let (exact, flonum) = match (self.get_real(a), self.get_real(b)) {
+            (Some(x), Some(y)) => return Ok(x == y),
+            (Some(x), None) => (b, x),
+            (None, Some(y)) => (a, y),
+            (None, None) => {
+                // In lowest terms, so equal part by part.
+                let (an, ad) = self.exact_parts(a).ok_or_else(not_a_number)?;
+                let (bn, bd) = self.exact_parts(b).ok_or_else(not_a_number)?;
+                return Ok(self.values_eqv(an, bn) && self.values_eqv(ad, bd));
             }
-
-            // Real vs exact types
-            (HeapNumber::Real(x), HeapNumber::BigInt(y))
-            | (HeapNumber::BigInt(y), HeapNumber::Real(x)) => Self::compare_real_exact_bigint(x, y),
-            (HeapNumber::Real(x), HeapNumber::Rational(y))
-            | (HeapNumber::Rational(y), HeapNumber::Real(x)) => {
-                // An infinity equals no exact number, one whose own flonum is
-                // an infinity among them.
-                Ok(BigRational::from_float(x).is_some_and(|x| x == *y))
-            }
-
-            _ => Err(NumericError::NotANumber {
-                got: "non-numeric".into(),
-            }),
+        };
+        if self.exact_parts(exact).is_none() {
+            return Err(not_a_number());
         }
+        Ok(self.exact_minus_flonum(exact, flonum)? == 0.0)
     }
 
-    /// Compare fixnum to an object for equality
-    fn eq_fixnum_vs_object(&self, n: i64, obj: TaggedValue) -> Result<bool, NumericError> {
-        let Some(number) = self.number(obj) else {
-            return Err(NumericError::NotANumber {
-                got: "non-numeric".into(),
-            });
-        };
-        match number {
-            HeapNumber::BigInt(y) => Ok(BigInt::from(n) == *y),
-            HeapNumber::Rational(y) => Ok(BigRational::from(BigInt::from(n)) == *y),
-            HeapNumber::Real(y) => Self::compare_real_exact_bigint(y, &BigInt::from(n)),
-            _ => Err(NumericError::NotANumber {
-                got: "non-numeric".into(),
-            }),
+    /// The numerator and the denominator of the exact number `tv`, or `None`
+    /// for any other value.
+    fn exact_parts(&self, tv: TaggedValue) -> Option<(TaggedValue, TaggedValue)> {
+        if self.is_integer(tv) {
+            return Some((tv, TaggedValue::fixnum(1)));
         }
-    }
-
-    /// Compare a Real (f64) to an exact integer (BigInt)
-    fn compare_real_exact_bigint(real: f64, exact: &BigInt) -> Result<bool, NumericError> {
-        if real.fract() != 0.0 || !real.is_finite() {
-            return Ok(false);
-        }
-        if let Some(real_as_bigint) = num_bigint::BigInt::from_f64(real) {
-            Ok(real_as_bigint == *exact)
-        } else {
-            Ok(real == exact.to_f64().unwrap_or(f64::INFINITY))
-        }
+        self.ratnum_parts(tv)
     }
 
     /// Check if a < b numerically
@@ -648,7 +623,7 @@ impl Heap {
         if a.is_fixnum() && b.is_fixnum() {
             return Ok(a.as_fixnum_unchecked() < b.as_fixnum_unchecked());
         }
-        self.compare_ordered(a, b, |x, y| x < y, |x, y| x < y)
+        self.compare_ordered(a, b, |x, y| x < y)
     }
 
     /// Check if a <= b numerically
@@ -656,7 +631,7 @@ impl Heap {
         if a.is_fixnum() && b.is_fixnum() {
             return Ok(a.as_fixnum_unchecked() <= b.as_fixnum_unchecked());
         }
-        self.compare_ordered(a, b, |x, y| x <= y, |x, y| x <= y)
+        self.compare_ordered(a, b, |x, y| x <= y)
     }
 
     /// Check if a > b numerically
@@ -664,7 +639,7 @@ impl Heap {
         if a.is_fixnum() && b.is_fixnum() {
             return Ok(a.as_fixnum_unchecked() > b.as_fixnum_unchecked());
         }
-        self.compare_ordered(a, b, |x, y| x > y, |x, y| x > y)
+        self.compare_ordered(a, b, |x, y| x > y)
     }
 
     /// Check if a >= b numerically
@@ -672,7 +647,7 @@ impl Heap {
         if a.is_fixnum() && b.is_fixnum() {
             return Ok(a.as_fixnum_unchecked() >= b.as_fixnum_unchecked());
         }
-        self.compare_ordered(a, b, |x, y| x >= y, |x, y| x >= y)
+        self.compare_ordered(a, b, |x, y| x >= y)
     }
 
     /// Ordered comparison helper (rejects complex, handles NaN)
@@ -681,7 +656,6 @@ impl Heap {
         a: TaggedValue,
         b: TaggedValue,
         f64_cmp: impl Fn(f64, f64) -> bool,
-        rat_cmp: impl Fn(&BigRational, &BigRational) -> bool,
     ) -> Result<bool, NumericError> {
         if let Some((x, y)) = self.two_flonums(a, b) {
             return Ok(f64_cmp(x, y));
@@ -703,10 +677,13 @@ impl Heap {
         if let Some(y) = self.get_real(b) {
             return Ok(f64_cmp(self.exact_minus_flonum(a, y)?, 0.0));
         }
-        // Both exact - use BigRational for precision
-        let ar = self.to_bigrational(a)?;
-        let br = self.to_bigrational(b)?;
-        Ok(rat_cmp(&ar, &br))
+        // Both exact: two integers where they are, else as rationals. The
+        // order is the sign of `a - b`, and so are the predicates'.
+        let order = match self.compare_integers(a, b) {
+            Some(order) => order,
+            None => self.to_bigrational(a)?.cmp(&self.to_bigrational(b)?),
+        };
+        Ok(f64_cmp(f64::from(order as i8), 0.0))
     }
 
     /// The sign of `exact - flonum`, no NaN, as -1, 0 or 1. Exactly, so that
@@ -1411,7 +1388,7 @@ impl Heap {
             });
         };
         match number {
-            HeapNumber::BigInt(_) | HeapNumber::Rational(_) | HeapNumber::Real(_) => Ok(a),
+            HeapNumber::BigInt(_) | HeapNumber::Rational { .. } | HeapNumber::Real(_) => Ok(a),
             HeapNumber::Complex { real, .. } => Ok(real),
         }
     }
@@ -1427,7 +1404,7 @@ impl Heap {
             });
         };
         match number {
-            HeapNumber::BigInt(_) | HeapNumber::Rational(_) | HeapNumber::Real(_) => {
+            HeapNumber::BigInt(_) | HeapNumber::Rational { .. } | HeapNumber::Real(_) => {
                 Ok(TaggedValue::fixnum(0))
             }
             HeapNumber::Complex { imag, .. } => Ok(imag),
@@ -1561,42 +1538,25 @@ impl Heap {
 
     /// Get numerator of a rational number
     pub fn numerator(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
-        if a.is_fixnum() {
-            return Ok(a);
+        if let Some((num, _)) = self.exact_parts(a) {
+            return Ok(num);
         }
-        // Extract data before mutable ops
-        let data = self.extract_num_data(a)?;
-        match data {
-            NumData::Fixnum(n) => Ok(TaggedValue::fixnum(n)),
-            NumData::BigInt(_) => Ok(a),
-            NumData::Rational(r) => Ok(self.bigint_to_tagged(r.numer().clone())),
-            NumData::Real(f) => {
-                let r = float_to_exact_rational(f)?;
-                Ok(self.alloc_real(r.numer().to_f64().unwrap_or(f64::INFINITY)))
-            }
-        }
+        let r = float_to_exact_rational(self.real_operand(a)?)?;
+        Ok(self.alloc_real(r.numer().to_f64().unwrap_or(f64::INFINITY)))
     }
 
     /// Get denominator of a rational number
     pub fn denominator(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
-        if a.is_fixnum() {
-            return Ok(TaggedValue::fixnum(1));
+        if let Some((_, den)) = self.exact_parts(a) {
+            return Ok(den);
         }
-        let data = self.extract_num_data(a)?;
-        match data {
-            NumData::Fixnum(_) => Ok(TaggedValue::fixnum(1)),
-            NumData::BigInt(_) => Ok(TaggedValue::fixnum(1)),
-            NumData::Rational(r) => Ok(self.bigint_to_tagged(r.denom().clone())),
-            NumData::Real(f) => {
-                let r = float_to_exact_rational(f)?;
-                Ok(self.alloc_real(r.denom().to_f64().unwrap_or(f64::INFINITY)))
-            }
-        }
+        let r = float_to_exact_rational(self.real_operand(a)?)?;
+        Ok(self.alloc_real(r.denom().to_f64().unwrap_or(f64::INFINITY)))
     }
 
     /// Convert to exact representation
     pub fn to_exact(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
-        if a.is_fixnum() {
+        if self.is_exact_number(a) {
             return Ok(a);
         }
 
@@ -1607,47 +1567,41 @@ impl Heap {
             return Ok(self.alloc_complex(exact_real, exact_imag));
         }
 
-        let data = self.extract_num_data(a)?;
-        match data {
-            NumData::Fixnum(n) => Ok(TaggedValue::fixnum(n)),
-            NumData::BigInt(_) | NumData::Rational(_) => Ok(a),
-            NumData::Real(f) => {
-                if f.is_nan() {
-                    return Err(NumericError::NoExactRepresentation {
-                        value: "+nan.0".into(),
-                    });
-                }
-                if f.is_infinite() {
-                    return Err(NumericError::NoExactRepresentation {
-                        value: if f > 0.0 {
-                            "+inf.0".into()
-                        } else {
-                            "-inf.0".into()
-                        },
-                    });
-                }
-                // Handle integer case
-                if f.trunc() == f && f.abs() < i64::MAX as f64 {
-                    let i = f as i64;
-                    if TaggedValue::fits_fixnum(i) {
-                        return Ok(TaggedValue::fixnum(i));
-                    }
-                    return Ok(self.alloc_bigint(BigInt::from(i)));
-                }
-                // Convert via rational
-                if let Some(r) = BigRational::from_float(f) {
-                    if r.is_integer() {
-                        return Ok(self.bigint_to_tagged(r.numer().clone()));
-                    }
-                    return Ok(self.alloc_rational(r));
-                }
-                // Fallback
-                Ok(self.alloc_rational(BigRational::new(
-                    BigInt::from((f * 1_000_000.0) as i64),
-                    BigInt::from(1_000_000),
-                )))
-            }
+        let f = self.real_operand(a)?;
+        if f.is_nan() {
+            return Err(NumericError::NoExactRepresentation {
+                value: "+nan.0".into(),
+            });
         }
+        if f.is_infinite() {
+            return Err(NumericError::NoExactRepresentation {
+                value: if f > 0.0 {
+                    "+inf.0".into()
+                } else {
+                    "-inf.0".into()
+                },
+            });
+        }
+        // Handle integer case
+        if f.trunc() == f && f.abs() < i64::MAX as f64 {
+            let i = f as i64;
+            if TaggedValue::fits_fixnum(i) {
+                return Ok(TaggedValue::fixnum(i));
+            }
+            return Ok(self.alloc_bigint(BigInt::from(i)));
+        }
+        // Convert via rational
+        if let Some(r) = BigRational::from_float(f) {
+            if r.is_integer() {
+                return Ok(self.bigint_to_tagged(r.numer().clone()));
+            }
+            return Ok(self.alloc_rational(r));
+        }
+        // Fallback
+        Ok(self.alloc_rational(BigRational::new(
+            BigInt::from((f * 1_000_000.0) as i64),
+            BigInt::from(1_000_000),
+        )))
     }
 
     /// Convert to inexact representation
@@ -1716,96 +1670,46 @@ impl Heap {
     // Rounding Operations
     // =========================================================================
 
-    /// Floor: rounds toward negative infinity
-    pub fn numeric_floor(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
-        if a.is_fixnum() {
+    /// `a` rounded to an integer: itself where it is one, by `exact` where
+    /// it is a ratnum, and by `inexact` where it is a flonum, which an
+    /// infinity and a NaN are not.
+    fn rounded(
+        &mut self,
+        a: TaggedValue,
+        exact: fn(&BigRational) -> BigInt,
+        inexact: fn(f64) -> f64,
+    ) -> Result<TaggedValue, NumericError> {
+        if self.is_integer(a) {
             return Ok(a);
         }
-        let data = self.extract_num_data(a)?;
-        match data {
-            NumData::Fixnum(n) => Ok(TaggedValue::fixnum(n)),
-            NumData::BigInt(_) => Ok(a),
-            NumData::Rational(r) => {
-                let floored = floor_rational(&r);
-                Ok(self.bigint_to_tagged(floored))
-            }
-            NumData::Real(f) => {
-                if f.is_nan() || f.is_infinite() {
-                    Ok(a)
-                } else {
-                    Ok(self.alloc_real(f.floor()))
-                }
-            }
+        if let Some(r) = self.get_rational(a) {
+            return Ok(self.bigint_to_tagged(exact(&r)));
         }
+        let f = self.real_operand(a)?;
+        if !f.is_finite() {
+            return Ok(a);
+        }
+        Ok(self.alloc_real(inexact(f)))
+    }
+
+    /// Floor: rounds toward negative infinity
+    pub fn numeric_floor(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+        self.rounded(a, floor_rational, f64::floor)
     }
 
     /// Ceiling: rounds toward positive infinity
     pub fn numeric_ceiling(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
-        if a.is_fixnum() {
-            return Ok(a);
-        }
-        let data = self.extract_num_data(a)?;
-        match data {
-            NumData::Fixnum(n) => Ok(TaggedValue::fixnum(n)),
-            NumData::BigInt(_) => Ok(a),
-            NumData::Rational(r) => {
-                let ceiled = ceiling_rational(&r);
-                Ok(self.bigint_to_tagged(ceiled))
-            }
-            NumData::Real(f) => {
-                if f.is_nan() || f.is_infinite() {
-                    Ok(a)
-                } else {
-                    Ok(self.alloc_real(f.ceil()))
-                }
-            }
-        }
+        self.rounded(a, ceiling_rational, f64::ceil)
     }
 
     /// Truncate: rounds toward zero
     pub fn numeric_truncate(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
-        if a.is_fixnum() {
-            return Ok(a);
-        }
-        let data = self.extract_num_data(a)?;
-        match data {
-            NumData::Fixnum(n) => Ok(TaggedValue::fixnum(n)),
-            NumData::BigInt(_) => Ok(a),
-            NumData::Rational(r) => {
-                let truncated = r.numer() / r.denom();
-                Ok(self.bigint_to_tagged(truncated))
-            }
-            NumData::Real(f) => {
-                if f.is_nan() || f.is_infinite() {
-                    Ok(a)
-                } else {
-                    Ok(self.alloc_real(f.trunc()))
-                }
-            }
-        }
+        self.rounded(a, |r| r.numer() / r.denom(), f64::trunc)
     }
 
     /// Round: rounds to nearest integer (banker's rounding for ties)
     pub fn numeric_round(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
-        if a.is_fixnum() {
-            return Ok(a);
-        }
-        let data = self.extract_num_data(a)?;
-        match data {
-            NumData::Fixnum(n) => Ok(TaggedValue::fixnum(n)),
-            NumData::BigInt(_) => Ok(a),
-            NumData::Rational(r) => {
-                let rounded = round_rational(&r);
-                Ok(self.bigint_to_tagged(rounded))
-            }
-            NumData::Real(f) => {
-                if f.is_nan() || f.is_infinite() {
-                    Ok(a)
-                } else {
-                    Ok(self.alloc_real(bankers_round(f)))
-                }
-            }
-        }
+        self.rounded(a, round_rational, bankers_round)
     }
 
     /// Absolute value

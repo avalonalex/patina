@@ -372,6 +372,32 @@ patina_gc::declare_layouts! {
         fields {},
         tail: units(u8)
     }
+    // A bignum (§6; 5d.4, #1056), there too: the 64-bit digits of its
+    // magnitude, least first, which the header counts
+    // (`heap/block_bignums.rs`). Its sign is its type code (§6), so it is of
+    // one of these two kinds. Pointer-free, and never written again.
+    kind Bignum = 30 {
+        tag: 0b1111,
+        header: 71,
+        never_barrier: true,
+        fields {},
+        tail: units(u64)
+    }
+    kind NegativeBignum = 31 {
+        tag: 0b1111,
+        header: 72,
+        never_barrier: true,
+        fields {},
+        tail: units(u64)
+    }
+    // A ratnum (§6; 5d.4): its numerator and denominator, each an exact
+    // integer, a fixnum or a bignum.
+    kind Ratnum = 32 {
+        tag: 0b1111,
+        header: 73,
+        never_barrier: true,
+        fields { num: value, den: value }
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test

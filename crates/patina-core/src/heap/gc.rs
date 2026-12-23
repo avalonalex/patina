@@ -2143,12 +2143,8 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
             // (`HeapObjectData`'s doc comment), so each payload says what it
             // holds instead.
             //
-            // An arbitrary-precision integer.
-            HeapObjectData::BigInt(_)
-            // A quotient of two of them.
-            | HeapObjectData::Rational(_)
             // A swept slot.
-            | HeapObjectData::Free => {}
+            HeapObjectData::Free => {}
 
             // A VM continuation's payload (#945): the VM's head, its
             // extents' vectors and fixnums, and its copy of the register

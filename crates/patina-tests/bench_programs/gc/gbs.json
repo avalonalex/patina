@@ -611,6 +611,15 @@
    ]
   },
   {
+   "name": "bignums",
+   "group": "probe",
+   "kind": "patina",
+   "source": "probes/bignums.scm",
+   "sets": [
+    "probes"
+   ]
+  },
+  {
    "name": "string-ports",
    "group": "io",
    "kind": "patina",

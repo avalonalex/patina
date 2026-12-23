@@ -153,7 +153,6 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use num_bigint::BigInt;
 
 use super::mutator::{Carrier, event};
 use super::{Heap, HeapObjectData};
@@ -219,12 +218,6 @@ pub fn descriptor_limit() -> Option<usize> {
     None
 }
 
-/// A bignum's limbs, from its bit length: what `num-bigint` stores, in
-/// 64-bit digits, less any spare capacity it keeps, which it does not expose.
-fn bigint_payload(n: &BigInt) -> usize {
-    (n.bits().div_ceil(64) as usize) * size_of::<u64>()
-}
-
 /// A tree-walker capture's payload: its `Rc<CpsContinuation>` allocation
 /// and the three stacks it copies, at capacity. Exact. Its frames and the
 /// links of the levels it holds are the frame account's (#991,
@@ -246,8 +239,6 @@ impl HeapObjectData {
     #[inline]
     pub fn payload_bytes(&self) -> usize {
         match self {
-            HeapObjectData::BigInt(n) => bigint_payload(n),
-            HeapObjectData::Rational(r) => bigint_payload(r.numer()) + bigint_payload(r.denom()),
             HeapObjectData::Record {
                 record_type: _,
                 fields,

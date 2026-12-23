@@ -1,7 +1,6 @@
 //! Flonums and complex numbers in the collector's blocks (`PRD/GC_PRD.md`
 //! §6; GC stage 5c.10, #1055), and the one read of a heap number of any
-//! kind, in the blocks or, as bignums and ratnums are until 5d (#1056), in
-//! the object arena.
+//! kind, a bignum and a ratnum (`heap/block_bignums.rs`, 5d.4) among them.
 //!
 //! **A flonum** is 16 B, its header and its `f64`, raw: its bits may be any
 //! word's, `GC_POISON`'s among them, so nothing but [`Heap::get_real`] reads
@@ -10,12 +9,13 @@
 //! Nothing writes either after it is made. Both go to the apart lane
 //! (5c.4): most of them are a computation's, dead before the next major.
 
-use super::block_objects::{COMPLEX, FLONUM, HEADER_CODE, Lane, kind_bytes};
+use super::Heap;
+use super::block_bignums::Limbs;
+use super::block_objects::{
+    BIGNUM, COMPLEX, FLONUM, HEADER_CODE, Lane, NEGATIVE_BIGNUM, RATNUM, kind_bytes,
+};
 use super::layouts::{Complex, Flonum};
-use super::{Heap, HeapObjectData};
 use crate::tagged_value::TaggedValue;
-use num_bigint::BigInt;
-use num_rational::BigRational;
 
 pub(crate) const FLONUM_BYTES: usize = kind_bytes(&Flonum::LAYOUT);
 pub(crate) const COMPLEX_BYTES: usize = kind_bytes(&Complex::LAYOUT);
@@ -31,8 +31,12 @@ const _: () = {
 /// A heap number, every number but a fixnum: what [`Heap::number`] reads.
 #[derive(Clone, Copy)]
 pub(super) enum HeapNumber<'h> {
-    BigInt(&'h BigInt),
-    Rational(&'h BigRational),
+    BigInt(Limbs<'h>),
+    /// Its parts, exact integers in lowest terms.
+    Rational {
+        num: TaggedValue,
+        den: TaggedValue,
+    },
     Real(f64),
     Complex {
         real: TaggedValue,
@@ -81,26 +85,17 @@ impl Heap {
     #[inline]
     #[track_caller]
     pub(super) fn number(&self, tv: TaggedValue) -> Option<HeapNumber<'_>> {
-        if !tv.is_arena_object() {
-            return self.block_number(tv);
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(n) => Some(HeapNumber::BigInt(n)),
-            HeapObjectData::Rational(r) => Some(HeapNumber::Rational(r)),
-            _ => None,
-        }
-    }
-
-    /// The flonum or complex number `tv`, if it is one.
-    #[inline]
-    #[track_caller]
-    pub(super) fn block_number(&self, tv: TaggedValue) -> Option<HeapNumber<'_>> {
         let (header, first) = self.headered(tv)?;
         match header & HEADER_CODE {
             FLONUM => Some(HeapNumber::Real(f64::from_bits(first.load().raw()))),
             COMPLEX => Some(HeapNumber::Complex {
                 real: Self::read_object_word(tv, first),
                 imag: Self::read_object_word(tv, self.second_slot(tv)),
+            }),
+            BIGNUM | NEGATIVE_BIGNUM => Some(HeapNumber::BigInt(self.limbs_under(tv, header))),
+            RATNUM => Some(HeapNumber::Rational {
+                num: Self::read_object_word(tv, first),
+                den: Self::read_object_word(tv, self.second_slot(tv)),
             }),
             _ => None,
         }
@@ -137,14 +132,23 @@ impl Heap {
         ))
     }
 
-    /// `eqv?` and `equal?` of two objects of the blocks that are not one:
-    /// two flonums by their values, two complex numbers part by part, and
-    /// `None` where either is neither.
+    /// `eqv?` and `equal?` of two numbers that are not one word: two of a
+    /// kind by their values, a complex number's and a ratnum's part by part,
+    /// and a fixnum and a bignum too, which a host may have made of it.
+    /// `None` where either is no number of the blocks, but for those two.
     #[inline]
-    pub(super) fn block_numbers_eqv(&self, a: TaggedValue, b: TaggedValue) -> Option<bool> {
-        let (a, b) = (self.block_number(a)?, self.block_number(b)?);
+    pub(super) fn numbers_eqv(&self, a: TaggedValue, b: TaggedValue) -> Option<bool> {
+        if a.is_fixnum() || b.is_fixnum() {
+            return Some(self.fixnum_eqv_bignum(a, b));
+        }
+        let (a, b) = (self.number(a)?, self.number(b)?);
         Some(match (a, b) {
             (HeapNumber::Real(a), HeapNumber::Real(b)) => super::real_eqv(a, b),
+            (HeapNumber::BigInt(a), HeapNumber::BigInt(b)) => a == b,
+            (
+                HeapNumber::Rational { num: an, den: ad },
+                HeapNumber::Rational { num: bn, den: bd },
+            ) => self.values_eqv(an, bn) && self.values_eqv(ad, bd),
             (
                 HeapNumber::Complex { real: ar, imag: ai },
                 HeapNumber::Complex { real: br, imag: bi },

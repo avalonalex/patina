@@ -61,12 +61,7 @@ use super::block_boxes;
 use super::block_numbers;
 use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
-use super::layouts::{
-    BindingRecord, Bytevector, Code, Complex, Condition, CoreSyntax, Ephemeron, Flonum, GlobalCell,
-    Identifier, LabelPlaceholder, LoneSymbol, LongSymbol, Macro, MutableCell, Parameter, Port,
-    Primitive, Promise, PromiseBox, PromptTag, RecordType, Specifier, Symbol, TwClosure,
-    TwContinuation,
-};
+use super::layouts::{Bignum, BindingRecord, Bytevector, Code, Complex, Condition, CoreSyntax, Ephemeron, Flonum, GlobalCell, Identifier, LabelPlaceholder, LoneSymbol, LongSymbol, Macro, MutableCell, NegativeBignum, Parameter, Port, Primitive, Promise, PromiseBox, PromptTag, Ratnum, RecordType, Specifier, Symbol, TwClosure, TwContinuation};
 use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, check_storable};
 use crate::procedure::{Arity, Procedure};
 use crate::tagged_value::TaggedValue;
@@ -111,6 +106,9 @@ pub(super) const IDENTIFIER: u64 = header_code(&Identifier::LAYOUT);
 pub(super) const PORT: u64 = header_code(&Port::LAYOUT);
 pub(super) const MACRO: u64 = header_code(&Macro::LAYOUT);
 pub(super) const BYTEVECTOR: u64 = header_code(&Bytevector::LAYOUT);
+pub(super) const BIGNUM: u64 = header_code(&Bignum::LAYOUT);
+pub(super) const NEGATIVE_BIGNUM: u64 = header_code(&NegativeBignum::LAYOUT);
+pub(super) const RATNUM: u64 = header_code(&Ratnum::LAYOUT);
 
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
@@ -157,6 +155,10 @@ pub(super) enum BlockObject {
     Macro,
     /// A bytevector (`heap/block_bytevectors.rs`, 5d.3).
     Bytevector,
+    /// A bignum, of either sign, and a ratnum (`heap/block_bignums.rs`,
+    /// 5d.4).
+    Bignum,
+    Ratnum,
 }
 
 /// A parameter's header payload where it has a converter; 0 where it has
@@ -262,7 +264,7 @@ impl Heap {
         }
         // SAFETY: a value or fixnum field of an object that an allocator of
         // this module or of a kind's own (`heap/block_boxes.rs`,
-        // `heap/block_numbers.rs`, `heap/block_ephemerons.rs`,
+        // `heap/block_numbers.rs`, `heap/block_bignums.rs`, `heap/block_ephemerons.rs`,
         // `heap/block_conditions.rs`, `heap/block_record_types.rs`,
         // `heap/block_identifiers.rs`) made, which only those modules write, each time with a value of this heap or a
         // fixnum, and the marker, with `BWP`, an immediate.
@@ -369,6 +371,8 @@ impl Heap {
             PORT => Some(BlockObject::Port),
             MACRO => Some(BlockObject::Macro),
             BYTEVECTOR => Some(BlockObject::Bytevector),
+            BIGNUM | NEGATIVE_BIGNUM => Some(BlockObject::Bignum),
+            RATNUM => Some(BlockObject::Ratnum),
             _ => None,
         }
     }
@@ -402,6 +406,8 @@ impl Heap {
             Some(BlockObject::Port) => HeapObjectType::Port,
             Some(BlockObject::Macro) => HeapObjectType::Macro,
             Some(BlockObject::Bytevector) => HeapObjectType::Bytevector,
+            Some(BlockObject::Bignum) => HeapObjectType::BigInt,
+            Some(BlockObject::Ratnum) => HeapObjectType::Rational,
             None => HeapObjectType::Free,
         }
     }
@@ -891,6 +897,12 @@ impl Heap {
                 edges.value(real);
                 edges.value(imag);
             }
+            // Each a fixnum or a bignum.
+            Some(BlockObject::Ratnum) => {
+                let (num, den) = self.ratnum_parts(tv).expect("a ratnum, by its header");
+                edges.value(num);
+                edges.value(den);
+            }
             // Weak key, SRFI 124: neither field is an edge. Tracing the key
             // would make the pair strong, and tracing the datum would let a
             // dead key keep it alive, so the marking resolves the two.
@@ -963,15 +975,16 @@ impl Heap {
             // A primitive's index, a datum label's number, which syntactic
             // keyword, an `f64`, and the number of a port's entry in the
             // `PortTable`, which holds a Rust port, buffers, a file handle,
-            // a position and flags (#785), and a bytevector's bytes: no
-            // value.
+            // a position and flags (#785), a bytevector's bytes and a
+            // bignum's digits: no value.
             Some(
                 BlockObject::Primitive
                 | BlockObject::LabelPlaceholder
                 | BlockObject::CoreSyntax
                 | BlockObject::Flonum
                 | BlockObject::Port
-                | BlockObject::Bytevector,
+                | BlockObject::Bytevector
+                | BlockObject::Bignum,
             ) => {}
             // A word that names no object holds nothing the walk can reach.
             None => {}
@@ -1028,6 +1041,8 @@ impl Heap {
             Some(BlockObject::Bytevector) => {
                 super::bytevector_bytes(self.bytevector_len(tv).expect("a bytevector"))
             }
+            Some(BlockObject::Bignum) => self.limbs(tv).expect("a bignum").bytes(),
+            Some(BlockObject::Ratnum) => super::block_bignums::RATNUM_BYTES,
             Some(BlockObject::Macro) => {
                 let (.., carried) = self.macro_words(tv).expect("a macro, by its header");
                 super::block_macros::MACRO_BYTES
