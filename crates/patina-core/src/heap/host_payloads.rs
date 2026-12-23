@@ -10,9 +10,9 @@
 //! #990), and an environment specifier's environment, a namespace's or a
 //! host's frame's `Rc` (4f.7,
 //! #992), and a macro's compiled body and the relinks it carries, behind
-//! one `Rc` (`HeapObjectData::Macro`, 4g.8, #1026). The first three kinds'
-//! objects are in the collector's blocks since 5c.5 (#1055,
-//! `heap/block_objects.rs`). Before the table the object held the `Rc` itself, and the sweep
+//! one `Rc` (4g.8, #1026). All four kinds' objects are in the collector's
+//! blocks (#1055), the first three since 5c.5 (`heap/block_objects.rs`), a
+//! macro since 5c.10 (`heap/block_macros.rs`). Before the table the object held the `Rc` itself, and the sweep
 //! that freed the object dropped it under the heap's mutable borrow, with
 //! whatever the last `Rc` held: a `ContEnv` chain as deep as a recursion,
 //! namespaces, placeholder stores. Now no payload of any kind drops in the
@@ -68,8 +68,10 @@
 //!   [`HostPayloadTable::last_holder_namespaces`]), so that the sweep's
 //!   figures leave it out; its `Rc`s still drop in the drain. A queued
 //!   macro entry gives its body's external bytes back there, after the
-//!   access, for the same reason (#1026). A check build asserts, in the object arena's sweep, that
-//!   every dead owner's entry was queued ([`HostPayloadTable::assert_queued`]).
+//!   access, for the same reason (#1026). A check build asserts, in a
+//!   major's epilogue, that an entry is kept just where the marker traced
+//!   it (`CorePayloads::prune`), and that as many handles were marked as
+//!   entries traced.
 //! - **The drain** takes the queued payloads out ([`HostPayloadTable::take_queued`])
 //!   and drops them after the access, with no heap borrow and no heap
 //!   table's access open, under `finalizing`'s F4 checks: a payload's drop
@@ -100,7 +102,6 @@ use crate::continuation::CpsContinuation;
 use crate::cps_expr::LambdaShape;
 use crate::environment::Environment;
 #[cfg(any(test, debug_assertions, feature = "gc-check"))]
-use crate::tagged_value::HeapIndex;
 use crate::tagged_value::TaggedValue;
 use patina_gc::Generation;
 
@@ -131,7 +132,7 @@ pub(crate) enum HostPayload {
     /// ([`HostPayloadTable::last_holder_namespaces`]); a frame has nothing
     /// to give up.
     Environment(Rc<Environment>),
-    /// A macro's body and the relinks it carries (`HeapObjectData::Macro`,
+    /// A macro's body and the relinks it carries (`heap/block_macros.rs`,
     /// 4g.8, #1026), behind one `Rc`, so that the arm is one word and the
     /// slot stays four (`a_slot_is_four_words_in_release`).
     Macro(Rc<MacroPayload>),
@@ -468,7 +469,11 @@ impl HostPayloadTable {
     /// [`Self::register`] and [`Self::set_owner`] at once, for a test of
     /// the table alone: an entry owned by the object slot `slot`.
     #[cfg(test)]
-    pub(crate) fn register_at(&self, slot: HeapIndex, payload: HostPayload) -> HostId {
+    pub(crate) fn register_at(
+        &self,
+        slot: crate::tagged_value::HeapIndex,
+        payload: HostPayload,
+    ) -> HostId {
         let id = self.register(payload);
         self.set_owner(id, TaggedValue::test_word(TaggedValue::object, slot));
         id
@@ -479,7 +484,7 @@ impl HostPayloadTable {
     #[cfg(test)]
     pub(crate) fn queue_dead_slots(
         &self,
-        mut live: impl FnMut(HeapIndex, HostId) -> bool,
+        mut live: impl FnMut(crate::tagged_value::HeapIndex, HostId) -> bool,
     ) -> Vec<u32> {
         self.queue_dead(|owner, id| live(owner.heap_index(), id))
     }
@@ -811,40 +816,6 @@ impl HostPayloadTable {
         self.apply(change);
     }
 
-    /// A check build's part of the sweep: each of `dead`, a dead owner's
-    /// slot index and the id its object held, which the object arena's
-    /// sweep found, was queued by this collection's classification, owned by
-    /// that slot: so no payload's owner is freed with its entry left live,
-    /// to be traced by nothing and dropped by nothing until teardown.
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    pub(crate) fn assert_queued(&self, dead: &[(HeapIndex, HostId)]) {
-        if dead.is_empty() {
-            return;
-        }
-        self.slab.with(|slab| {
-            for &(object, id) in dead {
-                let held = match slab.entries.get(id.index() as usize) {
-                    Some(Slot::Occupied {
-                        owner,
-                        payload: _,
-                        generation,
-                    }) => {
-                        // By index: the sweep names the slot it freed, and
-                        // has no word for it.
-                        *generation == id.generation()
-                            && owner.word().is_arena_object()
-                            && owner.word().heap_index() == object
-                            && owner.queued()
-                    }
-                    Some(Slot::Vacant) | None => false,
-                };
-                if !held {
-                    payload_not_queued(object, id);
-                }
-            }
-        });
-    }
-
     /// The external bytes the slab charges now.
     pub(crate) fn capacity_bytes(&self) -> usize {
         self.slab.with(|slab| slab.charged)
@@ -903,24 +874,13 @@ fn not_queued_entry(id: HostId) -> ! {
     panic!("the drain met host payload {id:?} on the queue, but its entry is not queued (#987)")
 }
 
-#[cfg(any(debug_assertions, feature = "gc-check"))]
-#[cold]
-#[inline(never)]
-fn payload_not_queued(object: HeapIndex, id: HostId) -> ! {
-    panic!(
-        "the sweep freed object slot {object}, whose host payload {id:?} the collection did \
-         not queue: its entry is owned by another slot, or was never registered, and nothing \
-         would trace or drop it (#987)"
-    )
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::cont_value::ContEnv;
     use crate::cps_expr::{CpsExpr, CpsExprKind};
     use crate::environment::Environment;
-    use crate::heap::{Heap, HeapObjectData, SharedHeap, new_shared_heap};
+    use crate::heap::{Heap, SharedHeap, new_shared_heap};
 
     /// A capture resuming in `env`, under `cont_env`.
     pub(crate) fn capture(env: Rc<Environment>, cont_env: ContEnv) -> Rc<CpsContinuation> {
@@ -937,13 +897,6 @@ pub(crate) mod tests {
             captured_cont_env: cont_env,
             resume: None,
         })
-    }
-
-    /// An id naming no entry, for a literal object no table reads (the
-    /// census's rows).
-    #[cfg_attr(not(feature = "gc-census"), allow(dead_code))]
-    pub(crate) fn any_id() -> HostId {
-        HostId::from_parts(0, Generation::default())
     }
 
     fn table() -> Rc<HostPayloadTable> {
@@ -1226,7 +1179,7 @@ pub(crate) mod tests {
     }
 
     /// A body with no rules, over `definition_env` if it has one.
-    fn compiled_macro(definition_env: Option<Rc<Environment>>) -> Rc<CompiledMacro> {
+    pub(crate) fn compiled_macro(definition_env: Option<Rc<Environment>>) -> Rc<CompiledMacro> {
         Rc::new(CompiledMacro {
             name: Rc::from("m"),
             rules: vec![],
@@ -1464,32 +1417,21 @@ pub(crate) mod tests {
         crate::heap::trace_sentinels::collect_from(&mut heap, &[other]);
     }
 
-    /// The sweep's assertion reaches macros (#1026): a macro object whose
-    /// entry is owned by another slot dies, and classification, which reads
-    /// the owners, leaves it unqueued.
+    /// The same for a macro (#1026), in the blocks since 5c.10.
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
         ignore = "needs a check build"
     )]
-    #[should_panic(expected = "the collection did not queue")]
+    #[should_panic(expected = "is dead: an object naming another's entry")]
     fn a_check_build_refuses_a_macro_left_unqueued() {
         let shared = new_shared_heap();
         let mut heap = shared.borrow_mut();
         let owner = heap.alloc_macro(compiled_macro(None), vec![]);
-        let id = match heap.get_object(owner) {
-            HeapObjectData::Macro { id, .. } => *id,
-            _ => unreachable!(),
-        };
-        // A second object naming the first's entry: its death queues
-        // nothing, since the entry's owner lives.
-        heap.alloc_object(HeapObjectData::Macro {
-            id,
-            literals: Box::new([]),
-            scopes: crate::heap::scope_sets::ScopeSetId::EMPTY,
-            carried: 0,
-        });
-        crate::heap::trace_sentinels::collect_from(&mut heap, &[owner]);
+        let (id, literals, scopes, carried) = heap.macro_words(owner).unwrap();
+        // A second object naming the first's entry, which alone lives.
+        let other = heap.alloc_macro_over(id, literals, scopes, carried);
+        crate::heap::trace_sentinels::collect_from(&mut heap, &[other]);
     }
 
     /// The same for a captured continuation (#988).
@@ -1507,28 +1449,6 @@ pub(crate) mod tests {
         // A second object naming the first's entry, which alone lives.
         let other = heap.alloc_handle_like(owner);
         crate::heap::trace_sentinels::collect_from(&mut heap, &[other]);
-    }
-
-    /// The positive control for classification's check of a dead entry's
-    /// owner (`check_payload_slot`): an entry whose owner slot holds an
-    /// object of another kind, as a slot reused without the entry being
-    /// queued would, panics when the collection finds that slot unmarked.
-    #[test]
-    #[cfg_attr(
-        not(any(debug_assertions, feature = "gc-check")),
-        ignore = "needs a check build"
-    )]
-    #[should_panic(expected = "without its entry being queued")]
-    fn a_check_build_refuses_a_payload_whose_owner_slot_was_reused() {
-        let shared = new_shared_heap();
-        let k = capture(global(&shared), ContEnv::new());
-        let mut heap = shared.borrow_mut();
-        // A string port: an object slot, and never registered.
-        let reused = heap.alloc_port(crate::port::Port::new_output_string());
-        heap.handles
-            .payloads()
-            .register_at(reused.heap_index(), HostPayload::Continuation(k));
-        crate::heap::trace_sentinels::collect_from(&mut heap, &[]);
     }
 
     /// The fixpoint (§9.5), a payload reached in a later round: a capture

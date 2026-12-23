@@ -3500,13 +3500,16 @@ and it records:
 - **`DROP_PAYLOADS`** (#1027), beside `SHARED_PAYLOADS` in
   `reentry_lint_control.rs`: each payload field whose type still needs
   `Drop`, as `Variant.field`, with the stage-5 sub-stage that takes it out
-  (5c or 5d). Its test, `heap_payloads_needing_drop_are_listed_with_their_owners`,
+  (5d for each, since 5c.10 took the last of 5c's off, #1055). Its test, `heap_payloads_needing_drop_are_listed_with_their_owners`,
   holds the list equal to `heap::payload_fields_needing_drop()`, the
   compiler's `needs_drop` of each field's type, both ways, and holds every
   `SHARED_PAYLOADS` entry among it. Core's list behind that function
   (`heap/drop_fields.rs`) also makes a match with no `..`, so a variant or
   field left off it fails to compile. `heap/census.rs`'s `Drop` test checks
-  the census's per-variant flags against that function's fields.
+  the census's per-variant flags against that function's fields. Beside it,
+  the census asserts at each allocation in the object arena that the variant is
+  one of #1056's (`ARENA_VARIANTS`), and
+  `the_object_arena_holds_5ds_kinds_alone` holds that list to the enum.
 - **GC stage 4g's gate** (Q1 (a), the owner's ruling of 2026-12-04 on
   #782) is read from these: the VM's shared share at or below 0.05% on the
   GBS, and both `Drop` shares, the VM's and the tree-walker's, reported

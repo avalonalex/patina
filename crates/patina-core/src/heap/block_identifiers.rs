@@ -16,7 +16,7 @@
 //! that, and the location an expansion stamps in the context that made the
 //! identifier, are the only writes after it is made, neither of a reference.
 
-use super::block_objects::{IDENTIFIER, Lane, kind_bytes};
+use super::block_objects::{HEADER_CODE, IDENTIFIER, Lane, MACRO, kind_bytes};
 use super::documents::{Renumbering, SourceId};
 use super::layouts::Identifier;
 use super::scope_sets::ScopeSetId;
@@ -57,11 +57,16 @@ fn source_word(source: SourceId) -> Word {
 }
 
 /// `CoreModel`'s `note_entries:`: a marked identifier's scope set and
-/// location, recorded so that the tables' sweeps keep them.
+/// location, or a marked macro's template scopes' set
+/// (`heap/block_macros.rs`), recorded so that the tables' sweeps keep them.
 #[inline]
-pub(crate) fn note_entries(walks: &mut TreeWalks, header: Word, source: Word) {
+pub(crate) fn note_entries(walks: &mut TreeWalks, header: Word, entry: Word) {
+    if header.raw() & HEADER_CODE == MACRO {
+        walks.note_scope_set(super::block_macros::set_of(entry).index());
+        return;
+    }
     walks.note_scope_set(set_of(header.raw() >> 16).index());
-    walks.note_source(source_of(source).index());
+    walks.note_source(source_of(entry).index());
 }
 
 impl Heap {

@@ -27,13 +27,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         H::BigInt(b) => nd(b),
         H::Rational(r) => nd(r),
         H::Bytevector(v) => nd(v),
-        H::Port(p) => nd(p),
-        H::Macro {
-            id,
-            literals,
-            scopes,
-            carried,
-        } => nd(id) || nd(literals) || nd(scopes) || nd(carried),
         H::Record {
             record_type,
             fields,
@@ -58,26 +51,13 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         // 2 and 3 are a flonum's and a complex number's, no arena object's
         // since 5c.10 (#1055): `Heap::census_alloc_block` counts them.
         H::Bytevector(v) => (5, v.len(), 8 + round8(v.len() as u64)),
-        // 12 is an identifier's, 6 an error object's and 10 a record type's, whose fields' names
-        // are a vector counted as one, no arena object's since 5c.10 either.
+        // 6 is an error object's, 8 a port's, 9 a macro's, whose literals are
+        // a vector counted as one, 10 a record type's, whose fields' names
+        // are too, and 12 an identifier's, no arena object's since 5c.10
+        // either.
         // 4 is a symbol's since 5c.6, 7 a primitive's, 14 a parameter's, 13 a tree-walker capture's,
         // 29 its closure's and 18 a specifier's, the rest since
         // 5c.5, and no arena object's (#1055): `Heap::census_alloc_block` counts them.
-        H::Port(_) => (8, 0, 16),
-        // Its literals and its carried relinks' records (#837), a word
-        // each: the headered layout models the record's word alone, where
-        // the byte account charges a relink its whole `CarriedRelink`, key
-        // and all, since that layout has no place for the key's two
-        // spellings and says nothing yet of where they go. A program makes
-        // a relink where a generated macro keeps an identifier its
-        // generator's expansion relinked (#837's second PR); this module's
-        // test holds the term, whatever the lane's programs reach.
-        H::Macro {
-            literals, carried, ..
-        } => {
-            let n = literals.len() + *carried as usize;
-            (9, n, 16 + 8 * n as u64)
-        }
         H::Record { fields, .. } => {
             let n = fields.len();
             (11, n, 8 + 8 * n as u64)
@@ -98,7 +78,6 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         H::Free => (27, 0, 0),
         // 28 is a code descriptor's, which is no arena object since 5c.3
         // (#1055): `Heap::census_alloc_code` counts it.
-        // A tree-walker closure (#990): its payload table entry's id.
     };
     (Variant(variant), len, bytes)
 }
@@ -238,6 +217,12 @@ impl Heap {
         payload: usize,
     ) {
         if let Some((variant, len, headered)) = info {
+            assert!(
+                imp::ARENA_VARIANTS.contains(&variant.0),
+                "an object of variant {} in the object arena, which holds 5d's kinds alone \
+                 since 5c.10 (#1055)",
+                variant.0
+            );
             let today = (OBJECT_SLOT_BYTES + payload) as u64;
             let drops = payload_needs_drop(&self.objects[value.heap_index() as usize]);
             imp::alloc(
@@ -340,23 +325,12 @@ mod tests {
                 true,
             ),
             ("Free", HeapObjectData::Free, false),
-            // 4g's kinds still in the arena, owning a `Box` of words still
-            // (4g.5, 4g.6, 4g.8).
+            // Its fields, a `Box` of words (4g.6).
             (
                 "Record",
                 HeapObjectData::Record {
                     record_type: TaggedValue::FALSE,
                     fields: Box::new([]),
-                },
-                true,
-            ),
-            (
-                "Macro",
-                HeapObjectData::Macro {
-                    id: crate::heap::host_payloads::tests::any_id(),
-                    literals: Box::new([]),
-                    scopes: crate::heap::scope_sets::ScopeSetId::EMPTY,
-                    carried: 0,
                 },
                 true,
             ),
@@ -370,25 +344,32 @@ mod tests {
         }
     }
 
-    /// The census sizes a macro object by its header and a word for each
-    /// literal and each carried relink's record (#837): a plain macro is 16
-    /// bytes and no length, and one with a literal and a relink is 32 and
-    /// 2. A program makes a relink only in a generated macro that keeps a
-    /// relinked identifier, which the census's own lane, which runs
-    /// programs, need not reach.
+    /// The object arena holds the kinds #1056 moves and no other (5c.10's
+    /// exit condition on #1055): every variant's census code is one the
+    /// census takes from the arena's allocator, and each needs `Drop`.
     #[test]
-    fn a_macros_relinks_are_words_of_the_object() {
-        // The relinks are the payload's (#1026), counted by the object.
-        let sized = |literals: Vec<TaggedValue>, carried: u32| {
-            let (_, len, bytes) = object_info(&HeapObjectData::Macro {
-                id: crate::heap::host_payloads::tests::any_id(),
-                literals: literals.into_boxed_slice(),
-                scopes: crate::heap::scope_sets::ScopeSetId::EMPTY,
-                carried,
-            });
-            (len, bytes)
-        };
-        assert_eq!(sized(vec![], 0), (0, 16));
-        assert_eq!(sized(vec![TaggedValue::fixnum(7)], 1), (2, 32));
+    fn the_object_arena_holds_5ds_kinds_alone() {
+        let words = || Box::<[TaggedValue]>::from([]);
+        let kinds = [
+            HeapObjectData::BigInt(1.into()),
+            HeapObjectData::Rational(num_rational::BigRational::from_integer(1.into())),
+            HeapObjectData::Bytevector(vec![]),
+            HeapObjectData::Record {
+                record_type: TaggedValue::FALSE,
+                fields: words(),
+            },
+            HeapObjectData::Values(vec![]),
+            HeapObjectData::VmContinuation { words: words() },
+            HeapObjectData::VmDelimitedContinuation { words: words() },
+        ];
+        assert!(kinds.iter().all(payload_needs_drop));
+        let codes = kinds.each_ref().map(|data| object_info(data).0.0);
+        assert_eq!(codes, imp::ARENA_VARIANTS);
+        // `payload_fields!` names every variant or does not compile.
+        let listed: std::collections::BTreeSet<_> = crate::heap::payload_fields_needing_drop()
+            .iter()
+            .map(|field| field.split('.').next())
+            .collect();
+        assert_eq!(listed.len(), kinds.len());
     }
 }

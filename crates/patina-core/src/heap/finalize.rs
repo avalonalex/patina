@@ -70,8 +70,8 @@ use std::time::Instant;
 
 use super::gc::{AssertNoGc, MarkBits};
 use super::table::HeapTable;
-use super::{GC_CHECK, Heap, HeapObjectData, HostId, PortId, SharedHeap};
-use crate::tagged_value::{HeapIndex, TaggedValue};
+use super::{GC_CHECK, Heap, PortId, SharedHeap};
+use crate::tagged_value::TaggedValue;
 
 /// What an entry finalizes: `patina-gc`'s kinds, of which core registers
 /// `Port`, a file port whose `PortTable` entry the id names, and queues
@@ -119,8 +119,7 @@ impl FinalRegistry {
             lists.classify_major(|word, kind, id| {
                 // SAFETY: `register` made the word from a value
                 // (`TaggedValue::to_word`), and it goes only to the marks,
-                // as a key, and to the check build's slot check, which
-                // bounds-checks its index.
+                // as a key.
                 let object = unsafe { TaggedValue::from_word(word) };
                 live(object, kind, id)
             });
@@ -239,23 +238,12 @@ impl Heap {
         )
     )]
     pub(crate) fn queue_dead_finals(&mut self, marks: &MarkBits) {
-        let objects = &self.objects;
-        let queued = self.handles.finals().queue_dead(|object, kind, id| {
-            let live = marks.is_marked(object).unwrap_or(true);
-            if GC_CHECK && !live {
-                check_final_slot(objects, object.heap_index(), kind, id);
-            }
-            live
-        });
-        let payloads = self.handles.payloads().queue_dead(|owner, id| {
-            let live = marks.is_marked(owner).unwrap_or(true);
-            // An owner in the blocks has no slot; a check build holds a
-            // major's to the payloads it traced (`CorePayloads::prune`).
-            if GC_CHECK && !live && owner.is_arena_object() {
-                check_payload_slot(objects, owner.heap_index(), id);
-            }
-            live
-        });
+        let queued = (self.handles.finals())
+            .queue_dead(|object, _kind, _id| marks.is_marked(object).unwrap_or(true));
+        // A check build holds a major's to the payloads it traced
+        // (`CorePayloads::prune`).
+        let payloads = (self.handles.payloads())
+            .queue_dead(|owner, _id| marks.is_marked(owner).unwrap_or(true));
         self.handles.finals().queue_payloads(&payloads);
         // Ruling 6 (iv) on #782 (#992): a namespace whose every `Rc` the
         // queued entries hold gives its charge up here, before the sweep
@@ -284,38 +272,8 @@ impl Heap {
     /// The classification's part that a major of `MarkRegion` leaves to
     /// the heap (5a.12c, `heap/arena_space.rs`), once its step 7 has queued
     /// `queued` and before the sweep: each dead file port's charges taken
-    /// out of the account, as [`Self::queue_dead_finals`] takes them; and in
-    /// a check build, each dead registered object's slot, found in
-    /// `registered`, the entries as the major was lent them, and each dead
-    /// payload's owner's slot, held to what it was registered as.
-    pub(crate) fn finish_lent_classification(
-        &self,
-        queued: &[(FinalKind, u32)],
-        checks: &LentChecks,
-    ) {
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        {
-            for &(kind, id) in queued {
-                if kind == FinalKind::HostPayload {
-                    continue;
-                }
-                let &(word, ..) = (checks.registered.iter())
-                    .find(|&&(_, k, i)| (k, i) == (kind, id))
-                    .expect("a queued entry the major was lent");
-                // SAFETY: `register` made the word from a value, and it
-                // goes only to the slot check, which bounds-checks its
-                // index.
-                let object = unsafe { TaggedValue::from_word(word) };
-                check_final_slot(&self.objects, object.heap_index(), kind, id);
-            }
-            for &(owner, id) in &checks.dead_payloads {
-                if owner.is_arena_object() {
-                    check_payload_slot(&self.objects, owner.heap_index(), id);
-                }
-            }
-        }
-        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
-        let _ = checks;
+    /// out of the account, as [`Self::queue_dead_finals`] takes them.
+    pub(crate) fn finish_lent_classification(&self, queued: &[(FinalKind, u32)]) {
         let ids: Vec<PortId> = queued
             .iter()
             .filter_map(|&(kind, id)| match kind {
@@ -331,8 +289,8 @@ impl Heap {
         drop(charges);
     }
 
-    /// The sweep's part in a check build, once the object arena is swept:
-    /// `finalized`, the dead ports the sweep left to the drain, were queued.
+    /// The sweep's part in a check build: `finalized`, the dead ports the
+    /// sweep left to the drain, were queued.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     pub(crate) fn assert_finals_queued(&self, finalized: &[PortId]) {
         self.handles.finals().assert_queued(finalized);
@@ -351,59 +309,6 @@ impl Heap {
     #[cfg(test)]
     pub(crate) fn finalize_queued(&mut self) {
         finalize(&self.handles);
-    }
-}
-
-/// What a check build records around a major of `MarkRegion` for
-/// [`Heap::finish_lent_classification`]'s slot checks: empty in a release
-/// build.
-#[derive(Debug, Default)]
-pub(crate) struct LentChecks {
-    /// The registry's entries as the major was lent them.
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    pub(crate) registered: Vec<(patina_gc::Word, FinalKind, u32)>,
-    /// Each payload the major's step 6 queued, with its owner.
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    pub(crate) dead_payloads: Vec<(TaggedValue, HostId)>,
-}
-
-/// A check build's check of a dead registered object: its slot still holds
-/// what it was registered as, since a slot is freed only by a sweep, and the
-/// sweep frees it only after this classification.
-#[cold]
-#[inline(never)]
-fn check_final_slot(objects: &[HeapObjectData], object: HeapIndex, kind: FinalKind, id: u32) {
-    match kind {
-        FinalKind::Port => {}
-        FinalKind::HostPayload => {
-            unreachable!("host payloads are classified from their own table, never registered")
-        }
-        other => not_cores(other),
-    }
-    match objects.get(object as usize) {
-        Some(HeapObjectData::Port(port)) if port.number() == id => {}
-        other => panic!(
-            "finalization entry for port {id} names object slot {object}, which holds {:?}: \
-             a registered object's slot was freed or reused without its entry being queued (#785)",
-            other.map(std::mem::discriminant)
-        ),
-    }
-}
-
-/// A check build's check of a dead payload's owner in the object arena, a
-/// macro (the other kinds are in the blocks since 5c.5): its slot still
-/// holds the object that names the entry, as [`check_final_slot`] checks a
-/// port's.
-#[cold]
-#[inline(never)]
-fn check_payload_slot(objects: &[HeapObjectData], owner: HeapIndex, id: HostId) {
-    match objects.get(owner as usize) {
-        Some(HeapObjectData::Macro { id: held, .. }) if *held == id => {}
-        other => panic!(
-            "host payload {id:?} names object slot {owner}, which holds {:?}: a payload's \
-             owner was freed or reused without its entry being queued (#987)",
-            other.map(std::mem::discriminant)
-        ),
     }
 }
 
@@ -797,24 +702,6 @@ mod tests {
         assert_eq!(text(&fs, "/out"), None);
     }
 
-    /// A check build refuses a classification whose dead entry's slot no
-    /// longer holds its port: a slot freed, or reused, without its entry
-    /// being queued.
-    #[test]
-    #[cfg_attr(
-        not(any(debug_assertions, feature = "gc-check")),
-        ignore = "needs a check build"
-    )]
-    #[should_panic(expected = "without its entry being queued")]
-    fn a_check_build_refuses_an_entry_whose_slot_was_freed() {
-        let mut heap = Heap::new();
-        // A string port is not registered: its slot is freed with no entry.
-        let freed = heap.alloc_port(Port::new_output_string());
-        collect(&mut heap, &[]);
-        heap.handles.finals().register(freed, FinalKind::Port, 0);
-        collect(&mut heap, &[]);
-    }
-
     /// A check build refuses a sweep that frees a port object whose entry is
     /// the registry's but was never registered, so a constructor that forgot
     /// to register panics rather than leaking its descriptor.
@@ -827,7 +714,7 @@ mod tests {
     fn a_check_build_refuses_a_finalized_port_that_was_never_registered() {
         let mut heap = Heap::new();
         let id = heap.handles.ports().insert(Port::new_output_string(), true);
-        let object = heap.alloc_object(HeapObjectData::Port(id));
+        let object = heap.alloc_port_over(id);
         heap.handles.ports().set_owner(id, object);
         collect(&mut heap, &[]);
     }

@@ -62,8 +62,8 @@ use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
 use super::layouts::{
     BindingRecord, Code, Complex, Condition, CoreSyntax, Ephemeron, Flonum, GlobalCell, Identifier,
-    LabelPlaceholder, LoneSymbol, LongSymbol, MutableCell, Parameter, Primitive, Promise,
-    PromiseBox, PromptTag, RecordType, Specifier, Symbol, TwClosure, TwContinuation,
+    LabelPlaceholder, LoneSymbol, LongSymbol, Macro, MutableCell, Parameter, Port, Primitive,
+    Promise, PromiseBox, PromptTag, RecordType, Specifier, Symbol, TwClosure, TwContinuation,
 };
 use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, check_storable};
 use crate::procedure::{Arity, Procedure};
@@ -106,6 +106,8 @@ pub(super) const EPHEMERON: u64 = header_code(&Ephemeron::LAYOUT);
 pub(super) const CONDITION: u64 = header_code(&Condition::LAYOUT);
 pub(super) const RECORD_TYPE: u64 = header_code(&RecordType::LAYOUT);
 pub(super) const IDENTIFIER: u64 = header_code(&Identifier::LAYOUT);
+pub(super) const PORT: u64 = header_code(&Port::LAYOUT);
+pub(super) const MACRO: u64 = header_code(&Macro::LAYOUT);
 
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
@@ -146,6 +148,10 @@ pub(super) enum BlockObject {
     RecordType,
     /// An identifier (`heap/block_identifiers.rs`, 5c.10).
     Identifier,
+    /// A port (`heap/block_ports.rs`, 5c.10).
+    Port,
+    /// A macro (`heap/block_macros.rs`, 5c.10).
+    Macro,
 }
 
 /// A parameter's header payload where it has a converter; 0 where it has
@@ -355,6 +361,8 @@ impl Heap {
             CONDITION => Some(BlockObject::Condition),
             RECORD_TYPE => Some(BlockObject::RecordType),
             IDENTIFIER => Some(BlockObject::Identifier),
+            PORT => Some(BlockObject::Port),
+            MACRO => Some(BlockObject::Macro),
             _ => None,
         }
     }
@@ -385,6 +393,8 @@ impl Heap {
             Some(BlockObject::Condition) => HeapObjectType::Exception,
             Some(BlockObject::RecordType) => HeapObjectType::RecordType,
             Some(BlockObject::Identifier) => HeapObjectType::Identifier,
+            Some(BlockObject::Port) => HeapObjectType::Port,
+            Some(BlockObject::Macro) => HeapObjectType::Macro,
             None => HeapObjectType::Free,
         }
     }
@@ -924,13 +934,35 @@ impl Heap {
                 edges.scope_set(scopes.index());
                 edges.source(source.index());
             }
+            // Its literals (#718), a vector or `#f`; the payload edge (#1026),
+            // its body and its carried relinks' records (#837); and its
+            // template scopes' set, no value, recorded as an identifier's is
+            // so that the sweep keeps it while the macro lives (#789). Not
+            // traced: how many relinks the payload carries, in its header.
+            Some(BlockObject::Macro) => {
+                let (
+                    id,
+                    literals,
+                    scopes,
+                    // A count.
+                    _,
+                ) = self.macro_words(tv).expect("a macro, by its header");
+                #[cfg(any(debug_assertions, feature = "gc-check"))]
+                edges.set_tracing(tv);
+                edges.host(id);
+                edges.value(literals);
+                edges.scope_set(scopes.index());
+            }
             // A primitive's index, a datum label's number, which syntactic
-            // keyword, and an `f64`: no value.
+            // keyword, an `f64`, and the number of a port's entry in the
+            // `PortTable`, which holds a Rust port, buffers, a file handle,
+            // a position and flags (#785): no value.
             Some(
                 BlockObject::Primitive
                 | BlockObject::LabelPlaceholder
                 | BlockObject::CoreSyntax
-                | BlockObject::Flonum,
+                | BlockObject::Flonum
+                | BlockObject::Port,
             ) => {}
             // A word that names no object holds nothing the walk can reach.
             None => {}
@@ -983,6 +1015,12 @@ impl Heap {
             Some(BlockObject::Condition) => super::block_conditions::CONDITION_BYTES,
             Some(BlockObject::RecordType) => super::block_record_types::RECORD_TYPE_BYTES,
             Some(BlockObject::Identifier) => super::block_identifiers::IDENTIFIER_BYTES,
+            Some(BlockObject::Port) => super::block_ports::PORT_BYTES,
+            Some(BlockObject::Macro) => {
+                let (.., carried) = self.macro_words(tv).expect("a macro, by its header");
+                super::block_macros::MACRO_BYTES
+                    + super::block_macros::relink_bytes(carried as usize)
+            }
             Some(BlockObject::Code) | None => unreachable!("sized elsewhere, or no object"),
         }
     }

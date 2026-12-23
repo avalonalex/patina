@@ -2,7 +2,7 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has twenty-five kinds: the pair (§6's first row: no header, car and cdr),
+//! It has twenty-seven kinds: the pair (§6's first row: no header, car and cdr),
 //! which every pair of the heap is since 5b.5 (#1054); the code descriptor
 //! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
 //! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
@@ -81,7 +81,8 @@ patina_gc::declare_layouts! {
     header_alias_tags: 0b0111 => 0b1111;
     // An interned symbol, which an ephemeron holds (ruling 8 on #782).
     held_keys: crate::heap::block_ephemerons::holds_key;
-    // An identifier's scope set and location, entries of core's tables.
+    // An identifier's scope set and location, and a macro's template scopes'
+    // set, entries of core's tables.
     note_entries: crate::heap::block_identifiers::note_entries;
     kind Pair = 0 {
         tag: 0b0100,
@@ -312,6 +313,25 @@ patina_gc::declare_layouts! {
         never_barrier: true,
         fields { name: value, source: entry }
     }
+    // A port (§6; 5c.10): the number of its entry in the heap's `PortTable`,
+    // which no walk follows (`heap/block_ports.rs`).
+    kind Port = 25 {
+        tag: 0b1111,
+        header: 69,
+        never_barrier: true,
+        fields { id: fixnum }
+    }
+    // A macro, §6's host handle with a literal vector (5c.10): its body's
+    // host payload, its literals, a vector or `#f`, and its template scopes'
+    // set, an entry of the scope-set table; its header counts the relinks
+    // its body carries. Written only by its initializing stores
+    // (`heap/block_macros.rs`).
+    kind Macro = 26 {
+        tag: 0b1111,
+        header: 70,
+        never_barrier: true,
+        fields { payload: host, literals: value, scopes: entry }
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -363,7 +383,10 @@ patina_gc::declare_layouts! {
 // and `alloc_record_type_over` writes them all, and nothing after. An
 // identifier's name is `value`, written as it is made; its location's id is an
 // `entry`, always a fixnum, which `set_identifier_source` and the document
-// tables' renumbering write after, where no barrier has anything to log.
+// tables' renumbering write after, where no barrier has anything to log. A
+// port's id is a fixnum; a macro's payload is a host id's word, its literals
+// `value`, and its set an `entry`, a fixnum; and `alloc_port_over` and
+// `alloc_macro_over` write them, and nothing after.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
@@ -379,7 +402,7 @@ mod tests {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 25);
+        assert_eq!(kinds.len(), 27);
         let pair = &Pair::LAYOUT;
         assert_eq!(table.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
         assert_eq!(pair.header, HeaderRule::Headerless);
@@ -569,7 +592,7 @@ mod tests {
             &'static [(&'static str, FieldRole)],
             bool,
         );
-        let rows: [Row; 12] = [
+        let rows: [Row; 14] = [
             (
                 &MutableCell::LAYOUT,
                 MutableCell::KIND,
@@ -680,6 +703,26 @@ mod tests {
                 68,
                 32,
                 &[("name", FieldRole::Value), ("source", FieldRole::Entry)],
+                true,
+            ),
+            (
+                &Port::LAYOUT,
+                Port::KIND,
+                69,
+                16,
+                &[("id", FieldRole::Fixnum)],
+                true,
+            ),
+            (
+                &Macro::LAYOUT,
+                Macro::KIND,
+                70,
+                32,
+                &[
+                    ("payload", FieldRole::Host),
+                    ("literals", FieldRole::Value),
+                    ("scopes", FieldRole::Entry),
+                ],
                 true,
             ),
         ];

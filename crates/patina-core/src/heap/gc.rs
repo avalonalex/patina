@@ -2160,13 +2160,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
             | HeapObjectData::Rational(_)
             // Bytes.
             | HeapObjectData::Bytevector(_)
-            // The number of the port's entry in the heap's `PortTable`, which
-            // holds a Rust port, buffers, a file handle, a position and flags
-            // (#785). It also records each entry's owner word, by which the
-            // sweep's pass finds a dead entry by its mark bit (#818) and a
-            // check build's read compares by its bits, and which nothing
-            // traces: tracing it would keep every port object alive.
-            | HeapObjectData::Port(_)
             // A swept slot.
             | HeapObjectData::Free => {}
 
@@ -2182,24 +2175,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                 }
             }
 
-            HeapObjectData::Macro {
-                id,
-                literals,
-                scopes,
-                // A count: the relinks are the payload's, traced below.
-                carried: _,
-            } => {
-                // The payload edge (#1026): its body and its carried
-                // relinks' records (#837), traced by `trace_host`.
-                edges.host(*id);
-                for &literal in literals.iter() {
-                    edges.value(literal);
-                }
-                // No value: the id of the set of scopes its compiled
-                // templates hold, recorded as an identifier's is so that the
-                // sweep keeps it while the macro lives (#789).
-                edges.scope_set(scopes.index());
-            }
             HeapObjectData::Record {
                 record_type,
                 fields,
@@ -2492,16 +2467,6 @@ impl Heap {
         // below, once the object arena's sweep has made the dead ones
         // tombstones.
         let renumbering = self.documents.sweep(&marks.sources);
-        // A check build's record of the dead port objects the object arena's
-        // sweep frees, whose entries the pass above took out, but the
-        // `FinalRegistry`'s, which the drain takes out (#785, #818).
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        let mut dead_ports = Vec::new();
-        // And of the dead owners of host payloads (#987): each one's slot
-        // and the id it held, whose entry classification queued and the
-        // drain takes out. Tombstoning the slot drops no payload.
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        let mut dead_payloads = Vec::new();
         // The payloads of the slots freed, measured before their tombstones
         // drop them.
         let mut freed_payload = 0usize;
@@ -2570,22 +2535,8 @@ impl Heap {
                 |index| unsafe { TaggedValue::object(index) },
                 true,
                 || HeapObjectData::Free,
-                |_index, old| {
+                |_, old| {
                     freed_payload += old.payload_bytes();
-                    #[cfg(any(debug_assertions, feature = "gc-check"))]
-                    if let HeapObjectData::Port(id) = old {
-                        dead_ports.push(*id);
-                    }
-                    #[cfg(any(debug_assertions, feature = "gc-check"))]
-                    if let HeapObjectData::Macro {
-                        id,
-                        literals: _,
-                        scopes: _,
-                        carried: _,
-                    } = old
-                    {
-                        dead_payloads.push((_index, *id));
-                    }
                     true
                 },
             ),
@@ -2616,16 +2567,17 @@ impl Heap {
                 PairMarks::Dead => {}
             });
         }
-        // A check build's part: every dead plain port's entry is gone, and
-        // every dead file port was queued; and every placeholder and weak
+        // A check build's part: every plain port's entry left in the table
+        // has a live object, and every file port's whose object died was
+        // queued; and every placeholder and weak
         // read-through record left in a store names live pairs, which the
         // pass above ensures by taking out every unmarked one (#836).
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         {
-            let finalized = self.handles.ports().check_swept(&dead_ports);
+            let ports = self.handles.ports();
+            let finalized = ports.check_swept(|owner| self.survives(marks, owner));
             self.assert_finals_queued(&finalized);
             self.handles.placeholders().check_swept(self);
-            self.handles.payloads().assert_queued(&dead_payloads);
         }
         // The code descriptors freed since the last sweep, by step 8 or a
         // release, whose granules the non-moving space's sweep frees (5c.3,

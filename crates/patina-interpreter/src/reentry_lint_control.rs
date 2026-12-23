@@ -291,9 +291,10 @@ fn heap_payloads_hold_no_new_shared_state() {
 /// the stage-5 sub-stage that takes it out of the payload (`PRD/GC_PRD.md`
 /// §19 row 5): GC stage 4g's gate, the owner's ruling Q1 (a) of 2026-12-04
 /// (#1027). A sweep that frees such an object runs Rust code, and stage 5's
-/// blocks hold none (§6). 5c moves procedures and the fixed-size kinds
-/// (§6's condition, host handle, record type and descriptors), 5d vectors,
-/// bytevectors, bignums, records, values and 4e's continuation objects. The
+/// blocks hold none (§6). 5c moved procedures and the fixed-size kinds
+/// (§6's condition, host handle, record type and descriptors), the last of
+/// them, a macro's literals, in 5c.10; 5d moves vectors, bytevectors,
+/// bignums, records, values and 4e's continuation objects. The
 /// census reports the share of allocations these variants take (K9;
 /// `scripts/gc_census.py`). A field that comes to need `Drop` is added on
 /// purpose, with its owner: the test below fails until it is listed.
@@ -303,8 +304,6 @@ const DROP_PAYLOADS: &[(&str, &str)] = &[
     // limbs, which move with the bignums.
     ("Rational.0", "5d"),
     ("Bytevector.0", "5d"),
-    // §6's host handle: header(kind), host id, optional literal vector.
-    ("Macro.literals", "5c"),
     ("Record.fields", "5d"),
     ("Values.0", "5d"),
     ("VmContinuation.words", "5d"),
@@ -314,7 +313,7 @@ const DROP_PAYLOADS: &[(&str, &str)] = &[
 /// GC stage 4g's gate (#1027): the payload fields that need `Drop`, as the
 /// compiler answers for each field's type
 /// (`patina_core::heap::payload_fields_needing_drop`), are the ones
-/// `DROP_PAYLOADS` lists, each owned by 5c or 5d; and every shared payload
+/// `DROP_PAYLOADS` lists, each owned by 5d; and every shared payload
 /// is among them, since an `Rc` needs `Drop`.
 #[test]
 fn heap_payloads_needing_drop_are_listed_with_their_owners() {
@@ -331,7 +330,7 @@ fn heap_payloads_needing_drop_are_listed_with_their_owners() {
     );
     assert_eq!(listed.len(), DROP_PAYLOADS.len(), "each field listed once");
     for (field, owner) in DROP_PAYLOADS {
-        assert!(matches!(*owner, "5c" | "5d"), "{field}: owner {owner}");
+        assert_eq!(*owner, "5d", "{field}");
     }
     for shared in SHARED_PAYLOADS {
         assert!(

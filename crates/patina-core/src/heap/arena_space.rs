@@ -45,14 +45,11 @@ use rustc_hash::FxHashSet;
 use super::Heap;
 use super::account;
 use super::code_store::{CODE_ID, CodeStore};
-use super::finalize::LentChecks;
-use super::gc::{
-    ArenaEdges, MarkBits, PairMarks, trace_children, trace_heap_roots, trace_host, trace_payload,
-};
+use super::gc::{ArenaEdges, MarkBits, PairMarks, trace_children, trace_heap_roots, trace_payload};
 use super::host_payloads::{HostPayload, HostPayloadTable};
 use super::layouts::{Code, CoreModel, Pair};
 #[cfg(any(debug_assertions, feature = "gc-check"))]
-use super::layouts::{LongSymbol, Specifier, TwClosure, TwContinuation};
+use super::layouts::{LongSymbol, Macro, Specifier, TwClosure, TwContinuation};
 use super::trace::Trace;
 use super::walks::TreeWalks;
 use crate::tagged_value::TaggedValue;
@@ -61,12 +58,6 @@ use crate::tagged_value::TaggedValue;
 pub(crate) struct ArenaSpace<'h> {
     heap: &'h Heap,
     marks: MarkBits,
-    /// The link tables traced this marking, by `Rc` address
-    /// (`GcVisitor::visit_link_table`'s twin).
-    seen_link_tables: FxHashSet<usize>,
-    /// The link table traced last, which spares a unit's members the
-    /// set's probe (#943).
-    last_link_table: usize,
     /// What the last sweep kept, for L.
     live: u64,
 }
@@ -84,8 +75,6 @@ impl<'h> ArenaSpace<'h> {
                 pairs: PairMarks::Region { marked: 0 },
                 ..MarkBits::begin_marking(heap)
             },
-            seen_link_tables: FxHashSet::default(),
-            last_link_table: 0,
             live: 0,
         }
     }
@@ -254,42 +243,20 @@ impl<V: ForeignVisitor<CoreModel> + ?Sized> ArenaEdges for ArenaTrace<'_, '_, '_
         self.space.marks.live_payload += bytes;
     }
 
-    #[inline(always)]
-    fn scope_set(&mut self, index: usize) {
-        self.out.walks().note_scope_set(index);
+    fn scope_set(&mut self, _index: usize) {
+        no_arena_edge("a scope set")
     }
 
-    #[inline(always)]
-    fn source(&mut self, index: usize) {
-        self.out.walks().note_source(index);
+    fn source(&mut self, _index: usize) {
+        no_arena_edge("a location")
     }
 
-    fn link_table(&mut self, links: &Rc<crate::link_table::LinkTable>) {
-        let identity = Rc::as_ptr(links) as usize;
-        if identity == self.space.last_link_table {
-            return;
-        }
-        self.space.last_link_table = identity;
-        if !self.space.seen_link_tables.insert(identity) {
-            return;
-        }
-        // The positive control's switch, as `GcVisitor::visit_link_table`
-        // honours it (#836).
-        if crate::test_switches::skip_link_entries() {
-            return;
-        }
-        links.trace(self);
+    fn link_table(&mut self, _links: &Rc<crate::link_table::LinkTable>) {
+        no_arena_edge("a link table")
     }
 
-    /// No arena object is an ephemeron (5c.10, #1055), so nothing traced here
-    /// reports one. Should something, both are reported strongly, which can
-    /// only keep alive, never free, as `GcVisitor`'s
-    /// `SlotVisitor::ephemeron` does (decision 5 on #1053).
-    fn ephemeron_pair(&mut self, _tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>) {
-        if let Some((key, datum)) = pair {
-            self.value(key);
-            self.value(datum);
-        }
+    fn ephemeron_pair(&mut self, _tv: TaggedValue, _pair: Option<(TaggedValue, TaggedValue)>) {
+        no_arena_edge("an ephemeron's pair")
     }
 
     #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -327,11 +294,8 @@ unsafe impl<V: ForeignVisitor<CoreModel> + ?Sized> SlotVisitor<CoreModel>
         self.out.pinned(word);
     }
 
-    /// Traced here, inside the marker's fixpoint, as `GcVisitor` traces
-    /// one: the marker has no payload table under `major_with_foreign`.
-    fn host(&mut self, id: HostId) {
-        let heap = self.space.heap;
-        trace_host(self, heap, id);
+    fn host(&mut self, _id: HostId) {
+        no_arena_edge("a host payload")
     }
 
     #[inline]
@@ -348,6 +312,15 @@ unsafe impl<V: ForeignVisitor<CoreModel> + ?Sized> SlotVisitor<CoreModel>
     fn heap(&self) -> Option<&Heap> {
         Some(self.space.heap)
     }
+}
+
+/// The kinds the arenas still hold (5d's) hold values alone: every kind that
+/// named a table's entry is in the blocks since 5c.10 (#1055), traced by the
+/// marker from its layout.
+#[cold]
+#[inline(never)]
+fn no_arena_edge(what: &str) -> ! {
+    unreachable!("{what} reported by an arena object, none of which holds one")
 }
 
 /// The heap's own roots ([`trace_heap_roots`]) as a provider, lent to the
@@ -375,10 +348,8 @@ unsafe impl RootProvider<CoreModel> for HeapRoots<'_> {
 /// interleaved before it sees one ([`marker_id`]).
 ///
 /// A tree-walker closure, a captured continuation and an environment
-/// specifier, in the blocks since 5c.5 (#1055), name an entry of the payload
-/// table. A macro's entry is an arena object's until 5c.10, and
-/// [`ArenaSpace`] traces it inline as it traces its owner, so no word names
-/// it here. The host field of a code descriptor (5c.3) names its entry in
+/// specifier, in the blocks since 5c.5 (#1055), and a macro, since 5c.10,
+/// name an entry of the payload table. The host field of a code descriptor (5c.3) names its entry in
 /// the code store ([`CodeStore::id_of`]), whose link table and out-of-line
 /// constants
 /// [`HostTable::trace`] reports, the table once a major however many of its
@@ -404,10 +375,6 @@ pub struct CorePayloads {
     /// which the prune holds to the owners the marking found live.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     traced: RefCell<FxHashSet<u32>>,
-    /// Each payload the last prune queued, with its owner, for a check
-    /// build's slot check once the major returns.
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    dead: Vec<(TaggedValue, HostId)>,
 }
 
 impl CorePayloads {
@@ -421,8 +388,6 @@ impl CorePayloads {
             marked_payload: Cell::new(0),
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             traced: RefCell::default(),
-            #[cfg(any(debug_assertions, feature = "gc-check"))]
-            dead: Vec::new(),
         }
     }
 }
@@ -454,9 +419,7 @@ fn table_id(id: HostId) -> HostId {
 // its link table's entries and namespace, through the table's own trace,
 // skipped only for a table this major traced already (every value it holds
 // was reported then), or under the positive control's switch (#836), a test
-// build's; a macro's payload is an arena object's, and `ArenaSpace` traces
-// it inline whenever it traces its owner (`ArenaTrace::host`), so the
-// marker never holds its id; (3) `prune` queues exactly the payloads
+// build's; (3) `prune` queues exactly the payloads
 // whose owner `live` answers dead, as the table's own classification does
 // (`HostPayloadTable::queue_dead`).
 unsafe impl HostTable<super::layouts::CoreModel> for CorePayloads {
@@ -482,6 +445,11 @@ unsafe impl HostTable<super::layouts::CoreModel> for CorePayloads {
             let payload = self.table.clone_out(id);
             if let HostPayload::Continuation(k) = &payload {
                 let bytes = account::cps_continuation_payload(k);
+                self.marked_payload.set(self.marked_payload.get() + bytes);
+            }
+            // A macro's relinks, charged with their macro (#1026).
+            if let HostPayload::Macro(body) = &payload {
+                let bytes = super::block_macros::relink_bytes(body.relinks.len());
                 self.marked_payload.set(self.marked_payload.get() + bytes);
             }
             // A long name, charged with its symbol (5c.6, #1055).
@@ -525,20 +493,15 @@ unsafe impl HostTable<super::layouts::CoreModel> for CorePayloads {
 
     fn prune(&mut self, live: &mut dyn FnMut(Word) -> bool) -> Vec<u32> {
         #[cfg(any(debug_assertions, feature = "gc-check"))]
-        let (dead, traced) = (&mut self.dead, self.traced.get_mut());
+        let traced = self.traced.get_mut();
         self.table.queue_dead(|owner, _id| {
             let kept = live(owner.to_word());
+            // An owner is live just where its payload was traced: the
+            // marker hands an id over by its owner's field, so an object
+            // naming another's entry shows here.
             #[cfg(any(debug_assertions, feature = "gc-check"))]
-            {
-                // An owner in the blocks is live just where its payload was
-                // traced: the marker hands an id over by its owner's field,
-                // so an object naming another's entry shows here.
-                if owner.is_block_object() && kept != traced.contains(&_id.index()) {
-                    traced_apart_from_its_owner(_id, owner, kept);
-                }
-                if !kept {
-                    dead.push((owner, _id));
-                }
+            if kept != traced.contains(&_id.index()) {
+                traced_apart_from_its_owner(_id, owner, kept);
             }
             kept
         })
@@ -645,12 +608,6 @@ pub(crate) fn mark_with_region(
     let base = collector.spaces().regions().reservation().base();
     let finals = heap.handles.finals().lend();
     let before = finals.queued().len();
-    #[allow(unused_mut, reason = "written only in a check build")]
-    let mut checks = LentChecks::default();
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    {
-        checks.registered = finals.registered().collect();
-    }
     let (mut marks, frame_bytes, watch, finals, dead_symbols) = {
         let shared = &*heap;
         let mut walks = TreeWalks::marking(shared);
@@ -723,6 +680,7 @@ pub(crate) fn mark_with_region(
             TwContinuation::KIND,
             Specifier::KIND,
             LongSymbol::KIND,
+            Macro::KIND,
         ]
         .map(|kind| collector.last_marked_of(kind).objects)
         .iter()
@@ -736,11 +694,7 @@ pub(crate) fn mark_with_region(
     marks.pairs = PairMarks::Region { marked: pairs };
     let queued = finals.queued()[before..].to_vec();
     heap.handles.finals().restore(finals);
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    {
-        checks.dead_payloads = std::mem::take(&mut payloads.dead);
-    }
-    heap.finish_lent_classification(&queued, &checks);
+    heap.finish_lent_classification(&queued);
     marks
 }
 

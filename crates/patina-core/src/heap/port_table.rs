@@ -1,8 +1,9 @@
 //! The `PortTable`: the ports a heap's port objects stand for (#785, GC
 //! stage 4a; `PRD/GC_PRD.md` §6).
 //!
-//! A port object's slot holds a [`PortId`], a number, and the heap's table
-//! holds the port itself, an `Rc<Port>` per entry. So a slot holds no `Rc`,
+//! A port object holds a [`PortId`], a number (`heap/block_ports.rs`), and
+//! the heap's table holds the port itself, an `Rc<Port>` per entry. So the
+//! object holds no `Rc`,
 //! and what changes about a port, its buffers, its position, its file, lives
 //! in Rust beside the heap, not in a payload stage 5 would have to take
 //! apart (`SHARED_PAYLOADS`, #711). The table is behind [`HeapTable`] (C3),
@@ -26,11 +27,10 @@
 //! mark bits are complete: each entry keeps the word of the object that
 //! names it, and an entry whose object is unmarked is freed
 //! ([`PortTable::take_dead_plain`]), its port dropped once the access has
-//! ended. The arena's sweep visits every dead object, and testing each for
-//! a port cost 8–9 instructions an object (#818); the pass costs about 13
-//! instructions an entry of the table instead. A check build still tests
-//! them, to check that the pass took out every dead plain port's entry and
-//! that the collection queued every dead file port's.
+//! ended. The pass costs about 13 instructions an entry of the table (#818).
+//! A check build goes over the entries once more at the sweep's end, to
+//! check that the pass took out every dead plain port's and that the
+//! collection queued every dead file port's.
 //!
 //! The heap keeps one table for its life, on its `HandleTable`, by `Rc`;
 //! teardown carries it over to the handle table it starts.
@@ -156,7 +156,7 @@ impl PortTable {
             .with_mut(|entries| entries.owners[id.0 as usize] = owner);
     }
 
-    /// The port of `owner`, the object whose slot holds `id`.
+    /// The port of `owner`, the object that holds `id`.
     #[inline(always)]
     pub(crate) fn get(&self, id: PortId, owner: TaggedValue) -> Rc<Port> {
         // SAFETY: the closure clones an `Rc` out of the table, and a check
@@ -225,10 +225,10 @@ impl PortTable {
         })
     }
 
-    /// A check build's part of the sweep: of `ids`, the entries of the port
-    /// objects it freed, a plain port's entry is already free, which the
-    /// pass that starts the sweep took out, and the registry's entries are
-    /// answered, for the sweep to check that the collection queued them.
+    /// A check build's part of the sweep: of the entries whose objects
+    /// `live` says are dead, asked as [`Self::take_dead_plain`] asks it, a
+    /// plain port's is gone, which that pass took out, and the registry's
+    /// are answered, for the sweep to check that the collection queued them.
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check", test)),
         expect(
@@ -236,15 +236,18 @@ impl PortTable {
             reason = "a check build's part of the sweep, and its control's"
         )
     )]
-    pub(crate) fn check_swept(&self, ids: &[PortId]) -> Vec<PortId> {
+    pub(crate) fn check_swept(&self, mut live: impl FnMut(TaggedValue) -> bool) -> Vec<PortId> {
         self.entries.with(|entries| {
             let mut finalized = Vec::new();
-            for &id in ids {
-                if entries.finalized[id.0 as usize] {
-                    finalized.push(id);
-                } else if entries.ports[id.0 as usize].is_some() {
+            for (index, port) in entries.ports.iter().enumerate() {
+                if port.is_none() || live(entries.owners[index]) {
+                    continue;
+                }
+                let id = PortId(index as u32);
+                if !entries.finalized[index] {
                     dead_entry_kept(id);
                 }
+                finalized.push(id);
             }
             finalized
         })
@@ -559,7 +562,7 @@ mod tests {
 
     /// The heap's read of a port goes through the check: a second object
     /// naming the first one's entry, which nothing but a test can make
-    /// (`alloc_object` is the heap's own), is refused where it is read.
+    /// (`alloc_port_over` is the heap's own), is refused where it is read.
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
@@ -567,15 +570,10 @@ mod tests {
     )]
     #[should_panic(expected = "does not name its own object's entry")]
     fn a_check_build_refuses_a_port_object_that_names_another_s_entry() {
-        use crate::heap::HeapObjectData;
-
         let mut heap = crate::Heap::new();
         let port = heap.alloc_port(Port::new_output_string());
-        let id = match heap.get_object(port) {
-            HeapObjectData::Port(id) => *id,
-            _ => unreachable!("alloc_port answers a port object"),
-        };
-        let forged = heap.alloc_object(HeapObjectData::Port(id));
+        let id = heap.port_id(port).expect("a port");
+        let forged = heap.alloc_port_over(id);
         let _ = heap.get_port(forged);
     }
 
@@ -594,7 +592,8 @@ mod tests {
 
         let ports = table.take_dead_plain(|_| false);
         assert_eq!(ports.len(), 1, "only the plain entry is the sweep's");
-        assert_eq!(table.check_swept(&[finalized, plain]), vec![finalized]);
+        assert_eq!(table.check_swept(|_| false), vec![finalized, other]);
+        assert_eq!(table.check_swept(|_| true), vec![]);
         drop(ports);
         assert_eq!(table.len(), 2);
 
@@ -658,7 +657,7 @@ mod tests {
         let table = PortTable::new();
         let id = table.insert(Port::new_output_string(), false);
         table.set_owner(id, TaggedValue::test_word(TaggedValue::object, 1));
-        let _ = table.check_swept(&[id]);
+        let _ = table.check_swept(|_| false);
     }
 
     /// Only the ports whose every `Rc` the queued entries hold give up their charge
@@ -673,10 +672,7 @@ mod tests {
         let string = heap.alloc_port(Port::new_output_string());
         let ids: Vec<PortId> = [alone, shared, string]
             .into_iter()
-            .map(|port| match heap.get_object(port) {
-                crate::heap::HeapObjectData::Port(id) => *id,
-                _ => unreachable!("alloc_port answers a port object"),
-            })
+            .map(|port| heap.port_id(port).expect("a port"))
             .collect();
         let charges = heap.handles.ports().take_last_charges(&ids);
         assert_eq!(charges.len(), 1, "only the port nothing else holds");
@@ -695,10 +691,7 @@ mod tests {
         let port = Port::open_output_file("/twice", &fs).unwrap();
         let ids: Vec<PortId> = [heap.alloc_port(Rc::clone(&port)), heap.alloc_port(port)]
             .into_iter()
-            .map(|object| match heap.get_object(object) {
-                crate::heap::HeapObjectData::Port(id) => *id,
-                _ => unreachable!("alloc_port answers a port object"),
-            })
+            .map(|object| heap.port_id(object).expect("a port"))
             .collect();
         assert!(heap.handles.ports().take_last_charges(&ids[..1]).is_empty());
         let charges = heap.handles.ports().take_last_charges(&[ids[1], ids[0]]);

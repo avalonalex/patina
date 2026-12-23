@@ -443,6 +443,12 @@ pub(crate) mod imp {
     pub(crate) const V_RECORD_TYPE: usize = 10;
     pub(crate) const V_RECORD: usize = 11;
     pub(crate) const V_IDENTIFIER: usize = 12;
+    pub(crate) const V_PORT: usize = 8;
+    pub(crate) const V_MACRO: usize = 9;
+    /// The kinds the object arena still holds, which #1056 moves: a bignum,
+    /// a ratnum, a bytevector, a record, a `values` object, and the VM's two
+    /// continuation objects.
+    pub(crate) const ARENA_VARIANTS: [usize; 7] = [0, 1, 5, V_RECORD, V_VALUES, 24, 25];
     /// A symbol, in the blocks since 5c.6.
     pub(crate) const V_SYMBOL: usize = 4;
     /// A primitive and a parameter, there since 5c.5.
