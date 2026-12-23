@@ -155,6 +155,21 @@ impl ScopeSetTable {
         set
     }
 
+    /// The set of the entry numbered `index`, which a marking met through a
+    /// holder of its id: its scopes are carried (5c.9, #1055).
+    #[inline]
+    pub(crate) fn at(&self, index: usize) -> &ScopeSet {
+        &self.sets[index]
+    }
+
+    /// Every scope of every set held.
+    pub(crate) fn scopes(&self) -> rustc_hash::FxHashSet<ScopeId> {
+        self.sets
+            .iter()
+            .flat_map(|set| set.iter().copied())
+            .collect()
+    }
+
     /// The id of the set `edit` makes of the set at `from`, through `memo`:
     /// `edit` runs, and its set is interned, once for each `from` the memo
     /// has not met. So one memo serves one edit, which depends on the set

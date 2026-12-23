@@ -100,6 +100,11 @@ TRACE_FUNCTIONS = {
         "visit_env",
         "visit_env_chain",
     ],
+    # The definitions macros introduced at top level, which a namespace holds
+    # weakly (5c.9, #1055): the VM's renamed globals, and the tree-walker's
+    # scoped entries (`ScopedBinding`).
+    "crates/patina-core/src/introduced.rs": ["trace"],
+    "crates/patina-core/src/environment.rs": ["trace"],
     # The walk of the VM's frames, the register stack's trace (#906, #908).
     # Its units' link tables were traced here by code id until #943, which
     # has the descriptors trace them, and its weak continuation tables until

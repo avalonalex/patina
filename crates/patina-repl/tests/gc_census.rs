@@ -327,7 +327,7 @@ fn a_record_repoint_is_logged_with_a_heap_holder() {
 /// namespace's scoped entries' included: an introduced definition defined
 /// again at its own scope set, and a template's `set!` of one. The
 /// tree-walker keeps both in the global namespace's scoped table, the VM in
-/// the renamed global's slot. Each is read as the growth over the same
+/// the renamed global's record. Each is read as the growth over the same
 /// program without that form.
 #[test]
 fn a_store_into_an_introduced_definition_names_its_cell() {

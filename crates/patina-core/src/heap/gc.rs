@@ -185,6 +185,15 @@ pub struct MarkBits {
     /// reading can tell it apart; the driver settles the frame account
     /// against it after the sweep (`Heap::settle_frames`, Q1 (A) on #1053).
     pub(crate) frame_bytes: usize,
+    /// What the marking found of scopes, with the namespaces that hold
+    /// definitions weakly (5c.9, #1055), for the pass that
+    /// [`Heap::sweep_after_epilogue`] starts with. `None` where the heap
+    /// never held one.
+    pub(crate) watch: Option<Box<super::walks::ScopeWatch>>,
+    /// The introducing scopes of the definitions that pass dropped, for a
+    /// check build's second opinion on it
+    /// ([`Heap::check_released_scopes`]).
+    pub(crate) released: Vec<crate::scope::ScopeId>,
     /// The frame epoch these bits were marked in, which the sweep checks is
     /// its own (#991), in a check build.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -292,6 +301,8 @@ impl MarkBits {
             sources: BitSet::new(heap.documents.entries()),
             live_payload: 0,
             frame_bytes: 0,
+            watch: None,
+            released: Vec::new(),
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             frame_epoch: heap.account.frame_epoch,
             #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -1932,6 +1943,7 @@ impl<'h> GcVisitor<'h> {
     pub(crate) fn finish(mut self) -> MarkBits {
         self.drain();
         self.marks.frame_bytes += self.walks.take_frame_bytes();
+        self.marks.watch = self.walks.take_watch();
         self.marks
     }
 
@@ -2482,6 +2494,44 @@ impl Heap {
         }
     }
 
+    /// The pass over the namespaces that hold definitions weakly (5c.9,
+    /// #1055): each drops what `marks` does not keep
+    /// (`Environment::release_introduced`), borrow-free but for its own
+    /// tables. Once for one marking: a second call finds no watch.
+    fn release_introduced(&self, marks: &mut MarkBits) {
+        let Some(mut watch) = marks.watch.take() else {
+            return;
+        };
+        let mut released = Vec::new();
+        for namespace in watch.take_homes() {
+            namespace.release_introduced(
+                &mut |record| self.survives(marks, record),
+                &|scope| watch.is_carried(scope),
+                &mut released,
+            );
+        }
+        marks.released = released;
+    }
+
+    /// A check build's second opinion on [`Self::release_introduced`]: no
+    /// set the sweep kept holds an introducing scope of a definition that
+    /// went, or an identifier or a macro could still name it. It reads the
+    /// table the marking's bits kept, not the walk state that judged.
+    fn check_released_scopes(&self, released: &[crate::scope::ScopeId]) {
+        if released.is_empty() {
+            return;
+        }
+        let carried = self.scope_sets.scopes();
+        for scope in released {
+            assert!(
+                !carried.contains(scope),
+                "a definition introduced at scope {} was dropped, and a live identifier or macro \
+                 carries the scope (5c.9, #1055)",
+                scope.0
+            );
+        }
+    }
+
     /// [`Self::sweep`] after a major of `MarkRegion` whose epilogue ran
     /// [`Self::prune_marked_tables`]' passes (`mark_with_region`): the rest,
     /// the provenance tables and the arenas.
@@ -2497,6 +2547,17 @@ impl Heap {
                 "a marking began between these mark bits and their sweep"
             );
         }
+        // The definitions macros introduced at top level that no marking
+        // reached, by a link or by a live holder of their scopes, taken out
+        // of their namespaces' tables while the marks are complete (5c.9,
+        // #1055; `PRD/GC_PRD.md` §11.6). After the major rather than in its
+        // step 6, where the walk state that knows the namespaces and the
+        // carried scopes is lent to it: nothing runs or allocates between,
+        // and the collector's marks answer until the next major
+        // ([`Heap::survives`]). Before the account is settled below. Done
+        // already where a collection ran the census between
+        // (`collect_accounted`).
+        self.release_introduced(marks);
         // Before the arenas are swept: `sweep_arena` sets the free slots'
         // bits, which are not live.
         let live = marks.live_bytes();
@@ -2504,6 +2565,9 @@ impl Heap {
         // Provenance is not a root. The scope sets (#788): every set no
         // marked identifier carries is freed, and its id reused.
         self.scope_sets.sweep(&marks.scope_sets);
+        if GC_CHECK {
+            self.check_released_scopes(&marks.released);
+        }
         // Nor are the document tables (#791): every entry no marked
         // identifier carries is freed, a slot left with none dropped, and
         // the entries kept numbered again, which the live identifiers learn
@@ -3038,6 +3102,12 @@ impl Collector for MarkSweepCollector {
         // classification was.
         let around = begun.elapsed().saturating_sub(phases.total());
 
+        // The sweep's first pass, run before the census, whose walk of a
+        // namespace reports what its tables hold as ordinary edges and must
+        // find no definition there that the major let go (5c.9, #1055).
+        let sweep = Instant::now();
+        heap.release_introduced(&mut marks);
+        let released = sweep.elapsed();
         // Between marking and sweeping, outside the pause's phases: the
         // census's own time is its log's `scan_us`.
         #[cfg(feature = "gc-census")]
@@ -3045,7 +3115,7 @@ impl Collector for MarkSweepCollector {
         let sweep = Instant::now();
         let marked = marks.marked();
         let (swept, external) = heap.sweep_after_epilogue(&mut marks);
-        phases.sweep += around + sweep.elapsed();
+        phases.sweep += around + released + sweep.elapsed();
 
         self.live_bytes_after_last = heap.live_bytes();
         self.stats.collections += 1;
@@ -3100,7 +3170,9 @@ impl ArenaEdges for GcVisitor<'_> {
 
     #[inline(always)]
     fn scope_set(&mut self, index: usize) {
-        self.marks.scope_sets.set(index);
+        if self.marks.scope_sets.set(index) {
+            self.walks.carry_set(self.heap.scope_sets.at(index));
+        }
     }
 
     #[inline(always)]

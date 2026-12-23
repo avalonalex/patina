@@ -341,8 +341,7 @@ impl LinkTable {
             let heap = heap.borrow();
             let record = Record::from_word(self.entries[k as usize].get());
             if crate::heap::GC_CHECK && record.is_placeholder(&heap) {
-                let held = ns.weak_entries().and_then(|store| store.get(name));
-                if held != Some(record) {
+                if ns.held_placeholder(name) != Some(record) {
                     linked_placeholder_out_of_its_store(name);
                 }
             }

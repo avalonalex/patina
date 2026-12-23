@@ -2503,7 +2503,9 @@ fn an_introduced_definition_only_templates_reach_survives() {
 /// templates while each `(gc)` runs, and it must survive both. It held the
 /// stage that gave an introduced definition a record (4b.6, #834) to the
 /// shape's answer, and holds the one that reclaims introduced definitions
-/// (5c) to it. Chibi 0.12 (`(chibi ast)`'s `gc`) and Gauche 0.9.15
+/// (5c.9, #1055) to it: with its scope test answering
+/// "uncarried", this no longer prints 7. Its link test's guard is
+/// [`tree_walker_code_keeps_the_definition_it_reaches`]. Chibi 0.12 (`(chibi ast)`'s `gc`) and Gauche 0.9.15
 /// (`(gauche base)`'s `gc`) print 7 with their own collection call in place
 /// of each `(gc)`, measured 2026-11-06.
 #[test]
@@ -2567,12 +2569,14 @@ fn an_introduced_definition_only_templates_reach_survives_zeal_major() {
 }
 
 // ----------------------------------------------------------------------------
-// The live-scope report (#789, GC stage 4c.3): `Heap::scope_is_carried`, which
-// 5c reads beside the link tables to decide whether an introduced top-level
-// definition can still be reached. Each test reads the scope from the binder
+// Which introduced top-level definitions a collection keeps (5c.9, #1055): one
+// that code links, or whose expansion's scope a live holder carries, and no
+// other. Beside them, the live-scope report (#789, GC stage 4c.3),
+// `Heap::scope_is_carried`, which counts every holder of a scope but
+// tree-walker code. Each test reads the scope from the binder
 // (`Environment::introduced_records`, the VM's introduced-global table and the
-// tree-walker's scoped entry), never from a constant, and asks the report right
-// after a `(gc)`, where it is exact for what it counts.
+// tree-walker's scoped entry), never from a constant, and asks right after a
+// `(gc)`, where the answer is exact.
 // ----------------------------------------------------------------------------
 
 /// `program`'s answer on `interp`, written.
@@ -2644,8 +2648,8 @@ const DEF_GETTER: &str = "
 /// and the setter's literal vectors hold `secret` as an identifier carrying
 /// it (#788). Once both names are rebound and a `(gc)` has freed the two
 /// macros, it is reported uncarried: nothing else holds it, the binder's own
-/// set (the namespace's entry) not being counted. The definition itself is
-/// still there, holding 7: reclaiming it is 5c's, not the report's.
+/// set (the namespace's entry) not being counted. And the definition is gone
+/// with it, since no code links its record (5c.9, #1055).
 #[test]
 fn an_introduced_definitions_scope_is_carried_while_its_templates_live() {
     fn run<B: patina_interpreter::Backend>(interp: patina_interpreter::Interpreter<B>, what: &str) {
@@ -2671,11 +2675,7 @@ fn an_introduced_definitions_scope_is_carried_while_its_templates_live() {
             &interp,
             "(define get-secret #f) (define set-secret! #f) (gc)",
         );
-        assert_eq!(
-            the_secret(&interp, what),
-            (secret, "7".to_string()),
-            "{what}: the same binder, holding what it held"
-        );
+        assert_eq!(introduced(&interp, "secret"), [], "{what}: released");
         assert!(
             !carried(&interp, secret),
             "{what}: {secret:?} is still carried once both macros are gone"
@@ -2725,21 +2725,18 @@ fn the_closest_shape_answers_and_its_introduced_scope_is_carried() {
     run(common::tree_walker_interpreter(), "tree-walker");
 }
 
-/// What the report misses (#789): tree-walker code. `peek` is compiled while
-/// the getter is bound, then both macros are rebound and a `(gc)` frees
-/// them, so the report says `secret`'s scope is uncarried on both backends;
-/// and `(peek)` still answers 7. The VM's `peek` reaches the definition by
-/// its renamed global, through its code's link table, which is §11.6's other
-/// test; the tree-walker's resolves `secret` by its scopes at run time,
-/// through that very scope, which its `CpsExpr` holds and the report does
-/// not count. Chibi 0.12 and Gauche 0.9.15 print 7 without the collection.
-///
-/// Decision 19 on #782 left this gap for 5c to decide: to reclaim
-/// introduced definitions on the VM only, or to count `CpsExpr`'s scope
-/// sets too. If 5c counts them, the tree-walker's expectation here changes
-/// to carried.
+/// Code keeps the definition it reaches on both backends (O2 (b) on #1055,
+/// the owner's ruling of 2026-12-22). `peek` is compiled while the getter is
+/// bound, then both macros are rebound and a `(gc)` frees them, so the
+/// report says `secret`'s scope is uncarried on both backends; and `(peek)`
+/// still answers 7. The VM's `peek` reaches the definition by its record,
+/// through its code's link table; the tree-walker's resolves `secret` by its
+/// scopes at run time, through that very scope, which its `CpsExpr` holds:
+/// the report does not count it and the marking does. Once `peek` is rebound
+/// too, the definition goes. Chibi 0.12 and Gauche 0.9.15 print 7 without
+/// the collection.
 #[test]
-fn tree_walker_code_is_not_counted() {
+fn tree_walker_code_keeps_the_definition_it_reaches() {
     fn run<B: patina_interpreter::Backend>(interp: patina_interpreter::Interpreter<B>, what: &str) {
         run_owned(
             &interp,
@@ -2753,15 +2750,210 @@ fn tree_walker_code_is_not_counted() {
                  (gc)"
             ),
         );
-        let (secret, _) = the_secret(&interp, what);
+        let (secret, held) = the_secret(&interp, what);
+        assert_eq!(held, "7", "{what}");
         assert!(
             !carried(&interp, secret),
             "{what}: {secret:?} is carried with only `peek` left to reach it"
         );
-        assert_eq!(run_owned(&interp, "(peek)"), "7", "{what}");
+        assert_eq!(run_owned(&interp, "(gc) (peek)"), "7", "{what}");
+        run_owned(&interp, "(define peek #f) (gc)");
+        assert_eq!(introduced(&interp, "secret"), [], "{what}");
     }
     run(common::vm_interpreter(), "vm");
     run(common::tree_walker_interpreter(), "tree-walker");
+}
+
+/// #837's three cases (its comment of 2026-11-21 on #647), each a library's
+/// generator used by a program, then let go by it:
+/// 1. a **relinked reference**, `peek`'s of `count`, holds the definition's
+///    record in the code that expanded it;
+/// 2. a **generated macro's own mention**, `next!`'s template, holds nothing
+///    but its scopes, by which each later expansion finds the definition;
+/// 3. a **keyword defined under a relinked spelling**, `helper`, the name of
+///    a private keyword of the library's, is a scoped entry on both backends,
+///    and its macro holds the generating library's namespace, so that the
+///    entry's release lets the namespace go. (Under any other spelling an
+///    introduced keyword is bound by its bare name, one slot that each
+///    expansion writes over, and the last one stays with what it reaches.)
+///
+/// While the program holds what reaches them the definitions stay; once it
+/// lets go, the definitions, their records and cells, and the namespace of
+/// the library, replaced meanwhile, are gone, however many times it is done.
+#[test]
+fn the_three_cases_of_relinked_definitions_are_released() {
+    let library = "(define-library (tmp gen)
+           (export def-counter)
+           (import (scheme base))
+           (begin
+             (define step 1)
+             (define-syntax bump (syntax-rules () ((_ c) (set! c (+ c step)))))
+             (define-syntax helper (syntax-rules () ((_) 'private)))
+             (define-syntax def-counter
+               (syntax-rules ()
+                 ((_ next peek)
+                  (begin
+                    (define count 0)
+                    (define-syntax helper (syntax-rules () ((_) (begin (bump count) count))))
+                    (define-syntax next (syntax-rules () ((_) (helper))))
+                    (define (peek) count)))))))";
+    let cycle = format!(
+        "{library}
+         (import (tmp gen))
+         (def-counter next! peek)
+         (gc)
+         (define first (next!))
+         (gc)
+         (set! results (cons (list first (next!) (peek)) results))
+         (define (late) (next!))
+         (define-syntax next! (syntax-rules () ((_) 'gone)))
+         (gc)
+         (set! results (cons (list (late) (peek)) results))
+         (define late #f)
+         (gc)
+         (set! results (cons (peek) results))
+         (define peek #f)
+         (gc) (gc)"
+    );
+    fn run<B: patina_interpreter::Backend>(
+        interp: patina_interpreter::Interpreter<B>,
+        cycle: &str,
+        what: &str,
+    ) {
+        run_owned(
+            &interp,
+            "(import (scheme base) (patina debug)) (define results '())",
+        );
+        // The first cycles bind the program's own names and grow its tables.
+        let mut held = Vec::new();
+        for i in 0..5 {
+            assert_eq!(
+                run_owned(
+                    &interp,
+                    &format!("(set! results '()) {cycle} (reverse results)")
+                ),
+                "((1 2 2) (3 3) 3)",
+                "{what}, cycle {i}"
+            );
+            for spelling in ["count", "helper"] {
+                assert_eq!(introduced(&interp, spelling), [], "{what}, cycle {i}");
+            }
+            let heap = interp.backend().heap().borrow();
+            held.push((heap.namespaces(), heap.binding_records(), heap.cells()));
+        }
+        assert_eq!(held[2..4], held[3..5], "{what}: {held:?}");
+    }
+    run(common::vm_interpreter(), &cycle, "vm");
+    run(common::tree_walker_interpreter(), &cycle, "tree-walker");
+}
+
+/// Shapes that run a definition again, or run it after code that reads it
+/// has, with a collection between: the reference and the definition must
+/// stay one binding. The VM's `Define` names its global and its other
+/// operands link the global's record, so a definition dropped while the unit
+/// that defines it lives would be bound anew, apart from them. Chibi 0.12
+/// (`(chibi ast)`'s `gc`) prints the same.
+const DEFINED_AGAIN: &[(&str, &str, &str)] = &[
+    (
+        "defined twice by one expansion",
+        "(define-syntax twice
+           (syntax-rules () ((_) (begin (define t 1) (gc) (define t 2) (gc) t))))
+         (twice)",
+        "2",
+    ),
+    (
+        "a continuation re-enters the definition",
+        "(define k #f)
+         (define seen '())
+         (define-syntax mk
+           (syntax-rules ()
+             ((_ get e) (begin (define secret e) (define (get) secret) (gc)
+                               (set! seen (cons (get) seen))))))
+         (mk get (call/cc (lambda (c) (set! k c) 1)))
+         (gc)
+         (if (< (length seen) 2) (k 10))
+         (gc)
+         (if (< (length seen) 3) (k 20))
+         (list (get) (reverse seen))",
+        "(20 (1 10 20))",
+    ),
+    (
+        "read before it is defined",
+        "(define-syntax later
+           (syntax-rules ()
+             ((_ get set) (begin (define (get) hidden) (define (set v) (set! hidden v))
+                                 (gc) (define hidden 5) (gc)))))
+         (later get set)
+         (gc)
+         (define was (get))
+         (set 6)
+         (gc)
+         (list was (get))",
+        "(5 6)",
+    ),
+    (
+        "a primitive, rebound",
+        "(define-syntax prim
+           (syntax-rules ()
+             ((_ f) (begin (define p car) (define (f x) (p x)) (gc)
+                           (define p cdr) (gc)))))
+         (prim f)
+         (f '(1 2))",
+        "(2)",
+    ),
+    (
+        "reached through a closure's own expansion",
+        "(define-syntax def-pair
+           (syntax-rules ()
+             ((_ get) (begin (define a 1) (define (b) a)
+                             (define-syntax get (syntax-rules () ((_) (lambda () (b)))))))))
+         (def-pair get)
+         (gc)
+         (define thunk (get))
+         (define get #f)
+         (gc)
+         (gc)
+         (thunk)",
+        "1",
+    ),
+    (
+        "found by eval in a kept environment",
+        "(define env (interaction-environment))
+         (eval '(define-syntax def-getter
+                  (syntax-rules ()
+                    ((_ get) (begin (define secret 7)
+                                    (define-syntax get (syntax-rules () ((_) secret)))))))
+               env)
+         (eval '(def-getter get) env)
+         (gc)
+         (define form '(get))
+         (gc)
+         (eval form env)",
+        "7",
+    ),
+];
+
+/// [`DEFINED_AGAIN`] on both backends, with no collection but the program's
+/// own, and in a check build under zeal-major, whose verifier walks what
+/// each collection left.
+#[test]
+fn a_definition_run_again_after_a_collection_is_the_binding_its_code_reads() {
+    for (name, body, expected) in DEFINED_AGAIN {
+        let program =
+            format!("(import (scheme base) (scheme eval) (scheme repl) (patina debug))\n{body}");
+        let on = |what: &str, answer: String| assert_eq!(&answer, expected, "{name}: {what}");
+        on("vm", run_owned(&common::vm_interpreter(), &program));
+        on(
+            "tree-walker",
+            run_owned(&common::tree_walker_interpreter(), &program),
+        );
+        if cfg!(debug_assertions) {
+            let vm = common::vm_interpreter_zeal_major();
+            on("vm, zeal-major", run_owned(&vm, &program));
+            let tree_walker = common::tree_walker_interpreter_zeal_major();
+            on("tree-walker, zeal-major", run_owned(&tree_walker, &program));
+        }
+    }
 }
 
 /// Set when this test binary runs itself as the child of
@@ -3097,6 +3289,12 @@ fn an_introduced_definitions_record_carries_its_identity_and_scope() {
             let child =
                 std::process::Command::new(std::env::current_exe().expect("this test binary"))
                     .env(RECORD_CASE, format!("{}/{backend}", shape.name))
+                    // Every record is read, an earlier expansion's that
+                    // nothing reaches any more among them, which a
+                    // collection would have released (5c.9, #1055).
+                    .env_remove("PATINA_GC_STRESS")
+                    .env_remove("PATINA_GC_ZEAL")
+                    .env("PATINA_GC", "0")
                     .env(RECORD_OUT, dir.path())
                     .env("PATINA_SCOPE_TRACE", &trace_path)
                     .args([

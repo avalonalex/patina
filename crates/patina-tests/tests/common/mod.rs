@@ -2088,9 +2088,8 @@ macro_rules! gc_shared_tests {
             // two at `held` and none at `dropped`; one that is no holder
             // reads none at either. Under zeal too.
             //
-            // The one residual row pins what is not released today, with
-            // the stage that flips it; that PR updates the row's
-            // expectation.
+            // No row is a residual since 5c.9 (#1055): a row that reads more
+            // than 0 at `dropped` is a holder nobody can drop.
             let kept_specifier_old = steady(
                 "f m",
                 "(scheme base)",
@@ -2248,9 +2247,9 @@ macro_rules! gc_shared_tests {
                     "((new 1) 1 0)",
                 ),
                 // A macro-introduced definition, which the program cannot
-                // name and which stays until 5c (start decision 8), links
-                // the old `f`'s record. A record and a cell over a value
-                // that reaches no old code never keep the namespace.
+                // name, links the old `f`'s record. A record and a cell
+                // over a value that reaches no old code never keep the
+                // namespace.
                 (
                     "records-only",
                     records_only.clone(),
@@ -2259,19 +2258,18 @@ macro_rules! gc_shared_tests {
                     "(set! out (pub))\n(set! pub #f)".to_string(),
                     "(5 0 0)",
                 ),
-                // Residual R-C, until 5c (GC_PRD §17.5's 5c row): the same
-                // where `f` is a procedure, so the introduced `hidden`, kept
-                // by the retention of introduced definitions, keeps the old
-                // library's code through its link, and with it the
-                // namespace, after the program dropped `pub`. 5c's release
-                // of introduced definitions flips `dropped` to 0.
+                // The same where `f` is a procedure, so the introduced
+                // `hidden` keeps the old library's code through its link,
+                // and with it the namespace, while `pub` reaches it. It was
+                // residual R-C until 5c.9 (#1055), which releases an
+                // introduced definition nothing reaches: `dropped` read 1.
                 (
                     "hidden-procedure",
                     hidden_procedure.clone(),
                     "(defh pub)",
                     hidden_procedure.clone(),
                     "(set! out (pub))\n(set! pub #f)".to_string(),
-                    "(2 1 1)",
+                    "(2 1 0)",
                 ),
                 // The program's procedure reads the old library's private
                 // `secret` through the link its expansion of `m` was

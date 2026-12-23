@@ -2,6 +2,7 @@ use crate::Trace;
 use crate::binding_record::{BindingCell, BindingLink, Record};
 use crate::census::Site;
 use crate::heap::{ExternalBytes, Heap, HeapCell, SharedHeap};
+use crate::introduced::{Defined, IntroducedGlobals, Recorded};
 use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
 use crate::scope::{ScopeId, ScopeSet};
 use crate::scope_index::{FRAME_INDEX_ABOVE, INDEX_ABOVE, ScopeIndex};
@@ -17,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A binding with its associated scope set
 /// Used for scope-based hygiene lookup
-#[derive(Debug, Clone, Trace)]
+#[derive(Debug, Clone)]
 pub struct ScopedBinding {
     pub scopes: ScopeSet,
     /// Internal storage uses TaggedValue for efficiency
@@ -26,8 +27,36 @@ pub struct ScopedBinding {
     /// macro-introduced parameter, true for a macro-introduced definition.
     /// `define_scoped_definition` is where that difference is decided and
     /// explained.
-    #[trace(skip, reason = "a flag")]
     pub(crate) visible_by_name: bool,
+    /// Whether the environment's trace holds the binding weakly (5c.9,
+    /// #1055): a namespace's binding that only scopes reach, a definition a
+    /// macro introduced or a splicing keyword. A collection drops it once no
+    /// link names its record and nothing live carries its introducing scope
+    /// (`introduced.rs`, whose rule for the VM's renamed globals this is).
+    /// Never set in a frame, whose bindings live as long as it does, nor on a
+    /// name-visible definition, which its bare name reaches.
+    pub(crate) weak: bool,
+}
+
+impl Trace for ScopedBinding {
+    #[inline]
+    fn trace<V: crate::heap::gc::SlotVisitor + ?Sized>(&self, visitor: &mut V) {
+        let ScopedBinding {
+            // A binder's set, which reaches nothing by itself: reported as a
+            // reference's is (`walks::carried`), it would keep its own
+            // binding.
+            scopes,
+            tagged_value,
+            // A flag.
+            visible_by_name: _,
+            weak,
+        } = self;
+        if *weak {
+            crate::heap::walks::introduced(visitor, scopes.introducing_scope(), *tagged_value);
+        } else {
+            tagged_value.trace(visitor);
+        }
+    }
 }
 
 /// The bindings of one name in one environment: one per scope set it is bound
@@ -163,94 +192,6 @@ impl std::error::Error for ScopedSetError {
     }
 }
 
-/// Per spelling, the macro-introduced top-level definitions of that name:
-/// the scope set each was introduced at, and the global it was renamed to.
-type IntroducedGlobals = FxHashMap<Rc<str>, Introduced>;
-
-/// One spelling's macro-introduced top-level definitions the VM renamed, in
-/// the order they were recorded: the scope set each was introduced at, which
-/// is its identity, and the global it was renamed to.
-///
-/// Indexed by scope once there are more than a scan should visit
-/// ([`ScopeIndex`]), so that neither recording one nor resolving a reference
-/// visits every definition of the spelling. Each was a scan once, and each
-/// made `n` expansions of one spelling quadratic: recording, until the
-/// identities were keyed by their scope set, and resolving, until the index
-/// (#613).
-///
-/// Four words, as the map of identities it replaced was, so a namespace's
-/// charge for its table of these is what it was; the assertion below holds
-/// it there.
-#[derive(Debug, Default)]
-struct Introduced {
-    identities: Vec<(ScopeSet, Rc<str>)>,
-    index: Option<Box<ScopeIndex>>,
-}
-
-const _: () = assert!(size_of::<Introduced>() == size_of::<FxHashMap<ScopeSet, Rc<str>>>());
-
-impl Introduced {
-    /// Where the identity at exactly `scopes` is.
-    fn position(&self, scopes: &ScopeSet) -> Option<usize> {
-        match &self.index {
-            Some(index) => index
-                .exact(scopes)
-                .find(|&i| self.identities[i].0 == *scopes),
-            None => self.identities.iter().position(|(s, _)| s == scopes),
-        }
-    }
-
-    /// The global the definition at exactly `scopes` was renamed to.
-    fn get(&self, scopes: &ScopeSet) -> Option<&Rc<str>> {
-        self.position(scopes).map(|i| &self.identities[i].1)
-    }
-
-    /// The bytes of this spelling's buffers at their capacities, as a
-    /// namespace charges them ([`NamespaceCharge`]): the identities, and the
-    /// boxed index once there is one. Not the names the identities hold,
-    /// each the name of the global's slot, which the namespace counts there.
-    fn buffer_bytes(&self) -> usize {
-        self.identities.capacity() * size_of::<(ScopeSet, Rc<str>)>()
-            + self
-                .index
-                .as_ref()
-                .map_or(0, |index| size_of::<ScopeIndex>() + index.buffer_bytes())
-    }
-
-    /// Record a definition. One already recorded at the same scopes is
-    /// overwritten, which happens when one expansion is compiled twice.
-    fn record(&mut self, scopes: ScopeSet, renamed_to: Rc<str>) {
-        if let Some(i) = self.position(&scopes) {
-            self.identities[i].1 = renamed_to;
-            return;
-        }
-        if let Some(index) = &mut self.index {
-            index.push(&scopes);
-        }
-        self.identities.push((scopes, renamed_to));
-        if self.index.is_none() && self.identities.len() > INDEX_ABOVE {
-            let sets = self.identities.iter().map(|(scopes, _)| scopes);
-            self.index = Some(Box::new(ScopeIndex::of(sets)));
-        }
-    }
-
-    /// Call `f` with each definition that is a candidate for `reference`,
-    /// newest first.
-    fn for_each_candidate(&self, reference: &ScopeSet, mut f: impl FnMut(&ScopeSet, &Rc<str>)) {
-        visit_candidates(
-            &self.identities,
-            |(scopes, _)| scopes,
-            self.index.as_deref(),
-            reference,
-            |_, (scopes, renamed_to), candidate| {
-                if candidate {
-                    f(scopes, renamed_to);
-                }
-            },
-        );
-    }
-}
-
 /// Visit each of `items`, a list of bindings in the order they were made,
 /// that can be a candidate for `reference`: newest first, which is the order
 /// [`resolve_index`] wants within one environment, with its position and
@@ -263,7 +204,7 @@ impl Introduced {
 /// an ambiguity and the order its rivals are reported in — is the same.
 ///
 /// [`resolve_index`]: crate::scope_resolve::resolve_index
-fn visit_candidates<T>(
+pub(crate) fn visit_candidates<T>(
     items: &[T],
     scopes: impl Fn(&T) -> &ScopeSet,
     index: Option<&ScopeIndex>,
@@ -663,11 +604,12 @@ impl Trace for RareCell {
 
 #[derive(Debug, Default, Trace)]
 struct RareTables {
-    /// The identities of the macro-introduced top-level definitions compiled
-    /// so far: for each spelling, the scope sets it was introduced at and the
-    /// global each was renamed to.
+    /// The macro-introduced top-level definitions compiled so far that are
+    /// still in reach: for each spelling, the scope sets it was introduced at
+    /// and the global each was renamed to, and each such global's record,
+    /// which is in no slot and is held weakly (`introduced.rs`; 5c.9, #1055).
     ///
-    /// Read at *compile* time and never on a lookup path, which is what makes
+    /// The identities are read at *compile* time and never on a lookup path, which is what makes
     /// a plain table acceptable here where `Environment`'s side tables carry a
     /// `Cell<bool>` guard. The VM's `alpha_rename` runs once per top-level
     /// form and its frames come from that form alone, so without this a
@@ -686,10 +628,6 @@ struct RareTables {
     /// form is the global namespace's (the owner's ruling (c) of 2026-11-07
     /// on #835's question 3 moved only the import lookup to the nearest
     /// namespace).
-    #[trace(
-        skip,
-        reason = "spellings, scope sets and the names of renamed globals"
-    )]
     introduced_global_names: RefCell<IntroducedGlobals>,
     /// For each spelling with more than [`INDEX_ABOVE`] scoped bindings here,
     /// where among them a reference should look: positions in that
@@ -997,6 +935,13 @@ impl NamespaceCharge {
 
     /// One of the namespace's records was re-pointed away from an own cell.
     fn let_go_cell(&self) {
+        self.let_go(0, 1);
+    }
+
+    /// The namespace let go of `records` binding records and `cells` cells
+    /// of its own: the definitions a collection dropped (5c.9, #1055), or an
+    /// own cell a record was re-pointed away from.
+    fn let_go(&self, records: usize, cells: usize) {
         debug_assert!(
             !self.given_up(),
             "a namespace whose charge was given up grew (#992)"
@@ -1006,17 +951,20 @@ impl NamespaceCharge {
         if self.given_up() {
             return;
         }
-        debug_assert!(self.cells.get() > 0, "an own cell let go, but none counted");
-        self.cells.set(self.cells.get().saturating_sub(1));
-        self.account.cells_let_go(1);
+        debug_assert!(
+            self.cells.get() >= cells && self.records.get() >= records,
+            "more records or own cells let go than are counted"
+        );
+        self.records.set(self.records.get().saturating_sub(records));
+        self.cells.set(self.cells.get().saturating_sub(cells));
+        self.account.records_let_go(records);
+        self.account.cells_let_go(cells);
     }
 
-    /// One spelling's buffers went from `before` bytes to `after`: add the
-    /// growth to the running sum, and report whether there was any.
-    fn grow_entries(&self, before: usize, after: usize) -> bool {
-        debug_assert!(after >= before, "a spelling's buffers only grow");
-        // In this order, so that a shrink, which nothing makes, could not
-        // underflow either.
+    /// One spelling's buffers went from `before` bytes to `after`: move the
+    /// running sum by the difference, and report whether there was any. A
+    /// writer's grow; the pass that drops definitions shrinks them.
+    fn resize_entries(&self, before: usize, after: usize) -> bool {
         self.entries.set(self.entries.get() + after - before);
         after != before
     }
@@ -1282,9 +1230,9 @@ pub struct Environment {
     /// writer — `insert_scoped`. A second copy stored beside the table it
     /// describes is how a lookup comes to miss a binding that scoped
     /// resolution still finds, which is what triage families 36 and 38
-    /// were. It latches on and never clears: nothing removes a binding from
-    /// the table, so a `true` is permanent and a stale one would only cost a
-    /// borrow, never an answer.
+    /// were. It latches on and never clears: nothing removes a name-visible
+    /// binding from the table, so a `true` is permanent and a stale one would
+    /// only cost a borrow, never an answer.
     #[trace(
         skip,
         reason = "a summary of `scoped_bindings`, which is traced in full"
@@ -2192,7 +2140,7 @@ impl Environment {
     /// none.
     fn charge_entries(&self, before: usize, after: usize) -> bool {
         match self.rare.get().and_then(|rare| rare.namespace.as_ref()) {
-            Some(charge) => charge.grow_entries(before, after),
+            Some(charge) => charge.resize_entries(before, after),
             None => false,
         }
     }
@@ -2332,9 +2280,9 @@ impl Environment {
                 placeholders: _,
             } = &**rare;
             bytes += size_of::<RareTables>()
-                + hash_table_bytes::<Rc<str>, Introduced>(
-                    introduced_global_names.borrow().capacity(),
-                )
+                // Its two tables and the renamed globals' names (5c.9); the
+                // spellings' buffers are in the sum above.
+                + introduced_global_names.borrow().table_bytes()
                 + hash_table_bytes::<Rc<str>, ScopeIndex>(scoped_index.borrow().capacity())
                 // Always empty in a namespace, whose imports are records.
                 + frame_imports.borrow().capacity() * size_of::<Option<BindingCell>>()
@@ -2502,14 +2450,25 @@ impl Environment {
                 }
             }
             None => {
+                // Loaded once, for both tests and the count.
+                let rare = self.rare.get().map(Box::as_ref);
+                // A definition a macro introduced, which the VM renamed
+                // (5c.9): its record is with its identity, in no slot.
+                let introduced = rare.and_then(|rare| {
+                    let mut introduced = rare.introduced_global_names.borrow_mut();
+                    introduced.define(heap, &name, value, self.env_id)
+                });
+                if let Some(defined) = introduced {
+                    let made = usize::from(defined == Defined::Made);
+                    self.count_in(rare, made, made);
+                    return;
+                }
                 crate::census::store(Site::EnvDefine, None, value);
                 // Both allocations are under one `&mut Heap`, which a
                 // collection needs, and allocation never collects
                 // (`docs/GC_DESIGN.md` §6): the cell, held only in this
                 // local until the record holds it, cannot be swept between.
                 let cell = BindingCell::new_own(heap, value, self.env_id);
-                // Loaded once, for the adoption's test and the count.
-                let rare = self.rare.get().map(Box::as_ref);
                 match self.take_adoptable(rare, &name) {
                     // A definition of a name a linker asked for (#835,
                     // #836): the read-through record or the placeholder
@@ -2569,9 +2528,54 @@ impl Environment {
         Some(Record::from_word(bindings.read_slot(slot)))
     }
 
+    /// The record code compiled in this namespace links for `renamed` where
+    /// that is a global the VM renamed a macro's definition to (5c.9, #1055,
+    /// `introduced.rs`): its binding, or until its `Define` runs a
+    /// placeholder, made at the first link and counted with this namespace's
+    /// records. `None` for any other name.
+    fn introduced_link(&self, step: &mut Heap, renamed: &str) -> Option<Record> {
+        let rare = self.rare.get()?;
+        let (record, made) =
+            rare.introduced_global_names
+                .borrow_mut()
+                .link(step, renamed, self.env_id)?;
+        if made {
+            self.count_in(Some(rare), 1, 1);
+        }
+        Some(record)
+    }
+
+    /// The record of the global `renamed`, which an identity names, once its
+    /// `Define` has run: beside its identity (`introduced.rs`), or in a slot
+    /// where a program bound the name itself. `None` until then.
+    fn introduced_record(&self, step: &Heap, renamed: &str) -> Option<Record> {
+        let record = self
+            .rare
+            .get()
+            .and_then(|rare| rare.introduced_global_names.borrow().record_of(renamed));
+        match record {
+            Some(record) if record.is_placeholder(step) => None,
+            Some(record) => Some(record),
+            None => self.local_record(renamed),
+        }
+    }
+
+    /// The placeholder this namespace holds for `name`, for a check build's
+    /// test that one a link table names is still held: in its store (#836),
+    /// or beside the identity of a definition a macro introduced (5c.9).
+    pub(crate) fn held_placeholder(&self, name: &str) -> Option<Record> {
+        let stored = self.weak_entries().and_then(|store| store.get(name));
+        stored.or_else(|| {
+            let rare = self.rare.get()?;
+            rare.introduced_global_names.borrow().record_of(name)
+        })
+    }
+
     /// The record code compiled in this namespace links for `name` (#835,
     /// #836), made the first time and the same one after:
-    /// - its own ([`local_record`](Self::local_record)), in a slot;
+    /// - its own ([`local_record`](Self::local_record)), in a slot, or beside
+    ///   its identity for a definition a macro introduced
+    ///   ([`introduced_link`](Self::introduced_link));
     /// - `None` for a frame, and for a name this namespace reaches by a
     ///   visible scoped definition of its own
     ///   ([`read_by_name`](Self::read_by_name)), which [`get`](Self::get)
@@ -2584,8 +2588,9 @@ impl Environment {
     ///   over its parent's: over the parent's record in a slot, strong, in
     ///   [`ReadThrough`] (a weak one made earlier is promoted there); `None`
     ///   where the parent reaches `name` by a visible scoped definition;
-    ///   otherwise over the parent's placeholder, weak, in this namespace's
-    ///   placeholder store (R7).
+    ///   otherwise over the parent's placeholder, or over the record of a
+    ///   definition a macro introduced there (5c.9), weak, in this
+    ///   namespace's placeholder store (R7).
     ///
     /// Takes the write step. The reads by name (`get`, `get_with_scopes`,
     /// `Interpreter::lookup_in`, the tree-walker's) never call it, so a read
@@ -2605,6 +2610,9 @@ impl Environment {
         let shared = name;
         let name = shared.as_ref();
         if let Some(own) = self.local_record(name) {
+            return Some(own);
+        }
+        if let Some(own) = self.introduced_link(&mut step, name) {
             return Some(own);
         }
         // `get`'s order: a visible scoped definition here comes before the
@@ -2635,8 +2643,15 @@ impl Environment {
             // its own there: read by name, and no placeholder.
             None if parent.read_by_name(name) => None,
             None => {
-                let (key, placeholder) = parent.placeholder(&mut step, shared);
-                Some(self.weak_child(&mut step, key, placeholder))
+                // A definition a macro introduced in the parent is held
+                // weakly there, so the child over it is too, or this
+                // namespace would keep it: linked code marks the child, and
+                // the child its parent (5c.9).
+                let (key, record) = match parent.introduced_link(&mut step, name) {
+                    Some(record) => (shared.shared(), record),
+                    None => parent.placeholder(&mut step, shared),
+                };
+                Some(self.weak_child(&mut step, key, record))
             }
         }
     }
@@ -2816,12 +2831,13 @@ impl Environment {
         child
     }
 
-    /// This host namespace's weak read-through record over `placeholder`,
-    /// its parent's for the name `key` (R7, #836): the one in its placeholder
+    /// This host namespace's weak read-through record over `parents`, its
+    /// parent's placeholder for the name `key` (R7, #836), or its record of a
+    /// definition a macro introduced there (5c.9): the one in its placeholder
     /// store, or a new one held there, counted a record in the heap's sums by
     /// the store. It names the host's one `unbound` cell, as a strong child
     /// does.
-    fn weak_child(&self, step: &mut Heap, key: Rc<str>, placeholder: Record) -> Record {
+    fn weak_child(&self, step: &mut Heap, key: Rc<str>, parents: Record) -> Record {
         let (table, made) = self.read_through_table(step);
         let unbound = table.borrow().unbound;
         if made {
@@ -2831,12 +2847,12 @@ impl Environment {
         if let Some(child) = store.get(&key) {
             debug_assert_eq!(
                 child.parent_record(step),
-                Some(placeholder),
-                "a weak child reads through its parent's placeholder"
+                Some(parents),
+                "a weak child reads through the record its parent holds weakly"
             );
             return child;
         }
-        let child = Record::read_through(step, unbound, placeholder);
+        let child = Record::read_through(step, unbound, parents);
         store.insert(key, child);
         child
     }
@@ -2939,8 +2955,24 @@ impl Environment {
                 record.repoint(heap, cell);
             }
             None => {
-                // Loaded once, for the adoption's test and the count.
+                // Loaded once, for both tests and the count.
                 let rare = self.rare.get().map(Box::as_ref);
+                // An import of a name the VM gave a macro's definition
+                // (5c.9), which a program can write only between bars: the
+                // record becomes a slot's, held as any import is, and keeps
+                // its word, so that code that linked it reads the import.
+                let introduced =
+                    rare.and_then(|rare| rare.introduced_global_names.borrow_mut().take(&name));
+                if let Some(record) = introduced {
+                    if record.is_placeholder(heap) {
+                        record.adopt(heap, cell);
+                    } else {
+                        record.repoint(heap, cell);
+                    }
+                    self.count_cell_let_go();
+                    self.append_slot(heap, name, record.word());
+                    return;
+                }
                 match self.take_adoptable(rare, &name) {
                     // An import of a name a linker asked for (#835, #836):
                     // the read-through record or the placeholder names the
@@ -3305,8 +3337,8 @@ impl Environment {
     ///   linked by a **snapshot record**, and a variable by nothing, since
     ///   a frame's place outlives no form.
     /// - [`RelinkTarget::Introduced`]: for the VM's renamed global
-    ///   ([`IntroducedDefinition::Renamed`]), this namespace's slot record
-    ///   for the global, `None` until its `Define` has run and for a frame;
+    ///   ([`IntroducedDefinition::Renamed`]), this namespace's record for
+    ///   the global, `None` until its `Define` has run and for a frame;
     ///   for the tree-walker's scoped entry
     ///   ([`IntroducedDefinition::Scoped`]), the record of the entry at
     ///   exactly those scopes in this namespace's own table, never the
@@ -3353,7 +3385,8 @@ impl Environment {
         let hit = match target {
             RelinkTarget::ByName => self.binding_hit(name)?,
             RelinkTarget::Introduced(IntroducedDefinition::Renamed(global)) => {
-                return self.local_record(global).map(BindingLink::new);
+                let step = self.borrow_read(heap);
+                return self.introduced_record(&step, global).map(BindingLink::new);
             }
             RelinkTarget::Introduced(IntroducedDefinition::Scoped(scopes)) => {
                 return match self.scoped_definition_hit(name, scopes)? {
@@ -3573,12 +3606,10 @@ impl Environment {
         while let Some(parent) = root.parent.as_deref() {
             root = parent;
         }
-        let renamed = root.rare.get().is_some_and(|rare| {
-            rare.introduced_global_names
-                .borrow()
-                .get(name)
-                .is_some_and(|introduced| !introduced.identities.is_empty())
-        });
+        let renamed = root
+            .rare
+            .get()
+            .is_some_and(|rare| rare.introduced_global_names.borrow().names(name));
         renamed
             || root
                 .scoped_bindings
@@ -3638,7 +3669,7 @@ impl Environment {
     /// The global the macro-introduced top-level definition of `name` at
     /// exactly `scopes` was renamed to, if this environment recorded one
     /// ([`define_introduced_global`]). A probe of the spelling's index, so
-    /// that nothing has to scan its identities ([`Introduced`]).
+    /// that nothing has to scan its identities (`introduced.rs`).
     ///
     /// [`define_introduced_global`]: Self::define_introduced_global
     fn introduced_global(&self, name: &str, scopes: &ScopeSet) -> Option<Rc<str>> {
@@ -3646,8 +3677,7 @@ impl Environment {
             .get()?
             .introduced_global_names
             .borrow()
-            .get(name)?
-            .get(scopes)
+            .renamed_to(name, scopes)
             .cloned()
     }
 
@@ -3662,16 +3692,17 @@ impl Environment {
     ///
     /// Two different expansions get different scope sets and so are different
     /// entries, which is the whole point — and which means a program that
-    /// expands such a macro `n` times records `n` entries. That is
-    /// proportional to something that already grows: each of those expansions
-    /// also defines its own global, under the name recorded here, and those
-    /// are never reclaimed either.
+    /// expands such a macro `n` times records `n` entries, each with a global
+    /// of its own, under the name recorded here. A collection drops the ones
+    /// that nothing can reach any more, entry and global together: no code
+    /// links the global, and nothing live carries the expansion's scope
+    /// (5c.9, #1055, `introduced.rs`).
     ///
     /// Found by the spelling's index rather than scanned for, which is not a
     /// micro-optimisation: a linear scan per insert made compiling `n`
     /// expansions of one spelling quadratic, measured at 12x main for
     /// n = 12000. A repeated identical `(name, scopes)` overwrites, which
-    /// happens when one expansion is compiled twice (`Introduced`).
+    /// happens when one expansion is compiled twice.
     ///
     pub fn define_introduced_global(&self, name: Rc<str>, scopes: ScopeSet, renamed_to: Rc<str>) {
         debug_assert!(self.is_namespace(), "an introduced global is a namespace's");
@@ -3681,13 +3712,11 @@ impl Environment {
                 .get_or_init(Default::default)
                 .introduced_global_names
                 .borrow_mut();
-            let capacity = table.capacity();
-            let introduced = table.entry(name).or_default();
-            let before = introduced.buffer_bytes();
-            introduced.record(scopes, renamed_to);
             // The spelling's identities and index, which a namespace sums.
-            let after = introduced.buffer_bytes();
-            let table_grew = table.capacity() != capacity;
+            let Recorded {
+                buffers: (before, after),
+                grew: table_grew,
+            } = table.record(name, scopes, renamed_to);
             self.charge_entries(before, after) || table_grew
         };
         if grew {
@@ -3736,9 +3765,9 @@ impl Environment {
         let Some(rare) = self.rare.get() else {
             return;
         };
-        if let Some(introduced) = rare.introduced_global_names.borrow().get(name) {
-            introduced.for_each_candidate(reference, f);
-        }
+        rare.introduced_global_names
+            .borrow()
+            .for_each_candidate(name, reference, f);
     }
 
     /// The [`env_id`] of the root of this environment's parent chain — for
@@ -3942,6 +3971,11 @@ impl Environment {
             let cell = BindingCell::new_own(heap, value, env_id);
             Record::new(heap, cell).word()
         };
+        // Reached by its scopes and by no name, so held weakly (5c.9).
+        let weak = !visible_by_name;
+        if weak {
+            heap.note_introduced();
+        }
         let (grew, made) = {
             let mut table = self.scoped_bindings.borrow_mut();
             let capacity = table.capacity();
@@ -3952,6 +3986,7 @@ impl Environment {
                         scopes,
                         tagged_value: record,
                         visible_by_name,
+                        weak,
                     }]);
                     (false, true)
                 }
@@ -3960,6 +3995,7 @@ impl Environment {
                         Some(position) => {
                             let existing = &mut occupied.get_mut()[position];
                             existing.visible_by_name = visible_by_name;
+                            existing.weak = weak;
                             let cell = Record::from_word(existing.tagged_value).cell(heap);
                             cell.store(heap, value, Site::EnvDefine);
                             (false, false)
@@ -3971,6 +4007,7 @@ impl Environment {
                                 scopes,
                                 tagged_value: record,
                                 visible_by_name,
+                                weak,
                             });
                             let (spelling, bindings) = (occupied.key(), occupied.get());
                             let list_grew = self.charge_entries(before, list_bytes(bindings));
@@ -4032,6 +4069,8 @@ impl Environment {
                 scopes,
                 tagged_value: value,
                 visible_by_name,
+                // A frame's binding lives as long as it does.
+                weak: false,
             };
             // What a measured frame grew by, beside its table: every term of
             // `frame_bytes` this insert moves. The latch needs none of its
@@ -4887,7 +4926,11 @@ impl Environment {
             found.push((scopes.clone(), renamed_to.clone()));
         });
         for (scopes, renamed_to) in found {
-            let value = self.local_value(heap, &renamed_to);
+            let value = {
+                let step = self.borrow_read(heap);
+                self.introduced_record(&step, &renamed_to)
+                    .map(|record| record.value(&step))
+            };
             if debug {
                 println!(
                     "[ENV]   Introduced global {} as {} ⊆ {} : {}",
@@ -4990,8 +5033,8 @@ impl Environment {
     }
 
     /// Each macro-introduced top-level definition of `name` this namespace
-    /// holds a record for (#834): the VM's (`Introduced` → the renamed
-    /// global's slot, once its `Define` ran) and the tree-walker's (the
+    /// holds a record for (#834): the VM's (the renamed global's, once its
+    /// `Define` ran, `introduced.rs`) and the tree-walker's (the
     /// scoped list's entries that are not name-visible and hold no macro,
     /// which leaves the splicing keywords out). Empty for a frame. Reads at
     /// the namespace's step. Raw, for 5c and the tests.
@@ -5006,11 +5049,9 @@ impl Environment {
             value,
             record: record.key(),
         };
-        if let Some(rare) = self.rare.get()
-            && let Some(introduced) = rare.introduced_global_names.borrow().get(name)
-        {
-            for (identity, renamed) in &introduced.identities {
-                if let Some(record) = self.local_record(renamed) {
+        if let Some(rare) = self.rare.get() {
+            for (identity, renamed) in rare.introduced_global_names.borrow().identities(name) {
+                if let Some(record) = self.introduced_record(&step, renamed) {
                     out.push(entry(identity, record, record.value(&step)));
                 }
             }
@@ -5059,6 +5100,14 @@ impl Environment {
         if let Some(table) = self.rare.get().and_then(|rare| rare.read_through.get()) {
             records += table.borrow().records.len();
         }
+        // The renamed globals' (5c.9), a placeholder over its own `UNBOUND`
+        // cell among them.
+        if let Some(rare) = self.rare.get() {
+            for record in rare.introduced_global_names.borrow().records() {
+                records += 1;
+                cells += usize::from(record.cell(heap).owned_by(heap, self.env_id));
+            }
+        }
         (records, cells)
     }
 
@@ -5083,6 +5132,123 @@ impl Environment {
     // =========================================================================
     // GC support (see heap/gc.rs and docs/GC_DESIGN.md)
     // =========================================================================
+
+    /// Whether this is a namespace that holds bindings its trace marks
+    /// weakly (5c.9, #1055), so that the pass after a major visits it: a
+    /// scoped entry, which may be a visible one, or a renamed global. A load
+    /// for a frame.
+    #[inline]
+    pub(crate) fn holds_introduced(&self) -> bool {
+        self.is_namespace()
+            && (!self.scoped_bindings.borrow().is_empty()
+                || self
+                    .rare
+                    .get()
+                    .is_some_and(|rare| rare.introduced_global_names.borrow().holds_records()))
+    }
+
+    /// The pass over this namespace after a major (5c.9, #1055; `PRD/GC_PRD.md`
+    /// §11.6): drop each definition a macro introduced, and each splicing
+    /// keyword, that the marking did not reach. `live` answers for a record:
+    /// marked by a link that names it, or because a live holder `carried` its
+    /// introducing scope. The tables are cut to what is left, the counts and
+    /// the charge given back borrow-free, and the introducing scopes of what
+    /// went pushed onto `gone`.
+    ///
+    /// Not a change of meaning: a reference reaches a definition by its link
+    /// or by carrying every scope of its set, and nothing live does either.
+    pub(crate) fn release_introduced(
+        &self,
+        live: &mut dyn FnMut(TaggedValue) -> bool,
+        carried: &dyn Fn(ScopeId) -> bool,
+        gone: &mut Vec<ScopeId>,
+    ) {
+        debug_assert!(self.is_namespace());
+        let entries = self.release_scoped(live, gone);
+        let renamed = self.rare.get().map_or(0, |rare| {
+            let mut introduced = rare.introduced_global_names.borrow_mut();
+            let (records, (before, after)) = introduced.release(live, carried, gone);
+            self.charge_entries(before, after);
+            records
+        });
+        let released = entries + renamed;
+        if let Some(charge) = self.rare.get().and_then(|rare| rare.namespace.as_ref())
+            && released > 0
+        {
+            // Each record's cell is this namespace's own: a scoped entry's is
+            // made so and never re-pointed, and an import of a renamed
+            // global's name takes it to a slot (`bind_cell`).
+            charge.let_go(released, released);
+            self.settle_charge(charge);
+        }
+    }
+
+    /// [`release_introduced`](Self::release_introduced) for the scoped
+    /// entries: the tree-walker's introduced definitions, and the splicing
+    /// `let-syntax` and relinked keywords of either backend. Answers how many
+    /// went.
+    fn release_scoped(
+        &self,
+        live: &mut dyn FnMut(TaggedValue) -> bool,
+        gone: &mut Vec<ScopeId>,
+    ) -> usize {
+        let mut released = 0;
+        let mut table = self.scoped_bindings.borrow_mut();
+        table.retain(|name, list| {
+            let mut dead = |entry: &ScopedBinding| entry.weak && !live(entry.tagged_value);
+            let Some(first) = list.iter().position(&mut dead) else {
+                return true;
+            };
+            let before = list_bytes(list);
+            let mut position = 0;
+            list.retain(|entry| {
+                let drop = position == first || position > first && dead(entry);
+                position += 1;
+                if drop {
+                    released += 1;
+                    gone.extend(entry.scopes.introducing_scope());
+                }
+                !drop
+            });
+            list.shrink_to_fit();
+            self.charge_entries(before, list_bytes(list));
+            self.index_again(name, list);
+            !list.is_empty()
+        });
+        if released > 0 {
+            // To twice what is left, by `PlaceholderStore`'s rule: a function
+            // of what lives.
+            let kept = table.len();
+            table.shrink_to(kept * 2);
+        }
+        released
+    }
+
+    /// Index `bindings`, the scoped bindings of `name`, again after some
+    /// were dropped, every later one's position having moved; or drop the
+    /// index of a list that no longer asks for one ([`indexes`]).
+    ///
+    /// [`indexes`]: Self::indexes
+    fn index_again(&self, name: &str, bindings: &[ScopedBinding]) {
+        let Some(rare) = self.rare.get() else {
+            return;
+        };
+        let mut indexes = rare.scoped_index.borrow_mut();
+        let Some(index) = indexes.get_mut(name) else {
+            return;
+        };
+        let before = index.buffer_bytes();
+        let after = if self.indexes(bindings.len()) {
+            *index = ScopeIndex::of(bindings.iter().map(|binding| &binding.scopes));
+            index.buffer_bytes()
+        } else {
+            indexes.remove(name);
+            let kept = indexes.len();
+            indexes.shrink_to(kept * 2);
+            0
+        };
+        self.charge_entries(before, after);
+    }
 
     /// The parent environment, if any. Used by the GC to walk the chain.
     pub fn parent(&self) -> Option<&Rc<Environment>> {
@@ -6712,6 +6878,11 @@ mod relink_link_tests {
         ScopeSet::from_iter(ids.iter().map(|&id| ScopeId(id)))
     }
 
+    /// The record code compiled in `namespace` links for `name`.
+    fn linked(heap: &SharedHeap, namespace: &Environment, name: &str) -> Option<Record> {
+        namespace.link_record(heap, name)
+    }
+
     /// A fresh macro value, named `name`.
     fn a_macro(heap: &SharedHeap, name: &str) -> TaggedValue {
         let compiled = CompiledMacro {
@@ -7171,7 +7342,7 @@ mod relink_link_tests {
     /// (`collect_introduced_globals`), so only a target built by hand
     /// reaches that `None`.
     #[test]
-    fn the_vms_renamed_global_links_its_slot_once_defined() {
+    fn the_vms_renamed_global_links_its_record_once_defined() {
         let heap = new_shared_heap();
         let library = Rc::new(Environment::with_heap(&heap));
         library.define(&heap, "count", n(100));
@@ -7192,10 +7363,15 @@ mod relink_link_tests {
         );
         let link = introduced().unwrap();
         assert_pinnable(&heap, link);
-        assert_eq!(link.record(), library.local_record("count.g1").unwrap());
+        // Its record is beside its identity and in no slot (5c.9), the one
+        // code that names the global links.
+        assert_eq!(library.local_record("count.g1"), None);
+        assert_eq!(Some(link.record()), linked(&heap, &library, "count.g1"));
         assert_ne!(link.record(), library.local_record("count").unwrap());
         assert_eq!(link.value(&heap.borrow()), Some(n(10)));
-        library.set(&heap, "count.g1", n(11)).unwrap();
+        // Defined again, it is the same record.
+        library.define(&heap, "count.g1", n(11));
+        assert_eq!(introduced(), Some(link));
         assert_eq!(link.value(&heap.borrow()), Some(n(11)));
         // A frame under the library holds no global.
         let frame = Environment::child_frame(Rc::clone(&library));
@@ -7472,7 +7648,8 @@ mod record_read_tests {
         ns.define_scoped_definition(&heap, "visible", scopes(&[3]), n(3));
         ns.define_with_scopes(&heap, "hidden", scopes(&[4]), n(4));
         // The VM's introduced definition: its identity recorded at compile
-        // time, its renamed global defined when the code runs.
+        // time, its renamed global defined when the code runs. A link names
+        // its record; no read by name reaches it (5c.9).
         ns.define_introduced_global("renamed".into(), scopes(&[5]), "renamed #5".into());
         ns.define(&heap, "renamed #5", n(5));
         // One export imported under two names: two records over one cell
@@ -7493,7 +7670,6 @@ mod record_read_tests {
             ("own", 1),
             ("imported", 2),
             ("visible", 3),
-            ("renamed #5", 5),
             ("aliased", 8),
             ("aliased-too", 8),
             ("free", 9),
@@ -7565,7 +7741,6 @@ mod record_read_tests {
         for (name, value) in [
             ("own", 1),
             ("imported", 2),
-            ("renamed #5", 5),
             ("aliased", 8),
             ("aliased-too", 8),
             ("free", 9),
@@ -7599,7 +7774,6 @@ mod record_read_tests {
             ("free", 9),
             ("imported", 2),
             ("own", 1),
-            ("renamed #5", 5),
         ]
         .into_iter()
         .map(|(name, value)| (name.to_string(), n(value)))
@@ -7831,12 +8005,7 @@ mod namespace_charge_tests {
             .values()
             .map(ScopeIndex::buffer_bytes)
             .sum();
-        let introduced: usize = rare
-            .introduced_global_names
-            .borrow()
-            .values()
-            .map(Introduced::buffer_bytes)
-            .sum();
+        let introduced: usize = rare.introduced_global_names.borrow().buffer_bytes();
         lists + indexes + introduced
     }
 
@@ -7889,17 +8058,23 @@ mod namespace_charge_tests {
             record(i, "state");
         }
         let grown = external(&heap);
-        let least =
-            1000 * size_of::<(ScopeSet, Rc<str>)>() + size_of::<ScopeIndex>() + least_index(1000);
+        let names: usize = (0..1000)
+            .map(|i| RC_COUNTS + format!("state.{i}").len())
+            .sum();
+        let least = 1000 * size_of::<(ScopeSet, Rc<str>)>()
+            + size_of::<ScopeIndex>()
+            + least_index(1000)
+            + names;
         assert!(
             grown >= made + least,
             "{made} then {grown}, at least {least} more"
         );
         assert_eq!(env.charged_bytes(), Some(grown));
 
-        // Recorded again at the same scopes, an identity is overwritten.
+        // Recorded again at the same scopes, under the name a compile of the
+        // same expansion gives it, an identity is overwritten.
         for i in 0..1000 {
-            record(i, "again");
+            record(i, "state");
         }
         assert_eq!(external(&heap), grown);
 
@@ -7929,14 +8104,20 @@ mod namespace_charge_tests {
                 env.define_introduced_global(Rc::from(format!("g{k}")), scopes.clone(), renamed);
                 if i % 3 == 0 {
                     env.define_with_scopes(&heap, format!("p{k}"), scopes.clone(), n(-1));
-                    env.define_introduced_global(Rc::from(format!("g{k}")), scopes, "again".into());
+                    let renamed = Rc::from(format!("g{k}.{i}"));
+                    env.define_introduced_global(Rc::from(format!("g{k}")), scopes, renamed);
                 }
                 assert_eq!(entries(&env), walked(&env), "spelling {k}, binding {i}");
                 // And the charge settled it: what the tables hold now, a
-                // spelling's list that grew alone among them. No slot is
-                // defined here, so the names do not trail.
+                // spelling's list that grew alone among them. A renamed
+                // global's name trails until a table next grows, as a slot's
+                // does.
                 let charge = env.rare.get().and_then(|rare| rare.namespace.as_ref());
                 let now = env.table_bytes(charge.expect("an account"));
+                let charged = env.charged_bytes().expect("an account");
+                let name = RC_COUNTS + format!("g{k}.{i}").len();
+                assert!(now - charged <= name, "spelling {k}, binding {i}");
+                env.recharge();
                 assert_eq!(env.charged_bytes(), Some(now), "spelling {k}, binding {i}");
             }
         }
@@ -9325,6 +9506,7 @@ mod gc_edge_tests {
                 scopes: scopes.clone(),
                 tagged_value: scoped,
                 visible_by_name: true,
+                weak: false,
             }],
         );
         let env = Environment {
@@ -9457,7 +9639,9 @@ mod gc_edge_tests {
         ns.define(&heap, "slotted", slotted);
         let mut identity = ScopeSet::new();
         identity.add_scope(ScopeId(9));
-        ns.define_with_scopes(&heap, "scoped", identity.clone(), scoped);
+        // A name-visible one: an entry only its scopes reach is held weakly
+        // (`introduced.rs`'s tests).
+        ns.define_scoped_definition(&heap, "scoped", identity.clone(), scoped);
         assert!(ns.local_record("slotted").is_some());
 
         collect_only(&mut heap.borrow_mut(), |visitor| {

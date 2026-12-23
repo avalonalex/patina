@@ -284,20 +284,26 @@ fn a_namespace_charges_its_growth_and_a_frame_nothing() {
 
 /// A macro that introduces a top-level definition, expanded again and again
 /// in one namespace, as the steady-state lane's `hidden-define` does (#833).
-/// Each expansion's definition is kept until stage 5c, and with it what the
-/// namespace holds for it in Rust: on the tree-walker a binding in the
-/// spelling's list of scoped bindings and a position in its index, about
-/// 97 bytes an expansion at those buffers' capacities; on the VM a renamed
-/// global's slot, name and name-index entry, about 128 bytes, and its
-/// identity and index, about 97 more. All of it is in `external-bytes`,
-/// read between 2,000 and 8,000 expansions, the lane's N and 4N, after two
-/// collections. On `main` before #833 the tree-walker charged none of it
-/// and the VM only the global.
+/// While each expansion's procedure is kept, so is its definition, and with
+/// it what the namespace holds for it in Rust: on the tree-walker a binding
+/// in the spelling's list of scoped bindings and a position in its index,
+/// about 97 bytes an expansion at those buffers' capacities; on the VM a
+/// renamed global's name and its entry beside its record, about 128 bytes,
+/// and its identity and index, about 97 more. All of it is in
+/// `external-bytes`, read between 2,000 and 8,000 expansions, the lane's N
+/// and 4N, after two collections. On `main` before #833 the tree-walker
+/// charged none of it and the VM only the global.
+///
+/// And once nothing reaches the definitions, the collections give all of it
+/// back (5c.9, #1055), but for the capacity a table keeps for what is left.
+/// Less the host payload table's slab, which keeps the capacity its peak of
+/// closures took on the tree-walker (#1009).
 #[test]
 fn macro_introduced_definitions_are_charged() {
     let program = "(define env (interaction-environment))
 (define e2000 0)
 (define e8000 0)
+(define kept '())
 (eval '(define-syntax def-counter
          (syntax-rules ()
            ((_ name) (begin (define state 0)
@@ -308,22 +314,33 @@ fn macro_introduced_definitions_are_charged() {
     (when (< i n)
       (eval '(def-counter counter) env)
       (eval '(counter) env)
+      (set! kept (cons (eval 'counter env) kept))
       (loop (+ i 1)))))
-(define (settled) (gc) (gc) (stat 'external-bytes))
-(expand 2000)
+(define (settled) (gc) (gc) (- (stat 'external-bytes) (stat 'host-payload-bytes)))
+(expand 1)
+(define e1 (settled))
+(expand 1999)
 (set! e2000 (settled))
 (expand 6000)
 (set! e8000 (settled))
-(write (list e2000 e8000))
+(set! kept '())
+(define e0 (settled))
+(write (list e1 e2000 e8000 e0))
 (newline)";
     // Both backends are read before either is judged, so that a failure
     // shows what each charged.
     let mut short = Vec::new();
     for (backend, least) in BOTH_BACKENDS.into_iter().zip([200, 80]) {
         let counts = run(backend, program);
-        let [at_2000, at_8000] = counts[..] else {
-            panic!("{backend:?}: want two counts, got {counts:?}")
+        let [at_1, at_2000, at_8000, let_go] = counts[..] else {
+            panic!("{backend:?}: want four counts, got {counts:?}")
         };
+        // What the first expansion's own code and tables took is in `at_1`.
+        if let_go > at_1 + 4096 {
+            short.push(format!(
+                "{backend:?}: {let_go} bytes once every counter was let go, {at_1} with one held"
+            ));
+        }
         let per_expansion = (at_8000 - at_2000) / 6000;
         if per_expansion < least {
             short.push(format!(
