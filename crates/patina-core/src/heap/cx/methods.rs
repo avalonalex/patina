@@ -257,11 +257,11 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::alloc_vector`](crate::Heap::alloc_vector) on this context's heap.
     #[inline]
-    pub fn alloc_vector(&mut self, elements: Vec<Value<'gc>>) -> Value<'gc> {
+    pub fn alloc_vector(&mut self, elements: impl AsRef<[Value<'gc>]>) -> Value<'gc> {
         let r = self
             .heap
             .borrow_mut()
-            .alloc_vector(elements.into_iter().map(Value::tagged).collect());
+            .alloc_vector(Value::tagged_slice(elements.as_ref()));
         self.brand(r)
     }
 

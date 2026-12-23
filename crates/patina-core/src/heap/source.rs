@@ -368,7 +368,7 @@ impl Heap {
                 let (car, cdr) = self.get_pair(value);
                 vec![car, cdr]
             } else if value.is_vector() {
-                self.vector_slice(value).to_vec()
+                self.vector_elements(value).to_vec()
             } else {
                 continue;
             };

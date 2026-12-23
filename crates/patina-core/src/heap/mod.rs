@@ -86,7 +86,9 @@ pub mod trace;
 pub(crate) mod trace_sentinels;
 // Core's walks of the structures shared off the heap through `Rc`, and the
 // walk state every slot visitor answers (D1 (b) on #1053).
+mod vectors;
 mod verify;
+pub use vectors::VectorElements;
 pub(crate) mod walks;
 pub use walks::TreeWalks;
 // The adapter a crate that forbids unsafe code registers what it owns
@@ -1506,104 +1508,7 @@ impl Heap {
     // Vector Operations
     // =========================================================================
 
-    /// Allocate a new vector
-    pub fn alloc_vector(&mut self, elements: Vec<TaggedValue>) -> TaggedValue {
-        if GC_CHECK {
-            elements.iter().for_each(|&e| check_storable(e, "vector"));
-        }
-        self.note_alloc(VECTOR_SLOT_BYTES + account::vector_payload(&elements));
-        let vector = if let Some(free) = self.free_vectors.pop() {
-            self.vectors[free as usize] = elements;
-            // SAFETY: `free` is the vector arena's slot just written with
-            // the new vector, in this heap.
-            self.vector_checks
-                .reuse(unsafe { TaggedValue::vector(free) })
-        } else {
-            let index = self.vectors.len() as HeapIndex;
-            self.vectors.push(elements);
-            self.vector_checks.push();
-            // SAFETY: `index` is the vector arena's slot just pushed with
-            // the new vector, in this heap.
-            unsafe { TaggedValue::vector(index) }
-        };
-        #[cfg(feature = "gc-census")]
-        self.census_alloc(vector);
-        vector
-    }
-
-    /// Allocate a vector filled with a value
-    pub fn alloc_vector_fill(&mut self, len: usize, fill: TaggedValue) -> TaggedValue {
-        self.alloc_vector(vec![fill; len])
-    }
-
-    /// Get vector length
-    #[inline(always)]
-    pub fn vector_len(&self, ptr: TaggedValue) -> usize {
-        debug_assert!(ptr.is_vector());
-        self.vector_checks.check("vector", ptr);
-        self.vectors[ptr.heap_index() as usize].len()
-    }
-
-    /// Get vector element
-    #[inline(always)]
-    pub fn vector_ref(&self, ptr: TaggedValue, index: usize) -> TaggedValue {
-        debug_assert!(ptr.is_vector());
-        self.vector_checks.check("vector", ptr);
-        self.vectors[ptr.heap_index() as usize][index]
-    }
-
-    /// The element at `index`, or `None` past the end: one element by
-    /// value, where [`Self::vector_slice`] lends the whole payload. The VM's
-    /// inline `vector-ref` reads through it, so that the instruction needs
-    /// no slice once stage 5 lays a vector out in a block (#1053).
-    #[inline(always)]
-    pub fn vector_get(&self, ptr: TaggedValue, index: usize) -> Option<TaggedValue> {
-        debug_assert!(ptr.is_vector());
-        self.vector_checks.check("vector", ptr);
-        self.vectors[ptr.heap_index() as usize].get(index).copied()
-    }
-
-    /// Set vector element (for vector-set!)
-    #[inline(always)]
-    pub(crate) fn vector_set(&mut self, ptr: TaggedValue, index: usize, value: TaggedValue) {
-        self.vector_store(crate::census::Site::VectorSet, ptr, index, value);
-    }
-
-    /// [`Self::vector_set`], counted in the census at `site`: the funnel's
-    /// vector stores, the VM's inline `vector-set!` apart (#708).
-    #[inline(always)]
-    pub(crate) fn vector_store(
-        &mut self,
-        site: crate::census::Site,
-        ptr: TaggedValue,
-        index: usize,
-        value: TaggedValue,
-    ) {
-        debug_assert!(ptr.is_vector());
-        self.vector_checks.check("vector", ptr);
-        check_storable(value, "vector");
-        crate::census::store(site, Some(ptr), value);
-        store_word(&mut self.vectors[ptr.heap_index() as usize][index], value);
-    }
-
-    /// Get a slice of the vector
-    pub fn vector_slice(&self, ptr: TaggedValue) -> &[TaggedValue] {
-        debug_assert!(ptr.is_vector());
-        self.vector_checks.check("vector", ptr);
-        &self.vectors[ptr.heap_index() as usize]
-    }
-
-    /// An initializing store into element `index` of a vector no one else
-    /// has seen yet: [`Fresh::init`](crate::Fresh::init)'s write. Checked as
-    /// a store is, and not counted in the census, which counts the stores
-    /// into objects already made. Panics past the end.
-    #[inline]
-    pub(crate) fn vector_init(&mut self, ptr: TaggedValue, index: usize, value: TaggedValue) {
-        debug_assert!(ptr.is_vector());
-        self.vector_checks.check("vector", ptr);
-        check_storable(value, "vector");
-        store_word(&mut self.vectors[ptr.heap_index() as usize][index], value);
-    }
+    // The vector accessors are in `heap/vectors.rs` (5d.2, #1056).
 
     // =========================================================================
     // String Operations
@@ -2668,7 +2573,7 @@ impl Heap {
     /// Get all elements of a vector as Vec<TaggedValue>, or None if not a vector
     pub fn try_vector_to_vec(&self, tv: TaggedValue) -> Option<Vec<TaggedValue>> {
         if tv.is_vector() {
-            Some(self.vector_slice(tv).to_vec())
+            Some(self.vector_elements(tv).to_vec())
         } else {
             None
         }

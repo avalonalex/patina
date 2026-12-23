@@ -192,6 +192,6 @@ fn long_forward_alias_chain_is_fully_resolved() {
         let value = Parser::new(&text).unwrap().parse(cx).unwrap();
         let first = cx.vector_ref(value, 0);
         assert!(first.is_pair());
-        assert!(cx.vector_slice(value).iter().all(|&v| v == first));
+        assert!(cx.vector_elements(value).iter().all(|v| v == first));
     });
 }

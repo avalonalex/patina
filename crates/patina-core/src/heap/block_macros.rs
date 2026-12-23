@@ -206,7 +206,7 @@ impl Heap {
         if !literals.is_vector() {
             return None;
         }
-        self.vector_slice(literals).get(id.index()).copied()
+        self.vector_get(literals, id.index())
     }
 
     /// The relinked identifiers the macro object `mac` carries (#837),

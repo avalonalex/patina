@@ -115,9 +115,9 @@ pub use environment::{
 pub use error::{ErrorDetail, ErrorKind, ExceptionKind, ExceptionObject, SourceLocation};
 pub use heap::PromiseState;
 pub use heap::cx::{
-    CellValue, ClosureFree, ConvertedParamValue, Cx, Fresh, MachinePromiseBox, MachineVectorElem,
-    PairCar, PairCdr, ParamValue, PromiseBox, PromiseView, RecordField, RelinkedName,
-    ScopeAddition, Slot, VectorElem,
+    CellValue, ClosureFree, ConvertedParamValue, Cx, Elements, Fresh, MachinePromiseBox,
+    MachineVectorElem, PairCar, PairCdr, ParamValue, PromiseBox, PromiseView, RecordField,
+    RelinkedName, ScopeAddition, Slot, VectorElem,
 };
 pub use instance::{CurrentPort, Instance};
 pub use library::Library;

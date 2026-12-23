@@ -2486,7 +2486,7 @@ impl<'a> Desugarer<'a> {
         quote_depth: u32,
         cx: &mut FormCx<'_, 'gc>,
     ) -> Value<'gc> {
-        let elems = cx.vector_slice(tv).to_vec();
+        let elems = cx.vector_elements(tv).to_vec();
         let mut out = Vec::with_capacity(elems.len());
         let mut changed = false;
         for e in elems {

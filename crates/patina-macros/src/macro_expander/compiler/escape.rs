@@ -114,7 +114,7 @@ impl<'gc> Compiler<'gc> {
             } else if form.is_null() {
                 Ok(Template::List(vec![]))
             } else if form.is_vector() {
-                let elements = cx.vector_slice(form).to_vec();
+                let elements = cx.vector_elements(form).to_vec();
                 let mut templates = Vec::new();
                 for item in elements {
                     templates.push(self.compile_quote_template_escaped(cx, item, _level)?);

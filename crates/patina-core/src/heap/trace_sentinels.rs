@@ -1044,8 +1044,9 @@ fn record_type_name_and_fields() {
     collect_from(&mut heap, &[record_type]);
     s.assert_survived(&heap);
     assert_eq!(
-        heap.record_type_parts(record_type),
-        Some((name, &fields[..]))
+        heap.record_type_parts(record_type)
+            .map(|(name, fields)| (name, fields.to_vec())),
+        Some((name, fields))
     );
 }
 

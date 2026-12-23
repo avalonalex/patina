@@ -537,11 +537,11 @@ mod tests {
     );
 
     control!(
-        vector_slice_of_a_freed_vector,
+        vector_elements_of_a_freed_vector,
         "use-after-free: vector slot 0 was reclaimed by the GC",
         {
             let (heap, dead) = freed(vector);
-            heap.vector_slice(dead);
+            heap.vector_elements(dead);
         }
     );
 

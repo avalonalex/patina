@@ -13,9 +13,9 @@
 //! [`Heap::alloc_record_type`] answers a type no other is `eq?` to
 //! (`define-record-type` is generative). Nothing writes it after it is made.
 
-use super::Heap;
 use super::block_objects::{RECORD_TYPE, SECOND, kind_bytes};
 use super::layouts::RecordType;
+use super::{Heap, VectorElements};
 use crate::tagged_value::TaggedValue;
 use patina_gc::Address;
 
@@ -88,9 +88,9 @@ impl Heap {
     /// The record type `tv`'s name and its fields' names, each a symbol's
     /// word, or `None` if `tv` is no record type (4g.5, #1023).
     #[inline]
-    pub fn record_type_parts(&self, tv: TaggedValue) -> Option<(TaggedValue, &[TaggedValue])> {
+    pub fn record_type_parts(&self, tv: TaggedValue) -> Option<(TaggedValue, VectorElements<'_>)> {
         let (name, fields) = self.record_type_words(tv)?;
-        Some((name, self.vector_slice(fields)))
+        Some((name, self.vector_elements(fields)))
     }
 
     /// The record type `tv`'s name and the vector of its fields' names.
@@ -149,7 +149,7 @@ mod tests {
                 let (name, fields) = heap.record_type_parts(t).unwrap();
                 assert_eq!(heap.get_symbol_name(name), heap.record_type_name(t));
                 let spelled: Vec<_> = (fields.iter())
-                    .map(|&f| heap.get_symbol_name(f).unwrap())
+                    .map(|f| heap.get_symbol_name(f).unwrap())
                     .collect();
                 assert_eq!(spelled, if i < 2 { &names[..] } else { &[] });
             }

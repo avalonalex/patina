@@ -131,7 +131,7 @@ impl Datum {
                 result
             }
             Self::Vector(values) => {
-                let elements = values.iter().map(|v| v.allocate(heap)).collect();
+                let elements: Vec<_> = values.iter().map(|v| v.allocate(heap)).collect();
                 heap.alloc_vector(elements)
             }
         }

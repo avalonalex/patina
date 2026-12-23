@@ -127,14 +127,14 @@
 //! let mut driver = GcDriver::acquire(&heap).unwrap();
 //! let car = driver.mutate(&instance, |cx| {
 //!     let vector = cx.alloc_vector_fill(2, Value::fixnum(7));
-//!     let first = cx.vector_slice(vector)[0];
+//!     let first = cx.vector_ref(vector, 0);
 //!     let pair = cx.alloc_pair(first, Value::NULL);
 //!     cx.car(pair).as_fixnum()
 //! });
 //! assert_eq!(car, Some(7));
 //! ```
 //!
-//! The slice held across the allocation:
+//! The vector's elements, borrowed, held across the allocation:
 //!
 //! ```compile_fail,E0502
 //! use patina_core::{GcDriver, Instance, Value, new_shared_heap};
@@ -144,8 +144,8 @@
 //! let mut driver = GcDriver::acquire(&heap).unwrap();
 //! driver.mutate(&instance, |cx| {
 //!     let vector = cx.alloc_vector_fill(2, Value::fixnum(7));
-//!     let elements = cx.vector_slice(vector);
-//!     let pair = cx.alloc_pair(elements[0], Value::NULL);
+//!     let elements = cx.vector_elements(vector);
+//!     let pair = cx.alloc_pair(elements.at(0), Value::NULL);
 //!     elements.len()
 //! });
 //! ```
@@ -177,6 +177,7 @@ use crate::{CoreModel, RootProvider, RootToken};
 pub mod funnel;
 mod methods;
 
+pub use super::vectors::Elements;
 pub use funnel::{
     CellValue, ClosureFree, ConvertedParamValue, Fresh, MachinePromiseBox, MachineVectorElem,
     PairCar, PairCdr, ParamValue, PromiseBox, RecordField, Slot, VectorElem,
@@ -389,13 +390,12 @@ impl<'gc> Cx<'gc> {
         .ok()
     }
 
-    /// [`Heap::vector_slice`], as values, borrowed.
+    /// The vector `v`'s elements, read in place, as values: a view that
+    /// borrows this context, so nothing allocates or stores while it is held
+    /// ([`Heap::vector_elements`]; 5d.2, #1056).
     #[inline]
-    pub fn vector_slice(&self, v: Value<'gc>) -> Ref<'_, [Value<'gc>]> {
-        Ref::map(self.heap.borrow(), |h| {
-            // SAFETY: as for `get_values`.
-            unsafe { Value::from_tagged_slice(h.vector_slice(v.tagged())) }
-        })
+    pub fn vector_elements(&self, v: Value<'gc>) -> Elements<'_, 'gc> {
+        Elements::new(self.heap.borrow(), v)
     }
 
     /// [`Heap::get_exception`], owned: its kind, message and irritants.
@@ -489,7 +489,7 @@ impl<'gc> Cx<'gc> {
     pub fn record_type_fields(&self, v: Value<'gc>) -> Option<Vec<Value<'gc>>> {
         let heap = self.heap.borrow();
         let (_, fields) = heap.record_type_parts(v.tagged())?;
-        Some(fields.iter().map(|&field| self.brand(field)).collect())
+        Some(fields.iter().map(|field| self.brand(field)).collect())
     }
 
     /// How many fields the record type `v` has, or `None` if `v` is no
@@ -507,7 +507,7 @@ impl<'gc> Cx<'gc> {
     pub fn record_type_field_index(&self, v: Value<'gc>, field: Value<'gc>) -> Option<usize> {
         let heap = self.heap.borrow();
         let (_, fields) = heap.record_type_parts(v.tagged())?;
-        fields.iter().position(|&name| name == field.tagged())
+        fields.iter().position(|name| name == field.tagged())
     }
 
     /// [`Heap::get_environment_specifier`]: its environment's `Rc`, cloned
@@ -1436,7 +1436,7 @@ impl<'gc> Cx<'gc> {
                 let (car, cdr) = self.get_pair(value);
                 vec![car, cdr]
             } else if value.is_vector() {
-                self.vector_slice(value).to_vec()
+                self.vector_elements(value).to_vec()
             } else {
                 continue;
             };
@@ -1514,7 +1514,7 @@ fn picks_any_identifier(
             let (car, cdr) = heap.get_pair(value);
             pending.extend([cdr, car]);
         } else if value.is_vector() {
-            pending.extend(heap.vector_slice(value));
+            pending.extend(heap.vector_elements(value).iter());
         }
     }
     false

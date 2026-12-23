@@ -125,7 +125,7 @@ fn the_heap_stores_through_the_funnel() {
     h.store(VectorElem(vector_v, 0), Value::fixnum(1));
     h.store(MachineVectorElem(vector_v, 1), Value::fixnum(2));
     assert_eq!(
-        h.vector_slice(vector),
+        h.vector_elements(vector).to_vec(),
         [TaggedValue::fixnum(1), TaggedValue::fixnum(2)]
     );
     h.store(MachinePromiseBox(promise_v), Value::fixnum(3));
@@ -156,7 +156,7 @@ fn the_heap_tries_a_store_into_a_slot_that_may_not_exist() {
     assert!(!h.try_store(MachineVectorElem(vector_v, 2), Value::fixnum(2)));
     assert!(!h.try_store(MachineVectorElem(cell_v, 0), Value::fixnum(3)));
     assert_eq!(
-        h.vector_slice(vector),
+        h.vector_elements(vector).to_vec(),
         [TaggedValue::FALSE, TaggedValue::fixnum(1)]
     );
     assert!(h.try_store(CellValue(cell_v), Value::fixnum(4)));
@@ -188,7 +188,7 @@ fn ranges_store_and_fill_a_run_of_elements() {
         let vector = cx.alloc_vector_fill(5, Value::FALSE);
         cx.store_range(vector, 1, [Value::fixnum(1), Value::fixnum(2)].into_iter());
         cx.fill_range(vector, 3, 2, Value::TRUE);
-        let elements: Vec<_> = cx.vector_slice(vector).to_vec();
+        let elements: Vec<_> = cx.vector_elements(vector).to_vec();
         assert_eq!(
             elements,
             [
