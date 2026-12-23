@@ -10,13 +10,14 @@
           (scheme rlist) (scheme mapping) (scheme stream) (scheme show) (scheme regex) (scheme charset)
           (scheme lseq) (scheme bytevector) (scheme flonum) (scheme fixnum) (scheme bitwise)))
 ;; It measures a deferred load. If the load stops deferring, it would
-;; measure something else, so it fails. The premise is the default trigger's,
-;; under which nothing collects before the load: under PATINA_GC_STRESS at
-;; 16 K allocations the bootstrap collects first, so a census of it runs at
-;; `--config default` (#799).
+;; measure something else, so it fails. The window is 229 MiB on the VM since
+;; 5c.10's smaller objects (#1055; 325 before), so the floor is 200, where it
+;; was 250. The premise is the default trigger's, under which nothing collects
+;; before the load: under PATINA_GC_STRESS at 16 K allocations the bootstrap
+;; collects first, so a census of it runs at `--config default` (#799).
 (let* ((s (gc-stats))
        (collections (cdr (assq 'collections s)))
        (window (cdr (assq 'deferral-max-bytes s))))
-  (unless (and (= collections 1) (>= window (* 250 1024 1024)))
+  (unless (and (= collections 1) (>= window (* 200 1024 1024)))
     (error "the point-C load no longer defers" collections window))
   (display "ok") (newline))

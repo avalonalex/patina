@@ -3202,10 +3202,12 @@ stage is judged by (`PRD/GC_PRD.md` §16). The sets:
   most 300 MiB on the VM at #793), at about 524 MiB of
   footprint on the VM and 916 MiB on the tree-walker before 4c, in one deferral
   window of 275.5 MiB and 617.7 MiB (#787). It checks its own premise under
-  the default trigger, one collection and a window of at least 250 MiB, and
+  the default trigger, one collection and a window of at least 200 MiB, and
   fails once the load stops deferring, so a change to loading shows as a
   failure, not a smaller number. A PR that shrinks the window while the load
-  still defers re-pins that floor. And `nested-churn`, on both backends
+  still defers re-pins that floor, as 5c.10 did from 250 MiB (#1055: the
+  VM's window went from 325 MiB to 229 as the load's objects got smaller).
+  And `nested-churn`, on both backends
   (#948, row 4e's gate in `PRD/GC_PRD.md` §19, K16): a library body that
   allocates 2 M 16-element vectors, loaded through `environment` from the
   workload's own library directory (`libraries` in `gbs.json`, searched
