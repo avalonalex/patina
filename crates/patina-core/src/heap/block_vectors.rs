@@ -770,8 +770,8 @@ mod tests {
         heap.vector_len(forged);
     }
 
-    /// 5b.1's accessor assertion at an element, read alone and through the
-    /// view.
+    /// 5b.1's accessor assertion at an element, read alone, through the view
+    /// and by a copy.
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
@@ -787,14 +787,15 @@ mod tests {
         // may use.
         let headless = heap.alloc_vector_fill(3, fixnum(1));
         heap.regions().slot(address(headless)).store(GC_POISON);
-        type Read = fn(&Heap, TaggedValue) -> TaggedValue;
-        let reads: [(TaggedValue, Read); 3] = [
+        type Read = fn(&mut Heap, TaggedValue) -> TaggedValue;
+        let reads: [(TaggedValue, Read); 4] = [
             (vector, |heap, v| heap.vector_ref(v, 1)),
             (vector, |heap, v| heap.vector_elements(v).at(1)),
+            (vector, |heap, v| heap.vector_copy(v, 0..3)),
             (headless, |heap, v| fixnum(heap.vector_len(v) as i64)),
         ];
         for (vector, read) in reads {
-            let read = std::panic::AssertUnwindSafe(|| read(&heap, vector));
+            let read = std::panic::AssertUnwindSafe(|| read(&mut heap, vector));
             let refused = std::panic::catch_unwind(read).unwrap_err();
             let message = refused.downcast_ref::<String>().cloned();
             let message = message.or(refused.downcast_ref::<&str>().map(|s| s.to_string()));
