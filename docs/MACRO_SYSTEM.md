@@ -227,16 +227,17 @@ interned symbol, since #788 its scope set's id in the heap's scope-set
 table, which keeps each distinct set once and frees a set at the first
 collection after no live identifier carries it, and since #791 its
 location's id in the heap's document tables. Its payload is `Copy` and
-owns nothing:
+owns nothing. Since GC stage 5c.10 the object is 32 B in the collector's
+blocks (`heap/block_identifiers.rs`), read out as this structure:
 
 ```rust
-HeapObjectData::Identifier(IdentifierData {
+IdentifierData {
     name: TaggedValue,    // its spelling's symbol: interned, but for a relinked identifier's
     scopes: ScopeSetId,   // its set's entry in the heap's ScopeSetTable; 0 is the empty set
     source: SourceId,     // its location's entry in the heap's DocumentTable; 0 is none
     written: bool,        // a name the reader wrote, with a symbol's binding behavior
     relinked: bool,       // `name` is a relinked spelling's symbol, which no table holds
-})
+}
 ```
 
 No code outside `patina-core` names a `ScopeSetId`: `Heap::get_identifier_data`

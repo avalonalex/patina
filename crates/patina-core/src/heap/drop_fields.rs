@@ -58,7 +58,6 @@ payload_fields! {
     Port { 0 }
     Macro { id, literals, scopes, carried }
     Record { record_type, fields }
-    Identifier { 0 }
     Values { 0 }
     VmContinuation { words }
     VmDelimitedContinuation { words }
@@ -100,6 +99,6 @@ mod tests {
                 "{plain}: {found:?}"
             );
         }
-        assert_eq!(FIELDS.len(), 14, "every field of every variant");
+        assert_eq!(FIELDS.len(), 13, "every field of every variant");
     }
 }

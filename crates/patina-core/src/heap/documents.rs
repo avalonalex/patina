@@ -103,6 +103,12 @@ impl SourceId {
         self.0 == 0
     }
 
+    /// The id whose number is `bits`, read back from an identifier's word.
+    #[inline]
+    pub(super) fn from_bits(bits: u32) -> Self {
+        SourceId(bits)
+    }
+
     fn at(index: usize) -> Self {
         SourceId(u32::try_from(index).expect("more than 2^32 source entries"))
     }

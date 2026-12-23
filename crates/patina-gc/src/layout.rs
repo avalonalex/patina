@@ -139,6 +139,13 @@ pub enum FieldRole {
     /// slot visitor's host entry, never traced as a value. A kind with one
     /// is not pointer-free, since the collector visits it.
     Host,
+    /// An index into a table of the embedder's, as a fixnum (core's document
+    /// tables; 5c.10, #1055): handed, with the object's header, to
+    /// [`ObjectModel::note_entries`] when the marker scans the object, so
+    /// that the table's sweep knows which entries live objects name, and
+    /// never traced as a value. A kind with one is not pointer-free, since
+    /// the collector visits it.
+    Entry,
     /// An ephemeron's key: reported with its datum through the slot
     /// visitor's ephemeron entry, never as a strong slot.
     EphemeronKey,
@@ -366,7 +373,7 @@ impl KindLayout {
 
     /// What the marker needs of it where it is plain: headered, with no
     /// tail, at most 32 words, and no word the collector visits but values,
-    /// so neither an ephemeron's nor a host payload's id.
+    /// so neither an ephemeron's, nor a host payload's id, nor an entry.
     const fn plain(&self) -> Plain {
         if matches!(self.header, HeaderRule::Headerless)
             || self.tail.is_some()
@@ -381,6 +388,7 @@ impl KindLayout {
                 FieldRole::Value => values |= 1 << i,
                 FieldRole::Header | FieldRole::Fixnum | FieldRole::Raw => {}
                 FieldRole::Host
+                | FieldRole::Entry
                 | FieldRole::EphemeronKey
                 | FieldRole::EphemeronDatum
                 | FieldRole::Link => return Plain::NONE,
@@ -394,15 +402,15 @@ impl KindLayout {
         }
     }
 
-    /// Whether the collector has nothing to visit in it: no value, and no
-    /// host id (§6's "pf"). Derived from the roles, never declared.
+    /// Whether the collector has nothing to visit in it: no value, no host
+    /// id, and no table's entry (§6's "pf"). Derived from the roles, never declared.
     pub const fn is_pointer_free(&self) -> bool {
         if self.holds_values() {
             return false;
         }
         let mut i = 0;
         while i < self.fields.len() {
-            if matches!(self.fields[i].role, FieldRole::Host) {
+            if matches!(self.fields[i].role, FieldRole::Host | FieldRole::Entry) {
                 return false;
             }
             i += 1;
@@ -1018,6 +1026,25 @@ pub unsafe trait ObjectModel: LayoutPromise + Sized + 'static {
         false
     }
 
+    /// An object with an entry field ([`FieldRole::Entry`]) is marked: its
+    /// header, and the field's word. The model records in the walk state
+    /// which entries of its tables the object names, those its header names
+    /// among them. The marker calls it as it scans the object, once, or
+    /// again where a full stack made it scan a block over, so noting one
+    /// twice must be harmless; and it may call it inside a foreign space's
+    /// trace, where it has no heap to lend, so it hands over the words
+    /// alone. `declare_layouts!`' `note_entries:` clause names the function
+    /// (5c.10, #1055).
+    ///
+    /// # Panics
+    ///
+    /// The default always: an entry no one notes would be freed under the
+    /// object that names it.
+    #[inline]
+    fn note_entries(_walks: &mut Self::Walks, header: crate::Word, _entry: crate::Word) {
+        panic!("a kind with an `entry` field, and no `note_entries:` clause: {header:?}")
+    }
+
     /// One step of the walk state's drain, for a visitor over this model:
     /// [`WalkState::drain`] of [`Self::Walks`], answering whether there was
     /// work. A collector calls it whenever its own worklist is empty, until
@@ -1048,7 +1075,7 @@ pub unsafe trait ObjectModel: LayoutPromise + Sized + 'static {
 ///
 /// For every kind the model declares:
 ///
-/// 1. **Roles.** A field declared `fixnum`, `host` or `link` never holds a
+/// 1. **Roles.** A field declared `fixnum`, `host`, `entry` or `link` never holds a
 ///    reference: the collector never traces it, so an object only it
 ///    named would be freed. A `host` field holds a host payload's id, a
 ///    `link` the collector's own word. Each is a [`crate::HeapSlot`],
@@ -1734,12 +1761,14 @@ macro_rules! declare_layouts {
     (@ty value) => { $crate::HeapSlot };
     (@ty fixnum) => { $crate::HeapSlot };
     (@ty host) => { $crate::HeapSlot };
+    (@ty entry) => { $crate::HeapSlot };
     (@ty key) => { $crate::HeapSlot };
     (@ty datum) => { $crate::HeapSlot };
     (@ty link) => { $crate::HeapSlot };
     (@role value) => { $crate::layout::FieldRole::Value };
     (@role fixnum) => { $crate::layout::FieldRole::Fixnum };
     (@role host) => { $crate::layout::FieldRole::Host };
+    (@role entry) => { $crate::layout::FieldRole::Entry };
     (@role key) => { $crate::layout::FieldRole::EphemeronKey };
     (@role datum) => { $crate::layout::FieldRole::EphemeronDatum };
     (@role link) => { $crate::layout::FieldRole::Link };
@@ -1808,6 +1837,7 @@ macro_rules! declare_layouts {
         $(alias_tags: $($afrom:literal => $akind:ident),+ ;)?
         $(header_alias_tags: $($hfrom:literal => $hto:literal),+ ;)?
         $(held_keys: $held:path;)?
+        $(note_entries: $note:path;)?
         $(
             kind $kind:ident = $id:literal {
                 tag: $tag:expr,
@@ -1907,6 +1937,16 @@ macro_rules! declare_layouts {
                 #[inline]
                 fn holds_key(header: $crate::Word) -> bool {
                     $held(header)
+                }
+            )?
+            $(
+                #[inline]
+                fn note_entries(
+                    walks: &mut Self::Walks,
+                    header: $crate::Word,
+                    entry: $crate::Word,
+                ) {
+                    $note(walks, header, entry)
                 }
             )?
         }

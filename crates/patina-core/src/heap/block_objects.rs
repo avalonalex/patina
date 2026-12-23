@@ -7,8 +7,9 @@
 //! own nothing in Rust (`heap/block_boxes.rs`, 5c.10), flonums and complex
 //! numbers (`heap/block_numbers.rs`, 5c.10), an ephemeron
 //! (`heap/block_ephemerons.rs`, 5c.10), an error object
-//! (`heap/block_conditions.rs`, 5c.10) and a record type
-//! (`heap/block_record_types.rs`, 5c.10), have modules of their own.
+//! (`heap/block_conditions.rs`, 5c.10), a record type
+//! (`heap/block_record_types.rs`, 5c.10) and an identifier
+//! (`heap/block_identifiers.rs`, 5c.10), have modules of their own.
 //!
 //! **The word.** The object's address with the transitional map's tag
 //! `111`, which core's layout table reads as `1111`, by its header, until 5f
@@ -60,7 +61,7 @@ use super::block_numbers;
 use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
 use super::layouts::{
-    BindingRecord, Code, Complex, Condition, CoreSyntax, Ephemeron, Flonum, GlobalCell,
+    BindingRecord, Code, Complex, Condition, CoreSyntax, Ephemeron, Flonum, GlobalCell, Identifier,
     LabelPlaceholder, LoneSymbol, LongSymbol, MutableCell, Parameter, Primitive, Promise,
     PromiseBox, PromptTag, RecordType, Specifier, Symbol, TwClosure, TwContinuation,
 };
@@ -104,6 +105,7 @@ pub(super) const COMPLEX: u64 = header_code(&Complex::LAYOUT);
 pub(super) const EPHEMERON: u64 = header_code(&Ephemeron::LAYOUT);
 pub(super) const CONDITION: u64 = header_code(&Condition::LAYOUT);
 pub(super) const RECORD_TYPE: u64 = header_code(&RecordType::LAYOUT);
+pub(super) const IDENTIFIER: u64 = header_code(&Identifier::LAYOUT);
 
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
@@ -142,6 +144,8 @@ pub(super) enum BlockObject {
     Condition,
     /// A record type (`heap/block_record_types.rs`, 5c.10).
     RecordType,
+    /// An identifier (`heap/block_identifiers.rs`, 5c.10).
+    Identifier,
 }
 
 /// A parameter's header payload where it has a converter; 0 where it has
@@ -248,8 +252,8 @@ impl Heap {
         // SAFETY: a value or fixnum field of an object that an allocator of
         // this module or of a kind's own (`heap/block_boxes.rs`,
         // `heap/block_numbers.rs`, `heap/block_ephemerons.rs`,
-        // `heap/block_conditions.rs`, `heap/block_record_types.rs`) made, which
-        // only those modules write, each time with a value of this heap or a
+        // `heap/block_conditions.rs`, `heap/block_record_types.rs`,
+        // `heap/block_identifiers.rs`) made, which only those modules write, each time with a value of this heap or a
         // fixnum, and the marker, with `BWP`, an immediate.
         unsafe { TaggedValue::from_word(word) }
     }
@@ -350,6 +354,7 @@ impl Heap {
             EPHEMERON => Some(BlockObject::Ephemeron),
             CONDITION => Some(BlockObject::Condition),
             RECORD_TYPE => Some(BlockObject::RecordType),
+            IDENTIFIER => Some(BlockObject::Identifier),
             _ => None,
         }
     }
@@ -379,6 +384,7 @@ impl Heap {
             Some(BlockObject::Ephemeron) => HeapObjectType::Ephemeron,
             Some(BlockObject::Condition) => HeapObjectType::Exception,
             Some(BlockObject::RecordType) => HeapObjectType::RecordType,
+            Some(BlockObject::Identifier) => HeapObjectType::Identifier,
             None => HeapObjectType::Free,
         }
     }
@@ -898,6 +904,24 @@ impl Heap {
                 edges.value(name);
                 edges.value(fields);
             }
+            // Its name's symbol (#790), which this edge keeps: the intern
+            // table is weak (5c.6), and holds no relinked one's. Its set's
+            // id and its location's are no values, and are recorded so that
+            // the sweep keeps their entries (#788, #791): an identifier with
+            // no location sets bit 0, which is no entry's and is never
+            // read. Not traced: its two flags, in its header.
+            Some(BlockObject::Identifier) => {
+                let super::IdentifierData {
+                    name,
+                    scopes,
+                    source,
+                    written: _,
+                    relinked: _,
+                } = self.identifier(tv).expect("an identifier, by its header");
+                edges.value(name);
+                edges.scope_set(scopes.index());
+                edges.source(source.index());
+            }
             // A primitive's index, a datum label's number, which syntactic
             // keyword, and an `f64`: no value.
             Some(
@@ -956,6 +980,7 @@ impl Heap {
             Some(BlockObject::Ephemeron) => super::block_ephemerons::EPHEMERON_BYTES,
             Some(BlockObject::Condition) => super::block_conditions::CONDITION_BYTES,
             Some(BlockObject::RecordType) => super::block_record_types::RECORD_TYPE_BYTES,
+            Some(BlockObject::Identifier) => super::block_identifiers::IDENTIFIER_BYTES,
             Some(BlockObject::Code) | None => unreachable!("sized elsewhere, or no object"),
         }
     }

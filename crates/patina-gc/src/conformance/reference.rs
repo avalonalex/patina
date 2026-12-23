@@ -160,6 +160,7 @@ impl Reference {
                     FieldRole::Host => hosts.push(self.slot(obj.start, at).load()),
                     FieldRole::Header
                     | FieldRole::Fixnum
+                    | FieldRole::Entry
                     | FieldRole::EphemeronDatum
                     | FieldRole::Link
                     | FieldRole::Raw => {}

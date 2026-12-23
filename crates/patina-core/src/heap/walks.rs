@@ -45,7 +45,7 @@ use smallvec::SmallVec;
 use super::Heap;
 #[cfg(any(debug_assertions, feature = "gc-check"))]
 use super::account::SharedCounts;
-use super::gc::SlotVisitor;
+use super::gc::{BitSet, MarkBits, SlotVisitor};
 use super::layouts::CoreModel;
 use super::trace::Trace;
 use crate::cont_value::ContEnv;
@@ -102,10 +102,27 @@ pub struct TreeWalks {
     /// marks nothing, to which every definition is an ordinary edge, and in
     /// a marking of a heap that never held one ([`Heap::holds_introduced`]).
     watch: Option<Box<ScopeWatch>>,
+    /// The entries of the heap's tables that marked objects name: `None` in
+    /// a visitor that marks nothing, which notes none.
+    entries: Option<MarkedEntries>,
     /// Whether a drain of this state is running, in a check build: one
     /// entered from inside it panics (decision 10 on #1053).
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     draining: bool,
+}
+
+/// The entries of the heap's scope-set table (#788) and document tables
+/// (#791) that the marked identifiers and macro objects name, a bit each:
+/// [`MarkBits`]' own two sets, which a marking keeps here while it runs, so
+/// that an object of the arenas and one of the blocks note theirs alike
+/// (5c.10, #1055).
+struct MarkedEntries {
+    scope_sets: BitSet,
+    sources: BitSet,
+    /// The scope sets first noted since the last drain, whose scopes a live
+    /// holder carries: read by [`drain`], since the marker notes one where
+    /// it has no heap to read the table from.
+    noted: Vec<usize>,
 }
 
 /// What a marking counts of the frame account (#991): the epoch it counts
@@ -199,9 +216,48 @@ impl TreeWalks {
         self.watch.take()
     }
 
-    /// Every scope of `set`, an entry of the heap's scope-set table that a
-    /// marked identifier or macro object holds: asked by the marker at the
-    /// entry's first mark.
+    /// Hold `marks`' two sets of tables' entries for a marking that starts.
+    pub(super) fn take_entries(&mut self, marks: &mut MarkBits) {
+        self.entries = Some(MarkedEntries {
+            scope_sets: std::mem::replace(&mut marks.scope_sets, BitSet::new(0)),
+            sources: std::mem::replace(&mut marks.sources, BitSet::new(0)),
+            noted: Vec::new(),
+        });
+    }
+
+    /// Give [`Self::take_entries`]' sets back, once the marking has ended.
+    pub(super) fn give_entries_back(&mut self, marks: &mut MarkBits) {
+        let entries = self.entries.take().expect("the sets a marking took");
+        debug_assert!(
+            entries.noted.is_empty(),
+            "a scope set noted after the drain"
+        );
+        marks.scope_sets = entries.scope_sets;
+        marks.sources = entries.sources;
+    }
+
+    /// A marked identifier or macro object holds the entry `index` of the
+    /// heap's scope-set table.
+    #[inline]
+    pub(super) fn note_scope_set(&mut self, index: usize) {
+        if let Some(entries) = &mut self.entries
+            && entries.scope_sets.set(index)
+            && self.watch.is_some()
+        {
+            entries.noted.push(index);
+        }
+    }
+
+    /// A marked identifier holds the entry `index` of the heap's document
+    /// tables.
+    #[inline]
+    pub(super) fn note_source(&mut self, index: usize) {
+        if let Some(entries) = &mut self.entries {
+            entries.sources.set(index);
+        }
+    }
+
+    /// Every scope of `set`, which a live holder carries.
     #[inline]
     pub(crate) fn carry_set(&mut self, set: &ScopeSet) {
         if let Some(watch) = &mut self.watch {
@@ -443,7 +499,8 @@ impl patina_gc::WalkState<CoreModel> for TreeWalks {
 /// whenever its own worklist is empty, until it answers false
 /// (`GcVisitor::drain`, `CoreModel::drain_walks`). Environments first, then
 /// continuations, then continuation environments, then the introduced
-/// definitions whose scopes a live holder was found to carry (5c.9).
+/// definitions whose scopes a live holder was found to carry (5c.9), then
+/// the scopes of a set a marked object was found to hold.
 pub(crate) fn drain<V: SlotVisitor + ?Sized>(visitor: &mut V) -> bool {
     let walks = visitor.walks();
     if let Some(head) = walks.env_worklist.pop() {
@@ -473,6 +530,14 @@ pub(crate) fn drain<V: SlotVisitor + ?Sized>(visitor: &mut V) -> bool {
         }
     } else if let Some(record) = walks.watch.as_mut().and_then(|watch| watch.woken.pop()) {
         record.trace(visitor);
+    } else if let Some(index) = walks
+        .entries
+        .as_mut()
+        .and_then(|entries| entries.noted.pop())
+    {
+        let heap = visitor.heap().expect("a marking lends its heap to a drain");
+        let set = heap.scope_sets.at(index).clone();
+        visitor.walks().carry_set(&set);
     } else {
         return false;
     }

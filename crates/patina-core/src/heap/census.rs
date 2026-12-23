@@ -5,7 +5,7 @@
 
 use super::account::{OBJECT_SLOT_BYTES, PAIR_SLOT_BYTES, STRING_SLOT_BYTES, VECTOR_SLOT_BYTES};
 use super::gc::MarkBits;
-use super::{Heap, HeapObjectData, IdentifierData};
+use super::{Heap, HeapObjectData};
 use crate::census::imp::{self, Arena, Scan, Variant, round8, string_bytes, vector_bytes};
 use crate::tagged_value::TaggedValue;
 use num_bigint::BigInt;
@@ -38,13 +38,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
             record_type,
             fields,
         } => nd(record_type) || nd(fields),
-        H::Identifier(IdentifierData {
-            name,
-            scopes,
-            source,
-            written,
-            relinked,
-        }) => nd(name) || nd(scopes) || nd(source) || nd(written) || nd(relinked),
         H::Values(v) => nd(v),
         H::VmContinuation { words } => nd(words),
         H::VmDelimitedContinuation { words } => nd(words),
@@ -65,7 +58,7 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         // 2 and 3 are a flonum's and a complex number's, no arena object's
         // since 5c.10 (#1055): `Heap::census_alloc_block` counts them.
         H::Bytevector(v) => (5, v.len(), 8 + round8(v.len() as u64)),
-        // 6 is an error object's and 10 a record type's, whose fields' names
+        // 12 is an identifier's, 6 an error object's and 10 a record type's, whose fields' names
         // are a vector counted as one, no arena object's since 5c.10 either.
         // 4 is a symbol's since 5c.6, 7 a primitive's, 14 a parameter's, 13 a tree-walker capture's,
         // 29 its closure's and 18 a specifier's, the rest since
@@ -89,7 +82,6 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
             let n = fields.len();
             (11, n, 8 + 8 * n as u64)
         }
-        H::Identifier(_) => (12, 0, 24),
         // 15 and 30 are a promise's and its box's, 19 a prompt tag's, 20 a
         // label placeholder's, 21 a cell's and 26 a syntactic keyword's
         // marker's, no arena object's since 5c.10 (#1055):
@@ -334,20 +326,6 @@ mod tests {
     #[test]
     fn a_variants_drop_flag_is_its_payloads_types() {
         let rows: Vec<(&str, HeapObjectData, bool)> = vec![
-            // Plain since its location became an id in the document
-            // tables (#791), and its scope set one in the scope-set table
-            // (#788).
-            (
-                "Identifier",
-                HeapObjectData::Identifier(IdentifierData {
-                    name: TaggedValue::NULL,
-                    scopes: crate::heap::scope_sets::ScopeSetId::EMPTY,
-                    source: crate::heap::documents::SourceId::NONE,
-                    written: true,
-                    relinked: false,
-                }),
-                false,
-            ),
             ("Bytevector", HeapObjectData::Bytevector(vec![1]), true),
             (
                 "Values",

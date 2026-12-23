@@ -2,7 +2,7 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has twenty-four kinds: the pair (§6's first row: no header, car and cdr),
+//! It has twenty-five kinds: the pair (§6's first row: no header, car and cdr),
 //! which every pair of the heap is since 5b.5 (#1054); the code descriptor
 //! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
 //! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
@@ -81,6 +81,8 @@ patina_gc::declare_layouts! {
     header_alias_tags: 0b0111 => 0b1111;
     // An interned symbol, which an ephemeron holds (ruling 8 on #782).
     held_keys: crate::heap::block_ephemerons::holds_key;
+    // An identifier's scope set and location, entries of core's tables.
+    note_entries: crate::heap::block_identifiers::note_entries;
     kind Pair = 0 {
         tag: 0b0100,
         fields { car: value, cdr: value }
@@ -300,6 +302,16 @@ patina_gc::declare_layouts! {
             pointer_mask: fixnum,
         }
     }
+    // An identifier (§6; 5c.10): its scope set's id and its flags in its
+    // header's payload, its name's symbol, and its location's id, an entry
+    // of the document tables. Only its location is written after it is made
+    // (`heap/block_identifiers.rs`), never a reference.
+    kind Identifier = 24 {
+        tag: 0b1111,
+        header: 68,
+        never_barrier: true,
+        fields { name: value, source: entry }
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -348,7 +360,10 @@ patina_gc::declare_layouts! {
 // but the marker, which writes the link and breaks it. A condition's three
 // words are `value`, and `alloc_condition` writes them, and nothing after; a
 // record type's count, flags and mask are fixnums, its other words `value`,
-// and `alloc_record_type_over` writes them all, and nothing after.
+// and `alloc_record_type_over` writes them all, and nothing after. An
+// identifier's name is `value`, written as it is made; its location's id is an
+// `entry`, always a fixnum, which `set_identifier_source` and the document
+// tables' renumbering write after, where no barrier has anything to log.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
@@ -364,7 +379,7 @@ mod tests {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 24);
+        assert_eq!(kinds.len(), 25);
         let pair = &Pair::LAYOUT;
         assert_eq!(table.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
         assert_eq!(pair.header, HeaderRule::Headerless);
@@ -554,7 +569,7 @@ mod tests {
             &'static [(&'static str, FieldRole)],
             bool,
         );
-        let rows: [Row; 11] = [
+        let rows: [Row; 12] = [
             (
                 &MutableCell::LAYOUT,
                 MutableCell::KIND,
@@ -657,6 +672,14 @@ mod tests {
                     ("flags", FieldRole::Fixnum),
                     ("pointer_mask", FieldRole::Fixnum),
                 ],
+                true,
+            ),
+            (
+                &Identifier::LAYOUT,
+                Identifier::KIND,
+                68,
+                32,
+                &[("name", FieldRole::Value), ("source", FieldRole::Entry)],
                 true,
             ),
         ];

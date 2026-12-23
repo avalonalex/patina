@@ -1221,6 +1221,11 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
                         self.meet_ephemeron(span.start, (at(key), at(datum), at(link)), &mut first);
                     }
                     FieldRole::Host => self.host_words.push(regions.slot(at).load()),
+                    FieldRole::Entry => M::note_entries(
+                        self.walks,
+                        regions.slot(span.start).load(),
+                        regions.slot(at).load(),
+                    ),
                     FieldRole::Header
                     | FieldRole::Fixnum
                     | FieldRole::Link

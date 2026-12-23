@@ -78,6 +78,12 @@ impl ScopeSetId {
         self.0 as usize
     }
 
+    /// The id whose number is `bits`, read back from an identifier's word.
+    #[inline]
+    pub(super) fn from_bits(bits: u32) -> Self {
+        ScopeSetId(bits)
+    }
+
     fn at(index: usize) -> Self {
         ScopeSetId(u32::try_from(index).expect("more than 2^32 scope sets"))
     }
