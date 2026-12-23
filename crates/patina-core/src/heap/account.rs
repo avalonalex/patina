@@ -475,6 +475,7 @@ impl ByteAccount {
                 binding_records: Cell::new(0),
                 cells: Cell::new(0),
                 code_units: Cell::new(0),
+                introduced: Cell::new(false),
                 frame_epoch: Cell::new(1),
                 frames_grown: Cell::new(0),
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -565,6 +566,10 @@ pub(super) struct SharedCounts {
     /// allocator's hot fields (`HandleTable`'s `root_set` has the
     /// measurement).
     pub(super) code_units: Cell<usize>,
+    /// Whether a namespace of the heap ever held a definition weakly, one a
+    /// macro introduced at top level (5c.9, #1055): whether a marking keeps
+    /// a watch on scopes. It latches on. Here for the reason `code_units` is.
+    pub(super) introduced: Cell<bool>,
     /// The frame epoch now (#991), mirrored from `ByteAccount::frame_epoch`
     /// for the growth charge, which has no heap (`Environment::charge_growth`):
     /// written where that is, at the sweep and by `set_frame_epoch_for_test`.
@@ -1189,6 +1194,18 @@ impl Heap {
     /// without borrowing the heap ([`ExternalBytes`]).
     pub fn external_bytes_handle(&self) -> ExternalBytes {
         ExternalBytes(Rc::clone(&self.account.shared))
+    }
+
+    /// A namespace made a binding its trace holds weakly (5c.9, #1055).
+    #[inline]
+    pub(crate) fn note_introduced(&self) {
+        self.account.shared.introduced.set(true);
+    }
+
+    /// Whether a namespace ever made one, so that a marking keeps a watch
+    /// on scopes (`walks::ScopeWatch`).
+    pub(crate) fn holds_introduced(&self) -> bool {
+        self.account.shared.introduced.get()
     }
 
     /// The live namespaces, each of which charges its tables

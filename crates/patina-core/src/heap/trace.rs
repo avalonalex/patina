@@ -301,8 +301,19 @@ impl<T: Trace, S> Trace for HashSet<T, S> {
     }
 }
 
+/// A reference's scopes, which hold no value: reported to the walk state,
+/// since a definition a macro introduced lives while one can name it (5c.9,
+/// #1055, `walks::carried`). A binder's set is skipped where it is held, with
+/// the reason there.
+impl Trace for ScopeSet {
+    #[inline]
+    fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
+        walks::carried(visitor, self);
+    }
+}
+
 /// What cannot hold a value and sits beside values, in a binding's slot or a
-/// map's key: a name, a scope set, a scope id.
+/// map's key: a name, a scope id.
 macro_rules! trace_as_nothing {
     ($($held:ty),* $(,)?) => {
         $(
@@ -314,7 +325,7 @@ macro_rules! trace_as_nothing {
     };
 }
 
-trace_as_nothing!(str, String, Rc<str>, ScopeSet, ScopeId);
+trace_as_nothing!(str, String, Rc<str>, ScopeId);
 
 impl<A: Trace, B: Trace> Trace for (A, B) {
     fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {

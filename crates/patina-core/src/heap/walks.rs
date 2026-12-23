@@ -28,13 +28,19 @@
 //! is why the drain walks the environments a continuation's trace queued
 //! before it counts the links (`drain`'s inner [`visit_env`]).
 //!
+//! And it keeps what a marking knows of scopes ([`ScopeWatch`], 5c.9 on
+//! #1055), on a heap whose namespaces hold macro-introduced definitions:
+//! which scopes a live holder carries ([`carry_set`], [`carried`]), and the
+//! definitions that wait for theirs ([`introduced`]).
+//!
 //! [`TreeWalks`] is `CoreModel::Walks` (5a.3, #1053): the visitor contract
 //! is `patina-gc`'s, generic over the model, and core names its visitors
 //! through the alias [`SlotVisitor`].
 
 use std::rc::Rc;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 use super::Heap;
 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -46,6 +52,8 @@ use crate::cont_value::ContEnv;
 use crate::continuation::CpsContinuation;
 use crate::cps_expr::CpsExpr;
 use crate::environment::{Environment, next_epoch};
+use crate::scope::{ScopeId, ScopeSet};
+use crate::tagged_value::TaggedValue;
 
 /// Core's walk state for one visitor (D1 (b), #1053): the structures shared
 /// off the heap through `Rc` that a collection must walk once however many
@@ -90,6 +98,10 @@ pub struct TreeWalks {
     /// The frame account a marking counts (#991): `None` in a visitor that
     /// marks nothing, which then re-stamps no frame.
     account: Option<FrameCount>,
+    /// What the marking knows of scopes (5c.9): `None` in a visitor that
+    /// marks nothing, to which every definition is an ordinary edge, and in
+    /// a marking of a heap that never held one ([`Heap::holds_introduced`]).
+    watch: Option<Box<ScopeWatch>>,
     /// Whether a drain of this state is running, in a check build: one
     /// entered from inside it panics (decision 10 on #1053).
     #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -111,9 +123,61 @@ struct FrameCount {
     ledger: Rc<SharedCounts>,
 }
 
+/// What a marking knows of scopes, for the definitions a namespace holds
+/// weakly: those a macro introduced at top level, on either backend (5c.9,
+/// #1055; `introduced.rs`, `ScopedBinding::weak`).
+///
+/// A fixpoint as an ephemeron's is, with a scope the key. A definition met
+/// before its introducing scope is carried waits; a holder of the scope,
+/// marked at any point after, wakes it; and [`drain`] marks what woke, whose
+/// own trace may carry more scopes. The marker drains the walk state after
+/// everything it traces, so when marking ends nothing that waits has a live
+/// holder of its scope.
+#[derive(Debug, Default)]
+pub(crate) struct ScopeWatch {
+    /// The scopes a live holder carries, found so far: each set a marked
+    /// identifier or macro object holds in the heap's table, and each
+    /// reference's in the tree-walker's live code.
+    carried: FxHashSet<ScopeId>,
+    /// The records of the definitions met whose scope is not in `carried`,
+    /// by that scope.
+    waiting: FxHashMap<ScopeId, SmallVec<[TaggedValue; 1]>>,
+    /// The ones a scope woke, not marked yet.
+    woken: Vec<TaggedValue>,
+    /// The namespaces walked that hold such definitions, for the pass after
+    /// the major to drop those no mark reached
+    /// (`Environment::release_introduced`).
+    homes: Vec<Rc<Environment>>,
+}
+
+impl ScopeWatch {
+    /// A live holder carries `scope`.
+    #[inline]
+    fn carry(&mut self, scope: ScopeId) {
+        if self.carried.insert(scope)
+            && !self.waiting.is_empty()
+            && let Some(records) = self.waiting.remove(&scope)
+        {
+            self.woken.extend(records);
+        }
+    }
+
+    /// Whether the marking found a live holder of `scope`.
+    pub(crate) fn is_carried(&self, scope: ScopeId) -> bool {
+        self.carried.contains(&scope)
+    }
+
+    /// The namespaces to pass over, taken.
+    pub(crate) fn take_homes(&mut self) -> Vec<Rc<Environment>> {
+        std::mem::take(&mut self.homes)
+    }
+}
+
 impl TreeWalks {
     /// The walk state of a marking of `heap`: its frame account, in the
-    /// epoch the heap counts in. Only `GcVisitor::new` calls it.
+    /// epoch the heap counts in, and its watch on scopes, where the heap has
+    /// held a definition that asks for one. `GcVisitor::new` and
+    /// `mark_with_region` call it.
     pub(crate) fn marking(heap: &Heap) -> Self {
         let epoch = heap.account.frame_epoch;
         Self {
@@ -124,7 +188,37 @@ impl TreeWalks {
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
                 ledger: Rc::clone(&heap.account.shared),
             }),
+            watch: heap.holds_introduced().then(Box::default),
             ..Self::default()
+        }
+    }
+
+    /// The marking's watch on scopes, taken when it ends, for the pass
+    /// after it.
+    pub(crate) fn take_watch(&mut self) -> Option<Box<ScopeWatch>> {
+        self.watch.take()
+    }
+
+    /// Every scope of `set`, an entry of the heap's scope-set table that a
+    /// marked identifier or macro object holds: asked by the marker at the
+    /// entry's first mark.
+    #[inline]
+    pub(crate) fn carry_set(&mut self, set: &ScopeSet) {
+        if let Some(watch) = &mut self.watch {
+            for &scope in set.iter() {
+                watch.carry(scope);
+            }
+        }
+    }
+
+    /// `env` walked: a namespace that holds definitions weakly is one the
+    /// pass after the major visits.
+    #[inline]
+    fn note_home(&mut self, env: &Rc<Environment>) {
+        if let Some(watch) = &mut self.watch
+            && env.holds_introduced()
+        {
+            watch.homes.push(Rc::clone(env));
         }
     }
 
@@ -265,6 +359,39 @@ pub(crate) fn cont_env<V: SlotVisitor + ?Sized>(visitor: &mut V, cont_env: &Cont
     }
 }
 
+/// A definition a macro introduced at top level, whose binding record is
+/// `record` and whose introducing scope is `scope` (5c.9, #1055): marked now
+/// if a live holder carries the scope, and otherwise once one is found, or
+/// never ([`ScopeWatch`]). A visitor that marks nothing is shown the edge as
+/// any other, and so is one at the empty set, which every reference reaches.
+#[inline]
+pub(crate) fn introduced<V: SlotVisitor + ?Sized>(
+    visitor: &mut V,
+    scope: Option<ScopeId>,
+    record: TaggedValue,
+) {
+    if let Some(scope) = scope
+        && let Some(watch) = &mut visitor.walks().watch
+        && !watch.carried.contains(&scope)
+    {
+        watch.waiting.entry(scope).or_default().push(record);
+        return;
+    }
+    record.trace(visitor);
+}
+
+/// The scopes of a reference in the tree-walker's live code, which it is
+/// resolved by each time it runs (5c.9, #1055): each keeps the definition it
+/// introduced. The VM resolves a reference once, as it compiles it, and its
+/// code links the record. A binder's set is not reported here, or a
+/// definition would keep itself.
+#[inline]
+pub(crate) fn carried<V: SlotVisitor + ?Sized>(visitor: &mut V, scopes: &ScopeSet) {
+    if !scopes.is_empty() {
+        visitor.walks().carry_set(scopes);
+    }
+}
+
 /// The literals of code held outside the heap, through the expression's
 /// derived trace (#686), whose shared children come back here: walked at
 /// once, for every visitor, since its callers lend a borrowed `CpsExpr` (a
@@ -315,7 +442,8 @@ impl patina_gc::WalkState<CoreModel> for TreeWalks {
 /// was any. The marker calls it, through `TreeWalks`' `WalkState::drain`,
 /// whenever its own worklist is empty, until it answers false
 /// (`GcVisitor::drain`, `CoreModel::drain_walks`). Environments first, then
-/// continuations, then continuation environments.
+/// continuations, then continuation environments, then the introduced
+/// definitions whose scopes a live holder was found to carry (5c.9).
 pub(crate) fn drain<V: SlotVisitor + ?Sized>(visitor: &mut V) -> bool {
     let walks = visitor.walks();
     if let Some(head) = walks.env_worklist.pop() {
@@ -343,6 +471,8 @@ pub(crate) fn drain<V: SlotVisitor + ?Sized>(visitor: &mut V) -> bool {
                 visitor.walks().count_links(frame);
             }
         }
+    } else if let Some(record) = walks.watch.as_mut().and_then(|watch| watch.woken.pop()) {
+        record.trace(visitor);
     } else {
         return false;
     }
@@ -366,14 +496,16 @@ fn visit_env_chain<V: SlotVisitor + ?Sized>(visitor: &mut V, head: Rc<Environmen
     // `env` again, which has seen it, and stop there.
     Environment::trace(&head, visitor);
     visitor.walks().count_frame(&head);
-    let mut current = head.parent().map(|parent| parent.as_ref());
+    visitor.walks().note_home(&head);
+    let mut current = head.parent();
     while let Some(env) = current {
         if !visitor.walks().seen_envs.insert(env.gc_identity()) {
             break;
         }
-        env.trace(visitor);
+        Environment::trace(env, visitor);
         visitor.walks().count_frame(env);
-        current = env.parent().map(|parent| parent.as_ref());
+        visitor.walks().note_home(env);
+        current = env.parent();
     }
 }
 

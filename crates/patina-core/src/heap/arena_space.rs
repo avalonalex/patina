@@ -301,7 +301,10 @@ impl<V: ForeignVisitor<CoreModel> + ?Sized> ArenaEdges for ArenaTrace<'_, '_, '_
 
     #[inline(always)]
     fn scope_set(&mut self, index: usize) {
-        self.space.marks.scope_sets.set(index);
+        if self.space.marks.scope_sets.set(index) {
+            let heap = self.space.heap;
+            self.out.walks().carry_set(heap.scope_sets.at(index));
+        }
     }
 
     #[inline(always)]
@@ -705,7 +708,7 @@ pub(crate) fn mark_with_region(
     {
         checks.registered = finals.registered().collect();
     }
-    let (mut marks, broken, frame_bytes, finals, dead_symbols) = {
+    let (mut marks, broken, frame_bytes, watch, finals, dead_symbols) = {
         let shared = &*heap;
         let mut walks = TreeWalks::marking(shared);
         let mut space = ArenaSpace::new(shared);
@@ -739,10 +742,19 @@ pub(crate) fn mark_with_region(
         let finals = std::mem::take(&mut weak.finals);
         let (marks, broken) = space.finish();
         let frame_bytes = walks.take_frame_bytes();
-        (marks, broken, frame_bytes, finals, steps.dead_symbols)
+        let watch = walks.take_watch();
+        (
+            marks,
+            broken,
+            frame_bytes,
+            watch,
+            finals,
+            steps.dead_symbols,
+        )
     };
     heap.intern_table.remove(&dead_symbols);
     marks.frame_bytes += frame_bytes;
+    marks.watch = watch;
     // The code descriptors, each of which the major traced its entry for,
     // once (5c.3, #1055), with the bytes they are charged; and the pairs, as
     // the marker counted them by kind (5c.4).

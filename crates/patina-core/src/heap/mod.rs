@@ -2157,11 +2157,13 @@ impl Heap {
     }
 
     /// Whether a scope set the heap still holds contains `scope` (#789,
-    /// GC stage 4c.3): the report 5c reads to decide whether an introduced
-    /// top-level definition's expansion scope is still carried, beside
-    /// whether a live link table references its record (`PRD/GC_PRD.md`
-    /// §11.6). Raw, Rust only, and computed when asked, by a scan of the
-    /// scope-set table, so no collection pays for it.
+    /// GC stage 4c.3): a report for the tests of the rule by which a
+    /// collection drops an introduced top-level definition once nothing live
+    /// carries its expansion's scope and no link names its record (5c.9,
+    /// `PRD/GC_PRD.md` §11.6). The marking finds the scopes itself
+    /// (`walks::ScopeWatch`), tree-walker code's among them. Raw, Rust only,
+    /// and computed when asked, by a scan of the scope-set table, so no
+    /// collection pays for it.
     ///
     /// **What counts:** every set in the table. That is each identifier's
     /// that the last collection marked, a macro object's literals among
@@ -2176,15 +2178,16 @@ impl Heap {
     /// expander's transient sets, which last a form; and tree-walker code,
     /// whose `CpsExpr` references hold owned sets they resolve at run time.
     /// So on the tree-walker a closure can still reach a definition by a
-    /// scope this reports uncarried: the gap 5c decides (decision 19 on
-    /// #782), pinned by `hygiene_matrix.rs`' `tree_walker_code_is_not_counted`.
+    /// scope this reports uncarried. The marking counts those too (O2 (b) on
+    /// #1055), and keeps the definition: `hygiene_matrix.rs`'
+    /// `tree_walker_code_keeps_the_definition_it_reaches`.
     ///
     /// **Conservative between collections:** a set no live holder carries
     /// any more still counts until a collection frees it. Until stage 7
     /// every collection is whole-heap, so right after one the answer is
     /// exact for what it counts; from stage 7 a minor collection marks
     /// young sets only and keeps the old ones, so it is exact for old
-    /// carriers only after a major, which is where 5c reads it.
+    /// carriers only after a major.
     ///
     /// **Why a compiled template's own sets cannot hide an expansion
     /// scope.** A reference reaches a binder by its scopes only if it

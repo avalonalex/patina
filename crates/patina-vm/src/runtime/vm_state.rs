@@ -4275,7 +4275,8 @@ fn mark_if_shadowing_primitive(
 /// `env` a binding of its own marks nothing: a host namespace that defines
 /// `car` leaves the global `car`'s fast path alone. A read-through record is
 /// in no slot, so a definition over it marks nothing either (#835,
-/// condition 3).
+/// condition 3). Nor is a definition a macro introduced, under the name the
+/// compiler gave it (5c.9, #1055): no fast path stands on one.
 pub(crate) fn define_global(
     state: &mut VmState,
     env: &Rc<Environment>,

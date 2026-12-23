@@ -1647,6 +1647,29 @@ macro_rules! gc_shared_tests {
             (define-syntax m (syntax-rules () ((_ x) (priv x))))))\n\
             (import (tmp steady))\n(m 1)\n";
 
+        /// One cycle in which the library's macro introduces a definition
+        /// into the program, whose code calls a private procedure: the
+        /// definition's own code holds the replaced library (R-C, #838's
+        /// audit).
+        const INTRODUCED_VARIABLE_STREAM_FORM: &str = "(define-library (tmp steady) \
+            (export m) (import (scheme base)) (begin (define (secret x) (+ x 1)) \
+            (define-syntax m (syntax-rules () ((_ name) (begin \
+            (define (hidden) (secret 1)) (define (name) (hidden))))))))\n\
+            (import (tmp steady))\n(m pub)\n(pub)\n";
+
+        /// The same for a keyword defined at top level under a relinked
+        /// spelling, the library's private `priv`, whose template inherits
+        /// an identifier of its generator's: a scoped entry, whose macro's
+        /// `foreign_expansions` holds the replaced library (R-C's other
+        /// shape, #837's third case).
+        const INTRODUCED_KEYWORD_STREAM_FORM: &str = "(define-library (tmp steady) \
+            (export m) (import (scheme base)) (begin (define (secret x) (+ x 1)) \
+            (define-syntax priv (syntax-rules () ((_ x) (+ x 1)))) \
+            (define-syntax m (syntax-rules () ((_ name) (begin \
+            (define-syntax priv (syntax-rules () ((_ x) (secret x)))) \
+            (define (name) (priv 1))))))))\n\
+            (import (tmp steady))\n(m pub)\n(pub)\n";
+
         /// The keys [`release_readings`] reads, in the order it writes them.
         const RELEASE_KEYS: [&str; 10] = [
             "live-objects",
@@ -1660,6 +1683,10 @@ macro_rules! gc_shared_tests {
             "bytes-allocated",
             "scope-sets",
         ];
+
+        /// The cycles run between the collection that empties the tables and
+        /// the one before a reading ([`release_readings`]).
+        const SETTLING: usize = 2;
 
         /// After `prelude`, run `form` 200 times, read [`RELEASE_KEYS`], run
         /// it 600 times more and read them again, with `eval`; answer both
@@ -1677,6 +1704,17 @@ macro_rules! gc_shared_tests {
         /// just before its `(gc) (gc)` (`count!`) to it, and fails under 2:
         /// a reading that no collection follows the cycles to would answer
         /// an older collection's, and pass whatever the cycles kept.
+        ///
+        /// The last [`SETTLING`] cycles before each reading run after a
+        /// `(gc) (gc)` of their own. The host payload slab and the scope-set
+        /// table keep a live entry where it was made, and with it the room
+        /// below it: after an interval of a hundred cycles, up to about
+        /// 20 KB each, or next to nothing, by where the last collection
+        /// fell. On CI's Linux runner one reading of `introducedk` had both
+        /// and the next neither, -41,212 bytes for no leak (#1176). Both
+        /// tables fill their lowest free entries first, so a cycle made
+        /// just after a collection is held at the bottom, and the next
+        /// collection gives the room back.
         fn release_readings(
             eval: fn(&str) -> String,
             prelude: &str,
@@ -1703,11 +1741,14 @@ macro_rules! gc_shared_tests {
                        (vector-set! r (+ at 15) (key 'collections))))
                    (define (count! at)
                      (vector-set! r (+ at 14) (cdr (assq 'collections (gc-stats)))))
-                   {first}(count! 0) (gc) (gc) (keys! 0)
-                   {rest}(count! 16) (gc) (gc) (keys! 16)
+                   {first}(gc) (gc)
+                   {settling}(count! 0) (gc) (gc) (keys! 0)
+                   {rest}(gc) (gc)
+                   {settling}(count! 16) (gc) (gc) (keys! 16)
                    (append (vector->list r) (list (cdr (assq 'collections (gc-stats)))))"#,
-                first = form.repeat(200),
-                rest = form.repeat(600),
+                first = form.repeat(200 - SETTLING),
+                rest = form.repeat(600 - SETTLING),
+                settling = form.repeat(SETTLING),
             );
             let all = integers(eval, &program);
             assert_eq!(all.len(), 33, "expected 32 slots and a count, got {all:?}");
@@ -1756,8 +1797,9 @@ macro_rules! gc_shared_tests {
             for (i, key) in RELEASE_KEYS.iter().enumerate() {
                 // Every key reads above 0 at each reading but the code
                 // units, which the tree-walker has none of, and the scope
-                // sets, which every variant reads 0 on both backends: after
-                // its `(gc)`s no live identifier carries a scope (#788). A
+                // sets: after its `(gc)`s nothing in the heap carries a
+                // scope (#788), but for `introducedk` on the tree-walker,
+                // whose live code keeps the last cycle's keyword. A
                 // key that reads 0 is otherwise one the reading lost, and its
                 // delta would be 0 whatever the run kept; a key `(gc-stats)`
                 // lacks fails the reading's `assq` instead.
@@ -1780,7 +1822,8 @@ macro_rules! gc_shared_tests {
                     ),
                     // One namespace charges about 32 KB, so one kept
                     // namespace fails; the bound absorbs a table stepping
-                    // its capacity.
+                    // its capacity, 4,784 bytes at most over 25 timings of
+                    // the collections for each variant and backend.
                     "external-bytes" => assert!(
                         delta.abs() < 16 * 1024,
                         "external bytes moved {delta} across 600 redefinitions{report}"
@@ -1795,7 +1838,7 @@ macro_rules! gc_shared_tests {
             }
             if zeal {
                 assert!(
-                    collections > 800 + 4,
+                    collections > 800 + 8,
                     "zeal collected no more than one a cycle and the program's (gc)s{report}"
                 );
             }
@@ -1944,12 +1987,19 @@ macro_rules! gc_shared_tests {
             // two kept every replaced namespace through an alias (600
             // namespaces more at 800), and the third a symbol, a pair and
             // two table entries a cycle.
+            //
+            // The two `introduced` variants are R-C's shapes (#838's
+            // audit): each cycle's definition links the replaced library's
+            // code, or its macro holds the library's namespace. Until 5c.9
+            // (#1055) every definition stayed, and a namespace with each.
             for (variant, prelude, form) in [
                 ("plain", "", PLAIN_STREAM_FORM),
                 ("macro", "", MACRO_STREAM_FORM),
                 ("relinkv", "", RELINK_VARIABLE_STREAM_FORM),
                 ("relinkk", "", RELINK_KEYWORD_STREAM_FORM),
                 ("relinkki", IMPORTED_KEYWORD_PRELUDE, RELINK_IMPORTED_KEYWORD_STREAM_FORM),
+                ("introducedv", "", INTRODUCED_VARIABLE_STREAM_FORM),
+                ("introducedk", "", INTRODUCED_KEYWORD_STREAM_FORM),
             ] {
                 assert_released(variant, stringify!($eval), $eval, (prelude, form), false);
                 assert_released(variant, stringify!($eval_zeal), $eval_zeal, (prelude, form), true);
@@ -2088,9 +2138,8 @@ macro_rules! gc_shared_tests {
             // two at `held` and none at `dropped`; one that is no holder
             // reads none at either. Under zeal too.
             //
-            // The one residual row pins what is not released today, with
-            // the stage that flips it; that PR updates the row's
-            // expectation.
+            // No row is a residual since 5c.9 (#1055): a row that reads more
+            // than 0 at `dropped` is a holder nobody can drop.
             let kept_specifier_old = steady(
                 "f m",
                 "(scheme base)",
@@ -2248,9 +2297,9 @@ macro_rules! gc_shared_tests {
                     "((new 1) 1 0)",
                 ),
                 // A macro-introduced definition, which the program cannot
-                // name and which stays until 5c (start decision 8), links
-                // the old `f`'s record. A record and a cell over a value
-                // that reaches no old code never keep the namespace.
+                // name, links the old `f`'s record. A record and a cell
+                // over a value that reaches no old code never keep the
+                // namespace.
                 (
                     "records-only",
                     records_only.clone(),
@@ -2259,19 +2308,18 @@ macro_rules! gc_shared_tests {
                     "(set! out (pub))\n(set! pub #f)".to_string(),
                     "(5 0 0)",
                 ),
-                // Residual R-C, until 5c (GC_PRD §17.5's 5c row): the same
-                // where `f` is a procedure, so the introduced `hidden`, kept
-                // by the retention of introduced definitions, keeps the old
-                // library's code through its link, and with it the
-                // namespace, after the program dropped `pub`. 5c's release
-                // of introduced definitions flips `dropped` to 0.
+                // The same where `f` is a procedure, so the introduced
+                // `hidden` keeps the old library's code through its link,
+                // and with it the namespace, while `pub` reaches it. It was
+                // residual R-C until 5c.9 (#1055), which releases an
+                // introduced definition nothing reaches: `dropped` read 1.
                 (
                     "hidden-procedure",
                     hidden_procedure.clone(),
                     "(defh pub)",
                     hidden_procedure.clone(),
                     "(set! out (pub))\n(set! pub #f)".to_string(),
-                    "(2 1 1)",
+                    "(2 1 0)",
                 ),
                 // The program's procedure reads the old library's private
                 // `secret` through the link its expansion of `m` was

@@ -251,7 +251,9 @@ pub fn resolve_primitive_calls(
 /// namespace reaches through its parent (#620): a definition there gives it
 /// a binding of its own and writes nothing of the parent's. A host
 /// namespace's read-through records (#835) are in no slot, so they are
-/// skipped as a parent's binding is. A definition marks by the
+/// skipped as a parent's binding is, and so is a definition a macro
+/// introduced, under its renamed global's name (5c.9, #1055). A definition
+/// marks by the
 /// environment's own binding for this reason (`define_global`). Imports are
 /// slots of their own and keep their fast paths; an early-bound reference is
 /// linked (#837) and judged by its record, not here.
