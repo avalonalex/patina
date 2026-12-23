@@ -296,7 +296,7 @@ primitive. The compact interpreter's are 14, 7, 4, 4 and 12. Both sets were chos
 
 Speed over today's VM. The first two columns are measured, the other three predicted:
 
-| Program | Inlined | Inlined, `let` in place | Flat interpreter | Tier 1, windows filled | Tier 1 |
+| Program | Inlined | Inlined, `let` in place | Compact interpreter | Tier 1, windows filled | Tier 1 |
 |---|---|---|---|---|---|
 | array1 | 1.59 | 1.53 | 2.5 | 5.1 | 5.1 |
 | browse | 1.31 | 1.74 | 2.5 | 3.6 | 3.6 |
