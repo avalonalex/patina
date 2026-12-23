@@ -3811,9 +3811,7 @@ impl Heap {
         if tv.is_fixnum() {
             return Some(true);
         }
-        let Some(number) = self.number(tv) else {
-            return None;
-        };
+        let number = self.number(tv)?;
         match number {
             HeapNumber::BigInt(_) | HeapNumber::Rational(_) => Some(true),
             HeapNumber::Real(f) => Some(f.is_finite()),
@@ -3834,9 +3832,7 @@ impl Heap {
         if tv.is_fixnum() {
             return Some(false);
         }
-        let Some(number) = self.number(tv) else {
-            return None;
-        };
+        let number = self.number(tv)?;
         match number {
             HeapNumber::BigInt(_) | HeapNumber::Rational(_) => Some(false),
             HeapNumber::Real(f) => Some(f.is_infinite()),
@@ -3857,9 +3853,7 @@ impl Heap {
         if tv.is_fixnum() {
             return Some(false);
         }
-        let Some(number) = self.number(tv) else {
-            return None;
-        };
+        let number = self.number(tv)?;
         match number {
             HeapNumber::BigInt(_) | HeapNumber::Rational(_) => Some(false),
             HeapNumber::Real(f) => Some(f.is_nan()),

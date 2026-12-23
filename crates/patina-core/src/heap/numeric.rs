@@ -469,9 +469,7 @@ impl Heap {
         if tv.is_fixnum() {
             return Some(tv.as_fixnum_unchecked());
         }
-        let Some(number) = self.number(tv) else {
-            return None;
-        };
+        let number = self.number(tv)?;
         match number {
             HeapNumber::BigInt(n) => n.to_i64(),
             HeapNumber::Rational(r) if r.is_integer() => r.numer().to_i64(),

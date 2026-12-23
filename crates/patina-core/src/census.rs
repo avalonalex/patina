@@ -640,6 +640,9 @@ pub(crate) mod imp {
         // allocation (`FREE` once swept).
         sequence: [Vec<u64>; 4],
         collection_of: [Vec<u32>; 4],
+        /// The bytes and survival class of the object last allocated at each
+        /// granule of the blocks, by its number (#1180).
+        block_objects: Vec<(u32, u8)>,
         collections: u32,
         // Survival: over every collection, and over all but the first,
         // whose interval holds the bootstrap.
@@ -793,6 +796,17 @@ pub(crate) mod imp {
             }
             s.sequence[slot][i] = s.allocations;
             s.collection_of[slot][i] = s.collections;
+            // What the survival scan counts it as, recorded here because the
+            // scan cannot read a dead one: the major has handed its block
+            // back where nothing in it lived (#1180).
+            if let Arena::Pair = slots {
+                if s.block_objects.len() <= i {
+                    s.block_objects.resize(i + 1, (0, 0));
+                }
+                let bytes = u32::try_from(headered.next_multiple_of(16));
+                let bytes = bytes.expect("a block object is at most a space's largest");
+                s.block_objects[i] = (bytes, class_of(arena, variant) as u8);
+            }
             s.allocations += 1;
             s.by_arena[a] += 1;
             s.headered_bytes_by_arena[a] += headered;
@@ -951,8 +965,9 @@ pub(crate) mod imp {
 
     /// Classify an arena's slots for the collection in progress:
     /// `len` slots, `marked(i)` whether slot `i` is live, and `info(i)` its
-    /// headered bytes and survival class. Run between marking and
-    /// sweeping, on the primary heap.
+    /// headered bytes and survival class, not asked of the blocks' granules,
+    /// whose were recorded at allocation ([`alloc_at`]). Run between marking
+    /// and sweeping, on the primary heap.
     pub(crate) fn scan_arena(
         scan: &mut Scan,
         arena: Arena,
@@ -966,12 +981,19 @@ pub(crate) mod imp {
             if collection_of.len() < len {
                 collection_of.resize(len, FREE);
             }
+            let block_objects = &s.block_objects;
             scan.arena_len[arena as usize] = len as u64;
             for (i, born) in collection_of.iter_mut().enumerate().take(len) {
                 if *born == FREE {
                     continue;
                 }
-                let (bytes, class) = info(i);
+                let (bytes, class) = match arena {
+                    Arena::Pair => {
+                        let (bytes, class) = block_objects[i];
+                        (u64::from(bytes), usize::from(class))
+                    }
+                    _ => info(i),
+                };
                 let young = *born == current;
                 if young {
                     scan.young_allocated[class] += 1;
