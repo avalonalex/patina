@@ -782,6 +782,44 @@ fn numbers_mark_the_same() {
     assert_eq!(outcome.marked, expected, "what each reached number keeps");
 }
 
+/// Bignums and ratnums, as flonums and complex numbers above (5d.4, #1056):
+/// a ratnum keeps its two parts, a bignum nothing, though a limb of it reads
+/// as a reference to a pair, and either keys an ephemeron, kept and dead.
+#[test]
+fn exact_numbers_mark_the_same() {
+    use num_bigint::BigInt;
+    let (outcome, ..) = compare(|heap| {
+        let (mut made, mut roots) = (Vec::new(), Vec::new());
+        let named = pair(heap, 1);
+        let looks_like_it = heap.alloc_bigint((BigInt::from(1) << 64) + named.raw());
+        for keep in [true, false] {
+            let ratnum = heap.alloc_rational(num_rational::BigRational::new(
+                BigInt::from(3).pow(100),
+                BigInt::from(2).pow(200),
+            ));
+            let (num, den) = heap.ratnum_parts(ratnum).expect("a ratnum");
+            let datum = pair(heap, 2);
+            let ephemeron = heap.alloc_ephemeron(den, datum);
+            made.extend([num, den, ratnum, datum]);
+            roots.push(ephemeron);
+            if keep {
+                roots.push(ratnum);
+            }
+        }
+        made.extend([looks_like_it, named]);
+        roots.push(looks_like_it);
+        Shape {
+            roots,
+            made,
+            ..Shape::default()
+        }
+    });
+    let mut expected = vec![Some(true); 4];
+    expected.extend([Some(false); 4]);
+    expected.extend([Some(true), Some(false)]);
+    assert_eq!(outcome.marked, expected, "what each reached number keeps");
+}
+
 /// Error objects and record types mark the same whichever marking reaches
 /// them (5c.10, #1055), as the tests above: an error object keeps its three
 /// words, a record type its name and its fields' names, a dead one nothing,
