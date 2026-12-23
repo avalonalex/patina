@@ -163,26 +163,28 @@ impl Operand<'_> {
     }
 }
 
-/// The limbs an operation of this module makes, before it is known how many
-/// are not 0 at the top: on the stack where the operands are short.
-enum Made {
-    Short([u64; ON_THE_STACK + 1]),
-    Long(Vec<u64>),
+/// Where an operation of this module makes its limbs, before it is known how
+/// many are not 0 at the top: on the stack where they are few.
+struct Made {
+    few: [u64; ON_THE_STACK + 1],
+    many: Vec<u64>,
 }
 
 impl Made {
-    fn of(len: usize) -> Self {
-        if len <= ON_THE_STACK + 1 {
-            Self::Short([0; ON_THE_STACK + 1])
-        } else {
-            Self::Long(vec![0; len])
+    const fn new() -> Self {
+        Self {
+            few: [0; ON_THE_STACK + 1],
+            many: Vec::new(),
         }
     }
 
-    fn limbs(&mut self) -> &mut [u64] {
-        match self {
-            Self::Short(limbs) => limbs,
-            Self::Long(limbs) => limbs,
+    /// `len` limbs, each 0: asked for once.
+    fn limbs(&mut self, len: usize) -> &mut [u64] {
+        if len <= self.few.len() {
+            &mut self.few[..len]
+        } else {
+            self.many = vec![0; len];
+            &mut self.many
         }
     }
 }
@@ -348,15 +350,16 @@ impl Heap {
         let (x, y) = (self.operand(a)?, self.operand(b)?);
         let (x, mut y) = (x.limbs(), y.limbs());
         y.negative ^= subtract;
-        let mut made;
+        let mut made = Made::new();
+        let sum;
         let negative = if x.negative == y.negative {
             let (long, short) = if x.limbs.len() < y.limbs.len() {
                 (y, x)
             } else {
                 (x, y)
             };
-            made = Made::of(long.limbs.len() + 1);
-            add_magnitudes(long.limbs, short.limbs, made.limbs());
+            sum = made.limbs(long.limbs.len() + 1);
+            add_magnitudes(long.limbs, short.limbs, sum);
             x.negative
         } else {
             let (more, less) = if x.cmp_magnitude(&y).is_lt() {
@@ -364,11 +367,11 @@ impl Heap {
             } else {
                 (x, y)
             };
-            made = Made::of(more.limbs.len());
-            subtract_magnitudes(more.limbs, less.limbs, made.limbs());
+            sum = made.limbs(more.limbs.len());
+            subtract_magnitudes(more.limbs, less.limbs, sum);
             more.negative
         };
-        Some(self.integer_of_limbs(negative, made.limbs()))
+        Some(self.integer_of_limbs(negative, sum))
     }
 
     /// `a * b` of two exact integers, one of them of one limb at most, or
@@ -385,8 +388,8 @@ impl Heap {
             (long, [by]) | ([by], long) => (long, by.load().raw()),
             _ => return None,
         };
-        let mut made = Made::of(long.len() + 1);
-        let product = made.limbs();
+        let mut made = Made::new();
+        let product = made.limbs(long.len() + 1);
         let mut carry = 0;
         for (product, limb) in product.iter_mut().zip(long) {
             let wide = u128::from(limb.load().raw()) * u128::from(by) + u128::from(carry);
@@ -394,7 +397,7 @@ impl Heap {
         }
         product[long.len()] = carry;
         let negative = x.negative != y.negative;
-        Some(self.integer_of_limbs(negative, made.limbs()))
+        Some(self.integer_of_limbs(negative, product))
     }
 
     /// Allocate a Rational: a ratnum, whether or not `r` is an integer. Its
