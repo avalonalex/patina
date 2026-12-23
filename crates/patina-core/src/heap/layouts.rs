@@ -2,7 +2,7 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has thirteen kinds: the pair (§6's first row: no header, car and cdr),
+//! It has nineteen kinds: the pair (§6's first row: no header, car and cdr),
 //! which every pair of the heap is since 5b.5 (#1054); the code descriptor
 //! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
 //! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
@@ -13,8 +13,11 @@
 //! specifier, each an id in the host payload table, since 5c.5
 //! (`heap/block_objects.rs`); and the symbol, headered on `1111` with its
 //! name in place, that of a name too long for the space, and one the intern
-//! table does not hold, since 5c.6 (`heap/symbols.rs`); and a binding's cell
-//! and record, since 5c.8 (`heap/block_records.rs`).
+//! table does not hold, since 5c.6 (`heap/symbols.rs`); a binding's cell
+//! and record, since 5c.8 (`heap/block_records.rs`); and a captured
+//! variable's cell, a promise and its box, a prompt tag, the parser's label
+//! placeholder and a syntactic keyword's marker, since 5c.10
+//! (`heap/block_boxes.rs`).
 //! The collector's blocks hold them, and its marker reads this table to
 //! trace them. The other objects are still the
 //! arenas', foreign to a layout, which a major is lent as its foreign
@@ -197,6 +200,52 @@ patina_gc::declare_layouts! {
         header: 56,
         fields { cell: value, parent: value, flags: fixnum }
     }
+    // A captured variable's cell (§6's box; 5c.10, #1055), in the
+    // small-object space, as the next four are (`heap/block_boxes.rs`).
+    kind MutableCell = 13 {
+        tag: 0b1111,
+        header: 57,
+        fields { value: value }
+    }
+    // A promise and its box (§6; 5c.10): the box's word, which a
+    // `delay-force` chain shares (SRFI 45), then the box's `done`, fixnum 0
+    // until the promise is forced and 1 after, and its thunk or its value.
+    kind Promise = 14 {
+        tag: 0b1111,
+        header: 58,
+        fields { promise_box: value }
+    }
+    kind PromiseBox = 15 {
+        tag: 0b1111,
+        header: 59,
+        fields { done: fixnum, value: value }
+    }
+    // A continuation prompt tag (§6; 5c.10): the number its written form
+    // shows, and its name's symbol. Written only by its initializing stores.
+    kind PromptTag = 16 {
+        tag: 0b1111,
+        header: 60,
+        never_barrier: true,
+        fields { id: fixnum, name: value }
+    }
+    // The parser's label placeholder (§6; 5c.10): its label, raw where §6
+    // has a fixnum, since the lexer takes any `usize` for one. Written only
+    // by its initializing stores.
+    kind LabelPlaceholder = 17 {
+        tag: 0b1111,
+        header: 61,
+        never_barrier: true,
+        fields { label: raw(u64) }
+    }
+    // A syntactic keyword's marker (§6; 5c.10), immortal: the fixnum of its
+    // form's place in `ALL_CORE_FORMS`. Pointer-free, and written only by
+    // its initializing stores.
+    kind CoreSyntax = 18 {
+        tag: 0b1111,
+        header: 62,
+        never_barrier: true,
+        fields { form: fixnum }
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -234,13 +283,18 @@ patina_gc::declare_layouts! {
 // payload's id; `Heap::make_symbol` writes them, and nothing one after. A
 // global cell's `name` and `owner` and a record's `flags` are fixnums, and
 // their other fields `value`, a record's `parent` fixnum 0 where it has
-// none.
+// none. A cell's one field, a promise's and a box's `value` are `value`, and
+// a box's `done` a fixnum, whose stores `heap/block_boxes.rs` alone makes; a
+// prompt tag's `id` is a fixnum and its `name` a `value`, a placeholder's
+// label is no reference and a marker's `form` a fixnum, and their
+// allocations write them, and nothing after.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::TaggedValue;
+    use patina_gc::layout::KindId;
     use patina_gc::layout::{FieldRole, HeaderRule, KindLayout};
     use patina_gc::{ObjectModel, Tag};
 
@@ -249,7 +303,7 @@ mod tests {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 13);
+        assert_eq!(kinds.len(), 19);
         let pair = &Pair::LAYOUT;
         assert_eq!(table.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
         assert_eq!(pair.header, HeaderRule::Headerless);
@@ -427,6 +481,75 @@ mod tests {
                 ("flags", FieldRole::Fixnum)
             ]
         );
+
+        // The kinds of 5c.10 (#1055) that own no Rust value: each one's
+        // type code, bytes, fields after the header, and whether only its
+        // initializing stores write it.
+        type Row = (
+            &'static KindLayout,
+            KindId,
+            u8,
+            usize,
+            &'static [(&'static str, FieldRole)],
+            bool,
+        );
+        let rows: [Row; 6] = [
+            (
+                &MutableCell::LAYOUT,
+                MutableCell::KIND,
+                57,
+                16,
+                &[("value", FieldRole::Value)],
+                false,
+            ),
+            (
+                &Promise::LAYOUT,
+                Promise::KIND,
+                58,
+                16,
+                &[("promise_box", FieldRole::Value)],
+                false,
+            ),
+            (
+                &PromiseBox::LAYOUT,
+                PromiseBox::KIND,
+                59,
+                32,
+                &[("done", FieldRole::Fixnum), ("value", FieldRole::Value)],
+                false,
+            ),
+            (
+                &PromptTag::LAYOUT,
+                PromptTag::KIND,
+                60,
+                32,
+                &[("id", FieldRole::Fixnum), ("name", FieldRole::Value)],
+                true,
+            ),
+            (
+                &LabelPlaceholder::LAYOUT,
+                LabelPlaceholder::KIND,
+                61,
+                16,
+                &[("label", FieldRole::Raw)],
+                true,
+            ),
+            (
+                &CoreSyntax::LAYOUT,
+                CoreSyntax::KIND,
+                62,
+                16,
+                &[("form", FieldRole::Fixnum)],
+                true,
+            ),
+        ];
+        for (layout, kind, code, bytes, fields, never_barrier) in rows {
+            assert_eq!(layout.header, HeaderRule::Typed { code });
+            assert_eq!(table.kind_of(Tag::new(0b0111), Some(code)), Some(kind));
+            assert_eq!((layout.size_for(0), layout.tail), (Some(bytes), None));
+            assert_eq!(&roles(layout)[1..], fields);
+            assert_eq!(layout.never_barrier, never_barrier);
+        }
     }
 
     /// The model's reference predicate agrees with the heap values' own,

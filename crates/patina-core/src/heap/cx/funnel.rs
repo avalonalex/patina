@@ -45,7 +45,7 @@
 
 use super::Cx;
 use crate::census::{self, Site};
-use crate::heap::{Heap, HeapObjectData, PromiseState, check_storable};
+use crate::heap::{Heap, PromiseState, check_storable};
 use crate::tagged_value::TaggedValue;
 use crate::value::Value;
 
@@ -260,7 +260,7 @@ fn write_promise(
     };
     check_storable(v, "promise");
     census::store(site, Some(promise.tagged()), v);
-    set_promise_box_state(heap, promise_box, PromiseState::Forced(v));
+    heap.set_promise_box_state(promise_box, PromiseState::Forced(v));
     Ok(())
 }
 
@@ -276,7 +276,7 @@ pub(crate) fn write_promise_box_state(
     let (PromiseState::Delayed(v) | PromiseState::Forced(v)) = state;
     check_storable(v, "promise");
     census::store(Site::PromiseUpdate, Some(promise), v);
-    set_promise_box_state(heap, promise_box, state);
+    heap.set_promise_box_state(promise_box, state);
 }
 
 /// `Heap::promise_update`'s second write: the inner promise is re-pointed
@@ -288,20 +288,7 @@ pub(crate) fn write_promise_box_word(
     promise_box: TaggedValue,
 ) {
     census::store(Site::PromiseUpdate, Some(promise), promise_box);
-    heap.object_checks.check("object", promise);
-    match &mut heap.objects[promise.heap_index() as usize] {
-        HeapObjectData::Promise(held) => *held = promise_box,
-        _ => unreachable!("re-pointing a promise's box on a non-promise"),
-    }
-}
-
-/// The one write of a box's state, beneath the three writers above.
-fn set_promise_box_state(heap: &mut Heap, promise_box: TaggedValue, state: PromiseState) {
-    heap.object_checks.check("object", promise_box);
-    match &mut heap.objects[promise_box.heap_index() as usize] {
-        HeapObjectData::PromiseBox(held) => *held = state,
-        _ => unreachable!("a promise's word names its box"),
-    }
+    heap.set_promise_box_word(promise, promise_box);
 }
 
 impl<'gc> Slot<'gc> for ParamValue<'gc> {

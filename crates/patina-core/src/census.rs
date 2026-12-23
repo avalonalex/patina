@@ -451,7 +451,13 @@ pub(crate) mod imp {
     pub(crate) const V_TW_CONTINUATION: usize = 13;
     pub(crate) const V_SPECIFIER: usize = 18;
     pub(crate) const V_VALUES: usize = 17;
+    /// The kinds of a word or two, in the blocks since 5c.10 (#1055).
     pub(crate) const V_CELL: usize = 21;
+    pub(crate) const V_PROMISE: usize = 15;
+    pub(crate) const V_PROMISE_BOX: usize = 30;
+    pub(crate) const V_PROMPT_TAG: usize = 19;
+    pub(crate) const V_PLACEHOLDER: usize = 20;
+    pub(crate) const V_CORE_SYNTAX: usize = 26;
     /// A VM code descriptor (#942), in the non-moving space since 5c.3.
     pub(crate) const V_CODE: usize = 28;
     pub(crate) const V_CLOSURE: usize = 23;

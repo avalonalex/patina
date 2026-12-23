@@ -1071,21 +1071,33 @@ fn parameter_value_and_converter() {
 
 /// Both states: the thunk of a delayed promise and the value of a forced one,
 /// each in a box only its promise reaches (4g.3, #1021), so the promise's
-/// edge to its box and the box's to its state are both under test.
+/// edge to its box and the box's to its state are both under test; and a box
+/// as `promise-update!` leaves it, which two promises share. In the blocks
+/// since 5c.10 (#1055), each made by the one way there is to make one.
 #[test]
 fn promise_states() {
-    objects_keep_their_sentinels(|_, heap, s| {
-        let delayed = s.pair(heap, "HeapObjectData::PromiseBox: PromiseState::Delayed");
-        let forced = s.string(heap, "HeapObjectData::PromiseBox: PromiseState::Forced");
-        let delayed_box =
-            heap.alloc_object(HeapObjectData::PromiseBox(PromiseState::Delayed(delayed)));
-        let forced_box =
-            heap.alloc_object(HeapObjectData::PromiseBox(PromiseState::Forced(forced)));
-        vec![
-            HeapObjectData::Promise(delayed_box),
-            HeapObjectData::Promise(forced_box),
-        ]
-    });
+    let mut heap = Heap::new();
+    let mut s = Sentinels::new(&mut heap);
+    let delayed = s.pair(&mut heap, "PromiseBox.value: PromiseState::Delayed");
+    let forced = s.string(&mut heap, "PromiseBox.value: PromiseState::Forced");
+    let taken = s.vector(&mut heap, "PromiseBox.value, taken by promise-update!");
+    let by_delayed = heap.alloc_promise(PromiseState::Delayed(delayed));
+    let by_forced = heap.alloc_promise(PromiseState::Forced(forced));
+    let outer = heap.alloc_promise(PromiseState::Delayed(TaggedValue::NULL));
+    let inner = heap.alloc_promise(PromiseState::Delayed(taken));
+    let let_go = heap.promise_box(inner).expect("its own box");
+    heap.promise_update(outer, inner);
+    collect_from(&mut heap, &[by_delayed, by_forced, inner]);
+    s.assert_survived(&heap);
+    assert!(matches!(
+        heap.promise_state(by_delayed),
+        Some(PromiseState::Delayed(thunk)) if thunk == delayed
+    ));
+    assert!(matches!(
+        heap.promise_state(by_forced),
+        Some(PromiseState::Forced(value)) if value == forced
+    ));
+    super::sentinels::assert_freed(&heap, let_go, "the box the inner promise let go");
 }
 
 #[test]
@@ -1144,13 +1156,20 @@ fn environment_specifier_environment() {
     s.assert_survived(&heap);
 }
 
+/// A cell's value (5c.10, #1055), as made and as the funnel's store left it.
 #[test]
 fn mutable_cell_contents() {
-    objects_keep_their_sentinels(|_, heap, s| {
-        vec![HeapObjectData::MutableCell(
-            s.object(heap, "HeapObjectData::MutableCell"),
-        )]
-    });
+    let mut heap = Heap::new();
+    let mut s = Sentinels::new(&mut heap);
+    let made = s.object(&mut heap, "MutableCell.value");
+    let stored = s.pair(&mut heap, "MutableCell.value, written");
+    let first = heap.alloc_mutable_cell(made);
+    let second = heap.alloc_mutable_cell(TaggedValue::NULL);
+    assert!(heap.write_mutable_cell(second, stored));
+    collect_from(&mut heap, &[first, second]);
+    s.assert_survived(&heap);
+    assert_eq!(heap.read_mutable_cell(first), Some(made));
+    assert_eq!(heap.read_mutable_cell(second), Some(stored));
 }
 
 /// A link table linked in a namespace of its own that binds `x` to `value`:
@@ -1523,16 +1542,47 @@ fn ephemeron_datum_under_a_live_key() {
     s.assert_survived(&heap);
 }
 
-/// A prompt tag's name (4g.2, #1020), built by a literal with a pair in the
-/// field, since an interned symbol, a root until 5c, would survive untraced.
+/// A prompt tag's name (4g.2, #1020), with a pair in the field, whose sweep
+/// a sentinel reads; in the blocks since 5c.10 (#1055).
 #[test]
 fn prompt_tag_name() {
     let mut heap = Heap::new();
     let mut s = Sentinels::new(&mut heap);
-    let name = s.pair(&mut heap, "HeapObjectData::PromptTag.name");
-    let tag = heap.alloc_object(HeapObjectData::PromptTag { id: 0, name });
+    let name = s.pair(&mut heap, "PromptTag.name");
+    let tag = heap.alloc_prompt_tag_named(3, name);
     collect_from(&mut heap, &[tag]);
     s.assert_survived(&heap);
+    assert_eq!(heap.prompt_tag_parts(tag), Some((3, name)));
+}
+
+/// What a collection does with the two kinds that hold no value (5c.10,
+/// #1055): it keeps a reached placeholder's label and frees one nothing
+/// reaches, and every marker is still its form's after a collection with no
+/// roots at all, no root keeping their table.
+#[test]
+fn placeholders_and_markers_across_a_collection() {
+    use crate::core_syntax::{ALL_CORE_FORMS, CoreForm};
+    let mut heap = Heap::new();
+    let markers: Vec<TaggedValue> = (ALL_CORE_FORMS.iter())
+        .map(|&form| heap.core_syntax(form))
+        .collect();
+    let kept = heap.alloc_label_placeholder(7);
+    let dead = heap.alloc_label_placeholder(8);
+    for _ in 0..2 {
+        collect_from(&mut heap, &[kept]);
+    }
+    assert_eq!(heap.label_placeholder(kept), Some(7));
+    super::sentinels::assert_freed(&heap, dead, "a placeholder nothing reaches");
+    for (&form, &marker) in ALL_CORE_FORMS.iter().zip(&markers) {
+        assert_eq!(heap.get_core_syntax(marker), Some(form));
+        assert_eq!(heap.core_syntax(form), marker);
+    }
+    // An ephemeron keyed by one never breaks (PRD §9.5).
+    let datum = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+    let marker = heap.core_syntax(CoreForm::If);
+    let ephemeron = heap.alloc_ephemeron(marker, datum);
+    collect_from(&mut heap, &[ephemeron]);
+    assert_eq!(heap.ephemeron_state(ephemeron), Some(Some((marker, datum))));
 }
 
 /// A tag made by `alloc_prompt_tag` keeps its name, and a dead tag's name is

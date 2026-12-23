@@ -328,7 +328,7 @@ mod tests {
 
     use crate::error::ExceptionKind;
     use crate::heap::gc::{Collector, MarkSweepCollector};
-    use crate::heap::{Heap, HeapObjectData, PromiseState};
+    use crate::heap::{Heap, PromiseState};
     use crate::tagged_value::TaggedValue;
     use crate::{CoreModel, DynSlotVisitor, RootPass, RootProvider};
 
@@ -629,12 +629,11 @@ mod tests {
 
     control!(
         /// `inner` is read through `promise_box` before anything is written,
-        /// so this is `get_object`'s check; without it a freed `inner` reads
-        /// as no promise at all and the update silently does nothing. Each
-        /// promise takes two slots, its box's first (4g.3, #1021), so
-        /// `inner` is slot 3.
+        /// so this is that read's check; without it a freed `inner` reads as
+        /// no promise at all and the update silently does nothing. In the
+        /// blocks since 5c.10 (#1055).
         promise_update_of_a_freed_promise,
-        "use-after-free: object slot 3 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let mut heap = Heap::new();
             let mut promise = || {
@@ -647,25 +646,30 @@ mod tests {
     );
 
     control!(
-        /// The write into `inner`'s slot. With that slot reused by another
+        /// The write into `inner`'s words. With its granule taken by another
         /// promise, an unchecked `promise_box(inner)` would hand back the
         /// tenant's box and the write would re-point the tenant. The write
-        /// checks too, but `get_object`'s, which `promise_box(inner)` runs on
-        /// the same value before anything is written, refuses it first. The
-        /// tenant is made directly over `outer`'s box, so that it, and not a
-        /// box, takes `inner`'s slot 3 (4g.3, #1021).
+        /// checks too, but `promise_box(inner)`, which reads the same value
+        /// before anything is written, refuses it first. The tenants are
+        /// made directly over `outer`'s box, until one, and not a box, takes
+        /// `inner`'s granule, which a check build's quarantine holds for two
+        /// more collections.
         promise_update_of_a_stale_promise,
-        "stale object reference, slot 3 generation 0 (now 1): freed and reused since this value was made",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let promise = |heap: &mut Heap| {
                 heap.alloc_promise(PromiseState::Forced(TaggedValue::NULL))
             };
             let mut heap = Heap::new();
             let (outer, inner) = (promise(&mut heap), promise(&mut heap));
-            collect(&mut heap, &[outer]);
+            for _ in 0..3 {
+                collect(&mut heap, &[outer]);
+            }
             let outer_box = heap.promise_box(outer).expect("a promise");
-            let tenant = heap.alloc_object(HeapObjectData::Promise(outer_box));
-            assert_eq!(tenant.heap_index(), inner.heap_index());
+            (0..1 << 16)
+                .map(|_| heap.alloc_promise_over(outer_box))
+                .find(|&tenant| granule(tenant) == granule(inner))
+                .expect("the granule is reused");
             heap.promise_update(outer, inner);
         }
     );
@@ -762,6 +766,66 @@ mod tests {
         {
             let (mut heap, dead) = freed(parameter);
             heap.write_parameter(dead, TaggedValue::NULL);
+        }
+    );
+
+    control!(
+        /// A captured variable's cell (5c.10, #1055), as the VM's `ReadCell`
+        /// reads it.
+        read_mutable_cell_of_a_freed_cell,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(|heap| heap.alloc_mutable_cell(TaggedValue::NULL));
+            heap.read_mutable_cell(dead);
+        }
+    );
+
+    control!(
+        /// The same, through the store funnel's accessor.
+        write_mutable_cell_of_a_freed_cell,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (mut heap, dead) = freed(|heap| heap.alloc_mutable_cell(TaggedValue::NULL));
+            heap.write_mutable_cell(dead, TaggedValue::NULL);
+        }
+    );
+
+    control!(
+        /// A promise read as `force` reads it (5c.10).
+        promise_state_of_a_freed_promise,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) =
+                freed(|heap| heap.alloc_promise(PromiseState::Forced(TaggedValue::NULL)));
+            heap.promise_state(dead);
+        }
+    );
+
+    control!(
+        /// A prompt tag and a label placeholder (5c.10), each by its kind.
+        is_prompt_tag_of_a_freed_tag,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(|heap| heap.alloc_prompt_tag("t"));
+            heap.is_prompt_tag(dead);
+        }
+    );
+
+    control!(
+        label_placeholder_of_a_freed_placeholder,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(|heap| heap.alloc_label_placeholder(1));
+            heap.label_placeholder(dead);
+        }
+    );
+
+    control!(
+        /// A retired register's fill is no promise's thunk (#625).
+        a_promise_made_of_a_retired_register_panics,
+        "store of a retired register into a promise",
+        {
+            Heap::new().alloc_promise(PromiseState::Delayed(TaggedValue::DEAD_SLOT));
         }
     );
 

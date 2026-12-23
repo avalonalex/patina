@@ -53,16 +53,10 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
             written,
             relinked,
         }) => nd(name) || nd(scopes) || nd(source) || nd(written) || nd(relinked),
-        H::Promise(p) => nd(p),
-        H::PromiseBox(b) => nd(b),
         H::Values(v) => nd(v),
-        H::PromptTag { id, name } => nd(id) || nd(name),
-        H::LabelPlaceholder(n) => nd(n),
-        H::MutableCell(c) => nd(c),
         H::Ephemeron(e) => nd(e),
         H::VmContinuation { words } => nd(words),
         H::VmDelimitedContinuation { words } => nd(words),
-        H::CoreSyntax(form) => nd(form),
         H::Free => false,
     }
 }
@@ -114,23 +108,19 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
             (11, n, 8 + 8 * n as u64)
         }
         H::Identifier(_) => (12, 0, 24),
-        // The promise and its box (4g.3, #1021), as PRD §6 lays them out:
-        // a header and the box's word, and the box's header, flag and value.
-        H::Promise(_) => (15, 0, 16),
-        H::PromiseBox(_) => (30, 0, 32),
+        // 15 and 30 are a promise's and its box's, 19 a prompt tag's, 20 a
+        // label placeholder's, 21 a cell's and 26 a syntactic keyword's
+        // marker's, no arena object's since 5c.10 (#1055):
+        // `Heap::census_alloc_block` counts them.
         // 16 was `Library`, a variant nothing allocated (#930): reserved,
         // so that the others keep the numbers the study gave them.
         H::Values(v) => (17, v.len(), 8 + 8 * v.len() as u64),
-        H::PromptTag { .. } => (19, 0, 16),
-        H::LabelPlaceholder(_) => (20, 0, 16),
-        H::MutableCell(_) => (21, 0, 16),
         H::Ephemeron(_) => (22, 0, 24),
         // 23 is a VM closure's, which is no arena object since 5c.4
         // (#1055): `Heap::census_alloc_closure` counts it.
         // Its words, a value or a fixnum each (#945), as a vector's.
         H::VmContinuation { words } => (24, words.len(), 8 + 8 * words.len() as u64),
         H::VmDelimitedContinuation { words } => (25, words.len(), 8 + 8 * words.len() as u64),
-        H::CoreSyntax(_) => (26, 0, 16),
         H::Free => (27, 0, 0),
         // 28 is a code descriptor's, which is no arena object since 5c.3
         // (#1055): `Heap::census_alloc_code` counts it.
@@ -293,6 +283,40 @@ impl Heap {
             if let Some((_, variant)) = binding.into_iter().find(|&(k, _)| k == kind) {
                 let bytes = super::block_records::RECORD_BYTES as u64;
                 return Some((bytes, imp::class_of(Arena::Object, Variant(variant))));
+            }
+            // The kinds of a word or two (5c.10); an immortal marker is
+            // refused as a primitive is.
+            use super::block_boxes as boxes;
+            let boxed = [
+                (
+                    super::layouts::MutableCell::KIND,
+                    imp::V_CELL,
+                    boxes::CELL_BYTES,
+                ),
+                (
+                    super::layouts::Promise::KIND,
+                    imp::V_PROMISE,
+                    boxes::PROMISE_BYTES,
+                ),
+                (
+                    super::layouts::PromiseBox::KIND,
+                    imp::V_PROMISE_BOX,
+                    boxes::PROMISE_BOX_BYTES,
+                ),
+                (
+                    super::layouts::PromptTag::KIND,
+                    imp::V_PROMPT_TAG,
+                    boxes::PROMPT_TAG_BYTES,
+                ),
+                (
+                    super::layouts::LabelPlaceholder::KIND,
+                    imp::V_PLACEHOLDER,
+                    boxes::PLACEHOLDER_BYTES,
+                ),
+            ];
+            if let Some((_, variant, bytes)) = boxed.into_iter().find(|&(k, ..)| k == kind) {
+                let class = imp::class_of(Arena::Object, Variant(variant));
+                return Some((bytes as u64, class));
             }
             // A symbol (5c.6), sized by its header; the scan does not count
             // the name a long one's entry holds.
@@ -480,36 +504,12 @@ mod tests {
                 },
                 true,
             ),
-            (
-                "LabelPlaceholder",
-                HeapObjectData::LabelPlaceholder(3),
-                false,
-            ),
-            (
-                "MutableCell",
-                HeapObjectData::MutableCell(TaggedValue::NULL),
-                false,
-            ),
             ("Free", HeapObjectData::Free, false),
-            // 4g's kinds: plain since 4g.1, 4g.2 and 4g.3 (#1019, #1020,
-            // #1021), and owning a `Box` of words still (4g.5, 4g.6, 4g.8).
+            // 4g's kinds still in the arena: plain since 4g.1 (#1019), and
+            // owning a `Box` of words still (4g.5, 4g.6, 4g.8).
             (
                 "Ephemeron",
                 HeapObjectData::Ephemeron(Some((TaggedValue::NULL, TaggedValue::NULL))),
-                false,
-            ),
-            (
-                "PromptTag",
-                HeapObjectData::PromptTag {
-                    id: 1,
-                    name: TaggedValue::FALSE,
-                },
-                false,
-            ),
-            ("Promise", HeapObjectData::Promise(TaggedValue::NULL), false),
-            (
-                "PromiseBox",
-                HeapObjectData::PromiseBox(crate::heap::PromiseState::Forced(TaggedValue::NULL)),
                 false,
             ),
             (

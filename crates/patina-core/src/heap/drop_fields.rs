@@ -63,16 +63,10 @@ payload_fields! {
     RecordType { name, fields }
     Record { record_type, fields }
     Identifier { 0 }
-    Promise { 0 }
-    PromiseBox { 0 }
     Values { 0 }
-    PromptTag { id, name }
-    LabelPlaceholder { 0 }
-    MutableCell { 0 }
     Ephemeron { 0 }
     VmContinuation { words }
     VmDelimitedContinuation { words }
-    CoreSyntax { 0 }
     Free {}
 }
 
@@ -105,12 +99,12 @@ mod tests {
                 "{owning} owns a Rust value: {found:?}"
             );
         }
-        for plain in ["Real.0", "PromptTag.id", "Macro.id", "Free"] {
+        for plain in ["Real.0", "Complex.real", "Macro.id", "Free"] {
             assert!(
                 !found.iter().any(|f| f.starts_with(plain)),
                 "{plain}: {found:?}"
             );
         }
-        assert_eq!(FIELDS.len(), 30, "every field of every variant");
+        assert_eq!(FIELDS.len(), 23, "every field of every variant");
     }
 }
