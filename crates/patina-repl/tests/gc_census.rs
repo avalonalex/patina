@@ -33,6 +33,7 @@ const CHURN: &str = "(import (scheme base) (scheme lazy) (scheme write))
 (churn 400000)
 (force (delay-force (delay 1)))
 (bytevector 1 2)
+(expt 2 100)
 (display \"done\")
 ";
 
@@ -190,10 +191,10 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
             16 * c.list("obj_variant")[2]
         );
         // Each variant's `Drop` flag, from its payload's types (#931): a
-        // bytevector holds its bytes in a vector, until stage 5d; a flonum,
-        // a symbol (5c.6) and a macro (5c.10) are in the collector's blocks,
-        // where nothing needs `Drop`. The bootstrap allocates the last two,
-        // the program the others; a variant nothing allocated reads 0.
+        // bignum holds its limbs in a vector, until stage 5d.4; a flonum, a
+        // symbol (5c.6), a macro (5c.10) and a bytevector (5d.3) are in the
+        // collector's blocks, where nothing needs `Drop`. The bootstrap allocates the symbols
+        // and macros, the program the others; a variant nothing allocated reads 0.
         let drops = c.list("variant_drop");
         assert_eq!(drops.len(), c.list("obj_variant").len(), "{backend:?}");
         // The last variant, a promise's box (4g.3), which the program's
@@ -205,7 +206,11 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
         assert_eq!(drops[4], 0, "{backend:?}: Symbol");
         assert!(c.list("obj_variant")[9] >= 1, "{backend:?}: macros");
         assert_eq!(drops[9], 0, "{backend:?}: Macro");
-        assert_eq!(drops[5], 1, "{backend:?}: Bytevector");
+        assert!(c.list("obj_variant")[5] >= 1, "{backend:?}: bytevectors");
+        assert_eq!(drops[5], 0, "{backend:?}: Bytevector");
+        assert_eq!(drops[0], 1, "{backend:?}: BigInt");
+        // Nor does a vector's or a string's (5d.2 and 5d.3).
+        assert_eq!(c.list("slot_drop"), [0, 0], "{backend:?}");
         for (i, (&flag, &count)) in drops.iter().zip(c.list("obj_variant")).enumerate() {
             assert!(
                 flag <= 1 && (count > 0 || flag == 0),
@@ -269,6 +274,78 @@ fn survival_is_measured_per_collection_interval() {
             survived[0] * 10 >= allocated[0] * 9,
             "{backend:?}: pairs {survived:?} of {allocated:?}"
         );
+    }
+}
+
+/// Vectors, strings and bytevectors the program keeps, in the small-object
+/// space and in the large-object space (5d.2 and 5d.3, #1056): each counted
+/// at its bytes in the blocks as it is made, and found live by every
+/// collection after, which the log counts with the other granules' objects
+/// (`live_pairs`). Read as the growth over the same program that keeps a
+/// list of numbers.
+#[test]
+fn kept_arrays_are_counted_at_their_bytes_and_found_live() {
+    if !GC_CENSUS {
+        return;
+    }
+    let program = |make: &str| {
+        format!(
+            "(import (scheme base) (scheme write))
+(define (times n make) (if (= n 0) '() (cons (make) (times (- n 1) make))))
+(define kept (times 100 (lambda () {make})))
+(define (churn n) (if (> n 0) (begin (cons n n) (churn (- n 1)))))
+(churn 100000)
+(display \"done\")
+"
+        )
+    };
+    let stress = [("PATINA_GC_STRESS", "16384")];
+    // A column of the log's last collection.
+    let last = |census: &Census, name: &str| -> i64 {
+        let column = census.log[0].split(',').position(|column| column == name);
+        let row = census.log.last().expect("a collection");
+        let cell = row.split(',').nth(column.expect("a column of the log"));
+        cell.expect("a cell").parse().unwrap()
+    };
+    // A few objects more or less, from the forms' own difference.
+    let near = |n: i64, exact: i64, slack: i64| (n - exact).abs() <= slack;
+    for backend in BOTH_BACKENDS {
+        let none = census(backend, &program("0"), &stress);
+        for (make, arena, bytes, headered) in [
+            ("(make-vector 10 0)", 1, 96, 88),
+            ("(make-vector 2000 0)", 1, 16_016, 16_008),
+            ("(make-string 10 #\\a)", 2, 48, 48),
+            ("(make-string 3000 #\\a)", 2, 12_016, 12_008),
+            ("(make-bytevector 10 7)", 3, 32, 32),
+            ("(make-bytevector 9000 7)", 3, 9_008, 9_008),
+        ] {
+            let some = census(backend, &program(make), &stress);
+            let grew = |key: &str, i: usize| some.list(key)[i] as i64 - none.list(key)[i] as i64;
+            let kept = last(&some, "live_pairs") - last(&none, "live_pairs");
+            let live = last(&some, "live_bytes") - last(&none, "live_bytes");
+            for (what, n, exact, slack) in [
+                ("made", grew("alloc_by_arena", arena), 100, 20),
+                (
+                    "bytes",
+                    grew("today_bytes_by_arena", arena),
+                    100 * bytes,
+                    1_600,
+                ),
+                (
+                    "headered",
+                    grew("bytes_by_arena", arena),
+                    100 * headered,
+                    1_600,
+                ),
+                ("kept", kept, 100, 20),
+                ("live bytes", live, 100 * headered, 1_600),
+            ] {
+                assert!(
+                    near(n, exact, slack),
+                    "{backend:?}: {make}: {what}: {n}, not {exact}"
+                );
+            }
+        }
     }
 }
 

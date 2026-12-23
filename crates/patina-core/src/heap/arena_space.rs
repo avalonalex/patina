@@ -1,6 +1,6 @@
-//! Core's four arenas as `MarkRegion`'s foreign space (5a.12c's
-//! groundwork, #1053): [`ArenaSpace`] marks and traces what the arenas
-//! hold when `MarkRegion<CoreModel>` drives a major, by the same object
+//! Core's object arena as `MarkRegion`'s foreign space (5a.12c's
+//! groundwork, #1053): [`ArenaSpace`] marks and traces what the arena
+//! holds when `MarkRegion<CoreModel>` drives a major, by the same object
 //! trace [`GcVisitor`](super::gc::GcVisitor) runs today
 //! ([`trace_children`], over [`ArenaEdges`], #1129).
 //!
@@ -47,7 +47,7 @@ use super::account;
 use super::code_store::{CODE_ID, CodeStore};
 use super::gc::{ArenaEdges, MarkBits, PairMarks, trace_children, trace_heap_roots, trace_payload};
 use super::host_payloads::{HostPayload, HostPayloadTable};
-use super::layouts::{Code, CoreModel, Pair, Vector};
+use super::layouts::{Code, CoreModel, Pair, Str, Vector};
 #[cfg(any(debug_assertions, feature = "gc-check"))]
 use super::layouts::{LongSymbol, Macro, Specifier, TwClosure, TwContinuation};
 use super::trace::Trace;
@@ -92,16 +92,10 @@ impl<'h> ArenaSpace<'h> {
         // bounds-checked below, and goes nowhere else: a word no heap made
         // is refused here (`TaggedValue::from_word`'s contract).
         let tv = unsafe { TaggedValue::from_word(word) };
-        // The tag first: a pair's word, in the blocks since 5b.5 (#1054),
-        // has no index, and the marker hands none here.
-        let len = if tv.is_string() {
-            self.heap.strings.len()
-        } else if tv.is_arena_object() {
-            self.heap.objects.len()
-        } else {
-            return None;
-        };
-        ((tv.heap_index() as usize) < len).then_some(tv)
+        // The tag first: a word of the blocks has no index, and the marker
+        // hands none here.
+        let held = tv.is_arena_object() && (tv.heap_index() as usize) < self.heap.objects.len();
+        held.then_some(tv)
     }
 }
 
@@ -123,21 +117,8 @@ unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
     #[inline(always)]
     fn mark(&mut self, word: Word) -> Option<bool> {
         let tv = self.arena_value(word)?;
-        let heap = self.heap;
-        let index = tv.heap_index() as usize;
-        Some(if tv.is_string() {
-            heap.string_checks.check_reached("string", tv);
-            // A leaf, never traced: its payload is counted as it is marked,
-            // as `GcVisitor::visit` counts it.
-            let marked = self.marks.strings.set(index);
-            if marked {
-                self.marks.live_payload += account::string_payload(&heap.strings[index]);
-            }
-            marked
-        } else {
-            heap.object_checks.check_reached("object", tv);
-            self.marks.objects.set(index)
-        })
+        self.heap.object_checks.check_reached("object", tv);
+        Some(self.marks.objects.set(tv.heap_index() as usize))
     }
 
     #[inline]
@@ -222,11 +203,6 @@ impl<V: ForeignVisitor<CoreModel> + ?Sized> ArenaEdges for ArenaTrace<'_, '_, '_
             return;
         }
         match ForeignSpace::mark(self.space, word) {
-            // A string holds nothing and is no ephemeron (clause 2 of
-            // `ForeignSpace`): its payload was counted as it was marked, so
-            // its waiters wake and it is not queued, as `GcVisitor::visit`
-            // never queues one.
-            Some(true) if tv.is_string() => self.out.foreign_marked_leaf(word),
             Some(true) => self.out.foreign_marked(word),
             Some(false) => {}
             None => self.out.pinned(word),
@@ -658,11 +634,12 @@ pub(crate) fn mark_with_region(
     );
     // And the blocks' other objects, with their bytes (5c.4), beside the
     // immortal ones the marking counted from its start (5c.5).
-    // Vectors are counted apart, and their bytes with the others' (5d.2,
-    // #1056).
+    // Vectors and strings are counted apart, and their bytes with the
+    // others' (5d.2 and 5d.3, #1056).
     let mut others = collector.last_mark().counts;
     marks.vectors = collector.last_marked_of(Vector::KIND).objects as usize;
-    others.marked_objects -= marks.vectors as u64;
+    marks.strings = collector.last_marked_of(Str::KIND).objects as usize;
+    others.marked_objects -= (marks.vectors + marks.strings) as u64;
     for counted in [Pair::KIND, Code::KIND].map(|kind| collector.last_marked_of(kind)) {
         others.marked_objects -= counted.objects;
         others.marked_granules -= counted.granules;

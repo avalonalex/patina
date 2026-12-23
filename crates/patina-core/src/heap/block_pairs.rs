@@ -17,7 +17,9 @@
 //! refuses, in every build, an address that is not a granule of the data,
 //! with one check for both words: the release
 //! build's range check at the trust boundary (§11.3), where a forged or
-//! stale word would otherwise become a pointer. A check build also refuses
+//! stale word would otherwise become a pointer. Every build refuses a word of
+//! another kind too, by its tag (#1196), which a caller that has tested the
+//! tag, as every primitive has, does not pay for again. A check build also refuses
 //! a word whose stamp is not its granule's (`Regions::check_stamp`), the
 //! block side of #621's slot checks, and asserts that no word an accessor
 //! reads is `GC_POISON`, 5b.1's accessor assertion.
@@ -51,6 +53,16 @@ fn read_poison(ptr: TaggedValue) -> ! {
     )
 }
 
+/// The refusal of a word of another kind by an accessor of a `what`, in every
+/// build: read as one, another object's header or raw words would be
+/// answered as values, or written over (#1196).
+#[cold]
+#[inline(never)]
+#[track_caller]
+pub(super) fn another_kind(what: &str, value: TaggedValue) -> ! {
+    panic!("a {what} is expected, not {:#018x}", value.raw())
+}
+
 impl Heap {
     /// The heap's carved reservation.
     ///
@@ -69,12 +81,14 @@ impl Heap {
     ///
     /// # Panics
     ///
-    /// In a check build, where `ptr` is stale; in every build, where its
-    /// address is not in the reservation's data.
+    /// In a check build, where `ptr` is stale; in every build, where it is
+    /// no pair, or its address is not in the reservation's data.
     #[inline(always)]
     #[track_caller]
     fn pair_slots(&self, ptr: TaggedValue) -> (&HeapSlot, &HeapSlot) {
-        debug_assert!(ptr.is_pair());
+        if !ptr.is_pair() {
+            another_kind("pair", ptr);
+        }
         let regions = self.regions();
         let word = ptr.to_word();
         regions.check_stamp(word);
@@ -297,6 +311,51 @@ mod tests {
         // it.
         let forged = unsafe { TaggedValue::from_word(Word::from_raw(below | PAIR_TAG)) };
         heap.car(forged);
+    }
+
+    /// A word of another kind is refused by each accessor, in every build
+    /// (#1196), on the heap and on a context: a vector's header is no car.
+    #[test]
+    fn an_accessor_refuses_another_kind_in_every_build() {
+        use crate::heap::block_units::refusal;
+        use crate::{GcDriver, Instance, Value};
+        let shared = crate::heap::new_shared_heap();
+        let mut heap = shared.borrow_mut();
+        let others = [
+            fixnum(1),
+            TaggedValue::NULL,
+            heap.alloc_vector_fill(2, fixnum(1)),
+            heap.alloc_str("ab"),
+            heap.alloc_bytevector([1]),
+            heap.values_from(vec![]),
+        ];
+        type Access = fn(&mut Heap, TaggedValue);
+        let accesses: [Access; 4] = [
+            |heap, v| {
+                let _ = heap.car(v);
+            },
+            |heap, v| {
+                let _ = heap.cdr(v);
+            },
+            |heap, v| heap.set_car(v, fixnum(1)),
+            |heap, v| heap.set_cdr(v, fixnum(1)),
+        ];
+        for other in others {
+            for access in accesses {
+                let message = refusal(|| access(&mut heap, other));
+                assert!(message.contains("a pair is expected"), "{message}");
+            }
+        }
+        drop(heap);
+        let instance = Instance::default();
+        let mut driver = GcDriver::acquire(&shared).unwrap();
+        driver.mutate(&instance, |cx| {
+            let vector = cx.alloc_vector(vec![Value::fixnum(1)]);
+            let message = refusal(|| {
+                let _ = cx.car(vector);
+            });
+            assert!(message.contains("a pair is expected"), "{message}");
+        });
     }
 
     /// 5b.1's stamp at an accessor: a pair whose word carries a stamp not

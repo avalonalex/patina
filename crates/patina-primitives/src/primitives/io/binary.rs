@@ -248,18 +248,11 @@ pub(super) fn write_bytevector<'gc>(
         });
     }
 
-    // Get bytevector bytes
-    let bytes = {
-        cx.get_bytevector_bytes(args[0]).ok_or_else(|| {
-            EvalError::TypeError(
-                "write-bytevector: first argument must be a bytevector".to_string(),
-            )
-        })?
-    };
+    let bv_len = cx.bytevector_len(args[0]).ok_or_else(|| {
+        EvalError::TypeError("write-bytevector: first argument must be a bytevector".to_string())
+    })?;
 
     let port = get_binary_output_port(cx, args, 1)?;
-
-    let bv_len = bytes.len();
 
     let start = if args.len() > 2 {
         get_fixnum_index(args[2], "write-bytevector", bv_len)?
@@ -279,7 +272,8 @@ pub(super) fn write_bytevector<'gc>(
         bv_len
     };
 
-    match port.write_bytevector(&bytes[start..end]) {
+    let bytes = cx.bytevector_range(args[0], start..end);
+    match port.write_bytevector(&bytes.expect("a bytevector, by its length")) {
         Ok(()) => Ok(Value::UNSPECIFIED),
         Err(e) => Err(EvalError::IOError(e.to_string())),
     }

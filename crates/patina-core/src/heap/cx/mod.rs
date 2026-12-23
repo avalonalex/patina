@@ -177,6 +177,7 @@ use crate::{CoreModel, RootProvider, RootToken};
 pub mod funnel;
 mod methods;
 
+pub use super::block_strings::Chars;
 pub use super::block_vectors::Elements;
 pub use funnel::{
     CellValue, ClosureFree, ConvertedParamValue, Fresh, MachinePromiseBox, MachineVectorElem,
@@ -337,10 +338,42 @@ impl<'gc> Cx<'gc> {
         self.heap.borrow().get_rational(v.tagged())
     }
 
-    /// [`Heap::get_string_chars`], as a borrow tied to `&self`.
+    /// The string `s`'s characters, read in place: a view that borrows this
+    /// context, so nothing allocates or stores while it is held
+    /// ([`Heap::string_chars`]; 5d.3, #1056). Panics if `s` is no string.
     #[inline]
+    pub fn string_chars(&self, s: Value<'gc>) -> Chars<'_> {
+        Chars::new(self.heap.borrow(), s.tagged())
+    }
+
+    /// The string `s`'s characters as a slice, borrowed: what
+    /// [`Self::string_chars`] replaces (5d.3, #1056). It stays until stage
+    /// 5e (#1057), whose stores through `&Cx` a slice of an object's words
+    /// could not stand beside. Panics if `s` is no string.
+    ///
+    /// ```compile_fail
+    /// #![deny(deprecated)]
+    /// use patina_core::{Cx, Value};
+    ///
+    /// fn first<'gc>(cx: &Cx<'gc>, s: Value<'gc>) -> char {
+    ///     cx.get_string_chars(s)[0]
+    /// }
+    /// ```
+    ///
+    /// ```
+    /// #![deny(deprecated)]
+    /// use patina_core::{Cx, Value};
+    ///
+    /// fn first<'gc>(cx: &Cx<'gc>, s: Value<'gc>) -> char {
+    ///     cx.string_chars(s).at(0)
+    /// }
+    /// ```
+    #[deprecated(
+        note = "use `Cx::string_chars`, which reads each character as it is asked for; a \
+                slice of a string's characters goes at stage 5e (#1057)"
+    )]
     pub fn get_string_chars(&self, s: Value<'gc>) -> Ref<'_, [char]> {
-        Ref::map(self.heap.borrow(), |h| h.get_string_chars(s.tagged()))
+        self.string_chars(s).into_slice()
     }
 
     /// `string-fill!`'s write: `ch` into `range` of the string `s`, in place,
@@ -361,6 +394,24 @@ impl<'gc> Cx<'gc> {
         self.heap
             .borrow_mut()
             .string_copy_chars(s.tagged(), at, chars);
+    }
+
+    /// `string-copy!`'s write from a string: the characters `range` of
+    /// `from` into the string `to` from `at`, right where the two are one
+    /// string and the ranges overlap (5d.3, #1056). Panics if either is no
+    /// string, or a range passes its end; the caller checks both first.
+    pub fn string_copy_from(
+        &mut self,
+        to: Value<'gc>,
+        at: usize,
+        from: Value<'gc>,
+        range: std::ops::Range<usize>,
+    ) {
+        assert!(
+            to.is_string() && from.is_string(),
+            "Cx::string_copy_from: not a string"
+        );
+        (self.heap.borrow_mut()).string_copy_from(to.tagged(), at, from.tagged(), range);
     }
 
     /// [`Heap::get_symbol_name`], as a borrow tied to `&self`.

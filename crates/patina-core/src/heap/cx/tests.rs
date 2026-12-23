@@ -203,6 +203,38 @@ fn the_deprecated_slice_reads_as_the_view_does() {
     });
 }
 
+/// As a vector's, a string's characters (5d.3, #1056): the deprecated slice,
+/// and the constructors that take an owned buffer and those that do not.
+#[test]
+#[expect(deprecated, reason = "the deprecated method is what this tests")]
+fn the_deprecated_slice_of_characters_reads_as_the_view_does() {
+    let heap = new_shared_heap();
+    let instance = Instance::default();
+    let mut driver = GcDriver::acquire(&heap).unwrap();
+    driver.mutate(&instance, |cx| {
+        for len in [0, 3, 3_000] {
+            let made: Vec<char> = ['a', 'λ', '𝔘'].into_iter().cycle().take(len).collect();
+            let string = cx.alloc_string_chars_from(&made);
+            assert_eq!(&*cx.get_string_chars(string), &made[..]);
+            let chars = cx.string_chars(string);
+            assert_eq!((chars.len(), chars.is_empty()), (len, len == 0));
+            assert_eq!(chars.to_vec(), made);
+            assert!(chars.iter().eq(made.iter().copied()));
+            assert_eq!(chars.get(1), made.get(1).copied());
+            let text = chars.to_utf8();
+            drop(chars);
+            let again = [cx.alloc_str(&text), cx.alloc_string(text)];
+            for other in again.into_iter().chain([cx.alloc_string_chars(made)]) {
+                assert!(cx.string_chars(other).view() == cx.string_chars(string).view());
+            }
+        }
+        let bytes = cx.alloc_bytevector_from(&[1, 2, 3]);
+        let owned = cx.alloc_bytevector(vec![1, 2, 3]);
+        assert!(cx.tagged_values_equal(bytes, owned));
+        assert_eq!(cx.bytevector_range(bytes, 1..3), Some(vec![2, 3]));
+    });
+}
+
 #[test]
 fn ranges_store_and_fill_a_run_of_elements() {
     with_cx(|cx| {
@@ -250,7 +282,7 @@ fn strings_are_written_through_the_context() {
         let s = cx.alloc_string("abcde".into());
         cx.string_fill(s, 'x', 1..3);
         cx.string_copy_chars(s, 3, &['y', 'z']);
-        assert_eq!(&*cx.get_string_chars(s), ['a', 'x', 'x', 'y', 'z']);
+        assert_eq!(cx.string_chars(s).to_utf8(), "axxyz");
         assert_eq!(cx.get_string_contents(s).as_deref(), Some("axxyz"));
     });
 }

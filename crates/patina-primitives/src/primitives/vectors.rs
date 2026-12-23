@@ -65,24 +65,6 @@ fn get_index<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, fn_name: &str) -> Result<usize, 
     )))
 }
 
-/// Extract string characters from a value
-fn get_string_chars<'gc>(
-    cx: &Cx<'gc>,
-    tv: Value<'gc>,
-    fn_name: &str,
-) -> Result<Vec<char>, EvalError> {
-    if tv.is_string() {
-        return Ok(cx.get_string_chars(tv).to_vec());
-    }
-    if let Some(s) = cx.get_string_contents(tv) {
-        return Ok(s.chars().collect());
-    }
-    Err(EvalError::TypeError(format!(
-        "{} expects a string",
-        fn_name
-    )))
-}
-
 // ========== Vector Primitives ==========
 
 pub(super) fn make_vector<'gc>(
@@ -311,7 +293,7 @@ pub(super) fn vector_to_string<'gc>(
         chars
     };
 
-    Ok(cx.alloc_string_chars(chars))
+    Ok(cx.alloc_string_chars_from(&chars))
 }
 
 pub(super) fn string_to_vector<'gc>(
@@ -325,7 +307,12 @@ pub(super) fn string_to_vector<'gc>(
         });
     }
 
-    let chars = get_string_chars(cx, args[0], "string->vector")?;
+    if !args[0].is_string() {
+        return Err(EvalError::TypeError(
+            "string->vector expects a string".to_string(),
+        ));
+    }
+    let len = cx.string_char_len(args[0]);
 
     let start = if args.len() >= 2 {
         get_index(cx, args[1], "string->vector")?
@@ -336,18 +323,19 @@ pub(super) fn string_to_vector<'gc>(
     let end = if args.len() >= 3 {
         get_index(cx, args[2], "string->vector")?
     } else {
-        chars.len()
+        len
     };
 
-    if start > end || end > chars.len() {
+    if start > end || end > len {
         return Err(EvalError::IndexOutOfBounds(
             "indices out of bounds".to_string(),
         ));
     }
 
-    let elements: Vec<Value<'gc>> = chars[start..end]
+    let elements: Vec<Value<'gc>> = (cx.string_chars(args[0]).view())
+        .range(start..end)
         .iter()
-        .map(|c| Value::character(*c))
+        .map(Value::character)
         .collect();
     Ok(cx.alloc_vector(elements))
 }
