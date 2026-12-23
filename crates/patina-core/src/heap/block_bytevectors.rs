@@ -359,7 +359,7 @@ mod tests {
     /// been read first (R7RS 6.9, `bytevector-copy!`).
     #[test]
     fn a_store_changes_its_bytes_alone() {
-        for len in [100, 9_000] {
+        for len in [100, if cfg!(miri) { 101 } else { 9_000 }] {
             let mut heap = Heap::new();
             let object = heap.alloc_bytevector_fill(len, 0xFF);
             let next = heap.alloc_bytevector(bytes(0..len));

@@ -601,7 +601,7 @@ mod tests {
     /// slice, and a run from a string.
     #[test]
     fn a_store_changes_its_characters_alone() {
-        for len in [8, 40, 3_000] {
+        for len in [8, 40, if cfg!(miri) { 41 } else { 3_000 }] {
             let mut heap = Heap::new();
             let string = heap.alloc_string_fill(len, 'a');
             let next = heap.alloc_string_with(len, nth);

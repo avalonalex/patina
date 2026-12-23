@@ -224,11 +224,14 @@ pub(super) fn check_header(what: &str, header: patina_gc::Word) {
 /// rounding, the inline bump's last and the slow path's first (256 B, 257),
 /// the small-object space's last (8 KiB) and the large-object space's
 /// first, more than one page of it, and more than a block. A string of a
-/// length between takes the units that fit.
-#[cfg(test)]
+/// length between takes the units that fit. Under Miri, which runs the
+/// tests' loops some thousand times slower, the fewest that take each path.
+#[cfg(all(test, not(miri)))]
 pub(super) const LENGTHS_OF_BYTES: [usize; 18] = [
     0, 1, 4, 8, 9, 12, 13, 240, 248, 249, 256, 4_000, 8_180, 8_184, 8_185, 8_192, 16_400, 70_000,
 ];
+#[cfg(all(test, miri))]
+pub(super) const LENGTHS_OF_BYTES: [usize; 5] = [0, 1, 12, 249, 8_192];
 
 /// Whether `object` is in the large-object space.
 #[cfg(test)]

@@ -136,9 +136,8 @@ impl BitSet {
 }
 
 /// Mark bits for the arena, sized to its length at collection start, the
-/// counts of what the blocks hold,
-/// and the payload bytes of the objects marked. Produced by
-/// [`GcVisitor::finish`], consumed by `Heap::sweep`.
+/// counts of what the blocks hold, and the payload bytes of the objects
+/// marked. Produced by [`GcVisitor::finish`], consumed by `Heap::sweep`.
 #[derive(Debug)]
 pub struct MarkBits {
     /// The pairs' marks, which the collector's blocks hold since pairs

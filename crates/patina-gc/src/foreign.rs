@@ -1,9 +1,8 @@
 //! A space the marker does not own (5a.12c's groundwork, #1053): the
 //! embedder's objects outside the blocks, which `MarkRegion` marks and
 //! traces through [`ForeignSpace`] while they last. In production these
-//! are core's arenas, one of the four left since 5d.3 (#1056), from the switch
-//! (5a.12c) until #1057 deletes
-//! them and this trait with them.
+//! are core's arenas, from the switch (5a.12c) until #1057 deletes the last,
+//! the one of the four left since 5d.3 (#1056), and this trait with it.
 //!
 //! The marker asks the blocks first: a word they validate is theirs, and
 //! any other reference goes to the foreign space, whose answer of `None`

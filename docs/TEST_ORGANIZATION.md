@@ -426,7 +426,7 @@ controls are restated for a granule's stamp (`heap::check`,
   a legal character, so a poisoned string is refused by its header, and the
   check of a unit refuses what is no character at all.
 
-Compile-fail doctests on `Chars` and `Heap::get_bytevector_bytes` hold the rule
+Compile-fail doctests on `StringChars` and `Heap::get_bytevector_bytes` hold the rule
 that nothing lends a slice of either. The deprecated `Cx::get_string_chars`,
 which does until 5e, has its own, and
 `heap::cx::tests::the_deprecated_slice_of_characters_reads_as_the_view_does`.
