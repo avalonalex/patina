@@ -365,8 +365,14 @@ frontend pipeline and compiles direct-style (no CPS transform).
 
 ## 9. String Representation: Fixed-Width Character Array
 
-**Decision:** Strings are stored as `Vec<char>` (32-bit Unicode codepoints).
-O(1) `string-ref`/`string-set!` as required by R7RS. External interface is UTF-8.
+**Decision:** A string holds a fixed-width unit a character, a 32-bit Unicode
+scalar value. O(1) `string-ref`/`string-set!` as required by R7RS. External
+interface is UTF-8.
+
+The characters were a `Vec<char>` until GC stage 5d.3 (#1056), and are the
+string object's own words since (`docs/GC_DESIGN.md` §3.2). The owner kept
+UTF-32 over UTF-8 then (D1a (a), 2026-12-23): UTF-8 would halve the bytes of
+most strings, but make `string-ref` a search or need an index beside the text.
 
 ---
 

@@ -214,8 +214,10 @@ def rows_by_backend(results):
 def payload_shares(default):
     """The shares of allocations whose payload needs `Drop` and whose payload
     is shared state (#931), over `default`, {workload: summary}: by objects,
-    and by arena slots, where every vector and string slot owns a buffer.
-    K9 reads the second. A variant's flag is the census's, from its
+    and by arena slots, where every vector and string slot owned a buffer
+    until GC stages 5d.2 and 5d.3 moved them into the blocks (#1056), which
+    a binary says in `slot_drop`; one before 5d.3 writes no such line. K9
+    reads the second. A variant's flag is the census's, from its
     payload's types, and counts if any workload saw it set; a run that read
     no flags (a binary before #931) gives none."""
     allocations = sum(d['alloc_total'] for d in default.values())
@@ -231,7 +233,8 @@ def payload_shares(default):
     def objects(pick):
         return sum(sum(c for i, c in enumerate(d['obj_variant']) if pick(i)) for d in default.values())
 
-    slots = sum(d['alloc_by_arena'][1] + d['alloc_by_arena'][2] for d in default.values())
+    slots = sum(sum(n for n, drops in zip(d['alloc_by_arena'][1:3], d.get('slot_drop', [1, 1])) if drops)
+                for d in default.values())
     drop_objects = objects(lambda i: drops[i])
 
     def by_variant(pick):
@@ -379,7 +382,7 @@ def report_lines(r):
         f'pairs {pct(r["mix_pairs"])}, flonums {pct(r["mix_flonums"])}, vectors {pct(r["mix_vectors"])}, '
         f'cells {pct(r["mix_cells"])}',
         f'payloads: {pct(r.get("drop_share_objects"))} of allocations need Drop in object variants, '
-        f'{pct(r.get("drop_share_slots"))} with vector and string slots; '
+        f'{pct(r.get("drop_share_slots"))} with the vector and string slots that own a buffer; '
         # GC stage 4g's gate holds this at or below 0.05% on the VM (#1027).
         f'{pct(r.get("shared_share_objects"), 3)} hold shared state (SHARED_PAYLOADS)',
         'payloads needing Drop by kind: ' + by_kind(r.get('drop_by_variant')),

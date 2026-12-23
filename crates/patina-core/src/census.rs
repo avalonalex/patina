@@ -1162,6 +1162,9 @@ pub(crate) mod imp {
             "variant_drop {:?}",
             s.variant_drop.map(|drops| drops as u8)
         );
+        // Whether a vector's and a string's slot owns a buffer: no longer,
+        // since they are in the blocks (5d.2 and 5d.3, #1056).
+        let _ = writeln!(w, "slot_drop {:?}", [0u8; 2]);
         let _ = writeln!(w, "closure_fv {:?}", s.closure_free_vars);
         let _ = writeln!(w, "record_fields {:?}", s.record_fields);
         let _ = writeln!(w, "values_len {:?}", s.values_len);

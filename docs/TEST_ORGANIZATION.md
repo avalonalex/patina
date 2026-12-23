@@ -403,6 +403,34 @@ no slice of a vector's elements. The deprecated `Cx::vector_slice`, which does
 until 5e, has one of its own under `deny(deprecated)`, and
 `heap::cx::tests::the_deprecated_slice_reads_as_the_view_does`.
 
+### Strings and bytevectors in the blocks (5d.3, #1056)
+
+`heap::block_strings::tests` and `heap::block_bytevectors::tests` do the same
+for strings and bytevectors, at the lengths that change something: a
+granule's rounding, a line, the small-object space's last (2,046 characters,
+8,184 bytes), a page of the large-object space, and more than a block of it.
+Each checks its constructors against one another, copies and concatenations,
+a copy within one object in both directions of overlap, a store beside its
+neighbours, a range past the end, which is refused before anything is
+written, and the bytes the account is charged. #621's string and bytevector
+controls are restated for a granule's stamp (`heap::check`,
+`heap::gc::tests::marking_a_free_string_panics`), with
+`string_char_of_a_freed_string`, `string_copy_from_a_freed_string` and
+`bytevector_u8_ref_of_a_freed_bytevector` beside them, and these are new:
+
+- `a_string_word_outside_the_reservation_is_refused_in_every_build` and
+  `a_bytevector_word_outside_the_reservation_is_refused_in_every_build`, in
+  the plain release build too;
+- `a_read_refuses_gc_poison_and_what_is_no_character` and
+  `a_read_refuses_gc_poison`, a check build's. Half of a `GC_POISON` word is
+  a legal character, so a poisoned string is refused by its header, and the
+  check of a unit refuses what is no character at all.
+
+Compile-fail doctests on `Chars` and `Heap::get_bytevector_bytes` hold the rule
+that nothing lends a slice of either. The deprecated `Cx::get_string_chars`,
+which does until 5e, has its own, and
+`heap::cx::tests::the_deprecated_slice_of_characters_reads_as_the_view_does`.
+
 ### The address form of a pair (5b.2, #1054)
 
 `heap::block_pairs::tests` reads and writes a block pair through every twin
@@ -3550,8 +3578,9 @@ and it records:
   edit), as `variant_drop`. The runner reads it with `SHARED_PAYLOADS`
   (`reentry_lint_control.rs`, whose variants it parses, so that the list
   has one home) and reports two shares of allocations: whose payload needs
-  `Drop`, by object variants and counting every vector and string slot,
-  which owns a buffer; and whose payload is shared state, to three
+  `Drop`, by object variants and counting every vector and string slot that
+  owns a buffer, none since GC stages 5d.2 and 5d.3 (#1056), as the binary's
+  `slot_drop` says; and whose payload is shared state, to three
   decimals. Since GC stage 4g.9 (#1027) it also reports each kind's share
   of both (`drop_by_variant` and `shared_by_variant`, printed as the lines
   "payloads needing Drop by kind: …" and "payloads holding shared state by

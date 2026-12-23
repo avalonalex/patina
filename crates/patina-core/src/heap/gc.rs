@@ -135,7 +135,8 @@ impl BitSet {
     }
 }
 
-/// Mark bits for all four arenas, sized to arena lengths at collection start,
+/// Mark bits for the arena, sized to its length at collection start, the
+/// counts of what the blocks hold,
 /// and the payload bytes of the objects marked. Produced by
 /// [`GcVisitor::finish`], consumed by `Heap::sweep`.
 #[derive(Debug)]
