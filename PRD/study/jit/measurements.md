@@ -5,10 +5,10 @@ What limits the VM's speed today, what cheaper changes than a JIT buy, and how m
 - **Date and revision:** 2026-12-23, `main` at `a8469135`, plain release build.
 - **Machine:** Apple M4 Pro (8 performance and 4 efficiency cores), 24 GiB, macOS 27.2, Rust 1.97.1. Nothing was
   measured on x86-64.
-- **Method:** instructions and cycles come from `/usr/bin/time -l`, as the difference of a long and a short run, so
-  that process start-up is subtracted. `Malloc…` variables were out of the environment. Other sessions were compiling
-  on the machine for part of the day. Instruction counts repeat to 0.5%. The cycle ratio of one program repeats to about
-  10% (24% at worst), and the means below to about 2%.
+- **Method:** instructions and cycles come from `/usr/bin/time -l`, as the difference of a long and a short run, so that
+  process start-up is subtracted. `Malloc…` variables were out of the environment. Other sessions were compiling on the
+  machine for part of the day. Instruction counts repeat to 0.5%. The cycle ratio of one program repeats to about 10%
+  (24% at worst), and the means below to about 2%.
 - **Programs:** the R7RS benchmark programs in a local Larceny checkout, read in place and not copied here, with inputs
   cut so that an iteration takes milliseconds.
 - **Tags:** [P] measured here. [S] read in source. [I] inference or prediction.
@@ -16,39 +16,41 @@ What limits the VM's speed today, what cheaper changes than a JIT buy, and how m
 
 ## Summary
 
-1. The VM takes **25 times** as long as Chez Scheme (geometric mean, 40 programs), 1.9 times as long as Gauche's bytecode
-   interpreter (44) and 0.55 times as long as Chibi's (41) [P].
+1. The VM takes **25 times** as long as Chez Scheme (geometric mean, 40 programs), 1.9 times as long as Gauche's
+   bytecode interpreter (44) and 0.55 times as long as Chibi's (41) [P].
 2. Most of the time is in the interpreter: 88% in the median of 40 programs, and 57–64% in the three that do little but
    float arithmetic, where boxing and primitives take the rest [P].
 3. **Two small interpreter changes made the VM 1.58 times as fast** over 36 programs: inlining the dispatch function
    (one attribute, 1.35 times alone) and compiling `let` in place instead of as a closure call. A third, no box for a
    local procedure bound once, removes 5% more of the instructions [P].
-4. No Cranelift code was compiled. A hand-written C model of compiled code, under the frame rules of
-   `PRD/GC_PRD.md` §11, runs `fib` in 5.4 cycles a call against today's 102. An interpreter with a compact encoding,
-   written in stable Rust, needs 40 [P].
+4. No Cranelift code was compiled. A hand-written C model of compiled code, under the frame rules of `PRD/GC_PRD.md`
+   §11, runs `fib` in 5.4 cycles a call against today's 102. An interpreter with a compact encoding, written in stable
+   Rust, needs 40 [P].
 5. **Filling each new window nearly doubles the cost of a compiled call**, even with vector stores [P].
-6. Returning by an indirect jump costs the same as a native return on this machine, except where one procedure returns to
-   many call sites in random order. There it costs 17–20 cycles more [P].
+6. Returning by an indirect jump costs the same as a native return on this machine, except where one procedure returns
+   to many call sites in random order. There it costs 17–20 cycles more [P].
 7. Predicted for the suite, relative to today: a compact interpreter 2.7 times, tier 1 4.4–4.9 times, or 3.6 if its code
    is half as good as assumed. **So tier 1 is worth about 1.4–1.8 times over a good interpreter**, and about 4 times on
    call-bound programs [I].
 8. **At Cranelift's published compile cost a hot body must be entered about 40,000 times before compiling it pays,** not
-   1,000. With a threshold set that way, Cranelift and a template JIT come within about 5% of each other in runs of 0.3 s
-   or more. Compiling on a second thread closes the gap in shorter ones too [I].
+   1,000. With a threshold set that way, Cranelift and a template JIT come within about 5% of each other in runs of
+   0.3 s or more. Compiling on a second thread closes the gap in shorter ones too [I].
 9. Hot code is small. At a threshold of 1,000 entries the median program compiles 12 bodies and 181 bytecodes [P].
-10. **93% of executed closure calls go to a callee that needs no profile to find** (mean of 41 programs): a `let`, a local
-    procedure in a cell, or a global. 43% are a procedure calling itself. No arithmetic site saw both fixnums and other
-    numbers in any program [P].
-11. **In compiled code, self-tagged flonums pay only if the compiler carries the decoded number beside the tagged word.**
-    Then a float loop runs 3.3–6.1 times as fast as with boxes. Without that, it runs at 0.6–1.1 times their speed [P].
-12. **The design the PRD recommends** (every result stored at once, windows not filled) is predicted to run 1.6–1.7 times
-    as fast as the compact interpreter in runs of 1 s with its compile time counted, and 1.24 times if its code is twice
-    as dear [I].
+10. **93% of executed closure calls go to a callee that needs no profile to find** (mean of 41 programs): a `let`, a
+    local procedure in a cell, or a global. 43% are a procedure calling itself. No arithmetic site saw both fixnums and
+    other numbers in any program [P].
+11. **In compiled code, self-tagged flonums pay only if the compiler carries the decoded number beside the tagged
+    word.** Then a float loop runs 3.3–6.1 times as fast as with boxes. Without that, it runs at 0.6–1.1 times their
+    speed [P].
+12. **The design the PRD recommends** (every result stored at once, windows not filled) is predicted to run
+    1.6–1.7 times as fast as the compact interpreter in runs of 1 s with its compile time counted, and 1.24 times if its
+    code is twice as dear [I].
 
 ## 1. Where the VM stands
 
-Time of one iteration, Patina over the other system. Chez ran each program as a script at its default optimization level,
-with top-level definitions open to change, which is the fairer comparison. As closed programs they ran 5% faster still.
+Time of one iteration, Patina over the other system. Chez ran each program as a script at its default optimization
+level, with top-level definitions open to change, which is the fairer comparison. As closed programs they ran 5% faster
+still.
 
 | Against | Programs | Geometric mean | Median |
 |---|---|---|---|
@@ -57,13 +59,13 @@ with top-level definitions open to change, which is the fairer comparison. As cl
 | Gauche 0.9.15 | 44 | 1.89 | 2.3 |
 | Chibi 0.12.0 | 41 | 0.55 | 0.65 |
 
-`ack`, `earley`, `graphs`, `lattice` and `mperm` hit the limit of 25 s for a run and are left out. A dash marks a program
-that one system could not run or finish. Gambit is not installed here.
+`ack`, `earley`, `graphs`, `lattice` and `mperm` hit the limit of 25 s for a run and are left out. A dash marks a
+program that one system could not run or finish. Gambit is not installed here.
 
 **Interpreter** is the share of samples in the dispatch loop, calls, returns and frames; the rest is primitives,
 allocation and collection. Memory moves count as interpreter, which overstates it for `string` (string copying) and for
-`ctak` and `fibc`, where about 45% of all samples copy continuations. **Hot bodies** are procedure bodies entered at least
-1,000 times in a run of about 0.12 s, with their total bytecodes and non-tail calls.
+`ctak` and `fibc`, where about 45% of all samples copy continuations. **Hot bodies** are procedure bodies entered at
+least 1,000 times in a run of about 0.12 s, with their total bytecodes and non-tail calls.
 
 | Program | Time over Chez | over Gauche | over Chibi | Interpreter | Hot bodies | Their bytecodes | Their calls |
 |---|---|---|---|---|---|---|---|
@@ -143,10 +145,10 @@ not carry over:** Chez's authors gained 1.44 times from the same transformation
 dispatch costs far more than the box, and the gain is 5%.
 
 The R7RS suite passed (1,226 of 1,226) with inlining alone, with the first two changes, and with all three, the last two
-also under `PATINA_GC_STRESS=64` [P]. With inlining alone, a debug build also passed the VM crate's 191 tests and the 900
-integration tests that are not ignored [P]. No other test was run on the prototypes.
-Link-time optimization on top of the inlining gave nothing: fat LTO with one codegen unit retired 1% more instructions
-over ten programs, thin LTO with `panic=abort` 1% fewer [P].
+also under `PATINA_GC_STRESS=64` [P]. With inlining alone, a debug build also passed the VM crate's 191 tests and the
+900 integration tests that are not ignored [P]. No other test was run on the prototypes. Link-time optimization on top
+of the inlining gave nothing: fat LTO with one codegen unit retired 1% more instructions over ten programs, thin LTO
+with `panic=abort` 1% fewer [P].
 
 On loops of a few bytecodes, before inlining, per iteration:
 
@@ -203,14 +205,14 @@ Instructions and cycles per call:
 | native code without VM frames | 15 / 3 | 23 / 3.5 |
 | Chez, script | – / 4.4 | – / 4.0 |
 
-Per iteration of a loop over two variables: the VM today (named `let`) 799 / 91, the Rust interpreter 174 / 34, fragments
-through frame slots 49 / 8.2, cached 20 / 3.1, cached with each result also written at once 29 / 4.8. With the loop's
-procedure known, cached is 11 / 2.2 and written at once 18 / 2.7. Reversing a list, one `cons` a step: C interpreter 180 / 27, cached
-fragments 24 / 15. Searching one: 184 / 23 and 18 / 3.3.
+Per iteration of a loop over two variables: the VM today (named `let`) 799 / 91, the Rust interpreter 174 / 34,
+fragments through frame slots 49 / 8.2, cached 20 / 3.1, cached with each result also written at once 29 / 4.8. With the
+loop's procedure known, cached is 11 / 2.2 and written at once 18 / 2.7. Reversing a list, one `cons` a step: C
+interpreter 180 / 27, cached fragments 24 / 15. Searching one: 184 / 23 and 18 / 3.3.
 
-**The interpreter gains from its loop, not from a denser instruction** ([`interp_enum.rs`](probes/model/interp_enum.rs)).
-The rows above decode packed 32-bit words. The same loop over typed instructions, a Rust `enum` with named fields, is as
-fast or faster, and at 24 bytes an instruction as fast as at 8 [P]:
+**The interpreter gains from its loop, not from a denser instruction**
+([`interp_enum.rs`](probes/model/interp_enum.rs)). The rows above decode packed 32-bit words. The same loop over typed
+instructions, a Rust `enum` with named fields, is as fast or faster, and at 24 bytes an instruction as fast as at 8 [P]:
 
 | Instructions | `fib` | `tak` | loop |
 |---|---|---|---|
@@ -226,17 +228,17 @@ smaller instructions; the VM's take up to 40 bytes.
 - **The window fill is the largest single cost left.** Frame invariant 1 (`GC_PRD.md` §11.1) has every push fill the
   registers that are not parameters. `fib` has 13 registers and one parameter. Without the fill a call takes 5.4 cycles
   instead of 10–13.
-- **Fragments cost no more than native calls here.** With the callee known on both sides, the VM's frames cost 1–2 cycles
-  a call against native code that has none.
-- **A return floor is nearly free.** A return owes more than a jump: it may have to close a prompt or a handler, or leave
-  a nested loop. One word that holds the deepest frame with such a duty covers all of them
+- **Fragments cost no more than native calls here.** With the callee known on both sides, the VM's frames cost
+  1–2 cycles a call against native code that has none.
+- **A return floor is nearly free.** A return owes more than a jump: it may have to close a prompt or a handler, or
+  leave a nested loop. One word that holds the deepest frame with such a duty covers all of them
   ([`checks/source.md`](checks/source.md), D4). Comparing the frame with it costs 1 to 4 instructions a call and no
   cycles that these runs could tell from noise.
 - **Write-through is cheap.** If every result goes to its frame slot at once and later reads come from a register, the
   frame is the interpreter's after every bytecode, and compiled code can stop at any of them with nothing to save. That
   costs 1.6 cycles a call in `fib`, 2.8 in `tak` and under 2 for a loop's turn, against storing only before calls.
-- **Caching values between calls is worth 2–3 cycles a call** in these procedures, where almost every bytecode is next to
-  a call. Loops gain more.
+- **Caching values between calls is worth 2–3 cycles a call** in these procedures, where almost every bytecode is next
+  to a call. Loops gain more.
 
 ## 4. Returning by an indirect jump
 
@@ -279,13 +281,13 @@ executed bytecodes, and the same for 36 of them with `let` in place:
 - **`let` in place removes 15% of all bytecodes** (geometric mean of the 16 programs whose two runs did the same work).
 - **Procedures are short:** 8.7 bytecodes for each entry in the median program, in a window of 13 registers on average.
 - **The hot set is tiny.** Five bodies cover 90% of the bytecodes in the median program and ten cover 99%. The largest
-  hot body anywhere has 302 bytecodes. With a threshold of 1,000 entries the hot bodies cover at least 97.7% of
-  the bytecodes in every program but `string` (94.9%) and `compiler` (84.5%).
+  hot body anywhere has 302 bytecodes. With a threshold of 1,000 entries the hot bodies cover at least 97.7% of the
+  bytecodes in every program but `string` (94.9%) and `compiler` (84.5%).
 - **Fragments are small too:** 2.0 for each hot body and 7.5 bytecodes in each, counting only non-tail calls as cuts.
 - **Types are stable.** No arithmetic bytecode met fixnums on some executions and anything else on others.
-- **Call sites are mostly fixed.** A closure call reached a second callee in more than 1% of calls in only nine programs:
-  `scheme` 60%, `cpstak` 29%, `deriv` 16%, `peval` 9%, `conform` 8%, `compiler` 2.5%, `mazefun`, `nucleic` and `matrix`
-  1–2%.
+- **Call sites are mostly fixed.** A closure call reached a second callee in more than 1% of calls in only nine
+  programs: `scheme` 60%, `cpstak` 29%, `deriv` 16%, `peval` 9%, `conform` 8%, `compiler` 2.5%, `mazefun`, `nucleic` and
+  `matrix` 1–2%.
 
 **Where the callee of an executed closure call comes from** (41 programs, mean share of calls, today's bytecode):
 
@@ -323,18 +325,18 @@ primitive. The compact interpreter's are 14, 7, 4, 4 and 12. Both sets were chos
 - Chez is 30 times as fast as today's VM on the same programs, so even the best row leaves a factor of about four. That
   remainder is the work of an optimizing compiler (inlining, known calls, loops without frames, unboxed arithmetic) and
   of faster primitives, not of machine code as such.
-- **The ceiling is low.** The compact interpreter would spend 59% of the median program's time on bytecode. Compiled code
-  that took no time at all would make that program 2.5 times as fast, and a quarter of the programs less than 1.7 times
-  (32 programs with every input at hand).
+- **The ceiling is low.** The compact interpreter would spend 59% of the median program's time on bytecode. Compiled
+  code that took no time at all would make that program 2.5 times as fast, and a quarter of the programs less than
+  1.7 times (32 programs with every input at hand).
 - **Write-through frames cost about 6%.** With 0.25 cycles more for each result, the price of section 3, tier 1 is worth
   1.72 times over the compact interpreter instead of 1.82 (32 programs). The dearer costs that one of the proposals
   assumes (5.5 cycles for a call, 3 for a return, 14 for a primitive) give 1.60.
-- **The average leans on five call kernels.** Without `fib`, `tak`, `takl`, `ntakl` and `sum`, tier 1 is worth 1.64
-  times over the compact interpreter instead of 1.82, and 1.29 if its code is twice as dear. In 10 of the 32 programs
-  the gain is below 1.5 times.
+- **The average leans on five call kernels.** Without `fib`, `tak`, `takl`, `ntakl` and `sum`, tier 1 is worth
+  1.64 times over the compact interpreter instead of 1.82, and 1.29 if its code is twice as dear. In 10 of the 32
+  programs the gain is below 1.5 times.
 - The prediction is too high for `ctak`, whose interpreter share is largely copying of continuations.
-- Time outside the interpreter sets the limit. While it stays as it is, making the interpreted part 20 times as fast would
-  still give only 5.7 times.
+- Time outside the interpreter sets the limit. While it stays as it is, making the interpreted part 20 times as fast
+  would still give only 5.7 times.
 
 Speed over today's VM. The first two columns are measured, the other three predicted:
 
@@ -399,18 +401,19 @@ the time the run takes there; the worst program is in brackets.
 
 25–50 µs is what Teramim published for Cranelift; 0.3 µs and 1.18 are its figures for templates
 ([`cranelift-languages.md`](research/cranelift-languages.md)). **Break-even** is the entry count at which the time
-already lost to interpreting equals the cost of compiling, so waiting for it never costs more than twice the best choice.
+already lost to interpreting equals the cost of compiling, so waiting for it never costs more than twice the best
+choice.
 
-- **1,000 entries is far too early for Cranelift.** A compiled bytecode saves 3.9 cycles in the median program, and 25 µs
-  is 100,000 cycles. Hot bodies break even at 29,000 to 56,000 entries (quartiles; median 39,000), against 350 to 670 at
-  0.3 µs.
+- **1,000 entries is far too early for Cranelift.** A compiled bytecode saves 3.9 cycles in the median program, and
+  25 µs is 100,000 cycles. Hot bodies break even at 29,000 to 56,000 entries (quartiles; median 39,000), against 350 to
+  670 at 0.3 µs.
 - **A fixed low threshold makes some programs slower than the interpreter,** `compiler` by 2.7 times in a run of 0.1 s.
   A threshold taken from the measured cost and the body's size does not.
 - **With such a threshold the choice of code generator matters little here.** Cranelift is behind in runs under about
   half a second and ahead by about 5% in long ones.
-- **A second thread removes most of what is left,** and lets the threshold be low again: 1,000 entries is then the better
-  choice, no program loses, and Cranelift is ahead of templates from runs of 0.1 s. The compiling still costs memory and
-  a core: 8 ms in the median program and 392 ms in `compiler`, in a run of 1 s.
+- **A second thread removes most of what is left,** and lets the threshold be low again: 1,000 entries is then the
+  better choice, no program loses, and Cranelift is ahead of templates from runs of 0.1 s. The compiling still costs
+  memory and a core: 8 ms in the median program and 392 ms in `compiler`, in a run of 1 s.
 - Without one, at break-even and 25 µs, a run of 1 s spends 7 ms compiling in the median program and 67 ms at most.
 - **The design the PRD recommends,** with every result stored at once, by the same computation:
 
@@ -424,10 +427,10 @@ already lost to interpreting equals the cost of compiling, so waiting for it nev
   | | second thread, at 1,000 entries | 1.52 | 1.58 | 1.60 | 1.61 | 1.61 |
   | twice the model's, stores included | same thread, at break-even or at 6,000 | 1.12 | 1.17 | 1.21 | 1.24 | 1.27 |
 
-  Without the call kernels the first row reads 1.49 at 1 s, and 13 of the 28 programs gain less than 1.5 times. The rule of
-  6,000 entries is the one a compiler can apply, since it needs no knowledge of the future. Under it the 1 s column reads
-  1.62 and 1.53; without the call kernels 1.45 and 1.36; and 15 and 19 programs gain less than 1.5 times. Over today's VM
-  that is 4.3 and 4.1 times, and 3.3 at twice the cost.
+  Without the call kernels the first row reads 1.49 at 1 s, and 13 of the 28 programs gain less than 1.5 times. The rule
+  of 6,000 entries is the one a compiler can apply, since it needs no knowledge of the future. Under it the 1 s column
+  reads 1.62 and 1.53; without the call kernels 1.45 and 1.36; and 15 and 19 programs gain less than 1.5 times. Over
+  today's VM that is 4.3 and 4.1 times, and 3.3 at twice the cost.
 - **Faster runtime operations help the interpreter and the tier alike.** Runs of 1 s, 6,000 entries for each bytecode,
   [`plan.py`](probes/r7rs/plan.py) [I]. The second figure of a pair leaves out the five call kernels:
 
@@ -437,8 +440,8 @@ already lost to interpreting equals the cost of compiling, so waiting for it nev
   | a quarter less | 1.12 | 1.70 / 1.53 | 1.59 / 1.42 | 1.26 / 1.20 |
   | half | 1.27 | 1.82 / 1.65 | 1.68 / 1.51 | 1.30 / 1.24 |
 
-- **How dear may compiled code be?** The tier's gain falls to 1.5 times once every compiled bytecode costs 1.25 times the
-  model's figure, or 1.4 times once a quarter of the time outside bytecode is gone.
+- **How dear may compiled code be?** The tier's gain falls to 1.5 times once every compiled bytecode costs 1.25 times
+  the model's figure, or 1.4 times once a quarter of the time outside bytecode is gone.
 - **Slower compiling matters less than dearer code.** At 50 µs a bytecode instead of 25 the tier loses 2–3% in runs of
   1 s and 4–5% in runs of 0.1 s.
 - The computation spreads each body's entries evenly over the run. A program with phases gains less. It leaves out the
@@ -448,10 +451,16 @@ already lost to interpreting equals the cost of compiling, so waiting for it nev
 
 - **`length` hashes every pair.** `Heap::list_len` and `is_list` detect cycles with a `HashSet` under Rust's default
   hash (`patina-core/src/heap/mod.rs`, about line 3518). `(length l)` costs 117 cycles an element, against 79 for a loop
-  written in Scheme and run by the VM. Hashing takes at least 25% of `paraffins` and 17% of `destruc` [P]. Two pointers
-  moving at different speeds would do the same check in a few cycles.
-- **Continuation capture is copying.** In `ctak` and `fibc`, 44–49% of the samples copy frames or retire snapshots. A JIT
-  does not touch that.
+  written in Scheme and run by the VM. Hashing takes at least 25% of `paraffins` and 17% of `destruc` [P]. Two functions
+  in the same file, `spine` and `spine_is_circular`, find a cycle with a second pointer at half the speed and allocate
+  nothing; `list_len` and `is_list` could do the same.
+- **Continuation capture is copying.** In `ctak` and `fibc`, 44–49% of the samples copy frames or retire snapshots. A
+  JIT does not touch that.
+- **Start-up is loading, not running.** At `b17eea3f`, a script that only imports `(scheme base)` takes 41 M cycles, or
+  10 ms, and one that imports all fourteen R7RS-small libraries 49 M. One that imports eighteen R7RS-large libraries
+  takes 2,106 M, or half a second, and 7.0 G instructions [P]. A sampling profile of it shows macro expansion, scope
+  sets and hashing, and next to nothing in the dispatch loop. So neither a faster loop nor a JIT shortens it. The check
+  of root maps that the plan adds would lengthen it, and so needs a limit.
 
 ## 9. Two questions the GC plan leaves to its spike
 
@@ -480,8 +489,8 @@ fragment, and writes every result to a frame slot. Cycles per turn, two rounds w
 - **Carrying the decoded number beside the tagged word makes it 3.3 to 6.1 times as fast as boxes,** close to code that
   never boxes. The compiler keeps both in registers. The word is still made, tested and stored, but no later operation
   waits for it.
-- **That needs no type profile.** Decoding a word that is not a flonum gives a useless number, not a fault. So a loop can
-  carry the decoded form of a variable of unknown type and test the word before it uses the number. A box cannot be
+- **That needs no type profile.** Decoding a word that is not a flonum gives a useless number, not a fault. So a loop
+  can carry the decoded form of a variable of unknown type and test the word before it uses the number. A box cannot be
   opened before it is tested.
 - So K6's float kernel must be compiled this way. Otherwise it would reject the encoding for the wrong reason. The
   comparison leaves out collection, which favours boxes.
