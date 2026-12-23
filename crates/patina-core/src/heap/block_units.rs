@@ -1,9 +1,11 @@
-//! What the two kinds of an array of units share, the string
+//! What the kinds of an array of units share, the string
 //! (`heap/block_strings.rs`) and the bytevector
 //! (`heap/block_bytevectors.rs`), in the collector's blocks since GC stage
 //! 5d.3 (#1056; `PRD/GC_PRD.md` §6): a header, which counts the units, then
 //! the units, four bytes each or one, in the heap's small-object space, or,
 //! over its 8 KiB, in a run of the large-object space's pages.
+//! A bignum (`heap/block_bignums.rs`, 5d.4) is allocated here too, its units
+//! its limbs, and read by views of its own.
 //!
 //! **Pointer-free.** The collector sizes such an object by its header and
 //! reads no unit, and a store into one owes no barrier and has no slot of
