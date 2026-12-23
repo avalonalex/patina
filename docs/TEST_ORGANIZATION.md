@@ -383,8 +383,8 @@ test.
 `heap::block_vectors::tests` makes vectors of the lengths at which something
 changes: a granule's rounding, the inline bump's last size, the small-object
 space's last, 1,023 elements, a page of the large-object space, and more than
-a block of it. It reads each through every accessor, and stores through the
-funnel's element and its ranges, in debug, release `gc-check` and plain
+a block of it. It reads each through every accessor, copies and appends them,
+and stores through the funnel's element and its ranges, in debug, release `gc-check` and plain
 release, and under Miri. `heap::trace_sentinels::vector_elements` holds the
 first, middle and last element of a short vector, of one longer than a line,
 and of a large one whose last is past the marker's first range entry.

@@ -330,10 +330,10 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   at most 8 KiB, 1,023 elements, is in the small-object space's pairs' lane,
   and a longer one in the large-object space. Its word is its address under
   the tag `100`, read as §5's `0110` by the tag map below. Every constructor
-  is `Heap::alloc_vector_with`, which takes the bytes and writes each
-  element once, from a slice, a fill or a function of the index; none takes
-  a `Vec`. An index past the length answers `None` or panics, and never
-  reads the padding.
+  takes the bytes first and writes each element once, from a slice, a fill,
+  a function of the index (`Heap::alloc_vector_with`) or other vectors'
+  slots (`vector_copy`, `vector_append`); none takes a `Vec`. An index past
+  the length answers `None` or panics, and never reads the padding.
 - **Error objects** (5c.10; `heap/block_conditions.rs`), §6's conditions, in
   the small-object space's apart lane, since most are caught and dropped at
   once: 32 B, a header, whose payload says which kind of error it is, the

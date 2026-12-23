@@ -26,14 +26,17 @@
 //! borrow of the context keeps an allocation and a store out while it is
 //! held.
 //!
-//! **Allocation.** Every constructor is [`Heap::alloc_vector_with`], from a
-//! slice, a fill, or a function of the index: it takes the bytes from the
-//! spaces for the heap's carrier and writes every word as an initializing
-//! store, the header, the elements, and fixnum 0 in the padding (Invariant
-//! W). The vector is young and no one has seen it (§10), so the stores owe
-//! no barrier. It charges the account the vector's bytes, its pages' slack
-//! apart, and core counts its vectors as it counts its pairs, kept by a
-//! major (the marker's count by kind) and made since.
+//! **Allocation.** Every constructor takes its bytes from the spaces for the
+//! heap's carrier (`take_vector`) and writes every word once, as an
+//! initializing store: the header, the elements, and fixnum 0 in the
+//! padding (Invariant W). The elements come from a slice, a fill or a
+//! function of the index ([`Heap::alloc_vector_with`]), or straight from
+//! other vectors' slots ([`Heap::vector_copy`], [`Heap::vector_append`]):
+//! gathered in a buffer first, a copy of 100,000 elements cost a quarter
+//! more cycles than the arena's. The vector is young and no one has seen it
+//! (§10), so the stores owe no barrier. It charges the account the vector's
+//! bytes, its pages' slack apart, and core counts its vectors as it counts
+//! its pairs, kept by a major (the marker's count by kind) and made since.
 
 use super::block_objects::HEADER_CODE;
 use super::block_pairs::collector_out;
