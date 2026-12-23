@@ -9,7 +9,7 @@ was reproduced.
 | Project | Revision and date | Cranelift | What becomes CLIF |
 |---|---|---|---|
 | Steel | b4c8eb61d, 2026-11-20 | 0.119 | stack bytecode, per lambda |
-| scheme-rs | 4d7234f5f, 2026-12-20 | 0.135 | CPS, per procedure and per continuation |
+| scheme-rs | 4d7234f5f, 2026-12-20 | 0.135 | CPS, per procedure and per escaping continuation |
 | CapyScheme | 85b077bc7, 2026-12-10 | 0.134.2, removed 2026-10-17 | CPS, ahead of time |
 | Teramim | c43105be2, 2026-12-23; Cranelift tier read at e24c6f967, 2026-12-19 | 0.138, removed 2026-12-20 | register bytecode, per function |
 | CrabScheme | 8c39168c8, 2026-07-16 | 0.131 | bytecode, through an SSA form |
@@ -63,7 +63,8 @@ Values are 16-byte enums carried as `i128`, so nearly every operation calls a he
 - **Memory:** reference counts plus a cycle collector; values are spilled to the VM stack before calls. One
   `JITModule` sits behind a lock and is never freed.
 
-**Status.** On by default since 2026-03-05, reverted the next day for an arity bug, back by 2026-03-31 [S].
+**Status.** On in the main branch since 2026-03-05 for the `steel` command, not for the library. The first release
+with it is 0.8.3, of 2026-08-20 [S].
 Four issues are open: wrong arguments, with a helper panic that aborts the process (#678); a wrong result
 (#680); a crash on aarch64 Linux (#722); and SELinux refusing executable memory (#671) [S]. No speedup is
 published. The unmerged #643 (last updated 2026-05-30) moves to `Tail`, `return_call_indirect`, an inline
@@ -337,8 +338,9 @@ It suits platforms that forbid run-time code generation, which this VM does not 
 
 ## Not found or not verified
 
-- **Fragments against native call and return on one system.** No project has published it; scheme-rs #338 is
-  the nearest.
+- **Fragments against native call and return on one system.** A search on 2026-12-23 found no published
+  comparison under Cranelift. The nearest are scheme-rs #338 and fz #585 (another Rust compiler that uses
+  fragments), and Teramim's notes, which name this measurement as still to be made.
 - **Why CapyScheme removed Cranelift,** beyond its README's results. Neither it nor scheme-rs names its
   machine.
 - **Teramim's numbers.** I recomputed them from its files but did not run it. The results page linked from

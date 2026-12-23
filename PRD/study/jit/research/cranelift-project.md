@@ -300,7 +300,8 @@ its main thread's wait for 44 methods from 361 to 28 ms [S 22].
 
 - Wasmer 7.6.0 (default compiler), Deno 2.9.10 (FFI, on 0.117) [S 32], rustc's nightly backend, and Roto in
   NLnet Labs' BGP engine. RustPython and rbpf have it behind options.
-- Lisps: Steel, on 0.119, on by default since March 2026, with two open bugs, an AArch64 crash that goes away
+- Lisps: Steel, on 0.119, on in its command since March 2026 (first release in August), with two open bugs, an
+  AArch64 crash that goes away
   with the JIT off and an SELinux refusal of executable heap memory [S 33]; Elle; and scheme-rs, which left
   LLVM for it in August 2025 and starts about 60% faster [S 34].
 
