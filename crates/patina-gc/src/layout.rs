@@ -373,10 +373,10 @@ impl KindLayout {
 
     /// Whether it is a header and then values alone, as many as the header
     /// counts: a vector's shape, which the marker sizes and scans from the
-    /// header it has read (5d.2, #1056).
+    /// header it has read (5d.2, #1056). A tail at 8 leaves the header the
+    /// only fixed word.
     const fn is_run(&self) -> bool {
         matches!(self.header, HeaderRule::Typed { .. })
-            && self.fields.len() == 1
             && matches!(
                 self.tail,
                 Some(Tail {
@@ -2208,6 +2208,16 @@ mod tests {
             runs.map(|kind| kind.id).collect::<Vec<_>>(),
             [Vector::KIND, Cont::KIND]
         );
+        // Words that are no values are no run's, whatever their size.
+        let limbs = Tail {
+            role: TailRole::Units,
+            ..Vector::LAYOUT.tail.unwrap()
+        };
+        let limbs = KindLayout {
+            tail: Some(limbs),
+            ..Vector::LAYOUT
+        };
+        assert!(!limbs.plain().run && Vector::LAYOUT.plain().run);
         for len in [0, 1, 2, 3, 4, 31, 1_023, 5_000] {
             let header = Vector::LAYOUT.header_word(len).unwrap().raw();
             let bytes = Vector::LAYOUT.size_for(len as usize).unwrap();

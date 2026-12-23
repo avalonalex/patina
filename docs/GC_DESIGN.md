@@ -3158,7 +3158,7 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   marking a pair 297 instructions against the arena's 102, and the twins
   with the scan, the mark and the push inlined into the drain bring it to
   122). A word whose tag names a kind of a pair's shape (headerless, 16
-  bytes, two values: `LayoutTable::names_pair`, an alias's tag among them)
+  bytes, two values: `LayoutTable::names_pair`, a mapped tag among them)
   takes a path of its own (5b.7, #1054): `Marker::pair_at` checks the
   block and its space and reads the metadata byte, with no dispatch through
   the table, and the scan reads the two words with no walk of the kind's
@@ -3196,6 +3196,14 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   binding record or a cell, met once a collection and about 1,400 of them in
   a bare heap, cost some 220 more instructions than as a pair through the
   general path, and about 70 more so.
+  And it takes a **run**, a header and then values, as many as the header
+  counts, which is a vector in the small-object space (5d.2, #1056): its
+  granules come from the header just read, and its first 256 values are
+  scanned with no walk of the kind. A small vector cost 178 instructions to
+  mark in its arena, 385 through the general path, and costs 260 so. A
+  tail's fixnum is skipped before any test of what its tag names, so a
+  vector of numbers costs less to scan than the arena's did. A large vector
+  is located the general way, once.
   So a stale word is never read
   or written outside its block, though one that lands on a granule of a
   block in use may pass (decision 3 of 5a.6's plan on #1053). `begin_major` retires the

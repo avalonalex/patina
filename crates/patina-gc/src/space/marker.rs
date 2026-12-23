@@ -1182,6 +1182,18 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         }
     }
 
+    /// [`Self::child`] for a value of a tail, a fixnum first: no tag of
+    /// three zeros names an object, in the blocks (`LayoutTable::with_tag_map`)
+    /// or a foreign space (asserted by [`Self::lent`]). Through `mark`'s
+    /// tests a vector of a million fixnums cost 44% more cycles to scan than
+    /// it had in the arena (5d.2, #1056).
+    #[inline(always)]
+    fn tail_child(&mut self, word: Word, first: &mut Option<ObjSpan>) {
+        if word.raw() & 0b111 != 0 {
+            self.child(word, first);
+        }
+    }
+
     /// Scan entries off the stack, each with its continuations, until it is
     /// empty.
     fn drain_stack(&mut self) {
@@ -1256,7 +1268,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
                 // SAFETY: value `k - 1`, below the length held to the span's
                 // extent above, so inside the span.
                 let word = unsafe { regions.slot_in_data(at) }.load();
-                self.child(checked_value(word, at, span.start), &mut first);
+                self.tail_child(checked_value(word, at, span.start), &mut first);
             }
             return first;
         }
@@ -1330,7 +1342,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             }
             for k in start..end {
                 let at = Address::new(span.start.get() + tail.offset as usize + 8 * k as usize);
-                self.child(
+                self.tail_child(
                     checked_value(
                         // SAFETY: a tail word below the length held to the
                         // span's extent above, so inside the span.
