@@ -94,6 +94,18 @@ fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
     a.abs()
 }
 
+/// The least common multiple of `args`, fixnums all, or `None` where a step
+/// of it does not fit an `i64`.
+fn lcm_fixnums(args: &[TaggedValue]) -> Option<i64> {
+    args.iter().try_fold(1i64, |lcm, arg| {
+        let n = arg.as_fixnum_unchecked().abs();
+        if n == 0 || lcm == 0 {
+            return Some(0);
+        }
+        lcm.checked_mul(n / gcd_i64(lcm, n))
+    })
+}
+
 /// GCD for BigInt using Euclidean algorithm
 fn gcd_bigint(a: &BigInt, b: &BigInt) -> BigInt {
     let mut a = a.abs();
@@ -312,6 +324,17 @@ impl Heap {
     // Conversion Helpers
     // =========================================================================
 
+    /// The integer `n`, a fixnum where it is one. What an operation on
+    /// fixnums answers need not be: the smallest one's negation is not
+    /// (#1197).
+    #[inline]
+    fn i64_to_tagged(&mut self, n: i64) -> TaggedValue {
+        if TaggedValue::fits_fixnum(n) {
+            return TaggedValue::fixnum(n);
+        }
+        self.alloc_bigint(BigInt::from(n))
+    }
+
     /// Convert BigInt to tagged, using fixnum if it fits
     #[inline]
     fn bigint_to_tagged(&mut self, n: BigInt) -> TaggedValue {
@@ -457,7 +480,11 @@ impl Heap {
         match number {
             HeapNumber::BigInt(n) => Ok(n.clone()),
             HeapNumber::Rational(r) if r.is_integer() => Ok(r.numer().clone()),
-            HeapNumber::Real(f) if f.fract() == 0.0 && f.is_finite() => Ok(BigInt::from(f as i64)),
+            // `from_f64` answers none only for a flonum that is not finite.
+            HeapNumber::Real(f) if f.fract() == 0.0 && f.is_finite() => BigInt::from_f64(f)
+                .ok_or_else(|| NumericError::NotInteger {
+                    got: "non-integer".into(),
+                }),
             _ => Err(NumericError::NotInteger {
                 got: "non-integer".into(),
             }),
@@ -576,11 +603,9 @@ impl Heap {
             | (HeapNumber::BigInt(y), HeapNumber::Real(x)) => Self::compare_real_exact_bigint(x, y),
             (HeapNumber::Real(x), HeapNumber::Rational(y))
             | (HeapNumber::Rational(y), HeapNumber::Real(x)) => {
-                if let Some(exact_real) = BigRational::from_float(x) {
-                    Ok(exact_real == *y)
-                } else {
-                    Ok(x == y.to_f64().unwrap_or(f64::INFINITY))
-                }
+                // An infinity equals no exact number, one whose own flonum is
+                // an infinity among them.
+                Ok(BigRational::from_float(x).is_some_and(|x| x == *y))
             }
 
             _ => Err(NumericError::NotANumber {
@@ -671,16 +696,39 @@ impl Heap {
                 got: "complex".into(),
             });
         }
-        // If either is Real, use f64 comparison
-        if self.is_real(a) || self.is_real(b) {
-            let af = self.numeric_to_f64(a)?;
-            let bf = self.numeric_to_f64(b)?;
-            return Ok(f64_cmp(af, bf));
+        // One flonum, and an exact number.
+        if let Some(x) = self.get_real(a) {
+            return Ok(f64_cmp(0.0, self.exact_minus_flonum(b, x)?));
+        }
+        if let Some(y) = self.get_real(b) {
+            return Ok(f64_cmp(self.exact_minus_flonum(a, y)?, 0.0));
         }
         // Both exact - use BigRational for precision
         let ar = self.to_bigrational(a)?;
         let br = self.to_bigrational(b)?;
         Ok(rat_cmp(&ar, &br))
+    }
+
+    /// The sign of `exact - flonum`, no NaN, as -1, 0 or 1. Exactly, so that
+    /// the ordering predicates are transitive (R7RS §6.2.6, #1198): rounding
+    /// `exact` to a flonum keeps the order of what it tells apart, and what
+    /// it does not is compared as it is.
+    fn exact_minus_flonum(&self, exact: TaggedValue, flonum: f64) -> Result<f64, NumericError> {
+        let rounded = self.numeric_to_f64(exact)?;
+        let order = if flonum.is_infinite() {
+            return Ok(-flonum.signum());
+        } else if rounded != flonum {
+            return Ok(if rounded < flonum { -1.0 } else { 1.0 });
+        } else if exact.is_fixnum() {
+            // The flonum is a fixnum's rounding, so an integer in an `i64`.
+            exact.as_fixnum_unchecked().cmp(&(flonum as i64))
+        } else {
+            let Some(flonum) = BigRational::from_float(flonum) else {
+                unreachable!("a finite flonum is a rational");
+            };
+            self.to_bigrational(exact)?.cmp(&flonum)
+        };
+        Ok(f64::from(order as i8))
     }
 
     // =========================================================================
@@ -1204,7 +1252,7 @@ impl Heap {
             if y == 0 {
                 return Err(NumericError::DivisionByZero);
             }
-            return Ok(TaggedValue::fixnum(x / y));
+            return Ok(self.i64_to_tagged(x / y));
         }
 
         let inexact = self.is_inexact_number(a) || self.is_inexact_number(b);
@@ -1300,7 +1348,7 @@ impl Heap {
             } else {
                 q
             };
-            return Ok(TaggedValue::fixnum(result));
+            return Ok(self.i64_to_tagged(result));
         }
 
         let inexact = self.is_inexact_number(a) || self.is_inexact_number(b);
@@ -1623,7 +1671,7 @@ impl Heap {
                 let n = arg.as_fixnum_unchecked().abs();
                 result = gcd_i64(result, n);
             }
-            return Ok(TaggedValue::fixnum(result));
+            return Ok(self.i64_to_tagged(result));
         }
 
         let inexact = args.iter().any(|a| self.is_inexact_number(*a));
@@ -1642,26 +1690,11 @@ impl Heap {
             return Ok(TaggedValue::fixnum(1));
         }
 
-        // Fast path: all fixnums
-        if args.iter().all(|a| a.is_fixnum()) {
-            let mut result = args[0].as_fixnum_unchecked().abs();
-            for arg in &args[1..] {
-                let n = arg.as_fixnum_unchecked().abs();
-                if result == 0 || n == 0 {
-                    return Ok(TaggedValue::fixnum(0));
-                }
-                let g = gcd_i64(result, n);
-                if let Some(product) = result.checked_mul(n / g) {
-                    result = product;
-                } else {
-                    // Overflow - fall through to BigInt path
-                    break;
-                }
-                if arg == args.last().unwrap() {
-                    return Ok(TaggedValue::fixnum(result));
-                }
-            }
-            // If we didn't return above, one fixnum overflowed - start over with BigInt
+        // Fast path: all fixnums, and every step within an `i64`.
+        if args.iter().all(|a| a.is_fixnum())
+            && let Some(lcm) = lcm_fixnums(args)
+        {
+            return Ok(self.i64_to_tagged(lcm));
         }
 
         let inexact = args.iter().any(|a| self.is_inexact_number(*a));
@@ -1779,7 +1812,7 @@ impl Heap {
     pub fn numeric_abs(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if a.is_fixnum() {
             let n = a.as_fixnum_unchecked();
-            return Ok(TaggedValue::fixnum(n.abs()));
+            return Ok(self.i64_to_tagged(n.abs()));
         }
 
         // Complex: abs is magnitude
@@ -1790,7 +1823,7 @@ impl Heap {
 
         let data = self.extract_num_data(a)?;
         match data {
-            NumData::Fixnum(n) => Ok(TaggedValue::fixnum(n.abs())),
+            NumData::Fixnum(n) => Ok(self.i64_to_tagged(n.abs())),
             NumData::BigInt(n) => Ok(self.bigint_to_tagged(n.abs())),
             NumData::Rational(r) => Ok(self.rational_to_tagged(r.abs())),
             NumData::Real(f) => Ok(self.alloc_real(f.abs())),
@@ -1937,18 +1970,34 @@ impl Heap {
             return Ok(self.apply_contagion_tagged(one, inexact));
         }
 
-        // Exact base with exact non-negative integer exponent → exact result
+        // An exact 0 or -1 to an exact integer of any size is exact (#1197).
+        if base.is_fixnum()
+            && let base @ (0 | -1) = base.as_fixnum_unchecked()
+            && self.is_exact_number(power)
+            && self.is_integer(power)
+        {
+            let power = self.extract_bigint(power)?;
+            return match (base, power.is_negative()) {
+                (0, true) => Err(NumericError::DivisionByZero),
+                (0, false) => Ok(TaggedValue::fixnum(0)),
+                _ => Ok(TaggedValue::fixnum(if power.bit(0) { -1 } else { 1 })),
+            };
+        }
+
+        // Exact base with exact integer exponent → exact result. An exponent
+        // past a `u32`, whose power no memory holds, goes through floating
+        // point, as one past an `i64` does.
         if self.is_exact_number(base)
             && self.is_exact_number(power)
             && let Some(exp_int) = self.exponent_as_integer_tv(power)
+            && let Ok(exp) = u32::try_from(exp_int.unsigned_abs())
         {
+            let positive = self.exact_integer_power(base, exp)?;
             if exp_int >= 0 {
-                return self.exact_integer_power(base, exp_int as u64);
-            } else {
-                // Negative integer exponent: 1/base^|exp|
-                let pos_result = self.exact_integer_power(base, (-exp_int) as u64)?;
-                return self.numeric_div(TaggedValue::fixnum(1), pos_result);
+                return Ok(positive);
             }
+            // Negative integer exponent: 1/base^|exp|
+            return self.numeric_div(TaggedValue::fixnum(1), positive);
         }
 
         // General case: use floating point / Complex64
@@ -1989,7 +2038,7 @@ impl Heap {
     fn exact_integer_power(
         &mut self,
         base: TaggedValue,
-        exp: u64,
+        exp: u32,
     ) -> Result<TaggedValue, NumericError> {
         if exp == 0 {
             return Ok(TaggedValue::fixnum(1));
@@ -2000,25 +2049,25 @@ impl Heap {
 
         if base.is_fixnum() {
             let b = base.as_fixnum_unchecked();
-            if let Some(result) = checked_pow_i64(b, exp) {
+            if let Some(result) = checked_pow_i64(b, u64::from(exp)) {
                 if TaggedValue::fits_fixnum(result) {
                     return Ok(TaggedValue::fixnum(result));
                 }
                 return Ok(self.alloc_bigint(BigInt::from(result)));
             }
-            let big = BigInt::from(b).pow(exp as u32);
+            let big = BigInt::from(b).pow(exp);
             return Ok(self.bigint_to_tagged(big));
         }
 
         let data = self.extract_num_data(base)?;
         match data {
             NumData::BigInt(n) => {
-                let result = n.pow(exp as u32);
+                let result = n.pow(exp);
                 Ok(self.bigint_to_tagged(result))
             }
             NumData::Rational(r) => {
-                let numer = r.numer().pow(exp as u32);
-                let denom = r.denom().pow(exp as u32);
+                let numer = r.numer().pow(exp);
+                let denom = r.denom().pow(exp);
                 Ok(self.rational_to_tagged(BigRational::new(numer, denom)))
             }
             _ => {
@@ -2213,5 +2262,232 @@ mod tests {
                 assert_eq!(compared, [x == y, x < y, x > y, x <= y, x >= y], "{x} {y}");
             }
         }
+    }
+
+    /// The integers at which an operation changes its path: about 0, the
+    /// ends of a fixnum, of an `i64` and of a flonum's exact integers, and
+    /// some past them all.
+    fn edges() -> Vec<BigInt> {
+        let mut edges: Vec<BigInt> = (0..=7).map(BigInt::from).collect();
+        for bits in [31u32, 32, 53, 59, 60, 61, 62, 63, 64, 65, 127, 128, 200] {
+            let power = BigInt::from(2).pow(bits);
+            edges.extend([&power - 1, power.clone(), power + 1]);
+        }
+        edges.push(BigInt::from(3).pow(38u32));
+        let negated: Vec<BigInt> = edges.iter().skip(1).map(|n| -n).collect();
+        edges.extend(negated);
+        edges
+    }
+
+    /// `value` as an integer, held to be a fixnum exactly where one fits.
+    fn integer(heap: &Heap, value: TaggedValue) -> BigInt {
+        if value.is_fixnum() {
+            return value.as_fixnum_unchecked().into();
+        }
+        let n = heap.get_bigint(value).expect("an exact integer");
+        assert!(
+            !n.to_i64().is_some_and(TaggedValue::fits_fixnum),
+            "{n} fits a fixnum"
+        );
+        n
+    }
+
+    /// Every integer operation on every pair of [`edges`] answers what
+    /// `num-bigint` does, as a fixnum where one fits; and on flonums, where
+    /// both are flonums, that answer's flonum (#1197).
+    #[test]
+    fn integer_operations_answer_right_at_every_edge() {
+        type Op = fn(&mut Heap, TaggedValue, TaggedValue) -> Result<TaggedValue, NumericError>;
+        /// An operation's name, the operation, and what it answers.
+        type Row = (&'static str, Op, fn(&BigInt, &BigInt) -> BigInt);
+        fn floor(a: &BigInt, b: &BigInt) -> BigInt {
+            let (q, r) = (a / b, a % b);
+            let low = !r.is_zero() && r.is_negative() != b.is_negative();
+            if low { q - 1 } else { q }
+        }
+        fn gcd(a: &BigInt, b: &BigInt) -> BigInt {
+            let (mut a, mut b) = (a.abs(), b.abs());
+            while !b.is_zero() {
+                (a, b) = (b.clone(), a % b);
+            }
+            a
+        }
+        fn lcm(a: &BigInt, b: &BigInt) -> BigInt {
+            if a.is_zero() || b.is_zero() {
+                return BigInt::zero();
+            }
+            a.abs() / gcd(a, b) * b.abs()
+        }
+        let total: [Row; 5] = [
+            ("+", Heap::numeric_add, |a, b| a + b),
+            ("-", Heap::numeric_sub, |a, b| a - b),
+            ("*", Heap::numeric_mul, |a, b| a * b),
+            ("gcd", |h, a, b| h.gcd_many(&[a, b]), gcd),
+            ("lcm", |h, a, b| h.lcm_many(&[a, b]), lcm),
+        ];
+        let divided: [Row; 5] = [
+            ("quotient", Heap::numeric_quotient, |a, b| a / b),
+            ("remainder", Heap::numeric_remainder, |a, b| a % b),
+            ("modulo", Heap::numeric_modulo, |a, b| a - b * floor(a, b)),
+            ("floor-quotient", Heap::numeric_floor_quotient, floor),
+            ("floor-remainder", Heap::numeric_floor_remainder, |a, b| {
+                a - b * floor(a, b)
+            }),
+        ];
+        let mut heap = Heap::new();
+        let edges = edges();
+        // The flonum that is `n`, if one is.
+        let flonum = |n: &BigInt| {
+            let f = n.to_f64().expect("a flonum");
+            (BigInt::from_f64(f).as_ref() == Some(n)).then_some(f)
+        };
+        for a in &edges {
+            for b in &edges {
+                let ops = total
+                    .iter()
+                    .chain(if b.is_zero() { &[][..] } else { &divided });
+                for (name, op, expected) in ops {
+                    let expected = expected(a, b);
+                    let (x, y) = (
+                        heap.bigint_to_tagged(a.clone()),
+                        heap.bigint_to_tagged(b.clone()),
+                    );
+                    let answer = op(&mut heap, x, y).expect("an answer");
+                    assert_eq!(integer(&heap, answer), expected, "({name} {a} {b})");
+                    let (Some(x), Some(y)) = (flonum(a), flonum(b)) else {
+                        continue;
+                    };
+                    let (x, y) = (heap.alloc_real(x), heap.alloc_real(y));
+                    let answer = op(&mut heap, x, y).expect("an answer");
+                    assert_eq!(
+                        heap.get_real(answer),
+                        expected.to_f64(),
+                        "({name} {a}. {b}.)"
+                    );
+                }
+            }
+            let x = heap.bigint_to_tagged(a.clone());
+            let answer = heap.numeric_abs(x).expect("an answer");
+            assert_eq!(integer(&heap, answer), a.abs(), "(abs {a})");
+            let answer = heap.numeric_neg(x).expect("an answer");
+            assert_eq!(integer(&heap, answer), -a, "(- {a})");
+        }
+    }
+
+    /// `lcm` and `gcd` read every argument, the ones after one equal to the
+    /// last among them (#1197).
+    #[test]
+    fn lcm_reads_every_argument() {
+        let mut heap = Heap::new();
+        for (args, lcm, gcd) in [
+            (&[3, 4, 5, 4][..], 60, 1),
+            (&[2, 3, 5, 7, 3], 210, 1),
+            (&[4, 6, 4], 12, 2),
+            (&[6], 6, 6),
+            (&[-6], 6, 6),
+            (&[4, 0, 6, 0], 0, 2),
+        ] {
+            let args: Vec<_> = args.iter().map(|&n| TaggedValue::fixnum(n)).collect();
+            assert_eq!(heap.lcm_many(&args).unwrap(), TaggedValue::fixnum(lcm));
+            assert_eq!(heap.gcd_many(&args).unwrap(), TaggedValue::fixnum(gcd));
+        }
+    }
+
+    /// An exact 0, 1 or -1 to an integer past a `u32`, or past an `i64`, is
+    /// exact, and another number's power there no truncated exponent's
+    /// (#1197).
+    #[test]
+    fn a_power_reads_its_whole_exponent() {
+        let mut heap = Heap::new();
+        for exponent in edges() {
+            let power = heap.bigint_to_tagged(exponent.clone());
+            for base in [0, 1, -1] {
+                let answer = heap.numeric_expt(TaggedValue::fixnum(base), power);
+                let expected = match base {
+                    0 if exponent.is_negative() => {
+                        assert!(matches!(answer, Err(NumericError::DivisionByZero)));
+                        continue;
+                    }
+                    0 => i64::from(exponent.is_zero()),
+                    -1 if exponent.bit(0) => -1,
+                    _ => 1,
+                };
+                assert_eq!(
+                    answer.unwrap(),
+                    TaggedValue::fixnum(expected),
+                    "(expt {base} {exponent})"
+                );
+            }
+        }
+        for exponent in [1i64 << 32, (1 << 32) + 1, 1 << 59] {
+            for (exponent, expected) in [(exponent, f64::INFINITY), (-exponent, 0.0)] {
+                let power = TaggedValue::fixnum(exponent);
+                let answer = heap.numeric_expt(TaggedValue::fixnum(2), power).unwrap();
+                assert_eq!(heap.get_real(answer), Some(expected), "(expt 2 {exponent})");
+            }
+        }
+    }
+
+    /// The ordering predicates put a flonum among the exact numbers where it
+    /// is, not where they round to it, and an infinity past them all (#1198).
+    #[test]
+    fn a_flonum_compares_exactly_with_an_exact_number() {
+        use std::cmp::Ordering;
+        let mut heap = Heap::new();
+        let mut exact: Vec<BigRational> = edges().into_iter().map(BigRational::from).collect();
+        let huge = BigInt::from(10).pow(400u32);
+        exact.extend([
+            BigRational::new(1.into(), 3.into()),
+            BigRational::new(1.into(), 10.into()),
+            BigRational::new(1.into(), 2.into()),
+            BigRational::new(BigInt::from(2).pow(80u32) + 1, 2.into()),
+            BigRational::new(huge.clone(), 3.into()),
+            BigRational::from(huge.clone()),
+            BigRational::from(-huge),
+        ]);
+        let mut flonums = vec![0.0, -0.0, 0.1, 0.5, 1.0 / 3.0, f64::MAX, f64::MIN, 5e-324];
+        flonums.extend([f64::INFINITY, f64::NEG_INFINITY]);
+        flonums.extend(edges().iter().filter_map(ToPrimitive::to_f64));
+        for number in &exact {
+            let e = heap.rational_to_tagged(number.clone());
+            for &f in &flonums {
+                let expected = match BigRational::from_float(f) {
+                    Some(f) => number.cmp(&f),
+                    None if f > 0.0 => Ordering::Less,
+                    None => Ordering::Greater,
+                };
+                let real = heap.alloc_real(f);
+                let answers = |a, b| {
+                    [
+                        heap.numeric_lt(a, b),
+                        heap.numeric_le(a, b),
+                        heap.numeric_eq_cmp(a, b),
+                        heap.numeric_ge(a, b),
+                        heap.numeric_gt(a, b),
+                    ]
+                    .map(|answer| answer.expect("two reals"))
+                };
+                let as_answers = |order: Ordering| {
+                    [
+                        order.is_lt(),
+                        order.is_le(),
+                        order.is_eq(),
+                        order.is_ge(),
+                        order.is_gt(),
+                    ]
+                };
+                assert_eq!(answers(e, real), as_answers(expected), "{number} {f:e}");
+                assert_eq!(
+                    answers(real, e),
+                    as_answers(expected.reverse()),
+                    "{f:e} {number}"
+                );
+            }
+            let nan = heap.alloc_real(f64::NAN);
+            assert!(!heap.numeric_lt(e, nan).unwrap() && !heap.numeric_ge(nan, e).unwrap());
+        }
+        let real = heap.alloc_real(f64::INFINITY);
+        assert!(heap.numeric_lt(real, TaggedValue::NULL).is_err());
+        assert!(heap.numeric_ge(TaggedValue::NULL, real).is_err());
     }
 }

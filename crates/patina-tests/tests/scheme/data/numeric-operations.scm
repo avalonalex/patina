@@ -406,6 +406,39 @@
   (map written (list (lcm 4 6) (lcm 12 18) (lcm 7 13) (lcm 0 5) (lcm -4 6)
                      (lcm 2 3 4) (lcm))))
 
+;; An argument equal to the last one is not the last one (#1197).
+(test-equal "lcm of repeated arguments" '(60 210 12 60.0)
+  (list (lcm 3 4 5 4) (lcm 2 3 5 7 3) (lcm 4 6 4) (lcm 3. 4 5 4)))
+
+;; What an operation on small integers answers need not be one: on Patina
+;; `(- (expt 2 60))` is the smallest fixnum and its negation is none (#1197).
+(test-equal "an answer past the fixnums" '(#t #t #t #t #t #t #t)
+  (let* ((big (expt 2 60)) (least (- big)))
+    (list (= big (abs least))
+          (= big (quotient least -1))
+          (= big (truncate-quotient least -1))
+          (= big (floor-quotient least -1))
+          (= big (gcd least 0))
+          (= big (lcm least 1))
+          (= (* 3 (expt 2 59)) (lcm (expt 2 59) 3)))))
+
+;; Integers past an `i64`, given as flonums (#1197).
+(test-equal "integer division of large flonums" '(2.5e19 2. 5. 2. 3e20)
+  (list (quotient 1e20 4.) (remainder 1e20 7.) (modulo -1e20 7.)
+        (gcd 1e20 6.) (lcm 1e20 3.)))
+
+(test-equal "expt with an exponent past 32 bits" '(0 1 -1)
+  (list (expt 0 (expt 2 32)) (expt -1 (expt 2 32)) (expt -1 (+ 1 (expt 2 32)))))
+
+;; R7RS §6.2.6: the ordering predicates are transitive, so a flonum and an
+;; exact number are compared exactly, not as flonums (#1198).
+(test-equal "ordering a flonum and an exact number" '(#t #f #f #f #t #t #t #t)
+  (let ((f 9007199254740992.) (n 9007199254740993))
+    (list (< f n) (= f n) (> f n) (<= n f) (> n f)
+          (< f n 9007199254740994.)
+          (< (expt 10 400) +inf.0)
+          (> (- (expt 10 400)) -inf.0))))
+
 ;; Two values, s and r, with k = s² + r. The `.rs` rows compared the two
 ;; joined by a newline, which was `display_tagged`'s rendering of a values
 ;; object rather than anything a program can see; `call-with-values` is the
