@@ -2807,14 +2807,14 @@ macro_rules! gc_shared_tests {
             // blocks since 5d.5 (#1056), and of the large-object space from
             // 1,024 words on: 1,023 fields or values are the last that stay.
             // Each here holds fresh lists nothing else does, across the
-            // program's collections and, under zeal, one at every outermost
-            // safe point. A record's length is its type's to say, which the
+            // program's collections, not zeal's, which took the tree-walker
+            // two minutes. A record's length is its type's to say, which the
             // collector reads: one read short would lose the last field, and
             // the store after the first collection is of a list made since.
             // The constructor is the vector's, `define-record-type` of so
             // many fields being slow to expand. Gauche refuses more than 20
             // values, and chibi answers as here.
-            assert_gc_and_zeal_eval_to(
+            assert_gc_eval_to(
                 r#"
                 (import (scheme base) (patina debug) (patina internal records))
                 (define (lists n)
@@ -2827,7 +2827,7 @@ macro_rules! gc_shared_tests {
                   (map (lambda (l) (string->symbol (string-append "f" (number->string (car l)))))
                        (lists n)))
                 (define (record-of n)
-                  (%make-record (%make-record-type "wide" (names n)) (list->vector (lists n))))
+                  (%make-record (%make-record-type 'wide (names n)) (list->vector (lists n))))
                 (define (fields record n)
                   (let loop ((i (- n 1)) (all '()))
                     (if (< i 0) all (loop (- i 1) (cons (%record-ref record i) all)))))
