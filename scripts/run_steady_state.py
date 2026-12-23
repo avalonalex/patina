@@ -208,10 +208,14 @@ ROWS = [
     # doubled inside the window (+16.7 B), and 4f.7 widened its slot from 24
     # to 32 B (+5.5). The owner raised it to 151 (#1009), then set it back to
     # 129 once #1015's slab, which after two `(gc)`s keeps at most twice its
-    # span, read 119.16 (2026-12-04).
+    # span, read 119.16 (2026-12-04). Since 5c.8 (#1055) the record and the
+    # cell are 32 B objects each, 64 B a cycle where they took 32: the row
+    # reads 288.99 B on the VM and 143.94 B on the tree-walker, and the owner
+    # raised the pins to 289 and 144 (2026-12-22), to be lowered once 5c.9
+    # reclaims introduced definitions.
     Row('hidden-define', 'REPL', 'hidden-define.scm', {'vm': 2000, 'tree-walker': 2000}, clauses=REPL,
         red={'SS1': 'stage 5c', 'SS5:cells': 'stage 5c', 'SS5:binding-records': 'stage 5c'},
-        pin={'vm': 257, 'tree-walker': 129}),
+        pin={'vm': 289, 'tree-walker': 144}),
     # Each cycle compiles a procedure that names a fresh unbound variable and
     # never calls it. Since #836 the VM links the reference at load to a
     # placeholder, dropped once no code links it, and since 5c.6 (#1055) the
