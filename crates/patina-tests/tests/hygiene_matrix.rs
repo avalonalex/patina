@@ -3291,9 +3291,12 @@ fn an_introduced_definitions_record_carries_its_identity_and_scope() {
                     .env(RECORD_CASE, format!("{}/{backend}", shape.name))
                     // Every record is read, an earlier expansion's that
                     // nothing reaches any more among them, which a
-                    // collection would have released (5c.9, #1055).
+                    // collection would have released (5c.9, #1055). So the
+                    // child runs none, and files no count of them, which the
+                    // stress lane holds to its own mode.
                     .env_remove("PATINA_GC_STRESS")
                     .env_remove("PATINA_GC_ZEAL")
+                    .env_remove("PATINA_GC_COUNT_DIR")
                     .env("PATINA_GC", "0")
                     .env(RECORD_OUT, dir.path())
                     .env("PATINA_SCOPE_TRACE", &trace_path)
