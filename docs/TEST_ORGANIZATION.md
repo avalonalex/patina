@@ -2989,7 +2989,9 @@ binding records' 32 bytes a cycle (#834, its question 2); the
 tree-walker's, raised to 151 on 2026-12-04 for the host-payload slab's
 capacity stepping inside the window (#1009), set back to 129 the same day
 once #1015's slab, which after two `(gc)`s keeps at most twice its span,
-read 119.16;
+read 119.16; and both raised by the owner to 289 and 144 on 2026-12-22,
+since 5c.8 made the record and the cell 32 bytes each (#1055), until 5c.9
+reclaims introduced definitions;
 `unbound-ref` had one from #836 (R9), 84.35 bytes on the tree-walker and
 101.55 on the VM, until 5c.6 made the symbol table weak (#1055) and
 promoted its SS1, with `sym-churn`'s: both read 0 bytes a cycle. No mark may name a

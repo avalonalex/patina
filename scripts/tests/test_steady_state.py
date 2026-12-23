@@ -218,8 +218,9 @@ class Clauses(unittest.TestCase):
                 self.assertIsNone(hidden.red_reason(f'SS5:{key}', backend), (key, backend))
         # The owner's re-pin for the records (question 2 on #834); the
         # tree-walker's raise for the slab's capacity (#1009) was set back
-        # once #1015's slab read under it.
-        self.assertEqual(hidden.pin, {'vm': 257, 'tree-walker': 129})
+        # once #1015's slab read under it. Both raised for 5c.8's 32 B
+        # records and cells (#1055).
+        self.assertEqual(hidden.pin, {'vm': 289, 'tree-walker': 144})
 
     def test_promoted_rows_carry_no_mark_and_no_pin(self):
         # library-stream's SS1 passes since #834 and #838 promoted it (start
