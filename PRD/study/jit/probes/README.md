@@ -18,6 +18,7 @@ gave are in the report. Everything here was written for the study.
 | `model/interp.rs` | The same interpreter in stable Rust, one `match` loop |
 | `model/interp_enum.rs` | That interpreter with typed instructions of 8 and 24 bytes instead of packed words |
 | `model/retpred.c` | Returning by an indirect jump against a native return, with 1 to 64 call sites |
+| `model/clear.c` | What it costs to clear the unused part of the register stack |
 | `r7rs/headroom.py` | Time of the R7RS benchmark programs on Patina, Chez, Gauche and Chibi |
 | `r7rs/ab.py` | Two binaries over the same programs |
 | `r7rs/profile_groups.py` | Share of samples in the interpreter, primitives, allocation and collection |

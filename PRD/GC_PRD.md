@@ -453,20 +453,22 @@ are declared raw in the layout specification, never scanned, and never a barrier
 | condition variable | `1111` (`T_CONDVAR`) | header, name, specific, waiters | 32 |
 | time (SRFI 18) | `1111` | header, f64 seconds | 16, pf |
 | continuation (design A) | `1111` | header(words), meta (fixnums), dynamic-state references, frame words | variable; LOS above 8 KiB |
-| code descriptor | `1111` (`T_CODE`) | see below | 48 + 8·nconst; NMS (primitive descriptors: immortal) |
+| code descriptor | `1111` (`T_CODE`) | see below | 48 + 8·nconst as planned here, 56 + 8·nconst as built at 5c.3 ([#1055]); NMS (primitive descriptors: immortal) |
 | global cell (never a value) | — | header, value, name symbol, namespace id + flags (fixnum; includes `WATCHED`) | 32; NMS, allocated old. Built at 5c.8 ([#1055]) under `111`, the name word fixnum 0 until something reads a name: to fill it would intern one at every define and import |
 | binding record (variant R only; never a value) | — | header, cell reference, name symbol, flags (fixnum; includes `WATCHED`) | 32; NMS, allocated old. Built at 5c.8 ([#1055]) under `111`, the third word the parent's record of a host namespace's read-through record, fixnum 0 in any other |
 
 Waiter queues are heap lists, written through the store funnel; a thread object's `GreenThread` (register stack,
 frames) is Rust-owned in the per-heap thread table (§18).
 
-**Code descriptor** (`T_CODE`, a heap object referenced by ordinary values): `w0` header (nconst); `w1` entry (raw:
-JIT body or interpreter trampoline; the tier-up target); `w2` resume (raw: `*const ResumeTable`, return pc → resume
-entry); `w3` body (raw: `*const CodeBody` with bytecode and safepoint maps, owned by the per-heap `CodeStore`); `w4`
-meta (fixnum: nfree, nregs, arity, kind); `w5` unit (fixnum: unit id, generation); `w6…` constants (values, traced
-and updatable; nested descriptors appear here as ordinary references). JIT code loads constant *k* with one load
-through the descriptor reference it holds. Descriptors are born old, written only by initializing stores, and pushed
-on the remember-whole list (§10); inline caches live outside them, in the `CodeStore` (§11.2).
+**Code descriptor** (`T_CODE`, a heap object referenced by ordinary values): `w0` header (nconst); `w1` entry (raw: JIT
+body or interpreter trampoline; the tier-up target); `w2` resume (raw: `*const ResumeTable`, return pc → resume entry);
+`w3` body (raw: `*const CodeBody` with bytecode and safepoint maps, owned by the per-heap `CodeStore`); `w4` meta
+(fixnum: nfree, nregs, arity, kind); `w5` unit (fixnum: unit id, generation); `w6…` constants (values, traced and
+updatable; nested descriptors appear here as ordinary references). As built at 5c.3 the words before the constants are
+seven: the header, the addresses of the body, the link table and the first constant, meta, unit, and the entry in the
+code store; `entry` and `resume` are not there yet. JIT code loads constant *k* with one load through the descriptor
+reference it holds. Descriptors are born old, written only by initializing stores, and pushed on the remember-whole list
+(§10); inline caches live outside them, in the `CodeStore` (§11.2).
 
 **No heap object owns a Rust value** (today 14 of 29 variants carry `Drop`, `Free` aside, by `census.rs`'s `payload_needs_drop`, and since 4g.9 `reentry_lint_control.rs`'s `DROP_PAYLOADS` holds each field that does, with the stage-5 sub-stage that takes it out ([#1027]); 16 of 28 at 4f's exit ([#994]); 18 at 4a, before 4f ([#988],
 [#992]) and [#930] left a continuation, a specifier, a cell and a parameter only plain words and the library variant
@@ -970,15 +972,17 @@ can switch the watermark off, leaving minors correct and slower.
 
 ### 11.2 JIT frames, by tier: the tier contract
 
-*Implements decision 8 (proposed).*
+*Implements decision 8 (decided 2026-11-24).*
 
-**In every tier, VM register-stack frames are the only home of Scheme values at every suspension point (every
-non-`Leaf` call), and there they hold only tagged values.** No tier uses Cranelift user stack maps, a native frame
-walker, an unwinder or `stack_switch`, and derived pointers never live across a suspension point. The fragment model
-(`CallConv::Tail` fragments with `return_call_indirect`) is the only baseline; native call/ret is outside this
-contract ([K11](#k11)). Tier 1 caches VM registers in SSA between suspension points and stores dirty values before
-each; a later tier 2 may unbox and derive within a block but publishes **tagged values only**, so the same
-`(code, pc)` means the same thing whichever tier wrote the frame, capture stays a `memcpy`, and invariant W holds.
+**In every tier, VM register-stack frames are the only home of Scheme values at every suspension point (every non-`Leaf`
+call), and there they hold only tagged values.** No tier uses Cranelift user stack maps, a native frame walker, an
+unwinder or `stack_switch`, and derived pointers never live across a suspension point. The fragment model
+(`CallConv::Tail` fragments with `return_call_indirect`) is the only baseline; native call/ret is outside this contract
+([K11](#k11)). On x86-64 every such fragment still sets up and drops a native frame of its own, at least four
+instructions ([`cranelift.md`](study/jit/checks/cranelift.md), A1). Tier 1 caches VM registers in SSA between suspension
+points and stores dirty values before each; a later tier 2 may unbox and derive within a block but publishes **tagged
+values only**, so the same `(code, pc)` means the same thing whichever tier wrote the frame, capture stays a `memcpy`,
+and invariant W holds.
 
 **Helper classes**, from a machine-checked `#[helper(class = …, noalloc)]` attribute and a table the JIT reads, both
 built at stage 6 against the helpers the spike settles on (the owner's decision on [#697], 2026-10-19). Until then a
@@ -1218,7 +1222,7 @@ loop and need no poll.
 
 | Site | Interpreter | JIT | Extra cost |
 |---|---|---|---|
-| **frame entry**: every non-tail call, every tail call (self or not, whatever the window), `Apply`, `TailApply` | after the header and arguments are stored and the window initialized: `top > reg_limit`; an event is serviced at the callee's pc 0, whose map lists the parameters, `code` and `closure` | callee prologue: `ldr x9,[x21,#0x30]; add x10,fp,#FRAME; cmp x10,x9; b.hi cold` | **0**: the stack-overflow check is needed anyway (V8's `StackGuard` fold) |
+| **frame entry**: every non-tail call, every tail call (self or not, whatever the window), `Apply`, `TailApply` | after the header and arguments are stored and the window initialized: `top ≥ reg_limit`; an event is serviced at the callee's pc 0, whose map lists the parameters, `code` and `closure` | callee prologue: `ldr x9,[x21,#0x30]; add x10,fp,#FRAME; cmp x10,x9; b.hs cold` | **0**: the stack-overflow check is needed anyway (V8's `StackGuard` fold) |
 | self tail call (every loop) | the frame is re-entered at pc 0 through the same check | `ldr x9,[x21,#0x30]; cbz x9, cold` at the back-edge | 2 instructions |
 | **every `Transfer` return**: generic calls of non-closures, continuation reinstatement, abort landing, raise-stub push, `Step` results, `(gc)` | the helper services pending events before answering the next `(code, pc)` | the same, inside the helper | — |
 | return to the driver | services pending work | the same | — |

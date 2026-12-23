@@ -270,6 +270,9 @@ smaller instructions; the VM's take up to 40 bytes.
 - **The window fill is the largest single cost left.** Frame invariant 1 (`GC_PRD.md` §11.1) has every push fill the
   registers that are not parameters. `fib` has 13 registers and one parameter. Without the fill a call takes 5.4 cycles
   instead of 10–13.
+- **Clearing the unused stack at each collection would be cheap.** It is what `JIT_PRD.md` D5 (c) puts in the fill's
+  place. [`clear.c`](probes/model/clear.c) clears 256 KiB, the step in which the stack grows, in 1.1 µs, and each
+  further MiB in 4.5 µs, with the memory in the cache or out of it.
 - **Fragments cost no more than native calls here.** With the callee known on both sides, the VM's frames cost
   1–2 cycles a call against native code that has none.
 - **A return floor is nearly free.** A return owes more than a jump: it may have to close a prompt or a handler, or
