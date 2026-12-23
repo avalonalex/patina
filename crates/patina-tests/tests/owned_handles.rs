@@ -160,12 +160,26 @@ fn evaluation_leaves_no_handle_behind() {
     handles_left_behind(tree_walker_interpreter());
 }
 
-/// `(gc-stats)`'s `collections`, `external-bytes`, `deferred-collections`
-/// and `ports`, read in one form that defines nothing, so that what it
-/// reads is what the heap holds once it returns.
-const GC_STATS_KEYS: &str = "(let ((s (gc-stats)))
-    (map (lambda (k) (cdr (assq k s)))
-         '(collections external-bytes deferred-collections ports)))";
+/// The values of `(gc-stats)`'s `collections`, `external-bytes`,
+/// `deferred-collections` and `ports` in `alist`, one written out. The form
+/// that reads them is `(gc-stats)` alone, which defines and captures
+/// nothing, so that what it reads is what the heap holds once it returns:
+/// on the tree-walker a `let` or a `lambda` evaluated after the reading
+/// would hold a frame, external bytes since GC stage 5c.11 (#1055).
+fn gc_stats_keys(alist: &str) -> [u64; 4] {
+    [
+        "collections",
+        "external-bytes",
+        "deferred-collections",
+        "ports",
+    ]
+    .map(|key| {
+        let entry = format!("({key} . ");
+        let (_, rest) = alist.split_once(&entry).expect(key);
+        let (value, _) = rest.split_once(')').expect(key);
+        value.parse().expect(key)
+    })
+}
 
 /// A `(gc)` where collection is deferred, which posts the collection and
 /// counts it in `deferred-collections`: in a comparator that `(patina
@@ -194,16 +208,10 @@ fn read_as_gc_stats_does<B: Backend>(interp: Interpreter<B>) {
         .unwrap();
     let mut charge = interp.external_bytes();
     charge.increase(1 << 20);
-    let keys = interp.eval_str_owned(GC_STATS_KEYS).unwrap();
+    let keys = interp.eval_str_owned("(gc-stats)").unwrap();
     let stats = interp.gc_stats();
-    let read: Vec<u64> = interp
-        .display_tagged(&keys)
-        .trim_matches(|c| c == '(' || c == ')')
-        .split_whitespace()
-        .map(|n| n.parse().unwrap())
-        .collect();
     assert_eq!(
-        read,
+        gc_stats_keys(&interp.display_tagged(&keys)),
         [
             stats.collections,
             stats.external_bytes as u64,
