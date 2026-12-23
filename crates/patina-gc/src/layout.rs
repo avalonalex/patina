@@ -371,10 +371,36 @@ impl KindLayout {
             && matches!(self.fields[1].role, FieldRole::Value)
     }
 
+    /// Whether it is a header and then values alone, as many as the header
+    /// counts: a vector's shape, which the marker sizes and scans from the
+    /// header it has read (5d.2, #1056). A tail at 8 leaves the header the
+    /// only fixed word.
+    const fn is_run(&self) -> bool {
+        matches!(self.header, HeaderRule::Typed { .. })
+            && matches!(
+                self.tail,
+                Some(Tail {
+                    offset: 8,
+                    unit: 8,
+                    role: TailRole::Values,
+                    length: TailLength::Header,
+                })
+            )
+    }
+
     /// What the marker needs of it where it is plain: headered, with no
     /// tail, at most 32 words, and no word the collector visits but values,
-    /// so neither an ephemeron's, nor a host payload's id, nor an entry.
+    /// so neither an ephemeron's, nor a host payload's id, nor an entry; or
+    /// a run ([`Self::is_run`]).
     const fn plain(&self) -> Plain {
+        if self.is_run() {
+            return Plain {
+                granules: 0,
+                run: true,
+                tag: self.tag.bits(),
+                values: 0,
+            };
+        }
         if matches!(self.header, HeaderRule::Headerless)
             || self.tail.is_some()
             || self.fields.len() > 32
@@ -397,6 +423,7 @@ impl KindLayout {
         }
         Plain {
             granules: (self.fields.len() * 8).div_ceil(GRANULE) as u8,
+            run: false,
             tag: self.tag.bits(),
             values,
         }
@@ -480,11 +507,17 @@ pub struct LayoutTable {
 /// or nothing it visits (5c.8, #1055): how long it is, and which words to
 /// follow. A binding record and its cell are met once a collection each, a
 /// thousand of them in a bare heap, and walking their fields' roles and
-/// computing their size each time cost more than marking them.
+/// computing their size each time cost more than marking them. And of a run,
+/// a vector's shape, whose size and words its header gives (5d.2, #1056):
+/// through the general path a small vector cost twice what it had in the
+/// arena to mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Plain {
-    /// Its granules; 0 where the kind is not plain.
+    /// Its granules; 0 where the kind is not of a fixed size, or not plain.
     pub(crate) granules: u8,
+    /// Whether it is a header and then values, as many as the header's
+    /// length: no fixed size, and nothing in `values`.
+    pub(crate) run: bool,
     /// Its tag's four bits.
     tag: u8,
     /// Its value words, one bit each by the word's index.
@@ -495,6 +528,7 @@ impl Plain {
     /// A kind that is not plain.
     const NONE: Self = Self {
         granules: 0,
+        run: false,
         tag: 0,
         values: 0,
     };
@@ -746,19 +780,28 @@ impl LayoutTable {
         self.plain[id.index()]
     }
 
-    /// The plain kind of an object whose reference has `tag`, four bits,
-    /// and whose header has the type code `code`, with its granules: what
-    /// [`Self::kind_of`] answers for a headered tag, and `None` for a kind
-    /// that is not plain.
+    /// The plain kind, or run, of an object whose reference has `tag`, four
+    /// bits, and whose header is `header`, with its granules: what
+    /// [`Self::kind_of`] answers for a headered tag and the header's type
+    /// code, sized, and `None` for any other kind. A run's granules are what
+    /// its header says, which the caller holds to the block.
     #[inline(always)]
-    pub(crate) const fn plain_of(&self, tag: u8, code: u8) -> Option<(KindId, u8)> {
-        let index = self.by_type[code as usize];
+    pub(crate) const fn plain_of(&self, tag: u8, header: u64) -> Option<(KindId, usize)> {
+        let index = self.by_type[(header >> 8) as u8 as usize];
         // The sentinel's too, which no kind has: at most 255 kinds.
         let plain = self.plain[index as usize];
-        if plain.granules == 0 || plain.tag != self.final_tag[(tag & 0xF) as usize] {
+        if plain.tag != self.final_tag[(tag & 0xF) as usize] {
             return None;
         }
-        Some((KindId(index), plain.granules))
+        let granules = if plain.run {
+            // A header and `len` values, rounded up to a granule.
+            (header >> 16) as usize / 2 + 1
+        } else if plain.granules != 0 {
+            plain.granules as usize
+        } else {
+            return None;
+        };
+        Some((KindId(index), granules))
     }
 
     /// What the tag of `word`, its low four bits, names, through the tag map
@@ -2015,9 +2058,10 @@ mod tests {
             for code in 0..=255 {
                 let kind = plain.kind_of(Tag::new(to), Some(code));
                 assert_eq!(table.kind_of(tag, Some(code)), kind, "{tag:?}, {code}");
+                let header = u64::from(code) << 8;
                 assert_eq!(
-                    table.plain_of(tag.bits(), code),
-                    plain.plain_of(to, code),
+                    table.plain_of(tag.bits(), header),
+                    plain.plain_of(to, header),
                     "{tag:?}, {code}"
                 );
             }
@@ -2138,10 +2182,12 @@ mod tests {
 
     /// The plain kinds are the headered ones with no tail and no word the
     /// collector visits but values (5c.8, #1055): their granules and value
-    /// words, found by a tag and a type code as `kind_of` finds a kind.
+    /// words, found by a tag and a header as `kind_of` finds a kind; and the
+    /// runs, a header and values alone (5d.2, #1056), are the vector's kind
+    /// and the continuation's, sized by the header as the layout sizes them.
     #[test]
     fn the_table_knows_its_plain_kinds() {
-        use crate::test_model::{Cell, Flonum, Name, TABLE};
+        use crate::test_model::{Cell, Cont, Flonum, Name, TABLE, Vector};
         let plain: Vec<_> = TABLE
             .kinds
             .iter()
@@ -2157,14 +2203,40 @@ mod tests {
             (Name::KIND, 1, 0),
         ];
         assert_eq!(plain, expected);
+        let runs = TABLE.kinds.iter().filter(|kind| TABLE.plain(kind.id).run);
+        assert_eq!(
+            runs.map(|kind| kind.id).collect::<Vec<_>>(),
+            [Vector::KIND, Cont::KIND]
+        );
+        // Words that are no values are no run's, whatever their size.
+        let limbs = Tail {
+            role: TailRole::Units,
+            ..Vector::LAYOUT.tail.unwrap()
+        };
+        let limbs = KindLayout {
+            tail: Some(limbs),
+            ..Vector::LAYOUT
+        };
+        assert!(!limbs.plain().run && Vector::LAYOUT.plain().run);
+        for len in [0, 1, 2, 3, 4, 31, 1_023, 5_000] {
+            let header = Vector::LAYOUT.header_word(len).unwrap().raw();
+            let bytes = Vector::LAYOUT.size_for(len as usize).unwrap();
+            assert_eq!(
+                TABLE.plain_of(Vector::LAYOUT.tag.bits(), header),
+                Some((Vector::KIND, bytes / GRANULE)),
+                "{len}"
+            );
+        }
         for tag in 0..16 {
             for code in 0..=255 {
                 let kind = (tag & 0b100 != 0)
                     .then(|| TABLE.kind_of(Tag::new(tag), Some(code)))
                     .flatten()
-                    .filter(|&kind| TABLE.plain(kind).granules != 0);
+                    .filter(|&kind| TABLE.plain(kind).granules != 0 || TABLE.plain(kind).run);
                 assert_eq!(
-                    TABLE.plain_of(tag, code).map(|(kind, _)| kind),
+                    TABLE
+                        .plain_of(tag, u64::from(code) << 8)
+                        .map(|(kind, _)| kind),
                     kind,
                     "tag {tag:#06b}, code {code}"
                 );

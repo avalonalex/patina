@@ -2,7 +2,7 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has twenty-seven kinds: the pair (§6's first row: no header, car and cdr),
+//! It has twenty-eight kinds: the pair (§6's first row: no header, car and cdr),
 //! which every pair of the heap is since 5b.5 (#1054); the code descriptor
 //! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
 //! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
@@ -18,7 +18,8 @@
 //! variable's cell, a promise and its box, a prompt tag, the parser's label
 //! placeholder and a syntactic keyword's marker, since 5c.10
 //! (`heap/block_boxes.rs`), and flonums and complex numbers with them
-//! (`heap/block_numbers.rs`).
+//! (`heap/block_numbers.rs`); and the vector, headered on §5's vector tag
+//! `0110`, since 5d.2 (#1056, `heap/block_vectors.rs`).
 //! The collector's blocks hold them, and its marker reads this table to
 //! trace them. The other objects are still the
 //! arenas', foreign to a layout, which a major is lent as its foreign
@@ -30,7 +31,7 @@
 //! `CoreModel::drain_walks`, and the VM's walk of its frames reads the
 //! [`Heap`](crate::heap::Heap) a visitor lends, for its register maps (Q1
 //! (d) on #1053). The other kinds join as they move, at 5b to 5d, with
-//! type codes still to be assigned: §6 fixes only the vector's.
+//! type codes still to be assigned.
 //!
 //! The pair's tag is §5's final one, `0100`, which stage 5f brings (#1058).
 //! Stages 5b to 5e decode a transitional tag map, whose pair tag `011` a
@@ -44,6 +45,12 @@
 //! The closure's tag is `0101`, §5's procedure tag, but its word keeps the
 //! transitional `110` until 5f, whose low four bits read `0110`, §5's final
 //! vector tag: the map reads it as `0101` (5c.4).
+//!
+//! The vector's is `0110`, but its word keeps the transitional `100`, whose
+//! low four bits at a granule read `0100`, §5's final pair tag: the map
+//! reads it as `0110` (5d.2, #1056). One map holds the three, so each word
+//! is read once: a vector's is not taken for a pair's, nor a closure's for
+//! a vector's.
 //!
 //! The descriptor's tag is `1111`, but its word keeps the transitional
 //! `111` until 5f, so the low four bits of a descriptor's word read
@@ -70,9 +77,9 @@ patina_gc::declare_layouts! {
     hosts: crate::heap::arena_space::CorePayloads;
     // The transitional tags of the kinds in the blocks, each a word's low
     // four bits at a granule, and the final tag it stands for until 5f
-    // (#1058): the pair's `011`, the closure's `110` and a headered
-    // object's `111`.
-    tag_map: 0b011 => 0b0100, 0b0110 => 0b0101, 0b0111 => 0b1111;
+    // (#1058): the pair's `011`, the vector's `100`, the closure's `110` and
+    // a headered object's `111`.
+    tag_map: 0b011 => 0b0100, 0b0100 => 0b0110, 0b0110 => 0b0101, 0b0111 => 0b1111;
     // An interned symbol, which an ephemeron holds (ruling 8 on #782).
     held_keys: crate::heap::block_ephemerons::holds_key;
     // An identifier's scope set and location, and a macro's template scopes'
@@ -326,6 +333,15 @@ patina_gc::declare_layouts! {
         never_barrier: true,
         fields { payload: host, literals: value, scopes: entry }
     }
+    // A vector (§6; 5d.2, #1056), in the small-object space, or in the
+    // large-object space over its 8 KiB: its elements, which the header
+    // counts (`heap/block_vectors.rs`).
+    kind Vector = 27 {
+        tag: 0b0110,
+        header: 1,
+        fields {},
+        tail: values
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -344,11 +360,11 @@ patina_gc::declare_layouts! {
 // none of them a value, and never `meta`; (3) of the tags whose bit 2 is
 // clear, `000` (fixnum), `001` (special) and `010` (character) are
 // immediates, and `011`, the pair's, names a pair in the blocks, which the
-// alias says; the arenas' tags, `100` to `111`, have bit 2 set, so no
+// map says; the arenas' tags, `101` and `111`, have bit 2 set, so no
 // foreign tag is needed: an arena `111` word sets none of the blocks'
 // addresses (`TaggedValue::is_arena_object`), so the marker finds no block
 // object there and hands it to the foreign space, and no arena word has
-// tag `110`, the closure's; (4) a closure's length is in its descriptor's
+// tag `100`, the vector's, or `110`, the closure's; (4) a closure's length is in its descriptor's
 // `meta`, which `Heap::alloc_vm_code` writes as it makes the descriptor
 // and nothing writes after (see (2)), and a closure's word 0, its
 // descriptor, is written only by its allocation's initializing stores
@@ -380,7 +396,9 @@ patina_gc::declare_layouts! {
 // tables' renumbering write after, where no barrier has anything to log. A
 // port's id is a fixnum; a macro's payload is a host id's word, its literals
 // `value`, and its set an `entry`, a fixnum; and `alloc_port_over` and
-// `alloc_macro_over` write them, and nothing after.
+// `alloc_macro_over` write them, and nothing after. A vector's elements are
+// all `value`, as many as its header counts, which `alloc_vector_with`
+// writes with them, and nothing writes the header after.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
@@ -396,9 +414,15 @@ mod tests {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 27);
+        assert_eq!(kinds.len(), 28);
         let pair = &Pair::LAYOUT;
-        assert_eq!(table.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
+        // By the map alone: its final tag, `0100`, is what a vector's word
+        // reads until 5f (5d.2, #1056).
+        let word = patina_gc::Word::from_raw(0b0011);
+        assert_eq!(
+            table.dispatch_word(word),
+            patina_gc::layout::TagDispatch::Kind(Pair::KIND)
+        );
         assert_eq!(pair.header, HeaderRule::Headerless);
         assert_eq!(pair.size_for(0), Some(16));
         // Mutable, so every store is a barrier's (§6 keeps initializing
@@ -469,6 +493,30 @@ mod tests {
         assert_eq!(closure.size_for(0), Some(16));
         assert_eq!(closure.size_for(1), Some(16));
         assert_eq!(closure.size_for(2), Some(32));
+
+        // The vector (5d.2, #1056): on `0110` by its header, and on `0100`,
+        // the transitional map's `100` at a granule, by the map, which
+        // leaves neither the pair's word nor the closure's for it; its
+        // elements `8` bytes past its header, as many as the header counts.
+        let vector = &Vector::LAYOUT;
+        let HeaderRule::Typed { code } = vector.header else {
+            panic!("{:?}", vector.header);
+        };
+        assert_eq!(
+            table.kind_of(Tag::new(0b0100), Some(code)),
+            Some(Vector::KIND)
+        );
+        assert_eq!(table.kind_of(Tag::new(0b0100), None), None);
+        assert!(!vector.never_barrier && vector.holds_values());
+        assert!(vector.fields.iter().all(|f| f.role == FieldRole::Header));
+        let tail = vector.tail.expect("a vector's elements");
+        assert_eq!(tail.offset, 8);
+        assert_eq!(tail.role, patina_gc::layout::TailRole::Values);
+        assert_eq!(tail.length, patina_gc::layout::TailLength::Header);
+        assert_eq!(
+            [0, 1, 2, 3].map(|n| vector.size_for(n).unwrap()),
+            [16, 16, 32, 32]
+        );
 
         // The primitive and the parameter (5c.5, #1055), headered on `1111`
         // and read through the header alias, each by its own type code.

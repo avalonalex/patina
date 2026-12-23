@@ -751,6 +751,32 @@ impl Regions {
         unsafe { HeapSlot::at(self.reservation.base(), address) }
     }
 
+    /// The `len` words from `address`, its low three bits cleared, as slots:
+    /// an embedder's accessor of an object's tail, read whole, as core's
+    /// vectors' elements are (5d.2, #1056). The run is checked at both its
+    /// ends, and the data is one range of addresses, so every word of it is
+    /// the data's, across blocks as a large object's are.
+    ///
+    /// # Panics
+    ///
+    /// If a word of the run is not in the data.
+    #[inline]
+    pub fn word_slots(&self, address: Address, len: usize) -> &[HeapSlot] {
+        let first = Address::new(address.get() & !7);
+        let Some(last) = len.checked_sub(1) else {
+            return &[];
+        };
+        let end = last.checked_mul(8).and_then(|n| n.checked_add(first.get()));
+        if self.block_of(first).is_none()
+            || end.is_none_or(|end| self.block_of(Address::new(end)).is_none())
+        {
+            refuse_granule(first);
+        }
+        // SAFETY: as `slot`'s, for each word: aligned, and between two words
+        // of the data, so in it.
+        unsafe { HeapSlot::slice_at(self.reservation.base(), first, len) }
+    }
+
     /// The word at `address` as a slot.
     ///
     /// # Panics
@@ -1452,6 +1478,30 @@ mod tests {
         let pool = pool();
         pool.regions()
             .granule_slots(Address::new(pool.regions().data_base().get() - 16));
+    }
+
+    /// A run of slots is checked at both its ends (5d.2, #1056): one that
+    /// reaches the data's last word is answered, and one that starts below
+    /// the data, passes its end or wraps the address space is refused. None
+    /// is read: the blocks here are not committed.
+    #[test]
+    fn word_slots_refuse_a_run_that_leaves_the_data() {
+        let pool = pool();
+        let regions = pool.regions();
+        let base = regions.data_base().get();
+        let end = base + regions.blocks() as usize * BLOCK;
+        let run = |start: usize, len: usize| {
+            let read =
+                std::panic::AssertUnwindSafe(|| regions.word_slots(Address::new(start), len).len());
+            std::panic::catch_unwind(read).ok()
+        };
+        assert_eq!(run(base, 3), Some(3));
+        assert_eq!(run(end - 24, 3), Some(3));
+        assert_eq!(run(end - 24, 4), None, "past the end");
+        assert_eq!(run(base - 8, 3), None, "from below the data");
+        assert_eq!(run(base, usize::MAX / 4), None, "wrapping");
+        assert_eq!(run(base, usize::MAX), None, "wrapping");
+        assert_eq!(run(base - 8, 0), Some(0), "of no word");
     }
 
     #[test]

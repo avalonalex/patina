@@ -5,7 +5,7 @@
 
 use super::{Depth, Reg};
 use patina_core::Trace;
-use patina_core::heap::Heap;
+use patina_core::heap::{Heap, VectorElements};
 use patina_core::tagged_value::TaggedValue;
 use std::marker::PhantomData;
 use std::mem::size_of_val;
@@ -154,8 +154,8 @@ pub trait ExtentEntry: Copy {
     const WORDS: usize;
     /// Append the record's words to `out`.
     fn write(&self, out: &mut Vec<TaggedValue>);
-    /// The record `words` hold: exactly [`Self::WORDS`] of them.
-    fn read(words: &[TaggedValue]) -> Self;
+    /// The record the [`Self::WORDS`] words of `words` from `start` hold.
+    fn read(words: VectorElements<'_>, start: usize) -> Self;
 }
 
 /// A count or a byte offset, as a fixnum word.
@@ -180,10 +180,8 @@ impl ExtentEntry for ExceptionHandler {
         } = *self;
         out.extend([handler, count_word(stack_depth.bytes())]);
     }
-    fn read(words: &[TaggedValue]) -> Self {
-        let &[handler, stack_depth] = words else {
-            unreachable!("a handler is two words");
-        };
+    fn read(words: VectorElements<'_>, start: usize) -> Self {
+        let [handler, stack_depth] = words.array(start);
         ExceptionHandler {
             handler,
             stack_depth: Depth::of_bytes(word_count(stack_depth)),
@@ -211,18 +209,15 @@ impl ExtentEntry for PromptFrame {
             count_word(exception_handler_depth),
         ]);
     }
-    fn read(words: &[TaggedValue]) -> Self {
-        let &[
+    fn read(words: VectorElements<'_>, start: usize) -> Self {
+        let [
             tag,
             stack_depth,
             handler,
             dst,
             dynamic_wind_depth,
             exception_handler_depth,
-        ] = words
-        else {
-            unreachable!("a prompt is six words");
-        };
+        ] = words.array(start);
         PromptFrame {
             tag,
             stack_depth: Depth::of_bytes(word_count(stack_depth)),
@@ -245,10 +240,8 @@ impl ExtentEntry for DynamicWindRecord {
         } = *self;
         out.extend([count_word(id as usize), before, after, handlers.words]);
     }
-    fn read(words: &[TaggedValue]) -> Self {
-        let &[id, before, after, handlers] = words else {
-            unreachable!("a wind record is four words");
-        };
+    fn read(words: VectorElements<'_>, start: usize) -> Self {
+        let [id, before, after, handlers] = words.array(start);
         DynamicWindRecord {
             id: word_count(id) as u64,
             before,
@@ -296,11 +289,11 @@ impl<T: ExtentEntry> Extent<T> {
     }
 
     /// The extent's words, read in `heap`.
-    fn slice(self, heap: &Heap) -> &[TaggedValue] {
+    fn elements(self, heap: &Heap) -> VectorElements<'_> {
         if self.words.is_null() {
-            &[]
+            VectorElements::EMPTY
         } else {
-            heap.vector_slice(self.words)
+            heap.vector_elements(self.words)
         }
     }
 
@@ -311,18 +304,19 @@ impl<T: ExtentEntry> Extent<T> {
 
     /// How many records the extent holds.
     pub fn len(self, heap: &Heap) -> usize {
-        self.slice(heap).len() / T::WORDS
+        self.elements(heap).len() / T::WORDS
     }
 
     /// The record at `index`, outermost first, if there is one.
     pub fn get(self, heap: &Heap, index: usize) -> Option<T> {
-        let start = index.checked_mul(T::WORDS)?;
-        self.slice(heap).get(start..start + T::WORDS).map(T::read)
+        let words = self.elements(heap);
+        (index < words.len() / T::WORDS).then(|| T::read(words, index * T::WORDS))
     }
 
     /// Each record, outermost first.
     pub fn iter(self, heap: &Heap) -> impl Iterator<Item = T> + use<'_, T> {
-        self.slice(heap).chunks_exact(T::WORDS).map(T::read)
+        let words = self.elements(heap);
+        (0..words.len() / T::WORDS).map(move |index| T::read(words, index * T::WORDS))
     }
 
     /// Replace `into`'s records with the extent's: an arrival's read, which
@@ -337,9 +331,9 @@ impl Extent<DynamicWindRecord> {
     /// Each record's identity, outermost first: what a jump's travel
     /// compares with the live stack's (`next_wind_step_by_id`).
     pub fn ids(self, heap: &Heap) -> impl ExactSizeIterator<Item = u64> + '_ {
-        self.slice(heap)
-            .chunks_exact(DynamicWindRecord::WORDS)
-            .map(|words| word_count(words[0]) as u64)
+        let words = self.elements(heap);
+        (0..words.len() / DynamicWindRecord::WORDS)
+            .map(move |index| word_count(words.at(index * DynamicWindRecord::WORDS)) as u64)
     }
 }
 

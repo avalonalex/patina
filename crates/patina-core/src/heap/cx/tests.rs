@@ -125,7 +125,7 @@ fn the_heap_stores_through_the_funnel() {
     h.store(VectorElem(vector_v, 0), Value::fixnum(1));
     h.store(MachineVectorElem(vector_v, 1), Value::fixnum(2));
     assert_eq!(
-        h.vector_slice(vector),
+        h.vector_elements(vector).to_vec(),
         [TaggedValue::fixnum(1), TaggedValue::fixnum(2)]
     );
     h.store(MachinePromiseBox(promise_v), Value::fixnum(3));
@@ -156,7 +156,7 @@ fn the_heap_tries_a_store_into_a_slot_that_may_not_exist() {
     assert!(!h.try_store(MachineVectorElem(vector_v, 2), Value::fixnum(2)));
     assert!(!h.try_store(MachineVectorElem(cell_v, 0), Value::fixnum(3)));
     assert_eq!(
-        h.vector_slice(vector),
+        h.vector_elements(vector).to_vec(),
         [TaggedValue::FALSE, TaggedValue::fixnum(1)]
     );
     assert!(h.try_store(CellValue(cell_v), Value::fixnum(4)));
@@ -182,13 +182,34 @@ fn a_store_past_a_vectors_end_panics() {
     });
 }
 
+/// The deprecated slice (5d.2, #1056) holds the elements the view reads, of
+/// an empty vector, a short one and a large one, and the heap is free again
+/// once it is dropped.
+#[test]
+#[expect(deprecated, reason = "the deprecated method is what this tests")]
+fn the_deprecated_slice_reads_as_the_view_does() {
+    let heap = new_shared_heap();
+    let instance = Instance::default();
+    let mut driver = GcDriver::acquire(&heap).unwrap();
+    driver.mutate(&instance, |cx| {
+        for len in [0, 3, 2_000] {
+            let made: Vec<_> = (0..len).map(Value::fixnum).collect();
+            let vector = cx.alloc_vector_from(&made);
+            assert_eq!(&*cx.vector_slice(vector), &made[..]);
+            assert_eq!(cx.vector_elements(vector).to_vec(), made);
+            let again = cx.alloc_vector(made);
+            assert_eq!(cx.vector_len(again), len as usize);
+        }
+    });
+}
+
 #[test]
 fn ranges_store_and_fill_a_run_of_elements() {
     with_cx(|cx| {
         let vector = cx.alloc_vector_fill(5, Value::FALSE);
         cx.store_range(vector, 1, [Value::fixnum(1), Value::fixnum(2)].into_iter());
         cx.fill_range(vector, 3, 2, Value::TRUE);
-        let elements: Vec<_> = cx.vector_slice(vector).to_vec();
+        let elements: Vec<_> = cx.vector_elements(vector).to_vec();
         assert_eq!(
             elements,
             [

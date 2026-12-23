@@ -9,7 +9,8 @@
 //! (`HEAD_WORDS`), a full one's re-entry boundary ids, and the words of the
 //! stack it copied — plus the charge of its extent objects, which is zero
 //! for the shared empty extent. Each extent it keeps is a heap vector
-//! (#944), charged as a vector is (`VECTOR_SLOT_BYTES` and 8 bytes a word),
+//! (#944), charged as a vector is (`vector_bytes`: a header and 8 bytes a
+//! word, to a granule, since 5d.2, #1056),
 //! and a wind record's handler vector is shared with the live stack and is
 //! not counted. Each count below is taken from the frames and records the
 //! test made, not from the continuation, so a capture that copies more than
@@ -28,7 +29,7 @@ use crate::types::continuation::HEAD_WORDS as CONTINUATION_HEAD_WORDS;
 use crate::types::{
     CallFrame, CodeRef, DynamicWindRecord, ExceptionHandler, Extent, ExtentEntry, PromptFrame,
 };
-use patina_core::heap::{OBJECT_SLOT_BYTES, VECTOR_SLOT_BYTES};
+use patina_core::heap::{OBJECT_SLOT_BYTES, vector_bytes};
 use patina_core::tagged_value::TaggedValue;
 use std::mem::size_of;
 
@@ -76,10 +77,10 @@ fn wind(state: &VmState) -> DynamicWindRecord {
     }
 }
 
-/// What an extent of `n` records of `T` is charged: its vector's slot and
-/// its words (#944).
+/// What an extent of `n` records of `T` is charged: its vector's header
+/// and its words (#944).
 fn extent_bytes<T: ExtentEntry>(n: usize) -> usize {
-    VECTOR_SLOT_BYTES + n * T::WORDS * size_of::<TaggedValue>()
+    vector_bytes(n * T::WORDS)
 }
 
 /// The head of a continuation's payload, in bytes: eight words, both

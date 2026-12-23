@@ -109,7 +109,7 @@ pub(super) fn make_vector<'gc>(
 pub(super) fn vector<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
     // vector accepts any number of arguments (0 or more)
     // Allocate the native heap vector directly
-    Ok(cx.alloc_vector(args.to_vec()))
+    Ok(cx.alloc_vector_from(args))
 }
 
 pub(super) fn vector_length<'gc>(
@@ -234,7 +234,7 @@ pub(super) fn vector_to_list<'gc>(
     };
 
     // Phase 2: extract elements (all vectors are native)
-    let items: Vec<Value<'gc>> = cx.vector_slice(args[0])[start..end].to_vec();
+    let items: Vec<Value<'gc>> = cx.vector_elements(args[0]).range(start..end).collect();
 
     // Build list
     Ok(cx.list_from_iter(items))
@@ -297,9 +297,9 @@ pub(super) fn vector_to_string<'gc>(
 
     // Phase 2: extract characters from vector elements (all vectors are native)
     let chars = {
-        let slice = cx.vector_slice(args[0]);
+        let elements = cx.vector_elements(args[0]);
         let mut chars = Vec::new();
-        for tv in &slice[start..end] {
+        for tv in elements.range(start..end) {
             if tv.is_char() {
                 chars.push(tv.as_char_unchecked());
             } else {
@@ -390,10 +390,8 @@ pub(super) fn vector_copy<'gc>(
         (start, end)
     };
 
-    // Phase 2: extract elements (all vectors are native)
-    let elements: Vec<Value<'gc>> = cx.vector_slice(args[0])[start..end].to_vec();
-
-    Ok(cx.alloc_vector(elements))
+    // Phase 2: copy the range (all vectors are native)
+    Ok(cx.vector_copy(args[0], start..end))
 }
 
 pub(super) fn vector_copy_bang<'gc>(
@@ -454,7 +452,8 @@ pub(super) fn vector_copy_bang<'gc>(
 
         // Extract source elements (all vectors are native): copied first, so
         // a run copied within one vector reads none it has written
-        let from_elements: Vec<Value<'gc>> = cx.vector_slice(from_tv)[start..end].to_vec();
+        let from_elements: Vec<Value<'gc>> =
+            cx.vector_elements(from_tv).range(start..end).collect();
         (at, from_elements)
     };
 
@@ -478,13 +477,7 @@ pub(super) fn vector_append<'gc>(
         }
     }
 
-    // Collect all elements
-    let mut all_elements: Vec<Value<'gc>> = Vec::new();
-    for &arg in args {
-        all_elements.extend_from_slice(&cx.vector_slice(arg));
-    }
-
-    Ok(cx.alloc_vector(all_elements))
+    Ok(cx.vector_append(args))
 }
 
 pub(super) fn vector_fill<'gc>(

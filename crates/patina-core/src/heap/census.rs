@@ -3,7 +3,7 @@
 //! between marking and sweeping. Compiled only with the `gc-census`
 //! feature.
 
-use super::account::{OBJECT_SLOT_BYTES, PAIR_SLOT_BYTES, STRING_SLOT_BYTES, VECTOR_SLOT_BYTES};
+use super::account::{OBJECT_SLOT_BYTES, PAIR_SLOT_BYTES, STRING_SLOT_BYTES};
 use super::gc::MarkBits;
 use super::{Heap, HeapObjectData};
 use crate::census::imp::{self, Arena, Scan, Variant, round8, string_bytes, vector_bytes};
@@ -100,16 +100,16 @@ impl Heap {
                 false,
             );
         } else if value.is_vector() {
-            let index = value.heap_index();
-            let elements = &self.vectors[index as usize];
-            let today = VECTOR_SLOT_BYTES + super::account::vector_payload(elements);
-            let len = elements.len();
-            imp::alloc(
+            // Its slot its start granule, beside the pairs (5d.2, #1056).
+            let len = self.vector_len(value);
+            imp::set_pair_base(self.regions().data_base().get() as u64);
+            imp::alloc_at(
+                Arena::Pair,
+                self.census_granule(value),
                 Arena::Vector,
-                index,
                 Variant(0),
                 len,
-                today as u64,
+                super::vector_bytes(len) as u64,
                 vector_bytes(len),
                 false,
             );
@@ -258,21 +258,22 @@ impl Heap {
             Arena::Pair,
             granules,
             |i| {
-                let word = patina_gc::Word::from_raw((data + 16 * i as u64) | 0b011);
+                let at = data + 16 * i as u64;
+                // A large object is a vector (5d.2, #1056), whose run no
+                // pair's word names.
+                let regions = self.regions();
+                let block = regions.block_of(patina_gc::Address::new(at as usize));
+                let large = block.is_some_and(|block| {
+                    regions.entry(block).space() == patina_gc::space::blocks::space_id::LOS
+                });
+                let word = patina_gc::Word::from_raw(at | if large { 0b100 } else { 0b011 });
                 // SAFETY: a word only `survives` reads, which asks the
                 // collector whether the granule starts a marked object; the
-                // census asks only of a granule it recorded a pair in.
+                // census asks only of a granule it recorded an object in.
                 let pair = unsafe { TaggedValue::from_word(word) };
                 self.survives(marks, pair)
             },
             |_| unreachable!("recorded at allocation"),
-        );
-        imp::scan_arena(
-            &mut scan,
-            Arena::Vector,
-            self.vectors.len(),
-            |i| marks.vectors.get(i),
-            |i| (vector_bytes(self.vectors[i].len()), 1),
         );
         imp::scan_arena(
             &mut scan,

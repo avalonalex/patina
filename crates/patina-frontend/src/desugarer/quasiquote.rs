@@ -430,7 +430,7 @@ impl Derivation<'_> {
     ) -> Result<QuasiTemplate> {
         // Convert vector to a proper list on the heap, then use pair
         // derivation which handles unquote-splicing correctly.
-        let elements = cx.vector_slice(template).to_vec();
+        let elements = cx.vector_elements(template).to_vec();
         let list = cx.list_from_iter(elements);
 
         // Derive as a list (handles splicing, unquote, etc.)

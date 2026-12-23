@@ -28,10 +28,9 @@ fn equivalent(heap: &Heap, a: TaggedValue, b: TaggedValue) -> bool {
                 return false;
             }
             work.extend(
-                heap.vector_slice(a)
+                heap.vector_elements(a)
                     .iter()
-                    .copied()
-                    .zip(heap.vector_slice(b).iter().copied()),
+                    .zip(heap.vector_elements(b).iter()),
             );
         } else if !heap.tagged_values_equal(a, b) {
             return false;

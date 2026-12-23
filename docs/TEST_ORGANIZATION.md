@@ -378,6 +378,29 @@ that a test here is for (`space::los::tests`, `space::marker::tests`,
 `space::blocks::tests`): 31 mutations in all, each failing at least one
 test.
 
+### Vectors in the blocks (5d.2, #1056)
+
+`heap::block_vectors::tests` makes vectors of the lengths at which something
+changes: a granule's rounding, the inline bump's last size, the small-object
+space's last, 1,023 elements, a page of the large-object space, and more than
+a block of it. It reads each through every accessor, copies and appends them,
+and stores through the funnel's element and its ranges, in debug, release `gc-check` and plain
+release, and under Miri. `heap::trace_sentinels::vector_elements` holds the
+first, middle and last element of a short vector, of one longer than a line,
+and of a large one whose last is past the marker's first range entry.
+#621's vector controls are restated for a granule's stamp (`heap::check`,
+`heap::gc::tests::marking_a_free_vector_panics`), and two are new:
+
+- `a_vector_word_outside_the_reservation_is_refused_in_every_build`, in the
+  plain release build too, beside the pair's;
+- `an_element_read_refuses_gc_poison`, a check build's, of an element read
+  alone and through the view.
+
+A compile-fail doctest on `VectorElements` holds the rule that the view lends
+no slice of a vector's elements. The deprecated `Cx::vector_slice`, which does
+until 5e, has one of its own under `deny(deprecated)`, and
+`heap::cx::tests::the_deprecated_slice_reads_as_the_view_does`.
+
 ### The address form of a pair (5b.2, #1054)
 
 `heap::block_pairs::tests` reads and writes a block pair through every twin

@@ -228,7 +228,7 @@ pub(crate) fn default_cap(blocks: u32) -> usize {
 enum Met {
     /// Marked already, or immortal: nothing left to do.
     Done,
-    /// An unmarked object of a plain kind, validated.
+    /// An unmarked object of a plain kind, or a run, validated.
     Plain(ObjSpan),
     /// Neither: the general path's to validate.
     Other,
@@ -736,7 +736,9 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     /// byte and the header this has read. Through `locate`, which reads
     /// them again and computes the size from the kind's layout, a binding
     /// record or cell cost about 220 more instructions to mark and scan
-    /// than the pair it had been (5c.8, #1055).
+    /// than the pair it had been (5c.8, #1055). So a vector in the
+    /// small-object space, whose size its header gives (5d.2, #1056): a
+    /// large one's block is not of a swept space, and goes to `locate`.
     #[inline(always)]
     fn met(&mut self, word: Word) -> Met {
         let regions = self.spaces.regions();
@@ -769,11 +771,10 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         if header & 0xFF != HEADER_LOW || meta & HASH_MOVED != 0 {
             return Met::Other;
         }
-        let Some((kind, granules)) = M::LAYOUT.plain_of(word.raw() as u8, (header >> 8) as u8)
-        else {
+        let Some((kind, granules)) = M::LAYOUT.plain_of(word.raw() as u8, header) else {
             return Met::Other;
         };
-        if granules as usize * GRANULE > regions.room_from(start) {
+        if granules * GRANULE > regions.room_from(start) {
             return Met::Other;
         }
         Met::Plain(ObjSpan {
@@ -1084,8 +1085,9 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     /// longest mark rescanned 179 blocks after 21,273 overflows (5b.7,
     /// #1054). Draining inside the trace is sound: the space is lent, so a
     /// foreign word the drain meets is kept in `foreign_reported` for after
-    /// it, and the order of marking is no part of its meaning. Until 5d
-    /// moves vectors into the blocks.
+    /// it, and the order of marking is no part of its meaning. Vectors are
+    /// in the blocks since 5d.2 (#1056); a continuation object, which has as
+    /// many children, is foreign until 5d.6.
     #[inline(always)]
     fn push_from_foreign(&mut self, span: ObjSpan) {
         self.push(Entry::Object(span));
@@ -1181,6 +1183,18 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         }
     }
 
+    /// [`Self::child`] for a value of a tail, a fixnum first: no tag of
+    /// three zeros names an object, in the blocks (`LayoutTable::with_tag_map`)
+    /// or a foreign space (asserted by [`Self::lent`]). Through `mark`'s
+    /// tests a vector of a million fixnums cost 44% more cycles to scan than
+    /// it had in the arena (5d.2, #1056).
+    #[inline(always)]
+    fn tail_child(&mut self, word: Word, first: &mut Option<ObjSpan>) {
+        if word.raw() & 0b111 != 0 {
+            self.child(word, first);
+        }
+    }
+
     /// Scan entries off the stack, each with its continuations, until it is
     /// empty.
     fn drain_stack(&mut self) {
@@ -1233,6 +1247,29 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
                 // which validation put in its block.
                 let word = unsafe { regions.slot_in_data(at) }.load();
                 self.child(checked_value(word, at, span.start), &mut first);
+            }
+            return first;
+        }
+        // A run's values (5d.2, #1056), its first [`CHUNK`]; a large one's,
+        // and the rest of a longer one's, go the general way below.
+        if plain.run && from.is_none() && !span.is_large() {
+            // SAFETY: the span's first word, which validation put in its
+            // block.
+            let header = unsafe { regions.slot_in_data(span.start) }.load().raw();
+            // Held to the extent, as below: a word past the object is never
+            // read.
+            let length = (header >> 16).min(2 * u64::from(span.granules) - 1) as u32;
+            let end = length.min(CHUNK);
+            if end < length {
+                self.push(Entry::Range { span, next: end });
+            }
+            let mut first = None;
+            for k in 1..=end {
+                let at = Address::new(span.start.get() + 8 * k as usize);
+                // SAFETY: value `k - 1`, below the length held to the span's
+                // extent above, so inside the span.
+                let word = unsafe { regions.slot_in_data(at) }.load();
+                self.tail_child(checked_value(word, at, span.start), &mut first);
             }
             return first;
         }
@@ -1306,7 +1343,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             }
             for k in start..end {
                 let at = Address::new(span.start.get() + tail.offset as usize + 8 * k as usize);
-                self.child(
+                self.tail_child(
                     checked_value(
                         // SAFETY: a tail word below the length held to the
                         // span's extent above, so inside the span.
@@ -1497,10 +1534,10 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> SlotVisitor<M> for Marker<'_, M,
 // waiters as `queue_foreign` does, and queues nothing, which the space's
 // clause 2 allows only for an object whose trace would show nothing.
 unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_, M, F> {
-    /// Inlined into the foreign space's trace: core's vectors and objects
-    /// hold most of their edges to pairs, which since 5b.5 are the
-    /// blocks' (#1054), and out of line the call was a tenth of
-    /// `eqtable`'s marking.
+    /// Inlined into the foreign space's trace: most edges of core's arena
+    /// objects are to pairs, which since 5b.5 are the blocks' (#1054), and
+    /// out of line the call was a tenth of `eqtable`'s marking, whose
+    /// vectors were in the arena then.
     #[inline(always)]
     fn child(&mut self, word: Word) -> bool {
         if !M::is_reference(word) {
@@ -2959,11 +2996,13 @@ mod tests {
     }
 
     /// The marker's short path takes exactly the unmarked objects of a
-    /// plain kind that validation admits, and answers the span it answers:
-    /// asked of every tag at every granule of a block of headers, headers
-    /// of no kind, fixnums and references, some of the starts marked, some
-    /// with a moved hash, and one whose two granules would leave the block
-    /// (5c.8, #1055).
+    /// plain kind, or a run, that validation admits, and answers the span it
+    /// answers: asked of every tag at every granule of a block of headers,
+    /// headers of no kind, fixnums and references, some of the starts marked,
+    /// some with a moved hash, and one whose two granules would leave the
+    /// block (5c.8, #1055). The run's lengths are short ones, one of half a
+    /// block, a block's own and its neighbours, which end in the block or
+    /// leave it by where they start, and one no object has (5d.2, #1056).
     #[test]
     fn the_short_path_answers_as_validation_does_for_every_tag() {
         use crate::space::blocks::{BLOCK, GRANULES_PER_BLOCK};
@@ -2986,10 +3025,15 @@ mod tests {
         let word_at =
             |g: usize, tag: u64| regions.stamped(Word::from_raw((base + g * GRANULE) as u64 | tag));
         let epoch = heap.spaces.epoch().get();
+        const RUNS: [u64; 9] = [0, 1, 4_095, 2, 3, 2_048, 4_094, 4_096, (1 << 48) - 1];
         for g in 0..GRANULES_PER_BLOCK {
             let at = Address::new(base + g * GRANULE);
             let last = g + 1 == GRANULES_PER_BLOCK;
             let word = match if last { 0 } else { g % 7 } {
+                2 => {
+                    let length = RUNS[g / 7 % RUNS.len()];
+                    Word::from_raw(length << 16 | 52 << 8 | 0x81)
+                }
                 k @ 0..=3 => Word::from_raw((g as u64 % 3) << 16 | (50 + k as u64) << 8 | 0x81),
                 4 => Word::from_raw(99 << 8 | 0x81),
                 5 => fixnum(g as u64),
@@ -3019,7 +3063,8 @@ mod tests {
                 let met = marker.met(word);
                 let marked = regions.meta(Address::new(base + g * GRANULE)).load() & STATE == epoch;
                 let expected = located.filter(|span| {
-                    !marked && span.meta & HASH_MOVED == 0 && table.plain(span.kind).granules != 0
+                    let plain = table.plain(span.kind);
+                    !marked && span.meta & HASH_MOVED == 0 && (plain.granules != 0 || plain.run)
                 });
                 match met {
                     Met::Done => assert!(marked, "{word:?} at {g} is not marked"),
@@ -3039,6 +3084,27 @@ mod tests {
             refused_at_the_end, 16,
             "the last granule's object leaves the block"
         );
+    }
+
+    /// A vector's elements are followed, each of them and nothing past the
+    /// last (5d.2, #1056): of lengths on both sides of the chunk its first
+    /// scan takes, with a reference in its padding, which no allocation
+    /// leaves there.
+    #[test]
+    fn a_vectors_elements_are_followed_and_its_padding_is_not() {
+        for len in [1, 2, 4, 255, 256, 257, 300, 512, 514, 1_022] {
+            let mut heap = Heap::new();
+            let leaves: Vec<Word> = (0..len).map(|_| heap.pair(fixnum(1), fixnum(2))).collect();
+            let vector = heap.vector(&leaves);
+            let lost = heap.pair(fixnum(3), fixnum(4));
+            if len % 2 == 0 {
+                heap.set(vector, 1 + len, lost);
+            }
+            let counts = heap.mark(&[vector], None);
+            assert!(leaves.iter().all(|&leaf| heap.marked(leaf)), "{len}");
+            assert!(heap.marked(vector) && !heap.marked(lost), "{len}");
+            assert_eq!(counts.marked_objects, 1 + len as u64);
+        }
     }
 
     /// A plain kind's values are followed and its other words are not,

@@ -38,10 +38,12 @@ mod block_pairs;
 mod block_ports;
 mod block_record_types;
 mod block_records;
+mod block_vectors;
 use block_numbers::HeapNumber;
 use block_objects::BlockObject;
 #[cfg(test)]
 pub(crate) use block_objects::HANDLE_BYTES;
+pub use block_vectors::{VectorElements, vector_bytes};
 pub mod budget;
 #[cfg(feature = "gc-census")]
 mod census;
@@ -101,8 +103,7 @@ pub(crate) use account::FilePortCharge;
 pub(crate) use account::cps_continuation_payload;
 pub use account::{
     ExternalAccounter, ExternalBytes, FILE_PORT_BYTES, GcThreshold, OBJECT_SLOT_BYTES,
-    PAIR_SLOT_BYTES, STRING_SLOT_BYTES, VECTOR_SLOT_BYTES, descriptor_limit,
-    descriptor_pressure_threshold,
+    PAIR_SLOT_BYTES, STRING_SLOT_BYTES, descriptor_limit, descriptor_pressure_threshold,
 };
 pub use check::CheckCell;
 use check::SlotChecks;
@@ -324,31 +325,6 @@ fn stored_a_retired_register(into: &str) -> ! {
         "store of a retired register into a {into}: the VM's liveness map \
          called a live register dead (#625, docs/GC_DESIGN.md §11)"
     )
-}
-
-/// Write `value` into a word of the arenas: where the funnel's stores land
-/// (#711). A plain store in the default build. Under `threaded` it is a
-/// relaxed atomic one, so that a carrier reading the word sees some value
-/// written to it, never a torn one (§18.2's memory model). Nothing runs that
-/// build before stage 9, and `--all-features` clippy lints it.
-#[inline(always)]
-fn store_word(word: &mut TaggedValue, value: TaggedValue) {
-    #[cfg(not(feature = "threaded"))]
-    {
-        *word = value;
-    }
-    #[cfg(feature = "threaded")]
-    {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        const {
-            assert!(std::mem::align_of::<TaggedValue>() == std::mem::align_of::<AtomicU64>());
-        }
-        // SAFETY: a `TaggedValue` is a `u64` (`repr(transparent)`), aligned
-        // as an `AtomicU64` is (asserted above), and the word is borrowed
-        // mutably, so nothing else reaches it during the store.
-        let word = unsafe { AtomicU64::from_ptr(std::ptr::from_mut(word).cast::<u64>()) };
-        word.store(value.raw(), Ordering::Relaxed);
-    }
 }
 
 /// Create a new shared heap, inside the embedding API's promise as
@@ -659,9 +635,6 @@ pub enum SpineEnd<V = TaggedValue> {
 /// ```
 #[derive(Debug)]
 pub struct Heap {
-    /// Vector storage
-    vectors: Vec<Vec<TaggedValue>>,
-
     /// String storage (mutable Vec<char> for O(1) character access)
     strings: Vec<Vec<char>>,
 
@@ -715,9 +688,6 @@ pub struct Heap {
     /// (#618), which teardown ([`teardown`]) puts back to the standard ones.
     instance: Rc<crate::instance::Instance>,
 
-    /// Free list for vectors
-    free_vectors: Vec<HeapIndex>,
-
     /// Free list for strings
     free_strings: Vec<HeapIndex>,
 
@@ -726,7 +696,6 @@ pub struct Heap {
 
     /// Each arena's stale-reference state — every slot's generation, and
     /// whether it is free (`heap/check.rs`). Zero-sized without the checks.
-    vector_checks: SlotChecks,
     string_checks: SlotChecks,
     object_checks: SlotChecks,
 
@@ -740,6 +709,11 @@ pub struct Heap {
     /// figure is exact.
     pairs_since_gc: usize,
     pairs_kept: usize,
+
+    /// The same for vectors (5d.2, #1056), whose bytes are counted with the
+    /// other block objects', below.
+    vectors_since_gc: usize,
+    vectors_kept: usize,
 
     /// The same for the blocks' other objects but the code descriptors,
     /// whose store counts them, and their bytes: the VM closures since 5c.4
@@ -998,11 +972,12 @@ impl Heap {
 
     /// Create a heap with pre-allocated capacity. Its `PortTable` is
     /// registered with the thread's registry of tables, for exit to write
-    /// out the file ports a program leaves open (#786). `pairs` is
-    /// ignored: pairs are in the collector's blocks since 5b.5 (#1054),
-    /// which claim what they need.
+    /// out the file ports a program leaves open (#786). `pairs`
+    /// and `vectors` are ignored: pairs are in the collector's blocks since
+    /// 5b.5 (#1054), and vectors since 5d.2 (#1056), which claim what they
+    /// need.
     pub fn with_capacity(pairs: usize, vectors: usize, strings: usize) -> Self {
-        let _ = pairs;
+        let _ = (pairs, vectors);
         let reservation = reservation::heap_reservation();
         let base = reservation.base().addr().get();
         let reservation_range = base..base + reservation.size();
@@ -1025,7 +1000,6 @@ impl Heap {
         }
         Self {
             instance: Rc::new(crate::instance::Instance::default()),
-            vectors: Vec::with_capacity(vectors),
             strings: Vec::with_capacity(strings),
             objects: Vec::new(),
             intern_table: symbols::InternTable::new(),
@@ -1033,15 +1007,15 @@ impl Heap {
             documents,
             core_syntax_table: std::collections::HashMap::new(),
             default_prompt_tag: None,
-            free_vectors: Vec::new(),
             free_strings: Vec::new(),
             free_objects: Vec::new(),
-            vector_checks: SlotChecks::new(),
             string_checks: SlotChecks::new(),
             object_checks: SlotChecks::new(),
             allocs_since_gc: 0,
             pairs_since_gc: 0,
             pairs_kept: 0,
+            vectors_since_gc: 0,
+            vectors_kept: 0,
             block_objects_since_gc: 0,
             block_bytes_since_gc: 0,
             block_objects_kept: 0,
@@ -1138,8 +1112,6 @@ impl Heap {
                     .is_marked(word)
                     != Some(true)
             }
-        } else if value.is_vector() {
-            self.free_vectors.contains(&index())
         } else if value.is_string() {
             self.free_strings.contains(&index())
         } else if value.is_arena_object() {
@@ -1506,104 +1478,7 @@ impl Heap {
     // Vector Operations
     // =========================================================================
 
-    /// Allocate a new vector
-    pub fn alloc_vector(&mut self, elements: Vec<TaggedValue>) -> TaggedValue {
-        if GC_CHECK {
-            elements.iter().for_each(|&e| check_storable(e, "vector"));
-        }
-        self.note_alloc(VECTOR_SLOT_BYTES + account::vector_payload(&elements));
-        let vector = if let Some(free) = self.free_vectors.pop() {
-            self.vectors[free as usize] = elements;
-            // SAFETY: `free` is the vector arena's slot just written with
-            // the new vector, in this heap.
-            self.vector_checks
-                .reuse(unsafe { TaggedValue::vector(free) })
-        } else {
-            let index = self.vectors.len() as HeapIndex;
-            self.vectors.push(elements);
-            self.vector_checks.push();
-            // SAFETY: `index` is the vector arena's slot just pushed with
-            // the new vector, in this heap.
-            unsafe { TaggedValue::vector(index) }
-        };
-        #[cfg(feature = "gc-census")]
-        self.census_alloc(vector);
-        vector
-    }
-
-    /// Allocate a vector filled with a value
-    pub fn alloc_vector_fill(&mut self, len: usize, fill: TaggedValue) -> TaggedValue {
-        self.alloc_vector(vec![fill; len])
-    }
-
-    /// Get vector length
-    #[inline(always)]
-    pub fn vector_len(&self, ptr: TaggedValue) -> usize {
-        debug_assert!(ptr.is_vector());
-        self.vector_checks.check("vector", ptr);
-        self.vectors[ptr.heap_index() as usize].len()
-    }
-
-    /// Get vector element
-    #[inline(always)]
-    pub fn vector_ref(&self, ptr: TaggedValue, index: usize) -> TaggedValue {
-        debug_assert!(ptr.is_vector());
-        self.vector_checks.check("vector", ptr);
-        self.vectors[ptr.heap_index() as usize][index]
-    }
-
-    /// The element at `index`, or `None` past the end: one element by
-    /// value, where [`Self::vector_slice`] lends the whole payload. The VM's
-    /// inline `vector-ref` reads through it, so that the instruction needs
-    /// no slice once stage 5 lays a vector out in a block (#1053).
-    #[inline(always)]
-    pub fn vector_get(&self, ptr: TaggedValue, index: usize) -> Option<TaggedValue> {
-        debug_assert!(ptr.is_vector());
-        self.vector_checks.check("vector", ptr);
-        self.vectors[ptr.heap_index() as usize].get(index).copied()
-    }
-
-    /// Set vector element (for vector-set!)
-    #[inline(always)]
-    pub(crate) fn vector_set(&mut self, ptr: TaggedValue, index: usize, value: TaggedValue) {
-        self.vector_store(crate::census::Site::VectorSet, ptr, index, value);
-    }
-
-    /// [`Self::vector_set`], counted in the census at `site`: the funnel's
-    /// vector stores, the VM's inline `vector-set!` apart (#708).
-    #[inline(always)]
-    pub(crate) fn vector_store(
-        &mut self,
-        site: crate::census::Site,
-        ptr: TaggedValue,
-        index: usize,
-        value: TaggedValue,
-    ) {
-        debug_assert!(ptr.is_vector());
-        self.vector_checks.check("vector", ptr);
-        check_storable(value, "vector");
-        crate::census::store(site, Some(ptr), value);
-        store_word(&mut self.vectors[ptr.heap_index() as usize][index], value);
-    }
-
-    /// Get a slice of the vector
-    pub fn vector_slice(&self, ptr: TaggedValue) -> &[TaggedValue] {
-        debug_assert!(ptr.is_vector());
-        self.vector_checks.check("vector", ptr);
-        &self.vectors[ptr.heap_index() as usize]
-    }
-
-    /// An initializing store into element `index` of a vector no one else
-    /// has seen yet: [`Fresh::init`](crate::Fresh::init)'s write. Checked as
-    /// a store is, and not counted in the census, which counts the stores
-    /// into objects already made. Panics past the end.
-    #[inline]
-    pub(crate) fn vector_init(&mut self, ptr: TaggedValue, index: usize, value: TaggedValue) {
-        debug_assert!(ptr.is_vector());
-        self.vector_checks.check("vector", ptr);
-        check_storable(value, "vector");
-        store_word(&mut self.vectors[ptr.heap_index() as usize][index], value);
-    }
+    // The vector accessors are in `heap/block_vectors.rs` (5d.2, #1056).
 
     // =========================================================================
     // String Operations
@@ -2668,7 +2543,7 @@ impl Heap {
     /// Get all elements of a vector as Vec<TaggedValue>, or None if not a vector
     pub fn try_vector_to_vec(&self, tv: TaggedValue) -> Option<Vec<TaggedValue>> {
         if tv.is_vector() {
-            Some(self.vector_slice(tv).to_vec())
+            Some(self.vector_elements(tv).to_vec())
         } else {
             None
         }
@@ -3810,12 +3685,12 @@ impl Heap {
     pub fn stats(&self) -> HeapStats {
         HeapStats {
             pairs: self.pairs_kept + self.pairs_since_gc,
-            vectors: self.vectors.len(),
+            vectors: self.vectors_kept + self.vectors_since_gc,
             strings: self.strings.len(),
             objects: self.objects.len(),
             symbols: self.intern_table.len(),
             free_pairs: 0,
-            free_vectors: self.free_vectors.len(),
+            free_vectors: 0,
             free_strings: self.free_strings.len(),
             free_objects: self.free_objects.len(),
             allocs_since_gc: self.allocs_since_gc,
@@ -3847,6 +3722,7 @@ pub struct HeapStats {
     /// the collector's blocks hold, live or not yet found dead (5b.5,
     /// #1054), as an arena's slots counted what it held.
     pub pairs: usize,
+    /// The same of vectors, since 5d.2 (#1056).
     pub vectors: usize,
     pub strings: usize,
     pub objects: usize,
@@ -3854,6 +3730,7 @@ pub struct HeapStats {
     /// 0 since 5b.5 (#1054): the blocks keep no free list of pairs, and
     /// their free granules are in `committed_bytes`.
     pub free_pairs: usize,
+    /// 0 since 5d.2 (#1056), as `free_pairs`.
     pub free_vectors: usize,
     pub free_strings: usize,
     pub free_objects: usize,
@@ -3963,11 +3840,10 @@ mod tests {
     #[test]
     fn an_arena_object_hashes_as_its_index_did() {
         let mut heap = Heap::new();
-        // A pair is in the blocks since 5b.5 (#1054), and hashes by its
-        // address (`heap::block_pairs`'s test); an arena object by its index.
-        let pair = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+        // A pair is in the blocks since 5b.5 (#1054), and a vector since
+        // 5d.2 (#1056), and hashes by its address (`heap::block_pairs`'s
+        // and `heap::block_vectors`'s tests); an arena object by its index.
         let values = [
-            heap.alloc_vector(vec![pair]),
             heap.alloc_string("s".to_owned()),
             heap.alloc_bytevector(vec![1]),
             heap.alloc_bytevector(vec![1]),

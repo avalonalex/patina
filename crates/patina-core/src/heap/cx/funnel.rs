@@ -196,10 +196,9 @@ fn write_vector_elem(
     v: TaggedValue,
     site: Site,
 ) -> sealed::Written {
-    if !vector.is_vector() || index >= heap.vector_len(vector.tagged()) {
+    if !vector.is_vector() || !heap.try_vector_store(site, vector.tagged(), index, v) {
         return Err("a vector element of a non-vector, or past its end");
     }
-    heap.vector_store(site, vector.tagged(), index, v);
     Ok(())
 }
 
@@ -392,9 +391,7 @@ impl<'gc> Cx<'gc> {
         if !vector.is_vector() || start + src.len() > heap.vector_len(vector.tagged()) {
             no_such_slot("a vector range of a non-vector, or past its end");
         }
-        for (i, v) in src.enumerate() {
-            heap.vector_set(vector.tagged(), start + i, v.tagged());
-        }
+        heap.vector_store_range(vector.tagged(), start, src.map(Value::tagged));
     }
 
     /// Write `v` into `len` of the vector `vector`'s elements from `start`:
@@ -405,9 +402,7 @@ impl<'gc> Cx<'gc> {
         if !vector.is_vector() || start + len > heap.vector_len(vector.tagged()) {
             no_such_slot("a vector range of a non-vector, or past its end");
         }
-        for i in start..start + len {
-            heap.vector_set(vector.tagged(), i, v.tagged());
-        }
+        heap.vector_store_range(vector.tagged(), start, (0..len).map(|_| v.tagged()));
     }
 
     /// Store into a pair's car: [`Cx::store`] with [`PairCar`].

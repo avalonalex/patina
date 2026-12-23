@@ -382,12 +382,18 @@ mod tests {
     /// since. The returned word carries stamp 1, the granule's generation
     /// before the pair died; the granule is at 2, its tenant's.
     fn reused_pair() -> (Heap, TaggedValue) {
-        let (mut heap, dead) = freed(pair);
+        reused_block(pair)
+    }
+
+    /// [`reused_pair`] for what `make` makes in the small-object space: a
+    /// vector too, since 5d.2 (#1056).
+    fn reused_block(make: fn(&mut Heap) -> TaggedValue) -> (Heap, TaggedValue) {
+        let (mut heap, dead) = freed(make);
         collect(&mut heap, &[]);
         collect(&mut heap, &[]);
         let at = granule(dead);
         let tenant = (0..1 << 16)
-            .map(|_| pair(&mut heap))
+            .map(|_| make(&mut heap))
             .find(|&tenant| granule(tenant) == at)
             .expect("the granule is reused");
         if crate::heap::GC_CHECK {
@@ -507,11 +513,11 @@ mod tests {
     );
 
     control!(
-        /// The vector and string arenas had no detection before #621: their
-        /// tombstone, an empty `Vec`, is a legal value, so a swept vector
-        /// read back as `#()`.
+        /// A vector's granule moves a generation when the vector dies, as a
+        /// pair's does (5d.2, #1056). Before #621 a swept vector read back
+        /// as `#()`, its arena's tombstone.
         vector_len_of_a_freed_vector,
-        "use-after-free: vector slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (heap, dead) = freed(vector);
             heap.vector_len(dead);
@@ -520,7 +526,7 @@ mod tests {
 
     control!(
         vector_ref_of_a_freed_vector,
-        "use-after-free: vector slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (heap, dead) = freed(vector);
             heap.vector_ref(dead, 0);
@@ -529,7 +535,7 @@ mod tests {
 
     control!(
         vector_set_of_a_freed_vector,
-        "use-after-free: vector slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (mut heap, dead) = freed(vector);
             heap.vector_set(dead, 0, TaggedValue::NULL);
@@ -537,17 +543,17 @@ mod tests {
     );
 
     control!(
-        vector_slice_of_a_freed_vector,
-        "use-after-free: vector slot 0 was reclaimed by the GC",
+        vector_elements_of_a_freed_vector,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (heap, dead) = freed(vector);
-            heap.vector_slice(dead);
+            heap.vector_elements(dead);
         }
     );
 
     control!(
         vector_init_of_a_freed_vector,
-        "use-after-free: vector slot 0 was reclaimed by the GC",
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let (mut heap, dead) = freed(vector);
             heap.vector_init(dead, 0, TaggedValue::NULL);
@@ -945,10 +951,10 @@ mod tests {
     );
 
     control!(
-        stale_vector_read_after_its_slot_was_reused,
-        "stale vector reference, slot 0 generation 1 (now 2): freed and reused since this value was made",
+        stale_vector_read_after_its_granules_were_reused,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (heap, dead) = reused(vector);
+            let (heap, dead) = reused_block(vector);
             heap.vector_ref(dead, 0);
         }
     );
@@ -987,10 +993,10 @@ mod tests {
     );
 
     control!(
-        marking_a_stale_vector_whose_slot_was_reused,
-        "dangling reference: vector slot 0 generation 1 (now 2) was freed and reused, but marking reached it",
+        marking_a_stale_vector_whose_granules_were_reused,
+        "its stamp 1 is not its granule's 2, and the granule holds another object now",
         {
-            let (mut heap, dead) = reused(vector);
+            let (mut heap, dead) = reused_block(vector);
             collect(&mut heap, &[dead]);
         }
     );
@@ -1153,6 +1159,16 @@ mod tests {
             let mut heap = Heap::new();
             let v = vector(&mut heap);
             heap.vector_set(v, 0, TaggedValue::DEAD_SLOT);
+        }
+    );
+
+    control!(
+        vector_range_store_of_a_retired_register_panics,
+        "store of a retired register into a vector",
+        {
+            let mut heap = Heap::new();
+            let v = vector(&mut heap);
+            heap.vector_store_range(v, 0, [TaggedValue::DEAD_SLOT].into_iter());
         }
     );
 

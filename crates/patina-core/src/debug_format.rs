@@ -99,8 +99,8 @@ fn format_brief(tv: TaggedValue, heap: &Heap, depth: usize, buf: &mut String) {
         return;
     }
     if tv.is_vector() {
-        let elements = heap.vector_slice(tv);
-        for (i, &element) in elements.iter().take(BRIEF_WIDTH).enumerate() {
+        let elements = heap.vector_elements(tv);
+        for (i, element) in elements.iter().take(BRIEF_WIDTH).enumerate() {
             if i > 0 {
                 buf.push(' ');
             }

@@ -47,7 +47,7 @@ use super::account;
 use super::code_store::{CODE_ID, CodeStore};
 use super::gc::{ArenaEdges, MarkBits, PairMarks, trace_children, trace_heap_roots, trace_payload};
 use super::host_payloads::{HostPayload, HostPayloadTable};
-use super::layouts::{Code, CoreModel, Pair};
+use super::layouts::{Code, CoreModel, Pair, Vector};
 #[cfg(any(debug_assertions, feature = "gc-check"))]
 use super::layouts::{LongSymbol, Macro, Specifier, TwClosure, TwContinuation};
 use super::trace::Trace;
@@ -94,9 +94,7 @@ impl<'h> ArenaSpace<'h> {
         let tv = unsafe { TaggedValue::from_word(word) };
         // The tag first: a pair's word, in the blocks since 5b.5 (#1054),
         // has no index, and the marker hands none here.
-        let len = if tv.is_vector() {
-            self.heap.vectors.len()
-        } else if tv.is_string() {
+        let len = if tv.is_string() {
             self.heap.strings.len()
         } else if tv.is_arena_object() {
             self.heap.objects.len()
@@ -127,10 +125,7 @@ unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
         let tv = self.arena_value(word)?;
         let heap = self.heap;
         let index = tv.heap_index() as usize;
-        Some(if tv.is_vector() {
-            heap.vector_checks.check_reached("vector", tv);
-            self.marks.vectors.set(index)
-        } else if tv.is_string() {
+        Some(if tv.is_string() {
             heap.string_checks.check_reached("string", tv);
             // A leaf, never traced: its payload is counted as it is marked,
             // as `GcVisitor::visit` counts it.
@@ -663,7 +658,11 @@ pub(crate) fn mark_with_region(
     );
     // And the blocks' other objects, with their bytes (5c.4), beside the
     // immortal ones the marking counted from its start (5c.5).
+    // Vectors are counted apart, and their bytes with the others' (5d.2,
+    // #1056).
     let mut others = collector.last_mark().counts;
+    marks.vectors = collector.last_marked_of(Vector::KIND).objects as usize;
+    others.marked_objects -= marks.vectors as u64;
     for counted in [Pair::KIND, Code::KIND].map(|kind| collector.last_marked_of(kind)) {
         others.marked_objects -= counted.objects;
         others.marked_granules -= counted.granules;

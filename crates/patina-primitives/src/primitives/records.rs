@@ -203,7 +203,7 @@ fn make_record_from<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<
     let values = &args[2..];
     let mut fields: Fields<'gc> = SmallVec::from_elem(Value::UNSPECIFIED, field_count);
     {
-        let indices = cx.vector_slice(args[1]);
+        let indices = cx.vector_elements(args[1]);
         if indices.len() != values.len() {
             return Err(EvalError::InvalidSyntax(format!(
                 "%make-record-from: {} field indices for {} values",
@@ -320,7 +320,7 @@ fn make_record<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>,
 
     // Get field values from vector as values
     let fields: Fields<'gc> = if args[1].is_vector() {
-        SmallVec::from_slice(&cx.vector_slice(args[1]))
+        cx.vector_elements(args[1]).iter().collect()
     } else {
         return Err(EvalError::TypeError(format!(
             "%make-record: expected vector of field values, got {}",

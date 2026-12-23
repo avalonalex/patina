@@ -623,7 +623,7 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
             if !self.visit(addr) {
                 return;
             }
-            let elements: Vec<Value<'gc>> = self.cx.vector_slice(tv).to_vec();
+            let elements: Vec<Value<'gc>> = self.cx.vector_elements(tv).to_vec();
             for elem_tv in &elements {
                 self.find_circular_tagged(*elem_tv);
             }
@@ -724,7 +724,7 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
                 return;
             }
 
-            let elements: Vec<Value<'gc>> = self.cx.vector_slice(tv).to_vec();
+            let elements: Vec<Value<'gc>> = self.cx.vector_elements(tv).to_vec();
             out.push_str("#(");
             for (i, elem_tv) in elements.iter().enumerate() {
                 if i > 0 {
@@ -1061,7 +1061,7 @@ fn format_simple_recursive_tagged<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display: bo
 
     // Native heap vector
     if tv.is_vector() {
-        let elements: Vec<Value<'gc>> = cx.vector_slice(tv).to_vec();
+        let elements: Vec<Value<'gc>> = cx.vector_elements(tv).to_vec();
         let mut result = String::from("#(");
         for (i, elem_tv) in elements.iter().enumerate() {
             if i > 0 {

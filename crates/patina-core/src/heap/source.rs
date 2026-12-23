@@ -368,7 +368,7 @@ impl Heap {
                 let (car, cdr) = self.get_pair(value);
                 vec![car, cdr]
             } else if value.is_vector() {
-                self.vector_slice(value).to_vec()
+                self.vector_elements(value).to_vec()
             } else {
                 continue;
             };
@@ -390,7 +390,7 @@ impl Heap {
                         self.alloc_pair(TaggedValue::UNSPECIFIED, TaggedValue::NULL)
                     } else {
                         let len = self.vector_len(parent);
-                        self.alloc_vector(vec![TaggedValue::UNSPECIFIED; len])
+                        self.alloc_vector_fill(len, TaggedValue::UNSPECIFIED)
                     };
                     replacements.insert(parent.raw_bits(), copy);
                     containers.push((parent, copy));

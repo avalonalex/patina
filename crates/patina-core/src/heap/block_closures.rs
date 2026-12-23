@@ -164,13 +164,13 @@ impl Heap {
         // the closure's one word after its descriptor's, until the
         // large-object space (#1056).
         let spill = if counts.spills() {
-            let elements: Vec<TaggedValue> = (0..nfree).map(&mut free_var).collect();
-            if GC_CHECK {
-                for &v in &elements {
-                    check_storable(v, "closure's free variable");
+            Some(self.alloc_vector_with(nfree, |i| {
+                let value = free_var(i);
+                if GC_CHECK {
+                    check_storable(value, "closure's free variable");
                 }
-            }
-            Some(self.alloc_vector(elements))
+                value
+            }))
         } else {
             None
         };
@@ -274,7 +274,7 @@ impl Heap {
         let counts = self.counts_of_code(code);
         let free = if counts.spills() {
             let vector = self.closure_spill(closure, start);
-            self.vector_slice(vector).to_vec()
+            self.vector_elements(vector).to_vec()
         } else {
             let regions = self.regions();
             (0..counts.inline)

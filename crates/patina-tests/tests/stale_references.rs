@@ -87,14 +87,15 @@ macro_rules! control {
     };
 }
 
+// A vector is in the collector's blocks since 5d.2 (#1056), as a pair is.
 control!(
     held_vector_vm,
-    "use-after-free: vector slot",
+    "so the object it was made for has been freed",
     read_after_a_collection(vm_interpreter(), "(make-vector 3 7)")
 );
 control!(
     held_vector_tree_walker,
-    "use-after-free: vector slot",
+    "so the object it was made for has been freed",
     read_after_a_collection(tree_walker_interpreter(), "(make-vector 3 7)")
 );
 

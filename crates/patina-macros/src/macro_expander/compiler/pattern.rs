@@ -184,7 +184,7 @@ impl<'gc> Compiler<'gc> {
                 Ok(Pattern::List(vec![]))
             } else if form.is_vector() {
                 // Vector
-                let elements = cx.vector_slice(form).to_vec();
+                let elements = cx.vector_elements(form).to_vec();
                 // Vector patterns carry ellipses just like list ones --
                 // `#(x ...)` is valid -- so this shares the ellipsis-aware
                 // item compiler.

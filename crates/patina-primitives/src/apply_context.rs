@@ -50,11 +50,11 @@ pub trait ApplyContext {
     ///     v: Value<'gc>,
     /// ) -> Result<Value<'gc>, EvalError> {
     ///     ctx.apply_in(cx, f, &[])?;
-    ///     Ok(cx.vector_slice(v)[0])
+    ///     Ok(cx.vector_ref(v, 0))
     /// }
     /// ```
     ///
-    /// A slice held across the call:
+    /// A vector's elements, borrowed, held across the call:
     ///
     /// ```compile_fail,E0502
     /// use patina_core::{Cx, Value};
@@ -66,9 +66,9 @@ pub trait ApplyContext {
     ///     f: Value<'gc>,
     ///     v: Value<'gc>,
     /// ) -> Result<Value<'gc>, EvalError> {
-    ///     let elements = cx.vector_slice(v);
+    ///     let elements = cx.vector_elements(v);
     ///     ctx.apply_in(cx, f, &[])?;
-    ///     Ok(elements[0])
+    ///     Ok(elements.at(0))
     /// }
     /// ```
     fn apply_in<'gc>(
