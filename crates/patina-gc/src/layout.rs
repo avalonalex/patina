@@ -441,18 +441,21 @@ pub struct LayoutTable {
     name: &'static str,
     /// Its kinds, each at its [`KindId`]'s index.
     kinds: &'static [KindLayout],
-    /// What each of the sixteen tags names.
+    /// What each of the sixteen tags a word may have names, read through the
+    /// tag map where the table has one ([`Self::with_tag_map`]).
     by_tag: [TagDispatch; 16],
     /// The kind each type code names, or [`NO_KIND`].
     by_type: [u8; 256],
-    /// The four-bit tags that name a kind by an alias
-    /// ([`Self::with_alias`]), one bit each: those with bit 2 clear name a
-    /// block object all the same ([`Self::names_block_object`]).
-    aliased: u16,
-    /// The headered tag each of the sixteen dispatches as: its own, but
-    /// for a tag [`Self::with_header_alias`] reads as another's.
-    header_as: [u8; 16],
-    /// The four-bit tags, aliased ones among them, whose kind is a pair's
+    /// The tags the map reads as others ([`Self::with_tag_map`]), one bit
+    /// each: those with bit 2 clear name a block object all the same
+    /// ([`Self::names_block_object`]).
+    mapped: u16,
+    /// The final tag each of the sixteen reads as, its own but where the
+    /// map says another.
+    final_tag: [u8; 16],
+    /// Whether the table has a map.
+    has_map: bool,
+    /// The four-bit tags, mapped ones among them, whose kind is a pair's
     /// shape ([`KindLayout::is_two_values`]), one bit each: the marker's
     /// fast path (5b.7, #1054).
     pair_tags: u16,
@@ -613,8 +616,9 @@ impl LayoutTable {
             kinds,
             by_tag,
             by_type,
-            aliased: 0,
-            header_as: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+            mapped: 0,
+            has_map: false,
+            final_tag: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
             pair_tags,
             pair_kinds,
             traced_kinds,
@@ -623,87 +627,83 @@ impl LayoutTable {
         }
     }
 
-    /// This table, with the four bits `from`, a three-bit tag at a
-    /// 16-aligned object, naming the headerless kind `kind` too: the
-    /// transitional tag map of stages 5b to 5e (`PRD/GC_PRD.md` §5), under
-    /// which a kind moved into the blocks keeps the three-bit tag core's
-    /// words give it until 5f gives it its final four (#1058): a pair its
-    /// `011` (#1054), whose bit 2 is clear, and a VM closure its `110`
-    /// (5c.4, #1055), whose low four bits read `0110`, §5's final vector
-    /// tag, which no kind may take while the alias holds. A word whose low
-    /// four bits are `from` is then a reference to an object of `kind` at
-    /// its address: [`Self::dispatch_word`], [`Self::names_block_object`]
-    /// and [`ObjectModel::is_reference`] read it so. An object aligned to 16
-    /// bytes has bit 3 of its word clear, so `from` has it clear too, and a
-    /// word with it set is not the alias: no reference where bit 2 is clear
-    /// too, and whatever its four bits name where it is set.
+    /// This table, read through a transitional tag map (`PRD/GC_PRD.md` §5;
+    /// stages 5b to 5e): each entry's first tag, the low four bits of a word
+    /// as core writes them today, reads as its second, the final tag that
+    /// 5f gives those words (#1058). A kind is declared on its final tag,
+    /// and an object moved into the blocks keeps the three-bit tag its
+    /// words had in an arena, whose bit 3 is clear at a 16-aligned address:
+    /// a pair its `011` (#1054), whose bit 2 is clear, a headered object its
+    /// `111` (5c.3, #1055), a VM closure its `110` (5c.4). A tag the map
+    /// does not name reads as itself.
+    ///
+    /// A word's tag may be another kind's final one: the closure's reads
+    /// `0110`, the vector's, and a vector's `100` reads `0100`, the pair's
+    /// (5d.2, #1056). So the map is applied once, and whole: an entry hides
+    /// what is declared on its first tag, which must then be some entry's
+    /// second, or no word would name those kinds. [`Self::dispatch_word`],
+    /// [`Self::names_block_object`], [`Self::kind_of`] and
+    /// [`ObjectModel::is_reference`] all read a word's tag through it.
     ///
     /// # Panics
     ///
-    /// Where `from` is not four bits with bit 3 clear, is a fixnum's or a
-    /// special's tag (`000`, `001`), names a kind of its own, whether
-    /// declared on it or by an alias, or `kind` is not a headerless kind of
-    /// the table.
-    pub const fn with_alias(mut self, from: u8, kind: KindId) -> Self {
-        assert!(
-            from < 16 && from & 0b1000 == 0 && from > 0b001,
-            "layout: an alias is a tag of three bits, neither a fixnum's nor a special's"
-        );
-        assert!(
-            matches!(self.by_tag[from as usize], TagDispatch::Unused),
-            "layout: one kind to an aliased tag, and none declared on it"
-        );
-        assert!(
-            kind.index() < self.kinds.len()
-                && matches!(self.kinds[kind.index()].header, HeaderRule::Headerless),
-            "layout: an aliased tag names a headerless kind of the table"
-        );
-        self.by_tag[from as usize] = TagDispatch::Kind(kind);
-        self.aliased |= 1 << from;
-        if self.kinds[kind.index()].is_two_values() {
-            self.pair_tags |= 1 << from;
+    /// Where the table has a map already; where an entry's first tag is not
+    /// four bits with bit 3 clear, is a fixnum's or a special's (`000`,
+    /// `001`) or another entry's too; where its second is not one a kind is
+    /// declared on, or is a headered one and the first has bit 2 clear (a
+    /// [`Tag`], which a header's kind is found by, has it set); and where an
+    /// entry hides a kind that no entry names.
+    pub const fn with_tag_map(mut self, map: &[(u8, u8)]) -> Self {
+        assert!(!self.has_map, "layout: a table takes one tag map");
+        let declared = self.by_tag;
+        let (mut from_tags, mut to_tags) = (0u16, 0u16);
+        let mut i = 0;
+        while i < map.len() {
+            let (from, to) = map[i];
+            assert!(
+                from < 16 && from & 0b1000 == 0 && from > 0b001,
+                "layout: a mapped tag is one of three bits, neither a fixnum's nor a special's"
+            );
+            assert!(
+                from_tags & (1 << from) == 0,
+                "layout: a tag map reads a tag one way"
+            );
+            assert!(
+                to < 16 && !matches!(declared[to as usize], TagDispatch::Unused),
+                "layout: a mapped tag reads as one a kind is declared on"
+            );
+            assert!(
+                from & 0b100 != 0 || matches!(declared[to as usize], TagDispatch::Kind(_)),
+                "layout: a mapped tag with bit 2 clear names a headerless kind"
+            );
+            from_tags |= 1 << from;
+            to_tags |= 1 << to;
+            self.by_tag[from as usize] = declared[to as usize];
+            self.final_tag[from as usize] = to;
+            i += 1;
         }
-        self
-    }
-
-    /// This table, with the four bits `from`, a three-bit tag with bit 2
-    /// set at a 16-aligned object, dispatching through the header as the
-    /// headered tag `to` does: the transitional tag map of stages 5c to 5e
-    /// (`PRD/GC_PRD.md` §5), under which a headered kind moved into the
-    /// blocks keeps the word core's arenas give it, tag `111` at its
-    /// address, whose low four bits are `0111`, until 5f gives it `1111`
-    /// (5c.3, #1055; #1058). The kind is declared on `to`, its final tag;
-    /// a word whose low four bits are `from` then names whichever of `to`'s
-    /// kinds its header's type code says, for the marker, the verifier and
-    /// [`ObjectModel::is_reference`] alike. `0111` is §5's final record
-    /// tag, headerless, which no kind may take while the alias holds.
-    ///
-    /// # Panics
-    ///
-    /// Where `from` is not four bits with bit 2 set and bit 3 clear, or a
-    /// kind is declared on it, or it is aliased already, or `to` is not a
-    /// headered tag.
-    pub const fn with_header_alias(mut self, from: u8, to: u8) -> Self {
-        assert!(
-            from < 16 && from & 0b1100 == 0b0100,
-            "layout: a header alias is a tag of three bits with bit 2 set"
-        );
-        assert!(
-            matches!(self.by_tag[from as usize], TagDispatch::Unused)
-                && self.header_as[from as usize] == from,
-            "layout: a header alias names no kind of its own, and one tag"
-        );
-        assert!(
-            Tag::new(to).is_headered(),
-            "layout: a header alias reads as a headered tag"
-        );
-        self.by_tag[from as usize] = TagDispatch::ByHeaderType;
-        self.header_as[from as usize] = to;
+        let mut tag = 0;
+        while tag < 16 {
+            assert!(
+                from_tags & (1 << tag) == 0
+                    || matches!(declared[tag], TagDispatch::Unused)
+                    || to_tags & (1 << tag) != 0,
+                "layout: a tag map hides a kind that it gives no other tag"
+            );
+            let pair = match self.by_tag[tag] {
+                TagDispatch::Kind(id) => self.kinds[id.index()].is_two_values(),
+                _ => false,
+            };
+            self.pair_tags = self.pair_tags & !(1 << tag) | (pair as u16) << tag;
+            tag += 1;
+        }
+        self.mapped = from_tags;
+        self.has_map = true;
         self
     }
 
     /// Whether `word`'s tag names a kind of a pair's shape
-    /// ([`KindLayout::is_two_values`]), directly or by an alias: the
+    /// ([`KindLayout::is_two_values`]), its own or a mapped one: the
     /// marker's fast path, which validates and scans such an object with no
     /// dispatch through the table (5b.7, #1054). Says nothing of whether
     /// the word names an object at all.
@@ -755,26 +755,27 @@ impl LayoutTable {
         let index = self.by_type[code as usize];
         // The sentinel's too, which no kind has: at most 255 kinds.
         let plain = self.plain[index as usize];
-        if plain.granules == 0 || plain.tag != self.header_as[(tag & 0xF) as usize] {
+        if plain.granules == 0 || plain.tag != self.final_tag[(tag & 0xF) as usize] {
             return None;
         }
         Some((KindId(index), plain.granules))
     }
 
-    /// What the tag of `word`, its low four bits, names: [`Self::dispatch`]
-    /// for a heap tag, and for an aliased one ([`Self::with_alias`]) its
-    /// kind; `Unused` for any other word.
+    /// What the tag of `word`, its low four bits, names, through the tag map
+    /// where the table has one ([`Self::with_tag_map`]): [`Self::dispatch`]
+    /// for a heap tag, the pair for a mapped tag with bit 2 clear, and
+    /// `Unused` for any other word.
     #[inline(always)]
     pub const fn dispatch_word(&self, word: crate::Word) -> TagDispatch {
         self.by_tag[(word.raw() & 0xF) as usize]
     }
 
     /// Whether `word` has a tag that may name an object in the blocks: bit
-    /// 2 set, or an aliased tag ([`Self::with_alias`]). The marker hands
-    /// any other reference to the foreign space.
+    /// 2 set, or a tag the map names ([`Self::with_tag_map`]). The marker
+    /// hands any other reference to the foreign space.
     #[inline(always)]
     pub const fn names_block_object(&self, word: crate::Word) -> bool {
-        word.raw() & 0b100 != 0 || self.aliased & (1 << (word.raw() & 0xF)) != 0
+        word.raw() & 0b100 != 0 || self.mapped & (1 << (word.raw() & 0xF)) != 0
     }
 
     /// The kind of an object whose reference has `tag`, and whose header,
@@ -785,7 +786,7 @@ impl LayoutTable {
             (TagDispatch::ByHeaderType, Some(code)) => {
                 let index = self.by_type[code as usize];
                 if index == NO_KIND
-                    || self.kinds[index as usize].tag.bits() != self.header_as[tag.bits() as usize]
+                    || self.kinds[index as usize].tag.bits() != self.final_tag[tag.bits() as usize]
                 {
                     None
                 } else {
@@ -818,7 +819,8 @@ impl LayoutTable {
         self.kinds
     }
 
-    /// What `tag` names.
+    /// What `tag` names in a word: its own kinds, or those of the tag the map
+    /// reads it as.
     pub const fn dispatch(&self, tag: Tag) -> TagDispatch {
         self.by_tag[tag.bits() as usize]
     }
@@ -1834,8 +1836,7 @@ macro_rules! declare_layouts {
         $(heap: $heap:ty;)?
         $(hosts: $hosts:ty;)?
         $(foreign_tags: $ftags:expr;)?
-        $(alias_tags: $($afrom:literal => $akind:ident),+ ;)?
-        $(header_alias_tags: $($hfrom:literal => $hto:literal),+ ;)?
+        $(tag_map: $($from:literal => $to:literal),+ ;)?
         $(held_keys: $held:path;)?
         $(note_entries: $note:path;)?
         $(
@@ -1920,8 +1921,7 @@ macro_rules! declare_layouts {
         #[doc = ::core::concat!("The kinds of `", ::core::stringify!($model), "`, checked.")]
         $tvis const $table: $crate::layout::LayoutTable =
             $crate::layout::LayoutTable::new(::core::stringify!($model), &[$($kind::LAYOUT),*])
-                $($(.with_alias($afrom, $akind::KIND))+)?
-                $($(.with_header_alias($hfrom, $hto))+)?;
+                $(.with_tag_map(&[$(($from, $to)),+]))?;
 
         // SAFETY: the table is made from the structures above, with the
         // compiler's offsets, and checked as it is made, in the free `const`
@@ -1964,105 +1964,79 @@ macro_rules! declare_layouts {
 mod tests {
     use super::*;
 
-    /// [`LayoutTable::with_alias`]'s refusals: a tag with bit 3 set, a
-    /// fixnum's or a special's, one a kind is declared on, one aliased
-    /// twice or header-aliased, and a headered kind.
-    #[test]
-    #[should_panic(expected = "one kind to an aliased tag, and none declared on it")]
-    fn an_alias_on_a_tag_a_kind_is_declared_on_is_refused() {
-        use crate::test_model::{Pair, TABLE};
-        let _ = TABLE.with_alias(0b0110, Pair::KIND);
+    /// `TestModel`'s kinds with no map.
+    const fn unmapped() -> LayoutTable {
+        LayoutTable::new("unmapped", crate::test_model::TABLE.kinds())
     }
 
+    /// The map core's words have at stage 5d's end: a pair's `011`, a
+    /// vector's `100`, a string's `101`, a VM closure's `110` and a headered
+    /// object's `111`, at 16-aligned objects. Three of them are other
+    /// kinds' final tags.
+    const TRANSITIONAL: [(u8, u8); 5] = [
+        (0b011, 0b0100),
+        (0b0100, 0b0110),
+        (0b0101, 0b1100),
+        (0b0110, 0b0101),
+        (0b0111, 0b1111),
+    ];
+
+    /// [`LayoutTable::with_tag_map`]: each word's tag names the kinds
+    /// declared on the tag it reads as and no others, a tag that is another
+    /// kind's final one among them (5d.2, #1056), and an unmapped tag its
+    /// own.
     #[test]
-    #[should_panic(expected = "an alias is a tag of three bits")]
-    fn an_alias_with_bit_3_set_is_refused() {
-        use crate::test_model::{Pair, TABLE};
-        let _ = TABLE.with_alias(0b1011, Pair::KIND);
+    fn a_mapped_tag_names_the_kinds_of_the_tag_it_reads_as() {
+        let plain = unmapped();
+        let table = unmapped().with_tag_map(&TRANSITIONAL);
+        let reads_as = |tag: u8| {
+            let entry = TRANSITIONAL.iter().find(|&&(from, _)| from == tag);
+            entry.map_or(tag, |&(_, to)| to)
+        };
+        for tag in 0..16u8 {
+            let word = crate::Word::from_raw(0x1000 | u64::from(tag));
+            let to = reads_as(tag);
+            assert_eq!(
+                table.dispatch_word(word),
+                plain.dispatch_word(crate::Word::from_raw(0x1000 | u64::from(to))),
+                "{tag:#06b}"
+            );
+            assert_eq!(
+                table.names_block_object(word),
+                tag & 0b100 != 0 || tag == 0b011,
+                "{tag:#06b}"
+            );
+            assert_eq!(table.names_pair(word), tag == 0b011, "{tag:#06b}");
+            if tag & 0b100 == 0 {
+                continue;
+            }
+            let tag = Tag::new(tag);
+            assert_eq!(table.kind_of(tag, None), plain.kind_of(Tag::new(to), None));
+            for code in 0..=255 {
+                let kind = plain.kind_of(Tag::new(to), Some(code));
+                assert_eq!(table.kind_of(tag, Some(code)), kind, "{tag:?}, {code}");
+                assert_eq!(
+                    table.plain_of(tag.bits(), code),
+                    plain.plain_of(to, code),
+                    "{tag:?}, {code}"
+                );
+            }
+        }
     }
 
+    /// `TestModel` reads `0111` as `1111` (5c.3, #1055): every kind on
+    /// `1111` is named by both, and no other kind by it.
     #[test]
-    #[should_panic(expected = "an alias is a tag of three bits")]
-    fn a_fixnums_tag_is_never_an_alias() {
-        use crate::test_model::{Pair, TABLE};
-        let _ = TABLE.with_alias(0b000, Pair::KIND);
-    }
-
-    #[test]
-    #[should_panic(expected = "one kind to an aliased tag")]
-    fn an_alias_is_taken_once() {
-        use crate::test_model::{Pair, TABLE};
-        let _ = TABLE
-            .with_alias(0b011, Pair::KIND)
-            .with_alias(0b011, Pair::KIND);
-    }
-
-    #[test]
-    #[should_panic(expected = "one kind to an aliased tag")]
-    fn a_header_aliased_tag_is_no_alias() {
-        use crate::test_model::{Pair, TABLE};
-        // The model reads `0111` as `1111` by its header (5c.3).
-        let _ = TABLE.with_alias(0b0111, Pair::KIND);
-    }
-
-    /// An alias with bit 2 set (5c.4, #1055): core's VM closure keeps the
-    /// transitional `110`, whose low four bits read `0110`, §5's final
-    /// vector tag, while its kind is declared on `0101`. The word names the
-    /// kind at its address, and a word of the same three bits with bit 3
-    /// set is not the alias.
-    #[test]
-    fn an_alias_with_bit_2_set_names_its_headerless_kind() {
-        static KINDS: [KindLayout; 2] = [
-            PAIR,
-            KindLayout {
-                name: "Closure",
-                id: KindId(1),
-                tag: Tag::new(0b0101),
-                header: HeaderRule::Headerless,
-                fixed: 8,
-                fields: &[word("code", 0, FieldRole::Value)],
-                tail: None,
-                never_barrier: false,
-            },
-        ];
-        let table = LayoutTable::new("test", &KINDS).with_alias(0b0110, KindId(1));
-        let word = |bits: u64| crate::Word::from_raw(0x1000 | bits);
-        assert_eq!(
-            table.dispatch_word(word(0b0110)),
-            TagDispatch::Kind(KindId(1))
-        );
-        assert_eq!(
-            table.dispatch_word(word(0b0101)),
-            TagDispatch::Kind(KindId(1))
-        );
-        assert!(table.names_block_object(word(0b0110)));
-        assert_eq!(table.dispatch_word(word(0b1110)), TagDispatch::Unused);
-        assert_eq!(table.kind_of(Tag::new(0b0110), None), Some(KindId(1)));
-        assert!(!table.names_pair(word(0b0110)));
-    }
-
-    /// [`LayoutTable::with_header_alias`] (5c.3, #1055): the model's `0111`
-    /// reads as `1111` by its header, every kind on `1111` through it and
-    /// no other; and its refusals: a tag with bit 2 clear or bit 3 set, a
-    /// tag a kind is declared on, one aliased twice, and a headerless
-    /// target.
-    #[test]
-    fn a_header_alias_dispatches_as_its_target() {
+    fn the_models_map_reads_111_as_a_headered_object() {
         use crate::test_model::{CodeDesc, Pair, TABLE, Vector};
-        let aliased = Tag::new(0b0111);
-        assert!(matches!(TABLE.dispatch(aliased), TagDispatch::ByHeaderType));
+        let mapped = Tag::new(0b0111);
+        assert!(matches!(TABLE.dispatch(mapped), TagDispatch::ByHeaderType));
         for kind in TABLE.kinds() {
-            let code = match kind.header {
-                HeaderRule::Typed { code } => code,
-                HeaderRule::Headerless => continue,
+            let HeaderRule::Typed { code } = kind.header else {
+                continue;
             };
             let expected = (kind.tag.bits() == 0b1111).then_some(kind.id);
-            assert_eq!(
-                TABLE.kind_of(aliased, Some(code)),
-                expected,
-                "{}",
-                kind.name
-            );
+            assert_eq!(TABLE.kind_of(mapped, Some(code)), expected, "{}", kind.name);
             assert_eq!(
                 TABLE.kind_of(kind.tag, Some(code)),
                 Some(kind.id),
@@ -2071,58 +2045,62 @@ mod tests {
             );
         }
         assert_eq!(
-            TABLE.kind_of(aliased, Some(46)),
+            TABLE.kind_of(mapped, Some(46)),
             Some(CodeDesc::KIND),
             "the descriptor's own code"
         );
-        // Its words name block objects; a vector's tag is no alias's.
+        // Its words name block objects; the tags the map leaves are theirs.
         assert!(TABLE.names_block_object(crate::Word::from_raw(0x1_0000_0007)));
         assert_eq!(TABLE.kind_of(Tag::new(0b0110), Some(1)), Some(Vector::KIND));
         assert_eq!(TABLE.kind_of(Tag::new(0b0100), None), Some(Pair::KIND));
     }
 
     #[test]
-    #[should_panic(expected = "a header alias is a tag of three bits with bit 2 set")]
-    fn a_header_alias_with_bit_2_clear_is_refused() {
-        let _ = LayoutTable::EMPTY.with_header_alias(0b0011, 0b1111);
+    #[should_panic(expected = "a table takes one tag map")]
+    fn a_second_map_is_refused() {
+        let _ = crate::test_model::TABLE.with_tag_map(&[(0b011, 0b0100)]);
     }
 
     #[test]
-    #[should_panic(expected = "a header alias is a tag of three bits with bit 2 set")]
-    fn a_header_alias_with_bit_3_set_is_refused() {
-        let _ = LayoutTable::EMPTY.with_header_alias(0b1101, 0b1111);
+    #[should_panic(expected = "a mapped tag is one of three bits")]
+    fn a_mapped_tag_with_bit_3_set_is_refused() {
+        let _ = unmapped().with_tag_map(&[(0b1011, 0b0100)]);
     }
 
     #[test]
-    #[should_panic(expected = "a header alias names no kind of its own, and one tag")]
-    fn a_header_alias_over_a_declared_tag_is_refused() {
-        use crate::test_model::TABLE;
-        // The vector's tag.
-        let _ = TABLE.with_header_alias(0b0110, 0b1111);
+    #[should_panic(expected = "a mapped tag is one of three bits")]
+    fn a_fixnums_tag_is_never_mapped() {
+        let _ = unmapped().with_tag_map(&[(0b000, 0b0100)]);
     }
 
     #[test]
-    #[should_panic(expected = "a header alias names no kind of its own, and one tag")]
-    fn a_header_alias_is_taken_once() {
-        use crate::test_model::TABLE;
-        let _ = TABLE.with_header_alias(0b0111, 0b1111);
+    #[should_panic(expected = "a tag map reads a tag one way")]
+    fn a_tag_mapped_twice_is_refused() {
+        let _ = unmapped().with_tag_map(&[(0b0111, 0b1111), (0b0111, 0b0100)]);
     }
 
     #[test]
-    #[should_panic(expected = "a header alias reads as a headered tag")]
-    fn a_header_alias_to_a_headerless_tag_is_refused() {
-        let _ = LayoutTable::EMPTY.with_header_alias(0b0111, 0b0101);
+    #[should_panic(expected = "a mapped tag reads as one a kind is declared on")]
+    fn a_map_to_a_tag_of_no_kind_is_refused() {
+        // §5's final record tag, which no kind of the model has.
+        let _ = unmapped().with_tag_map(&[(0b011, 0b0111)]);
     }
 
     #[test]
-    #[should_panic(expected = "an aliased tag names a headerless kind")]
-    fn an_alias_of_a_headered_kind_is_refused() {
-        use crate::test_model::{TABLE, Vector};
-        let _ = TABLE.with_alias(0b011, Vector::KIND);
+    #[should_panic(expected = "a mapped tag with bit 2 clear names a headerless kind")]
+    fn a_tag_with_bit_2_clear_names_no_headered_kind() {
+        let _ = unmapped().with_tag_map(&[(0b011, 0b0110)]);
+    }
+
+    /// The vector's `100` alone would leave no word to name a pair.
+    #[test]
+    #[should_panic(expected = "a tag map hides a kind that it gives no other tag")]
+    fn a_map_that_hides_a_kind_is_refused() {
+        let _ = unmapped().with_tag_map(&[(0b0100, 0b0110)]);
     }
 
     /// The marker's fast path reads three bit sets the table makes (5b.7,
-    /// #1054): the tags of a pair's shape, an alias's among them; the kinds
+    /// #1054): the tags of a pair's shape, a mapped one among them; the kinds
     /// of that shape; and the kinds with something to visit, which agree
     /// with `is_pointer_free` for every kind.
     #[test]
@@ -2134,8 +2112,8 @@ mod tests {
         for tag in [0b0011, 0b0110, 0b1100, 0b1111, 0b0000] {
             assert!(!TABLE.names_pair(word(tag)), "tag {tag:#06b}");
         }
-        let aliased = TABLE.with_alias(0b011, Pair::KIND);
-        assert!(aliased.names_pair(word(0b0011)) && aliased.names_pair(word(0b0100)));
+        let mapped = unmapped().with_tag_map(&[(0b011, 0b0100)]);
+        assert!(mapped.names_pair(word(0b0011)) && mapped.names_pair(word(0b0100)));
         assert!(TABLE.is_pair(Pair::KIND));
         for kind in [Vector::KIND, Cell::KIND, Ephemeron::KIND, Str::KIND] {
             assert!(!TABLE.is_pair(kind), "{kind:?}");
@@ -2194,29 +2172,29 @@ mod tests {
         }
     }
 
-    /// The `alias_tags:` clause builds the table `with_alias` does.
+    /// The `tag_map:` clause builds the table `with_tag_map` does.
     #[test]
-    fn the_alias_clause_aliases_the_table() {
-        mod aliased {
+    fn the_tag_map_clause_maps_the_table() {
+        mod mapped {
             crate::declare_layouts! {
-                pub model Aliased;
-                pub table ALIASED;
-                alias_tags: 0b011 => P;
+                pub model Mapped;
+                pub table MAPPED;
+                tag_map: 0b011 => 0b0100;
                 kind P = 0 {
                     tag: 0b0100,
                     fields { car: value, cdr: value }
                 }
             }
             // SAFETY: test-only; one kind of two values, no foreign tag.
-            unsafe impl crate::LayoutPromise for Aliased {}
+            unsafe impl crate::LayoutPromise for Mapped {}
         }
         let word = crate::Word::from_raw(0x1000 | 0b011);
         assert_eq!(
-            aliased::ALIASED.dispatch_word(word),
-            TagDispatch::Kind(aliased::P::KIND)
+            mapped::MAPPED.dispatch_word(word),
+            TagDispatch::Kind(mapped::P::KIND)
         );
-        assert!(<aliased::Aliased as ObjectModel>::is_reference(word));
-        assert!(!aliased::ALIASED.names_block_object(crate::Word::from_raw(0x1000 | 0b010)));
+        assert!(<mapped::Mapped as ObjectModel>::is_reference(word));
+        assert!(!mapped::MAPPED.names_block_object(crate::Word::from_raw(0x1000 | 0b010)));
     }
 
     /// The `hosts:` clause names the model's table (Q-W1 (b) on #1053).

@@ -420,21 +420,29 @@ build does. No `HASHED` bit: nothing moves before stage 8
 a symbol's hash and drop the symbol, and once the symbol table is weak the
 symbol it makes again from the name has another word.
 
-**The transitional tag alias** (5b.5, #1054). A layout `Tag` has bit 2
-set, and a pair's tag `011` has it clear until 5f gives the pair `0100`.
-So a model may alias a three-bit tag at a 16-aligned object to one of its
-headerless kinds (`LayoutTable::with_alias`, `declare_layouts!`'s
-`alias_tags:`). `object_at`, the marker and the verifier then read a word
-of that tag as the kind's object at its address
-(`LayoutTable::dispatch_word`, `names_block_object`), and the model's
-`is_reference` counts it. A word with bit 3 set, which no 16-byte-aligned
-object's word has, is not the alias: no reference where bit 2 is clear
-too. Core's table aliases `011` to its pair since pairs moved (5b.5's
-second PR), in place of the foreign tag it named for the arena pair; the
-alias goes at 5f (#1058). Since 5c.4 the tag may have bit 2 set, as the VM
-closure's `110` has, whose four bits read `0110`, §5's final vector tag,
-while its kind is declared on `0101`: no kind may be declared on such a
-nibble, nor another alias or a header alias take it.
+**The transitional tag map** (5d.2, #1056; an alias from 5b.5, and a header
+alias from 5c.3). A kind is declared on §5's final tag, but an object that
+moves into the blocks before 5f keeps the three-bit tag its words had in an
+arena, whose fourth bit is clear at a 16-aligned address. So a model reads
+the low four bits of a word through one map (`LayoutTable::with_tag_map`,
+`declare_layouts!`'s `tag_map:`), each entry a tag as words have it and the
+final tag it stands for. `object_at`, the marker, the verifier and
+`is_reference` all read a word's tag so (`LayoutTable::dispatch_word`,
+`names_block_object`, `kind_of`). A tag the map does not name reads as
+itself. Core's map has the pair's `011 => 0100` (5b.5), the VM closure's
+`0110 => 0101` (5c.4) and a headered object's `0111 => 1111` (5c.3), and
+goes at 5f (#1058).
+
+A word's tag may be another kind's final one: the closure's `0110` is the
+vector's, a vector's `0100` is the pair's, and a string's `0101` is the
+closure's. So the map is applied once and whole, and an entry hides what is
+declared on its first tag; the table refuses a map under which no word names
+a kind so hidden. The tag may have bit 2 clear only where it stands for a
+headerless kind's, as the pair's does. A word with bit 3 set, which no
+16-byte-aligned object's word has, is not a mapped one: no reference where
+bit 2 is clear too. `TestModel` takes `0111 => 1111`, so the collector's own
+tests reach its code descriptor through such a word, and the marker's tests
+mark a graph under the whole map 5d ends with.
 
 **A length in the referent** (5c.4, #1055). §6's VM closure has no
 header: word 0 references its code descriptor, which counts its free
@@ -468,19 +476,6 @@ of more free variables than the small-object space's 8 KiB holds, more than
 1,022, keeps them all in a vector, its one word after the descriptor's,
 until the large-object space (#1056): its descriptor counts one word and
 none in place.
-
-**The header alias** (5c.3, #1055). A headered kind that moves into the
-blocks before 5f keeps the word the arenas give it: tag `111` at its
-address, whose low four bits are `0111`, which is §5's final record tag,
-headerless. So a model may read such a nibble, bit 2 set and bit 3 clear,
-as a headered tag (`LayoutTable::with_header_alias`, `declare_layouts!`'s
-`header_alias_tags:`): the word dispatches through its header, and
-`kind_of` answers whichever kind on the target tag the header's type code
-names. The kind is declared on its final tag, `1111`. No kind may be
-declared on an aliased nibble. `TestModel` takes `0111 => 1111`, so the
-collector's own tests reach its code descriptor through such a word. Core
-takes it with its first headered kind, the code descriptor (5c.3,
-`heap/layouts.rs`), and it goes at 5f with the pair's.
 
 **Tests say "swept", not "on a free list"** (5b.4, #1054). A pair never
 reaches a free list, and will be charged with the whole hole its refill
