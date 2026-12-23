@@ -242,10 +242,19 @@ properties run in CI and this command is the bounded fuzz smoke lane.
 ### The collector conformance suite (5a.8, #1053)
 
 `crates/patina-gc/src/conformance/` is `PRD/GC_PRD.md` §14's conformance
-suite: seven entries, each instantiated for `MarkRegion<TestModel>`,
+suite: eight entries, each instantiated for `MarkRegion<TestModel>`,
 `NullGc<TestModel>` and a reference collector over `TestModel` (its
-`suite!` macro), so 21 tests, plus an eighth entry per collector, a young
-value surviving a minor, written and ignored until stage 7. Each entry
+`suite!` macro), in two placements, every object in the small-object space
+and objects in the non-moving and immortal spaces too (5c.1, #1055), so 48
+tests, plus a ninth entry per collector, a young
+value surviving a minor, written and ignored until stage 7. The eighth,
+`canonical_keys`, is 5c.12's (#1055): PRD §9.5's canonicality over the
+model. Core's three cases of it are
+`a_symbol_only_an_ephemeron_holds_is_made_again` and
+`a_type_only_its_record_leads_to_is_the_key_still` in
+`crates/patina-tests/tests/ephemerons.rs`, on both backends, and
+`heap::trace_sentinels::an_ephemerons_marker_is_its_forms_marker_again`,
+since no program holds a syntax marker as a value. Each entry
 judges soundness on every collector and completeness on a collector that
 reports a collection complete (`docs/GC_DESIGN.md` §11 item 10). It runs
 with `patina-gc`'s unit tests (`cargo test -p patina-gc`), in the Test

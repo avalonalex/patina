@@ -5612,8 +5612,11 @@ visitor exists, and the stress lane is the real safety net.
    soundness (nothing reached is freed, broken or queued) and, for a
    collection that reports itself complete, completeness (what it keeps,
    breaks and queues is exactly what the search says). The entries are
-   random graphs, allocation and tracing, live and dead ephemerons, an
-   ephemeron chain, host payloads, the finalization drain and two
+   random graphs, allocation and tracing, live and dead ephemerons,
+   canonical keys (5c.12, #1055: an ephemeron never breaks for a key that
+   can be made again as the same object, a name of the model's, which its
+   `held_keys:` clause holds as core's holds an interned symbol, or an
+   immortal object), an ephemeron chain, host payloads, the finalization drain and two
    mutators. The one about a minor is written and ignored until stage 7.
    `ActiveGc` is not among the collectors (§4): `heap::fixpoint_tests`
    holds the production path to `run_mark_phase` followed by core's

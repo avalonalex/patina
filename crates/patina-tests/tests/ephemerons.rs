@@ -261,6 +261,62 @@ fn a_record_types_ephemeron_holds_while_its_record_lives() {
     );
 }
 
+/// The same where nothing but the record leads to its type (5c.12, #1055):
+/// the definition is inside a procedure that has returned, so no variable
+/// holds the type, and the ephemeron is all that names it as a value. A
+/// program asks the record for its type again after each collection, and the
+/// answer is the key. Once the record goes too, nothing can ask, and the
+/// pair breaks.
+#[test]
+fn a_type_only_its_record_leads_to_is_the_key_still() {
+    assert_program_eval_to(
+        "(import (scheme base) (scheme ephemeron) (patina debug))
+         (define (make-one)
+           (define-record-type hidden (make-hidden x) hidden? (x hidden-x))
+           (make-hidden 1))
+         (define p (make-one))
+         (define e (make-ephemeron (%record-type-of p) (vector 'datum)))
+         (define (held)
+           (gc)
+           (list (ephemeron-broken? e)
+                 (eq? (ephemeron-key e) (%record-type-of p))
+                 (ephemeron-datum e)))
+         (define first (held))
+         (define second (held))
+         (set! p #f)
+         (gc)
+         (list first second (ephemeron-broken? e))",
+        "((#f #t #(datum)) (#f #t #(datum)) #t)",
+    );
+}
+
+/// An interned symbol only an ephemeron holds is the one its name makes
+/// again (5c.12, #1055; ruling 8 on #782): the symbol table is weak, so a
+/// collection that let the key go would break the pair, and the program
+/// would make another symbol of the name. Each name is built by the program,
+/// so no literal of it is compiled; one is over the 8 KiB a symbol holds in
+/// line. A datum that holds its key changes nothing.
+#[test]
+fn a_symbol_only_an_ephemeron_holds_is_made_again() {
+    assert_program_eval_to(
+        "(import (scheme base) (scheme ephemeron) (patina debug))
+         (define (name n)
+           (string-append (if (= n 2) (make-string 9000 #\\k) \"key-\")
+                          (number->string n)))
+         (define (make n) (string->symbol (name n)))
+         (define (keyed n)
+           (let ((key (make n))) (make-ephemeron key (if (= n 1) (list key) (list n)))))
+         (define es (map keyed '(0 1 2)))
+         (define (held e n)
+           (list (ephemeron-broken? e) (eq? (ephemeron-key e) (make n))
+                 (pair? (ephemeron-datum e))))
+         (define (after) (gc) (map held es '(0 1 2)))
+         (define first (after))
+         (list first (equal? first (after)))",
+        "(((#f #t #t) (#f #t #t) (#f #t #t)) #t)",
+    );
+}
+
 /// `#f` is a legal key, and such a pair is not broken — which is why "broken"
 /// is a state of its own rather than a pair of `#f`s.
 #[test]

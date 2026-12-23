@@ -30,6 +30,7 @@
 //! | [`CodeDesc`] | `1111` | header(nconst), entry, resume, body, meta, unit, constants | 48 + 8n, never barriered |
 //! | [`Cont`] | `1111` | header(words), words | 8 + 8n |
 //! | [`Proc`] | `0101` | descriptor reference, free variables | 8 + 8n |
+//! | [`Name`] | `1111` | header, spelling | 16, pf, a held key |
 //!
 //! Each size rounds up to 16. The host handle leaves out §6's optional
 //! literal vector, and the continuation (§6's design A) holds its meta,
@@ -38,7 +39,9 @@
 //! value or a fixnum. The procedure is §6's VM closure: headerless, its
 //! free variables counted by its descriptor, bits 0 to 16 of the fixnum in
 //! [`CodeDesc`]'s `meta` (raw bits 3 to 19), which the collector reads to
-//! size it (a `length:` clause; 5c.4, #1055).
+//! size it (a `length:` clause; 5c.4, #1055). The name is an interned
+//! symbol cut to a number for its spelling: an ephemeron holds one as a key
+//! ([`holds_key`]), as core's hold an interned symbol (5c.12, #1055).
 //!
 //! [`init_headered`], [`init_pair`] and [`init_proc`] write every word of an
 //! object where the spaces allocated it (5a.5, §8): a headered kind's
@@ -62,6 +65,8 @@ crate::declare_layouts! {
     // tests reach a headered kind through such a word. No kind is on
     // `0111`, §5's final record tag.
     header_alias_tags: 0b0111 => 0b1111;
+    // A name, which a program can make again from its spelling (§9.5).
+    held_keys: crate::test_model::holds_key;
     kind Pair = 0 {
         tag: 0b0100,
         fields { car: value, cdr: value }
@@ -129,7 +134,20 @@ crate::declare_layouts! {
         tail: values,
         length: bits 3..19 of CodeDesc.meta
     }
+    kind Name = 11 {
+        tag: 0b1111,
+        header: 48,
+        fields { spelling: raw(u64) }
+    }
 }
+
+/// Whether an ephemeron holds the key with `header`: a [`Name`]
+/// ([`ObjectModel::holds_key`](crate::ObjectModel::holds_key)).
+#[inline]
+pub(crate) fn holds_key(header: Word) -> bool {
+    Some(header) == Name::LAYOUT.header_word(0)
+}
+
 // SAFETY: no field declared fixnum, host or link holds a reference, no kind
 // is written after its initialization unless it has a barrier, no tag names
 // a foreign object but those `foreign_tags:` names, and the word a
@@ -281,7 +299,7 @@ mod tests {
     #[test]
     fn each_kind_is_found_from_its_reference_and_header() {
         let table = <TestModel as ObjectModel>::LAYOUT;
-        assert_eq!(kinds().len(), 11);
+        assert_eq!(kinds().len(), 12);
         for kind in kinds() {
             let code = match kind.header {
                 HeaderRule::Headerless => None,
@@ -314,7 +332,7 @@ mod tests {
             .filter(|kind| kind.is_pointer_free())
             .map(|kind| kind.name)
             .collect();
-        assert_eq!(free, ["Str", "Bytes", "Flonum"]);
+        assert_eq!(free, ["Str", "Bytes", "Flonum", "Name"]);
         let never_barriered: Vec<&str> = kinds()
             .iter()
             .filter(|kind| kind.never_barrier)

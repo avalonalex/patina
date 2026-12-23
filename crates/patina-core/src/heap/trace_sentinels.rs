@@ -1573,7 +1573,7 @@ fn prompt_tag_name() {
 /// roots at all, no root keeping their table.
 #[test]
 fn placeholders_and_markers_across_a_collection() {
-    use crate::core_syntax::{ALL_CORE_FORMS, CoreForm};
+    use crate::core_syntax::ALL_CORE_FORMS;
     let mut heap = Heap::new();
     let markers: Vec<TaggedValue> = (ALL_CORE_FORMS.iter())
         .map(|&form| heap.core_syntax(form))
@@ -1589,12 +1589,32 @@ fn placeholders_and_markers_across_a_collection() {
         assert_eq!(heap.get_core_syntax(marker), Some(form));
         assert_eq!(heap.core_syntax(form), marker);
     }
-    // An ephemeron keyed by one never breaks (PRD §9.5).
-    let datum = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
-    let marker = heap.core_syntax(CoreForm::If);
-    let ephemeron = heap.alloc_ephemeron(marker, datum);
-    collect_from(&mut heap, &[ephemeron]);
-    assert_eq!(heap.ephemeron_state(ephemeron), Some(Some((marker, datum))));
+}
+
+/// An ephemeron keyed by a syntactic keyword's marker never breaks, since
+/// the form's marker asked for again is the key (PRD §9.5; 5c.12, #1055),
+/// for each form, with nothing but the ephemeron and a table that is no root
+/// naming the marker. Tested here and not by a program, to which no marker
+/// is a value.
+#[test]
+fn an_ephemerons_marker_is_its_forms_marker_again() {
+    use crate::core_syntax::ALL_CORE_FORMS;
+    let mut heap = Heap::new();
+    let made: Vec<(TaggedValue, TaggedValue)> = (ALL_CORE_FORMS.iter())
+        .map(|&form| {
+            let marker = heap.core_syntax(form);
+            let datum = heap.alloc_pair(marker, TaggedValue::NULL);
+            (heap.alloc_ephemeron(marker, datum), datum)
+        })
+        .collect();
+    let roots: Vec<TaggedValue> = made.iter().map(|&(ephemeron, _)| ephemeron).collect();
+    for _ in 0..2 {
+        collect_from(&mut heap, &roots);
+        for (&form, &(ephemeron, datum)) in ALL_CORE_FORMS.iter().zip(&made) {
+            let again = heap.core_syntax(form);
+            assert_eq!(heap.ephemeron_state(ephemeron), Some(Some((again, datum))));
+        }
+    }
 }
 
 /// A tag made by `alloc_prompt_tag` keeps its name, and a dead tag's name is

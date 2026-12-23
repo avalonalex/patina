@@ -47,8 +47,8 @@ use crate::roots::{RootSet, Roots};
 use crate::space::blocks::{GRANULES_PER_BLOCK, MEDIUM_MAX};
 use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
 use crate::test_model::{
-    Cell, CodeDesc, Cont, Ephemeron, HostHandle, Pair, Proc, Str, TestModel, Vector, init_headered,
-    init_pair, init_proc, proc_meta,
+    Cell, CodeDesc, Cont, Ephemeron, HostHandle, Name, Pair, Proc, Str, TestModel, Vector,
+    init_headered, init_pair, init_proc, proc_meta,
 };
 use crate::verify::{VerifyPhase, verify_with_hosts};
 use crate::visit::{RootPass, RootProvider, SlotVisitor};
@@ -912,6 +912,78 @@ pub(crate) fn ephemerons_live_and_dead<C: UnderTest>(placement: Placement) {
     }
 }
 
+/// The heap's names, one of each spelling: a table that keeps none of them,
+/// as core's intern table does.
+#[derive(Default)]
+struct Names(Vec<(u64, Word)>);
+
+impl Names {
+    /// The name spelled `spelling`: the one held, or a new one.
+    fn intern<C: UnderTest>(&mut self, heap: &Heap<C>, spelling: u64) -> Word {
+        if let Some(&(_, name)) = self.0.iter().find(|&&(s, _)| s == spelling) {
+            return name;
+        }
+        let name = heap.alloc(&Name::LAYOUT, 0);
+        heap.set(name, 1, Word::from_raw(spelling));
+        self.0.push((spelling, name));
+        name
+    }
+
+    /// Forget the names the last collection did not keep.
+    fn prune<C: UnderTest>(&mut self, heap: &Heap<C>) {
+        self.0.retain(|&(_, name)| heap.gc.kept(name));
+    }
+}
+
+/// Canonicality (§9.5; 5c.12, #1055): an ephemeron never breaks for a key
+/// that can be made again as the same object. A name only an ephemeron
+/// reaches is kept with its datum, so that the name interned again after
+/// the collection, by a table that holds none of its names, is the key; so
+/// is one the datum reaches too. A key of the immortal space, as a syntax
+/// marker is, never breaks either. What nothing can make again does, a cell
+/// here, and a name nothing at all reaches is dropped.
+pub(crate) fn canonical_keys<C: UnderTest>(placement: Placement) {
+    let mut heap = Heap::<C>::new(placement);
+    let mut names = Names::default();
+    // Two of each, which the mixed placement puts one in each space.
+    let mut held = Vec::new();
+    for spelling in 1..=4 {
+        let name = names.intern(&heap, spelling);
+        let within = if spelling > 2 { name } else { fixnum(0) };
+        let datum = heap.pair(within, fixnum(spelling));
+        held.push((spelling, heap.ephemeron(name, datum), datum));
+    }
+    let dropped = names.intern(&heap, 5);
+    let marker = heap.alloc_immortal(&Cell::LAYOUT, 0);
+    let by_marker = heap.pair(fixnum(6), fixnum(0));
+    let never = heap.ephemeron(marker, by_marker);
+    let cell = heap.alloc(&Cell::LAYOUT, 0);
+    let by_cell = heap.pair(cell, fixnum(0));
+    let broken = heap.ephemeron(cell, by_cell);
+
+    let mut roots: Vec<Word> = held.iter().map(|&(_, e, _)| e).collect();
+    roots.extend([never, broken]);
+    // Twice: what the first kept is as reachable as it was.
+    for _ in 0..2 {
+        heap.collect(&roots);
+        if C::COMPLETES {
+            assert!(!heap.gc.kept(dropped), "a name nothing reaches");
+            assert_eq!((heap.get(broken, 1), heap.get(broken, 2)), (BWP, BWP));
+        }
+        names.prune(&heap);
+        for &(spelling, e, datum) in &held {
+            assert_eq!(heap.get(e, 1), names.intern(&heap, spelling), "{spelling}");
+            assert_eq!(heap.get(e, 2), datum, "{spelling}");
+            assert!(heap.gc.kept(datum), "{spelling}");
+        }
+        assert_eq!(
+            (heap.get(never, 1), heap.get(never, 2)),
+            (marker, by_marker)
+        );
+        assert!(heap.gc.kept(by_marker));
+    }
+}
+
 /// A chain of 16 K ephemerons, each keyed on the last one's datum, met in
 /// either order: every key is reached and none is broken, and a collector
 /// that claims linear work does it in at most two looks per ephemeron. A
@@ -1092,6 +1164,7 @@ macro_rules! suite {
                     random_graphs,
                     allocation_and_tracing,
                     ephemerons_live_and_dead,
+                    canonical_keys,
                     ephemeron_chain,
                     host_payloads,
                     finalization_drain,
@@ -1106,6 +1179,7 @@ macro_rules! suite {
                     Mixed,
                     random_graphs,
                     ephemerons_live_and_dead,
+                    canonical_keys,
                     host_payloads,
                     finalization_drain,
                     two_mutators
