@@ -390,7 +390,7 @@ impl Heap {
                         self.alloc_pair(TaggedValue::UNSPECIFIED, TaggedValue::NULL)
                     } else {
                         let len = self.vector_len(parent);
-                        self.alloc_vector(vec![TaggedValue::UNSPECIFIED; len])
+                        self.alloc_vector_fill(len, TaggedValue::UNSPECIFIED)
                     };
                     replacements.insert(parent.raw_bits(), copy);
                     containers.push((parent, copy));

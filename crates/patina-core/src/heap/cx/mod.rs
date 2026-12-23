@@ -1458,7 +1458,7 @@ impl<'gc> Cx<'gc> {
                         self.alloc_pair(Value::UNSPECIFIED, Value::NULL)
                     } else {
                         let len = self.vector_len(parent);
-                        self.alloc_vector(vec![Value::UNSPECIFIED; len])
+                        self.alloc_vector_fill(len, Value::UNSPECIFIED)
                     };
                     replacements.insert(parent, copy);
                     containers.push((parent, copy));
