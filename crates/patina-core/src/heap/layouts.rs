@@ -2,7 +2,7 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has twenty-one kinds: the pair (§6's first row: no header, car and cdr),
+//! It has twenty-two kinds: the pair (§6's first row: no header, car and cdr),
 //! which every pair of the heap is since 5b.5 (#1054); the code descriptor
 //! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
 //! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
@@ -79,6 +79,8 @@ patina_gc::declare_layouts! {
     // The transitional map's `111` at a block address, read as `1111` by
     // its header (5c.3, #1055): the code descriptor's word, until 5f.
     header_alias_tags: 0b0111 => 0b1111;
+    // An interned symbol, which an ephemeron holds (ruling 8 on #782).
+    held_keys: crate::heap::block_ephemerons::holds_key;
     kind Pair = 0 {
         tag: 0b0100,
         fields { car: value, cdr: value }
@@ -262,6 +264,15 @@ patina_gc::declare_layouts! {
         never_barrier: true,
         fields { real: value, imag: value }
     }
+    // An ephemeron (§6, §9.5; 5c.10): its key and datum, which the marker
+    // resolves, and its link, the marker's own. Written by its initializing
+    // stores and, broken, by the marker (`heap/block_ephemerons.rs`).
+    kind Ephemeron = 21 {
+        tag: 0b1111,
+        header: 65,
+        never_barrier: true,
+        fields { key: key, datum: datum, link: link }
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -305,7 +316,9 @@ patina_gc::declare_layouts! {
 // label is no reference and a marker's `form` a fixnum, and their
 // allocations write them, and nothing after. A flonum's bits are no
 // reference, a complex number's parts are `value`, and `alloc_real` and
-// `alloc_complex` write them, and nothing after.
+// `alloc_complex` write them, and nothing after. An ephemeron's link is
+// fixnum 0, and `alloc_ephemeron` writes its three words, and nothing after
+// but the marker, which writes the link and breaks it.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
@@ -511,7 +524,7 @@ mod tests {
             &'static [(&'static str, FieldRole)],
             bool,
         );
-        let rows: [Row; 8] = [
+        let rows: [Row; 9] = [
             (
                 &MutableCell::LAYOUT,
                 MutableCell::KIND,
@@ -574,6 +587,18 @@ mod tests {
                 64,
                 32,
                 &[("real", FieldRole::Value), ("imag", FieldRole::Value)],
+                true,
+            ),
+            (
+                &Ephemeron::LAYOUT,
+                Ephemeron::KIND,
+                65,
+                32,
+                &[
+                    ("key", FieldRole::EphemeronKey),
+                    ("datum", FieldRole::EphemeronDatum),
+                    ("link", FieldRole::Link),
+                ],
                 true,
             ),
         ];

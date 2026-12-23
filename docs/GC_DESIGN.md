@@ -91,7 +91,7 @@ objects: Vec<HeapObjectData>,               // free_objects
 Pairs are in none of them: since 5b.5 (#1054) a pair is a granule of the
 collector's blocks, below, and its word is the granule's address (§3.2).
 
-- `HeapObjectData` has 13 variants beside `Free` (`pub enum
+- `HeapObjectData` has 12 variants beside `Free` (`pub enum
   HeapObjectData`). A VM code descriptor is none of them since 5c.3
   (#1055): it is a `T_CODE` object in the non-moving space (§5.2's "Code
   descriptors"). Nor is a VM closure since 5c.4: it is a headerless object
@@ -103,8 +103,8 @@ collector's blocks, below, and its word is the granule's address (§3.2).
   Nor is a global cell or a binding record, a pair until 5c.8 and a 32 B
   object of the non-moving space since (§4.7). Nor, since 5c.10, are a
   captured variable's cell, a promise, its box, a prompt tag, a label
-  placeholder and a syntactic keyword's marker, nor a flonum and a complex
-  number (§3.2).
+  placeholder and a syntactic keyword's marker, nor a flonum, a complex
+  number and an ephemeron (§3.2).
 - The arenas' allocators (`Heap::alloc_vector`, `alloc_string_chars`, and
   the private `alloc_object` beneath the typed object allocators) pop a
   slot from the arena's free list, and push a new one only when the list is
@@ -296,6 +296,16 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   that cost float code 7.7% more instructions on the VM, where the direct path
   takes 29% fewer than the arena did (2026-12-22; `fibfp` and a Mandelbrot
   loop).
+- **Ephemerons** (5c.10; `heap/block_ephemerons.rs`), in the small-object
+  space's pairs' lane, since a program keeps them in the lists and tables it
+  keeps: 32 B, a header, the key, the datum and a link, the collector's own
+  word, fixnum 0 outside a collection. `MarkRegion`'s marker resolves one as
+  it does any of its model's, on a chain through the links where the
+  key is in the blocks too, and breaks one by writing `BWP`, `0x31`, into its
+  key and datum, which `Heap::ephemeron_state`, the one read of the pair,
+  answers as broken: no program sees the word. The arenas have no ephemeron
+  left, so the foreign space reports none; a key may still be an arena's (a
+  string, a vector) until 5d.
 
 **A `111` word is told by magnitude** since 5c.2 (#1055): any of its bits
 36–47 set means a block address, none an arena index (#1052's rule;
@@ -883,11 +893,10 @@ Notes:
   borrow is fine. A cell's value, a parameter's and a promise's state are
   words of the blocks (5c.5, 5c.10): the mark phase reads them as it reads
   any field, and the funnel writes them through `&mut Heap`. An ephemeron's
-  pair is a plain field (4g.1, #1019):
-  `run_mark_phase` reads it under its visitor's `&Heap` and breaks the
-  unretained pairs through `&mut Heap` once the visitor is done, after the
-  fixpoint and before the sweep. So are a record's fields since 4g.6
-  (#1024), which `Heap::write_record_field` writes. No payload
+  key and datum are words of the blocks too (5c.10), which only the marker
+  writes, breaking it once the fixpoint is over and before the sweep. A
+  record's fields are a plain field since 4g.6 (#1024), which
+  `Heap::write_record_field` writes. No payload
   holds an `Interior` since 4g.6, and the type is gone.
 
 ### 4.2 Mark state
@@ -949,7 +958,7 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | a tree-walker closure (5c.5: no arena variant) | its host payload (#990), the shape's and the frame's `Rc`s the heap's `HostPayloadTable` holds under the object's `HostId`, named by its host field, which a major's marker hands to `CorePayloads` to trace, and the reference walks report by `host(id)` to `trace_host`, which clones them out under one short access and traces them with the table closed, inside `drain` and the one fixpoint (§4.6): the shape's derived trace, its **body-expression literals** (§4.4), walked once however many closures share the shape (#989), and the captured env (queued in the walk state) |
 | an environment specifier (5c.5: no arena variant) | its environment, a host payload (#992), the `Rc` the heap's `HostPayloadTable` holds under the object's `HostId`, named by its host field, which a major's marker hands to `CorePayloads` to trace, and the reference walks report by `host(id)` to `trace_host`, which clones it out under one short access and queues it in the walk state, walked inside `drain` and the one fixpoint (§4.6); whether it is mutable is a bit of its header |
 | `VmContinuation`, `VmDelimitedContinuation` | every word of `words`, the payload (#945): the VM's head — its three extents, each a heap vector or `()` (#944), and fixnums — a full one's re-entry boundary ids, and its copy of the register stack, frames' code words and closures and registers among fixnums; a retired register (`DEAD_SLOT` in a check build) is no reference, and `visit` passes over it as over a fixnum. Until 4e.5 these were `VmContinuationRef`/`VmDelimitedContinuationRef`, **weak keys** whose payload in `VmState`'s side tables was traced only for the ids marking reached, through the `RootProvider::trace_weak_ids` fixpoint (§9.5). A unit's link table is not traced by id since #943: the code descriptors whose entries hold it trace it as an edge, in the drain that marks them (`CorePayloads::trace` since 5c.3) |
-| `Ephemeron` | **weak key** — neither field is traced on arrival unless its key is marked already; otherwise the pair waits on its key in the marker's pending map (`patina_gc::PendingKeys`, by the key's word; 5a.12b, #609), and its key *and* datum are traced when a mark of the key wakes it, in the same `drain`, so the work is linear in either order. Until 5a.12b the fixpoint ran in rounds after marking, each rescanning every pending pair, quadratic on a chain built against the marking's order. Unretained pairs are broken (both fields cleared) before the sweep, so a dead key's datum stops being a root: once the fixpoint is over and the visitor's borrow has ended, through `&mut Heap`, since the pair is a plain field (4g.1, #1019). Stage 5 writes `BWP` into both instead (PRD §9.9); until its tag map, a broken pair is `None`. The fixpoint in `run_mark_phase` is the ephemerons' alone since 4e.5 (#945): until then it shared its rounds with the continuation ids of the row above, since separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124); a continuation is now an ordinary edge, which a retention's drain reaches. A closure only an ephemeron's datum reaches has its descriptor, and the unit's table, traced in the drain that follows the retention |
+| an ephemeron (5c.10: no arena variant) | **weak key** — neither field is traced on arrival unless its key is marked already, or is an interned symbol, which every reference holds (`ObjectModel::holds_key`); otherwise the pair waits on its key, chained through its link where the key is in the blocks and in the marker's pending map (`patina_gc::PendingKeys`, by the key's word; 5a.12b, #609) where it is an arena's, and its key *and* datum are traced when a mark of the key wakes it, in the same `drain`, so the work is linear in either order. Until 5a.12b the fixpoint ran in rounds after marking, each rescanning every pending pair, quadratic on a chain built against the marking's order. Unretained pairs are broken before the sweep, so a dead key's datum stops being a root: once the fixpoint is over, the marker writes `BWP` into both fields (PRD §9.9). The fixpoint is the ephemerons' alone since 4e.5 (#945): until then it shared its rounds with the continuation ids of the row above, since separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124); a continuation is now an ordinary edge, which a retention's drain reaches. A closure only an ephemeron's datum reaches has its descriptor, and the unit's table, traced in the drain that follows the retention |
 
 ### 4.4 Expression-tree literals
 
@@ -3265,7 +3274,8 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   back to the marker and its host payloads traced inline, counting what
   they hold into its bits (scope sets, document entries, payload bytes),
   which a trace through the marker could not reach. Holding the heap
-  shared, it records the ephemerons the marker breaks and its sweep.
+  shared, it records its sweep; it has had no ephemeron to break since
+  5c.10.
   `mark_with_region` (5a.12c's first PR) lends a major the space, core's
   payload table as `CoreModel`'s `HostTable` (`CorePayloads`, which names
   no payload by a word before 5c and so is never asked to trace one),
@@ -3281,7 +3291,7 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   finalization drain waits; so the second deviation above narrows to the
   drop. Once the major returns, `mark_with_region` takes the dead
   file ports' charges and runs a check build's slot checks
-  (`Heap::finish_lent_classification`), breaks the ephemerons, and
+  (`Heap::finish_lent_classification`), and
   answers the bits for `Heap::sweep_after_epilogue`, the sweep without
   the passes the epilogue ran. `heap::fixpoint_tests` holds it to
   `run_mark_phase` followed by core's classification and sweep: marks,
@@ -4696,7 +4706,8 @@ A program cannot tell. Four rules hold that:
   string or traced. A symbol handed across a boundary no trace covers is held
   by a handle (`Owned`) or pinned, which `AGENTS.md` states as a rule.
 - **An interned symbol as an ephemeron's key is strong**
-  (`Heap::is_strong_key`, which reads the key's header and no name): the
+  (`block_ephemerons::holds_key`, by the key's header, which the marker asks
+  through `ObjectModel::holds_key`): the
   program can make the key again from its name,
   and would find the pair broken, so an ephemeron keyed by one holds it and
   its datum as fields, as a weak table's entry does (`(srfi 125)`'s are
@@ -5066,8 +5077,7 @@ from growing.
   `&mut Heap`, through the funnel or `Heap::promise_update`, so such a
   payload can be a plain field, as `VmClosure.free_vars` was until 5c.4
   moved the closure into the blocks (#1055). So can the
-  ephemeron, which the mark phase breaks through `&mut Heap` once its visitor
-  is done (4g.1, #1019), the record's fields (4g.6, #1024), and the
+  record's fields (4g.6, #1024), and the
   promise's box, which `Heap::promise_update`
   re-points through the funnel (4g.3, #1021). The scan reads
   each payload's type as written, so a type that wraps one in a struct of its

@@ -28,6 +28,7 @@ pub mod attrs;
 mod block_boxes;
 mod block_closures;
 mod block_code;
+mod block_ephemerons;
 mod block_numbers;
 mod block_objects;
 mod block_pairs;
@@ -592,21 +593,6 @@ pub enum HeapObjectData {
     },
     Identifier(IdentifierData),
     Values(Vec<TaggedValue>),
-    /// SRFI 124 ephemeron: a key/datum pair whose key the collector holds
-    /// *weakly*, and whose datum it keeps alive only while the key is.
-    ///
-    /// Opaque to `write` and `display` (`#<ephemeron>`): SRFI 124 gives
-    /// ephemerons no external representation, and showing the key would make a
-    /// broken pair look like one holding `#f`.
-    ///
-    /// `None` once the collector has *broken* the pair. That is a distinct
-    /// state rather than a pair of `#f`s, because SRFI 124 lets a key
-    /// legitimately be `#f` and such a pair is not broken until collected.
-    /// A plain field (4g.1, #1019): the collector breaks a pair after its
-    /// mark phase, through `&mut Heap` (`break_ephemeron`), and nothing else
-    /// writes it. PRD §9.9's form, `BWP` in key and datum, waits for stage
-    /// 5's tag map.
-    Ephemeron(Option<(TaggedValue, TaggedValue)>),
     /// A full VM continuation (`call/cc`), as decision 18's interim shape
     /// has it (GC stage 4e.5, #945; Q1 (a) on #782): one object whose
     /// payload is a boxed slice of words, written once, when the object is
@@ -658,7 +644,6 @@ impl HeapObjectData {
             HeapObjectData::Record { .. } => HeapObjectType::Record,
             HeapObjectData::Identifier(_) => HeapObjectType::Identifier,
             HeapObjectData::Values(_) => HeapObjectType::Values,
-            HeapObjectData::Ephemeron(_) => HeapObjectType::Ephemeron,
             HeapObjectData::VmContinuation { .. } => HeapObjectType::VmContinuation,
             HeapObjectData::VmDelimitedContinuation { .. } => {
                 HeapObjectType::VmDelimitedContinuation
@@ -2510,68 +2495,8 @@ impl Heap {
         Some(format!("#<prompt-tag:{name}/{id}>"))
     }
 
-    // =========================================================================
-    // Ephemeron Operations (SRFI 124)
-    // =========================================================================
-
-    /// Allocate an ephemeron holding `key` and `datum`.
-    ///
-    /// The collector traces the key weakly: the pair survives only while the
-    /// key is reachable by some other path, and the datum is kept alive only
-    /// for as long as the key is. When the key becomes unreachable the pair is
-    /// *broken* — both fields are cleared, so the datum cannot keep anything
-    /// alive through a dead key.
-    pub fn alloc_ephemeron(&mut self, key: TaggedValue, datum: TaggedValue) -> TaggedValue {
-        self.alloc_object(HeapObjectData::Ephemeron(Some((key, datum))))
-    }
-
-    /// What `tv` is, as an ephemeron, in one lookup.
-    ///
-    /// Outer `None`: not an ephemeron at all. Inner `None`: an ephemeron the
-    /// collector has broken. `Some(Some((key, datum)))`: a whole one.
-    ///
-    /// Two levels rather than SRFI 124's `#f`/`#f` because a caller has to be
-    /// able to tell a broken pair from one whose key legitimately *is* `#f`,
-    /// and because answering `ephemeron-broken?` should not cost a second
-    /// walk of the object.
-    pub fn ephemeron_state(&self, tv: TaggedValue) -> Option<Option<(TaggedValue, TaggedValue)>> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Ephemeron(pair) => Some(*pair),
-            _ => None,
-        }
-    }
-
-    /// Whether `tv` is an ephemeron, broken or not.
-    pub fn is_ephemeron(&self, tv: TaggedValue) -> bool {
-        self.ephemeron_state(tv).is_some()
-    }
-
-    /// Break an ephemeron: clear both fields.
-    ///
-    /// Called by the collector for a pair whose key its mark phase found
-    /// unreachable, once the fixpoint has finished and before the sweep
-    /// frees the key (`run_mark_phase`, 4g.1, #1019).
-    pub(crate) fn break_ephemeron(&mut self, tv: TaggedValue) {
-        self.object_checks.check("object", tv);
-        match &mut self.objects[tv.heap_index() as usize] {
-            HeapObjectData::Ephemeron(pair) => {
-                crate::census::store(
-                    crate::census::Site::BreakEphemeron,
-                    Some(tv),
-                    TaggedValue::FALSE,
-                );
-                *pair = None;
-            }
-            // The collector only hands back a value it recorded while tracing
-            // an ephemeron, so anything else is a bookkeeping error — and a
-            // silent one would leave a pair unbroken with a key whose cells
-            // are about to be swept.
-            _ => debug_assert!(false, "break_ephemeron on a non-ephemeron"),
-        }
-    }
+    // An ephemeron is in the blocks since 5c.10 (`heap/block_ephemerons.rs`,
+    // #1055).
 
     // A captured variable's cell and a promise are in the blocks since 5c.10
     // (`heap/block_boxes.rs`, #1055), with a prompt tag, a label placeholder
@@ -3183,6 +3108,7 @@ impl Heap {
                 Some(BlockObject::CoreSyntax) => "syntax",
                 Some(BlockObject::Flonum) => "real",
                 Some(BlockObject::Complex) => "complex",
+                Some(BlockObject::Ephemeron) => "ephemeron",
                 None => "unknown",
             };
         }
@@ -3193,7 +3119,6 @@ impl Heap {
                 HeapObjectData::Bytevector(_) => "bytevector",
                 HeapObjectData::Exception { .. } => "error-object",
                 HeapObjectData::Port(_) => "port",
-                HeapObjectData::Ephemeron(_) => "ephemeron",
                 HeapObjectData::Macro { .. } => "macro",
                 HeapObjectData::RecordType { .. } => "record-type",
                 HeapObjectData::Record { .. } => "record",

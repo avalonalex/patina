@@ -52,7 +52,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
             relinked,
         }) => nd(name) || nd(scopes) || nd(source) || nd(written) || nd(relinked),
         H::Values(v) => nd(v),
-        H::Ephemeron(e) => nd(e),
         H::VmContinuation { words } => nd(words),
         H::VmDelimitedContinuation { words } => nd(words),
         H::Free => false,
@@ -113,7 +112,7 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         // 16 was `Library`, a variant nothing allocated (#930): reserved,
         // so that the others keep the numbers the study gave them.
         H::Values(v) => (17, v.len(), 8 + 8 * v.len() as u64),
-        H::Ephemeron(_) => (22, 0, 24),
+        // 22 is an ephemeron's, no arena object since 5c.10 (#1055).
         // 23 is a VM closure's, which is no arena object since 5c.4
         // (#1055): `Heap::census_alloc_closure` counts it.
         // Its words, a value or a fixnum each (#945), as a vector's.
@@ -321,6 +320,11 @@ impl Heap {
                     imp::V_COMPLEX,
                     super::block_numbers::COMPLEX_BYTES,
                 ),
+                (
+                    super::layouts::Ephemeron::KIND,
+                    imp::V_EPHEMERON,
+                    super::block_ephemerons::EPHEMERON_BYTES,
+                ),
             ];
             if let Some((_, variant, bytes)) = boxed.into_iter().find(|&(k, ..)| k == kind) {
                 let class = imp::class_of(Arena::Object, Variant(variant));
@@ -504,13 +508,8 @@ mod tests {
                 true,
             ),
             ("Free", HeapObjectData::Free, false),
-            // 4g's kinds still in the arena: plain since 4g.1 (#1019), and
-            // owning a `Box` of words still (4g.5, 4g.6, 4g.8).
-            (
-                "Ephemeron",
-                HeapObjectData::Ephemeron(Some((TaggedValue::NULL, TaggedValue::NULL))),
-                false,
-            ),
+            // 4g's kinds still in the arena, owning a `Box` of words still
+            // (4g.5, 4g.6, 4g.8).
             (
                 "RecordType",
                 HeapObjectData::RecordType {

@@ -477,7 +477,7 @@ impl ArenaEdges for Verifier<'_> {
 
     /// Both edges, strongly: a broken ephemeron holds neither, and one the
     /// collection should have broken holds a reference to a freed key.
-    fn arena_ephemeron(&mut self, _tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>) {
+    fn ephemeron_pair(&mut self, _tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>) {
         if let Some((key, datum)) = pair {
             self.check(key);
             self.check(datum);

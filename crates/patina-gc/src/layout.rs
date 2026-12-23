@@ -975,6 +975,18 @@ pub unsafe trait ObjectModel: LayoutPromise + Sized + 'static {
             || Self::FOREIGN_TAGS & (1 << (word.raw() & 0b111)) != 0
     }
 
+    /// Whether an ephemeron holds its key as an ordinary field, where the
+    /// key is an object of the blocks with this header: one a program can
+    /// make again `eq?`-identically from data, core's interned symbols
+    /// (`PRD/GC_PRD.md` §9.5, "Canonicality"). The marker asks it of a key
+    /// not marked yet, of a headered kind alone, and then marks the key with
+    /// the datum. No kind's, the default; `declare_layouts!`' `held_keys:`
+    /// clause names the function (5c.10, #1055).
+    #[inline]
+    fn holds_key(_header: crate::Word) -> bool {
+        false
+    }
+
     /// One step of the walk state's drain, for a visitor over this model:
     /// [`WalkState::drain`] of [`Self::Walks`], answering whether there was
     /// work. A collector calls it whenever its own worklist is empty, until
@@ -1764,6 +1776,7 @@ macro_rules! declare_layouts {
         $(foreign_tags: $ftags:expr;)?
         $(alias_tags: $($afrom:literal => $akind:ident),+ ;)?
         $(header_alias_tags: $($hfrom:literal => $hto:literal),+ ;)?
+        $(held_keys: $held:path;)?
         $(
             kind $kind:ident = $id:literal {
                 tag: $tag:expr,
@@ -1859,6 +1872,12 @@ macro_rules! declare_layouts {
             type Heap = $crate::declare_layouts!(@or_unit $($heap)?);
             type Hosts = $crate::declare_layouts!(@or_unit $($hosts)?);
             const FOREIGN_TAGS: u8 = 0 $(| $ftags)?;
+            $(
+                #[inline]
+                fn holds_key(header: $crate::Word) -> bool {
+                    $held(header)
+                }
+            )?
         }
 
         // A fixnum's tag, 0, is never an object's: the marker parks a block

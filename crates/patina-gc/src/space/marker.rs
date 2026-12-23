@@ -56,7 +56,9 @@
 //! [`Marker::break_ephemerons`] writes `BWP` into its key and datum. A link
 //! holds the next ephemeron's address, 16-aligned and so of a fixnum's
 //! tag, or [`END_OF_CHAIN`], and is fixnum 0 again once the ephemeron is
-//! resolved or broken; a key validation refuses is live. An ephemeron a
+//! resolved or broken; a key validation refuses is live, and one the model
+//! says every reference holds ([`ObjectModel::holds_key`]) is marked with the
+//! datum. An ephemeron a
 //! provider reports is weak only where its address is one the table
 //! validates as an ephemeron and the slots lent are its own; any other
 //! report is marked strongly and counted.
@@ -78,7 +80,9 @@ use std::collections::HashMap;
 
 use crate::foreign::{ForeignSpace, ForeignVisitor, NoForeign};
 use crate::host::HostId;
-use crate::layout::{FieldRole, GRANULE, ObjectModel, TagDispatch, TailLength, TailRole};
+use crate::layout::{
+    FieldRole, GRANULE, HeaderRule, ObjectModel, TagDispatch, TailLength, TailRole,
+};
 use crate::meta::{END, HASH_MOVED, KEYHINT, STATE};
 use crate::pending::PendingKeys;
 use crate::slot::HeapSlot;
@@ -198,6 +202,9 @@ enum Key {
     Live,
     /// An object of the space not marked yet, at this start.
     Waiting(Address),
+    /// An object of the space not marked yet, which every reference holds
+    /// ([`ObjectModel::holds_key`]): to be marked with the datum.
+    Held(Word),
     /// An object of the foreign space not marked yet, by its word.
     Foreign(Word),
 }
@@ -454,6 +461,10 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         self.counts.ephemerons_scanned += 1;
         match self.key(key) {
             Key::Live => self.root(datum),
+            Key::Held(key) => {
+                self.root(key);
+                self.root(datum);
+            }
             Key::Waiting(start) => {
                 self.spaces.regions().meta(start).fetch_or(KEYHINT);
                 self.foreign_waits
@@ -899,6 +910,10 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         regions.refuse_stale_stamp(key, span.start);
         if regions.meta(span.start).load() & STATE == self.spaces.epoch().get() {
             Key::Live
+        } else if matches!(M::LAYOUT.kind(span.kind).header, HeaderRule::Typed { .. })
+            && M::holds_key(regions.slot(span.start).load())
+        {
+            Key::Held(key)
         } else {
             Key::Waiting(span.start)
         }
@@ -918,6 +933,10 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         let regions = self.spaces.regions();
         match self.key(checked_value(regions.slot(key).load(), key, e)) {
             Key::Live => self.child(checked_value(regions.slot(datum).load(), datum, e), first),
+            Key::Held(key) => {
+                self.child(key, first);
+                self.child(checked_value(regions.slot(datum).load(), datum, e), first);
+            }
             Key::Waiting(start) => {
                 let link = regions.slot(link);
                 if link.load() != AT_REST {
@@ -3604,6 +3623,61 @@ mod tests {
         let node = foreign.add(Foreign::Node(vec![pair]), OTHER as u64);
         heap.mark_lent::<AliasedPairs>(&[node], None, None, Some(&mut foreign));
         assert!(heap.marked(pair));
+    }
+
+    /// `TestModel`'s kinds, whose ephemerons hold a cell as a key
+    /// ([`ObjectModel::holds_key`]), as core's hold an interned symbol.
+    enum HeldCells {}
+
+    // SAFETY: test-only; `TestModel`'s checked table, no walk state.
+    unsafe impl ObjectModel for HeldCells {
+        const LAYOUT: &'static crate::layout::LayoutTable = TestModel::LAYOUT;
+        type Walks = ();
+        type Heap = ();
+        type Hosts = ();
+        fn holds_key(header: Word) -> bool {
+            Some(header) == Cell::LAYOUT.header_word(0)
+        }
+    }
+
+    // SAFETY: test-only; `TestModel`'s kinds, whose promise holds.
+    unsafe impl crate::LayoutPromise for HeldCells {}
+
+    /// A key the model holds is marked with the datum, for an ephemeron of
+    /// the blocks and for a foreign one, and neither waits nor is broken;
+    /// a key of another kind, a headerless one among them, is weak still,
+    /// and under a model that holds none so is the cell.
+    #[test]
+    fn a_key_the_model_holds_is_marked_with_the_datum() {
+        for foreign_e in [false, true] {
+            let mut heap = Heap::new();
+            let mut foreign = TestForeign::default();
+            let mut keyed = |heap: &Heap, key: Word| {
+                let datum = heap.pair(key, fixnum(1));
+                let e = if foreign_e {
+                    foreign.add(Foreign::Ephemeron(Some((key, datum))), OTHER as u64)
+                } else {
+                    heap.ephemeron(key, datum)
+                };
+                (e, datum)
+            };
+            let under = heap.pair(fixnum(3), fixnum(4));
+            let cell = heap.headered(Cell::LAYOUT, OTHER, 0);
+            heap.set(cell, 1, under);
+            let (held, datum) = keyed(&heap, cell);
+            let pair = heap.pair(fixnum(5), fixnum(6));
+            let (weak, lost) = keyed(&heap, pair);
+
+            let roots = [held, weak];
+            let counts = heap.mark_lent::<HeldCells>(&roots, None, None, Some(&mut foreign));
+            assert!(heap.marked(cell) && heap.marked(under) && heap.marked(datum));
+            assert!(!heap.marked(pair) && !heap.marked(lost));
+            assert_eq!((counts.ephemerons_pended, counts.ephemerons_broken), (1, 1));
+
+            let counts = heap.mark_lent::<TestModel>(&[held], None, None, Some(&mut foreign));
+            assert!(!heap.marked(cell) && !heap.marked(datum));
+            assert_eq!(counts.ephemerons_broken, 1);
+        }
     }
 
     /// Steps 6 and 7 judge a foreign object of tag `011` by its mark,

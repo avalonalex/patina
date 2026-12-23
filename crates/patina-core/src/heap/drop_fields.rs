@@ -62,7 +62,6 @@ payload_fields! {
     Record { record_type, fields }
     Identifier { 0 }
     Values { 0 }
-    Ephemeron { 0 }
     VmContinuation { words }
     VmDelimitedContinuation { words }
     Free {}
@@ -97,12 +96,12 @@ mod tests {
                 "{owning} owns a Rust value: {found:?}"
             );
         }
-        for plain in ["Ephemeron.0", "Port.0", "Macro.id", "Free"] {
+        for plain in ["Port.0", "Macro.id", "Free"] {
             assert!(
                 !found.iter().any(|f| f.starts_with(plain)),
                 "{plain}: {found:?}"
             );
         }
-        assert_eq!(FIELDS.len(), 20, "every field of every variant");
+        assert_eq!(FIELDS.len(), 19, "every field of every variant");
     }
 }

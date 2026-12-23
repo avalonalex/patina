@@ -88,6 +88,7 @@ SUBSET=(
     heap::block_objects:: # the small headered kinds: theirs (5c.5)
     heap::block_boxes:: # cells, promises, tags, placeholders and markers: theirs (5c.10)
     heap::block_numbers:: # flonums and complex numbers: theirs (5c.10)
+    heap::block_ephemerons:: # ephemerons: theirs (5c.10)
     heap::symbols:: # symbols: their stores, and the names lent from them (5c.6)
     heap::block_records:: # cells and records: their initializing stores and accessors (5c.8)
 )
@@ -123,12 +124,12 @@ if [[ $custom -eq 0 ]]; then
     fi
     case "$(uname -s)" in
         Darwin)
-            CORE_PASSED=244 CORE_IGNORED=4
-            GC_PASSED=398 GC_IGNORED=26
+            CORE_PASSED=247 CORE_IGNORED=4
+            GC_PASSED=399 GC_IGNORED=26
             ;;
         Linux)
-            CORE_PASSED=244 CORE_IGNORED=4
-            GC_PASSED=398 GC_IGNORED=27
+            CORE_PASSED=247 CORE_IGNORED=4
+            GC_PASSED=399 GC_IGNORED=27
             ;;
         *)
             echo "error: no pinned counts for $(uname -s); add them to $0," >&2

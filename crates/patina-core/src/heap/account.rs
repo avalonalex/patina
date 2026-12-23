@@ -315,10 +315,7 @@ impl HeapObjectData {
             // table, which charges its sets as external bytes (#788), and
             // its name's symbol, a word: the symbol is charged its spelling
             // (#790).
-            HeapObjectData::Port(_)
-            | HeapObjectData::Identifier(_)
-            | HeapObjectData::Ephemeron(_)
-            | HeapObjectData::Free => 0,
+            HeapObjectData::Port(_) | HeapObjectData::Identifier(_) | HeapObjectData::Free => 0,
         }
     }
 }
