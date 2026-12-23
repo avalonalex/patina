@@ -33,5 +33,5 @@ if __name__=='__main__':
     for b in bs: build(b)
     with ThreadPoolExecutor(4) as ex:
         for b,c,top in ex.map(prof,bs):
-            print(f"{b:9s} {c}"); 
+            print(f"{b:9s} {c}");
             if len(sys.argv)>3: print('     ',[(n,x[:70]) for n,x in top])

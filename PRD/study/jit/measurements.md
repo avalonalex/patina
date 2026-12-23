@@ -120,7 +120,8 @@ through an assigned, boxed variable.
 | dispatch inlined, `let` in place | 0.65 | 0.63 | **1.58 times** |
 | `let` in place alone (41 programs) | 0.87 | 0.86 | 1.17 times |
 
-The R7RS suite passed on both builds (1,226 of 1,226), and on the `let` build also under `PATINA_GC_STRESS=64` [P].
+The R7RS suite passed (1,226 of 1,226) with inlining alone, with both changes, and with both under
+`PATINA_GC_STRESS=64` [P]. No other test was run on the prototypes.
 Link-time optimization on top of the inlining gave nothing: fat LTO with one codegen unit retired 1% more instructions
 over ten programs, thin LTO with `panic=abort` 1% fewer [P].
 
