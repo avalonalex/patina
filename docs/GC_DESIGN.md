@@ -5569,7 +5569,7 @@ visitor exists, and the stress lane is the real safety net.
    runs `patina-gc`'s unit tests and the `patina-core` modules that hold
    `unsafe` code under Miri, with strict provenance, under Stacked Borrows
    or Tree Borrows, each part held to pinned counts. CI's `miri` job runs it
-   on every pull request (`docs/TEST_ORGANIZATION.md`, "Miri over the
+   on every push to `main` (`docs/TEST_ORGANIZATION.md`, "Miri over the
    collector's unsafe code").
 12. **The soak (5a.13, #1053; `PRD/GC_PRD.md` §17.4).** `scripts/run_soak.py`
    feeds the REPL rounds of top-level forms for an hour on each backend and
