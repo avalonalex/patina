@@ -39,7 +39,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Temporary (2026-12-22, undone at GC stage 5c's exit check, #1055):
+        # a pull request runs on Linux alone, and a push to main on both. See
+        # docs/TEST_ORGANIZATION.md, "Lanes moved off pull requests".
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
 
     steps:
     - uses: actions/checkout@v4
@@ -78,21 +81,6 @@ jobs:
     - name: Compile-time checks
       run: cargo test -p patina-gc -p patina-core -p patina-macros -p patina-primitives -p patina-frontend --doc
 
-    # The per-PR GC stress lane (#626; docs/TEST_ORGANIZATION.md, "GC
-    # lanes"): sixteen targets that drive the collector, control flow and
-    # library loading through the embedding API, which the chibi lanes never
-    # reach, under PATINA_GC_STRESS=16, and scheme_suite.rs at 4096, in this
-    # debug build, whose stale-reference checks turn a lost root into a
-    # panic. Each target must pass and report at least its pinned number of
-    # collections. It reuses the build above: the script names the workspace
-    # as that command does, so nothing recompiles. It took about a minute
-    # locally (2026-10-02); the limit, near ten times that, stops a target
-    # that a collector regression makes crawl, and the targets that finished
-    # are in the log above the one that did not.
-    - name: GC stress lane (debug, collector and control-flow targets)
-      timeout-minutes: 15
-      run: ./scripts/run_gc_stress_tests.sh
-
     - name: Embedding examples and feature combinations
       run: |
         cargo test -p patina-interpreter -p patina-pipeline --doc
@@ -112,6 +100,49 @@ jobs:
 
     - name: Script integrity and failure-path tests (offline)
       run: python3 -B -m unittest discover -s scripts/tests -p 'test_*.py'
+
+  gc-stress:
+    # Beside the Test Suite since 2026-12-22, and no longer a step after its
+    # tests: the two take about as long, so a pull request waits for one.
+    name: GC stress
+    # A pull request in a GitHub stack runs this job only at the stack's bottom
+    # (its lowest unmerged pull request) and at its top, whose diff against
+    # the stack's base holds every change below it. Pushes, schedules and pull
+    # requests outside a stack run it as before. See
+    # docs/TEST_ORGANIZATION.md, "CI trigger scope".
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.stack == null
+      || github.event.pull_request.stack.position == github.event.pull_request.stack.size
+      || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        # As the Test Suite's, and as temporary.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install Rust
+      run: rustup show
+    - uses: Swatinem/rust-cache@v2
+    # Built apart, so that the lane's own limit times the tests alone. The
+    # script names the workspace as this does, so nothing recompiles.
+    - name: Build the tests
+      run: cargo test --all --lib --tests --no-run
+    # The per-PR GC stress lane (#626; docs/TEST_ORGANIZATION.md, "GC
+    # lanes"): sixteen targets that drive the collector, control flow and
+    # library loading through the embedding API, which the chibi lanes never
+    # reach, under PATINA_GC_STRESS=16, and scheme_suite.rs at 4096, in this
+    # debug build, whose stale-reference checks turn a lost root into a
+    # panic. Each target must pass and report at least its pinned number of
+    # collections. It took about a minute locally (2026-10-02); the limit,
+    # near ten times that, stops a target that a collector regression makes
+    # crawl, and the targets that finished are in the log above the one that
+    # did not.
+    - name: GC stress lane (debug, collector and control-flow targets)
+      timeout-minutes: 15
+      run: ./scripts/run_gc_stress_tests.sh
 
   chibi:
     name: R7RS Compliance (chibi suite)
@@ -492,16 +523,10 @@ jobs:
 
   miri:
     name: Miri (strict provenance)
-    # A pull request in a GitHub stack runs this job only at the stack's bottom
-    # (its lowest unmerged pull request) and at its top, whose diff against
-    # the stack's base holds every change below it. Pushes, schedules and pull
-    # requests outside a stack run it as before. See
-    # docs/TEST_ORGANIZATION.md, "CI trigger scope".
-    if: >-
-      github.event_name != 'pull_request'
-      || github.event.pull_request.stack == null
-      || github.event.pull_request.stack.position == github.event.pull_request.stack.size
-      || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
+    # Temporary (2026-12-22, undone at GC stage 5c's exit check, #1055): not
+    # on a pull request, whose local gate runs it. See
+    # docs/TEST_ORGANIZATION.md, "Lanes moved off pull requests".
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # Measured locally (M4 Pro, 2026-12-07): core's subset in 131 s and
     # patina-gc in 11 s, after a warm build; the runner was about 2.2x
