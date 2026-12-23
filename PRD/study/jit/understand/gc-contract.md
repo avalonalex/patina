@@ -225,6 +225,8 @@ budgets, background compilation, inlining policy, native debug information, and 
   interpreter's `Return` also tests the driver's exit depth, a caller that awaits no value, and finished
   prompts and handlers (`vs:` 3320–3335). *Blocks the merged stage.* Fix: whoever ties an extent or an exit
   to a frame sets that frame's `ret` to 0 or a runtime stub, so a compiled return stays load, test, branch.
+  (Checked later: that needs eight rules, and one *return floor* word needs none of them; see
+  [`../checks/source.md`](../checks/source.md), D4.)
 - **G4. What `ret` = 0 means.** Interpreter frames hold 0 (L927); a re-derived `ret` is a resume address or
   the interpreter trampoline (L1334–1335); #782's survey expects the first return into a reinstated frame to
   pass through the interpreter. No line says what a compiled return does with 0, or whether the

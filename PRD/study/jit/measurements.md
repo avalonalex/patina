@@ -173,8 +173,8 @@ measurable in the interpreter. It would matter to compiled code, which fills or 
 and value contract: 40-byte headers, tagged values in frame slots at every call, overflow and tag checks, a limit check
 at each entry, and one C function for each fragment between calls, joined by guaranteed tail calls. clang compiled it.
 It is not Cranelift output, and Cranelift's code will be somewhat worse. Branches are predicted almost perfectly here,
-and two costs of the real thing are left out: the checks for a rebound primitive, and the return path's check for
-prompts and handlers.
+and two costs of the real thing are left out: the checks for a rebound primitive, and, except in the row that
+names a return floor, the return path's check for prompts and handlers.
 
 Instructions and cycles per call:
 
@@ -189,6 +189,7 @@ Instructions and cycles per call:
 | the same, windows filled with vector stores | 52 / 10 | 54 / 10 |
 | **the same, windows not filled** | **47 / 5.4** | **48 / 5.6** |
 | the same, callee known | 34 / 4.5 | 37 / 5.4 |
+| windows not filled, and a return floor | 50 / 5.5 | 49 / 5.8 |
 | native call and return over the same frames | 48 / 5.5 | 52 / 6.0 |
 | native code without VM frames | 15 / 3 | 23 / 3.5 |
 | Chez, script | – / 4.4 | – / 4.0 |
@@ -202,6 +203,10 @@ fragments 24 / 15. Searching one: 184 / 23 and 18 / 3.3.
   instead of 10–13.
 - **Fragments cost no more than native calls here.** With the callee known on both sides, the VM's frames cost 1–2 cycles
   a call against native code that has none.
+- **A return floor is nearly free.** A return owes more than a jump: it may have to close a prompt or a handler, or leave
+  a nested loop. One word that holds the deepest frame with such a duty covers all of them
+  ([`checks/source.md`](checks/source.md), D4). Comparing the frame with it costs 1 to 4 instructions a call and no
+  cycles that these runs could tell from noise.
 - **Caching values between calls is worth 2–3 cycles a call** in these procedures, where almost every bytecode is next to
   a call. Loops gain more.
 

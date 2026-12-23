@@ -25,8 +25,10 @@ Instruction counts are executed arm64 instructions on the hit path, counted by s
   0.65 of its instructions and 0.63 of its cycles [R, MEAS].
 - **A call and its return cost 343 instructions in `fib`.** The fragment sequence needs about 38, plus one
   per live value [I].
-- **Returns can be free** if each extent marks its frame in `link` and points its `ret` at a stub.
-- **345 primitives, about 290 true leaves.** A call costs 235–247 instructions around the handler; compiled,
+- **Returns can be free** if each extent marks its frame in `link` and points its `ret` at a stub. (Checked later:
+  the mark needs eight rules, and one *return floor* word needs none of them; see
+  [`../checks/source.md`](../checks/source.md), D4.)
+- **345 primitives, 281 true leaves by a strict count.** A call costs 235–247 instructions around the handler; compiled,
   about n + 4 to n + 8 [I].
 - **Rebinding is one-way today:** one bit per primitive for the whole heap, never cleared. `WATCHED` needs a
   test in two functions, in one under variant C.
@@ -200,7 +202,8 @@ context and a slice (`CxHandler`, `re`:83), a higher-order one, or a resumable o
 (`re`:118; built-ins, 258).
 
 **How many** [P]: 345 = 323 context-taking + 13 resumable + 3 built-in resumable + 6 higher-order. About 33 of
-the 323 can block (reads, writes, closes, file and directory calls), which leaves about 290 leaves.
+the 323 can block (reads, writes, closes, file and directory calls), which leaves about 290 leaves. The strict
+count of [`../checks/source.md`](../checks/source.md) (D13) is 281.
 `PrimClass` (`re`:790–886) calls all 323 `Leaf`, and nothing reads it yet. The VM intercepts 16 names,
 cloning an `Rc` and comparing strings on each call through a variable (`ct`:3435–3507).
 
@@ -360,7 +363,8 @@ New tests are needed for deoptimization, invalidation, freed code and mixed-tier
    items 1–4 of section 6 also decide what tier 1 can see.
 2. **Compile bytecode**, with exits to the interpreter at rebound primitives. Derive the maps from liveness
    first, for both tiers: it decides the stores, the fill and register reuse.
-3. **Adopt the marked return** (G3, G4) in the interpreter now; it is cheaper there too.
+3. **Take the duties off the ordinary return** (G3, G4) in the interpreter now, by a return floor or a marked
+   return; it is cheaper there too.
 4. **Specify tail calls exactly:** arity before the overwrite, `nregs` written, flags kept.
 5. **Test `WATCHED` in two functions**, and count calls per body.
 6. **Leave control in Rust:** about 25 functions behind shims, ten stubs interpreted, 45 opcodes to

@@ -20,6 +20,8 @@
  *   nat      t1's checks, but native call/return beside the same VM frames
  *   natk     nat with the callee known
  *   ideal    no VM frames: tagged values in native registers, known callee
+ * Built with -DFLOOR, every fragment's return first compares its frame with the "return floor" of
+ * checks/source.md (D4): one test for every duty a return can have (prompts, handlers, a nested loop's exit).
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -54,7 +56,7 @@ struct Frame { V ret, link, code, meta, clo; V r[]; };
 struct Mut {                       /* the plan's offsets */
     uint8_t *ap, *limit, *meta_bias; void *remset_cur, *remset_soft;
     uint8_t *reg_top; uint8_t *volatile reg_limit; volatile uint32_t event, pending;
-    V result; uint64_t shadow[8];
+    V result; uint64_t shadow[8]; uint8_t *volatile floor;
 };
 typedef void (PNT *Frag)(struct Frame *fp, struct Mut *m, V val, V clo, uint64_t argc);
 struct Desc { V hdr; Frag entry; void *resume; const uint32_t *body; V meta; V unit; uint32_t nregs, arity; V k[4]; };
@@ -86,7 +88,11 @@ static PN void halt(struct Frame *fp, struct Mut *m, V val, V clo, uint64_t argc
     } while (0)
 #define FILL(fp, from, to) do { for (int i_ = (from); i_ < (to); i_++) { fp->r[i_] = UNSPEC; } } while (0)
 #define COLD TAIL cold(fp, m, val, clo, argc)
+#ifdef FLOOR
+#define RETURN(v) do { if (UNLIKELY((uint8_t *)fp <= m->floor)) COLD; TAIL ((Frag)fp->ret)(fp, m, (v), 0, 0); } while (0)
+#else
 #define RETURN(v) TAIL ((Frag)fp->ret)(fp, m, (v), 0, 0)
+#endif
 
 /* Call through a value: tag test, descriptor load, entry load. */
 #define CALLV(nf, f, n)                                                             \
@@ -537,7 +543,7 @@ static V mkclo(void *desc, V fv0) { V *p = aligned_alloc(16, 32); p[0] = (V)desc
 int main(int argc, char **argv) {
     const char *k = argv[1], *v = argv[2]; long n = atol(argv[3]), reps = atol(argv[4]);
     stack = mmap(0, 1 << 26, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
-    M.reg_limit = stack + (1 << 26) - 4096;
+    M.reg_limit = stack + (1 << 26) - 4096; M.floor = stack - 8;
     heap_size = 1 << 20; heap_base = aligned_alloc(16384, heap_size); refill(&M);
     d_fib = (struct Desc){ .nregs = FIBN, .arity = 1, .body = bc_fib, .k = { (V)&g_fib } };
     d_tak = (struct Desc){ .nregs = TAKN, .arity = 3, .body = bc_tak, .k = { (V)&g_tak } };

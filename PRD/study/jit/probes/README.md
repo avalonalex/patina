@@ -13,6 +13,7 @@ gave are in the report. Everything here was written for the study.
 |---|---|
 | `loops/` | Small loops, with and without `let`. `run.py` prints instructions and cycles per iteration |
 | `model/model.c` | Compiled code under the VM's frame rules, written by hand, beside a compact interpreter. Not Cranelift output |
+| `control/` | Programs and a primitive count behind [`../checks/source.md`](../checks/source.md): prompts, handlers and continuations at the edges, register allocation, a redefined `car` |
 | `model/interp.rs` | The same interpreter in stable Rust, one `match` loop |
 | `model/retpred.c` | Returning by an indirect jump against a native return, with 1 to 64 call sites |
 | `r7rs/headroom.py` | Time of the R7RS benchmark programs on Patina, Chez, Gauche and Chibi |
