@@ -126,8 +126,9 @@ What explains the spread, strongest evidence first:
 5. **Helper hits moved inline.** Hermes' inline property writes gave +5.2% on a React benchmark and +14.7% on
    Richards, cutting one helper from 810M calls to 67M [S H1].
 6. **The call sequence.** Guile named three fixes that mattered: not initialising every frame slot eagerly,
-   smaller frames, and paired call/return. Together `fib(40)` went from 4.08 to 3.37 s (i7-7500U, June 2019)
-   [S G3].
+   smaller frames, and paired call/return. Between the two releases top-level `fib(40)` went from 4.08 to 3.37 s
+   (i7-7500U, June 2019) [S G3]. The smaller frames applied only where the compiler knows the callee; there `fib`
+   went from 2.82 to 1.96 s. No figure isolates the return change.
 7. **Traffic to the frame.** In a WebAssembly baseline compiler, storing value tags at every instruction cost
    2.4–3.3x; deferring them to points where they can be observed left 0.9–4.9% [S X1].
 

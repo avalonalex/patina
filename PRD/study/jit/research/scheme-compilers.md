@@ -69,8 +69,9 @@ under it. Codes such as (G3) point to "Sources".
   Compiling at the first call changed nothing. In the same run 3.0.0 (January 2020) scores 1.14 and the
   current branch 1.17, lower being better: six years without a gain [S].
 - `fib(40)`, i7-7500U, June 2019 (G4): bytecode 7.81 s, first JIT 4.08 s, tuned 3.37 s, and 1.96 s with a
-  lexically known callee. Chez 9.5 took 0.93 and 0.79 s, LuaJIT 0.94 and 0.72 s, gcc 0.30 s [S]. The tuning
-  was paired returns, no eager frame initialisation and smaller frames, with no figure for each.
+  lexically known callee (2.82 s before the tuning). Chez 9.5 took 0.93 and 0.79 s, LuaJIT 0.94 and 0.72 s,
+  gcc 0.30 s [S]. The tuning was paired returns, no eager frame initialisation and, for known callees only,
+  smaller frames, with no figure for each.
 - Guix, a real application: 7% and 10% less elapsed time on two commands with much I/O [S] (G5).
 
 **What the optimiser gained,** with the JIT on throughout, 53 programs, June 2020 [P, read from a chart]
@@ -153,8 +154,9 @@ about ten times as long as compilation (R2).
 ## 4. Tracing and partial evaluation
 
 - **Pycket** (2015, Xeon E5-2650, 50 programs) was 45% faster than the older Racket on average, and from 4
-  times slower to 470 times faster by program [S] (T1). It lost on `peval`, `dynamic` and `parsing`, whose
-  control flow depends on data. It wins `ctak` (74 ms against Chez's 156 in 2020, O4) because its frames are
+  times slower to 470 times faster by program [S] (T1). It lost on `peval`, `dynamic`, `scheme` and `matrix`,
+  whose control flow depends on data. (The draft of May 2015 also lists `parsing`; the published paper does not.)
+  It wins `ctak` (74 ms against Chez's 156 in 2020, O4) because its frames are
   heap objects, not because it traces.
 - **Nash**, a tracer for Guile (2016, i5-3427U, 57 programs), was 2.4 times as fast as Guile's VM: 47 times
   on `sumfp`, but 1.9 and 4.5 times slower on `parsing` and `dynamic` [S] (T2).

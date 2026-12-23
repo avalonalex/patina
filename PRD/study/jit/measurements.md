@@ -34,7 +34,7 @@ What limits the VM's speed today, what cheaper changes than a JIT buy, and how m
    call-bound programs [I].
 8. **At Cranelift's published compile cost a hot body must be entered about 40,000 times before compiling it pays,** not
    1,000. With a threshold set that way, Cranelift and a template JIT come within about 5% of each other in runs of 0.3 s
-   or more [I].
+   or more. Compiling on a second thread closes the gap in shorter ones too [I].
 9. Hot code is small. At a threshold of 1,000 entries the median program compiles 12 bodies and 181 bytecodes [P].
 10. **93% of executed closure calls go to a callee that needs no profile to find** (mean of 41 programs): a `let`, a local
     procedure in a cell, or a global. 43% are a procedure calling itself. No arithmetic site saw both fixnums and other
@@ -339,8 +339,9 @@ Speed over today's VM. The first two columns are measured, the other three predi
 
 A computation, not a measurement ([`tierup.py`](probes/r7rs/tierup.py)) [I]. For 28 programs with all the inputs: the
 entries and executed bytecodes of each body ([`bodies.py`](probes/r7rs/bodies.py)) [P], the assumed costs of section 6,
-and a compile cost for each body that reaches the threshold. Compiling stops the program. Speed is over the compact
-interpreter, by the time the run takes there; the worst program is in brackets.
+and a compile cost for each body that reaches the threshold. Compiling stops the program, except in the last three rows,
+where one spare core does it and the program goes on interpreting meanwhile. Speed is over the compact interpreter, by
+the time the run takes there; the worst program is in brackets.
 
 | Compile cost per bytecode, and when a body is compiled | 0.03 s | 0.1 s | 0.3 s | 1 s | 10 s |
 |---|---|---|---|---|---|
@@ -350,6 +351,9 @@ interpreter, by the time the run takes there; the worst program is in brackets.
 | 50 µs, at 1,000 entries | 0.91 (0.13) | 1.26 (0.21) | 1.52 (0.38) | 1.69 (0.72) | 1.80 |
 | 50 µs, at break-even | 1.29 (0.89) | 1.46 (0.98) | 1.60 (1.02) | 1.70 (1.13) | 1.80 |
 | 0.3 µs, code 1.18 times slower, at break-even | 1.68 (1.12) | 1.70 (1.12) | 1.71 (1.12) | 1.71 (1.12) | 1.72 |
+| **25 µs on a second thread,** at 1,000 entries | 1.68 (1.13) | 1.77 (1.13) | 1.80 (1.13) | 1.82 (1.13) | 1.82 |
+| 25 µs on a second thread, at break-even | 1.48 (1.01) | 1.63 (1.09) | 1.72 (1.13) | 1.78 (1.13) | 1.82 |
+| 50 µs on a second thread, at 1,000 entries | 1.61 (1.12) | 1.73 (1.13) | 1.78 (1.13) | 1.81 (1.13) | 1.82 |
 
 25–50 µs is what Teramim published for Cranelift; 0.3 µs and 1.18 are its figures for templates
 ([`cranelift-languages.md`](research/cranelift-languages.md)). **Break-even** is the entry count at which the time
@@ -362,7 +366,12 @@ already lost to interpreting equals the cost of compiling, so waiting for it nev
   A threshold taken from the measured cost and the body's size does not.
 - **With such a threshold the choice of code generator matters little here.** Cranelift is behind in runs under about
   half a second and ahead by about 5% in long ones.
-- At break-even and 25 µs, a run of 1 s spends 7 ms compiling in the median program and 67 ms at most.
+- **A second thread removes most of what is left,** and lets the threshold be low again: 1,000 entries is then the better
+  choice, no program loses, and Cranelift is ahead of templates from runs of 0.1 s. The compiling still costs memory and
+  a core: 8 ms in the median program and 392 ms in `compiler`, in a run of 1 s.
+- Without one, at break-even and 25 µs, a run of 1 s spends 7 ms compiling in the median program and 67 ms at most.
+- The computation spreads each body's entries evenly over the run. A program with phases gains less. It leaves out the
+  cost of handing the code over and any slowing of the program by the other thread.
 
 ## 8. Side findings
 

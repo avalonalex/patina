@@ -182,7 +182,8 @@ per-thread write protection, as in virtual machines [S 22], GitHub's runners amo
   CPUs. Use no struct arguments and no probes, and require SSE4.1, SSSE3 and FMA.
 
 Constants and jump tables use labels resolved inside the function, unless `separate_constant_pool` is on.
-With all the sources above avoided, `relocs()` is empty and the bytes run at any address [I]; assert it at
+With all the sources above avoided, `relocs()` is empty and the bytes run at any address with the alignment the
+compiler reports (`min_alignment`: 4 bytes on aarch64, up to 16 once a function has constants) [S, I]; assert it at
 install. Deno's FFI compiler ships this way: it loads each address with `iconst`, calls indirectly, and copies
 the buffer into its own mapping, without cranelift-jit [S 32].
 

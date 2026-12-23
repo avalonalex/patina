@@ -1,6 +1,7 @@
 """What a compile cost and an entry threshold do to a run of a given length. A computation, not a measurement: per-body
 counts (bodies.py) x the assumed cost per bytecode of predict.py, plus the measured time outside the interpreter, plus
-the compile cost of each body that reaches the threshold. Compilation stops the program.
+the compile cost of each body that reaches the threshold. Compilation stops the program, except in the rows for a second
+thread, where one spare core compiles in the order the bodies reach the threshold and the program runs on meanwhile.
 usage: tierup.py HEADROOM.json,... PROFILE.txt,... BODIES.json,..."""
 import sys,json,re,math
 sys.argv,A=[sys.argv[0]]+['']*4,sys.argv
@@ -26,19 +27,38 @@ def run(p,secs,us,policy,cost=1):
         if E<=T: t+=N*p['ci']
         else: f=T/E; t+=N*(f*p['ci']+(1-f)*cc)+l*K; comp+=l*K
     return m*flat/t, comp/(GHZ*1e9)*1e3
+def behind(p,secs,us,policy,cost=1):
+    """The same with a compile thread: work done is a fraction f of the run, spread evenly over it."""
+    flat=p['out']+p['tot']*p['ci']; m=secs*GHZ*1e9/flat; K=us*GHZ*1e3; cc=p['cc']*cost
+    hot=[]
+    for l,e,x in p['bodies']:
+        T=policy(l,x/max(e,1e-9),p['ci']-cc,K)
+        if m*e>T: hot.append((T/(m*e),l*K,m*x*(p['ci']-cc)))
+    hot.sort(); rate=m*flat; t=f=free=0.0; done=[]; i=0; comp=0
+    while f<1-1e-9:
+        ends=[d[0] for d in done if d[0]>t]; nxt=hot[i][0] if i<len(hot) else 1.0
+        to=min([t+(nxt-f)*rate]+ends)                       # next: a body reaches its threshold, or one is compiled
+        f+=(to-t)/rate if rate else 0; t=to
+        for d in [d for d in done if d[0]<=t and not d[2]]: rate-=d[1]; d[2]=True
+        if i<len(hot) and f>=hot[i][0]-1e-9:
+            free=max(free,t)+hot[i][1]; comp+=hot[i][1]; done.append([free,hot[i][2],False]); i+=1
+    return m*flat/t, comp/(GHZ*1e9)*1e3
 fixed=lambda T: lambda l,per,save,K: T
 even=lambda l,per,save,K: l*K/(per*save)          # entries whose saving repays the compile: wait that long, then compile
 free=lambda l,per,save,K: 0
 LEN=(.03,.1,.3,1,10)
 print(len(P),'programs:',' '.join(sorted(P)))
 print('geometric mean of speed over the compact interpreter (worst program), by the time the run takes there; last: ms spent compiling in the 1 s run, median and largest')
-def row(name,us,cost,pol):
+def row(name,us,cost,pol,run=run):
     R=[[run(p,s,us,pol,cost) for p in P.values()] for s in LEN]
     print(f'{name:44s}'+'  '.join(f'{g([x[0] for x in r]):4.2f} ({min(x[0] for x in r):4.2f})' for r in R)+f'   {sorted(x[1] for x in R[3])[len(R[3])//2]:.1f}, {max(x[1] for x in R[3]):.0f}')
 print(' '*44+'  '.join(f'{s:>9} s' for s in LEN))
 row('compiling free',0,1,free)
 for us in (10,25,50):
     for name,pol in [('at 1,000 entries',fixed(1000)),('at 10,000',fixed(10000)),('at 100,000',fixed(100000)),('at break-even',even)]: row(f'{us} us a bytecode, {name}',us,1,pol)
+for us in (25,50):
+    for T in (100,1000,10000): row(f'{us} us, second thread, at {T:,} entries',us,1,fixed(T),behind)
+    row(f'{us} us, second thread, at break-even',us,1,even,behind)
 row('0.3 us, code 1.18x slower, at break-even',.3,1.18,even)
 row('0.3 us, code 1.5x slower, at break-even',.3,1.5,even)
 row('25 us, code 2x dearer, at break-even',25,2,even)
