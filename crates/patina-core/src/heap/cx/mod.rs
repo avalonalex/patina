@@ -429,16 +429,21 @@ impl<'gc> Cx<'gc> {
         .ok()
     }
 
-    /// [`Heap::get_values`], as values, borrowed.
+    /// The several values the `values` object `v` carries, read in place, or
+    /// `None` if `v` is one value: a view that borrows this context, as
+    /// [`Self::vector_elements`] answers a vector's ([`Heap::get_values`];
+    /// 5d.5, #1056).
     #[inline]
+    pub fn values_elements(&self, v: Value<'gc>) -> Option<Elements<'_, 'gc>> {
+        Elements::of_values(self.heap.borrow(), v)
+    }
+
+    /// The several values the `values` object `v` carries as a slice,
+    /// borrowed: what [`Self::values_elements`] replaces (5d.5, #1056). It
+    /// stays until stage 5e (#1057), as [`Self::vector_slice`] does.
+    #[deprecated(note = "read them with `Cx::values_elements`")]
     pub fn get_values(&self, v: Value<'gc>) -> Option<Ref<'_, [Value<'gc>]>> {
-        Ref::filter_map(self.heap.borrow(), |h| {
-            // SAFETY: the words are a live values object's, read within this
-            // context ([`Cx::brand`]).
-            h.get_values(v.tagged())
-                .map(|words| unsafe { Value::from_tagged_slice(words) })
-        })
-        .ok()
+        Some(self.values_elements(v)?.into_slice())
     }
 
     /// The vector `v`'s elements, read in place, as values: a view that
@@ -1094,7 +1099,7 @@ impl<'gc> Cx<'gc> {
     ///
     /// # Panics
     ///
-    /// In a check build, if `record_type` is no record type.
+    /// If `record_type` is no record type, or has another number of fields.
     pub fn alloc_record(&mut self, record_type: Value<'gc>, fields: &[Value<'gc>]) -> Value<'gc> {
         let words = Value::tagged_slice(fields);
         let r = self
@@ -1108,7 +1113,7 @@ impl<'gc> Cx<'gc> {
     /// (4g.4, #1022), or `None` if `v` is no record.
     #[inline]
     pub fn record_type_of(&self, v: Value<'gc>) -> Option<Value<'gc>> {
-        let record_type = self.heap.borrow().get_record(v.tagged())?.0;
+        let record_type = self.heap.borrow().record_type_of(v.tagged())?;
         Some(self.brand(record_type))
     }
 
@@ -1119,8 +1124,8 @@ impl<'gc> Cx<'gc> {
     pub fn is_record_of(&self, v: Value<'gc>, rtd: Value<'gc>) -> bool {
         self.heap
             .borrow()
-            .get_record(v.tagged())
-            .is_some_and(|(record_type, _)| record_type == rtd.tagged())
+            .record_type_of(v.tagged())
+            .is_some_and(|record_type| record_type == rtd.tagged())
     }
 
     /// How many fields the record `v` has, or `None` if `v` is no record.
@@ -1137,9 +1142,7 @@ impl<'gc> Cx<'gc> {
     /// ([`RecordField`]).
     #[inline]
     pub fn record_ref(&self, v: Value<'gc>, index: usize) -> Option<Value<'gc>> {
-        let heap = self.heap.borrow();
-        let (_, fields) = heap.get_record(v.tagged())?;
-        let word = fields.get(index).copied()?;
+        let word = self.heap.borrow().record_ref(v.tagged(), index)?;
         Some(self.brand(word))
     }
 

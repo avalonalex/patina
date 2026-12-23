@@ -58,9 +58,8 @@ use patina_gc::layout::KindLayout;
 use patina_gc::space::blocks::SMALL_MAX;
 use patina_gc::{Address, HeapSlot, HostId, Word};
 
-/// A descriptor's tag: `111`, the transitional tag map's object tag, which
-/// the header alias reads as `1111` (`heap/layouts.rs`).
-const CODE_TAG: u64 = 0b111;
+/// A descriptor's tag, a headered object's.
+const CODE_TAG: u64 = super::block_objects::OBJECT_TAG;
 
 /// The byte offsets of [`Code`]'s words, and of its tail.
 const BODY: usize = std::mem::offset_of!(Code, body);

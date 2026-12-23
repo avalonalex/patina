@@ -1073,17 +1073,26 @@ fn record_type_name_and_fields() {
     );
 }
 
+/// A record's type and its fields (4g.4; 5d.5, #1056): the first, the last
+/// and one between, of a record of a few fields, of one over a line, and of
+/// one of the large-object space, whose last field is past a marker's first
+/// range entry.
 #[test]
-fn record_fields() {
-    objects_keep_their_sentinels(|_, heap, s| {
-        vec![HeapObjectData::Record {
-            record_type: s.record_type(heap, "HeapObjectData::Record.record_type"),
-            fields: Box::new([
-                s.pair(heap, "HeapObjectData::Record.fields"),
-                s.object(heap, "HeapObjectData::Record.fields"),
-            ]),
-        }]
-    });
+fn record_type_and_fields() {
+    let mut heap = Heap::new();
+    let mut s = Sentinels::new(&mut heap);
+    let mut roots = Vec::new();
+    for len in [3, 200, 20_000] {
+        let names = vec!["f"; len];
+        let record_type = s.record_type(&mut heap, format!("Record.record_type of {len}"), &names);
+        let mut fields = vec![TaggedValue::NULL; len];
+        fields[0] = s.pair(&mut heap, format!("Record.fields[0] of {len}"));
+        fields[len / 2] = s.object(&mut heap, format!("Record.fields[mid] of {len}"));
+        fields[len - 1] = s.vector(&mut heap, format!("Record.fields[last] of {len}"));
+        roots.push(heap.alloc_record(record_type, &fields));
+    }
+    collect_from(&mut heap, &roots);
+    s.assert_survived(&heap);
 }
 
 /// A parameter object, in the blocks since 5c.5 (#1055), both its fields,
@@ -1156,14 +1165,21 @@ fn vector_elements() {
     s.assert_survived(&heap);
 }
 
+/// A `values` object's values (5d.5, #1056), as a record's fields.
 #[test]
 fn values_elements() {
-    objects_keep_their_sentinels(|_, heap, s| {
-        vec![HeapObjectData::Values(vec![
-            s.pair(heap, "HeapObjectData::Values"),
-            s.vector(heap, "HeapObjectData::Values"),
-        ])]
-    });
+    let mut heap = Heap::new();
+    let mut s = Sentinels::new(&mut heap);
+    let mut roots = Vec::new();
+    for len in [3, 200, 20_000] {
+        let mut values = vec![TaggedValue::NULL; len];
+        values[0] = s.pair(&mut heap, format!("Values.values[0] of {len}"));
+        values[len / 2] = s.object(&mut heap, format!("Values.values[mid] of {len}"));
+        values[len - 1] = s.vector(&mut heap, format!("Values.values[last] of {len}"));
+        roots.push(heap.alloc_values(values));
+    }
+    collect_from(&mut heap, &roots);
+    s.assert_survived(&heap);
 }
 
 /// A VM continuation's payload, full and delimited (#945): every word is
@@ -1486,7 +1502,7 @@ fn a_stale_word_never_reads_as_a_new_descriptor() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
     let dead_code = vm_code(&mut heap, 1, vec![TaggedValue::fixnum(1)]);
-    let object = heap.values_from(vec![]);
+    let object = heap.alloc_vm_continuation(vec![]);
     let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
     let regions = heap.regions();
     let block = regions
@@ -1516,7 +1532,7 @@ fn a_stale_word_never_reads_as_a_new_descriptor() {
     }
     assert!(!heap.is_vm_code(object) && heap.vm_code_parts(object).is_none());
     assert!(!heap.is_vm_code(pair) && heap.vm_code_parts(pair).is_none());
-    let next_object = heap.values_from(vec![]);
+    let next_object = heap.alloc_vm_continuation(vec![]);
     assert_eq!(
         next_object.heap_index(),
         object.heap_index(),

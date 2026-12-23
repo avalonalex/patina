@@ -2157,22 +2157,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                 edges.value(word);
             }
         }
-
-        HeapObjectData::Record {
-            record_type,
-            fields,
-        } => {
-            // Its type's object (4g.4, #1022), which a record keeps alive.
-            edges.value(*record_type);
-            for &field in fields.iter() {
-                edges.value(field);
-            }
-        }
-        HeapObjectData::Values(values) => {
-            for &value in values {
-                edges.value(value);
-            }
-        }
     }
 }
 
@@ -3711,7 +3695,13 @@ mod tests {
         let values = charged(heap, |h| {
             h.alloc_values(vec![TaggedValue::NULL; 3]);
         });
-        assert_eq!(values, OBJECT_SLOT_BYTES + 3 * value);
+        // In the blocks since 5d.5 (#1056): §6's 8 + 8n, and a record's too.
+        assert_eq!(values, 32);
+        let point = heap.alloc_record_type("point", &["x", "y"]);
+        let record = charged(heap, |h| {
+            h.alloc_record(point, &[TaggedValue::NULL; 2]);
+        });
+        assert_eq!(record, 32);
         // A VM closure, in the blocks since 5c.4 (#1055): §6's 8 + 8n, its
         // descriptor's word and its free variables, rounded up to a granule.
         let code = h_code(heap, 7);
@@ -3775,9 +3765,10 @@ mod tests {
         // and its frame as none: thirteen objects, each continuation kind's
         // among them (#945), and three closures; and since 5c.4 a second VM
         // closure, and the two descriptors the VM closures are made of; and
-        // since 5c.5 a parameter; and since 5c.10 a complex number; and since 5d.4 a ratnum and
-        // its bignum part.
-        assert_eq!(heap.allocs_since_gc(), 20);
+        // since 5c.5 a parameter; and since 5c.10 a complex number; and
+        // since 5d.4 a ratnum and its bignum part; and since 5d.5 a record,
+        // and its type with its three symbols and its names' vector.
+        assert_eq!(heap.allocs_since_gc(), 26);
     }
 
     /// An arena pair is charged its slot at its allocation. A block pair
@@ -6623,7 +6614,7 @@ mod tests {
     )]
     #[should_panic(expected = "dangling reference: object slot 0 is free, but marking reached it")]
     fn marking_a_free_object_panics() {
-        collect_with_a_root_naming_a_free_slot(|heap| heap.values_from(vec![]));
+        collect_with_a_root_naming_a_free_slot(|heap| heap.alloc_vm_continuation(vec![]));
     }
 
     #[test]

@@ -430,7 +430,7 @@ mod tests {
 
     /// An object still in the arena, which 5d.6 moves (#1056).
     fn object(heap: &mut Heap) -> TaggedValue {
-        heap.values_from(vec![])
+        heap.alloc_vm_continuation(vec![])
     }
 
     /// A descriptor of no constants whose closures hold `nfree` free

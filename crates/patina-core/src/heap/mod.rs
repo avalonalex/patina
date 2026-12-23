@@ -38,10 +38,12 @@ mod block_numbers;
 mod block_objects;
 mod block_pairs;
 mod block_ports;
+mod block_record_instances;
 mod block_record_types;
 mod block_records;
 mod block_strings;
 mod block_units;
+mod block_values;
 mod block_vectors;
 pub use block_bytevectors::bytevector_bytes;
 use block_numbers::HeapNumber;
@@ -495,7 +497,7 @@ pub struct IdentifierData {
 ///
 /// fn read_by_hand(heap: &Heap, values: TaggedValue) -> Option<usize> {
 ///     match heap.get_object(values) {
-///         HeapObjectData::Values(values) => Some(values.len()),
+///         HeapObjectData::VmContinuation { words } => Some(words.len()),
 ///         _ => None,
 ///     }
 /// }
@@ -527,17 +529,6 @@ pub struct IdentifierData {
 /// would name without owning.
 #[derive(Debug)]
 pub enum HeapObjectData {
-    Record {
-        /// Its type's word, a `RecordType` object (4g.4, #1022): traced, and
-        /// what `%record-type-of` answers, so a type read from a record is
-        /// the one object, `eq?` to the binding and canonical for an
-        /// ephemeron's key (PRD §9.5, §6's word 0).
-        record_type: TaggedValue,
-        /// Its fields, a plain field (4g.6, #1024) that only the funnel
-        /// writes, through `&mut Heap` ([`Heap::write_record_field`]).
-        fields: Box<[TaggedValue]>,
-    },
-    Values(Vec<TaggedValue>),
     /// A full VM continuation (`call/cc`), as decision 18's interim shape
     /// has it (GC stage 4e.5, #945; Q1 (a) on #782): one object whose
     /// payload is a boxed slice of words, written once, when the object is
@@ -579,8 +570,6 @@ impl HeapObjectData {
     #[inline]
     pub fn object_type(&self) -> HeapObjectType {
         match self {
-            HeapObjectData::Record { .. } => HeapObjectType::Record,
-            HeapObjectData::Values(_) => HeapObjectType::Values,
             HeapObjectData::VmContinuation { .. } => HeapObjectType::VmContinuation,
             HeapObjectData::VmDelimitedContinuation { .. } => {
                 HeapObjectType::VmDelimitedContinuation
@@ -1482,56 +1471,6 @@ impl Heap {
     // Generic Object Operations
     // =========================================================================
 
-    /// Allocate a native record instance of the type `record_type`, a
-    /// `RecordType` object, its fields copied from `fields`: only the funnel
-    /// writes them afterwards, through `&mut Heap` (#708, #1024).
-    ///
-    /// # Panics
-    ///
-    /// In a check build, if `record_type` is no record type.
-    pub fn alloc_record(
-        &mut self,
-        record_type: TaggedValue,
-        fields: &[TaggedValue],
-    ) -> TaggedValue {
-        if GC_CHECK {
-            assert!(
-                self.is_record_type(record_type),
-                "alloc_record: {record_type:?} is no record type"
-            );
-        }
-        self.alloc_object(HeapObjectData::Record {
-            record_type,
-            fields: fields.into(),
-        })
-    }
-
-    /// The funnel's write of the record `record`'s field `index` (4g.6,
-    /// #1024), as [`Self::write_mutable_cell`] writes a cell's value: through
-    /// `&mut Heap`, since nothing answers a `&mut HeapObjectData`.
-    pub(crate) fn write_record_field(
-        &mut self,
-        record: TaggedValue,
-        index: usize,
-        value: TaggedValue,
-    ) -> Result<(), &'static str> {
-        if !record.is_arena_object() {
-            return Err("a record's field of a non-record");
-        }
-        self.object_checks.check("object", record);
-        let HeapObjectData::Record { fields, .. } = &mut self.objects[record.heap_index() as usize]
-        else {
-            return Err("a record's field of a non-record");
-        };
-        let Some(field) = fields.get_mut(index) else {
-            return Err("a record's field past its last");
-        };
-        check_storable(value, "record");
-        crate::census::store(crate::census::Site::RecordSet, Some(record), value);
-        *field = value;
-        Ok(())
-    }
-
     /// Allocate a native identifier with scope set: its spelling interned
     /// as a symbol, whose word the identifier holds (#790), and its set in
     /// the heap's scope-set table (#788), whose entry's id it holds.
@@ -1965,41 +1904,6 @@ impl Heap {
         }
     }
 
-    /// Allocate a native Values object (multiple return values)
-    pub fn alloc_values(&mut self, values: Vec<TaggedValue>) -> TaggedValue {
-        self.alloc_object(HeapObjectData::Values(values))
-    }
-
-    /// The single value that carries `values` — R7RS's multiple-value
-    /// protocol as this implementation represents it: one value is itself,
-    /// any other count (zero included) is a `#<values>` object.
-    ///
-    /// The rule has to be one function because it is applied in four places
-    /// — the `values` primitive, the VM's `values` intercept, and each
-    /// backend's continuation invocation — and when it was written out four
-    /// times they did not agree: the primitive mapped zero values to
-    /// `#<unspecified>`, so `(call-with-values (lambda () (values)) list)`
-    /// answered `(#<unspecified>)` on the tree-walker where every other path
-    /// and both references answer `()`.
-    pub fn values_from(&mut self, values: Vec<TaggedValue>) -> TaggedValue {
-        if values.len() == 1 {
-            values[0]
-        } else {
-            self.alloc_values(values)
-        }
-    }
-
-    /// Get native Values contents as a slice, if it is one
-    pub fn get_values(&self, tv: TaggedValue) -> Option<&[TaggedValue]> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Values(vals) => Some(vals),
-            _ => None,
-        }
-    }
-
     /// Allocate a continuation prompt tag named `name`. Each call answers a
     /// new tag, `eq?` to no other. Its name is a symbol object the intern
     /// table does not hold, which only the tag's trace keeps: interned, every
@@ -2303,12 +2207,6 @@ impl Heap {
             )
     }
 
-    /// Check if value is a record
-    #[inline]
-    pub fn is_record(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Record { .. })
-    }
-
     /// Get the name from a symbol or identifier
     ///
     /// Returns Some(name) if the value is a Symbol or Identifier, None otherwise.
@@ -2358,41 +2256,6 @@ impl Heap {
                     HeapObjectData::VmContinuation { .. }
                         | HeapObjectData::VmDelimitedContinuation { .. }
                 ))
-    }
-
-    /// The record `tv`'s type word and its fields, if it is a record.
-    /// Crate-private, as the funnel's: a record's field is written through
-    /// [`RecordField`](crate::RecordField) (#708).
-    #[inline]
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn get_record(&self, tv: TaggedValue) -> Option<(TaggedValue, &[TaggedValue])> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Record {
-                record_type,
-                fields,
-            } => Some((*record_type, fields)),
-            _ => None,
-        }
-    }
-
-    /// Check if value is a Values (multiple return values)
-    #[inline]
-    pub fn is_values(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Values(_))
-    }
-
-    /// Get the Values contents as Vec<TaggedValue>, if it is one
-    pub fn get_values_as_tagged(&self, tv: TaggedValue) -> Option<Vec<TaggedValue>> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Values(vals) => Some(vals.clone()),
-            _ => None,
-        }
     }
 
     /// Get string contents as String, if the value is a string
@@ -2497,13 +2360,13 @@ impl Heap {
                 Some(BlockObject::Bytevector) => "bytevector",
                 Some(BlockObject::Bignum) => "integer",
                 Some(BlockObject::Ratnum) => "rational",
+                Some(BlockObject::Record) => "record",
+                Some(BlockObject::Values) => "values",
                 None => "unknown",
             };
         }
         if tv.is_arena_object() {
             match self.get_object(tv) {
-                HeapObjectData::Record { .. } => "record",
-                HeapObjectData::Values(_) => "values",
                 HeapObjectData::VmContinuation { .. } => "continuation",
                 HeapObjectData::VmDelimitedContinuation { .. } => "continuation",
                 HeapObjectData::Free => "gc-freed-slot",
@@ -2670,46 +2533,14 @@ impl Heap {
             return eqv;
         }
 
-        // Both are heap objects
-        if !a.is_arena_object() || !b.is_arena_object() {
-            if let Some(equal) = self.bytevectors_equal(a, b) {
-                return equal;
-            }
-            return a.is_object() && b.is_object() && self.are_namesakes(a, b);
+        if let Some(equal) = self.bytevectors_equal(a, b) {
+            return equal;
         }
-
-        match (self.get_object(a), self.get_object(b)) {
-            // Native Record - deep structural comparison for equal?
-            (
-                HeapObjectData::Record {
-                    record_type: rt_a,
-                    fields: f_a,
-                },
-                HeapObjectData::Record {
-                    record_type: rt_b,
-                    fields: f_b,
-                },
-            ) => {
-                if rt_a != rt_b {
-                    return false;
-                }
-                let (fa, fb) = (f_a, f_b);
-                if fa.len() != fb.len() {
-                    return false;
-                }
-                for (av, bv) in fa.iter().zip(fb.iter()) {
-                    if !self.tagged_values_equal(*av, *bv) {
-                        return false;
-                    }
-                }
-                true
-            }
-            // Native pairs - deep comparison
-            // Note: We can't easily compare native pairs here because we only have
-            // HeapObjectData, not the pair storage. Native pairs use TAG_PAIR which
-            // doesn't go through get_object(). Handle this case specially.
-            _ => false,
+        // Two records of one type, field by field.
+        if self.is_record(a) && self.both_indexed(a, b) {
+            return self.tagged_values_equal(a, b);
         }
+        a.is_object() && b.is_object() && self.are_namesakes(a, b)
     }
 
     /// Deep structural comparison for native pairs
@@ -2825,8 +2656,8 @@ impl Heap {
     fn both_indexed(&self, a: TaggedValue, b: TaggedValue) -> bool {
         (a.is_vector() && b.is_vector())
             || matches!(
-                (self.get_record(a), self.get_record(b)),
-                (Some((ra, _)), Some((rb, _))) if ra == rb
+                (self.record_type_of(a), self.record_type_of(b)),
+                (Some(ra), Some(rb)) if ra == rb
             )
     }
 
@@ -2842,7 +2673,7 @@ impl Heap {
         if tv.is_vector() {
             self.vector_ref(tv, i)
         } else {
-            self.get_record(tv).expect("record").1[i]
+            self.record_ref(tv, i).expect("record")
         }
     }
 
@@ -3056,20 +2887,15 @@ impl Heap {
         }
         // As `equal?` compares it (#1018): its type, by the type's name, then
         // its fields, the first eight, as a vector's elements are hashed.
-        if tv.is_arena_object()
-            && let HeapObjectData::Record {
-                record_type,
-                fields,
-            } = self.get_object(tv)
-        {
+        if let Some((record_type, fields)) = self.get_record(tv) {
             let mut h = self
-                .record_type_hash(*record_type)
+                .record_type_hash(record_type)
                 .wrapping_mul(0x9e3779b97f4a7c15);
             if depth == 0 {
                 return h;
             }
             h = h.wrapping_add(fields.len() as u64);
-            for &field in fields.iter().take(8) {
+            for field in fields.iter().take(8) {
                 h = h
                     .wrapping_mul(31)
                     .wrapping_add(self.tagged_value_hash_depth(field, depth - 1));
@@ -3584,9 +3410,9 @@ mod tests {
         // An object of the blocks hashes by its place in the data
         // (`an_object_of_the_blocks_keeps_one_hash_for_its_life`).
         let values = [
-            heap.values_from(vec![TaggedValue::NULL; 2]),
-            heap.values_from(vec![TaggedValue::NULL; 2]),
-            heap.values_from(vec![]),
+            heap.alloc_vm_continuation(vec![TaggedValue::NULL; 2]),
+            heap.alloc_vm_continuation(vec![TaggedValue::NULL; 2]),
+            heap.alloc_vm_continuation(vec![]),
         ];
         let index_mix = |index: u64| {
             let h = index.wrapping_mul(0x9e3779b97f4a7c15);

@@ -52,8 +52,6 @@ macro_rules! payload_fields {
 }
 
 payload_fields! {
-    Record { record_type, fields }
-    Values { 0 }
     VmContinuation { words }
     VmDelimitedContinuation { words }
     Free {}
@@ -76,24 +74,18 @@ pub fn payload_fields_needing_drop() -> Vec<&'static str> {
 mod tests {
     use super::*;
 
-    /// Positive control: the list answers what the types say, a plain
-    /// word's field not, an owning one's yes, field by field within a
-    /// variant.
+    /// Positive control: the list answers what the types say. Every field
+    /// left owns a Rust value (5d.5, #1056); a variant of none is on no list.
     #[test]
     fn the_list_reads_each_fields_type() {
         let found = payload_fields_needing_drop();
-        for owning in ["Record.fields", "Values.0"] {
+        for owning in ["VmContinuation.words", "VmDelimitedContinuation.words"] {
             assert!(
                 found.contains(&owning),
                 "{owning} owns a Rust value: {found:?}"
             );
         }
-        for plain in ["Record.record_type", "Free"] {
-            assert!(
-                !found.iter().any(|f| f.starts_with(plain)),
-                "{plain}: {found:?}"
-            );
-        }
-        assert_eq!(FIELDS.len(), 5, "every field of every variant");
+        assert!(!found.iter().any(|f| f.starts_with("Free")), "{found:?}");
+        assert_eq!(FIELDS.len(), 2, "every field of every variant");
     }
 }
