@@ -182,6 +182,27 @@ fn a_store_past_a_vectors_end_panics() {
     });
 }
 
+/// The deprecated slice (5d.2, #1056) holds the elements the view reads, of
+/// an empty vector, a short one and a large one, and the heap is free again
+/// once it is dropped.
+#[test]
+#[expect(deprecated, reason = "the deprecated method is what this tests")]
+fn the_deprecated_slice_reads_as_the_view_does() {
+    let heap = new_shared_heap();
+    let instance = Instance::default();
+    let mut driver = GcDriver::acquire(&heap).unwrap();
+    driver.mutate(&instance, |cx| {
+        for len in [0, 3, 2_000] {
+            let made: Vec<_> = (0..len).map(Value::fixnum).collect();
+            let vector = cx.alloc_vector_from(&made);
+            assert_eq!(&*cx.vector_slice(vector), &made[..]);
+            assert_eq!(cx.vector_elements(vector).to_vec(), made);
+            let again = cx.alloc_vector(made);
+            assert_eq!(cx.vector_len(again), len as usize);
+        }
+    });
+}
+
 #[test]
 fn ranges_store_and_fill_a_run_of_elements() {
     with_cx(|cx| {

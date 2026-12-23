@@ -396,8 +396,10 @@ and of a large one whose last is past the marker's first range entry.
 - `an_element_read_refuses_gc_poison`, a check build's, of an element read
   alone and through the view.
 
-A compile-fail doctest on `VectorElements` holds the rule that nothing lends
-a slice of a vector's elements.
+A compile-fail doctest on `VectorElements` holds the rule that the view lends
+no slice of a vector's elements. The deprecated `Cx::vector_slice`, which does
+until 5e, has one of its own under `deny(deprecated)`, and
+`heap::cx::tests::the_deprecated_slice_reads_as_the_view_does`.
 
 ### The address form of a pair (5b.2, #1054)
 

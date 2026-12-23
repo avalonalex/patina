@@ -3743,8 +3743,9 @@ beside today's `SharedHeap` surface until they do.
     (`get_string_chars`, `get_symbol_name`);
   - a vector's elements are read one at a time, copied, or through a view
     (`Cx::vector_elements`, `Heap::vector_elements`) that reads each as it
-    is asked for. No method answers a `&[Value]` or `&[TaggedValue]` of
-    them (5d.2, #1056): they are an object's words, which a store writes
+    is asked for. Nothing answers a `&[Value]` or `&[TaggedValue]` of
+    them (5d.2, #1056) but the deprecated `Cx::vector_slice`, a promised
+    method, whose `Ref` keeps stores out until 5e removes it: they are an object's words, which a store writes
     through a `HeapSlot`, and stage 5e's `&Cx` allows one while a reader
     holds its view, so such a slice would be undefined behaviour. A
     compile-fail doctest holds it;

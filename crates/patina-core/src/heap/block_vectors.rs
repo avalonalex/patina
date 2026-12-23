@@ -24,7 +24,9 @@
 //! behaviour beside a store through the object's slots, which stage 5e's
 //! `&Cx` allows (#1057). On a context the view is [`Elements`], whose
 //! borrow of the context keeps an allocation and a store out while it is
-//! held.
+//! held. The one exception is the deprecated
+//! [`Cx::vector_slice`](crate::Cx::vector_slice), a promised method, which
+//! keeps the heap borrowed as its slice is held, and goes at 5e.
 //!
 //! **Allocation.** Every constructor takes its bytes from the spaces for the
 //! heap's carrier (`take_vector`) and writes every word once, as an
@@ -250,6 +252,26 @@ impl<'c, 'gc> Elements<'c, 'gc> {
     #[inline]
     fn elements(&self) -> VectorElements<'_> {
         VectorElements { slots: &self.slots }
+    }
+
+    /// The elements as a slice of values, under the same borrow of the
+    /// heap: the deprecated [`Cx::vector_slice`](crate::Cx::vector_slice)'s,
+    /// until stage 5e.
+    pub(super) fn into_slice(self) -> Ref<'c, [Value<'gc>]> {
+        if GC_CHECK {
+            // Each read, for the refusal of `GC_POISON`.
+            self.elements().iter().for_each(drop);
+        }
+        Ref::map(self.slots, |slots| {
+            // SAFETY: a `HeapSlot` and a `Value` are each `repr(transparent)`
+            // over a word of 8 bytes, the first of every alignment the
+            // second asks, and each word is a value of the context's heap
+            // (`Self::brand`). No slot is written while the slice is held:
+            // the `Ref` it is answered in holds the heap's `RefCell`
+            // borrowed, and a store takes `&mut Heap` (until stage 5e, which
+            // removes this).
+            unsafe { &*(std::ptr::from_ref(slots) as *const [Value<'gc>]) }
+        })
     }
 
     /// `word`, one of the elements, as a value.

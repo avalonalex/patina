@@ -398,6 +398,36 @@ impl<'gc> Cx<'gc> {
         Elements::new(self.heap.borrow(), v)
     }
 
+    /// The vector `v`'s elements as a slice, borrowed: what
+    /// [`Self::vector_elements`] replaces (5d.2, #1056). It stays until
+    /// stage 5e (#1057), whose stores through `&Cx` a slice of an object's
+    /// words could not stand beside. Panics if `v` is no vector.
+    ///
+    /// ```compile_fail
+    /// #![deny(deprecated)]
+    /// use patina_core::{Cx, Value};
+    ///
+    /// fn first<'gc>(cx: &Cx<'gc>, v: Value<'gc>) -> Value<'gc> {
+    ///     cx.vector_slice(v)[0]
+    /// }
+    /// ```
+    ///
+    /// ```
+    /// #![deny(deprecated)]
+    /// use patina_core::{Cx, Value};
+    ///
+    /// fn first<'gc>(cx: &Cx<'gc>, v: Value<'gc>) -> Value<'gc> {
+    ///     cx.vector_elements(v).at(0)
+    /// }
+    /// ```
+    #[deprecated(
+        note = "use `Cx::vector_elements`, which reads each element as it is asked for; a \
+                slice of a vector's elements goes at stage 5e (#1057)"
+    )]
+    pub fn vector_slice(&self, v: Value<'gc>) -> Ref<'_, [Value<'gc>]> {
+        self.vector_elements(v).into_slice()
+    }
+
     /// [`Heap::get_exception`], owned: its kind, message and irritants.
     pub fn get_exception(&self, v: Value<'gc>) -> Option<(ExceptionKind, String, Vec<Value<'gc>>)> {
         let heap = self.heap.borrow();

@@ -109,7 +109,7 @@ pub(super) fn make_vector<'gc>(
 pub(super) fn vector<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
     // vector accepts any number of arguments (0 or more)
     // Allocate the native heap vector directly
-    Ok(cx.alloc_vector(args))
+    Ok(cx.alloc_vector_from(args))
 }
 
 pub(super) fn vector_length<'gc>(
