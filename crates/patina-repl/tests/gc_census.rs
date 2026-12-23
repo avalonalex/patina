@@ -32,6 +32,7 @@ const CHURN: &str = "(import (scheme base) (scheme lazy) (scheme write))
     (churn (- n 1))))
 (churn 400000)
 (force (delay-force (delay 1)))
+(bytevector 1 2)
 (display \"done\")
 ";
 
@@ -189,10 +190,10 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
             16 * c.list("obj_variant")[2]
         );
         // Each variant's `Drop` flag, from its payload's types (#931): a
-        // flonum's payload is a word, a macro's holds its literals in a
-        // vector, and a symbol holds its name in the collector's blocks
-        // (5c.6), where nothing needs `Drop`. The bootstrap allocates the
-        // last two; a variant nothing allocated reads 0.
+        // bytevector holds its bytes in a vector, until stage 5d; a flonum,
+        // a symbol (5c.6) and a macro (5c.10) are in the collector's blocks,
+        // where nothing needs `Drop`. The bootstrap allocates the last two,
+        // the program the others; a variant nothing allocated reads 0.
         let drops = c.list("variant_drop");
         assert_eq!(drops.len(), c.list("obj_variant").len(), "{backend:?}");
         // The last variant, a promise's box (4g.3), which the program's
@@ -202,7 +203,9 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
         assert_eq!(drops[2], 0, "{backend:?}: Real");
         assert!(c.list("obj_variant")[4] >= 1, "{backend:?}: symbols");
         assert_eq!(drops[4], 0, "{backend:?}: Symbol");
-        assert_eq!(drops[9], 1, "{backend:?}: Macro");
+        assert!(c.list("obj_variant")[9] >= 1, "{backend:?}: macros");
+        assert_eq!(drops[9], 0, "{backend:?}: Macro");
+        assert_eq!(drops[5], 1, "{backend:?}: Bytevector");
         for (i, (&flag, &count)) in drops.iter().zip(c.list("obj_variant")).enumerate() {
             assert!(
                 flag <= 1 && (count > 0 || flag == 0),
