@@ -669,10 +669,17 @@ mod tests {
         let at = Address::new(address(vector).get() + 16);
         heap.regions().slot(at).store(GC_POISON);
         assert_eq!(heap.vector_ref(vector, 0), fixnum(1));
-        for read in [
-            (|heap, v| heap.vector_ref(v, 1)) as fn(&Heap, TaggedValue) -> TaggedValue,
-            |heap, v| heap.vector_elements(v).at(1),
-        ] {
+        // A header the poisoning sweep filled reads as a length no accessor
+        // may use.
+        let headless = heap.alloc_vector_fill(3, fixnum(1));
+        heap.regions().slot(address(headless)).store(GC_POISON);
+        type Read = fn(&Heap, TaggedValue) -> TaggedValue;
+        let reads: [(TaggedValue, Read); 3] = [
+            (vector, |heap, v| heap.vector_ref(v, 1)),
+            (vector, |heap, v| heap.vector_elements(v).at(1)),
+            (headless, |heap, v| fixnum(heap.vector_len(v) as i64)),
+        ];
+        for (vector, read) in reads {
             let read = std::panic::AssertUnwindSafe(|| read(&heap, vector));
             let refused = std::panic::catch_unwind(read).unwrap_err();
             let message = refused.downcast_ref::<String>().cloned();

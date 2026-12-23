@@ -1163,6 +1163,16 @@ mod tests {
     );
 
     control!(
+        vector_range_store_of_a_retired_register_panics,
+        "store of a retired register into a vector",
+        {
+            let mut heap = Heap::new();
+            let v = vector(&mut heap);
+            heap.vector_store_range(v, 0, [TaggedValue::DEAD_SLOT].into_iter());
+        }
+    );
+
+    control!(
         vector_init_of_a_retired_register_panics,
         "store of a retired register into a vector",
         {

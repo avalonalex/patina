@@ -1480,6 +1480,30 @@ mod tests {
             .granule_slots(Address::new(pool.regions().data_base().get() - 16));
     }
 
+    /// A run of slots is checked at both its ends (5d.2, #1056): one that
+    /// reaches the data's last word is answered, and one that starts below
+    /// the data, passes its end or wraps the address space is refused. None
+    /// is read: the blocks here are not committed.
+    #[test]
+    fn word_slots_refuse_a_run_that_leaves_the_data() {
+        let pool = pool();
+        let regions = pool.regions();
+        let base = regions.data_base().get();
+        let end = base + regions.blocks() as usize * BLOCK;
+        let run = |start: usize, len: usize| {
+            let read =
+                std::panic::AssertUnwindSafe(|| regions.word_slots(Address::new(start), len).len());
+            std::panic::catch_unwind(read).ok()
+        };
+        assert_eq!(run(base, 3), Some(3));
+        assert_eq!(run(end - 24, 3), Some(3));
+        assert_eq!(run(end - 24, 4), None, "past the end");
+        assert_eq!(run(base - 8, 3), None, "from below the data");
+        assert_eq!(run(base, usize::MAX / 4), None, "wrapping");
+        assert_eq!(run(base, usize::MAX), None, "wrapping");
+        assert_eq!(run(base - 8, 0), Some(0), "of no word");
+    }
+
     #[test]
     #[should_panic(expected = "outside the data")]
     fn meta_refuses_an_address_outside_the_data() {
