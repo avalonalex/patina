@@ -101,7 +101,6 @@ use crate::compiled_macro::CompiledMacro;
 use crate::continuation::CpsContinuation;
 use crate::cps_expr::LambdaShape;
 use crate::environment::Environment;
-#[cfg(any(test, debug_assertions, feature = "gc-check"))]
 use crate::tagged_value::TaggedValue;
 use patina_gc::Generation;
 
