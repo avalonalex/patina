@@ -1127,10 +1127,10 @@ captures, temporaries frames included and never a namespace, is charged and coun
 each continuation level a capture walks at `LEVEL_LINK_BYTES`, pinned at 208 B on 64-bit and counted at mark through
 its frame's level flag. A dead payload's own bytes, and frames only dead payloads reached, leave L in the settlement
 after marking; a namespace payload gives up its `NamespaceCharge` at classification only when queued entries hold
-every `Rc` of its namespace. These are payload bytes, counted in `live-bytes`, `bytes-allocated` and
-`committed-bytes` and reported as `host-frame-bytes`; they move to `external-bytes` when tree-walker closures leave
-the arenas, at 5c or at 5e at the latest, the key keeping its name (owner ruling of 2026-12-03 on [#782]), an item of that row, which restates the tests that read the split and
-amends this paragraph, §14's `external_bytes` comment, §15's list and M3. **Conditions on the mechanism:** the stamp
+every `Rc` of its namespace. These are external bytes since 5c.11 ([#1055]), when tree-walker closures had left the
+arenas (owner ruling of 2026-12-03 on [#782]): counted in `live-bytes`, `bytes-allocated` and `external-bytes`,
+reported alone as `host-frame-bytes`, and, like other external bytes, in no reclaimed total when they are given back.
+Until then they were payload bytes, in `committed-bytes` and `bytes-reclaimed`. **Conditions on the mechanism:** the stamp
 is a `u32`, `epoch << 2 | flags`, with a level flag distinct from the charged state; a frame is stamped only after its
 parent chain; growth into a frame stamped this epoch is charged at the `define`; a check build asserts the account
 against an independent recount. A green thread is one suspended `StepResult` (§18.1). **A red tree-walker lane blocks
@@ -1583,7 +1583,9 @@ pub trait HostPayload {                        // tree-walker lambdas and contin
     fn trace(&self, v: &mut dyn SlotVisitor);  // namespaces, FFI; `slot`s, or `pinned` in tree-walker heaps;
                                                // collecting thread only; the visitor's model
                                                // parameter is 5a.7's to place
-    fn external_bytes(&self) -> usize;         // charged at registration, credited at finalization (§15)
+    fn external_bytes(&self) -> usize;         // charged at registration, credited at finalization (§15); a
+                                               // tree-walker frame at its first capture in an epoch, and
+                                               // credited by the settlement after marking (§11.4)
 }
 impl HostPayloadTable {
     pub fn register(&mut self, p: Box<dyn HostPayload>) -> HostId; // joins `young`
@@ -1790,7 +1792,8 @@ more than one production collector type.
 
 **Triggers are in bytes**, counted at refill and at LOS allocation, plus **external bytes** (Chez's phantom bytes,
 OCaml's `caml_alloc_custom_mem`): 8 KiB per open, unclosed file port; the Rust size of code bodies, macro bodies and JIT
-code; tree-walker environments and namespaces held by registered host payloads; string-port buffers; what an embedder
+code; tree-walker environments held by registered host payloads (`host-frame-bytes`, 5c.11) and namespaces;
+string-port buffers; what an embedder
 reports through the accounter. Inputs are bytes and counts, never time, so pacing is deterministic. L is the live bytes
 after the last major plus LOS and external bytes (M3).
 
@@ -1962,7 +1965,7 @@ criterion for now (decision 10 on [#782]).
 |---|---|
 | M1 | the immortal space holds only objects bounded by the binary and the program text: primitives and their descriptors, canonical flonum boxes, core syntax, and a future boot image's immutable objects that reference nothing mortal; the image's cells, binding records, parameters, promise boxes and tables, and the objects that reference them, are allocated old in the NMS (`alloc_old`, remember-whole), because nothing scans the immortal space. Everything created at run time is mortal (SD3). Objects that must not move go to the non-moving space, which majors sweep and which is never evacuated |
 | M2 | every Rust table keyed by name, id or address is bounded by the program text, or loses entries when their heap object dies (finalization or epilogue step 6); the holder inventory (DESIGN E.1) names each owner |
-| M3 | Rust bytes that a heap object keeps alive count as external bytes while the object lives: in L, in the trigger, and in `max_heap` (SD4). Today a namespace's charge (`NamespaceCharge`) counts its tables at their capacities, each slot's name and, since [#842] ([#833]), each spelling's own buffers: its scoped bindings' list and that list's index, and its introduced globals' identities and their index. Binding records and cells are pairs, in L as the pair arena's and never in the namespace's charge ([#834]). It still leaves out what an entry owns beyond its place in its buffer (a scope set's spilled part, an alias's or a scoped binding's name, a name another table shares) and allocator overhead; and the VM's code units and the objects arena's sweep vector, outside any namespace, which a stream of expansions grows to a high-water (4b's start decision 9 on [#782]) |
+| M3 | Rust bytes that a heap object keeps alive count as external bytes while the object lives: in L, in the trigger, and in `max_heap` (SD4). The frames a tree-walker payload captured are among them since 5c.11 ([#1055]), `host-frame-bytes` (§11.4). Today a namespace's charge (`NamespaceCharge`) counts its tables at their capacities, each slot's name and, since [#842] ([#833]), each spelling's own buffers: its scoped bindings' list and that list's index, and its introduced globals' identities and their index. Binding records and cells are pairs, in L as the pair arena's and never in the namespace's charge ([#834]). It still leaves out what an entry owns beyond its place in its buffer (a scope set's spilled part, an alias's or a scoped binding's name, a name another table shares) and allocator overhead; and the VM's code units and the objects arena's sweep vector, outside any namespace, which a stream of expansions grows to a high-water (4b's start decision 9 on [#782]) |
 | M4 | no lookup scans a table that grows with history |
 | M5 | empty memory returns: empty runs within 2 majors (one at an idle trim), register-stack pages after 2 observations; partly occupied blocks are reused for allocation and, from stage 8, evacuated by the footprint trigger; boosts to the pacing target decay |
 

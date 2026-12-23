@@ -663,7 +663,7 @@ fn a_root_environment_reported_thrice_is_walked_once() {
         s.assert_survived(&heap);
         assert_eq!(heap.frame_account(), (fb, 0), "counted once");
         assert_eq!(
-            heap.bytes_allocated() - heap.bytes_reclaimed(),
+            heap.bytes_allocated() - heap.bytes_freed(),
             heap.live_bytes() as u64,
             "allocated = reclaimed + L"
         );

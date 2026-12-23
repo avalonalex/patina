@@ -1217,21 +1217,26 @@ mod level_tests {
         collect_from(heap, &[first, second]);
         let balance = |heap: &Heap| {
             assert_eq!(
-                heap.bytes_allocated() - heap.bytes_reclaimed(),
+                heap.bytes_allocated() - heap.bytes_freed(),
                 heap.live_bytes() as u64,
                 "allocated = reclaimed + L"
             );
         };
         balance(heap);
         let both = heap.live_bytes();
-        let reclaimed = heap.bytes_reclaimed();
+        let (reclaimed, freed) = (heap.bytes_reclaimed(), heap.bytes_freed());
         collect_from(heap, &[second]);
         // The first's slot and allocation, its own frame and that level's
         // links: the tail's ten frames and links stay in L, held by the
         // second.
         let dead = HANDLE_BYTES + own + first_frame + LEVEL_LINK_BYTES;
         assert_eq!(both - heap.live_bytes(), dead);
-        assert_eq!(heap.bytes_reclaimed() - reclaimed, dead as u64);
+        assert_eq!(heap.bytes_freed() - freed, dead as u64);
+        assert_eq!(
+            heap.bytes_reclaimed() - reclaimed,
+            (HANDLE_BYTES + own) as u64,
+            "the frame and links are external bytes given back"
+        );
         assert_eq!(
             heap.frame_account().0,
             sum_frames(&tail) + second_own.frame_bytes() + 11 * LEVEL_LINK_BYTES

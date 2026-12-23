@@ -73,7 +73,8 @@ pub(crate) struct CollectionRecord {
     pub number: u64,
     /// Bytes charged since the collection before.
     pub allocated: u64,
-    /// L after it, and the bytes it freed.
+    /// L after it, and the bytes of the dead objects it freed; external
+    /// bytes given back, the frame account's among them, are not in it.
     pub live: usize,
     pub freed: u64,
     pub external: usize,

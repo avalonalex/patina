@@ -2719,7 +2719,8 @@ impl Heap {
     /// ([`MarkBits::frame_bytes`]): what the account held at the last
     /// collection and has charged since, captures and growth, against what
     /// this marking found. The excess is the frames only dead payloads
-    /// reached, or no payload — reclaimed. A shortfall is unreachable in a
+    /// reached, or no payload, which the account lets go as external bytes
+    /// are given back, outside `reclaimed` (5c.11, #1055). A shortfall is unreachable in a
     /// correct run since 4f.6b charges a charged frame's growth at the
     /// define, and a check build asserts so, with the per-frame recount
     /// (`SharedCounts::check_frame_settlement`). Release keeps the branch
@@ -2727,8 +2728,8 @@ impl Heap {
     /// epoch after a whole wrap (`Environment::count_at_mark`): it books the
     /// shortfall as allocated before this collection — in
     /// `through_last_gc`, not `since_gc`, since the next interval is set
-    /// from L, which holds it already — so allocated = reclaimed + L
-    /// exactly.
+    /// from L, which holds it already — so allocated = reclaimed + L + the
+    /// external bytes given back, exactly.
     ///
     /// The driver's step, once after each sweep (Q1 (A) on #1053, the
     /// owner's ruling of 2026-12-10): `drive_collection` runs it after the
@@ -2752,12 +2753,12 @@ impl Heap {
             .check_frame_settlement(before, counted, account.frame_epoch, teardown);
         #[cfg(not(any(debug_assertions, feature = "gc-check")))]
         let _ = teardown;
-        if before >= counted {
-            account.reclaimed += (before - counted) as u64;
-        } else {
-            account.through_last_gc = account
-                .through_last_gc
-                .saturating_add((counted - before) as u64);
+        account.through_last_gc = account
+            .through_last_gc
+            .saturating_add(counted.saturating_sub(before) as u64);
+        #[cfg(test)]
+        {
+            account.frames_released += before.saturating_sub(counted) as u64;
         }
         account.frames_held = counted;
         account.frames_charged = 0;
@@ -3920,10 +3921,10 @@ mod tests {
     }
 
     /// After a collection, what the account says is still allocated is L
-    /// (#991): for a test that releases no external bytes.
+    /// (#991): for a test that releases no external bytes but frames.
     fn assert_balances(heap: &Heap) {
         assert_eq!(
-            heap.bytes_allocated() - heap.bytes_reclaimed(),
+            heap.bytes_allocated() - heap.bytes_freed(),
             heap.live_bytes() as u64,
             "allocated = reclaimed + L"
         );
@@ -3982,12 +3983,14 @@ mod tests {
         closure_over(heap, &shape, dropped);
         assert_eq!(heap.frame_account(), (0, kept_bytes + dropped_bytes));
 
-        let reclaimed = heap.bytes_reclaimed();
+        // The dead closure's handle is reclaimed; its frame leaves the
+        // external bytes, and is in neither other total (5c.11, #1055).
+        let (reclaimed, external) = (heap.bytes_reclaimed(), heap.external_bytes());
+        let committed = heap.committed_bytes();
         MarkSweepCollector::new().collect(heap, &[&roots]);
-        assert_eq!(
-            heap.bytes_reclaimed() - reclaimed,
-            (HANDLE_BYTES + dropped_bytes) as u64
-        );
+        assert_eq!(heap.bytes_reclaimed() - reclaimed, HANDLE_BYTES as u64);
+        assert_eq!(external - heap.external_bytes(), dropped_bytes);
+        assert_eq!(heap.committed_bytes(), committed);
         assert_eq!(heap.frame_account(), (kept_bytes, 0));
         assert_balances(heap);
 
@@ -4005,7 +4008,7 @@ mod tests {
 
     /// A teardown settles the frame account too, after its sweep (#991,
     /// `Heap::settle_frames`): the frames its dead closures held leave the
-    /// account, and `bytes_reclaimed` takes them.
+    /// account, and the external bytes with it.
     #[test]
     fn a_teardown_settles_the_frame_account() {
         let shared = crate::heap::new_shared_heap();
@@ -4018,13 +4021,13 @@ mod tests {
             closure_over(heap, &shape, frame);
             assert_eq!(heap.frame_account(), (0, frame_bytes));
         }
-        let reclaimed = shared.borrow().bytes_reclaimed();
+        let external = shared.borrow().external_bytes();
         crate::heap::teardown(&shared);
         let heap = shared.borrow();
         assert_eq!(heap.frame_account(), (0, 0), "settled by the teardown");
         assert!(
-            heap.bytes_reclaimed() - reclaimed >= frame_bytes as u64,
-            "the frame's bytes are reclaimed"
+            external - heap.external_bytes() >= frame_bytes,
+            "the frame's bytes are given back"
         );
     }
 
@@ -4665,10 +4668,10 @@ mod tests {
         let heap = &mut *shared.borrow_mut();
         let held = frame.frame_bytes();
         assert_eq!(heap.frame_account(), (held - growth, growth));
-        let reclaimed = heap.bytes_reclaimed();
+        let external = heap.external_bytes();
         MarkSweepCollector::new().collect(heap, &[&TestRoots::default()]);
         assert_eq!(heap.frame_account(), (0, 0));
-        assert!(heap.bytes_reclaimed() - reclaimed >= held as u64);
+        assert!(external - heap.external_bytes() >= held);
         assert_balances(heap);
     }
 
@@ -4983,7 +4986,7 @@ mod tests {
     /// marking and sweep measure each payload the same way, a tree-walker
     /// closure's through `payload_bytes` since #990. The frames payloads
     /// captured are the frame account's (#991), settled after each sweep: the
-    /// garbage's frames reclaimed, and a kept frame's growth after its
+    /// garbage's frames given back, and a kept frame's growth after its
     /// capture charged at the define (4f.6b), in the interval it grew in,
     /// so that the settlement books nothing as allocated. And
     /// `committed_bytes` agrees with a measurement.
@@ -5026,7 +5029,6 @@ mod tests {
                 + heap.strings.capacity() * STRING_SLOT_BYTES
                 + heap.objects.capacity() * OBJECT_SLOT_BYTES
                 + payloads(heap)
-                + frames(heap)
         }
         fn payloads(heap: &Heap) -> usize {
             // A free slot holds a tombstone, whose payload is zero.
@@ -5111,7 +5113,7 @@ mod tests {
         // identifiers' one set, spilled, which both identifiers share
         // (#788), and the host payload table's for its slab, which holds
         // the closures' entries (#990).
-        let external = heap.external_bytes() as u64;
+        let external = (heap.external_bytes() - frames(&heap)) as u64;
         let sets = heap.scope_sets.charged() as u64;
         let slab = heap.handles.payloads().capacity_bytes() as u64;
         assert!(sets > 0, "the table charges the identifiers' set");
@@ -5124,7 +5126,7 @@ mod tests {
         MarkSweepCollector::new().collect(&mut heap, &[&roots]);
         assert!(heap.bytes_reclaimed() > 0);
         assert_eq!(
-            heap.bytes_allocated() - heap.bytes_reclaimed(),
+            heap.bytes_allocated() - heap.bytes_freed(),
             occupied(&heap) + external
         );
         assert_eq!(heap.live_bytes() as u64, occupied(&heap) + external);
@@ -5161,7 +5163,9 @@ mod tests {
             heap.frame_account(),
             (held(&kept_frame, &kept_captured_in) - growth, growth)
         );
-        // `committed-bytes` holds it at once, through `host-frame-bytes`.
+        // `external-bytes` holds it at once, through `host-frame-bytes`, and
+        // `committed-bytes` never.
+        assert_eq!(heap.external_bytes(), external as usize + frames(&heap));
         assert_eq!(heap.committed_bytes(), committed(&heap));
         // The next marking counts the frame at its size, what the account
         // holds, so the settlement books nothing as allocated and reclaims
@@ -5176,7 +5180,7 @@ mod tests {
             (held(&kept_frame, &kept_captured_in), 0)
         );
         assert_eq!(
-            heap.bytes_allocated() - heap.bytes_reclaimed(),
+            heap.bytes_allocated() - heap.bytes_freed(),
             occupied(&heap) + external
         );
         assert_eq!(heap.live_bytes() as u64, occupied(&heap) + external);
@@ -5189,9 +5193,10 @@ mod tests {
         MarkSweepCollector::new().collect(&mut heap, &[&TestRoots::default()]);
         assert_eq!(heap.bytes_allocated(), allocated);
         assert_eq!(heap.scope_sets.charged(), 0);
+        assert_eq!(frames(&heap), 0);
         assert_eq!(heap.external_bytes() as u64, external - sets);
         assert_eq!(
-            heap.bytes_allocated() - heap.bytes_reclaimed(),
+            heap.bytes_allocated() - heap.bytes_freed(),
             occupied(&heap) + external
         );
         assert_eq!(heap.live_bytes() as u64, occupied(&heap) + external - sets);

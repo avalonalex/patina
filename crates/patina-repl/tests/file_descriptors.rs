@@ -257,12 +257,14 @@ fn a_close_gives_back_what_the_open_charged() {
     // reads grows the global environment's tables, which are external bytes
     // too (#615). The host payload table's part is left out: a collection
     // after an interval that registered nothing cuts it to what it spans
-    // (5c.5, #1055).
+    // (5c.5, #1055). So are the frames the tree-walker's closures below
+    // capture (5c.11, #1055).
     const PROGRAM: &str = "(import (scheme base) (scheme file) (scheme write) (patina debug))
 (define (stat key) (cdr (assq key (gc-stats))))
 (define (measure)
   (gc)
-  (let* ((charged (lambda () (- (stat 'external-bytes) (stat 'host-payload-bytes))))
+  (let* ((charged (lambda () (- (stat 'external-bytes) (stat 'host-payload-bytes)
+                                (stat 'host-frame-bytes))))
          (e0 (charged))
          (now (lambda () (list (stat 'descriptors-since-gc) (- (charged) e0))))
          (p (open-input-file \"data.txt\"))
