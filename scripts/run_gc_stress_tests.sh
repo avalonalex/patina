@@ -610,7 +610,9 @@ fi
 # gc_tree_walker's counts rise to 264224 and 219316 and gc_vm's to 96143 and
 # 57307, both past their minimums without stress, each now midway between its
 # two; and hygiene_matrix's test count from 29 to 31, its counts to 26088 and
-# 2162, the minimum left.
+# 2162, the minimum left. The collections that settle that test's readings
+# (#1176) take gc_tree_walker's to 264478 and 219569 and gc_vm's to 96229 and
+# 57391, the minimums left.
 TARGETS=(
     "callability 16 31 13"                    # 2201 (0)
     "control_flow_matrix 16 340 3"            # 5284 (0)
@@ -618,8 +620,8 @@ TARGETS=(
     "ephemerons 16 289 32"                    # 6107 (210)
     "escape_from_primitive 16 3669 26"        # 12746 (94)
     "finished_forms_release_code 16 2040 12"  # 4164 (15)
-    "gc_tree_walker 16 241770 47"             # 264224 (219316)
-    "gc_vm 16 76725 60"                       # 96143 (57307)
+    "gc_tree_walker 16 241770 47"             # 264478 (219569)
+    "gc_vm 16 76725 60"                       # 96229 (57391)
     "host_environments 16 83806 36"           # 167968 (771)
     "hygiene_matrix 16 11136 31"              # 26088 (2162)
     "interpreter_api 16 138 28"               # 3139 (8)

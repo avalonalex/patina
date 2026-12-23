@@ -1684,6 +1684,10 @@ macro_rules! gc_shared_tests {
             "scope-sets",
         ];
 
+        /// The cycles run between the collection that empties the tables and
+        /// the one before a reading ([`release_readings`]).
+        const SETTLING: usize = 2;
+
         /// After `prelude`, run `form` 200 times, read [`RELEASE_KEYS`], run
         /// it 600 times more and read them again, with `eval`; answer both
         /// readings and the collections the run made.
@@ -1700,6 +1704,17 @@ macro_rules! gc_shared_tests {
         /// just before its `(gc) (gc)` (`count!`) to it, and fails under 2:
         /// a reading that no collection follows the cycles to would answer
         /// an older collection's, and pass whatever the cycles kept.
+        ///
+        /// The last [`SETTLING`] cycles before each reading run after a
+        /// `(gc) (gc)` of their own. The host payload slab and the scope-set
+        /// table keep a live entry where it was made, and with it the room
+        /// below it: after an interval of a hundred cycles, up to about
+        /// 20 KB each, or next to nothing, by where the last collection
+        /// fell. On CI's Linux runner one reading of `introducedk` had both
+        /// and the next neither, -41,212 bytes for no leak (#1176). Both
+        /// tables fill their lowest free entries first, so a cycle made
+        /// just after a collection is held at the bottom, and the next
+        /// collection gives the room back.
         fn release_readings(
             eval: fn(&str) -> String,
             prelude: &str,
@@ -1726,11 +1741,14 @@ macro_rules! gc_shared_tests {
                        (vector-set! r (+ at 15) (key 'collections))))
                    (define (count! at)
                      (vector-set! r (+ at 14) (cdr (assq 'collections (gc-stats)))))
-                   {first}(count! 0) (gc) (gc) (keys! 0)
-                   {rest}(count! 16) (gc) (gc) (keys! 16)
+                   {first}(gc) (gc)
+                   {settling}(count! 0) (gc) (gc) (keys! 0)
+                   {rest}(gc) (gc)
+                   {settling}(count! 16) (gc) (gc) (keys! 16)
                    (append (vector->list r) (list (cdr (assq 'collections (gc-stats)))))"#,
-                first = form.repeat(200),
-                rest = form.repeat(600),
+                first = form.repeat(200 - SETTLING),
+                rest = form.repeat(600 - SETTLING),
+                settling = form.repeat(SETTLING),
             );
             let all = integers(eval, &program);
             assert_eq!(all.len(), 33, "expected 32 slots and a count, got {all:?}");
@@ -1779,8 +1797,9 @@ macro_rules! gc_shared_tests {
             for (i, key) in RELEASE_KEYS.iter().enumerate() {
                 // Every key reads above 0 at each reading but the code
                 // units, which the tree-walker has none of, and the scope
-                // sets, which every variant reads 0 on both backends: after
-                // its `(gc)`s no live identifier carries a scope (#788). A
+                // sets: after its `(gc)`s nothing in the heap carries a
+                // scope (#788), but for `introducedk` on the tree-walker,
+                // whose live code keeps the last cycle's keyword. A
                 // key that reads 0 is otherwise one the reading lost, and its
                 // delta would be 0 whatever the run kept; a key `(gc-stats)`
                 // lacks fails the reading's `assq` instead.
@@ -1803,7 +1822,8 @@ macro_rules! gc_shared_tests {
                     ),
                     // One namespace charges about 32 KB, so one kept
                     // namespace fails; the bound absorbs a table stepping
-                    // its capacity.
+                    // its capacity, 4,784 bytes at most over 25 timings of
+                    // the collections for each variant and backend.
                     "external-bytes" => assert!(
                         delta.abs() < 16 * 1024,
                         "external bytes moved {delta} across 600 redefinitions{report}"
@@ -1818,7 +1838,7 @@ macro_rules! gc_shared_tests {
             }
             if zeal {
                 assert!(
-                    collections > 800 + 4,
+                    collections > 800 + 8,
                     "zeal collected no more than one a cycle and the program's (gc)s{report}"
                 );
             }

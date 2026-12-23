@@ -2069,14 +2069,20 @@ namespace, `namespaces`, `cells`, `binding-records`, `code-units`,
 `symbols` and `scope-sets` (#788)), each exactly where it was, and
 `external-bytes` within 16 KiB, where one kept namespace a cycle would
 read 600 more namespaces; each reading also has every key but
-`code-units` and `scope-sets` above 0 (every variant reads `scope-sets` 0
-on both backends: after its `(gc)`s no live identifier carries a scope),
+`code-units` and `scope-sets` above 0 (after its `(gc)`s nothing in the
+heap carries a scope, so `scope-sets` reads 0, but for `introducedk` on the
+tree-walker, whose live code keeps the last cycle's keyword: 1),
 at least two collections between the cycles and it, since `live-objects`
 moves only at a collection, and `bytes-allocated` grow by at least
 600 × 16 KiB between them, so a reading that lost a key, read an older
 collection's counts, or two that do not straddle the redefinitions, fails
 rather than reading every delta 0; under zeal it also asserts more
-collections than one a cycle. Until 5a.0.8b (#1053) it read the pair,
+collections than one a cycle. The last two cycles before each reading
+follow a `(gc) (gc)` of their own (#1176): the host payload slab and the
+scope-set table keep a live entry where it was made and the room below it,
+up to about 20 KB each by where the last collection fell, and a cycle made
+just after a collection is held at their bottom, so that `external-bytes`
+reads what lives. Until 5a.0.8b (#1053) it read the pair,
 vector, string and object arenas' slot counts in place of `live-objects`;
 mutation-checked when it moved, a pair kept each cycle reads
 `live-objects` 600 more on both backends, and readings with their `(gc)`s
