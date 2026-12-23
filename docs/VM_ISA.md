@@ -167,8 +167,8 @@ its code reads its globals through its unit's link table.
 
 Free-variable analysis at compile time determines which variables are captured.
 Mutable captured variables (`set!` after capture) are boxed in a
-`HeapObjectData::MutableCell` at the binding site; the cell pointer is what gets
-captured.
+`MutableCell`, a 16 B object of the collector's blocks (GC stage 5c.10), at the
+binding site; the cell pointer is what gets captured.
 
 ---
 

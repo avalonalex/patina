@@ -86,9 +86,7 @@ use super::telemetry::{CollectReason, CollectionRecord, PhaseTimes};
 use super::trace::Trace;
 use super::verify::{self, GcVerify};
 use super::walks::TreeWalks;
-use super::{
-    GC_CHECK, Heap, HeapObjectData, HostId, HostPayload, IdentifierData, PromiseState, SharedHeap,
-};
+use super::{GC_CHECK, Heap, HeapObjectData, HostId, HostPayload, IdentifierData, SharedHeap};
 use crate::environment::next_epoch;
 use crate::tagged_value::{HeapIndex, TaggedValue};
 use patina_gc::{Address, HeapSlot, ObjectModel, PendingKeys, Word};
@@ -320,21 +318,13 @@ impl MarkBits {
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         heap.account.markings.set(heap.account.markings.get() + 1);
         let mut marks = Self::for_heap(heap);
-        // The immortal objects are live before anything is marked, and no
-        // marking marks one (5c.5, #1055).
+        // The immortal objects, primitives (5c.5, #1055) and syntactic
+        // keywords' markers (5c.10), are live before anything is marked, and
+        // no marking marks one.
         marks.blocks = heap.immortals;
         #[cfg(test)]
         {
             marks.immortals = heap.immortals.0;
-        }
-        // Syntactic-keyword markers are roots, only marked: a marker is the
-        // identity of a form, so collecting one would let the next intern
-        // mint a different object for the same keyword. Rooted here rather
-        // than by the collector because a dangling word in their table would
-        // break any collector — it is a heap invariant, not policy. Leaves,
-        // so the worklist round-trip would be pure overhead.
-        for &marker in heap.core_syntax_table.values() {
-            marks.objects.set(marker.heap_index() as usize);
         }
         marks
     }
@@ -1990,9 +1980,8 @@ impl<'h> GcVisitor<'h> {
 /// environments, strong and weak, go to the walk state. And the default
 /// prompt tag, a root while the heap lives (#957), visited, not only
 /// marked: its name is a symbol no table holds, which only the tag's trace
-/// keeps (4g.2). The syntax markers are roots too, only marked
-/// ([`MarkBits::begin_marking`]). The interned symbols are not: their table
-/// is weak (5c.6, #1055).
+/// keeps (4g.2). The syntax markers are no roots, being immortal (5c.10,
+/// #1055), and nor are the interned symbols: their table is weak (5c.6).
 pub(crate) fn trace_heap_roots<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(
     heap: &Heap,
     visitor: &mut V,
@@ -2172,10 +2161,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
             // check build's read compares by its bits, and which nothing
             // traces: tracing it would keep every port object alive.
             | HeapObjectData::Port(_)
-            // A datum label's number.
-            | HeapObjectData::LabelPlaceholder(_)
-            // Which syntactic keyword.
-            | HeapObjectData::CoreSyntax(_)
             // A swept slot.
             | HeapObjectData::Free => {}
 
@@ -2274,28 +2259,10 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                     edges.value(field);
                 }
             }
-            // Its box (4g.3, #1021), which a `delay-force` chain shares.
-            HeapObjectData::Promise(promise_box) => edges.value(*promise_box),
-            // The thunk, or the value once forced.
-            HeapObjectData::PromiseBox(PromiseState::Delayed(value) | PromiseState::Forced(value)) => {
-                edges.value(*value);
-            }
             HeapObjectData::Values(values) => {
                 for &value in values {
                     edges.value(value);
                 }
-            }
-            HeapObjectData::MutableCell(value) => {
-                edges.value(*value);
-            }
-            // The name, a symbol no table holds, which this edge alone
-            // keeps (4g.2, #1020).
-            HeapObjectData::PromptTag {
-                // A number for the written form.
-                id: _,
-                name,
-            } => {
-                edges.value(*name);
             }
         }
 }
@@ -3477,10 +3444,7 @@ mod tests {
                 .is_some_and(|text| text.starts_with("#<prompt-tag:default/"))
         );
         assert_eq!(heap.default_prompt_tag(), tag, "and is the same tag");
-        assert!(
-            heap.free_objects.contains(&other.heap_index()),
-            "an unrooted tag is swept"
-        );
+        super::super::sentinels::assert_freed(&heap, other, "an unrooted tag");
     }
 
     /// A provider registered with the heap is traced by every collection,

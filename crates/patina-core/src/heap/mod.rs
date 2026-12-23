@@ -25,6 +25,7 @@
 mod account;
 mod arena_space;
 pub mod attrs;
+mod block_boxes;
 mod block_closures;
 mod block_code;
 mod block_objects;
@@ -489,10 +490,10 @@ pub struct IdentifierData {
 /// payload that changes after the object is made is a plain field that only
 /// the funnel writes ([`Cx::store`](crate::Cx::store), [`Heap::store`]),
 /// through `&mut Heap`, and a read goes through an accessor that answers by
-/// value (#708): a cell's value and a parameter's (#930), an ephemeron's
-/// pair (4g.1, #1019), a promise box's state (4g.3, #1021) and a record's
-/// fields (4g.6, #1024), which held theirs in an `Interior`, a `RefCell`
-/// only core could borrow, until GC stage 4g. What keeps code outside the
+/// value (#708): an ephemeron's pair (4g.1, #1019) and a record's fields
+/// (4g.6, #1024), which held theirs in an `Interior`, a `RefCell` only core
+/// could borrow, until GC stage 4g, as did a cell, a parameter and a promise
+/// box, which are in the collector's blocks since 5c and so no variant. What keeps code outside the
 /// heap module from writing one is that it is lent no object at all: since
 /// 5a.0.5 (#1053) `Heap::get_object` is the heap module's own, and code
 /// outside it asks an object's kind ([`Heap::get_object_type`]) and reads
@@ -504,9 +505,9 @@ pub struct IdentifierData {
 /// use patina_core::TaggedValue;
 /// use patina_core::heap::{Heap, HeapObjectData};
 ///
-/// fn read_by_hand(heap: &Heap, cell: TaggedValue) -> Option<TaggedValue> {
-///     match heap.get_object(cell) {
-///         HeapObjectData::MutableCell(value) => Some(*value),
+/// fn read_by_hand(heap: &Heap, real: TaggedValue) -> Option<f64> {
+///     match heap.get_object(real) {
+///         HeapObjectData::Real(value) => Some(*value),
 ///         _ => None,
 ///     }
 /// }
@@ -518,9 +519,9 @@ pub struct IdentifierData {
 /// use patina_core::TaggedValue;
 /// use patina_core::heap::{Heap, HeapObjectType};
 ///
-/// fn read_by_accessor(heap: &Heap, cell: TaggedValue) -> Option<TaggedValue> {
-///     match heap.get_object_type(cell) {
-///         HeapObjectType::MutableCell => heap.read_mutable_cell(cell),
+/// fn read_by_accessor(heap: &Heap, real: TaggedValue) -> Option<f64> {
+///     match heap.get_object_type(real) {
+///         HeapObjectType::Real => heap.get_real(real),
 ///         _ => None,
 ///     }
 /// }
@@ -593,31 +594,7 @@ pub enum HeapObjectData {
         fields: Box<[TaggedValue]>,
     },
     Identifier(IdentifierData),
-    /// A promise: the word of its box (SRFI 45, 4g.3, #1021). Forcing a
-    /// `delay-force` chain re-points the inner promise at the outer's box
-    /// (`Heap::promise_update`), so the two share one memoized value.
-    Promise(TaggedValue),
-    /// A promise's box: its state, a thunk or a value. Reached only through
-    /// a promise's word; no program holds a box. Written through `&mut Heap`
-    /// by the funnel's promise slots and by `Heap::promise_update`.
-    PromiseBox(PromiseState),
     Values(Vec<TaggedValue>),
-    /// A continuation prompt tag. Its identity is its word: `abort-current-
-    /// continuation` finds the innermost prompt whose tag is `eq?` to its
-    /// argument, on both backends. Plain fields (4g.2, #1020): `name` is
-    /// the symbol the tag was made with, which only `write` reads, and `id`
-    /// numbers it in that output, nothing else.
-    PromptTag {
-        id: u64,
-        name: TaggedValue,
-    },
-    LabelPlaceholder(usize),
-    /// A mutable cell used to box variables that are `set!` after being captured
-    /// by a VM closure. The cell holds the current value and is shared by
-    /// reference among all closures that captured the same binding. A plain
-    /// field, which only the funnel writes
-    /// ([`CellValue`](crate::CellValue)), through `&mut Heap` (#930).
-    MutableCell(TaggedValue),
     /// SRFI 124 ephemeron: a key/datum pair whose key the collector holds
     /// *weakly*, and whose datum it keeps alive only while the key is.
     ///
@@ -662,10 +639,6 @@ pub enum HeapObjectData {
         /// The payload.
         words: Box<[TaggedValue]>,
     },
-    /// A syntactic keyword bound as a value, so that import sets and export
-    /// resolution can reach it through the ordinary path. Interned once per
-    /// heap — see `Heap::core_syntax`.
-    CoreSyntax(crate::core_syntax::CoreForm),
     /// Tombstone written by the GC sweep. Overwriting the dead slot (rather
     /// than leaving stale data until reuse) drops `Rc` payloads eagerly,
     /// which is what breaks closure ↔ environment cycles. Accessing a Free
@@ -689,18 +662,12 @@ impl HeapObjectData {
             HeapObjectData::RecordType { .. } => HeapObjectType::RecordType,
             HeapObjectData::Record { .. } => HeapObjectType::Record,
             HeapObjectData::Identifier(_) => HeapObjectType::Identifier,
-            HeapObjectData::Promise(_) => HeapObjectType::Promise,
-            HeapObjectData::PromiseBox(_) => HeapObjectType::PromiseBox,
             HeapObjectData::Values(_) => HeapObjectType::Values,
-            HeapObjectData::PromptTag { .. } => HeapObjectType::PromptTag,
-            HeapObjectData::LabelPlaceholder(_) => HeapObjectType::LabelPlaceholder,
-            HeapObjectData::MutableCell(_) => HeapObjectType::MutableCell,
             HeapObjectData::Ephemeron(_) => HeapObjectType::Ephemeron,
             HeapObjectData::VmContinuation { .. } => HeapObjectType::VmContinuation,
             HeapObjectData::VmDelimitedContinuation { .. } => {
                 HeapObjectType::VmDelimitedContinuation
             }
-            HeapObjectData::CoreSyntax(_) => HeapObjectType::CoreSyntax,
             HeapObjectData::Free => HeapObjectType::Free,
         }
     }
@@ -773,14 +740,13 @@ pub struct Heap {
     /// ruled 2026-11-26).
     documents: DocumentTable,
 
-    /// Syntactic-keyword intern table, keyed by the thing being interned. Allocated lazily on first use and
-    /// then permanent, because a marker *is* the identity of a form — two
+    /// Syntactic-keyword intern table, keyed by the thing being interned.
+    /// Allocated lazily on first use and then permanent, because a marker *is* the identity of a form — two
     /// lookups of `begin` must return the same object however many
     /// environments it has been copied between.
     ///
-    /// Rooted in `MarkBits::begin_marking`: a dangling index here would
-    /// break any collector, so it is a heap invariant rather than collector
-    /// policy.
+    /// No root: a marker is immortal since 5c.10 (#1055), so that no
+    /// collection marks one or frees one.
     ///
     /// [`CoreForm`]: crate::core_syntax::CoreForm
     core_syntax_table: std::collections::HashMap<crate::core_syntax::CoreForm, TaggedValue>,
@@ -788,9 +754,9 @@ pub struct Heap {
     /// The heap's default continuation prompt tag, made on first use: what
     /// `(default-continuation-prompt-tag)` answers on every call, and the
     /// tag of a prompt installed with none, on both backends (#957), as
-    /// Racket keeps one constant default tag. Rooted in `GcVisitor::new`, as
-    /// `core_syntax_table` is: collecting it would let the next use make a
-    /// different tag, which an abort to the first could not find.
+    /// Racket keeps one constant default tag. Rooted in `GcVisitor::new`:
+    /// collecting it would let the next use make a different tag, which an
+    /// abort to the first could not find.
     default_prompt_tag: Option<TaggedValue>,
 
     /// The interpreter's metadata: its feature set, command line, file
@@ -842,7 +808,8 @@ pub struct Heap {
     block_bytes_kept: usize,
 
     /// The immortal objects among those, and their bytes: the primitives
-    /// (5c.5). No major marks one, so a marking counts them from its start
+    /// (5c.5) and the syntactic keywords' markers (5c.10). No major marks
+    /// one, so a marking counts them from its start
     /// ([`MarkBits::begin_marking`](gc::MarkBits)).
     immortals: (usize, usize),
 
@@ -885,7 +852,7 @@ pub struct Heap {
     /// The values and environments hosts keep across evaluations, each
     /// rooted until its handle is dropped, and the environments hosts hold by
     /// their own `Rc` (`heap/handles.rs`, #605, #620). Rooted in
-    /// `GcVisitor::new`, beside the syntax markers.
+    /// `GcVisitor::new`.
     handles: Rc<HandleTable>,
 
     /// Open `AssertNoGc` scopes: windows that must not reach a GC poll
@@ -2012,40 +1979,6 @@ impl Heap {
         }
     }
 
-    /// The marker bound to a syntactic keyword, interning it on first use.
-    ///
-    /// One object per form per heap, so `eqv?` answers yes for two references
-    /// to the same keyword however they were imported — which is what lets a
-    /// renamed `blk` and the original `begin` still be one form.
-    pub fn core_syntax(&mut self, form: crate::core_syntax::CoreForm) -> TaggedValue {
-        if let Some(&marker) = self.core_syntax_table.get(&form) {
-            marker
-        } else {
-            let tagged = self.alloc_object(HeapObjectData::CoreSyntax(form));
-            self.core_syntax_table.insert(form, tagged);
-            tagged
-        }
-    }
-
-    /// The marker of `form` if one has been interned ([`Heap::core_syntax`]),
-    /// without interning it: for a comparison by identity, which no marker
-    /// not yet made can pass (#704).
-    pub fn interned_core_syntax(&self, form: crate::core_syntax::CoreForm) -> Option<TaggedValue> {
-        self.core_syntax_table.get(&form).copied()
-    }
-
-    /// The form this value denotes, if it is a syntactic-keyword marker.
-    #[inline]
-    pub fn get_core_syntax(&self, tv: TaggedValue) -> Option<crate::core_syntax::CoreForm> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::CoreSyntax(form) => Some(*form),
-            _ => None,
-        }
-    }
-
     /// Allocate a native identifier with scope set: its spelling interned
     /// as a symbol, whose word the identifier holds (#790), and its set in
     /// the heap's scope-set table (#788), whose entry's id it holds.
@@ -2501,16 +2434,6 @@ impl Heap {
         self.handles.standard_port_parameter(value)
     }
 
-    /// Allocate a promise in `state`, with a box of its own. Only core
-    /// writes the box afterwards (#708). Allocation does not collect, so
-    /// the box, held only in a local between the two, cannot be freed.
-    pub fn alloc_promise(&mut self, state: PromiseState) -> TaggedValue {
-        let (PromiseState::Delayed(value) | PromiseState::Forced(value)) = state;
-        check_storable(value, "promise");
-        let promise_box = self.alloc_object(HeapObjectData::PromiseBox(state));
-        self.alloc_object(HeapObjectData::Promise(promise_box))
-    }
-
     /// R7RS 7.3's `promise-update!`: forcing the `delay-force` promise
     /// `outer` yielded the promise `inner`. `outer` takes over `inner`'s
     /// current state, and `inner` is re-pointed at `outer`'s box, so forcing
@@ -2569,24 +2492,6 @@ impl Heap {
         }
     }
 
-    /// Allocate a parser label placeholder
-    pub fn alloc_label_placeholder(&mut self, label: usize) -> TaggedValue {
-        self.alloc_object(HeapObjectData::LabelPlaceholder(label))
-    }
-
-    /// The label a placeholder stands for, if `tv` is one: the parser's
-    /// `#n#` before its `#n=` (#704).
-    #[inline]
-    pub fn label_placeholder(&self, tv: TaggedValue) -> Option<usize> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::LabelPlaceholder(label) => Some(*label),
-            _ => None,
-        }
-    }
-
     /// Allocate a continuation prompt tag named `name`. Each call answers a
     /// new tag, `eq?` to no other. Its name is a symbol object the intern
     /// table does not hold, which only the tag's trace keeps: interned, every
@@ -2598,7 +2503,7 @@ impl Heap {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = self.alloc_symbol(name);
-        self.alloc_object(HeapObjectData::PromptTag { id, name })
+        self.alloc_prompt_tag_named(id, name)
     }
 
     /// The heap's default prompt tag, made on first use and the same tag on
@@ -2618,17 +2523,6 @@ impl Heap {
         let (id, name) = self.prompt_tag_parts(tv)?;
         let name = self.get_symbol_name(name).unwrap_or("?");
         Some(format!("#<prompt-tag:{name}/{id}>"))
-    }
-
-    /// A prompt tag's number and name symbol, if `tv` is a prompt tag.
-    pub fn prompt_tag_parts(&self, tv: TaggedValue) -> Option<(u64, TaggedValue)> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::PromptTag { id, name } => Some((*id, *name)),
-            _ => None,
-        }
     }
 
     // =========================================================================
@@ -2694,54 +2588,9 @@ impl Heap {
         }
     }
 
-    // =========================================================================
-    // MutableCell Operations (patina-vm Phase 2 — set! on captured variables)
-    // =========================================================================
-
-    /// Allocate a `MutableCell` containing `val`.
-    pub fn alloc_mutable_cell(&mut self, val: TaggedValue) -> TaggedValue {
-        check_storable(val, "cell");
-        self.alloc_object(HeapObjectData::MutableCell(val))
-    }
-
-    /// Read the value inside a `MutableCell`.
-    ///
-    /// Returns `None` if `ptr` does not point to a `MutableCell`.
-    pub fn read_mutable_cell(&self, ptr: TaggedValue) -> Option<TaggedValue> {
-        if !ptr.is_arena_object() {
-            return None;
-        }
-        match self.get_object(ptr) {
-            HeapObjectData::MutableCell(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    /// Write a new value into a `MutableCell`.
-    ///
-    /// Returns `false` if `ptr` does not point to a `MutableCell`.
-    #[inline]
-    pub(crate) fn write_mutable_cell(&mut self, ptr: TaggedValue, val: TaggedValue) -> bool {
-        if !ptr.is_arena_object() {
-            return false;
-        }
-        self.object_checks.check("object", ptr);
-        match &mut self.objects[ptr.heap_index() as usize] {
-            HeapObjectData::MutableCell(value) => {
-                check_storable(val, "cell");
-                crate::census::store(crate::census::Site::MutableCell, Some(ptr), val);
-                *value = val;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Returns `true` if `ptr` is a `MutableCell`.
-    #[inline]
-    pub fn is_mutable_cell(&self, ptr: TaggedValue) -> bool {
-        ptr.is_arena_object() && matches!(self.get_object(ptr), HeapObjectData::MutableCell(_))
-    }
+    // A captured variable's cell and a promise are in the blocks since 5c.10
+    // (`heap/block_boxes.rs`, #1055), with a prompt tag, a label placeholder
+    // and a syntactic keyword's marker.
 
     // A VM closure's operations are in the blocks with it since 5c.4
     // (`heap/block_closures.rs`, #1055).
@@ -3020,12 +2869,6 @@ impl Heap {
         tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Exception { .. })
     }
 
-    /// Check if value is a promise
-    #[inline]
-    pub fn is_promise(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Promise(_))
-    }
-
     /// Is this value callable? Covers the closure tag, the native `Procedure`
     /// variant, VM closures, VM continuation refs, and parameter objects —
     /// R7RS §4.2.6 makes `make-parameter` return a procedure. Being callable is
@@ -3144,12 +2987,6 @@ impl Heap {
                 ))
     }
 
-    /// Check if value is a continuation prompt tag
-    #[inline]
-    pub fn is_prompt_tag(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::PromptTag { .. })
-    }
-
     /// The port `tv` is, if it is one: its `PortTable` entry's `Rc`, cloned
     /// within one access of the table, so the caller's I/O runs after the
     /// access has ended (#785).
@@ -3263,38 +3100,6 @@ impl Heap {
         }
     }
 
-    /// The word of the promise `tv`'s box, if `tv` is a promise.
-    /// Crate-private, as the funnel's: outside core a promise is read by
-    /// value ([`Self::promise_state`]) and written through
-    /// [`PromiseBox`](crate::PromiseBox) or
-    /// [`MachinePromiseBox`](crate::MachinePromiseBox) (#708).
-    #[inline]
-    pub(crate) fn promise_box(&self, tv: TaggedValue) -> Option<TaggedValue> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Promise(promise_box) => Some(*promise_box),
-            _ => None,
-        }
-    }
-
-    /// The state a promise's box holds. `promise_box` is a box's word.
-    #[inline]
-    pub(crate) fn promise_box_state(&self, promise_box: TaggedValue) -> PromiseState {
-        match self.get_object(promise_box) {
-            HeapObjectData::PromiseBox(state) => *state,
-            _ => unreachable!("a promise's word names its box"),
-        }
-    }
-
-    /// The state of the promise `tv`, copied out, or `None` if `tv` is none.
-    #[inline]
-    pub fn promise_state(&self, tv: TaggedValue) -> Option<PromiseState> {
-        let promise_box = self.promise_box(tv)?;
-        Some(self.promise_box_state(promise_box))
-    }
-
     /// Check if value is a Values (multiple return values)
     #[inline]
     pub fn is_values(&self, tv: TaggedValue) -> bool {
@@ -3397,6 +3202,12 @@ impl Heap {
                 Some(BlockObject::Symbol) => "symbol",
                 Some(BlockObject::GlobalCell) => "binding cell",
                 Some(BlockObject::BindingRecord) => "binding record",
+                Some(BlockObject::MutableCell) => "mutable-cell",
+                Some(BlockObject::Promise) => "promise",
+                Some(BlockObject::PromiseBox) => "promise-box",
+                Some(BlockObject::PromptTag) => "continuation-prompt-tag",
+                Some(BlockObject::LabelPlaceholder) => "label-placeholder",
+                Some(BlockObject::CoreSyntax) => "syntax",
                 None => "unknown",
             };
         }
@@ -3411,16 +3222,10 @@ impl Heap {
                 HeapObjectData::Port(_) => "port",
                 HeapObjectData::Ephemeron(_) => "ephemeron",
                 HeapObjectData::Macro { .. } => "macro",
-                HeapObjectData::CoreSyntax(_) => "syntax",
                 HeapObjectData::RecordType { .. } => "record-type",
                 HeapObjectData::Record { .. } => "record",
                 HeapObjectData::Identifier(_) => "identifier",
-                HeapObjectData::Promise(_) => "promise",
-                HeapObjectData::PromiseBox(_) => "promise-box",
                 HeapObjectData::Values(_) => "values",
-                HeapObjectData::PromptTag { .. } => "continuation-prompt-tag",
-                HeapObjectData::LabelPlaceholder(_) => "label-placeholder",
-                HeapObjectData::MutableCell(_) => "mutable-cell",
                 HeapObjectData::VmContinuation { .. } => "continuation",
                 HeapObjectData::VmDelimitedContinuation { .. } => "continuation",
                 HeapObjectData::Free => "gc-freed-slot",
@@ -3974,22 +3779,25 @@ impl Heap {
     /// character, boolean or `()` already *is* the identity hash — `eq?`
     /// compares those by raw value.
     pub fn tagged_value_hash_identity(&self, tv: TaggedValue) -> u64 {
-        #[inline]
-        fn mix(x: u64) -> u64 {
-            let mut h = x.wrapping_mul(0x9e3779b97f4a7c15);
-            h ^= h >> 32;
-            h
-        }
         if let Some(hash) = self.symbol_hash(tv) {
             crate::census::identity_hash(crate::census::IdentityHash::Name);
             return hash;
         }
         if tv.is_object() || tv.is_heap_pointer() {
             crate::census::identity_hash(crate::census::IdentityHash::Index);
-            return mix(tv.identity_bits());
+            return Self::word_hash(tv);
         }
         crate::census::identity_hash(crate::census::IdentityHash::Immediate);
         self.tagged_value_hash(tv)
+    }
+
+    /// The hash of a heap value by its word: what `eq?` compares, and
+    /// `equal?` for an object with no contents it looks into.
+    #[inline]
+    fn word_hash(tv: TaggedValue) -> u64 {
+        let mut h = tv.identity_bits().wrapping_mul(0x9e3779b97f4a7c15);
+        h ^= h >> 32;
+        h
     }
 
     fn tagged_value_hash_depth(&self, tv: TaggedValue, depth: u32) -> u64 {
@@ -4112,11 +3920,15 @@ impl Heap {
                     }
                     return h;
                 }
-                _ => {
-                    crate::census::equal_hash_fallback();
-                    return tv.heap_index() as u64;
-                }
+                _ => {}
             }
+        }
+        // Any other object, in the arena or the blocks, is its slot to
+        // `equal?`: a procedure, a promise, a port. Until #1179 only an
+        // arena object's was hashed, and the blocks' all hashed alike.
+        if tv.is_object() || tv.is_heap_pointer() {
+            crate::census::equal_hash_fallback();
+            return Self::word_hash(tv);
         }
         // Unspecified, eof, etc.
         0
@@ -4637,6 +4449,40 @@ mod tests {
     use super::symbols::symbol_name_hash;
     use super::*;
 
+    /// `equal?`'s hash tells apart the objects `equal?` compares by their
+    /// slots, in the arena or in the blocks (#1179), and so does a list's
+    /// that holds one: a table keyed by either would be one bucket.
+    #[test]
+    fn equals_hash_tells_objects_without_contents_apart() {
+        let mut heap = Heap::new();
+        let links = crate::link_table::LinkTable::empty();
+        let code = heap.alloc_vm_code(Box::new(()), Box::new([]), 1, links, 1);
+        let mut objects = Vec::new();
+        for i in 0..8 {
+            let value = TaggedValue::fixnum(i);
+            objects.push(heap.alloc_promise(PromiseState::Forced(value)));
+            objects.push(heap.alloc_prompt_tag("t"));
+            objects.push(heap.alloc_parameter(value, None));
+            objects.push(heap.alloc_mutable_cell(value));
+            objects.push(heap.alloc_vm_closure(code, &[value]));
+            objects.push(heap.alloc_ephemeron(value, value));
+        }
+        let lists: Vec<TaggedValue> = (objects.iter())
+            .map(|&object| heap.alloc_pair(object, TaggedValue::NULL))
+            .collect();
+        for values in [&objects, &lists] {
+            let hashes: std::collections::HashSet<u64> =
+                values.iter().map(|&v| heap.tagged_value_hash(v)).collect();
+            assert_eq!(hashes.len(), values.len());
+        }
+        let again = heap.alloc_pair(objects[0], TaggedValue::NULL);
+        assert!(heap.tagged_values_equal(again, lists[0]));
+        assert_eq!(
+            heap.tagged_value_hash(again),
+            heap.tagged_value_hash(lists[0])
+        );
+    }
+
     /// A symbol hashes by its name, by identity and structurally, in two
     /// heaps where it has different slots, and whether or not the intern
     /// table holds it: a symbol made again from its name hashes as it did
@@ -4679,7 +4525,7 @@ mod tests {
             heap.alloc_vector(vec![pair]),
             heap.alloc_string("s".to_owned()),
             heap.alloc_bytevector(vec![1]),
-            heap.alloc_mutable_cell(TaggedValue::FALSE),
+            heap.alloc_real(1.5),
         ];
         let index_mix = |index: u64| {
             let h = index.wrapping_mul(0x9e3779b97f4a7c15);

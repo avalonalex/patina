@@ -319,17 +319,7 @@ impl HeapObjectData {
             | HeapObjectData::Port(_)
             | HeapObjectData::Identifier(_)
             | HeapObjectData::Complex { .. }
-            | HeapObjectData::LabelPlaceholder(_)
-            | HeapObjectData::MutableCell(_)
             | HeapObjectData::Ephemeron(_)
-            // A promise, its box's word, and the box, a state: plain words in
-            // each slot (4g.3, #1021).
-            | HeapObjectData::Promise(_)
-            | HeapObjectData::PromiseBox(_)
-            // A number and its name's symbol, a word, which is charged its
-            // spelling (4g.2, #1020).
-            | HeapObjectData::PromptTag { .. }
-            | HeapObjectData::CoreSyntax(_)
             | HeapObjectData::Free => 0,
         }
     }

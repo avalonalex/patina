@@ -685,6 +685,64 @@ fn records_and_cells_mark_the_same() {
     );
 }
 
+/// The kinds of a word or two mark the same whichever marking reaches them
+/// (5c.10, #1055): the sentinel of `trace_block_object`'s lines for them,
+/// each of which fails this with it deleted, as `trace_sentinels`' own are
+/// of the layouts' roles. A cell's value, a promise's box and what the box
+/// holds in either state, a box two promises share, and a tag's name are
+/// reached by the reference walk and by the region's scan alike; a dead
+/// one's are not; a marker is immortal; and a promise and a cell key an
+/// ephemeron, kept and dead.
+#[test]
+fn cells_promises_and_tags_mark_the_same() {
+    use crate::core_syntax::CoreForm;
+    use crate::heap::PromiseState::{Delayed, Forced};
+    let (outcome, ..) = compare(|heap| {
+        let mut made = Vec::new();
+        let mut roots = Vec::new();
+        for keep in [true, false] {
+            let [in_cell, thunk, value, shared] = [1, 2, 3, 4].map(|n| pair(heap, n));
+            let cell = heap.alloc_mutable_cell(in_cell);
+            let delayed = heap.alloc_promise(Delayed(thunk));
+            let forced = heap.alloc_promise(Forced(value));
+            let outer = heap.alloc_promise(Delayed(TaggedValue::NULL));
+            let inner = heap.alloc_promise(Delayed(shared));
+            heap.promise_update(outer, inner);
+            let tag = heap.alloc_prompt_tag("t");
+            let (_, name) = heap.prompt_tag_parts(tag).expect("a tag");
+            let placeholder = heap.alloc_label_placeholder(5);
+            let holders = [cell, delayed, forced, inner, tag, placeholder];
+            let boxes = [delayed, forced, inner].map(|p| heap.promise_box(p).expect("a promise"));
+            made.extend(holders);
+            made.extend(boxes);
+            made.extend([in_cell, thunk, value, shared, name]);
+            if keep {
+                roots.extend(holders);
+            }
+        }
+        let marker = heap.core_syntax(CoreForm::If);
+        let [by_kept, by_dead] = [5, 6].map(|n| pair(heap, n));
+        let kept_key = roots[1];
+        let whole = heap.alloc_ephemeron(kept_key, by_kept);
+        let dead_key = heap.alloc_mutable_cell(TaggedValue::NULL);
+        let broken = heap.alloc_ephemeron(dead_key, by_dead);
+        let by_marker = pair(heap, 7);
+        let never = heap.alloc_ephemeron(marker, by_marker);
+        made.extend([marker, by_kept, by_dead, dead_key, by_marker]);
+        roots.extend([whole, broken, never]);
+        Shape {
+            roots,
+            made,
+            ..Shape::default()
+        }
+    });
+    let mut expected = vec![true; 14];
+    expected.extend(vec![false; 14]);
+    expected.extend([true, true, false, false, true]);
+    let expected: Vec<Option<bool>> = expected.into_iter().map(Some).collect();
+    assert_eq!(outcome.marked, expected, "what each reached holder keeps");
+}
+
 /// What the epilogue's steps 6 to 8 judge — plain and file ports, the
 /// owners of host payloads, code descriptors — finished alike, whether the
 /// classification and the table passes run around core's sweep or in

@@ -1,8 +1,11 @@
 //! The small headered kinds under `111` in the collector's blocks (GC stage
 //! 5c.5, #1055; `PRD/GC_PRD.md` §5 and §6): a header, whose type code says
-//! the kind, then a few fixed words. A primitive procedure and a parameter
-//! object are the first two; a code descriptor, headered too, has a module
-//! of its own (`heap/block_code.rs`).
+//! the kind, then a few fixed words. The procedure kinds and the host
+//! handles are here, and what every headered kind shares. A code descriptor
+//! (`heap/block_code.rs`), a symbol (`heap/symbols.rs`), a binding's cell
+//! and record (`heap/block_records.rs`) and the kinds of a word or two that
+//! own nothing in Rust (`heap/block_boxes.rs`, 5c.10) have modules of their
+//! own.
 //!
 //! **The word.** The object's address with the transitional map's tag
 //! `111`, which core's layout table reads as `1111`, by its header, until 5f
@@ -47,13 +50,16 @@
 use std::rc::Rc;
 
 use super::account;
+#[cfg(test)]
+use super::block_boxes;
 use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
 use super::layouts::{
-    BindingRecord, Code, GlobalCell, LoneSymbol, LongSymbol, Parameter, Primitive, Specifier,
-    Symbol, TwClosure, TwContinuation,
+    BindingRecord, Code, CoreSyntax, GlobalCell, LabelPlaceholder, LoneSymbol, LongSymbol,
+    MutableCell, Parameter, Primitive, Promise, PromiseBox, PromptTag, Specifier, Symbol,
+    TwClosure, TwContinuation,
 };
-use super::{GC_CHECK, Heap, HeapObjectType, check_storable};
+use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, check_storable};
 use crate::procedure::{Arity, Procedure};
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, GC_POISON, HeapSlot, HostId, Word};
@@ -82,6 +88,12 @@ pub(super) const LONG_SYMBOL: u64 = header_code(&LongSymbol::LAYOUT);
 pub(super) const LONE_SYMBOL: u64 = header_code(&LoneSymbol::LAYOUT);
 pub(super) const GLOBAL_CELL: u64 = header_code(&GlobalCell::LAYOUT);
 pub(super) const BINDING_RECORD: u64 = header_code(&BindingRecord::LAYOUT);
+pub(super) const MUTABLE_CELL: u64 = header_code(&MutableCell::LAYOUT);
+pub(super) const PROMISE: u64 = header_code(&Promise::LAYOUT);
+pub(super) const PROMISE_BOX: u64 = header_code(&PromiseBox::LAYOUT);
+pub(super) const PROMPT_TAG: u64 = header_code(&PromptTag::LAYOUT);
+pub(super) const LABEL_PLACEHOLDER: u64 = header_code(&LabelPlaceholder::LAYOUT);
+pub(super) const CORE_SYNTAX: u64 = header_code(&CoreSyntax::LAYOUT);
 
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
@@ -104,6 +116,13 @@ pub(super) enum BlockObject {
     /// (`heap/block_records.rs`).
     GlobalCell,
     BindingRecord,
+    /// The kinds of `heap/block_boxes.rs` (5c.10).
+    MutableCell,
+    Promise,
+    PromiseBox,
+    PromptTag,
+    LabelPlaceholder,
+    CoreSyntax,
 }
 
 /// A parameter's header payload where it has a converter; 0 where it has
@@ -115,7 +134,7 @@ pub(crate) const PARAMETER_BYTES: usize = kind_bytes(&Parameter::LAYOUT);
 /// A closure's, a continuation's and a specifier's.
 pub(crate) const HANDLE_BYTES: usize = kind_bytes(&TwClosure::LAYOUT);
 
-const fn kind_bytes(layout: &patina_gc::layout::KindLayout) -> usize {
+pub(super) const fn kind_bytes(layout: &patina_gc::layout::KindLayout) -> usize {
     match layout.size_for(0) {
         Some(bytes) => bytes,
         None => panic!("a fixed-size kind"),
@@ -178,7 +197,7 @@ impl Heap {
     /// object of the kind whose header ends in `code`.
     #[inline(always)]
     #[track_caller]
-    fn headered_as(&self, tv: TaggedValue, code: u64) -> Option<(u64, &HeapSlot)> {
+    pub(super) fn headered_as(&self, tv: TaggedValue, code: u64) -> Option<(u64, &HeapSlot)> {
         let (header, first) = self.headered(tv)?;
         (header & HEADER_CODE == code).then_some((header >> 16, first))
     }
@@ -186,13 +205,14 @@ impl Heap {
     /// The value `slot`, a word of the object `tv`, holds.
     #[inline(always)]
     #[track_caller]
-    fn read_object_word(tv: TaggedValue, slot: &HeapSlot) -> TaggedValue {
+    pub(super) fn read_object_word(tv: TaggedValue, slot: &HeapSlot) -> TaggedValue {
         let word = slot.load();
         if GC_CHECK && word == GC_POISON {
             read_poison(tv);
         }
-        // SAFETY: a value field of an object these allocators made, which
-        // only this module writes, each time with a value of this heap.
+        // SAFETY: a value or fixnum field of an object that this module's
+        // allocators or `heap/block_boxes.rs`'s made, which only those two
+        // modules write, each time with a value of this heap or a fixnum.
         unsafe { TaggedValue::from_word(word) }
     }
 
@@ -211,6 +231,12 @@ impl Heap {
             SYMBOL | LONG_SYMBOL | LONE_SYMBOL => Some(BlockObject::Symbol),
             GLOBAL_CELL => Some(BlockObject::GlobalCell),
             BINDING_RECORD => Some(BlockObject::BindingRecord),
+            MUTABLE_CELL => Some(BlockObject::MutableCell),
+            PROMISE => Some(BlockObject::Promise),
+            PROMISE_BOX => Some(BlockObject::PromiseBox),
+            PROMPT_TAG => Some(BlockObject::PromptTag),
+            LABEL_PLACEHOLDER => Some(BlockObject::LabelPlaceholder),
+            CORE_SYNTAX => Some(BlockObject::CoreSyntax),
             _ => None,
         }
     }
@@ -229,6 +255,12 @@ impl Heap {
             Some(BlockObject::Symbol) => HeapObjectType::Symbol,
             Some(BlockObject::GlobalCell) => HeapObjectType::GlobalCell,
             Some(BlockObject::BindingRecord) => HeapObjectType::BindingRecord,
+            Some(BlockObject::MutableCell) => HeapObjectType::MutableCell,
+            Some(BlockObject::Promise) => HeapObjectType::Promise,
+            Some(BlockObject::PromiseBox) => HeapObjectType::PromiseBox,
+            Some(BlockObject::PromptTag) => HeapObjectType::PromptTag,
+            Some(BlockObject::LabelPlaceholder) => HeapObjectType::LabelPlaceholder,
+            Some(BlockObject::CoreSyntax) => HeapObjectType::CoreSyntax,
             None => HeapObjectType::Free,
         }
     }
@@ -260,28 +292,9 @@ impl Heap {
     ///
     /// While a collection has the collector out.
     pub fn alloc_procedure(&mut self, proc: Rc<Procedure>) -> TaggedValue {
-        let index = self.primitives.len();
+        let index = TaggedValue::fixnum(self.primitives.len() as i64);
         self.primitives.push(proc);
-        self.note_alloc(PRIMITIVE_BYTES);
-        self.immortals.0 += 1;
-        self.immortals.1 += PRIMITIVE_BYTES;
-        self.block_objects_since_gc += 1;
-        self.block_bytes_since_gc += PRIMITIVE_BYTES;
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        let start = region.alloc_immortal(PRIMITIVE_BYTES);
-        // SAFETY: initializing stores into the granule `alloc_immortal`
-        // just took: 16 bytes of the data, aligned to 16, reached through
-        // the reservation's provenance, and named by no word until this one
-        // is made (the raw access `HeapSlot::at`'s contract allows for an
-        // object's words written as it is made).
-        unsafe {
-            let words = start.cast::<u64>();
-            words.write(PRIMITIVE);
-            words.add(1).write(TaggedValue::fixnum(index as i64).raw());
-        }
-        let object = self.object_word(start);
+        let object = self.alloc_immortal_words([PRIMITIVE, index.raw()]);
         #[cfg(feature = "gc-census")]
         self.census_alloc_block(
             object,
@@ -290,6 +303,33 @@ impl Heap {
             PRIMITIVE_BYTES,
         );
         object
+    }
+
+    /// An object of `words`, a whole kind's, in the immortal space, counted
+    /// live from now on: for what the binary bounds and references nothing
+    /// (M1).
+    ///
+    /// # Panics
+    ///
+    /// While a collection has the collector out.
+    pub(super) fn alloc_immortal_words(&mut self, words: [u64; 2]) -> TaggedValue {
+        const BYTES: usize = 16;
+        self.note_alloc(BYTES);
+        self.immortals.0 += 1;
+        self.immortals.1 += BYTES;
+        self.block_objects_since_gc += 1;
+        self.block_bytes_since_gc += BYTES;
+        let Some(region) = self.region.as_ref() else {
+            collector_out()
+        };
+        let start = region.alloc_immortal(BYTES);
+        // SAFETY: initializing stores into the granule `alloc_immortal`
+        // just took: 16 bytes of the data, aligned to 16, reached through
+        // the reservation's provenance, and named by no word until this one
+        // is made (the raw access `HeapSlot::at`'s contract allows for an
+        // object's words written as it is made).
+        unsafe { start.cast().write(words) };
+        self.object_word(start)
     }
 
     /// The heap's one primitive of the qualified name `qualified_name`
@@ -363,7 +403,7 @@ impl Heap {
             0
         };
         // SAFETY: initializing stores into the 32 bytes `alloc_bound` just
-        // took, as `alloc_procedure`'s; the last word is padding, and holds
+        // took, as `alloc_immortal_words`'s; the last word is padding, and holds
         // fixnum 0, as an absent converter's does (Invariant W).
         unsafe {
             let words = start.cast::<u64>();
@@ -404,7 +444,7 @@ impl Heap {
             }
         };
         // SAFETY: initializing stores into the 16 bytes just taken, as
-        // `alloc_procedure`'s.
+        // `alloc_immortal_words`'s.
         unsafe {
             let words = start.cast::<u64>();
             words.write(header);
@@ -687,8 +727,29 @@ impl Heap {
                     edges.value(parent);
                 }
             }
-            // It holds an index and no value.
-            Some(BlockObject::Primitive) => {}
+            Some(BlockObject::MutableCell) => {
+                edges.value(self.read_mutable_cell(tv).expect("a cell, by its header"));
+            }
+            // Its box (4g.3, #1021), which a `delay-force` chain shares.
+            Some(BlockObject::Promise) => {
+                edges.value(self.promise_box(tv).expect("a promise, by its header"));
+            }
+            // The thunk, or the value once forced.
+            Some(BlockObject::PromiseBox) => match self.promise_box_state(tv) {
+                PromiseState::Delayed(value) | PromiseState::Forced(value) => edges.value(value),
+            },
+            // Its name, a symbol no table holds, which this edge alone keeps
+            // (4g.2, #1020).
+            Some(BlockObject::PromptTag) => {
+                // Not traced: a number, for the tag's written form.
+                let (_, name) = self.prompt_tag_parts(tv).expect("a tag, by its header");
+                edges.value(name);
+            }
+            // A primitive's index, a datum label's number, and which
+            // syntactic keyword: no value.
+            Some(
+                BlockObject::Primitive | BlockObject::LabelPlaceholder | BlockObject::CoreSyntax,
+            ) => {}
             // A word that names no object holds nothing the walk can reach.
             None => {}
         }
@@ -728,6 +789,12 @@ impl Heap {
             Some(BlockObject::GlobalCell | BlockObject::BindingRecord) => {
                 super::block_records::RECORD_BYTES
             }
+            Some(BlockObject::MutableCell) => block_boxes::CELL_BYTES,
+            Some(BlockObject::Promise) => block_boxes::PROMISE_BYTES,
+            Some(BlockObject::PromiseBox) => block_boxes::PROMISE_BOX_BYTES,
+            Some(BlockObject::PromptTag) => block_boxes::PROMPT_TAG_BYTES,
+            Some(BlockObject::LabelPlaceholder) => block_boxes::PLACEHOLDER_BYTES,
+            Some(BlockObject::CoreSyntax) => block_boxes::MARKER_BYTES,
             Some(BlockObject::Code) | None => unreachable!("sized elsewhere, or no object"),
         }
     }
@@ -738,9 +805,9 @@ impl Heap {
         tv.is_block_object() && self.regions().is_immortal(tv.to_word())
     }
 
-    /// How many primitives the heap holds, and the bytes of the immortal
-    /// objects, which are theirs: for the tests that a running program
-    /// makes no more of them.
+    /// How many immortal objects the heap holds, primitives and since 5c.10
+    /// syntactic keywords' markers, and their bytes: for the tests that a
+    /// running program makes no more of them.
     #[doc(hidden)]
     pub fn immortal_counts(&self) -> (usize, usize) {
         self.immortals
