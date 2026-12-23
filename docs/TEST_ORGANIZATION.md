@@ -166,7 +166,9 @@ PROPTEST_CASES=10000 cargo test -p patina-frontend --test reader_properties
 backends: repeated identifiers, reordered macro arguments, Unicode and mixed
 line endings, and deferred calls into included, loaded and library files.
 Core tests check document identity across same-named inputs, retained excerpts,
-stream compaction and GC slot reuse. Parser tests distinguish program identifier
+stream compaction and GC slot reuse. `script_running.rs` runs one program twice
+on each backend and compares the identity hashes it prints (5c.7, #1055), which
+two placements of the heap must not change. Parser tests distinguish program identifier
 occurrences from ordinary interned read data; quoted pair/vector cycles check
 that annotations do not escape into Scheme values.
 

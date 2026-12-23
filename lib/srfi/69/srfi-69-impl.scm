@@ -108,8 +108,8 @@
 ;; a procedure key raised "hash: procedures cannot be hashed", and a circular
 ;; pair key recursed until the stack ran out.
 ;;
-;; `identity-hash` is `eq?`'s own hash: a heap object's word, which is stable
-;; because the collector does not move objects; a symbol by its name, which it
+;; `identity-hash` is `eq?`'s own hash: a heap object by one fixed when it is
+;; first hashed, which it keeps for its life; a symbol by its name, which it
 ;; still has when it is made again after a collection took it; and the
 ;; immediates by value, which is what `eq?` compares them by.
 ;;

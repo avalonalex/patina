@@ -76,7 +76,7 @@ it points to have it as built: since 5a the contract traits are
 collector was designed against. Later stages amended §3.1–§3.3 in place
 where a fact changed, but their line references are that date's.*
 
-### 3.0 The heap as built (2026-12-23, after stage 5c but for its identity hash, and 5d.2)
+### 3.0 The heap as built (2026-12-23, after stage 5c and 5d.2)
 
 `Heap` (`crates/patina-core/src/heap/mod.rs`, `pub struct Heap`) keeps
 two arenas, each a `Vec` indexed by a value's `HeapIndex`, with a free
@@ -419,14 +419,18 @@ when the heap drops. The reference marker of the tests
 (`run_mark_phase`) keeps its own set of the pairs' addresses.
 
 **The identity hash** (`Heap::tagged_value_hash_identity`, which `eq?`
-tables use) mixes a heap word's `identity_bits`: the word less a check
-build's stamp, its tag shifted out (5b.3, #1054). For an arena reference
-those bits are its index, so every arena object hashes as it did when the
-hash read `heap_index()`, and no table's order moved; a block pair hashes by
-its whole address, which `heap_index()` would cut to 32 bits or refuse in a
-check build. The stamp is masked so that a check build hashes as a release
-build does. No `HASHED` bit: nothing moves before stage 8
-(`PRD/GC_PRD.md` §2 row 10). A symbol hashes by its name instead (5c.6,
+tables use) of an object in the blocks is `Regions::identity_hash` (5c.7,
+#1055; O1 (a), `PRD/GC_PRD.md` §9.8): SplitMix64's finalizer, under a fixed
+seed, of the object's distance from the first data byte. The distance is not
+from the reservation's base, since the data starts on a block and so lies
+further from some bases than from others. A program that allocates alike
+hashes alike in every run and on every heap. The first asking sets `HASHED` in
+the object's start byte, which marking keeps and the sweep clears with the
+rest of a dead object's bytes: nothing moves before stage 8, which will copy
+the hash of an object so marked with the object. `equal-hash` gives the same
+hash to an object `equal?` does not look into. A check build refuses a stale
+word, whose byte may be another object's. A kind still in an arena hashes by a
+mix of its index (`TaggedValue::identity_bits`), until 5d moves it. A symbol hashes by its name instead (5c.6,
 #1055): a fixed-seed hash the symbol holds (`symbol_name_hash`), the one
 `equal-hash` gives it too, the same in every run and heap. A program can keep
 a symbol's hash and drop the symbol, and once the symbol table is weak the

@@ -3108,17 +3108,13 @@ impl Heap {
     /// procedure is hashable structurally) and a circular key an unbounded
     /// recursion. All three were live through `(make-hash-table eq?)`.
     ///
-    /// The word is a sound identity because the collector does not move
-    /// objects — the same property [`Self::tagged_value_hash`] already relies
-    /// on for its own fallback. Every heap value hashes by its word
-    /// (`TaggedValue::identity_bits`: less a check build's stamp, the tag
-    /// shifted out), since [`Self::values_eq`] compares words (4g.7, #1025):
-    /// a primitive, a record type and a record, which it compared by the
-    /// `Rc` behind them until 4g, are each their slot. A tree-walker closure
-    /// is its slot since #990. For an arena reference the bits are its index,
-    /// so the hash is the one an index gave; a block pair hashes by its
-    /// address (5b.3, #1054), with no `HASHED` bit, since nothing moves
-    /// before stage 8.
+    /// An object of the collector's blocks has a hash fixed the first time it
+    /// is taken (5c.7, #1055; `Regions::identity_hash`): a mix of its place
+    /// in the heap's data, the same in every run of a program, with `HASHED`
+    /// set in its metadata byte, by which stage 8, the first to move
+    /// objects, will know to carry the hash with the copy. An object still
+    /// in an arena hashes by its index, until 5d moves its kind
+    /// (`Self::object_identity_hash`).
     ///
     /// A symbol hashes by its name instead ([`symbol_name_hash`], 5c.6,
     /// #1055), the hash [`Self::tagged_value_hash`] gives it too: its word
@@ -3135,17 +3131,29 @@ impl Heap {
             return hash;
         }
         if tv.is_object() || tv.is_heap_pointer() {
-            crate::census::identity_hash(crate::census::IdentityHash::Index);
-            return Self::word_hash(tv);
+            crate::census::identity_hash(crate::census::IdentityHash::Object);
+            return self.object_identity_hash(tv);
         }
         crate::census::identity_hash(crate::census::IdentityHash::Immediate);
         self.tagged_value_hash(tv)
     }
 
-    /// The hash of a heap value by its word: what `eq?` compares, and
-    /// `equal?` for an object with no contents it looks into.
+    /// The identity hash of the heap object `tv` names, any but a symbol:
+    /// what `eq?` compares, and `equal?` for an object with no contents it
+    /// looks into.
+    ///
+    /// # Panics
+    ///
+    /// While a collection has the collector out; in a check build, where
+    /// `tv` is stale, whose metadata byte may be another object's by now.
     #[inline]
-    fn word_hash(tv: TaggedValue) -> u64 {
+    #[track_caller]
+    fn object_identity_hash(&self, tv: TaggedValue) -> u64 {
+        if tv.is_in_blocks() {
+            let (regions, word) = (self.regions(), tv.to_word());
+            regions.check_stamp(word);
+            return regions.identity_hash(Address::of_word(word));
+        }
         let mut h = tv.identity_bits().wrapping_mul(0x9e3779b97f4a7c15);
         h ^= h >> 32;
         h
@@ -3276,12 +3284,12 @@ impl Heap {
                 _ => {}
             }
         }
-        // Any other object, in the arena or the blocks, is its slot to
+        // Any other object, in the arena or the blocks, is itself alone to
         // `equal?`: a procedure, a promise, a port. Until #1179 only an
         // arena object's was hashed, and the blocks' all hashed alike.
         if tv.is_object() || tv.is_heap_pointer() {
             crate::census::equal_hash_fallback();
-            return Self::word_hash(tv);
+            return self.object_identity_hash(tv);
         }
         // Unspecified, eof, etc.
         0
@@ -3833,16 +3841,62 @@ mod tests {
         );
     }
 
-    /// An arena object's identity hash is the one its index gave before
-    /// heap values hashed by word (5b.3, #1054), in every arena and in
-    /// every build, a check build's stamp included: no `eq?` table's order
-    /// moves. A symbol's is its name's.
+    /// An object of every kind of the blocks has one identity hash: the same
+    /// at each asking, after a collection, and in another heap, wherever its
+    /// reservation lies, that allocated alike; apart from every other
+    /// object's; and with `HASHED` in its metadata byte from the first
+    /// asking on (5c.7, #1055). `equal-hash` gives the same one to a kind
+    /// `equal?` does not look into.
+    #[test]
+    fn an_object_of_the_blocks_keeps_one_hash_for_its_life() {
+        let hashed = |heap: &Heap, v: TaggedValue| {
+            let at = Address::of_word(v.to_word());
+            heap.regions().meta(at).load() & patina_gc::meta::HASHED != 0
+        };
+        let build = |heap: &mut Heap| {
+            let one = TaggedValue::fixnum(1);
+            vec![
+                heap.alloc_pair(one, one),
+                heap.alloc_pair(one, one),
+                heap.alloc_vector_fill(3, one),
+                // In the large-object space.
+                heap.alloc_vector_fill(2_000, one),
+                heap.alloc_vector_fill(2_000, one),
+                heap.alloc_real(1.5),
+                heap.alloc_mutable_cell(one),
+                heap.alloc_promise(PromiseState::Forced(one)),
+            ]
+        };
+        let (mut one, mut two) = (Heap::new(), Heap::new());
+        let (values, others) = (build(&mut one), build(&mut two));
+        assert_ne!(one.regions().data_base(), two.regions().data_base());
+        let mut seen = std::collections::HashSet::new();
+        let mut hashes = Vec::new();
+        for (&value, &other) in values.iter().zip(&others) {
+            assert!(value.is_in_blocks() && !hashed(&one, value), "{value:?}");
+            let hash = one.tagged_value_hash_identity(value);
+            assert!(hashed(&one, value), "{value:?}");
+            assert_eq!(one.tagged_value_hash_identity(value), hash, "{value:?}");
+            assert_eq!(two.tagged_value_hash_identity(other), hash, "{value:?}");
+            assert!(seen.insert(hash), "{value:?}");
+            hashes.push(hash);
+        }
+        trace_sentinels::collect_from(&mut one, &values);
+        for (&value, &hash) in values.iter().zip(&hashes) {
+            assert!(hashed(&one, value), "kept by marking: {value:?}");
+            assert_eq!(one.tagged_value_hash_identity(value), hash, "{value:?}");
+        }
+        assert_eq!(one.tagged_value_hash(values[7]), hashes[7], "a promise");
+    }
+
+    /// An arena object's identity hash is a mix of its index, in every arena
+    /// and in every build, a check build's stamp masked, until 5d moves its
+    /// kind into the blocks. A symbol's is its name's.
     #[test]
     fn an_arena_object_hashes_as_its_index_did() {
         let mut heap = Heap::new();
-        // A pair is in the blocks since 5b.5 (#1054), and a vector since
-        // 5d.2 (#1056), and hashes by its address (`heap::block_pairs`'s
-        // and `heap::block_vectors`'s tests); an arena object by its index.
+        // An object of the blocks hashes by its place in the data
+        // (`an_object_of_the_blocks_keeps_one_hash_for_its_life`).
         let values = [
             heap.alloc_string("s".to_owned()),
             heap.alloc_bytevector(vec![1]),
