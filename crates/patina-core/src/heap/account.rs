@@ -294,11 +294,7 @@ impl HeapObjectData {
             | HeapObjectData::VmDelimitedContinuation { words } => words.len() * VALUE_BYTES,
             // Nothing outside the slot. A port's slot holds its `PortTable`
             // entry's number; an open file port is charged as external bytes.
-            // An identifier's holds its set's id in the heap's scope-set
-            // table, which charges its sets as external bytes (#788), and
-            // its name's symbol, a word: the symbol is charged its spelling
-            // (#790).
-            HeapObjectData::Port(_) | HeapObjectData::Identifier(_) | HeapObjectData::Free => 0,
+            HeapObjectData::Port(_) | HeapObjectData::Free => 0,
         }
     }
 }

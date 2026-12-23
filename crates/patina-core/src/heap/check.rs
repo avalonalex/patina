@@ -788,6 +788,17 @@ mod tests {
     );
 
     control!(
+        /// An identifier (5c.10), as the expander reads one.
+        identifier_of_a_freed_identifier,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) =
+                freed(|heap| heap.alloc_identifier("x".into(), crate::ScopeSet::new()));
+            heap.identifier(dead);
+        }
+    );
+
+    control!(
         /// A record type (5c.10), in the non-moving space.
         record_type_name_of_a_freed_record_type,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",

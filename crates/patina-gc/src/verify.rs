@@ -339,7 +339,7 @@ impl<M: ObjectModel> Walk<'_, M> {
                 FieldRole::Value | FieldRole::EphemeronKey | FieldRole::EphemeronDatum => {
                     self.push(load(offset));
                 }
-                FieldRole::Fixnum | FieldRole::Link => {
+                FieldRole::Fixnum | FieldRole::Entry | FieldRole::Link => {
                     let word = load(offset);
                     self.report.words += 1;
                     if word.raw() & 0b111 != 0 {

@@ -86,7 +86,7 @@ use super::telemetry::{CollectReason, CollectionRecord, PhaseTimes};
 use super::trace::Trace;
 use super::verify::{self, GcVerify};
 use super::walks::TreeWalks;
-use super::{GC_CHECK, Heap, HeapObjectData, HostId, HostPayload, IdentifierData, SharedHeap};
+use super::{GC_CHECK, Heap, HeapObjectData, HostId, HostPayload, SharedHeap};
 use crate::environment::next_epoch;
 use crate::tagged_value::{HeapIndex, TaggedValue};
 use patina_gc::{Address, HeapSlot, ObjectModel, PendingKeys, Word};
@@ -161,6 +161,10 @@ pub struct MarkBits {
     /// of its set.
     #[cfg(test)]
     pub(crate) immortals: usize,
+    /// While a marking runs its walk state holds this set and the next
+    /// ([`TreeWalks::note_scope_set`]), where the marker of either kind can
+    /// write them (5c.10, #1055).
+    ///
     /// One bit per entry of the heap's scope-set table (#788): set for id 0
     /// when it is made, so that the empty set is never freed, and for the
     /// set of each identifier marking traces. The sweep frees the entries
@@ -1713,6 +1717,7 @@ impl<'h> GcVisitor<'h> {
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             tracing: TaggedValue::DEAD_SLOT,
         };
+        visitor.walks.take_entries(&mut visitor.marks);
         trace_heap_roots(heap, &mut visitor);
         visitor
     }
@@ -1933,6 +1938,7 @@ impl<'h> GcVisitor<'h> {
         self.drain();
         self.marks.frame_bytes += self.walks.take_frame_bytes();
         self.marks.watch = self.walks.take_watch();
+        self.walks.give_entries_back(&mut self.marks);
         self.marks
     }
 
@@ -2174,30 +2180,6 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
                 for &word in words.iter() {
                     edges.value(word);
                 }
-            }
-
-            // Its name's symbol (#790), which this edge keeps: the intern
-            // table is weak (5c.6), and holds no relinked one's.
-            // Its set's id, recorded so that the sweep keeps the set (#788):
-            // the table holds sets of scope ids, which hold no value, and is
-            // no root.
-            HeapObjectData::Identifier(IdentifierData {
-                name,
-                scopes,
-                source,
-                // A flag.
-                written: _,
-                // A flag: whether `name` is a relinked spelling's symbol.
-                relinked: _,
-            }) => {
-                edges.value(*name);
-                edges.scope_set(scopes.index());
-                // No value: the id of its location's entry, recorded so
-                // that the sweep keeps the entry (#791). The document
-                // tables hold spans and chains, and are no root. An
-                // identifier with no location sets bit 0, which is no
-                // entry's and is never read.
-                edges.source(source.index());
             }
 
             HeapObjectData::Macro {
@@ -2609,15 +2591,30 @@ impl Heap {
             ),
         };
         // The document table compacted (#791): each live identifier takes
-        // its entry's new id. A pass over the object arena, only in a sweep
+        // its entry's new id. A pass over the blocks' marks, only in a sweep
         // that freed an entry below a live one, which a collection that
         // read, expanded or evaluated nothing since the last does not.
         if let Some(renumbering) = renumbering {
-            for object in &mut self.objects {
-                if let HeapObjectData::Identifier(identifier) = object {
-                    identifier.source = renumbering.apply(identifier.source);
+            self.renumber_sources(&renumbering, |each| match &marks.pairs {
+                PairMarks::Region { .. } => self
+                    .region
+                    .as_ref()
+                    .expect("the heap's collector, back after its major")
+                    .each_marked(super::layouts::Identifier::KIND, each),
+                #[cfg(test)]
+                PairMarks::Reference(set) => {
+                    for &start in set {
+                        let start = patina_gc::Address::new(start);
+                        let header = self.regions().word_slot(start).load().raw();
+                        if header & super::block_objects::HEADER_CODE
+                            == super::block_objects::IDENTIFIER
+                        {
+                            each(start);
+                        }
+                    }
                 }
-            }
+                PairMarks::Dead => {}
+            });
         }
         // A check build's part: every dead plain port's entry is gone, and
         // every dead file port was queued; and every placeholder and weak
@@ -3105,14 +3102,12 @@ impl ArenaEdges for GcVisitor<'_> {
 
     #[inline(always)]
     fn scope_set(&mut self, index: usize) {
-        if self.marks.scope_sets.set(index) {
-            self.walks.carry_set(self.heap.scope_sets.at(index));
-        }
+        self.walks.note_scope_set(index);
     }
 
     #[inline(always)]
     fn source(&mut self, index: usize) {
-        self.marks.sources.set(index);
+        self.walks.note_source(index);
     }
 
     #[inline(always)]

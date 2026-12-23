@@ -404,25 +404,23 @@ impl Heap {
         name.is_some() && name == self.get_symbol_name(b)
     }
 
-    /// `eqv?` of `a` and `b`, two objects that are not one, of which at
-    /// least one is no arena object: a symbol and an identifier are one if
-    /// the identifier's name is the symbol, since each spelling is one
-    /// interned symbol (#790). A relinked identifier's name is a symbol no
-    /// table holds, which shares its spelling with the symbol quote
-    /// stripping interns, so its spelling is compared.
+    /// `eqv?` of `a` and `b`, two objects that are not one, where each is a
+    /// symbol or an identifier: by their names' words, since each spelling
+    /// is one interned symbol (#790). A relinked identifier's name is a
+    /// symbol no table holds, which shares its spelling with another
+    /// relinked identifier's, or with the symbol quote stripping interns, so
+    /// its spelling is compared, as two symbols' are.
     #[cold]
     pub(super) fn names_eqv(&self, a: TaggedValue, b: TaggedValue) -> bool {
-        let names = |symbol, other| {
-            (self.identifier(other)).is_some_and(|data| {
-                data.name == symbol || (data.relinked && self.are_namesakes(data.name, symbol))
-            })
-        };
-        if a.is_block_object() && b.is_block_object() {
-            self.are_namesakes(a, b)
-        } else if a.is_block_object() {
-            names(a, b)
-        } else {
-            names(b, a)
+        match (self.identifier(a), self.identifier(b)) {
+            (None, None) => self.are_namesakes(a, b),
+            (x, y) => {
+                let name = |data: Option<super::IdentifierData>, value| {
+                    data.map_or((value, false), |data| (data.name, data.relinked))
+                };
+                let ((a, a_relinked), (b, b_relinked)) = (name(x, a), name(y, b));
+                a == b || ((a_relinked || b_relinked) && self.are_namesakes(a, b))
+            }
         }
     }
 

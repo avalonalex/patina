@@ -1,7 +1,7 @@
 //! The context, the funnel and the reshaped reads (#703).
 
 use super::*;
-use crate::heap::{HeapObjectData, new_shared_heap};
+use crate::heap::new_shared_heap;
 use crate::{GcDriver, Instance, NoGcScope, SharedHeap};
 
 /// Run `f` with the driver's context over a fresh heap.
@@ -314,10 +314,8 @@ fn a_frame_write_through_a_shared_context_refuses_a_namespace() {
 
 /// The id of the identifier `v`'s set in its heap's table (#788).
 fn set_id_of(cx: &Cx<'_>, v: Value<'_>) -> crate::heap::scope_sets::ScopeSetId {
-    match cx.heap.borrow().get_object(v.tagged()) {
-        HeapObjectData::Identifier(identifier) => identifier.scopes,
-        other => panic!("not an identifier: {other:?}"),
-    }
+    let data = cx.heap.borrow().identifier(v.tagged());
+    data.expect("an identifier").scopes
 }
 
 /// A scope walk makes, and interns, each distinct set once (#788): two
@@ -452,10 +450,8 @@ fn copies_of_an_identifier_keep_its_location_and_write_no_entry() {
 /// The word the identifier `v` holds as its name (#790).
 /// The word the identifier `v` holds as its name (#790).
 fn name_of(cx: &Cx<'_>, v: Value<'_>) -> TaggedValue {
-    match cx.heap.borrow().get_object(v.tagged()) {
-        HeapObjectData::Identifier(identifier) => identifier.name,
-        other => panic!("not an identifier: {other:?}"),
-    }
+    let data = cx.heap.borrow().identifier(v.tagged());
+    data.expect("an identifier").name
 }
 
 /// An identifier's name is its spelling's interned symbol (#790): each
@@ -510,10 +506,7 @@ fn a_relinked_identifiers_spelling_stays_uninterned() {
         assert_ne!(name_of(cx, first), name_of(cx, elsewhere));
         assert_eq!(name_of(cx, copy), name_of(cx, first));
         assert!(
-            matches!(
-                cx.heap.borrow().get_object(copy.tagged()),
-                HeapObjectData::Identifier(crate::heap::IdentifierData { relinked: true, .. })
-            ),
+            cx.heap.borrow().identifier(copy.tagged()).unwrap().relinked,
             "a copy of a relinked identifier is relinked"
         );
         assert_eq!(

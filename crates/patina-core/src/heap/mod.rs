@@ -30,6 +30,7 @@ mod block_closures;
 mod block_code;
 mod block_conditions;
 mod block_ephemerons;
+mod block_identifiers;
 mod block_numbers;
 mod block_objects;
 mod block_pairs;
@@ -580,7 +581,6 @@ pub enum HeapObjectData {
         /// writes, through `&mut Heap` ([`Heap::write_record_field`]).
         fields: Box<[TaggedValue]>,
     },
-    Identifier(IdentifierData),
     Values(Vec<TaggedValue>),
     /// A full VM continuation (`call/cc`), as decision 18's interim shape
     /// has it (GC stage 4e.5, #945; Q1 (a) on #782): one object whose
@@ -629,7 +629,6 @@ impl HeapObjectData {
             HeapObjectData::Port(_) => HeapObjectType::Port,
             HeapObjectData::Macro { .. } => HeapObjectType::Macro,
             HeapObjectData::Record { .. } => HeapObjectType::Record,
-            HeapObjectData::Identifier(_) => HeapObjectType::Identifier,
             HeapObjectData::Values(_) => HeapObjectType::Values,
             HeapObjectData::VmContinuation { .. } => HeapObjectType::VmContinuation,
             HeapObjectData::VmDelimitedContinuation { .. } => {
@@ -1932,13 +1931,13 @@ impl Heap {
             self.is_interned_symbol(symbol),
             "an identifier's name is an interned symbol of its heap"
         );
-        self.alloc_object(HeapObjectData::Identifier(IdentifierData {
+        self.alloc_identifier_data(IdentifierData {
             name: symbol,
             scopes: ScopeSetId::EMPTY,
             source: SourceId::NONE,
             written: true,
             relinked: false,
-        }))
+        })
     }
 
     /// A relinked spelling's symbol (#837, #790): a symbol object the intern
@@ -1987,13 +1986,13 @@ impl Heap {
             "a relinked identifier's name is a symbol the intern table does not hold"
         );
         let scopes = self.scope_sets.intern(scopes);
-        self.alloc_object(HeapObjectData::Identifier(IdentifierData {
+        self.alloc_identifier_data(IdentifierData {
             name,
             scopes,
             source,
             written: false,
             relinked: true,
-        }))
+        })
     }
 
     /// The scope set at `id` in the heap's table (#788), for the tests.
@@ -2097,48 +2096,13 @@ impl Heap {
             },
             "an identifier's name is an interned symbol of its heap, or a relinked one's symbol"
         );
-        self.alloc_object(HeapObjectData::Identifier(IdentifierData {
+        self.alloc_identifier_data(IdentifierData {
             name,
             scopes,
             source,
             written,
             relinked,
-        }))
-    }
-
-    pub fn is_source_identifier(&self, value: TaggedValue) -> bool {
-        value.is_arena_object()
-            && matches!(
-                self.get_object(value),
-                HeapObjectData::Identifier(IdentifierData { written: true, .. })
-            )
-    }
-
-    /// The identifier `value`'s payload, copied out, or `None` if `value`
-    /// is no identifier (#791).
-    #[inline]
-    pub(crate) fn identifier(&self, value: TaggedValue) -> Option<IdentifierData> {
-        if !value.is_arena_object() {
-            return None;
-        }
-        match self.get_object(value) {
-            HeapObjectData::Identifier(data) => Some(*data),
-            _ => None,
-        }
-    }
-
-    /// Give the identifier `value` the location `source`: its payload's one
-    /// write after it is made. Only for an identifier made in the context
-    /// that calls this, beneath which nothing collects: the reader's, a
-    /// template's instantiation, and an expansion's stamp of the copies the
-    /// expansion made (`heap/documents.rs`, "Ids are set before a
-    /// collection sees them").
-    pub(crate) fn set_identifier_source(&mut self, value: TaggedValue, source: SourceId) {
-        self.object_checks.check("object", value);
-        match &mut self.objects[value.heap_index() as usize] {
-            HeapObjectData::Identifier(data) => data.source = source,
-            _ => unreachable!("set_identifier_source on a non-identifier"),
-        }
+        })
     }
 
     /// A copy of the identifier `original` located at `location`: the same
@@ -2155,12 +2119,7 @@ impl Heap {
     ) -> Option<TaggedValue> {
         let data = self.identifier(original)?;
         let source = self.documents.relocated(data.source, location);
-        Some(
-            self.alloc_object(HeapObjectData::Identifier(IdentifierData {
-                source,
-                ..data
-            })),
-        )
+        Some(self.alloc_identifier_data(IdentifierData { source, ..data }))
     }
 
     /// A copy of the identifier `original` whose form span is `form`, or
@@ -2176,12 +2135,7 @@ impl Heap {
     ) -> Option<TaggedValue> {
         let data = self.identifier(original)?;
         let source = self.documents.formed(data.source, form);
-        Some(
-            self.alloc_object(HeapObjectData::Identifier(IdentifierData {
-                source,
-                ..data
-            })),
-        )
+        Some(self.alloc_identifier_data(IdentifierData { source, ..data }))
     }
 
     /// Give the identifier `value` the form span `form`, or none, in place
@@ -2630,15 +2584,8 @@ impl Heap {
     /// its set lent from the heap's scope-set table (#788).
     #[inline]
     pub fn get_identifier_data(&self, tv: TaggedValue) -> Option<(&str, &crate::scope::ScopeSet)> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Identifier(IdentifierData { name, scopes, .. }) => {
-                Some((self.symbol_spelling(*name), self.scope_sets.get(*scopes)))
-            }
-            _ => None,
-        }
+        let (name, scopes) = self.identifier_name(tv)?;
+        Some((self.symbol_spelling(name), self.scope_sets.get(scopes)))
     }
 
     /// The spelling of `symbol`, an identifier's name (#790). It lends the
@@ -2655,9 +2602,6 @@ impl Heap {
     /// interned every spelling, so that the datum is the symbol any reader
     /// of that spelling gets.
     pub fn identifier_datum(&mut self, tv: TaggedValue) -> Option<TaggedValue> {
-        if !tv.is_arena_object() {
-            return None;
-        }
         let IdentifierData { name, relinked, .. } = self.identifier(tv)?;
         if !relinked {
             return Some(name);
@@ -2754,12 +2698,6 @@ impl Heap {
         tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Record { .. })
     }
 
-    /// Check if value is an identifier
-    #[inline]
-    pub fn is_identifier(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Identifier(_))
-    }
-
     /// Get the name from a symbol or identifier
     ///
     /// Returns Some(name) if the value is a Symbol or Identifier, None otherwise.
@@ -2767,14 +2705,9 @@ impl Heap {
     /// identifier names need to be checked.
     #[inline]
     pub fn get_symbol_or_identifier_name(&self, tv: TaggedValue) -> Option<&str> {
-        if !tv.is_arena_object() {
-            return self.get_symbol_name(tv);
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Identifier(IdentifierData { name, .. }) => {
-                Some(self.symbol_spelling(*name))
-            }
-            _ => None,
+        match self.identifier_name(tv) {
+            Some((name, _)) => Some(self.symbol_spelling(name)),
+            None => self.get_symbol_name(tv),
         }
     }
 
@@ -3022,6 +2955,7 @@ impl Heap {
                 Some(BlockObject::Ephemeron) => "ephemeron",
                 Some(BlockObject::Condition) => "error-object",
                 Some(BlockObject::RecordType) => "record-type",
+                Some(BlockObject::Identifier) => "identifier",
                 None => "unknown",
             };
         }
@@ -3033,7 +2967,6 @@ impl Heap {
                 HeapObjectData::Port(_) => "port",
                 HeapObjectData::Macro { .. } => "macro",
                 HeapObjectData::Record { .. } => "record",
-                HeapObjectData::Identifier(_) => "identifier",
                 HeapObjectData::Values(_) => "values",
                 HeapObjectData::VmContinuation { .. } => "continuation",
                 HeapObjectData::VmDelimitedContinuation { .. } => "continuation",
@@ -3225,29 +3158,6 @@ impl Heap {
             (HeapObjectData::BigInt(a_val), HeapObjectData::BigInt(b_val)) => a_val == b_val,
             // Rational comparison
             (HeapObjectData::Rational(a_val), HeapObjectData::Rational(b_val)) => a_val == b_val,
-            // Native Identifier comparison (eqv? compares by name only, like
-            // symbols): by the names' words, since each spelling is one
-            // interned symbol (#790). A relinked identifier's name is a
-            // symbol no table interns, which shares its spelling with
-            // another relinked identifier's, or with the symbol quote
-            // stripping interns, so its spelling is compared, as every
-            // identifier's was before.
-            (
-                HeapObjectData::Identifier(IdentifierData {
-                    name: a,
-                    relinked: a_relinked,
-                    ..
-                }),
-                HeapObjectData::Identifier(IdentifierData {
-                    name: b,
-                    relinked: b_relinked,
-                    ..
-                }),
-            ) => {
-                a == b
-                    || ((*a_relinked || *b_relinked)
-                        && self.symbol_spelling(*a) == self.symbol_spelling(*b))
-            }
             // A procedure, a record type and a record are their slots
             // (4g.7, #1025), which the raw compare above answers.
             _ => false,

@@ -37,20 +37,20 @@ use crate::collector::{HeapError, MutatorSet, WeakRegistry};
 use crate::config::HeapConfig;
 use crate::finalize::FinalRegistry;
 use crate::foreign::{ForeignSpace, NoForeign};
-use crate::layout::{GRANULE, KindId, ObjectModel};
+use crate::layout::{GRANULE, HeaderRule, KindId, ObjectModel};
 use crate::meta::STATE;
 use crate::mutator::Mutator;
 use crate::reservation::Reservation;
 use crate::roots::Roots;
 use crate::space::blocks::{BlockIndex, MEDIUM_MAX, block_state, space_id};
-use crate::space::mark::Refusal;
+use crate::space::mark::{HEADER_LOW, Refusal};
 use crate::space::marker::{KINDS, KindMarks, MarkCounts, Marker};
 use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
 use crate::stats::{GcStats, PhaseTimes};
 use crate::visit::RootPass;
 use crate::vm::VirtualMemory;
 use crate::weak::HostTable;
-use crate::word::Word;
+use crate::word::{Address, Word};
 
 /// A step of §9.9's epilogue, by its number there; step 4 was removed
 /// (row 11's ruling of 2026-11-28 on #782), and its number is kept.
@@ -424,6 +424,39 @@ impl<M: ObjectModel> MarkRegion<M> {
         }
     }
 
+    /// Hand `f` the start of every object of `kind`, a headered one, that the
+    /// last major marked, by the small-object and non-moving blocks' start
+    /// bytes. For an embedder's table whose sweep renumbers its entries: each
+    /// live object that names one takes the new number (core's identifiers;
+    /// 5c.10, #1055). It reads every such block's metadata, so it is run only
+    /// where an entry moved. Read as [`Self::is_marked`] is: right after a
+    /// major, before anything allocates.
+    pub fn each_marked(&self, kind: KindId, f: &mut dyn FnMut(Address)) {
+        let HeaderRule::Typed { code } = M::LAYOUT.kind(kind).header else {
+            panic!("each_marked asked of {kind:?}, which has no header to tell it by");
+        };
+        let regions = self.spaces.regions();
+        let (epoch, major) = (self.spaces.epoch().get(), self.spaces.major());
+        for k in 0..self.spaces.pool().committed_blocks() {
+            let block = BlockIndex::new(k);
+            let entry = regions.entry(block);
+            // A block the major counted nothing in holds nothing it marked.
+            if !space_id::is_swept(entry.space()) || entry.counted_epoch() != major {
+                continue;
+            }
+            let base = regions.block_addr(block).get();
+            for (g, meta) in regions.block_meta(block).iter().enumerate() {
+                if meta.load() & STATE != epoch {
+                    continue;
+                }
+                let start = Address::new(base + g * GRANULE);
+                if regions.slot(start).load().raw() & 0xFFFF == u64::from(code) << 8 | HEADER_LOW {
+                    f(start);
+                }
+            }
+        }
+    }
+
     /// The cumulative statistics: [`GcStats::collections`] and
     /// [`GcStats::complete`], and the phases of the last major: `roots` the
     /// providers' tracing, `mark` the drain and step 2's fixpoint, `weak`
@@ -717,6 +750,130 @@ mod tests {
     use crate::word::{Address, BWP, GC_POISON, Word};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+
+    /// The entries noted, by the walk state of [`Tabled`]'s marker: each
+    /// call's header length bits and entry word, in the order of the calls.
+    #[derive(Default)]
+    struct Noted(Vec<(u64, u64)>);
+
+    impl crate::visit::WalkState<Tabled> for Noted {}
+
+    fn note(walks: &mut Noted, header: Word, entry: Word) {
+        walks.0.push((header.raw() >> 16, entry.raw() >> 3));
+    }
+
+    crate::declare_layouts! {
+        model Tabled;
+        table TABLED;
+        walks: Noted;
+        note_entries: note;
+        kind Cons = 0 {
+            tag: 0b0100,
+            fields { car: value, cdr: value }
+        }
+        kind Named = 1 {
+            tag: 0b1111,
+            header: 1,
+            fields { name: value, entry: entry }
+        }
+        kind Other = 2 {
+            tag: 0b1111,
+            header: 2,
+            fields { name: value, entry: fixnum }
+        }
+    }
+
+    // SAFETY: test-only. The entry and fixnum fields hold fixnums, no kind
+    // is exempt from the barrier, and there is no foreign tag nor length.
+    unsafe impl crate::LayoutPromise for Tabled {}
+
+    // SAFETY: test-only. It reports the one word it holds, pinned.
+    unsafe impl RootProvider<Tabled> for Word {
+        fn trace_roots(&self, _: RootPass, visitor: &mut dyn SlotVisitor<Tabled>) {
+            visitor.pinned(*self);
+        }
+    }
+
+    /// A marked object with an `entry` field has its header and the field's
+    /// word handed to the model's function, a dead one's and another kind's
+    /// not, and what the object holds is marked beside; and `each_marked`
+    /// hands over the starts of exactly the marked objects of the kind asked
+    /// for, whose words can be written there (5c.10, #1055).
+    #[test]
+    fn a_marked_objects_entries_are_noted_and_its_kind_walked() {
+        const { assert!(!Named::LAYOUT.is_pointer_free()) };
+        let size = 2 << 20;
+        let reservation = Reservation::new_in(Box::new(VecBacked), size, size).unwrap();
+        let mut gc = MarkRegion::<Tabled>::with_reservation(reservation).unwrap();
+        let mut carrier = TestCarrier::new();
+        // SAFETY: not registered yet.
+        gc.bind_mutator(unsafe { carrier.get_mut() });
+        let mut mutators = MutatorSet::new();
+        // SAFETY: the carrier stays at its address until it drops, after the
+        // set is cleared below; nothing takes `&mut` to it meanwhile.
+        unsafe { mutators.register(carrier.ptr()) };
+        let write = |words: &[u64], tag: u64| {
+            let start = gc.alloc(carrier.get(), words.len() * 8).addr().get();
+            for (k, &word) in words.iter().enumerate() {
+                let at = Address::new(start + 8 * k);
+                gc.spaces().regions().slot(at).store(Word::from_raw(word));
+            }
+            let word = Word::from_raw(start as u64 | tag);
+            (start, gc.spaces().regions().stamped(word).raw())
+        };
+        let count = if cfg!(miri) { 300 } else { 3000 };
+        let (mut list, mut kept) = (0u64, Vec::new());
+        // Enough for several blocks, so the walk crosses them.
+        for n in 0..count {
+            let (_, leaf) = write(&[fixnum(n).raw(), 0], PAIR);
+            let object = |code: u64| [n << 16 | code << 8 | 0x81, leaf, fixnum(n).raw(), 0];
+            let (start, named) = write(&object(1), OTHER);
+            let (_, other) = write(&object(2), OTHER);
+            if n % 3 == 0 {
+                let (_, tail) = write(&[named, list], PAIR);
+                (_, list) = write(&[other, tail], PAIR);
+                kept.push((start, n));
+            }
+        }
+        let root = Word::from_raw(list);
+        let mut walks = Noted::default();
+        let lent: [&dyn RootProvider<Tabled>; 1] = [&root];
+        let set = RootSet::default();
+        gc.major(
+            &mut mutators,
+            &Roots::new(&lent, &set),
+            &mut walks,
+            &mut WeakRegistry::default(),
+        );
+        walks.0.sort_unstable();
+        let noted: Vec<_> = kept.iter().map(|&(_, n)| (n, n)).collect();
+        assert_eq!(walks.0, noted, "each marked object once, and no other");
+        assert_eq!(gc.last_marked_of(Named::KIND).objects, count / 3);
+        // Made since: young, so no mark of the major's, whatever they hold.
+        for n in 0..count {
+            let start = gc.alloc(carrier.get(), 32).addr().get();
+            for (k, word) in [n << 16 | 1 << 8 | 0x81, 0, 0, 0].into_iter().enumerate() {
+                let slot = gc.spaces().regions().slot(Address::new(start + 8 * k));
+                slot.store(Word::from_raw(word));
+            }
+        }
+        let mut starts = Vec::new();
+        gc.each_marked(Named::KIND, &mut |start| {
+            starts.push(start.get());
+            let at = Address::new(start.get() + 16);
+            gc.spaces().regions().slot(at).store(fixnum(7));
+        });
+        starts.sort_unstable();
+        let mut named: Vec<_> = kept.iter().map(|&(start, _)| start).collect();
+        named.sort_unstable();
+        assert_eq!(starts, named, "the marked ones of the kind, each once");
+        let first = Address::new(kept[0].0 + 16);
+        assert_eq!(gc.spaces().regions().slot(first).load(), fixnum(7));
+        mutators = MutatorSet::new();
+        // SAFETY: the set is cleared above.
+        gc.unbind_mutator(unsafe { carrier.get_mut() });
+        drop(mutators);
+    }
 
     const PAIR: u64 = 0b0100;
     const VECTOR: u64 = 0b0110;

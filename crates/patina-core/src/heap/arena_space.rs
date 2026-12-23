@@ -256,15 +256,12 @@ impl<V: ForeignVisitor<CoreModel> + ?Sized> ArenaEdges for ArenaTrace<'_, '_, '_
 
     #[inline(always)]
     fn scope_set(&mut self, index: usize) {
-        if self.space.marks.scope_sets.set(index) {
-            let heap = self.space.heap;
-            self.out.walks().carry_set(heap.scope_sets.at(index));
-        }
+        self.out.walks().note_scope_set(index);
     }
 
     #[inline(always)]
     fn source(&mut self, index: usize) {
-        self.space.marks.sources.set(index);
+        self.out.walks().note_source(index);
     }
 
     fn link_table(&mut self, links: &Rc<crate::link_table::LinkTable>) {
@@ -658,6 +655,7 @@ pub(crate) fn mark_with_region(
         let shared = &*heap;
         let mut walks = TreeWalks::marking(shared);
         let mut space = ArenaSpace::new(shared);
+        walks.take_entries(&mut space.marks);
         let own = HeapRoots(shared);
         let mut lent: Vec<&dyn RootProvider<CoreModel>> = vec![&own];
         lent.extend_from_slice(roots);
@@ -686,7 +684,8 @@ pub(crate) fn mark_with_region(
             &mut steps,
         );
         let finals = std::mem::take(&mut weak.finals);
-        let marks = space.finish();
+        let mut marks = space.finish();
+        walks.give_entries_back(&mut marks);
         let frame_bytes = walks.take_frame_bytes();
         let watch = walks.take_watch();
         (marks, frame_bytes, watch, finals, steps.dead_symbols)

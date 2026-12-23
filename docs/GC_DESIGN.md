@@ -91,7 +91,7 @@ objects: Vec<HeapObjectData>,               // free_objects
 Pairs are in none of them: since 5b.5 (#1054) a pair is a granule of the
 collector's blocks, below, and its word is the granule's address (§3.2).
 
-- `HeapObjectData` has 10 variants beside `Free` (`pub enum
+- `HeapObjectData` has 9 variants beside `Free` (`pub enum
   HeapObjectData`). A VM code descriptor is none of them since 5c.3
   (#1055): it is a `T_CODE` object in the non-moving space (§5.2's "Code
   descriptors"). Nor is a VM closure since 5c.4: it is a headerless object
@@ -104,7 +104,8 @@ collector's blocks, below, and its word is the granule's address (§3.2).
   object of the non-moving space since (§4.7). Nor, since 5c.10, are a
   captured variable's cell, a promise, its box, a prompt tag, a label
   placeholder and a syntactic keyword's marker, nor a flonum, a complex
-  number, an ephemeron, an error object and a record type (§3.2).
+  number, an ephemeron, an error object, a record type and an identifier
+  (§3.2).
 - The arenas' allocators (`Heap::alloc_vector`, `alloc_string_chars`, and
   the private `alloc_object` beneath the typed object allocators) pop a
   slot from the arena's free list, and push a new one only when the list is
@@ -321,6 +322,16 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   reads them. A record's `equal?` hash starts with its type's name's hash,
   where it was the type's slot until 5c.10: an address would change a table's
   order from run to run.
+- **Identifiers** (5c.10; `heap/block_identifiers.rs`), in the small-object
+  space's pairs' lane, since the lists that program text is hold them: 32 B, a
+  header, whose payload is the scope set's id (§9.9) and the two flags,
+  `written` and `relinked`, the name's symbol, and the location's id (§9.1).
+  Neither id is a value, and each table's sweep must know which entries live
+  identifiers name, so the location's word has a role of its own in the
+  layout table, `entry`: the marker hands it, with the header, to the
+  function `note_entries:` names, which sets both bits in the walk state. It
+  has no heap to lend there, so a set's scopes, which decide whether an
+  introduced definition lives (§9.10), are read by the walk state's drain.
 
 **A `111` word is told by magnitude** since 5c.2 (#1055): any of its bits
 36–47 set means a block address, none an arena index (#1052's rule;
@@ -928,7 +939,10 @@ memory between collections. No `TaggedValue` or `HeapObjectData` change.
 The scope-set table's bitmap, `scope_sets`, has id 0's bit set when it is
 made: marking an identifier sets its set's bit, as marking a macro object sets
 its template scopes' (#789), and the sweep frees every entry whose bit is
-clear (§4.5, §9.9, #788). It was never the weak-id seam, which
+clear (§4.5, §9.9, #788). While a marking runs, its walk state holds this
+bitmap and the locations', `sources` (`TreeWalks`' `MarkedEntries`), so that
+an identifier of the blocks and a macro object of the arenas note theirs alike
+(5c.10, #1055). It was never the weak-id seam, which
 4e.5 deleted (#945). The intern table was a root until 5c.6 made it weak
 (§9.2): no trace reports its symbols, and a major drops the entries of those
 it found dead before anything can look one up. The core-syntax markers, which
@@ -953,7 +967,7 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 |---------|----------|
 | `BigInt`, `Rational`, `Bytevector`, `Port` (its `PortTable` entry's number, #785) | leaf |
 | a prompt tag (5c.10: no arena variant) | `name`, a symbol of the name it was made with (4g.2, #1020), which the intern table does not hold, so this edge alone keeps it and a dead tag's name is swept with it; `id` numbers its written form. Identity is the word, on both backends: a VM prompt holds the tag's word, and so does a tree-walker `PromptFrame`, whose derived trace visits it |
-| `Identifier` | `name`, its spelling's symbol (§9.1, #790): interned, for every identifier but a relinked one, whose symbol no table holds; either way this edge keeps it, since the table is weak (5c.6, §9.2); and no value besides: `scopes` sets its set's bit in `MarkBits::scope_sets` (§4.2, §9.9, #788) and `source` its location entry's bit (§9.1, #791), which the sweep reads; `written` and `relinked` are flags |
+| an identifier (5c.10: no arena variant) | `name`, its spelling's symbol (§9.1, #790): interned, for every identifier but a relinked one, whose symbol no table holds; either way this edge keeps it, since the table is weak (5c.6, §9.2); and no value besides: `scopes` sets its set's bit in `MarkBits::scope_sets` (§4.2, §9.9, #788) and `source` its location entry's bit (§9.1, #791), which the sweep reads; `written` and `relinked` are flags |
 | a complex number (5c.10: no arena variant, nor has a flonum, a leaf) | its real and imaginary parts |
 | an error object (5c.10: no arena variant) | its message, a string, its irritants, a list, and a custom kind's name, a string or `#f`; which kind it is, in its header, is no value |
 | a record type (5c.10: no arena variant) | its name, a symbol, and the vector of its fields' names, symbols (4g.5, #1023), which these edges keep, the intern table being weak (5c.6); its identity is its word, which `define-record-type`'s generativity needs |
@@ -1058,9 +1072,9 @@ The syntax tables are swept beside the arenas, before any slot is reused:
 the scope-set table frees every set no marked identifier carries (#788), and
 the document tables every location entry, dropping a document slot left with
 no entry (#791). The document tables then compact: the entries kept are
-numbered again from 1, and after the object arena's sweep has made the dead
-identifiers tombstones, one pass over the object arena gives each live
-identifier its entry's new id. Only a sweep that moved an entry makes the
+numbered again from 1, and one pass over the blocks' start bytes
+(`MarkRegion::each_marked`, 5c.10) gives each identifier the major marked its
+entry's new id. Only a sweep that moved an entry makes the
 pass, so a collection after which nothing was read, expanded or evaluated
 makes none (§9.1).
 
@@ -4658,8 +4672,8 @@ The document tables are not **a root**. Marking an identifier sets its entry's b
 collection's mark bits; the sweep frees every entry whose bit is clear,
 drops a slot left with no entry, and numbers the entries kept again from 1,
 in their order; the heap gives each live identifier its entry's new id in the
-same sweep, in a pass over the object arena that only a sweep which moved an
-entry makes. No id is kept outside an identifier, and check builds panic on
+same sweep, in a pass over the blocks' start bytes that only a sweep which
+moved an entry makes. No id is kept outside an identifier, and check builds panic on
 the read of an id past the compacted table. The document tables charge their
 buffers as external bytes (§6), and `(gc-stats)`'s `documents` reads their
 slots. Compaction of a streaming document is another matter, and frees no
