@@ -703,8 +703,6 @@ pub(crate) mod imp {
             // its cell since 5c.8 among them (#1055).
             let arena = if value.is_in_blocks() {
                 Arena::Pair
-            } else if value.is_vector() {
-                Arena::Vector
             } else if value.is_string() {
                 Arena::String
             } else if value.is_arena_object() {
@@ -811,8 +809,8 @@ pub(crate) mod imp {
                 if s.block_objects.len() <= i {
                     s.block_objects.resize(i + 1, (0, 0));
                 }
-                let bytes = u32::try_from(headered.next_multiple_of(16));
-                let bytes = bytes.expect("a block object is at most a space's largest");
+                // A vector over 4 GiB is counted as 4 GiB.
+                let bytes = u32::try_from(headered.next_multiple_of(16)).unwrap_or(u32::MAX);
                 s.block_objects[i] = (bytes, class_of(arena, variant) as u8);
             }
             s.allocations += 1;

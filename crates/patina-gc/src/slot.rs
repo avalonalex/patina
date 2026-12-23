@@ -152,6 +152,28 @@ impl HeapSlot {
         unsafe { slot.as_ref() }
     }
 
+    /// The `len` slots from `address`, inside the allocation `base` points
+    /// into: an object's tail, for an embedder's accessor that reads it
+    /// whole (5d.2, #1056).
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::at`]'s, for each of the `len` words from `address`.
+    #[inline(always)]
+    pub unsafe fn slice_at<'s>(base: NonNull<u8>, address: Address, len: usize) -> &'s [HeapSlot] {
+        debug_assert!(address.is_aligned(8), "slots at an unaligned address");
+        debug_assert!(
+            address.get() as u64 >> crate::word::STAMP_SHIFT == 0,
+            "slots at an address with stamp bits set"
+        );
+        let first = (base.as_ptr() as *const HeapSlot).with_addr(address.get());
+        // SAFETY: the caller's contract, for every word: aligned, inside what
+        // `base`'s provenance covers, mapped for `'s`, and reached only
+        // through slots meanwhile; a `HeapSlot` is valid for any 8 bytes of
+        // a word, and has interior mutability, so the slices may overlap.
+        unsafe { std::slice::from_raw_parts(first, len) }
+    }
+
     /// The slot a block reference's word names: [`Self::at`] the word's
     /// address, its tag and stamp masked ([`Address::of_word`]; ruling T2-1
     /// (a) on #1052: the stamp is masked in `HeapSlot`).

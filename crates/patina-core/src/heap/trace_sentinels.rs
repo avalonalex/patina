@@ -1113,6 +1113,26 @@ fn promise_states() {
     super::sentinels::assert_freed(&heap, let_go, "the box the inner promise let go");
 }
 
+/// A vector's elements (5d.2, #1056): the first, the last and one between,
+/// of a vector of the small-object space's lines, of one over a line, and of
+/// one of the large-object space, whose last element is past a marker's
+/// first range entry.
+#[test]
+fn vector_elements() {
+    let mut heap = Heap::new();
+    let mut s = Sentinels::new(&mut heap);
+    let mut roots = Vec::new();
+    for len in [3, 200, 20_000] {
+        let mut elements = vec![TaggedValue::NULL; len];
+        elements[0] = s.pair(&mut heap, format!("Vector.values[0] of {len}"));
+        elements[len / 2] = s.string(&mut heap, format!("Vector.values[mid] of {len}"));
+        elements[len - 1] = s.vector(&mut heap, format!("Vector.values[last] of {len}"));
+        roots.push(heap.alloc_vector(elements));
+    }
+    collect_from(&mut heap, &roots);
+    s.assert_survived(&heap);
+}
+
 #[test]
 fn values_elements() {
     objects_keep_their_sentinels(|_, heap, s| {

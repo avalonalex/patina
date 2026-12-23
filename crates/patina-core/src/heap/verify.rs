@@ -221,7 +221,6 @@ pub(crate) fn walk(
         heap,
         follow,
         pairs: FxHashSet::default(),
-        vectors: BitSet::new(heap.vectors.len()),
         strings: BitSet::new(heap.strings.len()),
         objects: BitSet::new(heap.objects.len()),
         worklist: Vec::new(),
@@ -295,7 +294,6 @@ struct Verifier<'h> {
     follow: bool,
     /// The pairs reached, by address (5b.5, #1054).
     pairs: FxHashSet<usize>,
-    vectors: BitSet,
     strings: BitSet,
     objects: BitSet,
     worklist: Vec<TaggedValue>,
@@ -325,15 +323,7 @@ impl Verifier<'_> {
             self.check_pair(tv);
             return;
         }
-        let (arena, len, checks, seen, leaf) = if tv.is_vector() {
-            (
-                "vector",
-                heap.vectors.len(),
-                &heap.vector_checks,
-                &mut self.vectors,
-                false,
-            )
-        } else if tv.is_string() {
+        let (arena, len, checks, seen, leaf) = if tv.is_string() {
             (
                 "string",
                 heap.strings.len(),
@@ -406,6 +396,8 @@ impl Verifier<'_> {
             self.report.violations.push(Violation {
                 arena: if tv.is_pair() {
                     "pair"
+                } else if tv.is_vector() {
+                    "vector"
                 } else if tv.is_closure() {
                     "closure"
                 } else {
@@ -669,15 +661,16 @@ mod tests {
         assert!(walk(&heap, &[&roots], false).violations.is_empty());
     }
 
-    /// A reference past its arena's end, reported, never read; for a pair,
-    /// in the blocks since 5b.5 (#1054), an address outside their data.
+    /// A reference past its arena's end, reported, never read; for a pair
+    /// and a vector, in the blocks since 5b.5 (#1054) and 5d.2 (#1056), an
+    /// address outside their data.
     #[test]
     fn a_reference_past_its_arena_is_reported() {
         let heap = Heap::new();
-        let end = heap.vectors.len() as HeapIndex;
+        let end = heap.strings.len() as HeapIndex;
         // SAFETY: the value goes only to the verifier, which bounds-checks
         // its index before it reads anything: the case under test.
-        let past = unsafe { TaggedValue::vector(end + 5) };
+        let past = unsafe { TaggedValue::string(end + 5) };
         let below = heap.regions().data_base().get() as u64 - 64;
         // SAFETY: as `past`'s: the verifier checks the address is a
         // granule of the data before it reads anything.
@@ -687,11 +680,21 @@ mod tests {
             report.violations,
             vec![violation(outside, Verdict::OutOfRange, None)]
         );
-        let report = walk(&heap, &[&Roots::of(&[past])], true);
+        // SAFETY: as `outside`'s.
+        let vector = unsafe { TaggedValue::from_word(Word::from_raw(below | 0b100)) };
+        let report = walk(&heap, &[&Roots::of(&[vector])], true);
         assert_eq!(
             report.violations,
             vec![Violation {
                 arena: "vector",
+                ..violation(vector, Verdict::OutOfRange, None)
+            }]
+        );
+        let report = walk(&heap, &[&Roots::of(&[past])], true);
+        assert_eq!(
+            report.violations,
+            vec![Violation {
+                arena: "string",
                 ..violation(past, Verdict::OutOfRange, None)
             }]
         );

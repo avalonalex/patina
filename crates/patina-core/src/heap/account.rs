@@ -166,8 +166,6 @@ use crate::tagged_value::TaggedValue;
 
 /// Bytes of one pair slot: the whole of a pair.
 pub const PAIR_SLOT_BYTES: usize = size_of::<(TaggedValue, TaggedValue)>();
-/// Bytes of one vector slot, before the elements it owns.
-pub const VECTOR_SLOT_BYTES: usize = size_of::<Vec<TaggedValue>>();
 /// Bytes of one string slot, before the characters it owns.
 pub const STRING_SLOT_BYTES: usize = size_of::<Vec<char>>();
 /// Bytes of one object slot, before its payload.
@@ -223,12 +221,6 @@ pub fn descriptor_limit() -> Option<usize> {
 #[cfg(not(unix))]
 pub fn descriptor_limit() -> Option<usize> {
     None
-}
-
-/// A vector's payload: its element buffer, at capacity.
-#[inline]
-pub(crate) fn vector_payload(elements: &Vec<TaggedValue>) -> usize {
-    elements.capacity() * VALUE_BYTES
 }
 
 /// A string's payload: its character buffer, at capacity (4 bytes a
@@ -1261,11 +1253,9 @@ impl Heap {
             .committed_blocks() as usize
             * patina_gc::space::blocks::BLOCK;
         let slots = pairs
-            + self.vectors.capacity() * VECTOR_SLOT_BYTES
             + self.strings.capacity() * STRING_SLOT_BYTES
             + self.objects.capacity() * OBJECT_SLOT_BYTES;
-        let payloads = self.vectors.iter().map(vector_payload).sum::<usize>()
-            + self.strings.iter().map(string_payload).sum::<usize>()
+        let payloads = self.strings.iter().map(string_payload).sum::<usize>()
             + self
                 .objects
                 .iter()

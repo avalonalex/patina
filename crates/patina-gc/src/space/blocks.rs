@@ -751,6 +751,32 @@ impl Regions {
         unsafe { HeapSlot::at(self.reservation.base(), address) }
     }
 
+    /// The `len` words from `address`, its low three bits cleared, as slots:
+    /// an embedder's accessor of an object's tail, read whole, as core's
+    /// vectors' elements are (5d.2, #1056). The run is checked at both its
+    /// ends, and the data is one range of addresses, so every word of it is
+    /// the data's, across blocks as a large object's are.
+    ///
+    /// # Panics
+    ///
+    /// If a word of the run is not in the data.
+    #[inline]
+    pub fn word_slots(&self, address: Address, len: usize) -> &[HeapSlot] {
+        let first = Address::new(address.get() & !7);
+        let Some(last) = len.checked_sub(1) else {
+            return &[];
+        };
+        let end = last.checked_mul(8).and_then(|n| n.checked_add(first.get()));
+        if self.block_of(first).is_none()
+            || end.is_none_or(|end| self.block_of(Address::new(end)).is_none())
+        {
+            refuse_granule(first);
+        }
+        // SAFETY: as `slot`'s, for each word: aligned, and between two words
+        // of the data, so in it.
+        unsafe { HeapSlot::slice_at(self.reservation.base(), first, len) }
+    }
+
     /// The word at `address` as a slot.
     ///
     /// # Panics

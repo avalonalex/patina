@@ -419,13 +419,14 @@ impl TaggedValue {
     }
 
     /// Whether this word names an object in the collector's blocks: a pair
-    /// (`011`, since 5b.5), a VM closure (`110`, since 5c.4), or a `111`
+    /// (`011`, since 5b.5), a vector (`100`, since 5d.2), a VM closure
+    /// (`110`, since 5c.4), or a `111`
     /// block address, a code descriptor (since 5c.3). Each of those tags
     /// names nothing else, but `111`, which the magnitude test splits
     /// ([`Self::is_block_object`]).
     #[inline(always)]
     pub fn is_in_blocks(self) -> bool {
-        self.is_pair() || self.is_closure() || self.is_block_object()
+        self.is_pair() || self.is_vector() || self.is_closure() || self.is_block_object()
     }
 
     /// Check if this is the null value (empty list)
@@ -501,14 +502,14 @@ impl TaggedValue {
         Self(((bits as u64) << Self::TAG_BITS) | Self::TAG_PAIR)
     }
 
-    /// Create a vector pointer from a heap index.
+    /// A vector's word of index-shaped bits, for the encoding's tests: no
+    /// arena allocates one since vectors moved into the collector's blocks
+    /// (5d.2, #1056), whose words are addresses (`heap/vectors.rs`).
     ///
     /// # Safety
     ///
-    /// `index` is a slot of the vector arena that holds the vector the word
-    /// is to name, in the heap the word will be read through: the contract
-    /// above.
-    #[inline(always)]
+    /// As [`Self::pair`]'s.
+    #[cfg(test)]
     pub(crate) unsafe fn vector(index: HeapIndex) -> Self {
         Self(((index as u64) << Self::TAG_BITS) | Self::TAG_VECTOR)
     }

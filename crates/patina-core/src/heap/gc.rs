@@ -74,9 +74,7 @@ use rustc_hash::FxHashSet;
 
 use std::cell::{Cell, RefCell};
 
-use super::account::{
-    self, GcThreshold, OBJECT_SLOT_BYTES, PAIR_SLOT_BYTES, STRING_SLOT_BYTES, VECTOR_SLOT_BYTES,
-};
+use super::account::{self, GcThreshold, OBJECT_SLOT_BYTES, PAIR_SLOT_BYTES, STRING_SLOT_BYTES};
 use super::check::SlotChecks;
 #[cfg(test)]
 use super::layouts::BindingRecord;
@@ -145,7 +143,9 @@ pub struct MarkBits {
     /// The pairs' marks, which the collector's blocks hold since pairs
     /// moved there (5b.5, #1054).
     pub(crate) pairs: PairMarks,
-    pub(crate) vectors: BitSet,
+    /// The vectors marked, in the blocks since 5d.2 (#1056): their count,
+    /// their bytes in `blocks`.
+    pub(crate) vectors: usize,
     pub(crate) strings: BitSet,
     pub(crate) objects: BitSet,
     /// The code descriptors marking found live, in the non-moving space
@@ -275,8 +275,6 @@ impl MarkBits {
     pub(super) fn is_marked(&self, tv: TaggedValue) -> Option<bool> {
         if tv.is_in_blocks() {
             self.pairs.is_marked(tv)
-        } else if tv.is_vector() {
-            Some(self.vectors.get(tv.heap_index() as usize))
         } else if tv.is_string() {
             Some(self.strings.get(tv.heap_index() as usize))
         } else if tv.is_arena_object() {
@@ -292,7 +290,7 @@ impl MarkBits {
         scope_sets.set(0);
         Self {
             pairs: PairMarks::Dead,
-            vectors: BitSet::new(heap.vectors.len()),
+            vectors: 0,
             strings: BitSet::new(heap.strings.len()),
             objects: BitSet::new(heap.objects.len()),
             code: (0, 0),
@@ -339,7 +337,6 @@ impl MarkBits {
     pub fn live_bytes(&self) -> usize {
         let marked = self.marked();
         marked.pairs * PAIR_SLOT_BYTES
-            + marked.vectors * VECTOR_SLOT_BYTES
             + marked.strings * STRING_SLOT_BYTES
             + (marked.objects - self.code.0 - self.blocks.0) * OBJECT_SLOT_BYTES
             + self.code.1
@@ -358,11 +355,11 @@ impl MarkBits {
             pairs: match &self.pairs {
                 #[cfg(test)]
                 PairMarks::Reference(_) => {
-                    self.pairs.count() + self.immortals - self.code.0 - self.blocks.0
+                    self.pairs.count() + self.immortals - self.vectors - self.code.0 - self.blocks.0
                 }
                 _ => self.pairs.count(),
             },
-            vectors: self.vectors.count_ones(),
+            vectors: self.vectors,
             strings: self.strings.count_ones(),
             objects: self.objects.count_ones() + self.code.0 + self.blocks.0,
         }
@@ -1743,6 +1740,7 @@ impl<'h> GcVisitor<'h> {
             heap.regions().check_stamp(tv.to_word());
             let MarkBits {
                 pairs,
+                vectors,
                 code,
                 blocks,
                 ..
@@ -1755,7 +1753,10 @@ impl<'h> GcVisitor<'h> {
                     // major counts it by kind; a descriptor's bytes are its
                     // trace's payload (`Heap::trace_vm_code`), another's its
                     // size in the blocks.
-                    if newly && tv.is_closure() {
+                    if newly && tv.is_vector() {
+                        *vectors += 1;
+                        blocks.1 += super::vector_bytes(heap.vector_len(tv));
+                    } else if newly && tv.is_closure() {
                         blocks.0 += 1;
                         blocks.1 += heap.closure_size(tv);
                     } else if newly && heap.is_vm_code(tv) {
@@ -1767,13 +1768,10 @@ impl<'h> GcVisitor<'h> {
                     newly
                 }
                 _ => {
-                    let _ = (code, blocks);
+                    let _ = (vectors, code, blocks);
                     unreachable!("the reference marker marks into its own set")
                 }
             }
-        } else if tv.is_vector() {
-            heap.vector_checks.check_reached("vector", tv);
-            self.marks.vectors.set(tv.heap_index() as usize)
         } else if tv.is_string() {
             heap.string_checks.check_reached("string", tv);
             let index = tv.heap_index() as usize;
@@ -2104,9 +2102,7 @@ pub(crate) fn trace_children<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap,
         edges.value(car);
         edges.value(cdr);
     } else if tv.is_vector() {
-        let elements = &heap.vectors[idx()];
-        edges.payload(account::vector_payload(elements));
-        for &element in elements {
+        for element in heap.vector_elements(tv).iter() {
             edges.value(element);
         }
     } else if tv.is_closure() {
@@ -2476,6 +2472,12 @@ impl Heap {
         let pairs_freed = (self.pairs_kept + self.pairs_since_gc).saturating_sub(pairs_kept);
         self.pairs_kept = pairs_kept;
         self.pairs_since_gc = 0;
+        // And the vectors since 5d.2 (#1056), their bytes with the blocks'
+        // other objects', below.
+        let vectors_freed =
+            (self.vectors_kept + self.vectors_since_gc).saturating_sub(marks.vectors);
+        self.vectors_kept = marks.vectors;
+        self.vectors_since_gc = 0;
         // So are the blocks' other objects since 5c.4 (#1055), with their
         // bytes: counted with the objects, as the descriptors are.
         let (blocks_kept, block_bytes_kept) = marks.blocks;
@@ -2489,23 +2491,7 @@ impl Heap {
         self.block_bytes_since_gc = 0;
         let swept = ArenaCounts {
             pairs: pairs_freed,
-            vectors: sweep_arena(
-                "vector",
-                &mut self.vectors,
-                &mut self.free_vectors,
-                &mut marks.vectors,
-                &mut self.vector_checks,
-                // SAFETY: `sweep_arena` passes only an index of this arena
-                // that it is freeing, and the word goes only to the slot
-                // checks, which unstamp it.
-                |index| unsafe { TaggedValue::vector(index) },
-                true,
-                Vec::new,
-                |_, elements| {
-                    freed_payload += account::vector_payload(elements);
-                    true
-                },
-            ),
+            vectors: vectors_freed,
             strings: sweep_arena(
                 "string",
                 &mut self.strings,
@@ -2585,7 +2571,6 @@ impl Heap {
         // slot's.
         let (code_freed, code_bytes) = self.handles.code().take_swept();
         let freed_bytes = swept.pairs * PAIR_SLOT_BYTES
-            + swept.vectors * VECTOR_SLOT_BYTES
             + swept.strings * STRING_SLOT_BYTES
             + swept.objects * OBJECT_SLOT_BYTES
             + code_bytes
@@ -3156,6 +3141,7 @@ mod tests {
     use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, LambdaShape};
     use crate::environment::Environment;
     use crate::heap::HANDLE_BYTES;
+    use crate::heap::vector_bytes;
     use crate::heap::walks;
     use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
     use crate::procedure::Procedure;
@@ -3325,10 +3311,7 @@ mod tests {
 
         assert_eq!(heap.ephemeron_state(broken), Some(None), "broken");
         assert!(heap.was_swept(dead_key), "the dead key is swept");
-        assert!(
-            heap.free_vectors.contains(&dead_datum.heap_index()),
-            "the dead key's datum is swept"
-        );
+        assert!(heap.was_swept(dead_datum), "the dead key's datum is swept");
         assert_eq!(heap.ephemeron_state(kept), Some(Some((live_key, holder))));
         assert_eq!(
             heap.ephemeron_state(chained),
@@ -3662,19 +3645,19 @@ mod tests {
     }
 
     /// The counter and the threshold, driven by empty vectors: each is
-    /// charged its slot at its allocation, where a block pair is charged
+    /// charged its bytes at its allocation, where a block pair is charged
     /// with its hole at the refill (5b.4, #1054).
     #[test]
     fn byte_counter_and_adaptive_threshold() {
         let mut heap = Heap::new();
-        let mut collector = MarkSweepCollector::with_min_bytes(10 * VECTOR_SLOT_BYTES);
-        assert_eq!(collector.auto_threshold(), 10 * VECTOR_SLOT_BYTES);
+        let mut collector = MarkSweepCollector::with_min_bytes(10 * vector_bytes(0));
+        assert_eq!(collector.auto_threshold(), 10 * vector_bytes(0));
 
         for _ in 0..9 {
             heap.alloc_vector_fill(0, TaggedValue::NULL);
         }
         assert_eq!(heap.allocs_since_gc(), 9);
-        assert_eq!(heap.bytes_since_gc(), 9 * VECTOR_SLOT_BYTES);
+        assert_eq!(heap.bytes_since_gc(), 9 * vector_bytes(0));
         assert!(heap.bytes_since_gc() < collector.auto_threshold());
 
         heap.alloc_vector_fill(0, TaggedValue::NULL);
@@ -3686,9 +3669,9 @@ mod tests {
         // Nothing survived (no roots), so the adaptive term stays at the
         // floor.
         assert_eq!(heap.live_bytes(), 0);
-        assert_eq!(collector.auto_threshold(), 10 * VECTOR_SLOT_BYTES);
+        assert_eq!(collector.auto_threshold(), 10 * vector_bytes(0));
 
-        // A live vector of 100 elements: L is its slot and its elements, and
+        // A live vector of 100 elements: L is its header and its elements, and
         // the next interval is twice that.
         let kept = heap.alloc_vector_fill(100, TaggedValue::NULL);
         let roots = TestRoots {
@@ -3696,7 +3679,7 @@ mod tests {
             ..Default::default()
         };
         collector.collect(&mut heap, &[&roots]);
-        let live = VECTOR_SLOT_BYTES + 100 * size_of::<TaggedValue>();
+        let live = vector_bytes(100);
         assert_eq!(heap.live_bytes(), live);
         assert_eq!(collector.auto_threshold(), 2 * live);
     }
@@ -3718,7 +3701,7 @@ mod tests {
         let vector = charged(heap, |h| {
             h.alloc_vector_fill(100_000, TaggedValue::fixnum(0));
         });
-        assert_eq!(vector, VECTOR_SLOT_BYTES + 100_000 * value);
+        assert_eq!(vector, (8 + 100_000 * value).next_multiple_of(16));
         let string = charged(heap, |h| {
             h.alloc_string_chars(vec!['x'; 1000]);
         });
@@ -4995,13 +4978,13 @@ mod tests {
         fn occupied(heap: &Heap) -> u64 {
             // The pairs the blocks hold, live or not yet found dead (5b.5).
             let slots = heap.stats().pairs * PAIR_SLOT_BYTES
-                + (heap.vectors.len() - heap.free_vectors.len()) * VECTOR_SLOT_BYTES
                 + (heap.strings.len() - heap.free_strings.len()) * STRING_SLOT_BYTES
                 + (heap.objects.len() - heap.free_objects.len()) * OBJECT_SLOT_BYTES
                 // The code descriptors the non-moving space holds (5c.3).
                 + heap.handles.code().occupied_bytes()
                 // The blocks' other objects, live or not yet found dead
-                // (5c.4), the immortal ones among them (5c.5).
+                // (5c.4), the immortal ones among them (5c.5), and the
+                // vectors (5d.2).
                 + heap.block_bytes_kept
                 + heap.block_bytes_since_gc;
             (slots + payloads(heap) + frames(heap)) as u64
@@ -5025,22 +5008,16 @@ mod tests {
                 .pool()
                 .committed_blocks() as usize
                 * patina_gc::space::blocks::BLOCK
-                + heap.vectors.capacity() * VECTOR_SLOT_BYTES
                 + heap.strings.capacity() * STRING_SLOT_BYTES
                 + heap.objects.capacity() * OBJECT_SLOT_BYTES
                 + payloads(heap)
         }
         fn payloads(heap: &Heap) -> usize {
             // A free slot holds a tombstone, whose payload is zero.
-            heap.vectors
+            heap.strings
                 .iter()
-                .map(account::vector_payload)
+                .map(account::string_payload)
                 .sum::<usize>()
-                + heap
-                    .strings
-                    .iter()
-                    .map(account::string_payload)
-                    .sum::<usize>()
                 + heap
                     .objects
                     .iter()
@@ -5270,7 +5247,7 @@ mod tests {
                 .alloc_vector_fill(2, TaggedValue::fixnum(i));
         }
         let inside = shared.borrow().bytes_allocated() - before;
-        assert!(inside >= 1000 * VECTOR_SLOT_BYTES as u64, "{inside}");
+        assert!(inside >= 1000 * vector_bytes(2) as u64, "{inside}");
         drop(nested);
         drop(holder);
         let deferral = shared.borrow().deferral_high_water();
@@ -5784,7 +5761,7 @@ mod tests {
             // The heap now holds the environment, which holds the heap.
             heap.alloc_environment_specifier(env, false);
             heap.alloc_pair(symbol, vector);
-            vector
+            heap.alloc_str("kept")
         };
         let heap = shared.downgrade();
         assert_eq!(shared.borrow().namespaces(), 1);
@@ -5805,11 +5782,12 @@ mod tests {
             "a namespace outlived teardown"
         );
         // An arena's value is refused once teardown has freed its slot. A
-        // pair is not: its granule, which holds no `Rc` to free, goes with
-        // the reservation when the heap drops (5b.5, #1054).
+        // pair or a vector is not: its granules, which hold no `Rc` to
+        // free, go with the reservation when the heap drops (5b.5, #1054;
+        // 5d.2, #1056).
         if GC_CHECK {
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                shared.borrow().vector_len(kept);
+                shared.borrow().get_string_chars(kept);
             }));
             assert!(read.is_err(), "a value read after teardown");
         }
@@ -6372,13 +6350,13 @@ mod tests {
         assert!(!mutator.gc_posted());
 
         // L is two pairs, so the re-armed threshold is max(1, 2·L), four
-        // pairs' worth. Empty vectors cross it, each charged its slot at
+        // pairs' worth. Empty vectors cross it, each charged its bytes at
         // its allocation, where a block pair is charged with its hole at
         // the refill (5b.4, #1054): those short of it stay quiet, the one
         // that reaches it raises the flag.
         let threshold = 2 * heap.live_bytes();
         assert_eq!(threshold, 4 * PAIR_SLOT_BYTES);
-        for _ in 1..threshold.div_ceil(VECTOR_SLOT_BYTES) {
+        for _ in 1..threshold.div_ceil(vector_bytes(0)) {
             heap.alloc_vector_fill(0, TaggedValue::NULL);
         }
         assert!(!mutator.gc_posted());
@@ -6643,7 +6621,8 @@ mod tests {
         not(any(debug_assertions, feature = "gc-check")),
         ignore = "needs a check build"
     )]
-    #[should_panic(expected = "dangling reference: vector slot 0 is free, but marking reached it")]
+    // As a pair's, in the blocks since 5d.2 (#1056).
+    #[should_panic(expected = "a stale reference to granules the poisoning sweep freed")]
     fn marking_a_free_vector_panics() {
         collect_with_a_root_naming_a_free_slot(|heap| {
             heap.alloc_vector(vec![TaggedValue::fixnum(1)])
