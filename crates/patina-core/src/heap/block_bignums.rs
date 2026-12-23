@@ -373,7 +373,11 @@ mod tests {
                 let view = heap.limbs(big).expect("a bignum");
                 assert_eq!(view.is_zero(), limbs == 0);
                 assert_eq!(view.to_i64(), n.to_i64());
-                assert_eq!(Some(view.to_f64()), n.to_f64());
+                // Miri answers `powi`, which this goes through, with
+                // random last bits.
+                if cfg!(not(miri)) {
+                    assert_eq!(Some(view.to_f64()), n.to_f64());
+                }
             }
         }
         assert_eq!(heap.get_bigint(pair), None);
