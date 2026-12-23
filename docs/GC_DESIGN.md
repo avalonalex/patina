@@ -3083,8 +3083,8 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   reservation. A mutator allocates through a `BumpBuffer`, the 16 B
   `ap` and `limit` a `Mutator` embeds at offsets 0 and 8, and a
   `LocalAllocator`, what only Rust reads (decision D2). `alloc_slow` never
-  collects. Over 8 KiB it panics until #1056. Over 256 B it goes to the
-  overflow allocator, empty blocks only. Otherwise it takes, in order:
+  collects. Over 8 KiB it goes to the large-object space (5d.1, below).
+  Over 256 B it goes to the overflow allocator, empty blocks only. Otherwise it takes, in order:
   the current block's next hole; a recyclable block; an empty block, its
   metadata cleared; a fresh block; and then it stops the process. The lazy
   sweep reads only metadata and zeroes every hole it passes, one too small
@@ -3393,6 +3393,47 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   space, and every other object of each carrier in the non-moving space
   (an ephemeron excepted, which lives only in the small-object space,
   §9.5), with immortal leaves among the random graphs' nodes.
+- **The large-object space** (5d.1, #1056; `patina_gc::space::los`), tested
+  on `TestModel` only until 5d.2 puts vectors in it: core keeps every object
+  of more than 8 KiB out of the blocks today (a closure's or a descriptor's
+  tail, a symbol's name, go to a side payload). An object over 8 KiB has a
+  run of 16 KiB pages to itself, half a block each, and never moves. The
+  space takes whole contiguous blocks from the pool, and keeps account of
+  pages within them, so that the half block an odd run leaves holds another.
+  - *Where a run starts is in the block table.* A block's state is
+    `LOS_HEAD` where a run starts at its first page and `LOS_TAIL` otherwise,
+    its flag `LOS_SECOND` says one starts at its second, and the entry's
+    `next`, which no list uses meanwhile, holds the length of the one that
+    leaves the block. So validation (`Regions::large_at`) admits a word to a
+    run's start with one entry read, and refuses a word to any other granule
+    of its pages; and it refuses a header whose size is not one those pages
+    were taken for, so the scan of what it admits stays inside the run.
+  - *Pages come* from the recycle cache, the lowest run of the request's size
+    class that fits, or of the next class that has one; then from contiguous
+    free blocks of the pool, the lowest; then past the frontier, the free
+    blocks just below it included. A block on the free list carries the flag
+    `LISTED_FREE`, written under the pool's lock, which that search reads: a
+    block another space has taken and not yet stamped is not free. A search
+    that failed is not made again for as many blocks until one is freed. A
+    request nothing can hold stops the process, as any exhausted heap does,
+    until #1057.
+  - *Charge.* An object is charged its own bytes at its allocation, as L
+    counts it by its granules at marking, and not its pages'.
+    `committed-bytes` and `metadata-bytes` count its blocks.
+  - *Marking* leaves the small objects' path as it was: the block's space
+    fails that path's test, and validation's cold side answers a span whose
+    length is 0, which `Regions::granules_of` reads from the header where it
+    is wanted, so a span stays 16 B. An entry the mark stack has no room for
+    goes on a list beside the stack with what is left of it, since a rescan
+    walks one block and the object has many. A tail is scanned 256 words at a
+    time, as any other.
+  - *The pause* sweeps the one list of runs, `young`, after classification
+    (`Spaces::sweep_large`): a run whose start byte does not hold the epoch is
+    freed, its two metadata bytes cleared, since a start byte left behind
+    would read as marked once the epoch came round. The recycle cache keeps
+    32 MiB past a major and gives whole blocks from its top back to the pool,
+    for either space. #1057 moves the sweep past the pause and decommits;
+    stage 7 adds the list `old`.
 - **Tests.** The search over a fake memory (hints, misses, refusals, the
   unhinted try, the window's edges); 10,000 placed 16 GiB reservations,
   each the full size and in the window, which a leak would exhaust;
@@ -5612,7 +5653,8 @@ visitor exists, and the stress lane is the real safety net.
    soundness (nothing reached is freed, broken or queued) and, for a
    collection that reports itself complete, completeness (what it keeps,
    breaks and queues is exactly what the search says). The entries are
-   random graphs, allocation and tracing, live and dead ephemerons,
+   random graphs, allocation and tracing, large objects (5d.1, #1056; one
+   vector in eight of the random graphs is one too), live and dead ephemerons,
    canonical keys (5c.12, #1055: an ephemeron never breaks for a key that
    can be made again as the same object, a name of the model's, which its
    `held_keys:` clause holds as core's holds an interned symbol, or an
@@ -5691,6 +5733,16 @@ visitor exists, and the stress lane is the real safety net.
    `Regions::check_stamp` is the check core's pair accessors make once pairs
    are in blocks (5b.2). A release build carves no generations, stamps
    nothing and checks nothing.
+   The large-object space's freed runs have each of these (5d.1, #1056). A
+   run is filled with `GC_POISON` to its last word where it is freed, held
+   out of reuse for two majors by a list of its own, and its start granule
+   moved to its next generation. A reference to a page of the space where no
+   run starts is refused with a panic, since nothing references the inside
+   of an object: it is a stale one, whose pages a longer run has joined and
+   whose word 0 is that run's. `PROT_NONE` covers what the recycle cache gave
+   back to the pool, not what it keeps. The verifier walks a large object as
+   any other, and reports one a major kept that nothing reaches as
+   `Violation::UnreachedLarge`, since no block's live count holds it.
 
 ---
 

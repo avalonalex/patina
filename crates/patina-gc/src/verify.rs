@@ -7,7 +7,8 @@
 //! every object reached, as a [`SlotVisitor`] the roots report to:
 //!
 //! - a word with a reference's tag names an object of the small-object
-//!   space whose kind the table finds on that tag and, for a headered tag,
+//!   space, or a large one at the start of its run (5d.1, #1056), whose
+//!   kind the table finds on that tag and, for a headered tag,
 //!   on its header ([`Violation::NotAnObject`]): the extent validation the
 //!   marker reads objects by (`Regions::object_at`);
 //! - invariant W (§5): every word of an object is a value or reads as a
@@ -37,7 +38,9 @@
 //! - its last granule carries `END` ([`Violation::MissingEnd`]);
 //! - each swept block's `live_granules`, under this major's count, is the sum of
 //!   the reached objects' granules in it ([`Violation::LiveCount`]): a
-//!   block that counts more holds a marked extent nothing reaches.
+//!   block that counts more holds a marked extent nothing reaches;
+//! - every large object the major kept is one the roots reach
+//!   ([`Violation::UnreachedLarge`], 5d.1, #1056): no block counts those.
 //!
 //! **What it cannot see yet.** Without a start bitmap (K5), a word naming a
 //! granule inside a reached object of a headerless kind is
@@ -144,6 +147,12 @@ pub enum Violation {
         /// What the reached objects in it cover.
         reached: u32,
     },
+    /// After a major: a large object it kept that nothing reaches, as
+    /// [`Violation::LiveCount`] finds a small one (5d.1, #1056).
+    UnreachedLarge {
+        /// The object's start.
+        object: Address,
+    },
     /// A reference held by an immortal object to something mortal: an
     /// object of a swept space or of the foreign space (M1; 5c.1, #1055).
     /// A major never scans an immortal object, so what it holds would be
@@ -231,7 +240,7 @@ struct Walk<'a, M: ObjectModel> {
     /// that object or the payload of one is immortal, the immortal object.
     work: Vec<(Word, Option<Address>, Option<Address>)>,
     /// The objects reached: each start, with its granules.
-    seen: HashMap<usize, u16>,
+    seen: HashMap<usize, u32>,
     /// The immortal objects reached, by start: walked, and kept out of
     /// `seen`, since no major marks or counts them (5c.1, #1055).
     immortal: HashSet<usize>,
@@ -285,7 +294,7 @@ impl<M: ObjectModel> Walk<'_, M> {
                         if self.immortal.insert(span.start.get()) {
                             self.report.objects += 1;
                             self.immortal_from = Some(span.start);
-                            self.fields(span.start, span.kind, span.granules);
+                            self.fields(span.start, span.kind, u32::from(span.granules));
                             self.immortal_from = None;
                         }
                     }
@@ -311,24 +320,25 @@ impl<M: ObjectModel> Walk<'_, M> {
                 });
                 continue;
             }
-            if self.seen.insert(span.start.get(), span.granules).is_some() {
+            let granules = regions.granules_of(M::LAYOUT, &span);
+            if self.seen.insert(span.start.get(), granules).is_some() {
                 continue;
             }
             self.report.objects += 1;
-            *self.granules.entry(span.block.get()).or_default() += u32::from(span.granules);
+            *self.granules.entry(span.block.get()).or_default() += granules;
             let state = regions.meta(span.start).load() & STATE;
             if state == STATE_FORWARDED {
                 self.report
                     .violations
                     .push(Violation::Forwarded { object: span.start });
             }
-            self.fields(span.start, span.kind, span.granules);
+            self.fields(span.start, span.kind, granules);
         }
     }
 
     /// Queue the values of the object at `start`, check its fixnum fields,
     /// and follow its host field.
-    fn fields(&mut self, start: Address, kind: crate::layout::KindId, granules: u16) {
+    fn fields(&mut self, start: Address, kind: crate::layout::KindId, granules: u32) {
         let regions = self.spaces.regions();
         let layout = M::LAYOUT.kind(kind);
         let load = |offset: usize| regions.slot(Address::new(start.get() + offset)).load();
@@ -395,7 +405,7 @@ impl<M: ObjectModel> Walk<'_, M> {
     fn counts(&mut self) {
         let regions = self.spaces.regions();
         let epoch = self.spaces.epoch().get();
-        let mut reached: Vec<(usize, u16)> = self.seen.iter().map(|(&s, &g)| (s, g)).collect();
+        let mut reached: Vec<(usize, u32)> = self.seen.iter().map(|(&s, &g)| (s, g)).collect();
         reached.sort_unstable();
         for (start, granules) in reached {
             let start = Address::new(start);
@@ -412,6 +422,12 @@ impl<M: ObjectModel> Walk<'_, M> {
                     .push(Violation::MissingEnd { object: start });
             }
         }
+        let (seen, violations) = (&self.seen, &mut self.report.violations);
+        self.spaces.each_large(|object| {
+            if !seen.contains_key(&object.get()) {
+                violations.push(Violation::UnreachedLarge { object });
+            }
+        });
         let major = self.spaces.major();
         for b in 0..self.spaces.pool().committed_blocks() {
             let entry = regions.entry(crate::space::blocks::BlockIndex::new(b));
@@ -1043,6 +1059,52 @@ mod tests {
                     word: small
                 },
             ]
+        );
+    }
+
+    /// Large objects (5d.1, #1056): walked and checked as the small ones
+    /// are, before a major and after it, and one the major kept that the
+    /// roots no longer reach found by the runs it kept, as a block's count
+    /// finds a small one.
+    #[test]
+    fn a_large_object_verifies_and_one_unreached_is_reported() {
+        let mut heap = Heap::new();
+        let pair = heap.alloc(&Pair::LAYOUT, 0);
+        let v = heap.alloc(&Vector::LAYOUT, 1100);
+        heap.set(v, 1100, pair);
+        let before = heap.verify(&[v], VerifyPhase::BeforeMajor);
+        assert!(before.is_clean(), "{:?}", before.violations);
+        assert_eq!(before.objects, 2);
+        heap.major(&[v]);
+        let after = heap.verify(&[v], VerifyPhase::AfterMajor);
+        assert!(after.is_clean(), "{:?}", after.violations);
+        assert_eq!(after.objects, 2);
+        let object = Heap::start(v);
+        let unreached = heap.verify(&[pair], VerifyPhase::AfterMajor);
+        assert_eq!(unreached.violations, [Violation::UnreachedLarge { object }]);
+        let last = Address::new(object.get() + 550 * GRANULE);
+        heap.gc.spaces().regions().meta(last).fetch_and(!END);
+        let endless = heap.verify(&[v], VerifyPhase::AfterMajor);
+        assert_eq!(endless.violations, [Violation::MissingEnd { object }]);
+    }
+
+    /// A reference to a large object a major freed is reported, as one to a
+    /// small object is (5d.1, #1056).
+    #[test]
+    fn a_stale_reference_to_a_freed_run_is_reported() {
+        let mut heap = Heap::new();
+        let stale = heap.alloc(&Vector::LAYOUT, 1100);
+        let holder = heap.alloc(&Pair::LAYOUT, 0);
+        heap.major(&[holder]);
+        heap.set(holder, 0, stale);
+        let report = heap.verify(&[holder], VerifyPhase::BeforeMajor);
+        assert!(
+            matches!(
+                report.violations[..],
+                [Violation::NotAnObject { word, .. }] if word == stale
+            ),
+            "{:?}",
+            report.violations
         );
     }
 }

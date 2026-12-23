@@ -242,13 +242,14 @@ properties run in CI and this command is the bounded fuzz smoke lane.
 ### The collector conformance suite (5a.8, #1053)
 
 `crates/patina-gc/src/conformance/` is `PRD/GC_PRD.md` §14's conformance
-suite: eight entries, each instantiated for `MarkRegion<TestModel>`,
+suite: nine entries, each instantiated for `MarkRegion<TestModel>`,
 `NullGc<TestModel>` and a reference collector over `TestModel` (its
 `suite!` macro), in two placements, every object in the small-object space
-and objects in the non-moving and immortal spaces too (5c.1, #1055), so 48
-tests, plus a ninth entry per collector, a young
-value surviving a minor, written and ignored until stage 7. The eighth,
-`canonical_keys`, is 5c.12's (#1055): PRD §9.5's canonicality over the
+and objects in the non-moving and immortal spaces too (5c.1, #1055), so 54
+tests, plus a tenth entry per collector, a young
+value surviving a minor, written and ignored until stage 7. `large_objects`
+is 5d.1's (#1056), and the random graphs hold large vectors since.
+`canonical_keys` is 5c.12's (#1055): PRD §9.5's canonicality over the
 model. Core's three cases of it are
 `a_symbol_only_an_ephemeron_holds_is_made_again` and
 `a_type_only_its_record_leads_to_is_the_key_still` in
@@ -361,6 +362,31 @@ that tell a granule handed out again compare addresses
 (`Address::of_word`), not words. In a plain release build the stamp's tests
 are ignored, but for `a_word_is_stamped_with_its_granule_s_generation_in_a_check_build`,
 which shows that build stamps nothing.
+
+The large-object space's freed runs (5d.1, #1056) have the same detectors
+before any production kind is allocated there, and their controls join the
+same CI line by the same filters:
+
+- `mark_region::tests::the_poisoning_sweep_fills_a_freed_run_and_holds_it_for_two_majors`:
+  a freed run reads poison to its last word, and is handed out after the
+  third major and not before;
+- `mark_region::tests::a_stale_reference_to_a_freed_run_is_refused`: the
+  marker refuses a reference to it on its poison;
+- `mark_region::tests::a_stale_reference_to_a_reused_run_is_refused_by_its_stamp`
+  and `…_fails_its_accessor_check`: the run another object holds now, by the
+  stamp, at the marker and at an accessor;
+- `mark_region::tests::a_stale_reference_into_the_middle_of_a_run_is_refused`:
+  a reference to a dead object whose pages a longer run has joined, which
+  names no run's start;
+- `verify::tests::a_stale_reference_to_a_freed_run_is_reported`: the
+  verifier's report of a freed run.
+
+Each was run with its detector deleted, and failed: the fill, the hold
+shortened by a major, the generation's move, the marker's stamp check and
+its refusal of a page where no run starts. So was each step of the space
+that a test here is for (`space::los::tests`, `space::marker::tests`,
+`space::blocks::tests`): 31 mutations in all, each failing at least one
+test.
 
 ### The address form of a pair (5b.2, #1054)
 

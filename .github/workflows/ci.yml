@@ -323,7 +323,9 @@ jobs:
     # poison sees, refused by the marker on a strong edge, a foreign
     # object's report and an ephemeron's key, by the accessors' check, and
     # reported by the verifier (mark_region::tests::, space::marker::tests::
-    # and verify::tests::); and core's pairs, in the blocks since 5b.5,
+    # and verify::tests::); the same four on a freed run of the large-object
+    # space, with a reference into the middle of a run, which names no
+    # object's start (5d.1, #1056); and core's pairs, in the blocks since 5b.5,
     # whose accessors refuse a stale stamp and a GC_POISON word, and whose
     # word an index read refuses (heap::block_pairs::tests::), beside #621's
     # pair controls restated for a granule (heap::check::, heap::gc::tests::).

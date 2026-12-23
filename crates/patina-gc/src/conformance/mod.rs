@@ -44,7 +44,7 @@ use crate::meta::STATE;
 use crate::mutator::TestCarrier;
 use crate::reservation::Reservation;
 use crate::roots::{RootSet, Roots};
-use crate::space::blocks::{GRANULES_PER_BLOCK, MEDIUM_MAX};
+use crate::space::blocks::{BLOCK, GRANULES_PER_BLOCK, MEDIUM_MAX, SMALL_MAX};
 use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
 use crate::test_model::{
     Cell, CodeDesc, Cont, Ephemeron, HostHandle, Name, Pair, Proc, Str, TestModel, Vector,
@@ -184,7 +184,8 @@ pub(crate) enum Placement {
     Small,
     /// Every other object of each carrier in the non-moving space, an
     /// ephemeron excepted, which is allocated only in the small-object
-    /// space (§9.5); and, in the random graphs, immortal leaves.
+    /// space (§9.5), and one over 8 KiB, which is the large-object space's;
+    /// and, in the random graphs, immortal leaves.
     Mixed,
 }
 
@@ -264,7 +265,7 @@ impl<C: UnderTest> Heap<C> {
         let bytes = kind.size_for(len).unwrap();
         let spaces = self.gc.spaces();
         let (buf, l) = self.local(m);
-        let p = if old {
+        let p = if old && bytes <= SMALL_MAX {
             spaces.alloc_old(l, bytes)
         } else if bytes > MEDIUM_MAX {
             spaces.alloc_slow(buf, l, bytes)
@@ -469,6 +470,10 @@ struct Expected {
     finals_queued: Vec<u32>,
 }
 
+/// The lengths of a random graph's large vectors: of one page, of two, and
+/// of a block and a page.
+const LARGE_SLOTS: [usize; 3] = [1024, 2048, BLOCK / 8 + 1];
+
 impl Graph {
     /// A random graph of `n` nodes over every kind the suite builds.
     fn build<C: UnderTest>(heap: &mut Heap<C>, rng: &mut Lcg, n: usize) -> Self {
@@ -483,6 +488,12 @@ impl Graph {
         while words.len() < n {
             let (word, shape) = match rng.below(kinds) {
                 0 | 1 => (heap.alloc(&Pair::LAYOUT, 0), 0),
+                // One vector in eight is a large object (5d.1, #1056), with
+                // an edge in its first slot, one inside and its last.
+                2 if rng.below(8) == 0 => {
+                    let len = LARGE_SLOTS[rng.below(LARGE_SLOTS.len() as u64) as usize];
+                    (heap.alloc(&Vector::LAYOUT, len), 1000 + len)
+                }
                 2 => {
                     let len = rng.below(4) as usize;
                     (heap.alloc(&Vector::LAYOUT, len), 1 + len)
@@ -542,7 +553,7 @@ impl Graph {
                 70 => Node::Strong(Vec::new()),
                 // A procedure: its descriptor, drawn just before it, at
                 // word 0, then its free variables.
-                s if s >= 80 => {
+                s if (80..1000).contains(&s) => {
                     let mut edges = vec![(0, Some(i - 1))];
                     for k in 1..=s - 80 {
                         let to = pick(rng);
@@ -557,6 +568,7 @@ impl Graph {
                     let slots: Vec<usize> = match shape {
                         0 => vec![0, 1],
                         10 => vec![1],
+                        s if s > 1000 => vec![1, (s - 1000) / 2, s - 1000],
                         s if s > 20 => (1..=s - 20).collect(),
                         s => (1..s).collect(),
                     };
@@ -885,6 +897,64 @@ pub(crate) fn allocation_and_tracing<C: UnderTest>(placement: Placement) {
     assert_eq!(heap.get(cont, 1), string);
 }
 
+/// Large objects (5d.1, #1056): one is kept with its words where something
+/// holds it, with what its first and last slots hold; its garbage's pages
+/// are allocated again, by a collector that completes (after a check
+/// build's quarantine); and one is an ephemeron's key and datum as any
+/// object is.
+pub(crate) fn large_objects<C: UnderTest>(placement: Placement) {
+    let mut heap = Heap::<C>::new(placement);
+    // Under Miri, which walks every word, one dead object of two pages.
+    let (len, rounds) = if cfg!(miri) {
+        (2100, 1)
+    } else {
+        (BLOCK / 8 + 1, 4)
+    };
+    let (first, last) = (
+        heap.pair(fixnum(1), fixnum(2)),
+        heap.pair(fixnum(3), fixnum(4)),
+    );
+    let live = heap.alloc(&Vector::LAYOUT, len);
+    heap.set(live, 1, first);
+    heap.set(live, len, last);
+    let string = heap.alloc(&Str::LAYOUT, 2100);
+    let datum = heap.alloc(&Vector::LAYOUT, 1024);
+    let kept = heap.ephemeron(live, datum);
+    let (dead_key, dead_datum) = (
+        heap.alloc(&Vector::LAYOUT, 1024),
+        heap.alloc(&Vector::LAYOUT, 1024),
+    );
+    let broken = heap.ephemeron(dead_key, dead_datum);
+    let inner = heap.pair(kept, broken);
+    let root = heap.pair(live, heap.pair(string, inner));
+    for _ in 0..rounds {
+        heap.alloc(&Vector::LAYOUT, len);
+    }
+    let committed = heap.committed();
+    heap.collect(&[root]);
+    if cfg!(any(debug_assertions, feature = "gc-check")) {
+        heap.collect(&[root]);
+        heap.collect(&[root]);
+    }
+    for w in [live, first, last, string, datum, kept] {
+        assert!(heap.gc.kept(w), "{w:?} freed");
+    }
+    assert_eq!((heap.get(live, 1), heap.get(live, len)), (first, last));
+    assert_eq!(heap.get(live, len / 2), fixnum(0));
+    assert_eq!((heap.get(kept, 1), heap.get(kept, 2)), (live, datum));
+    if C::COMPLETES {
+        assert_eq!((heap.get(broken, 1), heap.get(broken, 2)), (BWP, BWP));
+        assert_eq!(heap.gc.spaces().large().objects, 3);
+    }
+    for _ in 0..rounds {
+        heap.alloc(&Vector::LAYOUT, len);
+    }
+    if C::COMPLETES {
+        assert_eq!(heap.committed(), committed, "the garbage's pages reused");
+    }
+    assert_eq!((heap.get(live, 1), heap.get(live, len)), (first, last));
+}
+
 /// A live-key ephemeron is never broken, and its datum lives; a dead-key
 /// one is broken after a complete collection, its datum too, even where the
 /// datum refers to its own key.
@@ -1163,6 +1233,7 @@ macro_rules! suite {
                     Small,
                     random_graphs,
                     allocation_and_tracing,
+                    large_objects,
                     ephemerons_live_and_dead,
                     canonical_keys,
                     ephemeron_chain,
@@ -1189,12 +1260,14 @@ macro_rules! suite {
                 // which the mixed placement leaves in the small-object
                 // space, and both run in full natively. `random_graphs`
                 // stays, whose old and immortal nodes the mixed placement
-                // is for.
+                // is for. `large_objects` is ignored there too: neither
+                // placement moves a large object (5d.1, #1056).
                 entries!(
                     $collector,
                     Mixed,
                     not_on_miri,
                     allocation_and_tracing,
+                    large_objects,
                     ephemeron_chain
                 );
             }
