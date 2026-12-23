@@ -50,8 +50,8 @@
 # it collects less without stress, and 4096 is 28 times as often.
 #
 # Run it against a check build: a debug build, as here, or release with
-# `--features patina-tests/gc-check` passed through. CI's Test Suite job
-# runs it after `cargo test --all --lib --tests`, whose build it reuses: it
+# `--features patina-tests/gc-check` passed through. CI's GC stress job
+# runs it after `cargo test --all --lib --tests --no-run`, whose build it reuses: it
 # names the workspace (`--workspace`), as that command does, so the features
 # resolve the same and nothing recompiles.
 #
