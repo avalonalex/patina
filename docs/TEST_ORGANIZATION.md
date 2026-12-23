@@ -431,7 +431,11 @@ spaces), core's subset took 127 s and `patina-gc` 29 s; on 2026-12-11, with
 5a.6's marker and `MarkRegion`, 152 s and 525 s under Stacked Borrows and
 181 s and 622 s under Tree Borrows; on 2026-12-14, with the budget sweeps
 cut (#1116), 184 s and 251 s under Stacked Borrows. The job's limit is 45
-minutes. Two of
+minutes. On 2026-12-23 the two parts in one job took 20 to 43 minutes, by
+the runner it drew, so each runs in a job of its own since 5d.1 (#1056),
+`--part core` and `--part gc`, which also run one part alone locally. The
+large objects' conformance entry walks fewer and smaller objects under
+`cfg(miri)`, and in one placement. Two of
 `patina-gc`'s tests write and read back every byte of up to sixteen pages,
 which took Miri nearly four minutes; under `cfg(miri)` they check the bytes
 near each page's edge and the range's ends, and every 97th. Two more,
