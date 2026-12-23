@@ -79,8 +79,7 @@ cargo test --package patina-tests
 cargo test --package patina-frontend
 
 # Miri over patina-gc and core's unsafe code (CI's `miri` job runs it on
-# pushes to main, for now not on PRs; it pins its own nightly, which the
-# script says how to install).
+# every PR; it pins its own nightly, which the script says how to install).
 # Run it after touching an `unsafe` block of patina-gc or patina-core; add
 # `--tree-borrows` for the second borrow model.
 ./scripts/run_miri_core_subset.sh
@@ -110,12 +109,6 @@ jobs only at the stack's bottom and top; one in the middle is covered by the
 top's run and by its own local gate. See `docs/TEST_ORGANIZATION.md`, "CI
 trigger scope", for GitHub's path-filter limits, the stack rule and
 required-check considerations.
-
-For now, until GC stage 5c's exit check (#1055), three lanes skip pull requests
-and run on the push to `main` that merges them: Miri, GC zeal, and the macOS
-half of the Test Suite and of GC stress. So a pull request's local gate runs
-them before it merges, and `main`'s own CI is read after it does
-(`docs/TEST_ORGANIZATION.md`, "Lanes moved off pull requests").
 
 | Job | What it runs |
 |---|---|
@@ -290,7 +283,18 @@ Test crates, the REPL and test and example targets are exempt (`clippy.toml`'s h
 - Library definition: `lib/scheme/<name>.sld`
 - Scheme implementations: `lib/scheme/<name>/<file>.scm`
 
-**New heap object type:**
+**New heap object type** — a kind of a fixed size, or of a length that fits the spaces' 8 KiB, is an object of the collector's blocks since GC stage 5c (#1055; `docs/GC_DESIGN.md` §3.0). `HeapObjectData` keeps the seven kinds that move at 5d (#1056), and a new variant is only for a payload the blocks cannot hold until then: its recipe is the second one.
+
+In the blocks, with `heap/block_numbers.rs` as the model:
+1. Declare the kind in `declare_layouts!` in `crates/patina-core/src/heap/layouts.rs`: tag `0b1111`, the next header code, and each field by its role (`value`, `fixnum`, `raw(T)`, `host` for a host payload's id, `entry` for an entry of one of the heap's tables), with `never_barrier: true` where nothing writes it after it is made. The build checks the structure; it cannot check a role, which the `LayoutPromise` beside the table promises, and a value declared `raw` is a lost edge. No field needs `Drop`. Its row joins the layout table's test in the same file.
+2. Give it its header code and its `BlockObject` variant in `heap/block_objects.rs`. `Heap::block_object` ends in a catch-all, so its arm is added by hand; the compiler names the other matches (the type, the reference trace, the size, and `type_name` in `heap/mod.rs`).
+3. Put its allocator and typed accessors in a module of its own, `heap/block_<kind>.rs`, with `const` assertions of the offsets they read. `Heap::alloc_words` allocates in the small-object space, in `Lane::Pairs` for what a program keeps and `Lane::Apart` for what mostly dies before the next major; `alloc_old_words` in the non-moving space, for what code or a Rust table names by address; `alloc_immortal_words` only for what the binary bounds (M1), never for what a running program can make again and again. An accessor reads through `headered_as` and `read_object_word` and answers by value. A field written later is written through `&mut Heap` by one function of that module, beneath the funnel (`Cx::store`), as `Heap::write_mutable_cell` is.
+4. A Rust value it owns (an `Rc` of a host structure) is a host payload behind a `host` field: see the host payload part of the arena recipe's step 1.
+5. A major traces it by the table. Its arm in `trace_block_object` is for the reference marking and the verifier, and takes the kind apart by name (`scripts/check_gc_trace_names.py`).
+6. Record it in the census (`census_alloc_block`), display it in `crates/patina-core/src/debug_format.rs`, and add its sentinel to `heap::trace_sentinels`, run once with a field's role declared `raw` or its trace line deleted, to see it fail. Its module joins `SUBSET` in `scripts/run_miri_core_subset.sh`, whose pinned counts move with the tests.
+7. If a program can make an object of the kind again as the same object, `eq?` to one a collection could take, an ephemeron must never break for it (PRD §9.5): `block_ephemerons::holds_key` holds an interned symbol so. Add a test beside `a_symbol_only_an_ephemeron_holds_is_made_again` (`ephemerons.rs`).
+
+In the object arena, until 5d:
 1. Add variant to `HeapObjectData` in `crates/patina-core/src/heap/mod.rs`. A payload that changes after the object is made, and that only the funnel writes, is a plain field, written through `&mut Heap` as `Heap::write_record_field` writes a record's (4g.6, #1024): nothing answers a `&mut HeapObjectData`, so only core can write it. A store into it is a funnel slot (`Cx::store`), and a read an accessor that answers by value (#708). A captured variable's cell (`Heap::write_mutable_cell`) and a promise's state, in the `PromiseBox` it points to, which promises joined by `delay-force` share, are words of the blocks since 5c.10 (`heap/block_boxes.rs`), written through `&mut Heap` too, and so are an ephemeron's key and datum (`heap/block_ephemerons.rs`), which only the collector's marker writes, breaking it. The `Interior` that held such payloads until 4g is gone. A payload holding an `Rc`, `RefCell` or `Cell` is shared state that stage 5 takes out, and goes on `SHARED_PAYLOADS` in `crates/patina-interpreter/src/reentry_lint_control.rs`, whose test fails until it is listed (C9, #711). A payload field whose type needs `Drop` goes on `DROP_PAYLOADS` in the same file, with the stage-5 sub-stage that takes it out; its test, held to the compiler's `needs_drop` through `heap::payload_fields_needing_drop` in `heap/drop_fields.rs`, whose list must name the new field, fails until it is listed (#1027). A Rust value the arenas cannot lay out (an `Rc` of a host structure) is a host payload instead, as the tree-walker's captures, closures and specifiers' environments and macros' bodies with their relinks are (#987, #990, #992, #1026; `docs/GC_DESIGN.md` §4.6): the object holds a `HostId` (all four kinds are in the collector's blocks, a macro since 5c.10, `heap/block_macros.rs`, and the other three 16 B handles since 5c.5, `heap/block_objects.rs`; each one's layout declares the id's word `host`), and the value a new arm of `HostPayload` in `crates/patina-core/src/heap/host_payloads.rs`, registered before its object is allocated and told the object's word afterwards (`Heap::alloc_closure`, `HostPayloadTable::set_owner`) and read by a typed accessor on the table that clones its `Rc`s out under the table's guarded access (`HostPayloadTable::environment`; only the closure read, on every tree-walker call, and marking's `HostPayloadTable::clone_out` are unguarded). A major hands the id to `CorePayloads::trace` (`heap/arena_space.rs`), and the reference walks' arm in `Heap::trace_block_object` reports it (`edges.host(id)`) to `trace_host` (`heap/gc.rs`); both trace what the entry holds, cloned out with the table closed, by `trace_payload`, one arm per kind: a new kind adds an arm there, and joins the count of handles in `mark_with_region`; classification (`queue_dead_finals`) queues a dead owner's entry as `FinalKind::HostPayload` and the drain drops it, neither keyed on the kind, except that a kind holding an environment must be weighed in `HostPayloadTable::queue_dead`'s specifier bookkeeping and in `last_holder_namespaces`' namespace count (ruling 6 (iv) on #782): the second's matches are exhaustive, but `queue_dead`'s `if let` flags nothing; the table's other exhaustive matches name every arm, so the compiler lists those; its allocator charges the object's words, and what of the payload is the object's own (a capture's stacks, a macro's relinks) `CorePayloads::trace` counts live by the same figure; the rest is charged elsewhere (a namespace its `NamespaceCharge`, a frame the frame account, the entry the slab); and it needs no `SHARED_PAYLOADS` entry. Its tests are a sentinel (`heap::trace_sentinels::closure_shape_and_environment`) and a drain test (`heap::finalize::tests::a_dead_closures_payload_is_dropped_by_the_drain_not_the_sweep`).
 2. Add type predicate + accessor on `Heap`
 3. Add display in `crates/patina-core/src/debug_format.rs`

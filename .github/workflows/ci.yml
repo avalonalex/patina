@@ -39,10 +39,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        # Temporary (2026-12-22, undone at GC stage 5c's exit check, #1055):
-        # a pull request runs on Linux alone, and a push to main on both. See
-        # docs/TEST_ORGANIZATION.md, "Lanes moved off pull requests".
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
+        os: [ubuntu-latest, macos-latest]
 
     steps:
     - uses: actions/checkout@v4
@@ -118,8 +115,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        # As the Test Suite's, and as temporary.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
+        os: [ubuntu-latest, macos-latest]
 
     steps:
     - uses: actions/checkout@v4
@@ -523,10 +519,16 @@ jobs:
 
   miri:
     name: Miri (strict provenance)
-    # Temporary (2026-12-22, undone at GC stage 5c's exit check, #1055): not
-    # on a pull request, whose local gate runs it. See
-    # docs/TEST_ORGANIZATION.md, "Lanes moved off pull requests".
-    if: github.event_name != 'pull_request'
+    # A pull request in a GitHub stack runs this job only at the stack's bottom
+    # (its lowest unmerged pull request) and at its top, whose diff against
+    # the stack's base holds every change below it. Pushes, schedules and pull
+    # requests outside a stack run it as before. See
+    # docs/TEST_ORGANIZATION.md, "CI trigger scope".
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.stack == null
+      || github.event.pull_request.stack.position == github.event.pull_request.stack.size
+      || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
     runs-on: ubuntu-latest
     # Measured locally (M4 Pro, 2026-12-07): core's subset in 131 s and
     # patina-gc in 11 s, after a warm build; the runner was about 2.2x
