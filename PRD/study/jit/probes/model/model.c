@@ -96,12 +96,17 @@ static PN void halt(struct Frame *fp, struct Mut *m, V val, V clo, uint64_t argc
 #define RETURN(v) TAIL ((Frag)fp->ret)(fp, m, (v), 0, 0)
 #endif
 
-/* Call through a value: tag test, descriptor load, entry load. */
+/* Call through a value: tag test, descriptor load, entry load. Built with -DONELOAD, the closure's first word is the entry
+ * itself, which is the alternative that kill criterion K7 of the GC plan compares with (fragments only). */
+#ifdef ONELOAD
+#define ENTRY(f) ((Frag)CLO(f)->code)
+#else
+#define ENTRY(f) (((struct Desc *)CLO(f)->code)->entry)
+#endif
 #define CALLV(nf, f, n)                                                             \
     do {                                                                            \
         if (UNLIKELY(!ISPROC(f))) COLD;                                             \
-        struct Desc *d_ = (struct Desc *)CLO(f)->code;                              \
-        TAIL d_->entry(nf, m, 0, (f), (n));                                         \
+        TAIL ENTRY(f)(nf, m, 0, (f), (n));                                          \
     } while (0)
 
 /* ───────────────────────── fib ───────────────────────── */
@@ -604,6 +609,9 @@ static const uint32_t bc_halt[] = { 0, 0, W(O_HALT, 1, 0, 0) };
 static uint8_t *stack; static IOp OPS2[256]; static const IOp *TBL;
 static V run_frag(struct Desc *d, Frag e, V clo, int n, V a, V b, V c) {
     struct Frame *fp = (struct Frame *)stack; d->entry = e;
+#ifdef ONELOAD
+    ((struct Clo *)(clo - TAG_PROC))->code = (V)e;
+#endif
     fp->ret = (V)halt; fp->link = 0; fp->r[0] = a; fp->r[1] = b; fp->r[2] = c;
     e(fp, &M, 0, clo, n); return M.result;
 }

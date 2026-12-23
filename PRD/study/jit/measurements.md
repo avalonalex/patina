@@ -39,6 +39,11 @@ What limits the VM's speed today, what cheaper changes than a JIT buy, and how m
 10. **93% of executed closure calls go to a callee that needs no profile to find** (mean of 41 programs): a `let`, a local
     procedure in a cell, or a global. 43% are a procedure calling itself. No arithmetic site saw both fixnums and other
     numbers in any program [P].
+11. **In compiled code, self-tagged flonums pay only if the compiler carries the decoded number beside the tagged word.**
+    Then a float loop runs 3.3–6.1 times as fast as with boxes. Without that, it runs at 0.6–1.1 times their speed [P].
+12. **The design the PRD recommends** (every result stored at once, windows not filled) is predicted to run 1.6–1.7 times
+    as fast as the compact interpreter in runs of 1 s with its compile time counted, and 1.24 times if its code is twice
+    as dear [I].
 
 ## 1. Where the VM stands
 
@@ -389,6 +394,18 @@ already lost to interpreting equals the cost of compiling, so waiting for it nev
   choice, no program loses, and Cranelift is ahead of templates from runs of 0.1 s. The compiling still costs memory and
   a core: 8 ms in the median program and 392 ms in `compiler`, in a run of 1 s.
 - Without one, at break-even and 25 µs, a run of 1 s spends 7 ms compiling in the median program and 67 ms at most.
+- **The design the PRD recommends,** with every result stored at once, by the same computation:
+
+  | Assumed cost of compiled code | Compiled | 0.03 s | 0.1 s | 0.3 s | 1 s | 10 s |
+  |---|---|---|---|---|---|---|
+  | the model's, plus the stores | same thread, at break-even | 1.34 | 1.48 | 1.59 | 1.66 | 1.72 |
+  | | same thread, at 6,000 entries for each bytecode of the body | 1.31 | 1.43 | 1.53 | 1.62 | 1.71 |
+  | | second thread, at 1,000 entries | 1.61 | 1.68 | 1.71 | 1.73 | 1.73 |
+  | the dearer costs of [`proposal-cautious.md`](design/proposal-cautious.md) | same thread, at break-even | 1.30 | 1.41 | 1.50 | 1.55 | 1.60 |
+  | | second thread, at 1,000 entries | 1.52 | 1.58 | 1.60 | 1.61 | 1.61 |
+  | twice the model's, stores included | same thread, at break-even | 1.12 | 1.17 | 1.21 | 1.24 | 1.27 |
+
+  Without the call kernels the first row reads 1.49 at 1 s, and 13 of the 28 programs gain less than 1.5 times.
 - The computation spreads each body's entries evenly over the run. A program with phases gains less. It leaves out the
   cost of handing the code over and any slowing of the program by the other thread.
 
@@ -400,6 +417,39 @@ already lost to interpreting equals the cost of compiling, so waiting for it nev
   moving at different speeds would do the same check in a few cycles.
 - **Continuation capture is copying.** In `ctak` and `fibc`, 44–49% of the samples copy frames or retire snapshots. A JIT
   does not touch that.
+
+## 9. Two questions the GC plan leaves to its spike
+
+The plan's kill criteria K6 and K7 wait for a spike on Cranelift (`GC_PRD.md` §20). The model can speak to both now, on
+this machine and without Cranelift.
+
+**K7: is a call through two loads too slow?** A call reads the code descriptor from the closure and the entry address
+from the descriptor. Built so that the closure holds the entry itself, `fib` takes 5.7 cycles a call instead of 5.4 and
+`tak` 5.6 instead of 5.6 (two rounds, within 0.1) [P]. **The second load costs nothing here**, since the branch is
+predicted long before the address arrives.
+
+**K6: what do self-tagged flonums give compiled code?** [`floats.c`](probes/model/floats.c) runs three loops, each one
+fragment, and writes every result to a frame slot. Cycles per turn, two rounds within 0.1 except `sum` with boxes
+(within 0.9) [P]:
+
+| Loop | Boxes, buffer 32 KiB | Boxes, buffer 8 MiB | Self-tagged | Self-tagged, decoded number carried | Unboxed in the loop |
+|---|---|---|---|---|---|
+| `x ← x·0.5 + 1` | 21.0 | 21.3 | 34.0 | 5.9 | 5.4 |
+| one Mandelbrot step | 58.9 | 65.4 | 53.5 | 9.6 | 8.8 |
+| sum of a vector's elements | 13.1 | 12.0 | 16.6 | 3.9 | 2.6 |
+
+- **Translated one operation at a time, self-tagging gains nothing,** although it stores half as much and allocates
+  nothing. Each operation moves its result from a float register to a general one, encodes it, and the next moves it
+  back. In a loop where each turn needs the last one's result, those moves are the time. Boxes avoid them: the next
+  operation loads the number straight into a float register.
+- **Carrying the decoded number beside the tagged word makes it 3.3 to 6.1 times as fast as boxes,** close to code that
+  never boxes. The compiler keeps both in registers. The word is still made, tested and stored, but no later operation
+  waits for it.
+- **That needs no type profile.** Decoding a word that is not a flonum gives a useless number, not a fault. So a loop can
+  carry the decoded form of a variable of unknown type and test the word before it uses the number. A box cannot be
+  opened before it is tested.
+- So K6's float kernel must be compiled this way. Otherwise it would reject the encoding for the wrong reason. The
+  comparison leaves out collection, which favours boxes.
 
 ## Not measured
 

@@ -7,6 +7,8 @@ import sys,json,re,math
 sys.argv,A=[sys.argv[0]]+['']*4,sys.argv
 FLAT={'move/const':3,'global':4,'closure/cell':4,'make-closure':14,'jump':3,'test+branch':4,'call':14,'tail-call':10,'return':7,'inline arith':4,'inline pair/pred':4.5,'inline vector':5,'primitive call':12,'other':14}
 T1={'move/const':.3,'global':1,'closure/cell':1.2,'make-closure':8,'jump':.3,'test+branch':.7,'call':4,'tail-call':2.5,'return':2,'inline arith':.8,'inline pair/pred':1.5,'inline vector':2,'primitive call':6,'other':10}
+WT={a:b+(0 if a in ('jump','tail-call','return') else .25) for a,b in T1.items()}   # write-through and DEAR: as in predict.py
+DEAR=dict(WT,**{'call':5.5,'return':3,'inline arith':1.1,'primitive call':14})
 GHZ=4.0
 hall={k:v for f in A[1].split(',') for k,v in json.load(open(f)).items()}
 prof={m.group(1):eval(m.group(2)) for f in A[2].split(',') for m in map(re.compile(r'(\S+)\s+(\{.*\})').match,open(f)) if m}
@@ -16,7 +18,7 @@ for b,r in bod.items():
     h=hall.get(b,{}).get('patina') or {}
     if b not in prof or not h.get('cycles'): continue
     n=r['iterations']; tot=sum(r['cls'].values()); w=lambda C: sum(v*C[k] for k,v in r['cls'].items())/tot
-    P[b]=dict(out=h['cycles']*(1-prof[b]['interp']/100),ci=w(FLAT),cc=w(T1),tot=tot/n,bodies=[(l,e/n,x/n) for l,e,x in r['bodies']])
+    P[b]=dict(out=h['cycles']*(1-prof[b]['interp']/100),ci=w(FLAT),cc=w(T1),wt=w(WT),dear=w(DEAR),tot=tot/n,bodies=[(l,e/n,x/n) for l,e,x in r['bodies']])
 g=lambda xs: math.exp(sum(map(math.log,xs))/len(xs))
 def run(p,secs,us,policy,cost=1):
     """Speed over the compact interpreter for a run that takes it `secs` seconds."""
@@ -67,3 +69,15 @@ for us in (25,.3):
     be=sorted(even(l,x/e,p['ci']-p['cc'],us*GHZ*1e3) for p in P.values() for l,e,x in p['bodies'] if x>.01*p['tot'])
     print(f'break-even entries at {us} us, {len(be)} bodies with over 1% of their program\'s bytecodes: quartiles',[round(be[int(len(be)*q)]) for q in (.25,.5,.75)])
 print('cycles saved per bytecode, median',round(sorted(p['ci']-p['cc'] for p in P.values())[len(P)//2],1))
+KERNELS=('fib','tak','takl','ntakl','sum')
+size=lambda l,per,save,K: 6000*l                 # a threshold known in advance: 6,000 entries for each bytecode of the body
+for nm,k in (('write-through','wt'),('write-through, the dearer costs of design/proposal-cautious.md','dear'),('write-through, twice as dear','wt2')):
+    for p in P.values(): p['cc']=p['wt']*2 if k=='wt2' else p[k]
+    print(); print(nm)
+    row('compiling free',0,1,free)
+    row('25 us, at break-even',25,1,even)
+    row('25 us, at 6,000 entries a bytecode',25,1,size)
+    row('25 us, second thread, at 1,000 entries',25,1,fixed(1000),behind)
+    for t,f in (('25 us, at break-even',lambda p,x: run(p,x,25,even)),('25 us, second thread',lambda p,x: behind(p,x,25,fixed(1000)))):
+        R=[[(f(p,x)[0],b) for b,p in P.items()] for x in LEN]
+        print(f'  {t}: without the call kernels',[round(g([v for v,b in r if b not in KERNELS]),2) for r in R],' programs under 1.2, 1.5 at 1 s:',sum(v<1.2 for v,b in R[3]),sum(v<1.5 for v,b in R[3]),'of',len(P))
