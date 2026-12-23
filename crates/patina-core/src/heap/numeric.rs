@@ -2202,6 +2202,8 @@ mod tests {
     #[test]
     fn integer_operations_answer_right_at_every_edge() {
         type Op = fn(&mut Heap, TaggedValue, TaggedValue) -> Result<TaggedValue, NumericError>;
+        /// An operation's name, the operation, and what it answers.
+        type Row = (&'static str, Op, fn(&BigInt, &BigInt) -> BigInt);
         fn floor(a: &BigInt, b: &BigInt) -> BigInt {
             let (q, r) = (a / b, a % b);
             let low = !r.is_zero() && r.is_negative() != b.is_negative();
@@ -2220,14 +2222,14 @@ mod tests {
             }
             a.abs() / gcd(a, b) * b.abs()
         }
-        let total: [(&str, Op, fn(&BigInt, &BigInt) -> BigInt); 5] = [
+        let total: [Row; 5] = [
             ("+", Heap::numeric_add, |a, b| a + b),
             ("-", Heap::numeric_sub, |a, b| a - b),
             ("*", Heap::numeric_mul, |a, b| a * b),
             ("gcd", |h, a, b| h.gcd_many(&[a, b]), gcd),
             ("lcm", |h, a, b| h.lcm_many(&[a, b]), lcm),
         ];
-        let divided: [(&str, Op, fn(&BigInt, &BigInt) -> BigInt); 5] = [
+        let divided: [Row; 5] = [
             ("quotient", Heap::numeric_quotient, |a, b| a / b),
             ("remainder", Heap::numeric_remainder, |a, b| a % b),
             ("modulo", Heap::numeric_modulo, |a, b| a - b * floor(a, b)),
