@@ -30,8 +30,8 @@ This document catalogs the gaps between Patina's first-generation VM and state-o
 
 **Reference:** Guile uses 32-bit words; Lua uses 32-bit packed instructions.
 
-**Planned (2026-12-23):** [`JIT_PRD.md`](JIT_PRD.md) stage J2 proposes 8-byte instructions that stay a typed Rust `enum`,
-in place of packed words.
+**Planned (2026-12-23):** [`JIT_PRD.md`](JIT_PRD.md) stage V3 keeps the typed Rust `enum` instead. In its study's kernels
+packed words ran no faster than typed instructions; keeping the loop's pointers in local variables is what paid.
 
 **Estimated impact:** ~30% dispatch speedup.
 
@@ -73,7 +73,7 @@ phase 1 design is archived at `PRD/ARCHIVE/phase1_optimization_2026_02/GC_DESIGN
 
 **Reference:** Guile 3 has CPS-based IR with CSE, DCE, type inference, closure lifting. Chez has full CPS optimizer with contification.
 
-**Planned (2026-12-23):** [`JIT_PRD.md`](JIT_PRD.md) stage J1 adds two that this table does not name: compiling `let` in
+**Planned (2026-12-23):** [`JIT_PRD.md`](JIT_PRD.md) stage V2 adds two that this table does not name: compiling `let` in
 place, and no box for a local procedure that is bound once. A prototype of the first, with the dispatch function inlined,
 made 36 benchmark programs 1.58 times as fast ([`study/jit/measurements.md`](study/jit/measurements.md)).
 
@@ -89,7 +89,7 @@ made 36 benchmark programs 1.58 times as fast ([`study/jit/measurements.md`](stu
 
 **Estimated impact:** Reduced register footprint, fewer Move instructions, better cache behavior.
 
-**Planned (2026-12-23):** real liveness is the first part of [`JIT_PRD.md`](JIT_PRD.md) stage J1.
+**Planned (2026-12-23):** real liveness is the first part of [`JIT_PRD.md`](JIT_PRD.md) stage V2.
 
 ---
 
@@ -156,7 +156,7 @@ interpreter first and builds the JIT only if a trial passes a gate.
 (the PRD's prediction; no measurement or published first tier supports this section's earlier "10-100x").
 
 **GC contract:** `PRD/GC_PRD.md` (§11.2, §13, §14 and stage 6): values in VM register frames at every non-`Leaf` call,
-no Cranelift stack maps, and a throwaway spike before the interface freezes. `JIT_PRD.md` §6 says what it uses of that.
+no Cranelift stack maps, and a throwaway spike before the interface freezes. `JIT_PRD.md` §7 says what it uses of that.
 
 ---
 

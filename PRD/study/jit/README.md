@@ -35,7 +35,8 @@ what that redesign has built and still plans? In parts:
    None was refuted; 24 were right only in part, and the records were corrected.
 5. **Designing** (`design/`). Three designs were written independently, each from one starting point: the fastest result,
    the least risk, and the case against a JIT. Two judges scored them, one for soundness and one for the owner's
-   interests. The PRD combines them.
+   interests. Both preferred the design with the least risk. The PRD takes its compiled tier, the sceptic's order, and
+   the changes the judges asked for.
 6. **Reviewing.** The PRD's draft was checked against the code, the GC plan and the sources.
 
 Two defects in today's VM turned up on the way and were filed:

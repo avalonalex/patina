@@ -192,7 +192,7 @@ cost here:** stage 6, 3–5 weeks on an unmerged branch beside stage 5. It freez
 the frame contract and the entry trampoline, not object layouts, which `declare_layouts!` regenerates into the JIT
 offset table. **The JIT's own plan is [`PRD/JIT_PRD.md`](JIT_PRD.md)** (proposed 2026-12-23).
 [§11.2](#112-jit-frames-by-tier-the-tier-contract), [§13](#13-continuations-and-stacks),
-[§14](#14-pluggability-contract) and stage 6 are the GC's contract with it; its §6 lists the changes it asks for.
+[§14](#14-pluggability-contract) and stage 6 are the GC's contract with it; its §7 lists the changes it asks for.
 
 **The plan ([§19](#19-stages)).** Stage 0 brings in the benchmark mode, census, probes and steady-state lane; 1 fixes
 today's measured blow-ups on the current collector; 2 makes roots slot-based and embedding sound; 3–4 build the core
