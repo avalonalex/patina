@@ -829,9 +829,10 @@ fn flagged_record_in_a_slot(name: &str) -> ! {
 /// table last grew. A spelling's buffers are counted as a running sum,
 /// `entries`, which their writers — `insert_scoped`, `index_scoped` and
 /// `define_introduced_global` — add to when one of them reallocates, so no
-/// recharge walks the spellings. Nothing removes a scoped binding or an
-/// identity, so the buffers and the sum only grow, and `Drop` gives the sum
-/// back with the rest. Growth after a namespace is made is charged like the
+/// recharge walks the spellings. A collection that drops introduced
+/// definitions counts the buffers again and gives back what went
+/// (`release_introduced`, [`NamespaceCharge::let_go`], 5c.9 on #1055), and
+/// `Drop` gives the sum back with the rest. Growth after a namespace is made is charged like the
 /// rest: the global environment growing under `eval`, a library's under its
 /// body.
 ///

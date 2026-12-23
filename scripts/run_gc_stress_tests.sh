@@ -604,7 +604,13 @@ fi
 # gc_tree_walker's test count from 45 to 47, its count at 16 to 214130 and
 # without stress to 173298, which passed the minimum, so that is midway
 # between the two; gc_vm's test count from 58 to 60, its counts to 77450 and
-# 42686, the minimum left, still above the second.
+# 42686, the minimum left, still above the second; and the same day for 5c.9
+# (#1055), which drops introduced definitions nothing reaches: two streams of
+# redefinitions join a_redefined_library_is_released in both, so
+# gc_tree_walker's counts rise to 264224 and 219316 and gc_vm's to 96143 and
+# 57307, both past their minimums without stress, each now midway between its
+# two; and hygiene_matrix's test count from 29 to 31, its counts to 26088 and
+# 2162, the minimum left.
 TARGETS=(
     "callability 16 31 13"                    # 2201 (0)
     "control_flow_matrix 16 340 3"            # 5284 (0)
@@ -612,10 +618,10 @@ TARGETS=(
     "ephemerons 16 289 32"                    # 6107 (210)
     "escape_from_primitive 16 3669 26"        # 12746 (94)
     "finished_forms_release_code 16 2040 12"  # 4164 (15)
-    "gc_tree_walker 16 193714 47"             # 214130 (173298)
-    "gc_vm 16 44833 60"                       # 77450 (42686)
+    "gc_tree_walker 16 241770 47"             # 264224 (219316)
+    "gc_vm 16 76725 60"                       # 96143 (57307)
     "host_environments 16 83806 36"           # 167968 (771)
-    "hygiene_matrix 16 11136 29"              # 23999 (257)
+    "hygiene_matrix 16 11136 31"              # 26088 (2162)
     "interpreter_api 16 138 28"               # 3139 (8)
     "library_loading 16 46 9"                 # 131 (0): see the header
     "macro_definition_env 16 16626 62"        # 41184 (163): see the header

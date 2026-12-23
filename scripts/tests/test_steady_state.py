@@ -201,35 +201,28 @@ class Clauses(unittest.TestCase):
                          ['SS5:namespaces', 'SS5:cells', 'SS5:binding-records', 'SS5:code-units',
                           'SS5:scope-sets', 'SS5:documents'])
 
-    def test_hidden_define_records_and_cells_are_stage_5c(self):
+    def test_hidden_define_holds_every_key_on_every_change(self):
         # Each expansion's introduced definition is a record and a cell
-        # (#834), so `cells` and `binding-records` grow one a cycle on both
-        # backends until stage 5c reclaims introduced definitions (R1); the
-        # other per-owner keys stay held, `code-units` among them (#836).
-        rows = {row.name: row for row in steady.ROWS}
-        hidden = rows['hidden-define']
-        self.assertEqual(steady.mark_errors(hidden), [])
-        held = [key for key in steady.PER_OWNER_KEYS if key not in ('cells', 'binding-records')]
-        self.assertIn('code-units', held)
-        for backend in steady.BACKENDS:
-            for key in ('cells', 'binding-records'):
-                self.assertEqual(hidden.red_reason(f'SS5:{key}', backend), 'stage 5c', (key, backend))
-            for key in held:
+        # (#834), released once nothing reaches it (5c.9, #1055): `cells`
+        # and `binding-records` are held as every other per-owner key is,
+        # per PR, since no other per-PR row makes one.
+        hidden = next(row for row in steady.ROWS if row.name == 'hidden-define')
+        self.assertTrue(hidden.pr)
+        for key in steady.PER_OWNER_KEYS:
+            self.assertIn(f'SS5:{key}', hidden.checks())
+            for backend in steady.BACKENDS:
                 self.assertIsNone(hidden.red_reason(f'SS5:{key}', backend), (key, backend))
-        # The owner's re-pin for the records (question 2 on #834); the
-        # tree-walker's raise for the slab's capacity (#1009) was set back
-        # once #1015's slab read under it. Both raised for 5c.8's 32 B
-        # records and cells (#1055).
-        self.assertEqual(hidden.pin, {'vm': 289, 'tree-walker': 144})
 
     def test_promoted_rows_carry_no_mark_and_no_pin(self):
         # library-stream's SS1 passes since #834 and #838 promoted it (start
         # decision 12 on #782); unbound-ref's and sym-churn's, with their
-        # `SS5:symbols`, since 5c.6 made the symbol table weak (#1055). No
+        # `SS5:symbols`, since 5c.6 made the symbol table weak (#1055);
+        # hidden-define's, with its `SS5:cells` and `SS5:binding-records`,
+        # since 5c.9 releases introduced definitions nothing reaches. No
         # mark, and no pin, since a green SS1 holds a row at its bound
         # (question 4 on #834).
         rows = {row.name: row for row in steady.ROWS}
-        for name in ('library-stream', 'unbound-ref', 'sym-churn'):
+        for name in ('library-stream', 'unbound-ref', 'sym-churn', 'hidden-define'):
             row = rows[name]
             self.assertEqual(steady.mark_errors(row), [], name)
             self.assertEqual(row.red, {}, name)
@@ -346,9 +339,6 @@ class Readings(unittest.TestCase):
         for backend in steady.BACKENDS:
             self.assertEqual(steady.problem_verdict(pinned, backend, cap, 10), ('FAIL', []))
             self.assertEqual(steady.problem_verdict(pinned, backend, cap, 20), ('RED', ['stage 5c']))
-        hidden = next(row for row in steady.ROWS if row.name == 'hidden-define')
-        self.assertEqual(steady.problem_verdict(hidden, 'tree-walker', cap, hidden.n['tree-walker']),
-                         ('FAIL', []))
 
 
 class Bounds(unittest.TestCase):

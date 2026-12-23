@@ -2097,9 +2097,9 @@ definition over a plain value; a macro the old library's generator
 defined, whose `foreign_expansions` keeps the old namespace while the
 macro lives (counted, by the owner's ruling of 2026-11-16 on #837's first
 PR; the alternative, keeping only binding locations, would read `held` 0);
-one residual row, which pins what is not released today and names what
-flips it (a macro-introduced definition linking an old procedure, until
-5c); and the rows #837's second PR flipped or added, once relinking
+a macro-introduced definition linking an old procedure, held while the
+program reaches it and gone after, the one residual row until 5c.9 (#1055);
+and the rows #837's second PR flipped or added, once relinking
 installed no alias: a relinked variable, held by the code that expanded
 it and by nothing once that is dropped (a residual row until then); a
 relinked keyword, its own library's and an imported one, no holder at
@@ -2991,7 +2991,8 @@ capacity stepping inside the window (#1009), set back to 129 the same day
 once #1015's slab, which after two `(gc)`s keeps at most twice its span,
 read 119.16; and both raised by the owner to 289 and 144 on 2026-12-22,
 since 5c.8 made the record and the cell 32 bytes each (#1055), until 5c.9
-reclaims introduced definitions;
+reclaimed introduced definitions the same day and promoted its SS1,
+`SS5:cells` and `SS5:binding-records`: its records and cells read level;
 `unbound-ref` had one from #836 (R9), 84.35 bytes on the tree-walker and
 101.55 on the VM, until 5c.6 made the symbol table weak (#1055) and
 promoted its SS1, with `sym-churn`'s: both read 0 bytes a cycle. No mark may name a
@@ -3086,8 +3087,8 @@ printed beside each row as a signal, never a gate. The lane does not yet have
 which stage 2's teardown work adds, nor the thread rows of stage 9.
 `scripts/tests/test_steady_state.py` checks the runner's arithmetic, and
 `hygiene_matrix.rs`'s `an_introduced_definition_only_templates_reach_survives`
-is the `def-getter` shape the stages that reclaim macro-introduced
-definitions must keep: 7 on both backends, as on chibi and Gauche. Its
+is the `def-getter` shape the reclaiming of macro-introduced definitions
+(5c.9, #1055) must keep: 7 on both backends, as on chibi and Gauche. Its
 `_a_collection` twin runs a `(gc)` between the forms, as chibi and Gauche
 answer 7 with their own collection calls (#834). Beside them,
 `an_introduced_definitions_record_carries_its_identity_and_scope` holds each
@@ -3096,16 +3097,23 @@ introduced definition's binding record (#834) to the scope trace
 identity is the one the definition was bound at, and its scope that
 identity's largest, the expansion's that introduced it, in six shapes, among
 them a generated macro's, where the largest scope and the smallest differ.
-Three more hold the live-scope report 5c reads (`Heap::scope_is_carried`,
-#789; `docs/GC_DESIGN.md` §9.10) on both backends, each reading the scope
-from the binder (`Environment::introduced_records`) after a `(gc)`:
+Five more hold what a collection drops of them (5c.9, #1055) and the
+live-scope report (`Heap::scope_is_carried`, #789; `docs/GC_DESIGN.md`
+§9.10), on both backends, each reading the definitions a namespace holds
+(`Environment::introduced_records`) after a `(gc)`:
 `an_introduced_definitions_scope_is_carried_while_its_templates_live` (the
-`def-getter` shape's scope carried while its getter and setter live, and not
-once both are rebound and collected), the closest shape to a scope that only
-a compiled template holds (`(user 42)`, through `(srfi 188)`'s
-`splicing-let-syntax`), and `tree_walker_code_is_not_counted`, the gap
-decision 19 on #782 leaves to 5c: uncarried after the rebinding, while
-`(peek)` still answers 7.
+`def-getter` shape's there while its getter and setter live, and gone once
+both are rebound and collected), the closest shape to a scope that only a
+compiled template holds (`(user 42)`, through `(srfi 188)`'s
+`splicing-let-syntax`), `tree_walker_code_keeps_the_definition_it_reaches`
+(both macros rebound, a procedure that reads the definition kept: it is
+there, `(peek)` answers 7, and it goes with the procedure),
+`the_three_cases_of_relinked_definitions_are_released` (#837's three, a
+collection after each redefinition), and
+`a_definition_run_again_after_a_collection_is_the_binding_its_code_reads` (a
+form's `define` run twice through a continuation, a collection between).
+The rule's own cases, each holder in either order, a chain, and what is given
+back, are unit tests of `patina-core/src/introduced.rs`.
 
 **The soak (#1053, 5a.13).** `scripts/run_soak.py` is `PRD/GC_PRD.md`
 §17.4's soak: an hour of the REPL (`patina -i`) reading rounds of top-level
@@ -3116,9 +3124,9 @@ imported), an `eval`'d lambda, `guard`, an escape through `dynamic-wind`,
 `parameterize`, a string port, a bignum, a bytevector, an SRFI 69 table and
 a weak SRFI 125 one, an ephemeron, a macro use, and 2,000 strings built and
 dropped, which pace the collections. It names no fresh symbol or unbound
-variable, `sym-churn`'s and `unbound-ref`'s shapes, red until 5c.6, and its
-macro introduces no top-level definition, `hidden-define`'s, red until a
-later part of stage 5c. `PATINA_GC_LOG` gives L (`live_bytes` plus `external_bytes`)
+variable, `sym-churn`'s and `unbound-ref`'s shapes, red until 5c.6; since
+5c.9 a round also expands a macro that introduces a top-level definition,
+`hidden-define`'s. `PATINA_GC_LOG` gives L (`live_bytes` plus `external_bytes`)
 after every collection, each a major, since the collector is whole-heap.
 The first quarter of the run is warm-up. Over the rest the runner takes
 the Theil–Sen slope of L against the major's number, and fails when the

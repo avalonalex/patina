@@ -10,9 +10,10 @@ escapes through `dynamic-wind`, `parameterize`, string ports, bignums,
 bytevectors, SRFI 69 and weak SRFI 125 tables, ephemerons, a macro use, and
 a list of strings built and dropped, which paces the collections. It names
 no fresh symbol and no unbound variable, whose shapes were red when it was
-written (`sym-churn`'s and `unbound-ref`'s, green since 5c.6 on #1055), and
-its macro introduces no top-level definition, `hidden-define`'s shape, red
-until a later part of stage 5c.
+written (`sym-churn`'s and `unbound-ref`'s, green since 5c.6 on #1055). Since
+5c.9 each round also expands a macro that introduces a top-level definition,
+`hidden-define`'s shape, whose definitions a collection releases once the
+next round's has taken their place.
 
 `PATINA_GC_LOG` gives L (`live_bytes` plus `external_bytes`) after every
 collection. The collector is whole-heap, so each collection is a major.
@@ -71,6 +72,8 @@ PRELUDE = r"""
 (define soak-planted '())
 (define-syntax soak-swap!
   (syntax-rules () ((_ a b) (let ((t a)) (set! a b) (set! b t)))))
+(define-syntax soak-def-counter
+  (syntax-rules () ((_ name) (begin (define state 0) (define (name) (set! state (+ state 1)) state)))))
 (define (soak-strings n)
   (let loop ((i 0) (acc '()))
     (if (= i n) (length acc) (loop (+ i 1) (cons (make-string 8 #\a) acc)))))
@@ -94,6 +97,8 @@ ROUND = r"""
 (define soak-w (let ((t (weak:make-hash-table eqv? 'weak-keys))) (weak:hash-table-set! t (list {i}) {i}) (weak:hash-table-size t)))
 (define soak-e (ephemeron-datum (make-ephemeron (list {i}) (vector {i}))))
 (define soak-m (let ((a {i}) (b 2)) (soak-swap! a b) a))
+(soak-def-counter soak-c)
+(define soak-cv (soak-c))
 (define soak-n (soak-strings 2000))
 """
 

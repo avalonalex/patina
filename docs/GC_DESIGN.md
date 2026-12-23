@@ -1456,13 +1456,19 @@ also refuses a stale stamp and another kind's header
   `Library::export_value`, is a free cell, and so is the location the
   desugarer gives a declaration (#463, `Cx::new_declaration_cell`), which
   every view of the declaration imports.
-- **Macro-introduced definitions.** On the VM the record is the one in the
-  renamed global's slot, born at the global's `Define` and reached from the
-  identity through `Introduced`, which holds no record word (D8); on the
-  tree-walker it is the scoped entry's word. The scope that introduced it is
+- **Macro-introduced definitions.** Held weakly on both backends since 5c.9
+  (#1055, §9.10). On the VM the record is `IntroducedGlobals`'
+  (`patina-core/src/introduced.rs`), by the renamed global's name, beside the
+  identities that lead to it and in no slot, since a slot is a namespace's
+  for good and one of these is not; it is a placeholder, made there when
+  the defining code links it, until the global's `Define` runs. Until 5c.9
+  it was the one in the renamed global's slot (D8). On the tree-walker it is
+  the scoped entry's word; `ScopedBinding::weak` is set for every entry a
+  namespace holds that only scopes reach, on either backend, a splicing
+  `let-syntax`'s keyword among them. The scope that introduced it is
   the identity's largest, derived and stored nowhere
   (`ScopeSet::introducing_scope`, D9), and `Environment::introduced_records`
-  answers both backends' records, raw, for 5c and the tests.
+  answers both backends' records, raw, for the tests.
 - **Reads and writes.** Only core makes or reads either: `Record` never
   leaves the crate, and `BindingCell` is a token outside it, which a crate
   can only hand back (`Library::export_cell`, `NamespaceView::import_cell`,
@@ -2385,10 +2391,12 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   spelling's own buffers, kept as a running sum by their writers — the
   list of a spelling's scoped bindings once spilled out of line and its
   index on the tree-walker, the identities of its introduced globals and
-  their index on the VM — which a macro that introduces a definition grows
-  at every expansion: about 97 bytes a cycle in `hidden-define` on either
-  backend, 225 in all on the VM with the renamed global's slot, name and
-  name-index entry, measured 2026-11-04 on a release build, macOS arm64).
+  their index on the VM, beside the renamed globals' records and names —
+  which a macro that introduces a definition grows at every expansion, and
+  which a collection that drops some cuts back to what is left, given back
+  from the charge (`NamespaceCharge::let_go`, 5c.9, #1055; until then they
+  only grew, 225 bytes a cycle in `hidden-define` on the VM and 97 on the
+  tree-walker)).
   A namespace's placeholder store (#836, §4.7) charges the same account
   apart from `NamespaceCharge`: its allocation, its table's buffer at
   capacity and the names it holds, settled as entries come and go and given
@@ -2396,8 +2404,8 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   twice what is left (5c.6, #1055).
   Binding records and cells (§4.7) are objects of the blocks, in L and
   never in a namespace's charge: since #834 each such expansion adds a
-  record and a cell, 32 bytes a cycle on both backends while they were
-  pairs and 64 since 5c.8 (#1055). An
+  record and a cell, 32 bytes on both backends while they were pairs and 64
+  since 5c.8 (#1055), which die with the definition since 5c.9. An
   `(environment '(scheme base))` is charged about 32 KB since #834 took out
   its import links and owners (about 40 KiB when the loop's figures below
   were measured), so a loop of them collects every 8 MiB of namespaces and
@@ -4392,44 +4400,42 @@ namespace above the baseline while the procedure is held, none once it is
 dropped), and a relinked *keyword* reference by nothing at all: the
 keyword was expanded, and the code names nothing of it (`relink-keyword`:
 none at either reading). A keyword an expansion *defines* under a
-relinked spelling is a definition, which stays (R-C, below). So every
+relinked spelling is a definition, which lives while something can name it
+(§9.10). So every
 reading of a release is **between top-level forms**: a program that
 expands, redefines and measures inside one form reads the pool's hold on
 the tree-walker and not on the VM, and each test of a release keeps its
 steps in forms of their own.
 
-Two shapes keep a replaced namespace past the program's last use, each
-with an owner. Until #837's second PR there were four: a relinked variable
-left an alias in the program's namespace that named the old one by `Rc`
-and was never removed (R-A), and a relinked keyword an alias whose record
-reached the macro the replaced library defined, and so its
+No shape #838's audit found keeps a replaced namespace past the program's
+last use any more. It found four, and each closed on its own. A relinked
+variable left an alias in the program's namespace that named the old one by
+`Rc` and was never removed (R-A), and a relinked keyword an alias whose
+record reached the macro the replaced library defined, and so its
 `definition_env` (R-B; one whose relinked keyword the library imports kept
 no namespace, but each redefinition left an alias entry, a spelling and a
-record). Relinking installs nothing now, and both are released. A
-macro-introduced top-level definition, kept until 5c (start decision 8),
-whose code links one of the old library's bindings whose value reaches
-its code; or a keyword an expansion defines at top level under a
-relinked spelling, bound at its scopes (`define_syntax_binding`) and kept
-as such a definition is, whose macro's `foreign_expansions` names the
-environment of the library that generated it, which it keeps, one
-namespace a run, as the alias's slot did before #837's second PR (R-C,
-5c; measured 2026-11-20 on both backends across 600 redefinitions: a
-keyword whose template inherits an identifier of its generator's keeps a
-namespace and 277 binding records a run, one that inherits none only its
-own entry's record and cell, and one an expansion defines in a body
-nothing). R-D, a library whose body keeps code quoting one of its own
-procedures, is released on both backends since #942: the procedure, its
-unit, the namespace, the closure of the quoting unit in the namespace's
-slot and that unit are a cycle that no root reaches once the library is
-replaced, now that a unit's constants are its descriptors' (§5.2). Until
-#942 the VM's code store traced every loaded unit's constants in every
-collection, which rooted the cycle and kept it for good (#866, whose fix
-the owner's ruling (a) of 2026-11-16 on #838's question 2 left with stage
-4e). The
-tests that hold it: `gc_shared_tests!`'s `a_redefined_library_is_released`
-(#614's program 1, its macro variant and the three relinking variants, a
-private variable, a private keyword and an imported keyword, every count
-flat across 600 redefinitions, `symbols` among them),
+record): relinking installs nothing since #837's second PR, and both are
+released. A macro-introduced top-level definition whose code links one of
+the old library's bindings whose value reaches its code, or a keyword an
+expansion defines at top level under a relinked spelling, bound at its
+scopes (`define_syntax_binding`), whose macro's `foreign_expansions` names
+the environment of the library that generated it, kept that namespace, one a
+redefinition (R-C: with the keyword's 277 binding records, measured
+2026-11-20 on both backends across 600 redefinitions), until 5c.9 (#1055)
+released a definition nothing reaches (§9.10). R-D, a library whose body
+keeps code quoting one of its own procedures, is released on both backends
+since #942: the procedure, its unit, the namespace, the closure of the
+quoting unit in the namespace's slot and that unit are a cycle that no root
+reaches once the library is replaced, now that a unit's constants are its
+descriptors' (§5.2). Until #942 the VM's code store traced every loaded
+unit's constants in every collection, which rooted the cycle and kept it for
+good (#866, whose fix the owner's ruling (a) of 2026-11-16 on #838's
+question 2 left with stage 4e). The tests that hold it: `gc_shared_tests!`'s
+`a_redefined_library_is_released`
+(#614's program 1, its macro variant, the three relinking variants, a
+private variable, a private keyword and an imported keyword, and R-C's two
+shapes since 5c.9, every count flat across 600 redefinitions, `symbols`
+among them),
 `a_value_from_a_replaced_library_still_runs`, its twin for a relinked
 private procedure, `a_relinked_procedure_from_a_replaced_library_still_runs`,
 and `a_replaced_library_lives_only_as_long_as_its_holders` (the audit's
@@ -5139,17 +5145,87 @@ CLI, `gc_shared_tests!`' `a_live_macros_literals_keep_their_scope_sets` reads
 `scope-sets` above its base while the `def-getter` shape's macros live, and
 at it once they are gone.
 
-### 9.10 The live-scope report (#789)
+### 9.10 Macro-introduced definitions, and who carries a scope (#789, 5c.9)
 
-From 5c a macro-introduced top-level definition is reclaimed only when no
-live link table references its record and no live holder carries the
-expansion scope that introduced it (`PRD/GC_PRD.md` §11.6). GC stage 4c.3
-(#789) answers the second half from the scope-set table (§9.9):
-`Heap::scope_is_carried(ScopeId)`, true when a set the table holds contains
-the scope. It is raw, Rust only, with no Scheme surface and no `(gc-stats)`
-key, and is computed when asked, by a scan of the table's entries
+A top-level definition a macro introduces, `(define state 0)` in a template,
+is one per expansion, and a program that expands the macro again has no way
+left to name the last one. Since 5c.9 (#1055) a collection drops each that
+nothing reaches, on both backends (the owner's ruling (b) of 2026-12-22 on
+O2), and a splicing `let-syntax`'s keyword at top level, reached by its
+scopes too, by the same rule. `PRD/GC_PRD.md` §11.6 has the two ways to
+reach one:
+
+- **by its record**: a unit's link table, a macro object's carried relink, a
+  linked node of the tree-walker's code. The holder's trace marks the record
+  as it marks any;
+- **by its scopes**: a reference not compiled yet, which reaches a binder
+  only if it carries every scope of the binder's, the introducing
+  expansion's (`ScopeSet::introducing_scope`) among them. So a definition is
+  named by a later form only while something live carries that scope.
+
+**The rule is an ephemeron's, with the scope as key.** A namespace's trace
+does not mark the record of a definition it holds weakly (`IntroducedGlobals`
+on the VM, a `ScopedBinding` with `weak` set on the tree-walker; §4.7): it
+shows it to the marking with its introducing scope (`walks::introduced`).
+The marking's watch (`ScopeWatch` in `heap/walks.rs`) marks it at once if a
+live holder of the scope was met before, and otherwise when one is, from the
+drain that follows every other queue. A definition's own scope set is a
+binder's and is never reported, so what only its own value could name, a
+recursive macro an expansion introduced or a procedure that calls itself, is
+garbage, where a trace that marked every definition and asked afterwards
+would find the macro carrying its own scope and keep it for good.
+
+**What counts as a holder:** each set a marked identifier, or a marked macro
+object's template scopes (below), keeps in the heap's scope-set table (§9.9),
+reported where the set's bit is set; and each reference in the tree-walker's
+live code. `CpsExpr`'s `Var`, `Set` and `Define` hold owned sets they
+resolve at run time (`lookup_var_tagged`), outside the table, and
+`ScopeSet`'s `Trace` reports them. The VM resolved the same reference at
+compile time, to a record its link table holds. An environment's binders do
+not count, since a binder names nothing. Nor do the sets the reader's
+stages hold in Rust while they work on a form: they work beneath a context,
+where nothing collects (§7), and keep none once the form is compiled.
+
+**The pass** (`Heap::release_introduced`) runs once a major, after the marker
+is done and before the census and every pruning pass read the marks. Each
+namespace the marking walked that holds such definitions is on the watch's
+list; `Environment::release_introduced` drops each entry whose record is
+unmarked, with its identity, its name and its index entries, rebuilds an
+index whose positions moved, and gives the bytes, the record's count and the
+cell's back. The record and the cell are swept as any object. It is not in
+the epilogue's step 6, where the PRD first put it, since the watch belongs
+to the walk state, which the major holds until it returns. The verifier, the
+census and every visitor that marks nothing see a definition as an ordinary
+edge, so the walk after a verified collection fails if a dead entry is left;
+and a check build asks the table once more, after its sweep, that no set it
+kept holds the introducing scope of a definition that went.
+
+**What a program that introduces none pays:** a latch the heap sets with the
+first weak definition (`Heap::holds_introduced`) decides whether a marking
+has a watch at all. With one, a marking adds each distinct scope of each
+marked set to a hash set. On the tree-walker, whose code is where scoped
+references are many, a whole collection costs 0.45% more instructions with
+the base libraries loaded and 2.3% with twenty-five libraries, whose code
+holds about 7,100 scoped references in 193,000 nodes (macOS arm64,
+2026-12-22); the mutator's code is untouched.
+
+**What stays.** A keyword an expansion defines at top level under its plain
+spelling is bound by that name (#427 changed variables only), in one slot
+each expansion overwrites, so the last one stays, as the program's own would.
+A renamed global, `state #12`, is in no slot, so a read by that name through
+`Environment::get` finds nothing; only code compiled in the expansion names
+it. A renamed global bound to a primitive takes no fast path, since the
+VM's compiler keys those on slots, and is called as any procedure is.
+
+**The report.** `Heap::scope_is_carried(ScopeId)` is GC stage 4c.3's (#789)
+answer to the second test, true when a set the table holds contains the
+scope. It is raw, Rust only, with no Scheme surface and no `(gc-stats)` key,
+and is computed when asked, by a scan of the table's entries
 (`ScopeSetTable::carries`; a free entry holds the empty set, so the scan
-needs no free-list test), so no collection pays for it. 5c is its consumer.
+needs no free-list test). 5c.9 was to be its consumer and is not: asked
+after a marking, it could not tell a definition's own macro from another
+holder, and it does not count the tree-walker's code. The tests read it, and
+a check build's assertion above reads the same table.
 
 - **The macro object's set.** A compiled macro holds scopes off the heap: its
   `definition_scopes`, each `Template::Symbol` identifier's scopes, the sets
@@ -5165,27 +5241,10 @@ needs no free-list test), so no collection pays for it. 5c is its consumer.
   so the set lives exactly as long as the macro. A macro whose templates hold
   no scope, as one written at top level, takes id 0 and costs nothing; the
   others' sets are charged with the table's (§9.9).
-- **What counts:** every set in the table — the marked identifiers', a
-  macro object's literals among them, and the live macro objects' template
-  scopes — and every set interned since the last collection.
-- **What does not:** an environment's binders (the tree-walker's scoped
-  entries, the VM's introduced-global table), which hold a binder's scopes,
-  not a reference's; the desugarer's and the expander's transient sets,
-  which last a form; and tree-walker code. `CpsExpr`'s `Var`, `Set` and
-  `Define` hold owned sets they resolve at run time (`lookup_var_tagged`),
-  so a tree-walker closure compiled while a getter was bound still reaches
-  the definition by its expansion scope once the getter is gone, where the
-  report says that scope is uncarried. The VM resolved the same reference at
-  compile time, to the renamed global, which its code's link table holds:
-  §11.6's other test. Decision 19 on #782 leaves the gap to 5c: to reclaim
-  introduced definitions on the VM only, or to count `CpsExpr` too.
 - **Conservative between collections.** A set no live holder carries any
-  more counts until a collection frees it. Until stage 7 every collection is
-  whole-heap, so right after one the answer is exact for what it counts.
-  From stage 7 a minor marks young sets only and keeps the old ones, so the
-  report is exact for old carriers only after a major, which is where 5c
-  reads it (`PRD/GC_PRD.md` §9.9 step 6, in the stage's corrections PR's
-  wording).
+  more counts in the report until a collection frees it. Until stage 7 every
+  collection is whole-heap. From stage 7 a minor marks young sets only, and
+  the pass runs after a major alone (`PRD/GC_PRD.md` §9.9 step 6).
 - **No expansion scope hides in a template's own sets.** The template sets
   are counted anyway (decision 19), so the report is conservative whatever
   they hold; and no program needs them for an expansion scope, by three
@@ -5224,19 +5283,27 @@ needs no free-list test), so no collection pays for it. 5c is its consumer.
   `Template::Symbol` under a non-empty definition scope and the introduced
   one through a literal.
 
-The tests: core's sentinel `a_macros_template_scopes_live_with_it` builds a
+The tests. Core's sentinel `a_macros_template_scopes_live_with_it` builds a
 `CompiledMacro` by a literal with four scopes, each in exactly one of the
 four places, and checks each carried while the macro is rooted, its set's id
 kept across the collection, and each uncarried once the macro is swept; it
-fails with the arm's mark deleted (#164's rule). `hygiene_matrix.rs` holds
-three, each on both backends, each reading the scope from the binder
-(`Environment::introduced_records`) after a `(gc)`:
+fails with the arm's mark deleted (#164's rule). `introduced.rs`'s tests hold
+the rule over both backends' entries, built by hand: each kind of holder
+keeps a definition whichever the marking meets first, a chain of definitions
+is followed, a macro that names itself goes, a definition its bare name
+reaches and a frame's stay, and the charges, counts and indexes are what is
+left. `hygiene_matrix.rs` holds
+it in programs, on both backends:
 `an_introduced_definitions_scope_is_carried_while_its_templates_live` (the
-`def-getter` shape: carried, then uncarried once both macros are rebound and
-collected — no holder but the two macros);
-`the_closest_shape_answers_and_its_introduced_scope_is_carried` (`(user
-42)`); and `tree_walker_code_is_not_counted` (the gap: uncarried, and
-`(peek)` still answers 7).
+`def-getter` shape: there while a macro names it, gone once both are rebound
+and collected); `the_closest_shape_answers_and_its_introduced_scope_is_carried`
+(`(user 42)`); `tree_walker_code_keeps_the_definition_it_reaches`, where no
+macro is left and a procedure is: the VM's holds the record, the
+tree-walker's code the scope, and each keeps its definition until the
+procedure goes; `the_three_cases_of_relinked_definitions_are_released`, #837's
+three; and `a_definition_run_again_after_a_collection_is_the_binding_its_code_reads`,
+where a continuation runs a form's `define` twice with a collection between.
+`hidden-define` in the steady-state lane holds the counts level.
 
 ## 10. Staging
 
@@ -5404,7 +5471,7 @@ visitor exists, and the stress lane is the real safety net.
    `hygiene_matrix.rs`'s
    `an_introduced_definition_only_templates_reach_survives_zeal_major` runs
    GC_PRD §17.4's `def-getter` shape under zeal-major on both backends,
-   which 5c's reclaiming of introduced definitions is held to.
+   which 5c.9's reclaiming of introduced definitions is held to.
 8. **Every traced field named, and tested with a sentinel (#623, §5.4).**
    The differential and zeal lanes see a missed trace edge only when no
    other path reaches the value; #47's `resume` was also stored in the

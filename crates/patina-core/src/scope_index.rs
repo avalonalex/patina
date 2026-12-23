@@ -75,7 +75,9 @@ const NONE: u32 = u32::MAX;
 ///
 /// Each key's positions form a chain, newest first, through `previous`, so
 /// the common bucket of one position costs one map entry and one `u32`.
-/// Nothing is ever removed: the lists this indexes only grow.
+/// Nothing is removed from one: a list that a collection dropped entries of
+/// is indexed again (`introduced::release` and `Environment`'s scoped lists,
+/// 5c.9), since every later position moved.
 #[derive(Debug)]
 pub(crate) struct ScopeIndex {
     /// Key scope → the newest position filed under it.

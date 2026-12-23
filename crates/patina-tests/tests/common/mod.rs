@@ -1647,6 +1647,29 @@ macro_rules! gc_shared_tests {
             (define-syntax m (syntax-rules () ((_ x) (priv x))))))\n\
             (import (tmp steady))\n(m 1)\n";
 
+        /// One cycle in which the library's macro introduces a definition
+        /// into the program, whose code calls a private procedure: the
+        /// definition's own code holds the replaced library (R-C, #838's
+        /// audit).
+        const INTRODUCED_VARIABLE_STREAM_FORM: &str = "(define-library (tmp steady) \
+            (export m) (import (scheme base)) (begin (define (secret x) (+ x 1)) \
+            (define-syntax m (syntax-rules () ((_ name) (begin \
+            (define (hidden) (secret 1)) (define (name) (hidden))))))))\n\
+            (import (tmp steady))\n(m pub)\n(pub)\n";
+
+        /// The same for a keyword defined at top level under a relinked
+        /// spelling, the library's private `priv`, whose template inherits
+        /// an identifier of its generator's: a scoped entry, whose macro's
+        /// `foreign_expansions` holds the replaced library (R-C's other
+        /// shape, #837's third case).
+        const INTRODUCED_KEYWORD_STREAM_FORM: &str = "(define-library (tmp steady) \
+            (export m) (import (scheme base)) (begin (define (secret x) (+ x 1)) \
+            (define-syntax priv (syntax-rules () ((_ x) (+ x 1)))) \
+            (define-syntax m (syntax-rules () ((_ name) (begin \
+            (define-syntax priv (syntax-rules () ((_ x) (secret x)))) \
+            (define (name) (priv 1))))))))\n\
+            (import (tmp steady))\n(m pub)\n(pub)\n";
+
         /// The keys [`release_readings`] reads, in the order it writes them.
         const RELEASE_KEYS: [&str; 10] = [
             "live-objects",
@@ -1944,12 +1967,19 @@ macro_rules! gc_shared_tests {
             // two kept every replaced namespace through an alias (600
             // namespaces more at 800), and the third a symbol, a pair and
             // two table entries a cycle.
+            //
+            // The two `introduced` variants are R-C's shapes (#838's
+            // audit): each cycle's definition links the replaced library's
+            // code, or its macro holds the library's namespace. Until 5c.9
+            // (#1055) every definition stayed, and a namespace with each.
             for (variant, prelude, form) in [
                 ("plain", "", PLAIN_STREAM_FORM),
                 ("macro", "", MACRO_STREAM_FORM),
                 ("relinkv", "", RELINK_VARIABLE_STREAM_FORM),
                 ("relinkk", "", RELINK_KEYWORD_STREAM_FORM),
                 ("relinkki", IMPORTED_KEYWORD_PRELUDE, RELINK_IMPORTED_KEYWORD_STREAM_FORM),
+                ("introducedv", "", INTRODUCED_VARIABLE_STREAM_FORM),
+                ("introducedk", "", INTRODUCED_KEYWORD_STREAM_FORM),
             ] {
                 assert_released(variant, stringify!($eval), $eval, (prelude, form), false);
                 assert_released(variant, stringify!($eval_zeal), $eval_zeal, (prelude, form), true);

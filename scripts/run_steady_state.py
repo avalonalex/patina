@@ -186,36 +186,18 @@ ROWS = [
     Row('macro-eval-let', 'REPL', 'macro-eval.scm', {'vm': 4000, 'tree-walker': 4000}, ('let',), clauses=REPL),
     # N = 2,000 was chosen while #613's time per expansion grew with the
     # expansions before it, about 2x over the window here, clear of SS4's
-    # 1.5; since its index, 1.0. SS1 is the retention #613 left to stage 5c,
-    # each expansion's definition, kept strong until 5c reclaims introduced
-    # definitions. L counts what the namespace holds for it in Rust, on both
-    # backends since #833: on the VM a renamed global's slot, name and
-    # name-index entry (about 128 B) and its recorded identity and index; on
-    # the tree-walker a binding in the spelling's list of scoped bindings and
-    # its index; the last two about 97 B a cycle at the buffers' capacities.
-    # Since #834 each expansion's introduced definition is also a record and
-    # a cell, two pairs (32 B), on both backends (no record word on
-    # `Introduced`, ruling D8); `SS5:cells` and `SS5:binding-records` grow
-    # one a cycle, re-baselined 'stage 5c' (R1 on #782, which amends start
-    # decision 11). The pins are #834's readings at this N, 256.98 B on the
-    # VM and 128.53 B on the tree-walker, re-pinned by the owner (question 2
-    # on #834, 2026-11-06) from #833's 225 and 97: the record and its cell.
-    # N stays 2,000, since a capacity charge steps with N, and only the owner
-    # raises a pin (K17). The tree-walker's read 150.35 B at `1cad50eb`, where
-    # L less the host-payload slab's capacity still grew 128.5 B a cycle:
-    # 4f.6a's exact frame charging moved the collection schedule, so the
-    # slab, which kept one to four times the room the last interval spanned,
-    # doubled inside the window (+16.7 B), and 4f.7 widened its slot from 24
-    # to 32 B (+5.5). The owner raised it to 151 (#1009), then set it back to
-    # 129 once #1015's slab, which after two `(gc)`s keeps at most twice its
-    # span, read 119.16 (2026-12-04). Since 5c.8 (#1055) the record and the
-    # cell are 32 B objects each, 64 B a cycle where they took 32: the row
-    # reads 288.99 B on the VM and 143.94 B on the tree-walker, and the owner
-    # raised the pins to 289 and 144 (2026-12-22), to be lowered once 5c.9
-    # reclaims introduced definitions.
+    # 1.5; since its index, 1.0. Each expansion introduces a definition the
+    # next leaves out of the program's reach. Until 5c.9 (#1055) every one
+    # was kept: a binding record and a cell (#834), and what the namespace
+    # holds for it in Rust (#833), 289 B a cycle on the VM and 144 B on the
+    # tree-walker at the last, as the owner's pins had it (K17; K17's row in
+    # PRD/GC_PRD.md has their history). Since 5c.9 a collection drops each
+    # that no code links and whose expansion's scope nothing live carries,
+    # and SS1, `SS5:cells` and `SS5:binding-records` hold on both backends,
+    # promoted then, with SS1's pin gone as `unbound-ref`'s went. It runs on
+    # every change, since no other row of those makes such a definition.
     Row('hidden-define', 'REPL', 'hidden-define.scm', {'vm': 2000, 'tree-walker': 2000}, clauses=REPL,
-        red={'SS1': 'stage 5c', 'SS5:cells': 'stage 5c', 'SS5:binding-records': 'stage 5c'},
-        pin={'vm': 289, 'tree-walker': 144}),
+        pr=True),
     # Each cycle compiles a procedure that names a fresh unbound variable and
     # never calls it. Since #836 the VM links the reference at load to a
     # placeholder, dropped once no code links it, and since 5c.6 (#1055) the

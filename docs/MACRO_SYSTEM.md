@@ -288,9 +288,10 @@ the code, or nothing, never a neighbour.
 A macro object holds a set's id too (#789): `HeapObjectData::Macro.scopes`,
 the union of every scope its `CompiledMacro` holds off the heap
 (`definition_scopes`, each `Template::Symbol`'s scopes, `inherited_identifiers`
-and `foreign_expansions`), interned when the object is made, so that
-`Heap::scope_is_carried`, the report 5c reads, counts them while the macro
-lives (`docs/GC_DESIGN.md` §9.10).
+and `foreign_expansions`), interned when the object is made, so that a
+collection counts them as carried while the macro lives, and keeps the
+top-level definitions an expansion of it may name (`docs/GC_DESIGN.md`
+§9.10).
 
 ---
 
@@ -456,7 +457,10 @@ and records that identity in the environment. A later form can resolve it at
 compile time, and the desugarer sees it during literal comparison and the
 check for syntax used as a value. `Environment`'s candidate walk takes the
 root's identities alongside its scoped table; the tree-walker files the
-introduced definition in that scoped table itself.
+introduced definition in that scoped table itself. Neither keeps it for good:
+since 5c.9 (#1055) a collection drops an introduced definition once no code
+links it and nothing live carries the scope of the expansion that introduced
+it, which no later form could name (`docs/GC_DESIGN.md` §9.10).
 
 A spelling a macro introduces at every expansion has one such binding per
 expansion, so each walk looks through the spelling's index rather than at
