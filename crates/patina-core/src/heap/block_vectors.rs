@@ -478,7 +478,7 @@ impl Heap {
         start: usize,
         values: impl ExactSizeIterator<Item = TaggedValue>,
     ) {
-        let end = start.checked_add(values.len()).unwrap_or(usize::MAX);
+        let end = start.saturating_add(values.len());
         for (slot, value) in self.vector_slots(ptr, start..end).iter().zip(values) {
             check_storable(value, "vector");
             crate::census::store(Site::VectorSet, Some(ptr), value);
