@@ -915,7 +915,9 @@ impl Heap {
                     name,
                     scopes,
                     source,
+                    // A flag.
                     written: _,
+                    // A flag: whether `name` is a relinked spelling's symbol.
                     relinked: _,
                 } = self.identifier(tv).expect("an identifier, by its header");
                 edges.value(name);

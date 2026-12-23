@@ -849,6 +849,14 @@ mod tests {
         let noted: Vec<_> = kept.iter().map(|&(_, n)| (n, n)).collect();
         assert_eq!(walks.0, noted, "each marked object once, and no other");
         assert_eq!(gc.last_marked_of(Named::KIND).objects, count / 3);
+        // Made since: young, so no mark of the major's, whatever they hold.
+        for n in 0..count {
+            let start = gc.alloc(carrier.get(), 32).addr().get();
+            for (k, word) in [n << 16 | 1 << 8 | 0x81, 0, 0, 0].into_iter().enumerate() {
+                let slot = gc.spaces().regions().slot(Address::new(start + 8 * k));
+                slot.store(Word::from_raw(word));
+            }
+        }
         let mut starts = Vec::new();
         gc.each_marked(Named::KIND, &mut |start| {
             starts.push(start.get());

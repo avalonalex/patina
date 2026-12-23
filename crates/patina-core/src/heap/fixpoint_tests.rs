@@ -815,6 +815,48 @@ fn conditions_and_record_types_mark_the_same() {
     assert_eq!(outcome.marked, expected, "what each reached holder keeps");
 }
 
+/// Identifiers mark the same whichever marking reaches them (5c.10, #1055),
+/// as the tests above: each keeps its name, which no table holds here, and
+/// its scope set's and its location's entries, a dead one nothing, and
+/// either keys an ephemeron, kept and dead.
+#[test]
+fn identifiers_mark_the_same() {
+    let (outcome, ..) = compare(|heap| {
+        let (mut made, mut roots) = (Vec::new(), Vec::new());
+        for (keep, scope, column) in [(true, 931, 1), (false, 932, 6)] {
+            let name = pair(heap, 1);
+            let scopes = heap.scope_sets.intern(scopes(&[scope]));
+            let source = (heap.documents).intern(&SourceLocation::new("i.scm", 1, column));
+            let identifier = heap.alloc_identifier_data(crate::heap::IdentifierData {
+                name,
+                scopes,
+                source,
+                written: false,
+                relinked: true,
+            });
+            let datum = pair(heap, 2);
+            roots.push(heap.alloc_ephemeron(identifier, datum));
+            made.extend([identifier, name, datum]);
+            if keep {
+                roots.push(identifier);
+            }
+        }
+        Shape {
+            roots,
+            made,
+            ..Shape::default()
+        }
+    });
+    let mut expected = vec![Some(true); 3];
+    expected.extend([Some(false); 3]);
+    assert_eq!(
+        outcome.marked, expected,
+        "what each reached identifier keeps"
+    );
+    // The empty set's bit and the kept identifier's, and its location's.
+    assert_eq!(outcome.tables, [2, 1]);
+}
+
 /// What the epilogue's steps 6 to 8 judge — plain and file ports, the
 /// owners of host payloads, code descriptors — finished alike, whether the
 /// classification and the table passes run around core's sweep or in
