@@ -17,6 +17,8 @@
  *   t1fillv  t1fill with 16-byte vector stores
  *   t1c      t1fill with a 4-register window; its reading is unexplained, so the record leaves it out
  *   t1k      t1 with the global callee known (guarded elsewhere): direct jump
+ *   wt       write-through: each bytecode's result goes to its frame slot at once, reads come from registers; no fill
+ *   wtk      wt with the loop's procedure known
  *   nat      t1's checks, but native call/return beside the same VM frames
  *   natk     nat with the callee known
  *   ideal    no VM frames: tagged values in native registers, known callee
@@ -208,6 +210,29 @@ static PN void fib_t0nf_2(struct Frame *cf, struct Mut *m, V val, V clo, uint64_
     R(1) = r; RETURN(R(1));
 }
 
+/* wt: the frame is the interpreter's after every bytecode, and nothing is read back from it within a fragment. */
+#define WT(i, v) (((volatile V *)fp->r)[i] = (v))
+static PN void fib_wt_1(struct Frame *, struct Mut *, V, V, uint64_t);
+static PN void fib_wt_2(struct Frame *, struct Mut *, V, V, uint64_t);
+static PN void fib_wt(struct Frame *fp, struct Mut *m, V val, V clo, uint64_t argc) {
+    PROLOGUE(FIBN, 1, d_fib); fp->link = LINK(FB(FIBN), FIBN);
+    V n = fp->r[0], a, f; if (UNLIKELY(!ISFX(n))) COLD;
+    int lt = (S)n < (S)FX(2); WT(2, lt ? TRUE_ : FALSE_); if (lt) RETURN(n);
+    f = g_fib.val; WT(6, f); if (UNLIKELY(__builtin_sub_overflow((S)n, (S)FX(1), (S *)&a))) COLD; WT(7, a);
+    struct Frame *nf = FRAME_AT(fp, FIBN); fp->meta = META(6, 5); nf->ret = (V)fib_wt_1; nf->r[0] = a; CALLV(nf, f, 1);
+}
+static PN void fib_wt_1(struct Frame *cf, struct Mut *m, V val, V clo, uint64_t argc) {
+    struct Frame *fp = FRAME_BACK(cf, FIBN); WT(5, val);
+    V n = fp->r[0], f = g_fib.val, a; WT(8, f); if (UNLIKELY(!ISFX(n))) COLD;
+    if (UNLIKELY(__builtin_sub_overflow((S)n, (S)FX(2), (S *)&a))) COLD; WT(9, a);
+    fp->meta = META(9, 7); cf->ret = (V)fib_wt_2; cf->r[0] = a; CALLV(cf, f, 1);
+}
+static PN void fib_wt_2(struct Frame *cf, struct Mut *m, V val, V clo, uint64_t argc) {
+    struct Frame *fp = FRAME_BACK(cf, FIBN); WT(7, val); V x = fp->r[5], r;
+    if (UNLIKELY(!BOTHFX(x, val))) COLD; if (UNLIKELY(__builtin_add_overflow((S)x, (S)val, (S *)&r))) COLD;
+    WT(1, r); RETURN(r);
+}
+
 /* nat: native call/return, VM frames still written and reloaded around calls. */
 typedef V (*NFn)(struct Frame *, struct Mut *, V clo, uint64_t argc);
 static NI V ncold(void) { fprintf(stderr, "cold\n"); exit(3); }
@@ -299,6 +324,31 @@ static NI V fib_ideal(V n) {
         CALLV(fp, f, 3);                                                            \
     }
 TAK(tak_t1, 0, 0)
+static PN void tak_wt_1(struct Frame *, struct Mut *, V, V, uint64_t);
+static PN void tak_wt_2(struct Frame *, struct Mut *, V, V, uint64_t);
+static PN void tak_wt_3(struct Frame *, struct Mut *, V, V, uint64_t);
+static PN void tak_wt(struct Frame *fp, struct Mut *m, V val, V clo, uint64_t argc) {
+    PROLOGUE(TAKN, 3, d_tak); fp->link = LINK(FB(TAKN), TAKN);
+    V x = fp->r[0], y = fp->r[1], z = fp->r[2], f, a; if (UNLIKELY(!BOTHFX(x, y))) COLD;
+    int lt = (S)y < (S)x; WT(6, lt ? TRUE_ : FALSE_); WT(4, lt ? FALSE_ : TRUE_); if (!lt) RETURN(z);
+    f = g_tak.val; WT(6, f); WT(8, f); SUB1(a, x); WT(9, a); WT(11, y); WT(12, z);
+    struct Frame *nf = FRAME_AT(fp, TAKN); fp->meta = META(10, 7); nf->ret = (V)tak_wt_1;
+    nf->r[0] = a; nf->r[1] = y; nf->r[2] = z; CALLV(nf, f, 3);
+}
+static PN void tak_wt_1(struct Frame *cf, struct Mut *m, V val, V clo, uint64_t argc) {
+    struct Frame *fp = FRAME_BACK(cf, TAKN); WT(7, val);
+    V f = g_tak.val, x = fp->r[0], y = fp->r[1], z = fp->r[2], a; WT(10, f); SUB1(a, y); WT(11, a); WT(13, z); WT(14, x);
+    fp->meta = META(15, 9); cf->ret = (V)tak_wt_2; cf->r[0] = a; cf->r[1] = z; cf->r[2] = x; CALLV(cf, f, 3);
+}
+static PN void tak_wt_2(struct Frame *cf, struct Mut *m, V val, V clo, uint64_t argc) {
+    struct Frame *fp = FRAME_BACK(cf, TAKN); WT(9, val);
+    V f = g_tak.val, x = fp->r[0], y = fp->r[1], z = fp->r[2], a; WT(12, f); SUB1(a, z); WT(13, a); WT(15, x); WT(16, y);
+    fp->meta = META(20, 11); cf->ret = (V)tak_wt_3; cf->r[0] = a; cf->r[1] = x; cf->r[2] = y; CALLV(cf, f, 3);
+}
+static PN void tak_wt_3(struct Frame *cf, struct Mut *m, V val, V clo, uint64_t argc) {
+    struct Frame *fp = FRAME_BACK(cf, TAKN); WT(11, val);
+    V f = fp->r[6], a = fp->r[7], b = fp->r[9]; fp->r[0] = a; fp->r[1] = b; fp->r[2] = val; CALLV(fp, f, 3);
+}
 TAK(tak_t1fill, 1, 0)
 TAK(tak_t1k, 0, 1)
 TAK(tak_t1fillv, 2, 0)
@@ -381,6 +431,33 @@ static PN void loop_t1k(struct Frame *fp, struct Mut *m, V val, V clo, uint64_t 
         if (UNLIKELY(__builtin_sub_overflow((S)i, (S)FX(1), (S *)&a))) COLD;
         if (UNLIKELY(!ISFX(acc)) || UNLIKELY(__builtin_add_overflow((S)acc, (S)i, (S *)&b))) COLD;
         i = a; acc = b; POLL;
+    }
+}
+
+static PN void loop_wt(struct Frame *fp, struct Mut *m, V val, V clo, uint64_t argc) {
+    PROLOGUE(LOOPN, 2, d_loop); fp->link = LINK(0, LOOPN);
+    V i = fp->r[0], acc = fp->r[1];
+    for (;;) {
+        if (UNLIKELY(!ISFX(i))) COLD;
+        int z = i == FX(0); WT(3, z ? TRUE_ : FALSE_); if (z) RETURN(acc);
+        V cell = CLO(clo)->fv[0], f, a, b; WT(5, cell); f = *(volatile V *)(cell - 7 + 8); WT(5, f);
+        if (UNLIKELY(__builtin_sub_overflow((S)i, (S)FX(1), (S *)&a))) COLD; WT(6, a);
+        if (UNLIKELY(!ISFX(acc)) || UNLIKELY(__builtin_add_overflow((S)acc, (S)i, (S *)&b))) COLD; WT(8, b);
+        i = a; acc = b; WT(0, i); WT(1, acc);
+        if (UNLIKELY(!ISPROC(f)) || (struct Desc *)CLO(f)->code != &d_loop) CALLV(fp, f, 2);
+        clo = f; fp->clo = f; POLL;
+    }
+}
+static PN void loop_wtk(struct Frame *fp, struct Mut *m, V val, V clo, uint64_t argc) {
+    PROLOGUE(LOOPN, 2, d_loop);
+    V i = fp->r[0], acc = fp->r[1];
+    for (;;) {
+        if (UNLIKELY(!ISFX(i))) COLD;
+        int z = i == FX(0); WT(3, z ? TRUE_ : FALSE_); if (z) RETURN(acc);
+        V a, b;
+        if (UNLIKELY(__builtin_sub_overflow((S)i, (S)FX(1), (S *)&a))) COLD; WT(6, a);
+        if (UNLIKELY(!ISFX(acc)) || UNLIKELY(__builtin_add_overflow((S)acc, (S)i, (S *)&b))) COLD; WT(8, b);
+        i = a; acc = b; WT(0, i); WT(1, acc); POLL;
     }
 }
 
@@ -568,16 +645,20 @@ int main(int argc, char **argv) {
     FR("fib", fib_t0nf, "t0nf", d_fib, g_fib.val, 1, FX(n), 0, 0)
     FR("fib", fib_t1fillv, "t1fillv", d_fib, g_fib.val, 1, FX(n), 0, 0)
     FR("fib", fib_t1c, "t1c", d_fib, g_fib.val, 1, FX(n), 0, 0)
+    FR("fib", fib_wt, "wt", d_fib, g_fib.val, 1, FX(n), 0, 0)
     FR("fib", fib_t1, "t1", d_fib, g_fib.val, 1, FX(n), 0, 0)
     FR("fib", fib_t1fill, "t1fill", d_fib, g_fib.val, 1, FX(n), 0, 0)
     FR("fib", fib_t1k, "t1k", d_fib, g_fib.val, 1, FX(n), 0, 0)
     IR("tak", d_tak, g_tak.val, 3, FX(n), FX(n * 2 / 3), FX(n / 3))
+    FR("tak", tak_wt, "wt", d_tak, g_tak.val, 3, FX(n), FX(n * 2 / 3), FX(n / 3))
     FR("tak", tak_t1, "t1", d_tak, g_tak.val, 3, FX(n), FX(n * 2 / 3), FX(n / 3))
     FR("tak", tak_t1fill, "t1fill", d_tak, g_tak.val, 3, FX(n), FX(n * 2 / 3), FX(n / 3))
     FR("tak", tak_t1fillv, "t1fillv", d_tak, g_tak.val, 3, FX(n), FX(n * 2 / 3), FX(n / 3))
     FR("tak", tak_t1k, "t1k", d_tak, g_tak.val, 3, FX(n), FX(n * 2 / 3), FX(n / 3))
     IR("loop", d_loop, loopclo, 2, FX(n), FX(0), 0)
     FR("loop", loop_t0, "t0", d_loop, loopclo, 2, FX(n), FX(0), 0)
+    FR("loop", loop_wt, "wt", d_loop, loopclo, 2, FX(n), FX(0), 0)
+    FR("loop", loop_wtk, "wtk", d_loop, loopclo, 2, FX(n), FX(0), 0)
     FR("loop", loop_t1, "t1", d_loop, loopclo, 2, FX(n), FX(0), 0)
     FR("loop", loop_t1k, "t1k", d_loop, loopclo, 2, FX(n), FX(0), 0)
     IR("rev", d_rev, g_rev.val, 2, l, NIL, 0)

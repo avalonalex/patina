@@ -10,6 +10,8 @@ cyc={b:r['0'][2] for b,r in ab.items()}; both={b:r['1'][2]/r['0'][2] for b,r in 
 FLAT={'move/const':3,'global':4,'closure/cell':4,'make-closure':14,'jump':3,'test+branch':4,'call':14,'tail-call':10,'return':7,'inline arith':4,'inline pair/pred':4.5,'inline vector':5,'primitive call':12,'other':14}
 T1={'move/const':.3,'global':1,'closure/cell':1.2,'make-closure':8,'jump':.3,'test+branch':.7,'call':4,'tail-call':2.5,'return':2,'inline arith':.8,'inline pair/pred':1.5,'inline vector':2,'primitive call':6,'other':10}
 T1F=dict(T1,call=12)
+WT={a:b+(0 if a in ('jump','tail-call','return') else .25) for a,b in T1.items()}   # each result also stored at once: 1.6-2.8 cycles a call in model.c, 6-12 stores
+DEAR=dict(WT,**{'call':5.5,'return':3,'inline arith':1.1,'primitive call':14})   # the costs of design/cautious.md
 def scale(C,k): return {a:b*k for a,b in C.items()}
 g=lambda xs:math.exp(sum(map(math.log,xs))/len(xs))
 rows=[]
@@ -27,3 +29,6 @@ q=lambda xs,p: sorted(xs)[int(len(xs)*p)]
 left=[1-r[8+1]*r[2] for r in rows]          # share of the compact interpreter's time that is still bytecode
 print('share of the compact interpreter\'s time in bytecode: quartiles',[round(q(left,p),2) for p in (.25,.5,.75)],' speed-up if compiled code took no time: quartiles',[round(1/(1-q(left,p)),1) for p in (.25,.5,.75)])
 for nm,i in (('t1',4),('t1+fill',3),('t1 at 2x cost',5)): print(f'{nm} over flat: programs under 1.5 times {sum(r[i]/r[2]<1.5 for r in rows)} of {len(rows)}; without the five call kernels',round(g([r[i]/r[2] for r in rows if r[0] not in ('fib','tak','takl','ntakl','sum')]),2))
+for nm,C in (('t1 write-through',WT),('t1 with the cautious costs',DEAR)):
+    x=[cyc[r[0]]/(cyc[r[0]]*r[9]+sum(v*C[k] for k,v in let[r[0]][1]['cls'].items())/let[r[0]][0])/r[2] for r in rows]
+    print(f'{nm} over flat {g(x):.2f}, over today {g([a*r[2] for a,r in zip(x,rows)]):.2f}; under 1.5 times {sum(a<1.5 for a in x)} of {len(x)}; without the five call kernels {g([a for a,r in zip(x,rows) if r[0] not in ("fib","tak","takl","ntakl","sum")]):.2f}')

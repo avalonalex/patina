@@ -190,12 +190,14 @@ Instructions and cycles per call:
 | **the same, windows not filled** | **47 / 5.4** | **48 / 5.6** |
 | the same, callee known | 34 / 4.5 | 37 / 5.4 |
 | windows not filled, and a return floor | 50 / 5.5 | 49 / 5.8 |
+| windows not filled, each result also written to its frame slot at once | 54 / 6.9 | 56 / 8.4 |
 | native call and return over the same frames | 48 / 5.5 | 52 / 6.0 |
 | native code without VM frames | 15 / 3 | 23 / 3.5 |
 | Chez, script | – / 4.4 | – / 4.0 |
 
 Per iteration of a loop over two variables: the VM today (named `let`) 799 / 91, the Rust interpreter 174 / 34, fragments
-through frame slots 49 / 8.2, cached 20 / 3.1. Reversing a list, one `cons` a step: C interpreter 180 / 27, cached
+through frame slots 49 / 8.2, cached 20 / 3.1, cached with each result also written at once 29 / 4.8. With the loop's
+procedure known, cached is 11 / 2.2 and written at once 18 / 2.7. Reversing a list, one `cons` a step: C interpreter 180 / 27, cached
 fragments 24 / 15. Searching one: 184 / 23 and 18 / 3.3.
 
 - **The window fill is the largest single cost left.** Frame invariant 1 (`GC_PRD.md` §11.1) has every push fill the
@@ -207,6 +209,9 @@ fragments 24 / 15. Searching one: 184 / 23 and 18 / 3.3.
   a nested loop. One word that holds the deepest frame with such a duty covers all of them
   ([`checks/source.md`](checks/source.md), D4). Comparing the frame with it costs 1 to 4 instructions a call and no
   cycles that these runs could tell from noise.
+- **Write-through is cheap.** If every result goes to its frame slot at once and later reads come from a register, the
+  frame is the interpreter's after every bytecode, and compiled code can stop at any of them with nothing to save. That
+  costs 1.6 cycles a call in `fib`, 2.8 in `tak` and under 2 for a loop's turn, against storing only before calls.
 - **Caching values between calls is worth 2–3 cycles a call** in these procedures, where almost every bytecode is next to
   a call. Loops gain more.
 
@@ -298,6 +303,9 @@ primitive. The compact interpreter's are 14, 7, 4, 4 and 12. Both sets were chos
 - **The ceiling is low.** The compact interpreter would spend 59% of the median program's time on bytecode. Compiled code
   that took no time at all would make that program 2.5 times as fast, and a quarter of the programs less than 1.7 times
   (32 programs with every input at hand).
+- **Write-through frames cost about 6%.** With 0.25 cycles more for each result, the price of section 3, tier 1 is worth
+  1.72 times over the compact interpreter instead of 1.82 (32 programs). The dearer costs that one of the proposals
+  assumes (5.5 cycles for a call, 3 for a return, 14 for a primitive) give 1.60.
 - **The average leans on five call kernels.** Without `fib`, `tak`, `takl`, `ntakl` and `sum`, tier 1 is worth 1.64
   times over the compact interpreter instead of 1.82, and 1.29 if its code is twice as dear. In 10 of the 32 programs
   the gain is below 1.5 times.
