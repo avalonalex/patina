@@ -120,7 +120,7 @@
 //! The collection's driver settles the account after the sweep
 //! ([`ByteAccount`]'s doc; `Heap::settle_frames`, which left the sweep at
 //! 5a.3, Q1 (A) on #1053): what it held and charged against what marking
-//! counted, the excess reclaimed, and no shortfall, which a check build
+//! counted, the excess given back, and no shortfall, which a check build
 //! asserts at every collection beside a per-frame recount
 //! ([`FrameLedger`]). The code is not charged, nor a chain of wrappers with
 //! no frame. Until #991 a closure
@@ -349,8 +349,9 @@ impl GcThreshold {
 /// last collection and has charged
 /// since, `frames_held + frames_charged` and the growth of frames charged
 /// this epoch (`SharedCounts::frames_grown`, charged at the define since
-/// 4f.6b), against what this marking counted. The excess is reclaimed — the
-/// frames only dead payloads reached, or none. There is no shortfall in a
+/// 4f.6b), against what this marking counted. The excess is given back — the
+/// frames only dead payloads reached, or none — as external bytes are, so it
+/// is not in `reclaimed` (5c.11, #1055). There is no shortfall in a
 /// correct run, and a check build asserts so, with a per-frame recount
 /// ([`FrameLedger`]); release books one, which only a stale stamp aliasing
 /// the epoch after a whole wrap could make, as allocated before this
@@ -360,13 +361,14 @@ impl GcThreshold {
 ///    at capture or `frames_grown` at the define;
 /// 2. at each collection `frames_held + frames_charged` is redistributed in
 ///    full: what was counted stays in L as the new `frames_held`, the rest
-///    goes to `reclaimed`;
+///    leaves the account;
 /// 3. L counts each frame at most once (the walk state's `seen_envs`), and each
 ///    level's links at most once, where marking reaches the frame as a live
 ///    continuation's level (`Environment::count_level_at_mark`), and
 ///    replaces `frames_held` rather than adding to it.
 ///
-/// After every collection allocated = reclaimed + L. A frame is never
+/// After every collection allocated = reclaimed + L + the external bytes
+/// given back, those frames' among them. A frame is never
 /// charged twice in one epoch (its stamp), and one carried from an earlier
 /// epoch is re-stamped by the marking that counts it, so it is not charged
 /// again.
@@ -403,6 +405,9 @@ pub(super) struct ByteAccount {
     pub(super) frames_charged: usize,
     /// Frame bytes the last marking counted, and L holds.
     pub(super) frames_held: usize,
+    /// Frame bytes the settlements have let go, for the tests' balance.
+    #[cfg(test)]
+    pub(super) frames_released: u64,
 }
 
 impl ByteAccount {
@@ -439,6 +444,8 @@ impl ByteAccount {
             markings: Cell::new(0),
             frames_charged: 0,
             frames_held: 0,
+            #[cfg(test)]
+            frames_released: 0,
         }
     }
 
@@ -1125,19 +1132,28 @@ impl Heap {
     }
 
     /// Every byte the collections have freed since the heap was made: each
-    /// dead object's slot and payload, and the captured frames that left the
-    /// frame account at a collection (#991) — a frame only dead payloads
-    /// reached, which Rust may have dropped already, at a collection that
-    /// freed no slot. Grows only at a collection, which is what makes it a
-    /// reclamation proof's guard.
+    /// dead object's slot and payload. Grows only at a collection, which is
+    /// what makes it a reclamation proof's guard. External bytes are not in
+    /// it when they are given back, the captured frames that leave the frame
+    /// account at a collection among them since 5c.11 (#1055).
     pub fn bytes_reclaimed(&self) -> u64 {
         self.account.reclaimed
     }
 
-    /// Bytes held outside the arenas on behalf of heap objects
-    /// ([`Heap::charge_external_bytes`]), now.
+    /// [`Self::bytes_reclaimed`] and the frames the settlements let go: what
+    /// a test that gives back no other external bytes finds gone.
+    #[cfg(test)]
+    pub(crate) fn bytes_freed(&self) -> u64 {
+        self.account.reclaimed + self.account.frames_released
+    }
+
+    /// Bytes held outside the arenas on behalf of heap objects, now: what
+    /// holders have charged ([`Heap::charge_external_bytes`]), and the frames
+    /// the tree-walker's payloads captured, the frame account
+    /// ([`Heap::host_frame_bytes`]), which `committed_bytes` held until 5c.11
+    /// (#1055; the owner's ruling of 2026-12-03 on #782).
     pub fn external_bytes(&self) -> usize {
-        self.account.shared.external.get()
+        (self.account.shared.external.get()).saturating_add(self.host_frame_bytes())
     }
 
     /// A handle through which a holder of external bytes gives them back
@@ -1227,13 +1243,10 @@ impl Heap {
     /// collector has committed, whatever it holds (5b.5, #1054), without
     /// their metadata (`metadata-bytes`). A free slot holds a tombstone and no payload. It
     /// does not count the external bytes, which [`Heap::external_bytes`]
-    /// reports apart (GC_PRD's footprint is the two together), the free
+    /// reports apart (GC_PRD's footprint is the two together), the frames the
+    /// tree-walker's payloads captured among them, the free
     /// lists, the mark bits of a collection in progress, the symbol table or
     /// the check build's stamps.
-    ///
-    /// It counts the frames the tree-walker's payloads captured (#991,
-    /// ruling 6 (i)): the frame account, [`Heap::host_frame_bytes`], which
-    /// `(gc-stats)` reports apart as `host-frame-bytes`.
     ///
     /// A walk of the arenas, not a running total: for `(gc-stats)`, not for
     /// a hot path.
@@ -1258,14 +1271,14 @@ impl Heap {
                 .iter()
                 .map(HeapObjectData::payload_bytes)
                 .sum::<usize>();
-        slots + payloads + self.host_frame_bytes()
+        slots + payloads
     }
 
     /// The frames a payload holds (#991, ruling 6): the tree-walker's that
     /// its closures and captures hold, and on either backend a raw frame a
     /// host's environment specifier holds (#1003) or a macro holds (#1026):
     /// `(gc-stats)`'s `host-frame-bytes`, a component of
-    /// [`Heap::committed_bytes`]. The frame account: what the last marking
+    /// [`Heap::external_bytes`]. The frame account: what the last marking
     /// counted, and what has been charged since, by a capture
     /// (`Heap::note_frames`) or by a define that grew a frame charged this
     /// epoch (4f.6b, [`ExternalBytes::charge_frame_growth`]), with the
@@ -1275,9 +1288,6 @@ impl Heap {
     /// (`Cx::alloc_environment_specifier`) or a macro is defined over one, a
     /// definition frame or a foreign expansion's that is not a namespace
     /// (#1026), since the VM captures no frame.
-    /// Not external bytes: ruling 6
-    /// reports them here until stage 5c or 5e moves them into
-    /// `external-bytes`.
     pub fn host_frame_bytes(&self) -> usize {
         self.account.frames_held + self.account.frames_charged + self.account.shared.frames_grown()
     }

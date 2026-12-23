@@ -73,9 +73,13 @@ pub(crate) struct CollectionRecord {
     pub number: u64,
     /// Bytes charged since the collection before.
     pub allocated: u64,
-    /// L after it, and the bytes it freed.
+    /// L after it, and the bytes of the dead objects it freed; external
+    /// bytes given back, the frame account's among them, are not in it.
     pub live: usize,
     pub freed: u64,
+    /// The external bytes the holders have charged, the figure L was set
+    /// from. Without the frame account's, which L holds from the marking's
+    /// count and `Heap::external_bytes` adds (5c.11, #1055).
     pub external: usize,
     pub marked: ArenaCounts,
     pub swept: ArenaCounts,

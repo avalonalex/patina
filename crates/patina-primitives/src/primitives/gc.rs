@@ -14,9 +14,8 @@
 //! (`patina_core::heap` `account.rs`, #606). Its key set is diagnostic: a
 //! key may be added, renamed or removed between releases (owner ruling of
 //! 2026-12-03 on #782); what a key names holds while it is there.
-//! `host-frame-bytes` is a part of `committed-bytes` and
-//! `host-payload-bytes` a part of `external-bytes`, so the two never
-//! overlap.
+//! `host-frame-bytes` and `host-payload-bytes` are parts of
+//! `external-bytes` that never overlap.
 //!
 //! - `live-bytes`: what the last collection found live — the slots of the
 //!   objects it marked, their payloads (a VM continuation's snapshot among
@@ -34,15 +33,15 @@
 //!   given back when their holder drops, outside `bytes-reclaimed`, so
 //!   `bytes-allocated` less `bytes-reclaimed` is not what is held now: it
 //!   also counts every namespace that has died.
-//! - `bytes-reclaimed`: every byte the collections have freed, and on the
-//!   tree-walker the captured frames that left the frame account at a
-//!   sweep (#991). It grows only at a collection, so a reclamation proof
-//!   that sees it above 0 cannot have passed without collecting.
+//! - `bytes-reclaimed`: every byte the collections have freed: each dead
+//!   object's slot and payload. It grows only at a collection, so a
+//!   reclamation proof that sees it above 0 cannot have passed without
+//!   collecting. The tree-walker's captured frames, which leave the frame
+//!   account at a collection (#991), were in it until 5c.11 (#1055).
 //! - `committed-bytes`: what the arenas hold now, live or not: every arena's
 //!   capacity in slots and the payloads of the occupied slots, and the
-//!   frames the tree-walker's payloads, specifiers and macros captured
-//!   (below).
-//! - `host-frame-bytes`: the part of `committed-bytes` that is the
+//!   collector's committed blocks.
+//! - `host-frame-bytes`: the part of `external-bytes` that is the
 //!   tree-walker's frames (#991): every frame a closure or capture holds,
 //!   and on either backend a raw frame a host's environment specifier holds
 //!   (#1003) and a frame a macro holds that is not a namespace, its
@@ -51,9 +50,8 @@
 //!   define that grew a frame charged this epoch, with the continuation
 //!   levels' links. Between collections an upper figure; 0 on the VM unless
 //!   a host has built a specifier over a raw frame or a macro is defined
-//!   over one. Not
-//!   external bytes: ruling 6 reports them here until 5c or 5e moves them
-//!   into `external-bytes`.
+//!   over one. A part of `committed-bytes` until 5c.11 (#1055; the owner's
+//!   ruling of 2026-12-03 on #782).
 //! - `external-bytes`: what is held outside the arenas on heap objects'
 //!   behalf now (GC_PRD §15), charged by its holders: today the tables of
 //!   the live namespaces — the global environment, the libraries', and those
@@ -64,7 +62,8 @@
 //!   captures and closures, the environment specifiers and, on either
 //!   backend, the macros (`host-payload-bytes`, #987, #990, #1026), and the
 //!   live macros' bodies, which each macro's payload charges once
-//!   (#1026; Q4 (a), the owner's ruling of 2026-12-04).
+//!   (#1026; Q4 (a), the owner's ruling of 2026-12-04), and the frames of
+//!   `host-frame-bytes` (above).
 //!   GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
 //! - `metadata-bytes`: the metadata bytes and block table entries of the
 //!   blocks the spaces have claimed, 2,064 B a block (GC_PRD §17.1; 5a.5,
@@ -76,7 +75,7 @@
 //! holds — a frame that grows after it is charged is charged its growth at
 //! the define — with a capture's continuation levels at their links;
 //! counted in `live-bytes` by each marking that reaches them, and in
-//! `committed-bytes` — between collections an upper figure, since a frame
+//! `external-bytes` — between collections an upper figure, since a frame
 //! that died since the last collection stays in it until the next. A
 //! closure over a namespace charges no frame: the namespace's tables are
 //! external bytes already. `host-frame-bytes` reports the frames alone.

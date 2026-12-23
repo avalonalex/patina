@@ -1252,7 +1252,7 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   environment specifier's environment, and a macro's compiled body and the
   relinks it carries (`MacroPayload`, behind one `Rc` so that the slot
   stays four words, 4g.8), is kept out of its slot, in the heap's `HostPayloadTable` (the frames they hold
-  are payload bytes, the frame account's, not external bytes: §6's frame
+  are the frame account's, not the table's charge: §6's frame
   account, #991)
   (`heap/host_payloads.rs`): a typed slab behind one `HeapTable`, each entry
   an internal enum inline with its owner's word (which carries the entry's
@@ -2407,9 +2407,12 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   shortfall as allocated and reclaims the surplus, and a check build's
   recount would panic on it, which a test that aliases an epoch
   deliberately must expect. So
-  allocated = reclaimed + L after every collection, and L counts each
+  allocated = reclaimed + L + the external bytes given back after every
+  collection, and L counts each
   frame once. The frames are reported as `host-frame-bytes`, a component
-  of `committed-bytes`, between collections an upper figure. Code and a chain of wrappers with no frame
+  of `external-bytes` since 5c.11 (#1055; of `committed-bytes` until then),
+  between collections an upper figure; those a settlement lets go are
+  external bytes given back, and in no reclaimed total. Code and a chain of wrappers with no frame
   are not charged; a closure over a namespace charges no frame, the
   namespace's tables being external bytes already (below).
   *Superseded by #991, kept as history:* a closure was charged
@@ -2680,14 +2683,14 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   slot counts and seven byte keys: `live-bytes` (L, 0 before the first
   collection, and settled when the collection is finished, §6.2),
   `bytes-allocated` (every byte charged, external bytes
-  included), `bytes-reclaimed` (every byte a collection freed, and on the
-  tree-walker the captured frames that left the frame account at a collection,
-  #991, so it grows only at a collection; external bytes given back when their
-  holder drops are not in it, so `bytes-allocated` less `bytes-reclaimed`
+  included), `bytes-reclaimed` (every byte of a dead object a collection
+  freed, so it grows only at a collection; external bytes given back when their
+  holder drops are not in it, nor the captured frames that leave the frame
+  account at a collection, #991, 5c.11, so `bytes-allocated` less `bytes-reclaimed`
   also counts every namespace that has died), `committed-bytes` (every
   arena's capacity in slots and the payloads of the occupied slots, and
-  the tree-walker's frames: what the arenas hold now, live or not),
-  `host-frame-bytes` (the part of `committed-bytes` that is the
+  the collector's committed blocks: what they hold now, live or not),
+  `host-frame-bytes` (the part of `external-bytes` that is the
   tree-walker's frames, the frame account above, and on either backend
   the raw frames a host's environment specifiers hold, #1003, and the
   frames macros hold that are not namespaces, #1026; 0 on the VM unless a
@@ -2698,10 +2701,11 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   namespaces' tables, #615, the open file ports' buffers, #607, and the
   syntax tables', the scope-set table's beyond the empty set, #788, the
   document tables', #791, the host payload table's slab, #990, reported
-  as `host-payload-bytes`, and the live macros' bodies, #1026).
+  as `host-payload-bytes`, the live macros' bodies, #1026, and the frames
+  of `host-frame-bytes`).
   GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
-  `host-frame-bytes` is a part of the first and `host-payload-bytes` of the
-  second, so the two never overlap. `metadata-bytes`, the seventh, after
+  `host-frame-bytes` and `host-payload-bytes` are parts of the second that
+  never overlap. `metadata-bytes`, the seventh, after
   `external-bytes`, is the metadata and block table of the blocks the
   spaces have claimed, 2,064 B a block (§6.4; GC_PRD §17.1): outside the
   footprint, and counted against `max_heap` at stage 5e: the blocks the
@@ -2774,12 +2778,12 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   mode does not use reads `#f`.
   `minors` and `majors` count collections by kind: every one is a major
   until a nursery.
-  On the tree-walker the first four count the frame account (#991, above):
+  On the tree-walker `live-bytes`, `bytes-allocated` and `external-bytes`
+  count the frame account (#991, above):
   each frame a closure or capture captured, once an epoch at what it holds,
   and the links of each continuation level a capture took, rather than as
   part of a payload. A frame several closures share is counted once, and a
-  closure over a namespace adds none. `bytes-reclaimed` takes the frames
-  that leave the account at a collection, and `committed-bytes` holds the
+  closure over a namespace adds none. `external-bytes` holds the
   frames counted at the last marking and those charged since, an upper
   figure between collections; `host-frame-bytes` reports that figure
   alone. A frame's growth after its capture is charged at the define

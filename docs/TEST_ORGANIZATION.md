@@ -1915,10 +1915,10 @@ limit of 512 or more gives it; a higher limit is left as it is, and one the
 hard limit keeps under 1024 fails the lane.
 
 **The reclamation proofs are in bytes, and none can pass without collecting
-(#606).** `(gc-stats)` reports `bytes-reclaimed`, every byte a collection has
-freed, and on the tree-walker the captured frames that left the frame account
-at a collection (#991), which grows only at a collection; each proof requires it
-to grow across its workload. In `run_gc_differential.sh`, the
+(#606).** `(gc-stats)` reports `bytes-reclaimed`, every byte of the heap's own
+a collection has freed, which grows only at a collection (the tree-walker's
+captured frames are external bytes since 5c.11, #1055, and in no reclaimed
+total); each proof requires it to grow across its workload. In `run_gc_differential.sh`, the
 stress proof churns 20,000 conses at the lane's interval and requires more
 than 1000 collections and at least 90% of the bytes the churn allocated
 (`bytes-allocated`) reclaimed; the default-mode proof churns 20,000 vectors of
@@ -1978,7 +1978,8 @@ tail is charged to the first of them: about 1,225 bytes a capture measured,
 where with the level's links left out the loop allocates about 1,033, and
 with no level charged 994.
 Ruling 6's acceptance tests (#991, 4f.6b) read the frame account's own
-figure, `host-frame-bytes`: `(fib 25)` makes 0 collections and charges 0
+figure, `host-frame-bytes`, a part of `external-bytes` since 5c.11 (#1055):
+`(fib 25)` makes 0 collections and charges 0
 frame bytes on both backends, which replaces #995's test; a `let`-free
 100,000-deep recursion charges 0; 1,000 levels with a `let` each, capturing
 at the bottom, are charged between 950 and 1,020 bytes a level above the same
@@ -2977,7 +2978,9 @@ within 5 µs below the pause; a `prune_us` column, the VM's weak
 continuation tables' prune, went with the tables in 4e.5, #945), `wait_us` and `wait_bytes` (from the
 collection being posted to its start; zero at a call), `allocated_bytes`
 (since the collection before), `live_bytes`, `freed_bytes`,
-`external_bytes`, and the slots marked and swept per arena. `(gc-stats)`
+`external_bytes` (without the tree-walker's captured frames, which
+`(gc-stats)`'s `external-bytes` holds since 5c.11, #1055), and the slots
+marked and swept per arena. `(gc-stats)`
 reports the pause and MMU figures, K16's two high-water marks with their
 sites, and the process's `resident-bytes` and `cpu-us`.
 `crates/patina-repl/tests/gc_log.rs` pins the log and the keys on both

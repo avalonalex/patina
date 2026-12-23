@@ -128,7 +128,7 @@ The architecture is designed to support future exploration:
   not). `(gc)` and `(gc-stats)` in `(patina debug)`
   give manual control; `(gc-stats)` reports `live-bytes`,
   `bytes-allocated`, `bytes-reclaimed`, `committed-bytes`,
-  `host-frame-bytes` (the part of `committed-bytes` that is the
+  `host-frame-bytes` (the part of `external-bytes` that is the
   tree-walker's captured frames, and on either backend the frames a host's
   environment specifier or a macro holds that are not namespaces, #1003,
   #1026), `external-bytes`, `metadata-bytes` (the metadata and block

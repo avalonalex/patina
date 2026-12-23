@@ -172,8 +172,9 @@ pub struct GcCounts {
     pub handles: usize,
     /// The bytes held outside the heap on its objects' behalf, now:
     /// `external-bytes`. It counts what the host's accounters charge
-    /// ([`Interpreter::external_bytes`]), the namespaces' tables and each
-    /// open file port's buffer.
+    /// ([`Interpreter::external_bytes`]), the namespaces' tables, each
+    /// open file port's buffer and, since GC stage 5c.11, the frames the
+    /// tree-walker's closures and continuations hold.
     pub external_bytes: usize,
     /// The collections asked for where collection was deferred, and posted
     /// instead: `deferred-collections`.

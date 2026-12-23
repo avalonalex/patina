@@ -214,7 +214,7 @@ fn kept_vm_captures_raise_the_interval() {
 /// one parameter under its scopes, 572 bytes on a 64-bit target, which
 /// #637's estimate charged every closure until then — so a loop of garbage
 /// closures collects about every 8 MiB of what they hold, and the
-/// settlement at each collection reclaims the dead closures' frames.
+/// settlement at each collection lets the dead closures' frames go.
 /// Charged their 72-byte slot alone, 100,000 of them allocated about 7 MB
 /// and did not collect. The bound below is 500 bytes a closure, under the
 /// 644 bytes each is charged (129.4 MB for the 200,000, debug,
@@ -223,14 +223,14 @@ fn kept_vm_captures_raise_the_interval() {
 /// its descriptor's word and its free variables, and keeps no frame alive.
 ///
 /// 200,000 closures since #990, where there were 100,000: the garbage made
-/// after the last collection is never reclaimed in the reading, up to one
-/// interval of 8 MiB, so the reclaimed share depends on where the last
-/// collection falls unless the loop runs well over ten intervals. At 732
-/// bytes a closure 100,000 cleared 90%; at #990's 644 (the 88-byte
-/// `Rc<Procedure>` box gone, its slab entry charged as the slab's growth,
-/// once) they made 7 collections and left 6.8 MB after the last, 89.6%
-/// reclaimed (debug, 2026-12-02). At 200,000 the share is at least 93%
-/// wherever the last collection falls: 15 collections, 96.9%.
+/// after the last collection is never let go in the reading, up to one
+/// interval of 8 MiB, so the share depends on where the last
+/// collection falls unless the loop runs well over ten intervals.
+///
+/// What was let go is in two totals since 5c.11 (#1055): the closures' own
+/// 16 bytes in `bytes-reclaimed`, and their frames, external bytes, which no
+/// total counts as they leave, so they show as what was charged and is not
+/// held: `host-frame-bytes` after the loop is one interval's at most.
 #[test]
 fn garbage_tree_walker_closures_collect_by_what_they_capture() {
     const CLOSURES: u64 = 200_000;
@@ -240,7 +240,8 @@ fn garbage_tree_walker_closures_collect_by_what_they_capture() {
     let r = run(&["--tree-walker"], workload);
     assert!(r.allocated > CLOSURES * 500, "{r:?}");
     assert!(r.collections >= CLOSURES * 500 / FLOOR, "{r:?}");
-    assert!(r.reclaimed > r.allocated * 9 / 10, "{r:?}");
+    assert!(r.reclaimed > CLOSURES * 16 * 9 / 10, "{r:?}");
+    assert!(r.frames < r.allocated / 10, "{r:?}");
     assert!(r.committed < 4 * FLOOR, "{r:?}");
 }
 
@@ -268,7 +269,10 @@ fn garbage_tree_walker_captures_collect_by_the_levels_they_hold() {
     let r = run(&["--tree-walker"], workload);
     assert!(r.allocated > CAPTURES * DEPTH * 900, "{r:?}");
     assert!(r.collections >= r.allocated / FLOOR / 2, "{r:?}");
-    assert!(r.reclaimed > r.allocated * 9 / 10, "{r:?}");
+    // The levels are external bytes, let go by the collections (5c.11,
+    // #1055): what is held after the loop is one interval's at most.
+    assert!(r.reclaimed > 0, "{r:?}");
+    assert!(r.frames < r.allocated / 10, "{r:?}");
     assert!(r.committed < 4 * FLOOR, "{r:?}");
 }
 
@@ -552,9 +556,11 @@ fn a_define_into_a_captured_frame_is_charged_as_it_grows() {
 /// past capacity 3 and 7 to 14, 16 buckets, so 200 + 16 × 89 + 16 = 1,640 B
 /// (`patina-core`'s `frame_bytes_of_a_ten_parameter_frame`), and each
 /// closure is charged it, where #637's estimate charged 572; a closure costs
-/// 16 B more since 5c.5, 72 before. Measured then: 171.5 MB over the 100,000 calls, about 1,715 B a
-/// call with the slab's growth, 20 collections, 97.6% reclaimed, and 3.6 MB
-/// of frames held after (debug, 2026-12-03).
+/// 16 B more since 5c.5, 72 before. Measured: 165.9 MB over the 100,000
+/// calls, about 1,660 B a call, 19 collections, and 6.5 MB of frames held
+/// after, less than one interval's (debug, 2026-12-23). The frames let go are
+/// external bytes since 5c.11 (#1055), so `bytes-reclaimed` is the closures'
+/// own 16 B each.
 #[test]
 fn a_wide_frame_closure_churn_is_bounded() {
     const CALLS: u64 = 100_000;
@@ -563,7 +569,7 @@ fn a_wide_frame_closure_churn_is_bounded() {
     let r = run(&["--tree-walker"], workload);
     assert!(r.allocated > CALLS * 1_500, "{r:?}");
     assert!(r.collections >= r.allocated / FLOOR / 2, "{r:?}");
-    assert!(r.reclaimed > r.allocated * 9 / 10, "{r:?}");
+    assert!(r.reclaimed > CALLS * 16 * 9 / 10, "{r:?}");
     assert!(r.committed < 4 * FLOOR, "{r:?}");
     assert!(r.frames_after < FLOOR, "{r:?}");
 }

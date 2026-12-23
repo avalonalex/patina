@@ -28,20 +28,23 @@ const IMPORTS: &str = "(import (scheme base) (scheme write) (scheme eval) (schem
 (define (stat key) (cdr (assq key (gc-stats))))
 (define (namespace-bytes)
   (let ((stats (gc-stats)))
-    (- (cdr (assq 'external-bytes stats)) (cdr (assq 'host-payload-bytes stats)))))
+    (- (cdr (assq 'external-bytes stats)) (cdr (assq 'host-payload-bytes stats))
+       (cdr (assq 'host-frame-bytes stats)))))
 ";
 
 /// `namespace-bytes`, in [`IMPORTS`], is `external-bytes` less
-/// `host-payload-bytes`, from one `(gc-stats)`: on the tree-walker the host
-/// payload table's slab holds a closure for every `let` (#990), and its room
-/// follows the closures made in the last interval, not the namespaces, so the
-/// readings that hold the namespaces' charge to the byte take it out, as
+/// `host-payload-bytes` and `host-frame-bytes`, from one `(gc-stats)`. On
+/// the tree-walker the host payload table's slab holds a closure for every
+/// `let` (#990), and its room follows the closures made in the last
+/// interval, not the namespaces, so the readings that hold the namespaces'
+/// charge to the byte take it out, as
 /// [`a_replaced_library_with_a_procedure_is_released`] takes out the
-/// document tables'. It also holds the live macros' bodies, which each
-/// macro's payload charges as external bytes (#1026): the imports above
-/// make the libraries' macros before any reading, and the programs that
-/// read it define no macro, so a difference of two readings leaves them
-/// out.
+/// document tables'. They take out the frames those closures captured too,
+/// external bytes since 5c.11 (#1055). The slab's figure also holds the live
+/// macros' bodies, which each macro's payload charges as external bytes
+/// (#1026): the imports above make the libraries' macros before any reading,
+/// and the programs that read it define no macro, so a difference of two
+/// readings leaves them out.
 ///
 /// Run `program` after [`IMPORTS`] on `backend`, in the default GC mode, and
 /// parse the list of counts it writes.
@@ -171,11 +174,11 @@ fn discarded_namespaces_collect_by_their_tables() {
 fn the_interaction_environment_is_charged_once() {
     let program = "(define (measure thunk)
   (gc)
-  (let ((c0 (stat 'collections)) (a0 (stat 'bytes-allocated)) (e0 (stat 'external-bytes)))
+  (let ((c0 (stat 'collections)) (a0 (stat 'bytes-allocated)) (e0 (namespace-bytes)))
     (let loop ((i 0))
       (when (< i 1000000) (thunk) (loop (+ i 1))))
     (list (- (stat 'collections) c0) (- (stat 'bytes-allocated) a0)
-          (- (stat 'external-bytes) e0))))
+          (- (namespace-bytes) e0))))
 (write (list (if (eq? (interaction-environment) (interaction-environment)) 1 0)
              (measure (lambda () (interaction-environment)))
              (measure (lambda () (cons 1 2)))))
@@ -242,10 +245,14 @@ fn kept_namespaces_raise_the_interval() {
 /// A namespace charges for its tables as they grow after it is made: the
 /// global environment, defined into under `eval`, is charged each slot and
 /// its name. Frames are not namespaces, and a program that only calls and
-/// binds charges them nothing: read at the bottom of a recursion, where the
-/// tree-walker holds 200 frames, each a call's or a `let`'s, that the
+/// binds charges them nothing there: read at the bottom of a recursion, where
+/// the tree-walker holds 200 frames, each a call's or a `let`'s, that the
 /// pending `(+ n …)` needs. The tree-walker's `let` closures charge the
-/// host payload table's slab, which `namespace-bytes` takes out (#990).
+/// host payload table's slab (#990) and the frames they capture
+/// (`host-frame-bytes`, external bytes too since 5c.11, #1055), which
+/// `namespace-bytes` takes out. Those frames are charged beside it: at the
+/// bottom of one recursion, the 100 calls' frames that its `let`s captured
+/// on the tree-walker, and none on the VM.
 #[test]
 fn a_namespace_charges_its_growth_and_a_frame_nothing() {
     // Each measurement is a procedure, expanded before it runs, so that what
@@ -259,6 +266,14 @@ fn a_namespace_charges_its_growth_and_a_frame_nothing() {
   (let ((e0 (namespace-bytes)))
     (let loop ((i 0)) (when (< i 1000) (deep 100 e0) (loop (+ i 1))))
     frame-peak))
+(define (captured)
+  (gc)
+  (let* ((s0 (gc-stats))
+         (s1 (let down ((n 100))
+               (if (= n 0) (gc-stats) (let ((m (- n 1))) (let ((r (down m))) r)))))
+         (grown (lambda (key) (- (cdr (assq key s1)) (cdr (assq key s0))))))
+    (list (grown 'host-frame-bytes)
+          (- (grown 'external-bytes) (grown 'host-payload-bytes) (grown 'host-frame-bytes)))))
 (define (globals)
   (let ((e0 (namespace-bytes)))
     (let loop ((i 0))
@@ -267,18 +282,29 @@ fn a_namespace_charges_its_growth_and_a_frame_nothing() {
               (interaction-environment))
         (loop (+ i 1))))
     (- (namespace-bytes) e0)))
-(define charged (list (frames) (globals)))
+(define charged (append (list (frames) (globals)) (captured)))
 (write charged)
 (newline)";
     for backend in BOTH_BACKENDS {
         let counts = run(backend, program);
-        let [frames, globals] = counts[..] else {
-            panic!("{backend:?}: want two counts, got {counts:?}")
+        let [frames, globals, captured, rest] = counts[..] else {
+            panic!("{backend:?}: want four counts, got {counts:?}")
         };
         let what = format!("{backend:?}: {counts:?}");
         assert_eq!(frames, 0, "{what}");
         // A slot of 24 bytes and a name of at least 17, each.
         assert!(globals >= 2000 * 41, "{what}");
+        // Each `let` of the recursion captured a frame that binds a
+        // parameter, over 500 bytes of it.
+        if backend.is_empty() {
+            assert_eq!(captured, 0, "{what}");
+        } else {
+            assert!(captured >= 100 * 500, "{what}");
+        }
+        assert_eq!(
+            rest, 0,
+            "in `external-bytes` whole, and nothing else: {what}"
+        );
     }
 }
 
@@ -316,7 +342,7 @@ fn macro_introduced_definitions_are_charged() {
       (eval '(counter) env)
       (set! kept (cons (eval 'counter env) kept))
       (loop (+ i 1)))))
-(define (settled) (gc) (gc) (- (stat 'external-bytes) (stat 'host-payload-bytes)))
+(define (settled) (gc) (gc) (namespace-bytes))
 (expand 1)
 (define e1 (settled))
 (expand 1999)
@@ -458,13 +484,13 @@ fn a_replaced_library_with_a_procedure_is_released() {
 (gc)
 (gc)
 (set! ns0 (stat 'namespaces))
-(set! ext0 (- (stat 'external-bytes) (stat 'document-bytes) (stat 'host-payload-bytes)))
+(set! ext0 (- (namespace-bytes) (stat 'document-bytes)))
 (define-library (stream lib) (import (scheme base)) (export f) (begin (define (f) f)))
 (import (stream lib))
 (gc)
 (gc)
 (set! ns1 (stat 'namespaces))
-(set! ext1 (- (stat 'external-bytes) (stat 'document-bytes) (stat 'host-payload-bytes)))
+(set! ext1 (- (namespace-bytes) (stat 'document-bytes)))
 (write (list ns0 ns1 ext0 ext1 (if (eq? (f) f) 1 0)))
 (newline)";
     for backend in BOTH_BACKENDS {
