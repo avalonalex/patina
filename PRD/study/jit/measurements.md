@@ -178,8 +178,10 @@ measurable in the interpreter. It would matter to compiled code, which fills or 
 and value contract: 40-byte headers, tagged values in frame slots at every call, overflow and tag checks, a limit check
 at each entry, and one C function for each fragment between calls, joined by guaranteed tail calls. clang compiled it.
 It is not Cranelift output, and Cranelift's code will be somewhat worse. Branches are predicted almost perfectly here,
-and two costs of the real thing are left out: the checks for a rebound primitive, and, except in the row that
-names a return floor, the return path's check for prompts and handlers.
+and three costs of the real thing are left out: the checks for a rebound primitive; except in the row that names a
+return floor, the return path's check for prompts and handlers; and two or three instructions a call for the header. The
+model writes the register that takes the result beside the caller's pc, where the VM keeps it in the callee's header
+(`meta`), and it writes the callee's `link` from one constant, which only a procedure calling itself can do.
 
 Instructions and cycles per call:
 
@@ -402,10 +404,27 @@ already lost to interpreting equals the cost of compiling, so waiting for it nev
   | | same thread, at 6,000 entries for each bytecode of the body | 1.31 | 1.43 | 1.53 | 1.62 | 1.71 |
   | | second thread, at 1,000 entries | 1.61 | 1.68 | 1.71 | 1.73 | 1.73 |
   | the dearer costs of [`proposal-cautious.md`](design/proposal-cautious.md) | same thread, at break-even | 1.30 | 1.41 | 1.50 | 1.55 | 1.60 |
+  | | same thread, at 6,000 entries for each bytecode of the body | 1.28 | 1.37 | 1.45 | 1.53 | 1.59 |
   | | second thread, at 1,000 entries | 1.52 | 1.58 | 1.60 | 1.61 | 1.61 |
-  | twice the model's, stores included | same thread, at break-even | 1.12 | 1.17 | 1.21 | 1.24 | 1.27 |
+  | twice the model's, stores included | same thread, at break-even or at 6,000 | 1.12 | 1.17 | 1.21 | 1.24 | 1.27 |
 
-  Without the call kernels the first row reads 1.49 at 1 s, and 13 of the 28 programs gain less than 1.5 times.
+  Without the call kernels the first row reads 1.49 at 1 s, and 13 of the 28 programs gain less than 1.5 times. The rule of
+  6,000 entries is the one a compiler can apply, since it needs no knowledge of the future. Under it the 1 s column reads
+  1.62 and 1.53; without the call kernels 1.45 and 1.36; and 15 and 19 programs gain less than 1.5 times. Over today's VM
+  that is 4.3 and 4.1 times, and 3.3 at twice the cost.
+- **Faster runtime operations help the interpreter and the tier alike.** Runs of 1 s, 6,000 entries for each bytecode,
+  [`plan.py`](probes/r7rs/plan.py) [I]. The second figure of a pair leaves out the five call kernels:
+
+  | Time outside bytecode | The interpreter gains | The tier gains over it: model's costs | dearer calls | twice the model's |
+  |---|---|---|---|---|
+  | as today | – | 1.62 / 1.45 | 1.53 / 1.36 | 1.24 / 1.18 |
+  | a quarter less | 1.12 | 1.70 / 1.53 | 1.59 / 1.42 | 1.26 / 1.20 |
+  | half | 1.27 | 1.82 / 1.65 | 1.68 / 1.51 | 1.30 / 1.24 |
+
+- **How dear may compiled code be?** The tier's gain falls to 1.5 times once every compiled bytecode costs 1.25 times the
+  model's figure, or 1.4 times once a quarter of the time outside bytecode is gone.
+- **Slower compiling matters less than dearer code.** At 50 µs a bytecode instead of 25 the tier loses 2–3% in runs of
+  1 s and 4–5% in runs of 0.1 s.
 - The computation spreads each body's entries evenly over the run. A program with phases gains less. It leaves out the
   cost of handing the code over and any slowing of the program by the other thread.
 

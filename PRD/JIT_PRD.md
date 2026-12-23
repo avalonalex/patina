@@ -43,7 +43,7 @@ and order, not dates: GC stages 5a–5c were estimated at 35–56 weeks and land
 
 | Question | Answer | Where |
 |---|---|---|
-| Does a Cranelift JIT make sense for Patina? | Yes, but as the last of three steps, and only if a trial passes a gate. Over a good interpreter it should make typical programs about 1.6 times as fast, and small call-bound ones about 4 times. It will not reach Chez, which is 30 times as fast as today's VM | [§3](#3-what-there-is-to-win) |
+| Does a Cranelift JIT make sense for Patina? | Yes, but as the last of three steps, and only if a trial passes a gate. Over a good interpreter it should make the benchmark suite 1.5–1.6 times as fast, and small call-bound programs about 4 times. It will not reach Chez, which is 30 times as fast as today's VM | [§3](#3-what-there-is-to-win) |
 | What comes first? | The interpreter. One added attribute makes today's VM 1.35 times as fast. Compiling `let` in place brings that to 1.58. Both are measured | [§3](#3-what-there-is-to-win), [J0](#j0)–[J2](#j2) |
 | How would the JIT work? | One compiled tier that never guesses. A hot body becomes a few Cranelift functions, which run on the VM's own frames and leave everything rare to the interpreter | [§5](#5-design-of-the-compiled-tier) |
 | Why Cranelift, and what is the risk? | It is written in Rust and has guaranteed tail calls on both processors. The risk is compile time: 25–50 µs a bytecode in the project nearest to ours, which has since left Cranelift over it | [§4](#4-prior-art-and-the-choice-of-cranelift) |
@@ -59,7 +59,7 @@ and order, not dates: GC stages 5a–5c were estimated at 35–56 weeks and land
 | [J0](#j0): the dispatch function inlined | 1.35 | measured, 36 programs |
 | [J1](#j1): `let` compiled in place | 1.58 | measured, the same programs |
 | [J2](#j2): a compact instruction format | about 2.7 | predicted; only small kernels were run |
-| [J4](#j4): the compiled tier | 4.1–4.4, or 3.3 if its code is twice as dear as our model | predicted, runs of 1 s with compile time |
+| [J4](#j4): the compiled tier | 4.1–4.3, or 3.3 if its code is twice as dear as our model's | predicted, runs of 1 s with compile time |
 | Primitives, allocation and collection twice as fast as well | about 6 | predicted; not planned here |
 | *For scale: Chibi, Gauche, Chez* | *0.6, 2.1, 30* | *measured on the same programs* |
 
@@ -72,7 +72,7 @@ and order, not dates: GC stages 5a–5c were estimated at 35–56 weeks and land
 3. **The ceiling is low.** After [J2](#j2) the median program spends 59% of its time in bytecode. Compiled code that took
    no time at all would make it 2.5 times as fast [I].
 4. **So the JIT must earn its place.** A trial of three to four weeks on a branch measures it. It goes on only if it makes
-   the compact interpreter at least 1.5 times as fast ([D3](#d3)); the prediction is 1.55–1.66 [I].
+   the compact interpreter at least 1.5 times as fast ([D3](#d3)). The prediction is 1.53–1.62 [I], so it may well fail.
 5. **The design trades a few percent of speed for having little that can go wrong.** Frames are always as the interpreter
    would leave them, compiled code never raises, collects or captures, and nothing it assumes can turn false while it
    runs. So there is no deoptimization, no invalidation, no stack map and no unwinding ([§5](#5-design-of-the-compiled-tier)).
@@ -127,8 +127,8 @@ suite, in runs of 1 s, compile time included.
 
 - **(a) 1.3 times.** *For:* it likely passes. *Against:* the project takes on a code generator and executable memory for
   a gain few users would notice.
-- **(b) 1.5 times.** *For:* a real test, since the prediction is 1.55–1.66 and falls to 1.4–1.5 without the five small
-  call-bound programs [I]. *Against:* three to four weeks may end with "no".
+- **(b) 1.5 times.** *For:* a real test: the prediction is 1.53–1.62, and 1.36–1.45 without the five small call-bound
+  programs [I]. *Against:* three to four weeks may well end with "no".
 - **(c) 1.8 times.** *For:* no doubt about the value. *Against:* it almost surely means no JIT.
 
 **Recommended: (b),** fixed before the trial so that its result cannot move it.
@@ -234,14 +234,15 @@ by the length of the run. Compiling costs 25 µs a bytecode:
 
 | | 0.03 s | 0.1 s | 0.3 s | 1 s | 10 s |
 |---|---|---|---|---|---|
-| Compiling stops the program; a body waits until its compile will pay | 1.34 | 1.48 | 1.59 | 1.66 | 1.72 |
+| Compiling stops the program; a body waits for 6,000 entries for each of its bytecodes | 1.31 | 1.43 | 1.53 | 1.62 | 1.71 |
+| The same, with calls and additions dearer than the model's | 1.28 | 1.37 | 1.45 | 1.53 | 1.59 |
 | A second thread compiles; a body waits for 1,000 entries | 1.61 | 1.68 | 1.71 | 1.73 | 1.73 |
 | Templates instead of Cranelift: 0.3 µs a bytecode, code 1.18 times slower | 1.59 | 1.61 | 1.62 | 1.62 | 1.62 |
 
 - **A low entry count is wrong for Cranelift.** A hot body repays its compile after 29,000–56,000 entries. At a threshold
-  of 1,000 without a second thread, `compiler` ran 2.7 times slower than interpreted in a run of 0.1 s.
-- **With a second thread, Cranelift matches or beats templates at every length.** Without one, templates win in runs under
-  about half a second.
+  of 1,000 without a second thread, `compiler` would run 2.7 times slower than interpreted in a run of 0.1 s.
+- **With a second thread, Cranelift matches or beats templates at every length.** Without one, templates win in runs of
+  less than a second.
 
 ## 4. Prior art and the choice of Cranelift
 
@@ -256,9 +257,9 @@ by the length of the run. Compiling costs 25 µs a bytecode:
 | CPython | 1.0–1.1 times | Leaves type checks and helper calls in place. Its removal was decided on 2026-12-15 |
 | Teramim (Guile's VM in Rust) | 2.7 times | The closest design to ours in Rust. It used Cranelift, then left it for templates |
 
-The median of eight systems is about 1.6 times ([`dynamic-jits.md`](study/jit/research/dynamic-jits.md)). None of them
-uses a general code generator for its first tier. Our prediction of 1.55–1.66 sits at that median, so it assumes no
-better than ordinary work.
+The median of eight production systems is about 1.6 times ([`dynamic-jits.md`](study/jit/research/dynamic-jits.md)). None
+of the eight uses a general code generator for its first tier. Our prediction of 1.53–1.62 sits at that median, so it
+assumes ordinary work and no better.
 
 **Taken from them:** the interpreter's own frame in both tiers; one tier with no type profile; a compile budget from the
 first day; a cap on code, and "stop compiling" as the answer when it is reached. **Not taken:** inline caches, tracing,
@@ -289,7 +290,7 @@ report none of them for these packages. Someone has to watch for them.
 |---|---|---|---|
 | Stop after the interpreter | No dependency, no executable memory | Leaves about 1.6 times on the table | The result if the trial fails |
 | Our own templates (copy and patch) | Compiles about 100 times faster; less memory | 4,000–8,000 lines, mostly `unsafe`, for each processor in part; code about 1.18 times slower [R] | The fallback if Cranelift is too slow to compile |
-| LLVM, libgccjit | The best code | A C++ toolchain, and compile times an order of magnitude higher | No |
+| LLVM, GCC | The best code | A C++ toolchain; 11 and 46 times Cranelift's compile time in one database's comparison [R] | No |
 | Small generators in C (MIR, PHP's IR) | Fast to compile | A C dependency with few maintainers | No |
 | Compile Scheme ahead of time | No warm-up | Another project: it needs a linker and does not help `eval` | Not this plan |
 
@@ -348,8 +349,8 @@ Fragment 1 in outline. `fp` is the frame, `clo` the procedure and `vm` the VM's 
 sketch, not generated code; the study's [C model](study/jit/probes/model/model.c) has the same shape and was measured.
 
 ```text
-     if fp + size(fib) > vm.limit → exit(pc 0)          stack check and poll in one compare
-     fp.code, fp.closure ← fib's descriptor, clo
+     fp.code, fp.closure, fp.registers ← fib's descriptor, clo, 13
+     if fp + size(fib) ≥ vm.limit → exit(pc 0)          stack check and poll in one compare
      n ← fp.r0
  0   if n is not a fixnum → exit(pc 0)
      t ← n < 2 ;  fp.r2 ← t as a boolean
@@ -360,7 +361,7 @@ sketch, not generated code; the study's [C model](study/jit/probes/model/model.c
  6   if f is not a procedure of one argument → exit(pc 6)
      fp.pc ← 7                                          what the interpreter would write
      new ← fp + size(fib)
-     new.ret, new.link, new.result, new.r0 ← fragment 2, size(fib), r5, a
+     new.ret, new.caller, new.result, new.r0 ← fragment 2, size(fib), r5, a
      jump f.code.entry(new, f)
 ```
 
@@ -404,7 +405,7 @@ instead would take eight rules ([`source.md`](study/jit/checks/source.md), D4).
 
 **Returns by a jump, not a native return.** The processor predicts native returns from a stack of its own and jumps from
 history. The two cost the same in our kernels: 5.4 cycles against 5.5 for `fib`. When a procedure returns to 64 places in
-random order, the jump costs 17–20 cycles more [P]. Guile changed to paired calls for this reason in 2019. Cranelift can
+random order, the jump costs 16–20 cycles more [P]. Guile changed to paired calls for this reason in 2019. Cranelift can
 express a native return only together with a native frame, and those bring back the unwinding this design avoids.
 
 ### 5.5 Loops
@@ -594,9 +595,9 @@ measuring scripts, and no new dependency.
 
 **Risks.**
 
-- **Our model flatters Cranelift.** clang wrote that code, its branches are predictable, and the checks for a redefined
-  primitive are left out. At twice the cost the tier gains only 1.24 times and [JK1](#jk1) fires. The trial's first week
-  settles it.
+- **Our model flatters Cranelift.** clang compiled it, its branches are predictable, and it leaves out the checks for
+  redefined primitives and two or three instructions a call. At twice the cost the tier gains only 1.24 times and
+  [JK1](#jk1) fires. The trial's first week settles it.
 - **Exits may be frequent.** A loop that calls a cold or uncompiled procedure pays an exit and an entry each time. Nobody
   has measured their cost. It is the trial's second measurement.
 - **The compact format may give less than 2.7 times.** Only small kernels back that number.
