@@ -49,7 +49,7 @@ and order, not dates: GC stages 5a–5c were estimated at 35–56 weeks and land
 | Why Cranelift, and what is the risk? | It is written in Rust and has guaranteed tail calls on both processors. The risk is compile time: 25–50 µs a bytecode in the project nearest to ours, which has since left Cranelift over it | [§4](#4-prior-art-and-the-choice-of-cranelift) |
 | What does the GC work have to change? | Little. The plan's frames suit compiled code. This plan needs less than the contract offers, and asks for five changes | [§6](#6-fit-with-the-gc-plan) |
 | When can it start? | [J0](#j0) now. The trial needs GC stage 5e. The tier needs GC decisions 20 and 25 as well | [§8](#8-stages) |
-| What does it cost? | 23–36 weeks in all [I]. The first 9–15 improve the interpreter and stand on their own | [§8](#8-stages) |
+| What does it cost? | 23–36 weeks in all [I]. The first 9–14 improve the interpreter and stand on their own | [§8](#8-stages) |
 | What must the owner decide now? | [D1](#d1) (the order) and [D2](#d2) (lifting Track P's non-goals). The other seven can wait for the stages that need them | [§2](#2-owner-decisions) |
 
 **What each step buys.** Speed relative to today's VM:
@@ -236,7 +236,7 @@ by the length of the run. Compiling costs 25 µs a bytecode:
 |---|---|---|---|---|---|
 | Compiling stops the program; a body waits until its compile will pay | 1.34 | 1.48 | 1.59 | 1.66 | 1.72 |
 | A second thread compiles; a body waits for 1,000 entries | 1.61 | 1.68 | 1.71 | 1.73 | 1.73 |
-| Templates instead of Cranelift: 0.3 µs a bytecode, code 1.18 times slower | 1.60 | 1.62 | 1.63 | 1.63 | 1.63 |
+| Templates instead of Cranelift: 0.3 µs a bytecode, code 1.18 times slower | 1.59 | 1.61 | 1.62 | 1.62 | 1.62 |
 
 - **A low entry count is wrong for Cranelift.** A hot body repays its compile after 29,000–56,000 entries. At a threshold
   of 1,000 without a second thread, `compiler` ran 2.7 times slower than interpreted in a run of 0.1 s.
@@ -327,7 +327,8 @@ The aim is the smallest tier that can pass [D3](#d3). Where a rule costs speed, 
 
 ### 5.2 From bytecode to fragments
 
-A body is cut after each call that is not a tail call. `fib` has 13 bytecodes and three fragments, at 0, 7 and 10:
+A body is cut after each call that is not a tail call. `fib` has three fragments, at bytecodes 0, 7 and 10 (3 and 12
+cannot be reached and are left out):
 
 ```text
  0  LtImm       r2 ← r0 < 2            fragment 1: entered by a call
@@ -357,9 +358,9 @@ sketch, not generated code; the study's [C model](study/jit/probes/model/model.c
  4   f ← the global's value ;  if unbound → exit(pc 4) ;  fp.r6 ← f
  5   a ← n − 1 ;  if it overflows → exit(pc 5) ;  fp.r7 ← a
  6   if f is not a procedure of one argument → exit(pc 6)
-     fp.meta ← (pc 7, result to r5)                     what the interpreter would write
+     fp.pc ← 7                                          what the interpreter would write
      new ← fp + size(fib)
-     new.ret, new.link, new.r0 ← fragment 2, this frame's size, a
+     new.ret, new.link, new.result, new.r0 ← fragment 2, size(fib), r5, a
      jump f.code.entry(new, f)
 ```
 
@@ -439,7 +440,8 @@ needed, since decoding a word that is not a float is harmless as long as the wor
 
 - **`cons` is inline** once GC 5e lets compiled code read the allocation pointer. When the buffer is full, exit.
 - **Closures, cells and floats use helpers** at first. They live in a second buffer that compiled code cannot reach yet
-  ([§6.3](#63-what-it-asks-to-change)). They are over half of all allocations, so this is the first thing to improve.
+  ([§6.3](#63-what-it-asks-to-change)). Closures and floats are 54% of the VM's allocations today [S, #1055 and #1058],
+  and [J1](#j1) removes many of the closures. What is left is the first thing to improve.
 - **Stores into the heap are inline while the heap has no write barrier.** On a heap with one they go through a helper, so
   GC stage 7 can land without touching the tier. An inline barrier can follow.
 
@@ -466,7 +468,7 @@ needed, since decoding a word that is not a float is harmless as long as the wor
 
 ### 5.11 Code memory
 
-Under [D6](#d6) (b): a heap maps chunks of 64 KiB, 1 MiB at most at a time. A chunk is writable only while the interpreter
+Under [D6](#d6) (b): a heap maps chunks of 64 KiB as it needs them. A chunk is writable only while the interpreter
 copies a finished body into it, and executable the rest of the time. That is possible because the interpreter compiles
 only when no compiled code of that heap is running. The bytes are ready as soon as the instruction cache is flushed,
 which the host must do itself. A body holds its chunk until the GC releases the code's unit. Bodies are never replaced,
@@ -583,7 +585,7 @@ measuring scripts, and no new dependency.
 |---|---|---|
 | <a id="jk1"></a>JK1 | the trial misses [D3](#d3)'s number | stop. Keep [J0](#j0)–[J2](#j2), and record the result in the tracking issue |
 | <a id="jk2"></a>JK2 | a program stays over 3% slower than interpreted, in runs of 0.1 s or 1 s, after one round of repair | stop |
-| <a id="jk3"></a>JK3 | compiling costs over 30 µs a bytecode (median, verifier off), or adds over a quarter to a program's peak memory | build the template version of the translator in one more week, and judge that against [D3](#d3) |
+| <a id="jk3"></a>JK3 | compiling costs over 30 µs a bytecode (median, verifier off), or adds over a quarter to a program's peak memory | stop, and put the template design of [§4.3](#43-the-alternatives) to the owner as a decision of its own |
 | <a id="jk4"></a>JK4 | [J4](#j4) passes 4,500 lines or 18 weeks | stop and re-plan with the owner before going on |
 | <a id="jk5"></a>JK5 | the feature, built in but switched off, costs the interpreter over 1% in instructions | fix it before merging |
 | <a id="jk6"></a>JK6 | a second wrong answer turns up within 90 days of the default changing | off by default again. A third: remove the tier |
