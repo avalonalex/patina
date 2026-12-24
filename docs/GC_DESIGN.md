@@ -65,7 +65,7 @@ it points to have it as built: since 5a the contract traits are
 | 5 | Sweep pushes to the existing free lists **and tombstones the slot** | Allocation path unchanged; tombstoning drops `Rc` payloads eagerly, and a host payload drops in the same collection's drain (§4.6) → breaks env cycles (§8) |
 | 6 | Safe point = top of each backend's driver loop, guarded by a re-entrancy defer counter | All Rust-stack temporaries are dead or restored there (§7) |
 | 7 | Environments traced via new `Environment::for_each_value`, deduped by `Rc` pointer | Globals/bindings live in Rust `HashMap`s outside the arenas |
-| 8 | VM continuations are heap objects of words since 4e.5 (#945): the marker traces each from whatever holds it, as a vector, and the account charges its words as heap bytes at its allocation | Until then the payloads lived in side tables on `VmState`, traced by its root provider **weakly** (2026-08-05, #19, to 4e.5): payloads traced only for marked `VmContinuationRef { id, bytes }` handles, dead entries pruned — heap-only tracing under-approximated, strong table tracing over-approximated into a monotonic leak (§9.5) |
+| 8 | VM continuations are heap objects of words since 4e.5 (#945), in the collector's blocks since 5d.6 (#1056): the marker traces each from whatever holds it, as a vector, and the account charges its bytes as heap bytes at its allocation | Until then the payloads lived in side tables on `VmState`, traced by its root provider **weakly** (2026-08-05, #19, to 4e.5): payloads traced only for marked `VmContinuationRef { id, bytes }` handles, dead entries pruned — heap-only tracing under-approximated, strong table tracing over-approximated into a monotonic leak (§9.5) |
 | 9 | Runtime mode gate (no Cargo feature); off by default until 2026-08-03 (#11), adaptive-on since | Baseline behavior stayed bit-identical through differential testing at every stage; the CI lanes enforce it permanently |
 
 ---
@@ -76,7 +76,7 @@ it points to have it as built: since 5a the contract traits are
 collector was designed against. Later stages amended §3.1–§3.3 in place
 where a fact changed, but their line references are that date's.*
 
-### 3.0 The heap as built (2026-12-23, after stage 5c and 5d.2 to 5d.5)
+### 3.0 The heap as built (2026-12-23, after stage 5c and 5d.2 to 5d.6)
 
 `Heap` (`crates/patina-core/src/heap/mod.rs`, `pub struct Heap`) keeps
 one arena, a `Vec` indexed by a value's `HeapIndex`, with a free list:
@@ -106,9 +106,11 @@ them, or of the large-object space, and their words their addresses too
   placeholder and a syntactic keyword's marker, nor a flonum, a complex
   number, an ephemeron, an error object, a record type, an identifier, a
   port and a macro, nor since 5d.3 a bytevector, nor since 5d.4 a bignum and
-  a ratnum, nor since 5d.5 a record and a `values` object (§3.2). Those left
-  are the VM's two continuation objects, 5d.6's (#1056), which the census
-  asserts are all the arena is given.
+  a ratnum, nor since 5d.5 a record and a `values` object, nor since 5d.6
+  the VM's two continuation objects, the last (§3.2). The arena is empty in
+  every build but core's own tests, which make a test object there to hold
+  its free list, stamps and sweep to what they say until 5e.1 (#1057)
+  deletes it.
 - The arena's allocator (the private `alloc_object` beneath the typed object
   allocators) pops a slot from the arena's free list, and pushes a new one
   only when the list is empty. The sweep fills the list: `sweep_arena`
@@ -147,14 +149,14 @@ them, or of the large-object space, and their words their addresses too
     error object, an identifier, a port, a macro, and a vector, a string or
     a bytevector of at most 8 KiB: 1,023 elements, 2,046 characters, 8,184
     bytes;
-  - the **large-object space** holds one over that (5d.2 to 5d.5, #1056);
+  - the **large-object space** holds one over that (5d.2 to 5d.6, #1056);
   - the **non-moving space** holds the code descriptor, the symbol, the
     global cell, the binding record and the record type;
   - the **immortal space** holds the primitive and the syntactic keyword's
     marker, which the binary and its hosts bound.
 
-  The two kinds left join the blocks at 5d.6 (#1056), and stage 5e deletes
-  the arena (#1057).
+  Every kind is in the blocks since 5d.6 (#1056), and stage 5e deletes the
+  arena (#1057).
 
 ### 3.1 Heap layout
 
@@ -339,6 +341,16 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   same size, in the apart lane, since a consumer takes one to pieces at once.
   Nothing writes one after it is made. One value is itself and no object
   (`Heap::values_from`).
+- **The VM's continuations** (5d.6; `heap/block_continuations.rs`), a kind
+  for a full one and a kind for a delimited one: `header(n), w₀…`, the same
+  size and lane, over 8 KiB, 1,023 words, in the large-object space. The
+  words are the VM's (`docs/VM_RUNTIME.md` §2.6), each a value or a fixnum.
+  `Heap::alloc_vm_continuation` copies them from the live register stack
+  into the object, with no vector between, and lends the payload once to the
+  caller, before a word names the object, for its last writes: the copy's
+  dead registers and its outermost frame's distance. Nothing writes one
+  afterwards. `Heap::vm_continuation_words` answers a `VectorElements`, as a
+  vector's accessor does, which reads each word in place by value.
 - **Ephemerons** (5c.10; `heap/block_ephemerons.rs`), in the small-object
   space's pairs' lane, since a program keeps them in the lists and tables it
   keeps: 32 B, a header, the key, the datum and a link, the collector's own
@@ -347,8 +359,7 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   key is in the blocks too, and breaks one by writing `BWP`, `0x31`, into its
   key and datum, which `Heap::ephemeron_state`, the one read of the pair,
   answers as broken: no program sees the word. The arena has no ephemeron
-  left, so the foreign space reports none; a key may still be an arena's (a
-  record's) until 5d is done.
+  left, so the foreign space reports none; nor is a key an arena's since 5d.6.
 - **Vectors** (5d.2, #1056; `heap/block_vectors.rs`): §6's `header(len),
   e₀…`, `8 + 8n` bytes rounded up to a granule, the padding fixnum 0. One of
   at most 8 KiB, 1,023 elements, is in the small-object space's pairs' lane,
@@ -418,7 +429,8 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
 build's stamp is in bits 48–63, while every reservation is placed between
 2³⁶ and 2⁴⁸ (below). `TaggedValue::is_arena_object` is the gate before
 anything reads the object arena by a word's index, one mask and one
-comparison as the tag test is (a plain build, which stamps nothing, masks
+comparison as the tag test is, though no production word is one since 5d.6,
+until 5e deletes the arena (a plain build, which stamps nothing, masks
 every bit from 36 up, a single arm64 immediate; the check build's two runs
 of bits cost an `and` more, +0.47% instructions on the VM when measured):
 every kind's predicate and accessor asks it,
@@ -472,8 +484,8 @@ the object's start byte, which marking keeps and the sweep clears with the
 rest of a dead object's bytes: nothing moves before stage 8, which will copy
 the hash of an object so marked with the object. `equal-hash` gives the same
 hash to an object `equal?` does not look into. A check build refuses a stale
-word, whose byte may be another object's. A kind still in an arena hashes by a
-mix of its index (`TaggedValue::identity_bits`), until 5d moves it. A symbol hashes by its name instead (5c.6,
+word, whose byte may be another object's. No kind is left in an arena since 5d.6 to
+hash by a mix of its index (`TaggedValue::identity_bits`). A symbol hashes by its name instead (5c.6,
 #1055): a fixed-seed hash the symbol holds (`symbol_name_hash`), the one
 `equal-hash` gives it too, the same in every run and heap. A program can keep
 a symbol's hash and drop the symbol, and once the symbol table is weak the
@@ -1086,7 +1098,7 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | a tree-walker capture (5c.5: no arena variant) | its host payload (#988), the `Rc<CpsContinuation>` the heap's `HostPayloadTable` holds under the object's `HostId`, named by its host field, which a major's marker hands to `CorePayloads` to trace, and the reference walks report by `host(id)` to `trace_host`, which clones it out under one short access and queues it in the walk state, walked inside `drain` and the one fixpoint (§4.6): env (`walks::env`, queued), `dynamic_winds` — each record's before/after thunks and the handler stack it captured at its `dynamic-wind` call (`WindRecord`'s derived trace, the one tracing point for a record wherever it sits: a stack, a continuation, a prompt frame, or a `DynamicWindSetup`/`Jump` cont value), `exception_handlers`, `prompt_stack` — each frame's handler and the continuation below it (derived; the tag is a word, 4g.2), `captured_cont_env` (deduplicated worklist), `resume` (`ContValue`'s derived trace), body literals (§4.4) |
 | a tree-walker closure (5c.5: no arena variant) | its host payload (#990), the shape's and the frame's `Rc`s the heap's `HostPayloadTable` holds under the object's `HostId`, named by its host field, which a major's marker hands to `CorePayloads` to trace, and the reference walks report by `host(id)` to `trace_host`, which clones them out under one short access and traces them with the table closed, inside `drain` and the one fixpoint (§4.6): the shape's derived trace, its **body-expression literals** (§4.4), walked once however many closures share the shape (#989), and the captured env (queued in the walk state) |
 | an environment specifier (5c.5: no arena variant) | its environment, a host payload (#992), the `Rc` the heap's `HostPayloadTable` holds under the object's `HostId`, named by its host field, which a major's marker hands to `CorePayloads` to trace, and the reference walks report by `host(id)` to `trace_host`, which clones it out under one short access and queues it in the walk state, walked inside `drain` and the one fixpoint (§4.6); whether it is mutable is a bit of its header |
-| `VmContinuation`, `VmDelimitedContinuation` | every word of `words`, the payload (#945): the VM's head — its three extents, each a heap vector or `()` (#944), and fixnums — a full one's re-entry boundary ids, and its copy of the register stack, frames' code words and closures and registers among fixnums; a retired register (`DEAD_SLOT` in a check build) is no reference, and `visit` passes over it as over a fixnum. Until 4e.5 these were `VmContinuationRef`/`VmDelimitedContinuationRef`, **weak keys** whose payload in `VmState`'s side tables was traced only for the ids marking reached, through the `RootProvider::trace_weak_ids` fixpoint (§9.5). A unit's link table is not traced by id since #943: the code descriptors whose entries hold it trace it as an edge, in the drain that marks them (`CorePayloads::trace` since 5c.3) |
+| a VM continuation, full or delimited (5d.6: no arena variant) | every word of its payload (#945), by the layout table's tail of values, as a vector's elements: the VM's head — its three extents, each a heap vector or `()` (#944), and fixnums — a full one's re-entry boundary ids, and its copy of the register stack, frames' code words and closures and registers among fixnums; a retired register (`DEAD_SLOT` in a check build) is no reference, and the marker passes over it as over a fixnum. Until 4e.5 these were `VmContinuationRef`/`VmDelimitedContinuationRef`, **weak keys** whose payload in `VmState`'s side tables was traced only for the ids marking reached, through the `RootProvider::trace_weak_ids` fixpoint (§9.5). A unit's link table is not traced by id since #943: the code descriptors whose entries hold it trace it as an edge, in the drain that marks them (`CorePayloads::trace` since 5c.3) |
 | an ephemeron (5c.10: no arena variant) | **weak key** — neither field is traced on arrival unless its key is marked already, or is an interned symbol, which every reference holds (`ObjectModel::holds_key`); otherwise the pair waits on its key, chained through its link where the key is in the blocks and in the marker's pending map (`patina_gc::PendingKeys`, by the key's word; 5a.12b, #609) where it is an arena's, and its key *and* datum are traced when a mark of the key wakes it, in the same `drain`, so the work is linear in either order. Until 5a.12b the fixpoint ran in rounds after marking, each rescanning every pending pair, quadratic on a chain built against the marking's order. Unretained pairs are broken before the sweep, so a dead key's datum stops being a root: once the fixpoint is over, the marker writes `BWP` into both fields (PRD §9.9). The fixpoint is the ephemerons' alone since 4e.5 (#945): until then it shared its rounds with the continuation ids of the row above, since separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124); a continuation is now an ordinary edge, which a retention's drain reaches. A closure only an ephemeron's datum reaches has its descriptor, and the unit's table, traced in the drain that follows the retention |
 
 ### 4.4 Expression-tree literals
@@ -1129,8 +1141,8 @@ Both run inside the pause through 5d, a departure from `PRD/GC_PRD.md` §9.1 tha
 Check builds poison what the major freed and hold it in quarantine (§11
 item 13), in place of the arena's tombstone and its generation stamp.
 
-In the object arena, every unmarked, not-already-free slot (sweep pre-marks
-free-list indices in the mark bits rather than building a separate
+In the object arena, which only core's tests put an object in since 5d.6
+(#1056), every unmarked, not-already-free slot (sweep pre-marks free-list indices in the mark bits rather than building a separate
 already-free set):
 
 1. push its index onto the arena's free list;
@@ -1829,7 +1841,7 @@ check build at the lend and at the loop). The walk reads each frame's register m
 | `code_slots`, `code_units` | no (#942, #943) | The loaded code by code id: each slot's descriptor, weakly, the body its entry in the heap's code store owns, and the unit it belongs to; and the units, each with its members, how many are loaded still, and its escaped bit. Since #942 a body's constants are its descriptor's, traced when the descriptor is marked, and the store traces nothing. Until #942 the store traced every loaded unit's constants, which kept a unit's constants rooted until the collection after its last closure died (#866), and, where a constant is a procedure of a library whose namespace holds a closure of the same unit, the unit and that namespace for good (R-D, #838's audit, §8). The store never traces a unit's link table, which would keep every record a live unit links, and through a procedure's own record the unit itself, for good (4b's start decision 3's gate, `finished_forms_release_code.rs`' `a_redefined_library_s_recursive_procedures_let_their_units_go`). A unit lives while any of its descriptors is marked, and a finished form's unit that never escaped is released with no collection (#338, #943; "Code liveness" below). `(gc-stats)`'s `code-units` counts the units loaded (§6, #836) |
 | the stubs' descriptors | **yes** (#942) | Slots: the descriptor of each of the runtime's fourteen stubs, the seven named ones (`wind_jump_code` … `force_code`) and one resume stub per variant (`resume_codes`, the load stub among them since 4e.7, #947), built on first use and kept for the machine's life; a stub's link table is empty and never linked |
 | `globals` | **yes** | `env`: the program's environment, during a library's load as after it (#823). `saved_globals`, which held the environments a load's swap set aside so that a library body under it could collect (#677), went with the swap |
-| captured continuations | no (#945) | Heap objects since 4e.5, `HeapObjectData::VmContinuation`/`VmDelimitedContinuation`, which nothing on `VmState` holds: a register, a stub frame's window, a closure, a vector or another continuation does, and the marker traces the object's words from there (§4.3's table), its copy of the register stack's frames with their closures and code words (#942, #943) and its extents, each a heap vector of its records' words (#944) or `()`. The object is charged its words as heap bytes at its allocation, and counted in L with it (D6 on #782). A capture makes the extents' vectors and then the object within one `AssertNoGc` window that ends where the object is stored or handed on (§7); a reader holds the object's head, a `Copy` value, only within an instruction, and reads its words again through the handle where a later step needs them. Until 4e.5 they were `continuation_store` / `delimited_continuation_store`, **weak** side tables (#19) of `Rc<VmContinuation>` snapshots behind opaque `VmContinuationRef { id, bytes }` handles: only this impl reached a payload, and only for ids whose handle was marked (`trace_weak_ids` fixpoint), and entries whose handle died were pruned (`sweep_weak`); tracing them strongly had made every capture immortal (§9.5) |
+| captured continuations | no (#945) | Heap objects since 4e.5, in the collector's blocks or, over 8 KiB, the large-object space since 5d.6 (#1056; `heap/block_continuations.rs`), which nothing on `VmState` holds: a register, a stub frame's window, a closure, a vector or another continuation does, and the marker traces the object's words from there (§4.3's table), its copy of the register stack's frames with their closures and code words (#942, #943) and its extents, each a heap vector of its records' words (#944) or `()`. The object is charged its bytes, a header and its words to a granule, as heap bytes at its allocation, and counted in L with it (D6 on #782). A capture makes the extents' vectors and then the object within one `AssertNoGc` window that ends where the object is stored or handed on (§7); a reader holds the object's head, a `Copy` value, only within an instruction, and reads its words again through the handle where a later step needs them. Until 4e.5 they were `continuation_store` / `delimited_continuation_store`, **weak** side tables (#19) of `Rc<VmContinuation>` snapshots behind opaque `VmContinuationRef { id, bytes }` handles: only this impl reached a payload, and only for ids whose handle was marked (`trace_weak_ids` fixpoint), and entries whose handle died were pruned (`sweep_weak`); tracing them strongly had made every capture immortal (§9.5) |
 | `tracer` | yes | Pinned: `StepTracer.pre_regs`/`pre_all_regs`, copies of registers for display (`crates/patina-vm/src/tracer.rs`) |
 | `library_registry` | yes | §5.3 |
 | `primitive_registry`, `shadowed_primitives`, `fs` | no | No TaggedValues. `trace_epoch`, which counted the collections the state was lent to for the tables traced by code id, went at 4e.3 (#943) |
@@ -2805,7 +2817,8 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   last collection and not closed since, and `descriptor-collections`, the
   collections it has posted. Each limit sits beside its use (#663):
   `allocs-trigger` after `allocs-since-gc`, `bytes-trigger` (max(8 MiB,
-  2 × L)) after `bytes-since-gc`, `descriptors-trigger` (min(128,
+  2 × L), less what the large objects made since leave of their last pages)
+  after `bytes-since-gc`, `descriptors-trigger` (min(128,
   `RLIMIT_NOFILE` / 4)) after `descriptors-since-gc`, and `descriptor-limit`
   (the soft `RLIMIT_NOFILE`) after `open-file-ports`, the file ports open
   now. `ports`, just before it, counts the heap's port objects' entries in
@@ -3283,6 +3296,9 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   before it pushes it, continues with the first child a scan marks and
   pushes the rest, so a pair continues with its car and pushes its cdr,
   and takes a tail of values 256 words a pop, its rest one range entry.
+  A large object's words go two at a time, both passed over by one test
+  where neither has a bit every reference has one of (`scan_run`, 5d.6):
+  most of a captured stack is fixnums and registers nothing was written to.
   Its stack is a `Vec` grown on demand to at most `max(1 MiB, committed
   block bytes / 32)`. A foreign object's trace reports every child at
   once, where a block object's tail goes 256 words a pop, so while one
@@ -3291,9 +3307,8 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   buckets overflowed it, and `hashtable0`'s longest mark rescanned 179
   blocks. A block ephemeron that drain meets waits for the trace's end
   (`after_trace`), since its key may be the lent space's. Vectors are in
-  the blocks since 5d.2, and a record's fields and a `values` object's
-  values since 5d.5, and pop so; a continuation's words are foreign until
-  5d.6 (#1056). An object that would pass that cap, already marked,
+  the blocks since 5d.2, a record's fields and a `values` object's values
+  since 5d.5, and a continuation's words since 5d.6 (#1056), and pop so. An object that would pass that cap, already marked,
   sets its block's `RESCAN` flag instead, and a block whose flag goes
   from 0 to 1 joins the rescan list. Once the stack is empty the marker
   rescans a flagged block, its flag cleared first, tracing every object of
@@ -3517,9 +3532,19 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
     that failed is not made again for as many blocks until one is freed. A
     request nothing can hold stops the process, as any exhausted heap does,
     until #1057.
+    The run last allocated from stays out of the cache's two orders until
+    another is split or one is freed, and a sweep files dead neighbours as
+    one run (5d.6): the same pages are picked, and filing them each time cost
+    an abort that captures 16 KB 1,200 instructions.
   - *Charge.* An object is charged its own bytes at its allocation, as L
     counts it by its granules at marking, and not its pages'.
-    `committed-bytes` and `metadata-bytes` count its blocks.
+    `committed-bytes` and `metadata-bytes` count its blocks. The next
+    collection is paced by the pages since 5d.6 (#1056): what the object
+    leaves of its last page comes off the installed threshold
+    (`Heap::pace_by_pages`), which each collection installs anew. Paced by
+    their bytes, captures 1,000 frames deep, of 9.1 pages each, held 10 and
+    passed the footprint's bound (SS2 of `cont-churn-1000`, 1.02), and
+    objects of a little over 8 KiB would hold twice what they count for.
   - *Marking* leaves the small objects' path as it was: the block's space
     fails that path's test, and validation's cold side answers a span whose
     length is 0, which `Regions::granules_of` reads from the header where it

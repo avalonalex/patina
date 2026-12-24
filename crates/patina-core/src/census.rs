@@ -444,9 +444,10 @@ pub(crate) mod imp {
     pub(crate) const V_IDENTIFIER: usize = 12;
     pub(crate) const V_PORT: usize = 8;
     pub(crate) const V_MACRO: usize = 9;
-    /// The kinds the object arena still holds, which #1056 moves: the VM's
-    /// two continuation objects.
-    pub(crate) const ARENA_VARIANTS: [usize; 2] = [24, 25];
+    /// The VM's two continuations, in the blocks since 5d.6 (#1056), the
+    /// last kinds to leave the object arena.
+    pub(crate) const V_VM_CONTINUATION: usize = 24;
+    pub(crate) const V_VM_DELIMITED_CONTINUATION: usize = 25;
     /// A bignum and a ratnum, in the blocks since 5d.4.
     pub(crate) const V_BIGINT: usize = 0;
     pub(crate) const V_RATIONAL: usize = 1;

@@ -70,7 +70,8 @@ const DROP_PAYLOADS: &[(&str, &str)] = &[
             gc_census.drop_listed_variants('static DROP_PAYLOADS: Vec<Owner> = vec![];')
 
     def test_the_real_list_is_read(self):
-        self.assertIn('VmContinuation', gc_census.drop_listed_variants())
+        # Empty since 5d.6 (#1056): the last kinds left the object arena.
+        self.assertEqual(gc_census.drop_listed_variants(), [])
 
     def test_the_real_list_holds_every_shared_variant(self):
         self.assertLessEqual(set(gc_census.shared_variants()), set(gc_census.drop_listed_variants()))

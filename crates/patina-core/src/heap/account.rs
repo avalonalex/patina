@@ -136,7 +136,10 @@
 //! The policy that reads the account lives in the collector
 //! (`MarkSweepCollector::auto_threshold` in `gc.rs`): the next collection
 //! after `max(8 MiB, 2·L)` bytes, L being the bytes the last collection
-//! found live. L is the sweep's until the backend finishes the collection
+//! found live. An object over 8 KiB counts toward it by the 16 KiB pages it
+//! takes, though its charge is its own bytes: what it leaves of its last
+//! page comes off the threshold (`Heap::pace_by_pages`, 5d.6). L is the
+//! sweep's until the backend finishes the collection
 //! (`GcController::finish_collection`), which settles it once the backend's
 //! own work has given back what it holds for the dead, and arms the
 //! threshold again from the settled L: an L that counted a dead namespace
@@ -161,9 +164,11 @@ use crate::tagged_value::TaggedValue;
 
 /// Bytes of one pair slot: the whole of a pair.
 pub const PAIR_SLOT_BYTES: usize = size_of::<(TaggedValue, TaggedValue)>();
-/// Bytes of one object slot, before its payload.
+/// Bytes of one object slot, before its payload: 0 outside core's tests,
+/// whose arena alone holds anything since 5d.6 (#1056).
 pub const OBJECT_SLOT_BYTES: usize = size_of::<HeapObjectData>();
 
+#[cfg(test)]
 const VALUE_BYTES: usize = size_of::<TaggedValue>();
 
 /// What an open file port is charged as external bytes (#607): its buffer,
@@ -237,12 +242,9 @@ impl HeapObjectData {
     #[inline]
     pub fn payload_bytes(&self) -> usize {
         match self {
-            // A VM continuation's words, its head and its copy of the
-            // stack (#945): boxed at their length, so the box holds no
-            // slack. Until 4e.5 its handle was charged the size of the
-            // snapshot a side table held.
-            HeapObjectData::VmContinuation { words }
-            | HeapObjectData::VmDelimitedContinuation { words } => words.len() * VALUE_BYTES,
+            // A test's words, boxed at their length.
+            #[cfg(test)]
+            HeapObjectData::Test { words } => words.len() * VALUE_BYTES,
             // Nothing outside the slot.
             HeapObjectData::Free => 0,
         }
@@ -1318,17 +1320,19 @@ impl Heap {
 mod tests {
     use super::*;
 
-    /// Every object is charged a slot, so the slot's size is a cost of
-    /// every VM continuation, the kinds left to it: 24 bytes, its boxed words
-    /// beside the variant's tag. It was 64 until 5d.4 (#1056) moved the
-    /// ratnum, whose two `BigInt`s took 32 each, and 32 until 5d.5 moved the
-    /// record, its type beside its boxed fields. A carried relink (#837) is 48, which
-    /// a macro is charged per relink (`block_macros::relink_bytes`). Pinned exactly, so that a payload that moves the slot is
-    /// seen and measured before it is accepted.
+    /// The object arena's slot: 16 bytes, a test's boxed words, whose
+    /// pointer's niche tells the tombstone, and none in a build that is not
+    /// core's tests, where no variant holds anything since 5d.6 (#1056). It
+    /// was 64 until 5d.4 moved the ratnum, whose two `BigInt`s took 32 each,
+    /// 32 until 5d.5 moved the record, its type beside its boxed fields, and
+    /// 24 with two kinds of boxed words. A carried relink (#837) is 48, which
+    /// a macro is charged per relink (`block_macros::relink_bytes`). Pinned
+    /// exactly, so that a change that moves either is seen and measured
+    /// before it is accepted.
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_object_slots_size_is_watched() {
-        assert_eq!(OBJECT_SLOT_BYTES, 24);
+        assert_eq!(OBJECT_SLOT_BYTES, 16);
         assert_eq!(size_of::<crate::binding_record::CarriedRelink>(), 48);
     }
 

@@ -384,7 +384,9 @@ Lean 4 is a candidate host: Ullrich and de Moura's
 (IJCAR 2020; expanded in LMCS 2022) describes the hygienic macro system
 implemented in Lean 4. That is relevant design experience, not an existing
 correctness proof for Patina or a reason to select a proof assistant before
-the specification is settled.
+the specification is settled. The [plan for a small prover in
+Scheme](../PROOF_PRD.md) does not take this item over: it is a library to learn
+Lean 4 from, and it proves nothing about Patina.
 
 The future evaluation must establish:
 

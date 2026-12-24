@@ -1,0 +1,116 @@
+;;; One datum for each declaration.  Bound variables are de Bruijn indices, and
+;;; names of binders are for the reader only.  What the kernel makes itself
+;;; (recursors) is not written: it is made again.
+;;;
+;;;   (var i)  (sort l)  (const name l ...)  (app f a)
+;;;   (fun x A b)  (forall x A B)  (let x A v b)
+
+;; x, if it is a list of n parts (or more, if more? is given).  What is
+;; written must be all there is: nothing is passed over in silence.  Operands
+;; have no order in Scheme, so this comes before what takes x apart.  And each
+;; call counts, since a datum can hold one part many times over, and even
+;; itself: #0=(app #0# #0#).
+(define calls-allowed 200000)
+(define calls-left 0)
+(define (parts x n . more?)
+  (set! calls-left (- calls-left 1))
+  (if (< calls-left 0) (error "too large to read"))
+  (if (and (list? x) ((if (pair? more?) >= =) (length x) n)) x (error "malformed" x)))
+
+(define (level->datum l)
+  (case (level-kind l)
+    ((zero) 0)
+    ((param) (level-a l))
+    ((succ) (list 'succ (level->datum (level-a l))))
+    (else (list (level-kind l) (level->datum (level-a l)) (level->datum (level-b l))))))
+(define (datum->level x)
+  (cond ((eqv? x 0) level-zero)
+        ((symbol? x) (level-param x))
+        (else
+         (case (car (parts x 2 'more))
+           ((succ) (level-succ (datum->level (cadr (parts x 2)))))
+           ((max) (parts x 3) (level-max (datum->level (cadr x)) (datum->level (caddr x))))
+           ((imax) (parts x 3) (level-imax (datum->level (cadr x)) (datum->level (caddr x))))
+           (else (error "not a level" x))))))
+
+(define (term->datum t)
+  (cond ((bvar? t) (list 'var (bvar-index t)))
+        ((sort? t) (list 'sort (level->datum (sort-level t))))
+        ((const? t) (cons* 'const (const-name t) (map level->datum (const-levels t))))
+        ((app? t) (list 'app (term->datum (app-fn t)) (term->datum (app-arg t))))
+        ((let? t) (list 'let (let-name t) (term->datum (let-type t))
+                        (term->datum (let-value t)) (term->datum (let-body t))))
+        (else (list (if (lam? t) 'fun 'forall) (binder-name t)
+                    (term->datum (binder-type t)) (term->datum (binder-body t))))))
+(define (cons* a b rest) (cons a (cons b rest)))
+(define (datum->term x)
+  (case (car (parts x 2 'more))
+    ((var)
+     (parts x 2)
+     (if (not (and (exact-integer? (cadr x)) (>= (cadr x) 0))) (error "malformed" x))
+     (mk-bvar (cadr x)))
+    ((sort) (mk-sort (datum->level (cadr (parts x 2)))))
+    ((const) (mk-const (cadr x) (map datum->level (cddr x))))
+    ((app) (parts x 3) (mk-app (datum->term (cadr x)) (datum->term (caddr x))))
+    ((fun forall)
+     (parts x 4)
+     ((if (eq? (car x) 'fun) mk-lam mk-pi)
+      (cadr x) (datum->term (caddr x)) (datum->term (cadddr x)) 'explicit))
+    ((let) (parts x 5) (mk-let (cadr x) (datum->term (caddr x)) (datum->term (cadddr x))
+                               (datum->term (list-ref x 4))))
+    (else (error "not a term" x))))
+
+(define (declaration->datum env d)
+  (let ((head (list (declaration-name d) (declaration-params d)))
+        (type (term->datum (declaration-type d))))
+    (case (declaration-kind d)
+      ((axiom) (cons 'axiom (append head (list type))))
+      ((definition theorem)
+       (cons (declaration-kind d)
+             (append head (list type (term->datum (declaration-value d))))))
+      ((inductive)
+       (cons 'inductive
+             (append head (list (inductive-nparams (declaration-data d)) type)
+                     (map (lambda (c)
+                            (list c (term->datum (declaration-type (environment-ref env c)))))
+                          (inductive-constructors (declaration-data d))))))
+      ((quotient) (and (eq? (declaration-name d) 'Quot) '(quotient)))
+      (else #f))))
+
+(define (write-declarations env port)
+  (for-each (lambda (d)
+              (let ((x (declaration->datum env d)))
+                (if x (begin (write x port) (newline port)))))
+            (environment-declarations env)))
+
+(define (add-datum! env x)
+  (set! calls-left calls-allowed)
+  (case (car (parts x 1 'more))
+    ((axiom) (parts x 4) (add-axiom! env (cadr x) (caddr x) (datum->term (cadddr x))))
+    ((definition)
+     (parts x 5)
+     (add-definition! env (cadr x) (caddr x) (datum->term (cadddr x)) (datum->term (list-ref x 4))))
+    ((theorem)
+     (parts x 5)
+     (add-theorem! env (cadr x) (caddr x) (datum->term (cadddr x)) (datum->term (list-ref x 4))))
+    ((inductive)
+     (parts x 5 'more)
+     (add-inductive! env (cadr x) (caddr x) (cadddr x) (datum->term (list-ref x 4))
+                     (map (lambda (c) (parts c 2) (cons (car c) (datum->term (cadr c)))) (list-tail x 5))))
+    ((quotient) (parts x 1) (add-quotient! env))
+    (else (error "not a declaration" x))))
+
+;; Check everything a port has to say in a new environment, and answer it.
+(define (check-declarations port)
+  (let ((env (make-environment)))
+    (let loop ((x (read port)))
+      (if (eof-object? x)
+          env
+          (begin
+            (guard (e ((error-object? e)
+                       (raise-refusal (if (and (pair? x) (pair? (cdr x))) (cadr x) x) e)))
+              (add-datum! env x))
+            (loop (read port)))))))
+(define (raise-refusal name e)
+  (apply error (string-append "refused: " (error-object-message e)) name
+         (map (lambda (i) (if (term? i) (term->datum i) i)) (error-object-irritants e))))

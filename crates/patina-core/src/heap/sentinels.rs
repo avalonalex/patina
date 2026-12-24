@@ -17,7 +17,7 @@
 //! Compiled for patina-core's own tests, and for other crates' tests under
 //! the `test-support` feature, beside `collect_for_tests`.
 
-use super::{Heap, HeapObjectData};
+use super::Heap;
 use crate::tagged_value::TaggedValue;
 
 /// The fresh values a sentinel test hides in the structure under test.
@@ -74,10 +74,10 @@ impl Sentinels {
         self.keep(field, value)
     }
 
-    /// A fresh arena object for `field`: a VM continuation of one word, its
-    /// number.
+    /// A fresh object under tag `111` for `field`: two values, its number
+    /// the first.
     pub fn object(&mut self, heap: &mut Heap, field: impl Into<String>) -> TaggedValue {
-        let value = heap.alloc_vm_continuation(vec![TaggedValue::fixnum(self.next())]);
+        let value = heap.alloc_values(vec![TaggedValue::fixnum(self.next()), TaggedValue::NULL]);
         self.keep(field, value)
     }
 
@@ -122,10 +122,9 @@ impl Sentinels {
                 assert_eq!(name, format!("sentinel {}", number.as_fixnum().unwrap()));
                 number
             } else {
-                match heap.get_object(*value) {
-                    HeapObjectData::VmContinuation { words } => words[0],
-                    other => panic!("{field}: its sentinel became {other:?}"),
-                }
+                let values = heap.get_values(*value);
+                let values = values.unwrap_or_else(|| panic!("{field}: another object"));
+                values.get(0).expect("a sentinel holds two values")
             };
             assert_eq!(holds, number, "{field}: its sentinel holds another value");
         }

@@ -124,6 +124,7 @@ workspace/
 │           │   ├── data/     #   values and conversions
 │           │   ├── stdlib/   #   the (scheme …) libraries
 │           │   ├── srfi/     #   bundled SRFI behaviour
+│           │   ├── proof/    #   (patina proof), all tests of one library
 │           │   └── libraries/#   import/export machinery visible from Scheme
 │           └── *.rs          # Feature-specific tests
 ```
@@ -401,7 +402,9 @@ and of a large one whose last is past the marker's first range entry.
 A compile-fail doctest on `VectorElements` holds the rule that the view lends
 no slice of a vector's elements. The deprecated `Cx::vector_slice`, which does
 until 5e, has one of its own under `deny(deprecated)`, and
-`heap::cx::tests::the_deprecated_slice_reads_as_the_view_does`.
+`heap::cx::tests::the_deprecated_slice_reads_as_the_view_does`. One on
+`Heap::vm_continuation_words` holds the same of a continuation's words (5d.6),
+which it answers through the view.
 
 ### Strings and bytevectors in the blocks (5d.3, #1056)
 
@@ -710,8 +713,9 @@ heap ceiling. The first guards the failure #317 hid: an in-process alarm that
 Gauche caught let a spinning `test-error` row pass.
 
 **Where a new `.scm` file goes: directory by kind, filename by concern.** The
-directory is one of the seven above and says what *sort* of thing the file is
-about; the filename keeps the concern name the test has always had
+directory is one of the eight above and says what *sort* of thing the file is
+about (`proof/` is the exception: it holds all tests of one library, `(patina
+proof)`, #1219); the filename keeps the concern name the test has always had
 (`tail-recursion.scm`, `wind-thunk-exceptions.scm`), because several of these
 files are named after defect classes rather than spec sections and the name is
 the documentation. Deliberately *not* by R7RS section: a concern often spans several — `data/`
@@ -2705,14 +2709,9 @@ picks up by their prefix, each held to having allocated nothing, wherever
 the refused relink stands among the object's; `heap/check.rs`'s
 `a_macro_literal_that_is_a_retired_register_panics`, the control of the
 literals' check (#718) that the same allocator makes; and
-`account.rs`'s `the_object_slots_size_is_watched` (64 bytes, 72
-until error objects left the arena in 5c.10) and `a_macros_relinks_are_charged_and_counted_live` (48
-bytes a relink at allocation, and live with the macro). The census's
-count of a relink as a word of the object is
-`a_macros_relinks_are_words_of_the_object`, in core's lib tests with the
-`gc-census` feature, which CI's census step runs beside the census's own
-lane (`cargo test -p patina-core --lib --features gc-census --
-heap::census::`): that lane runs programs, which need not make a relink.
+`account.rs`'s `the_object_slots_size_is_watched` (a relink's 48 bytes,
+beside the arena slot's) and `a_macros_relinks_are_charged_and_counted_live`
+(those bytes a relink at allocation, and live with the macro).
 The VM: `primitive_calls.rs`'s `a_relinked_callee_is_no_fast_path`
 (over the records an early-bound `car` gets its inline opcode through, an
 early-bound `length` its `CallPrimitive` and an early-bound
@@ -3603,10 +3602,9 @@ and it records:
 - **Other counts:** identity- and `equal-hash`, continuation copies, and
   the VM's stack at each safe point.
 - **Each variant's `Drop` flag** (#931): whether the variant's payload has
-  `Drop` glue, from `needs_drop` of its fields' types
-  (`heap::census::payload_needs_drop`, which names every field of every
-  variant, so that a payload made plain flips its flag with no table to
-  edit), as `variant_drop`. The runner reads it with `SHARED_PAYLOADS`
+  `Drop` glue, as `variant_drop`: 0 for each since 5d.6 (#1056), when the
+  last kind whose fields' types said so left the object arena, since nothing
+  in the collector's blocks needs `Drop`. The runner reads it with `SHARED_PAYLOADS`
   (`reentry_lint_control.rs`, whose variants it parses, so that the list
   has one home) and reports two shares of allocations: whose payload needs
   `Drop`, by object variants and counting every vector and string slot that
@@ -3627,11 +3625,9 @@ and it records:
   compiler's `needs_drop` of each field's type, both ways, and holds every
   `SHARED_PAYLOADS` entry among it. Core's list behind that function
   (`heap/drop_fields.rs`) also makes a match with no `..`, so a variant or
-  field left off it fails to compile. `heap/census.rs`'s `Drop` test checks
-  the census's per-variant flags against that function's fields. Beside it,
-  the census asserts at each allocation in the object arena that the variant is
-  one of #1056's (`ARENA_VARIANTS`), and
-  `the_object_arena_holds_5ds_kinds_alone` holds that list to the enum.
+  field left off it fails to compile. The list is empty since 5d.6 (#1056),
+  which moved the last kinds out of the object arena, and `gc_census.rs` holds
+  the census's per-variant `Drop` flags to that.
 - **GC stage 4g's gate** (Q1 (a), the owner's ruling of 2026-12-04 on
   #782) is read from these: the VM's shared share at or below 0.05% on the
   GBS, and both `Drop` shares, the VM's and the tree-walker's, reported

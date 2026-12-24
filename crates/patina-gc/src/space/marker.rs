@@ -379,6 +379,12 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         let cap = cap.unwrap_or_else(|| default_cap(spaces.pool().committed_blocks()));
         assert!(cap >= 1, "a mark stack of no entries");
         const { assert!(M::FOREIGN_TAGS & 1 == 0, "a foreign tag of 0, a fixnum's") };
+        for tag in (0..16).filter(|tag| tag & Self::REFERENCE_BITS == 0) {
+            assert!(
+                !M::is_reference(Word::from_raw(tag)),
+                "tag {tag:#06b} names an object, which `scan_run` passes over"
+            );
+        }
         Self {
             spaces,
             walks,
@@ -1420,22 +1426,43 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             if end < length {
                 self.push(Entry::Range { span, next: end });
             }
-            for k in start..end {
-                let at = Address::new(span.start.get() + tail.offset as usize + 8 * k as usize);
-                self.tail_child(
-                    checked_value(
-                        // SAFETY: a tail word below the length held to the
-                        // span's extent above, so inside the span.
-                        unsafe { regions.slot_in_data(at) }.load(),
-                        at,
-                        span.start,
-                    ),
-                    &mut first,
-                );
-            }
+            let at = span.start.get() + tail.offset as usize + 8 * start as usize;
+            let run = regions.word_slots(Address::new(at), end.saturating_sub(start) as usize);
+            self.scan_run(span.start, run, &mut first);
         }
         first
     }
+
+    /// The values of `run`, part of the tail of the object at `start`, each
+    /// marked as [`Self::child`] marks one. Two words are passed over with
+    /// one test where neither can be a reference ([`Self::REFERENCE_BITS`]):
+    /// five of a captured frame's six words are fixnums and registers
+    /// nothing was written to yet, and word by word, inside
+    /// [`Self::scan`], a continuation took twice the cycles to mark that it
+    /// had in the arena (5d.6, #1056). A function of its own, so that the
+    /// loop has the registers `scan` holds its other ways in.
+    #[inline(never)]
+    fn scan_run(&mut self, start: Address, run: &[HeapSlot], first: &mut Option<ObjSpan>) {
+        let value = |slot: &HeapSlot| {
+            let at = Address::new(std::ptr::from_ref(slot).addr());
+            checked_value(slot.load(), at, start)
+        };
+        let (pairs, rest) = run.as_chunks::<2>();
+        for [a, b] in pairs {
+            let (a, b) = (value(a), value(b));
+            if (a.raw() | b.raw()) & Self::REFERENCE_BITS != 0 {
+                self.child(a, first);
+                self.child(b, first);
+            }
+        }
+        for slot in rest {
+            self.child(value(slot), first);
+        }
+    }
+
+    /// A word with neither of these bits is no reference, whatever the
+    /// model: asserted of its four tags by [`Self::lent`].
+    const REFERENCE_BITS: u64 = 0b110;
 
     /// Rescan `block`: its flag cleared first, then every object of it the
     /// epoch marked traced, by its start bytes, the stack drained after

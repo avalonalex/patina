@@ -980,9 +980,12 @@ fn delimited_capture_of(state: &mut VmState, frame: Frame) -> TaggedValue {
 /// Every register of a continuation's copy of a stack, bottom frame first,
 /// read in its words (#945), as [`registers_of`] reads a stack's.
 fn copy_registers(copy: StackCopy<'_>) -> Vec<TaggedValue> {
-    let cells: Vec<ValueSlot> = copy.words.iter().copied().map(ValueSlot::new).collect();
+    let cells: Vec<ValueSlot> = copy.words.iter().map(ValueSlot::new).collect();
     let mut windows: Vec<Vec<TaggedValue>> = Frames::of_copy(&cells, copy.base)
-        .map(|f| copy.words[f.register_base..f.register_base + f.num_regs as usize].to_vec())
+        .map(|f| {
+            let window = f.register_base..f.register_base + f.num_regs as usize;
+            copy.words.range(window).collect()
+        })
         .collect();
     windows.reverse();
     windows.concat()

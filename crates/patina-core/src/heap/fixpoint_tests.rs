@@ -857,6 +857,47 @@ fn records_and_values_mark_the_same() {
     assert_eq!(outcome.marked, expected, "what each reached object keeps");
 }
 
+/// The VM's continuations mark the same whichever marking reaches them
+/// (5d.6, #1056), as the tests above: either kind keeps the values among its
+/// words, past the fixnums and the retired registers beside them, a dead
+/// one nothing, and either keys an ephemeron, kept and dead; of a few words,
+/// and of more than a block holds.
+#[test]
+fn vm_continuations_mark_the_same() {
+    let (outcome, ..) = compare(|heap| {
+        let (mut made, mut roots) = (Vec::new(), Vec::new());
+        for keep in [true, false] {
+            for gap in [1, 2_000] {
+                for delimited in [false, true] {
+                    let [first, last, by] = [1, 2, 3].map(|n| pair(heap, n));
+                    let head = [TaggedValue::fixnum(7), first];
+                    let mut frames = vec![TaggedValue::DEAD_SLOT; gap];
+                    frames.push(last);
+                    let stack = crate::ValueSlot::from_mut_slice(&mut frames);
+                    let continuation = if delimited {
+                        heap.alloc_vm_delimited_continuation(head, stack, |_, _| {})
+                    } else {
+                        let ids = std::iter::once(TaggedValue::fixnum(8));
+                        heap.alloc_vm_continuation(head, ids, stack, |_, _| {})
+                    };
+                    roots.push(heap.alloc_ephemeron(continuation, by));
+                    made.extend([first, last, by, continuation]);
+                    if keep {
+                        roots.push(continuation);
+                    }
+                }
+            }
+        }
+        Shape {
+            roots,
+            made,
+            ..Shape::default()
+        }
+    });
+    let expected: Vec<_> = (0..32).map(|i| Some(i < 16)).collect();
+    assert_eq!(outcome.marked, expected, "what each continuation keeps");
+}
+
 /// Error objects and record types mark the same whichever marking reaches
 /// them (5c.10, #1055), as the tests above: an error object keeps its three
 /// words, a record type its name and its fields' names, a dead one nothing,

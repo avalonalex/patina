@@ -310,33 +310,31 @@ fn an_interpreter_kept_in_a_thread_local_is_torn_down_at_the_thread_s_exit() {
 }
 
 /// The contract teardown leaves: values do not outlive their interpreter. One
-/// kept past it names a freed slot, which a check build reports as a use
-/// after free rather than reading whatever comes to occupy the slot. A pair
-/// is not freed by teardown since 5b.5 (#1054), nor a vector, a string,
-/// a bignum, a record or several values since 5d.2 to 5d.5 (#1056): none holds
-/// an `Rc`, and their granules go with the reservation when the heap drops, so
-/// a continuation is the arena value this reads.
+/// kept past it is refused where it names a Rust value, which teardown drops:
+/// a tree-walker closure's host payload, whose id a later payload would
+/// otherwise come to answer to. Any other value is an object of the
+/// collector's blocks, all of them since 5d.6 (#1056), which holds no `Rc`:
+/// teardown leaves its granules, which go with the reservation when the heap
+/// drops.
 #[test]
-fn a_value_kept_past_its_interpreter_is_a_use_after_free() {
+fn a_closure_kept_past_its_interpreter_is_refused() {
     if !patina_core::heap::GC_CHECK {
         return;
     }
-    let interp = vm_interpreter();
-    let held = interp
-        .eval_str_owned("(call-with-current-continuation (lambda (k) k))")
-        .expect("a continuation");
+    let interp = tree_walker_interpreter();
+    let held = interp.eval_str_owned("(lambda (x) x)").expect("a closure");
     let value = interp.raw_value(&held);
     let heap = interp.backend().heap().clone();
     drop(interp);
     let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        heap.borrow().vm_continuation_words(value).map(<[_]>::len);
+        heap.borrow().closure_parts(value).is_some()
     }));
     let message = read
         .expect_err("a value read after its interpreter was dropped")
         .downcast::<String>()
         .map(|message| *message)
         .unwrap_or_default();
-    assert!(message.contains("use-after-free"), "{message}");
+    assert!(message.contains("host payload"), "{message}");
 }
 
 /// Teardown is safe under posting (#701): a thread posts in a tight loop to

@@ -165,18 +165,22 @@ of a header, which nothing stores.
 
 ### Continuation Storage
 
-**A continuation is one heap object of words** (GC stage 4e.5, #945;
-decision 18's interim shape, Q1 (a) on #782, ruled 2026-11-28):
-`HeapObjectData::VmContinuation` or `VmDelimitedContinuation`, whose payload
-is a boxed slice of words written once, at the capture, and never again. The
+**A continuation is one heap object of words** (GC stage 4e.5, #945; ruled
+2026-11-28 on #782), of one of two kinds, a full one and a delimited one: a
+header that counts its words, then the words, in the collector's blocks or,
+over 8 KiB, the large-object space since 5d.6 (#1056;
+`patina-core/src/heap/block_continuations.rs`; a boxed slice in the object
+arena until then), written once, at the capture, and never again. The
 VM lays the words out (`types::continuation`): an eight-word head of its three
 extents and fixnums (base, hole, exit status, flags, depths), a full one's
-re-entry boundary ids, then a copy of the register stack, made straight from
-the live stack into the payload with its top frame's pc in its header
-(`FrameStack::copy_above_into`), its dead registers and its hole retired in
-place before the object is made. Core needs nothing of the layout: every word
-is a value or a fixnum, traced as a vector's, and the words are charged as
-heap bytes at the allocation, 8 a word, and counted in L by the marker while
+re-entry boundary ids, then a copy of the register stack. The heap copies the
+words from the live stack straight into the object, whose top frame's pc is in
+its header (`FrameStack::words_to_copy`), and lends the VM the payload once,
+before any word names the object, to retire the copy's dead registers and its
+hole and to make its outermost frame a bottom one. Core needs nothing of the
+layout: every word is a value or a fixnum, traced as a vector's, and the
+object is charged as heap bytes at the allocation, 8 a word and a header, to
+a granule, and counted in L by the marker while
 the object lives (D6). A reader takes the head as a `Copy` value
 (`VmContinuation::read`) within an instruction and reads the stack through the
 rooted handle (`VmState::arrive_full`, `finish_delimited_invoke`), so nothing

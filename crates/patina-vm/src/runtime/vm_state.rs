@@ -27,9 +27,10 @@ use super::execution_state::{CurCode, ReturnFrame};
 use crate::error::{VmError, frame_refusal};
 use crate::types::code_object::{CodeBody, CodeObject, CodeRef, RegisterMapCensus};
 use crate::types::continuation::{
-    DynamicWindRecord, ExceptionHandler, VmContinuation, VmDelimitedContinuation, set_payload_base,
+    DynamicWindRecord, ExceptionHandler, HEAD_WORDS, VmContinuation, VmDelimitedContinuation,
+    count_word,
 };
-use crate::types::frame_stack::NoRoom;
+use crate::types::frame_stack::{NoRoom, make_bottom_frame, starts_at_a_bottom_frame};
 use crate::types::instruction::{ClosureCode, ControlForm, Instruction, TestOp};
 use crate::types::{CallFrame, CodeObjectId, ConstIdx, Depth, Reg};
 use patina_core::environment::Environment;
@@ -369,8 +370,7 @@ const STACK_FLOOR: usize = patina_core::heap::budget::STACK_CAP_FLOOR as usize;
 /// [`VmState::alloc_vm_continuation`] copies into the object's words.
 pub(super) enum CaptureFrames<'a> {
     /// The live stack, from this depth up: all of it for a full capture,
-    /// the frames above a prompt's depth for a delimited one. Copied
-    /// straight into the payload, with no copy between.
+    /// the frames above a prompt's depth for a delimited one.
     Live(Depth),
     /// A copy built beside the machine, all of it: an abort's landing,
     /// the stack under its prompt with the handler's stub on top, or a
@@ -379,24 +379,15 @@ pub(super) enum CaptureFrames<'a> {
 }
 
 impl CaptureFrames<'_> {
-    /// How many words the copy takes.
-    fn words(&self, execution: &super::execution_state::ExecutionState) -> usize {
+    /// The words to copy, and the copy's base
+    /// (`FrameStack::words_to_copy`).
+    fn words<'s>(
+        &'s self,
+        execution: &'s super::execution_state::ExecutionState,
+    ) -> (&'s [patina_core::ValueSlot], usize) {
         match self {
-            CaptureFrames::Live(depth) => execution.stack().words_above(depth.bytes()),
-            CaptureFrames::Copy(stack) => stack.words_above(0),
-        }
-    }
-
-    /// Append the copy to `payload`, and answer its base
-    /// (`FrameStack::copy_above_into`).
-    fn copy_into(
-        &self,
-        execution: &super::execution_state::ExecutionState,
-        payload: &mut Vec<TaggedValue>,
-    ) -> usize {
-        match self {
-            CaptureFrames::Live(depth) => execution.stack().copy_above_into(depth.bytes(), payload),
-            CaptureFrames::Copy(stack) => stack.copy_above_into(0, payload),
+            CaptureFrames::Live(depth) => execution.stack().words_to_copy(depth.bytes()),
+            CaptureFrames::Copy(stack) => stack.words_to_copy(0),
         }
     }
 }
@@ -1532,11 +1523,12 @@ impl VmState {
 
     /// Allocate a full VM continuation (#945): one heap object whose
     /// payload is `head`'s words, the re-entry boundaries the machine is
-    /// inside ([`Self::reentry`]) and a copy of `frames`, made at its exact
-    /// size and charged as heap bytes, slot and words (D6 on #782), which
-    /// the marker counts into L while the object lives.
+    /// inside ([`Self::reentry`]) and a copy of `frames`, which the heap
+    /// copies from the stack straight into the object (5d.6, #1056),
+    /// charged as heap bytes (D6 on #782), which the marker counts into L
+    /// while the object lives.
     ///
-    /// The copy's dead registers are cleared first, in the payload, and
+    /// The copy's dead registers are cleared first, in the object, and
     /// with them the hole its `deliver_reg` names in its top frame
     /// (`gc_roots::retire_snapshot`, #906): every continuation has been
     /// through it. The same walk sets the escaped bit of each copied
@@ -1565,15 +1557,19 @@ impl VmState {
         head: VmContinuation,
         frames: CaptureFrames<'_>,
     ) -> TaggedValue {
-        let stack_words = frames.words(&self.execution);
-        let mut payload = head.begin_payload(&self.reentry, stack_words);
-        let at = payload.len();
-        let base = frames.copy_into(&self.execution, &mut payload);
-        set_payload_base(&mut payload, base);
-        let copy = patina_core::ValueSlot::from_mut_slice(&mut payload[at..]);
-        gc_roots::retire_snapshot(copy, base, Some(head.deliver_reg), &self.heap.borrow());
-        debug_assert_eq!(payload.len(), payload.capacity(), "made at its size");
-        self.heap.borrow_mut().alloc_vm_continuation(payload)
+        let (stack, base) = frames.words(&self.execution);
+        let ids = self.reentry.iter().map(|&id| count_word(id as usize));
+        let at = HEAD_WORDS + ids.len();
+        self.heap.borrow_mut().alloc_vm_continuation(
+            head.words(ids.len(), base),
+            ids,
+            stack,
+            |heap, payload| {
+                let copy = &payload[at..];
+                debug_assert!(starts_at_a_bottom_frame(copy), "a copy of a whole stack");
+                gc_roots::retire_snapshot(copy, base, Some(head.deliver_reg), heap);
+            },
+        )
     }
 
     /// Allocate a delimited VM continuation (#945): `head`'s words and a
@@ -1584,19 +1580,18 @@ impl VmState {
         head: VmDelimitedContinuation,
         frames: CaptureFrames<'_>,
     ) -> TaggedValue {
-        let stack_words = frames.words(&self.execution);
-        let mut payload = head.begin_payload(stack_words);
-        let at = payload.len();
-        let base = frames.copy_into(&self.execution, &mut payload);
-        set_payload_base(&mut payload, base);
-        let copy = patina_core::ValueSlot::from_mut_slice(&mut payload[at..]);
-        gc_roots::retire_snapshot(copy, base, head.deliver_reg, &self.heap.borrow());
-        let (frames, registers) = copy_census_shape(copy, base);
-        patina_core::census::capture_delimited(frames, registers);
-        debug_assert_eq!(payload.len(), payload.capacity(), "made at its size");
-        self.heap
-            .borrow_mut()
-            .alloc_vm_delimited_continuation(payload)
+        let (stack, base) = frames.words(&self.execution);
+        self.heap.borrow_mut().alloc_vm_delimited_continuation(
+            head.words(base),
+            stack,
+            |heap, payload| {
+                let copy = &payload[HEAD_WORDS..];
+                make_bottom_frame(copy);
+                gc_roots::retire_snapshot(copy, base, head.deliver_reg, heap);
+                let (frames, registers) = copy_census_shape(copy, base);
+                patina_core::census::capture_delimited(frames, registers);
+            },
+        )
     }
 
     /// The head of the full continuation `tv`, if it is one, read out of

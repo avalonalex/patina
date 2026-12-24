@@ -8,7 +8,6 @@ use patina_core::Trace;
 use patina_core::heap::{Heap, VectorElements};
 use patina_core::tagged_value::TaggedValue;
 use std::marker::PhantomData;
-use std::mem::size_of_val;
 
 /// An entry on the prompt stack, recording the dynamic context needed to
 /// handle an `AbortToPrompt` or to restore after normal return.
@@ -160,7 +159,7 @@ pub trait ExtentEntry: Copy {
 
 /// A count or a byte offset, as a fixnum word.
 #[inline(always)]
-fn count_word(n: usize) -> TaggedValue {
+pub(crate) fn count_word(n: usize) -> TaggedValue {
     TaggedValue::fixnum(n as i64)
 }
 
@@ -357,11 +356,12 @@ pub struct ExceptionHandler {
 
 // ── A continuation's payload ────────────────────────────────────────────
 //
-// A continuation is one heap object whose payload is a boxed slice of words
-// (GC stage 4e.5, #945; decision 18's interim shape, Q1 (a) on #782):
-// `HeapObjectData::VmContinuation` or `VmDelimitedContinuation`, which core
-// traces word by word and charges as heap bytes when it is made (D6). The
-// words are laid out here:
+// A continuation is one heap object, a header and a run of words (GC stage
+// 4e.5, #945; in the collector's blocks since 5d.6, #1056), of one of two
+// kinds, a full one and a delimited one (core's
+// `heap/block_continuations.rs`), which the collector traces word by word
+// and charges as heap bytes when it is made (D6 on #782). The words are laid
+// out here:
 //
 //   0  dynamic winds  an extent: a heap vector, or `()` (#944)
 //   1  prompts        an extent
@@ -376,7 +376,7 @@ pub struct ExceptionHandler {
 //                     registers (#908), every word a value or a fixnum
 //
 // The copy's top frame keeps its pc in its header, where a frame below the
-// top does (`FrameStack::copy_above_into`), so nothing else records it.
+// top does (`FrameStack::words_to_copy`), so nothing else records it.
 //
 // Nothing writes the words after the object is made, so a capture is
 // immutable by construction and a continuation can be invoked any number
@@ -428,46 +428,40 @@ fn word_option(word: TaggedValue) -> Option<usize> {
 /// and registers bottom first, and its top frame's first register, 0 for
 /// none. What an arrival copies into the live stack's reservation and a
 /// re-entry appends to it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(crate) struct StackCopy<'a> {
-    pub(crate) words: &'a [TaggedValue],
+    pub(crate) words: VectorElements<'a>,
     pub(crate) base: usize,
 }
 
 impl StackCopy<'_> {
     /// What the copy holds in bytes.
     pub(crate) fn bytes(&self) -> usize {
-        size_of_val(self.words)
+        self.words.len() * size_of::<TaggedValue>()
     }
 }
 
-/// Write `base`, the copy's top frame's first register, into the head of
-/// `payload`: once the copy is made, before the object is.
-pub(crate) fn set_payload_base(payload: &mut [TaggedValue], base: usize) {
-    payload[BASE] = count_word(base);
-}
-
 /// The copy of the stack in `payload`, whose head ends at `at`.
-fn stack_copy(payload: &[TaggedValue], at: usize) -> StackCopy<'_> {
+fn stack_copy(payload: VectorElements<'_>, at: usize) -> StackCopy<'_> {
     StackCopy {
-        words: &payload[at..],
-        base: word_count(payload[BASE]),
+        words: payload.after(at),
+        base: word_count(payload.at(BASE)),
     }
 }
 
 /// The three extents of a head, in the order of its words.
 #[inline(always)]
 fn extents_of(
-    payload: &[TaggedValue],
+    payload: VectorElements<'_>,
 ) -> (
     Extent<DynamicWindRecord>,
     Extent<PromptFrame>,
     Extent<ExceptionHandler>,
 ) {
     (
-        Extent::from_words(payload[WINDS]),
-        Extent::from_words(payload[PROMPTS]),
-        Extent::from_words(payload[HANDLERS]),
+        Extent::from_words(payload.at(WINDS)),
+        Extent::from_words(payload.at(PROMPTS)),
+        Extent::from_words(payload.at(HANDLERS)),
     )
 }
 
@@ -517,17 +511,16 @@ pub struct VmContinuation {
 }
 
 impl VmContinuation {
-    /// A payload begun with this head, `reentry`, the re-entry boundaries
-    /// the machine is inside (`VmState::reentry`), and room for
-    /// `stack_words` more: the copy of the stack, which the caller appends
-    /// and whose base it then writes ([`set_payload_base`]). Made at its
-    /// exact size, so the object boxes it with no copy.
+    /// The words of this head, for a payload whose next `reentry` words are
+    /// the ids of the re-entry boundaries the machine is inside
+    /// (`VmState::reentry`), and whose copy of the stack, after them, has
+    /// its top frame's first register at `base`.
     ///
-    /// The re-entry boundaries are copied into the words, where the
-    /// snapshot shared the machine's `Rc` until 4e.5, or a thread-local's
-    /// empty one (`EMPTY_REENTRY`): most captures happen inside none, and
-    /// take no word for them.
-    pub(crate) fn begin_payload(&self, reentry: &[u64], stack_words: usize) -> Vec<TaggedValue> {
+    /// The ids are copied into the payload, where the snapshot shared the
+    /// machine's `Rc` until 4e.5, or a thread-local's empty one
+    /// (`EMPTY_REENTRY`): most captures happen inside none, and take no
+    /// word for them.
+    pub(crate) fn words(&self, reentry: usize, base: usize) -> [TaggedValue; HEAD_WORDS] {
         let VmContinuation {
             dynamic_winds,
             prompt_stack,
@@ -537,39 +530,36 @@ impl VmContinuation {
             abort_landing,
             stack_reserve_open,
         } = *self;
-        let mut words = Vec::with_capacity(HEAD_WORDS + reentry.len() + stack_words);
         let flags = if abort_landing { ABORT_LANDING } else { 0 }
             | if stack_reserve_open {
                 STACK_RESERVE_OPEN
             } else {
                 0
             };
-        words.extend([
+        [
             dynamic_winds.word(),
             prompt_stack.word(),
             exception_handlers.word(),
-            count_word(0),
+            count_word(base),
             count_word(deliver_reg as usize),
             exit_status.map_or(TaggedValue::FALSE, |status| {
                 TaggedValue::fixnum(status as i64)
             }),
             count_word(flags),
-            count_word(reentry.len()),
-        ]);
-        words.extend(reentry.iter().map(|&id| count_word(id as usize)));
-        words
+            count_word(reentry),
+        ]
     }
 
     /// The head `payload` begins with, a full continuation's.
-    pub(crate) fn read(payload: &[TaggedValue]) -> Self {
+    pub(crate) fn read(payload: VectorElements<'_>) -> Self {
         let (dynamic_winds, prompt_stack, exception_handlers) = extents_of(payload);
-        let flags = word_count(payload[FLAGS]);
+        let flags = word_count(payload.at(FLAGS));
         VmContinuation {
             dynamic_winds,
             prompt_stack,
             exception_handlers,
-            deliver_reg: word_count(payload[DELIVER]) as Reg,
-            exit_status: payload[EXIT].as_fixnum().map(|status| status as i32),
+            deliver_reg: word_count(payload.at(DELIVER)) as Reg,
+            exit_status: payload.at(EXIT).as_fixnum().map(|status| status as i32),
             abort_landing: flags & ABORT_LANDING != 0,
             stack_reserve_open: flags & STACK_RESERVE_OPEN != 0,
         }
@@ -579,17 +569,17 @@ impl VmContinuation {
     /// outermost first (`VmState::reentry`): a jump to it from inside
     /// boundaries it does not share leaves them — their Rust primitives are
     /// abandoned — whatever the frame depths say; see `step_wind_jump`.
-    pub(crate) fn reentry(payload: &[TaggedValue]) -> impl ExactSizeIterator<Item = u64> + '_ {
-        let n = word_count(payload[REENTRY]);
-        payload[HEAD_WORDS..HEAD_WORDS + n]
-            .iter()
-            .map(|&id| word_count(id) as u64)
+    pub(crate) fn reentry(payload: VectorElements<'_>) -> impl ExactSizeIterator<Item = u64> + '_ {
+        let n = word_count(payload.at(REENTRY));
+        payload
+            .range(HEAD_WORDS..HEAD_WORDS + n)
+            .map(|id| word_count(id) as u64)
     }
 
     /// The copy of the whole register stack at capture time, frames and
     /// registers (#908).
-    pub(crate) fn stack(payload: &[TaggedValue]) -> StackCopy<'_> {
-        stack_copy(payload, HEAD_WORDS + word_count(payload[REENTRY]))
+    pub(crate) fn stack(payload: VectorElements<'_>) -> StackCopy<'_> {
+        stack_copy(payload, HEAD_WORDS + word_count(payload.at(REENTRY)))
     }
 }
 
@@ -673,9 +663,10 @@ pub struct VmDelimitedContinuation {
 }
 
 impl VmDelimitedContinuation {
-    /// A payload begun with this head, with room for `stack_words` more, as
-    /// [`VmContinuation::begin_payload`]'s.
-    pub(crate) fn begin_payload(&self, stack_words: usize) -> Vec<TaggedValue> {
+    /// The words of this head, for a payload whose copy of the stack, after
+    /// them, has its top frame's first register at `base`, as
+    /// [`VmContinuation::words`]'s.
+    pub(crate) fn words(&self, base: usize) -> [TaggedValue; HEAD_WORDS] {
         let VmDelimitedContinuation {
             dynamic_winds,
             deliver_reg,
@@ -685,29 +676,27 @@ impl VmDelimitedContinuation {
             prompt_stack,
             exception_handlers,
         } = *self;
-        let mut words = Vec::with_capacity(HEAD_WORDS + stack_words);
-        words.extend([
+        [
             dynamic_winds.word(),
             prompt_stack.word(),
             exception_handlers.word(),
-            count_word(0),
+            count_word(base),
             option_word(deliver_reg.map(usize::from)),
             count_word(depth_at_capture.bytes()),
             count_word(wind_depth_at_capture),
             count_word(handler_depth_at_capture),
-        ]);
-        words
+        ]
     }
 
     /// The head `payload` begins with, a delimited continuation's.
-    pub(crate) fn read(payload: &[TaggedValue]) -> Self {
+    pub(crate) fn read(payload: VectorElements<'_>) -> Self {
         let (dynamic_winds, prompt_stack, exception_handlers) = extents_of(payload);
         VmDelimitedContinuation {
             dynamic_winds,
-            deliver_reg: word_option(payload[DELIVER]).map(|reg| reg as Reg),
-            depth_at_capture: Depth::of_bytes(word_count(payload[DEPTH])),
-            wind_depth_at_capture: word_count(payload[WIND_DEPTH]),
-            handler_depth_at_capture: word_count(payload[HANDLER_DEPTH]),
+            deliver_reg: word_option(payload.at(DELIVER)).map(|reg| reg as Reg),
+            depth_at_capture: Depth::of_bytes(word_count(payload.at(DEPTH))),
+            wind_depth_at_capture: word_count(payload.at(WIND_DEPTH)),
+            handler_depth_at_capture: word_count(payload.at(HANDLER_DEPTH)),
             prompt_stack,
             exception_handlers,
         }
@@ -715,7 +704,7 @@ impl VmDelimitedContinuation {
 
     /// The copy of the frames from the prompt's depth to the capture site,
     /// with their registers, as a stack of its own (#908).
-    pub(crate) fn stack(payload: &[TaggedValue]) -> StackCopy<'_> {
+    pub(crate) fn stack(payload: VectorElements<'_>) -> StackCopy<'_> {
         stack_copy(payload, HEAD_WORDS)
     }
 }
