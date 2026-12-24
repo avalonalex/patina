@@ -41,7 +41,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub fn alloc_record_type(&mut self, name: &str, fields: &[&str]) -> TaggedValue {
+    pub fn alloc_record_type(&self, name: &str, fields: &[&str]) -> TaggedValue {
         let name = self.intern_symbol(name);
         let fields: Vec<_> = (fields.iter())
             .map(|field| self.intern_symbol(field))

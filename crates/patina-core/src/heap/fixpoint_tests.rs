@@ -909,8 +909,12 @@ fn identifiers_mark_the_same() {
         let (mut made, mut roots) = (Vec::new(), Vec::new());
         for (keep, scope, column) in [(true, 931, 1), (false, 932, 6)] {
             let name = pair(heap, 1);
-            let scopes = heap.scope_sets.intern(scopes(&[scope]));
-            let source = (heap.documents).intern(&SourceLocation::new("i.scm", 1, column));
+            let scopes = heap
+                .scope_sets
+                .with_mut(|table| table.intern(scopes(&[scope])));
+            let source = heap
+                .documents
+                .with_mut(|table| table.intern(&SourceLocation::new("i.scm", 1, column)));
             let identifier = heap.alloc_identifier_data(crate::heap::IdentifierData {
                 name,
                 scopes,

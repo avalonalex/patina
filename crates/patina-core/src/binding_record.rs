@@ -138,12 +138,12 @@ pub struct BindingCell(TaggedValue);
 
 impl BindingCell {
     /// A cell of the namespace numbered `env_id`, holding `value`.
-    pub(crate) fn new_own(heap: &mut Heap, value: TaggedValue, env_id: u64) -> Self {
+    pub(crate) fn new_own(heap: &Heap, value: TaggedValue, env_id: u64) -> Self {
         BindingCell(heap.alloc_global_cell(value, owner_tag(env_id)))
     }
 
     /// A free cell, which no namespace owns, holding `value`.
-    pub(crate) fn free(heap: &mut Heap, value: TaggedValue) -> Self {
+    pub(crate) fn free(heap: &Heap, value: TaggedValue) -> Self {
         BindingCell(heap.alloc_global_cell(value, TaggedValue::fixnum(0)))
     }
 
@@ -156,7 +156,7 @@ impl BindingCell {
     /// Store `value` into the cell, logged at `site` with the cell as holder
     /// ([`Heap::store_cell`]).
     #[inline(always)]
-    pub(crate) fn store(self, heap: &mut Heap, value: TaggedValue, site: Site) {
+    pub(crate) fn store(self, heap: &Heap, value: TaggedValue, site: Site) {
         heap.store_cell(self.0, value, site);
     }
 
@@ -191,14 +191,14 @@ impl Record {
     }
 
     /// A record over `cell`, with no flags set.
-    pub(crate) fn new(heap: &mut Heap, cell: BindingCell) -> Self {
+    pub(crate) fn new(heap: &Heap, cell: BindingCell) -> Self {
         Record(heap.alloc_binding_record(cell.0, None, TaggedValue::fixnum(0)))
     }
 
     /// A placeholder over `cell` (#836): the record with [`PLACEHOLDER`]
     /// set. `cell` is a cell of the namespace's own holding
     /// `TaggedValue::UNBOUND`.
-    pub(crate) fn placeholder(heap: &mut Heap, cell: BindingCell) -> Self {
+    pub(crate) fn placeholder(heap: &Heap, cell: BindingCell) -> Self {
         debug_assert_eq!(cell.value(heap), TaggedValue::UNBOUND);
         Record(heap.alloc_binding_record(cell.0, None, TaggedValue::fixnum(PLACEHOLDER)))
     }
@@ -206,7 +206,7 @@ impl Record {
     /// The heap's by-name record (#836): the record with [`BY_NAME`] set,
     /// over a free cell holding `TaggedValue::UNBOUND`, which nothing stores
     /// into. Made once a heap, by `Heap::by_name_record`, which roots it.
-    pub(crate) fn by_name(heap: &mut Heap) -> Self {
+    pub(crate) fn by_name(heap: &Heap) -> Self {
         let cell = BindingCell::free(heap, TaggedValue::UNBOUND);
         Record(heap.alloc_binding_record(cell.0, None, TaggedValue::fixnum(BY_NAME)))
     }
@@ -249,7 +249,7 @@ impl Record {
     /// its parent `parent`. `unbound` is the host namespace's cell holding
     /// `TaggedValue::UNBOUND`, so a read that does not ask whether it reads
     /// through answers that marker rather than a stale value.
-    pub(crate) fn read_through(heap: &mut Heap, unbound: BindingCell, parent: Record) -> Self {
+    pub(crate) fn read_through(heap: &Heap, unbound: BindingCell, parent: Record) -> Self {
         debug_assert_eq!(unbound.value(heap), TaggedValue::UNBOUND);
         debug_assert!(
             parent.parent_record(heap).is_none(),
@@ -308,7 +308,7 @@ impl Record {
     /// Point this record at `cell` instead ([`Heap::set_record_cell`]): a
     /// definition over an import, or an import over a binding.
     #[inline]
-    pub(crate) fn repoint(self, heap: &mut Heap, cell: BindingCell) {
+    pub(crate) fn repoint(self, heap: &Heap, cell: BindingCell) {
         heap.set_record_cell(self.0, cell.0);
     }
 
@@ -317,7 +317,7 @@ impl Record {
     /// becomes a record of its own over `cell`, flags 0
     /// ([`Heap::adopt_record`]). Its word does not change, so code that
     /// linked it reads `cell` from now on.
-    pub(crate) fn adopt(self, heap: &mut Heap, cell: BindingCell) {
+    pub(crate) fn adopt(self, heap: &Heap, cell: BindingCell) {
         debug_assert!(
             self.parent_record(heap).is_some() || self.is_placeholder(heap),
             "only a read-through record or a placeholder is adopted"
@@ -417,7 +417,7 @@ impl BindingLink {
     /// binds: [`value`](Self::value)'s `None`.
     #[inline]
     #[must_use = "`false` is an unbound variable, which the caller reports"]
-    pub fn assign(self, heap: &mut Heap, value: TaggedValue) -> bool {
+    pub fn assign(self, heap: &Heap, value: TaggedValue) -> bool {
         let cell = self.0.held_cell(heap);
         if cell.value(heap) == TaggedValue::UNBOUND {
             return false;

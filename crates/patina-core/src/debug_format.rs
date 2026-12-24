@@ -822,7 +822,7 @@ mod cycle_tests {
     }
 
     /// `(1 2)` with its last cdr pointed back at its head.
-    fn circular_list(heap: &mut Heap) -> TaggedValue {
+    fn circular_list(heap: &Heap) -> TaggedValue {
         let xs = heap.list_from_iter([fx(1), fx(2)]);
         let last = heap.cdr(xs);
         heap.set_cdr(last, xs);

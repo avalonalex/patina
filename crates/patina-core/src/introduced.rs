@@ -284,7 +284,7 @@ impl IntroducedGlobals {
     /// name that is no renamed global.
     pub(crate) fn link(
         &mut self,
-        heap: &mut Heap,
+        heap: &Heap,
         renamed: &str,
         env_id: u64,
     ) -> Option<(Record, bool)> {
@@ -307,7 +307,7 @@ impl IntroducedGlobals {
     /// is no renamed global.
     pub(crate) fn define(
         &mut self,
-        heap: &mut Heap,
+        heap: &Heap,
         renamed: &str,
         value: TaggedValue,
         env_id: u64,

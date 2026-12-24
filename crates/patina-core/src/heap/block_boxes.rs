@@ -294,8 +294,8 @@ impl Heap {
     /// # Panics
     ///
     /// On a form's first use, while a collection has the collector out.
-    pub fn core_syntax(&mut self, form: CoreForm) -> TaggedValue {
-        if let Some(&marker) = self.core_syntax_table.get(&form) {
+    pub fn core_syntax(&self, form: CoreForm) -> TaggedValue {
+        if let Some(marker) = self.interned_core_syntax(form) {
             return marker;
         }
         let place = (ALL_CORE_FORMS.iter())
@@ -310,7 +310,8 @@ impl Heap {
             MARKER_BYTES,
             MARKER_BYTES,
         );
-        self.core_syntax_table.insert(form, marker);
+        self.core_syntax_table
+            .with_mut(|table| table.insert(form, marker));
         marker
     }
 
@@ -318,7 +319,8 @@ impl Heap {
     /// without interning it: for a comparison by identity, which no marker
     /// not yet made can pass (#704).
     pub fn interned_core_syntax(&self, form: CoreForm) -> Option<TaggedValue> {
-        self.core_syntax_table.get(&form).copied()
+        self.core_syntax_table
+            .with(|table| table.get(&form).copied())
     }
 
     /// The form this value denotes, if it is a syntactic-keyword marker.

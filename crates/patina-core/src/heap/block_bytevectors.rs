@@ -65,11 +65,7 @@ impl Heap {
     ///
     /// Where the range passes the end of `source`.
     #[track_caller]
-    pub fn bytevector_copy(
-        &self,
-        source: TaggedValue,
-        range: Range<usize>,
-    ) -> Option<TaggedValue> {
+    pub fn bytevector_copy(&self, source: TaggedValue, range: Range<usize>) -> Option<TaggedValue> {
         let extent = self.bytevector_extent(source)?;
         let units = self.take_units::<u8>(&Bytevector::LAYOUT, range.len(), Lane::Pairs);
         // SAFETY: `take_units`', of as many bytes as the run has.

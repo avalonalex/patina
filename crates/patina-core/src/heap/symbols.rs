@@ -247,13 +247,14 @@ impl InternTable {
 
 impl Heap {
     /// Intern a symbol (returns existing if already interned)
-    pub fn intern_symbol(&mut self, name: &str) -> TaggedValue {
-        let hash = self.intern_table.hash(name);
+    pub fn intern_symbol(&self, name: &str) -> TaggedValue {
+        let hash = self.intern_table.with(|table| table.hash(name));
         if let Some(symbol) = self.interned(hash, name) {
             return symbol;
         }
         let symbol = self.make_symbol(name, true);
-        self.intern_table.insert(hash, symbol);
+        self.intern_table
+            .with_mut(|table| table.insert(hash, symbol));
         symbol
     }
 
@@ -261,23 +262,26 @@ impl Heap {
     #[inline]
     fn interned(&self, hash: u64, name: &str) -> Option<TaggedValue> {
         self.intern_table
-            .find(hash, |symbol| self.get_symbol_name(symbol) == Some(name))
+            .with(|table| table.find(hash, |symbol| self.get_symbol_name(symbol) == Some(name)))
     }
 
     /// The slots of the interned symbols `live` answers dead, for
     /// [`InternTable::remove`] to drop once the heap is not borrowed. It
     /// allocates where there is one.
     pub(super) fn dead_interned(&self, mut live: impl FnMut(TaggedValue) -> bool) -> Vec<Slot> {
-        (self.intern_table.slots.iter())
-            .filter(|slot| !slot.is_empty() && !live(slot.symbol))
-            .copied()
-            .collect()
+        self.intern_table.with(|table| {
+            (table.slots.iter())
+                .filter(|slot| !slot.is_empty() && !live(slot.symbol))
+                .copied()
+                .collect()
+        })
     }
 
     /// Whether `value` is a symbol the heap's intern table holds.
     pub(crate) fn is_interned_symbol(&self, value: TaggedValue) -> bool {
-        self.get_symbol_name(value)
-            .is_some_and(|name| self.interned(self.intern_table.hash(name), name) == Some(value))
+        self.get_symbol_name(value).is_some_and(|name| {
+            self.interned(self.intern_table.with(|table| table.hash(name)), name) == Some(value)
+        })
     }
 
     /// A symbol named `name` that the intern table does not hold: a relinked
@@ -480,7 +484,11 @@ mod tests {
             .map(|i| heap.intern_symbol(&format!("name-{i}")))
             .collect();
         assert_eq!(heap.stats().symbols, before + count);
-        assert!(heap.intern_table.slots.len().is_power_of_two());
+        assert!(
+            heap.intern_table
+                .with(|table| table.slots.len())
+                .is_power_of_two()
+        );
         for (i, symbol) in symbols.iter().enumerate() {
             assert_eq!(heap.intern_symbol(&format!("name-{i}")), *symbol);
         }
@@ -490,7 +498,10 @@ mod tests {
             "each found, none made"
         );
         let absent = "name";
-        assert_eq!(heap.interned(heap.intern_table.hash(absent), absent), None);
+        assert_eq!(
+            heap.interned(heap.intern_table.with(|table| table.hash(absent)), absent),
+            None
+        );
     }
 
     /// A symbol no table holds is `eqv?` and `equal?` to one of its name,
@@ -558,7 +569,7 @@ mod tests {
         let mut heap = Heap::new();
         let name = |i: usize| format!("name-{i}");
         let made: Vec<_> = (0..count).map(|i| heap.intern_symbol(&name(i))).collect();
-        let grown = heap.intern_table.slots.len();
+        let grown = heap.intern_table.with(|table| table.slots.len());
         let held: Vec<_> = made.iter().copied().step_by(7).collect();
         collect_from(&mut heap, &held);
         assert_eq!(heap.stats().symbols, held.len());
@@ -568,7 +579,7 @@ mod tests {
                 assert_eq!(heap.get_symbol_name(symbol), Some(&*name(i)));
                 assert_eq!(heap.intern_symbol(&name(i)), symbol);
             } else {
-                let keyed = heap.intern_table.hash(&name(i));
+                let keyed = heap.intern_table.with(|table| table.hash(&name(i)));
                 assert_eq!(heap.interned(keyed, &name(i)), None, "{i} was dropped");
                 let again = heap.intern_symbol(&name(i));
                 assert_eq!(heap.symbol_hash(again), Some(hash));
@@ -577,7 +588,7 @@ mod tests {
         assert_eq!(heap.stats().symbols, count);
         collect_from(&mut heap, &[]);
         assert_eq!(heap.stats().symbols, 0);
-        assert!(heap.intern_table.slots.len() == FIRST && grown >= FIRST);
+        assert!(heap.intern_table.with(|table| table.slots.len()) == FIRST && grown >= FIRST);
     }
 
     /// The table against a model of it, through random inserts and removals

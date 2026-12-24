@@ -295,11 +295,7 @@ impl Heap {
     ///
     /// While a collection has the collector out.
     #[inline(always)]
-    pub(super) fn alloc_words<const N: usize>(
-        &self,
-        words: [u64; N],
-        lane: Lane,
-    ) -> TaggedValue {
+    pub(super) fn alloc_words<const N: usize>(&self, words: [u64; N], lane: Lane) -> TaggedValue {
         const { assert!(N == 2 || N == 4, "a kind of one granule or two") };
         let bytes = N * 8;
         self.note_alloc(bytes);
@@ -488,9 +484,12 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub fn alloc_procedure(&mut self, proc: Rc<Procedure>) -> TaggedValue {
-        let index = TaggedValue::fixnum(self.primitives.len() as i64);
-        self.primitives.push(proc);
+    pub fn alloc_procedure(&self, proc: Rc<Procedure>) -> TaggedValue {
+        let index = self.primitives.with_mut(|table| {
+            table.push(proc);
+            table.len() - 1
+        });
+        let index = TaggedValue::fixnum(index as i64);
         let object = self.alloc_immortal_words([PRIMITIVE, index.raw()]);
         #[cfg(feature = "gc-census")]
         self.census_alloc_block(
@@ -542,19 +541,23 @@ impl Heap {
     /// [`Heap::alloc_procedure`] as the library was built, is another
     /// object, as it was when each call made one.
     pub fn shared_primitive(
-        &mut self,
+        &self,
         name: &'static str,
         arity: Arity,
         qualified_name: &str,
         registry_index: Option<usize>,
     ) -> TaggedValue {
-        if let Some(&shared) = self.shared_primitives.get(qualified_name) {
+        if let Some(shared) = self
+            .shared_primitives
+            .with(|table| table.get(qualified_name).copied())
+        {
             return shared;
         }
         let qualified: Rc<str> = Rc::from(qualified_name);
         let proc = Procedure::primitive(name, arity, Rc::clone(&qualified), registry_index);
         let shared = self.alloc_procedure(proc);
-        self.shared_primitives.insert(qualified, shared);
+        self.shared_primitives
+            .with_mut(|table| table.insert(qualified, shared));
         shared
     }
 
@@ -564,9 +567,13 @@ impl Heap {
     pub fn get_procedure(&self, tv: TaggedValue) -> Option<Rc<Procedure>> {
         let (_, index) = self.headered_as(tv, PRIMITIVE)?;
         // Its field is the fixnum of its index, which nothing writes again.
-        self.primitives
-            .get((index.load().raw() >> 3) as usize)
-            .cloned()
+        let index = (index.load().raw() >> 3) as usize;
+        // SAFETY: the closure clones an `Rc` out of the table and reaches
+        // nothing else, this table least of all.
+        unsafe {
+            self.primitives
+                .with_unguarded(|table| table.get(index).cloned())
+        }
     }
 
     /// Allocate a native Parameter object whose value is `init`, with
@@ -664,10 +671,7 @@ impl Heap {
     /// (`account::cps_continuation_payload`), and the frame account for the
     /// continuation levels and frames no capture in this epoch charged,
     /// which this stamps (#991, `CpsContinuation::charge_levels`).
-    pub fn alloc_continuation(
-        &mut self,
-        k: Rc<crate::continuation::CpsContinuation>,
-    ) -> TaggedValue {
+    pub fn alloc_continuation(&self, k: Rc<crate::continuation::CpsContinuation>) -> TaggedValue {
         let bytes = HANDLE_BYTES + account::cps_continuation_payload(&k);
         let levels = k.charge_levels(self.account.frame_epoch);
         self.note_frames(levels.bytes);
@@ -696,7 +700,7 @@ impl Heap {
     /// (`Environment::charge_captured`, #991); a closure over a namespace
     /// charges none.
     pub fn alloc_closure(
-        &mut self,
+        &self,
         shape: Rc<crate::cps_expr::LambdaShape>,
         env: Rc<crate::environment::Environment>,
     ) -> TaggedValue {
@@ -739,7 +743,7 @@ impl Heap {
     /// specifier over a namespace charges none, its `NamespaceCharge`
     /// covering its tables.
     pub fn alloc_environment_specifier(
-        &mut self,
+        &self,
         env: Rc<crate::environment::Environment>,
         mutable: bool,
     ) -> TaggedValue {

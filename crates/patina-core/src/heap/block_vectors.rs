@@ -560,7 +560,7 @@ impl Heap {
     /// Set vector element (for vector-set!)
     #[inline(always)]
     #[track_caller]
-    pub(crate) fn vector_set(&self, ptr: TaggedValue, index: usize, value: TaggedValue) {
+    pub(crate) fn vector_set(&mut self, ptr: TaggedValue, index: usize, value: TaggedValue) {
         self.vector_store(Site::VectorSet, ptr, index, value);
     }
 
@@ -569,7 +569,7 @@ impl Heap {
     #[inline(always)]
     #[track_caller]
     pub(crate) fn vector_store(
-        &self,
+        &mut self,
         site: Site,
         ptr: TaggedValue,
         index: usize,
@@ -585,7 +585,7 @@ impl Heap {
     #[inline(always)]
     #[track_caller]
     pub(crate) fn try_vector_store(
-        &self,
+        &mut self,
         site: Site,
         ptr: TaggedValue,
         index: usize,
@@ -619,7 +619,7 @@ impl Heap {
     /// Panics where the run passes the end, with nothing written.
     #[track_caller]
     pub(crate) fn vector_store_range(
-        &self,
+        &mut self,
         ptr: TaggedValue,
         start: usize,
         values: impl ExactSizeIterator<Item = TaggedValue>,
@@ -648,7 +648,7 @@ impl Heap {
     /// into objects already made. Panics past the end.
     #[inline]
     #[track_caller]
-    pub(crate) fn vector_init(&self, ptr: TaggedValue, index: usize, value: TaggedValue) {
+    pub(crate) fn vector_init(&mut self, ptr: TaggedValue, index: usize, value: TaggedValue) {
         check_storable(value, "vector");
         match self.vector_slot(ptr, index) {
             Ok(slot) => slot.store(value.to_word()),

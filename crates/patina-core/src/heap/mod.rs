@@ -126,6 +126,7 @@ use scope_sets::{ScopeSetId, ScopeSetTable};
 use std::cell::{Cell, RefCell};
 use std::pin::Pin;
 use std::rc::Rc;
+use table::HeapTable;
 
 // ============================================================================
 // Shared Heap Type
@@ -512,19 +513,19 @@ pub enum SpineEnd<V = TaggedValue> {
 #[derive(Debug)]
 pub struct Heap {
     /// The one symbol of each name interned (`heap/symbols.rs`).
-    intern_table: symbols::InternTable,
+    intern_table: HeapTable<symbols::InternTable>,
 
     /// Every scope set an identifier carries, once, by the id the identifier
     /// holds (`heap/scope_sets.rs`, #788). A plain field under the heap's
     /// borrow, as the intern table is: no id leaves core (decision 18 on #782,
     /// pending the owner's ruling).
-    scope_sets: ScopeSetTable,
+    scope_sets: HeapTable<ScopeSetTable>,
 
     /// Where each identifier was read or expanded, once, by the id the
     /// identifier holds (`heap/documents.rs`, #791). A plain field under
     /// the heap's borrow, as the scope-set table is (decision 18 on #782,
     /// ruled 2026-11-26).
-    documents: DocumentTable,
+    documents: HeapTable<DocumentTable>,
 
     /// Syntactic-keyword intern table, keyed by the thing being interned.
     /// Allocated lazily on first use and then permanent, because a marker *is* the identity of a form — two
@@ -535,7 +536,8 @@ pub struct Heap {
     /// collection marks one or frees one.
     ///
     /// [`CoreForm`]: crate::core_syntax::CoreForm
-    core_syntax_table: std::collections::HashMap<crate::core_syntax::CoreForm, TaggedValue>,
+    core_syntax_table:
+        HeapTable<std::collections::HashMap<crate::core_syntax::CoreForm, TaggedValue>>,
 
     /// The heap's default continuation prompt tag, made on first use: what
     /// `(default-continuation-prompt-tag)` answers on every call, and the
@@ -543,7 +545,7 @@ pub struct Heap {
     /// Racket keeps one constant default tag. Rooted in `gc::trace_heap_roots`:
     /// collecting it would let the next use make a different tag, which an
     /// abort to the first could not find.
-    default_prompt_tag: Option<TaggedValue>,
+    default_prompt_tag: Cell<Option<TaggedValue>>,
 
     /// The interpreter's metadata: its feature set, command line, file
     /// system and library query (#703). Not heap storage. It needs to reach
@@ -596,11 +598,11 @@ pub struct Heap {
     /// The primitives, by the index their objects hold (5c.5, #1055), each
     /// for the heap's life, as its object is. They hold no heap value and
     /// no `Rc` of the heap, so a teardown leaves them to the heap's drop.
-    primitives: Vec<Rc<crate::procedure::Procedure>>,
+    primitives: HeapTable<Vec<Rc<crate::procedure::Procedure>>>,
 
     /// The primitives a running program can ask for again, by qualified
     /// name ([`Heap::shared_primitive`]).
-    shared_primitives: rustc_hash::FxHashMap<Rc<str>, TaggedValue>,
+    shared_primitives: HeapTable<rustc_hash::FxHashMap<Rc<str>, TaggedValue>>,
 
     /// Bytes allocated, reclaimed and found live (`heap/account.rs`, #606):
     /// what the adaptive trigger counts and `(gc-stats)` reports.
@@ -854,19 +856,19 @@ impl Heap {
         let account = ByteAccount::new(Pin::clone(&mutator));
         let handles = HandleTable::new(telemetry.heap_id, account.external_bytes_handle());
         port_table::register(handles.ports());
-        let scope_sets = ScopeSetTable::new(account.external_bytes_handle());
-        let documents = DocumentTable::new(account.external_bytes_handle());
+        let scope_sets = HeapTable::new(ScopeSetTable::new(account.external_bytes_handle()));
+        let documents = HeapTable::new(DocumentTable::new(account.external_bytes_handle()));
         if verify::protect_free_runs_from_env() {
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             region.spaces().set_protect_free_runs(true);
         }
         Self {
             instance: Rc::new(crate::instance::Instance::default()),
-            intern_table: symbols::InternTable::new(),
+            intern_table: HeapTable::new(symbols::InternTable::new()),
             scope_sets,
             documents,
-            core_syntax_table: std::collections::HashMap::new(),
-            default_prompt_tag: None,
+            core_syntax_table: HeapTable::new(std::collections::HashMap::new()),
+            default_prompt_tag: Cell::new(None),
             allocs_since_gc: Cell::new(0),
             pairs_since_gc: Cell::new(0),
             pairs_kept: 0,
@@ -879,7 +881,7 @@ impl Heap {
             block_objects_kept: 0,
             block_bytes_kept: 0,
             immortals: Cell::new((0, 0)),
-            primitives: Vec::new(),
+            primitives: HeapTable::new(Vec::new()),
             shared_primitives: Default::default(),
             account,
             gc_threshold: Cell::new(GcThreshold::NEVER),
@@ -1170,7 +1172,7 @@ impl Heap {
     pub(crate) fn frame_account(&self) -> (usize, usize) {
         (
             self.account.frames_held,
-            self.account.frames_charged + self.account.shared.frames_grown(),
+            self.account.frames_charged.get() + self.account.shared.frames_grown(),
         )
     }
 
@@ -1183,11 +1185,11 @@ impl Heap {
     /// after it goes through `ExternalBytes::charge_frame_growth` (4f.6b),
     /// since the define that grows a frame has no heap.
     #[inline]
-    fn note_frames(&mut self, bytes: usize) {
+    fn note_frames(&self, bytes: usize) {
         if bytes == 0 {
             return;
         }
-        self.account.frames_charged += bytes;
+        add(&self.account.frames_charged, bytes);
         if self.account.shared.count(bytes) >= self.gc_threshold.get().bytes {
             self.account.shared.raise_pending();
         }
@@ -1376,11 +1378,7 @@ impl Heap {
     /// Allocate a native identifier with scope set: its spelling interned
     /// as a symbol, whose word the identifier holds (#790), and its set in
     /// the heap's scope-set table (#788), whose entry's id it holds.
-    pub fn alloc_identifier(
-        &mut self,
-        name: Rc<str>,
-        scopes: crate::scope::ScopeSet,
-    ) -> TaggedValue {
+    pub fn alloc_identifier(&self, name: Rc<str>, scopes: crate::scope::ScopeSet) -> TaggedValue {
         let symbol = self.intern_symbol(&name);
         self.alloc_identifier_for(symbol, scopes)
     }
@@ -1389,18 +1387,18 @@ impl Heap {
     /// identifier holds `symbol`, an interned symbol of this heap, with no
     /// lookup of its spelling (#790).
     pub fn alloc_identifier_for(
-        &mut self,
+        &self,
         symbol: TaggedValue,
         scopes: crate::scope::ScopeSet,
     ) -> TaggedValue {
-        let scopes = self.scope_sets.intern(scopes);
+        let scopes = self.scope_sets.with_mut(|table| table.intern(scopes));
         self.alloc_identifier_with_set(symbol, scopes)
     }
 
     /// A distinct program occurrence with ordinary source-symbol semantics:
     /// the empty set, id 0, with no lookup, and its spelling interned
     /// (#790).
-    pub fn alloc_source_identifier(&mut self, name: Rc<str>) -> TaggedValue {
+    pub fn alloc_source_identifier(&self, name: Rc<str>) -> TaggedValue {
         let symbol = self.intern_symbol(&name);
         self.alloc_source_identifier_for(symbol)
     }
@@ -1434,7 +1432,7 @@ impl Heap {
     /// [`Heap::alloc_relinked_name`]'s: the one identifier whose name no
     /// table interns (#790).
     pub(crate) fn alloc_relinked_identifier(
-        &mut self,
+        &self,
         name: TaggedValue,
         scopes: crate::scope::ScopeSet,
     ) -> TaggedValue {
@@ -1446,7 +1444,7 @@ impl Heap {
     /// takes its original's source id, form span and all, with no write to
     /// the document tables (#791, #793).
     pub(crate) fn alloc_relinked_copy(
-        &mut self,
+        &self,
         original: TaggedValue,
         name: TaggedValue,
         scopes: crate::scope::ScopeSet,
@@ -1458,7 +1456,7 @@ impl Heap {
     }
 
     fn alloc_relinked_located(
-        &mut self,
+        &self,
         name: TaggedValue,
         scopes: crate::scope::ScopeSet,
         source: SourceId,
@@ -1467,7 +1465,7 @@ impl Heap {
             self.get_symbol_name(name).is_some() && !self.is_interned_symbol(name),
             "a relinked identifier's name is a symbol the intern table does not hold"
         );
-        let scopes = self.scope_sets.intern(scopes);
+        let scopes = self.scope_sets.with_mut(|table| table.intern(scopes));
         self.alloc_identifier_data(IdentifierData {
             name,
             scopes,
@@ -1479,8 +1477,8 @@ impl Heap {
 
     /// The scope set at `id` in the heap's table (#788), for the tests.
     #[cfg(test)]
-    pub(crate) fn scope_set(&self, id: ScopeSetId) -> &crate::scope::ScopeSet {
-        self.scope_sets.get(id)
+    pub(crate) fn scope_set(&self, id: ScopeSetId) -> crate::scope::ScopeSet {
+        self.scope_sets.with(|table| table.get(id).clone())
     }
 
     /// Whether a scope set the heap still holds contains `scope` (#789,
@@ -1533,7 +1531,7 @@ impl Heap {
     /// anyway (decision 19), so the report stays conservative whatever the
     /// compiler puts in them.
     pub fn scope_is_carried(&self, scope: crate::scope::ScopeId) -> bool {
-        self.scope_sets.carries(scope)
+        self.scope_sets.with(|table| table.carries(scope))
     }
 
     /// An identifier for the interned symbol `name` whose set is the
@@ -1595,12 +1593,14 @@ impl Heap {
     /// vector or a nested macro definition, and a template's literal.
     /// `None` if `original` is no identifier.
     pub fn alloc_identifier_relocated(
-        &mut self,
+        &self,
         original: TaggedValue,
         location: &crate::SourceLocation,
     ) -> Option<TaggedValue> {
         let data = self.identifier(original)?;
-        let source = self.documents.relocated(data.source, location);
+        let source = self
+            .documents
+            .with_mut(|table| table.relocated(data.source, location));
         Some(self.alloc_identifier_data(IdentifierData { source, ..data }))
     }
 
@@ -1611,12 +1611,14 @@ impl Heap {
     /// (`heap/documents.rs`). The same name, scopes, flags, own span and
     /// chain. `None` if `original` is no identifier.
     pub fn alloc_identifier_formed(
-        &mut self,
+        &self,
         original: TaggedValue,
         form: Option<&crate::SourceLocation>,
     ) -> Option<TaggedValue> {
         let data = self.identifier(original)?;
-        let source = self.documents.formed(data.source, form);
+        let source = self
+            .documents
+            .with_mut(|table| table.formed(data.source, form));
         Some(self.alloc_identifier_data(IdentifierData { source, ..data }))
     }
 
@@ -1624,11 +1626,13 @@ impl Heap {
     /// (#792): for the head of a list a template builds, when the head is
     /// the identifier the template's symbol was just instantiated as, in
     /// the calling context. A no-op for a value that is no identifier.
-    pub fn record_form(&mut self, value: TaggedValue, form: Option<&crate::SourceLocation>) {
+    pub fn record_form(&self, value: TaggedValue, form: Option<&crate::SourceLocation>) {
         let Some(data) = self.identifier(value) else {
             return;
         };
-        let source = self.documents.formed(data.source, form);
+        let source = self
+            .documents
+            .with_mut(|table| table.formed(data.source, form));
         if source != data.source {
             self.set_identifier_source(value, source);
         }
@@ -1642,17 +1646,20 @@ impl Heap {
     /// one, through a datum label. A list's location
     /// ([`Heap::source`]).
     pub fn form_span(&self, value: TaggedValue) -> Option<crate::SourceLocation> {
-        self.documents.form_location(self.identifier(value)?.source)
+        self.documents
+            .with(|table| table.form_location(self.identifier(value)?.source))
     }
 
     /// Record that the identifier `value`, which the reader has just made
     /// and located, heads the list at `form` (#791). A no-op for a value
     /// that is no identifier, or has no location of its own.
-    pub fn record_form_span(&mut self, value: TaggedValue, form: &crate::SourceLocation) {
+    pub fn record_form_span(&self, value: TaggedValue, form: &crate::SourceLocation) {
         let Some(data) = self.identifier(value) else {
             return;
         };
-        let source = self.documents.heading(data.source, form);
+        let source = self
+            .documents
+            .with_mut(|table| table.heading(data.source, form));
         if source != data.source {
             self.set_identifier_source(value, source);
         }
@@ -1663,7 +1670,7 @@ impl Heap {
     /// document tables with both spans. A no-op for a value that is no
     /// identifier.
     pub fn record_head_source(
-        &mut self,
+        &self,
         value: TaggedValue,
         own: &crate::SourceLocation,
         form: &crate::SourceLocation,
@@ -1671,7 +1678,9 @@ impl Heap {
         if self.identifier(value).is_none() {
             return;
         }
-        let source = self.documents.intern_head(own, form);
+        let source = self
+            .documents
+            .with_mut(|table| table.intern_head(own, form));
         self.set_identifier_source(value, source);
     }
 
@@ -1679,13 +1688,13 @@ impl Heap {
     /// that a copy of an identifier writes none.
     #[doc(hidden)]
     pub fn source_entries(&self) -> usize {
-        self.documents.len()
+        self.documents.with(|table| table.len())
     }
 
     /// The slots the heap's document tables hold: `(gc-stats)`'s
     /// `documents` (#791).
     pub fn documents(&self) -> usize {
-        self.documents.documents()
+        self.documents.with(|table| table.documents())
     }
 
     /// The external bytes the heap's document tables charge: `(gc-stats)`'s
@@ -1694,7 +1703,7 @@ impl Heap {
     /// reads between two readings change, so a reading that holds the
     /// namespaces' charge to the byte takes this out of it.
     pub fn document_bytes(&self) -> usize {
-        self.documents.charged()
+        self.documents.with(|table| table.charged())
     }
 
     /// The parameter objects `current-input-port`, `current-output-port` and
@@ -1716,7 +1725,7 @@ impl Heap {
     /// [`CurrentPort`]: crate::CurrentPort
     /// [`Instance::current_port`]: crate::Instance::current_port
     pub fn standard_port_parameters(
-        &mut self,
+        &self,
         converters: [Rc<crate::procedure::Procedure>; 3],
     ) -> [TaggedValue; 3] {
         if let Some(parameters) = self.handles.standard_ports() {
@@ -1767,7 +1776,7 @@ impl Heap {
     /// that stack: refusing the shape in a VM namespace, or linking its
     /// scoped entry's record, is a decision about the raw shape, which
     /// #892 owns, not a consequence of deleting the alias.
-    pub(crate) fn by_name_record(&mut self) -> TaggedValue {
+    pub(crate) fn by_name_record(&self) -> TaggedValue {
         if let Some(record) = self.handles.by_name() {
             return record;
         }
@@ -1794,7 +1803,7 @@ impl Heap {
     /// Public for the machines' `force`, beside `Heap::store` (#708). Both
     /// its writes go through the funnel's promise writers in
     /// `heap/cx/funnel.rs`, counted at `Site::PromiseUpdate` (4g.3, #1021).
-    pub fn promise_update(&mut self, outer: TaggedValue, inner: TaggedValue) {
+    pub fn promise_update(&self, outer: TaggedValue, inner: TaggedValue) {
         let (Some(outer_box), Some(inner_box)) = (self.promise_box(outer), self.promise_box(inner))
         else {
             return;
@@ -1822,12 +1831,12 @@ impl Heap {
 
     /// The heap's default prompt tag, made on first use and the same tag on
     /// every call after (#957).
-    pub fn default_prompt_tag(&mut self) -> TaggedValue {
-        if let Some(tag) = self.default_prompt_tag {
+    pub fn default_prompt_tag(&self) -> TaggedValue {
+        if let Some(tag) = self.default_prompt_tag.get() {
             return tag;
         }
         let tag = self.alloc_prompt_tag("default");
-        self.default_prompt_tag = Some(tag);
+        self.default_prompt_tag.set(Some(tag));
         tag
     }
 
@@ -1914,12 +1923,29 @@ impl Heap {
         self.block_object_type(ptr)
     }
 
-    /// Get identifier data (name and scopes) from a native Identifier object:
-    /// its set lent from the heap's scope-set table (#788).
+    /// What `read` makes of the name and the scope set of the identifier
+    /// `tv`, the set read where the heap's table holds it (#788); `None`
+    /// where `tv` is no identifier. `read` may read the heap, and must not
+    /// reach the scope-set table: it runs inside an access to it.
     #[inline]
-    pub fn get_identifier_data(&self, tv: TaggedValue) -> Option<(&str, &crate::scope::ScopeSet)> {
+    pub(crate) fn with_identifier_data<R>(
+        &self,
+        tv: TaggedValue,
+        read: impl FnOnce(&str, &crate::scope::ScopeSet) -> R,
+    ) -> Option<R> {
         let (name, scopes) = self.identifier_name(tv)?;
-        Some((self.symbol_spelling(name), self.scope_sets.get(scopes)))
+        let name = self.symbol_spelling(name);
+        Some(self.scope_sets.with(|table| read(name, table.get(scopes))))
+    }
+
+    /// Get identifier data (name and scopes) from a native Identifier object:
+    /// its set copied out of the heap's scope-set table (#788), which lends
+    /// nothing past an access ([`Self::with_identifier_data`]).
+    #[inline]
+    pub fn get_identifier_data(&self, tv: TaggedValue) -> Option<(&str, crate::scope::ScopeSet)> {
+        let (name, scopes) = self.identifier_name(tv)?;
+        let scopes = self.scope_sets.with(|table| table.get(scopes).clone());
+        Some((self.symbol_spelling(name), scopes))
     }
 
     /// The spelling of `symbol`, an identifier's name (#790). It lends the
@@ -1935,7 +1961,7 @@ impl Heap {
     /// identifier's spelling is interned here, as quote stripping always
     /// interned every spelling, so that the datum is the symbol any reader
     /// of that spelling gets.
-    pub fn identifier_datum(&mut self, tv: TaggedValue) -> Option<TaggedValue> {
+    pub fn identifier_datum(&self, tv: TaggedValue) -> Option<TaggedValue> {
         let IdentifierData { name, relinked, .. } = self.identifier(tv)?;
         if !relinked {
             return Some(name);
@@ -1954,7 +1980,7 @@ impl Heap {
         tv: TaggedValue,
     ) -> Option<(Rc<str>, crate::scope::ScopeSet)> {
         let (name, scopes) = self.get_identifier_data(tv)?;
-        Some((Rc::from(name), scopes.clone()))
+        Some((Rc::from(name), scopes))
     }
 
     // =========================================================================
@@ -2973,7 +2999,7 @@ impl Heap {
             vectors: self.vectors_kept + self.vectors_since_gc.get(),
             strings: self.strings_kept + self.strings_since_gc.get(),
             objects: 0,
-            symbols: self.intern_table.len(),
+            symbols: self.intern_table.with(|table| table.len()),
             free_pairs: 0,
             free_vectors: 0,
             free_strings: 0,

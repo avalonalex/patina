@@ -345,7 +345,7 @@ pub(super) struct ByteAccount {
     /// Frame bytes charged at capture since the last sweep
     /// (`Heap::note_frames`): captures only. A frame's growth after its
     /// charge is `SharedCounts::frames_grown`, charged where no heap is.
-    pub(super) frames_charged: usize,
+    pub(super) frames_charged: Cell<usize>,
     /// Frame bytes the last marking counted, and L holds.
     pub(super) frames_held: usize,
     /// Frame bytes the settlements have let go, for the tests' balance.
@@ -385,7 +385,7 @@ impl ByteAccount {
             frame_epoch: 1,
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             markings: Cell::new(0),
-            frames_charged: 0,
+            frames_charged: Cell::new(0),
             frames_held: 0,
             #[cfg(test)]
             frames_released: 0,
@@ -1177,7 +1177,7 @@ impl Heap {
     /// identifiers carry; between collections, those and the ones interned
     /// since. `(gc-stats)`'s `scope-sets`.
     pub fn scope_sets(&self) -> usize {
-        self.scope_sets.len()
+        self.scope_sets.with(|table| table.len())
     }
 
     /// The memory the heap's objects have, live or not: each block the
@@ -1211,7 +1211,9 @@ impl Heap {
     /// definition frame or a foreign expansion's that is not a namespace
     /// (#1026), since the VM captures no frame.
     pub fn host_frame_bytes(&self) -> usize {
-        self.account.frames_held + self.account.frames_charged + self.account.shared.frames_grown()
+        self.account.frames_held
+            + self.account.frames_charged.get()
+            + self.account.shared.frames_grown()
     }
 
     /// Charge `bytes` held outside the heap on an object's behalf: they

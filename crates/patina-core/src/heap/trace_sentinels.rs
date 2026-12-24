@@ -1720,11 +1720,13 @@ fn an_identifiers_scope_set_lives_with_it() {
     collect_from(&mut heap, &[root]);
     super::sentinels::assert_freed(&heap, decoy, "the decoy");
     assert_eq!(scope_set_id(&heap, identifier), id);
-    let newcomer = heap.scope_sets.intern(scope_set_of(&[905]));
+    let newcomer = heap
+        .scope_sets
+        .with_mut(|table| table.intern(scope_set_of(&[905])));
     assert_ne!(newcomer, id, "the live identifier's entry was reused");
-    assert_eq!(heap.scope_set(id), &set);
-    assert_eq!(heap.get_identifier_data(identifier).unwrap().1, &set);
-    assert_eq!(heap.scope_sets.intern(set), id);
+    assert_eq!(heap.scope_set(id), set);
+    assert_eq!(heap.get_identifier_data(identifier).unwrap().1, set);
+    assert_eq!(heap.scope_sets.with_mut(|table| table.intern(set)), id);
 }
 
 /// A located identifier (#791), reachable only through a pair, keeps its
@@ -1747,7 +1749,7 @@ fn an_identifiers_location_lives_with_it() {
     assert_eq!(heap.source(identifier), Some(at.clone()));
     let newcomer = heap
         .documents
-        .intern(&map.location("live.scm", 1, 8, 1, 12));
+        .with_mut(|table| table.intern(&map.location("live.scm", 1, 8, 1, 12)));
     assert_ne!(newcomer, id, "the live identifier's entry was reused");
     assert_eq!(heap.source(identifier), Some(at));
     assert_eq!(heap.documents(), 1);
@@ -1807,7 +1809,13 @@ fn a_compacting_collection_renumbers_the_live_identifiers() {
     assert_eq!(ids(&heap), [4, 7, 8]);
     collect_from(&mut heap, &kept);
     assert_eq!(ids(&heap), [1, 2, 3]);
-    assert_eq!((heap.source_entries(), heap.documents.entries()), (3, 4));
+    assert_eq!(
+        (
+            heap.source_entries(),
+            heap.documents.with(|table| table.entries())
+        ),
+        (3, 4)
+    );
     for (identifier, column) in kept.into_iter().zip([7, 13, 15]) {
         assert_eq!(heap.source(identifier), Some(at(column)));
     }
@@ -1870,21 +1878,21 @@ fn a_scope_set_no_identifier_carries_is_recycled() {
     let dead = heap.alloc_identifier(Rc::from("dead"), scope_set_of(&[912, 913, 914, 915]));
     let high = heap.alloc_identifier(Rc::from("high"), scope_set_of(&[916, 917]));
     let freed = scope_set_id(&heap, dead);
-    assert_eq!(heap.scope_sets.len(), 3);
+    assert_eq!(heap.scope_sets.with(|table| table.len()), 3);
     collect_from(&mut heap, &[low, high]);
     super::sentinels::assert_freed(&heap, dead, "the identifier no root reaches");
-    assert_eq!(heap.scope_sets.len(), 2);
+    assert_eq!(heap.scope_sets.with(|table| table.len()), 2);
     let set = scope_set_of(&[918, 919, 920]);
     let newcomer = heap.alloc_identifier(Rc::from("new"), set.clone());
     assert_eq!(scope_set_id(&heap, newcomer), freed);
-    assert_eq!(heap.get_identifier_data(newcomer).unwrap().1, &set);
+    assert_eq!(heap.get_identifier_data(newcomer).unwrap().1, set);
     assert_eq!(
         heap.get_identifier_data(low).unwrap().1,
-        &scope_set_of(&[911])
+        scope_set_of(&[911])
     );
     assert_eq!(
         heap.get_identifier_data(high).unwrap().1,
-        &scope_set_of(&[916, 917])
+        scope_set_of(&[916, 917])
     );
 }
 
@@ -1908,7 +1916,7 @@ fn the_empty_scope_set_is_never_recycled() {
         scope_set_id(&heap, newcomer),
         super::scope_sets::ScopeSetId::EMPTY
     );
-    assert_eq!(heap.get_identifier_data(newcomer).unwrap().1, &set);
+    assert_eq!(heap.get_identifier_data(newcomer).unwrap().1, set);
     assert_eq!(
         scope_set_id(&heap, fresh),
         super::scope_sets::ScopeSetId::EMPTY
@@ -1985,7 +1993,7 @@ fn a_macros_template_scopes_live_with_it() {
     let mac = heap.alloc_macro(Rc::new(compiled), vec![]);
     let id = macro_scope_set_id(&heap, mac);
     assert_ne!(id, super::scope_sets::ScopeSetId::EMPTY);
-    assert_eq!(heap.scope_set(id), &all.into_iter().collect::<ScopeSet>());
+    assert_eq!(heap.scope_set(id), all.into_iter().collect::<ScopeSet>());
     let root = heap.alloc_pair(mac, TaggedValue::NULL);
     collect_from(&mut heap, &[root]);
     for scope in all {
@@ -1995,9 +2003,11 @@ fn a_macros_template_scopes_live_with_it() {
         );
     }
     assert_eq!(macro_scope_set_id(&heap, mac), id);
-    let newcomer = heap.scope_sets.intern(scope_set_of(&[945]));
+    let newcomer = heap
+        .scope_sets
+        .with_mut(|table| table.intern(scope_set_of(&[945])));
     assert_ne!(newcomer, id, "the live macro's entry was reused");
-    assert_eq!(heap.scope_set(id), &all.into_iter().collect::<ScopeSet>());
+    assert_eq!(heap.scope_set(id), all.into_iter().collect::<ScopeSet>());
 
     collect_from(&mut heap, &[]);
     super::sentinels::assert_freed(&heap, mac, "the macro no root reaches");

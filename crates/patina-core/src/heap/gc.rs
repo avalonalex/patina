@@ -211,7 +211,7 @@ pub(crate) enum Judge {
 
 impl MarkBits {
     fn for_heap(heap: &Heap) -> Self {
-        let mut scope_sets = BitSet::new(heap.scope_sets.entries());
+        let mut scope_sets = BitSet::new(heap.scope_sets.with(|table| table.entries()));
         // The empty set, id 0, is never given up.
         scope_sets.set(0);
         Self {
@@ -223,7 +223,7 @@ impl MarkBits {
             #[cfg(test)]
             immortals: 0,
             scope_sets,
-            sources: BitSet::new(heap.documents.entries()),
+            sources: BitSet::new(heap.documents.with(|table| table.entries())),
             #[cfg(test)]
             live_payload: 0,
             frame_bytes: 0,
@@ -1520,7 +1520,7 @@ pub(crate) fn trace_heap_roots<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(
 ) {
     heap.handles.forget_dropped_environments();
     heap.handles.as_ref().trace(visitor);
-    if let Some(tag) = heap.default_prompt_tag {
+    if let Some(tag) = heap.default_prompt_tag.get() {
         visitor.pinned(tag.to_word());
     }
 }
@@ -1683,7 +1683,7 @@ impl Heap {
     pub(crate) fn sweep(&mut self, marks: &mut MarkBits) -> (ArenaCounts, usize) {
         self.prune_marked_tables(marks);
         let dead_symbols = self.dead_interned(|symbol| self.survives(marks, symbol));
-        self.intern_table.remove(&dead_symbols);
+        self.intern_table.get_mut().remove(&dead_symbols);
         self.sweep_after_epilogue(marks)
     }
 
@@ -1789,7 +1789,7 @@ impl Heap {
         if released.is_empty() {
             return;
         }
-        let carried = self.scope_sets.scopes();
+        let carried = self.scope_sets.with(|table| table.scopes());
         for scope in released {
             assert!(
                 !carried.contains(scope),
@@ -1830,7 +1830,7 @@ impl Heap {
         let live_objects = marks.marked().total();
         // Provenance is not a root. The scope sets (#788): every set no
         // marked identifier carries is freed, and its id reused.
-        self.scope_sets.sweep(&marks.scope_sets);
+        self.scope_sets.get_mut().sweep(&marks.scope_sets);
         if GC_CHECK {
             self.check_released_scopes(&marks.released);
         }
@@ -1838,7 +1838,7 @@ impl Heap {
         // identifier carries is freed, a slot left with none dropped, and
         // the entries kept numbered again, which the live identifiers learn
         // below.
-        let renumbering = self.documents.sweep(&marks.sources);
+        let renumbering = self.documents.get_mut().sweep(&marks.sources);
         // What died is what was there less what the major kept.
         let pairs_kept = marks.marked().pairs;
         let pairs_freed = (self.pairs_kept + self.pairs_since_gc.get()).saturating_sub(pairs_kept);
@@ -2009,9 +2009,9 @@ impl Heap {
     pub(crate) fn teardown(&mut self) {
         self.queue_every_final();
         self.instance.reset_current_ports();
-        self.intern_table.clear();
-        self.core_syntax_table.clear();
-        self.default_prompt_tag = None;
+        self.intern_table.get_mut().clear();
+        self.core_syntax_table.get_mut().clear();
+        self.default_prompt_tag.set(None);
         self.handles = self.handles.after_teardown();
         // A collection no backend finished is counted now, as the next
         // collection's record would count it: this sweep sets L with no
@@ -2060,7 +2060,7 @@ impl Heap {
     pub(crate) fn settle_frames(&mut self, counted: usize, teardown: bool) {
         let account = &mut self.account;
         let grown = account.shared.frames_grown.replace(0);
-        let before = account.frames_held + account.frames_charged + grown;
+        let before = account.frames_held + account.frames_charged.get() + grown;
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         account
             .shared
@@ -2075,7 +2075,7 @@ impl Heap {
             account.frames_released += before.saturating_sub(counted) as u64;
         }
         account.frames_held = counted;
-        account.frames_charged = 0;
+        account.frames_charged.set(0);
     }
 }
 
@@ -4132,7 +4132,7 @@ mod tests {
         // and what captures and growth charged since.
         fn frames(heap: &Heap) -> usize {
             heap.account.frames_held
-                + heap.account.frames_charged
+                + heap.account.frames_charged.get()
                 + heap.account.shared.frames_grown()
         }
         // What `committed_bytes` should report, measured.
@@ -4217,7 +4217,7 @@ mod tests {
         // (#788), and the host payload table's for its slab, which holds
         // the closures' entries (#990).
         let external = (heap.external_bytes() - frames(&heap)) as u64;
-        let sets = heap.scope_sets.charged() as u64;
+        let sets = heap.scope_sets.with(|table| table.charged()) as u64;
         let slab = heap.handles.payloads().capacity_bytes() as u64;
         assert!(sets > 0, "the table charges the identifiers' set");
         assert!(slab > 0, "the host payload table charges its slab");
@@ -4295,7 +4295,7 @@ mod tests {
         let allocated = heap.bytes_allocated();
         MajorGc::new().collect(&mut heap, &[&TestRoots::default()]);
         assert_eq!(heap.bytes_allocated(), allocated);
-        assert_eq!(heap.scope_sets.charged(), 0);
+        assert_eq!(heap.scope_sets.with(|table| table.charged()), 0);
         assert_eq!(frames(&heap), 0);
         assert_eq!(heap.external_bytes() as u64, external - sets);
         assert_eq!(

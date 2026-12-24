@@ -711,11 +711,7 @@ impl Heap {
     // =========================================================================
 
     /// Add two tagged values
-    pub fn numeric_add(
-        &self,
-        a: TaggedValue,
-        b: TaggedValue,
-    ) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_add(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         // Fast path: both fixnums
         if a.is_fixnum() && b.is_fixnum() {
             let x = a.as_fixnum_unchecked();
@@ -811,11 +807,7 @@ impl Heap {
     }
 
     /// Subtract: a - b
-    pub fn numeric_sub(
-        &self,
-        a: TaggedValue,
-        b: TaggedValue,
-    ) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_sub(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         if a.is_fixnum() && b.is_fixnum() {
             let x = a.as_fixnum_unchecked();
             let y = b.as_fixnum_unchecked();
@@ -920,11 +912,7 @@ impl Heap {
     }
 
     /// Multiply: a * b
-    pub fn numeric_mul(
-        &self,
-        a: TaggedValue,
-        b: TaggedValue,
-    ) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_mul(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         if a.is_fixnum() && b.is_fixnum() {
             let x = a.as_fixnum_unchecked();
             let y = b.as_fixnum_unchecked();
@@ -1023,11 +1011,7 @@ impl Heap {
     }
 
     /// Divide: a / b
-    pub fn numeric_div(
-        &self,
-        a: TaggedValue,
-        b: TaggedValue,
-    ) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_div(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         if let Some((x, y)) = self.two_flonums(a, b) {
             return Ok(self.alloc_flonum_result(x, y, x / y));
         }
@@ -1752,11 +1736,7 @@ impl Heap {
     }
 
     /// Maximum of two values
-    pub fn numeric_max(
-        &self,
-        a: TaggedValue,
-        b: TaggedValue,
-    ) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_max(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         if a.is_fixnum() && b.is_fixnum() {
             let x = a.as_fixnum_unchecked();
             let y = b.as_fixnum_unchecked();
@@ -1781,11 +1761,7 @@ impl Heap {
     }
 
     /// Minimum of two values
-    pub fn numeric_min(
-        &self,
-        a: TaggedValue,
-        b: TaggedValue,
-    ) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_min(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         if a.is_fixnum() && b.is_fixnum() {
             let x = a.as_fixnum_unchecked();
             let y = b.as_fixnum_unchecked();
@@ -2218,7 +2194,7 @@ mod tests {
     /// both are flonums, that answer's flonum (#1197).
     #[test]
     fn integer_operations_answer_right_at_every_edge() {
-        type Op = fn(&mut Heap, TaggedValue, TaggedValue) -> Result<TaggedValue, NumericError>;
+        type Op = fn(&Heap, TaggedValue, TaggedValue) -> Result<TaggedValue, NumericError>;
         /// An operation's name, the operation, and what it answers.
         type Row = (&'static str, Op, fn(&BigInt, &BigInt) -> BigInt);
         fn floor(a: &BigInt, b: &BigInt) -> BigInt {

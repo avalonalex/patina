@@ -70,11 +70,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub(crate) fn alloc_global_cell(
-        &self,
-        value: TaggedValue,
-        owner: TaggedValue,
-    ) -> TaggedValue {
+    pub(crate) fn alloc_global_cell(&self, value: TaggedValue, owner: TaggedValue) -> TaggedValue {
         check_storable(value, "binding cell");
         debug_assert!(owner.is_fixnum());
         let cell = self.alloc_old_words([

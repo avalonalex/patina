@@ -534,7 +534,7 @@ pub(crate) fn drain<V: SlotVisitor + ?Sized>(visitor: &mut V) -> bool {
         .and_then(|entries| entries.noted.pop())
     {
         let heap = visitor.heap().expect("a marking lends its heap to a drain");
-        let set = heap.scope_sets.at(index).clone();
+        let set = heap.scope_sets.with(|table| table.at(index).clone());
         visitor.walks().carry_set(&set);
     } else {
         return false;

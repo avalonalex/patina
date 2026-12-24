@@ -403,7 +403,7 @@ impl LinkTable {
     /// as a store through a namespace's slot (`Site::EnvSetSlot`), as
     /// `Environment::set` logs the same assignment by name.
     #[inline(always)]
-    pub fn assign(heap: &mut Heap, to: Assignee, value: TaggedValue) {
+    pub fn assign(heap: &Heap, to: Assignee, value: TaggedValue) {
         to.0.store(heap, value, Site::EnvSetSlot);
     }
 

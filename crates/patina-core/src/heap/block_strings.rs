@@ -313,11 +313,7 @@ impl Heap {
 
     /// Allocate a string of the `len` characters `ch` answers for each
     /// index, in order.
-    pub fn alloc_string_with(
-        &self,
-        len: usize,
-        mut ch: impl FnMut(usize) -> char,
-    ) -> TaggedValue {
+    pub fn alloc_string_with(&self, len: usize, mut ch: impl FnMut(usize) -> char) -> TaggedValue {
         let units = self.take_units::<u32>(&Str::LAYOUT, len, Lane::Pairs);
         for i in 0..len {
             // SAFETY: character `i` of the `len` that `take_units` took.

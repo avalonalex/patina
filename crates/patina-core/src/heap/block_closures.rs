@@ -106,11 +106,7 @@ impl Heap {
     ///
     /// Where `code` is not a live descriptor of this heap, or its count is
     /// not `free_vars.len()`; while a collection has the collector out.
-    pub fn alloc_vm_closure(
-        &self,
-        code: TaggedValue,
-        free_vars: &[TaggedValue],
-    ) -> TaggedValue {
+    pub fn alloc_vm_closure(&self, code: TaggedValue, free_vars: &[TaggedValue]) -> TaggedValue {
         let counts = self
             .closure_counts(code)
             .unwrap_or_else(|| panic!("a closure of {code:?}, which is no live descriptor"));
@@ -382,7 +378,7 @@ impl Heap {
     /// or `slot` is past its last.
     #[inline]
     pub(crate) fn set_vm_closure_free_var(
-        &self,
+        &mut self,
         closure: TaggedValue,
         slot: usize,
         val: TaggedValue,

@@ -383,7 +383,7 @@ fn a_rescoping_walk_edits_each_distinct_set_once() {
         let other = cx.alloc_identifier("c".into(), ScopeSet::singleton(ScopeId(44)));
         let written = cx.alloc_source_identifier("w".into());
         let list = cx.list_from_iter([first, second, other, written]);
-        let held = cx.heap.borrow().scope_sets.len();
+        let held = cx.heap.borrow().scope_sets.with(|table| table.len());
         let edits = std::cell::Cell::new(0);
         let flipped = cx.rescope_identifiers(
             list,
@@ -403,7 +403,10 @@ fn a_rescoping_walk_edits_each_distinct_set_once() {
             set.flip_scope(ScopeId(43))
         );
         assert_eq!(cx.get_identifier_data(first).unwrap().1, set);
-        assert_eq!(cx.heap.borrow().scope_sets.len(), held + 2);
+        assert_eq!(
+            cx.heap.borrow().scope_sets.with(|table| table.len()),
+            held + 2
+        );
     });
 }
 
@@ -420,7 +423,7 @@ fn a_scope_addition_interns_each_set_once_across_calls() {
         let second = cx.alloc_identifier("b".into(), set.clone());
         let bare = cx.alloc_identifier("c".into(), ScopeSet::new());
         let written = cx.alloc_source_identifier("w".into());
-        let held = cx.heap.borrow().scope_sets.len();
+        let held = cx.heap.borrow().scope_sets.with(|table| table.len());
         let mut addition = cx.scope_addition(scope);
         let copies: Vec<_> = [first, second, bare, written]
             .into_iter()
@@ -448,7 +451,10 @@ fn a_scope_addition_interns_each_set_once_across_calls() {
             "a copy is no written name"
         );
         assert_eq!(cx.get_identifier_data(first).unwrap().1, set);
-        assert_eq!(cx.heap.borrow().scope_sets.len(), held + 2);
+        assert_eq!(
+            cx.heap.borrow().scope_sets.with(|table| table.len()),
+            held + 2
+        );
     });
 }
 

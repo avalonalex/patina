@@ -85,7 +85,7 @@ impl Library {
 
     /// [`export_value`](Self::export_value) with the heap in hand, for this
     /// crate's tests.
-    pub(crate) fn export_free(&mut self, heap: &mut Heap, name: String, value: TaggedValue) {
+    pub(crate) fn export_free(&mut self, heap: &Heap, name: String, value: TaggedValue) {
         let cell = BindingCell::free(heap, value);
         self.exports.insert(name, cell);
     }

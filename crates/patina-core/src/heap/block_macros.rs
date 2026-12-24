@@ -66,11 +66,7 @@ impl Heap {
     /// definition frame and each foreign expansion's, are charged once in
     /// the epoch, a namespace not at all (#1026; Q4 (a), the owner's ruling
     /// of 2026-12-04; ruling 6 on #782).
-    pub fn alloc_macro(
-        &mut self,
-        body: Rc<CompiledMacro>,
-        literals: Vec<TaggedValue>,
-    ) -> TaggedValue {
+    pub fn alloc_macro(&self, body: Rc<CompiledMacro>, literals: Vec<TaggedValue>) -> TaggedValue {
         self.alloc_macro_with_relinks(body, literals, Vec::new())
     }
 
@@ -93,7 +89,7 @@ impl Heap {
     /// context branded. The caller here keeps each record live until the
     /// object holds it.
     pub(crate) fn alloc_macro_with_relinks(
-        &mut self,
+        &self,
         body: Rc<CompiledMacro>,
         literals: Vec<TaggedValue>,
         relinks: Vec<CarriedRelink>,
@@ -113,7 +109,9 @@ impl Heap {
         }
         // Every macro object is made here, so every one's template scopes
         // are in the table: id 0, with no lookup, where they are none.
-        let scopes = self.scope_sets.intern(body.template_scopes());
+        let scopes = self
+            .scope_sets
+            .with_mut(|table| table.intern(body.template_scopes()));
         let carried = u32::try_from(relinks.len()).expect("more than 2^32 relinks in one macro");
         // A frame the body holds, its definition frame or a foreign
         // expansion's, is charged once in the epoch, as a closure's frame

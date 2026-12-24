@@ -43,6 +43,14 @@ pub struct HeapTable<T> {
     state: Mutex<T>,
 }
 
+/// Opaque: a table's contents are read through an access, which a `Debug` of
+/// the heap that holds it must not begin.
+impl<T> std::fmt::Debug for HeapTable<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HeapTable")
+    }
+}
+
 impl<T> HeapTable<T> {
     pub const fn new(state: T) -> Self {
         Self {
