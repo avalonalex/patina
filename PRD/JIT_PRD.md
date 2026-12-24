@@ -537,11 +537,11 @@ holding zero once they are resumed ([§7.3](#73-what-it-asks-to-change)). Markin
 rules ([`source.md`](study/jit/checks/source.md), D4).
 
 **Returns do not poll, but a posted collection must not wait for ever.** While a deep recursion returns, nothing calls,
-so nothing is collected ([#1205]). [V2](#v2) gives the interpreter's `Return` a bound: it collects once the wait has
-passed 64 MiB of allocation, or the heap is at its limit (GC 5e). Compiled code keeps to the same bound without a test
-at each return, because only allocation makes the wait longer. When the buffer for `cons` is full the fragment exits
-anyway, and a helper that allocates asks for an exit once either has happened: at the next bytecode, with its result
-stored, so that nothing runs twice. The interpreter's next return then collects.
+so nothing is collected ([#1205]). GC 5e gives the interpreter's `Return` a bound ([§7.3](#73-what-it-asks-to-change),
+item 5): it collects once the wait has passed 64 MiB of allocation, or the heap is at its limit. Compiled code keeps to
+the same bound without a test at each return, because only allocation makes the wait longer. When the buffer for `cons`
+is full the fragment exits anyway, and a helper that allocates asks for an exit once either has happened: at the next
+bytecode, with its result stored, so that nothing runs twice. The interpreter's next return then collects.
 
 **Returns by a jump, not a native return.** The processor predicts native returns from a stack of its own and jumps from
 history. The two cost the same in our kernels: 5.4 cycles against 5.5 for `fib`. When a procedure returns to 64 places
@@ -770,9 +770,18 @@ contract stays right for a later tier.
    as the VM does; a compiled call makes it before it writes the new frame, where §12 has the callee make it afterwards.
    And while a recursion returns, a posted collection waits for little more than 64 MiB of allocation, and not at all
    once the heap is at its limit ([#1205], [§5.4](#54-calls-returns-and-tail-calls)). §12 leaves returns out, and
-   `docs/GC_DESIGN.md` §7 says why: a collection that waits until the stack is shallow is shorter. Today the closure
-   call of a `let` mostly bounds the wait, and [V2](#v2) removes it.
-6. **Three changes in GC 5e,** listed in [a comment on
+   `docs/GC_DESIGN.md` §7 says why: a collection that waits until the stack is shallow is shorter.
+
+   GC 5e brings this third rule to the interpreter. Under the limit that 5e puts on the heap, a recursion that allocates
+   small objects while it returns could use up the 4 MiB in reserve (`GC_PRD.md` §8, step 7) and abort, where a
+   collection would have saved it ([the reasons, on
+   #1057](https://github.com/avalonalex/patina/issues/1057#issuecomment-8016986358)). The bound of 64 MiB comes first,
+   best after 5e.4, which moves the byte counts it reads. The pull requests that bring the limit (5e.7 to 5e.9) add the
+   other half, collecting at once when the heap has reached it. Only that half prevents the abort, because 64 MiB is far
+   more than the reserve. [V2](#v2) waits for the bound: today the closure call of a `let` mostly bounds the wait, and
+   V2 removes that call. In [V3](#v3)'s prototype the bound kept the short pauses that [#700] won by not polling at
+   returns, and cost 0.3% in instructions; collecting at any return made a deep recursion 25% slower [P].
+6. **Three more changes in GC 5e,** listed in [a comment on
    #1057](https://github.com/avalonalex/patina/issues/1057#issuecomment-8015993063): the heap reports how to allocate by
    bumping a pointer, where it now reports `ARENA`; counting by kind leaves the allocation path; and stress counts
    polls, compiled ones too, without holding the limit at zero. [J2](#j2) needs all three. The second allocation buffer
@@ -821,7 +830,7 @@ while a fragment waits below it. Here no fragment ever waits.
 | This plan | Waits for | Because | Does not wait for |
 |---|---|---|---|
 | [V1](#v1) | [D10](#d10), for its attribute and two functions | They move every later reading, criterion K9's among them | anything else. But [#1052] wants no other work between 5d's end and 5e.3 |
-| [V2](#v2) | [D1](#d1), [D9](#d9) | As [D9](#d9) decides: after stage 5's exit, or between 5e.3 and 5e.4. In the second case its own pull requests still lower the pins they move, GC 5e.7 adds what its rule 2 says of the heap's limit, and if 5f.2 comes first, it waits for that: both edit the same compiler pass | – |
+| [V2](#v2) | [D1](#d1), [D9](#d9), [#1205] in GC 5e | As [D9](#d9) decides: after stage 5's exit, or between 5e.3 and 5e.4. In the second case its own pull requests still lower the pins they move; GC 5e brings the bound of [#1205] before V2 starts on `let`, on the byte counts as they are before 5e.4, and 5e.4 and 5e.7 adapt it; and if 5f.2 comes first, V2 waits for that, because both edit the same compiler pass | – |
 | [V3](#v3) | [V2](#v2), [D3](#d3), GC 5e.2 and 5f.2 | They edit the same instructions, and 5e.2 removes the borrow checks inside them. Never beside 5f.3, which must land alone | 5g, row C |
 | [V4](#v4) | [V3](#v3) or its refusal | Profile first. It changes the primitive calls, whose arms [V3](#v3) rewrites and from which GC 5e.2 takes the heap borrows. Allocation belongs to 5e, continuation copies to 5d.6, floats to 5f.2 | – |
 | [J1](#j1) | [D4](#d4), first half; [D2](#d2) | It runs outside the repository. K6 needs its answer before 5f.6 | anything else |
@@ -870,7 +879,7 @@ libraries (half a second for eighteen R7RS-large ones [P]) more than 2% slower i
 | # | Stage | Weeks | Gate | Waits for |
 |---|---|---|---|---|
 | <a id="v1"></a>**V1** | **Quick wins.** Inline `dispatch_one_instruction`, one attribute ([#1203]). Find cycles in `length` and `list?` without a hash set ([#1204]). Give the benchmark runner a set `r7rs` of the study's 36 programs, those with a figure under "Inlined" in [`measurements.md`](study/jit/measurements.md) §6, so that `run_gc_benchmarks.sh --base` measures the gates. Fix [#1200] and [#1201], because later stages are tested against the interpreter | 0.5–1 | At least 1.3 times the build it starts from; suites unchanged | [D10](#d10), for the first two |
-| <a id="v2"></a>**V2** | **The bytecode compiler,** by the five rules below this table | 4–7 | At least 1.1 times the build it starts from; stress and zeal lanes green; the capture targets (`docs/TEST_ORGANIZATION.md`) hold, or the owner has their basis taken again, because frames change size; [#1205]'s program waits for little more than 64 MiB | [D1](#d1), [D9](#d9) |
+| <a id="v2"></a>**V2** | **The bytecode compiler,** by the four rules below this table | 4–7 | At least 1.1 times the build it starts from; stress and zeal lanes green; the capture targets (`docs/TEST_ORGANIZATION.md`) hold, or the owner has their basis taken again, because frames change size; [#1205]'s program still waits for little more than 64 MiB, with a `let` around its recursive call too | [D1](#d1), [D9](#d9), [#1205] in GC 5e |
 | <a id="v3"></a>**V3** | **The loop.** Program counter, frame address and code address in local variables, and one way out that writes them back, which a type enforces. Each frequent instruction does its work in its arm, without a call or a `Result`; calls and returns come first. Operands and jump targets are checked once, when code is loaded. The instruction type stays. Check builds run the same loop | 3–5 | At least 1.3 times the build it starts from, which already has GC 5e.2 and 5f.2, and still one readable `match`. Else it is dropped, and [D2](#d2)'s mark goes back to the owner, because a slow loop flatters the JIT | [V2](#v2), [D3](#d3), GC 5e.2, 5f.2 |
 | <a id="v4"></a>**V4** | **Runtime operations,** from profiles. Primitive calls whose argument count is checked once, at load, and whose arguments are read from the frame. Then what the profiles of the slowest programs name. Allocation, continuation copies and floats are the GC plan's own work | 3–5 | A quarter less time outside bytecode in the median program, from the build it starts from. What GC 5e and 5f save does not count | [V3](#v3) or its refusal |
 
@@ -880,16 +889,12 @@ libraries (half a second for eighteen R7RS-large ones [P]) more than 2% slower i
    instruction that can raise or run Scheme before it has written its result leaves a harmless value there, once its
    operands are read: the interpreter at calls and on its slow paths, compiled code at calls and at a *Raise* exit.
    Never before an exit that runs the bytecode again, because the result's register is often an operand's too.
-2. *The interpreter's `Return` bounds the wait for a collection.* It collects once a posted one has waited for 64 MiB of
-   allocation, and at once when the heap is at the limit that GC 5e gives it, because only 4 MiB are in reserve then
-   (`GC_PRD.md` §8, step 7). This comes before `let`, whose closure call mostly bounds the wait today. In the prototype
-   the 64 MiB bound kept [#700]'s short pauses and cost 0.3% in instructions; collecting at any return made a deep
-   recursion 25% slower [P].
-3. *`let` compiles in place.*
-4. *No box for a local procedure that is bound once* and that nothing reads or captures before it is made. Procedures
+2. *`let` compiles in place,* once a return bounds the wait for a collection ([§7.3](#73-what-it-asks-to-change),
+   item 5).
+3. *No box for a local procedure that is bound once* and that nothing reads or captures before it is made. Procedures
    that call each other keep theirs. So does every other assigned variable, captured or not: a continuation entered
    again restores registers, not boxes.
-5. *A tail call to code with fewer registers records the smaller number.*
+4. *A tail call to code with fewer registers records the smaller number.*
 
 **The JIT.**
 
@@ -959,10 +964,11 @@ download approved. A week spent on anything else here is a week the GC plan wait
 [`PRD/study/README.md`](study/README.md), [`VM_OPTIMIZATION_ROADMAP.md`](VM_OPTIMIZATION_ROADMAP.md) §2, §4, §5 and §10,
 and [`GC_PRD.md`](GC_PRD.md): the sentence in §1 that said no JIT PRD exists, and four corrections, in §6 (the
 descriptor's size as built), §11.2 (decision 8's status, and x86-64's native frames) and §12 (the poll's comparison).
+Its entry for stage 5e has named the bound of [#1205] since that moved there from [V2](#v2).
 
 **To change when a decision is made:** `TRACK_P_PERFORMANCE_PRD.md` §3 ([D1](#d1), [D3](#d3)); `GC_PRD.md` in every
 place that [§7.3](#73-what-it-asks-to-change), [§7.4](#74-what-gc-stage-6-was-to-do), [D6](#d6) and [D10](#d10) name,
-each when its decision is made or its stage starts; `docs/GC_DESIGN.md` §7 on returns ([V2](#v2));
+each when its decision is made or its stage starts; `docs/GC_DESIGN.md` §7 on returns (GC 5e, with [#1205]);
 `docs/VM_DECISIONS.md`, `docs/VM_COMPILER.md`, `docs/VM_ISA.md` and `docs/VM_RUNTIME.md` with [V2](#v2), [V3](#v3) and
 [J3](#j3); `docs/TEST_ORGANIZATION.md` with the new lanes, and its list of crates, which still expects a crate
 `patina-jit`. [J3](#j3) would add one document for readers, `docs/VM_JIT.md`, if the owner agrees then.
