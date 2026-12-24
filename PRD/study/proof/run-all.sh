@@ -65,7 +65,7 @@ grep -v '^(print' $T/ladder.scm > ladder.scm
 $P -I $D/lib $T/write-ladder.scm ladder.scm ladder-declarations.scm || exit 1
 start needs-all vm $D/lib $T/needs.scm ladder-declarations.scm
 for r in $rules; do
-  mkdir -p without/$r/$K; cp $D/$K/kernel.sld $D/$K/file.* without/$r/$K
+  mkdir -p without/$r/$K; cp $D/$K/kernel.sld $D/$K/{core,file,standard}.* without/$r/$K
   $P $S/weaken.scm $r $D/$K/kernel.scm without/$r/$K/kernel.scm || exit 1
   start needs-$r vm $O/without/$r/lib $T/needs.scm ladder-declarations.scm
 done

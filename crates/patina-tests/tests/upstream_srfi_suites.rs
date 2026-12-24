@@ -561,6 +561,10 @@ const NO_SUITE: &[(&str, &str)] = &[
         "patina proof core",
         "the notation of (patina proof kernel), a reader and a printer; tests/scheme/proof/terms.scm covers both",
     ),
+    (
+        "patina proof file",
+        "declarations of (patina proof kernel) in a file; tests/scheme/proof/file.scm has its tests, and patina-repl's proof_file.rs runs the check in a process of its own",
+    ),
     // The four re-export shims of #390. Each names functionality R7RS-small
     // already provides, so what there is to test is that the shim loads and
     // that a binding reached through it works — which is behavioural, not
