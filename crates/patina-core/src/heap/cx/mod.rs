@@ -1131,10 +1131,7 @@ impl<'gc> Cx<'gc> {
     /// How many fields the record `v` has, or `None` if `v` is no record.
     #[inline]
     pub fn record_len(&self, v: Value<'gc>) -> Option<usize> {
-        self.heap
-            .borrow()
-            .get_record(v.tagged())
-            .map(|(_, fields)| fields.len())
+        self.heap.borrow().record_len(v.tagged())
     }
 
     /// Field `index` of the record `v`, or `None` if `v` is no record or has
