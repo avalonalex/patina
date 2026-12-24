@@ -13,7 +13,7 @@
 //! one `Rc` (4g.8, #1026). All four kinds' objects are in the collector's
 //! blocks (#1055), the first three since 5c.5 (`heap/block_objects.rs`), a
 //! macro since 5c.10 (`heap/block_macros.rs`). Before the table the object held the `Rc` itself, and the sweep
-//! that freed the object dropped it under the heap's mutable borrow, with
+//! that freed the object dropped it inside the collection, with
 //! whatever the last `Rc` held: a `ContEnv` chain as deep as a recursion,
 //! namespaces, placeholder stores. Now no payload of any kind drops in the
 //! sweep: each drops in the drain.
@@ -688,8 +688,8 @@ impl HostPayloadTable {
 
     /// Classification: queue every entry not yet queued whose owner `live`
     /// says is dead, asked the owner's word and the entry's id, and
-    /// answer the indices queued, for the `FinalRegistry`'s queue. Under the
-    /// heap's mutable borrow: it moves no payload and drops nothing. A
+    /// answer the indices queued, for the `FinalRegistry`'s queue. Inside the
+    /// collection: it moves no payload and drops nothing. A
     /// queued specifier's environment forgets it as its cached mutable
     /// specifier (`Environment::forget_specifier`), before the sweep frees
     /// its slot.

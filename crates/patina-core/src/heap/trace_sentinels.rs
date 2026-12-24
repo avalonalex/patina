@@ -61,7 +61,7 @@ pub(crate) fn env_holding(heap: &SharedHeap, value: TaggedValue) -> Rc<Environme
     env
 }
 
-/// [`env_holding`] for a test that holds the heap, `held`, borrowed mutably:
+/// [`env_holding`] for a test that has the heap whole, `held`:
 /// the namespace takes its account from it rather than borrowing it again,
 /// and its binding is defined through the namespace step's core.
 fn env_holding_on(held: &mut Heap, value: TaggedValue) -> Rc<Environment> {

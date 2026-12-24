@@ -6,7 +6,7 @@
 //! - **A file port** (`FinalKind::Port`): its drop flushes and closes a
 //!   file, and a `FileSystem` other than the operating system's may supply
 //!   the writer that does it. So a dead file port is not dropped inside the
-//!   collection, under the heap's mutable borrow, but registered when its
+//!   collection, which has the heap whole, but registered when its
 //!   object is made (`Heap::alloc_port`), queued by the collection that
 //!   finds the object dead, and dropped by the drain, once the collection
 //!   has returned.
@@ -39,16 +39,16 @@
 //!   settlement of the frame account (`ByteAccount`) reclaims them.
 //! - **The drain** ([`finalize_after_collection`]) runs in both collection
 //!   entries, `GcController::safe_point` and `collect_at_call`, once the
-//!   collection has returned and the heap's borrow with it: before Scheme
+//!   collection has returned and given the heap back: before Scheme
 //!   resumes, and before a call retried after `Step::Collect` opens again.
 //!   It takes the queued entries out in id order, their ports and their
 //!   payloads out of their tables, and drops them with no heap borrow and
 //!   no table access open, under F4's checks ([`finalizing`]). The
 //!   machine's run is still on the stack, so a writer must not call back
 //!   into the interpreter.
-//! - **Teardown** ([`teardown`]) queues every entry and every payload under
-//!   the heap's borrow, so that no registered index names a slot it frees,
-//!   and drains them once the borrow is released (F5).
+//! - **Teardown** ([`teardown`]) queues every entry and every payload with
+//!   the heap taken whole, so that no registered index names a slot it frees,
+//!   and drains them once it is given back (F5).
 //!
 //! None of this table, the `PortTable` and the `HostPayloadTable` is
 //! accessed inside an access to another (#687). The registry is on the

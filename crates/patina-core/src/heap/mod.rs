@@ -568,7 +568,7 @@ pub struct Heap {
     /// The carrier (`heap/mutator.rs`), over its `Mutator`'s words
     /// (`patina_gc::mutator`, #699): `note_alloc` and `request_gc` post a
     /// collection there, zeroing its poll word, and `sweep` takes the post.
-    /// It lives outside the heap's `RefCell`, shared by a pinned `Rc` with
+    /// It lives outside the heap's cell, shared by a pinned `Rc` with
     /// the machines ([`Heap::mutator`]), so a backend safe point is a
     /// single load with no borrow: the point of the design §6.1 trigger
     /// redesign, since the safe point used to ask a question whose answer
@@ -1195,7 +1195,7 @@ impl Heap {
 
     /// The heap's carrier (`heap/mutator.rs`, #699). A machine clones the
     /// handle once, at its construction, so that its safe point is a single
-    /// load of the poll word with no `RefCell` borrow.
+    /// load of the poll word with no borrow of the heap.
     pub fn mutator(&self) -> &Pin<Rc<mutator::Carrier>> {
         &self.mutator
     }

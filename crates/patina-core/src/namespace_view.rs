@@ -26,8 +26,8 @@
 //!
 //! Every read or write of a binding takes the heap its values live on,
 //! `heap: &HeapCell`, which the environment borrows at the namespace
-//! step (#834): shared for a lookup's hit, mutable for an insert, a
-//! re-point or a store. A frame's own binding takes no borrow; a frame's
+//! step (#834): for a lookup's hit, an insert, a re-point or a
+//! store. A frame's own binding takes no borrow; a frame's
 //! import borrows it to read or write its cell, and installing one takes
 //! none.
 //!

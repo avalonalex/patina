@@ -466,10 +466,10 @@ pub(crate) fn drive_collection(
 ///   collection before the load parses again (`collect_for_loader`, #783).
 ///
 /// Every other entry into a loop is nested: it has no driver, and runs under
-/// a [`NoGcScope`]. Not `Clone`, since the capability is unique. Until
-/// 5e.2 (#1057) it stands beside the `RefCell`-wrapped heap. After it is
-/// still the capability, and the one way to `patina_gc::Collector::collect`
-/// (T2-13a (a) on #1053, `PRD/GC_PRD.md` §11.3).
+/// a [`NoGcScope`]. Not `Clone`, since the capability is unique. It
+/// is the one way to the heap whole, and so to
+/// `patina_gc::Collector::collect` (T2-13a (a) on #1053, `PRD/GC_PRD.md`
+/// §11.3); everything else shares the heap (5e.2, #1057; `heap/cell.rs`).
 pub struct GcDriver {
     heap: SharedHeap,
     mutator: Pin<Rc<Carrier>>,
@@ -546,8 +546,8 @@ impl Drop for GcDriver {
 /// K16's second high-water mark measures; a collection posted while it is
 /// open names it as the window it waited on (#648).
 ///
-/// Its drop takes a mutable heap borrow when it closes the last scope, so it
-/// must not be dropped while a heap borrow is outstanding.
+/// Its drop borrows the heap when it closes the last scope, to close the
+/// window there, so it is not dropped inside a collection.
 #[must_use = "a NoGcScope covers the extent of the binding that holds it"]
 pub struct NoGcScope {
     heap: SharedHeap,
@@ -714,16 +714,6 @@ fn collected_inside_a_holder(collections: u64) -> ! {
     )
 }
 
-/// The panic of a collection's live-context check (#703).
-#[cold]
-#[inline(never)]
-fn collected_with_a_live_cx(live: u32) -> ! {
-    panic!(
-        "GC deferral violated: a collection ran with {live} Cx live, whose \
-         values it could free (docs/GC_DESIGN.md §7)"
-    )
-}
-
 /// The panic of a collection's depth check (#702).
 #[cold]
 #[inline(never)]
@@ -770,7 +760,7 @@ pub struct AssertNoGc {
 }
 
 impl AssertNoGc {
-    /// Open a window. Must not be called while the heap is mutably borrowed.
+    /// Open a window. Must not be called inside a collection.
     #[inline]
     pub fn new(heap: &SharedHeap) -> Self {
         let open = GC_CHECK.then(|| {
@@ -1103,10 +1093,6 @@ impl GcController {
             if depth != 0 {
                 collected_inside_a_no_gc_scope(depth);
             }
-            let live = heap.mutator().live_cx();
-            if live != 0 {
-                collected_with_a_live_cx(live);
-            }
         }
         let started = Instant::now();
         let reason = if at_call {
@@ -1225,8 +1211,8 @@ impl GcController {
     ///
     /// This owns the *rules* every backend must not restate: `(gc)` is honored
     /// even when automatic collection is off; only the driver collects, and
-    /// only at depth 0, with no [`NoGcScope`] open; one `borrow_mut` spans
-    /// the whole collection. Backends supply only what is genuinely theirs —
+    /// only at depth 0, with no [`NoGcScope`] open; the heap is taken
+    /// whole once, for the whole collection. Backends supply only what is genuinely theirs —
     /// their root set.
     ///
     /// `with_roots` receives a `collect` callback and decides whether to call
@@ -1240,7 +1226,7 @@ impl GcController {
     /// retries.
     ///
     /// The fast path is one load of the poll word, through the driver's
-    /// carrier, and one branch — no `RefCell` borrow, no mode dispatch. The
+    /// carrier, and one branch — no borrow of the heap, no mode dispatch. The
     /// collection *decision* was already made where it becomes true, in
     /// `Heap::note_alloc` / `Heap::request_gc`, which post it to the carrier
     /// (design §6.1, #699).
@@ -4532,7 +4518,7 @@ mod tests {
     }
 
     /// A holder of external bytes usually dies inside a sweep, which holds
-    /// the heap mutably while it drops the dead slots' `Rc` payloads, so it
+    /// the heap whole while it drops the dead slots' `Rc` payloads, so it
     /// gives its bytes back through a handle that needs no heap borrow; the
     /// collection's L then leaves them out.
     #[test]
@@ -4557,7 +4543,7 @@ mod tests {
         let handle = shared.borrow().external_bytes_handle();
         shared.borrow_mut().charge_external_bytes(3 << 20);
         {
-            // What a `Drop` during a sweep sees: the heap borrowed mutably.
+            // What a `Drop` during a sweep sees: the heap taken whole.
             let _sweeping = shared.borrow_mut();
             handle.release(1 << 20);
         }
@@ -4989,7 +4975,7 @@ mod tests {
 
     /// A namespace only a dead specifier held gives its charge up at
     /// classification (ruling 6 (iv) on #782, #992), before the sweep, with
-    /// the heap borrowed mutably: the collection's L leaves its tables out,
+    /// the heap taken whole: the collection's L leaves its tables out,
     /// and the live namespace's tables stay in it. Its count, records and
     /// own cells leave the heap's running sums with it (#834). The namespace
     /// itself drops in the drain (D4), which gives nothing back again.
@@ -5933,7 +5919,7 @@ mod tests {
             not(any(debug_assertions, feature = "gc-check")),
             ignore = "needs a check build"
         )]
-        #[should_panic(expected = "a collection ran with 1 Cx live")]
+        #[should_panic(expected = "taken whole while a context over it is alive")]
         fn a_collection_while_a_context_lives_panics() {
             let shared = new_shared_heap();
             let instance = crate::Instance::default();

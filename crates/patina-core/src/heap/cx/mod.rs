@@ -12,7 +12,10 @@
 //!   every collection posted until the scope closes.
 //!
 //! Debug and `gc-check` builds also count live contexts on the carrier and
-//! assert at every collection that none is live.
+//! assert at every collection that none is live. That is why a context's
+//! methods borrow nothing: each reaches the heap by a plain reference
+//! (`HeapCell::reach`; 5e.2, #1057), and a collection's only guard against
+//! one is the two rules above.
 //!
 //! **The brand.** Each context's `'gc` is the lifetime of one `mutate` call,
 //! chosen by a higher-ranked closure, as gc-arena's arenas choose theirs. The
@@ -23,8 +26,7 @@
 //! allocation alike (5e.2, #1057), but the walks whose closure is handed the
 //! context ([`Cx::map_syntax_identifiers`]). Nothing beneath a context moves
 //! or frees an object, so what a read borrows stays good across an
-//! allocation and a store: a symbol's name, a [`Ref`] tied to the `&Cx`
-//! borrow, which nothing writes, and a vector's or a string's view, which
+//! allocation and a store: a symbol's name, which nothing writes, and a vector's or a string's view, which
 //! reads each unit as it is asked for. What may not be held across a store
 //! is a slice of an object's words, and no method answers one: none returns
 //! `&BigInt`, `&mut [char]` or `&mut [TaggedValue]` into the heap, and none
@@ -218,10 +220,11 @@ pub(crate) fn enter<R>(
 ///
 /// # Safety
 ///
-/// - No collection runs while `f` runs, and nothing tears the heap down. A machine vouches for it where it
-///   calls a primitive between its safe points: inside one instruction or
-///   one step, by a primitive that cannot call back, and so reaches none. A
-///   check build asserts it: every collection asserts that no context lives.
+/// - No collection runs while `f` runs, and nothing tears the heap down. A
+///   machine vouches for it where it calls a primitive between its safe
+///   points: inside one instruction or one step, by a primitive that cannot
+///   call back, and so reaches none. A check build asserts it: whoever takes
+///   the heap whole asserts that no context lives.
 /// - Each word of `args` is live, on this heap: the machine read it from its
 ///   registers or its step as it made the call.
 pub unsafe fn enter_call<R>(

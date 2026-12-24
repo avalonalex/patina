@@ -837,8 +837,8 @@ fn flagged_record_in_a_slot(name: &str) -> ! {
 /// **Borrow-free**: the charge goes through an [`ExternalBytes`] handle,
 /// which shares the trigger's count with the heap, because a table grows
 /// wherever a definition lands, some under a heap borrow; and the charge is
-/// given back through the same handle, because that happens under the
-/// heap's mutable borrow too: at classification, when queued host payload
+/// given back through the same handle, because that happens inside a
+/// collection too, which has the heap whole: at classification, when queued host payload
 /// entries hold every `Rc` of the namespace (ruling 6 (iv) on #782, #992),
 /// or at its drop, in the drain, at the VM's code release, or wherever a
 /// host's or a frame's last `Rc` goes, whichever comes first
@@ -1152,8 +1152,8 @@ fn fresh_env_id() -> u64 {
 /// shared for both since 5e.2 (#1057). The borrow covers the binding's
 /// record, which is the word in a namespace's slot or scoped entry, and the
 /// cell it names (`binding_record.rs`), with a debug check that `heap` is
-/// this environment's. A caller that holds the heap exclusively across a
-/// namespace access panics, in every build.
+/// this environment's. A namespace access inside a collection, which has
+/// the heap whole, panics in every build.
 ///
 /// A frame's own binding takes no borrow. A frame's import borrows the heap
 /// to read it and to write it, since it reads or writes a cell on the heap:
@@ -1360,8 +1360,8 @@ impl Environment {
     /// A namespace charges the heap's external bytes for its tables, now and
     /// as they grow, and gives them back when it drops (`NamespaceCharge`),
     /// so a collection comes as often as the memory namespaces hold calls
-    /// for. Borrows `heap` for its account, so it must not be borrowed
-    /// mutably here: a test in this crate that holds it passes the account
+    /// for. Borrows `heap` for its account, so a collection must not
+    /// have it whole here: a test in this crate that does passes the account
     /// itself, to `Environment::namespace`.
     ///
     /// Nothing roots the namespace it answers but its caller and, while it
@@ -3152,7 +3152,7 @@ impl Environment {
     /// This is the primary API - accepts TaggedValue directly.
     ///
     /// The binding it writes, in a namespace, is written at that
-    /// namespace's step, under a mutable borrow of `heap` (#834).
+    /// namespace's step, under a borrow of `heap` (#834).
     pub fn set(&self, heap: &HeapCell, name: &str, value: TaggedValue) -> Result<(), String> {
         // A loop up the chain, not a call per parent: a chain is as long as
         // the code is nested, and recursing on it overflowed the native stack
@@ -3944,7 +3944,7 @@ impl Environment {
         // collects (`docs/GC_DESIGN.md` §6): the
         // cell, held only in a local until its record holds it, cannot be
         // swept between. Allocating with the scoped table borrowed is
-        // sound: the heap is another `RefCell`.
+        // sound: the heap is another cell.
         let fresh = |heap: &Heap| {
             let cell = BindingCell::new_own(heap, value, env_id);
             Record::new(heap, cell).word()
@@ -4272,7 +4272,7 @@ impl Environment {
     /// worth anything.
     ///
     /// The binding it writes, in a namespace, is written at that
-    /// namespace's step, under a mutable borrow of `heap` (#834); the
+    /// namespace's step, under a borrow of `heap` (#834); the
     /// resolution reads scope sets only, and takes none.
     ///
     /// [`get_with_scopes`]: Self::get_with_scopes
@@ -9733,7 +9733,7 @@ mod heap_step_tests {
     fn ignore<T>(_: T) {}
 
     /// The tree-walker's per-call binds take no borrow of the heap: with it
-    /// borrowed mutably elsewhere, each still binds, and reads back as
+    /// taken whole elsewhere, each still binds, and reads back as
     /// `define`'s binding would (#834).
     #[test]
     fn a_frames_binds_take_no_borrow() {
@@ -9785,7 +9785,7 @@ mod heap_step_tests {
         let local = frame.local_slot("local").unwrap();
         let host_own = host.local_slot("host-own").unwrap();
 
-        // A read of a namespace's binding, under the heap borrowed mutably.
+        // A read of a namespace's binding, with the heap taken whole.
         {
             let held = heap.borrow_mut();
             let reads: [Case<'_>; 13] = [
@@ -9909,7 +9909,7 @@ mod heap_step_tests {
         assert_eq!(host.get(&heap, "host-own"), Some(n(9)));
         assert_eq!(host.local_slot("host-fresh"), None);
 
-        // A frame's own binding, under the heap borrowed mutably: no borrow.
+        // A frame's own binding, with the heap taken whole: no borrow.
         // Nor does installing a frame's import, which allocates nothing
         // (#834, ruling D5/D6).
         let held = heap.borrow_mut();
@@ -9929,7 +9929,7 @@ mod heap_step_tests {
     }
 
     /// The step's borrow is checked against the environment's heap: a
-    /// namespace read with another heap's `RefCell` is refused in a debug
+    /// namespace read through another heap's cell is refused in a debug
     /// build.
     #[test]
     #[cfg(debug_assertions)]

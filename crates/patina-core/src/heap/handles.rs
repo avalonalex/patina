@@ -614,7 +614,7 @@ mod tests {
         drop(tracked);
     }
 
-    /// An environment on `heap`, held borrowed mutably, whose one binding
+    /// An environment on `heap`, which the test has whole, whose one binding
     /// holds `value`: defined through the namespace step's core, since the
     /// heap is borrowed already.
     fn env_holding_on(heap: &mut super::super::Heap, value: TaggedValue) -> Rc<Environment> {

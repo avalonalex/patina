@@ -52,7 +52,7 @@
 //! one without: the handle needs no heap borrow, because such a holder
 //! usually dies when the last `Rc` naming it drops, and that can be in the
 //! drain, where a macro's body drops (#1026), or at classification, which
-//! holds the heap's `RefCell` mutably, where a namespace only dead host
+//! has the heap whole, where a namespace only dead host
 //! payload entries hold gives its charge up (ruling 6 (iv) on #782, #992),
 //! and a namespace's tables grow wherever a definition lands. The sweep
 //! settles L after classification, so what that gave back is out of the L it
@@ -449,7 +449,7 @@ pub(super) struct SharedCounts {
     /// The live namespaces (`Environment`'s `NamespaceCharge`), counted
     /// when one is made and when its charge is given up, at classification
     /// or at its drop (#992): here for the reason the external bytes are,
-    /// since either can be under the heap's mutable borrow.
+    /// since either can be inside a collection, which has the heap whole.
     pub(super) namespaces: Cell<usize>,
     /// The binding records the live namespaces hold (#834): a running sum,
     /// raised as a namespace makes one and lowered by its records when it
@@ -711,7 +711,7 @@ struct LedgerEntry {
 /// beside the file, so both go together: when the port is closed, or when
 /// its last `Rc` drops. A collection that finds the port's objects dead,
 /// with its every `Rc` held by their queued entries, takes the charge out at
-/// classification, before it settles L, while the heap is borrowed mutably,
+/// classification, before it settles L, while the collection has the heap whole,
 /// so giving it back needs no heap borrow; the drain after the collection
 /// closes the file (#785).
 #[derive(Debug)]
@@ -795,8 +795,8 @@ impl ExternalBytes {
     /// A namespace dropped, holding `records` binding records and `cells`
     /// cells of its own: it leaves [`Heap::namespaces`], and they leave
     /// [`Heap::binding_records`] and [`Heap::cells`]. Borrow-free, since a
-    /// namespace gives its charge up at classification, under the heap's
-    /// mutable borrow, or at its drop, wherever that is (#992).
+    /// namespace gives its charge up at classification, inside a
+    /// collection, or at its drop, wherever that is (#992).
     pub(crate) fn namespace_dropped(&self, records: usize, cells: usize) {
         let counts = &self.0;
         debug_assert!(

@@ -277,6 +277,10 @@ mod tests {
     /// Whoever asks inside a collection is refused, by either way in, and
     /// the heap is free again once it ends.
     #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "needs a check build"
+    )]
     fn a_borrow_is_refused_inside_a_collection() {
         let shared = new_shared_heap();
         let whole = shared.borrow_mut();
@@ -294,6 +298,10 @@ mod tests {
     /// A context counts no borrow, so the cell cannot see one: a check build
     /// refuses the heap whole beneath one, whose reads stay good.
     #[test]
+    #[cfg_attr(
+        not(any(debug_assertions, feature = "gc-check")),
+        ignore = "needs a check build"
+    )]
     #[should_panic(expected = "while a context over it is alive")]
     fn the_heap_is_never_whole_beneath_a_context() {
         let shared = new_shared_heap();
