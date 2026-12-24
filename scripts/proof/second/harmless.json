@@ -4,7 +4,6 @@
   ["same-levels?", "(same? (car x) (car y))", "(same? (car y) (car x))"],
   ["same-levels?", "(loop (cdr x) (cdr y))", "(loop (cdr y) (cdr x))"],
   ["recursor-rule", "(same? (type-after (vapp-head v) (vapp-args v)) (major-type args))", "(same? (major-type args) (type-after (vapp-head v) (vapp-args v)))"],
-  ["proposition?", "(level=? (level-of v (type-after (vapp-head v) (vapp-args v))) level-zero)", "(level=? level-zero (level-of v (type-after (vapp-head v) (vapp-args v))))"],
   ["equal-at?", "(same? a b)", "(same? b a)"],
   ["same?", "(same? a b)", "(same? b a)"],
   ["same?", "(same? ua b)", "(same? b ua)"],
@@ -26,9 +25,7 @@
   ["same-spine?", "(same-spine? (app-fn t) (app-fn u))", "(same-spine? (app-fn u) (app-fn t))"]]},
 {"why": "A shortcut.  Without it, or if it never finds anything, the same answer comes from the longer way: a value is computed again, a head is made again, two arguments are compared again.",
  "mistakes": [
-  ["now", "(not (later-value v))", "#t"],
   ["apply-value", "(vapp-unfolded f)", "#f"],
-  ["compile-later", "(bvar? t)", "#f"],
   ["compile-later", "(= (term-range t) 0)", "#f"],
   ["free-variable", "(hash-table-ref/default seen (fvar-id t) #f)", "#f"],
   ["free-variable", "(fvar-id t)", "t"],
@@ -73,7 +70,6 @@
   ["compile", "(binder-info t)", "t"],
   ["declaration-of", "(const-name c)", "c", 2],
   ["declaration-of", "(const-name c)", "c", 3],
-  ["read-back", "(closure-info v)", "v"],
   ["level-of", "(read-back type)", "type"],
   ["level-of", "(read-back s)", "s"],
   ["proposition?", "(read-back type)", "type"],
@@ -81,7 +77,6 @@
   ["infer-type", "(close t vals)", "vals"],
   ["infer-type", "(read-back f)", "f"],
   ["infer-type", "(binder-name t)", "t"],
-  ["infer-type", "(binder-info t)", "t"],
   ["infer-type", "(binder-name t)", "t", 3],
   ["infer-type", "(later env (binder-body t) vals)", "env"],
   ["infer-type", "(later env (binder-body t) vals)", "(binder-body t)"],
@@ -89,7 +84,6 @@
   ["infer-type", "(binder-body t)", "t", 2],
   ["check-type", "(close t vals)", "t"],
   ["check-type", "(close t vals)", "vals"],
-  ["check-type", "(read-back found)", "found"],
   ["check-type", "(read-back type)", "type"],
   ["infer-sort", "(value-of env t)", "env"],
   ["infer-sort", "(value-of env t)", "t"]]},
@@ -141,9 +135,6 @@
  "mistakes": [
   ["recursor-rule", "(recursor-proofs? r)", "#t"],
   ["recursor-rule", "(recursor-proofs? r)", "r"]]},
-{"why": "A check where none is asked for, of a term that has been checked before.  It costs time and passes.",
- "mistakes": [
-  ["infer-type", "check?", "#t", 2]]},
 {"why": "A second check: the door of the kernel, or typing the term, has asked this before.",
  "mistakes": [
   ["value-of", "(if (> (term-range t) 0) (refuse \"loose bound variable\" t))", "#t"],

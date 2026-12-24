@@ -65,6 +65,14 @@
     (first-level-overlooked
      ("(loop (cdr ls) (flags-or f (level-flags (car ls))))"
       "(loop (cdr ls) (level-flags (car ls)))"))
+    (terms-with-one-hash
+     ("(or (eq? a b)\n      (and (= (term-hash a) (term-hash b))"
+      "(or (= (term-hash a) (term-hash b))\n      (and (eq? a b)"))
+    (names-with-one-hash
+     ("((const) (and (eq? (const-name a) (const-name b))" "((const) (and #t"))
+    (looks-without-end ("(< (* 4 looks) (+ 4000 (- step-limit steps-left)))" "#t"))
+    (no-looks-at-all ("(< (* 4 looks) (+ 4000 (- step-limit steps-left)))" "#f"))
+    (looks-not-renewed ("(set! looks 0)" "#t"))
     ;; Typing.
     (argument-not-checked
      ("(if check? (check env (car args) (instantiate* (binder-type type) vals)))" "#t"))
@@ -108,7 +116,8 @@
      ("(and (level=? (car x) (car y)) (loop (cdr x) (cdr y)))" "#t"))
     (second-level-ignored
      ("(and (level=? (car x) (car y)) (loop (cdr x) (cdr y)))" "(level=? (car x) (car y))"))
-    (constants-by-levels-only ("(and (eq? (const-name a) (const-name b))" "(and #t"))
+    (constants-by-levels-only
+     ("(and (eq? (const-name a) (const-name b))\n       (let loop" "(and #t\n       (let loop"))
     (variables-all-equal ("(if (eqv? (fvar-id a) (fvar-id b)) #t 'unknown)" "#t"))
     (functions-all-equal ("((fvar) (eqv? (fvar-id f) (fvar-id g)))" "((fvar) #t)"))
     (proofs-of-anything-equal ("(if (def-eq? env type (infer env b #f)) 'yes 'no)" "'yes"))
@@ -129,7 +138,9 @@
      ("must be a proposition\" name type)))\n  (check-closed name params value)"
       "must be a proposition\" name type)))"))
     (steps-not-renewed
-     ("(lambda args (set! steps-left step-limit) (apply f args))" "(lambda args (apply f args))"))
+     ("(set! steps-left step-limit)\n    (set! looks" "(set! looks"))
+    (any-number-for-an-index
+     ("(and (exact-integer? i) (<= 0 i 1000000))" "#t"))
     (levels-kept-as-given ("(mk-const name (copy levels))" "(mk-const name levels)"))
     (anything-for-the-name-of-a-variable
      ("(if (symbol? name) (apply make name parts)" "(if #t (apply make name parts)"))

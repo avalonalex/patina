@@ -16,7 +16,7 @@
    level? level-kind level-a level-b (rename door:level-substitute level-substitute)
    (rename door:level=? level=?) (rename door:level<=? level<=?)
    ;; terms
-   mk-bvar mk-sort mk-app (rename door:mk-lam mk-lam) (rename door:mk-pi mk-pi)
+   (rename door:mk-bvar mk-bvar) mk-sort mk-app (rename door:mk-lam mk-lam) (rename door:mk-pi mk-pi)
    (rename door:mk-let mk-let) (rename door:mk-const mk-const)
    term? bvar? fvar? sort? const? app? lam? pi? let?
    bvar-index fvar-id fvar-name fvar-type sort-level

@@ -440,7 +440,7 @@
 
 ;; When a function is declared its equations cannot refuse it any more.  One that needs too many
 ;; steps is left out.
-(set-step-limit! 740)
+(set-step-limit! 440)
 (prints ("dear.eq_2 is left out: (kernel) gave up; steps allowed:\n"
          (def (dear (n : Nat)) Nat (match n (zero (* 9 9)) ((succ k) (+ (dear k) (* 7 7)))))))
 (set-step-limit! 5000000)

@@ -28,10 +28,9 @@ SECOND = os.path.join(mutate.HERE, 'second')
 # Tests of the suite to which the second kernel answers something else, and why that is right as well.
 KNOWN = {
     ('check', 'Lean accepts it: a cast that still waits for its proof'),    # it knows that this is a function, as Lean does
-    ('door', 'a term that doubles 60 times'),                               # it sees that this is a small term
-    ('door', 'after giving up, each question is answered'),                 # so there is no giving up
     ('questions', 'too few levels, or too many'),                           # it looks every constant up when it computes,
-    ('questions', 'a name that is not declared stays as it is')}            # and refuses what the first leaves alone
+    ('questions', 'a name that is not declared stays as it is'),            # and refuses what the first leaves alone
+    ('questions', 'a value in a type that doubles 60 times')}               # it writes the type out, and gives up
 STEPS = 200000
 PIECE = 1000                            # questions in one process
 SECONDS = 120                           # and how long it may take

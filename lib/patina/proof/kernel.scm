@@ -14,6 +14,16 @@
   (set! steps-left (- steps-left 1))
   (if (< steps-left 0) (refuse "gave up; steps allowed:" step-limit)))
 
+;; Some questions have a shortcut: to see that two terms are the same one, or to find
+;; an answer that is known.  But whoever looks for a shortcut may look in vain.  So all
+;; looks together get a quarter of the steps that the rest of the work takes, and 1,000
+;; more.  If there are none left, the answer is found without.  They do not count for
+;; the limit.
+(define looks 0)
+(define (may-look?)
+  (and (< (* 4 looks) (+ 4000 (- step-limit steps-left)))
+       (begin (set! looks (+ looks 1)) #t)))
+
 ;; A list can be long, so walks over lists count too: `length`, `memq` and `assq`.
 (define (size l)
   (let loop ((l l) (n 0)) (if (null? l) n (begin (step!) (loop (cdr l) (+ n 1))))))
@@ -46,17 +56,25 @@
     ((succ) (level-max a b))
     (else (if (eq? a b) a (level-of-two 'imax a b)))))
 
-;; The same tree, not merely the same number.
-(define (level-same? a b)
-  (step!)
-  (or (eq? a b)
-      (and (eq? (level-kind a) (level-kind b))
-           (case (level-kind a)
-             ((zero) #t)
-             ((param) (eq? (level-a a) (level-a b)))
-             ((succ) (level-same? (level-a a) (level-a b)))
-             (else (and (level-same? (level-a a) (level-a b))
-                        (level-same? (level-b a) (level-b b))))))))
+;; The same tree, not merely the same number.  With may-look? a no may be a mistake.
+(define (same-level? go-on?)
+  (define (same? a b)
+    (and (go-on?)
+         (or (eq? a b)
+             (and (eq? (level-kind a) (level-kind b))
+                  (case (level-kind a)
+                    ((zero) #t)
+                    ((param) (eq? (level-a a) (level-a b)))
+                    ((succ) (same? (level-a a) (level-a b)))
+                    (else (and (same? (level-a a) (level-a b))
+                               (same? (level-b a) (level-b b)))))))))
+  same?)
+(define level-same? (same-level? (lambda () (step!) #t)))
+(define level-seen-same? (same-level? may-look?))
+(define (levels-seen-same? x y)
+  (or (eq? x y)
+      (and (pair? x) (pair? y)
+           (level-seen-same? (car x) (car y)) (levels-seen-same? (cdr x) (cdr y)))))
 
 (define (level-parameters l found)
   (step!)
@@ -148,11 +166,20 @@
 ;;; bound-variable index that points outside the term, so 0 means there is
 ;;; none.  `flags` is 1 if a free variable occurs, 2 if a level parameter
 ;;; does, 3 for both.  They let a walk stop early.
+;;; hash: a number made from all its parts.  Two terms that are the same have the
+;;; same hash, so if the hashes differ nobody has to look further.  Nothing is ever
+;;; called equal because its hashes are.
+
+(define (mix a b) (let ((c (+ (* 31 a) b 1))) (modulo (* c c) 16777213)))
+(define (name-hash name)                ; what is no symbol is refused elsewhere
+  (let* ((s (if (symbol? name) (symbol->string name) "")) (end (string-length s)))
+    (let loop ((i (max 0 (- end 16))) (h 0))
+      (if (= i end) h (loop (+ i 1) (mix h (char->integer (string-ref s i))))))))
 
 (define-record-type <term>
-  (make-term kind range flags a b c d)
+  (make-term kind hash range flags a b c d)
   term?
-  (kind term-kind) (range term-range) (flags term-flags)
+  (kind term-kind) (hash term-hash) (range term-range) (flags term-flags)
   (a term-a) (b term-b) (c term-c) (d term-d))
 
 (define (kind? k) (lambda (t) (eq? (term-kind t) k)))
@@ -188,23 +215,26 @@
 
 (define (level-flags l) (if (level-has-param? l) 2 0))
 
-(define (mk-bvar i) (make-term 'bvar (+ i 1) 0 i #f #f #f))
-(define (mk-sort l) (make-term 'sort 0 (level-flags l) l #f #f #f))
-(define (mk-const name levels)
-  (make-term 'const 0
+(define (mk-bvar i) (make-term 'bvar i (+ i 1) 0 i #f #f #f))
+(define (mk-sort l) (make-term 'sort 1 0 (level-flags l) l #f #f #f))
+;; The hash is that of the name alone, so a copy with other levels has the same one.
+(define (mk-const name levels) (const-with (name-hash name) name levels))
+(define (const-with hash name levels)
+  (make-term 'const hash 0
              (let loop ((ls levels) (f 0))
                (if (null? ls) f (loop (cdr ls) (flags-or f (level-flags (car ls))))))
              name levels #f #f))
 (define (mk-app f a)
-  (make-term 'app (max (term-range f) (term-range a))
+  (make-term 'app (mix (term-hash f) (term-hash a)) (max (term-range f) (term-range a))
              (flags-or (term-flags f) (term-flags a)) f a #f #f))
 (define (binder kind name type body info)
-  (make-term kind (max (term-range type) (- (term-range body) 1))
+  (make-term kind (mix (term-hash type) (term-hash body))
+             (max (term-range type) (- (term-range body) 1))
              (flags-or (term-flags type) (term-flags body)) type body name info))
 (define (mk-lam name type body info) (binder 'lam name type body info))
 (define (mk-pi name type body info) (binder 'pi name type body info))
 (define (mk-let name type value body)
-  (make-term 'let
+  (make-term 'let (mix (term-hash value) (term-hash body))
              (max (term-range type) (term-range value) (- (term-range body) 1))
              (flags-or (term-flags type)
                        (flags-or (term-flags value) (term-flags body)))
@@ -216,12 +246,31 @@
 (define next-id 0)
 (define (fresh-fvar name type)
   (set! next-id (+ next-id 1))
-  (make-term 'fvar 0 1 next-id name type 'explicit))
+  (make-term 'fvar next-id 0 1 next-id name type 'explicit))
 ;; info is what a binder made from the variable will say: explicit or implicit.
 ;; The kernel never looks at it; it is for the reader and the elaborator.
 (define fvar-info term-d)
 (define (implicit v)
-  (make-term 'fvar 0 1 (fvar-id v) (fvar-name v) (fvar-type v) 'implicit))
+  (make-term 'fvar (fvar-id v) 0 1 (fvar-id v) (fvar-name v) (fvar-type v) 'implicit))
+
+;; The same term, but for the names of bound variables?  A no may be a mistake.
+(define (term-same? a b)
+  (or (eq? a b)
+      (and (= (term-hash a) (term-hash b))
+           (eq? (term-kind a) (term-kind b))
+           (may-look?)
+           (case (term-kind a)
+             ((bvar) (= (bvar-index a) (bvar-index b)))
+             ((fvar) (eqv? (fvar-id a) (fvar-id b)))
+             ((sort) (level-seen-same? (sort-level a) (sort-level b)))
+             ((const) (and (eq? (const-name a) (const-name b))
+                           (levels-seen-same? (const-levels a) (const-levels b))))
+             ((app) (and (term-same? (app-fn a) (app-fn b)) (term-same? (app-arg a) (app-arg b))))
+             ((lam pi) (and (term-same? (binder-type a) (binder-type b))
+                            (term-same? (binder-body a) (binder-body b))))
+             (else (and (term-same? (let-type a) (let-type b))
+                        (term-same? (let-value a) (let-value b))
+                        (term-same? (let-body a) (let-body b))))))))
 
 (define (apply-term f args)
   (if (null? args) f (begin (step!) (apply-term (mk-app f (car args)) (cdr args)))))
@@ -296,9 +345,9 @@
         (cond ((< (term-flags t) 2) t)
               ((sort? t) (mk-sort (level-substitute (sort-level t) params levels)))
               ((const? t)
-               (mk-const (const-name t)
-                         (map (lambda (l) (level-substitute l params levels))
-                              (const-levels t))))
+               (const-with (term-hash t) (const-name t)
+                           (map (lambda (l) (level-substitute l params levels))
+                                (const-levels t))))
               (else (map-parts t depth walk))))))
 
 ;;;; Environments
@@ -516,7 +565,7 @@
 
 ;; #t, #f, or 'unknown when the two must be computed further.
 (define (quick-eq env a b)
-  (cond ((eq? a b) #t)
+  (cond ((term-same? a b) #t)
         ((not (eq? (term-kind a) (term-kind b))) 'unknown)
         (else
          (case (term-kind a)
@@ -984,7 +1033,13 @@
 ;;; steps, so only one thread may use it at a time.
 
 (define (question f)
-  (lambda args (set! steps-left step-limit) (apply f args)))
+  (lambda args
+    (set! steps-left step-limit)
+    (set! looks 0)
+    (apply f args)))
+;; An index says how many binders to go outwards.
+(define (door:mk-bvar i)
+  (if (and (exact-integer? i) (<= 0 i 1000000)) (mk-bvar i) (refuse "not an index" i)))
 (define (proper l) (if (list? l) l (refuse "not a list")))      ; it may go round in a circle
 (define (copy l) (list-copy (proper l)))
 (define (copy-pairs l) (map (lambda (p) (cons (car p) (cdr p))) (proper l)))

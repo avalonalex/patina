@@ -39,9 +39,9 @@
 (test-equal "loose, under a binder" loose-variable
   (outcome (add-definition! env 'a '() (arrow nat nat) (mk-lam 'x nat (mk-bvar 1) 'explicit))))
 ;; Lean 4 keeps this number in 20 bits, and until 2025 it read one too large for
-;; them as "none" (lean4#8554).
-(test-equal "loose, 2^64 binders out" loose-variable
-  (outcome (add-definition! env 'a '() nat (mk-bvar 18446744073709551616))))
+;; them as "none" (lean4#8554).  This kernel makes none above a million.
+(test-equal "loose, a million binders out, and 2^64" (list loose-variable "(kernel) not an index")
+  (map (lambda (i) (outcome (add-definition! env 'a '() nat (mk-bvar i)))) '(1000000 18446744073709551616)))
 (test-equal "loose, in a theorem's proof" loose-variable
   (outcome (add-theorem! env 'a '() (core->term '(forall ((p Prop)) (-> p p))) (mk-bvar 0))))
 (test-equal "free, in an axiom" free-variable (outcome (add-axiom! env 'a '() false)))
