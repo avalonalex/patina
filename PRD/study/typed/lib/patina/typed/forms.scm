@@ -114,7 +114,8 @@
             (if (is-form? (car c) type-else sc)
                 (if (pair? (cdr cs)) (wrong c "else needs something to do, and it comes last")
                     (run sc))
-                (let ((tests (map (lambda (d) (same-value (still r sc) (constant-result (strip d))))
+                (let ((tests (map (lambda (d)
+                                    (same-value 'eqv? (still r sc) (constant-result (strip d))))
                                   (if (list? (car c)) (car c)
                                       (wrong c (list "a clause of case begins with a list of data;"
                                                      "or it is the last, and begins with else"))))))

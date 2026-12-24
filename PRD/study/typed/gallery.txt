@@ -117,6 +117,17 @@ in basics.scm
 (define (color n) (if (and (integer? n) (<= 0 n) (< n 3)) (vector-ref (vector 'red 'green 'blue) n) 'none))
 (color 1.0)
 
+# two-objects-for-one-number
+If eq? says no, two whole numbers are different.
+in rules.scm
+- (if (eq? name 'eq?) (says-too f) (list f (opposite f)))
++ (list f (opposite f))
+(: f (-> Integer Integer Integer))
+(define (f a b) (if (= a b) (if (eq? a b) 1 (car '())) 0))
+(: big (-> Integer Integer))
+(define (big n) (* n n))
+(f (big 1000000000000000) (big 1000000000000000))
+
 # infinity
 Every real number is near a rational one.
 in basics.scm

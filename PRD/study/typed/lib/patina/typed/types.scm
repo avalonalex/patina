@@ -2,7 +2,7 @@
 ;;; with equal? and printed.
 ;;;   any                          every value
 ;;;   int frac float complex       exact integers; other exact reals; inexact reals; other numbers
-;;;   true false null char string symbol bytes eof void port other     one kind of value each
+;;;   true false null char string symbol bytes eof void port error other      one kind of value each
 ;;;   procedure vector record      any procedure, any vector, any record
 ;;;   (sym s) (text s)             the symbol s alone; a string that is written in the program
 ;;;   (pair A D)  (vec A)          a pair; a vector of As
@@ -71,7 +71,7 @@
 (define any-list (list-of 'any))
 (define everything                      ; `any`, taken apart
   '(null (pair any any) int frac float complex true false char string symbol vector bytes procedure
-    record eof void port other))
+    record eof void port error other))
 
 ;;; Definitions: of a named type, name -> (parameters type types-of-the-values-it-takes); of a
 ;;; record type, name -> (parameters field-types changes test readers), where changes says of each
@@ -241,12 +241,14 @@
 ;;;   (and P ...) (or P ...)
 (define yes '(and))
 (define no '(or))
-(define (conj f g)                 ; both.  Each part is written as it is where the others are known
-  (let* ((g (where-known f g)) (f (where-known g f)))
+;; The second is written as it is where the first is known, or is not so.  The order stays: a test
+;; may make no sense without the ones before it.
+(define (conj f g)                      ; both
+  (let ((g (where-known f g)))
     (cond ((equal? f yes) g) ((equal? g yes) f) ((or (equal? f no) (equal? g no)) no)
           (else (cons 'and (append (parts-of 'and f) (parts-of 'and g)))))))
-(define (disj f g)        ; at least one.  Each part is written as it is where the others are not so
-  (let* ((g (where-denied f g)) (f (where-denied g f)))
+(define (disj f g)                      ; at least one
+  (let ((g (where-denied f g)))
     (cond ((equal? f no) g) ((equal? g no) f) ((or (equal? f yes) (equal? g yes)) yes)
           (else (one-or-other (append (parts-of 'or f) (parts-of 'or g)))))))
 ;; Where o is a T or o is a U, o is a (U T U).

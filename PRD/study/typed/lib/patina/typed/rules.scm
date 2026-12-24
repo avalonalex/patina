@@ -45,29 +45,48 @@
 (define (element-of t)
   (join* (map (lambda (m) (if (tagged? m 'pair) (second m) none)) (members t))))
 
-;;; Tests.
-(define (same-value a b)                ; what (eqv? a b) says, a result
-  (define (one? t) (or (memq t '(null true false eof)) (tagged? t 'sym)))
+;;; Tests.  What eq?, eqv? or equal? says about a and b, two facts: for yes and for no.  From a no
+;;; of eq? nothing follows about numbers, because a large number can be there twice.
+(define (same-value name a b)
+  (define (one? t) (or (memq t '(null true false)) (tagged? t 'sym)))
   (let ((ta (result-type a)) (tb (result-type b)) (a (result-object a)) (b (result-object b)))
     (define (is o t) (list (list 'is o t) (list 'isnt o t)))
-    (cond ((and (fits? ta 'int) (fits? tb 'int)) (let ((f (same a b))) (list f (opposite f))))
-          ((one? tb) (is a tb)) ((one? ta) (is b ta))
-          ((and (fits? tb 'int) (null? (terms-of (->sum b)))) (list (list 'is a 'int) yes))
-          (else (list yes yes)))))
-(define (same-rule)
+    (define says (answers name (if (before? a b) (list a b) (list b a))))
+    (define (says-too f) (list (conj f (first says)) (second says)))
+    (cond ((one? tb) (is a tb)) ((one? ta) (is b ta))
+          ((and (fits? ta 'int) (fits? tb 'int))
+           (let ((f (same a b))) (if (eq? name 'eq?) (says-too f) (list f (opposite f)))))
+          ((known-number b) (says-too (conj (list 'is a 'int) (same a b))))
+          (else says))))
+;; That name says yes or no to these values, as two facts.  They have to have names, because what is
+;; made twice, such as a pair, is not the same.  For eq? that is also true of numbers.
+(define (answers name os)
+  (define (one-value? o)
+    (cond ((or (integer? o) (sum? o)) (or (integer? o) (memq name '(eqv? memv))))
+          ((memq (car o) '(car cdr)) (one-value? (second o)))
+          ((eq? (car o) 'field) (one-value? (third o))) (else #f)))
+  (if (and (memq name '(eq? eqv? memq memv)) (every? one-value? os))
+      (list (cons 'holds (cons name os)) (cons 'fails (cons name os))) (list yes yes)))
+(define (same-rule name)
   (rule-of 2 2 (lambda (e rs sc want)
-                 (let ((facts (same-value (still (car rs) sc) (still (cadr rs) sc))))
+                 (let ((facts (same-value name (still (car rs) sc) (still (cadr rs) sc))))
                    (answer (first facts) (second facts))))))
-(define (member-rule name)              ; (memv x '(a b c)) tells which one x is
+(define (member-rule name same)         ; (memv x '(a b c)) tells which one x is
   (lambda (e sc want)
     (let* ((rs (type-all (cdr e) sc)) (inside (learn* rs sc))
            (r (call-with (value (type-named name)) rs e sc want))
            (l (and (= 2 (length rs)) (result-object (second rs)))))
-      (if (or (never? r) (not (and (pair? l) (eq? (car l) 'quote) (list? (second l))))) r
-          (let ((facts (map (lambda (d) (same-value (still (first rs) inside) (constant-result d)))
-                            (second l))))
-            (make-result (result-type r) (conj (result-then r) (disj* (map first facts)))
-                         (conj (result-else r) (conj* (map second facts))) (result-object r)
+      (define (facts)
+        (if (not (and (pair? l) (eq? (car l) 'quote) (list? (second l))))
+            (answers name (list (result-object (first rs)) l))
+            (let ((each (map (lambda (d)
+                               (same-value same (still (first rs) inside) (constant-result d)))
+                             (second l))))
+              (list (disj* (map first each)) (conj* (map second each))))))
+      (if (or (never? r) (not l)) r
+          (let ((facts (facts)))
+            (make-result (result-type r) (conj (result-then r) (first facts))
+                         (conj (result-else r) (second facts)) (result-object r)
                          (result-after r)))))))
 (define (compare-rule op)
   (rule-of 2 #f

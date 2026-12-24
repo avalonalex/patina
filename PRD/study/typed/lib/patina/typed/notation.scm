@@ -112,11 +112,23 @@
                       sc)))))
 
 ;;; Terms and tests in types are written as a program would write them.
-(define sizes '(length vector-length string-length bytevector-length))
+(define sizes                           ; and of what
+  (list (cons 'length any-list) '(vector-length . vector) '(string-length . string)
+        '(bytevector-length . bytes)))
+(define parts-in-types (append '((car pair any any) (cdr pair any any)) sizes))
+;; Each part has to be of the type that the procedure takes, as in a program; and + - * are only for
+;; whole numbers here.  At a first look that may not be known yet.  Then there is a second one.
+(define types-known? (make-parameter #t))
+(define (part-in-type e part o t sc . why)      ; o, the object for a part of e; it has to be a t
+  (if (and (types-known?) (not (prove (list 'is o t) sc)))
+      (apply wrong e (list (vector part) "has to be" (vector (show t))) why))
+  o)
 (define (parse-term e sc)
-  (define (go e) (parse-term e sc))
-  (define (sum-of e) (->sum (go e)))
-  (cond ((whole? e) (constant e))
+      (define (go part t) (part-in-type e part (parse-term part sc) t sc))
+  (define (sum-of part)
+    (->sum (part-in-type e part (parse-term part sc) 'int sc
+                         "in a type, + - * are for whole numbers")))
+  (cond ((or (number? e) (string? e) (char? e) (boolean? e)) (literal e))
         ((identifier? e)
          (let ((b (lookup e sc)))
            (case (and b (car b))
@@ -133,8 +145,9 @@
                                 (list "nothing with this name is known here;"
                                       "a type can mention the parameters that come before it")))))))
         ((not (and (pair? e) (list? e))) (wrong e "this cannot stand in a type"))
-        ((and (memq (car e) sizes) (= 2 (length e))) (part-of (car e) (go (second e))))
-        ((and (memq (car e) '(car cdr)) (= 2 (length e))) (part-of (car e) (go (second e))))
+                ((and (assq (car e) parts-in-types) (= 2 (length e)))
+         (part-of (car e) (go (second e) (cdr (assq (car e) parts-in-types)))))
+        ((and (eq? (car e) 'quote) (= 2 (length e))) (literal (strip (second e))))
         (else
          (case (car e)
            ((+) (sum->object (fold (lambda (a s) (plus s (sum-of a))) (constant 0) (cdr e))))
@@ -146,25 +159,36 @@
            (else
             (let* ((b (lookup (car e) sc)) (i (and b (eq? (car b) 'procedure)
                                                    (tagged? (second b) 'rule) (fourth (second b)))))
-              (if i (list 'field i (go (second e)) (cddr b))
+              (if (and i (= 2 (length e)))
+                  (list 'field i
+                        (go (second e) (second (first (fn-params (third (second b)))))) (cddr b))
                   (wrong e "this cannot stand in a type"))))))))
 (define (same-length? es formals)
   (cond ((pair? formals) (and (pair? es) (same-length? (cdr es) (cdr formals))))
         (else (or (not (null? formals)) (null? es)))))
-(define (parse-facts tests sc) (conj* (map (lambda (p) (parse-fact p sc)) tests)))
+;; Each test is only asked if the ones before it said yes.
+(define (parse-facts tests sc)
+  (let loop ((ps tests) (sc sc) (known yes))
+    (if (null? ps) known
+        (let ((f (parse-fact (car ps) sc)))
+          (loop (cdr ps) (or (assume f sc) sc) (conj known f))))))
 (define (parse-fact p sc)
-  (cond ((eq? p #t) yes) ((eq? p #f) no)
+    (cond ((eq? p #t) yes) ((eq? p #f) no)
+        ((identifier? p) (list 'isnt (parse-term p sc) 'false))
         ((not (and (pair? p) (list? p))) (wrong p "this is not a test"))
         ((let ((n (assq (car p) '((not . 1) (: . 2))))) (and n (not (= (cdr n) (length (cdr p))))))
          (wrong p "the number of arguments is not right"))
         (else
          (case (car p)
            ((and) (parse-facts (cdr p) sc))
-           ((or) (disj* (map (lambda (q) (parse-fact q sc)) (cdr p))))
+           ((or) (opposite (parse-facts (map (lambda (q) (list 'not q)) (cdr p)) sc)))
            ((not) (opposite (parse-fact (second p) sc)))
-           ((< <= = > >=) (if (< (length p) 3) (wrong p "this needs two numbers"))
-            (compare (car p) (map (lambda (e) (parse-term e sc)) (cdr p))
-                     (lambda (o) (fits? (type-of-object o sc) 'int))))
+           ((< <= = > >=)
+            (if (< (length p) 3) (wrong p "this needs two numbers"))
+            (let ((os (map (lambda (e) (parse-term e sc)) (cdr p)))
+                  (t (if (eq? (car p) '=) number real)))
+                            (for-each (lambda (e o) (part-in-type p e o t sc)) (cdr p) os)
+              (compare (car p) os (lambda (o) (fits? (type-of-object o sc) 'int)))))
            ((:) (list 'is (parse-term (second p) sc) (parse (third p) sc)))
            (else
             (let ((b (lookup (car p) sc)))
@@ -173,22 +197,33 @@
               (if (and (tagged? (second b) 'lam)
                        (not (same-length? (cdr p) (text-formals (text-of (second b))))))
                   (wrong p "the number of arguments is not right"))
-              (let* ((os (map (lambda (e) (parse-term e sc)) (cdr p)))
-                     (type (if (tagged? (second b) 'rule) (third (second b)) (second b)))
-                     (says (if (says-all? type) yes
-                               (if (steady? (car p) sc) (cons 'holds (cons (cddr b) os))
-                                   (wrong p (list "I do not see that" (car p)
-                                              "always gives the same answer for the same arguments,"
-                                              "so a type cannot speak of it"))))))
-                (if (tagged? type 'fn 'both)    ; the test has to take these values
-                    (apply-type type (map (lambda (o) (named (value (type-of-object o sc) o))) os) p
-                                sc #f))
-                (if (and (tagged? type 'fn) (fn-test type))
-                    (conj (substitute-in-fact (map (lambda (p o) (cons (first p) o))
-                                                   (fn-params type) os)
-                                              (first (fn-test type)))
-                          says)
-                    says))))))))
+                            (let* ((os (map (lambda (e) (parse-term e sc)) (cdr p)))
+                     (rs (map (lambda (o) (named (value (type-of-object o sc) o))) os))
+                     (type (second b)) (says (cons 'holds (cons (cddr b) os))))
+                (define (unclear)
+                  (wrong p (list "I do not see that" (car p)
+                                 "always gives the same answer for the same arguments,"
+                                 "so a type cannot speak of it")))
+                (cond ((tagged? type 'rule) (fact-by-rule p (second type) rs sc unclear))
+                      ((not (or (says-all? type) (steady? (car p) sc))) (unclear))
+                      (else
+                       (apply-type type rs p sc #f)     ; it has to take these values
+                       (if (not (and (tagged? type 'fn) (fn-test type))) says
+                           (conj (substitute-in-fact (map (lambda (p o) (cons (first p) o))
+                                                          (fn-params type) os)
+                                                     (first (fn-test type)))
+                                 (if (says-all? type) yes says))))))))))))
+;; What a program learns from a yes of the test p.  It has to be all that a yes means: after a no
+;; it cannot be.
+(define (fact-by-rule p rule rs sc unclear)
+  (let ((r (attempt (lambda ()
+                      (rule (cons (car p) (map (lambda (r) (lambda (sc want) r)) rs)) sc #f)))))
+    (cond ((not r) (wrong p (list (car p) "does not take this")))
+          ((or (any? (lambda (f) (eq? (car f) 'holds)) (parts-of 'and (result-then r)))
+               (equal? (result-then r) (opposite (result-else r)))
+               (equal? (result-else r) (opposite (result-then r))))
+           (result-then r))
+          (else (unclear)))))
 ;; whole? tells whether an object is a whole number.  Sums are only about those.  Of other numbers
 ;; it is remembered what a test said, and no more.
 (define (compare op os whole?)
@@ -213,7 +248,7 @@
     (null '())
     (char Char) (string String) (symbol Symbol) (bytes Bytevector) (eof Eof) (void Void)
     (procedure Procedure) (vector Vector)
-    (record Record) (port Port) (other Other)))
+    (record Record) (port Port) (error Error) (other Other)))
 (define shorter
   `((,none Nothing) (,boolean Boolean) (,real Real) (,number Number) ((or int frac) Rational)))
 (define (show t)
@@ -300,7 +335,7 @@
                      (filter (lambda (t) (< (cdr t) 0)) (terms-of s)))))
       (k down up c)))
   (case (car f)
-        ((is) (let ((test (assoc (third f) tests-for-kinds)))
+    ((is) (let ((test (assoc (third f) tests-for-kinds)))
             (if test (list (cdr test) (show-object (second f)))
                 (list ': (show-object (second f)) (show (third f))))))
     ((isnt) (list 'not (show-fact (cons 'is (cdr f)))))
@@ -310,7 +345,10 @@
                                 (list '= (show-sum (if (< c 0) (- c) 0) down)
                                       (show-sum (if (> c 0) c 0) up)))))
     ((ge) (sides (second f) (lambda (down up c)
-                              (cond ((= c -1) (list '< (show-sum 0 down) (show-sum 0 up)))
+                              (cond ((or (= c -1)           ; or an index, and the size of something
+                                         (and (< c 0) (pair? up) (null? (cdr up)) (= 1 (cdar up))
+                                              (pair? (caar up)) (assq (caaar up) sizes)))
+                                     (list '< (show-sum (- (- c) 1) down) (show-sum 0 up)))
                                     ((< c 0) (list '<= (show-sum (- c) down) (show-sum 0 up)))
                                     (else (list '<= (show-sum 0 down) (show-sum c up)))))))
     ((or) (if (and (= 3 (length f)) (eq? 'ge (car (second f))) (eq? 'ge (car (third f)))

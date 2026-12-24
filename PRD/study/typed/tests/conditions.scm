@@ -76,4 +76,85 @@
   (: least (-> (l : (Listof Integer) where (sorted? l) (pair? l)) Integer))
   (define (least l) (car l))
   (least '(1 2)))
+;;; A test in a type means what it means in a program.
+(good positive-or-not-zero
+  (: f (-> (n : Integer where (positive? n)) Integer))
+  (define (f n) (quotient 10 n))
+  (: g (-> (n : Integer where (not (zero? n))) Integer))
+  (define (g n) (quotient 10 n))
+  (define (h n) (if (positive? n) (+ (f n) (g n)) 0))
+  (list (f 3) (g -3) (h 5) (h 0))
+  (3 -3 4 0))
+(bad positive-is-not-seen
+  (: f (-> (n : Integer where (positive? n)) Integer))
+  (define (f n) (quotient 10 n))
+  (define (g n) (if (<= 0 n) (f n) 0))
+  (g 0))
+(good a-symbol-but-not-that-one
+  (: f (-> (x : (U Symbol Integer) where (not (eq? x 'none))) (U Integer #t)))
+  (define (f x) (if (symbol? x) (if (eq? x 'none) "never" #t) x))
+  (list (f 'some) (f 5))
+  (#t 5))
+(bad the-symbol-that-is-ruled-out
+  (: f (-> (x : (U Symbol Integer) where (not (eq? x 'none))) Any))
+  (define (f x) (if (eq? x 'none) (car '()) x))
+  (f 'none))
+(good one-of-two-symbols
+  (: turn (-> (d : Symbol where (memq d '(left right))) Symbol))
+  (define (turn d) (case d ((left) 'right) ((right) 'left)))
+  (define (try d) (if (memq d '(left right)) (turn d) d))
+  (list (try 'left) (try 'up))
+  (right up))
+(good a-variable-is-a-test
+  (: f (-> (x : (U #f Integer) where x) Integer))
+  (define (f x) (+ x 1))
+  (: g (-> (U #f Integer) Integer))
+  (define (g x) (if x (f x) 0))
+  (list (g 1) (g #f))
+  (2 0))
+(good an-assertion-of-the-same-object
+  (: f (-> (x : Any) (y : Any where (eq? x y)) Boolean))
+  (define (f x y) (if (pair? x) (pair? y) #f))
+  (: g (-> Any Any Boolean))
+  (define (g x y) (assert (eq? x y)) (f x y))
+  (let ((l (list 1))) (g l l))
+  #t)
+;; eq? may say no to two numbers that are the same, if they are large
+(bad eq-of-large-numbers
+  (: f (-> Integer Integer Integer))
+  (define (f a b) (if (= a b) (if (eq? a b) 1 (car '())) 0))
+  (: big (-> Integer Integer))
+  (define (big n) (* n n))
+  (f (big 1000000000000000) (big 1000000000000000)))
+(bad memq-of-large-numbers
+  (: f (-> Integer Integer))
+  (define (f a)
+    (if (= a 1000000000000000000000000) (if (memq a '(1000000000000000000000000)) 1 (car '())) 0))
+  (: big (-> Natural Integer))
+  (define (big n) (expt 10 n))
+  (f (big 24)))
+(good eqv-of-large-numbers
+  (: f (-> Integer Integer Integer))
+  (define (f a b) (if (= a b) (if (eqv? a b) 1 (car '())) 0))
+  (: big (-> Natural Integer))
+  (define (big n) (expt 10 n))
+  (list (f (big 30) (big 30)) (f 1 2))
+  (1 0))
+;; sums in types are for whole numbers: with other numbers, no question is ever settled by them
+(refused a-sum-of-real-numbers
+  (: at
+     (-> (v : (Vectorof Integer)) (x : Real where (<= 0 x) (< (* 2 x) (vector-length v))) Integer))
+  (define (at v x) (vector-ref v 0)))
+(refused the-length-of-a-number
+  (: f (-> (n : Integer where (< 0 (vector-length n))) Integer))
+  (define (f n) n))
+;; what holds of the parts of a condition is known to the parts after them
+(good a-part-that-needs-the-one-before
+  (: f (-> (x : Any where (pair? x) (number? (car x))) Number))
+  (define (f x) (car x))
+  (f '(1 2))
+  1)
+(refused a-part-that-comes-too-early
+  (: f (-> (x : Any where (number? (car x)) (pair? x)) Number))
+  (define (f x) (car x)))
 (finish)

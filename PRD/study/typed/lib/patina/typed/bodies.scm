@@ -195,7 +195,8 @@
         (make-result (result-type r) (result-then r) (result-else r) id
           (conj* (cons (list 'is id (type-now r sc))
                    (if (fits? (result-type r) 'int) (list (same id o))
-                       (map (lambda (size) (same (part-of size id) (part-of size o))) sizes))))))))
+                       (map (lambda (size) (same (part-of (car size) id) (part-of (car size) o)))
+                            sizes))))))))
 
 ;;; A type that is computed.  (type-rule! 'f compute): at a call of f, compute gets the types of the
 ;;; arguments, written as in a program, and gives the type that f has for this call; or #f, if it
@@ -343,9 +344,8 @@
                                        ids takes)))
                         (define-name! name ids (parse (second t) sc) takes))))
                 ts heads names ids))
-    (define-all (lambda (t sc) 'any))
-    (define-all parse)
-
+        (define-all (lambda (t sc) 'any))
+    (parameterize ((types-known? #f)) (define-all parse))
     (for-each (lambda (t name)
                 (if (and (pair? (cdr t)) (bottomless? (list 'use name) '()))
                     (wrong (first t) "this type is defined by nothing but itself")))

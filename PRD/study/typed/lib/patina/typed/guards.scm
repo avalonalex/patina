@@ -192,6 +192,7 @@
           (cons 'true (lambda (v) (eq? v #t))) (cons 'false not) (cons 'null null?)
           (cons 'char char?) (cons 'string string?) (cons 'symbol symbol?) (cons 'bytes bytevector?)
           (cons 'eof eof-object?) (cons 'vector vector?) (cons 'port port?)
+          (cons 'error error-object?)
           (cons 'void (lambda (v) (eq? v (if #f #f)))))))
 
 ;;; Conditions, at run time.

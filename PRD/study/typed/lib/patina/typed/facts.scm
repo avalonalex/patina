@@ -6,7 +6,7 @@
   (types scope-types)                   ; ((object . type) ...)
   (sums scope-sums)                     ; the sums that are at least 0
   (choices scope-choices)               ; the facts (or P ...) that are not decided
-  (said scope-said))                    ; the facts `holds` and `fails`
+    (said scope-said))                    ; `holds` and `fails`, and `isnt` where no type can say it
 (define empty-scope (make-scope '() '() '() '() '()))
 (define (with-names names sc)
   (make-scope names (scope-types sc) (scope-sums sc) (scope-choices sc) (scope-said sc)))
@@ -120,7 +120,8 @@
                        ((member (cons 'or left) (scope-choices sc)) sc)
                        (else (with-choices (cons (cons 'or left) (scope-choices sc)) sc)))))
          ((is) (let ((o (second f)) (t (bare (third f))))
-                 (cond ((tagged? t 'such)
+                 (cond ((member (opposite f) (scope-said sc)) #f)
+                       ((tagged? t 'such)
                         (assume (such-fact-of t o) (assume (list 'is o (such-type t)) sc)))
                        ((tagged? o 'values)
                         (if (not (eqv? (how-many t) (length (cdr o)))) sc
@@ -130,8 +131,12 @@
                                                 (parts t)))
                                     sc)))
                        (else (narrow o (lambda (u) (meet u t)) sc)))))
-         ((isnt) (if (tagged? (second f) 'values) sc
-                     (narrow (second f) (lambda (u) (minus u (third f))) sc)))
+         ((isnt)
+          (let* ((o (second f)) (t (third f))
+                 (new (and (not (tagged? o 'values)) (narrow o (lambda (u) (minus u t)) sc))))
+            (cond ((tagged? o 'values) sc)
+                  ((or (not new) (member f (scope-said new)) (none? (meet (type-of o new) t))) new)
+                  (else (with-said f new)))))
          ((ge) (let ((s (second f)))
                  (if (null? (terms-of s)) (and (>= (constant-of s) 0) sc) (with-sum s sc))))
          ((zero) (assume (list 'ge (second f)) (assume (list 'ge (negative (second f))) sc)))
@@ -180,7 +185,10 @@
 ;; type: both are kept, and `sub` looks at the older one too.
 (define (remembered o sc)
   (let ((t (type-of o sc))) (if (tagged? t 'var 'own) (with-type o t sc) sc)))
-(define (narrow o change sc)
+(define (narrow o change-type sc)
+  (define (change t)
+    (fold (lambda (f t) (if (and (eq? (car f) 'isnt) (equal? o (second f))) (minus t (third f)) t))
+          (change-type t) (scope-said sc)))
   (cond ((or (sum? o) (and (pair? o) (memq (car o) '(length vector-length string-length
                                                      bytevector-length times))))
          (and (not (none? (change 'int))) sc))

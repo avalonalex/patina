@@ -1304,7 +1304,7 @@ It needs an integer that is right *for this vector*. With `where` a type can say
 ```text
 c
 in (element (vector 'a 'b 'c) 3)
-   I cannot see that (<= 4 (vector-length (vector 'a 'b 'c)))
+   I cannot see that (< 3 (vector-length (vector 'a 'b 'c)))
    it is not so if (= (vector-length (vector 'a 'b 'c)) 3)
 ```
 
@@ -1642,7 +1642,7 @@ search2: in (vector-ref v mid)
    I cannot see that (< mid (vector-length v))
    it is not so if (= mid 0) and (= (vector-length v) 0)
 sum-by-pairs: in (vector-ref v (+ i 1))
-   I cannot see that (<= (+ i 2) (vector-length v))
+   I cannot see that (< (+ i 1) (vector-length v))
    it is not so if (= i 0) and (= (vector-length v) 1)
 ```
 
@@ -1853,7 +1853,23 @@ often), and types like these cannot say *every*. In `(patina proof)` one can. Th
 
 ### Which tests may stand in a type?
 
-Two things can go wrong. The first is a test that does not always give the same answer:
+A test means the same in a type as in a program. So there is nothing new to learn for them. `(where (positive? n))`,
+`(where (memq side '(left right)))` and, for something that can be `#f`, just `(where x)` are conditions, and a
+program that has made the same test, with `if` or with `assert`, has settled them:
+
+```scheme
+(typed
+  (: turn (-> (side : Symbol where (memq side '(left right))) Symbol))
+  (define (turn side) (if (eq? side 'left) 'right 'left))
+  (: turn-if-possible (-> Symbol Symbol))
+  (define (turn-if-possible s) (if (memq s '(left right)) (turn s) s))
+  (list (turn 'left) (turn-if-possible 'up)))
+```
+```text
+(right up)
+```
+
+But two things can go wrong. The first is a test that does not always give the same answer:
 
 ```scheme
 (typed
@@ -2517,9 +2533,9 @@ something out only where the type gets larger by that.
 So a proof on paper did not find it, and neither did sixteen years of use. That does not make either worthless. It
 shows what to expect from a checker that has had neither, such as this one.
 
-### Three that were in this one
+### Five that were in this one
 
-While the prototype was built, three mistakes of the second kind were found in it. Each time there was a program that
+While the prototype was built, five mistakes of the second kind were found in it. Each time there was a program that
 it accepted and that failed.
 
 * `let-values` was treated as `let*-values`. In the second binding, `a` was already the new one. That was a slip,
@@ -2529,6 +2545,10 @@ it accepted and that failed.
   of a list, about which a test had said something, came back as a question about *the next one*, about which nothing
   was known.
 * A program could define `:` itself, and the lines that looked like types to the checker were calls for the program.
+* From a no of `eq?` it followed that two whole numbers are different. But `eq?` asks whether something is the same
+  *object*, and a large number can be there twice: if `n` is large, `(eq? (* n n) (* n n))` is `#f`.
+* In a type, `(< (* 2 x) 5)` was taken to mean that `(* 2 x)` is at most 4. That is right if `x` is a whole number,
+  and `x` was a `Real`.
 
 None of them has to do with deep theory. They are what one expects in a program of nearly five thousand lines.
 
@@ -2538,7 +2558,7 @@ How does one find such mistakes before somebody else does? Programs that are acc
 accepts everything passes them all. Programs that have to be refused are better. The best are pairs of a rule and *a
 program that is refused only because of this rule*.
 
-`gallery.txt` has eighteen of them. Each entry weakens the checker in one place, in a way that looks reasonable. Then
+`gallery.txt` has nineteen of them. Each entry weakens the checker in one place, in a way that looks reasonable. Then
 its program must be refused by the checker as it is, accepted by the weakened one, and fail when it runs. These are
 some, and you know most of the reasons:
 
@@ -2555,6 +2575,20 @@ some, and you know most of the reasons:
 If you write a checker, this is the best advice in this chapter: do not only test that a rule says no. Take the rule
 away, and see that something breaks. A rule for which nothing breaks is either not needed, or you have not understood
 it.
+
+### Every rule, asked about everything
+
+A rule can be wrong for years if no program comes to the place where it matters. So one can also turn to the rules
+themselves. `brute-force.scm` builds a small world of 56 values: some numbers, among them `+nan.0`, some symbols,
+strings, lists, vectors and records. In a world of this size one can look at everything. Is the type
+`(Listof Integer)` in `(U Null (Pairof Real Any))`, as the checker says? Then each of the 56 values that is in the
+first must be in the second. Does a fact follow from two others? Then it must be true wherever they are. What does a
+test in a type mean? The same as when Scheme runs it, for all these values. And each standard procedure is really
+called with what its type allows, thousands of times, and has to give what its type promises.
+
+The last two mistakes in the list above came to light in this way, and also that `error-object-message` does not
+accept everything, as the table of types had said. Such a test cannot show that a rule is right, since the world is
+larger than 56 values. But most wrong rules are wrong in a small world already.
 
 ### Programs that nobody wrote
 
@@ -2605,6 +2639,7 @@ There are holes, and it is better to know them:
 | A program changes a constant, such as a list that stands in it with a quote | standard Scheme does not allow it, and not every system notices |
 | A macro of an imported library, when a program is checked with `(typed ...)` | only a checker that reads files can look at the library |
 | `eval` | nobody looks at what it runs |
+| `(if (display x) ...)` | standard Scheme does not say what `display` returns. The checker believes that it is not `#f`, which is so on the four systems of [chapter 20](#20-how-it-is-built) |
 
 The first one looks like this:
 
@@ -2802,6 +2837,7 @@ has the same words, and they check nothing.
 | `Float`, `Real` | inexact numbers without an imaginary part, and `+inf.0`, `-inf.0`, `+nan.0`; these and the exact ones |
 | `Complex`, `Number` | numbers with an imaginary part; all numbers |
 | `Boolean`, `Char`, `String`, `Symbol`, `Bytevector`, `Port`, `Eof` | what the names say |
+| `Error` | what `error` makes and `error-object?` says yes to |
 | `Void` | what expressions give that have nothing to say, such as `(newline)` |
 | `Procedure`, `Vector`, `Record` | all procedures, all vectors, all records |
 | `#t`, `#f`, `'()`, `'tea` | just this value |
@@ -2834,10 +2870,19 @@ The constructor of a record can have a type line, and it says what the fields ho
 
 That `high` is not below `low` was demanded when the record was made. So it is known wherever such a record turns up.
 
-**Tests in types** are written as in a program: `and`, `or`, `not`, `<`, `<=`, `=`, `>`, `>=`, `(: x A)` for "x is in
-A", and procedures of the program or of Scheme that always give the same answer for the same arguments. They are about
-names that are never assigned, whole numbers, `+`, `-`, `*`, `length`, `vector-length`, `string-length`,
-`bytevector-length`, `car`, `cdr`, and fields of records that cannot be changed.
+**Tests in types** are written as in a program, and mean what they mean there. These are possible:
+
+* `and`, `or`, `not`; and `(: x A)`, which says that `x` is in the type `A`,
+* `<`, `<=`, `=`, `>`, `>=`, and all tests of standard Scheme that ask what kind of thing something is, or say
+  something about a number: `pair?`, `string?`, `zero?`, `even?`, ...
+* `eq?`, `eqv?`, `memq`, `memv` with a symbol, a number or a list of them that stands there,
+* the name of something that may be `#f`, just by itself,
+* your own tests, if they always give the same answer for the same arguments ([chapter
+  12](#12-your-own-tests-in-types)).
+
+They can be about names that are never assigned, constants, `car` and `cdr`, fields of records that cannot be changed,
+`length`, `vector-length`, `string-length` and `bytevector-length`. `+`, `-` and `*` are for whole numbers only. As in
+a program, a test may need the ones before it: `(x : Any where (pair? x) (number? (car x)))`.
 
 ### Two ways in
 
