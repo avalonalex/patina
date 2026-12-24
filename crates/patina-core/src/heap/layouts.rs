@@ -500,7 +500,7 @@ patina_gc::declare_layouts! {
 // nothing writes a record's type or a type's count after; a `values`
 // object's are too, as many as its header counts, and `alloc_values_of`
 // writes them, and nothing after; and so are a VM continuation's words, a
-// value or a fixnum each, which `alloc_continuation` and the capture it calls
+// value or a fixnum each, which `fill_continuation` and the capture it calls
 // back write before any word names the object, and nothing after.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 

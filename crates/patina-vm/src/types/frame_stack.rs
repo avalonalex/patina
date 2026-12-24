@@ -67,6 +67,7 @@
 use super::code_object::CodeRef;
 use super::continuation::StackCopy;
 use super::{CallFrame, Reg};
+use patina_core::heap::VectorElements;
 use patina_core::heap::reservation::Reservation;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{Carrier, Trace, ValueSlot};
@@ -469,29 +470,27 @@ pub(crate) fn starts_at_a_bottom_frame(copy: &[ValueSlot]) -> bool {
 /// of slots an element at a time under a guard, which costs a capture
 /// several instructions a word.
 #[inline(always)]
-fn extend_words<B: Buffer>(buffer: &mut B, words: &[TaggedValue]) -> Result<(), NoRoom> {
+fn extend_words<B: Buffer>(buffer: &mut B, words: VectorElements<'_>) -> Result<(), NoRoom> {
+    // Through `black_box`, so that LLVM steps an address that is the run's
+    // own: knowing it as an offset into the object, it keeps the offset in
+    // the loop and adds an instruction to its six for eight words, 10% of a
+    // re-entry 1,000 frames deep (reenter1000, 2026-12-23; the capture
+    // targets judge instructions, #945). It is a hint: a toolchain bump can
+    // undo it, which reenter1000 would show. Read from a plain slice, which
+    // LLVM knows nothing writes, the loop became a `memmove`: 30,600
+    // instructions a re-entry to the loop's 17,100, but 6,500 cycles to its
+    // 10,300 (2026-11-30). Which to keep is the owner's question on #945.
+    let words = std::hint::black_box(words);
     if !buffer.make_room(words.len()) {
         return Err(NoRoom);
     }
     let len = buffer.len();
-    // The source's address goes through `black_box`, so that the loop
-    // stays a loop of paired vector loads and stores, as it was while the
-    // source was a snapshot's cells: from a shared slice, which LLVM knows
-    // nothing writes, it became a call to `memmove`, which on macOS 27.2
-    // retires about twice the instructions a word: a re-entry 1,000 frames
-    // deep 30,600 where the loop retires 17,100, though in 6,500 cycles to
-    // the loop's 10,300 (reenter1000, 2026-11-30; the capture targets
-    // judge instructions, #945). Which of the two to keep is the owner's
-    // question on #945, open; and `black_box` is a hint, so a toolchain
-    // bump can bring the `memmove` back, which reenter1000 would show.
-    let source = std::hint::black_box(words.as_ptr());
     // SAFETY: `make_room` allowed `words.len()` words past `len`, and each
-    // is written before `set_len` takes it in. `words` is not the buffer's
-    // spare room, which no slice reaches, and `source` is its address.
+    // is written before `set_len` takes it in.
     unsafe {
         let at = buffer.as_mut_ptr().add(len);
         for i in 0..words.len() {
-            at.add(i).write(ValueSlot::new(source.add(i).read()));
+            at.add(i).write(ValueSlot::new(words.at(i)));
         }
         buffer.set_len(len + words.len());
     }
@@ -1222,10 +1221,10 @@ impl<B: Buffer> FrameStack<B> {
 impl<B: Buffer> FrameStack<B> {
     /// The words a continuation's object would hold of `captured`, and its
     /// base: what [`Self::copy_from_words`] and [`Self::append_words`] read.
-    fn payload_of(captured: &FrameStack) -> (Vec<TaggedValue>, usize) {
+    fn payload_of(captured: &FrameStack) -> (Vec<ValueSlot>, usize) {
         let (words, base) = captured.words_to_copy(0);
-        let mut copy: Vec<_> = words.iter().map(ValueSlot::get).collect();
-        make_bottom_frame(ValueSlot::from_mut_slice(&mut copy));
+        let copy = words.to_vec();
+        make_bottom_frame(&copy);
         (copy, base)
     }
 
@@ -1233,7 +1232,7 @@ impl<B: Buffer> FrameStack<B> {
     pub(crate) fn copy_from(&mut self, captured: &FrameStack) -> Result<(), NoRoom> {
         let (words, base) = Self::payload_of(captured);
         self.copy_from_words(StackCopy {
-            words: &words,
+            words: VectorElements::of_run(&words),
             base,
         })
     }
@@ -1242,7 +1241,7 @@ impl<B: Buffer> FrameStack<B> {
     pub(crate) fn append(&mut self, captured: &FrameStack) -> Result<(), NoRoom> {
         let (words, base) = Self::payload_of(captured);
         self.append_words(StackCopy {
-            words: &words,
+            words: VectorElements::of_run(&words),
             base,
         })
     }

@@ -349,8 +349,8 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   into the object, with no vector between, and lends the payload once to the
   caller, before a word names the object, for its last writes: the copy's
   dead registers and its outermost frame's distance. Nothing writes one
-  afterwards, so `Heap::vm_continuation_words` lends the words as a slice of
-  values, which a vector's accessor cannot.
+  afterwards. `Heap::vm_continuation_words` answers a `VectorElements`, as a
+  vector's accessor does, which reads each word in place by value.
 - **Ephemerons** (5c.10; `heap/block_ephemerons.rs`), in the small-object
   space's pairs' lane, since a program keeps them in the lists and tables it
   keeps: 32 B, a header, the key, the datum and a link, the collector's own

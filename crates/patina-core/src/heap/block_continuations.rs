@@ -16,15 +16,17 @@
 //! an object of either kind.
 //!
 //! One is written once, while no word names it, straight from the stack it
-//! copies, with no copy between. Nothing writes it after that, so its words
-//! are lent as a slice, which a vector's elements are not (5d.2).
+//! copies, with no copy between. Nothing writes it after that. Its words are
+//! read as a vector's elements are, in place and by value
+//! ([`VectorElements`], 5d's gate rule: no slice of values is lent of an
+//! object's words).
 //!
 //! It is allocated apart (`Lane::Apart`): most captures are escapes, dead by
 //! the next major.
 
-use super::Heap;
 use super::block_objects::{Lane, VM_CONTINUATION, VM_DELIMITED_CONTINUATION};
 use super::layouts::{VmContinuation, VmDelimitedContinuation};
+use super::{Heap, VectorElements};
 use crate::tagged_value::TaggedValue;
 use crate::value_slot::ValueSlot;
 use patina_gc::Address;
@@ -147,28 +149,40 @@ impl Heap {
         object
     }
 
-    /// The payload of the full VM continuation `tv`, if it is one.
+    /// The payload of the full VM continuation `tv`, if it is one, read in
+    /// place: no slice of values is lent of it (the gate rule of #1056).
+    ///
+    /// ```
+    /// use patina_core::{Heap, TaggedValue};
+    ///
+    /// let heap = Heap::new();
+    /// let words = heap.vm_continuation_words(TaggedValue::NULL);
+    /// assert!(words.is_none());
+    /// ```
+    ///
+    /// ```compile_fail,E0308
+    /// use patina_core::{Heap, TaggedValue};
+    ///
+    /// let heap = Heap::new();
+    /// let words: Option<&[TaggedValue]> = heap.vm_continuation_words(TaggedValue::NULL);
+    /// ```
     #[inline]
-    pub fn vm_continuation_words(&self, tv: TaggedValue) -> Option<&[TaggedValue]> {
+    pub fn vm_continuation_words(&self, tv: TaggedValue) -> Option<VectorElements<'_>> {
         self.continuation_words(tv, VM_CONTINUATION)
     }
 
     /// The payload of the delimited VM continuation `tv`, if it is one.
     #[inline]
-    pub fn vm_delimited_continuation_words(&self, tv: TaggedValue) -> Option<&[TaggedValue]> {
+    pub fn vm_delimited_continuation_words(&self, tv: TaggedValue) -> Option<VectorElements<'_>> {
         self.continuation_words(tv, VM_DELIMITED_CONTINUATION)
     }
 
     #[inline]
-    fn continuation_words(&self, tv: TaggedValue, code: u64) -> Option<&[TaggedValue]> {
+    fn continuation_words(&self, tv: TaggedValue, code: u64) -> Option<VectorElements<'_>> {
         let (len, _) = self.headered_as(tv, code)?;
         let first = Address::new(Address::of_word(tv.to_word()).get() + FIRST);
         let slots = self.regions().word_slots(first, len as usize);
-        // SAFETY: the payload of a live continuation, each word of which
-        // `fill_continuation` wrote from a `TaggedValue`. Nothing writes
-        // one after that (its layout's `never_barrier`), but a sweep once it
-        // is dead, through `&mut Heap`, which this borrow excludes.
-        Some(unsafe { ValueSlot::frozen(ValueSlot::of_slots(slots)) })
+        Some(VectorElements::of(slots))
     }
 
     /// Returns true if `tv` is a VM continuation (full or delimited).
@@ -242,7 +256,7 @@ mod tests {
                     )
                 };
                 assert_eq!(heap.get_object_type(object), kind);
-                assert!(words.unwrap().iter().copied().eq((0..len).map(fixnum)));
+                assert!(words.unwrap().iter().eq((0..len).map(fixnum)));
                 assert!(other.is_none());
                 let bytes = vm_continuation_bytes(len);
                 assert_eq!(heap.block_object_size(object), bytes);
@@ -348,9 +362,8 @@ mod tests {
         heap.vm_continuation_words(forged);
     }
 
-    /// 5b.1's accessor assertion at the header, by each accessor. The words
-    /// after it are lent unread: the VM reads them, where a retired
-    /// register's `DEAD_SLOT` is refused.
+    /// 5b.1's accessor assertion, at the header by each accessor, and at a
+    /// word as it is read.
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),
@@ -360,6 +373,12 @@ mod tests {
         let mut heap = Heap::new();
         let object = counting(&mut heap, 4, false);
         let start = Address::of_word(object.to_word()).get();
+        let word = heap.regions().slot(Address::new(start + FIRST + 8));
+        let held = word.load();
+        word.store(GC_POISON);
+        let read = refusal(|| _ = heap.vm_continuation_words(object).unwrap().at(1));
+        assert!(read.contains("holds GC_POISON"), "{read}");
+        word.store(held);
         heap.regions().slot(Address::new(start)).store(GC_POISON);
         let heap = &heap;
         for message in [

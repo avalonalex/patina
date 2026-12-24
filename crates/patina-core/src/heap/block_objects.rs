@@ -975,13 +975,13 @@ impl Heap {
             // passes over them.
             Some(BlockObject::VmContinuation) => {
                 let words = self.vm_continuation_words(tv).expect("by its header");
-                words.iter().for_each(|&word| edges.value(word));
+                words.iter().for_each(|word| edges.value(word));
             }
             Some(BlockObject::VmDelimitedContinuation) => {
                 let words = self
                     .vm_delimited_continuation_words(tv)
                     .expect("by its header");
-                words.iter().for_each(|&word| edges.value(word));
+                words.iter().for_each(|word| edges.value(word));
             }
             // Weak key, SRFI 124: neither field is an edge. Tracing the key
             // would make the pair strong, and tracing the datum would let a

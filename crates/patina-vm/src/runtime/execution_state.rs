@@ -15,7 +15,7 @@ use crate::types::continuation::{
 };
 use crate::types::frame_stack::{Buffer, Frames, LiveStack, NoRoom};
 use crate::types::{CallFrame, Depth, FrameStack};
-use patina_core::heap::{Heap, SharedHeap};
+use patina_core::heap::{Heap, SharedHeap, VectorElements};
 use patina_core::{
     Carrier, CheckCell, GC_CHECK, LinkTable, SlotVisitor, TaggedValue, Trace, ValueSlot,
 };
@@ -1213,7 +1213,7 @@ impl ExecutionState {
     pub(super) fn restore(
         &mut self,
         heap: &Heap,
-        payload: &[TaggedValue],
+        payload: VectorElements<'_>,
         cc: &VmContinuation,
     ) -> Result<(), NoRoom> {
         // Into the reservation, at its base: an arrival moves no frame
@@ -1309,7 +1309,7 @@ impl ExecutionState {
     pub(super) fn append_delimited(
         &mut self,
         heap: &Heap,
-        payload: &[TaggedValue],
+        payload: VectorElements<'_>,
         dc: &VmDelimitedContinuation,
         value: TaggedValue,
         dst: u16,

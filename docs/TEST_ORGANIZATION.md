@@ -401,7 +401,9 @@ and of a large one whose last is past the marker's first range entry.
 A compile-fail doctest on `VectorElements` holds the rule that the view lends
 no slice of a vector's elements. The deprecated `Cx::vector_slice`, which does
 until 5e, has one of its own under `deny(deprecated)`, and
-`heap::cx::tests::the_deprecated_slice_reads_as_the_view_does`.
+`heap::cx::tests::the_deprecated_slice_reads_as_the_view_does`. One on
+`Heap::vm_continuation_words` holds the same of a continuation's words (5d.6),
+which it answers through the view.
 
 ### Strings and bytevectors in the blocks (5d.3, #1056)
 
