@@ -191,11 +191,11 @@ mod tests {
         TaggedValue::fixnum(n as i64)
     }
 
-    /// A continuation of the words `0..len`, two of them its head and the
-    /// next, if a full one, its `more`.
+    /// A continuation of the words `0..len`, two of them its head and up to
+    /// three after them, if a full one, its `more`.
     fn counting(heap: &mut Heap, len: usize, delimited: bool) -> TaggedValue {
         let head = [fixnum(0), fixnum(1)];
-        let ids = usize::from(!delimited && len > 2);
+        let ids = if delimited { 0 } else { (len - 2).min(3) };
         let mut rest: Vec<_> = (2 + ids..len).map(fixnum).collect();
         let stack = ValueSlot::from_mut_slice(&mut rest);
         if delimited {

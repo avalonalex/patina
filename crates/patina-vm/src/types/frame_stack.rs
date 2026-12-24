@@ -446,11 +446,21 @@ impl std::fmt::Debug for Reserved {
 }
 
 /// Write the distance of the outermost frame in `copy`, a continuation's
-/// copy of a stack ([`FrameStack::words_to_copy`]), as a bottom frame's.
+/// copy of the frames above a prompt ([`FrameStack::words_to_copy`]), as a
+/// bottom frame's.
 pub(crate) fn make_bottom_frame(copy: &[ValueSlot]) {
     if let Some(link) = copy.get(HEADER_WORDS - LINK) {
         link.set(link_word(HEADER_WORDS, link_num_regs(link.get())));
     }
+}
+
+/// Whether the outermost frame in `copy`, a continuation's copy of a whole
+/// stack, has a bottom frame's distance, as the stack's bottom frame had: a
+/// full capture writes none.
+pub(crate) fn starts_at_a_bottom_frame(copy: &[ValueSlot]) -> bool {
+    copy.get(HEADER_WORDS - LINK).is_none_or(|link| {
+        link.get().raw() == link_word(HEADER_WORDS, link_num_regs(link.get())).raw()
+    })
 }
 
 /// Put a copy of `words`, a continuation's copy of a stack in the heap
@@ -652,7 +662,8 @@ impl<B: Buffer> FrameStack<B> {
     /// an empty copy, which has no word. The heap copies them straight into
     /// the object (5d.6, #1056).
     ///
-    /// The copy's outermost frame becomes its bottom one, once
+    /// The copy's outermost frame becomes its bottom one, which it was
+    /// already in a copy of every frame, and otherwise once
     /// [`make_bottom_frame`] has written its distance as a bottom frame's,
     /// so that the copy is walked like any stack; [`Self::append_words`]
     /// writes the distance to the caller it is given. The top frame's pc

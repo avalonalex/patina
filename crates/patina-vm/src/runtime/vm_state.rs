@@ -30,7 +30,7 @@ use crate::types::continuation::{
     DynamicWindRecord, ExceptionHandler, HEAD_WORDS, VmContinuation, VmDelimitedContinuation,
     count_word,
 };
-use crate::types::frame_stack::{NoRoom, make_bottom_frame};
+use crate::types::frame_stack::{NoRoom, make_bottom_frame, starts_at_a_bottom_frame};
 use crate::types::instruction::{ClosureCode, ControlForm, Instruction, TestOp};
 use crate::types::{CallFrame, CodeObjectId, ConstIdx, Depth, Reg};
 use patina_core::environment::Environment;
@@ -1551,7 +1551,7 @@ impl VmState {
             stack,
             |heap, payload| {
                 let copy = &payload[at..];
-                make_bottom_frame(copy);
+                debug_assert!(starts_at_a_bottom_frame(copy), "a copy of a whole stack");
                 gc_roots::retire_snapshot(copy, base, Some(head.deliver_reg), heap);
             },
         )
