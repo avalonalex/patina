@@ -13,15 +13,15 @@ PATINA is target/release/patina if not given.  In the document:
                        line may be broken: what is indented goes on the line
                        before it, in the document and in what is printed.
   ```scheme FILE       code: these lines must stand in FILE, as they are.  FILE is in
-                       lib/patina/proof/ or in the tests of the suite.  "..." alone
+                       lib/patina/proof/, in second/ or in the tests of the suite.  "..." alone
                        on a line stands for lines left out.  Where a test has
                        `proved`, a theorem that is a row as well, it is `theorem`.
   ```lean              Lean 4, which this script cannot run.  --lean writes the
                        blocks to a file, one namespace for each chapter, to be
                        pasted into https://live.lean-lang.org/.
 
---hosts also runs the sessions on Patina's tree-walker, and on chibi and Gauche if they are
-there; with --all-hosts a missing one is an error.  --update writes what is printed into the
+--hosts also runs the sessions on Patina's tree-walker, on the second kernel (chapter 22), and on
+chibi and Gauche if they are there; with --all-hosts a missing one is an error.  --update writes what is printed into the
 text blocks.  The exit status is 1 if anything is not as the document says.
 """
 import os, re, shutil, subprocess, sys, tempfile
@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPOSITORY = os.path.dirname(os.path.dirname(HERE))
 LIB = os.path.join(REPOSITORY, 'lib')
-SOURCES = [os.path.join(LIB, 'patina', 'proof'),
+SOURCES = [os.path.join(LIB, 'patina', 'proof'), os.path.join(HERE, 'second'),
            os.path.join(REPOSITORY, 'crates', 'patina-tests', 'tests', 'scheme', 'proof')]
 QUIET = {'def', 'theorem', 'inductive', 'axiom', 'example', 'check', 'reduce', 'print', 'show-proof',
          'define-tactic', 'define', 'define-record-type', 'define-syntax', 'define-values', 'notation!',
@@ -203,6 +203,9 @@ def main():
         shutil.copytree(os.path.join(LIB, 'patina', 'proof'), os.path.join(only, 'patina', 'proof'))
         shutil.copy(os.path.join(LIB, 'patina', 'proof.sld'), os.path.join(only, 'patina'))
         hosts.append(('Patina --tree-walker', [patina, '--tree-walker', '-I', LIB]))
+        second = os.path.join(own.name, 'second')               # chapter 22 says that all of it runs there
+        subprocess.run([sys.executable, os.path.join(HERE, 'second', 'assemble.py'), second], check=True)
+        hosts.append(('Patina with the second kernel', [patina, '-I', second]))
         for name, command in (('chibi', ['chibi-scheme', '-I', only]), ('Gauche', ['gosh', '-r7', '-I', only])):
             if shutil.which(command[0]):
                 hosts.append((name, command))

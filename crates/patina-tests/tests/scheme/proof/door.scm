@@ -244,6 +244,15 @@
   (let ((env (start)))
     (list (outcome (declare! env big)) (environment-ref env 'big))))
 
+;; Sixty functions, and each calls the one before it twice.  They are short, and no part of them
+;; is a new function: only the calls themselves can be counted.
+(define calls
+  (let loop ((i 0) (last '(fun ((x Nat)) x)))
+    (let ((c (string->symbol (string-append "c" (number->string i)))))
+      `(let ((,c (-> Nat Nat) ,last)) ,(if (= i 60) `(,c 0) (loop (+ i 1) `(fun ((x Nat)) (,c (,c x)))))))))
+(test-equal "sixty functions, each of which calls the last one twice" gave-up
+  (outcome (whnf (start) (core->term calls))))
+
 ;; The same by functions, in a constructor.  To type it is quick, but what comes out
 ;; when it is computed doubles, and the kernel looks through that for the type T.
 (define field

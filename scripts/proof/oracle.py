@@ -225,8 +225,10 @@ EQUALITY = read('(forall ((A (Sort u))) (-> A A Prop)) (forall ((A (Sort u)) (a 
 class Checker:
     """declared: name -> a record.  Its type and value are functions of the levels; value is None if the
     constant does not unfold.  Its rule is None, or a number of arguments and a function that takes the
-    levels and so many arguments, and answers what they compute to or None."""
-    def __init__(self): self.declared, self.numbers, self.strict = {}, itertools.count(), False
+    levels and so many arguments, and answers what they compute to or None.  casts: see --casts."""
+    def __init__(self, casts=None):
+        self.declared, self.numbers, self.strict = {}, itertools.count(), False
+        self.casts = OPTIONS['--casts'] if casts is None else casts
 
     def judge(self, x):
         "What the rules say to the declaration x: ok, refused or slow; and why."
@@ -321,7 +323,7 @@ class Checker:
         if type(ty) is not Pi: return self.same_type(a, b)
         x, (f, g) = self.fresh(ty.dom), self.meet(a, b) or (None, None)
         if f is g or type(f) is type(g) is Stuck and self.same_call(f, g): return True
-        if type(f) is type(g) is Stuck and not OPTIONS['--casts']: return False     # eta_expand_iota_reduce_recursor in type_checker.cpp
+        if type(f) is type(g) is Stuck and not self.casts: return False     # eta_expand_iota_reduce_recursor in type_checker.cpp
         return self.same(call(f, x), call(g, x), ty.cod(x))
 
     def same_type(self, a, b):
@@ -804,10 +806,14 @@ def main(arguments):
                    + [('good', [('bad, before the last', d) for d in e[1:-1]] + [('bad, the last', e[-1])]) for e in bad]
                    + [('new', [('paradox', d) for d in e[2:]]) for e in paradox])
 
-if __name__ == '__main__':
+def in_a_deep_thread(main):
+    "Run it where Python can call itself often enough, and exit with 1 if it answers something or fails."
     sys.setrecursionlimit(200000)
     threading.stack_size(512 * 1024 * 1024)
     result = []
-    thread = threading.Thread(target=lambda: result.append(main(sys.argv[1:] or ['corpus'])))
+    thread = threading.Thread(target=lambda: result.append(main()))
     thread.start(); thread.join()
     sys.exit(1 if not result or result[0] else 0)
+
+if __name__ == '__main__':
+    in_a_deep_thread(lambda: main(sys.argv[1:] or ['corpus']))

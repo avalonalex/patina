@@ -406,9 +406,8 @@
   (if (memq (term-kind t) '(sort lam pi))
       t
       (let ((u (read-back v))) (if (same-spine? t u) t u))))
+;; What was not touched comes back as it is: the head, and each argument.
 (define (same-spine? t u)
   (or (eq? t u)
       (and (app? t) (app? u)
-           (same-spine? (app-fn t) (app-fn u)) (same-spine? (app-arg t) (app-arg u)))
-      (and (const? t) (const? u) (eq? (const-name t) (const-name u)))
-      (and (fvar? t) (fvar? u) (eqv? (fvar-id t) (fvar-id u)))))
+           (eq? (app-arg t) (app-arg u)) (same-spine? (app-fn t) (app-fn u)))))
