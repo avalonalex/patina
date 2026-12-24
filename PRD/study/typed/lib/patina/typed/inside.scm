@@ -1,0 +1,127 @@
+;;; Is every value of the type a also in the type b?  Asked in a scope, because types mention objects;
+;;; o is an object for the value, or #f.  Some type variables may be open: those of a polymorphic
+;;; procedure that is being called.  The list s has (variable lowers uppers) for each, the types that
+;;; must be inside it and those it must be inside.  The answer is the list s with what this question
+;;; adds, or #f for no.
+;;;
+;;; A named type can contain itself, so a question can come back to itself.  Then there was no reason to
+;;; say no, and there will be none: the answer is yes.  `asked` has the questions that are being answered.
+(define asked '())
+(define (sub a b sc s o)
+  (cond ((or (eq? b 'any) (none? a) (equal? a b)) s)
+        ((and (open? a s) (open? b s)) (bound a b #f sc s))
+        ((open? b s) (bound b a #t sc s))
+        ((and (open? a s) (not (and (tagged? b 'or) (open-in? b s)))) (bound a b #f sc s))
+        ((tagged? a 'or) (fold (lambda (m s) (and s (sub m b sc s o))) s (cdr a)))
+        ((tagged? a 'such)
+         (let* ((x (or o (fresh (spelling (such-name a))))) (sc (assume (list 'is x a) sc)))
+           (if sc (sub (such-type a) b sc s x) s)))
+        ((tagged? b 'such)
+         (let* ((x (or o (fresh (spelling (such-name b))))) (sc (if o sc (assume (list 'is x a) sc))) (s (sub a (such-type b) sc s x)))
+           (and s (prove (such-fact-of b x) sc) s)))
+        ((and (list-type? a) (list-type? b)) (sub (third a) (third b) sc s #f))
+        ((tagged? a 'use) (once a b s (lambda () (sub (unfold a) b sc s o))))
+        ((tagged? b 'use) (once a b s (lambda () (sub a (unfold b) sc s o))))
+        ((tagged? b 'or) (sub-of-union a (cdr b) sc s o))
+        ((eq? a 'any) #f)
+        (else (sub-of-one a b sc s o))))
+(define (once a b s ask)
+  (if (member (cons a b) asked) s
+      (let ((outer asked))
+        (set! asked (cons (cons a b) asked))
+        (let ((answer (ask))) (set! asked outer) answer))))
+(define (sub-of-union a bs sc s o)
+  (define (one-of bs) (and (pair? bs) (or (sub a (car bs) sc s o) (one-of (cdr bs)))))
+  (or (one-of (filter (lambda (b) (not (open? b s))) bs))
+      (one-of (filter (lambda (b) (open? b s)) bs))
+      (and (tagged? a 'pair)            ; a pair of a union is a union of pairs
+           (let ((cars (taken-apart (second a))) (cdrs (taken-apart (third a))))
+             (and (or (pair? (cdr cars)) (pair? (cdr cdrs)))
+                  (fold (lambda (p s) (and s (sub-of-union p bs sc s o))) s
+                        (append-map (lambda (x) (map (lambda (y) (list 'pair x y)) cdrs)) cars)))))))
+(define (taken-apart t) (let ((ms (if (tagged? t 'or 'use) (members t) '()))) (if (null? ms) (list t) ms)))
+(define (sub-of-one a b sc s o)
+  (define (both-ways x y s) (let ((s (sub x y sc s #f))) (and s (sub y x sc s #f))))
+  (define (all-ways as bs s) (if (null? as) s (and s (all-ways (cdr as) (cdr bs) (both-ways (car as) (car bs) s)))))
+  (define (part which) (and o (not (sum? o)) (part-of which o)))
+  (case (tag a)
+    ((sym) (and (eq? b 'symbol) s))
+    ((text) (and (eq? b 'string) s))
+    ((pair) (and (tagged? b 'pair)
+                 (let ((s (sub (second a) (second b) sc s (part 'car)))) (and s (sub (third a) (third b) sc s (part 'cdr))))))
+    ((vec) (if (eq? b 'vector) s (and (tagged? b 'vec) (both-ways (second a) (second b) s))))
+    ((own) (and (tagged? b 'own) (eqv? (second a) (second b)) (all-ways (cddr a) (cddr b) s)))
+    ((rec) (cond ((eq? b 'record) s)
+                 ((not (and (tagged? b 'rec) (eqv? (second a) (second b)))) #f)
+                 ((record-changes? (second a)) (all-ways (cddr a) (cddr b) s))
+                 (else (fold (lambda (p s) (and s (sub (car p) (cdr p) sc s #f))) s (map cons (cddr a) (cddr b))))))
+    ((fn both lam rule param escape)
+     (cond ((eq? b 'procedure) s)
+           ((and (tagged? a 'param) (tagged? b 'param)) (both-ways (second a) (second b) s))
+           ((tagged? b 'both) (fold (lambda (b s) (and s (sub a b sc s #f))) s (cdr b)))
+           ((not (tagged? b 'fn)) #f)
+           (else
+            (case (car a)
+              ((both) (let one-of ((as (cdr a))) (and (pair? as) (or (sub (car as) b sc s #f) (one-of (cdr as))))))
+              ((rule) (sub (third a) b sc s #f))
+              ((param) (sub (make-fn '() '() #f (second a) #f) b sc s #f))
+              ((escape) (and (= 1 (length (fn-params b))) (begin (escape-with a (list (value (second (car (fn-params b))))) #f sc) s)))
+              ((lam) (text-has-type a b sc s))
+              (else (sub-of-procedures a b sc s))))))
+    (else #f)))
+
+;;; Procedures.  What b's callers give must be good enough for a, and what a gives must be good enough
+;;; for them: so the parameters are compared the other way round.
+(define (sub-of-procedures a b sc s)
+  (cond ((pair? (fn-vars b)) (sub-of-procedures a (with-fixed-variables b) sc s))
+        ((pair? (fn-vars a))
+         (let ((opened (map (lambda (v) (list (fresh (spelling v)) '() '())) (fn-vars a))))
+           (sub-of-procedures (instance a (map (lambda (o) (list 'var (car o))) opened)) b sc (append opened s))))
+        (else
+         (let loop ((as (fn-params a)) (bs (fn-params b)) (sc sc) (s s) (na '()) (nb '()))
+           (define (next name ta tb as bs)  ; one more argument: x, for both
+             (let* ((x (fresh name)) (sc (assume (list 'is x (substitute nb (second tb))) sc)))
+               (if (not sc) s
+                   (let ((s (sub (substitute nb (second tb)) (substitute na (second ta)) sc s x)))
+                     (and s (loop as bs sc s (cons (cons (first ta) x) na) (cons (cons (first tb) x) nb)))))))
+           (cond ((and (pair? as) (pair? bs)) (next (spelling (first (car as))) (car as) (car bs) (cdr as) (cdr bs)))
+                 ((pair? as) #f)
+                 ((pair? bs) (and (fn-rest a) (next 'argument (list 0 (fn-rest a)) (car bs) '() (cdr bs))))
+                 (else
+                  (let* ((s (cond ((not (fn-rest b)) s) ((not (fn-rest a)) #f) (else (sub (fn-rest b) (fn-rest a) sc s #f))))
+                         (s (and s (sub (substitute na (fn-result a)) (substitute nb (fn-result b)) sc s #f))))
+                    (and s
+                         (or (not (fn-test b))
+                             (and (fn-test a)
+                                  (every? (lambda (p) (prove (substitute-in-fact nb (cdr p)) (assume (substitute-in-fact na (car p)) sc)))
+                                          (map cons (fn-test a) (fn-test b)))))
+                         s))))))))
+(define (instance f types)              ; a polymorphic procedure type, for these types
+  (substitute (map cons (fn-vars f) types) (cons 'fn (cons '() (cddr f)))))
+(define (with-fixed-variables f) (instance f (map (lambda (v) (list 'var (fresh (spelling v)))) (fn-vars f))))
+
+;;; Open variables.  They are found from what is asked of them.
+(define (open? t s) (and (tagged? t 'var) (assv (second t) s) #t))
+(define (open-in? t s) (and (pair? s) (let in ((t t)) (and (pair? t) (or (open? t s) (in (car t)) (in (cdr t)))))))
+(define (bound v t below? sc s)         ; one more type that must be inside v, or that v must be inside
+  (let* ((b (assv (second v) s)) (lowers (second b)) (uppers (third b))
+         (closed (close-in t (second v) (map car s)))
+         (t (cond (below? closed) ((equal? t closed) t) (else #f))))
+    (cond ((not t) #f)
+          ((member t (if below? lowers uppers)) s)
+          (else
+           (let ((s (cons (if below? (list (car b) (cons t lowers) uppers) (list (car b) lowers (cons t uppers)))
+                          (filter (lambda (c) (not (eq? c b))) s))))
+             (if below?
+                 (fold (lambda (u s) (and s (sub t u sc s #f))) s uppers)
+                 (fold (lambda (l s) (and s (sub l t sc s #f))) s lowers)))))))
+(define (solution s)                    ; the smallest type that will do, for each
+  (define (solve v path)                ; path: the variables on the way here
+    (let ((b (assv v s)))
+      (cond ((memv v path) none)
+            ((pair? (second b)) (join* (map (lambda (t) (solved t (cons v path))) (reverse (second b)))))
+            ((pair? (third b)) (solved (car (third b)) (cons v path)))
+            (else none))))
+  (define (solved t path)
+    (if (open-in? t s) (substitute (map (lambda (b) (cons (car b) (solve (car b) path))) s) t) t))
+  (map (lambda (b) (cons (car b) (solve (car b) '()))) s))

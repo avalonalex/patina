@@ -1,0 +1,6 @@
+(import (scheme base) (scheme write) (patina typed))
+(define-syntax try (syntax-rules () ((_ f ...) (check-forms '(f ...)))))
+(try (: zip (All (A B) (-> (a : (Listof A)) (b : (Listof B) where (= (length a) (length b))) (Listof (Pairof A B)))))
+ (define (zip a b) (if (null? a) '() (cons (cons (car a) (car b)) (zip (cdr a) (cdr b))))))
+(try (: zip3 (All (A B) (-> (a : (Listof A)) (b : (Listof B) where (= (length a) (length b))) (Listof (Pairof A B)))))
+ (define (zip3 a b) (let ((x (car b))) 1)))
