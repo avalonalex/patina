@@ -197,7 +197,8 @@ The same binary against itself gave 1.00.
   holds in local variables must be written back and read again. Step 1 ran 70% of all bytecodes itself and was no
   faster. Compiled code that exits often would meet the same cost.
 - **Calls cost more than the kernels of section 3 say.** In step 3 a call of `fib` takes 311 instructions and 46 cycles,
-  and one of `tak` 339 and 61. The kernels take 33 and 33–36 cycles. Nobody has explained the difference in `tak`.
+  one of `tak` 339 and 61, and a turn of the named `let` loop 307 and 37. The kernels take 33, 33–36 and 21–22 cycles.
+  Nobody has explained the difference in `tak`.
 - **What is left.** The time outside the loop is 29% on average and 22% in the median program. The one dispatch jump
   that all bytecodes share takes 21% of the samples; asking LLVM to duplicate it changed nothing. Filling the window
   takes 16% of `tak` in the leanest build. In `mbrot`, 30% goes to preparing a primitive's context and checking its
@@ -326,8 +327,9 @@ executed bytecodes, and the same for 36 of them with `let` in place:
 - **`let` in place removes 15% of all bytecodes** (geometric mean of the 16 programs whose two runs did the same work).
 - **Procedures are short:** 8.7 bytecodes for each entry in the median program, in a window of 13 registers on average.
 - **The hot set is tiny.** Five bodies cover 90% of the bytecodes in the median program and ten cover 99%. The largest
-  hot body anywhere has 302 bytecodes. With a threshold of 1,000 entries the hot bodies cover at least 97.7% of the
-  bytecodes in every program but `string` (94.9%) and `compiler` (84.5%).
+  hot body has 302 bytecodes (in `compiler`), or 389 with `let` in place (in `dynamic`). With a threshold of 1,000
+  entries the hot bodies cover at least 97.7% of the bytecodes in every program but `string` (94.9%) and `compiler`
+  (84.5%).
 - **Fragments are small too:** 2.0 for each hot body and 7.5 bytecodes in each, counting only non-tail calls as cuts.
 - **Types are stable.** No arithmetic bytecode met fixnums on some executions and anything else on others.
 - **Call sites are mostly fixed.** A closure call reached a second callee in more than 1% of calls in only nine
@@ -375,7 +377,7 @@ leaves out the call kernels (`tak`, `takl`, `ntakl` and `sum`; `fib` is not amon
 | as today, over the build with `let` in place but without the new loop | – | 2.89 / 2.49 | 2.68 / 2.31 | – |
 
 - **Over today's VM** the tier is then about 5 times as fast: 2.3 for the interpreter, times 1.97–2.14. Without the new
-  loop it would be 4.3–4.6. So once a tier exists, the loop adds about 7%.
+  loop it would be 4.4–4.7. So once a tier exists, the loop adds about 7%.
 - **How dear may compiled code be?** The gain falls to 1.5 times once every compiled bytecode costs 2.1 times what is
   assumed, at 25 µs a bytecode, or 1.8 times at 100 µs. That is about three times the C model's cycles.
 - **What limits it is the time outside the loop:** 14% in primitives, 8% in allocation, 5% in other runtime work and 1%

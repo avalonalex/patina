@@ -41,7 +41,8 @@ what that redesign has built and still plans? In parts:
 6. **Reviewing.** Six reviewers read the PRD's second draft, for the code, Cranelift, the GC plan, soundness (two) and
    its reader. They made 72 findings, ten of them twice, and two others tried to refute each one. 69 held, and three
    held in part. The faster loop was built after the designs were written, so `design/` and some of the checks still use
-   the figures of a modelled one.
+   the figures of a modelled one. Four more reviewers then read the third draft, which uses the loop as measured. They
+   made 65 findings, and four others tried to refute them: 41 held, 23 held in part and one did not.
 
 Findings about today's VM were filed on the way: two wrong answers
 ([#1200](https://github.com/avalonalex/patina/issues/1200), [#1201](https://github.com/avalonalex/patina/issues/1201)),

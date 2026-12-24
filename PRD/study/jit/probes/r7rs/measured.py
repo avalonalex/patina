@@ -1,6 +1,6 @@
 """The compiled tier over an interpreter that was measured, not modelled: the prototype loop of patches/fast-loop.patch.
 Per program: cycles of one iteration and the share of samples outside the dispatch loop, both measured there, and the
-bytecodes it executes (bodies.py). A compiled bytecode costs what predict.py assumes. The recommended design: every
+bytecodes it executes (bodies.py). A compiled bytecode costs what tierup.py assumes. The recommended design: every
 result stored at once, a body compiled after 3,000 entries for each of its bytecodes (RULE), 25 us a bytecode, on the
 program's own thread, runs of 1 s. A computation, not a measurement.
 usage: measured.py HEADROOM.json,... PROFILE.txt,... BODIES.json,... LOOP_AB.json,... LOOP_PROFILE.json [TODAY_AB.json,...]

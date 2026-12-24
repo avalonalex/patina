@@ -1,0 +1,12 @@
+array1    {'gc': 2.1, 'alloc': 0.0, 'prims': 6.6, 'interp': 89.4, 'other': 2.0}
+browse    {'gc': 1.6, 'alloc': 10.7, 'prims': 8.6, 'interp': 77.3, 'other': 1.8}
+compiler  {'gc': 0.0, 'alloc': 4.7, 'prims': 2.8, 'interp': 90.5, 'other': 1.9}
+conform   {'gc': 0.3, 'alloc': 3.2, 'prims': 2.1, 'interp': 94.0, 'other': 0.4}
+cpstak    {'gc': 0.0, 'alloc': 8.2, 'prims': 0.0, 'interp': 91.8, 'other': 0.0}
+ctak      {'gc': 4.6, 'alloc': 17.7, 'prims': 0.0, 'interp': 73.3, 'other': 4.3}
+destruc   {'gc': 0.0, 'alloc': 5.0, 'prims': 12.9, 'interp': 55.3, 'other': 26.8}
+diviter   {'gc': 0.0, 'alloc': 2.1, 'prims': 17.8, 'interp': 77.6, 'other': 2.5}
+divrec    {'gc': 0.0, 'alloc': 5.3, 'prims': 18.2, 'interp': 71.2, 'other': 5.2}
+dynamic   {'gc': 2.9, 'alloc': 6.7, 'prims': 7.8, 'interp': 72.5, 'other': 10.2}
+fft       {'gc': 3.7, 'alloc': 7.8, 'prims': 16.5, 'interp': 71.4, 'other': 0.6}
+fibc      {'gc': 1.0, 'alloc': 3.2, 'prims': 3.8, 'interp': 88.7, 'other': 3.2}

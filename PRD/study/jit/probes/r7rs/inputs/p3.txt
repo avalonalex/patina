@@ -1,0 +1,12 @@
+primes    {'gc': 0.0, 'alloc': 4.4, 'prims': 10.3, 'interp': 83.2, 'other': 2.1}
+puzzle    {'gc': 0.3, 'alloc': 2.8, 'prims': 8.1, 'interp': 87.1, 'other': 1.8}
+quicksort {'gc': 0.0, 'alloc': 8.4, 'prims': 1.5, 'interp': 88.7, 'other': 1.4}
+sboyer    {'gc': 0.0, 'alloc': 0.4, 'prims': 2.3, 'interp': 96.4, 'other': 0.9}
+scheme    {'gc': 0.0, 'alloc': 1.3, 'prims': 4.1, 'interp': 91.5, 'other': 3.1}
+simplex   {'gc': 0.0, 'alloc': 1.9, 'prims': 7.1, 'interp': 90.3, 'other': 0.8}
+string    {'gc': 5.2, 'alloc': 1.4, 'prims': 0.0, 'interp': 91.3, 'other': 2.1}
+sum       {'gc': 0.0, 'alloc': 0.0, 'prims': 0.0, 'interp': 100.0, 'other': 0.0}
+sumfp     {'gc': 0.0, 'alloc': 0.0, 'prims': 41.3, 'interp': 58.7, 'other': 0.0}
+tak       {'gc': 0.0, 'alloc': 0.0, 'prims': 0.0, 'interp': 100.0, 'other': 0.0}
+takl      {'gc': 0.0, 'alloc': 4.2, 'prims': 0.0, 'interp': 95.8, 'other': 0.0}
+triangl   {'gc': 0.0, 'alloc': 2.3, 'prims': 0.0, 'interp': 97.7, 'other': 0.0}
