@@ -54,6 +54,7 @@ When switching tools:
 | [MACRO_SYSTEM.md](MACRO_SYSTEM.md) | Macro system architecture (syntax-rules, hygiene, scope sets) |
 | [VFS_DESIGN.md](VFS_DESIGN.md) | Filesystem abstraction, public `(patina filesystem)` API, and current boundaries |
 | [TEST_ORGANIZATION.md](TEST_ORGANIZATION.md) | Test structure, running tests, and test guidelines |
+| [PROOF_LIBRARY.md](PROOF_LIBRARY.md) | Manual of `(patina proof)`, a small proof assistant, and a course on how Lean 4 works |
 | [reference_impls/](reference_impls/) | Notes on reference Scheme implementations (Chibi, Chez, Gauche, Koka) |
 
 ### VM Backend (Phase 2A — complete)

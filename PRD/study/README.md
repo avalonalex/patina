@@ -12,4 +12,3 @@ work items are GitHub issues").
 |---|---|---|---|
 | [`gc/`](gc/README.md): garbage collector redesign, threading model, cost of future shared-memory parallelism, steady state and limits | 2026-09-30 to 2026-10-01 | `main` at `28a94f8` | [`PRD/GC_PRD.md`](../GC_PRD.md) |
 | [`jit/`](jit/README.md): what limits the VM, cheaper changes than a JIT, Cranelift, prior art, and three designs | 2026-12-23 | `main` at `a8469135` | [`PRD/JIT_PRD.md`](../JIT_PRD.md) |
-| [`proof/`](proof/): prototype of a small prover that works like Lean 4, with its tests; [`run-all.sh`](proof/run-all.sh) says how to run it | 2026-12-23 | `main` at `2f1bf52c` | [`PRD/PROOF_PRD.md`](../PROOF_PRD.md) and [`PRD/proof/PROOF_DESIGN.md`](../proof/PROOF_DESIGN.md) |

@@ -1,35 +1,37 @@
 #!/usr/bin/env python3
-"""Check the examples of a document about the proof library.
+"""Check the examples of docs/PROOF_LIBRARY.md, the course and manual of (patina proof).
 
-    check-document.py DOCUMENT PATINA-BINARY [--update] [--hosts]
-    check-document.py DOCUMENT --lean OUT.lean
+    scripts/proof/check_document.py [PATINA] [--hosts] [--all-hosts] [--update] [--document=FILE]
+    scripts/proof/check_document.py --lean=OUT.lean
 
-In the document:
+It is run before a pull request that changes the document or lib/patina/proof/; CI runs it too.
+PATINA is target/release/patina if not given.  In the document:
 
   ```scheme            a session: every form is evaluated in order.  The blocks of
                        one chapter (one `## ` heading) make one session.
   ```text              right after a scheme block: what that block prints.  A long
                        line may be broken: what is indented goes on the line
                        before it, in the document and in what is printed.
-  ```scheme FILE       code of the library: these lines must stand in FILE, as they are.
-                       What a stage has moved to Patina's lib/patina/proof/ is
-                       found there, the rest here in the prototype.  Lines that
-                       are only here although FILE has moved are listed: either
-                       their part comes at a later stage, or text and library
-                       have come apart.
+  ```scheme FILE       code: these lines must stand in FILE, as they are.  FILE is in
+                       lib/patina/proof/ or in the tests of the suite.  "..." alone
+                       on a line stands for lines left out.  Where a test has
+                       `proved`, a theorem that is a row as well, it is `theorem`.
   ```lean              Lean 4, which this script cannot run.  --lean writes the
                        blocks to a file, one namespace for each chapter, to be
                        pasted into https://live.lean-lang.org/.
 
---update writes what is printed into the text blocks.  --hosts also runs the
-sessions on Patina's tree-walker, chibi and Gauche.
+--hosts also runs the sessions on Patina's tree-walker, and on chibi and Gauche if they are
+there; with --all-hosts a missing one is an error.  --update writes what is printed into the
+text blocks.  The exit status is 1 if anything is not as the document says.
 """
 import os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-LIB = os.path.join(HERE, 'lib')
-MOVED = os.path.join(HERE, '..', '..', '..', 'lib', 'patina', 'proof')
+REPOSITORY = os.path.dirname(os.path.dirname(HERE))
+LIB = os.path.join(REPOSITORY, 'lib')
+SOURCES = [os.path.join(LIB, 'patina', 'proof'),
+           os.path.join(REPOSITORY, 'crates', 'patina-tests', 'tests', 'scheme', 'proof')]
 QUIET = {'def', 'theorem', 'inductive', 'axiom', 'example', 'check', 'reduce', 'print', 'show-proof',
          'define-tactic', 'define', 'define-record-type', 'define-syntax', 'define-values', 'notation!',
          'set!', 'display', 'newline', 'for-each'}
@@ -166,15 +168,16 @@ def unbroken(text):
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
-    options = {a for a in sys.argv[1:] if a.startswith('--')}
-    document = args[0]
+    options = dict(a.partition('=')[::2] for a in sys.argv[1:] if a.startswith('--'))
+    document = options.get('--document', os.path.join(REPOSITORY, 'docs', 'PROOF_LIBRARY.md'))
     with open(document, encoding='utf-8') as f:
         lines = f.read().split('\n')
     blocks = blocks_of(lines)
 
     if '--lean' in options:
-        if len(args) != 2 or not args[1].endswith('.lean'):
-            sys.exit('usage: check-document.py DOCUMENT --lean OUT.lean')
+        out = options['--lean']
+        if not out.endswith('.lean'):
+            sys.exit('usage: check_document.py --lean=OUT.lean')
         chapters, imports = [], []
         for b in blocks:
             if b.lang == 'lean':
@@ -184,40 +187,41 @@ def main():
                 imports += re.findall(r'^import .*$', text, flags=re.M)
                 text = re.sub(r'^import .*\n?', '', text, flags=re.M)
                 chapters[-1][1].append('-- line %d\n%s' % (b.start + 1, text))
-        with open(args[1], 'w', encoding='utf-8') as f:
+        with open(out, 'w', encoding='utf-8') as f:
             f.write(''.join(i + '\n' for i in sorted(set(imports))))
             for i, (chapter, texts) in enumerate(chapters):
                 f.write('/-! %s -/\nnamespace Chapter%d\n\n%s\n\nend Chapter%d\n\n'
                         % (chapter, i, '\n\n'.join(texts), i))
-        print('%d Lean blocks written to %s' % (sum(b.lang == 'lean' for b in blocks), args[1]))
+        print('%d Lean blocks written to %s' % (sum(b.lang == 'lean' for b in blocks), out))
         return
 
-    patina = os.path.realpath(args[1])
-    hosts = [('Patina', [patina, '-I', LIB])]
-    if '--hosts' in options:
+    patina = os.path.realpath(args[0] if args else os.path.join(REPOSITORY, 'target', 'release', 'patina'))
+    hosts, own = [('Patina', [patina, '-I', LIB])], tempfile.TemporaryDirectory()
+    if '--hosts' in options or '--all-hosts' in options:
+        # Only these: chibi and Gauche must not find Patina's other libraries.
+        only = os.path.join(own.name, 'lib')
+        shutil.copytree(os.path.join(LIB, 'patina', 'proof'), os.path.join(only, 'patina', 'proof'))
+        shutil.copy(os.path.join(LIB, 'patina', 'proof.sld'), os.path.join(only, 'patina'))
         hosts.append(('Patina --tree-walker', [patina, '--tree-walker', '-I', LIB]))
-        for name, command in (('chibi', ['chibi-scheme', '-I', LIB]), ('Gauche', ['gosh', '-r7', '-I', LIB])):
+        for name, command in (('chibi', ['chibi-scheme', '-I', only]), ('Gauche', ['gosh', '-r7', '-I', only])):
             if shutil.which(command[0]):
                 hosts.append((name, command))
+            elif '--all-hosts' in options:
+                sys.exit('no %s here' % name)
             else:
                 print('no %s here: skipped' % name)
-    bad, moved, behind, updates = 0, 0, [], []
+    bad, updates = 0, []
 
     for b in blocks:
         if b.lang == 'scheme' and b.arg:
             # "..." alone on a line stands for lines left out
             pieces = [p for p in re.split(r'^\s*\.\.\.\n?', '\n'.join(b.lines) + '\n', flags=re.M) if p.strip()]
-            for place in (MOVED, os.path.join(LIB, 'patina', 'proof'), os.path.join(HERE, 'tests')):
+            for place in SOURCES:
                 path = os.path.join(place, b.arg)
                 if os.path.exists(path):
                     with open(path, encoding='utf-8') as f:
-                        source = f.read()
+                        source = f.read().replace('(proved ', '(theorem ')
                     if all(p in source for p in pieces):
-                        if place == MOVED:
-                            moved += 1
-                        elif os.path.exists(os.path.join(MOVED, b.arg)):
-                            behind.append('line %d: %s in lib/ does not have this, only the prototype has (%s)'
-                                          % (b.start + 1, b.arg, b.chapter))
                         break
             else:
                 print('line %d: this is not what %s says' % (b.start + 1, b.arg))
@@ -252,11 +256,8 @@ def main():
         with open(document, 'w', encoding='utf-8') as f:
             f.write('\n'.join(lines))
         print('%d text blocks updated' % len(updates))
-    for line in behind:
-        print(line)
-    print('%d scheme sessions on %d hosts, %d excerpts%s: %s'
+    print('%d scheme sessions on %d hosts, %d excerpts: %s'
           % (len(chapters), len(hosts), sum(b.lang == 'scheme' and bool(b.arg) for b in blocks),
-             ' (%d of them in lib/)' % moved if moved else '',
              'something is wrong' if bad else 'all as printed'))
     sys.exit(1 if bad else 0)
 

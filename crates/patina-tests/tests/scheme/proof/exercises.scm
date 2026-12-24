@@ -1,37 +1,48 @@
-;;; The exercises of "How Lean 4 works" (PRD/proof/PROOF_DESIGN.md), solved
-;;; with what the text has taught up to there.  From the root of the repository:
-;;;   target/release/patina -I PRD/study/proof/lib PRD/study/proof/tests/exercises.scm
-(import (scheme base) (scheme write) (scheme time)
-        (patina proof) (patina proof kernel) (patina proof tactic))
+;; Answers to the exercises of the course, docs/PROOF_LIBRARY.md.
+;;
+;; Each uses what the text has taught up to there.  Try them yourself first: most have more
+;; than one right answer.
 
-;; Do it, and say what became of it.  A refusal is an error with a message.
+(import (scheme base) (scheme write)
+        (patina proof) (patina proof kernel) (patina proof tactic) (srfi 64))
+
+(test-begin "proof exercises")
+
+;; Do it: #t, or the message with which it is refused.
 (define-syntax attempt
   (syntax-rules ()
+    ((_ form) (guard (e ((error-object? e) (error-object-message e))) form #t))))
+(define-syntax said                      ; what a command prints
+  (syntax-rules ()
     ((_ form)
-     (guard (e (#t (display (error-object-message e)) (newline)))
-       form
-       (display "accepted") (newline)))))
-(define (chapter n) (newline) (display "Chapter ") (display n) (newline))
+     (let ((out (open-output-string)))
+       (parameterize ((current-output-port out)) form)
+       (get-output-string out)))))
 
-;;; Chapter 1: from p, and from "p implies q", follows q.
-(chapter 1)
+;;;; Chapter 1: from p, and from "p implies q", follows q.
 ;; Evidence for "p implies q" is a procedure, so the proof is a call.
 (theorem (follows (p q : Prop)) (-> p (-> p q) q)
   (fun (hp h) (h hp)))
-(check follows)
+(test-equal "evidence for an implication is called"
+  "follows : (forall ((p q : Prop)) (-> p (-> p q) q))\n"
+  (said (check follows)))
 
-;;; Chapter 2: what can trust_me still prove when it claims Nat.zero?
-(chapter 2)
+;;;; Chapter 2: what can trust_me still prove when it claims Nat.zero?
 ;; Nothing.  Zero is a number, and a number is evidence for no statement.
 (define-tactic (trust_me)
   (close-goal! (car (current-goals)) (mk-const 'Nat.zero '())))
-(attempt (theorem fine True (by (trust_me))))
-(attempt (theorem wrong (= 1 2) (by (trust_me))))
+(test-equal "zero proves not even True"
+  "theorem fine is refused\n  at (trust_me)\n  (kernel) type mismatch: 0 has type Nat but is expected to have type True\n  the goal was: True"
+  (attempt (theorem fine True (by (trust_me)))))
+(test-equal "nor that 1 is 2"
+  "theorem wrong is refused\n  at (trust_me)\n  (kernel) type mismatch: 0 has type Nat but is expected to have type (= 1 2)\n  the goal was: (= 1 2)"
+  (attempt (theorem wrong (= 1 2) (by (trust_me)))))
 ;; Zero is a Nat.  But Nat is no statement, so that is not a theorem either.
-(attempt (theorem a_number Nat (by (trust_me))))
+(test-equal "and a number is no theorem"
+  "theorem a_number is refused\n  at (trust_me)\n  (kernel) the type of a theorem must be a proposition a_number Nat\n  the goal was: Nat"
+  (attempt (theorem a_number Nat (by (trust_me)))))
 
-;;; Chapter 3: (fun (f x) (f (f x))) with numbers; then its outer fun opened.
-(chapter 3)
+;;;; Chapter 3: (fun (f x) (f (f x))) with numbers; then its outer fun opened.
 ;; By hand: (fun (fun (1 (1 0)))).  The body of the outer fun is
 ;; (fun (1 (1 0))), and each 1 points out of it, to f.  With a free variable g
 ;; in the place of f it is (fun (g (g 0))).
@@ -44,88 +55,93 @@
         ((fvar? t) (fvar-name t))
         ((app? t) (list (with-numbers (app-fn t)) (with-numbers (app-arg t))))
         ((lam? t) (list 'fun (with-numbers (binder-body t))))))
-(write (with-numbers body)) (newline)
-(write (with-numbers (instantiate body g))) (newline)
+(test-equal "written with numbers" '(fun (1 (1 0))) (with-numbers body))
+(test-equal "g in the place of f" '(fun (g (g 0))) (with-numbers (instantiate body g)))
 
-;;; Chapter 4: the types of two function types.
-(chapter 4)
+;;;; Chapter 4: the types of two function types.
 ;; Nat lives in Type, and so does Prop.  Neither arrow leads to a statement:
 ;; it leads to Prop, the type of statements.  So the whole lives in Type.
-(check (-> (-> Nat Prop) Prop))
+(test-equal "the predicates on predicates"
+  "(-> (-> Nat Prop) Prop) : Type\n"
+  (said (check (-> (-> Nat Prop) Prop))))
 ;; Here A can be any member of Type, and Type lives in (Type 1).
-(check (forall ((A : Type)) (-> (-> A Prop) A)))
+(test-equal "a choice from every type"
+  "(forall ((A : Type)) (-> (-> A Prop) A)) : (Type 1)\n"
+  (said (check (forall ((A : Type)) (-> (-> A Prop) A)))))
 
-;;; Chapter 5: why does `let` put in the value, where `fun` makes a variable?
-(chapter 5)
+;;;; Chapter 5: why does `let` put in the value, where `fun` makes a variable?
 ;; The body of a fun has to be right for every argument.  The body of a let has
 ;; to be right for one value, and may be right only because of it.
 (theorem (add_zero (n : Nat)) (= (+ n 0) n) Eq.refl)
-(attempt (example (= (+ 2 0) 2) (let ((n 2)) (add_zero n))))
-(attempt (example (-> Nat (= (+ 2 0) 2)) (fun (n) (add_zero n))))
+(test-equal "right for this value"
+  #t
+  (attempt (example (= (+ 2 0) 2) (let ((n 2)) (add_zero n)))))
+(test-equal "not right for every value"
+  "example is refused\n  argument mismatch n expected 2"
+  (attempt (example (-> Nat (= (+ 2 0) 2)) (fun (n) (add_zero n)))))
 
-;;; Chapter 6: three equations by Eq.refl, and the time they take.
-(chapter 6)
-(define-syntax timed
-  (syntax-rules ()
-    ((_ form)
-     (let ((start (current-jiffy)))
-       form
-       (display (round (/ (* 1000 (- (current-jiffy) start)) (jiffies-per-second))))
-       (display " ms") (newline)))))
+;;;; Chapter 6: three equations by Eq.refl, and the time they take.
 ;; Step 4: the same definition stands in front on both sides, so the arguments
 ;; are compared.  They are equal, and nothing is multiplied.
-(timed (example (= (* 1000 1000) (* 1000 1000)) Eq.refl))
+(test-assert "1000 times 1000" (attempt (example (= (* 1000 1000) (* 1000 1000)) Eq.refl)))
 ;; These two are multiplied.  The second takes eight to nine times as long, for a
 ;; result nine times as large: a number is a pile of Nat.succ, one at a time.
-(timed (example (= (* 10 10) 100) Eq.refl))
-(timed (example (= (* 30 30) 900) Eq.refl))
+(test-assert "10 times 10" (attempt (example (= (* 10 10) 100) Eq.refl)))
+(test-assert "30 times 30" (attempt (example (= (* 30 30) 900) Eq.refl)))
 
-;;; Chapter 7: equality is transitive; the type of List.rec; the even numbers.
-(chapter 7)
+;;;; Chapter 7: equality is transitive; the type of List.rec; the even numbers.
 ;; h says (= a b).  What is to be shown about x is (= a x).  For x = b that is
 ;; h itself, and k, which says (= b c), carries it over to c.
 (theorem (trans (A : Type) (a b c : A) (h : (= a b)) (k : (= b c))) (= a c)
   (Eq.rec (fun (x _) (= a x)) h k))
-(check trans)
+(test-equal "equality is transitive"
+  "trans : (forall ((A : Type) (a b c : A)) (-> (= a b) (= b c) (= a c)))\n"
+  (said (check trans)))
 ;; Written down by hand.  Instead of comparing by eye, ask whether List.rec has
 ;; this type.
-(attempt
+(test-assert "the type of List.rec, by hand" (attempt
  (example (forall ((A : (Type u)) (motive : (-> (List A) (Sort v))))
             (-> (motive List.nil)
                 (forall ((h : A) (t : (List A))) (-> (motive t) (motive (List.cons h t))))
                 (forall ((xs : (List A))) (motive xs))))
-          (fun (A motive) (List.rec motive))))
-(check List.rec)
+          (fun (A motive) (List.rec motive)))))
 (inductive Even (-> Nat Prop)
   (Even.zero (Even 0))
   (Even.step (forall ((n : Nat)) (-> (Even n) (Even (+ n 2))))))
 ;; The type of this proof is (Even (+ 2 2)), which is (Even 4) by computing.
 (theorem four_is_even (Even 4) (Even.step 2 (Even.step 0 Even.zero)))
-(check four_is_even)
+(test-equal "four is even"
+  "four_is_even : (Even 4)\n"
+  (said (check four_is_even)))
 
-;;; Chapter 8: with propext, "p and q" and "q and p" are the same statement.
-(chapter 8)
+;;;; Chapter 8: with propext, "p and q" and "q and p" are the same statement.
 (axiom (propext (p q : Prop)) (-> (-> p q) (-> q p) (= p q)))
 (theorem (and_swap (p q : Prop)) (-> (and p q) (and q p))
   (fun (h) (And.intro (And.right h) (And.left h))))
 (theorem (and_comm_eq (p q : Prop)) (= (and p q) (and q p))
   (propext (and p q) (and q p) (and_swap p q) (and_swap q p)))
-(check and_comm_eq)
-(print axioms and_comm_eq)
+(test-equal "two statements are one"
+  "and_comm_eq : (forall ((p q : Prop)) (= (and p q) (and q p)))\n"
+  (said (check and_comm_eq)))
+(test-equal "and that rests on an axiom"
+  "'and_comm_eq' depends on axioms: (propext)\n"
+  (said (print axioms and_comm_eq)))
 
-;;; Chapter 9: a proof of False, once a name can be declared twice.
-(chapter 9)
+;;;; Chapter 9: a proof of False, once a name can be declared twice.
 ;; P is true when it is proved, and false when it is used.  The kernel as it is
 ;; refuses the second P, and with it the rest.  To see both lines accepted, run
 ;; this file with a copy of lib in which this line of check-header is missing:
 ;;   (if (environment-ref env name) (refuse "already declared" name))
 (def P Prop True)
 (theorem p_holds P True.intro)
-(attempt (def P Prop False))
-(attempt (theorem paradox False p_holds))
+(test-equal "a name is declared once"
+  "def P is refused\n  (kernel) already declared P"
+  (attempt (def P Prop False)))
+(test-equal "so nothing follows"
+  "theorem paradox is refused\n  type mismatch p_holds has type P but is expected to have type False"
+  (attempt (theorem paradox False p_holds)))
 
-;;; Chapter 10: the test that `unify` lacks, and a hole that nothing fills.
-(chapter 10)
+;;;; Chapter 10: the test that `unify` lacks, and a hole that nothing fills.
 ;; ?a would be (f ?a), and so (f (f (f ...))) without end.  No term is a part of
 ;; itself.  Missing is the question whether the hole occurs in its own value.
 (define (hole? x) (and (symbol? x) (char=? #\? (string-ref (symbol->string x) 0))))
@@ -146,22 +162,28 @@
            (let ((known (unify (car a) (car b) known)))
              (and known (unify (cdr a) (cdr b) known))))
           (else #f))))
-(write (unify '?a '(f ?a) '())) (newline)
-(write (unify '(= ?a ?b) '(= (f (f x)) y) '())) (newline)
+(test-equal "no term is a part of itself" #f (unify '?a '(f ?a) '()))
+(test-equal "and what could be filled still is" '((?b . y) (?a . (f (f x))))
+  (unify '(= ?a ?b) '(= (f (f x)) y) '()))
 ;; Something equals itself, but what?  The hole for that thing, ?m4, stays empty,
 ;; and with it ?m2, the one for its type.
-(attempt (check (Eq.symm Eq.refl)))
+(test-equal "two holes that nothing fills"
+  "cannot work out a part of (Eq.symm Eq.refl) ((?m2 : (Sort ?u1)) (?m4 : ?m2))"
+  (attempt (check (Eq.symm Eq.refl))))
 ;; A statement says what.
-(attempt (example (= 2 2) (Eq.symm Eq.refl)))
+(test-equal "a statement fills them"
+  #t
+  (attempt (example (= 2 2) (Eq.symm Eq.refl))))
 
-;;; Chapter 11: "or" the other way round, by tactics; then a tactic (swap).
-(chapter 11)
+;;;; Chapter 11: "or" the other way round, by tactics; then a tactic (swap).
 (theorem (or_swap (p q : Prop)) (-> (or p q) (or q p))
   (by (intro h)
       (cases h
         ((inl hp) (right) (exact hp))
         ((inr hq) (left) (exact hq)))))
-(check or_swap)
+(test-equal "or, the other way round"
+  "or_swap : (forall ((p q : Prop)) (-> (or p q) (or q p)))\n"
+  (said (check or_swap)))
 ;; add-goals! puts goals in front of the list and takes none away, so now both
 ;; are in it twice.  That does no harm: a goal that is filled leaves the list in
 ;; both places.
@@ -170,10 +192,11 @@
     (add-goals! (list (cadr goals) (car goals)))))
 (theorem (both (p q : Prop) (hp : p) (hq : q)) (and p q)
   (by (constructor) (swap) (exact hq) (exact hp)))
-(check both)
+(test-equal "the goals in another order"
+  "both : (forall ((p q : Prop)) (-> p q (and p q)))\n"
+  (said (check both)))
 
-;;; Chapter 12: half, and that it undoes double.
-(chapter 12)
+;;;; Chapter 12: half, and that it undoes double.
 (def (double (n : Nat)) Nat
   (match n (zero 0) ((succ k) (Nat.succ (Nat.succ (double k))))))
 (inductive Bool Type (Bool.false Bool) (Bool.true Bool))
@@ -185,18 +208,21 @@
                 (false (half-from k Bool.true))
                 (true (Nat.succ (half-from k Bool.false)))))))
 (def (half (n : Nat)) Nat (half-from n Bool.false))
-(reduce (half 7))
+(test-equal "half of seven"
+  "3\n"
+  (said (reduce (half 7))))
 ;; (half (double (Nat.succ k))) computes to (Nat.succ (half (double k))).
 (theorem (half_double (n : Nat)) (= (half (double n)) n)
   (by (induction n
         (zero (rfl))
         ((succ k ih) (exact (congrArg Nat.succ ih))))))
-(check half_double)
+(test-equal "half undoes double"
+  "half_double : (forall ((n : Nat)) (= (half (double n)) n))\n"
+  (said (check half_double)))
 
-;;; Chapter 13: tauto with one more alternative.
+;;;; Chapter 13: tauto with one more alternative.
 ;; Without the ,rest a goal that `simp only` has changed, but not proved, would
 ;; stay open: `first` calls that a success, and nobody goes on with the goal.
-(chapter 13)
 (theorem (zero_add (n : Nat)) (= (+ 0 n) n)
   (by (induction n (zero (rfl)) ((succ k ih) (rw Nat.add ih)))))
 (define-tactic (some_hypothesis tactic rest)
@@ -216,13 +242,16 @@
              (begin (right) ,rest)
              (some_hypothesis apply ,rest)
              ,@(map (lambda (tactic) `(begin ,tactic ,rest)) more)))))
-(attempt (example (forall ((n : Nat) (p : Prop)) (-> p (and p (= (+ 0 n) n))))
-                  (by (tauto 5))))
-(attempt (example (forall ((n : Nat) (p : Prop)) (-> p (and p (= (+ 0 n) n))))
-                  (by (tauto 5 (simp only zero_add)))))
+(test-equal "logic alone does not find it"
+  "example is refused\n  at (first)\n  every alternative failed\n  the goal was: (forall ((n : Nat) (p : Prop)) (-> p (and p (= (+ 0 n) n))))"
+  (attempt (example (forall ((n : Nat) (p : Prop)) (-> p (and p (= (+ 0 n) n))))
+                  (by (tauto 5)))))
+(test-equal "with one more alternative it does"
+  #t
+  (attempt (example (forall ((n : Nat) (p : Prop)) (-> p (and p (= (+ 0 n) n))))
+                  (by (tauto 5 (simp only zero_add))))))
 
-;;; Chapter 14: a sort that forgets to insert.
-(chapter 14)
+;;;; Chapter 14: a sort that forgets to insert.
 (def (sort (xs : (List Nat))) (List Nat)
   (match xs (nil List.nil) ((cons h t) (sort t))))
 ;; The answer is always the empty list, and that is in order.  So the first
@@ -240,7 +269,9 @@
   (by (induction xs
         (nil (exact True.intro))
         ((cons h t ih) (rw sort) (exact ih)))))
-(check sorted_sort)
+(test-equal "the empty list is in order"
+  "sorted_sort : (forall ((xs : (List Nat))) (Sorted (sort xs)))\n"
+  (said (check sorted_sort)))
 ;; The second is false: in the list (1), the number 1 occurs once before and
 ;; never after.
 (def (equal (n m : Nat)) Bool
@@ -251,19 +282,23 @@
   (match xs
     (nil 0)
     ((cons h t) (match (equal x h) (true (Nat.succ (count x t))) (false (count x t))))))
-(reduce (count 1 (List.cons 1 List.nil)))
-(reduce (count 1 (sort (List.cons 1 List.nil))))
+(test-equal "one 1 before"
+  "1\n"
+  (said (reduce (count 1 (List.cons 1 List.nil)))))
+(test-equal "and none after"
+  "0\n"
+  (said (reduce (count 1 (sort (List.cons 1 List.nil))))))
 
-;;; Chapter 15: what follows if every arrow had a fixed point.
-(chapter 15)
+;;;; Chapter 15: what follows if every arrow had a fixed point.
 ;; Take False for p.  The identity is a proof of (-> False False), and its fixed
 ;; point would be a proof of False.
 (theorem no_Y (-> (forall ((p : Prop)) (-> (-> p p) p)) False)
   (fun (Y) (Y False (fun (h) h))))
-(check no_Y)
+(test-equal "a fixed point for every arrow proves False"
+  "no_Y : (-> (forall ((p : Prop)) (-> (-> p p) p)) False)\n"
+  (said (check no_Y)))
 
-;;; Chapter 16: a list and its reverse have the same length.
-(chapter 16)
+;;;; Chapter 16: a list and its reverse have the same length.
 ;; From the ladder:
 (theorem (succ_add (n m : Nat)) (= (+ (Nat.succ n) m) (Nat.succ (+ n m)))
   (by (induction m (zero (rfl)) ((succ k ih) (rw Nat.add ih Nat.add)))))
@@ -285,5 +320,11 @@
   (by (induction xs
         (nil (rfl))
         ((cons h t ih) (rw List.reverse List.length_append ih)))))
-(check List.length_reverse)
-(print axioms List.length_reverse)
+(test-equal "a list and its reverse are equally long"
+  "List.length_reverse : (forall ((implicit A : Type) (xs : (List A))) (= (List.length (List.reverse xs)) (List.length xs)))\n"
+  (said (check List.length_reverse)))
+(test-equal "and that rests on nothing"
+  "'List.length_reverse' does not depend on any axioms\n"
+  (said (print axioms List.length_reverse)))
+
+(test-end "proof exercises")

@@ -1,7 +1,6 @@
-;;; needs.scm DECLARATIONS: check each declaration of a file, and list those that
-;;; are refused.  A refused one is believed anyway, so that what comes after it
-;;; is judged for itself.  Run it with a kernel that lacks a rule to see what
-;;; the rule is for.
+;;; For which_rules.py: check each declaration of a file, and answer how many there are and the names
+;;; of those that are refused, as (total (name ...)).  A refused one is believed anyway, so that what
+;;; comes after it is judged for itself.
 (import (scheme base) (scheme write) (scheme file) (scheme read) (scheme process-context)
         (patina proof kernel) (patina proof file))
 (define env (make-environment))
@@ -20,5 +19,4 @@
                          (add-datum! env (list 'axiom (cadr x) (car (cddr x)) (cadr (cddr x)))))))
               (add-datum! env x))
             (loop (read p)))))))
-(display (length refused)) (display " of ") (display total) (display " refused: ")
-(write (reverse refused)) (newline)
+(write total) (display " ") (write (reverse refused)) (newline)

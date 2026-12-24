@@ -5,7 +5,7 @@ The kernel works by putting terms into terms.  This program never does that.  It
 with Python's functions for the functions in it, and compares two results by the type they have in
 common.  It compares levels by trying numbers, and its recursors are functions too.  So the two
 share the rules and nothing else.  The rules are those of Lean 4.38, without what appendix D of
-PROOF_DESIGN.md leaves out.  They were read in src/kernel/*.cpp at v4.38.0-rc2, whose names the
+docs/PROOF_LIBRARY.md leaves out.  They were read in src/kernel/*.cpp at v4.38.0-rc2, whose names the
 comments give.  No code was taken from there.
 
   oracle.py [option ...] corpus               all of the three corpora and the ladder
@@ -21,7 +21,7 @@ anything differed.  Options:
                      ignores it.  Lean 4.38 and the second kernel do, the first kernel does not
 
 The corpora are the lists `good` and `bad` in check.scm and `paradoxes` in paradox.scm, which are
-tests of the suite.  The ladder is the prototype's, until its theorems are in the suite as well.
+tests of the suite, and the ladder is ladder.scm there.
 """
 import itertools, os, random, re, subprocess, sys, tempfile, threading
 from collections import Counter, namedtuple
@@ -31,7 +31,6 @@ from types import SimpleNamespace as Record
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPOSITORY = os.path.dirname(os.path.dirname(HERE))
 SUITE = os.path.join(REPOSITORY, 'crates', 'patina-tests', 'tests', 'scheme', 'proof')
-PROTOTYPE = os.path.join(REPOSITORY, 'PRD', 'study', 'proof')
 OPTIONS = {'--lib': os.path.join(REPOSITORY, 'lib'), '--scheme': 'patina', '--casts': ''}
 
 class Refused(Exception): "The declaration is wrong."
@@ -774,11 +773,22 @@ def in_file(file):
     if header != ['patina-proof', 1]: raise ValueError('not a file of declarations, version 1: ' + file)
     return declarations
 
+def write_ladder(file):
+    "Run the ladder of the suite, and write every declaration that it leaves behind to this file."
+    with open(os.path.join(SUITE, 'ladder.scm'), encoding='utf-8') as f: text = f.read()
+    text, found = re.subn(r'\(srfi 64\)\)', '(srfi 64) (scheme file) (patina proof file))', text, count=1)
+    if not found: sys.exit('ladder.scm does not import (srfi 64) last')
+    with tempfile.TemporaryDirectory() as tmp:
+        program = os.path.join(tmp, 'ladder.scm')
+        with open(program, 'w', encoding='utf-8') as f:
+            f.write(text + '(call-with-output-file "%s" (lambda (p) (write-declarations (proof-environment) p)))\n' % file)
+        run_scheme(os.path.join(REPOSITORY, 'lib'), program)
+
 def ladder():
     "The declarations of the ladder of theorems."
     with tempfile.TemporaryDirectory() as tmp:
-        file, tests = os.path.join(tmp, 'declarations.scm'), os.path.join(PROTOTYPE, 'tests')
-        run_scheme(os.path.join(PROTOTYPE, 'lib'), os.path.join(tests, 'write-ladder.scm'), os.path.join(tests, 'ladder.scm'), file)
+        file = os.path.join(tmp, 'declarations.scm')
+        write_ladder(file)
         return list(map(from_file, in_file(file)))
 
 def main(arguments):

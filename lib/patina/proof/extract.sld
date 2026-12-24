@@ -13,8 +13,7 @@
 ;; The kernel does not check this translation, so who runs the code trusts it.  It has no
 ;; part in what is a theorem.
 ;;
-;; An experiment: until #1229 is finished, names here may change without notice.
-;; PRD/proof/PROOF_DESIGN.md explains it in chapter 14.
+;; docs/PROOF_LIBRARY.md explains it in chapter 14.
 (define-library (patina proof extract)
   (import (scheme base) (scheme cxr) (scheme eval) (srfi 69) (patina proof kernel))
   (export extract-definitions extract-procedure represent!)
