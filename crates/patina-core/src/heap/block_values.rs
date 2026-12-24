@@ -128,7 +128,11 @@ mod tests {
     /// alone.
     #[test]
     fn values_of_every_number_are_held() {
+        #[cfg(not(miri))]
         const LENGTHS: [usize; 8] = [0, 1, 2, 3, 1022, 1023, 1024, 5000];
+        // One of each way to allocate it, since Miri interprets every read.
+        #[cfg(miri)]
+        const LENGTHS: [usize; 4] = [0, 2, 3, 1024];
         let mut heap = Heap::new();
         let made = LENGTHS.map(|len| heap.alloc_values((0..len).map(fixnum).collect()));
         for _ in 0..2 {

@@ -672,10 +672,14 @@ mod tests {
     /// The lengths each way of allocating meets: the granule rounding, the
     /// inline bump's last and the slow path's first (256 B, 257), the
     /// small-object space's last (8 KiB, 1,023 elements) and the large-object
-    /// space's first, one page of it, and more than a block of it.
+    /// space's first, one page of it, and more than a block of it. Under Miri,
+    /// one length of each way.
+    #[cfg(not(miri))]
     const LENGTHS: [usize; 13] = [
         0, 1, 2, 3, 30, 31, 32, 500, 1_022, 1_023, 1_024, 2_048, 9_000,
     ];
+    #[cfg(miri)]
+    const LENGTHS: [usize; 6] = [0, 1, 2, 31, 32, 1_024];
 
     fn address(vector: TaggedValue) -> Address {
         Address::of_word(vector.to_word())

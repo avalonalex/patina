@@ -39,13 +39,11 @@
 #
 # Tests Miri cannot run are marked `#[cfg_attr(miri, ignore = "…")]` where
 # they are defined, each with its reason: SIGINT's forwarding (no
-# `sigaction`), the reservation tests that need a real mapping, a hint, a
+# `sigaction`), the reservation tests that need a real mapping, a
 # process or `msync`, the one reservation test left in core (no
 # `sysctlbyname`, no `mincore`), and the memory budget's and configuration's
 # tests that read this machine's limits or a cgroup tree of their own (no
-# `sysctlbyname`, and no files under isolation), and the block pair's test
-# that rests on the reservation's placement above 2³⁶, which Miri's plain
-# allocation does not have (5b.2). The passed and ignored counts of each part
+# `sysctlbyname`, and no files under isolation). The passed and ignored counts of each part
 # are pinned below, for each system the script runs on, so that a filter
 # that stops matching, or one more ignore, does not go unnoticed. Tests that
 # are only slow there run smaller under `cfg(miri)`.
@@ -75,8 +73,8 @@ SUBSET=(
     heap::handles::tests::
     heap::trace_sentinels::
     heap::trace::tests::
-    heap::fixpoint_tests:: # the pending map's words back as values (5a.12b)
-    heap::arena_space:: # the arenas' words back as values under MarkRegion (5a.12c's groundwork)
+    heap::fixpoint_tests:: # a major against marking by rounds (5a.12b, 5e.1)
+    heap::major:: # the heap lent to a root provider in a major (5a.12c)
     literal_pool::tests::
     heap::code_store::tests::
     heap::host_payloads::tests::

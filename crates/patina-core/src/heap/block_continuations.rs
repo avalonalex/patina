@@ -224,7 +224,11 @@ mod tests {
     /// is large over 8 KiB alone; and neither kind reads as the other.
     #[test]
     fn continuations_of_every_length_hold_their_words() {
+        #[cfg(not(miri))]
         const LENGTHS: [usize; 8] = [2, 3, 8, 9, 1022, 1023, 1024, 5000];
+        // One of each way to allocate it, since Miri interprets every read.
+        #[cfg(miri)]
+        const LENGTHS: [usize; 3] = [2, 3, 1024];
         let mut heap = Heap::new();
         let mut made = Vec::new();
         for len in LENGTHS {

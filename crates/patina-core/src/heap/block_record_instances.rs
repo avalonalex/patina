@@ -234,8 +234,11 @@ mod tests {
     use crate::heap::trace_sentinels::collect_from;
 
     /// Either side of a granule, of the small-object space's largest object
-    /// and of a page.
+    /// and of a page. Under Miri, one length of each way to allocate one.
+    #[cfg(not(miri))]
     const LENGTHS: [usize; 9] = [0, 1, 2, 3, 31, 1022, 1023, 1024, 5000];
+    #[cfg(miri)]
+    const LENGTHS: [usize; 5] = [0, 1, 2, 31, 1024];
 
     fn fixnum(n: usize) -> TaggedValue {
         TaggedValue::fixnum(n as i64)

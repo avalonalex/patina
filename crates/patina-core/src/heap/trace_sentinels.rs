@@ -1065,7 +1065,8 @@ fn record_type_and_fields() {
     let mut heap = Heap::new();
     let mut s = Sentinels::new(&mut heap);
     let mut roots = Vec::new();
-    for len in [3, 200, 20_000] {
+    // The longest is large (over 8 KiB) under Miri too.
+    for len in [3, 200, if cfg!(miri) { 1_100 } else { 20_000 }] {
         let names = vec!["f"; len];
         let record_type = s.record_type(&mut heap, format!("Record.record_type of {len}"), &names);
         let mut fields = vec![TaggedValue::NULL; len];
@@ -1588,7 +1589,7 @@ unsafe impl RootProvider<CoreModel> for Rooting {
 
 /// An ephemeron keeps its datum while its key is reachable some other way:
 /// here the key is a root of its own, and the datum is reachable only through
-/// the pair, by the fixpoint in `run_mark_phase`.
+/// the pair, by the fixpoint in `mark_by_rounds`.
 #[test]
 fn ephemeron_datum_under_a_live_key() {
     let mut heap = Heap::new();

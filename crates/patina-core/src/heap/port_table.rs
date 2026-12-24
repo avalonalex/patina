@@ -697,6 +697,11 @@ mod tests {
         assert_eq!((heap.open_file_ports(), heap.external_bytes()), (0, 0));
     }
 
+    /// The heaps the two pruning tests make in turn: several times the
+    /// entries a list keeps before it prunes; under Miri, which interprets
+    /// each heap's making and teardown, past it once more than twice.
+    const CYCLES: usize = if cfg!(miri) { 40 } else { 300 };
+
     /// The registry follows the live heaps (#786): 300 heaps, each made,
     /// given an open file output port and dropped, with at most two alive at
     /// a time, never leave it more than `MIN_PRUNE_AT` entries, and exit
@@ -707,7 +712,7 @@ mod tests {
         std::thread::spawn(|| {
             let fs = crate::vfs::MemoryFs::new();
             let mut previous: Option<crate::Heap> = None;
-            for cycle in 0..300 {
+            for cycle in 0..CYCLES {
                 let mut heap = crate::Heap::new();
                 let port = Port::open_output_file(&format!("/out-{cycle}"), &fs).unwrap();
                 heap.alloc_port(Rc::clone(&port));
@@ -741,7 +746,7 @@ mod tests {
             let fs = crate::vfs::MemoryFs::new();
             let kept = Port::open_output_file("/kept", &fs).unwrap();
             let released = || PORT_TABLES.with(|tables| tables.borrow().released.items.len());
-            for cycle in 0..300 {
+            for cycle in 0..CYCLES {
                 let heap = crate::heap::new_shared_heap();
                 heap.borrow_mut().alloc_port(Rc::clone(&kept));
                 crate::heap::teardown(&heap);

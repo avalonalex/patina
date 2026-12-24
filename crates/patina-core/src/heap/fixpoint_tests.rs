@@ -233,6 +233,8 @@ fn vm_closures_mark_the_same() {
             for keep in [true, false] {
                 let free: Vec<TaggedValue> = (0..n)
                     .map(|i| match i % 3 {
+                        // Miri interprets the marking of every one.
+                        _ if cfg!(miri) && i >= 40 => TaggedValue::fixnum(i as i64),
                         0 => pair(heap, i as i64),
                         1 => {
                             let held = pair(heap, i as i64);
@@ -412,7 +414,7 @@ fn handles_over_host_payloads_mark_the_same() {
 #[test]
 fn a_chain_marks_the_same_in_either_order() {
     // Smaller under Miri, which interprets every step.
-    let n = if cfg!(miri) { 64 } else { 400 };
+    let n = if cfg!(miri) { 32 } else { 400 };
     let mut slowest = 0;
     for forward in [true, false] {
         for from in [0, n / 2] {
@@ -793,7 +795,8 @@ fn records_and_values_mark_the_same() {
     let (outcome, ..) = compare(|heap| {
         let (mut made, mut roots) = (Vec::new(), Vec::new());
         for keep in [true, false] {
-            for len in [2, 2_000] {
+            // The longer is large (over 8 KiB) under Miri too.
+            for len in [2, if cfg!(miri) { 1_100 } else { 2_000 }] {
                 let [first, last, one, other] = [1, 2, 3, 4].map(|n| pair(heap, n));
                 let record_type = heap.alloc_record_type("t", &vec!["f"; len]);
                 let mut fields = vec![TaggedValue::NULL; len];
