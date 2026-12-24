@@ -341,3 +341,14 @@
 ("Lean accepts it: data out of a pair of proofs that is not written as a pair"
   (def pair-of-truths () (And True True) (And.intro True True True.intro True.intro))
   (theorem n18 () ((@ Eq 1) Nat (one-of pair-of-truths) 1) ((@ Eq.refl 1) Nat 1)))
+;; Nothing tells two values of such a type apart, and Lean's kernel takes any two of
+;; them for equal without a proof: always if there is no field, and since 4.38 also if
+;; each field is a proof or again such a value.  Here one proves it by cases.
+("Lean accepts it: any two values of a type with one constructor and no fields"
+  (inductive unit () 0 Type (unit.mk unit))
+  (theorem units () (forall ((a unit) (b unit)) ((@ Eq 1) unit a b))
+    (fun ((a unit) (b unit)) ((@ Eq.refl 1) unit a))))
+("Lean accepts it: any two values of a type whose only field is a proof"
+  (inductive proved () 0 Type (proved.mk (-> True proved)))
+  (theorem proveds () (forall ((a proved) (b proved)) ((@ Eq 1) proved a b))
+    (fun ((a proved) (b proved)) ((@ Eq.refl 1) proved a))))

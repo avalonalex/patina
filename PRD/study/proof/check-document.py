@@ -11,7 +11,10 @@ In the document:
   ```text              right after a scheme block: what that block prints.
   ```scheme FILE       code of the library: these lines must stand in FILE, as they are.
                        What a stage has moved to Patina's lib/patina/proof/ is
-                       found there, the rest here in the prototype.
+                       found there, the rest here in the prototype.  Lines that
+                       are only here although FILE has moved are listed: either
+                       their part comes at a later stage, or text and library
+                       have come apart.
   ```lean              Lean 4, which this script cannot run.  --lean writes the
                        blocks to a file, one namespace for each chapter, to be
                        pasted into https://live.lean-lang.org/.
@@ -192,7 +195,7 @@ def main():
                 hosts.append((name, command))
             else:
                 print('no %s here: skipped' % name)
-    bad, moved, updates = 0, 0, []
+    bad, moved, behind, updates = 0, 0, [], []
 
     for b in blocks:
         if b.lang == 'scheme' and b.arg:
@@ -204,7 +207,11 @@ def main():
                     with open(path, encoding='utf-8') as f:
                         source = f.read()
                     if all(p in source for p in pieces):
-                        moved += place == MOVED
+                        if place == MOVED:
+                            moved += 1
+                        elif os.path.exists(os.path.join(MOVED, b.arg)):
+                            behind.append('line %d: %s in lib/ does not have this, only the prototype has (%s)'
+                                          % (b.start + 1, b.arg, b.chapter))
                         break
             else:
                 print('line %d: this is not what %s says' % (b.start + 1, b.arg))
@@ -239,6 +246,8 @@ def main():
         with open(document, 'w', encoding='utf-8') as f:
             f.write('\n'.join(lines))
         print('%d text blocks updated' % len(updates))
+    for line in behind:
+        print(line)
     print('%d scheme sessions on %d hosts, %d excerpts%s: %s'
           % (len(chapters), len(hosts), sum(b.lang == 'scheme' and bool(b.arg) for b in blocks),
              ' (%d of them in lib/)' % moved if moved else '',

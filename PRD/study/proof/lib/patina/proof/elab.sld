@@ -13,10 +13,10 @@
    ;; elaboration
    elaborate elaborate-type elaborate-in run-deferred! set-deferred-runner! finish
    local? elab elab-head eliminate inductive-type-of generalize same-head-unify visible?
-   filter-context settle-levels! beta-apply without-unfolding
+   filter-context settle-levels! beta-apply unfold-head without-unfolding
    close-lam constant-term expand-binders notation! notation-for free-name
-   clause-for check-clauses names? split-binders
-   proof-error attempt parts
+   clause-for check-clauses names? split-binders one-binder
+   proof-error attempt parts a-name
    ;; printing
    show-term show-type)
   (include "elab.scm" "print.scm"))

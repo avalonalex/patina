@@ -70,12 +70,14 @@
   (set! postponed (cadr m))
   (set! deferred (caddr m)))
 
-;; Run thunk; if it answers #f or signals an error, put everything back.  That
-;; the kernel gave up is not a no, so that error is handed on.
-(define (gave-up? e) (string=? (error-object-message e) "(kernel) gave up; steps allowed:"))
+;; Run thunk; if it answers #f or signals an error, put everything back.  Two
+;; errors are handed on: that the kernel gave up is not a no, and a tactic that
+;; does not exist is a slip of the pen.
+(define (handed-on? e)
+  (member (error-object-message e) '("(kernel) gave up; steps allowed:" "unknown tactic")))
 (define (attempt thunk)
   (let* ((m (mark))
-         (r (guard (e ((and (error-object? e) (not (gave-up? e))) #f)) (thunk))))
+         (r (guard (e ((and (error-object? e) (not (handed-on? e))) #f)) (thunk))))
     (if (not r) (undo! m))
     r))
 
@@ -451,7 +453,7 @@
       ;; (have (h : p) proof body): like let, but body may not look at proof
       ((have)
        (elab (list (list 'fun (list (cadr x)) (cadddr x))
-                   (list 'the (car (reverse (cadr x))) (caddr x)))
+                   (list 'the (cadr (one-binder (cadr x))) (caddr x)))
              context expected))
       ((by) (let ((h (new-goal (or expected (type-hole context)) context)))
               (set! deferred (cons (cons h (cdr x)) deferred))
@@ -469,8 +471,8 @@
 (define (elab-head x context)
   (cond
    ((symbol? x)
-    (cond ((assq x context) => cdr)
-          ((eq? x '_) (new-hole (type-hole context) context))
+    (cond ((eq? x '_) (new-hole (type-hole context) context)) ; also under (fun (_) ...)
+          ((assq x context) => cdr)
           ((eq? x 'Prop) (mk-sort level-zero))
           ((eq? x 'Type) (mk-sort (level-succ level-zero)))
           ((assq x notations) => (lambda (n) (elab-head (expand-notation n x) context)))
@@ -556,6 +558,8 @@
           ((null? names) (proof-error "binder without a name" b))
           (else (values (reverse names) (cadr (parts b 2)))))))
 (define (split-binders bs) (expand-binders bs))
+;; (x : A) and nothing else -> (x A)
+(define (one-binder b) (parts (car (parts (expand-binders (list b)) 1)) 2))
 
 (define (elab-forall bs body context)
   (if (null? bs)
