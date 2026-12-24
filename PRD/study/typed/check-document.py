@@ -7,7 +7,7 @@ In the document:
 
   ```scheme            a session: every form is evaluated in order, as at a prompt.  The
                        blocks of one chapter (one `## ` heading) make one session.
-  ```text              right after a scheme block: what that block prints.  A long line may
+  ```text              right after a scheme block: what that block prints, values included.  A long line may
                        be broken: what is indented by more than the line before goes on it.
   ```text Patina       the same, but the message is Patina's own: other systems are not asked.
   ```scheme FILE       code: this stands in FILE, but for line breaks.  FILE is in
@@ -27,14 +27,17 @@ ROOT = HERE.parents[2]
 PATINA = os.environ.get('PATINA', str(ROOT / 'target/release/patina'))
 SOURCES = [HERE / 'lib/patina/typed', HERE / 'tests', HERE / 'tests/files', HERE]
 MARK = '=-=-= block '
-QUIET = '''define define-record-type define-syntax define-values typed import check-file check-files
-           check-forms forget-program! forget-files! type-rule! theorem def inductive axiom example check
-           print reduce display newline for-each set! vector-set! begin'''.split()
+QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
+           check-file check-files forget-program! forget-files! type-rule! set-prover! theorem def inductive axiom
+           example check print reduce display newline for-each set! vector-set! begin'''.split()
 HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl))
 (define libraries '((scheme base) (scheme write) (scheme char) (scheme cxr) (scheme inexact) (scheme case-lambda) %s))
 (define env
   (cond-expand (gauche (apply environment libraries)) (else (interaction-environment))))
 (cond-expand (gauche #f) (else (eval (cons 'import libraries) env)))
+(define (nothing? v)                    ; what a system returns when there is nothing to say
+  (let ((p (open-output-string)))
+    (write v p) (let ((s (get-output-string p))) (and (> (string-length s) 1) (string=? "#<" (substring s 0 2))))))
 (define (run form show?)
   (call-with-current-continuation
    (lambda (k)
@@ -49,7 +52,7 @@ HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl))
                    (newline))))))
       (lambda ()
         (parameterize ((current-error-port (current-output-port)))
-          (let ((v (eval form env))) (if show? (begin (write v) (newline))))))))))
+          (let ((v (eval form env))) (if (and show? (not (nothing? v))) (begin (write v) (newline))))))))))
 '''
 
 class Block:
@@ -101,6 +104,14 @@ def forms(source):
             out.append(source[start:i])
     return out
 
+def has_value(form, head):
+    """Is there a value to show?  Of a (typed ...) it is the value of the last form."""
+    if head == 'typed':
+        last = forms(form.strip()[6:-1])[-1]
+        m = re.match(r"\(\s*([^\s()']+)", last)
+        return not m or m.group(1) not in QUIET
+    return head not in QUIET
+
 def program(blocks):
     libraries, body = ['(patina typed)'], []
     for k, b in enumerate(blocks):
@@ -108,7 +119,7 @@ def program(blocks):
         for f in forms('\n'.join(b.lines)):
             m = re.match(r"\(\s*([^\s()']+)", f); head = m.group(1) if m else ''
             if head == 'import': libraries += [l for l in forms(f.strip()[7:-1]) if l not in libraries]
-            else: body.append("(run '%s\n %s)" % (f, '#f' if head in QUIET else '#t'))
+            else: body.append("(run '%s\n %s)" % (f, '#t' if has_value(f, head) else '#f'))
     return HEADER % ' '.join(libraries) + '\n'.join(body) + '\n'
 
 def run(command, source):

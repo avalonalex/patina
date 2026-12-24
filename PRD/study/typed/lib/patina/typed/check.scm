@@ -149,8 +149,9 @@
 (define (accept e r sc want)            ; r, if it is good enough; from here on it is what is wanted
   (if (or (not want) (fits? (result-type r) want)) r
       (let* ((r (named r)) (sc (learn r sc)))
-        (if (not (good? r want sc)) (mismatch e r want sc))
-        (of-type want r))))
+                (if (good? r want sc) (of-type want r)
+            ;; as if it was, and nothing else is known of it: so nobody complains again
+            (begin (mismatch e r want sc) (also (value want) (result-after r)))))))
 (define (mismatch e r want sc)
   (let* ((t (type-now r sc)) (o (result-object r)) (named want) (want (bare want)))
     (if (and (tagged? want 'such)
