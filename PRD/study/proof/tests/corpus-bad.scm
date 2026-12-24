@@ -95,3 +95,110 @@
       ((@ reach.rec 1) (fun ((i Nat) (x (reach i))) Nat)
         (fun ((n Nat) (f (forall ((m Nat)) (-> ((@ Eq 1) Nat (Nat.succ m) n) (reach m))))
               (ih (forall ((m Nat)) (-> ((@ Eq 1) Nat (Nat.succ m) n) Nat)))) Nat.zero) Nat.zero h))))
+
+;;;; Each of these was written to notice one mistake planted in the kernel
+
+("let: the value must have the type given"
+  (theorem m1 () False (let ((h False True.intro)) h)))
+("let: the type must be well typed, though it computes to nat"
+  (def m2 () Nat (let ((y ((fun ((x Nat)) Nat) True.intro) Nat.zero)) y)))
+("fun: the argument type must be well typed, though it computes to nat"
+  (def m3 () (-> Nat Nat) (fun ((y ((fun ((x Nat)) Nat) True.intro))) y)))
+("fun: the same, where the type is inferred and not known beforehand"
+  (def m3b () Nat ((fun ((y ((fun ((x Nat)) Nat) True.intro))) y) Nat.zero)))
+("fun: the argument type must be the one wanted"
+  (theorem m4 () (-> True True) (fun ((x Nat)) True.intro)))
+("the levels of a constant matter"
+  (axiom T (u) Type) (axiom t () (@ T 0)) (def m5 () (@ T 1) t))
+("imax u v is 0 when v is"
+  (def m6 (u v) (-> (Sort (imax u v)) (Sort (max u v))) (fun ((A (Sort (imax u v)))) A)))
+("a field of type Sort u is too large for Sort (imax u v)"
+  (inductive box (u v) 1 (-> (Sort u) (Sort (imax u v))) (box.mk (forall ((A (Sort u))) (-> A ((@ box u v) A))))))
+("max (u+2) 5 is not max (u+1) 5"
+  (def m7 (u) (-> (Sort (max (succ (succ u)) 5)) (Sort (max (succ u) 5))) (fun ((A (Sort (max (succ (succ u)) 5)))) A)))
+("Sort u is not Sort (u+1)"
+  (def m7b (u) (-> (Sort u) (Type u)) (fun ((A (Sort u))) A)))
+("K: a cast along n = m does not compute, for n and m are not the same"
+  (theorem m8 () (forall ((n Nat) (m Nat) (e ((@ Eq 1) Nat n m)) (a Nat))
+      ((@ Eq 1) Nat ((@ Eq.rec 1 1) Nat n (fun ((x Nat) (h ((@ Eq 1) Nat n x))) Nat) a m e) a))
+    (fun ((n Nat) (m Nat) (e ((@ Eq 1) Nat n m)) (a Nat)) ((@ Eq.refl 1) Nat a))))
+("K is for propositions: an equality in Type does not compute on a variable"
+  (inductive teq () 1 (-> Nat Nat Type) (teq.refl (forall ((a Nat)) (teq a a))))
+  (theorem m9 () (forall ((a Nat) (h (teq a a)) (x Nat))
+      ((@ Eq 1) Nat ((@ teq.rec 1) a (fun ((b Nat) (h (teq a b))) Nat) x a h) x))
+    (fun ((a Nat) (h (teq a a)) (x Nat)) ((@ Eq.refl 1) Nat x))))
+("two variables are not equal"
+  (theorem m10 () (forall ((a Nat) (b Nat)) ((@ Eq 1) Nat a b)) (fun ((a Nat) (b Nat)) ((@ Eq.refl 1) Nat a))))
+("nor is a function applied to them"
+  (theorem m11 () (forall ((f (-> Nat Nat)) (a Nat) (b Nat)) ((@ Eq 1) Nat (f a) (f b)))
+    (fun ((f (-> Nat Nat)) (a Nat) (b Nat)) ((@ Eq.refl 1) Nat (f a)))))
+("two functions are not equal"
+  (theorem m12 () (forall ((f (-> Nat Nat)) (g (-> Nat Nat))) ((@ Eq 1) (-> Nat Nat) f g))
+    (fun ((f (-> Nat Nat)) (g (-> Nat Nat))) ((@ Eq.refl 1) (-> Nat Nat) f))))
+("data does not become irrelevant because a proof is about it"
+  (theorem m13 () (forall ((P (-> Nat Prop)) (a Nat) (b Nat)) (-> (P a) (P b)))
+    (fun ((P (-> Nat Prop)) (a Nat) (b Nat) (h (P a))) h)))
+("a proof of p is not a proof of q"
+  (theorem m14 () (forall ((p Prop) (q Prop)) (-> p q)) (fun ((p Prop) (q Prop) (h p)) h)))
+("a type nested in another type is not supported"
+  (inductive tree () 0 Type (tree.node (-> ((@ List 0) tree) tree))))
+("the parameters of a recursive argument may not change"
+  (inductive nest () 1 (-> Type Type) (nest.mk (forall ((A Type)) (-> (nest (-> A A)) (nest A))))))
+("a constructor's parameters are the type's, in order"
+  (inductive swap () 2 (-> Prop Type Type) (swap.mk (forall ((A Type) (B Prop)) (swap B A)))))
+("induction must prove the case it claims to"
+  (theorem m15 () (forall ((n Nat)) False)
+    (fun ((n Nat)) ((@ Nat.rec 0) (fun ((n Nat)) False) True.intro (fun ((k Nat) (ih False)) ih) n))))
+("fun with a body of the wrong type"
+  (def m16 () (-> Nat Nat) (fun ((x Nat)) True.intro)))
+("unfolding must reach the difference"
+  (theorem m17 () ((@ Eq 1) Nat (Nat.mul 3 4) (Nat.add 6 7)) ((@ Eq.refl 1) Nat (Nat.mul 3 4))))
+("a function type must end in a type"
+  (def m18 () Prop (forall ((n Nat)) n)))
+("a type of functions into Type 0 is not small"
+  (def m19 () Type (-> Nat Type)))
+("one may not name a recursor before its type is there"
+  (inductive bad () 0 Type (bad.mk (-> ((@ bad.rec 1) (fun ((x bad)) Type)) bad))))
+("the body of a function applied on the spot is checked"
+  (def m20 () Nat ((fun ((x Nat)) (Nat.succ True.intro)) Nat.zero)))
+("a function's result type matters"
+  (def m21 () (-> (-> Nat Nat) Nat True) (fun ((f (-> Nat Nat))) f)))
+("a function's argument type matters"
+  (def m22 () (-> (-> Nat Nat) True Nat) (fun ((f (-> Nat Nat))) f)))
+("quot.lift computes on quot.mk and on nothing else"
+  (axiom qx () (-> Nat Nat Nat ((@ Quot 1) Nat (fun ((a Nat) (b Nat)) False))))
+  (theorem m23 () ((@ Eq 1) Nat ((@ Quot.lift 1 1) Nat (fun ((a Nat) (b Nat)) False) Nat Nat.succ
+                      (fun ((a Nat) (b Nat) (h False)) ((@ False.elim 0) ((@ Eq 1) Nat (Nat.succ a) (Nat.succ b)) h)) (qx 1 2 3)) 4)
+    ((@ Eq.refl 1) Nat 4)))
+("let: the value is checked even if it is not used"
+  (theorem m24 () True (let ((h Nat True.intro)) True.intro)))
+
+;;;; let
+
+("a let value of another type" (def l1 () Nat (let ((x Nat True.intro)) Nat.zero)))
+("a let value of another type, never used" (theorem l2 () True (let ((x False True.intro)) True.intro)))
+("a let whose type is no type" (def l3 () Nat (let ((x Nat.zero Nat.zero)) Nat.zero)))
+("a wrong body" (def l4 () (-> Nat Nat) (let ((A Type Nat)) (fun ((x A)) (x x)))))
+("the value is not what the type says" (theorem l5 () ((@ Eq 1) Nat 2 3) (let ((n Nat 2)) ((@ Eq.refl 1) Nat n))))
+("two let variables of one type are not equal" (theorem l6 () ((@ Eq 1) Nat 1 2) (let ((a Nat 1)) (let ((b Nat 2)) ((fun ((h ((@ Eq 1) Nat a b))) h) ((@ Eq.refl 1) Nat a))))))
+("two let-bound types of one sort are not equal" (def l7 () Nat (let ((A Type Nat)) (let ((B Type (-> A A))) ((fun ((x B)) Nat.zero) (Nat.succ Nat.zero))))))
+("false through a let" (theorem l8 () False (let ((P Prop True)) ((fun ((h P)) h) True.intro))))
+
+;;;; Up to 4.37 Lean let an accessibility proof make data.  From 4.38 it does not.
+
+("no data out of an accessibility proof"
+  (def double-acc () (forall ((n Nat)) (-> ((@ Acc 1) Nat step n) Nat))
+    (fun ((n Nat) (a ((@ Acc 1) Nat step n)))
+      ((@ Acc.rec 1 1) Nat step (fun ((x Nat) (a ((@ Acc 1) Nat step x))) Nat)
+        (fun ((x Nat) (h (forall ((y Nat)) (-> (step y x) ((@ Acc 1) Nat step y)))) (ih (forall ((y Nat)) (-> (step y x) Nat))))
+          ((@ Nat.rec 1) (fun ((x Nat)) (-> (forall ((y Nat)) (-> (step y x) Nat)) Nat))
+            (fun ((ih (forall ((y Nat)) (-> (step y Nat.zero) Nat)))) Nat.zero)
+            (fun ((k Nat) (_ (-> (forall ((y Nat)) (-> (step y k) Nat)) Nat)) (ih (forall ((y Nat)) (-> (step y (Nat.succ k)) Nat))))
+               (Nat.succ (Nat.succ (ih k ((@ Eq.refl 1) Nat (Nat.succ k))))))
+            x ih))
+        n a))))
+
+;;;; Constants take as many universe levels as they were declared with
+
+("a universe level is missing" (def c1 () Nat (id Nat 3)))
+("a universe level too many" (def c2 () Nat ((@ id 1 1) Nat 3)))

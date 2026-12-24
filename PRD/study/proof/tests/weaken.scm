@@ -1,6 +1,8 @@
 ;;; weaken.scm NAME KERNEL OUT: copy kernel.scm with one guard or one rule
-;;; switched off.  Without a guard the kernel accepts something false (see
-;;; corpus-paradox.scm); without a rule it refuses something true (see needs.scm).
+;;; switched off, or with one mistake in it.  Without a guard the kernel accepts
+;;; something false (see corpus-paradox.scm); without a rule it refuses something
+;;; true (see needs.scm); and each mistake must be noticed by some test.
+;;; weaken.scm mistakes: list the mistakes.
 ;;; The text to change must be there exactly once, so this fails when the kernel
 ;;; is edited and nobody looked at what that does.
 ;;;
@@ -38,6 +40,46 @@
     (K ("(and (recursor-k? r) (nullary-constructor env r major))" "#f"))
     (eta ("(and (lam? a) (not (lam? b))" "(and #f"))
     (level-laws ("(or (level-same? a b) (and (level<=? a b) (level<=? b a)))" "(level-same? a b)"))))
+;; Mistakes one could make while editing the kernel.  Three more change nothing,
+;; since another check catches the same thing: to compare two applications without
+;; asking whether one has more arguments, or two proofs without asking whether
+;; they prove one statement, or to let a constructor name the type of a parameter
+;; as it likes.
+(define mistakes
+  '((argument-not-checked
+     ("(if check? (check env (car args) (instantiate* (binder-type type) vals)))" "#t"))
+    (let-value-not-checked ("(check env (let-value t) (let-type t))" "#t"))
+    (let-type-not-checked ("(infer-sort env (let-type t) #t)" "#t"))
+    (binder-type-not-checked ("(if check? (infer-sort env (binder-type t) #t))" "#t"))
+    (not-a-type-is-fine ("(refuse \"not a type\" t s)" "level-zero"))
+    (levels-not-counted
+     ("(if (not (= (length (const-levels t)) (length (declaration-params d))))" "(if #f"))
+    (levels-of-constants-ignored
+     ("(and (level=? (car x) (car y)) (loop (cdr x) (cdr y)))" "#t"))
+    (sorts-all-equal ("((sort) (level=? (sort-level a) (sort-level b)))" "((sort) #t)"))
+    (imax-is-max ("(if (equal? b '(0))" "(if #f"))
+    (offsets-ignored ("(and t (<= (cdar ts) (cdr t)) (every (cdr ts)))" "(and t (every (cdr ts)))"))
+    (constants-ignored ("(or (<= (car m) (car n))" "(or #t"))
+    (parameters-never-zero ("(and (split (cdr ps) (cons (car ps) zeros))" "(and #t"))
+    (less-is-equal ("(and (level<=? a b) (level<=? b a))" "(level<=? a b)"))
+    (variables-all-equal ("(if (eqv? (fvar-id a) (fvar-id b)) #t 'unknown)" "#t"))
+    (functions-all-equal ("((fvar) (eqv? (fvar-id f) (fvar-id g)))" "((fvar) #t)"))
+    (binder-types-ignored ("(and (def-eq? env (binder-type a) (binder-type b))" "(and #t"))
+    (arguments-ignored ("(else (and (def-eq? env (car x) (car y)) (loop (cdr x) (cdr y))))" "(else #t)"))
+    (K-not-checked ("(and (def-eq? env (infer env c #f) type) c)" "c"))
+    (K-for-data ("(k? (and (level=? level level-zero) (= 1 (length cs))" "(k? (and (= 1 (length cs))"))
+    (lift-of-anything
+     ("(and (const? c) (eq? (const-name c) 'Quot.mk) (= 3 (length (term-args q)))"
+      "(and (= 3 (length (term-args q)))"))
+    (theorem-of-anything ("(if (not (level=? l level-zero))" "(if #f"))
+    (data-from-one-of-two ("(and (null? (cdr cs))" "(and #t"))
+    (data-from-a-witness ("(null? recs) (not data?)" "(null? recs)"))
+    (constructor-named-twice ("(if (memq cname seen) (refuse \"already declared\" cname))" "#t"))
+    (recursor-name-taken ("(if (environment-ref env (recursor-name name))" "(if #f"))
+    (free-variable-in-value
+     ("((fvar? t) (refuse \"free variable\" name (fvar-name t)))" "((fvar? t) t)"))
+    (hypotheses-forgotten ("(pi-over (append fields hyps)" "(pi-over (append fields '())"))
+    (hypotheses-first ("(apply-term minor (append fields hyps))" "(apply-term minor (append hyps fields))"))))
 
 (define (read-text file)
   (call-with-input-file file
@@ -60,8 +102,11 @@
                    (substring text (+ at (string-length from)) (string-length text)))))
 
 (define args (command-line))
+(if (equal? (cadr args) "mistakes")
+    (begin (for-each (lambda (m) (display (car m)) (newline)) mistakes) (exit 0)))
 (define guard-name (string->symbol (list-ref args 1)))
-(define entry (or (assq guard-name guards) (error "no such guard or rule" guard-name)))
+(define entry (or (assq guard-name guards) (assq guard-name mistakes)
+                  (error "no such guard, rule or mistake" guard-name)))
 (define weakened
   (let loop ((text (read-text (list-ref args 2))) (changes (cdr entry)))
     (if (null? changes)

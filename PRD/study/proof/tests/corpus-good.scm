@@ -193,3 +193,178 @@
       ((@ Quot.mk (imax u v)) (-> A B) (fun ((f (-> A B)) (g (-> A B))) (forall ((x A)) ((@ Eq v) B (f x) (g x)))) f)
       ((@ Quot.mk (imax u v)) (-> A B) (fun ((f (-> A B)) (g (-> A B))) (forall ((x A)) ((@ Eq v) B (f x) (g x)))) g)
       ((@ Quot.sound (imax u v)) (-> A B) (fun ((f (-> A B)) (g (-> A B))) (forall ((x A)) ((@ Eq v) B (f x) (g x)))) f g h))))
+
+;;;; The corners of equality and of inductive types
+(inductive bool () 0 Type (ff bool) (tt bool))
+;; Universe laws.
+(def lv1 (u v) (-> (Sort (max u v)) (Sort (max v u))) (fun ((A (Sort (max u v)))) A))
+(def lv2 (u) (-> (Sort (imax u 0)) Prop) (fun ((A (Sort (imax u 0)))) A))
+(def lv3 (u) (-> (Sort (imax u u)) (Sort u)) (fun ((A (Sort (imax u u)))) A))
+(def lv4 (u v) (-> (Sort (imax u (succ v))) (Sort (max u (succ v)))) (fun ((A (Sort (imax u (succ v))))) A))
+(def lv5 (u) Prop (forall ((A (Sort u))) (-> A True)))
+(def lv6 (u v w) (-> (Sort (imax u (imax v w))) (Sort (imax (max u v) w))) (fun ((A (Sort (imax u (imax v w))))) A))
+;; A cast along an equality of types; K makes it compute on any proof of A = A.
+(def cast (u) (forall ((A (Sort u)) (B (Sort u))) (-> ((@ Eq (succ u)) (Sort u) A B) A B))
+  (fun ((A (Sort u)) (B (Sort u)) (h ((@ Eq (succ u)) (Sort u) A B)) (a A))
+    ((@ Eq.rec u (succ u)) (Sort u) A (fun ((X (Sort u)) (e ((@ Eq (succ u)) (Sort u) A X))) X) a B h)))
+(theorem cast-id (u) (forall ((A (Sort u)) (h ((@ Eq (succ u)) (Sort u) A A)) (a A)) ((@ Eq u) A ((@ cast u) A A h a) a))
+  (fun ((A (Sort u)) (h ((@ Eq (succ u)) (Sort u) A A)) (a A)) ((@ Eq.refl u) A a)))
+(theorem cast-id-2 () (forall ((n Nat) (h ((@ Eq 2) Type ((@ id 2) Type Nat) Nat))) ((@ Eq 1) Nat ((@ cast 1) ((@ id 2) Type Nat) Nat h n) n))
+  (fun ((n Nat) (h ((@ Eq 2) Type Nat Nat))) ((@ Eq.refl 1) Nat n)))
+(theorem heq-k (u v) (forall ((A (Sort u)) (a A) (C (Sort v)) (c C) (h ((@ HEq u) A a A a)))
+    ((@ Eq v) C ((@ HEq.rec v u) A a (fun ((B (Sort u)) (b B) (h ((@ HEq u) A a B b))) C) c A a h) c))
+  (fun ((A (Sort u)) (a A) (C (Sort v)) (c C) (h ((@ HEq u) A a A a))) ((@ Eq.refl v) C c)))
+;; Eta: on both sides, under a constructor, in a recursor's case.
+(theorem eta-2 () (forall ((g (-> Nat Nat Nat))) ((@ Eq 1) (-> Nat Nat Nat) (fun ((x Nat) (y Nat)) (g x y)) (fun ((x Nat)) (g x))))
+  (fun ((g (-> Nat Nat Nat))) ((@ Eq.refl 1) (-> Nat Nat Nat) g)))
+(theorem eta-case () (forall ((s (-> Nat Nat Nat)) (n Nat))
+    ((@ Eq 1) Nat ((@ Nat.rec 1) (fun ((x Nat)) Nat) Nat.zero s n) ((@ Nat.rec 1) (fun ((x Nat)) Nat) Nat.zero (fun ((k Nat) (i Nat)) (s k i)) n)))
+  (fun ((s (-> Nat Nat Nat)) (n Nat)) ((@ Eq.refl 1) Nat ((@ Nat.rec 1) (fun ((x Nat)) Nat) Nat.zero s n))))
+(theorem eta-def () ((@ Eq 1) (-> Nat Nat Nat) Nat.add (fun ((a Nat) (b Nat)) (Nat.add a b))) ((@ Eq.refl 1) (-> Nat Nat Nat) Nat.add))
+(theorem partial () (forall ((n Nat)) ((@ Eq 1) (-> Nat Nat) (Nat.add n) (fun ((m Nat)) ((@ Nat.rec 1) (fun ((x Nat)) Nat) n (fun ((k Nat) (i Nat)) (Nat.succ i)) m))))
+  (fun ((n Nat)) ((@ Eq.refl 1) (-> Nat Nat) (Nat.add n))))
+;; Irrelevant proofs inside data and inside types.
+(theorem irr-arg () (forall ((p Prop) (f (-> p Nat)) (h p) (k p)) ((@ Eq 1) Nat (f h) (f k)))
+  (fun ((p Prop) (f (-> p Nat)) (h p) (k p)) ((@ Eq.refl 1) Nat (f h))))
+(def irr-type () (forall ((p Prop) (F (-> p Type)) (h p) (k p)) (-> (F h) (F k)))
+  (fun ((p Prop) (F (-> p Type)) (h p) (k p) (x (F h))) x))
+(theorem irr-fun () (forall ((p Prop) (q Prop) (f (-> p q)) (g (-> p q))) ((@ Eq 0) (-> p q) f g))
+  (fun ((p Prop) (q Prop) (f (-> p q)) (g (-> p q))) ((@ Eq.refl 0) (-> p q) f)))
+(theorem irr-pair () (forall ((p Prop) (q Prop) (h (And p q))) ((@ Eq 0) (And p q) h (And.intro p q (And.left p q h) (And.right p q h))))
+  (fun ((p Prop) (q Prop) (h (And p q))) ((@ Eq.refl 0) (And p q) h)))
+;; A conjunction may be taken apart to make data, for its parts are proofs.
+(def and-nat () (forall ((p Prop) (q Prop)) (-> (-> p q Nat) (And p q) Nat))
+  (fun ((p Prop) (q Prop) (f (-> p q Nat)) (h (And p q))) ((@ And.rec 1) p q (fun ((x (And p q))) Nat) f h)))
+(theorem and-nat-intro () (forall ((p Prop) (q Prop) (f (-> p q Nat)) (a p) (b q)) ((@ Eq 1) Nat (and-nat p q f (And.intro p q a b)) (f a b)))
+  (fun ((p Prop) (q Prop) (f (-> p q Nat)) (a p) (b q)) ((@ Eq.refl 1) Nat (f a b))))
+;; Types computed by recursion.
+(def fun-type () (-> Nat Type) (fun ((n Nat)) ((@ Nat.rec 2) (fun ((x Nat)) Type) Nat (fun ((k Nat) (T Type)) (-> Nat T)) n)))
+(def sum-of () (forall ((n Nat)) (-> Nat (fun-type n)))
+  (fun ((n Nat)) ((@ Nat.rec 1) (fun ((n Nat)) (-> Nat (fun-type n))) (fun ((Acc Nat)) Acc)
+     (fun ((k Nat) (ih (-> Nat (fun-type k))) (Acc Nat) (x Nat)) (ih (Nat.add Acc x))) n)))
+(theorem sum-3 () ((@ Eq 1) Nat (sum-of 3 0 5 6 7) 18) ((@ Eq.refl 1) Nat 18))
+;; Vectors: a recursor with an index.
+(def vsum () (forall ((n Nat)) (-> ((@ vec 0) Nat n) Nat))
+  (fun ((n Nat) (v ((@ vec 0) Nat n)))
+    ((@ vec.rec 1 0) Nat (fun ((n Nat) (v ((@ vec 0) Nat n))) Nat) Nat.zero
+       (fun ((n Nat) (x Nat) (v ((@ vec 0) Nat n)) (ih Nat)) (Nat.add x ih)) n v)))
+(theorem vsum-2 () ((@ Eq 1) Nat (vsum 2 ((@ vcons 0) Nat 1 4 ((@ vcons 0) Nat 0 5 ((@ vnil 0) Nat)))) 9) ((@ Eq.refl 1) Nat 9))
+(def vtail-type () (-> ((@ vec 0) Nat (Nat.add 1 1)) ((@ vec 0) Nat 2)) (fun ((v ((@ vec 0) Nat (Nat.add 1 1)))) v))
+;; Recursion over a proof: n is reached from all smaller by single steps.
+(def step () (-> Nat Nat Prop) (fun ((y Nat) (x Nat)) ((@ Eq 1) Nat x (Nat.succ y))))
+(theorem step-acc () (forall ((n Nat)) ((@ Acc 1) Nat step n))
+  (fun ((n Nat))
+    ((@ Nat.rec 0) (fun ((n Nat)) ((@ Acc 1) Nat step n))
+      ((@ Acc.intro 1) Nat step Nat.zero
+         (fun ((y Nat) (h (step y Nat.zero)))
+            ((@ False.elim 0) ((@ Acc 1) Nat step y)
+               ((@ Eq.rec 0 1) Nat Nat.zero (fun ((x Nat) (e ((@ Eq 1) Nat Nat.zero x))) (is-zero x)) True.intro (Nat.succ y) h))))
+      (fun ((k Nat) (ih ((@ Acc 1) Nat step k)))
+        ((@ Acc.intro 1) Nat step (Nat.succ k)
+           (fun ((y Nat) (h (step y (Nat.succ k))))
+              ((@ Eq.rec 0 1) Nat k (fun ((x Nat) (e ((@ Eq 1) Nat k x))) ((@ Acc 1) Nat step x)) ih y (succ-inj k y h)))))
+      n)))
+;; Quotients: lift and induction.
+(def parity () (-> Nat bool) (fun ((n Nat)) ((@ Nat.rec 1) (fun ((x Nat)) bool) ff (fun ((k Nat) (b bool)) ((@ bool.rec 1) (fun ((x bool)) bool) tt ff b)) n)))
+(def same-parity () (-> Nat Nat Prop) (fun ((a Nat) (b Nat)) ((@ Eq 1) bool (parity a) (parity b))))
+(def z2 () Type ((@ Quot 1) Nat same-parity))
+(def z2-parity () (-> z2 bool) ((@ Quot.lift 1 1) Nat same-parity bool parity (fun ((a Nat) (b Nat) (h (same-parity a b))) h)))
+(theorem z2-3 () ((@ Eq 1) bool (z2-parity ((@ Quot.mk 1) Nat same-parity 3)) tt) ((@ Eq.refl 1) bool tt))
+(theorem z2-1-3 () ((@ Eq 1) z2 ((@ Quot.mk 1) Nat same-parity 1) ((@ Quot.mk 1) Nat same-parity 3))
+  ((@ Quot.sound 1) Nat same-parity 1 3 ((@ Eq.refl 1) bool tt)))
+(theorem z2-ind () (forall ((q z2)) ((@ Eq 1) bool (z2-parity q) (z2-parity q)))
+  (fun ((q z2)) ((@ Quot.ind 1) Nat same-parity (fun ((q z2)) ((@ Eq 1) bool (z2-parity q) (z2-parity q)))
+     (fun ((a Nat)) ((@ Eq.refl 1) bool (parity a))) q)))
+;; Infinitely branching trees: the recursive field is a function.
+(inductive ord () 0 Type (ozero ord) (osucc (-> ord ord)) (olim (-> (-> Nat ord) ord)))
+(def oadd () (-> ord ord ord)
+  (fun ((a ord) (b ord)) ((@ ord.rec 1) (fun ((x ord)) ord) a (fun ((k ord) (ih ord)) (osucc ih))
+                            (fun ((f (-> Nat ord)) (ih (-> Nat ord))) (olim ih)) b)))
+(theorem oadd-lim () (forall ((a ord) (f (-> Nat ord))) ((@ Eq 1) ord (oadd a (olim f)) (olim (fun ((n Nat)) (oadd a (f n))))))
+  (fun ((a ord) (f (-> Nat ord))) ((@ Eq.refl 1) ord (oadd a (olim f)))))
+;; let: the value is known in the body and in its type.
+(def let-1 () (let ((T Type Nat)) (-> T T)) (fun ((x Nat)) x))
+(theorem let-2 () (let ((two Nat 2)) ((@ Eq 1) Nat (Nat.add two two) 4)) (let ((four Nat 4)) ((@ Eq.refl 1) Nat four)))
+(theorem let-3 () ((@ Eq 1) (-> Nat Nat) (fun ((x Nat)) (let ((y Nat (Nat.succ x))) (Nat.add y y))) (fun ((x Nat)) (Nat.add (Nat.succ x) (Nat.succ x))))
+  ((@ Eq.refl 1) (-> Nat Nat) (fun ((x Nat)) (Nat.add (Nat.succ x) (Nat.succ x)))))
+;; A function applied where it stands.
+(theorem redex () ((@ Eq 1) Nat ((fun ((f (-> Nat Nat)) (x Nat)) (f (f x))) Nat.succ 3) 5) ((@ Eq.refl 1) Nat ((fun ((x Nat)) (Nat.succ x)) 4)))
+
+;;;; Inductive types of unusual shapes
+(def TypeFam () (Type 1) (-> Nat Type))
+(def endo () (-> Type Type) (fun ((A Type)) (-> A A)))
+(def Ignore () (-> Type Type) (fun ((A Type)) Nat))
+;; the arity hidden behind a definition
+(inductive hidden-arity () 0 TypeFam (ha.zero (hidden-arity Nat.zero))
+  (ha.succ (forall ((n Nat)) (-> (hidden-arity n) (hidden-arity (Nat.succ n))))))
+;; a parameter binder hidden behind a redex; all arguments as indices
+(inductive eq0 (u) 0 (forall ((A (Sort u))) (-> A A Prop))
+  (eq0.refl (forall ((A (Sort u)) (a A)) ((@ eq0 u) A a a))))
+(inductive eq1 (u) 1 (forall ((A (Sort u))) (-> A A Prop))
+  (eq1.refl (forall ((A (Sort u)) (a A)) ((@ eq1 u) A a a))))
+(inductive W (u v) 2 (forall ((A (Type u))) (-> (-> A (Type v)) (Type (max u v))))
+  (W.sup (forall ((A (Type u)) (B (-> A (Type v))) (a A)) (-> (-> (B a) ((@ W u v) A B)) ((@ W u v) A B)))))
+(inductive redex-field () 0 Type (rf.leaf redex-field)
+  (rf.node (-> ((fun ((X Type)) (-> Nat X)) redex-field) redex-field)))
+(inductive let-field () 0 Type (lf.leaf let-field)
+  (lf.node (-> (let ((X Type let-field)) (-> Nat Nat X)) let-field)))
+(inductive ignored-self () 0 Type (is.mk (-> (Ignore ignored-self) ignored-self)))
+(inductive ignored-negative () 0 Type (in.mk (-> (Ignore (-> ignored-negative Nat)) ignored-negative)))
+;; a later field whose type mentions an earlier recursive one through a redex
+(inductive dep-on-rec () 0 Type (dr.base dep-on-rec)
+  (dr.step (forall ((x dep-on-rec) (n ((fun ((y dep-on-rec)) Nat) x))) dep-on-rec)))
+;; indices computed from fields
+(inductive fin () 0 (-> Nat Type) (fzero (forall ((n Nat)) (fin (Nat.succ n))))
+  (fsucc (forall ((n Nat)) (-> (fin n) (fin (Nat.succ n))))))
+(inductive image (u v) 3 (forall ((A (Sort u)) (B (Sort v))) (-> (-> A B) B Prop))
+  (image.mk (forall ((A (Sort u)) (B (Sort v)) (f (-> A B)) (a A)) ((@ image u v) A B f (f a)))))
+(inductive le () 1 (-> Nat Nat Prop) (le.refl (forall ((n Nat)) (le n n)))
+  (le.step (forall ((n Nat) (m Nat)) (-> (le n m) (le n (Nat.succ m))))))
+;; sorts that are Prop for some levels
+(inductive punit (u) 0 (Sort u) (punit.unit (@ punit u)))
+(inductive pempty (u) 0 (Sort u))
+(inductive pprod (u v) 2 (-> (Sort u) (Sort v) (Sort (max 1 (max u v))))
+  (pprod.mk (forall ((A (Sort u)) (B (Sort v))) (-> A B ((@ pprod u v) A B)))))
+(inductive mbox (u) 1 (-> (Sort u) (Sort u)) (mbox.mk (forall ((A (Sort u))) (-> A ((@ mbox u) A)))))
+(inductive ulift (u v) 1 (-> (Type u) (Type (max u v))) (ulift.up (forall ((A (Type u))) (-> A ((@ ulift u v) A)))))
+(inductive plift (u) 1 (-> (Sort u) (Type u)) (plift.up (forall ((A (Sort u))) (-> A ((@ plift u) A)))))
+;; propositions with data in the indices, large elimination allowed
+(inductive index-gives () 0 (-> Nat Type Prop) (ig.mk (forall ((n Nat) (A Type)) (-> True (index-gives n A)))))
+(inductive both () 0 Prop (both.mk (-> True True both)))
+;; a universe parameter called u and one called u_1, so that `u` must be avoided
+(inductive clash (u u_1) 2 (-> (Type u) (Type u_1) (Type (max u u_1)))
+  (clash.mk (forall ((A (Type u)) (B (Type u_1))) (-> A B ((@ clash u u_1) A B)))))
+;; field names that repeat, or look like what the kernel makes up
+(inductive names () 0 Type (names.base names)
+  (names.mk (forall ((motive names) (t names) (names.mk Nat) (motive names)) names)))
+(inductive exists2 (u) 2 (forall ((A (Sort u))) (-> (-> A Prop) Prop))
+  (exists2.intro (forall ((A (Sort u)) (P (-> A Prop)) (w A) (h (P w)) (w2 A) (h2 (P w2))) ((@ exists2 u) A P))))
+
+;;;; `let`: the body must see the value, not only the type
+(def let-type () (-> Nat Nat) (let ((A Type Nat)) (fun ((x A)) (Nat.succ x))))
+(def let-in-type () (let ((A Type Nat)) (-> A A)) (fun ((x Nat)) x))
+(theorem let-value () ((@ Eq 1) Nat (Nat.add 2 2) 4) (let ((n Nat 2)) ((@ Eq.refl 1) Nat (Nat.add n n))))
+(theorem let-function () ((@ Eq 1) Nat 2 2) (let ((f (-> Nat Nat) (fun ((x Nat)) (Nat.succ x)))) ((@ Eq.refl 1) Nat (f 1))))
+(def let-nested () (-> (-> Nat Nat) Nat Nat)
+  (let ((A Type Nat)) (let ((B Type (-> A A))) (fun ((f B) (x A)) (f (f x))))))
+(theorem let-under-fun () (forall ((n Nat)) ((@ Eq 1) Nat (Nat.succ n) (Nat.succ n)))
+  (fun ((n Nat)) (let ((m Nat (Nat.succ n))) ((@ Eq.refl 1) Nat m))))
+(theorem let-in-result () (forall ((n Nat)) ((@ Eq 1) Nat n n))
+  (let ((P (-> Nat Prop) (fun ((n Nat)) ((@ Eq 1) Nat n n)))) (fun ((n Nat)) ((fun ((h (P n))) h) ((@ Eq.refl 1) Nat n)))))
+(def let-shadow () Nat (let ((x Nat 1)) (let ((x Nat (Nat.succ x))) (let ((x Nat (Nat.succ x))) x))))
+(theorem let-shadow-3 () ((@ Eq 1) Nat let-shadow 3) ((@ Eq.refl 1) Nat 3))
+(theorem let-argument () (is-zero (let ((z Nat Nat.zero)) z)) (let ((z Nat Nat.zero)) (let ((p (is-zero z) True.intro)) p)))
+(def let-recursor () (-> Nat Nat)
+  (let ((C (-> Nat Type) (fun ((n Nat)) Nat))) (fun ((n Nat)) ((@ Nat.rec 1) C Nat.zero (fun ((k Nat) (ih (C k))) (Nat.succ (Nat.succ ih))) n))))
+(theorem let-recursor-3 () ((@ Eq 1) Nat (let-recursor 3) 6) ((@ Eq.refl 1) Nat 6))
+(def let-applied () Nat ((let ((k Nat 1)) (fun ((x Nat)) (Nat.add x k))) 2))
+(theorem let-applied-3 () ((@ Eq 1) Nat let-applied 3) ((@ Eq.refl 1) Nat 3))
+
+;;;; A proof that never finishes
+;; The proof in the middle computes to itself for ever, by way of the K rule
+;; (Abel and Coquand, https://arxiv.org/abs/1911.08174).  Nothing false is
+;; assumed: h is only a hypothesis.  Two proofs of one proposition are equal
+;; whatever they compute to, so a kernel that asks for that first stops.
+(theorem spin-proofs () (forall ((h (forall ((A Prop) (B Prop)) ((@ Eq 1) Prop A B))) (P (-> (forall ((A Prop)) (-> A A)) Prop)))
+    (-> (P ((fun ((z (forall ((A Prop)) (-> A A)))) (z (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((x (forall ((A Prop)) (-> A A)))) x) z)) (fun ((A Prop) (a A)) ((@ Eq.rec 0 1) Prop (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((X Prop) (e ((@ Eq 1) Prop (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) X))) X) (fun ((z (forall ((A Prop)) (-> A A)))) (z (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((x (forall ((A Prop)) (-> A A)))) x) z)) A (h (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) A))))) (P (fun ((A Prop) (a A)) a))))
+  (fun ((h (forall ((A Prop) (B Prop)) ((@ Eq 1) Prop A B))) (P (-> (forall ((A Prop)) (-> A A)) Prop)) (p (P ((fun ((z (forall ((A Prop)) (-> A A)))) (z (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((x (forall ((A Prop)) (-> A A)))) x) z)) (fun ((A Prop) (a A)) ((@ Eq.rec 0 1) Prop (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((X Prop) (e ((@ Eq 1) Prop (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) X))) X) (fun ((z (forall ((A Prop)) (-> A A)))) (z (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((x (forall ((A Prop)) (-> A A)))) x) z)) A (h (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) A))))))) p))

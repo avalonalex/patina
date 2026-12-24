@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Run every test of the proof prototype on Patina's two backends, chibi and
-# Gauche, and compare what they print.  It takes about fifteen seconds.
+# Gauche, and compare what they print.  It takes about twenty seconds.
 #
 #   PRD/study/proof/run-all.sh target/release/patina
 #
@@ -13,9 +13,9 @@ K=lib/patina/proof
 typeset -A how args only
 how=(vm "$P -I" tw "$P --tree-walker -I" chibi "chibi-scheme -I" gauche "gosh -r7 -I")
 args=(run-good "$T/corpus-good.scm" run-bad "$T/corpus-good.scm $T/corpus-bad.scm"
-      run-paradox "$T/corpus-paradox.scm" raw ""
+      run-paradox "$T/corpus-paradox.scm" raw "" environments "$T/corpus-good.scm"
       fake-eq "" tour "" ladder "" lying "" classical "" goals "" funext "" tauto ""
-      extract "" sort "" forge "")
+      reflection "" extract "" sort "" forge "")
 only=(forge "vm tw")                    # uses Patina's own %record-set!
 hosts=(vm tw)
 for h in chibi gauche; do
@@ -38,6 +38,14 @@ for g in $guards; do
   for h in $hosts; do
     start without-$g $h $O/without/$g/lib $T/run-paradox.scm $T/corpus-paradox.scm $g
   done
+done
+# The corpora again, on a kernel with one mistake in it, which they must notice.
+mistakes=($($P $T/weaken.scm mistakes))
+for m in $mistakes; do
+  mkdir -p without/$m/$K; cp $D/$K/kernel.sld $D/$K/core.* without/$m/$K
+  $P $T/weaken.scm $m $D/$K/kernel.scm without/$m/$K/kernel.scm || exit 1
+  start mistake-$m vm $O/without/$m/lib $T/run-bad.scm $T/corpus-good.scm $T/corpus-bad.scm
+  start mistake-raw-$m vm $O/without/$m/lib $T/raw.scm
 done
 # The ladder of theorems again, on a kernel without one of its rules, to see
 # which theorems need it.
@@ -63,6 +71,12 @@ for f in ${(ok)args} without-$^guards; do
     else line+=" $h=ok"; fi
   done; echo $line
 done
+missed=()
+for m in $mistakes; do          # a good declaration refused, or a bad one accepted
+  [[ $(cat mistake-$m.vm.rc) == 0 ]] && ! grep -q ACCEPTED mistake-$m.vm &&
+    cmp -s mistake-raw-$m.vm raw.vm && missed+=$m
+done
+echo "Planted mistakes: ${#mistakes}, not noticed: ${missed:-none}"; (( ${#missed} )) && bad=1
 echo "The ladder, with all rules: $(cat needs-all.vm)"
 for r in $rules; do echo "  without $r: $(cat needs-$r.vm)"; done
 echo "outputs in $O"; exit $bad
