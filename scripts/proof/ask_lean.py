@@ -1,41 +1,35 @@
 #!/usr/bin/env python3
-"""Ask Lean's own kernel about the corpora.
+"""Ask Lean's own kernel about the declarations of the suite.
 
-    patina -I ../lib write-recursors.scm corpus-good.scm > recursors
-    ask-lean.py [--before-4.38] [recursors] > corpora.lean
+    cd scripts/proof
+    patina -I ../../lib write-recursors.scm ../../crates/patina-tests/tests/scheme/proof/check.scm > recursors
+    ask_lean.py [--before-4.38] [recursors] > corpora.lean
 
-    patina -I ../lib write-ladder.scm ladder.scm declarations
-    ask-lean.py [--before-4.38] --declarations declarations > ladder.lean
+    ask_lean.py [--before-4.38] --declarations declarations > theorems.lean
 
-writes a Lean file that reads corpus-good.scm, corpus-bad.scm and
-corpus-paradox.scm (their text is copied into it), turns each declaration into
-Lean's Expr and hands it to Lean's kernel, in an environment that is empty at the
-start.  Nothing of Lean's front end takes part.  Run it with `lean corpora.lean`,
-or paste it into https://live.lean-lang.org.  It prints every verdict that is not
-the one the corpora expect, what Lean says about each declaration it refuses, and
-the numbers.  With 4.38 all verdicts are as expected.  Given the recursors our kernel made, it compares each with the one
-that Lean's kernel made: its type, its counts and its rules for computing.
+writes a Lean file with the lists `good` and `bad` of the suite's check.scm and `paradoxes` of its
+paradox.scm in it.  That file turns each declaration into Lean's Expr and hands it to Lean's kernel,
+in an environment that is empty at the start.  Nothing of Lean's front end takes part.  Run it with
+`lean corpora.lean`, or paste it into https://live.lean-lang.org.  It prints every verdict that is
+not the one the tests expect, what Lean says about each declaration it refuses, and the numbers.
+With 4.38 all verdicts are as expected.  Given the recursors our kernel made, it compares each with
+the one that Lean's kernel made: its type, its counts and its rules for computing.
 
-The second form asks about a file of declarations, as `write-declarations` writes
-it: what our front end made, checked by Lean's kernel.
+The second form asks about a file of declarations, as `write-declarations` writes it.
 
-`Nat` gets another name on the way, so that Lean's built-in arithmetic stays out
-of it.  From 4.38 on the kernel wants to be told five facts about an inductive
-type and checks them.  The file asks for as much as the kernel will grant.
+`Nat` gets another name on the way, so that Lean's built-in arithmetic stays out of it.  From 4.38 on
+the kernel wants to be told five facts about an inductive type and checks them.  The file asks for as
+much as the kernel will grant.
 """
-import os, re, sys
-here = os.path.dirname(os.path.abspath(__file__))
-def quoted(name, file):
-    """The text in FILE for Lean, without comments, and how many things Lean should find in it."""
-    text = re.sub(r'("[^"]*")|;.*', lambda m: m[1] or '', open(file, encoding='utf-8').read())
+import sys
+import oracle
+def quoted(name, forms):
+    """These forms for Lean, and how many of them it should find."""
+    text = ' '.join(map(oracle.write, forms))
     assert '"#' not in text
-    depth = count = 0
-    for c in re.sub(r'"[^"]*"', '', text):
-        if c == '(':
-            count += depth == 0; depth += 1
-        elif c == ')':
-            depth -= 1
-    return 'def %s := readAll r#"%s"# %d\n' % (name, re.sub(r'[ \n]+', ' ', text), count)
+    return 'def %s := readAll r#"%s"# %d\n' % (name, text, len(forms))
+def in_file(name):
+    with open(name, encoding='utf-8') as f: return oracle.read(f.read())
 NEW = '--before-4.38' not in sys.argv
 WRITTEN = '--declarations' in sys.argv
 RECURSORS = [a for a in sys.argv[1:] if a[0] != '-']
@@ -188,13 +182,13 @@ partial def written : Sexp → Expr
     .letE (.mkSimple x) (written a) (written v) (written b) false
   | _ => panic! "not a term"
 
-/-- What differs between our recursor and Lean's, names of variables aside. -/
+/-- What differs between our recursor and Lean's, names of variables aside.  Ours is in core notation. -/
 def differences (env : Kernel.Environment) : Sexp → List String
   | .list [.atom n, .list us, t, .atom ps, .atom is, .atom ms, .atom k, .list rules] =>
     match env.find? (name n) with
     | some (.recInfo v) =>
       let same (x : Sexp) (y : Expr) :=
-        (written x).instantiateLevelParams (params us) (v.levelParams.map .param) == y
+        (term [] x).instantiateLevelParams (params us) (v.levelParams.map .param) == y
       (if us.length == v.levelParams.length then [] else ["level parameters"]) ++
       (if same t v.type then [] else ["type"]) ++
       (if (ps.toNat!, is.toNat!, ms.toNat!, 1) == (v.numParams, v.numIndices, v.numMinors, v.numMotives)
@@ -212,7 +206,7 @@ def called : Sexp → String
   | _ => "quotient"
 ''')
 if WRITTEN:
-    print(quoted('declarations', RECURSORS[0]))
+    print(quoted('declarations', oracle.in_file(RECURSORS[0])))
     print('''#eval show IO Unit from do
   let mut st : State := { env := (← mkEmptyEnvironment).toKernelEnv }
   let mut ok := 0
@@ -222,8 +216,8 @@ if WRITTEN:
     | .error e => IO.println s!"NOT AS EXPECTED: {called d}: {e}"
   IO.println s!"{ok} of {declarations.length} accepted by the kernel of Lean {Lean.versionString}"''')
     sys.exit()
-for c in ('good', 'bad', 'paradox'): print(quoted(c, os.path.join(here, 'corpus-%s.scm' % c)))
-if RECURSORS: print(quoted('recursors', RECURSORS[0]))
+for name, forms in zip(('good', 'bad', 'paradox'), oracle.corpora()): print(quoted(name, forms))
+if RECURSORS: print(quoted('recursors', in_file(RECURSORS[0])))
 print('''#eval show IO Unit from do
   let empty : State := { env := (← mkEmptyEnvironment).toKernelEnv }
   let mut st := empty

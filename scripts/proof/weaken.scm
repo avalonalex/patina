@@ -1,8 +1,8 @@
 ;;; weaken.scm NAME KERNEL OUT: copy kernel.scm with one guard or one rule
 ;;; switched off, or with one mistake in it.  Without a guard the kernel accepts
-;;; something false (see corpus-paradox.scm); without a rule it refuses something
-;;; true (see needs.scm); and each mistake must be noticed by some test.
-;;; weaken.scm mistakes: list the mistakes.
+;;; something false (see gallery.scm); without a rule it refuses something true;
+;;; and each of them must be noticed by some test.  check_kernel.py tries them all.
+;;; weaken.scm guards | mistakes: list the guards and rules, or the mistakes.
 ;;; The text to change must be there exactly once, so this fails when the kernel
 ;;; is edited and nobody looked at what that does.
 ;;;
@@ -89,7 +89,7 @@
      ("(infer env (instantiate (let-body t) (let-value t)) check?)"
       "(infer env (instantiate (let-body t) (fresh-fvar (let-name t) (let-type t))) check?)"))
     (levels-not-counted
-     ("(if (not (= (length (const-levels t)) (length (declaration-params d))))" "(if #f"))
+     ("(if (not (= (size (const-levels t)) (size (declaration-params d))))" "(if #f"))
     (type-keeps-its-levels
      ("(instantiate-level-params (declaration-type d) (declaration-params d)"
       "((lambda (type params levels) type) (declaration-type d) (declaration-params d)"))
@@ -130,9 +130,13 @@
       "must be a proposition\" name type)))"))
     (steps-not-renewed
      ("(lambda args (set! steps-left step-limit) (apply f args))" "(lambda args (apply f args))"))
-    (levels-kept-as-given ("(mk-const name (list-copy levels))" "(mk-const name levels)"))
+    (levels-kept-as-given ("(mk-const name (copy levels))" "(mk-const name levels)"))
+    (anything-for-the-name-of-a-variable
+     ("(if (symbol? name) (apply make name parts)" "(if #t (apply make name parts)"))
+    (circles-let-in ("(if (list? l) l (refuse \"not a list\"))" "l"))
+    (questions-about-loose-variables ("(if (> (term-range t) 0) (refuse \"loose bound variable\" t) t)" "t"))
     (parameters-kept-as-given
-     ("(add-definition! env name (list-copy params) type value)"
+     ("(add-definition! env name (copy params) type value)"
       "(add-definition! env name params type value)"))
     (levels-lent-out ("(list-copy (const-levels t))" "(const-levels t)"))
     (parameters-lent-out ("(list-copy (declaration-params d))" "(declaration-params d)"))
@@ -148,14 +152,14 @@
      ("((let) (or (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))" "((let) #f)"))
     (second-index-overlooked
      ("(or (mentions? (car is) name) (any (cdr is)))" "(mentions? (car is) name)"))
-    (constructor-named-twice ("(if (memq cname seen) (refuse \"already declared\" cname))" "#t"))
+    (constructor-named-twice ("(if (among? cname seen) (refuse \"already declared\" cname))" "#t"))
     (recursor-name-taken ("(if (environment-ref env (recursor-name name))" "(if #f"))
     (hypotheses-forgotten ("(pi-over (append fields hyps)" "(pi-over (append fields '())"))
     (hypotheses-first ("(apply-term minor (append fields hyps))" "(apply-term minor (append hyps fields))"))
     (rules-lent-out ("(copy-pairs (recursor-rules r))" "(recursor-rules r)"))
     (constructors-lent-out ("(list-copy (inductive-constructors i))" "(inductive-constructors i)"))
     (type-keeps-the-list-it-got
-     ("(add-inductive! env name (list-copy params) nparams type"
+     ("(add-inductive! env name (copy params) nparams type"
       "(add-inductive! env name params nparams type"))
     (type-not-checked
      ("(define (add-inductive! env name params nparams type constructors)\n  (check-header env name params type)"
@@ -203,8 +207,11 @@
                    (substring text (+ at (string-length from)) (string-length text)))))
 
 (define args (command-line))
-(if (equal? (cadr args) "mistakes")
-    (begin (for-each (lambda (m) (display (car m)) (newline)) mistakes) (exit 0)))
+(for-each
+ (lambda (what list)
+   (if (equal? (cadr args) what)
+       (begin (for-each (lambda (m) (display (car m)) (newline)) list) (exit 0))))
+ '("guards" "mistakes") (list guards mistakes))
 (define guard-name (string->symbol (list-ref args 1)))
 (define entry (or (assq guard-name guards) (assq guard-name mistakes)
                   (error "no such guard, rule or mistake" guard-name)))

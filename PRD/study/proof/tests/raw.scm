@@ -49,8 +49,8 @@
 (display " declarations: Nat, its constructors and its recursor") (newline)
 ;; The name of a binder is for people only, so the kernel must not stumble over one.
 (let ((U (mk-const 'U '())))
-  (add-inductive! env 'U '() 0 (core->term 'Type) (list (cons 'U.mk (mk-pi 5 U U 'explicit)))))
-(display "a binder called 5 is no reason to refuse: ")
+  (add-inductive! env 'U '() 0 (core->term 'Type) (list (cons 'U.mk (mk-pi '_ U U 'explicit)))))
+(display "a binder without a name of its own is no reason to refuse: ")
 (display (map declaration-name (list-tail (environment-declarations env) 4))) (newline)
 ;; type-of-checked is for terms that are known to be good, so it answers here.  It must
 ;; not answer for a loose variable, which has no type at all.
