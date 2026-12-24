@@ -78,7 +78,8 @@
                           (any? (lambda (e) (or (not (pair? e)) (is-form? (car e) type-quote sc)))
                                 (filter (lambda (e) (not (identifier? e))) (cdr e))))
                          (else (call (cddr b) (cdr e) inner)))))
-             ((syntax) (go (expand e (cdr b) sc)))
+             ((syntax) (go (expand e (cdr b)
+                                   (fold (lambda (x sc) (with-name x '(local) sc)) sc locals))))
              ((special)
               (let ((form (cdr b)) (inside (lambda (names loops es)
                                              (steady-forms? es (append names locals)
@@ -107,14 +108,18 @@
   (cond ((symbol? id) #f)
         ((assoc (cons id os) meanings) => cdr)
         (else
-         (let* ((p (assv id predicates)) (type (and p (predicate-type p)))
+         (let* ((p (assv id predicates)) (type (and p (predicate-type p))) (waiting not-yet)
                 (m (and type (cdr (look-at id '())) (not (fn-rest type))
-                        (read-meaning (second p) type os))))
+                        ;; nothing runs
+                        (begin (set! not-yet '()) (read-meaning (second p) type os)))))
+           (set! not-yet waiting)
            (set! meanings (cons (cons (cons id os) m) meanings))
            m))))
 (define (read-meaning text type os)     ; type: that of its type line
   (looking 0
     (lambda ()
+
+
       (let* ((limit counter) (names (map (lambda (p o) (cons (first p) o)) (fn-params type) os))
              (sc (fold (lambda (p o sc) (assume (list 'is o (substitute names (second p))) sc))
                        (text-scope text) (fn-params type) os))

@@ -113,9 +113,10 @@
   (let* ((key (second t)) (text (text-of t))
          (rs (if (pair? taken) rs (gather rs (text-formals text) e sc))) (busy (assv key active))
          (outer (state)))
-    (define (read f)     ; f looks at the text; then everything is as before, but for the complaints
+    (define (read f)     ; f looks at the text; then nearly everything is as before
       (if (not (or (text-loop? text) (standard-call? e sc))) (set! readings (cons e readings)))
-      (let* ((r (f)) (new collected)) (set-state! outer) (set! collected new) r))
+      (let* ((r (f)) (new collected) (defined since))
+        (set-state! outer) (set! collected new) (set! since defined) r))
     (set-text-read?! text #t)
     (cond ((and busy (procedure? (cdr busy))) ((cdr busy) #f))
           (busy (again (cdr busy) rs e sc))

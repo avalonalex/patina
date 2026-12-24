@@ -150,6 +150,9 @@ A procedure can use everything that is defined in the program, whenever it is ca
 in bodies.scm
 - (needed (if last? ps (reachable (cdr i) ps sc)))
 + (needed (if last? ps '()))
+in bodies.scm
+- (map procedure-number (filter procedure-type ps)) not-yet))
++ not-yet))
 (: size (-> Integer))
 (define (size) (string-length name))
 (define n (size))
@@ -187,8 +190,8 @@ in types.scm
 # an-old-vector-counts-as-new
 A new vector can be made for what is wanted.  Here one that already has a name still counts as new.
 in forms.scm
-- (called (car b) (named (type-it (second b) sc line)))
-+ (called (second b) (named (type-it (second b) sc line)))
+- (called (car b)
++ (called (second b)
 in check.scm
 - (make-result (type-now r sc) (result-then r) (result-else r) (result-object r) yes))
 + (make-result* (type-now r sc) (result-then r) (result-else r) (result-object r) yes (result-source r)))
@@ -259,3 +262,20 @@ in bodies.scm
 (: f (-> T Integer))
 (define (f x) (car 5))
 (f 1)
+
+# before-its-definition
+Everything that a program defines is there from the start.
+in check.scm
+- (if (memv (cddr b) not-yet) (wrong x "this may be used before its definition"))
++ #t
+(define n (size))
+(define (size) 5)
+(+ n 1)
+
+# a-literal-is-a-literal
+What a macro use stands for does not depend on the variables around it.
+in macros.scm
+- (every? same-again? (third x))))
++ #t))
+(define-syntax pick (syntax-rules (else) ((_ (else a)) a) ((_ (b a)) (if b a "no"))))
+(let loop ((i 0)) (if (< i 3) (loop (+ i 1)) (+ 1 (let ((else #f)) (pick (else 1))))))

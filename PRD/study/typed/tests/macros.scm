@@ -81,4 +81,27 @@
   (define (f i) (vector-ref (vector 1 2) i))
   (f 1)
   2)
+;; a name in a pattern stands for a literal only where it means the same
+(bad a-literal-that-is-a-variable-here
+  (define-syntax pick (syntax-rules (else) ((_ (else a)) a) ((_ (b a)) (if b a "no"))))
+  (: f (-> Integer))
+  (define (f) (let ((else #f)) (pick (else 1))))
+  (+ 1 (f)))
+(bad a-literal-that-is-a-variable-here-in-a-loop
+  (define-syntax pick (syntax-rules (else) ((_ (else a)) a) ((_ (b a)) (if b a "no"))))
+  (let loop ((i 0)) (if (< i 3) (loop (+ i 1)) (+ 1 (let ((else #f)) (pick (else 1)))))))
+(good both-meanings-of-a-literal
+  (define-syntax pick (syntax-rules (else) ((_ (else a)) a) ((_ (b a)) (if b a 0))))
+  (let loop ((i 0))
+    (if (< i 3) (loop (+ i 1)) (+ (pick (else 1)) (let ((else #f)) (pick (else 1))))))
+  1)
+(bad a-test-that-sees-another-literal
+  (define-syntax pick (syntax-rules (else) ((_ (else a) b) a) ((_ (c a) b) b)))
+  (define v (vector 1))
+  (: same? (-> Any Boolean Boolean))
+  (define (same? x else) (pick (else #t) (eqv? (vector-ref v 0) x)))
+  (: f (-> (x : Any where (same? x #f)) Integer))
+  (define (f x) (if (same? x #f) 1 (car '())))
+  (define (g) (if (same? 1 #f) (begin (vector-set! v 0 2) (f 1)) 0))
+  (g))
 (finish)

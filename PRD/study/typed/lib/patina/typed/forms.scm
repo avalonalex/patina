@@ -134,16 +134,19 @@
 ;; what x stands for, if its value is that of r, and it was declared to be a t
 (define (entry x r t assigned? sc)
   (call-it! (result-object r) x)
-  (if (and t (not (good? r t sc))) (mismatch x r t sc))
+  (if (not (or (not t) (equal? (result-type r) t) (good? r t sc))) (mismatch x r t sc))
   (cond (assigned? (cons 'assigned (if t (new-cell t #t)
                                        (new-cell (widen none (type-now r sc) counter x) #f))))
         (else (cons 'result (if t (of-type t r) r)))))
 (define (start-values bs forms sc lines) ; of the bindings ((x e) ...); lines: scope for type lines
   (map (lambda (b)
-         (let ((line (if (eq? lines sc) (line-for (car b) forms sc)
-                         (attempt (lambda () (line-for (car b) forms lines))))))
-           (called (car b) (named (type-it (second b) sc line)))))
+         (called (car b)
+           (if (eq? lines sc) (type-as (second b) sc (line-for (car b) forms sc))
+               (named (type-it (second b) sc
+                               (attempt (lambda () (line-for (car b) forms lines))))))))
        bs))
+(define (type-as e sc line)             ; the value of a variable that has this type line, or none
+  (let ((r (named (type-it e sc line)))) (if (and line (not (never? r))) (of-type line r) r)))
 (define (type-let e sc want)
   (if (identifier? (second e)) (type-named-let e sc want)
       (let* ((bs (second e)) (forms (cddr e)) (rs (start-values bs forms sc sc))
@@ -160,23 +163,32 @@
                 (also (bind (list (caar bs)) rs (append forms (cdr bs)) inside
                             (lambda (sc) (next (cdr bs) sc)))
                       (afters rs))))))))
-(define (type-letrec e sc want)
-  (type-items (append (type-line-items (cddr e))
-                      (map (lambda (b) (value-item (car b) (second b) e sc)) (second e))
+(define (type-letrec* e sc want)
+  (type-bindings (map (lambda (b) (value-item (car b) (second b) e sc)) (second e)) e sc want))
+(define (type-bindings items e sc want)
+  (type-items (append (type-line-items (cddr e)) items
                       (list (list 'expression (lambda (sc want) (body (cddr e) sc want)))))
               (cdr e) sc want))
-;; b is (formals e): k gets the names, their results, a scope that knows these, and what e shows
-(define (taken b sc k)
-  (let ((r (type-it (second b) sc #f)))
-    (if (never? r) never
-        (let* ((r (named r)) (sc (learn r sc)) (rs (if sc (values-for (car b) r sc b) '()))
-               (inside (learn* rs sc)))
-          (if inside (k (flatten (car b)) rs inside (conj (result-after r) (afters rs))) never)))))
+;; In which order the values of a letrec are computed, nobody knows.
+(define (type-letrec e sc want)
+  (let ((items (map (lambda (b) (value-item (car b) (second b) e sc)) (second e))))
+    (type-bindings (cons (list 'together (kind-of-items 'value items))
+                         (filter (lambda (i) (eq? (car i) 'procedure)) items))
+                   e sc want)))
+;; b is (formals e), and r what e gives.  k gets the names, their results, a scope that knows these,
+;; and what e shows.
+(define (taken b r sc k)
+  (if (never? r) never
+      (let* ((r (named r)) (sc (learn r sc)) (rs (if sc (values-for (car b) r sc b) '()))
+             (inside (learn* rs sc)))
+        (if inside (k (flatten (car b)) rs inside (conj (result-after r) (afters rs))) never))))
 (define (type-let-values e sc want)     ; the names are known in the body, and not before
-  (let next ((bs (second e)) (sc sc) (xs '()) (rs '()) (known yes))
+  (let next ((bs (second e)) (all (map (lambda (b) (type-it (second b) sc #f)) (second e))) (sc sc)
+             (xs '()) (rs '()) (known yes))
     (if (pair? bs)
-        (taken (car bs) sc (lambda (ys ss sc new)
-                             (next (cdr bs) sc (append xs ys) (append rs ss) (conj known new))))
+        (taken (car bs) (car all) sc
+               (lambda (ys ss sc new)
+                 (next (cdr bs) (cdr all) sc (append xs ys) (append rs ss) (conj known new))))
         (let twice ((l xs))
           (cond ((null? l)
                  (also (bind xs rs (cddr e) sc (lambda (sc) (body (cddr e) sc want))) known))
@@ -185,7 +197,7 @@
 (define (type-let*-values e sc want)
   (let next ((bs (second e)) (sc sc))
     (if (null? bs) (body (cddr e) sc want)
-        (taken (car bs) sc
+        (taken (car bs) (type-it (second (car bs)) sc #f) sc
                (lambda (xs rs sc new)
                  (also (bind xs rs (append (cddr e) (cdr bs)) sc (lambda (sc) (next (cdr bs) sc)))
                        new))))))

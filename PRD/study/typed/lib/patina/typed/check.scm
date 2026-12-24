@@ -26,11 +26,14 @@
   (if (> work work-limit)
     (wrong (if (pair? places) (car places) 'program)
       "this takes too long; type lines for the procedures and loops that are used here will help")))
-(define (state) (list active places readings collected asked look-ahead complaints-before))
+(define not-yet '())       ; the numbers of procedures that nobody can call yet: see `run-items`
+(define (state)
+  (list active places readings collected asked look-ahead complaints-before not-yet since))
 (define (set-state! s)
   (set! active (first s)) (set! places (second s)) (set! readings (third s))
   (set! collected (fourth s)) (set! asked (list-ref s 4))
-  (set! look-ahead (list-ref s 5)) (set! complaints-before (list-ref s 6)))
+  (set! look-ahead (list-ref s 5)) (set! complaints-before (list-ref s 6))
+  (set! not-yet (list-ref s 7)) (set! since (list-ref s 8)))
 (define (catch thunk k)                 ; k gets the complaint that ended the thunk, if one did
   (let* ((outer (state))
          (c (call-with-current-continuation
@@ -147,7 +150,7 @@
              (set! places outer)
              r)))
         ((null? e) (wrong e "an empty combination"))
-        (else (accept-constant e e sc want))))
+        (else (accept-constant e (strip e) sc want))))
 (define (type-all es sc) (map (lambda (e) (called e (named (type-it e sc #f)))) es))
 (define (called e r)
   (if (procedure? e) r
@@ -176,10 +179,10 @@
           (complain e (if (equal? e (show unfit)) (list (vector e) "has to be" (vector (show want)))
                           (list (vector e) (if part? "can be" "is") (vector (show unfit))
                                 "and has to be" (vector (show want))))
-                    (if (equal? (show unfit) (show want))
-                        (list "two types have this name here: it stands for another one at each call,"
-                              "or in each round of a loop")
-                        (why-unknown e t sc)))))))
+            (if (equal? (show unfit) (show want))
+                (list "two types have this name here: it stands for another one at each call,"
+                      "or in each round of a loop")
+                (why-unknown e t sc)))))))
 (define (unfit-part t fits?)
   (cond ((fits? t) none)
         ((tagged? t 'or) (join* (map (lambda (m) (unfit-part m fits?)) (cdr t))))
@@ -259,8 +262,11 @@
       ((variable) (result-named (cdr b) sc))
       ((result) (still (cdr b) sc))
       ((assigned) (value (cell-type (cdr b))))
-      ((procedure) (value (second b)))
+      ((procedure)
+       (if (memv (cddr b) not-yet) (wrong x "this may be used before its definition"))
+       (value (second b)))
       ((later) (wrong x "this may be used before it has a value"))
+      ((late) (wrong x "this macro is used before its definition"))
       ((broken) (wrong x))
       ((type) (wrong x "this is a type, and not a value"))
       ((special syntax) (wrong x "this is the name of a form, and not a value"))

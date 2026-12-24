@@ -349,7 +349,7 @@
    (list (form 'quote type-quote) (form 'if type-if) (form 'lambda type-lambda)
      (form 'case-lambda type-case-lambda) (form 'set! type-set!) (form 'begin type-begin)
      (form 'let type-let) (form 'let* type-let*) (form 'letrec type-letrec)
-     (form 'letrec* type-letrec) (form 'do type-do) (form 'cond type-cond) (form 'case type-case)
+     (form 'letrec* type-letrec*) (form 'do type-do) (form 'cond type-cond) (form 'case type-case)
      (form 'and type-and) (form 'or type-or) (form 'when type-when) (form 'unless type-unless)
      (form 'else type-else) (form '=> type-arrow) (form 'guard type-guard)
      (form 'let-values type-let-values) (form 'let*-values type-let*-values)

@@ -12,7 +12,8 @@
       (let ((r (catch thunk (lambda (c) (set! collected (list c)) otherwise))))
         (set! complaints (append (map (lambda (c) (cons x c)) collected) complaints)) (start-work!)
         r))
-    (set-state! (list '() '() '() #f '() 1 0)) (set! trusted '())
+    (set-state! (list '() '() '() #f '() 1 0 '() '())) (set! trusted '())
+    (set! originals '())
     (try #f
          (lambda ()
            (items forms start
@@ -81,7 +82,7 @@
 (define (defined-names i)               ; those that stand for values
   (case (car i)
     ((value procedure) (list (second i))) ((believed proved) (list (second i)))
-    ((values) (flatten (second i)))
+    ((values) (flatten (second i))) ((together) (map car (second i)))
     ((record) (append (list (car (maker-of (cdr i)))) (if (fourth i) (list (fourth i)) '())
                       (append-map cdr (fields-of (cdr i)))))
     (else '())))

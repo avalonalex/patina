@@ -8,11 +8,13 @@
 ;;;   (proved x T by t)           the same, but the theorem t of (patina proof) says it
 ;;;   (procedure x (formals form ...) ...)  a procedure; more than one, if it is a case-lambda
 ;;;   (value x e)  (values formals e)  another definition
+;;;   (together ((x e) ...))           several, and none of the e can use one of the x
 ;;;   (expression e)
 ;;;   (macro m)                        for define-syntax; the scope knows it by then
 ;;; All but the last two kinds are looked at first.  So they can be used further up.
 (define (body forms sc want) (items forms sc (lambda (items sc) (type-items items forms sc want))))
 (define (items forms sc k)   ; k gets the items, and the scope with the macros that are defined here
+  (define macros '())                   ; the names of those that are defined here
   (define words '())                    ; what stood in front of a form, and is no procedure
   (define (no-word x forms)
     (if (memq x words)
@@ -20,7 +22,10 @@
   (let next ((forms forms) (sc sc) (out '()))
     (if (null? forms)
         (begin
-          (for-each (lambda (x) (no-word x (list 'define x))) (append-map defined-names out))
+          (for-each (lambda (x)
+                      (if (memq x macros) (wrong x "this is defined twice"))
+                      (no-word x (list 'define x)))
+                    (append-map defined-names out))
           (k (reverse out) sc))
         (let* ((f (car forms)) (b (and (pair? f) (identifier? (car f)) (lookup (car f) sc)))
                (form (and b (eq? (car b) 'special) (cdr b))))
@@ -44,16 +49,38 @@
                  (item (cons 'record (list (second f) (third f) (fourth f) (cddr (cddr f))))))
                 ((eq? form type-values) (item (list 'values (second f) (third f))))
                 ((eq? form type-syntax)
-                 (no-word (second f) f)
-                 (let ((m (make-macro (third f) sc)))
-                   (next (cdr forms) (with-name (second f) (cons 'syntax m) sc)
-                         (cons (list 'macro m) out))))
+                 (let ((x (second f)) (m (make-macro (third f) sc)))
+                   (no-word x f)
+                   (if (memq x (append macros (append-map defined-names out)))
+                       (wrong x "this is defined twice"))
+                   (set! macros (cons x macros))
+                   (next (cdr forms) (with-name x (cons 'syntax m) sc)
+                         (cons (list 'macro m) (without-macro x out sc)))))
                 ((eq? form type-define)
                  (item (if (pair? (second f))
                            (list 'procedure (car (second f)) (cons (cdr (second f)) (cddr f)))
                            (value-item (second f) (third f) f sc))))
                 (else (item (list 'expression f))))))))
-(define (without-exports forms)         ; and without (use ...), because in a file that is known
+(define originals '())                   ; ((copy . form) ...): of forms where a name got an alias
+(define (original e) (let ((b (assq e originals))) (if b (original (cdr b)) e)))
+;; What stands before the definition of the macro x does not know it.  There the name gets an alias:
+;; so it still can be a variable or a symbol, but not this macro.
+(define (without-macro x items sc)
+  (define late (make-alias x (make-macro-record '() '() #f (with-name x '(late) sc)) '()))
+  (define (from-template? e)
+    (and (alias? e) (not (eq? e x)) (or (eq? (alias-name e) x) (from-template? (alias-name e)))))
+  (define (renamed e)
+    (cond ((eq? e x) late)
+          ((pair? e) (let ((a (renamed (car e))) (d (renamed (cdr e))))
+                       (if (and (eq? a (car e)) (eq? d (cdr e))) e
+                           (let ((new (cons a d))) (set! originals (cons (cons new e) originals))
+                             new))))
+          ((vector? e) (list->vector (renamed (vector->list e))))
+          (else e)))
+  (if (somewhere? from-template? items sc)
+      (wrong x "this macro is used before its definition, through another one"))
+  (renamed items))
+(define (without-exports forms)          ; and without (use ...), because in a file that is known
   (if (and (pair? forms) (pair? (car forms)) (memq (strip (caar forms)) '(export use)))
       (without-exports (cdr forms))
       forms))
@@ -118,8 +145,10 @@
                    sc (kind-of-items 'proved items)))
          (defined (append-map defined-names items))
          (all (append (append-map defined-types items) defined))
-         (sc (fold (lambda (x sc) (with-name x '(later . #f) sc)) sc
-                   (append-map (lambda (d) (flatten (first d))) (kind-of-items 'values items))))
+         (sc (fold (lambda (x sc) (with-name x (cons 'later #f) sc)) sc
+               (append (append-map (lambda (d) (flatten (first d))) (kind-of-items 'values items))
+                       (append-map (lambda (d) (map car (first d)))
+                                   (kind-of-items 'together items)))))
          (sc (fold (lambda (v sc) (with-later (first v) (second v) lines forms sc)) sc
                    (kind-of-items 'value items)))
          (procedures (kind-of-items 'procedure items)))
@@ -140,7 +169,7 @@
                         (make-procedure (first d) id #f texts)))
                     (filter (lambda (d) (not (assigned? (first d) forms sc))) procedures)))
            (sc (fold (lambda (d sc)
-                       (if (assigned? (first d) forms sc) (with-name (first d) '(later . #f) sc)
+                       (if (assigned? (first d) forms sc) (with-name (first d) (cons 'later #f) sc)
                            sc))
                      sc procedures))
            (sc* (named sc ps text-type)))
@@ -210,9 +239,9 @@
 
 ;;; A type that is computed: after (type-rule! 'r compute) and (believe f type by r).  At a call of
 ;;; f, compute gets the types of the arguments, written as in a program, and gives the type that f
-;;; has for this call; or #f, if it has nothing to add to the type in the line.  A constant string or
-;;; whole number stands there for its type, and compute may do the same.  Other names in its answer
-;;; mean what they mean where `believe` stands.
+;;; has for this call; or #f, if it has nothing to add to the type in the line.  A constant string
+;;; or whole number stands there for its type, and compute may do the same.  Other names in its
+;;; answer mean what they mean where `believe` stands.
 (define type-rules '())
 (define (type-rule! name compute) (set! type-rules (cons (cons name compute) type-rules)))
 (define (with-type-rule name type here)
@@ -240,6 +269,12 @@
 ;;; first time, with what is known there: ps are those that have not been checked.  try calls a
 ;;; thunk; at the top of a program it catches the complaints, and then gives its last argument.
 (define (run-items items forms ps sc want try finish)
+  (define (numbers i)                   ; of the procedures that the item i defines
+    (if (memq (car i) '(procedure record))
+        (append-map (lambda (x)
+                      (let ((b (lookup x sc))) (if (eq? (car b) 'procedure) (list (cddr b)) '())))
+                    (defined-names i))
+        '()))
   (define lines (kind-of-items 'line items))
   (define all ps)
   (define (line-of x sc) (let ((l (assq x lines))) (and l (parse (second l) sc))))
@@ -249,6 +284,7 @@
                 (for-each (lambda (t) (set-text-scope! (text-of t) sc)) (procedure-texts p)))
               all))
   (define (check-now ps sc)
+    (for-each (lambda (p) (if (procedure-type p) (now! (procedure-number p)))) ps)
     (for-each (lambda (p)
                 (if (procedure-type p)
                     (try (procedure-name p) (lambda () (check-procedure p sc)) #f)))
@@ -256,10 +292,14 @@
   (define (waits? i)
     (or (memq (car i) '(line type record believed proved macro))
         (and (eq? (car i) 'procedure) (not (assigned? (second i) forms sc)))))
+  ;; Before its definition nobody can call a procedure.  With a type line it is checked first.
+  (set! not-yet (append (append-map numbers items)
+                        (map procedure-number (filter procedure-type ps)) not-yet))
   (let next ((items items) (ps ps) (sc sc) (known yes))
     (see! sc)
     (cond ((null? items) (check-now ps sc) (finish sc (also (value 'void) known)))
-          ((waits? (car items)) (next (cdr items) ps sc known))
+          ((waits? (car items))
+           (for-each now! (numbers (car items))) (next (cdr items) ps sc known))
           (else
            (let* ((i (car items)) (last? (null? (cdr items)))
                   (needed (if last? ps (reachable (cdr i) ps sc)))
@@ -270,15 +310,19 @@
                                               (entry x r (line-of x sc) (assigned? x forms sc) sc))
                                           '(broken)))
                                    xs rs)))
+                 (go-on xs entries sc (conj known more))))
+             (define (go-on xs entries sc known)    ; it can be necessary to look several times
+               (let ((waiting not-yet) (before since)
+                     (new (map (lambda (x b) (cons (lookup x sc) b)) xs entries)))
                  (settle
-                   (append-map (lambda (b) (if (eq? (car b) 'assigned) (list (cdr b)) '())) entries)
-                   (lambda ()
-                     (next (cdr items) ps (fold with-name sc xs entries) (conj known more))))))
+                  (append-map (lambda (b) (if (eq? (car b) 'assigned) (list (cdr b)) '())) entries)
+                  (lambda ()
+                    (set! not-yet waiting) (set! since (append new before))
+                    (next (cdr items) ps (fold with-name sc xs entries) known)))))
              (define (stops e sc)       ; this does not return
                (try #f (lambda () (wrong e "what comes after this is never reached")) #f)
                (finish sc never))
-             (define (broken xs)
-               (next (cdr items) ps (fold (lambda (x sc) (with-name x '(broken) sc)) sc xs) known))
+             (define (broken xs) (go-on xs (map (lambda (x) '(broken)) xs) sc known))
              (check-now needed sc)
              (case (car i)
                ((expression)
@@ -288,6 +332,13 @@
                   (cond (last? (finish (or after sc) (also r known)))
                         (after (next (cdr items) ps after (conj known (result-after r))))
                         (else (stops (second i) sc)))))
+               ((together)
+                (let* ((bs (second i))
+                       (rs (map (lambda (b)
+                                  (called (car b) (type-as (second b) sc (line-of (car b) sc))))
+                                bs))
+                       (inside (learn* rs sc)))
+                  (if inside (names (map car bs) rs inside (afters rs)) (stops (car bs) sc))))
                ((values)
                 (let* ((xs (flatten (second i)))
                        (r (try (car xs) (lambda () (type-it (third i) sc #f)) #f)))
@@ -303,15 +354,20 @@
                               (lambda (sc want)
                                 (accept x (value (procedure-of (car (third i)) (cdr (third i)) sc))
                                         sc want))))
-                       (r (try x (lambda () (named (type-it e sc t))) #f)))
+                       (r (try x (lambda () (type-as e sc t)) #f)))
                   (cond (r (let ((after (learn r sc)))
                              (if (not after) (stops e sc)
                                  (let ((known (known-as x r after)))
                                    (names (list x) (list known) (learn known after)
                                           (conj (result-after r) (result-after known)))))))
-                        (t (names (list x) (list (named (value t))) sc yes))
+                        (t (let ((r (named (value t))))
+                             (names (list x) (list r) (learn r sc) (result-after r))))
                         (else (broken (list x))))))))))))
-(define (reachable x ps sc)             ; those of ps that x can call
+(define (now! n)                        ; one of the reasons to wait is gone
+  (set! not-yet
+        (let without ((l not-yet))
+          (cond ((null? l) l) ((eqv? n (car l)) (cdr l)) (else (cons (car l) (without (cdr l))))))))
+(define (reachable x ps sc)              ; those of ps that x can call
   (define (called? p x) (uses? (procedure-name p) x sc))
   (let find ((seen '()) (new (filter (lambda (p) (called? p x)) ps)))
     (if (null? new) seen

@@ -8,6 +8,7 @@
     (,type-or (_ a ...))
     (,type-let (_ ((x e) ...) f g ...) (_ y ((x e) ...) f g ...))
     (,type-let* (_ ((y e) ...) f g ...)) (,type-letrec (_ ((x e) ...) f g ...))
+    (,type-letrec* (_ ((x e) ...) f g ...))
     (,type-let-values (_ ((formals e) ...) f g ...))
     (,type-let*-values (_ ((formals e) ...) f g ...))
     (,type-do (_ ((x a) ...) (t r ...) c ...) (_ ((x a b ...) ...) (t r ...) c ...))

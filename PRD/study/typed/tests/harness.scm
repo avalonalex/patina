@@ -3,7 +3,8 @@
 ;;;   (good name form ... value)     accepted, and its last expression gives the value
 ;;;   (bad name form ...)            refused, and running it raises an error
 ;;;   (strict name form ...)         refused, although it runs: what the checker cannot see
-;;;   (refused name form ...)        refused, and not run here, because it would not end
+;;;   (refused name form ...)        refused, and not run here: it would not end, or only some
+;;;                                  systems raise an error
 (define env
   (environment '(scheme base) '(scheme char) '(scheme cxr) '(scheme lazy) '(scheme case-lambda)
                '(scheme inexact) '(scheme write) '(scheme eval) '(patina typed)))

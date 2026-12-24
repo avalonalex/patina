@@ -12,10 +12,12 @@
 ;;;   (syntax . m)             a macro
 ;;;   (broken)                 a variable whose definition has a mistake, which has been reported
 ;;;   (basic f)                (f) is one of the above; it is only made when somebody asks for it
+(define since '())   ; ((entry . new) ...): of what came later, and has been defined in the meantime
 (define (lookup x sc)
   (let ((b (assq x (scope-names sc))))
     (cond ((not b) (and (alias? x) (lookup (alias-name x) (alias-scope x))))
           ((eq? (second b) 'basic) (set-cdr! b ((third b))) (cdr b))
+          ((and (eq? (second b) 'later) (assq (cdr b) since)) => cdr)
           (else (cdr b)))))
 
 ;; (x : A), (x : A where test ...)
