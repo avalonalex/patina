@@ -31,7 +31,8 @@
 (define (add-goals! gs) (set! goals (append gs goals)) (prune!))
 ;; What thunk answers.  If that is #f, or an error, everything is again as it was.
 (define (save thunk)
-  (let ((old goals)) (or (attempt thunk) (begin (set! goals old) #f))))
+  (let ((old goals) (step current))
+    (or (attempt thunk) (begin (set! goals old) (set! current step) #f))))
 (define (any ok? l) (and (pair? l) (or (ok? (car l)) (any ok? (cdr l)))))
 
 (define (show-goals)
@@ -42,16 +43,17 @@
          (for-each
           (lambda (e)
             (if (local? (cdr e))
-                (begin (display (car e)) (display " : ")
-                       (display (show-term (fvar-type (cdr e)))) (newline))))
+                (begin (show-datum (show-in (goal-context g) (cdr e)) #t) (display " : ")
+                       (show-datum (show-in (goal-context g) (fvar-type (cdr e))) #t) (newline))))
           (reverse (goal-context g)))
-         (display "⊢ ") (display (show-term (goal-type g))) (newline))
+         (display "⊢ ") (show-datum (show-goal g) #t) (newline))
        goals)))
+(define (show-goal g) (show-in (goal-context g) (goal-type g)))
 
 (define (run-tactic t)
   (let* ((name (if (pair? t) (car t) t)) (args (if (pair? t) (cdr t) '()))
          (p (hash-table-ref/default tactics name #f)))
-    (set! current (cons t (if (pair? goals) (show-term (goal-type (car goals))) "none is left")))
+    (set! current (cons t (if (pair? goals) (show-goal (car goals)) "none is left")))
     (if (not p) (proof-error "unknown tactic" name))
     (p args)
     (prune!)
@@ -67,11 +69,11 @@
     (for-each (lambda (t)
                 (run-tactic t)
                 (if (trace-proofs)
-                    (begin (display "--- after ") (display t) (newline) (show-goals))))
+                    (begin (display "--- after ") (show-datum t #t) (newline) (show-goals))))
               ts)
     (if (pair? goals)
         (apply proof-error "unsolved goals"
-               (apply append (map (lambda (g) (list "⊢" (show-term (goal-type g)))) goals))))
+               (apply append (map (lambda (g) (list "⊢" (show-goal g))) goals))))
     (set! goals outer)))
 
 (define (run-tactics g ts) (run-block g ts))
@@ -90,7 +92,7 @@
 (define (intro! name)
   (let* ((g (goal)) (type (goal-type g)) (type (if (pi? type) type (whnf-r type))))
     (if (not (pi? type)) (proof-error "nothing to introduce" (show-term type)))
-    (let ((x (fresh-fvar (a-name name) (binder-type type))))
+    (let ((x (fresh-fvar (a-variable name) (binder-type type))))
       (goal-with! g x (instantiate (binder-body type) x) (lambda (f) f)))))
 
 (define-tactic (intro . names)
@@ -165,14 +167,20 @@
 
 (define-tactic (apply x) (apply-to-goal! (elab-now x #f)))
 
+;; First without unfolding anything: it can take for ever to see that a hypothesis does not fit,
+;; and the right one may be the next.
 (define-tactic (assumption)
   (let ((g (goal)))
-    (let loop ((c (goal-context g)))
-      (cond ((null? c) (proof-error "no hypothesis fits" (show-term (goal-type g))))
-            ((and (local? (cdar c))
-                  (attempt (lambda () (unify (fvar-type (cdar c)) (goal-type g)))))
-             (close-goal! g (cdar c)))
-            (else (loop (cdr c)))))))
+    (define (fits? h)
+      (and (local? h) (attempt (lambda () (unify (fvar-type h) (goal-type g))))))
+    (define (use-first)
+      (let loop ((c (goal-context g)))
+        (cond ((null? c) #f)
+              ((fits? (cdar c)) (close-goal! g (cdar c)) #t)
+              (else (loop (cdr c))))))
+    (or (without-unfolding use-first)
+        (use-first)
+        (proof-error "no hypothesis fits" (show-goal g)))))
 
 (define-tactic (rfl) (run-tactic '(exact Eq.refl)))
 
@@ -190,7 +198,7 @@
 (define (one-of-two choose)
   (let ((cs (constructors-of-goal)))
     (if (not (= 2 (length cs)))
-        (proof-error "not a type with two constructors" (show-term (goal-type (goal)))))
+        (proof-error "not a type with two constructors" (show-goal (goal))))
     (run-tactic (list 'apply (choose cs)))))
 (define-tactic (left) (one-of-two car))
 (define-tactic (right) (one-of-two cadr))
@@ -271,7 +279,7 @@
            (context (filter-context context
                                     (lambda (v) (not (or (eq? v given) (eq? v t) (memq v indices)
                                                          (memq v (map cdr deps)))))))
-           (clause-of (lambda (cname) (and (pair? clauses) (clause-for cname clauses))))
+           (clause-of (lambda (cname) (and (pair? clauses) (clause-for cname clauses d))))
            (new '())
            (value
             (eliminate
@@ -342,7 +350,7 @@
     (if (not eqs)
         (rewrite-with! y back)
         (if (not (any (lambda (e) (save (lambda () (rewrite-with! e back) #t))) eqs))
-            (proof-error "no equation of" y "applies to" (show-term (goal-type (goal))))))))
+            (proof-error "no equation of" y "applies to" (show-goal (goal)))))))
 (define (rewrite-with! x back?)
   (let* ((g (goal)) (h (elab-now x #f)))
     (let open ((h h) (type (type-of h)))
@@ -358,7 +366,7 @@
                  (from (if back? (caddr args) (cadr args))) (to (if back? (cadr args) (caddr args)))
                  (target (goal-type g))
                  (found (find-instance from target)))
-            (if (not found) (proof-error "nothing to rewrite: no" (show-term from) 'in (show-term target)))
+            (if (not found) (proof-error "nothing to rewrite: no" (show-in (goal-context g) from) 'in (show-goal g)))
             (let* ((v (fresh-fvar 'x (car args)))
                    (body (replace-instances (resolve from) target v))
                    (g2 (new-goal (instantiate (abstract body v) (resolve to)) (goal-context g)))
@@ -405,7 +413,7 @@
     (cond ((and (pair? goals) (any (lambda (x) (save (lambda () (rewrite! x) #t))) xs))
            (if (= n 200) (proof-error "simp only comes to no end; steps so far:" n))
            (loop (+ n 1)))
-          ((= n 0) (proof-error "simp only made no progress on" (show-term (goal-type (goal)))))))
+          ((= n 0) (proof-error "simp only made no progress on" (show-goal (goal))))))
   (save (lambda () (run-tactic '(rfl)))))
 
 (define-tactic (unfold name . names) (for-each unfold! (cons name names)))
@@ -421,7 +429,7 @@
                     ((pi? t) (mk-pi (binder-name t) (walk (binder-type t)) (walk (binder-body t)) (binder-info t)))
                     (else t))))
          (g2 (new-goal t (goal-context g))))
-    (if (not found) (proof-error "nothing to unfold: no" name 'in (show-term (goal-type g))))
+    (if (not found) (proof-error "nothing to unfold: no" name 'in (show-goal g)))
     (close-goal! g g2)
     (add-goals! (list g2))))
 

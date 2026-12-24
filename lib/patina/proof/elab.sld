@@ -16,15 +16,15 @@
    new-hole new-goal hole-of hole-type hole-locals hole-value hole-assign! hole-solved?
    new-level-hole level-hole? level-assign! reset-holes! mark undo! resolve resolve-level holes-in
    ;; unification
-   unify type-of whnf-r statement?
+   unify type-of whnf-r statement? set-attempts-limit!
    ;; elaboration
    elaborate elaborate-type elaborate-in with-own-blocks set-deferred-runner! finish
    local? elab elab-head eliminate inductive-type-of generalize same-head-unify visible?
    filter-context settle-levels! beta-apply unfold-head without-unfolding
    close-lam constant-term expand-binders notation! notation-for free-name
-   clause-for clause-variables pattern-variables check-clauses names?
+   clause-for clause-variables pattern-variables check-clauses constructor-named
    split-binders one-binder list-head
-   proof-error attempt parts a-name
+   proof-error attempt parts a-variable
    ;; printing
-   show-term show-type)
+   show-term show-type show-in)
   (include "elab.scm" "print.scm"))

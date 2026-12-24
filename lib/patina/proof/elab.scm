@@ -22,6 +22,7 @@
 (define counter 0)
 
 (define (reset-holes!)
+  (set! attempts-left attempts-allowed)
   (set! holes (make-hash-table eqv?)) (set! late-types? #f)
   (set! level-holes (make-hash-table eq?))
   (set! trail '()) (set! postponed '()) (set! deferred '()) (set! counter 0))
@@ -74,7 +75,8 @@
 ;; errors are handed on: that the kernel gave up is not a no, and a tactic that
 ;; does not exist is a slip of the pen.
 (define (handed-on? e)
-  (member (error-object-message e) '("(kernel) gave up; steps allowed:" "unknown tactic")))
+  (member (error-object-message e)
+          '("(kernel) gave up; steps allowed:" "gave up comparing terms; attempts allowed:" "unknown tactic")))
 (define (attempt thunk)
   (let* ((m (mark))
          (r (guard (e ((and (error-object? e) (not (handed-on? e))) #f)) (thunk))))
@@ -171,7 +173,9 @@
         (cond ((null? ts) w) ((eqv? (fvar-id (cddar ts)) (fvar-id w)) (cadar ts)) (else (find (cdr ts))))))
     (if late-types?
         (let* ((asked (replace-variables t twin)) (answer (question (current-env) asked)))
-          (if (eq? answer asked) t (replace-variables answer original)))    ; `unify*` stops at the same term
+          (cond ((eq? answer asked) t)                  ; `unify*` stops at the same term
+                ((boolean? answer) answer)
+                (else (replace-variables answer original))))
         (question (current-env) t))))
 (define (replace-variables t new)
   (cond ((not (term-open? t)) t)
@@ -189,7 +193,14 @@
 (define (open-hole t) (let ((h (hole-of t))) (and h (not (hole-value h)) h)))
 (define (flex t) (open-hole (term-head t)))
 
+;; To find out that two terms differ can take twice as long with each step of a computation.  So
+;; one command may only compare so many; no proof of the suite needs more than 1,300.
+(define attempts-allowed 100000)
+(define attempts-left attempts-allowed)
+(define (set-attempts-limit! n) (set! attempts-allowed n))
 (define (unify* a b)
+  (set! attempts-left (- attempts-left 1))
+  (if (< attempts-left 0) (proof-error "gave up comparing terms; attempts allowed:" attempts-allowed))
   (let ((a (if (flex a) a (resolve-head a))) (b (if (flex b) b (resolve-head b))))
     (cond
      ((eq? a b) #t)
@@ -215,13 +226,29 @@
     (dynamic-wind (lambda () (set! unfolding? #f)) thunk (lambda () (set! unfolding? old)))))
 
 (define (unify-rigid a b)
-  (or (attempt (lambda () (same-head-unify a b)))
-      (and unfolding?
-      (let ((a1 (ask whnf-core a)) (b1 (ask whnf-core b)))
-        (if (not (and (eq? a a1) (eq? b b1)))
-            (unify* a1 b1)
-            (or (attempt (lambda () (unify-proofs a b)))
-                (unify-unfold a b)))))))
+  (cond ((and unfolding? (nothing-open? a) (nothing-open? b)) (equal-now? a b))
+        ((attempt (lambda () (same-head-unify a b))) #t)
+        (unfolding?
+         (let ((a1 (ask whnf-core a)) (b1 (ask whnf-core b)))
+           (if (not (and (eq? a a1) (eq? b b1)))
+               (unify* a1 b1)
+               (or (attempt (lambda () (unify-proofs a b)))
+                   (unify-unfold a b)))))
+        (else #f)))
+;; With variables but no holes there is again nothing to find out.
+(define (nothing-open? t)
+  (define (all? ok? xs) (or (null? xs) (and (ok? (car xs)) (all? ok? (cdr xs)))))
+  (define (settled? l) (not (level-open? l)))
+  (let walk ((t t))
+    (cond ((not (term-open? t)) #t)
+          ((fvar? t) (not (hole-of t)))
+          ((sort? t) (settled? (sort-level t)))
+          ((const? t) (all? settled? (const-levels t)))
+          ((app? t) (and (walk (app-arg t)) (walk (app-fn t))))
+          ((let? t) (and (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
+          (else (and (walk (binder-type t)) (walk (binder-body t)))))))
+(define (equal-now? a b)
+  (ask (lambda (env pair) (def-eq? env (app-fn pair) (app-arg pair))) (mk-app a b)))
 
 (define (same-head-unify a b)
   (let ((f (term-head a)) (g (term-head b)))
@@ -395,10 +422,13 @@
 (define (taken? x) (or (memq x words) (assq x notations)))
 (define (numeral-name? x) (and (symbol? x) (string->number (symbol->string x)) #t))     ; |1|
 (define (free-name x)
-  (if (or (taken? x) (numeral-name? x)) (proof-error "this name means something else" x) x))
+  (if (or (taken? x) (numeral-name? x)) (proof-error "this name means something else" x) (a-name x)))
 (define (notation-for constant)
   (let loop ((ns (reverse notations)))
-    (cond ((null? ns) #f) ((eq? (cdar ns) constant) (caar ns)) (else (loop (cdr ns))))))
+    (cond ((null? ns) #f)
+          ;; unless the notation has got another meaning since
+          ((and (eq? (cdar ns) constant) (eq? (assq (caar ns) notations) (car ns))) (caar ns))
+          (else (loop (cdr ns))))))
 
 (define (constant-term name)
   (let ((d (environment-ref (current-env) name)))
@@ -412,7 +442,12 @@
 ;; have no order in Scheme, so this comes before what takes x apart.
 (define (parts x n . more?)
   (if (and (list? x) ((if (pair? more?) >= =) (length x) n)) x (proof-error "malformed" x)))
-(define (a-name x) (if (symbol? x) x (proof-error "not a name" x)))
+(define (a-name x) (if (and (symbol? x) (interned? x)) x (proof-error "not a name" x)))
+;; Some hosts can read or make a symbol that is not the same as any other of its name.
+(define (interned? x) (eq? x (string->symbol (symbol->string x))))
+;; In a variable's place `_` says that it needs no name.  The other words are no names, as in Lean.
+(define (a-variable x)
+  (if (and (memq x words) (not (eq? x '_))) (proof-error "this name means something else" x) (a-name x)))
 ;; Forms of the language with a fixed number of parts, their name included.
 (define shapes
   '((Type 2) (Sort 2) (forall 3) (∀ 3) (fun 3) (λ 3) (exists 3) (∃ 3) (let 3) (the 3)
@@ -421,6 +456,7 @@
 (define (read-level x)
   (cond ((and (exact-integer? x) (>= x 0))
          (if (= x 0) level-zero (level-succ (read-level (- x 1)))))
+        ((eq? x '_) (new-level-hole))
         ;; ?u1 is a level hole's name, and |0| would be printed like the level 0
         ((and (symbol? x) (not (numeral-name? x))
               (not (string=? (symbol->string x) "")) (not (char=? (string-ref (symbol->string x) 0) #\?)))
@@ -438,8 +474,8 @@
   (let* ((t (elab x context expected)) (found (type-of t)))
     (if (unify found expected)
         t
-        (proof-error "type mismatch" x 'has 'type (show-term found)
-                     'but 'is 'expected 'to 'have 'type (show-term (resolve expected))))))
+        (proof-error "type mismatch" x 'has 'type (show-in context found)
+                     'but 'is 'expected 'to 'have 'type (show-in context expected)))))
 (define (elab-type x context) (elaborate-in x context (sort-hole)))
 
 (define (special? x context)
@@ -475,14 +511,15 @@
                      (if (null? bs)
                          (caddr x)
                          (let* ((b (car bs)) (b (if (pair? (cdr b)) (list (car b) ': (cadr b)) (car b))))
-                           (list 'Exists (list 'fun (list b) (wrap (cdr bs)))))))
+                           ;; the constant, whatever variables there are
+                           (list (constant-term 'Exists) (list 'fun (list b) (wrap (cdr bs)))))))
                    context expected))))
       ((let)
        (let loop ((bs (parts (cadr x) 0 'more)) (context context))
          (if (null? bs)
              (elab (caddr x) context expected)
              (let ((b (parts (car bs) 2)))
-               (loop (cdr bs) (cons (cons (car b) (elab (cadr b) context #f)) context))))))
+               (loop (cdr bs) (cons (cons (a-variable (car b)) (elab (cadr b) context #f)) context))))))
       ((the) (elaborate-in (caddr x) context (elab-type (cadr x) context)))
       ;; (have (h : p) proof body): like let, but body may not look at proof
       ((have)
@@ -591,7 +628,7 @@
 (define (expand-binders bs)
   (let loop ((bs (parts bs 0 'more)) (acc '()))
     (if (null? bs)
-        (begin (for-each (lambda (b) (a-name (car b))) acc) (reverse acc))
+        (begin (for-each (lambda (b) (a-variable (car b))) acc) (reverse acc))
         (let ((b (car bs)))
           (if (not (symbol? b)) (parts b 1 'more))
           (if (symbol? b)
@@ -688,22 +725,19 @@
         (proof-error "not a member of an inductive type" (show-term t)
                      'of 'type (show-term type)))))
 
-;; A clause names a constructor in full, or without its type's name and the dot.
-(define (names? x cname)
-  (or (eq? x cname)
-      (let ((type (constructor-inductive (declaration-data (environment-ref (current-env) cname)))))
-        (string=? (symbol->string cname)
-                  (string-append (symbol->string type) "." (symbol->string x))))))
+;; The constructor of d that x names, or #f: in full, or without the type's name and the dot.
+;; A full name comes first, since T can have a constructor `a` beside `T.a`.
+(define (constructor-named x d)
+  (define (full) (string->symbol (string-append (symbol->string (declaration-name d)) "." (symbol->string x))))
+  (let ((cs (inductive-constructors (declaration-data d))))
+    (cond ((memq x cs) x) ((memq (full) cs) => car) (else #f))))
 ;; ((succ zero) ...) would fit every number but 0, with a variable called zero.
 ;; Who writes that means the constructor.
 (define (not-a-constructor name type)
   (let* ((head (term-head (whnf-r type)))
          (d (and (const? head) (environment-ref (current-env) (const-name head)))))
-    (if (and d (inductive-info? (declaration-data d)))
-        (for-each (lambda (c)
-                    (if (names? name c)
-                        (proof-error "only a variable can stand here, not a constructor" name)))
-                  (inductive-constructors (declaration-data d))))
+    (if (and d (inductive-info? (declaration-data d)) (constructor-named name d))
+        (proof-error "only a variable can stand here, not a constructor" name))
     name))
 (define (clause-name clause) (if (pair? (car clause)) (caar clause) (car clause)))
 (define (pattern-variables clause) (if (pair? (car clause)) (cdar clause) '()))
@@ -711,26 +745,30 @@
   (let ((names (pattern-variables clause)))
     (if (not (= (length names) (length fields)))
         (proof-error "wrong number of pattern variables" (car clause)))
+    (let check ((ns names))
+      (if (pair? ns)
+          (begin (if (and (memq (car ns) (cdr ns)) (not (eq? (car ns) '_)))
+                     (proof-error "this name stands in the pattern twice" (car ns)))
+                 (check (cdr ns)))))
     names))
-(define (clause-for cname clauses)
+(define (clause-for cname clauses d)
   (let loop ((cs clauses))
     (cond ((null? cs) (proof-error "no clause for" cname))
-          ((names? (clause-name (car cs)) cname) (car cs))
+          ((eq? (constructor-named (clause-name (car cs)) d) cname) (car cs))
           (else (loop (cdr cs))))))
 ;; A clause for no constructor of d, or a second one for the same, would never
 ;; be read.
 (define (check-clauses clauses d)
   (for-each (lambda (c)
               (let ((pattern (car (parts c 1 'more))))
-                (for-each a-name (if (symbol? pattern) (list pattern) (parts pattern 1 'more)))))
+                (if (not (symbol? pattern)) (for-each a-variable (cdr (parts pattern 1 'more))))
+                (a-name (clause-name c))))
             clauses)
-  (let next ((cs clauses) (free (inductive-constructors (declaration-data d))))
+  (let next ((cs clauses) (seen '()))
     (if (pair? cs)
-        (let find ((names free) (others '()))
-          (cond ((null? names) (proof-error "a clause too many" (caar cs)))
-                ((names? (clause-name (car cs)) (car names))
-                 (next (cdr cs) (append others (cdr names))))
-                (else (find (cdr names) (cons (car names) others))))))))
+        (let ((c (constructor-named (clause-name (car cs)) d)))
+          (if (or (not c) (memq c seen)) (proof-error "a clause too many" (caar cs)))
+          (next (cdr cs) (cons c seen))))))
 
 (define (elab-match x clauses context expected)
   (let* ((t (elab x context #f)) (goal (or expected (type-hole context))))
@@ -739,9 +777,9 @@
       (let* ((goal (resolve goal)) (t (resolve t)))
         (eliminate t type d (lambda (indices major) (generalize goal t type d indices major))
                    (type-of goal)
-                   (lambda (cname) (pattern-variables (clause-for cname clauses)))
+                   (lambda (cname) (pattern-variables (clause-for cname clauses d)))
                    (lambda (cname fields hyps result)
-                     (let ((c (clause-for cname clauses)))
+                     (let ((c (clause-for cname clauses d)))
                        (elaborate-in (cadr c)
                                      (append (map cons (clause-variables c fields) fields) context)
                                      result))))))))

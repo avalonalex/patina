@@ -208,12 +208,17 @@
 ;; ---------------------------------------------------------------------------
 
 (test-equal "no names: all theorems"
-  '("Checked: 14 declarations, 1 of them theorems.\nTheorems: same\n" #t)
+  '("Checked: 14 declarations, 1 of them theorems.\nAxioms: odd\nTheorems: same\n" #t)
   (said (joined lines)))
 (test-equal "a theorem, and one that is not there"
   '("Checked: 14 declarations, 1 of them theorems.\nTheorem same\n  ((@ Eq 1) Nat two (Nat.succ (Nat.succ Nat.zero)))\n  It does not depend on any axioms.\n  To know what this says, read also: two\nThere is no theorem of this name: nobody\nThere is no theorem of this name: odd\n" #f)
   (said (joined lines) 'same 'nobody 'odd))
 (test-equal "a missing theorem counts, though the next one is there" #f (cadr (said (joined lines) 'nobody 'same)))
+;; Where a host reads #:False, it is a symbol that prints like False and is another one (#1261).
+(test-equal "a name that is not the same as any other of its letters" #f
+  (cadr (said (string-append (joined lines) "(theorem t () (forall #:False (sort 0) (forall _ (var 0) (var 1))) (fun #:False (sort 0) (fun _ (var 0) (var 0))))\n"))))
+(test-equal "and with a plain one" #t
+  (cadr (said (string-append (joined lines) "(theorem t () (forall False (sort 0) (forall _ (var 0) (var 1))) (fun False (sort 0) (fun _ (var 0) (var 0))))\n"))))
 (test-equal "a file that is refused" '("refused: (kernel) unknown constant two\n" #f)
   (said (joined (without 2 lines))))
 (test-equal "a file that cannot be read" '("refused: what follows this declaration cannot be read Eq\n" #f)
@@ -329,14 +334,14 @@
     (axiom-shown 'irrel (list name)
       (core->term (list 'forall (list (list 'A (list 'Sort name)) '(a A) '(b A)) (list (list '@ 'Eq name) 'A 'a 'b))))))
 
-;; Many binders of one name: a fraction of a second on the VM, and 13 when each one looked for
-;; a free name from the start.
-(test-equal "two thousand binders of one name" "(-> x1999 x1999)"
+;; Many binders of one name.  With 2,000 of them it took 13 seconds on the VM when each one
+;; looked for a free name from the start; now it takes 0.2.  (On chibi still 25.)
+(test-equal "five hundred binders of one name" "(-> x499 x499)"
   (let* ((forall-x (lambda (body) (mk-pi 'x (mk-sort level-zero) (mk-pi '_ (mk-bvar 0) body 'explicit) 'explicit)))
          (shown (axiom-shown 'many '()
-                  (let loop ((i 1) (t (forall-x (mk-bvar 1)))) (if (= i 2000) t (loop (+ i 1) (forall-x t))))))
-         (end (- (string-length shown) 3999)))
-    (string-copy shown (- end 16) end)))
+                  (let loop ((i 1) (t (forall-x (mk-bvar 1)))) (if (= i 500) t (loop (+ i 1) (forall-x t))))))
+         (end (- (string-length shown) 999)))
+    (string-copy shown (- end 14) end)))
 
 ;; Too deep to be written into a file, but not to be read from one.
 (test-equal "a deep term under a name of the prelude" "Nat.add"

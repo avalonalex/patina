@@ -46,6 +46,11 @@
            ((imax) (parts x 3) (level-imax (datum->level (cadr x)) (datum->level (caddr x))))
            (else (error "not a level" x))))))
 
+;; A name, if it is one.  (A host may read #:False as a symbol that is not the same as False
+;; and has the same letters: what was printed could not be told from something else.)
+(define (a-name x)
+  (if (and (symbol? x) (not (eq? x (string->symbol (symbol->string x))))) (error "not a name" x) x))
+
 (define (term->datum t)
   (set! calls-left calls-allowed)
   (write-term t 0))
@@ -73,8 +78,8 @@
     ((fun forall)
      (parts x 4)
      ((if (eq? (car x) 'fun) mk-lam mk-pi)
-      (cadr x) (datum->term (caddr x)) (datum->term (cadddr x)) 'explicit))
-    ((let) (parts x 5) (mk-let (cadr x) (datum->term (caddr x)) (datum->term (cadddr x))
+      (a-name (cadr x)) (datum->term (caddr x)) (datum->term (cadddr x)) 'explicit))
+    ((let) (parts x 5) (mk-let (a-name (cadr x)) (datum->term (caddr x)) (datum->term (cadddr x))
                                (datum->term (list-ref x 4))))
     (else (error "not a term" x))))
 
@@ -107,7 +112,8 @@
 
 (define (add-datum! env x)
   (set! calls-left calls-allowed)
-  (if (pair? (cdr (parts x 1 'more))) (parts (caddr (parts x 3 'more)) 0 'more))    ; the parameters
+  (if (pair? (cdr (parts x 1 'more)))
+      (begin (a-name (cadr x)) (for-each a-name (parts (caddr (parts x 3 'more)) 0 'more))))    ; the parameters
   (case (car x)
     ((axiom) (parts x 4) (add-axiom! env (cadr x) (caddr x) (datum->term (cadddr x))))
     ((definition)
@@ -119,7 +125,7 @@
     ((inductive)
      (parts x 5 'more)
      (add-inductive! env (cadr x) (caddr x) (cadddr x) (datum->term (list-ref x 4))
-                     (map (lambda (c) (parts c 2) (cons (car c) (datum->term (cadr c)))) (list-tail x 5))))
+                     (map (lambda (c) (parts c 2) (cons (a-name (car c)) (datum->term (cadr c)))) (list-tail x 5))))
     ((quotient) (parts x 1) (add-quotient! env))
     (else (error "not a declaration" x))))
 
@@ -215,28 +221,8 @@
     (for-each walk terms)
     (reverse found)))
 
-;; Print a datum.  A name can be any symbol, so one with a space or a parenthesis in it could
-;; make a statement look like another, and so could a letter of another alphabet, or one like
-;; +0 or .5 that reads as a number.  Such a name stands between bars, with a number for each
-;; character outside ASCII.
-(define (show x)
-  (define (first? c) (or (char<=? #\a c #\z) (char<=? #\A c #\Z) (memv c (string->list "_*/<=>!?"))))
-  (define (plain? c) (or (first? c) (char<=? #\0 c #\9) (memv c (string->list ".'+@-"))))
-  (define (show-char c)
-    (cond ((memv c '(#\| #\\)) (display "\\") (display c))
-          ((char<=? #\space c #\~) (display c))
-          (else (display "\\x") (display (number->string (char->integer c) 16)) (display ";"))))
-  (define (rest xs)
-    (if (null? xs) (display ")") (begin (display " ") (show (car xs)) (rest (cdr xs)))))
-  (cond ((pair? x) (display "(") (show (car x)) (rest (cdr x)))
-        ((and (symbol? x)
-              (or (memq x '(-> @ + -))
-                  (let ((cs (string->list (symbol->string x))))
-                    (and (pair? cs) (first? (car cs)) (every plain? cs)))))
-         (display (symbol->string x)))              ; chibi's display puts bars around some symbols
-        ((symbol? x) (display "|") (for-each show-char (string->list (symbol->string x))) (display "|"))
-        (else (write x))))
-(define (every ok? xs) (or (null? xs) (and (ok? (car xs)) (every ok? (cdr xs)))))
+;; With all that is not ASCII between bars: a letter of another alphabet can look like one of ours.
+(define (show x) (show-datum x #f))
 (define (line text xs)
   (display text)
   (for-each (lambda (x) (display " ") (show x)) xs)
@@ -268,7 +254,10 @@
                          (number->string (length theorems)) " of them theorems.") '())
     (if (pair? others) (line "Not what the prelude has under these names:" (map declaration-name others)))
     (if (null? names)
-        (begin (line "Theorems:" (map declaration-name theorems)) #t)
+        (let ((axioms (select (lambda (d) (eq? (declaration-kind d) 'axiom)) ds)))
+          (if (pair? axioms) (line "Axioms:" (map declaration-name axioms)))
+          (line "Theorems:" (map declaration-name theorems))
+          #t)
         (let loop ((names names) (all? #t))
           (if (null? names) all? (loop (cdr names) (and (about (car names)) all?)))))))
 

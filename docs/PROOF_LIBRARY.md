@@ -1120,15 +1120,20 @@ showed something false ([#1245](https://github.com/avalonalex/patina/issues/1245
 printer changes one that could be taken for something else. A symbol can be called `+0`, too. An axiom about every
 universe level was shown as one about level 0, because its parameter had that name
 ([#1255](https://github.com/avalonalex/patina/issues/1255)). The second check now prints it as `|+0|`.
+Then `print` turned out to be just as easy to fool. A definition can be called `|(= 1 2)|`, and a sign like `=` can be
+given another meaning after a statement was made. On Gauche a file could even hold a name with the letters of `False`
+that is another symbol ([#1261](https://github.com/avalonalex/patina/issues/1261)).
 
 **What you wrote.** A kernel can be right about the wrong statement. An early version of our front end read `(forall ((p
 : Prop)) True False)` as "for every p, `True`", dropped the second body without a word, and proved it. Later somebody
 left out the name in `(forall ((x : False)) False)` and wrote `(forall ((: False)) False)`. That was read as `False`,
 and so a statement which is false as it stands was proved. And in a `match`, `((succ zero) …)` looks like the number 1,
 but it was read as "every number above 0", with `zero` as a new name for the number before. (Lean reads `.succ zero` in
-the same way, and warns you that the "local variable 'zero' resembles constructor 'Nat.zero'".) A statement could even
-be changed by its own proof ([chapter 10](#10-filling-in-what-you-left-out)). All of this is refused now, and so is
-every term, command and tactic with a part too many or too few. The tests have more than 250 such texts, most of them in
+the same way, and warns you that the "local variable 'zero' resembles constructor 'Nat.zero'".) In a type with the
+constructors `a` and `T.a`, `match` took the clause for `a` in both cases, and never read the other
+([#1260](https://github.com/avalonalex/patina/issues/1260)). Now a full name comes first. A statement could even be
+changed by its own proof ([chapter 10](#10-filling-in-what-you-left-out)). The rest is refused now, and so is every
+term, command and tactic with a part too many or too few. The tests have more than 250 such texts, most of them in
 [`front.scm`](../crates/patina-tests/tests/scheme/proof/front.scm) and
 [`tactics.scm`](../crates/patina-tests/tests/scheme/proof/tactics.scm). (On chibi some of them crashed at first in place
 of being refused. The test of a shape stood beside the code that took the shape apart, as two operands of one call, and
@@ -1297,7 +1302,9 @@ the second, `?b` got a value on the way, `(g ?d)`, and meeting `(g y)` then fill
 1. *Terms compute.* `(+ n 0)` and n look different and are equal. When two shapes do not fit, the unifier has to compute
    a step and look again, much as the kernel does. How eagerly it unfolds definitions is a setting in Lean, called
    *transparency*: `rfl` tries hard, and `simp`, which rewrites with a list of equations ([chapter
-   13](#13-letting-the-machine-search)), looks only through definitions that are marked for it.
+   13](#13-letting-the-machine-search)), looks only through definitions that are marked for it. All this has a price: to
+   find out that `(* n 20)` and `(* m 20)` are *not* equal takes about twice as long as for 19. The kernel gives up
+   after five million steps, and the unifier after 100,000 comparisons. No proof in our tests needs more than 1,300.
 2. *A hole can stand for a function.* What is `?f`, if `(?f n)` should be `(= (+ 0 n) n)`? If n is a variable, and one
    that the value of `?f` may not mention by itself (see 3), there is one answer: `(fun (n) (= (+ 0 n) n))`. This easy
    case, a hole applied to different variables, is known as a *pattern* and goes back to Dale Miller. For `(?f 0)` there
@@ -1339,14 +1346,15 @@ type at hand has, and the elaborator looks that up in a table of *instances*, as
 `Nat.add`.
 
 **Two answers to the old problem of names.** Lean has macros, and so it needs hygiene. In a Lean quotation, every
-identifier that the *macro* writes gets a number attached to its name, a fresh one for each expansion. The `x` in
-`` `(fun x => $e) `` becomes something like `x._hyg.7` and can never capture a user's `x`. Schemers know this as
-explicit renaming; in Lean the renaming is written for you. Patina, like Racket, uses sets of scopes instead
-([MACRO_SYSTEM.md](MACRO_SYSTEM.md)), which can also handle macros that are local to an expression. Lean has
-none of those, so what a macro refers to is always [at the top level](https://arxiv.org/abs/2001.10490), and less is
-enough. This library has `notation!`, which makes `or` stand for the constant `Or`, and needs a little hygiene too: what
-a notation stands for is looked up among the constants and never among the variables, and no declaration may take the
-name of a notation. Either way the matter is closed before the kernel: there, variables are numbers.
+identifier that the *macro* writes gets a number attached to its name, a fresh one for each expansion. The `x` in ``
+`(fun x => $e) `` becomes something like `x._hyg.7` and can never capture a user's `x`. Schemers know this as explicit
+renaming; in Lean the renaming is written for you. Patina, like Racket, uses sets of scopes instead
+([MACRO_SYSTEM.md](MACRO_SYSTEM.md)), which can also handle macros that are local to an expression. Lean has none of
+those, so what a macro refers to is always [at the top level](https://arxiv.org/abs/2001.10490), and less is enough.
+This library has `notation!`, which makes `or` stand for the constant `Or`, and needs a little hygiene too: what a
+notation stands for is looked up among the constants and never among the variables, and no declaration may take the name
+of a notation. The words of the language, such as `fun`, are no names at all. Either way the matter is closed before the
+kernel: there, variables are numbers.
 
 In this library a statement is quoted. `(theorem …)` is a `syntax-rules` macro that hands over its text as a list, so
 the names in it are the proof language's own and have nothing to do with Scheme's bindings.
@@ -1426,7 +1434,8 @@ The term at the end is all that the kernel sees. No trace of the script is left 
 ```
 
 Without clauses, as in `(cases h)`, the goals are left for the next steps, but the new hypotheses have no names. They
-are printed as `_`, and only a tactic that looks for itself, such as `(assumption)`, can use them.
+are printed as `_`, and only a tactic that looks for itself, such as `(assumption)`, can use them. A variable whose name
+now means another one is shown as `n✝`, as in Lean.
 
 `rewrite` deserves a second look. For `h : (= a b)` it searches the goal for a, puts a variable in its place, and so
 gets the function `(fun (x) …)`: the goal with a gap, the motive of [chapter 7](#7-inductive-types-and-recursors).
@@ -2077,12 +2086,12 @@ as usual or for division, which need a detour.
 
 | Library | Lines of code | What is in it | Must it be right? |
 |---|---|---|---|
-| `(patina proof)` | 400 | the commands, and a prelude: the connectives, equality, numbers, lists | no |
-| `(patina proof elab)` | 820 | holes, unification, implicit arguments, `match`; printing | no |
+| `(patina proof)` | 420 | the commands, and a prelude: the connectives, equality, numbers, lists | no |
+| `(patina proof elab)` | 860 | holes, unification, implicit arguments, `match`; printing | no |
 | `(patina proof tactic)` | 390 | goals, the tactics, `define-tactic` | no |
 | `(patina proof kernel)` | 850 | levels, terms, typing, equality, inductive types, quotients, the axiom report | **yes** |
-| `(patina proof file)` | 280 | writing declarations to a file, and checking such a file | for the second check, yes |
-| `(patina proof core)` | 140 | terms with nothing left out, as S-expressions; for tests and messages | no |
+| `(patina proof file)` | 270 | writing declarations to a file, and checking such a file | for the second check, yes |
+| `(patina proof core)` | 160 | terms with nothing left out, as S-expressions | for what the second check shows, yes |
 | `(patina proof extract)` | 240 | Scheme code from definitions | for the code it makes, yes. For theorems, no |
 
 The names in these libraries are settled, except in `(patina proof elab)`. That one is the inside of the front end,
@@ -2149,7 +2158,7 @@ of forty characters describes a term without end.
 
 ## 19. What it asks of Patina
 
-**Nothing but a library.** It is 3,120 lines of portable Scheme, and nothing in it needed a change to the runtime, the
+**Nothing but a library.** It is 3,190 lines of portable Scheme, and nothing in it needed a change to the runtime, the
 compiler or the collector. Outside `lib/patina/proof/` it has:
 
 | | Where |
@@ -2258,7 +2267,7 @@ difference in some 480,000: two calls of one function with two proofs, which is 
 and the questions to Lean showed three places where our kernel was more generous than Lean's. None of them proved
 anything false, and all three are mended.
 
-**Attacks.** Three times a language model that had not written this kernel tried to prove `False` with it. The rules
+**Attacks.** Four times a language model that had not written this kernel tried to prove `False` with it. The rules
 held each time. What was found lay around them, and [chapter 9](#9-how-a-kernel-goes-wrong) tells of it: lists that
 could be changed after they were checked, walks that nobody counted, texts that the front end read as something else,
 and names that were printed like something else. All of that is mended, and has its tests.

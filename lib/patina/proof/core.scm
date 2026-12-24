@@ -149,6 +149,34 @@
               (with n (lambda () (show (let-body t) (cons n scope)))))))))
   (show t '()))
 
+;; Print a datum.  A name can be any symbol, so one with a space or a parenthesis in it could
+;; make a statement look like another, and so could one like +0 or .5, which reads as a number.
+;; Such a name stands between bars.  letters?: may the name have letters outside ASCII?  If not,
+;; those stand there as numbers.
+(define (show-datum x letters?)
+  (define (letter? c) (or (char<=? #\a c #\z) (char<=? #\A c #\Z) (memv c (string->list "!$%&*/:<=>?^_~"))))
+  (define (beyond? c) (and letters? (char>? c #\delete) (not (char-whitespace? c))))
+  (define (first? c) (or (letter? c) (beyond? c)))
+  (define (plain? c) (or (first? c) (char<=? #\0 c #\9) (memv c (string->list ".'+@-"))))
+  (define (bare? cs)
+    (define (all? cs) (or (null? cs) (and (plain? (car cs)) (all? (cdr cs)))))
+    (and (pair? cs) (first? (car cs)) (all? cs)))
+  (define (show-char c)
+    (cond ((memv c '(#\| #\\)) (display "\\") (display c))
+          ((or (char<=? #\space c #\~) (beyond? c)) (display c))
+          (else (display "\\x") (display (number->string (char->integer c) 16)) (display ";"))))
+  (let show ((x x))
+    (cond ((pair? x)
+           (display "(") (show (car x))
+           (let rest ((xs (cdr x)))
+             (cond ((pair? xs) (display " ") (show (car xs)) (rest (cdr xs)))
+                   ((null? xs) (display ")"))
+                   (else (display " . ") (show xs) (display ")")))))
+          ((not (symbol? x)) (display x))
+          ;; not `display` for the symbol: in some hosts that has rules of its own
+          ((or (memq x '(-> @ + -)) (bare? (string->list (symbol->string x)))) (display (symbol->string x)))
+          (else (display "|") (for-each show-char (string->list (symbol->string x))) (display "|")))))
+
 ;; Add one declaration written in core notation:
 ;;   (axiom name (u ...) type)          (def name (u ...) type value)
 ;;   (theorem name (u ...) type value)  (quotient)
