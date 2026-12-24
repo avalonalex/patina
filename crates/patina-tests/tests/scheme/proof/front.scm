@@ -447,6 +447,59 @@
 (accepted (example (= (dear 1) 130) Eq.refl)
           (example (= (dear 0) 81) (by (rw dear))))
 
+;; A `by` waits until its goal is known, and may stand under a binder meanwhile (#1266).
+(accepted
+ (axiom at (-> (-> Nat Nat) Nat))
+ (example (= (at (fun (k) (by (exact k)))) (at (fun (k) k))) Eq.refl)
+ (theorem (zero_add (n : Nat)) (= (+ 0 n) n)
+   (Nat.rec (fun (m) (= (+ 0 m) m)) Eq.refl (fun (k ih) (by (rw Nat.add ih))) n))
+ (def (same (n : Nat) (h : (= n n))) Nat n)
+ (axiom same_k (forall ((k : Nat) (h : (= k k))) (= (same k (by (rfl))) k))))
+
+;; No level of a statement is guessed (#1267).  Lean 4.38.0-rc2 says the same of all of these.
+(refused "stuck at solving universe constraint (imax ?u20 ?u21) = (imax ?u17 ?u18)"
+  (theorem (any_eq A B C D (a b : A) (h : (= (-> A B) (-> C D)))) (= a b) Eq.refl))
+(refused "stuck at solving universe constraint (imax ?u17 ?u18) = (imax ?u17 ?u15)"
+  (axiom (lv A B C) (-> (= (-> A B) (-> A C)) True)))
+(refused "stuck at solving universe constraint 1 = (imax ?u12 ?u13)" (axiom (lv A B) (-> (= (-> A B) Nat) True)))
+(accepted
+ (axiom (lv1 A B) (-> (= (-> A Prop) (-> B Prop)) True))
+ (axiom (lv2 A) (-> (= A (-> A Prop)) True))
+ (axiom (lv3 A B) (-> (= (-> A B) True) True))
+ (axiom (lv4 A B) (-> (= (-> Nat A) (-> Nat B)) True))
+ (theorem (lv5 (A B C D : Type) (h : (= (-> A B) (-> C D)))) (= (-> C D) (-> A B)) (Eq.symm h)))
+(prints ("axiom lv1 : (forall ((A B : (Sort u_1))) (-> (= (-> A Prop) (-> B Prop)) True))\n" (print lv1))
+        ("axiom lv2 : (forall ((A : (Sort (max 1 u_1)))) (-> (= A (-> A Prop)) True))\n" (print lv2))
+        ("axiom lv3 : (forall ((A : (Sort u_1)) (B : Prop)) (-> (= (-> A B) True) True))\n" (print lv3))
+        ("axiom lv4 : (forall ((A B : (Sort u_1))) (-> (= (-> Nat A) (-> Nat B)) True))\n" (print lv4)))
+
+;; What means a constant cannot get another meaning, and _root_.x is the constant x (#1268).
+(accepted (axiom Rain Prop) (axiom rains Rain))
+(test-equal "a notation takes no name" "this name means something else"
+  (why (outcome (notation! 'Rain 'False))))
+(accepted (example (forall ((False : Prop)) (-> _root_.False False)) (fun (False h) (_root_.False.elim h))))
+(refused "this name means something else _root_.Rain" (axiom _root_.Rain Prop))
+
+;; Right programs that were refused (#1269).
+(accepted
+ (example (forall ((p q : Prop)) (-> (and p q) (or p q))) (fun (p q h) (have (k : p) (And.left h) (Or.inl k))))
+ (def (concat (xss : (List (List Nat)))) (List Nat)
+   (match xss (nil List.nil) ((cons h t) (List.append h (concat t)))))
+ (example (= (concat (List.cons (List.cons 1 List.nil) (List.cons (List.cons 2 List.nil) List.nil)))
+             (List.cons 1 (List.cons 2 List.nil))) Eq.refl)
+ (inductive Tower Type (Tower.top Tower) (Tower.on (forall ((implicit n : Nat)) (-> Tower Tower))))
+ (def (floors (t : Tower)) Nat (match t (top 0) ((on n below) (+ (floors below) 1))))
+ (example (= (floors (@ Tower.on 7 (@ Tower.on 9 Tower.top))) 2) Eq.refl)
+ (def (named (Eq.refl : Nat) (n : Nat)) Nat (match n (zero 0) ((succ k) (named Eq.refl k)))))
+(prints ("named.eq_1 : (forall ((Eq.refl : Nat)) (= (named Eq.refl 0) 0))\n" (check named.eq_1)))
+
+;; A dotted list is found before anything reads it.
+(refused "malformed (= n . List.nil)" (axiom (dotted (n : Nat)) (= n . List.nil)))
+(refused "malformed (by (exists 3) . q)" (example (exists (x) (= x 3)) (by (exists 3) . q)))
+
+;; `reduce` stops as well.
+(refused "gave up reducing; parts allowed: 20000" (reduce (* 1000 (* 1000 1000))))
+
 ;; ---------------------------------------------------------------------------
 ;; A front end that lies
 ;; ---------------------------------------------------------------------------

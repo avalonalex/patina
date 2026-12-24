@@ -1340,6 +1340,23 @@ reason to object, since what it was given is true. Lean does better, and now thi
 statement has been read, each level that is still open becomes a parameter, `u_1` and so on, and only then does the
 proof get its turn. A definition of data may still choose, because there the value is what one is interested in.
 
+Between "written" and "open" there is a third case, a level about which something is known that does not decide it:
+
+```scheme
+(theorem (any-eq A B C D (a b : A) (h : (= (-> A B) (-> C D)))) (= a b) Eq.refl)
+```
+```text
+theorem any-eq is refused
+  stuck at solving universe constraint (imax ?u20 ?u21) = (imax ?u17 ?u18)
+```
+
+The two arrows are said to be equal, so they live in the same universe, and there are many ways to arrange that. One of
+them is that A to D are statements. The front end took that one, and declared a truth about statements where a falsehood
+about types had been written ([#1267](https://github.com/avalonalex/patina/issues/1267)). It may guess in a proof, since
+the kernel checks the outcome, but in a statement the outcome is all there is. Lean refuses with these words. In two
+cases it does choose, and we follow it: from `(max u 1) = (max v 1)` it takes u = v, and from `u = (max u 1)` that u is
+the larger of 1 and something.
+
 One more thing happens at this point in Lean, and not here. `+` is not one function. It stands for whatever addition the
 type at hand has, and the elaborator looks that up in a table of *instances*, as Haskell does for type classes. In
 `2 + 2 = 4` four such searches are hidden, one for `+` and one for each number. In this library `+` is short for
@@ -1353,8 +1370,9 @@ renaming; in Lean the renaming is written for you. Patina, like Racket, uses set
 those, so what a macro refers to is always [at the top level](https://arxiv.org/abs/2001.10490), and less is enough.
 This library has `notation!`, which makes `or` stand for the constant `Or`, and needs a little hygiene too: what a
 notation stands for is looked up among the constants and never among the variables, and no declaration may take the name
-of a notation. The words of the language, such as `fun`, are no names at all. Either way the matter is closed before the
-kernel: there, variables are numbers.
+of a notation, nor a notation the name of a constant. The words of the language, such as `fun`, are no names at all.
+And if a variable is called `False`, then `_root_.False` is still the constant, in Lean and here, and a goal that has
+both shows it that way. Either way the matter is closed before the kernel: there, variables are numbers.
 
 In this library a statement is quoted. `(theorem …)` is a `syntax-rules` macro that hands over its text as a list, so
 the names in it are the proof language's own and have nothing to do with Scheme's bindings.
@@ -2087,9 +2105,9 @@ as usual or for division, which need a detour.
 
 | Library | Lines of code | What is in it | Must it be right? |
 |---|---|---|---|
-| `(patina proof)` | 420 | the commands, and a prelude: the connectives, equality, numbers, lists | no |
-| `(patina proof elab)` | 860 | holes, unification, implicit arguments, `match`; printing | no |
-| `(patina proof tactic)` | 390 | goals, the tactics, `define-tactic` | no |
+| `(patina proof)` | 430 | the commands, and a prelude: the connectives, equality, numbers, lists | no |
+| `(patina proof elab)` | 920 | holes, unification, implicit arguments, `match`; printing | no |
+| `(patina proof tactic)` | 400 | goals, the tactics, `define-tactic` | no |
 | `(patina proof kernel)` | 850 | levels, terms, typing, equality, inductive types, quotients, the axiom report | **yes** |
 | `(patina proof file)` | 270 | writing declarations to a file, and checking such a file | for the second check, yes |
 | `(patina proof core)` | 160 | terms with nothing left out, as S-expressions | for what the second check shows, yes |
@@ -2113,7 +2131,8 @@ exported for the others, and may change.
 
 All but the last two are macros that quote their arguments and call a procedure, so a program can make declarations as
 well. They all work in one environment, and `(proof-environment)` answers it. (`reduce` is also the name of a procedure
-in `(srfi 1)`. A program that wants both gives one another name: `(rename (patina proof) (reduce reduce-term))`.)
+in `(srfi 1)`. A program that wants both gives one another name: `(rename (patina proof) (reduce reduce-term))`.) It
+gives up on an answer of more than 20,000 parts, and a number n has n of them.
 
 **The tactics.** `intro` `exact` `refine` `apply` `assumption` `rfl` `constructor` `left` `right` `exists` `exfalso`
 `symm` `show` `have` `cases` `induction` `contradiction` `rw` `rewrite` `simp only` `unfold` `first` `try` `repeat`
@@ -2271,7 +2290,9 @@ anything false, and all three are mended.
 **Attacks.** Four times a language model that had not written this kernel tried to prove `False` with it. The rules
 held each time. What was found lay around them, and [chapter 9](#9-how-a-kernel-goes-wrong) tells of it: lists that
 could be changed after they were checked, walks that nobody counted, texts that the front end read as something else,
-and names that were printed like something else. All of that is mended, and has its tests.
+and names that were printed like something else. The last one also tried more than 40,000 random proofs and functions,
+and found a proof on which the front end ran for ever ([#1266](https://github.com/avalonalex/patina/issues/1266)). All
+of that is mended, and has its tests.
 
 ## 21. How fast it is
 

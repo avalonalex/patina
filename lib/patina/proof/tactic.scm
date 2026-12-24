@@ -49,6 +49,7 @@
          (display "⊢ ") (show-datum (show-goal g) #t) (newline))
        goals)))
 (define (show-goal g) (show-in (goal-context g) (goal-type g)))
+(define (show-here t) (show-in (goal-context (goal)) t))
 
 (define (run-tactic t)
   (let* ((name (if (pair? t) (car t) t)) (args (if (pair? t) (cdr t) '()))
@@ -91,7 +92,7 @@
 
 (define (intro! name)
   (let* ((g (goal)) (type (goal-type g)) (type (if (pi? type) type (whnf-r type))))
-    (if (not (pi? type)) (proof-error "nothing to introduce" (show-term type)))
+    (if (not (pi? type)) (proof-error "nothing to introduce" (show-here type)))
     (let ((x (fresh-fvar (a-variable name) (binder-type type))))
       (goal-with! g x (instantiate (binder-body type) x) (lambda (f) f)))))
 
@@ -115,7 +116,7 @@
 (define (elab-whole x expected)
   (let* ((t (elab-now x expected)) (open (holes-in t)))
     (if (pair? open)
-        (proof-error "cannot work out a part of" x (map (lambda (h) (show-term (hole-type h))) open)))
+        (proof-error "cannot work out a part of" x (map (lambda (h) (show-here (hole-type h))) open)))
     t))
 
 (define-tactic (exact x)
@@ -139,7 +140,7 @@
          (n (arity type)) (m (arity want)))
     (let try ((k (if (> n m) (- n m) 0)))
       (if (> k n)
-          (proof-error "cannot apply" (show-term t) 'of 'type (show-term type) 'to (show-term want)))
+          (proof-error "cannot apply" (show-here t) 'of 'type (show-here type) 'to (show-here want)))
       (let ((new (attempt
                   (lambda ()
                     (let loop ((k k) (term t) (type type) (new '()))
@@ -189,7 +190,7 @@
          (d (and (const? head) (environment-ref (current-env) (const-name head)))))
     (if (and d (inductive-info? (declaration-data d)))
         (inductive-constructors (declaration-data d))
-        (proof-error "the goal is not an inductive type" (show-term type)))))
+        (proof-error "the goal is not an inductive type" (show-here type)))))
 (define-tactic (constructor)
   (let loop ((cs (constructors-of-goal)))
     (cond ((null? cs) (proof-error "no constructor fits"))
@@ -247,14 +248,14 @@
         (any (lambda (x) (and (variable? x) (any (lambda (t) (mentions-var? t x)) ts))) xs))
       (cond ((or (circular? indices parameters)
                  (and (equation? type) (not (variable? (car indices))) (circular? (cdr parameters) indices)))
-             (proof-error "a variable cannot be replaced by something that contains it:" (show-term type)))
+             (proof-error "a variable cannot be replaced by something that contains it:" (show-here type)))
             ((and (equation? type) (not (variable? (car indices))) (variable? (cadr (term-args type))))
              ;; x = 5 says what x is as well as 5 = x does
              (apply-term (mk-const 'Eq.symm (const-levels (term-head type)))
                          (append (term-args type) (list t))))
             ((any (lambda (i) (or (not (variable? i)) (memq i (cdr (memq i indices))))) indices)
              (proof-error "this says more than a new goal could keep, since a part of its type is not a variable:"
-                          (show-term type)))
+                          (show-here type)))
             ((variable? t) t)
             (else (or (stand-in! t type) t))))))
 (define (variable? t) (and (fvar? t) (not (hole-of t))))
@@ -343,10 +344,14 @@
 (define (definition? x)
   (let ((d (and (symbol? x) (not (assq x (goal-context (goal)))) (environment-ref (current-env) x))))
     (and d (eq? (declaration-kind d) 'definition))))
+;; The constant that a name means here, which may be a notation for it, or the same x.
+(define (meant x)
+  (let ((t (and (symbol? x) (attempt (lambda () (elab-now x #f))))))
+    (if (and t (const? (term-head t))) (const-name (term-head t)) x)))
 ;; (<- h) -> h, and #f for anything else
 (define (turned x) (and (pair? x) (memq (car x) '(<- ←)) (cadr (parts x 2))))
 (define (rewrite! x)
-  (let* ((back (turned x)) (y (or back x)) (eqs (equations-of y)))
+  (let* ((back (turned x)) (y (meant (or back x))) (eqs (equations-of y)))
     (if (not eqs)
         (rewrite-with! y back)
         (if (not (any (lambda (e) (save (lambda () (rewrite-with! e back) #t))) eqs))
@@ -360,7 +365,7 @@
           (let ((hole (new-hole (binder-type type) (goal-context g))))
             (open (mk-app h hole) (instantiate (binder-body type) hole))))
          ((not (equation? type))
-          (if (and (definition? x) (not back?)) (unfold! x) (proof-error "not an equation" (show-term type))))
+          (if (and (definition? x) (not back?)) (unfold! x) (proof-error "not an equation" (show-here type))))
          (else
           (let* ((args (term-args type)) (levels (const-levels (term-head type)))
                  (from (if back? (caddr args) (cadr args))) (to (if back? (cadr args) (caddr args)))
@@ -401,7 +406,11 @@
 (define-tactic (rewrite . xs) (for-each rewrite! xs))
 (define-tactic (rw . xs)
   (for-each rewrite! xs)
-  (save (lambda () (run-tactic '(rfl)))))
+  (try-rfl))
+;; Nobody asked for this one, so it is no error if the kernel gives up on it.
+(define (try-rfl)
+  (let ((old goals) (step current))
+    (or (attempt-freely (lambda () (run-tactic '(rfl)))) (begin (set! goals old) (set! current step) #f))))
 
 ;; (simp only equation ...): rewrite with any of them for as long as one
 ;; applies, then try rfl.
@@ -414,12 +423,12 @@
            (if (= n 200) (proof-error "simp only comes to no end; steps so far:" n))
            (loop (+ n 1)))
           ((= n 0) (proof-error "simp only made no progress on" (show-goal (goal))))))
-  (save (lambda () (run-tactic '(rfl)))))
+  (try-rfl))
 
 (define-tactic (unfold name . names) (for-each unfold! (cons name names)))
 (define (unfold! name)
-  (if (not (definition? name)) (proof-error "not a definition" name))
-  (let* ((g (goal)) (found #f)
+  (if (not (definition? (meant name))) (proof-error "not a definition" name))
+  (let* ((g (goal)) (found #f) (name (meant name))
          (t (let walk ((t (goal-type g)))
               (cond ((and (const? (term-head t)) (eq? (const-name (term-head t)) name))
                      (set! found #t)

@@ -250,6 +250,29 @@
 (test-equal "after rw" "theorem t is refused\n  at (rw h)\n  unsolved goals ⊢ (= b c)\n  the goal was: (= a c)"
   (outcome (theorem t (forall ((a b c : Nat)) (-> (= a b) (= a c))) (by (intro a b c h) (rw h)))))
 
+;; Nobody asked for the rfl after rw, so it is no error if the kernel gives up on it (#1269).
+(set-step-limit! 20000)
+(theorem (rw_then_exact (n m k : Nat) (h : (= k (* m 20))) (g : (= (* n 20) (* m 20)))) (= (* n 20) k)
+  (by (rw h) (exact g)))
+(test-equal "rfl was asked for" "(kernel) gave up; steps allowed: 20000"
+  (why (outcome (theorem t (forall ((n m : Nat)) (-> (= (* n 20) (* m 20)) (= (* n 20) (* m 20))))
+                  (by (intro n m g) (first (rfl) (exact g)))))))
+(set-step-limit! 5000000)
+
+;; `apply` guesses no level (#1267); a constant behind a variable of its name is marked (#1268).
+(axiom (at_level (implicit A : (Sort u)) (implicit a : A) (B : (Sort (max 1 u)))) (= a a))
+(theorem (level_later (p : Prop) (h : p)) (= h h) (by (apply (at_level Nat))))
+(def (Neg (p : Prop)) Prop (-> p False))
+(test-equal "two called False" "theorem t is refused
+  at (exact h)
+  type mismatch h has type False but is expected to have type _root_.False
+  the goal was: _root_.False"
+  (outcome (theorem t (forall ((False : Prop)) (Neg False)) (by (intro False) (unfold Neg) (intro h) (exact h)))))
+
+;; Notations can be named.
+(theorem (not_not_intro (p : Prop) (h : p)) (not (not p)) (by (unfold not) (intro k) (exact (k h))))
+(theorem (plus_zero (a : Nat)) (= (+ a 0) a) (by (rw +)))
+
 ;; ---------------------------------------------------------------------------
 ;; Tactics that lie
 ;; ---------------------------------------------------------------------------
