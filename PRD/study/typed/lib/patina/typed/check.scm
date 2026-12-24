@@ -177,8 +177,8 @@
                           (list (vector e) (if part? "can be" "is") (vector (show unfit))
                                 "and has to be" (vector (show want))))
                     (if (equal? (show unfit) (show want))
-                        (list "these are two types of the same name: a definition in a procedure or"
-                              "in a loop makes a new one each time")
+                        (list "two types have this name here: it stands for another one at each call,"
+                              "or in each round of a loop")
                         (why-unknown e t sc)))))))
 (define (unfit-part t fits?)
   (cond ((fits? t) none)

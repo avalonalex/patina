@@ -112,4 +112,33 @@
   ((1 2) (a) 3))
 (bad no-second-part
   (map cadr '((a 1) (b))))
+;;; "For every A" means that each call may choose another A.  So nothing may pass from one call to the
+;;; next: not in a vector, not in a variable, and not through a continuation (a trick that Harper and
+;;; Lillibridge found for ML in 1991).
+(bad one-vector-for-every-type
+  (: f (All (A) (-> (U #f A) (U #f A))))
+  (define f
+    (let ((cell (vector #f)))
+      (lambda (x) (let ((old (vector-ref cell 0))) (vector-set! cell 0 x) old))))
+  (f 1)
+  (let ((s (f "abc"))) (if s (string-length s) 0)))
+(bad one-variable-for-every-type
+  (: f (All (A) (-> (U #f A) (U #f A))))
+  (define f (let ((cell #f)) (lambda (x) (let ((old cell)) (set! cell x) old))))
+  (f 1)
+  (let ((s (f "abc"))) (if s (string-length s) 0)))
+(bad one-continuation-for-every-type
+  (: f (All (A) (-> A A)))
+  (define f (call-with-current-continuation (lambda (k) (lambda (x) (k (lambda (y) x))))))
+  (f 1)
+  (string-length (f "abc")))
+(good a-procedure-that-wants-one-for-every-type
+  (: both (-> (All (A) (-> A A)) Integer))
+  (define (both same) (+ (same 1) (string-length (same "abc"))))
+  (both (lambda (x) x))
+  4)
+(bad a-procedure-that-is-not-for-every-type
+  (: both (-> (All (A) (-> A A)) Integer))
+  (define (both same) (+ (same 1) (string-length (same "abc"))))
+  (both (lambda (x) 5)))
 (finish)
