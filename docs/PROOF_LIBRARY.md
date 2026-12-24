@@ -1117,16 +1117,24 @@ price of one. With 2,000 arguments, `gave up` was still not there after 100 seco
 proved that not every number is 1, and called the variable `1`. It was printed as
 `(-> (forall ((1 Nat)) ((@ Eq 1) Nat 1 1)) False)`: if 1 = 1, then `False`. The kernel had proved something true and
 showed something false ([#1245](https://github.com/avalonalex/patina/issues/1245)). A name must be a symbol now, and the
-printer changes one that could be taken for something else.
+printer changes one that could be taken for something else. A symbol can be called `+0`, too. An axiom about every
+universe level was shown as one about level 0, because its parameter had that name
+([#1255](https://github.com/avalonalex/patina/issues/1255)). The second check now prints it as `|+0|`.
+Then `print` turned out to be just as easy to fool. A definition can be called `|(= 1 2)|`, and a sign like `=` can be
+given another meaning after a statement was made. On Gauche a file could even hold a name with the letters of `False`
+that is another symbol ([#1261](https://github.com/avalonalex/patina/issues/1261)).
 
 **What you wrote.** A kernel can be right about the wrong statement. An early version of our front end read `(forall ((p
 : Prop)) True False)` as "for every p, `True`", dropped the second body without a word, and proved it. Later somebody
 left out the name in `(forall ((x : False)) False)` and wrote `(forall ((: False)) False)`. That was read as `False`,
 and so a statement which is false as it stands was proved. And in a `match`, `((succ zero) …)` looks like the number 1,
 but it was read as "every number above 0", with `zero` as a new name for the number before. (Lean reads `.succ zero` in
-the same way, and warns you that the "local variable 'zero' resembles constructor 'Nat.zero'".) All of this is refused
-now, and so is every term, command and tactic with a part too many or too few. The tests have more than 250 such texts,
-most of them in [`front.scm`](../crates/patina-tests/tests/scheme/proof/front.scm) and
+the same way, and warns you that the "local variable 'zero' resembles constructor 'Nat.zero'".) In a type with the
+constructors `a` and `T.a`, `match` took the clause for `a` in both cases, and never read the other
+([#1260](https://github.com/avalonalex/patina/issues/1260)). Now a full name comes first. A statement could even be
+changed by its own proof ([chapter 10](#10-filling-in-what-you-left-out)). The rest is refused now, and so is every
+term, command and tactic with a part too many or too few. The tests have more than 250 such texts, most of them in
+[`front.scm`](../crates/patina-tests/tests/scheme/proof/front.scm) and
 [`tactics.scm`](../crates/patina-tests/tests/scheme/proof/tactics.scm). (On chibi some of them crashed at first in place
 of being refused. The test of a shape stood beside the code that took the shape apart, as two operands of one call, and
 in Scheme either may come first.) The same can happen on the way out. Like Lean, `print` leaves out implicit arguments,
@@ -1294,7 +1302,9 @@ the second, `?b` got a value on the way, `(g ?d)`, and meeting `(g y)` then fill
 1. *Terms compute.* `(+ n 0)` and n look different and are equal. When two shapes do not fit, the unifier has to compute
    a step and look again, much as the kernel does. How eagerly it unfolds definitions is a setting in Lean, called
    *transparency*: `rfl` tries hard, and `simp`, which rewrites with a list of equations ([chapter
-   13](#13-letting-the-machine-search)), looks only through definitions that are marked for it.
+   13](#13-letting-the-machine-search)), looks only through definitions that are marked for it. All this has a price: to
+   find out that `(* n 20)` and `(* m 20)` are *not* equal takes about twice as long as for 19. The kernel gives up
+   after five million steps, and the unifier after 100,000 comparisons. No proof in our tests needs more than 1,300.
 2. *A hole can stand for a function.* What is `?f`, if `(?f n)` should be `(= (+ 0 n) n)`? If n is a variable, and one
    that the value of `?f` may not mention by itself (see 3), there is one answer: `(fun (n) (= (+ 0 n) n))`. This easy
    case, a hole applied to different variables, is known as a *pattern* and goes back to Dale Miller. For `(?f 0)` there
@@ -1311,20 +1321,40 @@ type of the numbers with `Nat`, and there division rounds down.
 does not say what is equal to itself; where a proof of `(= (+ 2 2) 4)` is wanted, it does. What cannot be decided yet is
 put off until more is known. `by` blocks come last, when the statement they have to prove is as complete as it will get.
 
+**Who may fill a hole?** Universe levels are left out so often that one forgets them:
+
+```scheme
+(theorem (irrel (p : Prop) (a b : p)) (= a b) Eq.refl)
+(theorem (all-equal A (a b : A)) (= a b) (irrel A a b))
+```
+```text
+theorem all-equal is refused
+  type mismatch A has type (Sort u_1) but is expected to have type Prop
+```
+
+The first is right: two proofs of one statement are equal. The second says that any two values of any type are equal,
+and that is wrong. But nothing was written about A, so its level is a hole. Our front end once left it open until the
+proof had been read. The proof wanted a statement there, the hole became 0, and what was declared was the first theorem
+again, under the name of the second ([#1256](https://github.com/avalonalex/patina/issues/1256)). The kernel had no
+reason to object, since what it was given is true. Lean does better, and now this library does the same: when the
+statement has been read, each level that is still open becomes a parameter, `u_1` and so on, and only then does the
+proof get its turn. A definition of data may still choose, because there the value is what one is interested in.
+
 One more thing happens at this point in Lean, and not here. `+` is not one function. It stands for whatever addition the
 type at hand has, and the elaborator looks that up in a table of *instances*, as Haskell does for type classes. In
 `2 + 2 = 4` four such searches are hidden, one for `+` and one for each number. In this library `+` is short for
 `Nat.add`.
 
 **Two answers to the old problem of names.** Lean has macros, and so it needs hygiene. In a Lean quotation, every
-identifier that the *macro* writes gets a number attached to its name, a fresh one for each expansion. The `x` in
-`` `(fun x => $e) `` becomes something like `x._hyg.7` and can never capture a user's `x`. Schemers know this as
-explicit renaming; in Lean the renaming is written for you. Patina, like Racket, uses sets of scopes instead
-([MACRO_SYSTEM.md](MACRO_SYSTEM.md)), which can also handle macros that are local to an expression. Lean has
-none of those, so what a macro refers to is always [at the top level](https://arxiv.org/abs/2001.10490), and less is
-enough. This library has `notation!`, which makes `or` stand for the constant `Or`, and needs a little hygiene too: what
-a notation stands for is looked up among the constants and never among the variables, and no declaration may take the
-name of a notation. Either way the matter is closed before the kernel: there, variables are numbers.
+identifier that the *macro* writes gets a number attached to its name, a fresh one for each expansion. The `x` in ``
+`(fun x => $e) `` becomes something like `x._hyg.7` and can never capture a user's `x`. Schemers know this as explicit
+renaming; in Lean the renaming is written for you. Patina, like Racket, uses sets of scopes instead
+([MACRO_SYSTEM.md](MACRO_SYSTEM.md)), which can also handle macros that are local to an expression. Lean has none of
+those, so what a macro refers to is always [at the top level](https://arxiv.org/abs/2001.10490), and less is enough.
+This library has `notation!`, which makes `or` stand for the constant `Or`, and needs a little hygiene too: what a
+notation stands for is looked up among the constants and never among the variables, and no declaration may take the name
+of a notation. The words of the language, such as `fun`, are no names at all. Either way the matter is closed before the
+kernel: there, variables are numbers.
 
 In this library a statement is quoted. `(theorem …)` is a `syntax-rules` macro that hands over its text as a list, so
 the names in it are the proof language's own and have nothing to do with Scheme's bindings.
@@ -1404,7 +1434,8 @@ The term at the end is all that the kernel sees. No trace of the script is left 
 ```
 
 Without clauses, as in `(cases h)`, the goals are left for the next steps, but the new hypotheses have no names. They
-are printed as `_`, and only a tactic that looks for itself, such as `(assumption)`, can use them.
+are printed as `_`, and only a tactic that looks for itself, such as `(assumption)`, can use them. A variable whose name
+now means another one is shown as `n✝`, as in Lean.
 
 `rewrite` deserves a second look. For `h : (= a b)` it searches the goal for a, puts a variable in its place, and so
 gets the function `(fun (x) …)`: the goal with a gap, the motive of [chapter 7](#7-inductive-types-and-recursors).
@@ -1610,8 +1641,9 @@ the call had a third argument. Our front end only looked for changed arguments i
 that keeps m as it is. The kernel accepted it, since nothing is wrong with that function, except that nobody had written
 it. The equation did not hold, and so the mistake was found. A second one was about a clause that mentions the variable
 which is matched, such as `((succ k) (+ n (tri k)))`: there n is `(succ k)`, but the function kept adding the n of the
-first call, and `(tri 4)` was 16 in place of 10. Now the equations are tried before anything is declared. Lean makes
-such theorems too, with names of the same form.
+first call, and `(tri 4)` was 16 in place of 10. Now the equations are tried before anything is declared. (If one of
+them then needs more steps than the kernel allows, the function stays and the equation is left out, and a line says so.)
+Lean makes such theorems too, with names of the same form.
 
 **What Lean does when the argument is not the next smaller part.** Consider halving, where `half (n+2)` calls `half n`,
 or Euclid's algorithm. Lean has more ways. These are the usual ones, and the first is how it translates `double` as
@@ -2055,12 +2087,12 @@ as usual or for division, which need a detour.
 
 | Library | Lines of code | What is in it | Must it be right? |
 |---|---|---|---|
-| `(patina proof)` | 380 | the commands, and a prelude: the connectives, equality, numbers, lists | no |
-| `(patina proof elab)` | 790 | holes, unification, implicit arguments, `match`; printing | no |
+| `(patina proof)` | 420 | the commands, and a prelude: the connectives, equality, numbers, lists | no |
+| `(patina proof elab)` | 860 | holes, unification, implicit arguments, `match`; printing | no |
 | `(patina proof tactic)` | 390 | goals, the tactics, `define-tactic` | no |
 | `(patina proof kernel)` | 850 | levels, terms, typing, equality, inductive types, quotients, the axiom report | **yes** |
 | `(patina proof file)` | 270 | writing declarations to a file, and checking such a file | for the second check, yes |
-| `(patina proof core)` | 130 | terms with nothing left out, as S-expressions; for tests and messages | no |
+| `(patina proof core)` | 160 | terms with nothing left out, as S-expressions | for what the second check shows, yes |
 | `(patina proof extract)` | 240 | Scheme code from definitions | for the code it makes, yes. For theorems, no |
 
 The names in these libraries are settled, except in `(patina proof elab)`. That one is the inside of the front end,
@@ -2127,7 +2159,7 @@ of forty characters describes a term without end.
 
 ## 19. What it asks of Patina
 
-**Nothing but a library.** It is 3,050 lines of portable Scheme, and nothing in it needed a change to the runtime, the
+**Nothing but a library.** It is 3,190 lines of portable Scheme, and nothing in it needed a change to the runtime, the
 compiler or the collector. Outside `lib/patina/proof/` it has:
 
 | | Where |
@@ -2217,8 +2249,10 @@ between universe levels which it does not find.
 
 **Two more judges.** The second kernel shares with the first how levels are compared, how recursors are made and what is
 checked at the door, so a mistake there would be in both. Typing, computing and comparing are its own. In all our tests
-it answers differently twice, and both times it sees more: it has no trouble with sixty `let` lines that double each
-time, and it knows that a cast which still waits for its proof is a function, as Lean 4.38 does. 109,000 declarations,
+five rows come out differently. In three of them it sees more: it has no trouble with sixty `let` lines that double each
+time, and it knows that a cast which still waits for its proof is a function, as Lean 4.38 does. In the other two it is
+stricter: asked to compute with a constant that is not declared, or that has too few levels, it refuses, where the first
+leaves the constant alone. 109,000 declarations,
 changed at random or built on a changed one, and 60,000 equations between open terms brought no other difference.
 
 The checker in Python shares no code with either, and one method with both: of two definitions the higher one is
@@ -2234,10 +2268,10 @@ difference in some 480,000: two calls of one function with two proofs, which is 
 and the questions to Lean showed three places where our kernel was more generous than Lean's. None of them proved
 anything false, and all three are mended.
 
-**Attacks.** Twice a language model tried for hours to prove `False` with this kernel. The rules held both times. What
-was found lay around them, and [chapter 9](#9-how-a-kernel-goes-wrong) tells of it: lists that could be changed after
-they were checked, walks that nobody counted, and texts that the front end read as something else. All of that is
-mended, and has its tests.
+**Attacks.** Four times a language model that had not written this kernel tried to prove `False` with it. The rules
+held each time. What was found lay around them, and [chapter 9](#9-how-a-kernel-goes-wrong) tells of it: lists that
+could be changed after they were checked, walks that nobody counted, texts that the front end read as something else,
+and names that were printed like something else. All of that is mended, and has its tests.
 
 ## 21. How fast it is
 

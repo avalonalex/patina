@@ -68,7 +68,10 @@
 (leaves (-> p q p) ((intro h k)) "h : p" "k : q" "⊢ p")
 (leaves (not p) ((intro h)) "h : p" "⊢ False")
 (leaves (forall ((n : Nat)) (-> (= n 3) (forall ((n : Nat)) (= n n)))) ((intro n h n))
-        "n : Nat" "h : (= n 3)" "n : Nat" "⊢ (= n n)")
+        "n✝ : Nat" "h : (= n✝ 3)" "n : Nat" "⊢ (= n n)")     ; as Lean marks what a name hides
+(refused (forall ((n : Nat)) (-> (= n 3) (forall ((n : Nat)) (= n 3)))) ((intro n h n) (exact h))
+         "type mismatch h has type (= n✝ 3) but is expected to have type (= n 3)")
+(refused (-> p p) ((intro by)) "this name means something else by")
 (refused p ((intro h)) "nothing to introduce p")
 (leaves (-> p p) ((intro h) (exact h)) "no goals")
 (refused (-> p q) ((intro h) (exact h)) "type mismatch h has type p but is expected to have type q")
@@ -239,6 +242,13 @@
   (begin (theorem by_sorry p (by (sorry)))
          (theorem uses_it (or p q) (by (left) (exact by_sorry)))
          (map (lambda (n) (cons n (axioms-used (proof-environment) n))) '(by_sorry uses_it))))
+
+;; A hypothesis that says just that is found before the kernel gives up on another (#1262).
+(theorem (the_right_one (n m : Nat) (h : (= (* n 20) 0)) (k : (= (* m 20) 0))) (= (* n 20) 0)
+  (by (assumption)))
+;; The step that is named is the one that was written, not what it tried on the way.
+(test-equal "after rw" "theorem t is refused\n  at (rw h)\n  unsolved goals ⊢ (= b c)\n  the goal was: (= a c)"
+  (outcome (theorem t (forall ((a b c : Nat)) (-> (= a b) (= a c))) (by (intro a b c h) (rw h)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Tactics that lie

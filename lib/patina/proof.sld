@@ -15,6 +15,7 @@
 ;; sure that nothing in this one was tampered with.
 (define-library (patina proof)
   (import (scheme base) (scheme cxr) (scheme write)
+          (only (patina proof core) show-datum)
           (patina proof kernel) (patina proof elab) (patina proof tactic))
   (export def theorem inductive axiom example check reduce print axioms
           show-proof define-tactic tactic! run-tactic trace-proofs
