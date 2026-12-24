@@ -1104,20 +1104,6 @@ impl ExecutionState {
     pub(super) fn pop_handler(&mut self) -> Option<ExceptionHandler> {
         self.exception_handlers.edit().pop()
     }
-    /// How many of the live handlers were installed outside `prompt`: as many
-    /// as it recorded, but while a raise runs one of those, which is then off
-    /// the stack. The handlers the running one has installed since may stand
-    /// in the places the prompt counted, and are told by their depth: they are
-    /// inside the prompt, so a capture up to it takes them along and an abort
-    /// to it closes them.
-    pub(super) fn handlers_outside(&self, prompt: &PromptFrame) -> usize {
-        let recorded = prompt.exception_handler_depth;
-        let mut outside = recorded.min(self.exception_handlers.len());
-        while outside > 0 && self.exception_handlers[outside - 1].stack_depth > prompt.stack_depth {
-            outside -= 1;
-        }
-        outside
-    }
     pub(super) fn close_handlers(&mut self, index: usize) {
         if index < self.exception_handlers.len() {
             self.exception_handlers.edit().truncate(index);
@@ -1149,23 +1135,70 @@ impl ExecutionState {
             self.exception_handlers.edit().pop();
         }
     }
+    /// Close each handler whose thunk ends exactly where the stack now does:
+    /// what a delivery owes them that is that thunk's return, its tail having
+    /// been the capture (#1200). Not a deeper one, which
+    /// [`Self::pop_resolved_handlers`] would close too: that one is live in
+    /// another's stead ([`Self::displace_handlers`]), and closes at the next
+    /// return, as it always has.
+    pub(super) fn pop_finished_handlers(&mut self) {
+        while self
+            .exception_handlers
+            .last()
+            .is_some_and(|h| h.stack_depth == self.depth())
+        {
+            self.exception_handlers.edit().pop();
+        }
+    }
+    /// Of the first `count` handlers, which an abort to `landing` keeps since
+    /// its prompt recorded as many, mark each that was installed above
+    /// `landing`. A running handler installed it, and it is kept in that one's
+    /// stead (#922): no thunk of its own ends where the abort lands or below.
+    pub(super) fn displace_handlers(&mut self, count: usize, landing: Depth) {
+        let kept = &self.exception_handlers[..count];
+        let own = kept.iter().rev().take_while(|h| h.stack_depth > landing);
+        let first = count - own.count();
+        if first < count {
+            for h in &mut self.exception_handlers.edit()[first..count] {
+                h.stack_depth = h.stack_depth.inside_frame();
+            }
+        }
+    }
     /// Make `handlers`, a wind record's extent read in `heap`, the live
-    /// handler stack for a wind step's thunk, each recorded depth clamped to
-    /// the depth the step's stub frame, on top, was pushed at: the depth the
-    /// thunk is called above. The stub stays for the whole travel (#714), so
-    /// that depth is the same at every step.
+    /// handler stack for a wind step's thunk, each at the depth its place in
+    /// the live one has, counted from the bottom, where that is outside the
+    /// innermost prompt, and otherwise at its recorded depth, marked as one
+    /// that may not be this stack's (see `control::install_thunk_handlers`).
+    /// None is less deep than the one beneath it, nor above the step's stub
+    /// frame, the one on top, which the thunk is called above. The stub stays
+    /// for the whole travel (#714), so its place is the same at every step.
     pub(super) fn install_thunk_handlers(
         &mut self,
         heap: &Heap,
         handlers: Extent<ExceptionHandler>,
     ) {
         let depth = self.top_frame_depth();
+        let prompt = (self.prompt_stack.last()).map_or(Depth::BASE, |p| p.stack_depth);
         let live = self.exception_handlers.edit();
-        live.clear();
-        live.extend(handlers.iter(heap).map(|h| ExceptionHandler {
-            handler: h.handler,
-            stack_depth: h.stack_depth.min(depth),
-        }));
+        let mut count = 0;
+        let mut beneath = Depth::BASE;
+        for h in handlers.iter(heap) {
+            let place = match live.get(count) {
+                Some(l) if l.stack_depth <= prompt => l.stack_depth,
+                _ => h.stack_depth.min(depth).inside_frame(),
+            };
+            beneath = beneath.max(place);
+            let handler = ExceptionHandler {
+                handler: h.handler,
+                stack_depth: beneath,
+            };
+            match live.get_mut(count) {
+                Some(slot) => *slot = handler,
+                None => live.push(handler),
+            }
+            count += 1;
+        }
+        live.truncate(count);
     }
 
     /// The live handler stack as an extent, for the wind record a
@@ -1269,7 +1302,7 @@ impl ExecutionState {
         );
         let landing_depth = prompt.stack_depth.min(self.depth());
         self.stack.truncate(landing_depth.bytes());
-        let handler_depth = self.handlers_outside(prompt);
+        let handler_depth = prompt.exception_handler_depth;
         self.close_handlers(handler_depth);
         self.prompt_stack.truncate(prompt_idx);
         self.mark_awaiting();
@@ -1414,7 +1447,7 @@ impl ExecutionState {
         // out of the sweep's reach: a capture with a hole has a frame, which now
         // stands above them all.
         self.pop_resolved_prompts();
-        self.pop_resolved_handlers();
+        self.pop_finished_handlers();
 
         self.stack.set_return_reg_at(outermost.bytes(), dst);
         let deliver_reg = dc

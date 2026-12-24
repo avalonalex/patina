@@ -72,7 +72,7 @@ pub struct PromptFrame {
 /// published vector.
 ///
 /// The handlers' saved depths are the installing frame depths.
-/// `install_thunk_handlers` clamps them before making the stack live;
+/// `install_thunk_handlers` places them anew before making the stack live;
 /// composable invocation relocates them with the captured frames.
 ///
 /// Its trace reports both thunks and the handler vector, pinned: a handler

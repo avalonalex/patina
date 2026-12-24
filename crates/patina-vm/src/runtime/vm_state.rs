@@ -217,6 +217,11 @@ pub struct VmState {
     /// (`raise_step_stub`). Built on the first raise that reaches a
     /// handler; a program that never raises never builds one.
     pub(super) raise_step_code: Option<TaggedValue>,
+    /// Whether a raise has ever run a handler installed outside its innermost
+    /// prompt. Until one has, no raise in progress reaches below a prompt,
+    /// and no delimited capture looks for one (`hold_raises_to_region`).
+    #[trace(skip, reason = "a flag")]
+    pub(super) raised_past_prompt: bool,
     /// The three-instruction stub a delayed promise's thunk is run in
     /// (`force_stub`). Built on the first `force` of a promise not yet done.
     pub(super) force_code: Option<TaggedValue>,
@@ -610,6 +615,7 @@ impl VmState {
             abort_handler_codes: [None; super::control::abort_step::SHAPES],
             invoke_step_code: None,
             raise_step_code: None,
+            raised_past_prompt: false,
             force_code: None,
             resume_codes: [None; super::control::resume_step::VARIANTS],
             parameter_set,

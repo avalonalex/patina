@@ -18,12 +18,13 @@
 /// ([`Depth::relocate`]), and the handler's a `raise-continuable` puts back
 /// a distance below its stub ([`Depth::lowered_by`]), whose distance in a
 /// delimited capture's copy is held to the region it copies
-/// (`hold_raises_to_region`). One case moves a depth past the frames it
-/// was recorded among: a handler's carried below the prompt its
-/// continuation was delimited by, [`Depth::relocate`]'s saturating case.
-/// It can fall inside a frame of the stack it lands on. Such a depth is
-/// only ever compared, never cut at: the handler is dropped once the
-/// stack's top is at or below it.
+/// (`hold_raises_to_region`). Two are not such places. A handler's carried
+/// below the prompt its continuation was delimited by, [`Depth::relocate`]'s
+/// saturating case, can fall inside a frame of the stack it lands on. And a
+/// handler's that is live somewhere else than where it was installed is put
+/// inside one on purpose ([`Depth::inside_frame`]). Such a depth is only ever
+/// compared, never cut at: the handler is dropped once the stack's top is at
+/// or below it.
 ///
 /// Every method is the integer operation it wraps, inlined, so a depth read
 /// or compare on the dispatch loop's paths costs what the `usize` did.
@@ -64,6 +65,16 @@ impl Depth {
     #[inline(always)]
     pub(crate) fn relocate(self, from: Depth, to: Depth) -> Depth {
         Depth((to.0 + self.0).saturating_sub(from.0))
+    }
+
+    /// This depth moved a byte up, off the boundary between two frames: for a
+    /// handler that is not where it was installed. A return drops it as it
+    /// would have before, since the top it compares is a whole number of
+    /// words. An arrival, which closes the handlers of exactly its own depth
+    /// (`pop_finished_handlers`), does not take it for one of those.
+    #[inline(always)]
+    pub(crate) fn inside_frame(self) -> Depth {
+        Depth(self.0 | 1)
     }
 
     /// How far this depth sits above `floor`, or 0 if it does not: a

@@ -878,12 +878,11 @@
             (lambda (e) (if (eq? e 'rc) (list 'first (raise-continuable 'again)) (list 'INNER1 e)))
             thunk))))))
 
-;; The VM looks for such raises only where the handlers it finds at the
-;; capture say that one is running a handler from outside the region. In the
-;; rows above there are fewer than the prompt recorded. Here the running
-;; handler has installed one of its own, so the count is right and the handler
-;; in that place is not. On the tree-walker the resumed region takes OUTER
-;; with it and leaves INNER, which is issue #1212.
+;; The VM finds such raises by their frames, since the handlers do not always
+;; say. In the rows above there are fewer than the prompt recorded. Here the
+;; running handler has installed one of its own, so the count is right and the
+;; handler in that place is not. On the tree-walker the resumed region takes
+;; OUTER with it and leaves INNER, which is issue #1212.
 (cond-expand (patina-tree-walker (test-expect-fail 1)) (else))
 (test-equal "nor is one whose body had installed another"
   '((body (own resumed)) (OUTER after))
@@ -899,9 +898,9 @@
 
 ;; What the running handler installed is inside the region, so it goes with the
 ;; capture and answers there. Gauche 0.9.15, with `reset` and `call/pc` from
-;; `(gauche partcont)`, answers `in` with `own` too; the tree-walker leaves it
-;; out (#1212).
-(cond-expand (patina-tree-walker (test-expect-fail 1)) (else))
+;; `(gauche partcont)`, answers `in` with `own` too; both backends count it as
+;; the prompt's and leave it out (#1212).
+(cond-expand (patina (test-expect-fail 1)) (else))
 (test-equal "and the one it installed is the region's own"
   '(((region (body (own in))) (invoker after)))
   (let* ((t (make-continuation-prompt-tag 'raise-own))
@@ -921,11 +920,10 @@
       (lambda ()
         (list (let ((v (saved #f))) (list v (raise-continuable 'after))))))))
 
-;; The region carries prompts, which count the handlers outside them, the one
-;; taken by the raise among them. In a replay the count has to come out the
-;; same: a second raise there takes the same handler, and what is captured
-;; while it runs, up to the prompt carried, owes it back at its own floor. The
-;; nesting gives the first run more frames than the replays have.
+;; The region carries prompts. A second raise in a replay takes the same handler
+;; as the first, and what is captured while it runs, up to the prompt carried,
+;; owes it back at its own floor. The nesting gives the first run more frames
+;; than the replays have.
 (test-equal "nor by a capture made in a replay of such a region"
   '((((o r1) (b r2)) (OUTER after)))
   (let* ((t (make-continuation-prompt-tag 'outer))
@@ -1180,6 +1178,208 @@
                      (r (raise-continuable 3)))
                 (list v r)))))
         (list (test))))))
+
+;; ─ An abort keeps as many handlers as its prompt recorded (#1201, #922)
+;;
+;; They are not always the ones the prompt was made under. A wind thunk that a
+;; jump runs has the handlers of its `dynamic-wind` call, and an abort out of it
+;; keeps those. A running handler is off the stack, and an abort out of it keeps
+;; one that it installed. Where a program has one handler for all of them, as
+;; here, the count gives the right answers; where it has several, that is #922.
+;; Going by the depth each was installed at, which was tried for #1201, loses
+;; them: for these that is a depth of another place.
+;;
+;; Each raise is owed to the handler of the thunk it is made in: 1 in the
+;; prompt's handler, 2 after the prompt in the same thunk, 3 after that thunk.
+;; Gauche 0.9.15, with the three procedures from `(gauche base)`, answers as
+;; here, except in the two rows with a composable continuation, for which it has
+;; no procedure.
+
+(define t-kept (make-continuation-prompt-tag 'kept))
+(define u-kept (make-continuation-prompt-tag 'kept-too))
+
+(define (under n f) (if (= n 0) (f) (car (list (under (- n 1) f)))))
+
+;; Resumes, `site` frames deep, a continuation made `made` frames deep. `make`
+;; answers it, and once it is resumed something in it aborts to `t-kept`.
+(define (abort-and-raise make made site)
+  (let ((handler (lambda (e) (list 'h e))))
+    (or-lost (lambda (e) (list 'outer e))
+      (lambda ()
+        (let* ((k (under made (lambda () (make handler))))
+               (in (under site
+                     (lambda ()
+                       (with-exception-handler handler
+                         (lambda ()
+                           (let* ((a (call-with-continuation-prompt (lambda () (list (k 'resumed)))
+                                       t-kept (lambda (x) (list x (raise-continuable 1)))))
+                                  (b (raise-continuable 2)))
+                             (list a b)))))))
+               (after (raise-continuable 3)))
+          (list in after))))))
+
+;; A before thunk that a full continuation's re-entry runs.
+(define (left-before in-thunk)
+  (lambda (handler)
+    (let ((armed #f))
+      (with-exception-handler handler
+        (lambda ()
+          (let ((k (dynamic-wind
+                     (lambda () (if armed (begin (in-thunk) (abort-current-continuation t-kept 'x))))
+                     (lambda () (call/cc (lambda (k) k)))
+                     (lambda () #f))))
+            (set! armed #t)
+            k))))))
+
+(test-equal "an abort out of a before thunk that a jump runs keeps the handler"
+  '((((x (h 1)) (h 2)) (outer 3)) (((x (h 1)) (h 2)) (outer 3)) (((x (h 1)) (h 2)) (outer 3)))
+  (map (lambda (made site) (abort-and-raise (left-before (lambda () #f)) made site))
+       '(9 3 0) '(0 3 9)))
+
+(test-equal "…also once the thunk has raised to it"
+  '((((x (h 1)) (h 2)) (outer 3)) (((x (h 1)) (h 2)) (outer 3)) (((x (h 1)) (h 2)) (outer 3)))
+  (map (lambda (made site)
+         (abort-and-raise (left-before (lambda () (raise-continuable 0))) made site))
+       '(9 3 0) '(0 3 9)))
+
+;; An after thunk, of an extent a composable continuation brought along.
+(define (left-after handler)
+  (let ((saved #f) (armed #f))
+    (with-exception-handler handler
+      (lambda ()
+        (list (call-with-continuation-prompt
+                (lambda ()
+                  (dynamic-wind
+                    (lambda () #f)
+                    (lambda ()
+                      (call-with-composable-continuation (lambda (k) (set! saved k)) u-kept)
+                      (if armed (abort-current-continuation t-kept 'body)))
+                    (lambda () (if armed (abort-current-continuation t-kept 'x)))))
+                u-kept))))
+    (set! armed #t)
+    saved))
+
+(test-equal "an abort out of a resumed extent's after thunk keeps the handler"
+  '((((x (h 1)) (h 2)) (outer 3)) (((x (h 1)) (h 2)) (outer 3)) (((x (h 1)) (h 2)) (outer 3)))
+  (map (lambda (made site) (abort-and-raise left-after made site)) '(9 3 0) '(0 3 9)))
+
+;; The running handler installs the program's one handler again. In the second
+;; the prompt's own handler leaves through a continuation, with no return.
+(define (again-and-abort e)
+  (if (eq? e 'go)
+      (with-exception-handler again-and-abort (lambda () (abort-current-continuation t-kept 'x)))
+      (list 'h e)))
+
+(test-equal "an abort out of a handler that installed itself keeps it"
+  '((x (h 1)) (x (h 2)))
+  (list
+    (or-lost again-and-abort
+      (lambda ()
+        (car (list (call-with-continuation-prompt (lambda () (list (raise-continuable 'go)))
+                     t-kept (lambda (x) (list x (raise-continuable 1))))))))
+    (or-lost again-and-abort
+      (lambda ()
+        (let* ((a (call-with-continuation-prompt (lambda () (list (raise-continuable 'go)))
+                    t-kept (lambda (x) (call/cc (lambda (k) (k x))))))
+               (b (raise-continuable 2)))
+          (list a b))))))
+
+;; The same where that continuation is a composable one, resumed later. (The run
+;; that captures it returns from the prompt's handler, and there the VM loses
+;; the handler: #922.)
+(test-equal "…in a composable continuation captured there" '((y (h 2)) (outer 3))
+  (let ((saved #f))
+    (or-lost again-and-abort
+      (lambda ()
+        (car (list
+          (call-with-continuation-prompt
+            (lambda ()
+              (car (list
+                (with-exception-handler again-and-abort
+                  (lambda ()
+                    (let* ((a (call-with-continuation-prompt
+                                (lambda () (list (raise-continuable 'go))) t-kept
+                                (lambda (x)
+                                  (call-with-composable-continuation (lambda (k) (set! saved k))
+                                    u-kept))))
+                           (b (raise-continuable 2)))
+                      (list a b)))))))
+            u-kept)))))
+    (or-lost (lambda (e) (list 'outer e))
+      (lambda () (let* ((a (saved 'y)) (b (raise-continuable 3))) (list a b))))))
+
+;; An arrival closes the handlers whose thunk ends where it lands (#1200), and
+;; knows them by their depth. A handler kept as above has the depth of another
+;; place, which can be the same one by chance. So these try 17 depths, a register
+;; apart, and answer each different answer once. `f` runs under 17 frames, `k` of
+;; them `wide`: that one holds `n` in a register during the call. (They call each
+;; other with nothing between, since a tail call would keep the larger frame.)
+(define (narrow k n f) (car (cons (if (= n 0) (f) ((if (< k n) narrow wide) k (- n 1) f)) n)))
+(define (wide k n f) (cdr (cons n (if (= n 0) (f) ((if (< k n) narrow wide) k (- n 1) f)))))
+(define (at-depth k f) (narrow k 16 f))
+
+(define (at-each-depth answer)
+  (let loop ((k 0) (seen '()))
+    (if (> k 16)
+        (reverse seen)
+        (let ((a (answer k))) (loop (+ k 1) (if (member a seen) seen (cons a seen)))))))
+
+(test-equal "a kept handler is not taken for a finished one: in the prompt's handler"
+  '((x (h 1)))
+  (at-each-depth
+    (lambda (k)
+      (or-lost again-and-abort
+        (lambda ()
+          (car (list
+            (call-with-continuation-prompt
+              (lambda () (at-depth 0 (lambda () (list (raise-continuable 'go)))))
+              t-kept
+              (lambda (x)
+                (at-depth k
+                  (lambda ()
+                    (let* ((a (call/cc (lambda (q) (q x)))) (b (raise-continuable 1)))
+                      (list a b)))))))))))))
+
+;; `go`, raised by `site`, resumes a continuation whose inner before thunk
+;; aborts. The continuation is made at each depth.
+(define (resumed-from site)
+  (let* ((k #f)
+         (armed #f)
+         (handler (lambda (e) (if (eq? e 'go) (k #f) (list 'h e))))
+         (make (lambda ()
+                 (with-exception-handler handler
+                   (lambda ()
+                     (list
+                       (dynamic-wind (lambda () #f)
+                         (lambda ()
+                           (list
+                             (dynamic-wind
+                               (lambda () (if armed (abort-current-continuation t-kept 'x)))
+                               (lambda () (call/cc (lambda (c) (set! k c))))
+                               (lambda () #f))))
+                         (lambda () #f))))))))
+    (at-each-depth
+      (lambda (d)
+        (or-lost (lambda (e) (list 'outer e))
+          (lambda ()
+            (set! armed #f)
+            (at-depth d make)
+            (set! armed #t)
+            (car (list (with-exception-handler handler (lambda () (at-depth 0 site)))))))))))
+
+(test-equal "…where the abort lands" '((x (h 1)))
+  (resumed-from
+    (lambda ()
+      (call-with-continuation-prompt (lambda () (list (raise-continuable 'go)))
+        t-kept (lambda (x) (list x (raise-continuable 1)))))))
+
+(test-equal "…after the prompt" '((x (h 2)))
+  (resumed-from
+    (lambda ()
+      (let* ((a (call-with-continuation-prompt (lambda () (list (raise-continuable 'go)))
+                  t-kept (lambda (x) (call/cc (lambda (k) (k x))))))
+             (b (raise-continuable 2)))
+        (list a b)))))
 
 ;; ── VM defects found by the review of #175 (issues #176–#179) ──────────────
 ;;

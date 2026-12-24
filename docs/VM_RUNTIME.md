@@ -333,13 +333,15 @@ stops. Until 4d.7b it counted frames. A depth read off a stack names a
 place between two frames, and so does one moved with the frames it was
 recorded among: a carried prompt's, and the handler's a `raise-continuable`
 puts back a distance below its stub, whose distance in a delimited
-capture's copy is held to the region it copies (§5.2). One case
-moves a depth past the frames it was recorded among: `Depth::relocate`'s
-saturating one, for a handler recorded below the prompt its continuation
+capture's copy is held to the region it copies (§5.2). Two are not such
+places. `Depth::relocate`'s saturating case moves a depth past the frames it
+was recorded among, for a handler recorded below the prompt its continuation
 was delimited by, which `install_thunk_handlers`' clamp can produce. That
-depth can fall inside a frame of the stack it lands on. It is only
+depth can fall inside a frame of the stack it lands on. And
+`Depth::inside_frame` puts one inside a frame on purpose, for a handler that
+is live somewhere else than where it was installed (§5.5). Either is only
 compared, never cut at: the handler is dropped once the stack's top is at
-or below it. Under a count of frames the same case named a frame boundary
+or below it. Under a count of frames the first named a frame boundary
 of the invoking stack that was no more the handler's own, so where the two
 readings differ is in how many of that stack's frames return before the
 stale handler goes. No test in the suites tells them apart.
@@ -1026,9 +1028,11 @@ intercepted at call dispatch time.
   prompt holds the distance, in its own copy of the stub's frame, to the
   bottom of the region it copies (`hold_raises_to_region`), since a replay
   does not have that thunk and the handler has to go when the region returns
-  (#178). Until 2026-12-23 the raise itself measured from the innermost
-  prompt, for every case: right for the replay, and where the raise happened
-  the handler went with the prompt
+  (#178). It finds those raises by walking the region's frames, which it does
+  only once a raise has run a handler from outside its innermost prompt
+  (`VmState::raised_past_prompt`). Until 2026-12-23 the raise itself measured
+  from the innermost prompt, for every case: right for the replay, and where
+  the raise happened the handler went with the prompt
 - A raise does **not** touch the wind stack: R7RS 6.11 calls the handler "in the dynamic
   environment of the call to `raise`", and a raise crosses no dynamic extent,
   so no `after` thunk is due. Popping the handler is the only change a raise
@@ -1039,9 +1043,10 @@ intercepted at call dispatch time.
   families 22 and 28, fixed 2026-09-01
 - `ExceptionHandler` records only the handler and the frame depth. It used to
   carry the wind depth `raise` unwound to; nothing unwinds, so nothing reads it
-- `pop_exception_handlers()`: cleanup on normal thunk return, and on a full
-  continuation's arrival, which is that return where the `call/cc` was the
-  tail of the thunk (#1200; §5.5, "Who closes a prompt, or a handler")
+- `pop_exception_handlers()`: cleanup on normal thunk return. A continuation's
+  arrival is that return where the capture was the tail of the thunk, and
+  closes the handler there (`pop_finished_handlers`, #1200; §5.5, "Who closes
+  a prompt, or a handler")
 - Error classification: `classify_error()` maps `VmError` →
   `ExceptionKind` (FileError, ReadError, etc.)
 - Exception handlers captured/restored by `call/cc`
@@ -1077,10 +1082,14 @@ intercepted at call dispatch time.
   re-entered the *jump site's* frame instead — mid-sequence, at its
   `PopWind` (Track L §6, the `finally` rule)
 - The handler stack a thunk runs under comes from its record, not from the
-  machine. `install_thunk_handlers` clamps the recorded frame depths to the
-  depth the stub frame was pushed at first, which is the same at every step;
-  `pop_exception_handlers` reads them, and they belong to a stack that has
-  moved on
+  machine. The depths in it belong to a stack that may have moved on, so
+  `install_thunk_handlers` places each handler anew: at the depth of the live
+  handler in the same place, counted from the bottom, where that one is
+  outside the innermost prompt, and otherwise at its recorded depth. An abort
+  out of the thunk keeps these in the live ones' stead (§5.5), so they have to
+  end where those do. None is put above the step's stub frame, which is in the
+  same place at every step: `pop_exception_handlers` reads them, and would drop
+  a deeper one at the thunk's first return
 - The common prefix is keyed on `DynamicWindRecord::id`, unique per
   `dynamic-wind` *call* and minted by `patina_core::next_dynamic_wind_id`. The
   `before` thunk is not an identity — two calls may share one closure
@@ -1217,17 +1226,31 @@ frames, winds, handlers — and all three move: relocating only the frame depth
 left an abort to a carried prompt truncating the invoke site's wind and
 handler stacks at depths that meant nothing there.
 
-The handlers installed inside the prompt are those above the length it
-recorded, except while a raise runs a handler from outside it. That one is off
-the stack, so the length counts a place too many, and a handler the running
-one has installed since may stand in it. Capture and abort both ask
-`ExecutionState::handlers_outside`, which tells such a one by its frame depth:
-it is inside the prompt, so a capture takes it along and an abort closes it.
+A capture and an abort both tell the handlers installed inside the prompt by
+the length it recorded, as the tree-walker does: those past it go with the
+region, and as many as it counted stay. These are not always the ones the
+prompt was made under. While a raise runs a handler from outside the prompt,
+that one is off the stack, the length counts a place too many, and one that the
+running handler has installed since may stand in it: a capture leaves that one
+out (#1212), and an abort lands with it, or with one fewer (#922). An abort out
+of a wind thunk lands with the thunk's, which are its record's. A program that
+has one handler in all these places gets the right answers from the count, so
+until #922 is fixed nothing may sort the ones that stay by their depth, which
+for these is that of another place. Tried for #1201, it left such a program's
+next raise uncaught; the rows are in `tests/scheme/control/prompts.scm`, under
+"An abort keeps as many handlers as its prompt recorded".
 
-They come off again by the ordinary depth sweep as the resumed frames return
-(`pop_resolved_extents`), and at a dispatch loop's own exit depth, where that
-sweep does nothing by design, by the loop's truncation of both stacks to their
-lengths at its entry.
+One that stays so is marked by moving its depth a byte off the frame boundary
+(`Depth::inside_frame`, by `ExecutionState::displace_handlers` at an abort and
+by `install_thunk_handlers` for a recorded depth). A return drops it as it would
+have before. An arrival, which closes the handlers of exactly the depth it
+restores, does not take it for one whose thunk ends there, as a frame of the
+right size would otherwise make it.
+
+What an invoke appended comes off again by the ordinary depth sweep as the
+resumed frames return (`pop_resolved_extents`), and at a dispatch loop's own
+exit depth, where that sweep does nothing by design, by the loop's truncation of
+both stacks to their lengths at its entry.
 
 **A continuation can carry a prompt past its own body, or a handler past its
 thunk**, and those are closed on arrival (issues #176 and #1200,
@@ -1252,7 +1275,9 @@ no `Return` will ever cross its depth again.
 A handler whose thunk ends in the `call/cc` is the same case, and the usual
 early exit from a loop has that shape. Only prompts were closed until
 2026-12-23, so the handler stayed for the rest of the program and answered its
-later raises (#1200).
+later raises (#1200). It has exactly the depth the arrival restores. A deeper
+one is not finished but live in another's stead (above), and goes at the next
+return, as it always has.
 
 **An arrival closes nothing where its value goes back to a Rust primitive**
 (`CallFrame::NO_RETURN`): the continuation was captured in the tail of a
@@ -1607,7 +1632,8 @@ shape and breaks the other. `PromptFrame::exception_handler_depth` records
 `exception_handlers.len()` at push time, as `dynamic_wind_depth` has always
 done for winds. Both shapes are pinned in `tests/scheme/control/prompts.scm`,
 "an abort uninstalls the handlers of the region it abandons" and the row after
-it.
+it. Which handlers the length counts while a raise's handler or a wind thunk
+runs, and why a depth does not tell those apart either, is in §5.5.
 
 ---
 

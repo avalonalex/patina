@@ -133,14 +133,14 @@ use crate::types::code_object::{Arity, CodeBody, CodeObject, CodeRef, RegisterMa
 use crate::types::continuation::{
     ExceptionHandler, Extent, VmContinuation, VmDelimitedContinuation,
 };
-use crate::types::frame_stack::{HEADER_WORDS, WORD_BYTES};
+use crate::types::frame_stack::{Frames, HEADER_WORDS, WORD_BYTES};
 use crate::types::instruction::{ControlForm, Instruction, PrimitiveFnId};
 use crate::types::{CallFrame, CodeObjectId, Depth, FrameStack};
 use patina_core::continuation::{WindStep, next_wind_step_by_id};
 use patina_core::heap::{PromiseState, SharedHeap};
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{AssertNoGc, CollectKind, GC_CHECK, LinkIdx, LinkTable};
+use patina_core::{AssertNoGc, CollectKind, GC_CHECK, LinkIdx, LinkTable, ValueSlot};
 use patina_primitives::{TaggedBuiltinStep, TaggedCallArgs, TaggedStep};
 use patina_runtime::HasDiagnostic;
 use std::rc::Rc;
@@ -1057,6 +1057,10 @@ pub(super) fn vm_raise_value(
             .execution
             .depth()
             .distance_above(handler_entry.stack_depth);
+        let innermost = state.execution.prompts().last();
+        if innermost.is_some_and(|prompt| handler_entry.stack_depth < prompt.stack_depth) {
+            state.raised_past_prompt = true;
+        }
         let base = push_stub_frame(state, code, raise_step::NUM_REGS)?;
         // `push_stub_frame` leaves `return_reg` at 0, which is right for the
         // stubs that deliver their own value. This one returns through the
@@ -1512,7 +1516,8 @@ pub(super) fn step_wind_jump_with(
     //
     // A handler goes the same way (issue #1200). Where the `call/cc` was the
     // tail of the handler's thunk, this delivery is the thunk's return, and
-    // the handler left in place answered the program's later raises.
+    // the handler left in place answered the program's later raises. Only a
+    // handler of exactly this depth is one of those (`pop_finished_handlers`).
     //
     // Not where the value is a callback's return to a Rust primitive
     // ([`CallFrame::NO_RETURN`]). A primitive has no frame, so one that is a
@@ -1531,7 +1536,7 @@ pub(super) fn step_wind_jump_with(
         pop_resolved_prompts(state);
     }
     if !to_primitive {
-        pop_exception_handlers(state);
+        state.execution.pop_finished_handlers();
     }
     // Deliver into `deliver_reg` of the top frame. Any `base` the caller
     // hoisted is stale here — the whole register stack was just replaced.
@@ -1667,15 +1672,25 @@ fn push_wind_step(
 /// Make `handlers` — the stack of the `dynamic-wind` call a thunk belongs to
 /// — the live handler stack for the length of that thunk.
 ///
-/// The depths inside a record's handlers are frame depths of a stack that is
-/// not the live one: the record may have been made far below the jump site,
-/// or, on a re-entry, above it. `pop_exception_handlers` reads them
-/// literally and would drop a handler as soon as a frame at or above its
-/// recorded depth returned, so each is clamped to the depth the thunk starts
-/// at: the depth the step's stub frame was pushed at, below it, which is the
-/// same at every step since the stub stays for the whole travel (#714).
-/// Clamping against one constant preserves the stack's non-decreasing
-/// order, and nothing else reads the field.
+/// The depths inside a record's handlers are frame depths of a stack that
+/// need not be the live one: the record may have been made far below the jump
+/// site, or, on a re-entry, above it. Two things would take them literally.
+///
+/// `pop_exception_handlers` would drop a handler as soon as a frame at or
+/// above its recorded depth returned. So none is left above the step's stub
+/// frame, which the thunk is called above, and which is in the same place at
+/// every step since it stays for the whole travel (#714).
+///
+/// And an abort out of the thunk lands with as many of them as its prompt
+/// recorded, in place of the handlers the prompt was made under. They have to
+/// end where those do: one left deeper is gone before the raise it should
+/// answer, and one left less deep answers raises after its extent is over. So
+/// each takes the depth of the live handler whose place in the stack it has,
+/// where that one is outside the innermost prompt. One inside it is no
+/// prompt's: a running handler installed it where the running one had been.
+/// Then, or where no live handler has the place, the record's own depth stays.
+/// It is right if the jump leaves an extent of the stack it is made on, and is
+/// marked as one that may be another's ([`Depth::inside_frame`]).
 ///
 /// There is no restore, and none is owed — *for a jump*, whose target replaces
 /// the machine. Every step installs a stack and arrival installs the target's
@@ -1694,9 +1709,9 @@ fn push_wind_step(
 ///
 /// # State contract
 ///
-/// Requires the step's stub frame on top. Replaces only handlers, clamping
-/// their saved depths to that frame's depth; reads the record's extent in
-/// the heap (#944); does not call Scheme.
+/// Requires the step's stub frame on top. Replaces only handlers, at depths
+/// no further up than that frame; reads the live prompts and the record's
+/// extent in the heap (#944); does not call Scheme.
 fn install_thunk_handlers(state: &mut VmState, handlers: Extent<ExceptionHandler>) {
     let (heap, execution) = state.heap_and_execution();
     execution.install_thunk_handlers(&heap.borrow(), handlers);
@@ -3729,7 +3744,13 @@ pub(super) fn abort_to_prompt(
     };
     let landing_depth = prompt.stack_depth.min(state.execution.depth());
     let wind_depth = prompt.dynamic_wind_depth.min(state.execution.winds().len());
-    let handler_depth = state.execution.handlers_outside(&prompt);
+    let handler_depth = prompt
+        .exception_handler_depth
+        .min(state.execution.handlers().len());
+    // As many as the prompt recorded, whichever they are by now (#922).
+    state
+        .execution
+        .displace_handlers(handler_depth, landing_depth);
     // Nothing to leave — no extent between the abort and its prompt, which is
     // the common case — means there is no travel to run, and the landing can
     // be cut out of the live machine in place. Building it as a snapshot and
@@ -3867,9 +3888,11 @@ fn raise_step_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
     )
 }
 
-/// Hold each raise in `region`, a delimited capture's copy of the frames it
+/// Hold each raise in the region above `bottom`, which a delimited capture
 /// takes, to that region: its stub frame puts the handler back no further
-/// down than the region's bottom.
+/// down than the region's bottom. Answers the copy of the region that says
+/// so, or `None` where no raise reaches below `bottom` and the live frames
+/// can be taken as they are.
 ///
 /// A handler installed outside the delimiting prompt sits below the region.
 /// Where the raise happened, that is where a continuable one owes it back: its
@@ -3885,25 +3908,54 @@ fn raise_step_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
 /// where the raise happened, and one a *full* continuation brings back with
 /// the whole stack below it, keep the true distance.
 ///
+/// Which captures need it is read off the frames. The handlers do not say: a
+/// running handler may have installed one of its own where the prompt counted
+/// the one that is running. The walk adds a fifth to the cycles of a capture
+/// 1,000 frames deep, so a program in which no raise has gone past a prompt is
+/// spared it ([`VmState::raised_past_prompt`]).
+///
 /// # State contract
 ///
-/// Writes only fixnums, in the copy, before its object is made. Reads one
-/// field of `state`, and changes none.
-fn hold_raises_to_region(state: &VmState, region: &FrameStack) {
-    let Some(stub) = state.raise_step_code else {
-        return;
-    };
-    for frame in region.frames().filter(|frame| frame.desc == stub) {
-        let above_bottom = (frame.register_base - HEADER_WORDS) * WORD_BYTES;
-        let below = &region.words()[frame.register_base + raise_step::DEPTH_BELOW as usize];
-        if below
-            .get()
-            .as_fixnum()
-            .is_some_and(|distance| distance as usize > above_bottom)
-        {
-            below.set(TaggedValue::fixnum(above_bottom as i64));
-        }
+/// Writes only fixnums, in the copy, before its object is made. Reads two
+/// fields of `state` and its frames, and changes none.
+fn hold_raises_to_region(state: &VmState, bottom: Depth) -> Option<FrameStack> {
+    if !state.raised_past_prompt {
+        return None;
     }
+    let stub = state.raise_step_code?;
+    let live = state.execution.stack();
+    raises_reaching_below(bottom, live.frames(), live.words(), stub).next()?;
+    let region = state.execution.stack_above(bottom);
+    for (below, to_bottom) in
+        raises_reaching_below(Depth::BASE, region.frames(), region.words(), stub)
+    {
+        below.set(TaggedValue::fixnum(to_bottom as i64));
+    }
+    Some(region)
+}
+
+/// The raises in progress above `bottom` that owe their handler back below it:
+/// for each, the register of its stub frame that says how far down, and how far
+/// `bottom` is. `frames` and `words` are one stack's, the live one's or a
+/// copy's, and `stub` is the code of a raise's stub frame.
+fn raises_reaching_below<'a>(
+    bottom: Depth,
+    frames: Frames<'a>,
+    words: &'a [ValueSlot],
+    stub: TaggedValue,
+) -> impl Iterator<Item = (&'a ValueSlot, usize)> {
+    frames
+        .map(|frame| (frame, (frame.register_base - HEADER_WORDS) * WORD_BYTES))
+        .take_while(move |(_, pushed_at)| *pushed_at >= bottom.bytes())
+        .filter(move |(frame, _)| frame.desc == stub)
+        .map(move |(frame, pushed_at)| {
+            let below = &words[frame.register_base + raise_step::DEPTH_BELOW as usize];
+            (below, pushed_at - bottom.bytes())
+        })
+        .filter(|(below, to_bottom)| {
+            let distance = below.get().as_fixnum();
+            distance.is_some_and(|distance| distance as usize > *to_bottom)
+        })
 }
 
 /// The registers of the stub frame each `before` thunk of a composable
@@ -4164,12 +4216,9 @@ pub(super) fn capture_delimited(state: &mut VmState, prompt_idx: usize, hole: u1
     // shrunk" applies to a jump popping winds mid-travel. Slicing panicked.
     let depth_at_capture = prompt.stack_depth.min(state.execution.depth());
     let wind_depth_at_capture = prompt.dynamic_wind_depth.min(state.execution.winds().len());
-    let handler_depth_at_capture = state.execution.handlers_outside(prompt);
-    // Fewer than the prompt recorded: a raise in progress inside the region
-    // took a handler installed outside it (`vm_raise_value` has it off the
-    // stack). The prompts the region carries are counted from the same place,
-    // so a replay's own captures find its raises as this one does.
-    let takes_outer = handler_depth_at_capture < prompt.exception_handler_depth;
+    let handler_depth_at_capture = prompt
+        .exception_handler_depth
+        .min(state.execution.handlers().len());
     let empty = state
         .execution
         .stack()
@@ -4239,15 +4288,12 @@ pub(super) fn capture_delimited(state: &mut VmState, prompt_idx: usize, hole: u1
         prompt_stack,
         exception_handlers,
     };
-    if !takes_outer {
-        return state.alloc_vm_delimited_continuation(head, CaptureFrames::Live(depth_at_capture));
-    }
-    // Built beside the machine, as an abort's landing is, to be walked first.
-    // Every other capture is spared the walk: 9% of the cycles of one 1,000
-    // frames deep.
-    let region = state.execution.stack_above(depth_at_capture);
-    hold_raises_to_region(state, &region);
-    state.alloc_vm_delimited_continuation(head, CaptureFrames::Copy(&region))
+    let held = hold_raises_to_region(state, depth_at_capture);
+    let frames = match &held {
+        Some(region) => CaptureFrames::Copy(region),
+        None => CaptureFrames::Live(depth_at_capture),
+    };
+    state.alloc_vm_delimited_continuation(head, frames)
 }
 
 /// How an invoke of a delimited continuation ended.
