@@ -1106,9 +1106,14 @@ fn import_error(error: LibraryError) -> VmBackendError {
 /// (`patina_core::heap::teardown`, #604). The file ports are written out
 /// once the heap's borrow is released (#785). A heap someone still holds a
 /// borrow of is left as it is, leaking rather than freeing what the borrow
-/// may read.
+/// may read, and so is one a [`NoGcScope`](patina_core::NoGcScope) is open
+/// over.
+///
+/// The driver goes back first: the machine still has it where a panic
+/// unwound a run and the host caught it.
 impl Drop for VmBackend {
     fn drop(&mut self) {
+        self.state.get_mut().give_back_driver();
         patina_core::heap::teardown(&self.heap);
     }
 }

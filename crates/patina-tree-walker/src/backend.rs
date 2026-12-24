@@ -566,6 +566,38 @@ mod tests {
         assert_eq!(result.as_fixnum(), Some(6));
     }
 
+    /// An evaluation a primitive starts for itself while an embedder calls it
+    /// through the detached context collects nothing (#1057): with no run
+    /// above the call to hold the driver, only the call's own scope keeps the
+    /// evaluation from being outermost, and its collection from freeing what
+    /// the primitive's context has borrowed.
+    #[test]
+    fn a_detached_calls_context_defers_an_evaluation_beneath_it() {
+        use patina_primitives::{ApplyContext, TaggedStep};
+        let backend = TreeWalker::new();
+        let evaluator = backend.evaluator();
+        let collections = || backend.heap().borrow().gc_collections();
+        // Held by nothing but the call's arguments.
+        let list = (backend.heap().borrow()).list_from_iter([TaggedValue::fixnum(7)]);
+        let before = collections();
+        let step = evaluator
+            .step_cx(&[list], &mut |cx, args| {
+                eval_str(&backend, "(gc)").unwrap();
+                Ok(TaggedStep::Done(cx.car(args[0]).tagged()))
+            })
+            .unwrap();
+        assert!(matches!(step, TaggedStep::Done(v) if v.as_fixnum() == Some(7)));
+        assert_eq!(collections(), before, "a collection beneath a context");
+        // The same through `call_cx`, whose handler captures nothing: the
+        // deferral window its scope opens is named by the scope's site.
+        evaluator
+            .call_cx(|cx, _| Ok(cx.alloc_string_fill(16 << 20, 'x')), &[])
+            .unwrap();
+        let window = backend.heap().borrow().deferral_high_water();
+        let site = window.site.expect("a scope was open").file();
+        assert!(site.ends_with("apply_context_impl.rs"), "{site}");
+    }
+
     /// A parameter called through the detached context is applied in direct
     /// style, which reads its value and stores a new one through the funnel,
     /// after its converter if it has one (#708).

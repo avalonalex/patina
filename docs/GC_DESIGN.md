@@ -994,9 +994,11 @@ Notes:
   - **the heap whole** (`HeapCell::exclusive`, core's own), `&mut Heap`, at
     three places: the driver's collection at a safe point and its collection
     at a call, through `GcDriver::heap_whole`, and a heap's teardown. The
-    teardown declines, and the heap leaks its payloads, where a scope is open
-    or the driver is out, as it does where a borrow is held. A check build
-    asserts at each that no context is alive.
+    teardown declines, and leaves the heap to its last handle, where a scope
+    is open or the driver is out, as it does where a borrow is held. A run a
+    host's `catch_unwind` cut short leaves the VM's state with the driver, so
+    the VM's `Drop` gives it back first. A check build asserts at each that
+    no context is alive.
 - Borrow discipline: `collect` needs `&mut Heap`, so the driver holds the
   heap whole for the whole collection — which is exactly why safe
   points must be borrow-free (§7). But the environment walk
@@ -3658,6 +3660,8 @@ beside today's `SharedHeap` surface until they do.
     the argument words it hands over are live. A primitive that takes the
     context cannot call back, so it reaches no safe point, and a check
     build's assertion that no context lives at a collection backs the claim.
+    An embedder's call through the tree-walker's detached `ApplyContext` is
+    inside no step, so it opens a `NoGcScope` first.
 
   It reaches the heap by a plain reference, which nothing counts (§4.1), and
   its methods take `&Cx`, a read, a
@@ -4614,8 +4618,8 @@ environment payload is queued, and every port object's entry but a file port's
 leaves the `PortTable`; then, with the borrow released, the drain finalizes
 every `FinalRegistry` entry, live or queued, so each file port whose last
 `Rc` its entry held flushes and closes with no heap borrow open (§4.6, #785,
-F5). A heap someone still holds a borrow of is left as it is. Under the
-borrow, teardown first puts the interpreter's standard ports back as its
+F5). A heap someone still holds a borrow of, or a `NoGcScope` over, is left
+as it is. Under the borrow, teardown first puts the interpreter's standard ports back as its
 current ports (`Instance::reset_current_ports`, #618), so a file port left
 current drops and is written out with the rest. The
 interned symbols and core forms go with their slots. Values do not outlive

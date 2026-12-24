@@ -474,6 +474,14 @@ impl LoadedUnit {
 }
 
 impl VmState {
+    /// Give the driver back to the carrier, for the backend's teardown: a
+    /// panic a host caught unwound the run past the point that puts it back
+    /// (`run_loop_until_outcome`), and a teardown declines while the driver
+    /// is out (#1057). The machine runs nothing afterwards.
+    pub(crate) fn give_back_driver(&mut self) {
+        self.driver = None;
+    }
+
     /// [`Self::reentry_kept`] for a continuation captured inside a boundary
     /// that has returned: past the count of any boundary still there.
     pub(super) const RETURNED_BOUNDARY: usize = usize::MAX;

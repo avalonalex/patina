@@ -7,20 +7,21 @@ use patina_runtime::EvalError;
 use patina_runtime::{Environment, Library};
 use std::rc::Rc;
 
-impl ApplyContext for Evaluator {
-    /// A primitive that takes the context, called where no step runs (an
-    /// embedder's call through this detached context) or by a step through
-    /// `CallbackContext`, which comes here (#706).
-    fn call_cx(
+impl Evaluator {
+    /// A step's call of a primitive that takes the context
+    /// (`CallbackContext`'s [`ApplyContext::call_cx`], #706). Only a step
+    /// comes here: its trampoline holds the driver or a `NoGcScope`, so an
+    /// evaluation the primitive starts for itself collects nothing.
+    pub(super) fn call_cx_in_step(
         &self,
         handler: patina_primitives::CxHandler,
         args: &[TaggedValue],
     ) -> Result<TaggedValue, EvalError> {
         // SAFETY: a primitive that takes the context cannot call back, so
         // it reaches no safe point: the tree-walker's are at the top of its
-        // trampoline, between steps, and this call is inside one step or
-        // outside any run. Nothing collects while it runs. Its arguments
-        // are the call's, read from the step as it was made.
+        // trampoline, between steps, and this call is inside one step.
+        // Nothing collects while it runs. Its arguments are the call's, read
+        // from the step as it was made.
         unsafe {
             patina_core::heap::cx::enter_call(
                 &self.heap,
@@ -30,6 +31,47 @@ impl ApplyContext for Evaluator {
                 |cx, args| handler(cx, args).map(patina_core::Value::tagged),
             )
         }
+    }
+
+    /// A resumable primitive's half or a higher-order primitive, in a context
+    /// made as [`Self::call_cx_in_step`] makes one (#706).
+    pub(super) fn step_cx_in_step(
+        &self,
+        args: &[TaggedValue],
+        step: patina_primitives::StepFn<'_>,
+    ) -> Result<patina_primitives::TaggedStep, EvalError> {
+        // SAFETY: as `call_cx_in_step`'s. A resumable primitive's half
+        // answers a step rather than calling back; a higher-order primitive
+        // calls back on a nested trampoline (`apply_in`), as `eval`'s check runs one in
+        // expanding a form, and a nested trampoline keeps a `NoGcScope`:
+        // nothing collects while the primitive runs. Its arguments are the
+        // call's, or the state and result its `ResumePrimitive` continuation
+        // held.
+        unsafe {
+            patina_core::heap::cx::enter_call(
+                &self.heap,
+                &self.mutator,
+                &self.instance,
+                args,
+                |cx, args| step(cx, args),
+            )
+        }
+    }
+}
+
+impl ApplyContext for Evaluator {
+    /// An embedder's call of a primitive through this detached context, with
+    /// no run above it to hold the driver, so the call opens a scope of its
+    /// own: an evaluation the primitive starts for itself, on the same
+    /// interpreter, would otherwise be outermost and collect beneath the
+    /// primitive's context (#1057).
+    fn call_cx(
+        &self,
+        handler: patina_primitives::CxHandler,
+        args: &[TaggedValue],
+    ) -> Result<TaggedValue, EvalError> {
+        let _gc_defer = GcDeferGuard::holding(&self.heap);
+        self.call_cx_in_step(handler, args)
     }
 
     /// A higher-order primitive's call back (#706): [`Self::apply_proc`],
@@ -54,29 +96,15 @@ impl ApplyContext for Evaluator {
         Ok(unsafe { patina_core::Value::from_tagged(result) })
     }
 
-    /// A resumable primitive's half or a higher-order primitive, in a context
-    /// made as [`Self::call_cx`] makes one (#706).
+    /// [`Self::call_cx`]'s, for a resumable primitive's half or a
+    /// higher-order primitive.
     fn step_cx(
         &self,
         args: &[TaggedValue],
         step: patina_primitives::StepFn<'_>,
     ) -> Result<patina_primitives::TaggedStep, EvalError> {
-        // SAFETY: as `call_cx`'s. A resumable primitive's half answers a step
-        // rather than calling back; a higher-order primitive calls back on a
-        // nested trampoline (`apply_in`), as `eval`'s check runs one in
-        // expanding a form, and a nested trampoline keeps a `NoGcScope`:
-        // nothing collects while the primitive runs. Its arguments are the
-        // call's, or the state and result its `ResumePrimitive` continuation
-        // held.
-        unsafe {
-            patina_core::heap::cx::enter_call(
-                &self.heap,
-                &self.mutator,
-                &self.instance,
-                args,
-                |cx, args| step(cx, args),
-            )
-        }
+        let _gc_defer = GcDeferGuard::holding(&self.heap);
+        self.step_cx_in_step(args, step)
     }
 
     /// The detached context: an embedder's call through `ApplyContext for
