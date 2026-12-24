@@ -86,9 +86,10 @@
        '((one 1) (one-too one) (Number Nat) ((-> Number Nat) (-> Nat Number)) ((swap 1 one) (f one 1))
          (f (fun ((x Nat) (y Nat)) (f x y))) ((Sort (max 1 0)) Type)
          ((fun ((x Nat)) (id x)) (fun ((y Nat)) y)))))
-(test-equal "not equal" '(#f #f #f #f #f #f #f #f)
+(test-equal "not equal" '(#f #f #f #f #f #f #f #f #f #f #f)
   (map (lambda (p) (same? (car p) (cadr p)))
-       '((one 2) (swap f) (Nat Type) (Nat (-> Nat Nat)) ((f 1) (f 2)) ((f 1) (f 1 1)) (Prop Type)
+       '((one 2) (swap f) (Nat Type) (Nat (-> Nat Nat)) ((f 1) (f 2)) ((f 1) (f 1 1)) ((f 1 1) (f 1)) (Prop Type)
+         ((swap 1 2) (swap 2 1)) ((id 1) (swap 1 1))
          ((fun ((x Nat)) x) (fun ((x Nat)) one)))))
 ;; Two proofs are equal if they prove the same, and only then.
 (define self-too '(fun ((p Prop) (h p)) ((fun ((k p)) k) h)))
