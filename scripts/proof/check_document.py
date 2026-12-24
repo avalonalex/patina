@@ -13,7 +13,7 @@ PATINA is target/release/patina if not given.  In the document:
                        line may be broken: what is indented goes on the line
                        before it, in the document and in what is printed.
   ```scheme FILE       code: these lines must stand in FILE, as they are.  FILE is in
-                       lib/patina/proof/ or in the tests of the suite.  "..." alone
+                       lib/patina/proof/, in second/ or in the tests of the suite.  "..." alone
                        on a line stands for lines left out.  Where a test has
                        `proved`, a theorem that is a row as well, it is `theorem`.
   ```lean              Lean 4, which this script cannot run.  --lean writes the
@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPOSITORY = os.path.dirname(os.path.dirname(HERE))
 LIB = os.path.join(REPOSITORY, 'lib')
-SOURCES = [os.path.join(LIB, 'patina', 'proof'),
+SOURCES = [os.path.join(LIB, 'patina', 'proof'), os.path.join(HERE, 'second'),
            os.path.join(REPOSITORY, 'crates', 'patina-tests', 'tests', 'scheme', 'proof')]
 QUIET = {'def', 'theorem', 'inductive', 'axiom', 'example', 'check', 'reduce', 'print', 'show-proof',
          'define-tactic', 'define', 'define-record-type', 'define-syntax', 'define-values', 'notation!',

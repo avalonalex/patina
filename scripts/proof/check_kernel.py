@@ -2,7 +2,7 @@
 """Attack the kernel of (patina proof), as far as a program can.  Run it before a pull request that
 changes lib/patina/proof/kernel.scm; it takes about a minute.
 
-    scripts/proof/check_kernel.py [PATINA] [--jobs=N] [--seed=N] [--changes=N] [--levels=N]
+    scripts/proof/check_kernel.py [PATINA] [--jobs=N] [--seed=N] [--changes=N] [--equations=N] [--levels=N]
 
 1. The gallery: each guard is taken out of a copy of the kernel, and the proofs of False that it is
    there to stop, which are in the suite's paradox.scm, must go through.  Else the suite's test that
@@ -11,7 +11,8 @@ changes lib/patina/proof/kernel.scm; it takes about a minute.
 3. oracle.py: a checker in Python, which shares no code with the kernel, must give the same verdicts on
    the suite's declarations, on 1,000 declarations changed at random, and on 1,000 pairs of levels.
 4. The second kernel, second/compute.scm, which computes in another way: the suite's tests of the kernel
-   must pass on it, but for the rows in KNOWN, and oracle.py must agree with it as well.
+   must pass on it, but for the rows in KNOWN, and oracle.py must agree with it as well.  And
+   compare_kernels.py puts 1,000 declarations and 1,000 equations, made at random, to both.
 
 PATINA is target/release/patina if not given.  Not part of it: mutate.py, which makes every simple
 mistake by itself and takes longer, and ask_lean.py, which needs a Lean."""
@@ -104,16 +105,20 @@ def main(arguments):
     print('The second kernel: %s' % ('the same but for %d known answers' % len(KNOWN) if not wrong else '\n'.join(wrong)))
 
     def compare(command):
-        p = subprocess.run([sys.executable, os.path.join(mutate.HERE, 'oracle.py'), '--scheme=' + patina, *command],
-                           capture_output=True, text=True)
+        script, *rest = command
+        p = subprocess.run([sys.executable, os.path.join(mutate.HERE, script),
+                            '--scheme=' + patina if script == 'oracle.py' else patina, *rest], capture_output=True, text=True)
         return ' '.join(command), p.returncode, p.stdout + p.stderr
     seed = options.get('seed', '1')
     with ThreadPoolExecutor(3) as pool:
-        changes, levels = options.get('changes', '1000'), options.get('levels', '1000')
-        other = ['--lib=' + second, '--casts=yes']
-        for command, status, text in pool.map(compare, [['corpus'], ['changes', seed, changes], ['levels', seed, levels],
-                                                        [*other, 'corpus'], [*other, 'changes', seed, changes]]):
-            print('oracle.py %s: %s' % (command.replace(second, 'the second kernel'), (text.strip().splitlines() or ['nothing'])[-1]))
+        changes, equations, levels = [options.get(name, '1000') for name in ('changes', 'equations', 'levels')]
+        first, other = ['oracle.py'], ['oracle.py', '--lib=' + second, '--casts=yes']
+        both = ['compare_kernels.py', '--seed=' + seed, '--jobs=1', '--changes=' + changes, '--equations=' + equations]
+        for command, status, text in pool.map(compare, [
+                [*first, 'corpus'], [*first, 'changes', seed, changes], [*first, 'levels', seed, levels],
+                [*other, 'corpus'], [*other, 'changes', seed, changes], both]):
+            last = text.strip().splitlines()[-2 if command.startswith('compare') else -1:]
+            print('%s: %s' % (command.replace(second, 'the second kernel'), '; '.join(last) or 'nothing'))
             if status:
                 bad += 1
                 print(text[:3000])

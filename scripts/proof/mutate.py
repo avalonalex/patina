@@ -293,4 +293,5 @@ def written(entries):
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    import oracle                       # its checker takes part in --second
+    oracle.in_a_deep_thread(lambda: main(sys.argv[1:]))
