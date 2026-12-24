@@ -16,7 +16,8 @@
     (cond ((or (null? cs) (null? (cdr cs))) '())
           ((not (char=? (car cs) #\~)) (next (cdr cs)))
           (else (case (cadr cs)
-                  ((#\a) (cons 'Any (next (cddr cs)))) ((#\d) (cons 'Integer (next (cddr cs)))) ((#\s) (cons 'String (next (cddr cs))))
+                  ((#\a) (cons 'Any (next (cddr cs)))) ((#\d) (cons 'Integer (next (cddr cs))))
+                  ((#\s) (cons 'String (next (cddr cs))))
                   (else (next (cddr cs))))))))
 (type-rule! 'format
   (lambda (arguments)
@@ -28,10 +29,16 @@
   (believe format (-> String Any * String))
   (write (format "~a is ~d years old, ~~100%" "Tom" 9)) (newline))
 
-(define (try . forms) (forget-program!) (display (if (check-forms (cons '(believe format (-> String Any * String)) forms)) "accepted" "refused")) (newline) (newline))
+(define (try . forms)
+  (forget-program!)
+  (display (if (check-forms (cons '(believe format (-> String Any * String)) forms)) "accepted"
+               "refused"))
+  (newline)
+  (newline))
 (try '(format "~a is ~d years old" "Tom" "nine"))
 (try '(format "~a is ~d years old" "Tom"))
 (try '(format "nothing" 1))
-(try '(define (greet name) (string-append "<" (format "Hello ~s" name) ">")) '(greet "Tom") '(greet 'tom))
+(try '(define (greet name) (string-append "<" (format "Hello ~s" name) ">")) '(greet "Tom")
+     '(greet 'tom))
 (try '(: line (-> String String)) '(define (line text) (format text)))
 (try '(: line (-> String Integer String)) '(define (line text n) (format text n)))

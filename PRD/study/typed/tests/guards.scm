@@ -1,19 +1,26 @@
 ;;; Typed code that unchecked code uses.  Every line says what comes out, or what the guard says.
 (import (scheme base) (scheme write) (scheme case-lambda) (patina typed))
 (define (show x)                        ; records look different on every Scheme
-  (display " ") (write (if (or (null? x) (pair? x) (number? x) (string? x) (symbol? x) (boolean? x)) x 'something)))
+  (display " ") (write (if (or (null? x) (pair? x) (number? x) (string? x) (symbol? x) (boolean? x))
+                           x 'something)))
 (define (try thunk)
   (call-with-current-continuation
    (lambda (k)
      (with-exception-handler
-      (lambda (e) (k (begin (display (error-object-message e)) (for-each show (error-object-irritants e)) (newline))))
+      (lambda (e)
+        (k (begin
+             (display (error-object-message e))
+             (for-each show (error-object-irritants e))
+             (newline))))
       (lambda () (write (thunk)) (newline))))))
 (define-syntax tries (syntax-rules () ((_ e ...) (begin (try (lambda () e)) ...))))
 
-(typed (export add element twice shout area make-circle make-box circle? push-all empty-stack stack->list numbered insert smallest)
+(typed (export add element twice shout area make-circle make-box circle? push-all empty-stack
+               stack->list numbered insert smallest)
   (: add (-> Integer Integer Integer))
   (define (add a b) (+ a b))
-  (: element (All (A) (-> (v : (Vectorof A)) (i : Integer where (<= 0 i) (< i (vector-length v))) A)))
+  (: element
+     (All (A) (-> (v : (Vectorof A)) (i : Integer where (<= 0 i) (< i (vector-length v))) A)))
   (define (element v i) (vector-ref v i))
   (: twice (-> (-> Integer Integer) (-> Integer Integer)))
   (define (twice f) (lambda (x) (f (f x))))
@@ -25,7 +32,8 @@
   (define-record-type box (make-box width height) box? (width box-width) (height box-height))
   (define-type Shape (U circle box))
   (: area (-> Shape Real))
-  (define (area s) (if (circle? s) (* 3 (square (circle-radius s))) (* (box-width s) (box-height s))))
+  (define (area s)
+    (if (circle? s) (* 3 (square (circle-radius s))) (* (box-width s) (box-height s))))
   (define-type (Stack A) (U Null (Pairof A (Stack A))))
   (: empty-stack (Stack Integer))
   (define empty-stack '())
@@ -34,18 +42,24 @@
   (: stack->list (-> (Stack Integer) (Listof Integer)))
   (define (stack->list s) (if (null? s) '() (cons (car s) (stack->list (cdr s)))))
   (: numbered (-> (-> Any Boolean : String) (Listof Any) (Listof String)))
-  (define (numbered text? l) (if (null? l) '() (if (text? (car l)) (cons (car l) (numbered text? (cdr l))) (numbered text? (cdr l)))))
+  (define (numbered text? l)
+    (if (null? l) '()
+        (if (text? (car l)) (cons (car l) (numbered text? (cdr l))) (numbered text? (cdr l)))))
   (: sorted? (-> (Listof Integer) Boolean))
   (define (sorted? l) (or (null? l) (null? (cdr l)) (and (<= (car l) (cadr l)) (sorted? (cdr l)))))
   (: insert (-> (x : Integer) (l : (Listof Integer) where (sorted? l)) (Listof Integer)))
-  (define (insert x l) (cond ((null? l) (list x)) ((<= x (car l)) (cons x l)) (else (cons (car l) (insert x (cdr l))))))
+  (define (insert x l)
+    (cond ((null? l) (list x))
+          ((<= x (car l)) (cons x l))
+          (else (cons (car l) (insert x (cdr l))))))
   (: smallest (case-> (-> Integer Integer) (-> Integer Integer Integer)))
   (define smallest (case-lambda ((a) a) ((a b) (min a b)))))
 
 (tries
  (add 1 2) (add 1 "2") (add 1) (add 1 2 3)
  (element (vector 'a 'b) 1) (element (vector 'a 'b) 2) (element '(a b) 0)
- ((twice (lambda (n) (* n 3))) 2) ((twice (lambda (n) "no")) 2) ((twice (lambda (n) n)) "x") (twice 5)
+ ((twice (lambda (n) (* n 3))) 2) ((twice (lambda (n) "no")) 2) ((twice (lambda (n) n)) "x")
+ (twice 5)
  (shout '("a") '(#f "b")) (shout '("a") '(#t "b"))
  (area (make-circle 2)) (area (make-box 2 3)) (make-box -1 3) (area '(circle 2)) (circle? 5)
  (stack->list (push-all empty-stack 1 2 3)) (push-all empty-stack 1 'b 3) (stack->list '(1 . 2))
@@ -53,26 +67,37 @@
  (insert 2 '(1 3)) (insert 2 '(3 1))
  (smallest 3) (smallest 4 3) (smallest 'a) (smallest))
 
-;;; Records at the border.  A record without type parameters was looked at when it was made.  With parameters
-;;; there are records of the same kind that do not fit: (make-node '() "x" '()) is a (node String).
+;;; Records at the border.  A record without type parameters was looked at when it was made.  With
+;;; parameters there are records of the same kind that do not fit: (make-node '() "x" '()) is a
+;;; (node String).
 (typed (export make-node tree-sum tree-insert count-nodes make-span span-size)
   (: make-node (All (A) (-> (Tree A) A (Tree A) (node A))))
-  (define-record-type node (make-node left key right) node? (left node-left) (key node-key) (right node-right))
+  (define-record-type node
+    (make-node left key right)
+    node?
+    (left node-left)
+    (key node-key)
+    (right node-right))
   (define-type (Tree A) (U Null (node A)))
   (: tree-sum (-> (Tree Integer) Integer))
-  (define (tree-sum t) (if (null? t) 0 (+ (tree-sum (node-left t)) (node-key t) (tree-sum (node-right t)))))
+  (define (tree-sum t)
+    (if (null? t) 0 (+ (tree-sum (node-left t)) (node-key t) (tree-sum (node-right t)))))
   (: count-nodes (All (A) (-> (Tree A) Integer)))
-  (define (count-nodes t) (if (null? t) 0 (+ 1 (count-nodes (node-left t)) (count-nodes (node-right t)))))
+  (define (count-nodes t)
+    (if (null? t) 0 (+ 1 (count-nodes (node-left t)) (count-nodes (node-right t)))))
   (: tree-insert (All (A) (-> (-> A A Any) A (Tree A) (Tree A))))
   (define (tree-insert less? x t)
     (cond ((null? t) (make-node '() x '()))
-          ((less? x (node-key t)) (make-node (tree-insert less? x (node-left t)) (node-key t) (node-right t)))
+          ((less? x (node-key t))
+           (make-node (tree-insert less? x (node-left t)) (node-key t) (node-right t)))
           (else (make-node (node-left t) (node-key t) (tree-insert less? x (node-right t))))))
   (: make-span (-> (lo : Integer) (hi : Integer where (<= lo hi)) span))
   (define-record-type span (make-span lo hi) span? (lo span-lo) (hi span-hi))
   (: span-size (-> (s : span where (< (span-lo s) (span-hi s))) Integer))
   (define (span-size s) (- (span-hi s) (span-lo s))))
 (tries
- (tree-sum (tree-insert < 1 (tree-insert < 3 (tree-insert < 2 '())))) (tree-sum (make-node '() "x" '())) (count-nodes (make-node '() "x" '()))
- (tree-sum (make-node '() 1 (make-node '() 'two '()))) (tree-sum (make-node '() 1 (make-node '() 2 '())))
+ (tree-sum (tree-insert < 1 (tree-insert < 3 (tree-insert < 2 '()))))
+ (tree-sum (make-node '() "x" '())) (count-nodes (make-node '() "x" '()))
+ (tree-sum (make-node '() 1 (make-node '() 'two '())))
+ (tree-sum (make-node '() 1 (make-node '() 2 '())))
  (make-node 5 1 '()) (span-size (make-span 1 4)) (span-size (make-span 1 1)) (make-span 2 1))

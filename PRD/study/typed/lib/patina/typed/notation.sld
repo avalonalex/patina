@@ -6,5 +6,6 @@
   (begin
     (define-syntax typed
       (syntax-rules (export)
-        ((_ (export name ...) form ...) (define-values (name ...) (let () form ... (values name ...))))
+        ((_ (export name ...) form ...)
+         (define-values (name ...) (let () form ... (values name ...))))
         ((_ form ...) (begin form ...))))))

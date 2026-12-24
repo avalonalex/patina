@@ -1,8 +1,7 @@
-;;; Types.  A type is a set of values.  Here it is an S-expression, so that types can be compared with
-;;; equal? and printed.
-;;;
+;;; Types.  A type is a set of values.  Here it is an S-expression, so that types can be compared
+;;; with equal? and printed.
 ;;;   any                          every value
-;;;   int frac float complex       exact integers; other exact reals; inexact reals; the other numbers
+;;;   int frac float complex       exact integers; other exact reals; inexact reals; other numbers
 ;;;   true false null char string symbol bytes eof void port other     one kind of value each
 ;;;   procedure vector record      any procedure, any vector, any record
 ;;;   (sym s) (text s)             the symbol s alone; a string that is written in the program
@@ -10,7 +9,7 @@
 ;;;   (fn vars params rest result test)      a procedure, see below
 ;;;   (both F ...)                 a procedure that has all these types
 ;;;   (lam key)                    a procedure whose text is known, and that has no type line
-;;;   (rule f T i)                 a procedure of type T, for whose calls there is a rule f; i is #f, or it
+;;;   (rule f T i)                 a procedure of type T with a rule f for its calls; i is #f, or it
 ;;;                                reads the i-th field of a record, which never changes
 ;;;   (param A)  (escape cell)     a parameter object; the procedure that call/cc gives
 ;;;   (rec name A ...)             a record type, with its parameters
@@ -20,9 +19,9 @@
 ;;;   (such x A P)                 the values x in A for which the fact P holds
 ;;;   (many A ...)                 several values at once
 ;;;   (or A ...)                   a union: flat, and no member is plainly inside another
-;;;
-;;; In a procedure type, params is ((x A) ...), and later types may mention x.  rest is a type or #f.
-;;; test is #f, or two facts, (yes no): what is known when the result is not #f, and when it is.
+;;; In a procedure type, params is ((x A) ...), and later types may mention x.  rest is a type or
+;;; #f.  test is #f, or two facts, (yes no): what is known when the result is not #f, and when it
+;;; is.
 
 (define (second l) (cadr l))
 (define (third l) (list-ref l 2))
@@ -33,8 +32,8 @@
 (define (tag t) (if (pair? t) (car t) t))
 (define (tagged? t . tags) (and (memq (tag t) tags) #t))
 
-;;; Whatever has a name in a program gets a number, so that two things of one name are never mixed up:
-;;; variables, type variables, named types, predicates.  A larger number is younger.
+;;; Whatever has a name in a program gets a number, so that two things of one name are never mixed
+;;; up: variables, type variables, named types, predicates.  A larger number is younger.
 (define counter 0)
 (define spellings '())
 (define (fresh name)
@@ -43,7 +42,8 @@
   counter)
 (define (spelling id) (if (integer? id) (or (list-ref spellings (- counter id)) 'value) id))
 (define (call-it! o e)                  ; for messages: an object that has no name yet is called e
-  (if (and (integer? o) (not (list-ref spellings (- counter o)))) (set-car! (list-tail spellings (- counter o)) (strip e))))
+  (if (and (integer? o) (not (list-ref spellings (- counter o))))
+      (set-car! (list-tail spellings (- counter o)) (strip e))))
 
 (define (make-fn vars params rest result test) (list 'fn vars params rest result test))
 (define (fn-vars f) (second f))
@@ -54,7 +54,8 @@
 ;; A condition on a type with a condition is one condition.
 (define (make-such x type fact)
   (if (tagged? type 'such)
-      (make-such x (such-type type) (conj (substitute-in-fact (list (cons (such-name type) x)) (such-fact type)) fact))
+      (make-such x (such-type type)
+                 (conj (substitute-in-fact (list (cons (such-name type) x)) (such-fact type)) fact))
       (list 'such x type fact)))
 (define (such-name t) (second t))
 (define (such-type t) (third t))
@@ -69,12 +70,14 @@
 (define (list-of t) (if (equal? t '(or)) 'null (list 'use 'Listof t)))   ; a list of nothing is ()
 (define any-list (list-of 'any))
 (define everything                      ; `any`, taken apart
-  '(null (pair any any) int frac float complex true false char string symbol vector bytes procedure record eof void port other))
+  '(null (pair any any) int frac float complex true false char string symbol vector bytes procedure
+    record eof void port other))
 
 ;;; Definitions: of a named type, name -> (parameters type); of a record type, name -> (parameters
 ;;; field-types changes test readers), where changes says of each field whether it has a modifier.
 (define definitions '())
-(define (define-name! name . definition) (set! definitions (cons (cons name definition) definitions)))
+(define (define-name! name . definition)
+  (set! definitions (cons (cons name definition) definitions)))
 (define (definition name) (cdr (assv name definitions)))
 (define (unfold t)                      ; a (use name A ...), one step
   (let ((d (definition (second t)))) (substitute (map cons (first d) (cddr t)) (second d))))
@@ -84,7 +87,8 @@
     (map (lambda (f) (substitute (map cons (first d) (cddr t)) f)) (second d))))
 (define (record-changes name) (third (definition name)))
 (define (record-test name) (fourth (definition name)))   ; what it is called in the program
-(define (record-readers name) (list-ref (definition name) 4))      ; the names of the procedures that read the fields
+;; the names of the procedures that read the fields
+(define (record-readers name) (list-ref (definition name) 4))
 
 ;;; The members of a type: what a union is a union of, with the names on top unfolded.
 (define (members t)
@@ -96,24 +100,32 @@
 
 ;;; Unions.  Only what is plainly inside another member is left out.
 (define (join a b)
-  (if (and (several? a) (several? b)) (join* (fold add-values (parts a) (parts b)) join-types) (join-types a b)))
-;; Several values at once: (many A B) and (many C D) become (many (join A C) (join B D)), but for one case.
-;; Where a value of the one is #f and in the other cannot be, a test tells the two apart, and both stay.
+  (if (and (several? a) (several? b)) (join* (fold add-values (parts a) (parts b)) join-types)
+      (join-types a b)))
+;; Several values at once: (many A B) and (many C D) become (many (join A C) (join B D)), but for
+;; one case.  Where a value of the one is #f and in the other cannot be, a test tells the two apart,
+;; and both stay.
 (define (several? t) (and (pair? (parts t)) (every? (lambda (m) (tagged? m 'many)) (parts t))))
 (define (how-many t)                    ; values there are, if that is always the same number; or #f
-  (and (several? t) (let ((n (length (cdar (parts t))))) (and (every? (lambda (m) (= n (length (cdr m)))) (parts t)) n))))
+  (and (several? t) (let ((n (length (cdar (parts t)))))
+                      (and (every? (lambda (m) (= n (length (cdr m)))) (parts t)) n))))
 (define (add-values m ms)
   (define (never-false? t) (none? (meet t 'false)))
-  (define (told-apart? m u) (any? (lambda (a b) (or (and (eq? a 'false) (never-false? b)) (and (eq? b 'false) (never-false? a)))) (cdr m) (cdr u)))
+  (define (told-apart? m u)
+    (any? (lambda (a b)
+            (or (and (eq? a 'false) (never-false? b)) (and (eq? b 'false) (never-false? a))))
+          (cdr m) (cdr u)))
   (let ((u (find? (lambda (u) (and (= (length u) (length m)) (not (told-apart? m u)))) ms)))
-    (if u (map (lambda (x) (if (eq? x u) (cons 'many (map join (cdr u) (cdr m))) x)) ms) (append ms (list m)))))
+    (if u (map (lambda (x) (if (eq? x u) (cons 'many (map join (cdr u) (cdr m))) x)) ms)
+        (append ms (list m)))))
 (define (join-types a b)
   (define (inside? t l) (any? (lambda (u) (plainly-inside? t u)) l))
   (let loop ((ts (append (parts a) (parts b))) (out '()))
     (cond ((null? ts) (if (and (pair? out) (null? (cdr out))) (car out) (cons 'or (reverse out))))
           ((or (inside? (car ts) out) (inside? (car ts) (cdr ts))) (loop (cdr ts) out))
           (else (loop (cdr ts) (cons (car ts) out))))))
-(define (join* ts . how) (let ((join (if (pair? how) (car how) join))) (fold (lambda (t u) (join u t)) none ts)))
+(define (join* ts . how)
+  (let ((join (if (pair? how) (car how) join))) (fold (lambda (t u) (join u t)) none ts)))
 (define (parts t) (if (tagged? t 'or) (cdr t) (list t)))
 (define (plainly-inside? t u)
   (or (eq? u 'any) (equal? t u)
@@ -124,8 +136,10 @@
         ((rec) (eq? u 'record))
         ((such) (plainly-inside? (such-type t) u))
         ((null) (list-type? u))
-        ((pair) (cond ((tagged? u 'pair) (and (plainly-inside? (second t) (second u)) (plainly-inside? (third t) (third u))))
-                      ((list-type? u) (and (plainly-inside? (second t) (third u)) (plainly-inside? (third t) u)))
+        ((pair) (cond ((tagged? u 'pair) (and (plainly-inside? (second t) (second u))
+                                              (plainly-inside? (third t) (third u))))
+                      ((list-type? u)
+                       (and (plainly-inside? (second t) (third u)) (plainly-inside? (third t) u)))
                       (else #f)))
         ((use) (and (list-type? t) (list-type? u) (plainly-inside? (third t) (third u))))
         (else #f))))
@@ -139,13 +153,19 @@
         (case (car t)
           ((var) (let ((b (assv (second t) s))) (if b (cdr b) t)))
           ((sym text lam) t)
-          ((fn) (make-fn (fn-vars t) (map (lambda (p) (list (first p) (go (second p)))) (fn-params t))
-                         (go (fn-rest t)) (go (fn-result t))
-                         (and (fn-test t) (map (lambda (f) (substitute-in-fact s f)) (fn-test t)))))
-          ((such) (list 'such (such-name t) (go (such-type t)) (substitute-in-fact s (such-fact t))))
+          ((fn)
+           (make-fn (fn-vars t) (map (lambda (p) (list (first p) (go (second p)))) (fn-params t))
+                    (go (fn-rest t)) (go (fn-result t))
+                    (and (fn-test t) (map (lambda (f) (substitute-in-fact s f)) (fn-test t)))))
+          ((such)
+           (list 'such (such-name t) (go (such-type t)) (substitute-in-fact s (such-fact t))))
           ((or) (join* (map go (cdr t))))
           ((use rec own)
-           (if (list-type? t) (list-of (go (third t))) (cons (car t) (cons (second t) (map (lambda (a) (if (sum? a) (->sum (substitute-in-object s a)) (go a))) (cddr t))))))
+           (if (list-type? t) (list-of (go (third t)))
+               (cons (car t)
+                     (cons (second t)
+                           (map (lambda (a) (if (sum? a) (->sum (substitute-in-object s a)) (go a)))
+                                (cddr t))))))
           (else (cons (car t) (map go (cdr t)))))))
   (if (null? s) t (go t)))
 
@@ -154,7 +174,7 @@
 ;;;   (quote d)                    what is written in the program
 ;;;   (cons o o)                   a pair that was made of these; pairs never change here
 ;;;   (car o) (cdr o)              a part of another pair
-;;;   (field i o reader)           the i-th field of a record, if it has no modifier; reader is a number
+;;;   (field i o reader)           the i-th field of a record, if nothing can change it
 ;;;   (length o) (vector-length o) (string-length o) (bytevector-length o)
 ;;;   (sum c (o . k) ...)          of whole numbers
 ;;;   (times o o ...)              a product of whole numbers, none of which is known
@@ -163,16 +183,25 @@
   (cond ((integer? o) (let ((b (assv o s))) (if b (cdr b) o)))
         ((eq? (car o) 'quote) o)
         ((sum? o)
-         (sum->object (fold (lambda (t l) (combine 1 l (cdr t) (->sum (substitute-in-object s (car t)))))
+         (sum->object (fold (lambda (t l)
+                              (combine 1 l (cdr t) (->sum (substitute-in-object s (car t)))))
                             (constant (constant-of o)) (terms-of o))))
-        ((eq? (car o) 'times) (fold (lambda (o p) (times (->sum p) (->sum (substitute-in-object s o)))) (constant 1) (cdr o)))
-        ((memq (car o) '(cons values)) (cons (car o) (map (lambda (o) (substitute-in-object s o)) (cdr o))))
-        ((eq? (car o) 'field) (list 'field (second o) (substitute-in-object s (third o)) (fourth o)))
+        ((eq? (car o) 'times)
+         (fold (lambda (o p) (times (->sum p) (->sum (substitute-in-object s o)))) (constant 1)
+               (cdr o)))
+        ((memq (car o) '(cons values))
+         (cons (car o) (map (lambda (o) (substitute-in-object s o)) (cdr o))))
+        ((eq? (car o) 'field)
+         (list 'field (second o) (substitute-in-object s (third o)) (fourth o)))
         (else (part-of (car o) (substitute-in-object s (second o))))))
 (define (part-of which o)               ; (car o), (length o) ...; computed, if the value is known
   (cond ((not (pair? o)) (list which o))
         ((eq? (car o) 'cons)
-         (case which ((car) (second o)) ((cdr) (third o)) ((length) (sum->object (plus (constant 1) (->sum (part-of 'length (third o)))))) (else (list which o))))
+         (case which
+           ((car) (second o))
+           ((cdr) (third o))
+           ((length) (sum->object (plus (constant 1) (->sum (part-of 'length (third o))))))
+           (else (list which o))))
         ((eq? (car o) 'quote)
          (let ((d (second o)))
            (case which
@@ -188,12 +217,16 @@
 (define (times a b)                     ; of two sums, multiplied out
   (define (factors o) (if (and (pair? o) (eq? (car o) 'times)) (cdr o) (list o)))
   (define (one-product t u)             ; of two terms (o . k)
-    (list 'sum 0 (cons (cons 'times (fold in-order (factors (car t)) (factors (car u)))) (* (cdr t) (cdr u)))))
-  (let ((products (append-map (lambda (t) (map (lambda (u) (one-product t u)) (terms-of b))) (terms-of a))))
+    (list 'sum 0 (cons (cons 'times (fold in-order (factors (car t)) (factors (car u))))
+                       (* (cdr t) (cdr u)))))
+  (let ((products (append-map (lambda (t) (map (lambda (u) (one-product t u)) (terms-of b)))
+                              (terms-of a))))
     (sum->object (fold plus (combine (constant-of a) b (constant-of b) (combine 1 a 0 a))
                        (cons (constant (- (* (constant-of a) (constant-of b)))) products)))))
 (define (in-order o os)                 ; so that a product has one form only
-  (cond ((null? os) (list o)) ((before? o (car os)) (cons o os)) (else (cons (car os) (in-order o (cdr os))))))
+  (cond ((null? os) (list o))
+        ((before? o (car os)) (cons o os))
+        (else (cons (car os) (in-order o (cdr os))))))
 
 ;;; Facts:
 ;;;   (is o A) (isnt o A)          the value is in the type; is not in it
@@ -202,16 +235,18 @@
 ;;;   (and P ...) (or P ...)
 (define yes '(and))
 (define no '(or))
-(define (conj f g)                      ; both.  Each part is written as it is where the others are known
+(define (conj f g)                 ; both.  Each part is written as it is where the others are known
   (let* ((g (where-known f g)) (f (where-known g f)))
     (cond ((equal? f yes) g) ((equal? g yes) f) ((or (equal? f no) (equal? g no)) no)
           (else (cons 'and (append (parts-of 'and f) (parts-of 'and g)))))))
-(define (disj f g)                      ; at least one.  Each part is written as it is where the others are not so
+(define (disj f g)        ; at least one.  Each part is written as it is where the others are not so
   (let* ((g (where-denied f g)) (f (where-denied g f)))
     (cond ((equal? f no) g) ((equal? g no) f) ((or (equal? f yes) (equal? g yes)) yes)
           (else (cons 'or (append (parts-of 'or f) (parts-of 'or g)))))))
-(define (where-known f g) (fold (lambda (p g) (if (eq? (car p) 'or) g (given p (opposite p) g))) g (parts-of 'and f)))
-(define (where-denied f g) (fold (lambda (p g) (if (eq? (car p) 'and) g (given (opposite p) p g))) g (parts-of 'or f)))
+(define (where-known f g)
+  (fold (lambda (p g) (if (eq? (car p) 'or) g (given p (opposite p) g))) g (parts-of 'and f)))
+(define (where-denied f g)
+  (fold (lambda (p g) (if (eq? (car p) 'and) g (given (opposite p) p g))) g (parts-of 'or f)))
 (define (given p not-p f)
   (cond ((equal? f p) yes) ((equal? f not-p) no)
         ((eq? (car f) 'and) (rebuilt f conj p not-p)) ((eq? (car f) 'or) (rebuilt f disj p not-p))
@@ -233,13 +268,17 @@
 (define (below-zero s) (list 'ge (combine -1 s 1 (constant -1))))
 (define (at-most a b) (list 'ge (difference (->sum b) (->sum a))))
 (define (less a b) (below-zero (difference (->sum a) (->sum b))))
-(define (same a b) (let ((s (difference (->sum a) (->sum b)))) (if (null? (terms-of s)) (if (= 0 (constant-of s)) yes no) (list 'zero s))))
+(define (same a b)
+  (let ((s (difference (->sum a) (->sum b))))
+    (if (null? (terms-of s)) (if (= 0 (constant-of s)) yes no) (list 'zero s))))
 (define (substitute-in-fact s f)
   (case (car f)
     ((is isnt) (list (car f) (substitute-in-object s (second f)) (substitute s (third f))))
     ((ge zero) (list (car f) (->sum (substitute-in-object s (second f)))))
-    ((holds fails) (cons (car f) (cons (second f) (map (lambda (o) (substitute-in-object s o)) (cddr f)))))
-    (else (fold (lambda (g out) ((if (eq? (car f) 'and) conj disj) out (substitute-in-fact s g))) (list (car f)) (cdr f)))))
+    ((holds fails)
+     (cons (car f) (cons (second f) (map (lambda (o) (substitute-in-object s o)) (cddr f)))))
+    (else (fold (lambda (g out) ((if (eq? (car f) 'and) conj disj) out (substitute-in-fact s g)))
+                (list (car f)) (cdr f)))))
 
 ;;; The variables that an object is made of, and those that a fact is about.
 (define (variables-of o)
@@ -253,9 +292,10 @@
     ((holds fails) (append-map variables-of (cddr f)))
     (else (append-map variables-of-fact (cdr f)))))
 
-;;; A type may only mention what is known where it is used.  (close t limit) is t without what it says
-;;; about variables younger than limit, which is a larger type; or #f, if there is no such type.  It is
-;;; needed wherever one look at a text stands for many runs of it: in a loop, x is another x each time.
+;;; A type may only mention what is known where it is used.  (close t limit) is t without what it
+;;; says about variables younger than limit, which is a larger type; or #f, if there is no such
+;;; type.  It is needed wherever one look at a text stands for many runs of it: in a loop, x is
+;;; another x each time.
 (define (close t limit) (close-in t limit '()))
 (define (young? id limit own) (and (> id limit) (not (memv id own))))
 (define (young-object? o limit own) (any? (lambda (id) (young? id limit own)) (variables-of o)))
@@ -274,7 +314,8 @@
 (define (close-in t limit own)          ; own: the variables that the type itself binds
   (call-with-current-continuation
    (lambda (give-up)
-     (define (fixed t own) (if (equal? t (go t own)) t (give-up #f)))     ; where a larger type would be wrong
+     ;; where a larger type would be wrong
+     (define (fixed t own) (if (equal? t (go t own)) t (give-up #f)))
      (define (go t own)
        (if (not (pair? t)) t
            (case (car t)
@@ -283,18 +324,23 @@
              ((lam) (if (> (second t) limit) (give-up #f) t))
              ((such)
               (let* ((own (cons (such-name t) own)) (a (go (such-type t) own))
-                     (f (conj* (filter (lambda (f) (not (young-fact? f limit own))) (parts-of 'and (such-fact t))))))
+                     (f (conj* (filter (lambda (f) (not (young-fact? f limit own)))
+                                       (parts-of 'and (such-fact t))))))
                 (if (equal? f yes) a (list 'such (such-name t) a f))))
              ((fn)
               (let ((own (append (fn-vars t) (map first (fn-params t)) own)))
-                (make-fn (fn-vars t) (map (lambda (p) (list (first p) (fixed (second p) own))) (fn-params t))
+                (make-fn (fn-vars t)
+                         (map (lambda (p) (list (first p) (fixed (second p) own))) (fn-params t))
                          (and (fn-rest t) (fixed (fn-rest t) own)) (go (fn-result t) own)
-                         (and (fn-test t) (map (lambda (f) (if (young-fact? f limit own) yes f)) (fn-test t))))))
+                         (and (fn-test t) (map (lambda (f) (if (young-fact? f limit own) yes f))
+                                               (fn-test t))))))
              ((vec own param escape) (map (lambda (a) (fixed a own)) t))
              ((or) (join* (map (lambda (a) (go a own)) (cdr t))))
-             ((use) (if (any? (lambda (a) (and (sum? a) (young-object? a limit own))) (cddr t)) (go (unfold t) own)
-                        (cons 'use (cons (second t) (map (lambda (a) (if (sum? a) a (go a own))) (cddr t))))))
+             ((use) (if (any? (lambda (a) (and (sum? a) (young-object? a limit own))) (cddr t))
+                        (go (unfold t) own)
+                        (cons 'use (cons (second t)
+                                         (map (lambda (a) (if (sum? a) a (go a own))) (cddr t))))))
              ((rec) (if (> (second t) limit) (give-up #f))
-                    (cons 'rec (cons (second t) (map (lambda (a) (fixed a own)) (cddr t)))))
+              (cons 'rec (cons (second t) (map (lambda (a) (fixed a own)) (cddr t)))))
              (else (cons (car t) (map (lambda (a) (go a own)) (cdr t)))))))
      (go t own))))

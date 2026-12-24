@@ -51,8 +51,9 @@ def examine(entry):
         for file, old, new in patches:
             p = library / 'patina/typed' / file
             text, old, new = p.read_text(), '\n'.join(old), '\n'.join(new)
-            if text.count(old) != 1: return name, about, [f'the text to change is there {text.count(old)} times: {old[:80]}'], ''
-            p.write_text(text.replace(old, new))
+            places = list(re.finditer(r'\s+'.join(re.escape(w) for w in old.split()), text))      # line breaks do not count
+            if len(places) != 1: return name, about, [f'the text to change is there {len(places)} times: {old[:80]}'], ''
+            p.write_text(text[:places[0].start()] + new + text[places[0].end():])
         true, weak = run(here / 'lib', program), run(library, program)
     wrong = []
     if 'REFUSED CRASHES' not in true: wrong.append('the checker as it is says: ' + true.strip()[-400:])

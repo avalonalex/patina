@@ -5,7 +5,9 @@
   (: find-place (-> Integer (Listof Integer) (U (Values #t Natural) (Values #f #f))))
   (define (find-place x l)
     (let loop ((l l) (i 0))
-      (cond ((null? l) (values #f #f)) ((= x (car l)) (values #t i)) (else (loop (cdr l) (+ i 1))))))
+      (cond ((null? l) (values #f #f))
+            ((= x (car l)) (values #t i))
+            (else (loop (cdr l) (+ i 1))))))
   (: after (-> Integer (Listof Integer) Integer))
   (define (after x l)
     (call-with-values (lambda () (find-place x l)) (lambda (found? i) (if found? (+ i 1) -1))))
@@ -19,19 +21,23 @@
 (bad the-wrong-branch
   (: find-place (-> Integer (Listof Integer) (U (Values #t Natural) (Values #f #f))))
   (define (find-place x l) (values #f #f))
-  (define (after x l) (call-with-values (lambda () (find-place x l)) (lambda (found? i) (if found? 0 (+ i 1)))))
+  (define (after x l)
+    (call-with-values (lambda () (find-place x l)) (lambda (found? i) (if found? 0 (+ i 1)))))
   (after 1 '(1 2)))
 (bad they-do-not-go-together
   (: find-place (-> Integer (Listof Integer) (U (Values #t Natural) (Values #f #f))))
   (define (find-place x l) (values (pair? l) #f))
   (call-with-values (lambda () (find-place 1 '(1))) (lambda (found? i) (if found? (+ i 1) 0))))
-(good without-a-type-line              ; the first two procedures are Olin Shivers', from SRFI 132's vector-util.scm
+;; the first two procedures are Olin Shivers', from SRFI 132's vector-util.scm
+(good without-a-type-line
   (define (has-element list index)
     (cond ((zero? index) (if (pair? list) (values #t (car list)) (values #f #f)))
           ((null? list) (values #f #f))
           (else (has-element (cdr list) (- index 1)))))
   (define (list-ref-or-default list index default)
-    (call-with-values (lambda () (has-element list index)) (lambda (has? maybe) (if has? maybe default))))
+    (call-with-values
+      (lambda () (has-element list index))
+      (lambda (has? maybe) (if has? maybe default))))
   (: element-or-0 (-> (Listof Integer) Natural Integer))
   (define (element-or-0 l i) (list-ref-or-default l i 0))
   (: element-or-1 (-> (Listof Integer) Natural Integer))
@@ -43,21 +49,28 @@
 (good two-lists-from-a-loop
   (define (parts l)
     (let loop ((l l) (in '()) (out '()))
-      (cond ((null? l) (values in out)) ((even? (car l)) (loop (cdr l) (cons (car l) in) out)) (else (loop (cdr l) in (cons (car l) out))))))
+      (cond ((null? l) (values in out))
+            ((even? (car l)) (loop (cdr l) (cons (car l) in) out))
+            (else (loop (cdr l) in (cons (car l) out))))))
   (: balance (-> (Listof Integer) Integer))
-  (define (balance l) (call-with-values (lambda () (parts l)) (lambda (a b) (- (apply + a) (apply + b)))))
+  (define (balance l)
+    (call-with-values (lambda () (parts l)) (lambda (a b) (- (apply + a) (apply + b)))))
   (balance '(1 2 3 4))
   2)
 (good two-lists-from-recursion
   (: split-by (All (A) (-> (-> A Any) (Listof A) (Values (Listof A) (Listof A)))))
   (define (split-by p l)
     (if (null? l) (values '() '())
-        (let-values (((in out) (split-by p (cdr l)))) (if (p (car l)) (values (cons (car l) in) out) (values in (cons (car l) out))))))
+        (let-values (((in out) (split-by p (cdr l))))
+          (if (p (car l)) (values (cons (car l) in) out) (values in (cons (car l) out))))))
   (define (parts l)
     (if (null? l) (values '() '())
-        (let-values (((in out) (parts (cdr l)))) (if (even? (car l)) (values (cons (car l) in) out) (values in (cons (car l) out))))))
+        (let-values (((in out) (parts (cdr l))))
+          (if (even? (car l)) (values (cons (car l) in) out) (values in (cons (car l) out))))))
   (: balance (-> (Listof Integer) Integer))
-  (define (balance l) (let-values (((a b) (parts l)) ((c d) (split-by odd? l))) (- (apply + (append a d)) (apply + (append b c)))))
+  (define (balance l)
+    (let-values (((a b) (parts l)) ((c d) (split-by odd? l)))
+      (- (apply + (append a d)) (apply + (append b c)))))
   (balance '(1 2 3 4))
   4)
 (bad how-many-values
@@ -65,15 +78,22 @@
   (define-values (a b c) (two))
   a)
 (good numbers-too
-  (: around (All (A) (-> (v : (Vectorof A)) (i : Natural where (< i (vector-length v))) (Pairof A A))))
-  (define (around v i) (let-values (((a b) (if (= i 0) (values 0 0) (values (- i 1) i)))) (cons (vector-ref v a) (vector-ref v b))))
+  (: around
+     (All (A) (-> (v : (Vectorof A)) (i : Natural where (< i (vector-length v))) (Pairof A A))))
+  (define (around v i)
+    (let-values (((a b) (if (= i 0) (values 0 0) (values (- i 1) i))))
+      (cons (vector-ref v a) (vector-ref v b))))
   (list (around (vector 1 2 3) 0) (around (vector 1 2 3) 2))
   ((1 . 1) (2 . 3)))
 (bad numbers-too-far
-  (: around (All (A) (-> (v : (Vectorof A)) (i : Natural where (< i (vector-length v))) (Pairof A A))))
-  (define (around v i) (let-values (((a b) (if (= i 0) (values 0 0) (values i (+ i 1))))) (cons (vector-ref v a) (vector-ref v b))))
+  (: around
+     (All (A) (-> (v : (Vectorof A)) (i : Natural where (< i (vector-length v))) (Pairof A A))))
+  (define (around v i)
+    (let-values (((a b) (if (= i 0) (values 0 0) (values i (+ i 1)))))
+      (cons (vector-ref v a) (vector-ref v b))))
   (around (vector 1 2 3) 2))
-(bad a-flag-that-says-nothing           ; both possibilities have #t in front, so a test does not tell them apart
+;; both possibilities have #t in front, so a test does not tell them apart
+(bad a-flag-that-says-nothing
   (define (get l) (if (null? l) (values #t "none") (values #t (car l))))
   (: first-or (-> (Listof Integer) Integer))
   (define (first-or l) (let-values (((ok? x) (get l))) (if ok? (+ x 1) 0)))

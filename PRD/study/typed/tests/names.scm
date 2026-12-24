@@ -7,7 +7,9 @@
   (f 5))
 (good let-values
   (: f (-> Integer Integer))
-  (define (f a) (let-values (((a b) (values "x" a)) ((c) (+ a 1)) (l (values 1 2))) (+ (string-length a) b c (length l))))
+  (define (f a)
+    (let-values (((a b) (values "x" a)) ((c) (+ a 1)) (l (values 1 2)))
+      (+ (string-length a) b c (length l))))
   (f 5)
   14)
 (good let*-values
@@ -59,7 +61,9 @@
   (f 1))
 (bad fold-of-shadowed-accumulator
   (: f (-> (Listof Integer) Integer))
-  (define (f l) (let loop ((l l) (acc 0)) (if (null? l) acc (let ((acc (number->string acc))) (loop (cdr l) (+ acc 1))))))
+  (define (f l)
+    (let loop ((l l) (acc 0))
+      (if (null? l) acc (let ((acc (number->string acc))) (loop (cdr l) (+ acc 1))))))
   (f '(1)))
 (refused a-word-that-is-defined-here   ; an error in R7RS, and (: get T) may be a call
   (: get (-> (Listof Integer) Integer))

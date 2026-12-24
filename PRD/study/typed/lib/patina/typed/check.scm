@@ -1,14 +1,15 @@
-;;; Complaints.  places are the expressions that are being looked at, each inside the next one; readings are
-;;; the calls whose procedures are being read, the innermost first.
+;;; Complaints.  places are the expressions that are being looked at, each inside the next one;
+;;; readings are the calls whose procedures are being read, the innermost first.
 (define-record-type complaint
   (make-complaint places readings expression lines) complaint?
-  (places complaint-places) (readings complaint-readings) (expression complaint-expression) (lines complaint-lines))
+  (places complaint-places) (readings complaint-readings) (expression complaint-expression)
+  (lines complaint-lines))
 (define (complaint-place c) (and (pair? (complaint-places c)) (car (complaint-places c))))
 (define places '())
 (define readings '())
-;; `wrong` is for what makes no sense: it ends the look at this definition.  `complain` is for what may not
-;; be so: then we go on as if it was, and there can be more complaints.  They are collected, because
-;; a loop is looked at several times, and only the last look counts.
+;; `wrong` is for what makes no sense: it ends the look at this definition.  `complain` is for what
+;; may not be so: then we go on as if it was, and there can be more complaints.  They are collected,
+;; because a loop is looked at several times, and only the last look counts.
 (define collected #f)                   ; a list; or #f, if the first complaint is to end everything
 (define (wrong e . lines) (raise (make-complaint places readings e (filter (lambda (l) l) lines))))
 (define (complain e . lines)
@@ -19,19 +20,26 @@
 (define (start-work!) (set! work 0) (set! expanded 0))
 (define (work!)
   (set! work (+ work 1))
-  (if (> work work-limit) (wrong (if (pair? places) (car places) 'program) "this takes too long; type lines for the procedures and loops that are used here will help")))
+  (if (> work work-limit)
+    (wrong (if (pair? places) (car places) 'program)
+      "this takes too long; type lines for the procedures and loops that are used here will help")))
 (define (state) (list active places readings collected asked look-ahead))
 (define (set-state! s)
-  (set! active (first s)) (set! places (second s)) (set! readings (third s)) (set! collected (fourth s)) (set! asked (list-ref s 4))
+  (set! active (first s)) (set! places (second s)) (set! readings (third s))
+  (set! collected (fourth s)) (set! asked (list-ref s 4))
   (set! look-ahead (list-ref s 5)))
 (define (catch thunk k)                 ; k gets the complaint that ended the thunk, if one did
   (let* ((outer (state))
          (c (call-with-current-continuation
              (lambda (out)
                (with-exception-handler
-                (lambda (c)             ; a mistake in the checker, or a form it does not expect: that is a refusal too
+                ;; a mistake in the checker, or a form it does not expect: that is a refusal too
+                (lambda (c)
                   (cond ((complaint? c) (out c))
-                        ((error-object? c) (out (make-complaint places readings (if (pair? places) (car places) 'program) (list (list "I stumble over this:" (error-object-message c))))))
+                        ((error-object? c)
+                         (out (make-complaint places readings
+                                (if (pair? places) (car places) 'program)
+                                (list (list "I stumble over this:" (error-object-message c))))))
                         (else (raise-continuable c))))
                 (lambda () (let ((x (thunk))) (lambda () x))))))))
     (if (complaint? c) (begin (set-state! outer) (k c)) (c))))
@@ -39,7 +47,8 @@
   (let ((outer collected))
     (set! collected #f)
     (let ((x (catch thunk (lambda (c) #f)))) (set! collected outer) x)))
-(define (last-look look again?)         ; look, as long as it says that it has to be done again; only complaints of the last look count
+;; look, as long as it says that it has to be done again; only complaints of the last look count
+(define (last-look look again?)
   (let ((outer collected))
     (set! collected '())
     (let* ((x (look)) (new collected))
@@ -49,15 +58,16 @@
             (outer (set! collected (append new outer)) x)
             (else (raise (last new)))))))
 
-;;; The checker.  For an expression, in a scope, it finds a result: the type of the value; what is known
-;;; if the value counts as true, and if it is #f; an object that names the value, or #f; and what is
-;;; known as soon as there is a value at all.
+;;; The checker.  For an expression, in a scope, it finds a result: the type of the value; what is
+;;; known if the value counts as true, and if it is #f; an object that names the value, or #f; and
+;;; what is known as soon as there is a value at all.
 (define-record-type result
   (make-result type then else object after) result?
-  (type result-type) (then result-then) (else result-else) (object result-object) (after result-after))
+  (type result-type) (then result-then) (else result-else) (object result-object)
+  (after result-after))
 (define (value type . more)             ; a type, and perhaps the object, and what is known
   (make-result type (if (fits? type 'false) no yes) (if (none? (meet type 'false)) no yes)
-               (and (pair? more) (car more)) (if (and (pair? more) (pair? (cdr more))) (second more) yes)))
+    (and (pair? more) (car more)) (if (and (pair? more) (pair? (cdr more))) (second more) yes)))
 (define (answer then else) (make-result boolean then else #f yes))      ; of a test
 (define never (make-result none no no #f no))                           ; of what does not return
 (define (never? r) (none? (result-type r)))
@@ -66,31 +76,39 @@
 (define (named r)                       ; the same, with an object
   (if (or (result-object r) (never? r)) r
       (let* ((t (result-type r)) (then (result-then r)) (else (result-else r)) (x (fresh-for t)))
-        (if (or (equal? then no) (equal? else no)) (make-result t then else x (conj (list 'is x t) (result-after r)))
-            (make-result t (conj (list 'isnt x 'false) then) (conj (list 'is x 'false) else) x (conj (list 'is x t) (result-after r)))))))
+        (if (or (equal? then no) (equal? else no))
+            (make-result t then else x (conj (list 'is x t) (result-after r)))
+            (make-result t (conj (list 'isnt x 'false) then) (conj (list 'is x 'false) else) x
+                         (conj (list 'is x t) (result-after r)))))))
 (define (still r sc)                    ; r again, where more is known of it
   (make-result (type-now r sc) (result-then r) (result-else r) (result-object r) yes))
 (define (good? r t sc) (or (never? r) (not sc) (sub (type-now r sc) t sc '() (result-object r))))
 (define (also r f)                      ; f was known before
-  (make-result (result-type r) (result-then r) (result-else r) (result-object r) (conj f (result-after r))))
+  (make-result (result-type r) (result-then r) (result-else r) (result-object r)
+               (conj f (result-after r))))
 (define (and-then r f)                  ; f is known as soon as r is there
-  (make-result (result-type r) (result-then r) (result-else r) (result-object r) (conj (result-after r) f)))
-(define (of-type t r) (make-result t (result-then r) (result-else r) (result-object r) (result-after r)))
+  (make-result (result-type r) (result-then r) (result-else r) (result-object r)
+               (conj (result-after r) f)))
+(define (of-type t r)
+  (make-result t (result-then r) (result-else r) (result-object r) (result-after r)))
 (define (learn r sc)                    ; the scope where the value of r is there
   (let ((sc (if (never? r) #f (assume (result-after r) sc))) (o (result-object r)))
-    (if (and sc o (not (sum? o)) (any? (lambda (t) (tagged? t 'such)) (parts (result-type r)))) (assume (list 'is o (result-type r)) sc) sc)))
+    (if (and sc o (not (sum? o)) (any? (lambda (t) (tagged? t 'such)) (parts (result-type r))))
+        (assume (list 'is o (result-type r)) sc) sc)))
 (define (learn* rs sc) (fold learn sc rs))
 (define (afters rs) (conj* (map result-after rs)))
 (define (type-now r sc)                 ; the type of a value, with all that was learned since
   (let ((o (result-object r)) (t (result-type r)))
     (define (possible m)                ; of several values that go together, one possibility
-      (let ((ts (map (lambda (o t) (meet (type-of o sc) t)) (cdr o) (cdr m)))) (if (any? none? ts) none (cons 'many ts))))
+      (let ((ts (map (lambda (o t) (meet (type-of o sc) t)) (cdr o) (cdr m))))
+        (if (any? none? ts) none (cons 'many ts))))
     (cond ((or (not o) (sum? o) (not sc)) t)
-          ((and (tagged? o 'values) (eqv? (how-many t) (length (cdr o)))) (join* (map possible (parts t))))
+          ((and (tagged? o 'values) (eqv? (how-many t) (length (cdr o))))
+           (join* (map possible (parts t))))
           (else (type-of o sc)))))
 
-;;; type-it: the result of the expression e in the scope sc; if want is a type, the value must have it.
-;;; A scope of #f is a place that is never reached: nothing is wrong there.
+;;; type-it: the result of the expression e in the scope sc; if want is a type, the value must have
+;;; it.  A scope of #f is a place that is never reached: nothing is wrong there.
 (define (type-it e sc want)
   (work!)
   (cond ((not sc) never)
@@ -102,7 +120,9 @@
            (let ((r (case (and b (car b))
                       ((special) (well-formed! e (cdr b)) ((cdr b) e sc want))
                       ((syntax) (type-it (expand e (cdr b) sc) sc want))
-                      (else (if (not (list? e)) (wrong e "a call is a list, and this ends with a dot and something else"))
+                      (else (if (not (list? e))
+                                (wrong e
+                                  "a call is a list, and this ends with a dot and something else"))
                             (accept e (call e sc want) sc want)))))
              (set! places outer)
              r)))
@@ -118,41 +138,70 @@
   (let* ((t (type-now r sc)) (o (result-object r)))
     (if (and (tagged? want 'such) (sub t (such-type want) sc '() o))
         (unproved e (such-fact-of want o) sc)
-        (let* ((some (join* (filter (lambda (m) (not (sub m want sc '() o))) (parts t)))) (unfit (if (none? some) t some)) (part? (not (equal? unfit t))))
-          (complain e (if (equal? e (show unfit)) (list (vector e) "has to be" (vector (show want))) (list (vector e) (if part? "can be" "is") (vector (show unfit)) "and has to be" (vector (show want)))) (why-unknown e t sc))))))
+        (let* ((some (join* (filter (lambda (m) (not (sub m want sc '() o))) (parts t))))
+               (unfit (if (none? some) t some)) (part? (not (equal? unfit t))))
+          (complain e (if (equal? e (show unfit)) (list (vector e) "has to be" (vector (show want)))
+                          (list (vector e) (if part? "can be" "is") (vector (show unfit))
+                                "and has to be" (vector (show want))))
+                    (why-unknown e t sc))))))
 (define (why-unknown e t sc)            ; a hint, for what a test cannot tell
   (let ((b (and (identifier? e) (lookup e sc))))
-    (cond ((and b (eq? (car b) 'assigned)) (list e "is assigned somewhere, so a test does not tell what it is later: give the value a name with let, and test that"))
-          ((and (pair? e) (memq (car e) '(vector-ref hash-table-ref/default))) (list "each reading can give another value: give this one a name with let, and test that"))
+    (cond ((and b (eq? (car b) 'assigned))
+           (list e "is assigned somewhere, so a test does not tell what it is later:"
+                 "give the value a name with let, and test that"))
+          ((and (pair? e) (memq (car e) '(vector-ref hash-table-ref/default)))
+           (list
+            "each reading can give another value: give this one a name with let, and test that"))
           (else #f))))
 
-;; A fact that cannot be shown.  Numbers for which all that is known is true, and the fact is not, say more
-;; than what is known; without them, what is known about the same things may help.
+;; A fact that cannot be shown.  Numbers for which all that is known is true, and the fact is not,
+;; say more than what is known; without them, what is known about the same things may help.
 (define (unproved e f sc)
   (let ((gap (first-gap f sc)))
     (if (not (memq (car gap) '(ge zero or))) (complain e (list "I cannot see that" (show-fact gap)))
-        (let* ((sums (sums-of gap)) (near (filter (lambda (s) (not (member s sums))) (related sums sc)))
-               (example (any? (lambda (case) (let ((a (solve (append case near)))) (and (eq? (car a) 'yes) (any? (lambda (example) example) ((cdr a)))))) (cases-of (opposite gap))))
-               (objects (fold (lambda (s os) (fold (lambda (t os) (if (member (car t) os) os (cons (car t) os))) os (terms-of s))) '() sums)))
+        (let* ((sums (sums-of gap))
+               (near (filter (lambda (s) (not (member s sums))) (related sums sc)))
+               (example (any? (lambda (case)
+                                (let ((a (solve (append case near))))
+                                  (and (eq? (car a) 'yes)
+                                       (any? (lambda (example) example) ((cdr a))))))
+                              (cases-of (opposite gap))))
+               (objects (fold (lambda (s os)
+                                (fold (lambda (t os) (if (member (car t) os) os (cons (car t) os)))
+                                      os (terms-of s)))
+                              '() sums)))
           (complain e (list "I cannot see that" (show-fact gap))
-            (if example (cons "it is not so if" (separated "and" (map (lambda (o) (list '= (show-object o) (let ((b (assoc o example))) (if b (cdr b) 0)))) (reverse objects))))
-                (let ((known (needed-only (filter (lambda (s) (member s (scope-sums sc))) near)))) (and (pair? known) (cons "I do see that" (separated "and" (map show-fact (paired known))))))))))))
-(define (separated word l) (if (or (null? l) (null? (cdr l))) l (cons (car l) (cons word (separated word (cdr l))))))
-(define (sums-of f) (case (car f) ((ge zero) (list (second f))) ((and or) (append-map sums-of (cdr f))) (else '())))
-(define (cases-of f)                    ; a list of lists of sums: f is true if all sums of one list are at least 0
+            (if example (cons "it is not so if"
+                          (separated "and" (map (lambda (o)
+                                                  (list '= (show-object o)
+                                                    (let ((b (assoc o example))) (if b (cdr b) 0))))
+                                                (reverse objects))))
+                (let ((known (needed-only (filter (lambda (s) (member s (scope-sums sc))) near))))
+                  (and (pair? known) (cons "I do see that"
+                                           (separated "and" (map show-fact (paired known))))))))))))
+(define (separated word l)
+  (if (or (null? l) (null? (cdr l))) l (cons (car l) (cons word (separated word (cdr l))))))
+(define (sums-of f)
+  (case (car f) ((ge zero) (list (second f))) ((and or) (append-map sums-of (cdr f))) (else '())))
+(define (cases-of f)     ; a list of lists of sums: f is true if all sums of one list are at least 0
   (case (car f)
     ((ge) (list (list (second f)))) ((zero) (list (list (second f) (negative (second f)))))
     ((or) (append-map cases-of (cdr f)))
-    ((and) (fold (lambda (g out) (append-map (lambda (a) (map (lambda (b) (append a b)) out)) (cases-of g))) '(()) (cdr f)))
+    ((and) (fold (lambda (g out)
+                   (append-map (lambda (a) (map (lambda (b) (append a b)) out)) (cases-of g)))
+                 '(()) (cdr f)))
     (else '())))
 (define (needed-only sums)              ; without those that follow from the others
   (let loop ((left sums) (kept '()))
     (cond ((null? left) (reverse kept))
-          ((possible? (cons (second (below-zero (car left))) (append kept (cdr left)))) (loop (cdr left) (cons (car left) kept)))
+          ((possible? (cons (second (below-zero (car left))) (append kept (cdr left))))
+           (loop (cdr left) (cons (car left) kept)))
           (else (loop (cdr left) kept)))))
 (define (paired sums)                   ; s >= 0 and -s >= 0 are s = 0
   (cond ((null? sums) '())
-        ((member (negative (car sums)) (cdr sums)) (cons (list 'zero (car sums)) (paired (filter (lambda (s) (not (equal? s (negative (car sums))))) (cdr sums)))))
+        ((member (negative (car sums)) (cdr sums))
+         (cons (list 'zero (car sums))
+               (paired (filter (lambda (s) (not (equal? s (negative (car sums))))) (cdr sums)))))
         (else (cons (list 'ge (car sums)) (paired (cdr sums))))))
 (define (first-gap f sc)
   (if (eq? (car f) 'and) (first-gap (find? (lambda (g) (not (prove g sc))) (cdr f)) sc) f))
@@ -169,9 +218,11 @@
       ((type) (wrong x "this is a type, and not a value"))
       ((special syntax) (wrong x "this is the name of a form, and not a value"))
       (else (wrong x (why-no-type x))))))
-(define (why-no-type x) (list "I know no type for" x))        ; the file checker knows where names come from, and says more
-(define (result-named o sc) (make-result (if (sum? o) 'int (type-of o sc)) (list 'isnt o 'false) (list 'is o 'false) o yes))
-(define (each-value r sc)               ; the results that r stands for: several, if it is made with `values`
+;; the file checker knows where names come from, and says more
+(define (why-no-type x) (list "I know no type for" x))
+(define (result-named o sc)
+  (make-result (if (sum? o) 'int (type-of o sc)) (list 'isnt o 'false) (list 'is o 'false) o yes))
+(define (each-value r sc)      ; the results that r stands for: several, if it is made with `values`
   (let ((o (result-object r)) (t (type-now r sc)))
     (cond ((tagged? o 'values) (map (lambda (o) (result-named o sc)) (cdr o)))
           (else (list (still (named r) sc))))))
@@ -185,15 +236,19 @@
     (if (tagged? (result-type f) 'rule)
         ((second (result-type f)) e sc want)
         (let* ((rs (type-all (cdr e) sc)) (r (call-with f rs e sc want)))
-          (if (and (fits? (result-type r) boolean) (identifier? (car e)) (not (says-all? (result-type f))) (steady? (car e) sc))
-              (let ((said (cons (cddr (lookup (car e) sc)) (map result-object rs))))      ; this will always be its answer
-                (make-result (result-type r) (conj (cons 'holds said) (result-then r)) (conj (cons 'fails said) (result-else r)) (result-object r) (result-after r)))
+          (if (and (fits? (result-type r) boolean) (identifier? (car e))
+                   (not (says-all? (result-type f))) (steady? (car e) sc))
+              ;; this will always be its answer
+              (let ((said (cons (cddr (lookup (car e) sc)) (map result-object rs))))
+                (make-result (result-type r) (conj (cons 'holds said) (result-then r))
+                  (conj (cons 'fails said) (result-else r)) (result-object r) (result-after r)))
               r)))))
 (define (says-all? f)                   ; does the type tell all that the answer means?
   (and (tagged? f 'fn) (fn-test f) (equal? (second (fn-test f)) (opposite (first (fn-test f))))))
 (define (call-with f rs e sc want)      ; the procedure and the arguments are results
   (let* ((rs (map named rs)) (inside (learn* (cons f rs) sc)))
-    (if (not inside) never (also (apply-type (result-type f) rs e inside want) (afters (cons f rs))))))
+    (if (not inside) never
+        (also (apply-type (result-type f) rs e inside want) (afters (cons f rs))))))
 (define (apply-type t rs e sc want)
   (case (tag t)
     ((fn) (apply-procedure t rs e sc want))
@@ -202,11 +257,16 @@
     ((lam) (apply-text t rs e sc want))
     ((param) (if (pair? rs) (wrong e "a parameter takes no arguments")) (value (second t)))
     ((escape) (escape-with t rs e sc))
-    ((or use) (let ((ms (members t))) (if (null? ms) never (value (join* (map (lambda (m) (result-type (apply-type m rs e sc want))) ms))))))
+    ((or use)
+     (let ((ms (members t)))
+       (if (null? ms) never
+           (value (join* (map (lambda (m) (result-type (apply-type m rs e sc want))) ms))))))
     (else (wrong e (list "this is called, and it is" (vector (show t)))))))
-(define (apply-one-of fs rs e sc want)  ; the first that fits; if none does, the first with the right number of parameters
+;; the first that fits; if none does, the first with the right number of parameters
+(define (apply-one-of fs rs e sc want)
   (let* ((fitting (filter (lambda (f) (or (not (tagged? f 'fn 'lam)) (takes? f (length rs)))) fs)))
-    (if (null? fitting) (wrong e (list "this does not take" (length rs) (if (= 1 (length rs)) "argument" "arguments"))))
+    (if (null? fitting) (wrong e (list "this does not take" (length rs)
+                                       (if (= 1 (length rs)) "argument" "arguments"))))
     (let loop ((left fitting))
       (cond ((null? left) (apply-type (car fitting) rs e sc want))
             ((attempt (lambda () (apply-type (car left) rs e sc want))))
@@ -214,70 +274,111 @@
 (define (takes? f n)
   (define (count formals) (if (pair? formals) (+ 1 (count (cdr formals))) 0))
   (if (tagged? f 'lam)
-      (let ((formals (text-formals (text-of f)))) (or (= n (count formals)) (and (> n (count formals)) (not (list? formals)))))
+      (let ((formals (text-formals (text-of f))))
+        (or (= n (count formals)) (and (> n (count formals)) (not (list? formals)))))
       (or (= n (length (fn-params f))) (and (fn-rest f) (> n (length (fn-params f)))))))
 (define (argument e i) (if (and (pair? e) (list? e) (> (length e) (+ i 1))) (list-ref e (+ i 1)) e))
 (define (apply-procedure t rs e sc want)
   (if (not (takes? t (length rs)))
-      (wrong e (list "this takes" (length (fn-params t)) (if (= 1 (length (fn-params t))) "argument" "arguments") (if (fn-rest t) "or more, and gets" "and gets") (length rs))))
+      (wrong e (list "this takes" (length (fn-params t))
+                     (if (= 1 (length (fn-params t))) "argument" "arguments")
+                     (if (fn-rest t) "or more, and gets" "and gets") (length rs))))
   (let* ((opened (map (lambda (v) (list (fresh (spelling v)) '() '())) (fn-vars t)))
          (t (instance t (map (lambda (o) (list 'var (car o))) opened)))
-         (names (let loop ((ps (fn-params t)) (rs rs)) (if (null? ps) '() (cons (cons (first (car ps)) (result-object (car rs))) (loop (cdr ps) (cdr rs))))))
+         (names (let loop ((ps (fn-params t)) (rs rs))
+                  (if (null? ps) '() (cons (cons (first (car ps)) (result-object (car rs)))
+                                           (loop (cdr ps) (cdr rs))))))
          (wants (let loop ((ps (fn-params t)) (rs rs))
-                  (cond ((null? rs) '()) ((null? ps) (cons (fn-rest t) (loop ps (cdr rs)))) (else (cons (substitute names (second (car ps))) (loop (cdr ps) (cdr rs))))))))
-    (define hinted                      ; what is wanted of the result says something about the variables
-      (or (and want (pair? opened) (sub (plain (substitute names (fn-result t))) (plain want) sc opened #f)) opened))
-    (define (fit texts? s)              ; first the values, then the procedures without a type: by then more is known
+                  (cond ((null? rs) '())
+                        ((null? ps) (cons (fn-rest t) (loop ps (cdr rs))))
+                        (else (cons (substitute names (second (car ps)))
+                                    (loop (cdr ps) (cdr rs))))))))
+    (define hinted                 ; what is wanted of the result says something about the variables
+      (or (and want (pair? opened)
+               (sub (plain (substitute names (fn-result t))) (plain want) sc opened #f))
+          opened))
+    ;; first the values, then the procedures without a type: by then more is known
+    (define (fit texts? s)
       (fold (lambda (i s)
               (let* ((r (list-ref rs i)) (want (list-ref wants i)) (type (type-now r sc)))
                 (if (eq? texts? (tagged? type 'lam 'both 'rule))
-                    (or (sub type want sc s (result-object r)) (begin (mismatch (argument e i) r (substitute (filter (lambda (b) (not (none? (cdr b)))) (solution s)) want) sc) s))
+                    (or (sub type want sc s (result-object r))
+                        (begin
+                          (mismatch (argument e i) r
+                                    (substitute
+                                      (filter (lambda (b) (not (none? (cdr b)))) (solution s)) want)
+                                    sc)
+                          s))
                     s)))
             s (count-from 0 rs)))
-    (let* ((s (solution (fit #t (fit #f hinted)))) (out (substitute s (substitute names (fn-result t)))) (test (fn-test t)))
+    (let* ((s (solution (fit #t (fit #f hinted))))
+           (out (substitute s (substitute names (fn-result t)))) (test (fn-test t)))
       (if test
-          (let ((facts (map (lambda (f) (substitute-in-fact (append s names) f)) test))) (answer (first facts) (second facts)))
+          (let ((facts (map (lambda (f) (substitute-in-fact (append s names) f)) test)))
+            (answer (first facts) (second facts)))
           (result-of-type out)))))
-(define (result-of-type t)              ; if its condition says which value it is, that is the object
+(define (result-of-type t)             ; if its condition says which value it is, that is the object
   (if (not (tagged? t 'such)) (value t)
       (let* ((x (such-name t)) (facts (parts-of 'and (such-fact t)))
-             (equation (find? (lambda (f) (and (eq? (car f) 'zero) (memv (coefficient x (second f)) '(1 -1)))) facts)))
+             (equation (find? (lambda (f)
+                                (and (eq? (car f) 'zero) (memv (coefficient x (second f)) '(1 -1))))
+                              facts)))
         (if (not equation) (named (value t))
-            (let* ((s (second equation)) (k (coefficient x s)) (o (sum->object (combine (- k) (combine 1 s (- k) (->sum x)) 0 s))))
-              (value (such-type t) o (substitute-in-fact (list (cons x o)) (conj* (filter (lambda (f) (not (eq? f equation))) facts)))))))))
+            (let* ((s (second equation)) (k (coefficient x s))
+                   (o (sum->object (combine (- k) (combine 1 s (- k) (->sum x)) 0 s))))
+              (value (such-type t) o
+                     (substitute-in-fact (list (cons x o))
+                       (conj* (filter (lambda (f) (not (eq? f equation))) facts)))))))))
 
 ;;; A variable that is assigned somewhere has a cell, with the type of everything it is given.
 (define-record-type cell
   (make-cell type fixed? age changed? closed?) cell?
   (type cell-type set-cell-type!)       ; fixed?: it was declared
-  (fixed? cell-fixed?) (age cell-age) (changed? cell-changed? set-cell-changed!) (closed? cell-closed? set-cell-closed!))
+  (fixed? cell-fixed?) (age cell-age) (changed? cell-changed? set-cell-changed!)
+  (closed? cell-closed? set-cell-closed!))
 (define (new-cell type fixed?) (make-cell type fixed? counter #f #f))
 (define (put-in-cell! c e r sc)
   (cond ((or (never? r) (sub (type-now r sc) (cell-type c) sc '() (result-object r))) #t)
         ((cell-fixed? c) (mismatch e r (cell-type c) sc))
-        ((cell-closed? c) (wrong e "this is assigned where I can no longer follow it; say the type of the variable"))
-        (else (set-cell-type! c (widen (cell-type c) (type-now r sc) (cell-age c) e)) (set-cell-changed! c #t))))
+        ((cell-closed? c)
+         (wrong e "this is assigned where I can no longer follow it; say the type of the variable"))
+        (else (set-cell-type! c (widen (cell-type c) (type-now r sc) (cell-age c) e))
+              (set-cell-changed! c #t))))
 (define (settle cells look)             ; look again, until no look puts something new into a cell
   (if (every? cell-fixed? cells) (look)
-      (let ((r (last-look look (lambda (r) (let ((again? (any? cell-changed? cells))) (for-each (lambda (c) (set-cell-changed! c #f)) cells) again?)))))
+      (let ((r (last-look look (lambda (r)
+                                 (let ((again? (any? cell-changed? cells)))
+                                   (for-each (lambda (c) (set-cell-changed! c #f)) cells)
+                                   again?)))))
         (for-each (lambda (c) (set-cell-closed! c #t)) cells)
         r)))
 
-;;; A type that has to hold for many values, made from the types of some.  What is only true of one of
-;;; them goes; and a list that grows is a list of any length.
+;;; A type that has to hold for many values, made from the types of some.  What is only true of one
+;;; of them goes; and a list that grows is a list of any length.
 (define (widen old new limit e)
-  (let* ((new (or (close (in-each general-list (widened new)) limit) (wrong e "the type of this mentions something that is not known outside; say its type with ann")))
+  (let* ((new (or (close (in-each general-list (widened new)) limit)
+                  (wrong e (list "the type of this mentions something that is not known outside;"
+                                 "say its type with ann"))))
          (t (join old new)))
     (if (equal? t old) old (in-each general-list t))))
 (define (in-each f t)                   ; f of the type t, or of each of several values
   (if (several? t) (join* (map (lambda (m) (cons 'many (map f (cdr m)))) (parts t))) (f t)))
 (define (widened t)
-  (cond ((tagged? t 'such) (if (equal? (such-fact t) (list 'ge (->sum (such-name t)))) t (widened (such-type t))))
-        ((tagged? t 'text) 'string) ((tagged? t 'many) (cons 'many (map widened (cdr t)))) ((tagged? t 'or) (join* (map widened (cdr t)))) (else t)))
+  (cond ((tagged? t 'such)
+         (if (equal? (such-fact t) (list 'ge (->sum (such-name t)))) t (widened (such-type t))))
+        ((tagged? t 'text) 'string) ((tagged? t 'many) (cons 'many (map widened (cdr t))))
+        ((tagged? t 'or) (join* (map widened (cdr t)))) (else t)))
 (define (general-list t)                ; () or (x . ()) or (y . (x . ())) ... is a list
-  (let* ((ms (parts t)) (lists (filter (lambda (m) (or (eq? m 'null) (list-type? m) (and (tagged? m 'pair) (fits? m any-list)))) ms)))
+  (let* ((ms (parts t)) (lists (filter (lambda (m)
+                                         (or (eq? m 'null) (list-type? m)
+                                             (and (tagged? m 'pair) (fits? m any-list))))
+                                       ms)))
     (define (element t)
-      (cond ((tagged? t 'pair) (join (second t) (element (third t)))) ((tagged? t 'or) (join* (map element (cdr t)))) ((list-type? t) (third t)) (else none)))
+      (cond ((tagged? t 'pair) (join (second t) (element (third t))))
+            ((tagged? t 'or) (join* (map element (cdr t))))
+            ((list-type? t) (third t))
+            (else none)))
     (if (and (pair? lists) (pair? (cdr lists)) (any? (lambda (m) (tagged? m 'pair)) lists))
-        (join (list-of (join* (map element lists))) (join* (filter (lambda (m) (not (memq m lists))) ms)))
+        (join (list-of (join* (map element lists)))
+              (join* (filter (lambda (m) (not (memq m lists))) ms)))
         t)))

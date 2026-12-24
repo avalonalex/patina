@@ -1,5 +1,7 @@
 ;;; Type lines for (patina bitvector), which is not changed for them.
-(: %make-u1vector (-> (length : Natural) (bytes : Bytevector where (<= length (* 8 (bytevector-length bytes)))) <u1vector>))
+(: %make-u1vector
+   (-> (length : Natural) (bytes : Bytevector where (<= length (* 8 (bytevector-length bytes))))
+       <u1vector>))
 (: make-u1vector (-> Any Any * <u1vector>))
 (: u1vector-ref (-> <u1vector> Any Integer))
 (: u1vector-set! (-> <u1vector> Any Any Void))
