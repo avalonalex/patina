@@ -16,6 +16,9 @@
     ((_ axioms x) (answer (command print-axioms 'x)))
     ((_ x) (answer (command print-declaration 'x)))))
 (define-syntax axioms (syntax-rules () ((_ x) (axioms-used env 'x))))
+(define-syntax show-proof
+  (syntax-rules () ((_ x ...) (answer (command show-example 'example '(x ...))))))
+(define (show-example . args) (parameterize ((trace-proofs #t)) (apply declare! args)))
 
 ;;; An error is raised again where the command was written, so that an
 ;;; implementation which reports places points at the command, not in here.
@@ -24,6 +27,7 @@
 (define (answer r) (if (failure? r) (error (failure-text r)) r))
 (define (command p . args)
   (guard (e ((error-object? e) (make-failure (explain (car (reverse args)) args e))))
+    (set-current-tactic! #f)
     (apply p args)))
 
 (define (explain x args e)
@@ -39,8 +43,11 @@
                (if (and (pair? x) (not (eq? (car args) 'example)))
                    (begin (put " ") (put (if (pair? (car x)) (caar x) (car x)))))
                (put " is refused\n  ")))
-    (put (error-object-message e))
-    (for-each (lambda (i) (put " ") (put i)) (error-object-irritants e))
+    (let ((t (current-tactic)))
+      (if t (begin (put "at ") (put (car t)) (put "\n  ")))
+      (put (error-object-message e))
+      (for-each (lambda (i) (put " ") (put i)) (error-object-irritants e))
+      (if t (begin (put "\n  the goal was: ") (put (cdr t)))))
     (get-output-string out)))
 
 (define (start!) (reset-holes!) (set-current-env! env))
@@ -193,6 +200,7 @@
         (for-each (lambda (e) (if (environment-ref env e) (proof-error "already declared" e)))
                   equations)
         (add-definition! env name (parameters-of full-type value) full-type value)
+        (set-equations! name equations)
         (for-each (lambda (equation clause) (declare-equation! equation name bs x clause d))
                   equations clauses)
         name))))
