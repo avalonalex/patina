@@ -1961,7 +1961,7 @@ fails as vacuous, as `bytes-reclaimed` > 0 guards the reclamation proofs.
 | Boost decay | the livelock boost (×1.5 after two majors that each free under 1%) decays: at the first major that frees more than 10%, the target is recomputed from 2·L |
 
 **Outside the contract:** growing name or live sets (class D: a fresh top-level name cost 365 B at `28a94f8` [P], and
-180 B at `eval-fresh-names`' pin since the steady-state lane began on 2026-10-07; the oracles 400–484; the lane fails a
+180 B at `eval-fresh-names`' pin when the steady-state lane began on 2026-10-07, 158 B since 5d ([#1056]); the oracles 400–484; the lane fails a
 20% regression); weak tables keyed by fresh interned symbols (class D: a weak reference keeps an interned symbol
 alive, decision 11, §9.5); threads blocked for ever (decision 23); partly occupied blocks before stage 8; `NoGcScope`
 windows, which may overshoot F(L) by [K16](#k16)'s bound, and by more in the shapes that [K16](#k16) leaves outside its
