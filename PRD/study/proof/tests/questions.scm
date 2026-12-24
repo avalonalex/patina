@@ -22,6 +22,11 @@
                ((@ Quot.mk 1) Nat same-parity 3))))
 (ask "Quot.ind waits for its last argument"
      (normal '((@ Quot.ind 1) Nat same-parity (fun ((q z2)) True) (fun ((a Nat)) True.intro))))
+;; A recursor without its last argument cannot begin, and equals the function that supplies one.
+(define predecessor '((@ Nat.rec 1) (fun ((n Nat)) Nat) 0 (fun ((n Nat) (r Nat)) n)))
+(ask "a recursor waits for its number" (normal predecessor))
+(ask "a recursor without its number is a function"
+     (same? predecessor `(fun ((n Nat)) ,(append predecessor '(n)))))
 ;; The proof never finishes, so a kernel that computes it does not answer.
 (ask "a pair is taken out of a proof that never ends"
      (normal '((@ And.rec 1) True True (fun ((h (And True True))) Nat) (fun ((a True) (b True)) 3)

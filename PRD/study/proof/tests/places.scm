@@ -3,7 +3,7 @@
 ;;; parameter, and one part stands in another.  The questions: does the door notice
 ;;; what does not belong there, and do binding, filling in and changing levels reach
 ;;; the place?  A kernel that forgets one place looks healthy for a long time.
-(import (scheme base) (scheme cxr) (scheme write) (patina proof kernel))
+(import (scheme base) (scheme cxr) (scheme write) (scheme process-context) (patina proof kernel))
 (define nat (mk-const 'Nat '()))
 (define zero (mk-const 'Nat.zero '()))
 ;; A part: its name, how many binders it is under, and the term around it.
@@ -90,3 +90,4 @@
  places)
 (display (length places)) (display " places in terms, ")
 (display wrong) (display " mistakes") (newline)
+(if (> wrong 0) (exit 1))

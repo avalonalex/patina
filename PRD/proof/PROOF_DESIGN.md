@@ -20,8 +20,8 @@ first: each chapter explains one part of Lean and then shows the same part in Sc
 | Why should one trust it? | Finding a proof is hard, and anything may help. Checking it is easy, and one small program does it: the *kernel* | [2](#2-finding-is-hard-checking-is-easy), [9](#9-how-a-kernel-goes-wrong) |
 | What does the kernel do? | It checks types, and for that it has to run programs that contain unknown values | [3](#3-terms)–[8](#8-quotients-and-axioms) |
 | What does everything else do? | It fills in what you left out, runs tactics, turns recursion into something the kernel knows, and makes machine code | [10](#10-filling-in-what-you-left-out)–[14](#14-a-program-that-is-proved-right) |
-| Can Scheme do that? | Yes. A kernel of 800 lines, 1,800 more for everything around it, and a ladder of 48 theorems from "p implies p" to "p or not p" by way of `reverse` and Cantor | [16](#16-the-ladder) |
-| How sure are we? | Lean's own kernel was given the same declarations. It gives the same verdicts, makes the same recursors, and accepts the whole ladder as this library wrote it. Our kernel refuses 15 complete proofs of `False`, and each of them gets through on a copy that lacks the guard against it. A second kernel, which computes in another way, and a checker in Python agree with it. Of 57 mistakes planted in the kernel, the tests find all | [20](#20-how-it-is-tested) |
+| Can Scheme do that? | Yes. A kernel of 800 lines, 1,900 more for everything around it, and a ladder of 48 theorems from "p implies p" to "p or not p" by way of `reverse` and Cantor | [16](#16-the-ladder) |
+| How sure are we? | Lean's own kernel was given the same declarations. It gives the same verdicts, but for a few that are marked, makes the same recursors, and accepts the whole ladder as this library wrote it. Our kernel refuses 15 complete proofs of `False`, and each of them gets through on a copy that lacks the guard against it. A second kernel, which computes in another way, and a checker in Python agree with it. The tests find all 72 mistakes that we planted in the kernel, and of the 3,800 that a script made by itself they miss only harmless ones | [20](#20-how-it-is-tested) |
 | Is it fast enough? | A theorem takes a few milliseconds, loading the library a third of a second | [21](#21-how-fast-it-is) |
 | Does it need changes to Patina? | No. It is a library in portable Scheme | [19](#19-what-it-asks-of-patina) |
 
@@ -58,9 +58,15 @@ cargo build --release
 ```
 
 Then `(import (scheme write) (patina proof))`, and type what you read. A declaration that is accepted answers with its
-name. The Scheme blocks of one chapter belong together, in order. Start a new REPL for the next chapter, because a name
-can be declared only once. What a program prints stands below it. The Lean blocks can be pasted into
+name. A refusal is a Scheme error, and the REPL prints a few words more around the message that stands here. The Scheme
+blocks of one chapter belong together, in order. Start a new REPL for the next chapter, because a name can be declared
+only once. What a program prints stands below it. The Lean blocks can be pasted into
 [live.lean-lang.org](https://live.lean-lang.org/). The exercises have [answers](../study/proof/tests/exercises.scm).
+
+Some blocks are excerpts, and those are for reading, not for typing. Chapters 3 to 6 quote `kernel.scm`, chapter 7
+`prelude.scm`, chapter 11 `tactic.scm`, chapter 13 `reflection.scm` and chapter 14 `sort.scm`. Some need what stands
+before them in their file, some are in the library already, and one would put the kernel's `check` in the place of the
+command.
 
 None of this was typed from memory. A [script](../study/proof/check-document.py) runs every Scheme example on Patina's
 two backends, on chibi and on Gauche, and compares the output with the text. The Lean examples were run in Lean 4.37.1
@@ -140,8 +146,9 @@ Griffin's [discovery of 1990](https://doi.org/10.1145/96709.96714).
 **What Scheme does not have.** Three things must be added before a language can be used this way, and most of this
 document is about them.
 
-1. *Types that mention values.* `(= (+ n 0) n)` is a type with the program `(+ n 0)` in it. To see whether a proof fits
-   its statement the checker must run programs, and programs with unknown values in them ([chapter
+1. *Types that mention values.* `(= (+ n 0) n)` is a type with the program `(+ n 0)` in it. (`=` is no test here, and
+   never answers `#f`. `(= 1 2)` is a statement as well. It only has no proof.) To see whether a proof fits its
+   statement the checker must run programs, and programs with unknown values in them ([chapter
    6](#6-equal-by-computing)).
 2. *Programs that always finish.* `(define (loop x) (loop x))` could be given the type "P implies Q" for any P and Q,
    so with free recursion everything would have a proof ([chapters 7](#7-inductive-types-and-recursors) and
@@ -453,7 +460,9 @@ several real bugs have been exactly that.
 kernel wants to know, in this order: Is the name still unused? Is no universe parameter listed twice? Do all variables
 and universe parameters belong to something? Is the type a type? Is it a *statement*, that is, does it live in `Prop`?
 Do the variables of the proof belong to something too, and does it have that type? A definition is the same without the
-fifth question; an axiom stops after the fourth.
+fifth question; an axiom stops after the fourth. One difference shows only later. The name of a definition can be
+replaced by its value ([chapter 6](#6-equal-by-computing)), the name of a theorem never: what was proved matters, and
+not how.
 
 ```scheme
 (theorem five Nat 5)
@@ -537,8 +546,8 @@ Four more are not steps, but things the comparison knows about two terms as they
 | Proof irrelevance | two proofs of one statement are equal |
 | Level laws | `Sort u` equals `Sort v` if u and v are equal for every value of their parameters |
 
-A rule that is missing costs theorems, and [chapter 16](#16-the-ladder) counts how many. It makes a false one only where
-the kernel draws a conclusion from its own no, and [that has happened](#9-how-a-kernel-goes-wrong).
+A rule that is missing costs theorems, and [chapter 16](#16-the-ladder) counts how many. It lets something false in only
+where the kernel concludes something from a "not equal" of its own, and [that has happened](#9-how-a-kernel-goes-wrong).
 
 Lean has more rules, for things that this kernel does not have. A field taken out of a structure computes: `(mk a b).1`
 is a. A pair p equals `(mk p.1 p.2)`, which is called *eta for structures*. Any two values of a type with one
@@ -577,8 +586,8 @@ Heights only choose the order, so a wrong one never lets anything false through.
 turns a yes into a no, for the order has a small part in the answer too. Let f take a number out of a proof of
 `(and True True)`, and let t be a theorem with that statement. `(f t)` equals `(f (And.intro True.intro True.intro))`,
 because the two arguments prove the same thing. But unfold f first, and the right side computes to its number, while the
-left side waits for t, which is never unfolded. So comparing the arguments *before* unfolding is more than a way to save
-time.
+left side waits for t, because this kernel never computes a proof. So comparing the arguments *before* unfolding is more
+than a way to save time. (Lean's kernel does not wait here. It also knows that a pair is the pair of its halves.)
 
 *The trap in step 4.* Compare `(* 8 16)` with `(* 16 8)`. Both have the same definition in front, so the arguments are
 compared; they differ, but one finds that out only at the bottom. Then both sides are unfolded, and the same thing
@@ -587,9 +596,10 @@ and 18 make 2⁹, and at 12 and 24 the kernel gives up. Yet only 37 of the first
 keeps a table of the pairs that failed here and asks about none of them twice. Ours has no such table yet ([chapter
 17](#17-decisions-and-their-reasons)).
 
-(8 and 17 make only 9 rounds. A product is a long sum, and two of them show the same definition in front again at every
-common multiple of their factors. On the way to the product there are as many of those as the greatest common divisor
-says.)
+(8 and 17 make only 9 rounds: one for the products, and eight for sums, each inside the last, because the first argument
+of such a sum is a sum again. The second look, after the unfolding, finds the same definition in front on both sides
+only at a common multiple of the factors. On the way to the product there are as many of those as the greatest common
+divisor says.)
 
 **A yes is safe, a no may be a mistake.** Each yes rests on a chain of legal steps. A no means that this procedure did
 not find one. Up to version 4.37 Lean's rules were such that no program could always decide the question. For the
@@ -825,6 +835,16 @@ is only a parcel of other proofs. `Eq` has one constructor without fields. Progr
 [`kernel.scm`](../study/proof/lib/patina/proof/kernel.scm), and the comment above it says why it is what it is. It is
 the rule of Lean 4.38. Up to 4.37 a few more were let through ([chapter 12](#12-recursion)).
 
+**And not equal?** That the kernel refuses a proof of `(= 0 1)` does not prove the opposite. For that a recursor makes a
+*statement* for each number. If 0 were 1, then `(isZero 0)`, which is `True`, would be `(isZero 1)`, which is `False`:
+
+```scheme
+(def (isZero (n : Nat)) Prop
+  (match n (zero True) ((succ k) False)))
+(theorem zero_ne_one (not (= 0 1))
+  (fun (h) (Eq.mp (congrArg isZero h) True.intro)))
+```
+
 **Left out here.** Lean also takes *mutual* types, which refer to each other, and *nested* ones such as
 `node : List Tree → Tree`. Its kernel turns a nested type into a mutual one by making a private copy of `List`, and in
 that translation sat the best known bug of 2026. *Structures* are inductive types with one constructor, for which Lean
@@ -1002,30 +1022,48 @@ one about levels, three about data out of a proof, one about a type in its own i
 program could prove that any two proofs of one statement are equal, which is true; then change the 0 in its own copy of
 the list to 1; and now the checked theorem said that any two *numbers* are equal. No rule was wrong. In Lean a term
 cannot be changed once it is made. In Scheme whoever holds a pair can change it. The kernel now copies every list on its
-way in and on its way out, and [`door.scm`](../study/proof/tests/door.scm) keeps five such attempts. We found the hole
+way in and on its way out, and [`door.scm`](../study/proof/tests/door.scm) keeps six such attempts. We found the hole
 by attacking the kernel on purpose, after all the tests above had passed.
 
 **It must also answer.** Sixty `let` lines, each of which uses the one before it twice, describe a term with 2⁶⁰ parts.
 A kernel that sets out to look at all of them is not wrong, but it will never say so. Ours counts its steps and gives up
 after five million, which takes about ten seconds. Giving up is an error like the others, and says nothing about the
-truth. Lean's kernel has such a limit too: the message is `(kernel) deterministic timeout`.
+truth. Lean's kernel has such a limit too: the message is `(kernel) deterministic timeout`. It is easy to forget a place
+where steps have to be counted. Ours did not count its walks over universe levels, until somebody wrote forty short
+definitions, each at a level that holds the one before it twice.
 
 **What you wrote.** A kernel can be right about the wrong statement. An early version of our front end read
-`(forall ((p : Prop)) True False)` as "for every p, `True`", dropped the second body without a word, and proved it. So
-every reader now refuses what has a part too many or too few, and [`written.scm`](../study/proof/tests/written.scm) has
-nearly two hundred texts of that kind. (On chibi some of them crashed at first in place of being refused. The test of a
-shape stood beside the code that took the shape apart, as two operands of one call, and in Scheme either may come
-first.) The same can happen on the way out. Like Lean, `print` leaves out implicit arguments, so two statements can look
-alike of which one is true and one is false. Where it matters, `term->core` leaves nothing out. (In Lean,
-`set_option pp.all true` does that.)
+`(forall ((p : Prop)) True False)` as "for every p, `True`", dropped the second body without a word, and proved it.
+Later somebody left out the name in `(forall ((x : False)) False)` and wrote `(forall ((: False)) False)`. That was read
+as `False`, and so a statement which is false as it stands was proved. And in a `match`, `((succ zero) …)` looks like
+the number 1, but it was read as "every number above 0", with `zero` as a new name for the number before. (Lean reads
+`.succ zero` in the same way, and warns you that the "local variable 'zero' resembles constructor 'Nat.zero'".) All of
+this is refused now, and so is every text with a part too many or too few.
+[`written.scm`](../study/proof/tests/written.scm) has 205 such texts. (On chibi some of them crashed at first in place
+of being refused. The test of a shape stood beside the code that took the shape apart, as two operands of one call, and
+in Scheme either may come first.) The same can happen on the way out. Like Lean, `print` leaves out implicit arguments,
+so two statements can look alike of which one is true and one is false. Where it matters, `term->core` leaves nothing
+out. (In Lean, `set_option pp.all true` does that.)
 
-**How the guards are kept.** Besides the gallery there are a corpus of 147 declarations that must be accepted and one of
-93 that must be refused, and everything runs on Patina's two backends, on chibi and on Gauche. But who tests the tests?
+**How the guards are kept.** Besides the gallery there are a corpus of 164 declarations that must be accepted and one of
+114 that must be refused, and everything runs on Patina's two backends, on chibi and on Gauche. But who tests the tests?
 A script plants mistakes in the kernel, one at a time, and some test has to notice each. This is worth more than it
 sounds. The first version of our corpora had been written with care, and it missed ten of the first nineteen mistakes
 that were planted, several of which let `False` through. So we mended the corpora, until they found every mistake we
-could think of. Then somebody else planted 23 others, and four that let `False` through went unnoticed again. Now there
-are 57, and none is missed.
+could think of. Then somebody else planted 23 others, and four that let `False` through went unnoticed again.
+
+So in the end we left it to nobody's imagination. A second script, [`mutate.py`](../study/proof/tests/mutate.py), makes
+every simple mistake there is. It replaces each condition in the kernel by "yes" and by "no", changes each comparison
+and each number, and puts one of its arguments in the place of each call. At that time all 57 mistakes that anybody had
+thought of were noticed. Of the script's first 734, 159 were not. Most of these did no harm, because they only took away
+a shortcut, changed a name, or removed the second of two checks. But one of them was to forget the search for free
+variables in the proof of a theorem. That is the first bug in the table above, and with it `False` is proved by a
+variable that nobody introduced. The guard had been there from the start. But if somebody had taken it out, no test
+would have told us.
+
+Now the script makes 3,800 mistakes, and no test notices 280 of them. We have read these one by one, and they are
+harmless. So the tests find each single slip. What they cannot find is a rule that was misunderstood from the start, for
+then the tests are wrong as well. For that one needs another judge ([chapter 20](#20-how-it-is-tested)).
 
 **The program around the kernel.** The kernel hands out records, and `define-record-type` hides their constructor by
 scope. That is a convenience and no wall. In Patina a program can reach into any record. And `(set! error list)` in a
@@ -1063,13 +1101,14 @@ theorem
 | 4 | another kernel agrees | `lake check --paranoid`, with two more kernels (four in 4.37.1) | a second kernel, and Lean's own ([chapter 20](#20-how-it-is-tested)) |
 | — | the statement says what you meant | only you can tell | only you can tell |
 
-**What this library promises.** No mistake outside `kernel.scm` can turn into a false theorem, wherever it is: in a
-tactic, in the elaborator, or in the head of the author. It does not promise that the kernel has no mistakes, that
-Patina has none, or that a hostile program in the same process can be held off.
+**What this library promises.** No mistake outside the library `(patina proof kernel)`, which is `kernel.scm` and the
+list of exports in `kernel.sld`, can turn into a false theorem, wherever it is: in a tactic, in the elaborator, or in
+the head of the author. It does not promise that the kernel has no mistakes, that Patina has none, or that a hostile
+program in the same process can be held off.
 
-> **Try it.** Make a copy of `lib`. In its `kernel.scm`, take the line out of `check-header` that refuses a second
-> declaration of a name. Start the REPL with `-I` and the copy, and prove `False`. (Row eleven of the gallery has the
-> idea.)
+> **Try it.** Make a copy of `PRD/study/proof/lib`. In its `patina/proof/kernel.scm`, take the line out of
+> `check-header` that refuses a second declaration of a name. Start the REPL with `-I` and the copy, and prove `False`.
+> (Row eleven of the gallery has the idea.)
 
 ## 10. Filling in what you left out
 
@@ -1152,7 +1191,9 @@ identifier that the *macro* writes gets a number attached to its name, a fresh o
 explicit renaming; in Lean the renaming is written for you. Patina, like Racket, uses sets of scopes instead
 ([MACRO_SYSTEM.md](../../docs/MACRO_SYSTEM.md)), which can also handle macros that are local to an expression. Lean has
 none of those, so what a macro refers to is always [at the top level](https://arxiv.org/abs/2001.10490), and less is
-enough. Either way the matter is closed before the kernel: there, variables are numbers.
+enough. This library has `notation!`, which makes `or` stand for the constant `Or`, and needs a little hygiene too: what
+a notation stands for is looked up among the constants and never among the variables, and no declaration may take the
+name of a notation. Either way the matter is closed before the kernel: there, variables are numbers.
 
 In this library a statement is quoted. `(theorem …)` is a `syntax-rules` macro that hands over its text as a list, so
 the names in it are the proof language's own and have nothing to do with Scheme's bindings.
@@ -1275,7 +1316,8 @@ tactic fails, everything it did is undone.
 **Writing one.** In Lean a tactic is a Lean program, and this is one of its great strengths. Here a tactic is a Scheme
 procedure. This one looks for proofs in plain logic by trying one thing after another, down to a given depth.
 (`assumption` uses a hypothesis that says just what is wanted, `contradiction` looks for hypotheses that contradict each
-other, `begin` runs tactics in a row, and `all_goals` runs one on every goal.)
+other, `begin` runs tactics in a row, and `all_goals` runs one on every goal. In a REPL say
+`(import (patina proof tactic))` first. Without it every alternative fails, and `first` does not say why.)
 
 ```scheme tauto.scm
 ;; Try `tactic` on each hypothesis until it works.
@@ -1348,7 +1390,7 @@ smaller part of n. A call on anything else has no such value to use:
 ```
 ```text
 def spin is refused
-  recursive call on something that is not a part of n n
+  recursive call on something that is not the next smaller part of n n
 ```
 
 ```lean
@@ -1447,7 +1489,8 @@ like. Most of the powerful tactics of Lean follow one plan: *search however you 
 the kernel check it.* They differ in the certificate.
 
 **A computation as certificate.** Is 100 even? A direct proof applies the rule "n+2 is even if n is" fifty times. The
-other way is to write a test, prove once that the test is right, and from then on let the kernel run it:
+other way is to write a test, prove once that the test is right, and from then on let the kernel run it. This is from
+[`reflection.scm`](../study/proof/tests/reflection.scm), which first declares `Bool` and `Even`:
 
 ```scheme reflection.scm
 (def (flip (b : Bool)) Bool (match b (false Bool.true) (true Bool.false)))
@@ -1466,7 +1509,7 @@ The proof of `(Even 100)` is one line, and so is the one of `(Even 1000)`. `(Cla
 `(Even 100)` *by computing*, so checking the type runs the test. This is called *proof by reflection*. Lean's `decide`
 is the same idea made general. A statement is `Decidable` if it comes with a test and a proof that the test is right,
 and `decide` runs the test. `native_decide` runs it as compiled code, which the kernel cannot see, so it adds an axiom
-that says what the answer was. From 4.38 on Lean refuses that unless you ask for it in so many words.
+that says what the answer was. From 4.38 on Lean refuses that unless the option `trustEvalAsAxioms` is set.
 
 **Rewriting as certificate.** `simp` holds a list of equations, rewrites with any that fits until none does, and joins
 the steps into one proof. In Lean the list has thousands of entries, collected from the whole library. Here you pass it:
@@ -1638,9 +1681,9 @@ the same ones in Lean, with mostly the same names and proofs. Both are checked, 
 | C. Equality | `two_add_two` `Nat.add_zero` `proof_irrel` `cast_eq` | "compute and compare" | recursors that compute, K, proof irrelevance |
 | D. Numbers | `Nat.zero_add` `Nat.succ_add` `Nat.add_comm` `Nat.mul_comm` `Nat.mul_add` `gauss` `Nat.succ.inj` and others | induction, rewriting, lemmas | nothing new |
 | E. Lists | `List.append_assoc` `List.length_append` `List.reverse_reverse` `List.map_map` and others | the lemma that nobody told you about | nothing new |
-| F. There is | `three_works` `Even` `Even.add` | a witness, given and taken out again | nothing new |
+| F. There is | `three_works` `Even.add` | a witness, given and taken out again | nothing new |
 | G. One argument | `cantor` `lawvere` | self-application | nothing new |
-| H. Axioms | `funext` `Classical.choose_spec` `Classical.em` `drinker` | a quotient, a choice, "p or not p" | `Quot` with its rule, eta, three axioms |
+| H. Axioms | `funext` `Classical.choose_spec` `Classical.em` `drinker` and others | a quotient, a choice, "p or not p" | `Quot` with its rule, eta, three axioms |
 
 After rung C the proofs get harder, and the kernel needs nothing more until the quotients. Rungs A to G rest on no axiom
 at all. `funext` rests on `Quot.sound`, `Classical.choose_spec` on `Classical.choice`, and `Classical.em` on all three.
@@ -1705,7 +1748,7 @@ the [PRD](../PROOF_PRD.md#decisions). The others can be changed by whoever build
 | 2 | The rules of Lean 4.38, without the parts in [appendix D](#d-what-is-left-out) | the rules of 4.37; rules of our own | They are simpler: theorems do not unfold, and only statements without anything to tell give data. Rules of our own could not be compared with anything |
 | 3 | Computing by substitution | turning terms into Scheme closures | [See below](#substitution-or-closures) |
 | 4 | Nothing is remembered from one question to the next | tables of types and of compared pairs | [See below](#remembering) |
-| 5 | A number is a pile of `Nat.succ` | number literals and built-in arithmetic | One kind of number to explain, and no arithmetic to trust. `(* 60 60)` is computed in a third of a second. Beyond a few thousand it gets slow |
+| 5 | A number is a pile of `Nat.succ` | number literals and built-in arithmetic | One kind of number to explain, and no arithmetic to trust. `(* 60 60)` is computed in a quarter of a second. Beyond a few thousand it gets slow |
 | 6 | One record type for all terms | a record type for each kind; vectors | A type for each kind was 16 to 30% slower. Vectors took 0.6 of the time in Patina, but any program could change a term after it was checked |
 | 7 | Bound variables are numbers, free ones carry their type | names everywhere; a table of variables passed along | Nothing is ever renamed, and no term needs its surroundings to be understood |
 | 8 | An environment only grows, through five procedures. Lists are copied at the border | an environment as a value that is copied | An inductive type is added as a whole or not at all, and nobody outside holds a list that belongs to a checked term |
@@ -1737,15 +1780,15 @@ does the substituting. It is called *normalization by evaluation*. It suits Sche
 kernel too. [`second/compute.scm`](../study/proof/second/compute.scm) takes the place of the parts that type, compute
 and compare:
 
-| | Lines of code | 147 good declarations | six long computations | three swapped products |
+| | Lines of code | 164 good declarations | six long computations | three swapped products |
 |---|---|---|---|---|
-| Substitution | 807 | 89 ms | 221 ms | 435 ms |
-| Closures | 936 | 89 ms | 65 ms | 25 ms |
+| Substitution | 818 | 89 ms | 221 ms | 435 ms |
+| Closures | 944 | 89 ms | 65 ms | 25 ms |
 
-They give the same verdicts ([chapter 20](#20-how-it-is-tested)). We keep the first. It can be read side by side with
-Lean's, it is shorter, and on small theorems there is nothing between them. The second is not wasted. Two kernels that
-were written differently and agree are worth more than one, so it is the second opinion in the tests. A chapter that
-explains it is planned as [stage K4](../PROOF_PRD.md#k4).
+They give the same verdicts, but for the two that [chapter 20](#20-how-it-is-tested) names. We keep the first. It can be
+read side by side with Lean's, it is shorter, and on small theorems there is nothing between them. The second is not
+wasted. Two kernels that were written differently and agree are worth more than one, so it is the second opinion in the
+tests. A chapter that explains it is planned as [stage K4](../PROOF_PRD.md#k4).
 
 ### Remembering
 
@@ -1756,7 +1799,7 @@ their factors swapped ([chapter 6](#6-equal-by-computing)). The cures are known,
 
 | Cure | Lines | Before | After |
 |---|---|---|---|
-| in the body of a `let`, a variable that knows its value, as in Lean | 9 | 16 lines of `let`: 1.1 s. From 19 on: gives up | 200 lines: 6.3 ms |
+| in the body of a `let`, a variable that knows its value, as in Lean | 11 | 16 lines of `let`: 1.1 s. From 19 on: gives up | 200 lines: 6.3 ms |
 | pairs that differed are remembered for one declaration, as in Lean | 16, and 28 for a hash of each term | `(* 8 16)` against `(* 16 8)`: 0.51 s | 0.19 s |
 | | | `(* 12 24)` against `(* 24 12)`: gives up | 0.89 s |
 
@@ -1788,13 +1831,13 @@ as usual or for division, which need a detour.
 
 | Library | Lines of code | What is in it | Must it be right? |
 |---|---|---|---|
-| `(patina proof)` | 300 | the commands, and a prelude: the connectives, equality, numbers, lists | no |
-| `(patina proof elab)` | 740 | holes, unification, implicit arguments, `match`; printing | no |
+| `(patina proof)` | 310 | the commands, and a prelude: the connectives, equality, numbers, lists | no |
+| `(patina proof elab)` | 750 | holes, unification, implicit arguments, `match`; printing | no |
 | `(patina proof tactic)` | 360 | goals, the tactics, `define-tactic` | no |
-| `(patina proof kernel)` | 810 | levels, terms, typing, equality, inductive types, quotients, the axiom report | **yes** |
-| `(patina proof file)` | 90 | writing declarations to a file, and checking such a file | for the second check, yes |
+| `(patina proof kernel)` | 820 | levels, terms, typing, equality, inductive types, quotients, the axiom report | **yes** |
+| `(patina proof file)` | 100 | writing declarations to a file, and checking such a file | for the second check, yes |
 | `(patina proof core)` | 130 | terms with nothing left out, as S-expressions; for tests and messages | no |
-| `(patina proof extract)` | 190 | Scheme code from definitions | for the code it makes, yes. For theorems, no |
+| `(patina proof extract)` | 200 | Scheme code from definitions | for the code it makes, yes. For theorems, no |
 
 **The commands.**
 
@@ -1810,7 +1853,7 @@ as usual or for division, which need a detour.
 | `(notation! '+ 'Nat.add)` | `(+ a b)` now means `(Nat.add a b)` |
 
 All but the last two are macros that quote their arguments and call a procedure, so a program can make declarations as
-well.
+well. They all work in one environment, and `(proof-environment)` answers it.
 
 **The tactics.** `intro` `exact` `refine` `apply` `assumption` `rfl` `constructor` `left` `right` `exists` `exfalso`
 `symm` `show` `have` `cases` `induction` `contradiction` `rw` `rewrite` `simp only` `unfold` `first` `try` `repeat`
@@ -1822,7 +1865,7 @@ parentheses around several tactics.)
 
 | | |
 |---|---|
-| make terms | `mk-const` `mk-app` `mk-lam` `mk-pi` `mk-let` `mk-sort`, and the levels |
+| make terms | `mk-bvar` `fresh-fvar` `mk-const` `mk-app` `mk-lam` `mk-pi` `mk-let` `mk-sort`, and the levels |
 | ask | `infer`, which checks a term and answers its type, `whnf`, `def-eq?`, `axioms-used` |
 | add | `add-axiom!` `add-definition!` `add-theorem!` `add-inductive!` `add-quotient!` |
 | look | `environment-ref` `environment-declarations`, and the parts of a declaration |
@@ -1852,29 +1895,32 @@ front end alone.
 ## 19. What it asks of Patina
 
 **Is this library work? Yes.** The prototype is 2,700 lines of portable Scheme, and nothing in it needed a change to the
-runtime, the compiler or the collector. A pull request that bundles it touches a few files outside `lib/`, and what it
-changes there has nothing to do with proofs:
+runtime, the compiler or the collector. Outside `lib/` a pull request that bundles it adds its tests and changes a few
+lists:
 
 | | Where |
 |---|---|
+| the tests, one of them in Rust, because it starts two processes | `crates/patina-tests/` |
 | a row for each test file | [`scheme_suite.rs`](../../crates/patina-tests/tests/scheme_suite.rs) |
 | a row for each library file | [`upstream_srfi_suites.rs`](../../crates/patina-tests/tests/upstream_srfi_suites.rs) |
 | about three lines, so that the lane which runs our tests under chibi and Gauche finds the library | [`run_suite_oracles.sh`](../../scripts/run_suite_oracles.sh) |
-| a line in the lists of documents and of test directories | `AGENTS.md`, `docs/TEST_ORGANIZATION.md` |
+| the script that plants mistakes in the kernel | `scripts/` |
+| a step that runs the examples of the document | [`ci.yml`](../../.github/workflows/ci.yml) |
+| a sentence, and lines in the lists of documents and of test directories | `README.md`, `AGENTS.md`, `docs/` |
 
 **Beside the [collector](../GC_PRD.md) and the [JIT](../JIT_PRD.md).** That work happens in `crates/`, so the only files
-in common are those few. No stage of either plan has to come first, and none is held up. The library may even be useful
-to them: it is a real program that does little but call, compare and allocate. The collector takes 1 to 2.5% of its
-time. Most of the rest is interpretation: compiled by Chez, the same source runs 40 to 90 times as fast. So it would
-make a good benchmark for a JIT.
+in common are the lists. No stage of either plan has to come first, and none is held up. The library may even be useful
+to them: it is a real program that does little but call, compare and allocate. The collector takes about 1% of its time.
+Most of the rest is interpretation: compiled by Chez, the same source runs 70 to 130 times as fast. So it would make a
+good benchmark for a JIT.
 
 **What the author of a stage should know.**
 
 - The tree-walker is 8 to 12 times slower than the VM here, and nothing limits its stack. The step limit stands in for
   that. Long proofs belong in tests that run on the VM.
-- CI runs the test files in debug builds, and again with a collection every 4,096 allocations. In a debug build a file
-  that loads the whole library takes 5 seconds, and the ladder 33 on the VM and 46 on the tree-walker. Keep each file's
-  proofs small.
+- CI runs the test files on both backends in a build with all checks on, and again with a collection every 4,096
+  allocations. There, a file that loads the whole library takes 0.50 seconds on the VM and 1.5 on the tree-walker, and
+  the ladder 2.0 and 10. A plain `cargo build` optimizes nothing and is about ten times slower again.
 - Compare terms with the kernel's own procedures or with `eq?`. A hash table with `equal?` puts all records into one
   bucket, and the default comparator of `(srfi 128)` takes any two records for equal
   ([#1206](https://github.com/avalonalex/patina/issues/1206)).
@@ -1884,22 +1930,25 @@ make a good benchmark for a JIT.
 - `write` stops the process on data nested about 25,000 deep ([#668](https://github.com/avalonalex/patina/issues/668)),
   so a proof of that depth cannot be written out for the second check.
 
-**What Patina could do later, if somebody needs it.** Positions in quoted terms, as said. Keeping `%record-set!` out of
-`(scheme base)`, which would close one of the two ways to forge a theorem in memory, and not the other. None of it is
-needed for the plan.
+**What Patina could do later, if somebody needs it.** Positions in quoted terms, as said. Keeping programs away from
+`%record-set!`, which `(scheme base)` and `(patina internal records)` both hand out. That would close one of the two
+ways to forge a theorem in memory, and not the other. None of it is needed for the plan.
 
 ## 20. How it is tested
 
 | Question | Answered by |
 |---|---|
-| Does the kernel accept what is right? | 147 declarations in [`corpus-good.scm`](../study/proof/tests/corpus-good.scm), and the ladder |
-| Does it refuse what is wrong? | 93 declarations in [`corpus-bad.scm`](../study/proof/tests/corpus-bad.scm). 15 complete proofs of `False` in [`corpus-paradox.scm`](../study/proof/tests/corpus-paradox.scm). Counterfeits of `Eq` in [`fake-eq.scm`](../study/proof/tests/fake-eq.scm) |
+| Does the kernel accept what is right? | 164 declarations in [`corpus-good.scm`](../study/proof/tests/corpus-good.scm), and the ladder |
+| Does it refuse what is wrong? | 114 declarations in [`corpus-bad.scm`](../study/proof/tests/corpus-bad.scm). 15 complete proofs of `False` in [`corpus-paradox.scm`](../study/proof/tests/corpus-paradox.scm). Counterfeits of `Eq` in [`fake-eq.scm`](../study/proof/tests/fake-eq.scm) |
 | Does it refuse what is no term at all? | [`raw.scm`](../study/proof/tests/raw.scm) and [`door.scm`](../study/proof/tests/door.scm): loose variables, numbers for terms, lists that change later |
-| Is what you wrote what was checked? | [`written.scm`](../study/proof/tests/written.scm) |
-| Would these tests notice a mistake? | [`weaken.scm`](../study/proof/tests/weaken.scm) makes 69 damaged kernels, 12 without a guard and 57 with a mistake, and each has to behave differently on some test. Ten more, each without one rule of [chapter 6](#6-equal-by-computing), show what the rule is for |
+| Is no part of a term overlooked? | [`places.scm`](../study/proof/tests/places.scm) puts a variable or a level into each place that a term has, and into each place within a place, 90 in all. Then it asks whether the variable is noticed, and fills it in |
+| Are universe levels compared by what they mean? | [`levels.scm`](../study/proof/tests/levels.scm) makes levels at random and tries numbers for their parameters |
+| Are the kernel's answers right, and not only its verdicts? | [`questions.scm`](../study/proof/tests/questions.scm): what does this compute to, are these two equal, what does it rest on |
+| Is what you wrote what was checked? | [`written.scm`](../study/proof/tests/written.scm), 205 texts |
+| Would these tests notice a mistake? | [`weaken.scm`](../study/proof/tests/weaken.scm) makes 84 damaged kernels, 12 without a guard and 72 with a mistake, and each has to behave differently on some test. Ten more, each without one rule of [chapter 6](#6-equal-by-computing), show what the rule is for. [`mutate.py`](../study/proof/tests/mutate.py) makes every simple mistake, 3,800 of them, and lists those that no test notices ([chapter 9](#9-how-a-kernel-goes-wrong)) |
 | Is anything believed that a tactic only claims? | [`lying.scm`](../study/proof/tests/lying.scm) |
 | Does a fresh process agree? | [`forge.scm`](../study/proof/tests/forge.scm) and [`check-file.scm`](../study/proof/tests/check-file.scm) |
-| Do four engines agree? | [`run-all.sh`](../study/proof/run-all.sh) runs the tests on Patina's VM, on its tree-walker, on chibi and on Gauche, and compares what they print. The damaged kernels run on the VM only. It takes half a minute |
+| Do four engines agree? | [`run-all.sh`](../study/proof/run-all.sh) runs the tests on Patina's VM, on its tree-walker, on chibi and on Gauche, and compares what they print. The kernels with a mistake and those without a rule run on the VM only. It takes half a minute |
 | Does a kernel that computes differently agree? | `run-all.sh` runs the tests a second time with the kernel of [chapter 17](#substitution-or-closures). See below |
 | Does a program that shares no code with it agree? | [`oracle.py`](../study/proof/tests/oracle.py), in Python. See below |
 | Does Lean prove the same? | [`ladder.lean`](../study/proof/tests/ladder.lean), in two versions of Lean |
@@ -1907,7 +1956,7 @@ needed for the plan.
 | Is this document true? | [`check-document.py`](../study/proof/check-document.py) `--hosts` runs every Scheme example on all four and compares the output with what is printed here. [`exercises.scm`](../study/proof/tests/exercises.scm) does every exercise |
 | Later: do Lean's own test cases agree? | [Stage I1](../PROOF_PRD.md#i1). The [Lean Kernel Arena](https://arena.lean-lang.org/) has 138 small cases that lead through a kernel step by step, and 57 made from mistakes in real kernels. About half of those 57 cannot happen in a kernel that has no literals, no `proj` and no nested types, and that works out for itself what others read from the file |
 
-The fifth question is the one most often forgotten, and the one that taught us most.
+Whether the tests would notice a mistake is the question most often forgotten, and the one that taught us most.
 
 **Lean's kernel as the judge.** That Lean proves the same theorem shows that the theorem is right. It does not show that
 *our* proof is one. So `ask-lean.py` writes our declarations into a Lean file as they are, and that file hands them to
@@ -1916,14 +1965,15 @@ part. What Lean 4.38.0-rc2 says:
 
 | | |
 |---|---|
-| The good corpus, 147 declarations | accepts all |
-| The recursors that belong to it, 40 | makes the same ones: the same types, the same rules |
-| The bad corpus, 93 declarations | refuses 89. Three it accepts: a nested type and a cast without its proof ([chapter 6](#6-equal-by-computing)), which are left out here, and one of the trifles in [appendix D](#d-what-is-left-out). One cannot be put to it, a name that is not a symbol |
+| The good corpus, 164 declarations | accepts all |
+| The recursors that belong to it, 41 | makes the same ones: the same types, the same rules |
+| The bad corpus, 114 declarations | refuses 109. Four it accepts: a nested type; a cast without its proof ([chapter 6](#6-equal-by-computing)); data out of a pair of proofs that is not written as a pair; and one of the trifles in [appendix D](#d-what-is-left-out). One cannot be put to it, a name that is not a symbol |
 | The proofs of `False`, 15 | refuses all, each at the same declaration as our kernel |
 | The ladder as our front end wrote it, 106 declarations | accepts all |
 
-Lean 4.37.1 differs where [the table in appendix B](#what-changed-in-438) says so, and nowhere else. It refuses, for
-example, seven declarations of the ladder: `Quot.sound` as we state it, and the six that rest on it.
+Lean 4.37.1 differs where [the table in appendix B](#what-changed-in-438) says so, and nowhere else. It accepts five of
+the bad declarations more, all of which take data out of a statement that may have some to tell. It refuses `Quot.sound`
+as we state it with what rests on it, and two that need an equality between universe levels which it does not find.
 
 **Two more judges.** The second kernel shares with the first how levels are compared, how recursors are made and what is
 checked at the door, so a mistake there would be in both. Typing, computing and comparing are its own. In all our tests
@@ -1931,19 +1981,23 @@ it answers differently twice, and both times it sees more: it has no trouble wit
 time, and it knows that a cast which still waits for its proof is a function, as Lean 4.38 does. 105,000 declarations,
 changed at random or built on a changed one, and 60,000 equations between open terms brought no other difference.
 
-The checker in Python shares nothing with either but the rules. It was written from the sources of Lean's kernel. It
-runs a term as a Python function, compares two results by the type they have in common, and decides about universe
-levels by trying numbers. `run-all.sh` gives it the corpora, the ladder and some declarations changed at random. We also
-gave it 80,000 of these at one time, and it answered differently twice. Both were the same oddity, a type mentioned in
-the type of its own parameter. Lean's kernel accepts it by an accident of counting, the program had followed Lean, and
-our kernel is stricter ([appendix D](#d-what-is-left-out)). An earlier run had shown one difference in some 480,000: two
-calls of one function with two proofs, which is the example of [chapter 6](#6-equal-by-computing). There the program had
-run both sides to the end, and it was wrong. The other way round, it and the questions to Lean showed three places where
-our kernel was more generous than Lean's. None of them proved anything false, and all three are mended.
+The checker in Python shares no code with either, and one method with both: of two definitions the higher one is
+unfolded first, and two calls of one definition are compared by their arguments before that. For the rest it goes its
+own ways. It runs a term as a Python function, compares two results by the type they have in common, and decides about
+universe levels by trying numbers. (We read the sources of Lean's kernel for the rules, for this checker as for the
+other two. No code was taken over from them.) `run-all.sh` gives it the corpora, the ladder and some declarations
+changed at random. We also gave it 80,000 of these at one time, and it answered differently twice. Both were the same
+oddity, a type mentioned in the type of its own parameter. Lean's kernel accepts it by an accident of counting, the
+program had followed Lean, and our kernel is stricter ([appendix D](#d-what-is-left-out)). An earlier run had shown one
+difference in some 480,000: two calls of one function with two proofs, which is the example of [chapter
+6](#6-equal-by-computing). There the program had run both sides to the end, and it was wrong. The other way round, it
+and the questions to Lean showed three places where our kernel was more generous than Lean's. None of them proved
+anything false, and all three are mended.
 
-**An attack.** A language model tried for an hour and a half to prove `False` with this kernel. The rules held. The
-changeable lists of [chapter 9](#9-how-a-kernel-goes-wrong) were found that way, and so were the readers that dropped
-what they did not expect.
+**Attacks.** Twice a language model tried for hours to prove `False` with this kernel. The rules held both times. What
+was found lay around them, and [chapter 9](#9-how-a-kernel-goes-wrong) tells of it: lists that could be changed after
+they were checked, walks that nobody counted, and texts that the front end read as something else. All of that is
+mended, and has its tests.
 
 ## 21. How fast it is
 
@@ -1951,18 +2005,19 @@ Medians on one machine (Apple M4 Pro), 2026-12-23:
 
 | | VM | tree-walker | chibi | Gauche |
 |---|---|---|---|---|
-| start, and load the kernel | 0.07 s | 0.06 s | 0.12 s | 0.06 s |
-| start, load everything and check the prelude | 0.29 s | 1.2 s | 0.29 s | 0.12 s |
-| the whole ladder, from the start | 0.84 s | 7.4 s | 0.75 s | 0.41 s |
-| the ladder's 106 declarations, checked again from a file | 0.27 s | 2.2 s | 1.6 s | 0.16 s |
-| the 147 good declarations, without loading | 0.09 s | 1.1 s | 0.10 s | 0.05 s |
-| six long computations | 0.22 s | 2.7 s | 0.20 s | 0.13 s |
+| start, and load the kernel | 0.07 s | 0.06 s | 0.12 s | 0.05 s |
+| start, load everything and check the prelude | 0.28 s | 1.0 s | 0.28 s | 0.12 s |
+| the whole ladder, from the start | 0.78 s | 6.8 s | 0.72 s | 0.39 s |
+| the ladder's 106 declarations, checked again from a file | 0.25 s | 2.1 s | 1.4 s | 0.16 s |
+| the 164 good declarations, without loading | 0.09 s | 1.0 s | 0.10 s | 0.05 s |
+| six long computations | 0.21 s | 2.5 s | 0.18 s | 0.12 s |
 
-A theorem of the ladder costs the kernel one or two milliseconds, and the front end about six. For a person at a
-keyboard that is nothing, so speed is no reason to complicate the first version.
+A theorem of the ladder takes nine milliseconds on average, three of them in the kernel. Half of the theorems take less
+than six. For a person at a keyboard that is nothing, so speed is no reason to complicate the first version.
 
-**Where the time goes.** On small theorems 23% is substitution, 13% is filling in universe levels and 10% is inferring
-types. In long computations filling in levels takes the most, since the same rule of a recursor is copied at every step.
+**Where the time goes.** On the good declarations a quarter is substitution, a fifth is inferring types and a sixth is
+comparing terms. About as much goes into universe levels, which are filled in and compared. In long computations filling
+in levels alone takes a quarter, since the same rule of a recursor is copied at every step.
 
 ### What a node remembers
 
@@ -1993,15 +2048,15 @@ Scheme's integers do not overflow.
 **What would help**, each measured on a copy of this kernel. The first figure is for the good corpus, the second for six
 long computations, the third for three products with their factors swapped:
 
-| Change | More lines | 147 good declarations | six long computations | three swapped products |
+| Change | More lines | 164 good declarations | six long computations | three swapped products |
 |---|---|---|---|---|
 | none |  | 89 ms | 221 ms | 435 ms |
 | the last copy of a constant's type, value and rules is kept, for the levels it was asked at | 16 | 82 ms | 164 ms | 297 ms |
 | a hash of its structure in each term, looked at first | 28 | 72 ms | 222 ms | 472 ms |
-| a run of binders is opened at once | 12 | 82 ms | 220 ms | 441 ms |
+| a run of binders is opened at once | 13 | 82 ms | 220 ms | 441 ms |
 | pairs that differed are remembered for one declaration, as in Lean (needs the hash) | 16 | 72 ms | 219 ms | 382 ms |
-| a `let` variable knows its value, as in Lean | 9 | 90 ms | 220 ms | 435 ms |
-| **all five** | **77** | **60 ms** | **153 ms** | **253 ms** |
+| a `let` variable knows its value, as in Lean | 11 | 90 ms | 220 ms | 435 ms |
+| **all five** | **80** | **60 ms** | **153 ms** | **253 ms** |
 
 These five are [stage S1](../PROOF_PRD.md#s1). Two of them are the cures of [chapter 17](#remembering), for inputs that
 take twice as long with every step.
@@ -2092,11 +2147,11 @@ Lean changes quickly, and much that is written about it was true once.
 | Left out | What it is for in Lean | What one does here |
 |---|---|---|
 | Mutual and nested inductive types | `Even` together with `Odd`; a tree with a list of trees | one type with an index that says which is meant |
-| `structure`, `p.1`, "a record equals the record of its fields" | records | a type with one constructor, and `match` |
+| `structure`, `p.1`, "a record equals the record of its fields" | records; and a `match` on any proof of `p ∧ q` computes, also where no pair is written | a type with one constructor, and `match`, which waits until the constructor stands there |
 | The rule for a cast that still waits for its proof | comparing functions that were made with `Eq.rec` | write the function out: `(fun (h) …)` |
 | Number and string literals, built-in arithmetic | `2^64` in one piece | a pile of `Nat.succ` |
 | Type classes, coercions | one `+` for all kinds of numbers | `+` is `Nat.add` |
-| Patterns more than one level deep, or on several arguments | `match n, m with …` | one `match` inside another |
+| Patterns more than one level deep, or on several arguments | `match n, m with …` | one `match` inside another. A variable with the name of a constructor, as in `((succ zero) …)`, is refused |
 | Well-founded recursion, `partial` | `gcd`, programs that may not end | recursion on a counter, as Lean itself does for division |
 | A collected list for `simp`; `omega`, `grind`, `bv_decide` | most steps of most proofs | `simp only`, `rw`, tactics of your own |
 | Namespaces, sections, modules | large libraries | full names |
@@ -2162,6 +2217,7 @@ In the order in which we would read them:
 | minor premise | one case of a recursor. There is one for each constructor |
 | motive | what a recursor is to prove or make, as a function of the value it takes apart |
 | parameter | an argument of an inductive type that is the same throughout, as `A` in `List A` |
+| predicate | a function whose answers are statements, as in `(-> A Prop)`. In Scheme it is one that answers `#t` or `#f` |
 | proof irrelevance | any two proofs of one statement are equal |
 | proposition, statement | a term of type `Prop`. It may be false |
 | propositional equality | the statement `a = b`, which needs a proof |

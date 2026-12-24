@@ -6,7 +6,7 @@
 Each condition is replaced by "yes" and by "no", each small number is raised by one, and each step
 that is done only for its effect is left out: some 700 mistakes, two minutes with six jobs.  --all
 also changes each comparison, puts one of its arguments in the place of each call, and exchanges
-the arguments of calls that have two: some 3,800, and seven minutes.  A mistake that makes a test
+the arguments of calls that have two: some 3,800, and eight minutes.  A mistake that makes a test
 run for ever or fill the memory is stopped after 20 seconds or at one gigabyte, and counts as
 noticed.  --out writes the list to a file, and --again tries only those in such a file.
 
@@ -159,10 +159,8 @@ def notices(lib):
     """The test that notices what is wrong with this kernel, or None."""
     for test, arguments in TESTS:
         status, text = run(lib, test, arguments)
-        if status != 0:
-            return test
-        if '*** ACCEPTED' in text if test == 'run-bad' else text != healthy[test]:
-            return test
+        if status != 0 or test != 'run-bad' and text != healthy[test]:
+            return test                 # run-bad exits with an error; other words are no mistake
     return None
 
 

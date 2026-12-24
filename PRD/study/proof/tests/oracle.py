@@ -4,8 +4,9 @@
 The kernel works by putting terms into terms.  This program never does that.  It runs a term,
 with Python's functions for the functions in it, and compares two results by the type they have in
 common.  It compares levels by trying numbers, and its recursors are functions too.  So the two
-share the rules and nothing else.  The rules are those of Lean 4.38, read in src/kernel/*.cpp at
-v4.38.0-rc2, without what appendix D of PROOF_DESIGN.md leaves out.
+share the rules and nothing else.  The rules are those of Lean 4.38, without what appendix D of
+PROOF_DESIGN.md leaves out.  They were read in src/kernel/*.cpp at v4.38.0-rc2, whose names the
+comments give.  No code was taken from there.
 
   oracle.py [option ...] corpus               all of the three corpora and the ladder
   oracle.py [option ...] changes SEED COUNT   COUNT declarations, each changed at random

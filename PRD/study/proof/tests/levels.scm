@@ -2,7 +2,7 @@
 ;;; stand for?  The kernel decides that by cases.  This asks it about levels made
 ;;; at random, and tries the numbers from 0 to 6 for each of two parameters.  Six
 ;;; is one more than the largest constant that such a level can contain.
-(import (scheme base) (scheme write) (patina proof kernel))
+(import (scheme base) (scheme write) (scheme process-context) (patina proof kernel))
 
 (define seed 20261223)
 (define (random n)
@@ -55,3 +55,4 @@
              (for-all-numbers (lambda (u v) (= (value a (value b u v) 0) (value b u v)))))))
 (display times) (display " times four questions about levels, ") (display wrong)
 (display " wrong answers") (newline)
+(if (> wrong 0) (exit 1))

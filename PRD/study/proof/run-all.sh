@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Run every test of the proof prototype on Patina's two backends, chibi and
-# Gauche, and compare what they print.  Then the same tests with the second
+# Gauche, and compare what they print.  A test that finds something wrong exits
+# with an error or prints three stars.  Then the same tests with the second
 # kernel, a checker written in Python, and damaged copies of the kernel, which
 # the tests must notice.  It needs python3 and takes about half a minute.
 #
@@ -48,7 +49,7 @@ done
 # The tests again with the second kernel, which computes in another way.
 python3 $D/second/assemble.py second || exit 1
 for f in ${(k)args}; do [[ $f == forge ]] || start second-$f vm $O/second $T/$f.scm ${=args[$f]}; done
-# A checker in Python that shares nothing with either: the corpora, the ladder,
+# A checker in Python that shares no code with either: the corpora, the ladder,
 # and 1,000 declarations changed at random.
 python() {                              # output-name argument ...
   local o=$1; shift; ( python3 $T/oracle.py --scheme=$P "$@" > $o 2>&1; echo $? > $o.rc ) &
@@ -73,8 +74,8 @@ notice() {
   local m=$1 t
   for t in run-bad raw places questions fake-eq levels door written; do
     timeout -s KILL 100 $P -I $O/without/$m/lib $T/$t.scm ${=args[$t]} > mistake-$t-$m 2>&1 || return
-    if [[ $t == run-bad ]]; then grep -q ACCEPTED mistake-$t-$m && return
-    else [[ $(clean mistake-$t-$m) == "$(clean $t.vm)" ]] || return; fi
+    # run-bad exits with an error.  A refusal in other words is one all the same.
+    [[ $t == run-bad || $(clean mistake-$t-$m) == "$(clean $t.vm)" ]] || return
   done
   echo $m >> missed
 }
@@ -95,6 +96,7 @@ for f in ${(ok)args} without-$^guards; do
     [[ -f $f.$h ]] || continue
     clean $f.$h > $f.$h.t
     if [[ $(cat $f.$h.rc) != 0 ]]; then line+=" $h=EXIT$(cat $f.$h.rc)"; bad=1
+    elif grep -qF '***' $f.$h; then line+=" $h=WRONG"; bad=1
     elif ! cmp -s $f.vm.t $f.$h.t; then line+=" $h=differs"; bad=1
     else line+=" $h=ok"; fi
   done; echo $line
@@ -110,7 +112,7 @@ done > second.txt
 cmp - second.txt <<'END' && echo "The second kernel: the same, but for two known answers" || { cat second.txt; bad=1 }
 door: a term that doubles 60 times: *** ACCEPTED ***
 run-bad: *** ACCEPTED ***
-run-bad: 93 wrong declarations, 1 accepted
+run-bad: 114 wrong declarations, 1 accepted, 0 crashed
 END
 for i in 1 2 3 4; do
   echo "The checker in Python, $i: $(tail -1 python-$i)"; [[ $(cat python-$i.rc) == 0 ]] || bad=1

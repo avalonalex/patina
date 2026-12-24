@@ -30,3 +30,4 @@
       ds))))
 (display (length ds)) (display " declarations, ") (display failures) (display " refused, ")
 (display total) (display " ms") (newline)
+(if (> failures 0) (exit 1))

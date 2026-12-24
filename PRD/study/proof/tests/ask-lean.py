@@ -25,18 +25,20 @@ type and checks them.  The file asks for as much as the kernel will grant.
 """
 import os, re, sys
 here = os.path.dirname(os.path.abspath(__file__))
-def corpus(name):
-    text = open(os.path.join(here, 'corpus-%s.scm' % name), encoding='utf-8').read()
-    text = re.sub(r'^\s*;.*\n', '', text, flags=re.M)
+def quoted(name, file):
+    """The text in FILE for Lean, without comments, and how many things Lean should find in it."""
+    text = re.sub(r'("[^"]*")|;.*', lambda m: m[1] or '', open(file, encoding='utf-8').read())
     assert '"#' not in text
-    return 'def %s := r#"%s"#\n' % (name, re.sub(r'[ \n]+', ' ', text))
+    depth = count = 0
+    for c in re.sub(r'"[^"]*"', '', text):
+        if c == '(':
+            count += depth == 0; depth += 1
+        elif c == ')':
+            depth -= 1
+    return 'def %s := readAll r#"%s"# %d\n' % (name, re.sub(r'[ \n]+', ' ', text), count)
 NEW = '--before-4.38' not in sys.argv
 WRITTEN = '--declarations' in sys.argv
 RECURSORS = [a for a in sys.argv[1:] if a[0] != '-']
-def quoted(name, file):
-    text = open(file, encoding='utf-8').read()
-    assert '"#' not in text
-    return 'def %s := r#"%s"#\n' % (name, text.replace('\n', ' '))
 print('''import Lean
 open Lean
 
@@ -45,14 +47,15 @@ inductive Sexp where
   | list (xs : List Sexp)
 deriving Inhabited
 
-partial def readAll (text : String) : List Sexp := go text.toList [[]]
+partial def readAll (text : String) (count : Nat) : List Sexp :=
+  let all := go text.toList [[]]
+  if all.length == count then all else panic! s!"NOT AS EXPECTED: {all.length} of {count} read"
 where
   push (x : Sexp) : List (List Sexp) → List (List Sexp)
     | top :: rest => (x :: top) :: rest
     | [] => [[x]]
   go : List Char → List (List Sexp) → List Sexp
     | [], st => (st.headD []).reverse
-    | ';' :: cs, st => go (cs.dropWhile (· != '\\n')) st
     | '(' :: cs, st => go cs ([] :: st)
     | ')' :: cs, top :: rest => go cs (push (.list top.reverse) rest)
     | '"' :: cs, st =>
@@ -212,28 +215,27 @@ if WRITTEN:
     print(quoted('declarations', RECURSORS[0]))
     print('''#eval show IO Unit from do
   let mut st : State := { env := (← mkEmptyEnvironment).toKernelEnv }
-  let all := readAll declarations
   let mut ok := 0
-  for d in all do
+  for d in declarations do
     match declare st d written with
     | .ok st' => st := st'; ok := ok + 1
     | .error e => IO.println s!"NOT AS EXPECTED: {called d}: {e}"
-  IO.println s!"{ok} of {all.length} accepted by the kernel of Lean {Lean.versionString}"''')
+  IO.println s!"{ok} of {declarations.length} accepted by the kernel of Lean {Lean.versionString}"''')
     sys.exit()
-for c in ('good', 'bad', 'paradox'): print(corpus(c))
+for c in ('good', 'bad', 'paradox'): print(quoted(c, os.path.join(here, 'corpus-%s.scm' % c)))
 if RECURSORS: print(quoted('recursors', RECURSORS[0]))
 print('''#eval show IO Unit from do
   let empty : State := { env := (← mkEmptyEnvironment).toKernelEnv }
   let mut st := empty
   let mut ok := 0
-  for d in readAll good do
+  for d in good do
     match declare st d with
     | .ok st' => st := st'; ok := ok + 1
     | .error e => IO.println s!"NOT AS EXPECTED: good {called d}: {e}"
-  IO.println s!"good: {ok} accepted"
+  IO.println s!"good: {ok} of {good.length} accepted"
 @@RECURSORS@@  let mut refused := 0
   let mut known := 0
-  for entry in readAll bad do
+  for entry in bad do
     let .list (.atom label :: ds) := entry | continue
     if label.startsWith "only here" then continue
     for d in ds.dropLast do
@@ -249,9 +251,9 @@ print('''#eval show IO Unit from do
       else
         IO.println s!"NOT AS EXPECTED: accepted: {label}"
     | .error e => refused := refused + 1; IO.println s!"  {label}: {e}"
-  IO.println s!"bad: {refused} refused, {known} accepted that this library refuses"
+  IO.println s!"bad: {bad.length}: {refused} refused, {known} accepted that this library refuses"
   let mut stopped := 0
-  for entry in readAll paradox do
+  for entry in paradox do
     let .list (.atom guard :: .atom _ :: ds) := entry | continue
     let mut now := empty
     let mut verdict := "NOT AS EXPECTED: False is a theorem"
@@ -260,12 +262,11 @@ print('''#eval show IO Unit from do
       | .ok next => now := next
       | .error e => verdict := s!"refused at {called d}: {e}"; stopped := stopped + 1; break
     IO.println s!"  {guard}: {verdict}"
-  IO.println s!"paradox: {stopped} refused"
-  IO.println s!"Lean {Lean.versionString}"'''.replace('@@RECURSORS@@', '''  let ours := readAll recursors
-  let mut same := 0
-  for r in ours do
+  IO.println s!"paradox: {stopped} of {paradox.length} refused"
+  IO.println s!"Lean {Lean.versionString}"'''.replace('@@RECURSORS@@', '''  let mut same := 0
+  for r in recursors do
     match differences st.env r with
     | [] => same := same + 1
     | ds => IO.println s!"NOT AS EXPECTED: recursor {match r with | .list (.atom n :: _) => n | _ => ""}: {ds}"
-  IO.println s!"recursors: {same} of {ours.length} the same"
+  IO.println s!"recursors: {same} of {recursors.length} the same"
 ''' if RECURSORS else ''))

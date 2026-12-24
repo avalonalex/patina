@@ -336,7 +336,8 @@
   (def n17 () (forall ((n Nat)) (-> (if-true n) Nat))
     (fun ((n Nat) (h (if-true n)))
       ((@ if-true.rec 1) (fun ((n Nat) (h (if-true n))) Nat) (fun ((t True)) Nat.zero) n h))))
-;; Lean's kernel computes a proof if data are taken out of it.  Ours never does.
-("Lean accepts it: data out of a proof that has to be computed first"
+;; Neither kernel computes this proof.  But Lean's knows that a pair is the pair of
+;; its halves, and takes it apart all the same.  Ours waits until a pair stands there.
+("Lean accepts it: data out of a pair of proofs that is not written as a pair"
   (def pair-of-truths () (And True True) (And.intro True True True.intro True.intro))
   (theorem n18 () ((@ Eq 1) Nat (one-of pair-of-truths) 1) ((@ Eq.refl 1) Nat 1)))
