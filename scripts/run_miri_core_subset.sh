@@ -88,6 +88,7 @@ SUBSET=(
     heap::block_vectors:: # vectors, small and large: their initializing stores, views and range stores (5d.2)
     heap::block_strings:: # strings, small and large: theirs, and the deprecated slice (5d.3)
     heap::block_bytevectors:: # bytevectors: theirs (5d.3)
+    heap::block_bignums:: # bignums and ratnums: theirs (5d.4)
     heap::block_closures:: # VM closures in the blocks: their initializing stores and accessors (5c.4)
     heap::block_objects:: # the small headered kinds: theirs (5c.5)
     heap::block_boxes:: # cells, promises, tags, placeholders and markers: theirs (5c.10)
@@ -147,11 +148,11 @@ if [[ $custom -eq 0 ]]; then
     fi
     case "$(uname -s)" in
         Darwin)
-            CORE_PASSED=294 CORE_IGNORED=4
+            CORE_PASSED=301 CORE_IGNORED=4
             GC_PASSED=437 GC_IGNORED=31
             ;;
         Linux)
-            CORE_PASSED=294 CORE_IGNORED=4
+            CORE_PASSED=301 CORE_IGNORED=4
             GC_PASSED=437 GC_IGNORED=32
             ;;
         *)

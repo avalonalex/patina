@@ -372,6 +372,32 @@ patina_gc::declare_layouts! {
         fields {},
         tail: units(u8)
     }
+    // A bignum (§6; 5d.4, #1056), there too: the 64-bit digits of its
+    // magnitude, least first, which the header counts
+    // (`heap/block_bignums.rs`). Its sign is its type code (§6), so it is of
+    // one of these two kinds. Pointer-free, and never written again.
+    kind Bignum = 30 {
+        tag: 0b1111,
+        header: 71,
+        never_barrier: true,
+        fields {},
+        tail: units(u64)
+    }
+    kind NegativeBignum = 31 {
+        tag: 0b1111,
+        header: 72,
+        never_barrier: true,
+        fields {},
+        tail: units(u64)
+    }
+    // A ratnum (§6; 5d.4): its numerator and denominator, each an exact
+    // integer, a fixnum or a bignum.
+    kind Ratnum = 32 {
+        tag: 0b1111,
+        header: 73,
+        never_barrier: true,
+        fields { num: value, den: value }
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -429,8 +455,10 @@ patina_gc::declare_layouts! {
 // `alloc_macro_over` write them, and nothing after. A vector's elements are
 // all `value`, as many as its header counts, which `alloc_vector_with`
 // writes with them, and nothing writes the header after. A string's units are
-// characters and a bytevector's bytes, none a reference, as many as the
-// header counts, which `Heap::take_units` writes, and nothing after.
+// characters, a bytevector's bytes and a bignum's limbs, none a reference, as
+// many as the header counts, which `Heap::take_units` writes, and nothing
+// after; a ratnum's parts are `value`, and `ratnum_of_words` writes them, and
+// nothing after.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
@@ -446,7 +474,7 @@ mod tests {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 30);
+        assert_eq!(kinds.len(), 33);
         let pair = &Pair::LAYOUT;
         // By the map alone: its final tag, `0100`, is what a vector's word
         // reads until 5f (5d.2, #1056).
@@ -584,6 +612,43 @@ mod tests {
         let roles = |kind: &KindLayout| -> Vec<(&str, FieldRole)> {
             (kind.fields.iter().map(|field| (field.name, field.role))).collect()
         };
+
+        // The bignum of either sign, by its type code, and the ratnum
+        // (5d.4, #1056), none written after it is made: a header that
+        // counts the 64-bit limbs after it, and two values.
+        for (layout, kind, code) in [
+            (&Bignum::LAYOUT, Bignum::KIND, 71),
+            (&NegativeBignum::LAYOUT, NegativeBignum::KIND, 72),
+        ] {
+            assert_eq!(layout.header, HeaderRule::Typed { code });
+            assert_eq!(table.kind_of(Tag::new(0b0111), Some(code)), Some(kind));
+            assert!(layout.never_barrier && !layout.holds_values());
+            assert_eq!(roles(layout), [("header", FieldRole::Header)]);
+            let tail = layout.tail.expect("its limbs");
+            assert_eq!((tail.offset, tail.unit), (8, 8));
+            assert_eq!(tail.role, patina_gc::layout::TailRole::Units);
+            assert_eq!(tail.length, patina_gc::layout::TailLength::Header);
+            assert_eq!(
+                [0, 1, 2, 3].map(|n| layout.size_for(n).unwrap()),
+                [16, 16, 32, 32]
+            );
+        }
+        let ratnum = &Ratnum::LAYOUT;
+        assert_eq!(ratnum.header, HeaderRule::Typed { code: 73 });
+        assert_eq!(
+            table.kind_of(Tag::new(0b0111), Some(73)),
+            Some(Ratnum::KIND)
+        );
+        assert!(ratnum.never_barrier);
+        assert_eq!(
+            roles(ratnum),
+            [
+                ("header", FieldRole::Header),
+                ("num", FieldRole::Value),
+                ("den", FieldRole::Value),
+            ]
+        );
+        assert_eq!(ratnum.size_for(0), Some(32));
         // A pointer-free kind here is the one nothing writes again.
         for (layout, kind, bytes, pointer_free) in [
             (&Primitive::LAYOUT, Primitive::KIND, 16, true),

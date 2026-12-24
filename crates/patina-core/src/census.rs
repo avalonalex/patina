@@ -444,10 +444,12 @@ pub(crate) mod imp {
     pub(crate) const V_IDENTIFIER: usize = 12;
     pub(crate) const V_PORT: usize = 8;
     pub(crate) const V_MACRO: usize = 9;
-    /// The kinds the object arena still holds, which #1056 moves: a bignum,
-    /// a ratnum, a record, a `values` object, and the VM's two continuation
-    /// objects.
-    pub(crate) const ARENA_VARIANTS: [usize; 6] = [0, 1, V_RECORD, V_VALUES, 24, 25];
+    /// The kinds the object arena still holds, which #1056 moves: a record,
+    /// a `values` object, and the VM's two continuation objects.
+    pub(crate) const ARENA_VARIANTS: [usize; 4] = [V_RECORD, V_VALUES, 24, 25];
+    /// A bignum and a ratnum, in the blocks since 5d.4.
+    pub(crate) const V_BIGINT: usize = 0;
+    pub(crate) const V_RATIONAL: usize = 1;
     /// A bytevector, in the blocks since 5d.3.
     pub(crate) const V_BYTEVECTOR: usize = 5;
     /// A symbol, in the blocks since 5c.6.
