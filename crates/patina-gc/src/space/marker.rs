@@ -1163,8 +1163,8 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     /// #1054). Draining inside the trace is sound: the space is lent, so a
     /// foreign word the drain meets is kept in `foreign_reported` for after
     /// it, and the order of marking is no part of its meaning. Vectors are
-    /// in the blocks since 5d.2 (#1056); a continuation object, which has as
-    /// many children, is foreign until 5d.6.
+    /// in the blocks since 5d.2 (#1056), and a continuation object, which has
+    /// as many children, since 5d.6.
     #[inline(always)]
     fn push_from_foreign(&mut self, span: ObjSpan) {
         self.push(Entry::Object(span));
