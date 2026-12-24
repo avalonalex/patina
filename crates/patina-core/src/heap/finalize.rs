@@ -654,7 +654,7 @@ mod tests {
         let fs = crate::vfs::MemoryFs::new();
         let shared: SharedHeap = crate::new_shared_heap();
         let kept = {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             let port = Port::open_output_file("/live", &fs).unwrap();
             port.write_string("live").unwrap();
             let kept = heap.alloc_port(port);
@@ -738,7 +738,7 @@ mod tests {
         let weak = Rc::downgrade(&k);
         let (live_k, _) = lone_capture(&shared);
         let kept = {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             heap.alloc_continuation(k);
             heap.alloc_continuation(live_k)
         };
@@ -779,7 +779,7 @@ mod tests {
         let shape_weak = Rc::downgrade(&shape);
         let (live_k, _) = lone_capture(&shared);
         let kept = {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             heap.alloc_closure(shape, env);
             heap.alloc_continuation(live_k)
         };
@@ -928,7 +928,7 @@ mod tests {
         let charge = ns.charged_bytes().unwrap();
         let weak = Rc::downgrade(&ns);
         let kept = {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             let closure = heap.alloc_closure(empty_shape(), Rc::clone(&ns));
             heap.alloc_environment_specifier(ns, false);
             closure
@@ -962,7 +962,7 @@ mod tests {
         let ns = namespace_with(&shared, 10);
         let weak = Rc::downgrade(&ns);
         {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             heap.alloc_closure(empty_shape(), Rc::clone(&ns));
             heap.alloc_environment_specifier(ns, false);
         }
@@ -985,7 +985,7 @@ mod tests {
         let base = external_less_slab(&shared);
         let ns = namespace_with(&shared, 10);
         {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             heap.alloc_environment_specifier(Rc::clone(&ns), false);
             heap.alloc_environment_specifier(ns, true);
         }
@@ -1012,7 +1012,7 @@ mod tests {
         let charge = ns.charged_bytes().unwrap();
         let weak = Rc::downgrade(&ns);
         let closure = {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             let closure = heap.alloc_closure(empty_shape(), Rc::clone(&ns));
             heap.alloc_environment_specifier(ns, false);
             closure
@@ -1097,7 +1097,7 @@ mod tests {
         let spec_weak = Rc::downgrade(&spec_env);
         let namespaces = shared.borrow().namespaces();
         {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             heap.alloc_closure(empty_shape(), closure_env);
             let port = Port::open_output_file("/both", &fs).unwrap();
             port.write_string("both").unwrap();
@@ -1133,7 +1133,7 @@ mod tests {
         let spec_weak = Rc::downgrade(&spec_env);
         let namespaces = shared.borrow().namespaces();
         let kept = {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             heap.alloc_continuation(dead);
             let closure = heap.alloc_closure(empty_shape(), closure_env);
             let spec = heap.alloc_environment_specifier(spec_env, false);
@@ -1167,7 +1167,7 @@ mod tests {
         let shared: SharedHeap = crate::new_shared_heap();
         let (k, _) = lone_capture(&shared);
         {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             for _ in 0..1_000_000 {
                 heap.alloc_continuation(Rc::clone(&k));
             }
@@ -1205,7 +1205,7 @@ mod tests {
         let env = Rc::new(Environment::with_heap(&shared));
         let interval = |shared: &SharedHeap| {
             {
-                let mut heap = shared.borrow_mut();
+                let heap = shared.borrow_mut();
                 for _ in 0..10_000 {
                     heap.alloc_closure(empty_shape(), Rc::clone(&env));
                 }

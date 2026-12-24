@@ -2104,7 +2104,7 @@ mod tests {
     /// implementation it goes round, and a NaN operand's one NaN.
     #[test]
     fn two_flonums_answer_as_the_general_path_does() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let values = [
             0.0,
             -0.0,
@@ -2275,7 +2275,7 @@ mod tests {
     /// last among them (#1197).
     #[test]
     fn lcm_reads_every_argument() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for (args, lcm, gcd) in [
             (&[3, 4, 5, 4][..], 60, 1),
             (&[2, 3, 5, 7, 3], 210, 1),
@@ -2295,7 +2295,7 @@ mod tests {
     /// (#1197).
     #[test]
     fn a_power_reads_its_whole_exponent() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for exponent in edges() {
             let power = heap.bigint_to_tagged(exponent.clone());
             for base in [0, 1, -1] {
@@ -2330,7 +2330,7 @@ mod tests {
     #[test]
     fn a_flonum_compares_exactly_with_an_exact_number() {
         use std::cmp::Ordering;
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mut exact: Vec<BigRational> = edges().into_iter().map(BigRational::from).collect();
         let huge = BigInt::from(10).pow(400u32);
         exact.extend([

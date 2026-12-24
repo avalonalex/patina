@@ -169,7 +169,7 @@ mod tests {
     /// read of a number.
     #[test]
     fn a_flonum_holds_its_bits() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
         let bits = [
             0.0f64.to_bits(),
@@ -195,7 +195,7 @@ mod tests {
     /// A complex number's parts, and what is no number of the blocks.
     #[test]
     fn a_complex_number_holds_its_parts() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let (real, imag) = (TaggedValue::fixnum(-3), heap.alloc_real(0.5));
         let complex = heap.alloc_complex(real, imag);
         assert_eq!(heap.get_complex(complex), Some((real, imag)));
@@ -222,7 +222,7 @@ mod tests {
     /// value and not by slot; a number is never another kind's.
     #[test]
     fn numbers_are_eqv_by_value() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mut real = |f| heap.alloc_real(f);
         let [a, b, c, zero, minus, nan, nan_too] =
             [1.5, 1.5, 2.5, 0.0, -0.0, f64::NAN, f64::NAN].map(&mut real);

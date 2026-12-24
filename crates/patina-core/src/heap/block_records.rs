@@ -259,7 +259,7 @@ mod tests {
     /// writes the one word it names.
     #[test]
     fn a_cell_and_a_record_hold_their_words() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let before = (heap.stats().pairs, heap.bytes_allocated());
         let cell = heap.alloc_global_cell(n(10), n(5 << 4));
         let parent = heap.alloc_binding_record(cell, None, n(0));
@@ -349,7 +349,7 @@ mod tests {
     )]
     #[should_panic(expected = "is no binding record")]
     fn a_cell_read_as_a_record_is_refused_in_a_check_build() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let cell = heap.alloc_global_cell(n(1), n(0));
         heap.record_cell(cell);
     }

@@ -478,7 +478,7 @@ mod tests {
     #[test]
     fn the_table_finds_every_name_as_it_grows() {
         let count = if cfg!(miri) { 200 } else { 3 * FIRST };
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let before = heap.stats().symbols;
         let symbols: Vec<_> = (0..count)
             .map(|i| heap.intern_symbol(&format!("name-{i}")))
@@ -510,7 +510,7 @@ mod tests {
     /// the symbol's; and neither is one with an object of another kind.
     #[test]
     fn symbols_and_identifiers_compare_by_name() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let interned = heap.intern_symbol("x");
         let alone = heap.alloc_symbol("x");
         let other = heap.intern_symbol("y");
@@ -546,7 +546,7 @@ mod tests {
         let shared: SharedHeap = crate::new_shared_heap();
         let name = "n".repeat(INLINE_MAX + 1);
         let (kept, dead) = {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             heap.intern_symbol(&"d".repeat(INLINE_MAX + 1));
             (heap.intern_symbol(&name), heap.alloc_symbol(&name))
         };

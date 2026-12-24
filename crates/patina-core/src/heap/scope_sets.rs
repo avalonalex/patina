@@ -367,7 +367,7 @@ mod tests {
 
     #[test]
     fn an_identifier_reads_back_the_set_it_was_given() {
-        let mut heap = crate::heap::Heap::new();
+        let heap = crate::heap::Heap::new();
         let spilled = set(&[9, 8, 7, 6]);
         let first = heap.alloc_identifier("a".into(), spilled.clone());
         let second = heap.alloc_identifier("b".into(), spilled.clone());

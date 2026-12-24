@@ -994,7 +994,7 @@ impl VmState {
         // collector and the heap's closure accessors (5c.4, #1055).
         let num_free = code.num_free;
         let (desc, body) = {
-            let mut heap = self.heap.borrow_mut();
+            let heap = self.heap.borrow_mut();
             let desc = heap.alloc_vm_code(
                 Box::new(code),
                 constants.into_boxed_slice(),

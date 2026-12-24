@@ -3093,7 +3093,7 @@ mod tests {
     /// that holds one: a table keyed by either would be one bucket.
     #[test]
     fn equals_hash_tells_objects_without_contents_apart() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let links = crate::link_table::LinkTable::empty();
         let code = heap.alloc_vm_code(Box::new(()), Box::new([]), 1, links, 1);
         let mut objects = Vec::new();
@@ -3128,7 +3128,7 @@ mod tests {
     /// (5c.6, #1055). The figure is pinned: it is every run's.
     #[test]
     fn a_symbol_hashes_by_its_name() {
-        let (mut one, mut two) = (Heap::new(), Heap::new());
+        let (one, two) = (Heap::new(), Heap::new());
         two.alloc_vector(Vec::new());
         two.intern_symbol("another");
         let (a, b) = (one.intern_symbol("list"), two.intern_symbol("list"));
@@ -3218,7 +3218,7 @@ mod tests {
 
     #[test]
     fn test_pair_alloc() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let car = TaggedValue::fixnum(1);
         let cdr = TaggedValue::fixnum(2);
         let pair = heap.alloc_pair(car, cdr);
@@ -3230,7 +3230,7 @@ mod tests {
 
     #[test]
     fn test_pair_set() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::fixnum(2));
 
         heap.set_car(pair, TaggedValue::fixnum(10));
@@ -3242,7 +3242,7 @@ mod tests {
 
     #[test]
     fn test_list_construction() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
 
         // Build (1 2 3)
         let three = heap.alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL);
@@ -3260,7 +3260,7 @@ mod tests {
 
     #[test]
     fn test_list_from_iter() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let list = heap.list_from_iter([
             TaggedValue::fixnum(1),
             TaggedValue::fixnum(2),
@@ -3274,7 +3274,7 @@ mod tests {
 
     #[test]
     fn test_improper_list() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         // Build (1 . 2) - improper pair
         let pair = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::fixnum(2));
 
@@ -3287,7 +3287,7 @@ mod tests {
         // Exercise both parities, self-cycles, and entry after a finite prefix.
         for prefix in 0..8 {
             for cycle in 1..8 {
-                let mut heap = Heap::new();
+                let heap = Heap::new();
                 let nodes: Vec<_> = (0..prefix + cycle)
                     .map(|i| heap.alloc_pair(TaggedValue::fixnum(i), TaggedValue::NULL))
                     .collect();
@@ -3311,7 +3311,7 @@ mod tests {
     /// is a datum label (#459).
     #[test]
     fn a_spine_ends_in_null_an_atom_or_a_cycle() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let proper = heap.list_from_iter([TaggedValue::fixnum(1), TaggedValue::fixnum(2)]);
         assert_eq!(
             heap.spine(proper),
@@ -3341,7 +3341,7 @@ mod tests {
 
     #[test]
     fn list_collection_preserves_order_and_tail_sharing() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in 0..32 {
             let values: Vec<_> = (0..len).map(TaggedValue::fixnum).collect();
             let list = heap.list_from_iter(values.iter().copied());
@@ -3364,7 +3364,7 @@ mod tests {
 
     #[test]
     fn list_collection_only_follows_cdrs() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let list = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
         heap.set_car(list, list);
         assert_eq!(heap.list_to_vec(list), Some(vec![list]));
@@ -3384,7 +3384,7 @@ mod tests {
 
     #[test]
     fn test_vector_alloc() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let vec = heap.alloc_vector(vec![
             TaggedValue::fixnum(1),
             TaggedValue::fixnum(2),
@@ -3413,7 +3413,7 @@ mod tests {
 
     #[test]
     fn test_string_alloc() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let s = heap.alloc_string("hello".to_string());
 
         assert!(s.is_string());
@@ -3427,7 +3427,7 @@ mod tests {
 
     #[test]
     fn test_symbol_interning() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
 
         let s1 = heap.intern_symbol("foo");
         let s2 = heap.intern_symbol("foo");
@@ -3450,7 +3450,7 @@ mod tests {
     #[test]
     fn core_syntax_is_interned_per_heap() {
         use crate::core_syntax::{ALL_CORE_FORMS, CoreForm};
-        let mut heap = Heap::new();
+        let heap = Heap::new();
 
         // Idempotence, which the loop below cannot show — it asks for each form
         // exactly once.
@@ -3478,7 +3478,7 @@ mod tests {
 
     #[test]
     fn test_bigint_alloc() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let n = heap.alloc_bigint(12345.into());
 
         assert!(n.is_object());
@@ -3489,7 +3489,7 @@ mod tests {
     #[test]
     fn test_rational_alloc() {
         use num_rational::Ratio;
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let r = heap.alloc_rational(Ratio::new(1.into(), 2.into()));
 
         assert!(r.is_object());
@@ -3503,7 +3503,7 @@ mod tests {
 
     #[test]
     fn test_fixnum_add() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let a = TaggedValue::fixnum(10);
         let b = TaggedValue::fixnum(20);
 
@@ -3514,7 +3514,7 @@ mod tests {
 
     #[test]
     fn test_fixnum_add_overflow() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         // Use FIXNUM_MAX to ensure we're in range and will overflow when added
         let a = TaggedValue::fixnum(TaggedValue::FIXNUM_MAX);
         let b = TaggedValue::fixnum(100);
@@ -3527,7 +3527,7 @@ mod tests {
 
     #[test]
     fn test_fixnum_sub() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let a = TaggedValue::fixnum(30);
         let b = TaggedValue::fixnum(20);
 
@@ -3538,7 +3538,7 @@ mod tests {
 
     #[test]
     fn test_fixnum_mul() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let a = TaggedValue::fixnum(6);
         let b = TaggedValue::fixnum(7);
 
@@ -3549,7 +3549,7 @@ mod tests {
 
     #[test]
     fn test_fixnum_quotient() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let a = TaggedValue::fixnum(13);
         let b = TaggedValue::fixnum(4);
 
@@ -3560,7 +3560,7 @@ mod tests {
 
     #[test]
     fn test_fixnum_remainder() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let a = TaggedValue::fixnum(13);
         let b = TaggedValue::fixnum(4);
 
@@ -3571,7 +3571,7 @@ mod tests {
 
     #[test]
     fn test_fixnum_modulo() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let a = TaggedValue::fixnum(-13);
         let b = TaggedValue::fixnum(4);
 

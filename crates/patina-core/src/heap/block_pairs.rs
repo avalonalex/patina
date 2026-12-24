@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn a_pair_is_a_granule_of_the_reservation_s_data() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), TaggedValue::NULL);
         assert!(pair.is_pair() && pair.is_heap_pointer());
         let address = Address::of_word(pair.to_word()).get();
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn every_accessor_reads_and_writes_a_pair() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         let other = heap.alloc_pair(fixnum(3), TaggedValue::NULL);
         assert_eq!(heap.get_pair(pair), (fixnum(1), fixnum(2)));
@@ -366,7 +366,7 @@ mod tests {
     )]
     #[should_panic(expected = "a stale reference")]
     fn a_stale_pair_is_refused_by_its_accessors() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         let stale = restamped(pair);
         assert!(heap.block_word_is_live(pair) && !heap.block_word_is_live(stale));
@@ -382,7 +382,7 @@ mod tests {
     )]
     #[should_panic(expected = "holds GC_POISON")]
     fn an_accessor_refuses_to_read_gc_poison() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         let at = Address::new(Address::of_word(pair.to_word()).get() + 8);
         heap.regions().slot(at).store(GC_POISON);
@@ -394,7 +394,7 @@ mod tests {
     /// pairs.
     #[test]
     fn a_pair_hashes_by_its_place_in_the_data() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         let other = heap.alloc_pair(fixnum(1), fixnum(2));
         let hash = |w: TaggedValue| heap.tagged_value_hash_identity(w);
@@ -410,7 +410,7 @@ mod tests {
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     #[should_panic(expected = "a stale reference")]
     fn hashing_a_stale_pair_is_refused() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         heap.tagged_value_hash_identity(restamped(pair));
     }
@@ -418,7 +418,7 @@ mod tests {
     /// A pair prints what it names, its address over 8 (5b.5, #1054).
     #[test]
     fn a_pair_prints_its_address() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         let bits = Address::of_word(pair.to_word()).get() as u64 >> 3;
         assert!(format!("{pair:?}").starts_with(&format!("TaggedValue::pair({bits}")));

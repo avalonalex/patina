@@ -530,7 +530,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "which is no live descriptor")]
     fn a_closure_of_no_descriptor_is_refused() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         heap.alloc_vm_closure(TaggedValue::FALSE, &[]);
     }
 }

@@ -262,7 +262,7 @@ mod tests {
     /// The header's count and the set's word keep the whole of 32 bits.
     #[test]
     fn a_macros_ids_keep_their_bits() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mac = heap.alloc_macro(compiled_macro(None), vec![]);
         let (id, ..) = heap.macro_words(mac).unwrap();
         let set = ScopeSetId::from_bits(u32::MAX);

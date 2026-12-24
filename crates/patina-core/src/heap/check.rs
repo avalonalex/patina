@@ -279,7 +279,7 @@ mod tests {
         set_car_of_a_freed_pair,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (mut heap, dead) = freed(pair);
+            let (heap, dead) = freed(pair);
             heap.set_car(dead, TaggedValue::NULL);
         }
     );
@@ -291,7 +291,7 @@ mod tests {
         set_cdr_of_a_freed_pair,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (mut heap, dead) = freed(pair);
+            let (heap, dead) = freed(pair);
             heap.set_cdr(dead, TaggedValue::NULL);
         }
     );
@@ -320,7 +320,7 @@ mod tests {
         write_record_field_of_a_freed_record,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (mut heap, dead) = freed(record);
+            let (heap, dead) = freed(record);
             let _ = heap.write_record_field(dead, 0, TaggedValue::NULL);
         }
     );
@@ -485,7 +485,7 @@ mod tests {
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
             let mut heap = Heap::new();
-            let mut promise = || {
+            let promise = || {
                 heap.alloc_promise(PromiseState::Forced(TaggedValue::NULL))
             };
             let (outer, inner) = (promise(), promise());
@@ -613,7 +613,7 @@ mod tests {
         write_parameter_of_a_freed_parameter,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (mut heap, dead) = freed(parameter);
+            let (heap, dead) = freed(parameter);
             heap.write_parameter(dead, TaggedValue::NULL);
         }
     );
@@ -634,7 +634,7 @@ mod tests {
         write_mutable_cell_of_a_freed_cell,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (mut heap, dead) = freed(|heap| heap.alloc_mutable_cell(TaggedValue::NULL));
+            let (heap, dead) = freed(|heap| heap.alloc_mutable_cell(TaggedValue::NULL));
             heap.write_mutable_cell(dead, TaggedValue::NULL);
         }
     );
@@ -1055,7 +1055,7 @@ mod tests {
         cell_write_of_a_retired_register_panics,
         "store of a retired register into a cell",
         {
-            let mut heap = Heap::new();
+            let heap = Heap::new();
             let cell = heap.alloc_mutable_cell(TaggedValue::NULL);
             heap.write_mutable_cell(cell, TaggedValue::DEAD_SLOT);
         }
@@ -1075,7 +1075,7 @@ mod tests {
         a_pair_made_of_a_retired_register_panics,
         "store of a retired register into a pair",
         {
-            let mut heap = Heap::new();
+            let heap = Heap::new();
             heap.alloc_pair(TaggedValue::NULL, TaggedValue::DEAD_SLOT);
         }
     );
@@ -1085,7 +1085,7 @@ mod tests {
         a_list_made_of_a_retired_register_panics,
         "store of a retired register into a pair",
         {
-            let mut heap = Heap::new();
+            let heap = Heap::new();
             heap.list_from_iter([TaggedValue::fixnum(1), TaggedValue::DEAD_SLOT]);
         }
     );
@@ -1094,7 +1094,7 @@ mod tests {
         a_vector_made_of_a_retired_register_panics,
         "store of a retired register into a vector",
         {
-            let mut heap = Heap::new();
+            let heap = Heap::new();
             heap.alloc_vector(vec![TaggedValue::fixnum(1), TaggedValue::DEAD_SLOT]);
         }
     );
@@ -1104,7 +1104,7 @@ mod tests {
         a_cell_made_of_a_retired_register_panics,
         "store of a retired register into a cell",
         {
-            let mut heap = Heap::new();
+            let heap = Heap::new();
             heap.alloc_mutable_cell(TaggedValue::DEAD_SLOT);
         }
     );
@@ -1140,7 +1140,7 @@ mod tests {
                 definition_env: None,
                 foreign_expansions: vec![],
             });
-            let mut heap = Heap::new();
+            let heap = Heap::new();
             heap.alloc_macro(body, vec![TaggedValue::fixnum(1), TaggedValue::DEAD_SLOT]);
         }
     );

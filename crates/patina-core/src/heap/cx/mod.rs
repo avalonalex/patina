@@ -1370,7 +1370,7 @@ impl<'gc> Cx<'gc> {
         addition: &mut ScopeAddition<'gc>,
         v: Value<'gc>,
     ) -> Option<Value<'gc>> {
-        let mut heap = self.heap.borrow_mut();
+        let heap = self.heap.borrow_mut();
         let copy = heap.identifier_adding_scope(&mut addition.made, addition.scope, v.tagged())?;
         drop(heap);
         Some(self.brand(copy))

@@ -1174,7 +1174,7 @@ mod tests {
     /// bytes.
     #[test]
     fn a_primitive_is_an_immortal_object_naming_its_table_entry() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let before = heap.immortal_counts();
         let proc = primitive("car");
         // One `Rc` in two procedures: two words, so not `eq?` (#1025).
@@ -1197,7 +1197,7 @@ mod tests {
     /// The primitives a running program can ask for again are one a name.
     #[test]
     fn a_shared_primitive_is_made_once() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let cons = heap.shared_primitive("cons", Arity::Exact(2), "scheme.base/cons", Some(3));
         let count = heap.immortal_counts();
         for _ in 0..10 {
@@ -1213,7 +1213,7 @@ mod tests {
     /// the store of its value.
     #[test]
     fn a_parameter_holds_its_value_and_its_converter() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
         for converter in [None, Some(TaggedValue::FALSE), Some(pair)] {
             let parameter = heap.alloc_parameter(TaggedValue::fixnum(1), converter);

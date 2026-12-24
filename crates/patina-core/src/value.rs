@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn a_heap_word_is_no_immediate() {
-        let mut heap = crate::Heap::new();
+        let heap = crate::Heap::new();
         let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
         assert_eq!(Value::immediate(pair), None);
     }

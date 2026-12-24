@@ -724,7 +724,7 @@ mod real_spelling_tests {
 
     #[test]
     fn reals_use_the_number_to_string_spelling_including_in_the_repl() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for (value, expected) in [
             (0.0, "0.0"),
             (-0.0, "-0.0"),
@@ -784,7 +784,7 @@ mod complex_spelling_tests {
     /// other two writers had stopped.
     #[test]
     fn a_zero_part_is_dropped_only_when_exact() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let cases = [
             (0.0_f64, 2.0_f64, "0.0+2.0i"),
             (1.0, 0.0, "1.0+0.0i"),
@@ -874,7 +874,7 @@ mod cycle_tests {
     /// that is merely shared prints in full each time.
     #[test]
     fn shared_structure_that_is_not_circular_is_printed_in_full() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let ys = heap.list_from_iter([fx(1), fx(2)]);
         let both = heap.list_from_iter([ys, ys]);
         assert_eq!(format_tagged(both, &heap), "((1 2) (1 2))");
@@ -884,7 +884,7 @@ mod cycle_tests {
     /// list costs it no stack.
     #[test]
     fn a_long_list_is_searched_without_recursing_on_its_spine() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let xs = heap.list_from_iter((0..200_000).map(fx));
         let printed = format_tagged(xs, &heap);
         assert!(printed.starts_with("(0 1 2 "), "{}", &printed[..20]);

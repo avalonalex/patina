@@ -515,7 +515,7 @@ mod tests {
     /// string have none, and recording one on them writes nothing.
     #[test]
     fn a_list_is_located_by_its_head() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mut map = SourceMap::new();
         map.set_source_text("(car 5) (1 2) #(1) \"s\"".into());
         let car = heap.intern_symbol("car");
@@ -554,7 +554,7 @@ mod tests {
     /// located at the use as well.
     #[test]
     fn a_template_built_head_takes_the_use_as_its_form_span() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mut map = SourceMap::new();
         map.set_source_text("(define-syntax m (car x))\n(m 5)".into());
         let car = heap.intern_symbol("car");

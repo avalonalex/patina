@@ -38,7 +38,7 @@ fn every_slot_kind_stores_through_the_funnel() {
     let instance = Instance::default();
     let cell = heap.borrow_mut().alloc_mutable_cell(TaggedValue::FALSE);
     let closure = {
-        let mut heap = heap.borrow_mut();
+        let heap = heap.borrow_mut();
         let code = heap.alloc_vm_code(
             Box::new(()),
             Box::new([]),

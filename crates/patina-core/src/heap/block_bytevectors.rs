@@ -285,7 +285,7 @@ mod tests {
     /// granule; its padding is 0; and it is large over 8 KiB alone.
     #[test]
     fn a_bytevector_of_every_length_holds_its_bytes_after_its_header() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in LENGTHS {
             let object = heap.alloc_bytevector(bytes(0..len));
             assert!(object.is_object() && heap.is_bytevector(object));
@@ -310,7 +310,7 @@ mod tests {
     /// Each constructor makes the same bytevector, charged its bytes.
     #[test]
     fn the_constructors_agree_and_charge_the_bytevector_s_bytes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in LENGTHS {
             let before = heap.bytes_allocated();
             let filled = heap.alloc_bytevector_fill(len, 7);
@@ -331,7 +331,7 @@ mod tests {
     /// keep theirs. Neither is made of another kind's object.
     #[test]
     fn a_copy_and_a_concatenation_hold_their_sources_bytes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in LENGTHS {
             let whole = heap.alloc_bytevector(bytes(0..len));
             for range in [0..len, len / 3..len, 0..len / 2, len..len] {
@@ -463,7 +463,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "not a word of the data")]
     fn a_bytevector_word_outside_the_reservation_is_refused_in_every_build() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let object = heap.alloc_bytevector([1]);
         let tag = object.to_word().raw() & 0b1111;
         let below = heap.regions().data_base().get() as u64 - 64;
@@ -481,7 +481,7 @@ mod tests {
         ignore = "the poison is a check build's"
     )]
     fn a_read_refuses_gc_poison() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let object = heap.alloc_bytevector([1, 2, 3]);
         heap.regions().slot(address(object)).store(GC_POISON);
         let message = refusal(|| assert_eq!(heap.bytevector_len(object), None));

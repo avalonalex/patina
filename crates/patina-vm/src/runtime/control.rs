@@ -3992,7 +3992,7 @@ fn abort_handler_call(
     values: &[TaggedValue],
 ) -> (TaggedValue, TaggedValue, TaggedValue, usize) {
     if prompt.handler == TaggedValue::FALSE {
-        let mut heap = state.heap().borrow_mut();
+        let heap = state.heap().borrow_mut();
         // One a heap, since a program can abort without end (5c.5, #1055).
         let handler = heap.shared_primitive(
             "%default-prompt-handler",

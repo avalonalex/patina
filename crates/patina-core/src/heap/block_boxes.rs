@@ -362,7 +362,7 @@ mod tests {
     /// A cell's value, as made and as written, and no cell's.
     #[test]
     fn a_cell_holds_its_value() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(n(1), n(2));
         let before = heap.bytes_allocated();
         let cell = heap.alloc_mutable_cell(pair);
@@ -394,7 +394,7 @@ mod tests {
     /// so that forcing one is seen through the other (SRFI 45).
     #[test]
     fn a_promise_reads_its_state_through_its_box() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let before = heap.bytes_allocated();
         let outer = heap.alloc_promise(PromiseState::Delayed(n(1)));
         let charged = (PROMISE_BYTES + PROMISE_BOX_BYTES) as u64;
@@ -432,7 +432,7 @@ mod tests {
     /// lexer reads among them.
     #[test]
     fn a_tag_and_a_placeholder_hold_their_words() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let a = heap.alloc_prompt_tag("a");
         let b = heap.alloc_prompt_tag("a");
         assert!(heap.is_prompt_tag(a) && !heap.values_eq(a, b));
@@ -458,7 +458,7 @@ mod tests {
     /// Every form's marker is one immortal object, whose form it reads back.
     #[test]
     fn a_marker_is_its_forms_one_immortal_object() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         assert_eq!(heap.interned_core_syntax(CoreForm::If), None);
         let before = heap.immortal_counts();
         let markers: Vec<TaggedValue> = (ALL_CORE_FORMS.iter())

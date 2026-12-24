@@ -2939,7 +2939,7 @@ mod tests {
     /// ahead of its pairs is not counted before they are made (5b.5, #1054).
     #[test]
     fn a_pair_is_charged_its_granule() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let before = heap.bytes_since_gc();
         heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
         assert_eq!(heap.bytes_since_gc() - before, PAIR_SLOT_BYTES);
@@ -4311,7 +4311,7 @@ mod tests {
     /// count would have waited for 65,536 of them.
     #[test]
     fn the_adaptive_trigger_counts_bytes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mutator = Pin::clone(heap.mutator());
         let controller = GcController::new(GcMode::On);
         heap.set_gc_threshold(controller.current_threshold());
@@ -4336,7 +4336,7 @@ mod tests {
     /// collection counts do not move with the byte trigger.
     #[test]
     fn stress_counts_allocations_not_bytes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mutator = Pin::clone(heap.mutator());
         let controller = GcController::new(GcMode::Stress(3));
         heap.set_gc_threshold(controller.current_threshold());
@@ -4434,7 +4434,7 @@ mod tests {
     #[test]
     fn large_objects_pace_a_collection_by_their_pages() {
         const PAGE: usize = patina_gc::space::los::LARGE_PAGE;
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mutator = Pin::clone(heap.mutator());
         heap.set_gc_threshold(GcThreshold::bytes(64 * PAGE));
         let bytes = vector_bytes(1024);
@@ -4447,7 +4447,7 @@ mod tests {
         assert!(mutator.gc_posted());
         assert_eq!(heap.gc_threshold().bytes, 64 * bytes);
 
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         heap.set_gc_threshold(GcThreshold::allocations(3));
         heap.alloc_vector([TaggedValue::NULL; 1024]);
         assert_eq!(heap.gc_threshold(), GcThreshold::allocations(3));
@@ -4914,7 +4914,7 @@ mod tests {
         let shared: SharedHeap = crate::new_shared_heap();
         let env = Rc::new(Environment::with_heap(&shared));
         {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             let symbol = heap.intern_symbol("kept");
             let vector = heap.alloc_vector(vec![symbol; 4]);
             // The heap now holds the environment, which holds the heap.
@@ -4978,7 +4978,7 @@ mod tests {
         );
         let mut roots = TestRoots::default();
         {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             roots
                 .values
                 .push(heap.alloc_environment_specifier(Rc::clone(&kept), false));
@@ -5040,7 +5040,7 @@ mod tests {
         assert!(shared.borrow().handles.placeholders().holds(dead_id));
         let mut roots = TestRoots::default();
         {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             roots
                 .values
                 .push(heap.alloc_environment_specifier(Rc::clone(&kept), false));
@@ -5099,7 +5099,7 @@ mod tests {
         let mut roots = TestRoots::default();
         roots.values.push(record.word());
         {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             roots
                 .values
                 .push(heap.alloc_environment_specifier(Rc::clone(&kept), false));
@@ -5465,7 +5465,7 @@ mod tests {
 
     #[test]
     fn lowering_threshold_below_counter_raises_flag_immediately() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mutator = Pin::clone(heap.mutator());
         for i in 0..5 {
             heap.alloc_pair(TaggedValue::fixnum(i), TaggedValue::NULL);

@@ -519,7 +519,7 @@ fn expression_links_under_var_and_set() {
     let h = &mut heap;
     let var_value = s.pair(h, "CpsExprKind::LinkedVar.link: its record's cell's value");
     let set_value = s.vector(h, "CpsExprKind::LinkedSet.link: its record's cell's value");
-    let mut link_to = |value| {
+    let link_to = |value| {
         let cell = BindingCell::free(h, value);
         Some(BindingLink::new(Record::new(h, cell)))
     };

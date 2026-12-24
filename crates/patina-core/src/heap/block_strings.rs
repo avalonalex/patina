@@ -523,7 +523,7 @@ mod tests {
     /// granule; its padding is 0; and it is large over 8 KiB alone.
     #[test]
     fn a_string_of_every_length_holds_its_characters_after_its_header() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in lengths() {
             let string = heap.alloc_string_with(len, nth);
             assert!(string.is_string() && string.is_heap_pointer() && string.is_heap_pointer());
@@ -552,7 +552,7 @@ mod tests {
     /// Each constructor makes the same string, charged its bytes.
     #[test]
     fn the_constructors_agree_and_charge_the_string_s_bytes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in lengths() {
             let chars = vec!['λ'; len];
             let text: String = chars.iter().collect();
@@ -580,7 +580,7 @@ mod tests {
     /// keep theirs.
     #[test]
     fn a_copy_and_a_concatenation_hold_their_sources_characters() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in lengths() {
             let whole = heap.alloc_string_with(len, nth);
             for range in [0..len, len / 3..len, 0..len / 2, len..len] {

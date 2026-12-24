@@ -162,7 +162,7 @@ mod tests {
     /// several values.
     #[test]
     fn one_value_is_itself() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         assert_eq!(heap.values_from(vec![pair]), pair);
         assert_eq!(heap.values_of(&[pair]), pair);
@@ -186,7 +186,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "not a word of the data")]
     fn a_values_word_outside_the_reservation_is_refused_in_every_build() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let tag = heap.alloc_values(vec![]).to_word().raw() & 0b1111;
         let below = heap.regions().data_base().get() as u64 - 64;
         // SAFETY: a forged word, read only by an accessor that must refuse
@@ -202,7 +202,7 @@ mod tests {
         ignore = "the poison is a check build's"
     )]
     fn a_values_read_refuses_gc_poison() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for word in [0, 2] {
             let object = heap.alloc_values(vec![fixnum(1); 3]);
             let start = Address::of_word(object.to_word()).get();

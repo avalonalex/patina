@@ -561,7 +561,7 @@ mod tests {
     /// bytes; one over 8 KiB is in the large-object space.
     #[test]
     fn a_bignum_holds_its_number() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
         let words = [GC_POISON.raw(), pair.raw(), 0, u64::MAX];
         for limbs in LIMBS {
@@ -600,7 +600,7 @@ mod tests {
     /// their equality, a fixnum's with a bignum of the same number too.
     #[test]
     fn integers_compare_as_their_numbers() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mut numbers: Vec<BigInt> = vec![0.into(), 1.into(), 7.into()];
         for bits in [60u32, 63, 64, 128, 200] {
             let power = BigInt::from(2).pow(bits);
@@ -656,7 +656,7 @@ mod tests {
         numbers.extend([60, 63].map(|bits| BigInt::from(1) << bits));
         let negated: Vec<BigInt> = numbers.iter().map(|n| -n).collect();
         numbers.extend(negated);
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let words: Vec<_> = (numbers.iter())
             .map(|n| heap.bigint_to_tagged(n.clone()))
             .collect();
@@ -705,7 +705,7 @@ mod tests {
     /// `eqv?` where both parts are.
     #[test]
     fn a_ratnum_holds_its_parts() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let big = BigInt::from(7).pow(100);
         let parts: [(BigInt, BigInt); 5] = [
             (1.into(), 3.into()),

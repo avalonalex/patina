@@ -697,7 +697,7 @@ mod tests {
     /// granule; its padding is fixnum 0; and it is large over 8 KiB alone.
     #[test]
     fn a_vector_of_every_length_holds_its_elements_after_its_header() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in LENGTHS {
             let vector = heap.alloc_vector_with(len, |i| fixnum(i as i64));
             assert!(vector.is_vector() && vector.is_heap_pointer() && vector.is_heap_pointer());
@@ -729,7 +729,7 @@ mod tests {
     /// Each constructor makes the same vector, charged its bytes.
     #[test]
     fn the_constructors_agree_and_charge_the_vector_s_bytes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in LENGTHS {
             let elements = vec![fixnum(7); len];
             let before = heap.bytes_allocated();
@@ -753,7 +753,7 @@ mod tests {
     /// keep theirs.
     #[test]
     fn a_copy_and_a_concatenation_hold_their_sources_elements() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let expect = |range: Range<usize>| range.map(|i| fixnum(i as i64)).collect::<Vec<_>>();
         for len in LENGTHS {
             let whole = heap.alloc_vector_with(len, |i| fixnum(i as i64));
@@ -773,7 +773,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "the vector's length is 3 but the index is 4")]
     fn a_copy_past_the_end_is_refused() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let vector = heap.alloc_vector_fill(3, fixnum(1));
         heap.vector_copy(vector, 1..4);
     }
@@ -810,7 +810,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "the vector's length is 2 but the index is 2")]
     fn a_read_of_a_vector_s_padding_is_refused() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let vector = heap.alloc_vector_fill(2, fixnum(1));
         heap.vector_ref(vector, 2);
     }

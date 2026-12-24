@@ -178,7 +178,7 @@ mod tests {
     /// answers as an identifier.
     #[test]
     fn an_identifier_reads_back() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let name = heap.intern_symbol("x");
         for (scopes, source) in [(0, 0), (1, 7), (u32::MAX, u32::MAX)] {
             for (written, relinked) in [(false, false), (true, false), (false, true), (true, true)]
