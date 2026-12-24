@@ -1,0 +1,106 @@
+;;; Reading a file, and remembering where everything stands.  `read` of Scheme gives the data and not the
+;;; places, so this is a reader of our own.  It gives pairs (datum . place); a place is #(line column parts),
+;;; with the places of the parts of a list or a vector.  Only complaints ask for places, and then the
+;;; expression, a pair, is looked for in the data.
+(define (read-everything port)          ; ((datum . place) ...)
+  (define line 1)
+  (define column 1)
+  (define (peek) (peek-char port))
+  (define (next)
+    (let ((c (read-char port)))
+      (if (eqv? c #\newline) (begin (set! line (+ line 1)) (set! column 1)) (set! column (+ column 1)))
+      c))
+  (define (bad message) (error (string-append "line " (number->string line) ", column " (number->string column) ": " message)))
+  (define (delimiter? c) (or (eof-object? c) (char-whitespace? c) (memv c '(#\( #\) #\" #\;))))
+  (define (skip)                        ; blanks and comments; gives the character after them
+    (let ((c (peek)))
+      (cond ((eof-object? c) c)
+            ((char-whitespace? c) (next) (skip))
+            ((char=? c #\;) (let rest () (let ((c (next))) (if (not (or (eof-object? c) (char=? c #\newline))) (rest)))) (skip))
+            (else c))))
+  (define (long-comment depth)          ; after #|
+    (let ((c (next)))
+      (cond ((eof-object? c) (bad "a comment does not end"))
+            ((and (char=? c #\|) (eqv? (peek) #\#)) (next) (if (> depth 1) (long-comment (- depth 1))))
+            ((and (char=? c #\#) (eqv? (peek) #\|)) (next) (long-comment (+ depth 1)))
+            (else (long-comment depth)))))
+  (define (token first)                 ; the characters up to the next delimiter
+    (let more ((out (reverse first)))
+      (cond ((delimiter? (peek)) (list->string (reverse out)))
+            ((char=? (peek) #\|) (next) (let bar ((out out)) (let ((c (piece #\|))) (if c (bar (cons c out)) (more out)))))
+            (else (more (cons (next) out))))))
+  (define (piece end)                   ; one character of a string or of |a symbol|; #f at its end
+    (let ((c (next)))
+      (cond ((eof-object? c) (bad "this does not end"))
+            ((char=? c end) #f)
+            ((not (char=? c #\\)) c)
+            (else
+             (let ((c (next)))
+               (case c
+                 ((#\n) #\newline) ((#\t) #\tab) ((#\r) #\return) ((#\a) (integer->char 7)) ((#\b) (integer->char 8))
+                 ((#\x) (let hex ((out '())) (let ((c (next))) (if (eqv? c #\;) (integer->char (string->number (list->string (reverse out)) 16)) (hex (cons c out))))))
+                 ((#\newline #\space #\tab)     ; the line goes on
+                  (let blanks ((c c)) (if (and (not (char=? c #\newline)) (memv (peek) '(#\space #\tab #\newline))) (blanks (next))))
+                  (let blanks () (if (memv (peek) '(#\space #\tab)) (begin (next) (blanks))))
+                  (piece end))
+                 (else c)))))))
+  (define (string-token) (let more ((out '())) (let ((c (piece #\"))) (if c (more (cons c out)) (list->string (reverse out))))))
+  (define (character)                   ; after #\
+    (let* ((c (next)) (name (if (delimiter? (peek)) (string c) (token (list c)))))
+      (cond ((= 1 (string-length name)) c)
+            ((assoc name '(("space" . 32) ("newline" . 10) ("tab" . 9) ("return" . 13) ("null" . 0) ("alarm" . 7) ("backspace" . 8) ("delete" . 127) ("escape" . 27)))
+             => (lambda (b) (integer->char (cdr b))))
+            ((and (char=? c #\x) (string->number (substring name 1 (string-length name)) 16)) => integer->char)
+            (else (bad (string-append "I do not know this character: " name))))))
+  (define (items)                       ; up to the ): (data . places), the data with what stands after a dot
+    (let more ((data '()) (places '()))
+      (let ((c (skip)))
+        (cond ((eof-object? c) (bad "a list does not end"))
+              ((char=? c #\)) (next) (cons (reverse data) (reverse places)))
+              (else
+               (let ((x (item)))
+                 (cond ((not x) (more data places))
+                       ((eq? x 'dot)
+                        (let* ((end (let find () (or (begin (skip) (item)) (find)))) (rest (items)))
+                          (if (or (pair? (car rest)) (null? data)) (bad "a dot stands in a wrong place"))
+                          (cons (append (reverse data) (car end)) (append (reverse places) (list (cdr end))))))
+                       (else (more (cons (car x) data) (cons (cdr x) places))))))))))
+  (define (item)                        ; (datum . place), or #f for a comment, or the symbol dot
+    (let* ((l line) (k column) (c (next)))
+      (define (here datum . parts) (cons datum (vector l k (if (null? parts) '() (car parts)))))
+      (define (short name)              ; 'x is (quote x)
+        (let ((x (let find () (or (begin (skip) (item)) (find))))) (here (list name (car x)) (list (vector l k '()) (cdr x)))))
+      (case c
+        ((#\() (let ((l (items))) (here (car l) (cdr l))))
+        ((#\)) (bad "there is a ) too many"))
+        ((#\') (short 'quote)) ((#\`) (short 'quasiquote))
+        ((#\,) (if (eqv? (peek) #\@) (begin (next) (short 'unquote-splicing)) (short 'unquote)))
+        ((#\") (here (string-token)))
+        ((#\#)
+         (case (peek)
+           ((#\() (next) (let ((l (items))) (here (list->vector (car l)) (cdr l))))
+           ((#\\) (next) (here (character)))
+           ((#\|) (next) (long-comment 1) #f)
+           ((#\;) (next) (let find () (if (not (begin (skip) (item))) (find))) #f)
+           (else
+            (let ((t (token '(#\#))))
+              (cond ((member t '("#t" "#true")) (here #t)) ((member t '("#f" "#false")) (here #f))
+                    ((and (string=? t "#u8") (eqv? (peek) #\()) (next) (here (apply bytevector (car (items)))))
+                    ((string->number t) => here)
+                    ((char=? #\! (string-ref (string-append t "  ") 1)) #f)
+                    (else (bad (string-append "I cannot read this: " t))))))))
+        (else
+         (if (char=? c #\|) (here (string->symbol (let bar ((out '())) (let ((c (piece #\|))) (if c (bar (cons c out)) (token (reverse out)))))))
+             (let ((t (token (list c)))) (if (string=? t ".") 'dot (here (or (string->number t) (string->symbol t))))))))))
+  (let more ((out '()))
+    (if (eof-object? (skip)) (reverse out)
+        (let ((x (item))) (if (eq? x 'dot) (bad "a dot stands alone")) (more (if x (cons x out) out))))))
+
+(define (place-of e x)                  ; where the pair e stands in x, a (datum . place); or #f
+  (let find ((d (car x)) (p (cdr x)))
+    (cond ((eq? e d) p)
+          ((vector? d) (find-in find (vector->list d) (vector-ref p 2)))
+          ((pair? d) (find-in find d (vector-ref p 2)))
+          (else #f))))
+(define (find-in find d ps)
+  (and (pair? ps) (if (pair? d) (or (find (car d) (car ps)) (find-in find (cdr d) (cdr ps))) (find d (car ps)))))

@@ -97,6 +97,10 @@
                                       (-> (Vectorof A) * (Vectorof A)))))
     ((vector-copy!) (All (A) (case-> (-> (to : (Vectorof A)) (at : Natural) (from : (Vectorof A) where (<= (+ at (vector-length from)) (vector-length to))) Void)
                                      (-> (to : (Vectorof A)) (at : Natural) (from : (Vectorof A)) (i : Natural) (j : Integer where (<= i j) (<= j (vector-length from)) (<= (+ at (- j i)) (vector-length to))) Void))))
+    ((string->vector) (-> (s : String) (v : (Vectorof Char) where (= (vector-length v) (string-length s)))))
+    ((vector->string) (-> (v : (Vectorof Char)) (s : String where (= (string-length s) (vector-length v)))))
+    ((string-copy!) (case-> (-> (to : String) (at : Natural) (from : String where (<= (+ at (string-length from)) (string-length to))) Void)
+                            (-> (to : String) (at : Natural) (from : String) (i : Natural) (j : Integer where (<= i j) (<= j (string-length from)) (<= (+ at (- j i)) (string-length to))) Void)))
     ;; bytevectors
     ((bytevector-length) (-> (b : Bytevector) (n : Integer where (= n (bytevector-length b)))))
     ((make-bytevector) (case-> (-> (n : Natural) (b : Bytevector where (= (bytevector-length b) n))) (-> (n : Natural) Byte (b : Bytevector where (= (bytevector-length b) n)))))
@@ -104,6 +108,8 @@
     ((bytevector-u8-ref) (-> (b : Bytevector) (i : Integer where (<= 0 i) (< i (bytevector-length b))) Byte))
     ((bytevector-u8-set!) (-> (b : Bytevector) (i : Integer where (<= 0 i) (< i (bytevector-length b))) Byte Void))
     ((bytevector-copy) (-> (b : Bytevector) (r : Bytevector where (= (bytevector-length r) (bytevector-length b)))))
+    ((bytevector-copy!) (case-> (-> (to : Bytevector) (at : Natural) (from : Bytevector where (<= (+ at (bytevector-length from)) (bytevector-length to))) Void)
+                                (-> (to : Bytevector) (at : Natural) (from : Bytevector) (i : Natural) (j : Integer where (<= i j) (<= j (bytevector-length from)) (<= (+ at (- j i)) (bytevector-length to))) Void)))
     ((bytevector-append) (-> Bytevector * Bytevector)) ((utf8->string) (-> Bytevector String)) ((string->utf8) (-> String Bytevector))
     ;; control
     ((error) (-> Any Any * Nothing)) ((raise) (-> Any Nothing)) ((raise-continuable) (-> Any Any)) ((exit emergency-exit) (-> Any * Nothing))
@@ -118,22 +124,32 @@
     ((read-char peek-char) (case-> (-> (U Eof Char)) (-> Port (U Eof Char)))) ((read-string) (case-> (-> Natural (U Eof String)) (-> Natural Port (U Eof String))))
     ((current-input-port current-output-port current-error-port) (-> Port)) ((eof-object) (-> Eof))
     ((open-input-string open-input-file open-output-file open-binary-input-file open-binary-output-file) (-> String Port)) ((open-output-string) (-> Port)) ((get-output-string) (-> Port String))
+    ((call-with-input-file call-with-output-file) (All (A) (-> String (-> Port A) A))) ((with-input-from-file with-output-to-file) (All (A) (-> String (-> A) A)))
+    ((open-input-bytevector) (-> Bytevector Port)) ((open-output-bytevector) (-> Port)) ((get-output-bytevector) (-> Port Bytevector))
+    ((read-u8 peek-u8) (case-> (-> (U Eof Byte)) (-> Port (U Eof Byte)))) ((read-bytevector) (case-> (-> Natural (U Eof Bytevector)) (-> Natural Port (U Eof Bytevector))))
+    ((read-bytevector!) (case-> (-> Bytevector (U Eof Natural)) (-> Bytevector Port (U Eof Natural))))
+    ((write-u8) (case-> (-> Byte Void) (-> Byte Port Void))) ((write-bytevector) (case-> (-> Bytevector Void) (-> Bytevector Port Void)))
+    ((char-ready? u8-ready?) (case-> (-> Boolean) (-> Port Boolean))) ((flush-output-port) (case-> (-> Void) (-> Port Void))) ((input-port-open? output-port-open?) (-> Port Boolean))
     ((close-port close-input-port close-output-port) (-> Port Void)) ((input-port? output-port? textual-port? binary-port?) (-> Any Boolean))
     ((call-with-port) (All (A) (-> Port (-> Port A) A))) ((file-exists?) (-> String Boolean)) ((delete-file) (-> String Void))
-    ((command-line) (-> (Listof String))) ((current-second) (-> Real)) ((current-jiffy jiffies-per-second) (-> Integer))
+    ((command-line) (-> (Listof String))) ((get-environment-variable) (-> String (U #f String))) ((get-environment-variables) (-> (Listof (Pairof String String))))
+    ((features) (-> (Listof Symbol))) ((environment) (-> (Listof Any) * Any)) ((eval) (-> Any Any Any)) ((current-second) (-> Real)) ((current-jiffy jiffies-per-second) (-> Integer))
     ;; bits, SRFI 151
     ((bitwise-and) (case-> (-> (a : Natural) (b : Natural) (r : Natural where (<= r a) (<= r b))) (-> (a : Natural) (b : Integer) (r : Natural where (<= r a)))
                            (-> (a : Integer) (b : Natural) (r : Natural where (<= r b))) (-> Integer * Integer)))
-    ((bitwise-ior bitwise-xor) (case-> (-> (a : Natural) (b : Natural) (r : Natural where (<= r (+ a b)))) (-> Integer * Integer))) ((bitwise-not) (-> Integer Integer))
-    ((arithmetic-shift) (case-> (-> Natural Integer Natural) (-> Integer Integer Integer)))))
+    ((bitwise-ior bitwise-xor) (case-> (-> Byte Byte Byte) (-> (a : Natural) (b : Natural) (r : Natural where (<= r (+ a b)))) (-> Integer * Integer))) ((bitwise-not) (-> Integer Integer))
+    ((arithmetic-shift) (case-> (-> (a : Natural where (< a 2)) (n : Natural where (< n 8)) Byte) (-> Natural Integer Natural) (-> Integer Integer Integer)))))
 ;; Those that look at nothing that can change.
+(define paths
+  '(car cdr caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr
+    caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr))
 (define steady-basics
   '(null? pair? list? string? symbol? char? boolean? vector? procedure? bytevector? eof-object? number? complex? real? rational? integer? exact-integer?
     exact? inexact? not finite? infinite? nan? even? odd? boolean=? symbol=? length append reverse list-copy list-tail list-ref memq memv assq assv
     remainder modulo quotient floor/ truncate/ floor-quotient floor-remainder truncate-quotient truncate-remainder gcd lcm abs square floor ceiling truncate round
     numerator denominator exact inexact char=? char<? char>? char<=? char>=? char-alphabetic? char-numeric? char-whitespace? char-upper-case? char-lower-case?
     char-upcase char-downcase digit-value char->integer integer->char string-length vector-length bytevector-length
-    car cdr cons list + - * / < <= = > >= zero? positive? negative? eq? eqv? max min caar cadr cdar cddr caddr cdddr cadddr caadr cdadr cddar cadar))
+    cons list + - * / < <= = > >= zero? positive? negative? eq? eqv? max min))
 (define built-in-types
   (let ((type (lambda (name t) (list name 'type '() t))) (n (fresh 'n)) (b (fresh 'b)))
     (list (type 'Any 'any) (type 'Nothing none) (type 'Integer 'int) (type 'Fraction 'frac) (type 'Rational '(or int frac)) (type 'Float 'float)
@@ -152,7 +168,9 @@
 (define (basic-names)                   ; a fresh list, because an entry is replaced when it is used
   (define (procedure name type) (list name 'basic (lambda () (cons 'procedure (cons (type) name)))))
   (define (rule name f . type) (procedure name (lambda () (make-rule f (parse (if (null? type) 'Procedure (car type)) types-only) #f))))
-  (define (path name . steps) (rule name (apply path-rule steps)))
+  (define (path name)                   ; caddr: the letters between c and r say what to take, the last one first
+    (rule name (apply path-rule (map (lambda (c) (if (char=? c #\a) 'car 'cdr)) (string->list (substring (symbol->string name) 1 (- (string-length (symbol->string name)) 1)))))
+          (case name ((car) '(All (A D) (-> (Pairof A D) A))) ((cdr) '(All (A D) (-> (Pairof A D) D))) (else 'Procedure))))
   (define (form name f) (cons name (cons 'special f)))
   (define numeric '(case-> (-> Integer * Integer) (-> Rational * Rational) (-> Float * Float) (-> Real * Real) (-> Number * Number)))
   (append
@@ -163,12 +181,10 @@
          (form 'let-values type-let-values) (form 'let*-values type-let-values) (form 'quasiquote type-quasiquote) (form 'unquote type-unquote) (form 'unquote-splicing type-splicing)
          (form 'parameterize type-parameterize) (form 'delay type-delay) (form 'delay-force type-delay-force) (form 'ann type-ann) (form 'trust type-trust) (form 'assert type-assert)
          (form 'define type-define) (form 'define-values type-values) (form 'define-record-type type-record) (form 'define-syntax type-syntax)
-         (form ': type-line-form) (form 'define-type type-type) (form 'believe type-belief))
+         (form 'let-syntax type-unknown) (form 'letrec-syntax type-unknown) (form 'cond-expand type-cond-expand) (form 'typed type-form) (form ': type-line-form) (form 'define-type type-type) (form 'believe type-belief))
    (list (rule 'cons (rule-of 2 2 (lambda (e rs sc want) (made-pair (first rs) (second rs) sc))) '(All (A D) (-> A D (Pairof A D))))
          (rule 'list (rule-of 0 #f (lambda (e rs sc want) (fold (lambda (r d) (made-pair r d (learn d sc))) (constant-result '()) (reverse rs)))) '(All (A) (-> A * (Listof A))))
-         (rule 'car (path-rule 'car) '(All (A D) (-> (Pairof A D) A))) (rule 'cdr (path-rule 'cdr) '(All (A D) (-> (Pairof A D) D)))
-         (path 'caar 'car 'car) (path 'cadr 'car 'cdr) (path 'cdar 'cdr 'car) (path 'cddr 'cdr 'cdr) (path 'caddr 'car 'cdr 'cdr) (path 'cdddr 'cdr 'cdr 'cdr)
-         (path 'cadddr 'car 'cdr 'cdr 'cdr) (path 'caadr 'car 'car 'cdr) (path 'cdadr 'cdr 'car 'cdr) (path 'cddar 'cdr 'cdr 'car) (path 'cadar 'car 'cdr 'car)
+         (rule 'set-car! never-changes) (rule 'set-cdr! never-changes) (rule 'list-set! never-changes)
          (rule 'vector vector-rule '(All (A) (-> A * (Vectorof A))))
          (rule 'not (rule-of 1 1 (lambda (e rs sc want) (answer (result-else (car rs)) (result-then (car rs))))) '(-> Any Boolean : #f))
          (rule 'eq? (same-rule) '(-> Any Any Boolean)) (rule 'eqv? (same-rule) '(-> Any Any Boolean)) (rule 'equal? (same-rule) '(-> Any Any Boolean))
@@ -182,4 +198,5 @@
          (rule 'truncate-quotient (quotient-rule 'quotient #f)) (rule 'floor-quotient (quotient-rule 'quotient #t))
          (rule 'apply apply-rule) (rule 'values values-rule) (rule 'call-with-values receive-rule)
          (rule 'call-with-current-continuation escape-rule) (rule 'call/cc escape-rule))
+   (map path paths)
    (append-map (lambda (b) (map (lambda (name) (procedure name (lambda () (parse (second b) types-only)))) (first b))) basics)))

@@ -1,40 +1,54 @@
 ;;; Programs.
-(define program (with-names (basic-names) empty-scope))      ; everything that has been checked
-(define basic-entries (scope-names program))
-(define (forget-program!)
-  (set! program (with-names (basic-names) empty-scope)) (set! basic-entries (scope-names program))
-  (set! assigned-somewhere '()) (set! expansions '()))
-(define (check-program forms)           ; the complaints, each with the name of the definition that it is in
-  (let ((complaints '()))
+(define-record-type outcome             ; of a check
+  (make-outcome complaints scope procedures believed trusted) outcome?
+  (complaints outcome-complaints)       ; ((name . complaint) ...): name is that of the definition, or #f
+  (scope outcome-scope)                 ; with everything that is defined
+  (procedures outcome-procedures) (believed outcome-believed) (trusted outcome-trusted))
+(define (check-in start replaceable forms)      ; the entries in replaceable are of names that can be defined again
+  (let ((complaints '()) (end start) (procedures '()) (believed 0))
     (define (try x thunk otherwise)     ; look at one definition, or expression
       (set! collected '())
       (let ((r (catch thunk (lambda (c) (set! collected (list c)) otherwise))))
         (set! complaints (append (map (lambda (c) (cons x c)) collected) complaints))
         r))
-    (set-state! (list '() #f '() #f '() 1))
+    (set-state! (list '() '() '() #f '() 1)) (set! trusted '())
     (try #f (lambda ()
-              (items forms program
+              (items forms start
                 (lambda (items sc)
                   (note-assignments! forms sc)
                   (let ((names (append-map defined-names items)))
                     (for-each (lambda (x) (if (memq x (cdr (memq x names))) (wrong x "this is defined twice"))) names)
                     (for-each (lambda (i) (if (and (eq? (car i) 'value) (assigned? (second i) forms sc) (not (type-line-of (second i) items)))
                                               (wrong (second i) "a variable of the whole program that is assigned needs a type line"))) items)
+                    (set! believed (length (kind-of-items 'believed items)))
                     (declare items forms sc
                       (lambda (sc ps)
-                        (for-each (lambda (x) (keep-old-type x (find? (lambda (p) (eq? x (procedure-name p))) ps))) names)
-                        (run-items items forms ps sc #f try (lambda (sc r) (set! program sc)))))))))
+                        (set! procedures ps) (set! end sc)
+                        (for-each (lambda (x) (keep-old-type x (find? (lambda (p) (eq? x (procedure-name p))) ps) start replaceable)) names)
+                        (run-items items forms ps sc #f try (lambda (sc r) (set! end sc)))))))))
          #f)
-    (without-repetition (filter (lambda (c) (pair? (complaint-lines (cdr c)))) (reverse complaints)))))
+    (make-outcome (without-repetition (filter (lambda (c) (pair? (complaint-lines (cdr c)))) (reverse complaints))) end procedures believed trusted)))
+(define (not-read o)                    ; procedures that have no type line, and that nobody calls: nothing is known of them
+  (map procedure-name (filter (lambda (p) (and (not (procedure-type p)) (every? (lambda (t) (not (text-read? (text-of t)))) (procedure-texts p)))) (outcome-procedures o))))
+
+;; `typed` and `check-forms` add to one program.
+(define program #f)                     ; the scope with everything that has been checked
+(define basic-entries #f)
+(define (forget-program!)
+  (set! program (with-names (basic-names) empty-scope)) (set! basic-entries (scope-names program))
+  (set! assigned-somewhere '()) (set! expansions '()))
+(define (check-program forms)
+  (if (not program) (forget-program!))
+  (let ((o (check-in program basic-entries forms))) (set! program (outcome-scope o)) o))
 (define (defined-names i)               ; those that stand for values
   (case (car i)
     ((value procedure) (list (second i))) ((believed) (list (second i))) ((values) (flatten (second i)))
     ((record) (append (maker-of (cdr i)) (if (fourth i) (list (fourth i)) '()) (append-map cdr (fields-of (cdr i)))))
     (else '())))
-(define (keep-old-type x p)             ; what was checked before relies on what x was then
-  (let ((old (assq x (scope-names program))))
+(define (keep-old-type x p sc replaceable)     ; what was checked before relies on what x was then
+  (let ((old (assq x (scope-names sc))))
     (define (text? t) (or (tagged? t 'lam) (and (tagged? t 'both) (any? text? (cdr t)))))
-    (if (and old (not (memq old basic-entries))
+    (if (and old (not (memq old replaceable))
              (not (and p (procedure-type p) (eq? (second old) 'procedure) (not (text? (third old)))
                        (sub (procedure-type p) (third old) empty-scope '() #f))))
         (wrong x (if (and (eq? (second old) 'procedure) (not (text? (third old))))
@@ -51,19 +65,20 @@
     (cond ((and (pair? x) (eq? (car x) 'quote) (pair? (cdr x)) (null? (cddr x))) (display "'") (print (second x)))
           ((pair? x) (display "(") (print (car x)) (rest (cdr x)) (display ")"))
           (else (write x)))))
-(define (print-complaint x+c)
+(define (print-complaint x+c where)     ; where: file, line and column, as a string
   (let* ((x (car x+c)) (c (cdr x+c)))
     (define (print-line line)
       (display "  ")
       (for-each (lambda (part) (display " ") (cond ((string? part) (display part)) ((vector? part) (print (vector-ref part 0))) (else (print part))))
                 (if (pair? line) line (list line)))
       (newline))
-    (if x (begin (print x) (display ": "))) (display "in ") (print (or (complaint-place c) (complaint-expression c))) (newline)
+    (display where) (if x (begin (print x) (display ": "))) (display "in ") (print (or (complaint-place c) (complaint-expression c))) (newline)
     (for-each print-line (complaint-lines c))
     (for-each (lambda (e) (print-line (list "this is what it does for" (vector e)))) (complaint-readings c))))
 (define (check-forms forms)             ; says what is wrong; #t if nothing is
-  (let ((complaints (check-program forms)))
-    (for-each print-complaint complaints)
+  (let* ((o (check-program forms)) (complaints (outcome-complaints o)) (unread (not-read o)))
+    (for-each (lambda (c) (print-complaint c "")) complaints)
+    (if (pair? unread) (begin (display "not read, because nothing here calls it and it has no type line:") (for-each (lambda (x) (display " ") (print x)) unread) (newline)))
     (null? complaints)))
 (define (check-or-stop forms)
   (if (not (parameterize ((current-output-port (current-error-port))) (check-forms forms)))

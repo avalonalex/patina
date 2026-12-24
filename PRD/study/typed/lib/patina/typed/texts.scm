@@ -31,7 +31,7 @@
 ;;; Against a type: the question of `sub`, for a text a and a procedure type b.
 (define (text-has-type a b sc s)
   (let* ((text (text-of a)) (b (if (pair? (fn-vars b)) (with-fixed-variables b) b)) (rest (fn-rest b))
-         (known (solution (filter (lambda (o) (or (pair? (second o)) (pair? (third o)))) s))) (outer place))
+         (known (solution (filter (lambda (o) (or (pair? (second o)) (pair? (third o)))) s))))
     (define (add x t sc k)              ; one parameter: k gets its number, and the scope with it
       (if (open-in? t s) (wrong x (list "I cannot tell what type this has; say it with" (list ': x 'T))))
       (let ((id (fresh x)) (o (fresh x)))
@@ -64,7 +64,7 @@
   (let ((sc (learn r sc)))
     (for-each (lambda (known f)
                 (if (not (prove f (assume known sc)))
-                    (complain place (list "this says" (if (eq? f (first facts)) "yes" "no") ", and I cannot see that then" (show-fact f)))))
+                    (complain (and (pair? places) (car places)) (list "this says" (if (eq? f (first facts)) "yes" "no") ", and I cannot see that then" (show-fact f)))))
               (list (result-then r) (result-else r)) facts)))
 
 ;;; For a call.  A text that does not call itself is read as if it stood at the call.  Otherwise one

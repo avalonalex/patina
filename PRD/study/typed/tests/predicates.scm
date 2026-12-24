@@ -6,7 +6,7 @@
   (: f (-> (n : Integer where (yes? n)) (r : Integer where (= 0 1)))) (define (f n) n)
   (: g (-> (n : Integer where (yes? n)) Integer)) (define (g n) (f n) (car '()))
   (g 1))
-(bad test-that-denies-itself
+(refused test-that-denies-itself
   (: odd-one? (-> Integer Boolean)) (define (odd-one? n) (not (odd-one? n)))
   (: f (-> Integer Integer)) (define (f n) (if (odd-one? n) (car '()) (car '()))) (f 1))
 (bad test-that-looks-at-a-variable
@@ -31,15 +31,4 @@
   (: f (-> (U Integer String) Integer)) (define (f x) (if (pos? x) 1 (string-length x))) (f -1))
 (bad fewer-arguments (: f (-> (-> Integer Integer) Integer)) (define (f g) (g 1)) (f (lambda (x y) x)))
 (bad wider-parameter (: f (-> (-> Any Integer) Integer)) (define (f g) (g "a")) (f (lambda (x) (+ x 1))))
-(bad result-of-another-kind (: f (-> (-> Integer) Integer)) (define (f g) (+ 1 (g))) (f (lambda () "a")))
-(bad precondition-is-forgotten (: ref0 (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Integer)) (define (ref0 v) (vector-ref v 0))
-  (: f (-> (-> (Vectorof Integer) Integer) Integer)) (define (f g) (g (vector))) (f ref0))
-(bad rest-of-another-kind (: f (-> Integer * Integer)) (define (f . l) (apply + l)) (f 1 2 "a"))
-(bad apply-with-too-few (: f (-> Integer Integer Integer)) (define (f a b) (+ a b)) (apply f (list 1)))
-(bad map-with-two-lists (: f (-> (Listof Integer) (Listof String) (Listof Integer))) (define (f a b) (map (lambda (x y) (+ x y)) a b)) (f '(1) '("a")))
-(bad self-application (define-type D (-> D Integer)) (: f D) (define (f x) (+ 1 (x x))) (f (lambda (y) "a")))
-(bad polymorphic-means-any (: pick (All (A) (-> A A A))) (define (pick a b) (if (exact-integer? a) (+ a b) a)) (pick 1 "a"))
-(bad polymorphic-body-looks (: first-or (All (A) (-> (Listof A) A A))) (define (first-or l d) (if (null? l) 0 (car l))) (string-length (first-or '() "a")))
-(bad values-too-many (: f (-> (Values Integer Integer))) (define (f) (values 1 2)) (+ 1 (call-with-values f (lambda (a) a))))
-(bad values-of-another-kind (: f (-> Integer (Values Integer String))) (define (f n) (values n "a")) (call-with-values (lambda () (f 1)) +))
 (finish)

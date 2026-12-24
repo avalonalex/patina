@@ -1,21 +1,22 @@
-;;; Complaints.  place is the expression of the program that is being looked at; readings are the calls whose
-;;; procedures are being read, the innermost first.
+;;; Complaints.  places are the expressions that are being looked at, each inside the next one; readings are
+;;; the calls whose procedures are being read, the innermost first.
 (define-record-type complaint
-  (make-complaint place readings expression lines) complaint?
-  (place complaint-place) (readings complaint-readings) (expression complaint-expression) (lines complaint-lines))
-(define place #f)
+  (make-complaint places readings expression lines) complaint?
+  (places complaint-places) (readings complaint-readings) (expression complaint-expression) (lines complaint-lines))
+(define (complaint-place c) (and (pair? (complaint-places c)) (car (complaint-places c))))
+(define places '())
 (define readings '())
 ;; `wrong` is for what makes no sense: it ends the look at this definition.  `complain` is for what may not
 ;; be so: then we go on as if it was, and there can be more complaints.  They are collected, because
 ;; a loop is looked at several times, and only the last look counts.
 (define collected #f)                   ; a list; or #f, if the first complaint is to end everything
-(define (wrong e . lines) (raise (make-complaint place readings e (filter (lambda (l) l) lines))))
+(define (wrong e . lines) (raise (make-complaint places readings e (filter (lambda (l) l) lines))))
 (define (complain e . lines)
-  (let ((c (make-complaint place readings e (filter (lambda (l) l) lines))))
+  (let ((c (make-complaint places readings e (filter (lambda (l) l) lines))))
     (if collected (set! collected (cons c collected)) (raise c))))
-(define (state) (list active place readings collected asked look-ahead))
+(define (state) (list active places readings collected asked look-ahead))
 (define (set-state! s)
-  (set! active (first s)) (set! place (second s)) (set! readings (third s)) (set! collected (fourth s)) (set! asked (list-ref s 4))
+  (set! active (first s)) (set! places (second s)) (set! readings (third s)) (set! collected (fourth s)) (set! asked (list-ref s 4))
   (set! look-ahead (list-ref s 5)))
 (define (catch thunk k)                 ; k gets the complaint that ended the thunk, if one did
   (let* ((outer (state))
@@ -79,13 +80,13 @@
         ((procedure? e) (e sc want))    ; an expression that the checker made itself
         ((identifier? e) (accept e (reference e sc) sc want))
         ((pair? e)
-         (let ((outer place) (b (and (identifier? (car e)) (lookup (car e) sc))))
-           (set! place e)
+         (let ((outer places) (b (and (identifier? (car e)) (lookup (car e) sc))))
+           (set! places (cons e outer))
            (let ((r (case (and b (car b))
                       ((special) ((cdr b) e sc want))
                       ((syntax) (type-it (expand e (cdr b) sc) sc want))
                       (else (accept e (call e sc want) sc want)))))
-             (set! place outer)
+             (set! places outer)
              r)))
         ((null? e) (wrong e "an empty combination"))
         (else (accept e (constant-result e) sc want))))
@@ -149,7 +150,8 @@
       ((broken) (wrong x))
       ((type) (wrong x "this is a type, and not a value"))
       ((special syntax) (wrong x "this is the name of a form, and not a value"))
-      (else (wrong x "I know no type for this name")))))
+      (else (wrong x (why-no-type x))))))
+(define (why-no-type x) (list "I know no type for" x))        ; the file checker knows where names come from, and says more
 (define (constant-result d)
   (let ((o (literal d)) (t (type-of-datum d)))
     (make-result t (if d yes no) (if d no yes) o (if (vector? d) (list 'is o t) yes))))

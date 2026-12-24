@@ -28,6 +28,8 @@
     (cond ((fits? t '(pair any any)) (still r sc))
           ((and (not (sum? o)) (fits? t any-list) (prove (less (constant 0) (part-of 'length o)) sc)) (also (still r sc) (list 'isnt o 'null))) ; its length is not 0
           (else (mismatch e r '(pair any any) sc) (also (still r sc) (list 'is o '(pair any any)))))))
+(define (never-changes e sc want)
+  (wrong e "here a pair never changes, because what a test said about it must stay true: make a new list, or use a vector or a record"))
 (define (type-of-object o sc) (if (sum? o) 'int (type-of o sc)))
 (define (element-of t) (join* (map (lambda (m) (if (tagged? m 'pair) (second m) none)) (members t))))
 

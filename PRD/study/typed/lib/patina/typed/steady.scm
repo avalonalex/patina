@@ -7,7 +7,7 @@
 (define (steady? x sc)                  ; x: a name in the scope sc
   (let ((b (lookup x sc))) (and b (eq? (car b) 'procedure) (car (look-at (cddr b) '())))))
 (define (look-at id path)               ; (steady? . ends?); path: the procedures that are being looked at
-  (cond ((symbol? id) (if (memq id steady-basics) '(#t . #t) '(#f . #f)))
+  (cond ((symbol? id) (if (or (memq id steady-basics) (memq id paths)) '(#t . #t) '(#f . #f)))
         ((memv id path) '(#t . #f))     ; two that call each other: that they end is not seen here
         ((assv id looked-at) => cdr)
         ((assv id predicates)
@@ -31,7 +31,7 @@
                 (define (less? e)
                   (let ((b (and (pair? e) (identifier? (car e)) (lookup (car e) sc))))
                     (and b (eq? (car b) 'procedure)
-                         (or (and (or (reads-field b) (memq (cddr b) '(car cdr caar cadr cdar cddr caddr cdddr cadddr caadr cdadr cddar cadar)))
+                         (or (and (or (reads-field b) (memq (cddr b) paths))
                                   (or (eq? (second e) x) (less? (second e))))
                              (and natural? (eq? (cddr b) '-) (= 3 (length e)) (eq? (second e) x) (whole? (third e)) (> (third e) 0))))))
                 (every? (lambda (c) (and (not (memq x (car c))) (= (length (cdr c)) (length formals)) (less? (list-ref (cdr c) i)))) calls)))
