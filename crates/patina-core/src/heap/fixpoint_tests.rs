@@ -1,28 +1,23 @@
-//! The ephemeron fixpoint by key against the round-based one it replaced
-//! (5a.12b, #1053, #609).
+//! A major held to a marking by rounds (5a.12b, 5a.12c, #1053; #609).
 //!
-//! Each shape is built twice, on two heaps, the same way: one is marked by
-//! [`run_mark_phase`], whose ephemerons wait on their keys, and the other by
-//! [`run_mark_phase_by_rounds`], the fixpoint core ran until 5a.12b, which
-//! rescans every pending ephemeron each round. The two must mark the same
-//! objects and break the same ephemerons. The shapes are #609's: a chain in
-//! either order, a key that only a closure's frame or code reaches (the
-//! order #130 got wrong, when payloads were traced outside the fixpoint),
-//! keys of every kind, and random graphs over all of them.
-//!
-//! Each shape is built a third time and marked by `MarkRegion<CoreModel>`
-//! with the arenas lent as its foreign space (5a.12c's groundwork,
-//! `heap/arena_space.rs`): the collector the switch will drive, whose
-//! marker resolves the ephemerons in its own fixpoint and runs core's
-//! object trace through the space. It must mark, break and count what
-//! `run_mark_phase` does, live bytes included.
+//! Each shape is built twice, on two heaps, the same way: one is marked by a
+//! major of the heap's collector ([`run_major`]), whose ephemerons wait on
+//! their keys, and the other by [`mark_by_rounds`], which rescans every
+//! pending ephemeron each round, as core did until 5a.12b, and marks by
+//! core's object trace into a set of addresses (`heap/reference_marker.rs`).
+//! The two must mark the same objects, break the same ephemerons and count
+//! the same, live bytes included. The shapes are #609's: a chain in either
+//! order, a key that only a closure's frame or code reaches (the order #130
+//! got wrong, when payloads were traced outside the fixpoint), keys of every
+//! kind, and random graphs over all of them; and one or more of every kind of
+//! heap object, which holds the object trace to the layouts.
 
 use std::rc::Rc;
 
-use super::arena_space::mark_with_region;
-use super::gc::DynSlotVisitor;
-use super::gc::{MarkBits, run_mark_phase, run_mark_phase_by_rounds};
+use super::gc::{DynSlotVisitor, MarkBits};
 use super::layouts::CoreModel;
+use super::major::run_major;
+use super::reference_marker::mark_by_rounds;
 use super::{Heap, SharedHeap, new_shared_heap};
 use crate::ScopeSet;
 use crate::SourceLocation;
@@ -61,11 +56,11 @@ struct Shape {
 }
 
 /// What one marking found: each made value's mark, each marked ephemeron's
-/// brokenness, the arenas' counts, and the bytes it found live, payloads,
+/// brokenness, the counts by kind, and the bytes it found live, payloads,
 /// frames, scope sets and document entries among them.
 #[derive(Debug, PartialEq, Eq)]
 struct Outcome {
-    marked: Vec<Option<bool>>,
+    marked: Vec<bool>,
     broken: Vec<Option<bool>>,
     counts: [usize; 4],
     live: usize,
@@ -78,9 +73,9 @@ struct Outcome {
     finals: (usize, usize),
 }
 
-/// How a marking's collection is finished: as `MarkSweepCollector`
-/// finishes one, or after a major of `MarkRegion` whose epilogue ran the
-/// classification and the table passes (`mark_with_region`).
+/// How a marking's collection is finished: with the classification and the
+/// table passes run here, or after a major whose epilogue ran them
+/// (`run_major`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Finish {
     Classify,
@@ -88,24 +83,16 @@ enum Finish {
 }
 
 fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits, finish: Finish) -> (Outcome, u64) {
-    // A pair's mark is the region's after its major (5b.5, #1054).
-    let marked: Vec<Option<bool>> = shape
-        .made
-        .iter()
-        .map(|&v| {
-            // The reference marker's set holds no immortal object, which is
-            // live without a mark (5c.5, #1055); the region answers for one.
-            marks
-                .is_marked(v)
-                .map(|marked| marked || heap.is_immortal(v))
-                .or_else(|| Some(heap.survives(&marks, v)))
-        })
+    // The reference marker's set holds no immortal object, which is live
+    // without a mark (5c.5, #1055); the collector answers for one.
+    let marked: Vec<bool> = (shape.made.iter())
+        .map(|&v| heap.survives(&marks, v) || heap.is_immortal(v))
         .collect();
     // Asked of the survivors alone: a major of `MarkRegion` has freed a dead
     // ephemeron's granules by now (5c.10), and reading it is a stale read.
     let broken = (shape.made.iter().zip(&marked))
         .map(|(&v, &marked)| {
-            let state = (marked == Some(true)).then(|| heap.ephemeron_state(v))?;
+            let state = marked.then(|| heap.ephemeron_state(v))?;
             state.map(|pair| pair.is_none())
         })
         .collect();
@@ -139,9 +126,8 @@ fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits, finish: Finish) 
     )
 }
 
-/// Mark `build`'s shape three ways and hold them to the same outcome;
-/// answer it, with the key checks of the marking by key and of the one by
-/// rounds.
+/// Mark `build`'s shape both ways and hold them to the same outcome; answer
+/// it, with the key checks of the major and of the marking by rounds.
 fn compare(build: impl Fn(&mut Heap) -> Shape) -> (Outcome, u64, u64) {
     compare_shared(|shared| build(&mut shared.borrow_mut()))
 }
@@ -151,41 +137,21 @@ fn compare(build: impl Fn(&mut Heap) -> Shape) -> (Outcome, u64, u64) {
 fn compare_shared(build: impl Fn(&SharedHeap) -> Shape) -> (Outcome, u64, u64) {
     let shared = new_shared_heap();
     let shape = build(&shared);
-    let mut by_key = shared.borrow_mut();
-    let (marks, _) = run_mark_phase(&mut by_key, &[&Roots(shape.roots.clone())]);
-    let (ours, ours_checks) = outcome(&mut by_key, &shape, marks, Finish::Classify);
-    drop(by_key);
-
-    let shared = new_shared_heap();
-    let shape = build(&shared);
     let mut by_rounds = shared.borrow_mut();
-    let marks = run_mark_phase_by_rounds(&mut by_rounds, &[&Roots(shape.roots.clone())]);
+    let marks = mark_by_rounds(&mut by_rounds, &[&Roots(shape.roots.clone())]);
     let (theirs, their_checks) = outcome(&mut by_rounds, &shape, marks, Finish::Classify);
-
-    assert_eq!(
-        ours, theirs,
-        "the marking by key and the one by rounds differ"
-    );
-
     drop(by_rounds);
 
     let shared = new_shared_heap();
     let shape = build(&shared);
-    let mut by_region = shared.borrow_mut();
-    // The heap's own collector, which holds its pairs (5b.5, #1054).
-    let mut collector = by_region.take_region();
-    let marks = mark_with_region(
-        &mut collector,
-        &mut by_region,
-        &[&Roots(shape.roots.clone())],
-    );
-    by_region.put_region(collector);
-    let (region, _) = outcome(&mut by_region, &shape, marks, Finish::AfterEpilogue);
-    assert_eq!(
-        ours, region,
-        "run_mark_phase and MarkRegion over the arenas differ"
-    );
-    (ours, ours_checks, their_checks)
+    let mut heap = shared.borrow_mut();
+    let mut collector = heap.take_region();
+    let marks = run_major(&mut collector, &mut heap, &[&Roots(shape.roots.clone())]);
+    heap.gc_last_ephemeron_checks = collector.last_mark().counts.ephemerons_scanned;
+    heap.put_region(collector);
+    let (ours, our_checks) = outcome(&mut heap, &shape, marks, Finish::AfterEpilogue);
+    assert_eq!(ours, theirs, "a major and the marking by rounds differ");
+    (ours, our_checks, their_checks)
 }
 
 fn pair(heap: &mut Heap, n: i64) -> TaggedValue {
@@ -430,7 +396,7 @@ fn handles_over_host_payloads_mark_the_same() {
     });
     // Each odd group is dead, its handles and what they held; the last seven
     // are `datum` to `broken`.
-    let marked = |i: usize| outcome.marked[i] == Some(true);
+    let marked = |i: usize| outcome.marked[i];
     for (group, values) in (0..6).zip((0..54).collect::<Vec<_>>().chunks(9)) {
         for &i in values {
             assert_eq!(marked(i), group % 2 == 0, "value {i} of group {group}");
@@ -485,11 +451,10 @@ fn a_key_only_a_payload_reaches_wakes_its_ephemeron() {
                 ..Shape::default()
             }
         });
-        // Neither is broken, and the second's datum is kept: the two
-        // markings share their tracing, so this is held on its own too.
+        // Neither is broken, and the second's datum is kept.
         assert_eq!(outcome.broken[3], Some(false), "e2 is kept");
         assert_eq!(outcome.broken[5], Some(false), "e1 is kept");
-        assert_eq!(outcome.marked[2], Some(true), "e2's datum is marked");
+        assert!(outcome.marked[2], "e2's datum is marked");
     }
 }
 
@@ -608,8 +573,8 @@ fn scopes(ids: &[usize]) -> Scopes {
     set
 }
 
-/// What the random shapes never make, which the arena space must trace and
-/// count as `run_mark_phase` does: a unit's link table, which keeps the
+/// What the random shapes never make, which a major must trace and
+/// count as the marking by rounds does: a unit's link table, which keeps the
 /// value it links, under a code descriptor; identifiers with a scope set
 /// and a document entry, one dead; a value only a handle keeps; the
 /// default prompt tag, which only the heap keeps; and a closure over a
@@ -647,7 +612,7 @@ fn the_heaps_own_roots_and_tables_mark_the_same() {
     });
     assert_eq!(
         outcome.marked,
-        [true, true, false, true, false, true, true, true, true].map(Some),
+        [true, true, false, true, false, true, true, true, true],
         "the linked value, the handle's and the frame's kept, the dead identifiers not"
     );
 }
@@ -684,7 +649,7 @@ fn records_and_cells_mark_the_same() {
     });
     assert_eq!(
         outcome.marked,
-        [true, true, true, true, true, true, false, false, false].map(Some),
+        [true, true, true, true, true, true, false, false, false],
         "what the record reaches, and nothing of the dead one's"
     );
 }
@@ -743,7 +708,6 @@ fn cells_promises_and_tags_mark_the_same() {
     let mut expected = vec![true; 14];
     expected.extend(vec![false; 14]);
     expected.extend([true, true, false, false, true]);
-    let expected: Vec<Option<bool>> = expected.into_iter().map(Some).collect();
     assert_eq!(outcome.marked, expected, "what each reached holder keeps");
 }
 
@@ -776,9 +740,9 @@ fn numbers_mark_the_same() {
             ..Shape::default()
         }
     });
-    let mut expected = vec![Some(true); 4];
-    expected.extend([Some(false); 4]);
-    expected.extend([Some(true), Some(false)]);
+    let mut expected = vec![true; 4];
+    expected.extend([false; 4]);
+    expected.extend([true, false]);
     assert_eq!(outcome.marked, expected, "what each reached number keeps");
 }
 
@@ -814,9 +778,9 @@ fn exact_numbers_mark_the_same() {
             ..Shape::default()
         }
     });
-    let mut expected = vec![Some(true); 4];
-    expected.extend([Some(false); 4]);
-    expected.extend([Some(true), Some(false)]);
+    let mut expected = vec![true; 4];
+    expected.extend([false; 4]);
+    expected.extend([true, false]);
     assert_eq!(outcome.marked, expected, "what each reached number keeps");
 }
 
@@ -853,7 +817,7 @@ fn records_and_values_mark_the_same() {
             ..Shape::default()
         }
     });
-    let expected: Vec<_> = (0..36).map(|i| Some(i < 18)).collect();
+    let expected: Vec<_> = (0..36).map(|i| i < 18).collect();
     assert_eq!(outcome.marked, expected, "what each reached object keeps");
 }
 
@@ -894,7 +858,7 @@ fn vm_continuations_mark_the_same() {
             ..Shape::default()
         }
     });
-    let expected: Vec<_> = (0..32).map(|i| Some(i < 16)).collect();
+    let expected: Vec<_> = (0..32).map(|i| i < 16).collect();
     assert_eq!(outcome.marked, expected, "what each continuation keeps");
 }
 
@@ -927,8 +891,8 @@ fn conditions_and_record_types_mark_the_same() {
             ..Shape::default()
         }
     });
-    let mut expected = vec![Some(true); 11];
-    expected.extend([Some(false); 11]);
+    let mut expected = vec![true; 11];
+    expected.extend([false; 11]);
     assert_eq!(outcome.marked, expected, "what each reached holder keeps");
 }
 
@@ -964,8 +928,8 @@ fn identifiers_mark_the_same() {
             ..Shape::default()
         }
     });
-    let mut expected = vec![Some(true); 3];
-    expected.extend([Some(false); 3]);
+    let mut expected = vec![true; 3];
+    expected.extend([false; 3]);
     assert_eq!(
         outcome.marked, expected,
         "what each reached identifier keeps"
@@ -1014,8 +978,8 @@ fn macros_and_ports_mark_the_same() {
             ..Shape::default()
         }
     });
-    let mut expected = vec![Some(true); 6];
-    expected.extend([Some(false); 6]);
+    let mut expected = vec![true; 6];
+    expected.extend([false; 6]);
     assert_eq!(outcome.marked, expected, "what each reached object keeps");
     // The empty set's bit and the kept macro's; and the kept port's entry.
     assert_eq!((outcome.tables[0], outcome.ports), (2, 1));
@@ -1058,7 +1022,7 @@ fn the_epilogues_tables_finish_the_same() {
     });
     assert_eq!(
         outcome.marked,
-        [true, false, true, false, true, false, true, false].map(Some),
+        [true, false, true, false, true, false, true, false],
     );
     assert_eq!(
         outcome.ports, 3,

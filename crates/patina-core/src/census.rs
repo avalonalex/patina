@@ -702,22 +702,13 @@ pub(crate) mod imp {
         /// The allocation and collection numbers of a heap value's slot,
         /// and a key naming the slot.
         fn epoch(&self, value: TaggedValue) -> Option<(u64, u32, u64)> {
-            // Whatever is in the blocks is recorded by its granule beside
-            // the pairs (`Heap::census_alloc_block`), a binding record and
-            // its cell since 5c.8 among them (#1055).
-            let arena = if value.is_in_blocks() {
-                Arena::Pair
-            } else if value.is_arena_object() {
-                Arena::Object
-            } else {
+            // Every object is recorded by its granule (`Heap::census_alloc_block`).
+            if value.is_immediate() {
                 return None;
-            };
-            let index = if arena == Arena::Pair {
-                let address = patina_gc::Address::of_word(value.to_word()).get() as u64;
-                (address.wrapping_sub(self.pair_base) / 16) as usize
-            } else {
-                value.heap_index() as usize
-            };
+            }
+            let arena = Arena::Pair;
+            let address = patina_gc::Address::of_word(value.to_word()).get() as u64;
+            let index = (address.wrapping_sub(self.pair_base) / 16) as usize;
             let arena = arena as usize;
             let sequence = *self.sequence[arena].get(index)?;
             let collection = self.collection_of[arena][index];

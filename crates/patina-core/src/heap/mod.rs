@@ -1,29 +1,22 @@
-//! Heap - Arena-based allocation for TaggedValue heap objects
+//! The heap: every object a [`TaggedValue`] can name.
 //!
-//! This module provides the heap arena for allocating objects that don't fit
-//! in immediate TaggedValues. The heap uses typed storage for common object
-//! types to avoid dynamic dispatch.
+//! An object is a run of words in the spaces of the heap's collector
+//! (patina-gc's `MarkRegion<CoreModel>`), laid out as `layouts.rs` declares:
+//! pairs, vectors, strings and VM closures under tags of their own, and every
+//! other kind under `111`, told by its header. Core allocates one, reads it
+//! through typed accessors, and writes it through `&mut Heap`; the collector
+//! traces it from its layout and frees it.
 //!
-//! ## Heap Object Types
+//! What an object cannot hold is beside the objects: the Rust values it owns
+//! (`host_payloads.rs`, `port_table.rs`, `code_store.rs`) and the tables its
+//! ids name (`scope_sets.rs`, `documents.rs`, `symbols.rs`).
 //!
-//! - **Pairs**: Cons cells `(car . cdr)`
-//! - **Vectors**: Mutable arrays
-//! - **Strings**: Immutable UTF-8 strings
-//! - **Objects**: The kinds not yet in the collector's blocks (#1056)
-//!
-//! ## Memory Management
-//!
-//! Currently uses simple arena allocation without garbage collection.
-//! Future versions will add reference counting or tracing GC.
-//!
-//! ## Module Organization
-//!
-//! - `mod.rs`: Core heap types, allocation, and non-numeric operations
-//! - `numeric.rs`: All numeric operations (arithmetic, division, complex, number theory)
-//! - `gc.rs`: Mark-and-sweep garbage collection (see `docs/GC_DESIGN.md`)
+//! - `block_*.rs`: each kind's allocator and accessors.
+//! - `gc.rs`: when a collection runs, and what the heap settles after one;
+//!   `major.rs` drives it (`docs/GC_DESIGN.md`).
+//! - `numeric.rs`: the numeric operations.
 
 mod account;
-mod arena_space;
 pub mod attrs;
 mod block_bignums;
 mod block_boxes;
@@ -62,11 +55,8 @@ mod code_store;
 pub mod config;
 pub mod cx;
 mod documents;
-mod drop_fields;
 mod finalize;
 pub mod gc;
-#[doc(hidden)]
-pub use drop_fields::payload_fields_needing_drop;
 pub mod handles;
 mod host_payloads;
 pub mod interrupt;
@@ -75,9 +65,12 @@ pub mod interrupt;
 // reads yet. The model is re-exported at the crate root.
 #[doc(hidden)]
 pub mod layouts;
+mod major;
 pub mod mutator;
 mod numeric;
 mod port_table;
+#[cfg(test)]
+mod reference_marker;
 pub mod reservation;
 mod scope_sets;
 // Sentinel values for the collector's field tests (#623): patina-core's own
@@ -106,17 +99,16 @@ pub use walks::TreeWalks;
 mod weak_roots;
 pub use weak_roots::WeakRoots;
 
-use crate::tagged_value::{HeapIndex, TaggedValue};
+use crate::tagged_value::TaggedValue;
 use account::ByteAccount;
 pub(crate) use account::FilePortCharge;
 #[cfg(test)]
 pub(crate) use account::cps_continuation_payload;
 pub use account::{
-    ExternalAccounter, ExternalBytes, FILE_PORT_BYTES, GcThreshold, OBJECT_SLOT_BYTES,
-    PAIR_SLOT_BYTES, descriptor_limit, descriptor_pressure_threshold,
+    ExternalAccounter, ExternalBytes, FILE_PORT_BYTES, GcThreshold, PAIR_SLOT_BYTES,
+    descriptor_limit, descriptor_pressure_threshold,
 };
 pub use check::CheckCell;
-use check::SlotChecks;
 pub(crate) use code_store::CodeStore;
 pub use code_store::DeadCode;
 use documents::{DocumentTable, SourceId};
@@ -274,15 +266,11 @@ impl std::fmt::Debug for WeakHeap {
 /// has this `false`, and every check below folds away with it.
 ///
 /// What it turns on, for every stale heap reference the collector can tell
-/// apart from a live one:
-/// - marking that reaches a slot already free when the collection began
-///   panics (`sweep_arena` in `gc.rs`, `docs/GC_DESIGN.md` §11 item 5);
-/// - every arena accessor panics on a reference to a freed slot, and on one
-///   to a slot that has been freed and reused since the reference was made,
-///   which it tells apart by the generation stamp in the reference
-///   (`heap/check.rs`);
-/// - marking panics on a root or traced edge whose slot was freed and reused
-///   (`GcVisitor::visit`).
+/// apart from a live one (`heap/check.rs`): each object's granules carry a
+/// generation, which every reference is stamped with; the sweep poisons what
+/// it frees and holds it back from reuse for a while; and the accessors, the
+/// marker and the verifier refuse a reference to a freed granule, or to one
+/// freed and reused since the reference was made.
 ///
 /// It also turns on the VM's check of its liveness maps (#625): a register a
 /// map calls dead is filled with [`TaggedValue::DEAD_SLOT`] rather than
@@ -476,92 +464,8 @@ pub struct IdentifierData {
     pub(crate) relinked: bool,
 }
 
-/// Generic heap object data
-///
-/// This enum holds the actual data for objects that use TAG_OBJECT. A
-/// payload that changes after the object is made is a plain field that only
-/// the funnel writes ([`Cx::store`](crate::Cx::store), [`Heap::store`]),
-/// through `&mut Heap`, and a read goes through an accessor that answers by
-/// value (#708): an ephemeron's pair (4g.1, #1019) and a record's fields
-/// (4g.6, #1024), which held theirs in an `Interior`, a `RefCell` only core
-/// could borrow, until GC stage 4g, as did a cell, a parameter and a promise
-/// box, which are in the collector's blocks since 5c and so no variant. What keeps code outside the
-/// heap module from writing one is that it is lent no object at all: since
-/// 5a.0.5 (#1053) `Heap::get_object` is the heap module's own, and code
-/// outside it asks an object's kind ([`Heap::get_object_type`]) and reads
-/// each kind through its accessor, as the datum writer and `debug_format`
-/// do. Until then it could match a lent object on its kind, and could not
-/// assign through the match (`E0594`); now the read itself is refused:
-///
-/// ```compile_fail,E0624
-/// use patina_core::TaggedValue;
-/// use patina_core::heap::{Heap, HeapObjectData};
-///
-/// fn read_by_hand(heap: &Heap, values: TaggedValue) -> Option<usize> {
-///     match heap.get_object(values) {
-///         HeapObjectData::Free => None,
-///         _ => Some(1),
-///     }
-/// }
-/// ```
-///
-/// Its twin asks the kind and reads through the accessor, and compiles:
-///
-/// ```
-/// use patina_core::TaggedValue;
-/// use patina_core::heap::{Heap, HeapObjectType};
-///
-/// fn read_by_accessor(heap: &Heap, values: TaggedValue) -> Option<usize> {
-///     match heap.get_object_type(values) {
-///         HeapObjectType::Values => heap.get_values(values).map(|values| values.len()),
-///         _ => None,
-///     }
-/// }
-/// ```
-///
-/// Adding a variant? The GC tracer's exhaustive match in
-/// `heap/gc.rs::trace_object_children` will fail to compile until you add an
-/// arm. Put the variant in the leaf arm ONLY if it embeds no `TaggedValue`,
-/// `Rc<Environment>`, `Rc<CpsContinuation>`, `CpsExpr`, or a [`HostId`],
-/// whose payload the arm traces — a value-bearing
-/// variant misfiled as a leaf is a use-after-free, not a compile error.
-///
-/// Not `Clone`: nothing copies a heap object's payload, and the VM's code
-/// descriptors (#942) own an entry of the heap's code store, which a copy
-/// would name without owning.
-#[derive(Debug)]
-pub enum HeapObjectData {
-    /// A test's object, traced word by word: no kind of a program's is left
-    /// in the arena since the VM's continuations moved to the blocks (5d.6,
-    /// #1056), and until 5e.1 (#1057) deletes it, the tests of its free
-    /// list, its bitsets, its slot checks and its sweep make these.
-    #[cfg(test)]
-    Test {
-        /// The payload.
-        words: Box<[TaggedValue]>,
-    },
-    /// Tombstone written by the GC sweep. Overwriting the dead slot (rather
-    /// than leaving stale data until reuse) drops `Rc` payloads eagerly,
-    /// which is what breaks closure ↔ environment cycles. Accessing a Free
-    /// slot through `get_object` is a use-after-free bug.
-    Free,
-}
-
-impl HeapObjectData {
-    /// Get the type tag for this object
-    #[inline]
-    pub fn object_type(&self) -> HeapObjectType {
-        match self {
-            // Of no kind a program has.
-            #[cfg(test)]
-            HeapObjectData::Test { .. } => HeapObjectType::Free,
-            HeapObjectData::Free => HeapObjectType::Free,
-        }
-    }
-}
-
 // ============================================================================
-// Heap Arena
+// The heap
 // ============================================================================
 
 /// How a chain of cdrs ends: [`Heap::spine`], whose tail is a word, and
@@ -576,16 +480,13 @@ pub enum SpineEnd<V = TaggedValue> {
     Circular,
 }
 
-/// Heap arena for managing TaggedValue allocations
+/// One interpreter's objects, their collector, and the tables beside them.
 ///
 /// **The raw layer** (#831): `Heap`'s methods are outside the embedding API's
 /// promise (`docs/README.md`, "Changing the embedding API"). They change
 /// without a deprecated twin, and promise only the rules documented on them.
 /// A host reaches them through a `SharedHeap`'s `borrow()`, such as that of
 /// the heap the raw `Interpreter::backend().heap()` answers.
-///
-/// Uses typed storage for common object types to avoid dynamic dispatch.
-/// Each object type has its own vector for cache-friendly access.
 ///
 /// # Example
 ///
@@ -603,9 +504,6 @@ pub enum SpineEnd<V = TaggedValue> {
 /// ```
 #[derive(Debug)]
 pub struct Heap {
-    /// Generic object storage: the kinds #1056 has yet to move
-    objects: Vec<HeapObjectData>,
-
     /// The one symbol of each name interned (`heap/symbols.rs`).
     intern_table: symbols::InternTable,
 
@@ -635,7 +533,7 @@ pub struct Heap {
     /// The heap's default continuation prompt tag, made on first use: what
     /// `(default-continuation-prompt-tag)` answers on every call, and the
     /// tag of a prompt installed with none, on both backends (#957), as
-    /// Racket keeps one constant default tag. Rooted in `GcVisitor::new`:
+    /// Racket keeps one constant default tag. Rooted in `gc::trace_heap_roots`:
     /// collecting it would let the next use make a different tag, which an
     /// abort to the first could not find.
     default_prompt_tag: Option<TaggedValue>,
@@ -652,13 +550,6 @@ pub struct Heap {
     /// moves it to the hosts. It also holds the interpreter's current ports
     /// (#618), which teardown ([`teardown`]) puts back to the standard ones.
     instance: Rc<crate::instance::Instance>,
-
-    /// Free list for objects
-    free_objects: Vec<HeapIndex>,
-
-    /// The arena's stale-reference state — every slot's generation, and
-    /// whether it is free (`heap/check.rs`). Zero-sized without the checks.
-    object_checks: SlotChecks,
 
     /// Allocations since the last GC: what `PATINA_GC_STRESS` counts.
     allocs_since_gc: usize,
@@ -800,7 +691,7 @@ pub struct Heap {
     region_lent: Rc<Cell<bool>>,
     /// The heap's collector (5a.12c, #1053): `MarkRegion<CoreModel>` over
     /// the heap's reservation, which drives every collection, with the
-    /// arenas lent as its foreign space (`heap/arena_space.rs`). Its blocks
+    /// arenas lent as its foreign space (`heap/major.rs`). Its blocks
     /// hold the heap's pairs since 5b.5 (#1054). `None` only
     /// while a collection has it out ([`Heap::take_region`]). Dropped with
     /// the heap, its reservation is unmapped. Last, so that it goes after
@@ -965,14 +856,11 @@ impl Heap {
         }
         Self {
             instance: Rc::new(crate::instance::Instance::default()),
-            objects: Vec::new(),
             intern_table: symbols::InternTable::new(),
             scope_sets,
             documents,
             core_syntax_table: std::collections::HashMap::new(),
             default_prompt_tag: None,
-            free_objects: Vec::new(),
-            object_checks: SlotChecks::new(),
             allocs_since_gc: 0,
             pairs_since_gc: 0,
             pairs_kept: 0,
@@ -1011,7 +899,7 @@ impl Heap {
     }
 
     /// The heap's collector, out of the heap for one collection, which
-    /// lends it the heap beside it (`MarkSweepCollector`); put back with
+    /// lends it the heap beside it (`MajorGc`); put back with
     /// [`Heap::put_region`]. A loan dropped instead, as a collection that
     /// panics drops it, unmaps the reservation, and says so to the heap
     /// ([`RegionLoan`]).
@@ -1063,23 +951,18 @@ impl Heap {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn was_swept(&self, value: TaggedValue) -> bool {
-        // Read under the tag: a pair's word has no index.
-        let index = || value.heap_index();
-        if value.is_in_blocks() {
-            let word = value.to_word();
-            if GC_CHECK {
-                self.regions().stale_stamp(word).is_some()
-            } else {
-                self.region
-                    .as_ref()
-                    .expect("the heap's collector, not out for a collection")
-                    .is_marked(word)
-                    != Some(true)
-            }
-        } else if value.is_arena_object() {
-            self.free_objects.contains(&index())
+        if value.is_immediate() {
+            return false;
+        }
+        let word = value.to_word();
+        if GC_CHECK {
+            self.regions().stale_stamp(word).is_some()
         } else {
-            false
+            self.region
+                .as_ref()
+                .expect("the heap's collector, not out for a collection")
+                .is_marked(word)
+                != Some(true)
         }
     }
 
@@ -1981,24 +1864,6 @@ impl Heap {
         self.handles.code().counts()
     }
 
-    /// Allocate an object in the arena, of `words`: a test's, since no kind
-    /// is left there (5d.6, #1056).
-    #[cfg(test)]
-    pub(crate) fn alloc_arena_object(&mut self, words: Vec<TaggedValue>) -> TaggedValue {
-        self.alloc_object(HeapObjectData::Test {
-            words: words.into_boxed_slice(),
-        })
-    }
-
-    /// Allocate a generic object, charging its slot and its payload.
-    /// Inlined so that each `alloc_*` above, which names its variant, folds
-    /// the payload's match to that variant's arm.
-    #[cfg(test)]
-    #[inline]
-    fn alloc_object(&mut self, data: HeapObjectData) -> TaggedValue {
-        self.alloc_object_from(data)
-    }
-
     /// The external bytes the host payload table's slab charges (#987):
     /// `(gc-stats)`'s `host-payload-bytes` (#990), part of `external-bytes`.
     /// On the tree-walker it follows the closures made in the last interval,
@@ -2036,56 +1901,12 @@ impl Heap {
         self.handles.payloads().counts()
     }
 
-    /// [`Self::alloc_object`]: a slot from the object free list, or a new
-    /// slot.
-    #[cfg(test)]
-    #[inline(always)]
-    fn alloc_object_from(&mut self, data: HeapObjectData) -> TaggedValue {
-        let payload = data.payload_bytes();
-        self.note_alloc(OBJECT_SLOT_BYTES + payload);
-        if let Some(free) = self.free_objects.pop() {
-            self.objects[free as usize] = data;
-            // SAFETY: `free` is the object arena's slot just written with
-            // the new object, in this heap.
-            self.object_checks
-                .reuse(unsafe { TaggedValue::object(free) })
-        } else {
-            let index = self.objects.len() as HeapIndex;
-            self.objects.push(data);
-            self.object_checks.push();
-            // SAFETY: `index` is the object arena's slot just pushed with
-            // the new object, in this heap.
-            unsafe { TaggedValue::object(index) }
-        }
-    }
-
-    /// Get object data reference, for the heap module alone (#1053): a
-    /// kind laid out in a block has no `HeapObjectData` to lend, so nothing
-    /// outside this module matches on one. Code outside asks the kind
-    /// ([`Heap::get_object_type`]) and reads through the accessors: a
-    /// payload that changes is answered by value (#708, #930), and a
-    /// descriptor's link table as a count. A
-    /// slice or a string that does not change is still lent by its own
-    /// accessor (a values object's elements, a symbol's name, a
-    /// bytevector's bytes) until its kind moves to a block (stage 5d).
-    #[inline(always)]
-    pub(in crate::heap) fn get_object(&self, ptr: TaggedValue) -> &HeapObjectData {
-        debug_assert!(ptr.is_arena_object());
-        self.object_checks.check("object", ptr);
-        &self.objects[ptr.heap_index() as usize]
-    }
-
-    /// The kind of the object `ptr` names, a `111` word of this heap,
-    /// decoded by magnitude (5c.2, #1055): an arena object's variant, or a
-    /// block object's layout.
+    /// The kind of the object `ptr` names, a `111` word of this heap, by its
+    /// layout.
     #[inline]
     pub fn get_object_type(&self, ptr: TaggedValue) -> HeapObjectType {
         debug_assert!(ptr.is_object());
-        if ptr.is_arena_object() {
-            self.get_object(ptr).object_type()
-        } else {
-            self.block_object_type(ptr)
-        }
+        self.block_object_type(ptr)
     }
 
     /// Get identifier data (name and scopes) from a native Identifier object:
@@ -2290,7 +2111,7 @@ impl Heap {
         }
 
         // Check object types
-        if tv.is_block_object() {
+        if tv.is_object() {
             return match self.block_object(tv) {
                 Some(BlockObject::Primitive | BlockObject::TwClosure) => "procedure",
                 Some(BlockObject::TwContinuation) => "continuation",
@@ -2325,15 +2146,7 @@ impl Heap {
                 None => "unknown",
             };
         }
-        if tv.is_arena_object() {
-            match self.get_object(tv) {
-                #[cfg(test)]
-                HeapObjectData::Test { .. } => "test-object",
-                HeapObjectData::Free => "gc-freed-slot",
-            }
-        } else {
-            "unknown"
-        }
+        "unknown"
     }
 
     /// Check if value is any kind of number (fixnum, bigint, rational, real, complex)
@@ -2743,14 +2556,9 @@ impl Heap {
     #[inline]
     #[track_caller]
     fn object_identity_hash(&self, tv: TaggedValue) -> u64 {
-        if tv.is_in_blocks() {
-            let (regions, word) = (self.regions(), tv.to_word());
-            regions.check_stamp(word);
-            return regions.identity_hash(Address::of_word(word));
-        }
-        let mut h = tv.identity_bits().wrapping_mul(0x9e3779b97f4a7c15);
-        h ^= h >> 32;
-        h
+        let (regions, word) = (self.regions(), tv.to_word());
+        regions.check_stamp(word);
+        regions.identity_hash(Address::of_word(word))
     }
 
     fn tagged_value_hash_depth(&self, tv: TaggedValue, depth: u32) -> u64 {
@@ -2864,9 +2672,8 @@ impl Heap {
             }
             return h;
         }
-        // Any other object, in the arena or the blocks, is itself alone to
-        // `equal?`: a procedure, a promise, a port. Until #1179 only an
-        // arena object's was hashed, and the blocks' all hashed alike.
+        // Any other object is itself alone to `equal?`: a procedure, a
+        // promise, a port.
         if tv.is_object() || tv.is_heap_pointer() {
             crate::census::equal_hash_fallback();
             return self.object_identity_hash(tv);
@@ -3156,19 +2963,18 @@ impl Heap {
     // Statistics
     // =========================================================================
 
-    /// Get heap statistics. Walks the arenas for `committed_bytes`, so it
-    /// is for diagnostics, not a hot path.
+    /// The heap's statistics: for diagnostics, not a hot path.
     pub fn stats(&self) -> HeapStats {
         HeapStats {
             pairs: self.pairs_kept + self.pairs_since_gc,
             vectors: self.vectors_kept + self.vectors_since_gc,
             strings: self.strings_kept + self.strings_since_gc,
-            objects: self.objects.len(),
+            objects: 0,
             symbols: self.intern_table.len(),
             free_pairs: 0,
             free_vectors: 0,
             free_strings: 0,
-            free_objects: self.free_objects.len(),
+            free_objects: 0,
             allocs_since_gc: self.allocs_since_gc,
             gc_collections: self.gc_collections,
             gc_last_swept: self.gc_last_swept,
@@ -3202,6 +3008,8 @@ pub struct HeapStats {
     pub vectors: usize,
     /// And of strings, since 5d.3.
     pub strings: usize,
+    /// 0 since 5d.6 (#1056): the object arena's slots, which 5e.1 (#1057)
+    /// deleted. The key goes at 5e.3.
     pub objects: usize,
     pub symbols: usize,
     /// 0 since 5b.5 (#1054): the blocks keep no free list of pairs, and
@@ -3211,6 +3019,7 @@ pub struct HeapStats {
     pub free_vectors: usize,
     /// 0 since 5d.3 (#1056), as `free_pairs`.
     pub free_strings: usize,
+    /// 0, as `objects`.
     pub free_objects: usize,
     pub allocs_since_gc: usize,
     pub gc_collections: u64,
@@ -3347,7 +3156,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         let mut hashes = Vec::new();
         for (&value, &other) in values.iter().zip(&others) {
-            assert!(value.is_in_blocks() && !hashed(&one, value), "{value:?}");
+            assert!(!hashed(&one, value), "{value:?}");
             let hash = one.tagged_value_hash_identity(value);
             assert!(hashed(&one, value), "{value:?}");
             assert_eq!(one.tagged_value_hash_identity(value), hash, "{value:?}");
@@ -3362,40 +3171,6 @@ mod tests {
         }
         let (promise, hash) = (values.last().unwrap(), hashes.last().unwrap());
         assert_eq!(one.tagged_value_hash(*promise), *hash, "a promise");
-    }
-
-    /// An arena object's identity hash is a mix of its index, in every build, a check build's stamp masked, until 5d moves its
-    /// kind into the blocks. A symbol's is its name's.
-    #[test]
-    fn an_arena_object_hashes_as_its_index_did() {
-        let mut heap = Heap::new();
-        // An object of the blocks hashes by its place in the data
-        // (`an_object_of_the_blocks_keeps_one_hash_for_its_life`).
-        let values = [
-            heap.alloc_arena_object(vec![TaggedValue::NULL; 2]),
-            heap.alloc_arena_object(vec![TaggedValue::NULL; 2]),
-            heap.alloc_arena_object(vec![]),
-        ];
-        let index_mix = |index: u64| {
-            let h = index.wrapping_mul(0x9e3779b97f4a7c15);
-            h ^ (h >> 32)
-        };
-        for value in values {
-            assert_eq!(value.identity_bits(), u64::from(value.heap_index()));
-            assert_eq!(
-                heap.tagged_value_hash_identity(value),
-                index_mix(u64::from(value.heap_index())),
-                "{:#018x}",
-                value.raw()
-            );
-            // A reused slot's stamp, which a fresh slot's generation 0
-            // leaves out, is masked.
-            #[cfg(any(debug_assertions, feature = "gc-check"))]
-            assert_eq!(
-                value.with_generation(0xBEEF).identity_bits(),
-                value.identity_bits()
-            );
-        }
     }
 
     #[test]

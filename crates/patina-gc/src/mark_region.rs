@@ -36,7 +36,6 @@ use crate::budget::{HEAP_RESERVATION_FLOOR, MemoryLimits};
 use crate::collector::{HeapError, MutatorSet, WeakRegistry};
 use crate::config::HeapConfig;
 use crate::finalize::FinalRegistry;
-use crate::foreign::{ForeignSpace, NoForeign};
 use crate::layout::{GRANULE, HeaderRule, KindId, ObjectModel};
 use crate::meta::STATE;
 use crate::mutator::Mutator;
@@ -88,8 +87,7 @@ pub enum EpilogueStep {
     CodeRelease = 8,
     /// 9. The post-pause work, run in the pause until #1057: block
     ///    classification ([`Spaces::classify_rest`]); the catch-up sweep ran
-    ///    before the flip. A foreign space lent is swept here too, eagerly
-    ///    (`ForeignSpace::sweep`). Check builds put what the major freed in
+    ///    before the flip. Check builds put what the major freed in
     ///    quarantine before the classification ([`Spaces::quarantine`]),
     ///    and after it poison every free granule ([`Spaces::poison_free`])
     ///    and, where the heap asked, protect the runs whose blocks are all
@@ -134,7 +132,7 @@ pub const STEPS: [EpilogueStep; 10] = [
 /// trait is safe.
 ///
 /// 5a.12c's: hidden with the major it is lent to
-/// ([`MarkRegion::major_with_foreign`]), until the `Collector` impl gives
+/// ([`MarkRegion::major_with_steps`]), until the `Collector` impl gives
 /// `collect` its surface (Q-N2 on #1053). Core's (5a.12c) decides the VM's
 /// code release at step 8 and leaves only the bodies' drop to the VM's
 /// drain after `collect` (the owner's ruling of 2026-12-16 on #1141;
@@ -182,9 +180,6 @@ pub struct MarkStats {
     pub large: LargeCounts,
     /// What that sweep freed.
     pub large_swept: LargeSwept,
-    /// The bytes a foreign space lent kept at its sweep
-    /// (`ForeignSpace::live_bytes`), beside `marked_bytes`; 0 with none.
-    pub foreign_bytes: u64,
     /// Whether a payload table was lent, which step 2 traced through and
     /// step 6 pruned: the [`WeakRegistry`] lent one.
     pub hosts_pruned: bool,
@@ -214,7 +209,7 @@ impl MarkStats {
         self.hosts_pruned
             && c.hosts_untraced == 0
             && c.strong_ephemerons == 0
-            && c.foreign_keys == 0
+            && c.refused_keys == 0
             && self.finals_refused == 0
             && self.hosts_refused == 0
             && self.embedder_refused == 0
@@ -412,8 +407,7 @@ impl<M: ObjectModel> MarkRegion<M> {
     /// Whether the last major marked the object `word` names in the
     /// blocks, `Some(true)` for an immortal object, which no major marks
     /// and none frees: `None` where the blocks admit no object at it
-    /// ([`Regions::object_at`](crate::space::Regions)), as for a word of
-    /// the foreign space's. Read right after a major, before anything
+    /// ([`Regions::object_at`](crate::space::Regions)). Read right after a major, before anything
     /// allocates: an object allocated since is young and unmarked
     /// ([`STATE_FREE`](crate::meta::STATE_FREE)), and reads as one the
     /// major found dead. Core's sweep asks it of a pair, by which its
@@ -525,7 +519,7 @@ impl<M: ObjectModel> MarkRegion<M> {
         weak: &mut WeakRegistry<'_, M>,
     ) -> GcStats {
         let buffers = self.locals(mutators);
-        self.major_lent::<NoForeign, ()>(&buffers, roots, walks, weak, None, &mut ())
+        self.major_lent(&buffers, roots, walks, weak, None, &mut ())
     }
 
     /// Each carrier's buffer and allocator, as the space retires them.
@@ -536,53 +530,44 @@ impl<M: ObjectModel> MarkRegion<M> {
         mutators.mutators().map(|m| self.spaces.local(m)).collect()
     }
 
-    /// [`Self::major`], with the embedder's objects outside the blocks
-    /// lent as `foreign` (`crate::foreign`): a reference the blocks refuse
-    /// is its to mark and trace, its ephemerons resolve in step 2's
-    /// fixpoint and break at step 3 as the blocks' do, steps 6 and 7 read
-    /// its marks, and step 9 sweeps it; and with the embedder's own
-    /// epilogue steps lent as `steps`, which run at 5, 6 and 8. 5a.12c's:
-    /// hidden, and outside the contract stage 6 freezes, until #1057
-    /// deletes it.
+    /// [`Self::major`], lending the heap being marked as `heap`, which the
+    /// marker lends each root provider in turn ([`SlotVisitor::heap`]), and
+    /// the embedder's own epilogue steps as `steps`, which run at 5, 6 and
+    /// 8. 5a.12c's: hidden, and outside the contract stage 6 freezes, until
+    /// the `Collector` impl gives `collect` its surface.
+    ///
+    /// # Safety
+    ///
+    /// `heap` is `None`, or the heap whose objects the roots' words name
+    /// (`SlotVisitor`'s third clause): a provider reads an object through
+    /// it to know what to report, core's VM each frame's code descriptor
+    /// for its register maps (#943), so another heap's answer is a value
+    /// not reported, and freed.
+    ///
+    /// [`SlotVisitor::heap`]: crate::SlotVisitor::heap
     #[doc(hidden)]
-    pub fn major_with_foreign(
+    pub unsafe fn major_with_steps(
         &mut self,
         mutators: &mut MutatorSet,
         roots: &Roots<'_, M>,
         walks: &mut M::Walks,
         weak: &mut WeakRegistry<'_, M>,
-        foreign: &mut impl ForeignSpace<M>,
+        heap: Option<&M::Heap>,
         steps: &mut impl EmbedderSteps<M>,
     ) -> GcStats {
         let buffers = self.locals(mutators);
-        self.major_lent(&buffers, roots, walks, weak, Some(foreign), steps)
+        self.major_lent(&buffers, roots, walks, weak, heap, steps)
     }
 
-    /// [`Self::major`], lending the embedder's epilogue steps alone.
-    #[cfg(test)]
-    pub(crate) fn major_with_steps(
-        &mut self,
-        mutators: &mut MutatorSet,
-        roots: &Roots<'_, M>,
-        weak: &mut WeakRegistry<'_, M>,
-        steps: &mut impl EmbedderSteps<M>,
-    ) -> GcStats
-    where
-        M: ObjectModel<Walks = ()>,
-    {
-        let buffers = self.locals(mutators);
-        self.major_lent::<NoForeign, _>(&buffers, roots, &mut (), weak, None, steps)
-    }
-
-    /// A major with what the embedder lends: a foreign space, its epilogue
-    /// steps, either, and the payload table `weak` lends, if any.
-    fn major_lent<F: ForeignSpace<M>, E: EmbedderSteps<M> + ?Sized>(
+    /// A major with what the embedder lends: its heap, its epilogue steps,
+    /// either, and the payload table `weak` lends, if any.
+    fn major_lent<E: EmbedderSteps<M> + ?Sized>(
         &mut self,
         buffers: &[(&BumpBuffer, &LocalAllocator)],
         roots: &Roots<'_, M>,
         walks: &mut M::Walks,
         weak: &mut WeakRegistry<'_, M>,
-        foreign: Option<&mut F>,
+        heap: Option<&M::Heap>,
         steps: &mut E,
     ) -> GcStats {
         let WeakRegistry { finals, hosts } = weak;
@@ -600,7 +585,7 @@ impl<M: ObjectModel> MarkRegion<M> {
         self.spaces.begin_major(buffers);
         let flipped = Instant::now();
         let spaces = &self.spaces;
-        let mut marker = Marker::<M, F>::lent(spaces, walks, None, foreign);
+        let mut marker = Marker::<M>::lent(spaces, walks, None, heap);
         roots.for_each(|provider| provider.trace_roots(RootPass::Major, &mut marker));
         let traced = Instant::now();
         let mut stats = MarkStats::default();
@@ -656,9 +641,6 @@ impl<M: ObjectModel> MarkRegion<M> {
                     spaces.quarantine();
                     spaces.classify_rest();
                     stats.large_swept = spaces.sweep_large();
-                    if let Some(space) = marker.foreign_mut() {
-                        space.sweep();
-                    }
                     // Check builds poison every free granule, now that the
                     // marking has stamped what lives and no buffer is
                     // bound (5b.1, #1054; §16).
@@ -673,8 +655,6 @@ impl<M: ObjectModel> MarkRegion<M> {
                     stats.counts = marker.counts();
                     self.last_kinds.copy_from_slice(marker.kind_counts());
                     stats.marked_bytes = stats.counts.marked_granules * GRANULE as u64;
-                    stats.foreign_bytes =
-                        marker.foreign_mut().map_or(0, |space| space.live_bytes());
                     stats.large = spaces.large();
                     let regions = spaces.regions();
                     for b in 0..spaces.pool().committed_blocks() {
@@ -734,11 +714,7 @@ impl<M: ObjectModel> std::fmt::Debug for MarkRegion<M> {
 
 /// The answer an embedder's step gets about `word`: its liveness, or live
 /// where validation refuses it, counted in `refused`.
-fn judged<M: ObjectModel, F: ForeignSpace<M>>(
-    marker: &Marker<'_, M, F>,
-    word: Word,
-    refused: &mut u64,
-) -> bool {
+fn judged<M: ObjectModel>(marker: &Marker<'_, M>, word: Word, refused: &mut u64) -> bool {
     marker.liveness(word).unwrap_or_else(|| {
         *refused += 1;
         true
@@ -749,7 +725,6 @@ fn judged<M: ObjectModel, F: ForeignSpace<M>>(
 mod tests {
     use super::*;
     use crate::finalize::{FinalCounts, FinalKind};
-    use crate::foreign::test_space::{Object as Foreign, TestForeign};
     use crate::meta::STATE;
     use crate::mutator::TestCarrier;
     use crate::roots::RootSet;
@@ -799,7 +774,7 @@ mod tests {
     }
 
     // SAFETY: test-only. The entry and fixnum fields hold fixnums, no kind
-    // is exempt from the barrier, and there is no foreign tag nor length.
+    // is exempt from the barrier, and none names a length.
     unsafe impl crate::LayoutPromise for Tabled {}
 
     // SAFETY: test-only. It reports the one word it holds, pinned.
@@ -1116,23 +1091,6 @@ mod tests {
             stats
         }
 
-        /// [`Self::major`], lending `foreign`.
-        fn major_foreign(&mut self, roots: &[Word], foreign: &mut TestForeign) -> GcStats {
-            let log = Rc::default();
-            let provider = Words::new("roots", roots.to_vec(), &log);
-            let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
-            let set = RootSet::default();
-            let roots = Roots::new(&lent, &set);
-            self.gc.major_with_foreign(
-                &mut self.mutators,
-                &roots,
-                &mut (),
-                &mut self.weak,
-                foreign,
-                &mut (),
-            )
-        }
-
         /// [`Self::major`], lending the embedder's epilogue `steps`.
         fn major_steps(&mut self, roots: &[Word], steps: &mut Recorder) -> GcStats {
             let log = Rc::default();
@@ -1140,8 +1098,12 @@ mod tests {
             let lent: [&dyn RootProvider<TestModel>; 1] = [&provider];
             let set = RootSet::default();
             let roots = Roots::new(&lent, &set);
-            self.gc
-                .major_with_steps(&mut self.mutators, &roots, &mut self.weak, steps)
+            let (mutators, weak) = (&mut self.mutators, &mut self.weak);
+            // SAFETY: no heap lent.
+            unsafe {
+                self.gc
+                    .major_with_steps(mutators, &roots, &mut (), weak, None, steps)
+            }
         }
 
         /// Register `object` for finalization as a port with id `id`.
@@ -2008,7 +1970,7 @@ mod tests {
         let set: [fn(&mut MarkStats); 5] = [
             |s| s.counts.hosts_untraced = 1,
             |s| s.counts.strong_ephemerons = 1,
-            |s| s.counts.foreign_keys = 1,
+            |s| s.counts.refused_keys = 1,
             |s| s.finals_refused = 1,
             |s| s.hosts_refused = 1,
         ];
@@ -2146,57 +2108,6 @@ mod tests {
         assert_eq!(heap.drained(), [7]);
     }
 
-    /// A major lent a foreign space marks through it, breaks its
-    /// ephemerons whose key is dead, judges its objects at step 7, sweeps
-    /// it at step 9 and reports what it kept, major after major; a foreign
-    /// key is judged, not kept, so nothing is counted against completeness
-    /// but the payloads no table was lent for.
-    #[test]
-    fn a_major_lent_a_foreign_space_marks_breaks_judges_and_sweeps_it() {
-        let mut heap = Heap::new();
-        let mut foreign = TestForeign::default();
-        let block = heap.pair(fixnum(1), fixnum(0));
-        let fdead = foreign.add(Foreign::Node(Vec::new()), OTHER);
-        let flive = foreign.add(Foreign::Node(vec![block]), OTHER);
-        let fkey = foreign.add(Foreign::Node(Vec::new()), OTHER);
-        let datum = heap.pair(fixnum(2), fixnum(0));
-        // A block ephemeron on a dead foreign key, a foreign one on a live
-        // block key.
-        let e = heap.ephemeron(fkey, datum);
-        let kept = heap.pair(fixnum(3), fixnum(0));
-        let fe = foreign.add(Foreign::Ephemeron(Some((block, kept))), OTHER);
-        let root = heap.vector(&[e, fe, flive]);
-        heap.register(flive, 1);
-        heap.register(fdead, 2);
-        for round in 0..3 {
-            let stats = heap.major_foreign(&[root], &mut foreign);
-            let mark = heap.gc.last_mark();
-            assert!(!stats.complete, "round {round}: no host table lent");
-            assert_eq!(
-                (
-                    mark.counts.foreign_keys,
-                    mark.counts.refused_words,
-                    mark.finals_refused
-                ),
-                (0, 0, 0),
-                "round {round}"
-            );
-            assert_eq!(mark.counts.foreign_marked, 2, "round {round}");
-            assert_eq!(mark.foreign_bytes, 32, "round {round}");
-            assert_eq!(mark.finals_queued, u64::from(round == 0), "round {round}");
-            assert!(heap.marked(block) && heap.marked(kept), "round {round}");
-            assert_eq!(
-                (heap.get(e, 1), heap.get(e, 2), heap.get(e, 3)),
-                (BWP, BWP, fixnum(0))
-            );
-            assert_eq!(foreign.freed, [true, false, true, false], "round {round}");
-            // The sweep cleared the marks for the next major.
-            assert_eq!(foreign.marks, [false; 4], "round {round}");
-        }
-        assert_eq!(heap.drained(), [2]);
-        assert_eq!(heap.gc.steps_run(), STEPS);
-    }
-
     /// 5c.4 (#1055): what a major marked, by kind, summing to what it
     /// marked, and each major's own.
     #[test]
@@ -2306,35 +2217,30 @@ mod tests {
     /// 5c.1 (#1055): an immortal object is live whatever reaches it, or
     /// nothing does, and a major neither marks, traces nor frees it: a key
     /// that is immortal keeps its ephemeron's datum, a registered one is
-    /// never queued, a foreign object's immortal child is no refusal, and
-    /// a check build's sweep never poisons one.
+    /// never queued, and a check build's sweep never poisons one.
     #[test]
     fn an_immortal_object_is_live_unmarked_and_untraced() {
         let mut heap = Heap::new();
-        let mut foreign = TestForeign::default();
         let leaf = heap.immortal_pair(fixnum(1), fixnum(2));
         let held = heap.immortal_pair(leaf, fixnum(3));
         let unreached = heap.immortal_pair(fixnum(4), fixnum(0));
         let datum = heap.pair(fixnum(5), fixnum(0));
         let e = heap.ephemeron(unreached, datum);
-        let f = foreign.add(Foreign::Node(vec![leaf]), OTHER);
-        let root = heap.vector(&[held, e, f]);
+        let root = heap.vector(&[held, e, leaf]);
         heap.register(unreached, 1);
         for round in 0..3 {
-            heap.major_foreign(&[root], &mut foreign);
+            heap.major(&[root]);
             let mark = heap.gc.last_mark();
-            // `held` from the vector, `leaf` from the foreign node; the
-            // ephemeron's key is judged, not marked; `held` is not scanned,
-            // so its `leaf` is not met through it.
+            // `held` and `leaf` from the vector; the ephemeron's key is
+            // judged, not marked; `held` is not scanned, so its `leaf` is
+            // not met through it.
             assert_eq!(mark.counts.immortal_refs, 2, "round {round}");
             assert_eq!(
-                (mark.counts.refused_words, mark.counts.foreign_keys),
+                (mark.counts.refused_words, mark.counts.refused_keys),
                 (0, 0),
                 "round {round}"
             );
             assert_eq!(mark.finals_queued, 0, "round {round}");
-            // The foreign space is never asked about an immortal word.
-            assert_eq!(foreign.not_ours, 0, "round {round}");
             assert!(heap.marked(datum), "round {round}");
             assert_eq!((heap.get(e, 1), heap.get(e, 2)), (unreached, datum));
             for w in [leaf, held, unreached] {

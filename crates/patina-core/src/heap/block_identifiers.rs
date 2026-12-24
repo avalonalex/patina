@@ -190,7 +190,7 @@ mod tests {
                     written,
                     relinked,
                 });
-                assert!(id.is_block_object() && heap.is_identifier(id));
+                assert!(id.is_object() && heap.is_identifier(id));
                 assert_eq!(heap.get_object_type(id), HeapObjectType::Identifier);
                 assert_eq!(heap.is_source_identifier(id), written);
                 let read = heap.identifier(id).unwrap();

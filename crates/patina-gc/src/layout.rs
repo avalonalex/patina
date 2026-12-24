@@ -838,9 +838,9 @@ impl LayoutTable {
         self.by_tag[(word.raw() & 0xF) as usize]
     }
 
-    /// Whether `word` has a tag that may name an object in the blocks: bit
-    /// 2 set, or a tag the map names ([`Self::with_tag_map`]). The marker
-    /// hands any other reference to the foreign space.
+    /// Whether `word` has a tag that may name an object: bit 2 set, or a
+    /// tag the map names ([`Self::with_tag_map`]). Any other word is an
+    /// immediate.
     #[inline(always)]
     pub const fn names_block_object(&self, word: crate::Word) -> bool {
         word.raw() & 0b100 != 0 || self.mapped & (1 << (word.raw() & 0xF)) != 0
@@ -1064,24 +1064,12 @@ pub unsafe trait ObjectModel: LayoutPromise + Sized + 'static {
     /// `()` for a model with no payloads, `declare_layouts!`' default.
     type Hosts: crate::HostTable<Self>;
 
-    /// The low three bits of a word that names an object of a foreign space
-    /// (`crate::foreign`) though its bit 2 is clear, a bit for each tag
-    /// (bit `k` for tag `k`): core's transitional pair tag `011` until
-    /// stage 5f (#1058), which a layout's `Tag` cannot express. The marker
-    /// hands such a word to the foreign space, never to the blocks, and
-    /// takes any other word with bit 2 clear for an immediate. 0, the
-    /// default, for every model but core's; `declare_layouts!`'
-    /// `foreign_tags:` clause sets it. 5a.12c's, deleted at 5f.
-    #[doc(hidden)]
-    const FOREIGN_TAGS: u8 = 0;
-
-    /// Whether `word` names an object, in the blocks or a foreign space:
-    /// bit 2 set, or a tag of [`Self::FOREIGN_TAGS`]. Never override it.
+    /// Whether `word` names an object: its tag has bit 2 set, or is one the
+    /// table maps ([`LayoutTable::names_block_object`]). Never override it.
     #[doc(hidden)]
     #[inline(always)]
     fn is_reference(word: crate::Word) -> bool {
         Self::LAYOUT.names_block_object(word)
-            || Self::FOREIGN_TAGS & (1 << (word.raw() & 0b111)) != 0
     }
 
     /// Whether an ephemeron holds its key as an ordinary field, where the
@@ -1101,10 +1089,8 @@ pub unsafe trait ObjectModel: LayoutPromise + Sized + 'static {
     /// which entries of its tables the object names, those its header names
     /// among them. The marker calls it as it scans the object, once, or
     /// again where a full stack made it scan a block over, so noting one
-    /// twice must be harmless; and it may call it inside a foreign space's
-    /// trace, where it has no heap to lend, so it hands over the words
-    /// alone. `declare_layouts!`' `note_entries:` clause names the function
-    /// (5c.10, #1055).
+    /// twice must be harmless. `declare_layouts!`' `note_entries:` clause
+    /// names the function (5c.10, #1055).
     ///
     /// # Panics
     ///
@@ -1154,12 +1140,7 @@ pub unsafe trait ObjectModel: LayoutPromise + Sized + 'static {
 /// 2. **Barriers.** A kind declared `never_barrier: true` is written only
 ///    by the stores that initialize it, which the barrier does not log
 ///    (§6, Invariant W).
-/// 3. **Foreign tags.** `foreign_tags:` names every tag whose words, with
-///    bit 2 clear, name an object of the embedder's foreign space
-///    (`crate::foreign`): the marker takes any other such word for an
-///    immediate, and the foreign space's sweep frees what it left
-///    unmarked.
-/// 4. **Lengths.** The word a `length:` clause names is written only by
+/// 3. **Lengths.** The word a `length:` clause names is written only by
 ///    its object's initializing stores, and word 0 of a kind with such a
 ///    clause only by its own (5c.4, #1055): the collector sizes the object
 ///    by the referent's bits, and a length that changed under a live
@@ -1193,8 +1174,7 @@ pub unsafe trait ObjectModel: LayoutPromise + Sized + 'static {
 ///         fields { car: value, cdr: value }
 ///     }
 /// }
-/// // SAFETY: a pair's two fields are values, it has no barrier exemption,
-/// // and the model names no foreign tag.
+/// // SAFETY: a pair's two fields are values, and it has no barrier exemption.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// ```
 pub unsafe trait LayoutPromise {}
@@ -1257,9 +1237,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         tail: values
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// use patina_gc::ObjectModel;
 /// use patina_gc::layout::FieldRole;
@@ -1332,9 +1311,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         fields { car: value, cdr: value }
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// use patina_gc::ObjectModel;
 /// use std::any::TypeId;
@@ -1367,9 +1345,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         length: bits 35..59 of Code.meta
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, a
-/// // descriptor is written only as it is made, as a closure's word 0 is, and
-/// // no tag names a foreign object.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and a
+/// // descriptor is written only as it is made, as a closure's word 0 is.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// use patina_gc::layout::{ReferentLength, TailLength};
 /// let rule = ReferentLength { of: Code::KIND, offset: 16, shift: 35, width: 24 };
@@ -1455,9 +1432,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         fields { owned: raw(Owns) }
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// ```
 ///
@@ -1476,9 +1452,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         fields { owned: raw(Owns) }
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// ```
 ///
@@ -1494,9 +1469,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         fields { slot: raw(patina_gc::HeapSlot) }
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// ```
 ///
@@ -1512,9 +1486,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         fields { slot: raw(u64) }
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// ```
 ///
@@ -1532,9 +1505,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         fields { slot: raw }
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// ```
 ///
@@ -1550,9 +1522,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         fields { slot: raw(u32) }
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// ```
 ///
@@ -1574,9 +1545,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         tail: units(patina_gc::Word)
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// ```
 ///
@@ -1599,9 +1569,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         tail: units(Unit)
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// ```
 ///
@@ -1622,9 +1591,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         tail: units(Unit)
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// ```
 ///
@@ -1645,9 +1613,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         tail: units(Unit)
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// assert_eq!(Blob::LAYOUT.tail.map(|tail| tail.unit), Some(1));
 /// ```
@@ -1666,9 +1633,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         fields { id: host, v: value }
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// ```
 ///
@@ -1683,9 +1649,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///         fields { id: fixnum, v: value }
 ///     }
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// ```
 ///
@@ -1704,9 +1669,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///             fields { bits: raw(f64), v: value }
 ///         }
 ///     }
-///     // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-///     // is written after its initialization unless it has a barrier, and no
-///     // tag names a foreign object but those `foreign_tags:` names.
+///     // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+///     // is written after its initialization unless it has a barrier.
 ///     unsafe impl patina_gc::LayoutPromise for Model {}
 /// }
 /// ```
@@ -1725,9 +1689,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///             fields { bits: raw(f64), v: value }
 ///         }
 ///     }
-///     // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-///     // is written after its initialization unless it has a barrier, and no
-///     // tag names a foreign object but those `foreign_tags:` names.
+///     // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+///     // is written after its initialization unless it has a barrier.
 ///     unsafe impl patina_gc::LayoutPromise for Model {}
 /// }
 /// ```
@@ -1742,9 +1705,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///     pub table TABLE;
 ///     walks: NotState;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// ```
 ///
@@ -1759,38 +1721,8 @@ pub const fn assert_raw_bits<T: RawBits>() {}
 ///     pub table TABLE;
 ///     walks: NotState;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
-/// unsafe impl patina_gc::LayoutPromise for Model {}
-/// ```
-///
-/// A `foreign_tags:` clause that names tag 0, a fixnum's, fails the build
-/// (`ObjectModel::FOREIGN_TAGS`):
-///
-/// ```compile_fail,E0080
-/// patina_gc::declare_layouts! {
-///     pub model Model;
-///     pub table TABLE;
-///     foreign_tags: 1 | 1 << 0b011;
-/// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
-/// unsafe impl patina_gc::LayoutPromise for Model {}
-/// ```
-///
-/// Its twin, naming tag `011` alone, compiles:
-///
-/// ```
-/// patina_gc::declare_layouts! {
-///     pub model Model;
-///     pub table TABLE;
-///     foreign_tags: 1 << 0b011;
-/// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// ```
 #[macro_export]
@@ -1903,7 +1835,6 @@ macro_rules! declare_layouts {
         $(walks: $walks:ty;)?
         $(heap: $heap:ty;)?
         $(hosts: $hosts:ty;)?
-        $(foreign_tags: $ftags:expr;)?
         $(tag_map: $($from:literal => $to:literal),+ ;)?
         $(held_keys: $held:path;)?
         $(note_entries: $note:path;)?
@@ -2000,7 +1931,6 @@ macro_rules! declare_layouts {
             type Walks = $crate::declare_layouts!(@or_unit $($walks)?);
             type Heap = $crate::declare_layouts!(@or_unit $($heap)?);
             type Hosts = $crate::declare_layouts!(@or_unit $($hosts)?);
-            const FOREIGN_TAGS: u8 = 0 $(| $ftags)?;
             $(
                 #[inline]
                 fn holds_key(header: $crate::Word) -> bool {
@@ -2018,13 +1948,6 @@ macro_rules! declare_layouts {
                 }
             )?
         }
-
-        // A fixnum's tag, 0, is never an object's: the marker parks a block
-        // ephemeron by its address, a word of that tag.
-        const _: () = ::core::assert!(
-            <$model as $crate::layout::ObjectModel>::FOREIGN_TAGS & 1 == 0,
-            "layout: foreign_tags names tag 0, a fixnum's"
-        );
     };
 }
 
@@ -2288,7 +2211,7 @@ mod tests {
                     fields { car: value, cdr: value }
                 }
             }
-            // SAFETY: test-only; one kind of two values, no foreign tag.
+            // SAFETY: test-only; one kind of two values.
             unsafe impl crate::LayoutPromise for Mapped {}
         }
         let word = crate::Word::from_raw(0x1000 | 0b011);
@@ -3257,8 +3180,7 @@ mod tests {
             }
         }
         // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-        // is written after its initialization unless it has a barrier, no tag
-        // names a foreign object but those `foreign_tags:` names, and a
+        // is written after its initialization unless it has a barrier, and a
         // descriptor's `meta` is written only as it is made, a closure's word 0
         // only as it is made.
         unsafe impl crate::LayoutPromise for Model {}

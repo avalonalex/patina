@@ -240,7 +240,7 @@ mod tests {
         let plain = heap.alloc_macro(Rc::clone(&body), vec![]);
         for _ in 0..2 {
             for m in [mac, plain] {
-                assert!(m.is_block_object() && heap.is_macro(m));
+                assert!(m.is_object() && heap.is_macro(m));
                 assert_eq!(heap.get_object_type(m), HeapObjectType::Macro);
                 assert_eq!(heap.type_name(m), "macro");
                 assert!(Rc::ptr_eq(&heap.get_macro(m).unwrap(), &body));

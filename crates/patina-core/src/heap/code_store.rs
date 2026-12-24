@@ -490,7 +490,7 @@ mod tests {
         let (body, alive) = body(1);
         let links = LinkTable::empty();
         let entry = store.insert(body, 41, Rc::clone(&links), None, 64);
-        let owner = TaggedValue::test_word(TaggedValue::object, 5);
+        let owner = TaggedValue::test_object(5);
         store.set_owner(entry.index, owner);
         assert!(
             store.take_dead(|object| object == owner).is_empty(),
@@ -523,16 +523,12 @@ mod tests {
     fn a_released_body_leaves_nothing_for_the_pass() {
         let store = CodeStore::new();
         let entry = insert(&store, Box::new(Body(1)), 0);
-        let owner = TaggedValue::test_word(TaggedValue::object, 5);
+        let owner = TaggedValue::test_object(5);
         store.set_owner(entry.index, owner);
         let at = entry.body;
         assert!(
             store
-                .release(
-                    entry.index,
-                    TaggedValue::test_word(TaggedValue::object, 6),
-                    at
-                )
+                .release(entry.index, TaggedValue::test_object(6), at)
                 .is_none(),
             "not its owner"
         );
@@ -570,7 +566,7 @@ mod tests {
     fn a_release_after_the_pass_takes_nothing() {
         let store = CodeStore::new();
         let entry = insert(&store, Box::new(Body(1)), 0);
-        let owner = TaggedValue::test_word(TaggedValue::object, 5);
+        let owner = TaggedValue::test_object(5);
         store.set_owner(entry.index, owner);
         assert_eq!(store.take_dead(|_| false).len(), 1);
         assert!(
@@ -579,7 +575,7 @@ mod tests {
         );
         let next = insert(&store, Box::new(Body(2)), 0);
         assert_eq!(next.index, entry.index, "the entry reused");
-        store.set_owner(next.index, TaggedValue::test_word(TaggedValue::object, 7));
+        store.set_owner(next.index, TaggedValue::test_object(7));
         assert!(
             store.release(entry.index, owner, entry.body).is_none(),
             "another owns it"
@@ -594,7 +590,7 @@ mod tests {
     fn an_entry_is_named_by_its_id_while_held() {
         let store = CodeStore::new();
         let entry = insert(&store, Box::new(Body(1)), 0);
-        store.set_owner(entry.index, TaggedValue::test_word(TaggedValue::object, 5));
+        store.set_owner(entry.index, TaggedValue::test_object(5));
         let word = entry.id.to_word();
         assert_eq!(store.id_of(word), Some(entry.id));
         assert_eq!(store.id_of(Word::from_raw(0xF0 | 1)), None, "no fixnum");
@@ -623,7 +619,7 @@ mod tests {
             Some(constants),
             88,
         );
-        store.set_owner(entry.index, TaggedValue::test_word(TaggedValue::object, 5));
+        store.set_owner(entry.index, TaggedValue::test_object(5));
         let traced = store.traced(entry.id);
         let held = traced.constants.expect("held out of line");
         assert!(std::ptr::addr_eq(held.as_ptr(), entry.constants));

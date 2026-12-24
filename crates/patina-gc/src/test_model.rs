@@ -149,8 +149,7 @@ pub(crate) fn holds_key(header: Word) -> bool {
 }
 
 // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-// is written after its initialization unless it has a barrier, no tag names
-// a foreign object but those `foreign_tags:` names, and the word a
+// is written after its initialization unless it has a barrier, and the word a
 // `length:` clause reads, a descriptor's `meta`, is written only as its
 // descriptor is made, as a procedure's word 0 is: the tests write either
 // only before the object is first reached.

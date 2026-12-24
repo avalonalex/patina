@@ -138,8 +138,8 @@ pub use source_map::prune_freed_locations;
 pub use debug_format::{
     escape_invisible, format_tagged, format_tagged_brief, format_tagged_with_scopes,
 };
-// The collector itself — core's `Collector` trait, `MarkSweepCollector`,
-// `run_mark_phase`, `Heap::sweep`, `GcController::collect` — is
+// The collector itself — core's `MajorGc`, its driver of
+// `patina_gc::MarkRegion`, `Heap::sweep`, `GcController::collect` — is
 // crate-private (#624): code outside this crate collects only through
 // `GcController::safe_point` and `GcController::collect_at_call`, each with
 // the carrier's `GcDriver`. `patina-gc`'s public `Collector<M>` changes
@@ -148,8 +148,8 @@ pub use debug_format::{
 // (D18 on #1053).
 pub use heap::gc::{
     ArenaCounts, AssertNoGc, AssertNoGcCount, CollectKind, DynSlotVisitor, GcController,
-    GcDeferGuard, GcDriver, GcMode, GcSlotVisitor, GcStats, GcVisitor, MarkBits, NoGcScope,
-    RootPass, RootProvider, RootSet, RootToken, SlotVisitor,
+    GcDeferGuard, GcDriver, GcMode, GcSlotVisitor, GcStats, NoGcScope, RootPass, RootProvider,
+    RootSet, RootToken, SlotVisitor,
 };
 pub use heap::{
     CheckCell, ExpansionStamp, GC_CHECK, Heap, HeapCell, SharedHeap, SpineEnd, TreeWalks,

@@ -20,8 +20,7 @@
 //! `111` word at a block address as `1111` by its header (the header alias,
 //! `heap/layouts.rs`), so the marker follows it into the blocks, scans the
 //! constants, and traces the entry through the host field
-//! (`CorePayloads::trace`). An arena's `111` word is told from it by
-//! magnitude (`TaggedValue::is_arena_object`).
+//! (`CorePayloads::trace`).
 //!
 //! **What each accessor checks.** The safe ones validate the word as the
 //! marker does (`Regions::object_start`: a block of a swept space, a
@@ -212,7 +211,7 @@ impl Heap {
     /// store instead ([`Self::code_start_in_collection`]).
     #[inline(always)]
     fn code_start(&self, desc: TaggedValue) -> Option<NonNull<u8>> {
-        if !desc.is_block_object() {
+        if !desc.is_object() {
             return None;
         }
         let Some(region) = self.region.as_ref() else {
@@ -450,10 +449,6 @@ impl Heap {
             }
         }
         let address = start.addr().get() as u64;
-        // Under Miri an arena `111` word is told from this one by a bit no
-        // address of Miri's reservation sets (`TaggedValue::MIRI_ARENA`).
-        #[cfg(miri)]
-        assert!(address < TaggedValue::MIRI_ARENA);
         let word = region
             .spaces()
             .regions()
@@ -683,7 +678,7 @@ impl Heap {
     /// table; and the descriptor's bytes, live with it. A released
     /// descriptor is refused in a check build, as the payload table refuses
     /// it in a major (#943).
-    pub(crate) fn trace_vm_code<E: super::gc::ArenaEdges + ?Sized>(
+    pub(crate) fn trace_vm_code<E: super::gc::ObjectEdges + ?Sized>(
         &self,
         edges: &mut E,
         desc: TaggedValue,

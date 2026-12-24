@@ -361,7 +361,7 @@ impl Heap {
     /// variables as its tail, sized by the descriptor's count (the kind's
     /// `length:` clause), which this matches: the descriptor, then every
     /// word after it, a spilled closure's vector among them.
-    pub(crate) fn trace_vm_closure<E: super::gc::ArenaEdges + ?Sized>(
+    pub(crate) fn trace_vm_closure<E: super::gc::ObjectEdges + ?Sized>(
         &self,
         edges: &mut E,
         closure: TaggedValue,

@@ -95,14 +95,11 @@ pub mod config;
 #[cfg(test)]
 mod conformance;
 pub mod finalize;
-#[doc(hidden)]
-pub mod foreign;
 mod host;
 pub mod layout;
 pub mod mark_region;
 pub mod meta;
 pub mod mutator;
-pub mod pending;
 pub mod pin;
 pub mod reservation;
 pub mod roots;
@@ -129,7 +126,6 @@ pub use layout::{LayoutPromise, LayoutTable, ObjectModel, Tag};
 pub use mark_region::{EmbedderSteps, EpilogueStep, MarkRegion, MarkStats};
 pub use meta::MetaByte;
 pub use mutator::{Mutator, event};
-pub use pending::{PendingCounts, PendingKeys};
 pub use pin::{PinTable, PinToken};
 pub use reservation::Reservation;
 pub use roots::{RootSet, RootToken, Roots};

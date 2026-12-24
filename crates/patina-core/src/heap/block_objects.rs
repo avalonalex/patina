@@ -249,7 +249,7 @@ impl Heap {
     #[inline(always)]
     #[track_caller]
     pub(super) fn headered(&self, tv: TaggedValue) -> Option<(u64, &HeapSlot)> {
-        if !tv.is_block_object() {
+        if !tv.is_object() {
             return None;
         }
         let regions = self.regions();
@@ -469,10 +469,6 @@ impl Heap {
     /// The word of the object at `start`, just made.
     pub(super) fn object_word(&self, start: std::ptr::NonNull<u8>) -> TaggedValue {
         let address = start.addr().get() as u64;
-        // Under Miri an arena `111` word is told from this one by a bit no
-        // address of Miri's reservation sets (`TaggedValue::MIRI_ARENA`).
-        #[cfg(miri)]
-        assert!(address < TaggedValue::MIRI_ARENA);
         let word = self.regions().stamped(Word::from_raw(address | OBJECT_TAG));
         // SAFETY: the word names the object its allocator just made in this
         // heap's spaces, stamped as its granule is.
@@ -887,7 +883,7 @@ impl Heap {
     /// trace by `trace_children`: the reference marker's (`GcVisitor`) and
     /// the verifier's. A major traces it by the layout table instead, which
     /// each arm matches.
-    pub(crate) fn trace_block_object<E: super::gc::ArenaEdges + ?Sized>(
+    pub(crate) fn trace_block_object<E: super::gc::ObjectEdges + ?Sized>(
         &self,
         edges: &mut E,
         tv: TaggedValue,
@@ -1073,7 +1069,7 @@ impl Heap {
 
     /// Report the payload of the handle `tv`, of the kind whose header ends
     /// in `code`.
-    fn trace_handle<E: super::gc::ArenaEdges + ?Sized>(
+    fn trace_handle<E: super::gc::ObjectEdges + ?Sized>(
         &self,
         edges: &mut E,
         tv: TaggedValue,
@@ -1149,8 +1145,9 @@ impl Heap {
 
     /// Whether `tv` is an immortal object, which is live whatever a marking
     /// reaches, for the reference walk.
+    #[cfg(test)]
     pub(crate) fn is_immortal(&self, tv: TaggedValue) -> bool {
-        tv.is_block_object() && self.regions().is_immortal(tv.to_word())
+        tv.is_object() && self.regions().is_immortal(tv.to_word())
     }
 
     /// How many immortal objects the heap holds, primitives and since 5c.10
@@ -1180,7 +1177,7 @@ mod tests {
         // One `Rc` in two procedures: two words, so not `eq?` (#1025).
         let a = heap.alloc_procedure(Rc::clone(&proc));
         let b = heap.alloc_procedure(proc);
-        assert!(a.is_block_object() && !a.is_arena_object());
+        assert!(a.is_object() && !a.is_record_word());
         assert!(!heap.values_eq(a, b) && heap.values_eq(a, a));
         assert!(Rc::ptr_eq(
             &heap.get_procedure(a).unwrap(),

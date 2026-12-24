@@ -157,9 +157,8 @@ pub enum CollectionKind {
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub struct Gc;
 /// impl Collector<Model> for Gc {
@@ -192,9 +191,8 @@ pub enum CollectionKind {
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub struct Gc;
 /// // SAFETY: only for the test. It allocates nothing, traces nothing, and
@@ -227,9 +225,8 @@ pub enum CollectionKind {
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub fn collect<C: Collector<Model>>(c: &C, m: &mut MutatorSet, r: &Roots<'_, Model>,
 ///                                     w: &mut (), weak: &mut WeakRegistry<Model>) {
@@ -245,9 +242,8 @@ pub enum CollectionKind {
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub fn collect<C: Collector<Model>>(c: &mut C, m: &mut MutatorSet, r: &Roots<'_, Model>,
 ///                                     w: &mut (), weak: &mut WeakRegistry<Model>) {
@@ -698,9 +694,8 @@ mod tests {
         table WALKED;
         walks: Counted;
     }
-    // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-    // is written after its initialization unless it has a barrier, and no
-    // tag names a foreign object but those `foreign_tags:` names.
+    // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+    // is written after its initialization unless it has a barrier.
     unsafe impl crate::LayoutPromise for Walked {}
 
     impl WalkState<Walked> for Counted {

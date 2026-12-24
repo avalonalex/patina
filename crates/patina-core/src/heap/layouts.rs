@@ -29,7 +29,7 @@
 //! (`heap/block_continuations.rs`), the last to leave the object arena.
 //! The collector's blocks hold them, and its marker reads this table to
 //! trace them. That arena, which only core's tests put an object in, a major
-//! is still lent as its foreign space until #1057 (`heap/arena_space.rs`).
+//! is still lent as its foreign space until #1057 (`heap/major.rs`).
 //! What the workspace reads beside the table is its walk state and its heap
 //! (5a.3, #1053): a visitor of the contract is generic over the model
 //! (`patina_gc::SlotVisitor<CoreModel>`), the marker drains its walk
@@ -84,8 +84,8 @@ patina_gc::declare_layouts! {
     walks: crate::heap::TreeWalks;
     heap: crate::heap::Heap;
     // Core's payload table, which a major of `MarkRegion` prunes at step 6
-    // (5a.12c, `heap/arena_space.rs`).
-    hosts: crate::heap::arena_space::CorePayloads;
+    // (5a.12c, `heap/major.rs`).
+    hosts: crate::heap::major::CorePayloads;
     // The transitional tags of the kinds in the blocks, each a word's low
     // four bits at a granule, and the final tag it stands for until 5f
     // (#1058): the pair's `011`, the vector's `100`, the string's `101` and
@@ -1030,7 +1030,6 @@ mod tests {
                 value.to_word().raw()
             );
         }
-        assert_eq!(<CoreModel as ObjectModel>::FOREIGN_TAGS, 0);
         assert!(CoreModel::LAYOUT.names_block_object(pair.to_word()));
     }
 }

@@ -6,38 +6,34 @@
 //! providers the collection is lent (the machine's and the registered ones,
 //! `drive_collection`), with the heap's own roots
 //! (`trace_heap_roots`): every word they report, and, under
-//! `PATINA_GC_VERIFY`, every word of every arena object they reach, by the
-//! marker's own object trace (`trace_children`, `trace_host`), with the
+//! `PATINA_GC_VERIFY`, every word of every object they reach, by core's
+//! object trace (`trace_children`, `trace_host`), with the
 //! structures off the heap (environments, continuations, code's literals)
 //! walked through a walk state of its own. That state keeps no frame
 //! account, so the walk re-stamps no frame and leaves the account as the
 //! marking left it (#991). `PATINA_GC_VERIFY_ROOTS` alone checks the roots
-//! and the structures off the heap they reach, and traces no arena object:
+//! and the structures off the heap they reach, and traces no object:
 //! the cheap mode.
 //!
-//! **What it checks.** Until #1054 nothing is in the small-object space's
-//! blocks, so the checks are the arenas' (#621): each reference the walk
-//! meets must name a slot of its arena that holds the object it was made
-//! for ([`Verdict`]): not one past the arena's end, not one on the free
-//! list, and not one freed and reused since. Before a collection that
-//! finds a reference the mutator kept past its object's death. After it,
-//! it finds a reference the collection's marking missed and its sweep
-//! freed while something reachable still named it: an edge the marker's
-//! fixpoint, link-table walk or ephemeron rule did not follow, which an
-//! accessor's check would report only once the program read it, if ever.
-//! The walk follows an ephemeron's key and datum both, strongly: one the
+//! **What it checks.** Each reference the walk meets must name the object it
+//! was made for ([`Verdict`]): its address a granule of the heap's data, not
+//! one the sweep freed and poisoned (5b.1), and its stamp its granule's.
+//! Before a collection that finds a reference the mutator kept past its
+//! object's death. After it, it finds a reference the collection's marking
+//! missed and its sweep freed while something reachable still named it: an
+//! edge the marker's fixpoint, link-table walk or ephemeron rule did not
+//! follow, which an accessor's check would report only once the program read
+//! it, if ever. The walk follows an ephemeron's key and datum both, strongly:
+//! one the
 //! collection broke holds neither, and one whose key died unbroken is
-//! reported. A pair, in the collector's blocks since 5b.5 (#1054), is
-//! checked by its word: in the data, not poisoned, its stamp its
-//! granule's. `patina_gc::verify`'s walk of the blocks themselves (start
+//! reported. `patina_gc::verify`'s walk of the blocks themselves (start
 //! granules, `END` bits, invariant W, live counts) is not run here yet; a
 //! later item of #1054 joins it.
 //!
-//! **What it shares with the marker, and so cannot see.** It traces an
-//! object by the marker's code, so a field that code omits is omitted
-//! here too: the sentinels (#623) and the trace-name check guard that
-//! code. A violation is a defect of the marking around the trace, or of a
-//! holder outside the heap, never of the trace's own field list.
+//! **What it cannot see.** A field that core's object trace omits is not
+//! walked, whatever a major does with it, which traces an object by its
+//! layout: the sentinels (#623), the trace-name check and the comparison of
+//! the two (`heap/fixpoint_tests.rs`) guard that code.
 //!
 //! A check build only: a plain build keeps no stamps, and its walk could
 //! see only the bounds, so the variables panic there ([`GcVerify::from_env`])
@@ -49,7 +45,7 @@ use rustc_hash::FxHashSet;
 
 use super::check::Verdict;
 use super::gc::{
-    ArenaEdges, BitSet, GcSlotVisitor, RootProvider, trace_children, trace_heap_roots, trace_host,
+    GcSlotVisitor, ObjectEdges, RootProvider, trace_children, trace_heap_roots, trace_host,
 };
 use super::layouts::CoreModel;
 use super::trace::Trace;
@@ -123,8 +119,8 @@ fn switch(name: &str) -> bool {
     }
 }
 
-/// Panic unless this build keeps the stale-reference stamps (#621), which
-/// are all the verifier can check until #1054: `asked` names what asked.
+/// Panic unless this build keeps the stale-reference stamps (#621), without
+/// which the verifier can check little: `asked` names what asked.
 pub(crate) fn require_checks(asked: &str) {
     if !GC_CHECK {
         panic!(
@@ -170,13 +166,13 @@ pub(crate) enum Phase {
 /// A reference that failed its check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Violation {
-    /// Its arena.
-    pub(crate) arena: &'static str,
+    /// The kind its tag says.
+    pub(crate) kind: &'static str,
     /// The reference.
     pub(crate) word: TaggedValue,
     /// What the stamps say of it.
     pub(crate) verdict: Verdict,
-    /// The arena object whose field held it; `None` for a root, or a word
+    /// The object whose field held it; `None` for a root, or a word
     /// of a structure off the heap.
     pub(crate) from: Option<TaggedValue>,
 }
@@ -184,7 +180,7 @@ pub(crate) struct Violation {
 /// What one verification walked, and what it found.
 #[derive(Debug, Default)]
 pub(crate) struct Report {
-    /// The arena objects it reached.
+    /// The objects it reached.
     pub(crate) objects: u64,
     /// The references it checked.
     pub(crate) words: u64,
@@ -210,7 +206,7 @@ pub(crate) fn run(
 }
 
 /// The walk: the heap's own roots, then each provider's, then what they
-/// reach. `follow` traces the arena objects reached; without it only the
+/// reach. `follow` traces the objects reached; without it only the
 /// roots' words and the structures off the heap they reach are checked.
 pub(crate) fn walk(
     heap: &Heap,
@@ -220,8 +216,7 @@ pub(crate) fn walk(
     let mut verifier = Verifier {
         heap,
         follow,
-        pairs: FxHashSet::default(),
-        objects: BitSet::new(heap.objects.len()),
+        reached: FxHashSet::default(),
         worklist: Vec::new(),
         walks: TreeWalks::default(),
         seen_link_tables: FxHashSet::default(),
@@ -255,33 +250,22 @@ fn failed(phase: Phase, report: &Report) -> ! {
     for violation in report.violations.iter().take(8) {
         let what = match violation.verdict {
             Verdict::Live => "live".to_string(),
-            Verdict::Freed => "names a free slot".to_string(),
+            Verdict::Freed => "names a freed object".to_string(),
             Verdict::Reused { was, now } => {
-                format!("names a slot freed and reused since (generation {was}, now {now})")
+                format!("names an object freed since (generation {was}, now {now})")
             }
-            Verdict::OutOfRange => "is past its arena's end".to_string(),
+            Verdict::OutOfRange => "is outside the heap's data".to_string(),
         };
         let from = match violation.from {
             Some(object) => format!("a field of object {object:?}"),
             None => "a root, or a structure off the heap".to_string(),
         };
-        // An object of the blocks is named by its address, which has no
-        // index.
-        let _ = if violation.word.is_in_blocks() {
-            write!(
-                message,
-                "\n  {} at {:#x} {what}, held by {from}",
-                violation.arena,
-                Address::of_word(violation.word.to_word()).get()
-            )
-        } else {
-            write!(
-                message,
-                "\n  {} slot {} {what}, held by {from}",
-                violation.arena,
-                violation.word.heap_index()
-            )
-        };
+        let _ = write!(
+            message,
+            "\n  {} at {:#x} {what}, held by {from}",
+            violation.kind,
+            Address::of_word(violation.word.to_word()).get()
+        );
     }
     panic!("{message}")
 }
@@ -291,9 +275,8 @@ fn failed(phase: Phase, report: &Report) -> ! {
 struct Verifier<'h> {
     heap: &'h Heap,
     follow: bool,
-    /// The pairs reached, by address (5b.5, #1054).
-    pairs: FxHashSet<usize>,
-    objects: BitSet,
+    /// The objects reached, by address.
+    reached: FxHashSet<usize>,
     worklist: Vec<TaggedValue>,
     /// A walk state with no frame account: it records, queues and dedups,
     /// and re-stamps nothing.
@@ -310,52 +293,19 @@ struct Verifier<'h> {
 }
 
 impl Verifier<'_> {
-    /// Check one value: an immediate passes; a reference must name a live
-    /// slot of its own generation, and is queued, if new, to be traced.
+    /// Check one value: an immediate passes; a reference must name the
+    /// object it was made for, and is queued, if new, to be traced. Its
+    /// address must be a granule of the data, which is checked before
+    /// anything is read; in a check build its first word must not be
+    /// `GC_POISON`, which the poisoning sweep wrote over every granule it
+    /// freed (5b.1), and its stamp must be its granule's, which moves on when
+    /// the object dies, so that a stale word to a granule another object took
+    /// reads as reused. A release build tells a freed granule from a live one
+    /// by neither.
     fn check(&mut self, tv: TaggedValue) {
-        let heap = self.heap;
-        // A pair, a VM closure (5c.4), or a code descriptor in the
-        // non-moving space (5c.3, #1055): a block object, checked by its
-        // word.
-        if tv.is_in_blocks() {
-            self.check_pair(tv);
+        if tv.is_immediate() {
             return;
         }
-        if !tv.is_arena_object() {
-            return;
-        }
-        self.report.words += 1;
-        let index = tv.heap_index() as usize;
-        let verdict = if index >= heap.objects.len() {
-            Verdict::OutOfRange
-        } else {
-            heap.object_checks.verdict(tv)
-        };
-        if verdict != Verdict::Live {
-            self.report.violations.push(Violation {
-                arena: "object",
-                word: tv,
-                verdict,
-                from: self.from,
-            });
-            return;
-        }
-        if self.follow && self.objects.set(index) {
-            self.report.objects += 1;
-            self.worklist.push(tv);
-        }
-    }
-
-    /// [`Self::check`] for a pair, in the collector's blocks since 5b.5
-    /// (#1054): its address must be a granule of the data, which is
-    /// checked before anything is read; in a check build its car must not
-    /// be `GC_POISON`, which the poisoning sweep wrote over every granule
-    /// it freed (5b.1), and its stamp must be its granule's, which moves
-    /// on when the pair dies, so that a stale word to a granule another
-    /// pair took reads as reused. A release
-    /// build tells a freed granule from a live one by neither, as it tells
-    /// a freed arena slot from a live one by nothing.
-    fn check_pair(&mut self, tv: TaggedValue) {
         let regions = self.heap.regions();
         let word = tv.to_word();
         let at = Address::of_word(word);
@@ -374,7 +324,7 @@ impl Verifier<'_> {
         };
         if verdict != Verdict::Live {
             self.report.violations.push(Violation {
-                arena: if tv.is_pair() {
+                kind: if tv.is_pair() {
                     "pair"
                 } else if tv.is_vector() {
                     "vector"
@@ -383,7 +333,7 @@ impl Verifier<'_> {
                 } else if tv.is_closure() {
                     "closure"
                 } else {
-                    "block object"
+                    "object"
                 },
                 word: tv,
                 verdict,
@@ -391,7 +341,7 @@ impl Verifier<'_> {
             });
             return;
         }
-        if self.follow && self.pairs.insert(at.get()) {
+        if self.follow && self.reached.insert(at.get()) {
             self.report.objects += 1;
             self.worklist.push(tv);
         }
@@ -399,10 +349,9 @@ impl Verifier<'_> {
 
     /// [`Self::check`] for a word a [`GcSlotVisitor`] report carries.
     fn check_word(&mut self, word: Word) {
-        // SAFETY: the value goes only to `check`, which bounds-checks its
-        // index against the arena before it reads anything, so a word no
-        // heap made is reported, never read (`TaggedValue::from_word`'s
-        // contract).
+        // SAFETY: the value goes only to `check`, which holds its address to
+        // the data before it reads anything, so a word no heap made is
+        // reported, never read (`TaggedValue::from_word`'s contract).
         self.check(unsafe { TaggedValue::from_word(word) });
     }
 
@@ -424,7 +373,7 @@ impl Verifier<'_> {
     }
 }
 
-impl ArenaEdges for Verifier<'_> {
+impl ObjectEdges for Verifier<'_> {
     fn value(&mut self, tv: TaggedValue) {
         self.check(tv);
     }
@@ -511,9 +460,8 @@ unsafe impl GcSlotVisitor<CoreModel> for Verifier<'_> {
 mod tests {
     use super::*;
     use crate::environment::Environment;
-    use crate::heap::gc::{Collector, DynSlotVisitor, MarkSweepCollector, drive_collection};
+    use crate::heap::gc::{DynSlotVisitor, MajorGc, drive_collection};
     use crate::heap::walks;
-    use crate::tagged_value::HeapIndex;
     use std::cell::Cell;
 
     /// Reports the values it holds, pinned, and the frames it holds,
@@ -549,20 +497,20 @@ mod tests {
     /// A pair a collection with no roots has freed.
     fn freed_pair(heap: &mut Heap) -> TaggedValue {
         let dead = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::fixnum(2));
-        MarkSweepCollector::new().collect(heap, &[&Roots::default()]);
+        MajorGc::new().collect(heap, &[&Roots::default()]);
         dead
     }
 
     fn violation(word: TaggedValue, verdict: Verdict, from: Option<TaggedValue>) -> Violation {
         Violation {
-            arena: "pair",
+            kind: "pair",
             word,
             verdict,
             from,
         }
     }
 
-    /// A heap whose roots reach only live slots walks clean, and counts
+    /// A heap whose roots reach only live objects walks clean, and counts
     /// what it reached: a list of three pairs in a vector, and a string.
     #[test]
     fn a_heap_whose_references_are_live_walks_clean() {
@@ -584,9 +532,9 @@ mod tests {
         assert!(report.violations.is_empty(), "{report:?}");
     }
 
-    /// A root naming a slot on the free list, in either mode.
+    /// A root naming a freed object, in either mode.
     #[test]
-    fn a_root_naming_a_free_slot_is_reported() {
+    fn a_root_naming_a_freed_object_is_reported() {
         let mut heap = Heap::new();
         let dead = freed_pair(&mut heap);
         for follow in [true, false] {
@@ -598,16 +546,16 @@ mod tests {
         }
     }
 
-    /// A root naming a slot freed and reused since: a legal value again,
+    /// A root naming a granule freed and reused since: a legal value again,
     /// which only the generation tells apart.
     #[test]
-    fn a_root_naming_a_reused_slot_is_reported() {
+    fn a_root_naming_a_reused_granule_is_reported() {
         let mut heap = Heap::new();
         let dead = freed_pair(&mut heap);
         // Past a check build's quarantine of the freed granule, then into
         // it (5b.5, #1054).
-        MarkSweepCollector::new().collect(&mut heap, &[&Roots::default()]);
-        MarkSweepCollector::new().collect(&mut heap, &[&Roots::default()]);
+        MajorGc::new().collect(&mut heap, &[&Roots::default()]);
+        MajorGc::new().collect(&mut heap, &[&Roots::default()]);
         let granule = |pair: TaggedValue| Address::of_word(pair.to_word());
         let tenant = (0..1 << 16)
             .map(|_| heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::fixnum(6)))
@@ -619,18 +567,18 @@ mod tests {
             vec![violation(
                 dead,
                 Verdict::Reused {
-                    was: dead.generation(),
-                    now: tenant.generation()
+                    was: dead.stamp(),
+                    now: tenant.stamp()
                 },
                 None
             )]
         );
     }
 
-    /// A field naming a free slot: the heap's walk reports it with its
+    /// A field naming a freed object: the heap's walk reports it with its
     /// holder, and the roots' walk, which traces no object, does not.
     #[test]
-    fn a_field_naming_a_free_slot_is_reported_by_the_heap_walk() {
+    fn a_field_naming_a_freed_object_is_reported_by_the_heap_walk() {
         let mut heap = Heap::new();
         let dead = freed_pair(&mut heap);
         let holder = heap.alloc_vector(vec![TaggedValue::fixnum(0), dead]);
@@ -643,50 +591,37 @@ mod tests {
         assert!(walk(&heap, &[&roots], false).violations.is_empty());
     }
 
-    /// A reference past its arena's end, reported, never read; for a pair,
-    /// a vector and a string, in the blocks since 5b.5 (#1054), 5d.2 and
-    /// 5d.3 (#1056), an address outside their data.
+    /// A reference to an address outside the data, whatever its tag:
+    /// reported, never read.
     #[test]
-    fn a_reference_past_its_arena_is_reported() {
+    fn a_reference_outside_the_data_is_reported() {
         let heap = Heap::new();
-        let end = heap.objects.len() as HeapIndex;
-        // SAFETY: the value goes only to the verifier, which bounds-checks
-        // its index before it reads anything: the case under test.
-        let past = unsafe { TaggedValue::object(end + 5) };
         let below = heap.regions().data_base().get() as u64 - 64;
-        // SAFETY: as `past`'s: the verifier checks the address is a
-        // granule of the data before it reads anything.
-        let outside = unsafe { TaggedValue::from_word(Word::from_raw(below | 0b011)) };
-        let report = walk(&heap, &[&Roots::of(&[outside])], true);
-        assert_eq!(
-            report.violations,
-            vec![violation(outside, Verdict::OutOfRange, None)]
-        );
-        for (tag, arena) in [(0b100, "vector"), (0b101, "string")] {
-            // SAFETY: as `outside`'s.
+        for (tag, kind) in [
+            (0b011, "pair"),
+            (0b100, "vector"),
+            (0b101, "string"),
+            (0b110, "closure"),
+            (0b1111, "object"),
+        ] {
+            // SAFETY: the value goes only to the verifier, which holds its
+            // address to the data before it reads anything: the case under
+            // test.
             let word = unsafe { TaggedValue::from_word(Word::from_raw(below | tag)) };
             let report = walk(&heap, &[&Roots::of(&[word])], true);
             assert_eq!(
                 report.violations,
                 vec![Violation {
-                    arena,
+                    kind,
                     ..violation(word, Verdict::OutOfRange, None)
                 }]
             );
         }
-        let report = walk(&heap, &[&Roots::of(&[past])], true);
-        assert_eq!(
-            report.violations,
-            vec![Violation {
-                arena: "object",
-                ..violation(past, Verdict::OutOfRange, None)
-            }]
-        );
     }
 
     /// A frame's value, walked off the heap: reported with no holder.
     #[test]
-    fn a_frame_naming_a_free_slot_is_reported() {
+    fn a_frame_naming_a_freed_object_is_reported() {
         let shared = crate::heap::new_shared_heap();
         let dead = freed_pair(&mut shared.borrow_mut());
         let global = Rc::new(Environment::with_heap(&shared));
@@ -711,12 +646,7 @@ mod tests {
         let mut heap = Heap::new();
         let dead = freed_pair(&mut heap);
         let roots = Roots::of(&[dead]);
-        drive_collection(
-            &mut MarkSweepCollector::new(),
-            &mut heap,
-            &[&roots],
-            GcVerify::ALL,
-        );
+        drive_collection(&mut MajorGc::new(), &mut heap, &[&roots], GcVerify::ALL);
     }
 
     /// Reports its value to every trace but the second, the marker's, of
@@ -750,12 +680,7 @@ mod tests {
             value,
             traces: Cell::new(0),
         };
-        drive_collection(
-            &mut MarkSweepCollector::new(),
-            &mut heap,
-            &[&roots],
-            GcVerify::ALL,
-        );
+        drive_collection(&mut MajorGc::new(), &mut heap, &[&roots], GcVerify::ALL);
     }
 
     /// The twin of the two above with the verifier off: the collection
@@ -769,12 +694,7 @@ mod tests {
             value,
             traces: Cell::new(1),
         };
-        drive_collection(
-            &mut MarkSweepCollector::new(),
-            &mut heap,
-            &[&roots],
-            GcVerify::OFF,
-        );
+        drive_collection(&mut MajorGc::new(), &mut heap, &[&roots], GcVerify::OFF);
         assert_eq!(roots.traces.get(), 2);
         assert!(heap.was_swept(value));
     }
@@ -807,7 +727,7 @@ mod tests {
             let roots = Roots::of(&[closure]);
             let mut accounts = Vec::new();
             for _ in 0..3 {
-                drive_collection(&mut MarkSweepCollector::new(), &mut heap, &[&roots], verify);
+                drive_collection(&mut MajorGc::new(), &mut heap, &[&roots], verify);
                 accounts.push(heap.frame_account());
             }
             accounts

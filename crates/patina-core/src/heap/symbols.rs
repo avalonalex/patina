@@ -454,7 +454,7 @@ mod tests {
             let name = format!("{}λ", "a".repeat(len - 2));
             assert_eq!(name.len(), len);
             let symbol = heap.intern_symbol(&name);
-            assert!(heap.is_symbol(symbol) && symbol.is_block_object());
+            assert!(heap.is_symbol(symbol) && symbol.is_object());
             assert_eq!(heap.long_name_id(symbol).is_some(), len > INLINE_MAX);
             symbols.push((name, symbol));
         }

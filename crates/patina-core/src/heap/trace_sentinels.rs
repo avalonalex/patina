@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::gc::{Collector, DynSlotVisitor, MarkSweepCollector, RootPass, RootProvider};
+use super::gc::{DynSlotVisitor, MajorGc, RootPass, RootProvider};
 use super::layouts::CoreModel;
 use super::sentinels::Sentinels;
 use super::trace::Trace;
@@ -42,7 +42,7 @@ unsafe impl<F: Fn(&mut DynSlotVisitor<'_>)> RootProvider<CoreModel> for Only<F> 
 
 /// Collect `heap` with `trace` as the only root.
 pub(crate) fn collect_only(heap: &mut Heap, trace: impl Fn(&mut DynSlotVisitor<'_>)) {
-    MarkSweepCollector::new().collect(heap, &[&Only(trace)]);
+    MajorGc::new().collect(heap, &[&Only(trace)]);
 }
 
 /// Collect with these values as the only roots.
@@ -177,7 +177,7 @@ fn a_macros_relinks_die_with_the_macro() {
     assert!(h.macro_relinks(held).is_empty(), "no macro, no relinks");
 
     let collect = |h: &mut Heap, roots: &[TaggedValue]| {
-        MarkSweepCollector::new()
+        MajorGc::new()
             .collect(
                 h,
                 &[&Only(|visitor: &mut DynSlotVisitor<'_>| {
@@ -1276,7 +1276,7 @@ fn vm_closure_free_variables() {
     let mut free = vec![TaggedValue::NULL; most];
     free[most - 1] = spilled;
     let spilling = heap.alloc_vm_closure(wide, &free);
-    MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![closure, spilling])]);
+    MajorGc::new().collect(&mut heap, &[&Rooting(vec![closure, spilling])]);
     s.assert_survived(&heap);
     assert!(
         heap.vm_code_parts(code).is_some() && heap.vm_code_parts(wide).is_some(),
@@ -1316,7 +1316,7 @@ fn vm_code_constants_and_link_table() {
         links,
         0,
     );
-    MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![code])]);
+    MajorGc::new().collect(&mut heap, &[&Rooting(vec![code])]);
     s.assert_survived(&heap);
     assert!(
         heap.vm_code_parts(nested).is_some() && heap.vm_code_is_stored::<TestBody>(nested),
@@ -1346,7 +1346,7 @@ fn a_units_members_share_their_link_table() {
     let a = vm_code_linking(&mut heap, 1, Vec::new(), Rc::clone(&shared_table));
     let b = vm_code_linking(&mut heap, 2, Vec::new(), shared_table);
     let c = vm_code_linking(&mut heap, 3, Vec::new(), other);
-    MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![a, b, c])]);
+    MajorGc::new().collect(&mut heap, &[&Rooting(vec![a, b, c])]);
     s.assert_survived(&heap);
 }
 
@@ -1369,7 +1369,7 @@ fn a_code_body_drops_after_its_descriptor_and_outside_the_sweep() {
         links,
         0,
     );
-    MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![code])]);
+    MajorGc::new().collect(&mut heap, &[&Rooting(vec![code])]);
     assert!(
         heap.vm_code_is_stored::<DropFlag>(code),
         "a live descriptor keeps its entry"
@@ -1382,7 +1382,7 @@ fn a_code_body_drops_after_its_descriptor_and_outside_the_sweep() {
     assert!(heap.take_dead_vm_code().is_empty());
     assert!(!dropped.get(), "a live descriptor's body");
 
-    MarkSweepCollector::new().collect(&mut heap, &[]);
+    MajorGc::new().collect(&mut heap, &[]);
     assert!(
         !dropped.get() && table.upgrade().is_some(),
         "the sweep that freed the descriptor dropped its body or its table"
@@ -1439,7 +1439,7 @@ fn a_released_descriptor_owns_nothing_and_its_sweep_takes_nothing() {
     assert!(!heap.vm_code_is_stored::<DropFlag>(code));
     assert_eq!(heap.vm_code_store_counts(), (0, 0));
 
-    MarkSweepCollector::new().collect(&mut heap, &[]);
+    MajorGc::new().collect(&mut heap, &[]);
     super::sentinels::assert_freed(&heap, constant, "a released descriptor's constant");
     assert!(
         heap.take_dead_vm_code().is_empty(),
@@ -1473,26 +1473,25 @@ fn a_check_build_refuses_a_released_descriptor_marking_reaches() {
     let at = heap.vm_code_parts(code).expect("stored").body;
     let released = heap.release_vm_code(code, at).expect("released");
     drop(released);
-    MarkSweepCollector::new().collect(&mut heap, &[&Rooting(vec![code])]);
+    MajorGc::new().collect(&mut heap, &[&Rooting(vec![code])]);
 }
 
 /// The release-build property the descriptors' own free list gave (O4 on
 /// #1055, PRD §19), as the non-moving space keeps it (5c.3): a stale word
 /// of another kind never reads as a new descriptor, and a descriptor takes
 /// no other object's room. In every build: the descriptor is in a block of
-/// the descriptors' class, whose holes nothing else is allocated in; a stale arena
-/// object's word and a stale pair's are no descriptor, whatever
-/// descriptors are made after their collection, and the arena slot an
-/// object's collection freed is left to an object; and a dead
+/// the descriptors' class, whose holes nothing else is allocated in; a stale
+/// flonum's word and a stale pair's are no descriptor, whatever
+/// descriptors are made after their collection; and a dead
 /// descriptor's own word, read before anything reuses its granules, reads
-/// as no live descriptor (step 8's `DEAD_STORE` in a plain build, the
-/// poisoning sweep's refusal in a check build).
+/// as no live descriptor (step 8's `DEAD_STORE` in a plain build). A check
+/// build refuses a stale `111` word, by the poisoning sweep's word.
 #[test]
 fn a_stale_word_never_reads_as_a_new_descriptor() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
     let dead_code = vm_code(&mut heap, 1, vec![TaggedValue::fixnum(1)]);
-    let object = heap.alloc_arena_object(vec![]);
+    let object = heap.alloc_real(1.5);
     let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
     let regions = heap.regions();
     let block = regions
@@ -1503,31 +1502,29 @@ fn a_stale_word_never_reads_as_a_new_descriptor() {
         patina_gc::space::blocks::space_id::CODE,
         "a descriptor is in the descriptors' class"
     );
-    MarkSweepCollector::new().collect(&mut heap, &[]);
+    MajorGc::new().collect(&mut heap, &[]);
     drop(heap.take_dead_vm_code());
-    if super::GC_CHECK {
+    let names_no_descriptor = |heap: &Heap, stale| {
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            heap.vm_code_parts(dead_code)
+            heap.vm_code_parts(stale).is_some() || heap.is_vm_code(stale)
         }));
-        assert!(read.is_err(), "a check build refuses the poisoned header");
-    } else {
-        assert!(heap.vm_code_parts(dead_code).is_none(), "names no entry");
+        match read {
+            Ok(found) => !super::GC_CHECK && !found,
+            Err(_) => super::GC_CHECK,
+        }
+    };
+    assert!(names_no_descriptor(&heap, dead_code), "names no entry");
+    if !super::GC_CHECK {
         assert!(!heap.is_released_vm_code(dead_code));
     }
     let made: Vec<TaggedValue> = (2..40)
         .map(|unit| vm_code(&mut heap, unit, vec![TaggedValue::fixnum(unit as i64)]))
         .collect();
     for &code in &made {
-        assert!(code.is_block_object() && heap.is_vm_code(code));
+        assert!(code.is_object() && heap.is_vm_code(code));
     }
-    assert!(!heap.is_vm_code(object) && heap.vm_code_parts(object).is_none());
+    assert!(names_no_descriptor(&heap, object));
     assert!(!heap.is_vm_code(pair) && heap.vm_code_parts(pair).is_none());
-    let next_object = heap.alloc_arena_object(vec![]);
-    assert_eq!(
-        next_object.heap_index(),
-        object.heap_index(),
-        "the object's slot, left to an object"
-    );
 }
 
 /// A body for a test's descriptor: the VM's `CodeBody` stands here.

@@ -68,7 +68,9 @@
 use std::rc::Rc;
 use std::time::Instant;
 
-use super::gc::{AssertNoGc, MarkBits};
+use super::gc::AssertNoGc;
+#[cfg(test)]
+use super::gc::MarkBits;
 use super::table::HeapTable;
 use super::{GC_CHECK, Heap, PortId, SharedHeap};
 use crate::tagged_value::TaggedValue;
@@ -128,7 +130,7 @@ impl FinalRegistry {
     }
 
     /// The lists, lent to a major of `MarkRegion`, whose step 7 classifies
-    /// them (5a.12c, `heap/arena_space.rs`): the table keeps an empty
+    /// them (5a.12c, `heap/major.rs`): the table keeps an empty
     /// registry until [`Self::restore`] puts them back, inside the same
     /// pause, during which nothing registers.
     pub(crate) fn lend(&self) -> patina_gc::FinalRegistry {
@@ -230,20 +232,17 @@ impl Heap {
     /// queued payload's `CompiledMacro`, which the drain drops (#1026).
     /// The give-up is idempotent, so the namespace's drop gives nothing back
     /// a second time.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the reference classification the tests hold MarkRegion's epilogue to, since the switch (5a.12c)"
-        )
-    )]
+    ///
+    /// A test's: a major's epilogue classifies (5a.12c), and the tests hold
+    /// it to this.
+    #[cfg(test)]
     pub(crate) fn queue_dead_finals(&mut self, marks: &MarkBits) {
-        let queued = (self.handles.finals())
-            .queue_dead(|object, _kind, _id| marks.is_marked(object).unwrap_or(true));
+        let queued =
+            (self.handles.finals()).queue_dead(|object, _kind, _id| self.survives(marks, object));
         // A check build holds a major's to the payloads it traced
         // (`CorePayloads::prune`).
-        let payloads = (self.handles.payloads())
-            .queue_dead(|owner, _id| marks.is_marked(owner).unwrap_or(true));
+        let payloads =
+            (self.handles.payloads()).queue_dead(|owner, _id| self.survives(marks, owner));
         self.handles.finals().queue_payloads(&payloads);
         // Ruling 6 (iv) on #782 (#992): a namespace whose every `Rc` the
         // queued entries hold gives its charge up here, before the sweep
@@ -270,7 +269,7 @@ impl Heap {
     }
 
     /// The classification's part that a major of `MarkRegion` leaves to
-    /// the heap (5a.12c, `heap/arena_space.rs`), once its step 7 has queued
+    /// the heap (5a.12c, `heap/major.rs`), once its step 7 has queued
     /// `queued` and before the sweep: each dead file port's charges taken
     /// out of the account, as [`Self::queue_dead_finals`] takes them.
     pub(crate) fn finish_lent_classification(&self, queued: &[(FinalKind, u32)]) {
@@ -457,7 +456,7 @@ fn allocated_while_finalizing(before: (usize, u64), after: (usize, u64)) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heap::gc::{DynSlotVisitor, MarkSweepCollector, RootPass, RootProvider};
+    use crate::heap::gc::{DynSlotVisitor, MajorGc, RootPass, RootProvider};
     use crate::heap::layouts::CoreModel;
     use crate::port::Port;
     use std::path::Path;
@@ -476,11 +475,7 @@ mod tests {
     }
 
     fn collect(heap: &mut Heap, roots: &[TaggedValue]) {
-        crate::heap::gc::Collector::collect(
-            &mut MarkSweepCollector::new(),
-            heap,
-            &[&Roots(roots.to_vec())],
-        );
+        MajorGc::new().collect(heap, &[&Roots(roots.to_vec())]);
     }
 
     fn text(fs: &crate::vfs::MemoryFs, path: &str) -> Option<String> {
@@ -643,13 +638,9 @@ mod tests {
     fn the_drain_answers_in_id_order() {
         let registry = FinalRegistry::new();
         for (object, id) in [(10, 3), (11, 1), (12, 2), (13, 0)] {
-            registry.register(
-                TaggedValue::test_word(TaggedValue::object, object),
-                FinalKind::Port,
-                id,
-            );
+            registry.register(TaggedValue::test_object(object), FinalKind::Port, id);
         }
-        let queued = registry.queue_dead(|object, _, _| object.heap_index() == 13);
+        let queued = registry.queue_dead(|object, _, _| object.test_object_number() == 13);
         assert_eq!(queued.len(), 3);
         let ids: Vec<u32> = registry.drain().into_iter().map(|(_, id)| id).collect();
         assert_eq!(ids, vec![1, 2, 3]);

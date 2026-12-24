@@ -118,10 +118,6 @@ impl Heap {
             }
         }
         let address = start.addr().get() as u64;
-        // As `Heap::object_word`'s: an arena `111` word is told from this
-        // one by a bit no address of Miri's reservation sets.
-        #[cfg(miri)]
-        assert!(address < TaggedValue::MIRI_ARENA);
         let word = self.regions().stamped(Word::from_raw(address | RECORD_TAG));
         // SAFETY: the word names the record just made in this heap's spaces,
         // stamped as its granule is.
@@ -266,7 +262,7 @@ mod tests {
         let made = LENGTHS.map(|len| record_of(&mut heap, len));
         for _ in 0..2 {
             for (len, (record, record_type)) in LENGTHS.into_iter().zip(made) {
-                assert!(record.is_block_object() && heap.is_record(record));
+                assert!(record.is_object() && heap.is_record(record));
                 assert_eq!(
                     (record.raw() & 0xF, record_type.raw() & 0xF),
                     (0b0111, 0b1111)
@@ -332,8 +328,6 @@ mod tests {
             heap.alloc_vector_fill(2, record),
             heap.alloc_values(vec![record, record]),
             heap.alloc_real(1.5),
-            heap.alloc_arena_object(vec![record]),
-            heap.alloc_arena_object(vec![record]),
         ];
         for other in others {
             assert!(!heap.is_record(other) && heap.record_type_of(other).is_none());

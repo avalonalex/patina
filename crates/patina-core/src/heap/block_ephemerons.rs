@@ -106,6 +106,7 @@ impl Heap {
     /// Whether an ephemeron whose key is `key` holds it as an ordinary
     /// field ([`holds_key`]): for the reference marking, which does not ask
     /// the model as the collector's marker does.
+    #[cfg(test)]
     pub(super) fn is_strong_key(&self, key: TaggedValue) -> bool {
         self.headered(key)
             .is_some_and(|(header, _)| holds_key(Word::from_raw(header)))
@@ -114,6 +115,7 @@ impl Heap {
     /// Break the ephemeron `tv`, as the collector's marker breaks one: for
     /// the reference marking, once its fixpoint has finished and before the
     /// sweep frees the key.
+    #[cfg(test)]
     pub(super) fn break_ephemeron(&mut self, tv: TaggedValue) {
         let (_, key) = self
             .headered_as(tv, EPHEMERON)
@@ -139,7 +141,7 @@ mod tests {
         let dead = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
         let broken = heap.alloc_ephemeron(dead, datum);
         for e in [whole, broken] {
-            assert!(e.is_block_object() && heap.is_ephemeron(e));
+            assert!(e.is_object() && heap.is_ephemeron(e));
             assert_eq!(heap.get_object_type(e), HeapObjectType::Ephemeron);
             assert_eq!(heap.type_name(e), "ephemeron");
         }

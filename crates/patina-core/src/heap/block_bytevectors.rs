@@ -292,7 +292,7 @@ mod tests {
         let mut heap = Heap::new();
         for len in LENGTHS {
             let object = heap.alloc_bytevector(bytes(0..len));
-            assert!(object.is_block_object() && heap.is_bytevector(object));
+            assert!(object.is_object() && heap.is_bytevector(object));
             assert_eq!(object.raw() & 0xF, 0b1111, "{len}");
             assert_eq!(heap.bytevector_len(object), Some(len));
             assert_eq!(is_large(&heap, object), bytevector_bytes(len) > 8192);
@@ -440,7 +440,7 @@ mod tests {
     }
 
     /// Every accessor answers "no bytevector" for a word of another kind, in
-    /// the blocks, the arena or neither.
+    /// the blocks or not.
     #[test]
     fn an_accessor_answers_a_word_of_another_kind() {
         let mut heap = Heap::new();
@@ -449,7 +449,6 @@ mod tests {
             heap.alloc_str("ab"),
             heap.alloc_vector_fill(2, TaggedValue::NULL),
             heap.alloc_real(1.5),
-            heap.alloc_arena_object(vec![]),
         ];
         for other in others {
             assert!(!heap.is_bytevector(other) && !heap.is_any_bytevector(other));

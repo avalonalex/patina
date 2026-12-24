@@ -1,25 +1,15 @@
 //! Garbage collection infrastructure (`docs/GC_DESIGN.md`).
 //!
-//! Non-moving stop-the-world mark-and-sweep over the typed arenas. Mark state
-//! lives in side bit-vectors (no `TaggedValue` or object-header changes);
-//! sweep pushes dead slots onto the existing free lists that `alloc_*` already
-//! drains, and tombstones each slot so `Rc` payloads drop at sweep time —
-//! that eager drop is what breaks most cycles through `Rc` payloads (design
-//! §8). A tree-walker closure's environment, as a capture's, is a host
-//! payload since #990, and drops in the drain after the collection.
+//! The heap's collector is patina-gc's `MarkRegion<CoreModel>`, whose spaces
+//! hold every heap object. Here is what core puts around it: when a
+//! collection may run and who may run it ([`GcController`], [`GcDriver`]),
+//! what paces it ([`MajorGc`]), how a major is driven ([`drive_collection`],
+//! `heap/major.rs`), and what the heap settles by the marks once one returns
+//! ([`Heap::sweep_after_epilogue`]).
 //!
-//! Pluggability is split across two seams:
-//! - [`RootProvider`] — implemented by anything that owns live values (backend
-//!   state, registries, transient loop state). Backends provide roots and
-//!   safe points; they never implement collection.
-//! - `Collector` — core's crate-private seam for the swappable algorithm.
-//!   `MarkSweepCollector` is the v1 implementation shared by both backends.
-//!   `patina-gc`'s `Collector<M>` is the contract it becomes at 5a.12c (D18
-//!   on #1053). Implementations must be
-//!   non-moving: live slots may never be relocated. The whole mark phase —
-//!   root tracing, marking, the ephemeron fixpoint — is
-//!   `run_mark_phase`; a collector composes around it
-//!   (`run_mark_phase` → `Heap::sweep`) and cannot mis-order its interior.
+//! A backend supplies roots and safe points, and never implements
+//! collection: a [`RootProvider`] is anything that owns live values (backend
+//! state, registries, transient loop state). Collection moves nothing.
 //!
 //! Collection never happens on its own: a backend drives it by calling
 //! [`GcController::safe_point`] at a point where every live value is
@@ -41,8 +31,7 @@
 //!
 //! `safe_point` and `collect_at_call` are the only ways in from outside this
 //! crate, and each takes the carrier's [`GcDriver`], which only the
-//! outermost driver holds (#702). Core's collector (its `Collector` trait
-//! and `MarkSweepCollector`), the mark phase, `Heap::sweep` and
+//! outermost driver holds (#702). [`MajorGc`], `Heap::sweep` and
 //! `GcController::collect` are crate-private (#624), so no backend or host
 //! can collect without the deferral rule both enforce. `patina-gc`'s public
 //! `Collector<M>` names a contract, not this heap's collector, which nothing
@@ -70,30 +59,30 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Instant;
 
+#[cfg(test)]
 use rustc_hash::FxHashSet;
 
 use std::cell::{Cell, RefCell};
 
-use super::account::{self, GcThreshold, OBJECT_SLOT_BYTES, PAIR_SLOT_BYTES};
-use super::check::SlotChecks;
+use super::account::{self, GcThreshold, PAIR_SLOT_BYTES};
 #[cfg(test)]
 use super::layouts::BindingRecord;
 use super::layouts::CoreModel;
 use super::mutator::Carrier;
-use super::telemetry::{CollectReason, CollectionRecord, PhaseTimes};
+use super::telemetry::{CollectReason, CollectionRecord};
 use super::trace::Trace;
 use super::verify::{self, GcVerify};
-use super::walks::TreeWalks;
-use super::{GC_CHECK, Heap, HeapObjectData, HostId, HostPayload, SharedHeap};
+use super::{GC_CHECK, Heap, HostId, HostPayload, SharedHeap};
 use crate::environment::next_epoch;
-use crate::tagged_value::{HeapIndex, TaggedValue};
-use patina_gc::{Address, HeapSlot, ObjectModel, PendingKeys, Word};
+use crate::tagged_value::TaggedValue;
+#[cfg(test)]
+use patina_gc::{Address, HeapSlot, Word};
 
 // ============================================================================
 // Bit-vectors
 // ============================================================================
 
-/// A fixed-size bit set, one bit per arena slot.
+/// A fixed-size bit set, one bit per entry of a table.
 #[derive(Debug)]
 pub(crate) struct BitSet {
     words: Vec<u64>,
@@ -130,28 +119,27 @@ impl BitSet {
         self.len
     }
 
+    #[cfg(test)]
     pub(super) fn count_ones(&self) -> usize {
         self.words.iter().map(|w| w.count_ones() as usize).sum()
     }
 }
 
-/// Mark bits for the arena, sized to its length at collection start, the
-/// counts of what the blocks hold, and the payload bytes of the objects
-/// marked. Produced by [`GcVisitor::finish`], consumed by `Heap::sweep`.
+/// What one marking found, for `Heap::sweep` and the account: who judges an
+/// object's liveness, the counts and bytes of what was marked by kind, and
+/// the bits of the tables whose entries identifiers name. Produced by a
+/// major (`run_major` in `heap/major.rs`).
 #[derive(Debug)]
-pub struct MarkBits {
-    /// The pairs' marks, which the collector's blocks hold since pairs
-    /// moved there (5b.5, #1054).
-    pub(crate) pairs: PairMarks,
-    /// The vectors marked, in the blocks since 5d.2 (#1056): their count,
-    /// their bytes in `blocks`.
+pub(crate) struct MarkBits {
+    /// Who answers whether an object was marked ([`Heap::survives`]).
+    pub(crate) judge: Judge,
+    /// The vectors marked (5d.2, #1056): their count, their bytes in
+    /// `blocks`.
     pub(crate) vectors: usize,
-    /// The strings, there since 5d.3, alike.
+    /// The strings, alike (5d.3).
     pub(crate) strings: usize,
-    pub(crate) objects: BitSet,
     /// The code descriptors marking found live, in the non-moving space
-    /// since 5c.3 (#1055), and their bytes: counted with the objects, and
-    /// their bytes in place of a slot's.
+    /// since 5c.3 (#1055), and their bytes: counted with the objects.
     pub(crate) code: (usize, usize),
     /// The blocks' other objects marking found live, and their bytes: the
     /// VM closures since 5c.4 (#1055), the parameters since 5c.5, and the
@@ -176,16 +164,15 @@ pub struct MarkBits {
     /// no entry, by an identifier with no location. The sweep frees the
     /// entries whose bit is clear (`heap/documents.rs`).
     pub(crate) sources: BitSet,
-    /// The payloads of the marked objects (`heap/account.rs`), counted as
-    /// marking reaches each one: a vector's elements when it is traced, a
-    /// string's characters when it is marked, an object's payload when it
-    /// is traced.
+    /// The bytes the marked objects hold outside themselves
+    /// (`heap/account.rs`), as the reference marker's trace reports them: a
+    /// major's are counted in `code` and `blocks`.
+    #[cfg(test)]
     pub(crate) live_payload: usize,
     /// The frames payloads captured that marking reached, at
     /// `Environment::frame_bytes`, and their levels' links (#991, ruling 6
     /// (iii)): counted at each frame's first visit
-    /// (`Environment::count_at_mark`). Apart from `live_payload`, so that a
-    /// reading can tell it apart; the driver settles the frame account
+    /// (`Environment::count_at_mark`). The driver settles the frame account
     /// against it after the sweep (`Heap::settle_frames`, Q1 (A) on #1053).
     pub(crate) frame_bytes: usize,
     /// What the marking found of scopes, with the namespaces that hold
@@ -208,96 +195,36 @@ pub struct MarkBits {
     pub(crate) marking: u64,
 }
 
-/// Where a marking's judgment of the pairs is (5b.5, #1054): the pairs
-/// are in the collector's blocks, whose marks the bits do not hold.
+/// Who judges an object's liveness after a marking ([`Heap::survives`]).
 #[derive(Debug)]
-pub(crate) enum PairMarks {
-    /// A major of the heap's collector marked them (`mark_with_region`),
-    /// `marked` of them: its marks answer for each one
-    /// ([`Heap::survives`]), until the next major.
-    Region { marked: usize },
-    /// The reference marker's (`run_mark_phase`, test builds): the
-    /// addresses of the pairs it marked.
+pub(crate) enum Judge {
+    /// The heap's collector, whose major marked the objects (`run_major`),
+    /// `pairs` pairs among them: its marks answer until the next major.
+    Region { pairs: usize },
+    /// The tests' reference marker (`heap/reference_marker.rs`): the
+    /// addresses of the objects it marked.
     #[cfg(test)]
     Reference(FxHashSet<usize>),
-    /// No pair is live: teardown's bits ([`Heap::teardown`]).
+    /// Nothing is live: a teardown's ([`Heap::teardown`]).
     Dead,
 }
 
-impl PairMarks {
-    /// How many pairs the marking found live.
-    fn count(&self) -> usize {
-        match self {
-            Self::Region { marked } => *marked,
-            #[cfg(test)]
-            Self::Reference(set) => set.len(),
-            Self::Dead => 0,
-        }
-    }
-
-    /// Whether `pair` was marked, where the bits know: `None` for the
-    /// region's, which [`Heap::survives`] asks.
-    #[inline(always)]
-    fn is_marked(&self, pair: TaggedValue) -> Option<bool> {
-        match self {
-            Self::Region { .. } => None,
-            #[cfg(test)]
-            Self::Reference(set) => Some(set.contains(&pair_address(pair))),
-            Self::Dead => {
-                let _ = pair;
-                Some(false)
-            }
-        }
-    }
-}
-
-/// The address of the granule `pair` names, without its stamp.
-#[cfg(test)]
-#[inline(always)]
-pub(crate) fn pair_address(pair: TaggedValue) -> usize {
-    patina_gc::Address::of_word(pair.to_word()).get()
-}
-
 impl MarkBits {
-    /// Whether `tv`'s cell is marked, or `None` if no arena tracks it, nor
-    /// the bits a pair's mark (the region's: [`Heap::survives`]).
-    ///
-    /// The one place the tag → arena mapping is written for *reading*.
-    /// `GcVisitor::visit` writes the same mapping but its arms differ per
-    /// arena, so the two are not one function; what this buys is that a reader
-    /// cannot disagree with a writer about which arena a tag belongs to, or
-    /// about what the fall-through means.
-    ///
-    /// Always inlined: until 5a.12b the ephemeron fixpoint called it about
-    /// n²/2 times on a chain of n, and where the inliner placed the call
-    /// varied by build (#1115); it is still on the marker's path for every
-    /// ephemeron met (`GcVisitor::meet_ephemeron`).
-    #[inline(always)]
-    pub(super) fn is_marked(&self, tv: TaggedValue) -> Option<bool> {
-        if tv.is_in_blocks() {
-            self.pairs.is_marked(tv)
-        } else if tv.is_arena_object() {
-            Some(self.objects.get(tv.heap_index() as usize))
-        } else {
-            None
-        }
-    }
-
     fn for_heap(heap: &Heap) -> Self {
         let mut scope_sets = BitSet::new(heap.scope_sets.entries());
         // The empty set, id 0, is never given up.
         scope_sets.set(0);
         Self {
-            pairs: PairMarks::Dead,
+            judge: Judge::Dead,
             vectors: 0,
             strings: 0,
-            objects: BitSet::new(heap.objects.len()),
             code: (0, 0),
             blocks: (0, 0),
             #[cfg(test)]
             immortals: 0,
             scope_sets,
             sources: BitSet::new(heap.documents.entries()),
+            #[cfg(test)]
             live_payload: 0,
             frame_bytes: 0,
             watch: None,
@@ -309,12 +236,9 @@ impl MarkBits {
         }
     }
 
-    /// The bits a marking of `heap` starts from: the arenas' sizes, with
-    /// the roots that are only marked, never traced, already set. A check
-    /// build counts the marking (`ByteAccount`'s `markings`), which a sweep
-    /// must follow (#991). Both markings start here: [`GcVisitor::new`], and
-    /// the arenas' foreign space under `MarkRegion` (5a.12c's groundwork,
-    /// `heap/arena_space.rs`).
+    /// What a marking of `heap` starts from: the tables' sizes, and the
+    /// immortal objects counted already. A check build counts the marking
+    /// (`ByteAccount`'s `markings`), which a sweep must follow (#991).
     pub(super) fn begin_marking(heap: &Heap) -> Self {
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         heap.account.markings.set(heap.account.markings.get() + 1);
@@ -330,37 +254,34 @@ impl MarkBits {
         marks
     }
 
-    /// The bytes marking found live: each marked slot, the payloads of the
-    /// marked objects, and the captured frames it reached (#991). Read it
-    /// before `Heap::sweep`, as [`MarkBits::marked`].
-    pub fn live_bytes(&self) -> usize {
-        let marked = self.marked();
-        marked.pairs * PAIR_SLOT_BYTES
-            + (marked.objects - self.code.0 - self.blocks.0) * OBJECT_SLOT_BYTES
-            + self.code.1
-            + self.blocks.1
-            + self.live_payload
-            + self.frame_bytes
+    /// The bytes marking found live: each object marked, what it holds
+    /// outside itself, and the captured frames reached (#991).
+    pub(crate) fn live_bytes(&self) -> usize {
+        let live =
+            self.marked().pairs * PAIR_SLOT_BYTES + self.code.1 + self.blocks.1 + self.frame_bytes;
+        #[cfg(test)]
+        let live = live + self.live_payload;
+        live
     }
 
-    /// Live slots per arena. Read this before `Heap::sweep`, which reuses the
-    /// mark bits as scratch space.
-    pub fn marked(&self) -> ArenaCounts {
+    /// The objects marked, by kind.
+    pub(crate) fn marked(&self) -> ArenaCounts {
         ArenaCounts {
-            // The reference marker's set holds the blocks' other objects it
-            // marked too, which it counts apart (`GcVisitor::visit`), but no
-            // immortal one, which `blocks` counts from the start.
-            pairs: match &self.pairs {
+            pairs: match &self.judge {
+                Judge::Region { pairs } => *pairs,
+                // Its set holds the other objects it marked too, which it
+                // counts apart, but no immortal one, which `blocks` counts
+                // from the start.
                 #[cfg(test)]
-                PairMarks::Reference(_) => {
+                Judge::Reference(set) => {
                     let apart = self.vectors + self.strings + self.code.0 + self.blocks.0;
-                    self.pairs.count() + self.immortals - apart
+                    set.len() + self.immortals - apart
                 }
-                _ => self.pairs.count(),
+                Judge::Dead => 0,
             },
             vectors: self.vectors,
             strings: self.strings,
-            objects: self.objects.count_ones() + self.code.0 + self.blocks.0,
+            objects: self.code.0 + self.blocks.0,
         }
     }
 }
@@ -388,8 +309,8 @@ pub use patina_gc::stats::{ArenaCounts, GcStats};
 /// the one a collector was lent), and the heap it lends.
 ///
 /// What it reports to (`PRD/GC_PRD.md` §14, #682): each value where it
-/// lives, as a slot, or by copy, pinned. The collector's marker is one
-/// ([`GcVisitor`]); a test is another, which rewrites every slot a provider
+/// lives, as a slot, or by copy, pinned. The collector's marker is one;
+/// a test is another, which rewrites every slot a provider
 /// reports and restores it, to show that each is where the value lives
 /// rather than a copy of it.
 ///
@@ -422,10 +343,9 @@ pub use patina_gc::stats::{ArenaCounts, GcStats};
 ///
 /// Safe code can still make a word of its own bits and report it
 /// (`Word::from_raw` and a safe `Trace`, which a root provider may report
-/// through), and the marker accepts it without undefined
-/// behaviour, since it bounds-checks every index it reads (`MarkBits::set`,
-/// the arenas, `check_reached`): a logic error until stage 5b makes words
-/// addresses.
+/// through): a logic error, not undefined behaviour, since the marker
+/// refuses a word that names nothing in its spaces and reads nothing
+/// outside them.
 pub trait SlotVisitor: patina_gc::SlotVisitor<CoreModel> {}
 
 impl<V: patina_gc::SlotVisitor<CoreModel> + ?Sized> SlotVisitor for V {}
@@ -476,54 +396,7 @@ pub type RootToken = patina_gc::RootToken<CoreModel>;
 /// [`SlotVisitor`] cannot name as `dyn SlotVisitor`.
 pub type DynSlotVisitor<'a> = dyn patina_gc::SlotVisitor<CoreModel> + 'a;
 
-/// A pluggable collection algorithm. Implementations must be **non-moving**:
-/// live slots may never be relocated, because raw arena indices escape
-/// `TaggedValue` (symbol table, `SourceMap` keys, `eq?` semantics, VM
-/// constants — design §3.4).
-///
-/// A collector expresses its automatic policy as a threshold
-/// ([`GcThreshold`]: bytes for the adaptive default,
-/// `MarkSweepCollector::auto_threshold`; allocations for stress), which
-/// [`GcController`] installs into the heap — the trigger *decision* happens
-/// in `Heap::note_alloc`, not by querying the collector (design §6.1).
-///
-/// Crate-private, with every other way to run a collection (#624): a
-/// collection outside [`GcController::safe_point`] and
-/// [`GcController::collect_at_call`] skips the deferral rule, which is the
-/// one thing that makes a collection sound. It keeps its name beside
-/// `patina-gc`'s `Collector<M>` until 5a.12c, when `MarkRegion<CoreModel>`
-/// implements the contract and this trait goes; its `&mut Heap` parameter
-/// is not the contract's (D18 on #1053).
-pub(crate) trait Collector {
-    /// Run a full collection from `providers`, every root of it: the ones
-    /// the machine lends, then the copy of the registered ones its driver
-    /// took (`drive_collection`). The caller must be at a safe point: every
-    /// live value reachable from `providers`, and no outstanding heap
-    /// borrow other than the one behind `heap`.
-    ///
-    /// Answers the collection's stats, the external bytes its sweep read as
-    /// it set L (`Heap::sweep`), for the collection's record, and the frame
-    /// bytes its marking counted, which the driver settles the frame
-    /// account from (`Heap::settle_frames`, Q1 (A) on #1053). Read there and
-    /// handed up, not read again by the caller: the driver's copy of the
-    /// registered providers drops after the settlement, and one of them can
-    /// be a holder's last owner.
-    fn collect_accounted(
-        &mut self,
-        heap: &mut Heap,
-        providers: &[&dyn RootProvider<CoreModel>],
-    ) -> Collected;
-
-    /// One collection as the driver runs it (`drive_collection`), its stats
-    /// alone: for the tests that drive a collector with no controller, and
-    /// so with no record to keep the sweep's reading.
-    #[cfg(any(test, feature = "test-support"))]
-    fn collect(&mut self, heap: &mut Heap, roots: &[&dyn RootProvider<CoreModel>]) -> GcStats {
-        drive_collection(self, heap, roots, GcVerify::OFF).0
-    }
-}
-
-/// What one collection hands its driver ([`Collector::collect_accounted`]).
+/// What one collection hands its driver ([`MajorGc::collect_accounted`]).
 pub(crate) struct Collected {
     /// The collection's stats.
     pub(crate) stats: GcStats,
@@ -551,15 +424,10 @@ pub(crate) struct Collected {
 ///    and what it gives back then is out of both, and still in L until
 ///    the collection's finish (`GcController::finish_collection`).
 ///
-/// Core's marking still makes its walk state itself (`TreeWalks::marking`
-/// in `GcVisitor::new`), since core's crate-private trait takes no walk
-/// state; 5a.12c's driver makes it, lends it to the contract's `collect`
-/// and reads the frame bytes from it.
-///
-/// `GcController::collect` and the tests' `Collector::collect` call it:
+/// `GcController::collect` and the tests' [`MajorGc::collect`] call it:
 /// crate-private, with every other way to run a collection (#624).
-pub(crate) fn drive_collection<C: Collector + ?Sized>(
-    collector: &mut C,
+pub(crate) fn drive_collection(
+    collector: &mut MajorGc,
     heap: &mut Heap,
     lent: &[&dyn RootProvider<CoreModel>],
     verify: GcVerify,
@@ -598,8 +466,8 @@ pub(crate) fn drive_collection<C: Collector + ?Sized>(
 ///   collection before the load parses again (`collect_for_loader`, #783).
 ///
 /// Every other entry into a loop is nested: it has no driver, and runs under
-/// a [`NoGcScope`]. Not `Clone`, since the capability is unique. Until stage
-/// 5e it stands beside the `RefCell`-wrapped arena heap. After 5e it is
+/// a [`NoGcScope`]. Not `Clone`, since the capability is unique. Until
+/// 5e.2 (#1057) it stands beside the `RefCell`-wrapped heap. After it is
 /// still the capability, and the one way to `patina_gc::Collector::collect`
 /// (T2-13a (a) on #1053, `PRD/GC_PRD.md` §11.3).
 pub struct GcDriver {
@@ -1112,7 +980,7 @@ impl std::fmt::Display for GcMode {
 /// env-var grammar have one implementation rather than one per backend.
 pub struct GcController {
     mode: GcMode,
-    collector: MarkSweepCollector,
+    collector: MajorGc,
     /// The verifier's walks around each collection (`heap/verify.rs`):
     /// what `PATINA_GC_VERIFY` and `PATINA_GC_VERIFY_ROOTS` ask for, and
     /// both under [`GcMode::ZealMajor`].
@@ -1143,7 +1011,7 @@ impl GcController {
         };
         Self {
             mode,
-            collector: MarkSweepCollector::new(),
+            collector: MajorGc::new(),
             verify: by_mode.union(GcVerify::from_env()),
         }
     }
@@ -1278,7 +1146,7 @@ impl GcController {
     /// allocates nothing (F4), and code release only gives back.
     ///
     /// The settle reaches the external bytes alone. What marking found
-    /// live in the arenas stands, and nothing the code release lets go of
+    /// live in the heap stands, and nothing the code release lets go of
     /// is in it: a unit's constants are its descriptors', traced only while
     /// one is marked (#943), and the release lets go of the units whose
     /// descriptors the sweep found dead.
@@ -1636,341 +1504,9 @@ mod count_log {
 // Marking
 // ============================================================================
 
-/// Marking front-end handed to root providers.
-///
-/// Owns the mark bits and the heap's worklist; borrows the heap read-only
-/// for child enumeration. Environments, continuations, continuation
-/// environments and code live outside the arenas as `Rc` structures, and
-/// are walked through the marker's walk state ([`TreeWalks`], D1 (b) on
-/// #1053), which keeps their dedup sets keyed by identity, their queues and
-/// the frame account (#991).
-pub struct GcVisitor<'h> {
-    heap: &'h Heap,
-    marks: MarkBits,
-    worklist: Vec<TaggedValue>,
-    /// The off-heap `Rc` structures' walk state: drained whenever the heap's
-    /// worklist is empty ([`Self::drain`]).
-    walks: TreeWalks,
-    /// The VM units' link tables [`Self::visit_link_table`] has traced this
-    /// collection, by `Rc` address: a table is reached only from a code
-    /// descriptor's arm in the object trace, never from a root provider.
-    seen_link_tables: FxHashSet<usize>,
-    /// The link table [`Self::visit_link_table`] traced last: a unit's
-    /// members share one, and a recursion's frames name one descriptor, so
-    /// this spares each repeat the set's probe (#943).
-    last_link_table: usize,
-    /// The ephemerons met whose key was not marked yet, each parked under
-    /// its key's word until the key's trace wakes it ([`Self::wake`]), resolved in
-    /// [`Self::drain`] (5a.12b, #609). Whatever is left once marking ends
-    /// has a dead key and is broken ([`run_mark_phase`]).
-    pending: PendingKeys,
-    /// How many times the fixpoint asked whether an ephemeron's key was
-    /// marked: once per ephemeron met, where a round-based fixpoint asks
-    /// once per pending ephemeron per round (#609's counted test,
-    /// [`Heap::gc_last_ephemeron_checks`]).
-    ephemeron_checks: u64,
-    /// The reference marker's queue, in the tests: `Some` resolves
-    /// ephemerons in rounds, as core did until 5a.12b, for the tests that
-    /// compare the two markings (`run_mark_phase_by_rounds`).
-    #[cfg(test)]
-    by_rounds: Option<Vec<TaggedValue>>,
-    /// The object [`Self::trace_object_children`] is tracing, in a check
-    /// build: the owner a host payload it reports must be recorded with
-    /// ([`Self::trace_host`]).
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    tracing: TaggedValue,
-}
-
-impl<'h> GcVisitor<'h> {
-    /// A marking of `heap`. Crate-private, as [`GcVisitor::finish`] is:
-    /// marking re-stamps the frames it counts for the epoch its sweep starts
-    /// (#991), so it is run only by [`run_mark_phase`], which a sweep
-    /// follows, and a check build counts it (`ByteAccount`'s `markings`).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the reference marking the tests hold MarkRegion's to, since the switch (5a.12c)"
-        )
-    )]
-    pub(crate) fn new(heap: &'h Heap) -> Self {
-        let marks = MarkBits {
-            #[cfg(test)]
-            pairs: PairMarks::Reference(FxHashSet::default()),
-            ..MarkBits::begin_marking(heap)
-        };
-        let mut visitor = Self {
-            heap,
-            marks,
-            worklist: Vec::new(),
-            walks: TreeWalks::marking(heap),
-            seen_link_tables: FxHashSet::default(),
-            last_link_table: 0,
-            pending: PendingKeys::default(),
-            ephemeron_checks: 0,
-            #[cfg(test)]
-            by_rounds: None,
-            #[cfg(any(debug_assertions, feature = "gc-check"))]
-            tracing: TaggedValue::DEAD_SLOT,
-        };
-        visitor.walks.take_entries(&mut visitor.marks);
-        trace_heap_roots(heap, &mut visitor);
-        visitor
-    }
-
-    /// The normal edge: mark and enqueue a heap reference; no-op for
-    /// immediates (fixnum, special, char).
-    ///
-    /// In a check build a reference whose slot was freed and reused since it
-    /// was made panics here (`heap/check.rs`): a root or a traced edge kept a
-    /// dead object's reference, and marking would otherwise retain the slot's
-    /// new tenant in its name. A reference to a slot that is free now is
-    /// reported by sweep's pre-mark check instead.
-    #[inline]
-    pub(crate) fn visit(&mut self, tv: TaggedValue) {
-        let heap = self.heap;
-        // An immortal object: live already, and holding nothing (5c.5).
-        let newly_marked = if heap.is_immortal(tv) {
-            false
-        // A pair, or another object of the blocks: marked into one set by
-        // address.
-        } else if tv.is_in_blocks() {
-            heap.regions().check_stamp(tv.to_word());
-            let MarkBits {
-                pairs,
-                vectors,
-                strings,
-                code,
-                blocks,
-                ..
-            } = &mut self.marks;
-            match pairs {
-                #[cfg(test)]
-                PairMarks::Reference(set) => {
-                    let newly = set.insert(pair_address(tv));
-                    // Any but a pair is counted apart from the pairs, as a
-                    // major counts it by kind; a descriptor's bytes are its
-                    // trace's payload (`Heap::trace_vm_code`), another's its
-                    // size in the blocks.
-                    if newly && tv.is_vector() {
-                        *vectors += 1;
-                        blocks.1 += super::vector_bytes(heap.vector_len(tv));
-                    } else if newly && tv.is_string() {
-                        *strings += 1;
-                        blocks.1 += super::string_bytes(heap.string_char_len(tv));
-                    } else if newly && tv.is_closure() {
-                        blocks.0 += 1;
-                        blocks.1 += heap.closure_size(tv);
-                    } else if newly && heap.is_vm_code(tv) {
-                        code.0 += 1;
-                    } else if newly && !tv.is_pair() {
-                        blocks.0 += 1;
-                        blocks.1 += heap.block_object_size(tv);
-                    }
-                    newly
-                }
-                _ => {
-                    let _ = (vectors, strings, code, blocks);
-                    unreachable!("the reference marker marks into its own set")
-                }
-            }
-        } else if tv.is_arena_object() {
-            heap.object_checks.check_reached("object", tv);
-            self.marks.objects.set(tv.heap_index() as usize)
-        } else {
-            false
-        };
-        if newly_marked {
-            self.worklist.push(tv);
-        }
-    }
-
-    /// `tv` is marked, and being traced: the ephemerons parked on it wake, to be
-    /// resolved in [`Self::drain`]. A load and a branch while no key waits.
-    /// Called from the trace, not from [`Self::visit`]: on `visit`, inlined
-    /// into every edge, the same check cost the marker about 4% of its
-    /// instructions on a heap with no ephemeron, and about 1.5% here
-    /// (5a.12b, a million-pair tree collected 30 times on the VM).
-    #[inline(always)]
-    fn wake(&mut self, tv: TaggedValue) {
-        if !self.pending.is_empty() {
-            self.wake_waiting(tv);
-        }
-    }
-
-    /// [`Self::wake`]'s probe, out of line, so that the trace it sits in
-    /// carries no inlined hash map removal for a case most heaps never
-    /// have.
-    #[cold]
-    #[inline(never)]
-    fn wake_waiting(&mut self, tv: TaggedValue) {
-        self.pending.wake(tv.to_word());
-    }
-
-    /// An ephemeron marking reached, with the pair it holds (SRFI 124):
-    /// where its key is marked already, or can never die, or is an interned
-    /// symbol, which every reference holds (5c.6), its key and datum are
-    /// traced now; otherwise it waits on the key, and its datum is
-    /// traced if a mark wakes it, and never otherwise. A broken one holds
-    /// nothing. Marking reaches an ephemeron once, so this asks once.
-    #[inline]
-    fn meet_ephemeron(&mut self, tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>) {
-        let Some((key, datum)) = pair else {
-            return;
-        };
-        #[cfg(test)]
-        if let Some(queue) = &mut self.by_rounds {
-            queue.push(tv);
-            return;
-        }
-        self.ephemeron_checks += 1;
-        if self.value_is_live(key) || self.heap.is_strong_key(key) {
-            self.visit(key);
-            self.visit(datum);
-        } else {
-            self.pending.park(key.to_word(), tv.to_word());
-        }
-    }
-
-    /// A parked ephemeron whose key a mark woke: its datum traced. Its
-    /// key is marked, and it is not broken, since nothing breaks one
-    /// before marking ends.
-    #[inline]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the reference marking the tests hold MarkRegion's to, since the switch (5a.12c)"
-        )
-    )]
-    fn resolve_woken(&mut self, word: Word) {
-        // SAFETY: a word `meet_ephemeron` parked, an ephemeron's own
-        // (`TaggedValue::to_word`), which the visitor's borrow of the heap
-        // keeps unchanged until marking ends.
-        let tv = unsafe { TaggedValue::from_word(word) };
-        if let Some(Some((key, datum))) = self.heap.ephemeron_state(tv) {
-            debug_assert!(self.value_is_live(key), "woken with its key unmarked");
-            self.visit(datum);
-        }
-    }
-
-    /// [`Self::visit`] for a word a [`SlotVisitor`] report carries: a slot's
-    /// or a pinned value's.
-    #[inline(always)]
-    fn visit_word(&mut self, word: Word) {
-        // SAFETY: the value goes only to the marker, which accepts any word
-        // without undefined behaviour: `visit` bounds-checks every index it
-        // reads (`MarkBits::set`, the arenas, `check_reached`), so a word
-        // no heap made is a logic error until stage 5b, not UB
-        // (`TaggedValue::from_word`'s contract).
-        self.visit(unsafe { TaggedValue::from_word(word) });
-    }
-
-    /// Whether `tv` is reachable independently of the ephemeron holding it:
-    /// either it is not a heap cell at all, or marking has already reached it.
-    ///
-    /// Private: only the ephemeron fixpoint (`meet_ephemeron`, and the
-    /// tests' reference marking) may ask, and only there is the answer
-    /// meaningful: a key unmarked when asked is parked until a mark wakes
-    /// it, so an early "no" costs nothing. A root provider calling it from
-    /// `trace_roots` would get "not yet marked" for most live objects, because
-    /// the worklist has barely drained — and skipping a trace on that basis is
-    /// a use-after-free. The fixpoint must also not *cause* the key to be
-    /// marked, which is the whole difference between a weak key and a strong
-    /// one.
-    ///
-    /// Always inlined, with `MarkBits::is_marked`, for the marker's path
-    /// (#1115).
-    #[inline(always)]
-    fn value_is_live(&self, tv: TaggedValue) -> bool {
-        // No arena tracks an immediate, and none tracks a closure either, so
-        // both land on the default — conservative in the safe direction: the
-        // pair survives a collection it might have been broken by, and never
-        // the reverse.
-        self.marks.is_marked(tv).unwrap_or(true) || self.heap.is_immortal(tv)
-    }
-
-    /// Trace a VM unit's link table (#836), once a collection, from a
-    /// descriptor that holds it (#943): the unit's members share one table,
-    /// so the descriptors of a unit, marked one after another, trace it
-    /// once. Its entries mark the records the unit links, and with them the
-    /// placeholders and weak read-through records nothing else marks, and
-    /// it shows the collector the namespace the unit was linked in.
-    #[inline]
-    fn visit_link_table(&mut self, links: &Rc<crate::link_table::LinkTable>) {
-        let identity = Rc::as_ptr(links) as usize;
-        if identity == self.last_link_table {
-            return;
-        }
-        self.last_link_table = identity;
-        if !self.seen_link_tables.insert(identity) {
-            return;
-        }
-        // A positive control's switch passes over the table's entries, so
-        // that the placeholders it links go unmarked (#836,
-        // `test_switches::SkipLinkEntries`).
-        if crate::test_switches::skip_link_entries() {
-            return;
-        }
-        links.trace(self);
-    }
-
-    /// Finish marking: drain the worklists to a fixed point and return the
-    /// mark bits, ready for `Heap::sweep`, with the frame bytes the walk
-    /// state counted.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the reference marking the tests hold MarkRegion's to, since the switch (5a.12c)"
-        )
-    )]
-    pub(crate) fn finish(mut self) -> MarkBits {
-        self.drain();
-        self.marks.frame_bytes += self.walks.take_frame_bytes();
-        self.marks.watch = self.walks.take_watch();
-        self.walks.give_entries_back(&mut self.marks);
-        self.marks
-    }
-
-    /// Process the worklists to a fixed point: the heap's, and the walk
-    /// state's (`CoreModel::drain_walks`, `TreeWalks`' drain) whenever the
-    /// heap's is empty, until neither has work.
-    ///
-    /// The ephemeron fixpoint is part of it (5a.12b, #609): a woken
-    /// ephemeron's datum is traced whenever the heap's worklist is empty,
-    /// beside the walks, so a key that only a payload or a walked structure
-    /// reaches wakes its ephemerons in the same loop, and the loop ends
-    /// only when nothing marked can wake another.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the reference marking the tests hold MarkRegion's to, since the switch (5a.12c)"
-        )
-    )]
-    fn drain(&mut self) {
-        loop {
-            if let Some(tv) = self.worklist.pop() {
-                // Its ephemerons wake as it is traced, not as it is
-                // marked, which keeps `visit` small (5a.12b); the drain
-                // pops every object it marked before it ends, so each wakes
-                // in the same drain.
-                self.wake(tv);
-                let heap = self.heap;
-                trace_children(self, heap, tv);
-            } else if let Some(word) = self.pending.next_woken() {
-                self.resolve_woken(word);
-            } else if !CoreModel::drain_walks(self) {
-                break;
-            }
-        }
-    }
-}
-
 /// The roots the heap holds itself, which every marking of it traces
 /// whichever backend collects: a host's handles (`heap/handles.rs`, #605),
-/// since a handle whose value was freed would read the slot's next tenant,
+/// since a handle whose value was freed would read its granules' next tenant,
 /// visited, not only marked, since a handle's value can be anything, with a
 /// tracked environment nothing holds any more forgotten first; their
 /// environments, strong and weak, go to the walk state. And the default
@@ -1989,20 +1525,19 @@ pub(crate) fn trace_heap_roots<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(
     }
 }
 
-/// What core's object trace reports to the marking that runs it, beside
-/// what a [`patina_gc::SlotVisitor`] is shown (a payload's id, a walked
-/// structure): a value an arena object holds, the bytes it holds outside
-/// its slot, the ids of the scope sets and document entries it names, a VM
-/// unit's link table, and an ephemeron with its pair. [`GcVisitor`]
-/// implements it today; from 5a.12c the arenas' foreign space under
-/// `MarkRegion` will too (#1053), so that the two markings trace an object
-/// by the same code. [`trace_children`], [`trace_object_children`] and
-/// [`trace_host`] are generic over it, and monomorphized for each.
-pub(crate) trait ArenaEdges: patina_gc::SlotVisitor<CoreModel> {
+/// What core's object trace reports to the walk that runs it, beside what a
+/// [`patina_gc::SlotVisitor`] is shown (a payload's id, a walked structure):
+/// a value an object holds, the bytes it holds outside itself, the ids of
+/// the scope sets and document entries it names, a VM unit's link table,
+/// and an ephemeron with its pair. The verifier implements it
+/// (`heap/verify.rs`), and the tests' reference marker; a major traces an
+/// object from its layout instead. [`trace_children`] and [`trace_host`]
+/// are generic over it.
+pub(crate) trait ObjectEdges: patina_gc::SlotVisitor<CoreModel> {
     /// A value the object holds: marked, and traced in turn.
     fn value(&mut self, tv: TaggedValue);
 
-    /// Bytes the object holds outside its slot, counted live with it (the
+    /// Bytes the object holds outside itself, counted live with it (the
     /// byte account, `heap/account.rs`).
     fn payload(&mut self, bytes: usize);
 
@@ -2044,7 +1579,7 @@ pub(crate) trait ArenaEdges: patina_gc::SlotVisitor<CoreModel> {
 /// typed accessor's wrong-kind panic; a check build instead holds the
 /// entry's recorded owner to the object being traced, which an entry
 /// another object's id named would fail.
-pub(crate) fn trace_host<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap, id: HostId) {
+pub(crate) fn trace_host<E: ObjectEdges + ?Sized>(edges: &mut E, heap: &Heap, id: HostId) {
     let payloads = heap.handles.payloads();
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     payloads.check_owner(id, edges.tracing());
@@ -2080,16 +1615,11 @@ pub(crate) fn trace_payload<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(
     }
 }
 
-/// Trace the children of `tv`, an object of an arena that `edges` marked:
-/// a pair's car and cdr, a vector's elements, and an object's by its arm.
-/// Inlined into the marker's drain, the loop that runs it for every arena
-/// object marked: LLVM outlined it once the root path changed shape,
-/// costing earley's mark 14%.
-#[inline(always)]
-pub(crate) fn trace_children<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap, tv: TaggedValue) {
-    // Read under each arena's tag, never before it: a block pair's word
-    // has no index (5b.5, #1054).
-    let idx = || tv.heap_index() as usize;
+/// Trace the children of `tv`, an object of the heap that `edges` reached:
+/// a pair's car and cdr, a vector's elements, a VM closure's descriptor and
+/// free variables, and any other's by its arm
+/// ([`Heap::trace_block_object`]). An immediate and a string have none.
+pub(crate) fn trace_children<E: ObjectEdges + ?Sized>(edges: &mut E, heap: &Heap, tv: TaggedValue) {
     if tv.is_pair() {
         let (car, cdr) = heap.get_pair(tv);
         edges.value(car);
@@ -2099,59 +1629,13 @@ pub(crate) fn trace_children<E: ArenaEdges + ?Sized>(edges: &mut E, heap: &Heap,
             edges.value(element);
         }
     } else if tv.is_closure() {
-        // A VM closure, in the blocks since 5c.4 (#1055): its descriptor,
-        // whose trace keeps its code loaded (#943), and its free variables,
-        // as many as the descriptor counts. The namespace its code reads is
-        // its unit's link table's, which the descriptor holds: the closure
-        // holds no environment of its own (#836).
+        // Its descriptor, whose trace keeps its code loaded (#943), and its
+        // free variables, as many as the descriptor counts. The namespace
+        // its code reads is its unit's link table's, which the descriptor
+        // holds: the closure holds no environment of its own (#836).
         heap.trace_vm_closure(edges, tv);
-    } else if tv.is_arena_object() {
-        trace_object_children(edges, &heap.objects[idx()], tv);
-    } else if tv.is_block_object() {
-        // A code descriptor (5c.3), a primitive or a parameter (5c.5), by
-        // its header.
+    } else if tv.is_object() {
         heap.trace_block_object(edges, tv);
-    }
-}
-
-/// Trace one object's children.
-///
-/// Every variant is matched, and every variant with named fields is taken
-/// apart by name (#623): a new variant fails to compile here until it has
-/// an arm, and a new field until the arm names it — traced, or written
-/// `field: _` with the reason it holds no value. The sentinel tests in
-/// `heap/trace_sentinels.rs` put a fresh value in each traced field and
-/// read it back after a collection; deleting a field's trace fails its
-/// test.
-pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
-    edges: &mut E,
-    data: &HeapObjectData,
-    tv: TaggedValue,
-) {
-    // The byte account (`heap/account.rs`): the payload outside the
-    // slot, counted live with the object.
-    edges.payload(data.payload_bytes());
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    edges.set_tracing(tv);
-    // Named by the check builds alone.
-    #[cfg(not(any(debug_assertions, feature = "gc-check")))]
-    let _ = tv;
-    match data {
-        // Leaves: no embedded heap references. Filing a variant here that
-        // holds a value is a use-after-free, not a compile error
-        // (`HeapObjectData`'s doc comment), so each payload says what it
-        // holds instead.
-        //
-        // A swept slot.
-        HeapObjectData::Free => {}
-
-        // A test's: every word, as a vector's.
-        #[cfg(test)]
-        HeapObjectData::Test { words } => {
-            for &word in words.iter() {
-                edges.value(word);
-            }
-        }
     }
 }
 
@@ -2159,95 +1643,28 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
 // Sweep
 // ============================================================================
 
-/// Sweep one arena: pre-mark already-free slots (they are unmarked by
-/// definition; re-pushing them would double-free on reuse), then reclaim
-/// every remaining unmarked slot, showing each one's payload to
-/// `record_freed` before its tombstone drops it (the byte account, and the
-/// VM's code release, #338). Returns the number of slots reclaimed.
-///
-/// In check builds ([`GC_CHECK`](super::GC_CHECK)) the pre-mark doubles as
-/// `docs/GC_DESIGN.md` §11 item 5's assertion: a free slot whose bit is
-/// already set was reached by marking, so a root or a traced edge names a
-/// slot that was free when this collection began. `checks` records each slot
-/// freed here, through the reference `reference` builds for it
-/// (`heap/check.rs`).
-#[allow(clippy::too_many_arguments)]
-fn sweep_arena<T>(
-    arena_name: &'static str,
-    arena: &mut [T],
-    free_list: &mut Vec<HeapIndex>,
-    marks: &mut BitSet,
-    checks: &mut SlotChecks,
-    reference: impl Fn(HeapIndex) -> TaggedValue,
-    write_tombstone: bool,
-    tombstone: impl Fn() -> T,
-    mut record_freed: impl FnMut(HeapIndex, &mut T) -> bool,
-) -> usize {
-    mark_free_slots(arena_name, free_list, marks);
-    let mut swept = 0;
-    for (i, slot) in arena.iter_mut().enumerate() {
-        if !marks.get(i) {
-            checks.free(reference(i as HeapIndex));
-            // Before the tombstone, so a consumer can see what died. A slot
-            // it answers `false` for is the consumer's to list.
-            let listed = record_freed(i as HeapIndex, slot);
-            if write_tombstone {
-                *slot = tombstone();
-            }
-            if listed {
-                free_list.push(i as HeapIndex);
-            }
-            swept += 1;
-        }
-    }
-    swept
-}
-
-/// Mark the slots of `free_list` before a sweep, which then passes over
-/// them, and in a check build refuse one that marking reached.
-fn mark_free_slots(arena_name: &'static str, free_list: &[HeapIndex], marks: &mut BitSet) {
-    for &idx in free_list {
-        if !marks.set(idx as usize) && super::GC_CHECK {
-            free_slot_reached_by_marking(arena_name, idx);
-        }
-    }
-}
-
-/// The panic of `sweep_arena`'s pre-mark check, out of line so the loop
-/// stays a set and a branch.
-#[cold]
-#[inline(never)]
-fn free_slot_reached_by_marking(arena: &str, idx: HeapIndex) -> ! {
-    panic!("dangling reference: {arena} slot {idx} is free, but marking reached it")
-}
-
 impl Heap {
-    /// Reclaim every unmarked slot: push its index onto the arena's free list
-    /// and tombstone the slot. Tombstoning drops `Rc` payloads eagerly, which
-    /// is what breaks cycles through them (design §8; a tree-walker closure's
-    /// or capture's environment is a host payload, which the drain after the
-    /// collection drops, #988, #990) — it is load-bearing for the objects that
-    /// own a buffer, until 5d moves them. A dead port's `PortTable` entry is taken out here too,
-    /// except a file port's, which the drain after the collection takes
-    /// (`heap/finalize.rs`, #785), and so is every namespace's placeholder
-    /// and weak read-through record that nothing marked (`PlaceholderList`,
-    /// #836), and every scope set that no marked identifier carries
-    /// (`heap/scope_sets.rs`, #788). Pairs are `Copy` with nothing to drop,
-    /// so a plain release build skips the store; a check build writes a
-    /// poison value, so a stale reference that marking reaches traces
-    /// nothing from the dead pair.
+    /// What the heap settles by a marking's judgment. The objects' memory is
+    /// not this method's: the collector's major swept its own spaces. What
+    /// this frees is what the heap keeps about objects outside them: a dead
+    /// port's `PortTable` entry, except a file port's, which the drain after
+    /// the collection takes (`heap/finalize.rs`, #785); every namespace's
+    /// placeholder and weak read-through record that nothing marked
+    /// (`PlaceholderList`, #836); a dead code descriptor's entry (#942); the
+    /// interned symbols that died (5c.6); and every scope set and document
+    /// entry that no marked identifier carries (`heap/scope_sets.rs`, #788;
+    /// `heap/documents.rs`, #791).
     ///
-    /// Use-after-free detection does not depend on the tombstones: in a
-    /// check build every arena accessor refuses a reference to a freed slot,
-    /// or to a slot freed and reused since, by the slot's generation
-    /// (`heap/check.rs`).
+    /// The whole of it is for a marking no epilogue followed: a teardown's
+    /// empty one, and the tests' reference marker's. After a major the
+    /// epilogue has run the first part, and [`Self::sweep_after_epilogue`]
+    /// runs the rest.
     ///
-    /// Consumes the mark bits as scratch space (read [`MarkBits::marked`]
-    /// first) and resets the allocation counters and the collection-pending
-    /// flag — sweep completion is the "collection happened" boundary. Settles
-    /// the byte account (`heap/account.rs`): L becomes the bytes marking
-    /// found live, plus the external bytes held now, and each freed slot's
-    /// bytes, its payload's included, are added to the bytes reclaimed. The
+    /// Resets the allocation counters and the collection-pending flag: its
+    /// completion is the "collection happened" boundary. Settles the byte
+    /// account (`heap/account.rs`): L becomes the bytes marking found live,
+    /// plus the external bytes held now, and the bytes of what died are
+    /// added to the bytes reclaimed. The
     /// collection's finish settles L once more, from the external bytes
     /// held after the backend's own work (`Heap::settle_live_bytes`).
     ///
@@ -2255,10 +1672,9 @@ impl Heap {
     /// #1053): the driver settles it after the sweep, from the frame bytes
     /// marking counted ([`MarkBits::frame_bytes`]), through
     /// [`Heap::settle_frames`], before it drops its copy of the registered
-    /// providers. At 5a.12c the sweep is the contract's collector's step,
-    /// which cannot run core's bookkeeping.
+    /// providers.
     ///
-    /// Answers the slots it freed, and the external bytes it read to set L:
+    /// Answers the objects that died, by kind, and the external bytes it read to set L:
     /// the collection's record takes that figure, not a second reading, so
     /// that the record's `live` less its `external` is what marking found
     /// live whatever gives bytes back once the sweep has read them.
@@ -2271,40 +1687,42 @@ impl Heap {
         self.sweep_after_epilogue(marks)
     }
 
-    /// Whether the object `tv` names survived the marking `marks` came
-    /// from: its bit, and for an object of the blocks the bits' judgment or,
-    /// after a major of the heap's collector, its mark in the blocks
+    /// Whether the object `tv` names survived the marking `marks` came from,
+    /// as its judge answers: after a major, the heap's collector
     /// ([`MarkRegion::is_marked`](patina_gc::MarkRegion::is_marked), 5b.5,
-    /// #1054). True for an immediate, and for a word nothing judges.
+    /// #1054). True for an immediate.
+    #[inline]
     pub(super) fn survives(&self, marks: &MarkBits, tv: TaggedValue) -> bool {
-        match marks.is_marked(tv) {
-            Some(marked) => marked,
-            // An object of the blocks. They refuse one the major found dead
-            // where nothing is left to say it was there: a pair or any
-            // other whose block emptied and went to the free list, a VM
-            // closure once its descriptor, which counts its words, died
-            // with it, and any once a check build's sweep has poisoned it.
-            // Dead each way: a live object is never refused.
-            None if tv.is_in_blocks() => self
+        if tv.is_immediate() {
+            return true;
+        }
+        match &marks.judge {
+            // The collector refuses an object the major found dead where
+            // nothing is left to say it was there: a pair or any other
+            // whose block emptied and went to the free list, a VM closure
+            // once its descriptor, which counts its words, died with it,
+            // and any once a check build's sweep has poisoned it. Dead each
+            // way: a live object is never refused.
+            Judge::Region { .. } => self
                 .region
                 .as_ref()
                 .expect("the heap's collector, back after its major")
                 .is_marked(tv.to_word())
                 .unwrap_or(false),
-            None => true,
+            #[cfg(test)]
+            Judge::Reference(set) => set.contains(&Address::of_word(tv.to_word()).get()),
+            Judge::Dead => false,
         }
     }
 
-    /// The passes of [`Self::sweep`] before its arenas' sweep that a major
-    /// of `MarkRegion` runs in its epilogue instead, in contract order
-    /// (`CoreSteps` in `heap/arena_space.rs`, §9.9's steps 6 and 8): the
+    /// The passes of [`Self::sweep`] that a major runs in its epilogue
+    /// instead, in contract order (`CoreSteps` in `heap/major.rs`, §9.9's
+    /// steps 6 and 8): the
     /// dead plain ports, the dead placeholders and the dead code
     /// descriptors' entries, each judged by its object's mark.
     fn prune_marked_tables(&self, marks: &MarkBits) {
         // The dead objects' ports, taken out of the table by their objects'
-        // marks while the bits are complete, rather than by testing every
-        // object the arena's sweep frees for a port, which cost 8–9
-        // instructions an object (#818); and dropped after the table's
+        // marks (#818), and dropped after the table's
         // access (`HeapTable`'s rule), before the account is settled. None
         // is a file's: those are the `FinalRegistry`'s, which classification
         // queued and took the charges of, and which the drain drops after
@@ -2316,10 +1734,8 @@ impl Heap {
         drop(dead_ports);
         // The namespaces' weak entries (§9.9 step 6, as built; #836): every
         // placeholder, and every host read-through record over one, that no
-        // traced link table marked, taken out of its namespace's store while
-        // the bits are complete, judged by the collector's marks
-        // (`Heap::survives`), whose major freed their pairs as the garbage
-        // they are (5b.5, #1054). Their counts
+        // traced link table marked, taken out of its namespace's store.
+        // Their counts
         // and charges are given back borrow-free through each store's
         // account, before the account is settled, and their names dropped
         // after the list's access (`HeapTable`'s rule). One access over an
@@ -2330,12 +1746,10 @@ impl Heap {
             .take_dead(|record| self.survives(marks, record));
         drop(dead_placeholders);
         // The dead VM code descriptors' entries in the code store (#942),
-        // taken out by their owners' marks while the bits are complete and
-        // before the object arena's sweep frees, or any allocation reuses,
-        // an owner's slot: a descriptor's body address holds while its
-        // entry does. Their bodies wait on the store's pending list, which
-        // the VM drains after the collection, so that no body drops in the
-        // sweep. A descriptor whose body the VM released already owns no
+        // taken out by their owners' marks: a descriptor's body address
+        // holds while its entry does. Their bodies wait on the store's
+        // pending list, which the VM drains after the collection, so that no
+        // body drops in the sweep. A descriptor whose body the VM released already owns no
         // entry, and this takes nothing for it.
         let dead = self
             .handles
@@ -2386,9 +1800,9 @@ impl Heap {
         }
     }
 
-    /// [`Self::sweep`] after a major of `MarkRegion` whose epilogue ran
-    /// [`Self::prune_marked_tables`]' passes (`mark_with_region`): the rest,
-    /// the provenance tables and the arenas.
+    /// [`Self::sweep`] after a major whose epilogue ran
+    /// [`Self::prune_marked_tables`]' passes (`run_major`): the rest, the
+    /// provenance tables, the counts and the account.
     pub(crate) fn sweep_after_epilogue(&mut self, marks: &mut MarkBits) -> (ArenaCounts, usize) {
         // A marking and its sweep are a pair (#991): the bits are of this
         // epoch, and no marking began after the one that made them.
@@ -2412,8 +1826,6 @@ impl Heap {
         // already where a collection ran the census between
         // (`collect_accounted`).
         self.release_introduced(marks);
-        // Before the arenas are swept: `sweep_arena` sets the free slots'
-        // bits, which are not live.
         let live = marks.live_bytes();
         let live_objects = marks.marked().total();
         // Provenance is not a root. The scope sets (#788): every set no
@@ -2425,31 +1837,23 @@ impl Heap {
         // Nor are the document tables (#791): every entry no marked
         // identifier carries is freed, a slot left with none dropped, and
         // the entries kept numbered again, which the live identifiers learn
-        // below, once the object arena's sweep has made the dead ones
-        // tombstones.
+        // below.
         let renumbering = self.documents.sweep(&marks.sources);
-        // The payloads of the slots freed, measured before their tombstones
-        // drop them.
-        let mut freed_payload = 0usize;
-        // The pairs are the collector's blocks', which its major swept: what
-        // it freed is what was there less what it kept (5b.5, #1054).
-        let pairs_kept = marks.pairs.count();
+        // What died is what was there less what the major kept.
+        let pairs_kept = marks.marked().pairs;
         let pairs_freed = (self.pairs_kept + self.pairs_since_gc).saturating_sub(pairs_kept);
         self.pairs_kept = pairs_kept;
         self.pairs_since_gc = 0;
-        // And the vectors since 5d.2 (#1056), their bytes with the blocks'
-        // other objects', below.
+        // The vectors' and strings' bytes are with the other objects',
+        // below.
         let vectors_freed =
             (self.vectors_kept + self.vectors_since_gc).saturating_sub(marks.vectors);
         self.vectors_kept = marks.vectors;
         self.vectors_since_gc = 0;
-        // And the strings since 5d.3, alike.
         let strings_freed =
             (self.strings_kept + self.strings_since_gc).saturating_sub(marks.strings);
         self.strings_kept = marks.strings;
         self.strings_since_gc = 0;
-        // So are the blocks' other objects since 5c.4 (#1055), with their
-        // bytes: counted with the objects, as the descriptors are.
         let (blocks_kept, block_bytes_kept) = marks.blocks;
         let blocks_freed =
             (self.block_objects_kept + self.block_objects_since_gc).saturating_sub(blocks_kept);
@@ -2459,41 +1863,19 @@ impl Heap {
         self.block_bytes_kept = block_bytes_kept;
         self.block_objects_since_gc = 0;
         self.block_bytes_since_gc = 0;
-        let swept = ArenaCounts {
-            pairs: pairs_freed,
-            vectors: vectors_freed,
-            strings: strings_freed,
-            objects: sweep_arena(
-                "object",
-                &mut self.objects,
-                &mut self.free_objects,
-                &mut marks.objects,
-                &mut self.object_checks,
-                // SAFETY: `sweep_arena` passes only an index of this arena
-                // that it is freeing, and the word goes only to the slot
-                // checks, which unstamp it.
-                |index| unsafe { TaggedValue::object(index) },
-                true,
-                || HeapObjectData::Free,
-                |_, old| {
-                    freed_payload += old.payload_bytes();
-                    true
-                },
-            ),
-        };
         // The document table compacted (#791): each live identifier takes
         // its entry's new id. A pass over the blocks' marks, only in a sweep
         // that freed an entry below a live one, which a collection that
         // read, expanded or evaluated nothing since the last does not.
         if let Some(renumbering) = renumbering {
-            self.renumber_sources(&renumbering, |each| match &marks.pairs {
-                PairMarks::Region { .. } => self
+            self.renumber_sources(&renumbering, |each| match &marks.judge {
+                Judge::Region { .. } => self
                     .region
                     .as_ref()
                     .expect("the heap's collector, back after its major")
                     .each_marked(super::layouts::Identifier::KIND, each),
                 #[cfg(test)]
-                PairMarks::Reference(set) => {
+                Judge::Reference(set) => {
                     for &start in set {
                         let start = patina_gc::Address::new(start);
                         let header = self.regions().word_slot(start).load().raw();
@@ -2504,7 +1886,7 @@ impl Heap {
                         }
                     }
                 }
-                PairMarks::Dead => {}
+                Judge::Dead => {}
             });
         }
         // A check build's part: every plain port's entry left in the table
@@ -2521,17 +1903,14 @@ impl Heap {
         }
         // The code descriptors freed since the last sweep, by step 8 or a
         // release, whose granules the non-moving space's sweep frees (5c.3,
-        // #1055): counted with the objects, their bytes in place of a
-        // slot's.
+        // #1055): counted with the objects.
         let (code_freed, code_bytes) = self.handles.code().take_swept();
-        let freed_bytes = swept.pairs * PAIR_SLOT_BYTES
-            + swept.objects * OBJECT_SLOT_BYTES
-            + code_bytes
-            + block_bytes_freed
-            + freed_payload;
+        let freed_bytes = pairs_freed * PAIR_SLOT_BYTES + code_bytes + block_bytes_freed;
         let swept = ArenaCounts {
-            objects: swept.objects + code_freed + blocks_freed,
-            ..swept
+            pairs: pairs_freed,
+            vectors: vectors_freed,
+            strings: strings_freed,
+            objects: code_freed + blocks_freed,
         };
         let account = &mut self.account;
         account.reclaimed += freed_bytes as u64;
@@ -2543,13 +1922,13 @@ impl Heap {
             .through_last_gc
             .saturating_add(account.shared.since_gc.get() as u64);
         account.shared.since_gc.set(0);
-        // After the arenas, as `since_gc`. The sweep closes no file port: the
+        // As `since_gc`. The sweep closes no file port: the
         // dead ones' charges came off at classification, before it, and the
         // drain after the collection closes them (#785). The ones this
         // collection found live count toward no later collection (#607).
         account.shared.start_cycle();
-        // Read after the arenas are swept: external bytes that the dead
-        // slots' payloads gave back as they dropped are not live, nor a
+        // Read after the tables are swept: external bytes that their dead
+        // entries gave back as they dropped are not live, nor a
         // namespace's charge that classification gave up because queued
         // host payload entries hold every `Rc` of it (ruling 6 (iv) on #782,
         // #992). Those given back after the sweep are still in this figure:
@@ -2585,39 +1964,36 @@ impl Heap {
         (swept, external)
     }
 
-    /// Free every slot, as a sweep that found nothing live would: what the
-    /// owner of a heap, a VM backend or a tree-walker evaluator, does to it
-    /// when it is dropped (#604).
+    /// Forget everything the heap holds, as a sweep that found nothing live
+    /// would: what the owner of a heap, a VM backend or a tree-walker
+    /// evaluator, does to it when it is dropped (#604).
     ///
-    /// The heap's objects hold environments, and the environments hold the
-    /// heap, so a heap whose interpreter was dropped stayed alive with all it
-    /// held, and a file port still reachable from a global never dropped, so
-    /// nothing wrote out what it had buffered. A sweep drops each freed
-    /// slot's payload in place, which is how a collection breaks the same
-    /// cycles while the heap runs: here every slot is freed, and the
-    /// environments let go of the heap. The payloads give back what they
-    /// charged with no heap borrow, as they do in any sweep. The interpreter's current ports go
+    /// The heap's host payloads hold environments, and the environments hold
+    /// the heap, so a heap whose interpreter was dropped stayed alive with
+    /// all it held, and a file port still reachable from a global never
+    /// dropped, so nothing wrote out what it had buffered. Here every
+    /// payload is queued for the drain and every table emptied, so the
+    /// environments let go of the heap. What they charged is given back with
+    /// no heap borrow, as in any sweep. The interpreter's current ports go
     /// back to its standard ones first (#618), so a file port left current
     /// is let go of too, and written out with the rest.
     ///
-    /// The pairs are not freed: they hold no `Rc`, so no cycle runs through
-    /// them, and their granules go with the reservation when the heap drops
-    /// (5b.5, #1054). The placeholder pass takes every record as dead
-    /// ([`PairMarks::Dead`]), so a namespace that outlives the heap keeps
+    /// The objects are not freed: their words hold no `Rc`, so no cycle runs
+    /// through them, and their granules go with the reservation when the
+    /// heap drops (5b.5, #1054). The placeholder pass takes every record as
+    /// dead ([`Judge::Dead`]), so a namespace that outlives the heap keeps
     /// none.
     ///
-    /// What is left is an empty heap, every slot free and the interned
-    /// symbols and core forms forgotten with them, since nothing marks them
-    /// again. Values do not outlive their interpreter: one kept past it names
-    /// a freed slot, which a check build reports as a use after free, and a
-    /// later allocation finds a slot whose generation has moved on. The
+    /// What is left is a heap whose tables are empty, the interned symbols
+    /// and core forms forgotten with them, since nothing marks them again.
+    /// Values do not outlive their interpreter. The
     /// hosts' handles go with their table (#605): one kept past it holds a
     /// dead reference, which the heap refuses to read. The heap's
     /// `PortTable`, `FinalRegistry` and `HostPayloadTable` do not: the new
-    /// handle table takes them over (#785, #987). Nor does its `PlaceholderList` (#836), so the
-    /// sweep's pass, which marks nothing live here, empties the placeholder
-    /// store of every namespace that outlives the heap before the pair
-    /// arena's sweep frees what each held. A second teardown frees nothing.
+    /// handle table takes them over (#785, #987). Nor does its
+    /// `PlaceholderList` (#836), so the pass over it, which finds nothing
+    /// marked here, empties the placeholder store of every namespace that
+    /// outlives the heap. A second teardown frees nothing.
     /// It is not a collection, and leaves the count of them as it was; the
     /// record of one no backend had finished is closed first.
     ///
@@ -2704,7 +2080,7 @@ impl Heap {
 }
 
 // ============================================================================
-// MarkSweepCollector
+// Majors, paced
 // ============================================================================
 
 /// The floor of the adaptive interval, in bytes of allocation: GC_PRD §15's
@@ -2712,18 +2088,22 @@ impl Heap {
 /// garbage at a few times the size of its live data.
 pub const DEFAULT_MIN_BYTES: usize = 8 << 20;
 
-/// The v1 collector: stop-the-world mark-and-sweep, shared by both backends.
-/// Adaptive trigger: collect on a `(gc)` request, or once the bytes allocated
-/// since the last GC reach `max(8 MiB, 2·L)`, L being the bytes the last
-/// collection found live (GC_PRD §15; `heap/account.rs`). The peak heap then
-/// stays near three times what is live.
-pub(crate) struct MarkSweepCollector {
+/// The majors of one heap's collector, paced: the adaptive trigger, and the
+/// running counts of what they did. Collect on a `(gc)` request, or once the
+/// bytes allocated since the last collection reach `max(8 MiB, 2·L)`, L being
+/// the bytes the last one found live (GC_PRD §15; `heap/account.rs`): the
+/// peak heap then stays near three times what is live.
+///
+/// Crate-private, with every other way to run a collection (#624): one
+/// outside [`GcController::safe_point`] and [`GcController::collect_at_call`]
+/// skips the deferral rule, which is what makes a collection sound.
+pub(crate) struct MajorGc {
     min_bytes: usize,
     live_bytes_after_last: usize,
     stats: GcStats,
 }
 
-impl MarkSweepCollector {
+impl MajorGc {
     pub fn new() -> Self {
         Self::with_min_bytes(DEFAULT_MIN_BYTES)
     }
@@ -2750,177 +2130,36 @@ impl MarkSweepCollector {
     }
 }
 
-impl Default for MarkSweepCollector {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// The complete mark phase: root tracing, marking with the ephemeron
-/// fixpoint (SRFI 124) inside it (5a.12b, #609), and breaking the
-/// ephemerons it left unretained, in the one order that is sound. The
-/// breaking runs once the visitor, and its borrow of the heap, are done: an
-/// ephemeron's pair is a plain field, written through `&mut Heap` (4g.1,
-/// #1019), and a pair is broken only after the whole transitive closure,
-/// since any later mark could still wake it. A unit's link table is no such kind since #943: the code
-/// descriptors that hold it trace it as an edge, in `drain`
-/// (`visit_link_table`). Nor is a VM continuation since #945: its payload is
-/// the object's own, traced as an edge too.
-///
-/// One function so a collector composes *around* it (triggering, sweep
-/// strategy) without being able to mis-order its interior. Crate-private,
-/// like every other way to run a collection (#624).
-///
-/// Every call is followed by `Heap::sweep` (`collect_accounted` is the one
-/// caller): marking re-stamps each frame it counts for the epoch the sweep
-/// starts (#991, `Environment::count_at_mark`), so the two are a pair. A
-/// mark with no sweep after it would leave those frames stamped for an
-/// epoch that has not begun, to read as uncharged and be charged twice.
-/// So `GcVisitor::new` and `finish` are crate-private, and a check build
-/// numbers each marking and refuses a sweep of bits another marking began
-/// after (`a_check_build_refuses_a_sweep_after_another_marking`). The check
-/// build's recount of the frame account (4f.6b, `FrameLedger`) recounts
-/// without marking again: a ledger the environments keep, checked at the
-/// one marking and its sweep.
-///
-/// Until 4e.5 the fixpoint had a second kind, the VM's continuation ids,
-/// whose payloads lived in weak side tables on `VmState`: a round
-/// broadcast each id marking had reached to the providers, which traced
-/// the payloads it keyed, and a prune after marking dropped the entries
-/// whose handle had died (`trace_weak_ids`, `sweep_weak`). Until 5a.12b
-/// the fixpoint ran in rounds after marking, each rescanning every pending
-/// ephemeron, about n²/2 checks on a chain of n built against the marking's
-/// order (#609); the tests keep it as their reference
-/// (`run_mark_phase_by_rounds`).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the reference marking the tests hold MarkRegion's to, since the switch (5a.12c)"
-    )
-)]
-pub(crate) fn run_mark_phase(
-    heap: &mut Heap,
-    roots: &[&dyn RootProvider<CoreModel>],
-) -> (MarkBits, PhaseTimes) {
-    let mut phases = PhaseTimes::default();
-    let mut clock = Instant::now();
-    let mut lap = |phase: &mut std::time::Duration| {
-        let now = Instant::now();
-        *phase = now - clock;
-        clock = now;
-    };
-    let mut visitor = GcVisitor::new(&*heap);
-    for provider in roots {
-        provider.trace_roots(RootPass::Major, &mut visitor);
-    }
-    lap(&mut phases.roots);
-    visitor.drain();
-    lap(&mut phases.mark);
-
-    // Ephemerons (SRFI 124) were resolved inside `drain` (5a.12b, #609):
-    // one met with its key marked traced its key and datum at once, and one
-    // whose key was not yet parked until a mark woke it. A unit's link table
-    // needs no round of its own (#943): whatever reaches a code descriptor
-    // — a closure, a frame's code word, a continuation's payload, an
-    // ephemeron's datum — reaches its table in the same `drain`.
-    //
-    // Whatever no mark woke has an unreachable key: break it, so its datum
-    // stops being a root and `ephemeron-broken?` answers #t. Marking is
-    // over, so nothing marks again: the marks are final, and the visitor's
-    // borrow of the heap ends here. The sweep, which frees the keys, comes
-    // after this returns.
-    let unretained = visitor.pending.take_unwoken();
-    let checks = visitor.ephemeron_checks;
-    let marks = visitor.finish();
-    // `_`: the key's word, which the waiter's own key slot holds too.
-    for (_, word) in unretained {
-        // SAFETY: a word `meet_ephemeron` parked, an ephemeron's own, whose
-        // object the borrow that just ended kept: it is marked, so the sweep
-        // has not freed it.
-        heap.break_ephemeron(unsafe { TaggedValue::from_word(word) });
-    }
-    heap.gc_last_ephemeron_checks = checks;
-    lap(&mut phases.weak);
-
-    (marks, phases)
-}
-
-/// The reference marking for the tests: [`run_mark_phase`] with the
-/// ephemeron fixpoint core ran until 5a.12b (#609), round after round over
-/// every pending ephemeron until a round retains nothing. It shares the
-/// tracing and differs only in how a key's liveness is resolved, which is
-/// what the comparison in `heap::fixpoint_tests` judges. It breaks what it
-/// leaves, as the real one does.
-#[cfg(test)]
-pub(crate) fn run_mark_phase_by_rounds(
-    heap: &mut Heap,
-    roots: &[&dyn RootProvider<CoreModel>],
-) -> MarkBits {
-    let mut visitor = GcVisitor::new(&*heap);
-    visitor.by_rounds = Some(Vec::new());
-    for provider in roots {
-        provider.trace_roots(RootPass::Major, &mut visitor);
-    }
-    visitor.drain();
-    loop {
-        let mut progressed = false;
-        let pending = visitor.by_rounds.replace(Vec::new()).unwrap_or_default();
-        let mut kept = Vec::new();
-        for tv in pending {
-            let Some((key, datum)) = heap.ephemeron_state(tv).flatten() else {
-                continue;
-            };
-            visitor.ephemeron_checks += 1;
-            if visitor.value_is_live(key) || heap.is_strong_key(key) {
-                visitor.visit(key);
-                visitor.visit(datum);
-                progressed = true;
-            } else {
-                kept.push(tv);
-            }
-        }
-        visitor.drain();
-        visitor.by_rounds.as_mut().unwrap().append(&mut kept);
-        if !progressed {
-            break;
-        }
-    }
-    let unretained = visitor.by_rounds.take().unwrap_or_default();
-    let checks = visitor.ephemeron_checks;
-    let marks = visitor.finish();
-    for tv in unretained {
-        heap.break_ephemeron(tv);
-    }
-    heap.gc_last_ephemeron_checks = checks;
-    marks
-}
-
-impl Collector for MarkSweepCollector {
-    /// The driver's copy of the registered providers is among `providers`,
-    /// and drops after this returns and the driver has settled the frame
-    /// account (`drive_collection`): a provider whose token dropped while
-    /// the collection ran is dropped with the copy, and what it gives back
-    /// then would be out of a second reading of the external bytes and
-    /// still in L.
+impl MajorGc {
+    /// Run a full collection from `providers`, every root of it: the ones
+    /// the machine lends, then the copy of the registered ones its driver
+    /// took (`drive_collection`). The caller must be at a safe point: every
+    /// live value reachable from `providers`, and no outstanding heap
+    /// borrow other than the one behind `heap`.
+    ///
+    /// Answers the collection's stats, the external bytes its sweep read as
+    /// it set L (`Heap::sweep`), for the collection's record, and the frame
+    /// bytes its marking counted, which the driver settles the frame
+    /// account from (`Heap::settle_frames`, Q1 (A) on #1053). Read there and
+    /// handed up, not read again by the caller: the driver's copy of the
+    /// registered providers drops after the settlement, and one of them can
+    /// be a holder's last owner.
     fn collect_accounted(
         &mut self,
         heap: &mut Heap,
         providers: &[&dyn RootProvider<CoreModel>],
     ) -> Collected {
-        // The heap's collector marks (5a.12c, #1053): a major of
-        // `MarkRegion<CoreModel>` with the arenas lent as its foreign
-        // space, its epilogue in contract order, core's classification and
-        // table passes among it (`mark_with_region`).
+        // A major of `MarkRegion<CoreModel>`, its epilogue in contract
+        // order, core's classification and table passes in it.
         let begun = Instant::now();
         let mut region = heap.take_region();
-        let mut marks = super::arena_space::mark_with_region(&mut region, heap, providers);
+        let mut marks = super::major::run_major(&mut region, heap, providers);
         let major = region.stats();
         let complete = region.last_mark().is_complete();
         heap.gc_last_ephemeron_checks = region.last_mark().counts.ephemerons_scanned;
         heap.put_region(region);
         let mut phases = major.last_phases;
-        // What `mark_with_region` did around the major (the registry's
+        // What `run_major` did around the major (the registry's
         // loan, the port charges, the breaks) is the sweep's, as core's
         // classification was.
         let around = begun.elapsed().saturating_sub(phases.total());
@@ -2946,7 +2185,7 @@ impl Collector for MarkSweepCollector {
         self.stats.last_swept = swept;
         self.stats.last_pause_micros = phases.total().as_micros();
         self.stats.last_phases = phases;
-        // The major's judgment (§14's completeness obligation): every arena
+        // The major's judgment (§14's completeness obligation): every
         // collection marks the whole heap, so a major that reads incomplete
         // is a defect the lanes see.
         self.stats.complete = complete;
@@ -2955,6 +2194,18 @@ impl Collector for MarkSweepCollector {
             external,
             frame_bytes: marks.frame_bytes,
         }
+    }
+
+    /// One collection as the driver runs it (`drive_collection`), its stats
+    /// alone: for the tests that drive a collection with no controller, and
+    /// so with no record to keep the sweep's reading.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn collect(
+        &mut self,
+        heap: &mut Heap,
+        roots: &[&dyn RootProvider<CoreModel>],
+    ) -> GcStats {
+        drive_collection(self, heap, roots, GcVerify::OFF).0
     }
 }
 
@@ -2975,110 +2226,7 @@ impl Collector for MarkSweepCollector {
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn collect_for_tests(heap: &mut Heap, roots: &[&dyn RootProvider<CoreModel>]) -> GcStats {
-    MarkSweepCollector::new().collect(heap, roots)
-}
-
-/// Core's marking as its object trace reports to it: each value visited,
-/// each id's bit set in its own mark bits, each ephemeron met.
-impl ArenaEdges for GcVisitor<'_> {
-    #[inline(always)]
-    fn value(&mut self, tv: TaggedValue) {
-        self.visit(tv);
-    }
-
-    #[inline(always)]
-    fn payload(&mut self, bytes: usize) {
-        self.marks.live_payload += bytes;
-    }
-
-    #[inline(always)]
-    fn scope_set(&mut self, index: usize) {
-        self.walks.note_scope_set(index);
-    }
-
-    #[inline(always)]
-    fn source(&mut self, index: usize) {
-        self.walks.note_source(index);
-    }
-
-    #[inline(always)]
-    fn link_table(&mut self, links: &Rc<crate::link_table::LinkTable>) {
-        self.visit_link_table(links);
-    }
-
-    #[inline(always)]
-    fn ephemeron_pair(&mut self, tv: TaggedValue, pair: Option<(TaggedValue, TaggedValue)>) {
-        self.meet_ephemeron(tv, pair);
-    }
-
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    fn set_tracing(&mut self, tv: TaggedValue) {
-        self.tracing = tv;
-    }
-
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    fn tracing(&self) -> TaggedValue {
-        self.tracing
-    }
-}
-
-// ============================================================================
-// Continuation-value tracing
-// ============================================================================
-//
-/// The collector's marker as a root provider sees it: every slot and every
-/// pinned value is marked alike, since nothing moves yet.
-// SAFETY: (1) it stores into no slot: it loads each word and marks what it
-// loaded; (2) `walks` answers its own field; (3) `heap` answers the
-// `&'h Heap` its marking holds, which outlives the visitor and so every
-// report, which no `&mut Heap` can coexist with, and whose objects are the
-// ones the reported words name: marking is of that heap's roots.
-unsafe impl GcSlotVisitor<CoreModel> for GcVisitor<'_> {
-    #[inline]
-    fn slot(&mut self, slot: &HeapSlot) {
-        self.visit_word(slot.load());
-    }
-
-    #[inline]
-    fn slots(&mut self, slots: &[HeapSlot]) {
-        for slot in slots {
-            self.visit_word(slot.load());
-        }
-    }
-
-    #[inline]
-    fn pinned(&mut self, word: Word) {
-        self.visit_word(word);
-    }
-
-    #[inline]
-    fn host(&mut self, id: HostId) {
-        let heap = self.heap;
-        trace_host(self, heap, id);
-    }
-
-    /// Both marked strongly: the key and the datum are retained, which can
-    /// only keep alive (the leak direction), never free. No path in core
-    /// reports an ephemeron here: the heap's ephemerons go to this marker's
-    /// own pending map (`GcVisitor::meet_ephemeron`, 5a.12b),
-    /// which breaks one whose key dies. But safe code can reach this, and a
-    /// panic mid-marking would leave the frames it counted re-stamped
-    /// (#991), so it marks rather than panicking (decision 5 on #1053).
-    #[inline]
-    fn ephemeron(&mut self, _ephemeron: Address, key: &HeapSlot, datum: &HeapSlot) {
-        self.visit_word(key.load());
-        self.visit_word(datum.load());
-    }
-
-    #[inline]
-    fn walks(&mut self) -> &mut TreeWalks {
-        &mut self.walks
-    }
-
-    #[inline]
-    fn heap(&self) -> Option<&Heap> {
-        Some(self.heap)
-    }
+    MajorGc::new().collect(heap, roots)
 }
 
 // ============================================================================
@@ -3094,6 +2242,7 @@ mod tests {
     use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, LambdaShape};
     use crate::environment::Environment;
     use crate::heap::HANDLE_BYTES;
+    use crate::heap::reference_marker::ReferenceMarker;
     use crate::heap::vector_bytes;
     use crate::heap::walks;
     use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
@@ -3146,7 +2295,7 @@ mod tests {
     }
 
     fn collect(heap: &mut Heap, roots: &TestRoots) -> GcStats {
-        MarkSweepCollector::new().collect(heap, &[roots])
+        MajorGc::new().collect(heap, &[roots])
     }
 
     #[test]
@@ -3174,13 +2323,13 @@ mod tests {
         // `heap::check`'s `reused_pair`.
     }
 
-    /// Every collection the arenas run marks the whole heap, so its stats
+    /// Every collection marks the whole heap, so its stats
     /// say it was complete (`PRD/GC_PRD.md` §14; 5a.3, #1053); none was
     /// before the first.
     #[test]
-    fn an_arena_collection_is_complete() {
+    fn a_collection_is_complete() {
         let mut heap = Heap::new();
-        let mut collector = MarkSweepCollector::new();
+        let mut collector = MajorGc::new();
         assert!(!collector.stats.complete);
         let roots = TestRoots::default();
         let stats = collector.collect(&mut heap, &[&roots]);
@@ -3190,9 +2339,9 @@ mod tests {
 
     /// The marker takes an ephemeron reported through the contract
     /// (`SlotVisitor::ephemeron`) as two strong edges (decision 5 on
-    /// #1053): a provider that reports one keeps its key and its datum,
-    /// where the arena's ephemerons, which keep the marker's own queue,
-    /// would break one whose key nothing else reaches. Retaining is the
+    /// #1053): a provider that reports one of no object keeps its key and
+    /// its datum, where an ephemeron of the heap is broken once nothing else
+    /// reaches its key. Retaining is the
     /// leak direction; a panic mid-marking would leave frames re-stamped.
     #[test]
     fn the_marker_keeps_a_reported_ephemerons_key_and_datum() {
@@ -3224,7 +2373,7 @@ mod tests {
             key: Cell::new(key),
             datum: Cell::new(datum),
         };
-        MarkSweepCollector::new().collect(&mut heap, &[&roots]);
+        MajorGc::new().collect(&mut heap, &[&roots]);
         assert_eq!(heap.car(key), TaggedValue::fixnum(1), "the key survives");
         assert_eq!(
             heap.vector_ref(datum, 0),
@@ -3362,14 +2511,14 @@ mod tests {
                 .push(WindRecord::new(before, after, handlers.into()));
         }
         let dead = heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::NULL);
-        let stats = MarkSweepCollector::new().collect(&mut heap, &[&winds]);
+        let stats = MajorGc::new().collect(&mut heap, &[&winds]);
         assert_eq!(stats.last_marked.pairs, 12);
         assert_eq!(stats.last_swept.pairs, 1);
         assert!(heap.was_swept(dead));
 
         // Removing the records must release the same payloads.
         winds.0.clear();
-        let stats = MarkSweepCollector::new().collect(&mut heap, &[&winds]);
+        let stats = MajorGc::new().collect(&mut heap, &[&winds]);
         assert_eq!(stats.last_swept.pairs, 12);
     }
 
@@ -3577,9 +2726,9 @@ mod tests {
     }
 
     #[test]
-    fn arena_length_plateaus_under_alloc_and_drop() {
+    fn committed_bytes_plateau_under_alloc_and_drop() {
         let mut heap = Heap::new();
-        let mut collector = MarkSweepCollector::new();
+        let mut collector = MajorGc::new();
         let roots = TestRoots::default();
 
         let mut first = None;
@@ -3591,9 +2740,8 @@ mod tests {
             first.get_or_insert(heap.committed_bytes());
         }
         // Every round's garbage is reclaimed, so the heap commits no more
-        // after ten rounds than after one: one round's worth of pairs in
-        // the arena, and a round's 1,600 B well inside one block (5b.4,
-        // #1054, for pairs in blocks).
+        // after ten rounds than after one: a round's 1,600 B are well inside
+        // one block (5b.4, #1054).
         assert_eq!(Some(heap.committed_bytes()), first);
     }
 
@@ -3603,7 +2751,7 @@ mod tests {
     #[test]
     fn byte_counter_and_adaptive_threshold() {
         let mut heap = Heap::new();
-        let mut collector = MarkSweepCollector::with_min_bytes(10 * vector_bytes(0));
+        let mut collector = MajorGc::with_min_bytes(10 * vector_bytes(0));
         assert_eq!(collector.auto_threshold(), 10 * vector_bytes(0));
 
         for _ in 0..9 {
@@ -3769,11 +2917,10 @@ mod tests {
         assert_eq!(heap.allocs_since_gc(), 26);
     }
 
-    /// An arena pair is charged its slot at its allocation. A block pair
-    /// is charged with the hole its refill takes (5b.5), so this goes with
-    /// the arena's pairs (5b.4, #1054).
+    /// The first pair of a heap charges its own bytes: what a refill takes
+    /// ahead of its pairs is not counted before they are made (5b.5, #1054).
     #[test]
-    fn an_arena_pair_is_charged_its_slot() {
+    fn a_pair_is_charged_its_granule() {
         let mut heap = Heap::new();
         let before = heap.bytes_since_gc();
         heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
@@ -3913,7 +3060,7 @@ mod tests {
         let mut expected = vec![HANDLE_BYTES; 10];
         expected[0] += fb;
         assert_eq!(charges, expected);
-        MarkSweepCollector::new().collect(heap, &[&roots]);
+        MajorGc::new().collect(heap, &[&roots]);
         assert_eq!(heap.frame_account(), (fb, 0));
         assert_balances(heap);
     }
@@ -3943,7 +3090,7 @@ mod tests {
         // external bytes, and is in neither other total (5c.11, #1055).
         let (reclaimed, external) = (heap.bytes_reclaimed(), heap.external_bytes());
         let committed = heap.committed_bytes();
-        MarkSweepCollector::new().collect(heap, &[&roots]);
+        MajorGc::new().collect(heap, &[&roots]);
         assert_eq!(heap.bytes_reclaimed() - reclaimed, HANDLE_BYTES as u64);
         assert_eq!(external - heap.external_bytes(), dropped_bytes);
         assert_eq!(heap.committed_bytes(), committed);
@@ -3954,7 +3101,7 @@ mod tests {
         closure_over(heap, &shape, Rc::clone(&kept));
         assert_eq!(heap.frame_account(), (kept_bytes, 0), "charged once");
         let reclaimed = heap.bytes_reclaimed();
-        MarkSweepCollector::new().collect(heap, &[&roots]);
+        MajorGc::new().collect(heap, &[&roots]);
         assert_eq!(heap.live_bytes(), live);
         assert_eq!(heap.frame_account(), (kept_bytes, 0), "held once");
         assert_eq!(heap.bytes_allocated(), allocated + HANDLE_BYTES as u64);
@@ -4061,7 +3208,7 @@ mod tests {
             ..Default::default()
         };
         for _ in 0..2 {
-            MarkSweepCollector::new().collect(heap, &[&roots]);
+            MajorGc::new().collect(heap, &[&roots]);
             assert_eq!(
                 heap.frame_account(),
                 (fb, 0),
@@ -4071,7 +3218,7 @@ mod tests {
             assert_balances(heap);
         }
         roots.values.clear();
-        MarkSweepCollector::new().collect(heap, &[&roots]);
+        MajorGc::new().collect(heap, &[&roots]);
         assert_eq!(heap.frame_account(), (0, 0), "{case}: out with its holder");
         assert_balances(heap);
     }
@@ -4153,7 +3300,7 @@ mod tests {
             ..Default::default()
         };
         for round in 0..2 {
-            MarkSweepCollector::new().collect(heap, &[&roots]);
+            MajorGc::new().collect(heap, &[&roots]);
             if round == 0 {
                 let kept = heap.handles.payloads().macro_bytes();
                 assert!(kept < bodies, "the two dead macros' bodies given back");
@@ -4172,7 +3319,7 @@ mod tests {
             balances(heap);
         }
         roots.values.pop();
-        MarkSweepCollector::new().collect(heap, &[&roots]);
+        MajorGc::new().collect(heap, &[&roots]);
         heap.finalize_queued();
         assert_eq!(
             heap.frame_account(),
@@ -4181,7 +3328,7 @@ mod tests {
         );
         balances(heap);
         roots.values.clear();
-        MarkSweepCollector::new().collect(heap, &[&roots]);
+        MajorGc::new().collect(heap, &[&roots]);
         heap.finalize_queued();
         assert_eq!(heap.frame_account(), (0, 0), "out with its holder");
         balances(heap);
@@ -4207,14 +3354,14 @@ mod tests {
         assert_eq!(frame.stamp(), EPOCH_MAX << STAMP_SHIFT | STAMP_CHARGED);
         assert_eq!(heap.frame_account(), (0, fb));
 
-        MarkSweepCollector::new().collect(heap, &[&roots]);
+        MajorGc::new().collect(heap, &[&roots]);
         assert_eq!(heap.frame_epoch(), 1);
         assert_eq!(frame.stamp(), 1 << STAMP_SHIFT | STAMP_CHARGED);
         assert_eq!(heap.frame_account(), (fb, 0));
         assert_balances(heap);
         closure_over(heap, &lambda_shape(&["a"], None), Rc::clone(&frame));
         assert_eq!(heap.frame_account(), (fb, 0), "charged this epoch");
-        MarkSweepCollector::new().collect(heap, &[&roots]);
+        MajorGc::new().collect(heap, &[&roots]);
         assert_eq!(heap.frame_account(), (fb, 0));
         assert_balances(heap);
     }
@@ -4233,7 +3380,7 @@ mod tests {
         assert_eq!(frame.mutable_specifier(&shared), first, "one object");
         let fb = frame.frame_bytes();
         assert_eq!(shared.borrow().frame_account(), (0, fb));
-        MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[&TestRoots::default()]);
+        MajorGc::new().collect(&mut shared.borrow_mut(), &[&TestRoots::default()]);
         assert_eq!(shared.borrow().frame_account(), (0, 0));
 
         let second = frame.mutable_specifier(&shared);
@@ -4251,14 +3398,14 @@ mod tests {
         };
         {
             let heap = &mut *shared.borrow_mut();
-            MarkSweepCollector::new().collect(heap, &[&roots]);
+            MajorGc::new().collect(heap, &[&roots]);
             assert_eq!(heap.frame_account(), (fb, 0));
             assert_balances(heap);
         }
 
         // It is forgotten by its word when it dies in its turn (5a.0.7b,
         // #1053), and the third is made and charged anew.
-        MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[&TestRoots::default()]);
+        MajorGc::new().collect(&mut shared.borrow_mut(), &[&TestRoots::default()]);
         assert_eq!(shared.borrow().frame_account(), (0, 0));
         let third = frame.mutable_specifier(&shared);
         let heap = shared.borrow();
@@ -4290,7 +3437,7 @@ mod tests {
         assert_eq!(heap.frame_account(), (0, fb + LEVEL_LINK_BYTES));
 
         for _ in 0..2 {
-            MarkSweepCollector::new().collect(heap, &[&roots]);
+            MajorGc::new().collect(heap, &[&roots]);
             assert_eq!(heap.frame_account(), (fb, 0), "the links are dead");
             assert_balances(heap);
         }
@@ -4300,7 +3447,7 @@ mod tests {
         assert_eq!(heap.frame_account(), (fb, LEVEL_LINK_BYTES));
         roots.values.push(k);
         for _ in 0..2 {
-            MarkSweepCollector::new().collect(heap, &[&roots]);
+            MajorGc::new().collect(heap, &[&roots]);
             assert_eq!(heap.frame_account(), (fb + LEVEL_LINK_BYTES, 0));
             assert_balances(heap);
         }
@@ -4326,7 +3473,7 @@ mod tests {
         };
         assert_eq!(heap.frame_account(), (0, fb + LEVEL_LINK_BYTES));
         for _ in 0..2 {
-            MarkSweepCollector::new().collect(heap, &[&roots]);
+            MajorGc::new().collect(heap, &[&roots]);
             assert_eq!(heap.frame_account(), (fb + LEVEL_LINK_BYTES, 0));
             assert_balances(heap);
         }
@@ -4369,7 +3516,7 @@ mod tests {
         };
         assert_eq!(heap.frame_account(), (0, fb + LEVEL_LINK_BYTES));
         for _ in 0..2 {
-            MarkSweepCollector::new().collect(heap, &[&roots]);
+            MajorGc::new().collect(heap, &[&roots]);
             assert_eq!(heap.frame_account(), (fb + LEVEL_LINK_BYTES, 0));
             assert_balances(heap);
         }
@@ -4383,8 +3530,8 @@ mod tests {
     #[should_panic(expected = "a marking began between these mark bits and their sweep")]
     fn a_check_build_refuses_a_sweep_after_another_marking() {
         let mut heap = Heap::new();
-        let mut marks = GcVisitor::new(&heap).finish();
-        drop(GcVisitor::new(&heap).finish());
+        let mut marks = ReferenceMarker::new(&heap).finish();
+        drop(ReferenceMarker::new(&heap).finish());
         heap.sweep(&mut marks);
     }
 
@@ -4418,7 +3565,7 @@ mod tests {
         );
         b.set_stamp_for_test((EPOCH_MAX - 1) << STAMP_SHIFT | STAMP_CHARGED);
 
-        MarkSweepCollector::new().collect(heap, &[&roots]);
+        MajorGc::new().collect(heap, &[&roots]);
         assert_eq!(heap.frame_epoch(), 1);
         assert_eq!(a.stamp(), 1 << STAMP_SHIFT | STAMP_CHARGED | STAMP_LEVEL);
         assert_eq!(b.stamp(), 0);
@@ -4474,7 +3621,7 @@ mod tests {
         assert!(grown[5] > 0, "the ninth builds the index");
         let heap = &mut *shared.borrow_mut();
         assert_eq!(heap.frame_account(), (0, frame.frame_bytes()));
-        MarkSweepCollector::new().collect(heap, &[&roots]);
+        MajorGc::new().collect(heap, &[&roots]);
         assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
         assert_balances(heap);
     }
@@ -4553,7 +3700,7 @@ mod tests {
         );
         let heap = &mut *shared.borrow_mut();
         assert_eq!(heap.frame_account(), (0, frame.frame_bytes()));
-        MarkSweepCollector::new().collect(heap, &[&roots]);
+        MajorGc::new().collect(heap, &[&roots]);
         assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
         assert_balances(heap);
     }
@@ -4587,7 +3734,7 @@ mod tests {
         );
         assert!(grown[1..].iter().any(|&g| g > 0), "the vector grows");
         let heap = &mut *shared.borrow_mut();
-        MarkSweepCollector::new().collect(heap, &[&roots]);
+        MajorGc::new().collect(heap, &[&roots]);
         assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
         assert_balances(heap);
     }
@@ -4611,7 +3758,7 @@ mod tests {
                 )],
                 ..Default::default()
             };
-            MarkSweepCollector::new().collect(heap, &[&roots]);
+            MajorGc::new().collect(heap, &[&roots]);
             assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
         }
         // The closure is dead, unrooted; the frame is held by this test.
@@ -4625,7 +3772,7 @@ mod tests {
         let held = frame.frame_bytes();
         assert_eq!(heap.frame_account(), (held - growth, growth));
         let external = heap.external_bytes();
-        MarkSweepCollector::new().collect(heap, &[&TestRoots::default()]);
+        MajorGc::new().collect(heap, &[&TestRoots::default()]);
         assert_eq!(heap.frame_account(), (0, 0));
         assert!(external - heap.external_bytes() >= held);
         assert_balances(heap);
@@ -4690,7 +3837,7 @@ mod tests {
             for name in ["g0", "g1", "g2", "g3"] {
                 frame.bind_uncharged_for_test(name, TaggedValue::NULL);
             }
-            MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[&roots]);
+            MajorGc::new().collect(&mut shared.borrow_mut(), &[&roots]);
         }
 
         /// The captured frame grows by four slots recorded in the ledger and
@@ -4703,7 +3850,7 @@ mod tests {
             for name in ["g0", "g1", "g2", "g3"] {
                 frame.bind_unbooked_for_test(name, TaggedValue::NULL);
             }
-            MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[&roots]);
+            MajorGc::new().collect(&mut shared.borrow_mut(), &[&roots]);
         }
 
         /// A second frame stamped by a bare capture's charge, which writes
@@ -4718,7 +3865,7 @@ mod tests {
             let epoch = shared.borrow().frame_epoch();
             assert_eq!(other.charge_captured(epoch), other.frame_bytes());
             drop(other);
-            MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[&roots]);
+            MajorGc::new().collect(&mut shared.borrow_mut(), &[&roots]);
         }
 
         /// The captured frame spills its slots with nothing charged or
@@ -4777,7 +3924,7 @@ mod tests {
                     }
                     assert!(grown > 0, "the slots spill");
                     let heap = &mut *shared.borrow_mut();
-                    MarkSweepCollector::new().collect(heap, &[&roots]);
+                    MajorGc::new().collect(heap, &[&roots]);
                     assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
                     assert_balances(heap);
                 }
@@ -4818,7 +3965,7 @@ mod tests {
                 };
                 for _ in 0..2 {
                     let heap = &mut *shared.borrow_mut();
-                    MarkSweepCollector::new().collect(heap, &[&roots]);
+                    MajorGc::new().collect(heap, &[&roots]);
                     assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
                     assert_balances(heap);
                 }
@@ -4856,7 +4003,7 @@ mod tests {
         let slot = heap.bytes_since_gc() - since;
         assert_eq!(heap.frame_account(), (0, 0), "the closure charged no frame");
         let allocated = heap.bytes_allocated();
-        MarkSweepCollector::new().collect(heap, &[&roots]);
+        MajorGc::new().collect(heap, &[&roots]);
         assert_eq!(heap.frame_account(), (frame.frame_bytes(), 0));
         assert_eq!(
             heap.bytes_allocated(),
@@ -4887,7 +4034,7 @@ mod tests {
         impl Drop for LeafFirst {
             fn drop(&mut self) {
                 if let Ok(mut heap) = self.heap.try_borrow_mut() {
-                    MarkSweepCollector::new().collect(&mut heap, &[&TestRoots::default()]);
+                    MajorGc::new().collect(&mut heap, &[&TestRoots::default()]);
                 }
                 crate::heap::finalize::finalize_after_collection(&self.heap);
                 while let Some(frame) = self.frames.pop() {
@@ -4925,11 +4072,11 @@ mod tests {
                     values: vec![closure],
                     ..Default::default()
                 };
-                MarkSweepCollector::new().collect(heap, &[&roots]);
+                MajorGc::new().collect(heap, &[&roots]);
                 assert_eq!(heap.frame_account(), (bytes, 0));
                 assert!(heap.live_bytes() >= bytes);
                 assert_balances(heap);
-                MarkSweepCollector::new().collect(heap, &[&TestRoots::default()]);
+                MajorGc::new().collect(heap, &[&TestRoots::default()]);
                 assert_eq!(heap.frame_account(), (0, 0));
             })
             .unwrap()
@@ -4950,8 +4097,7 @@ mod tests {
     fn the_byte_account_balances() {
         fn occupied(heap: &Heap) -> u64 {
             // The pairs the blocks hold, live or not yet found dead (5b.5).
-            let slots = heap.stats().pairs * PAIR_SLOT_BYTES
-                + (heap.objects.len() - heap.free_objects.len()) * OBJECT_SLOT_BYTES
+            let objects = heap.stats().pairs * PAIR_SLOT_BYTES
                 // The code descriptors the non-moving space holds (5c.3).
                 + heap.handles.code().occupied_bytes()
                 // The blocks' other objects, live or not yet found dead
@@ -4959,7 +4105,7 @@ mod tests {
                 // vectors and strings (5d.2, 5d.3).
                 + heap.block_bytes_kept
                 + heap.block_bytes_since_gc;
-            (slots + payloads(heap) + frames(heap)) as u64
+            (objects + frames(heap)) as u64
         }
         // The frame account: what marking counted, which a check build's
         // recount measures again at every collection (`FrameLedger`),
@@ -4969,9 +4115,7 @@ mod tests {
                 + heap.account.frames_charged
                 + heap.account.shared.frames_grown()
         }
-        // What `committed_bytes` should report, measured: the pairs'
-        // committed blocks (5b.5), every arena's capacity in slots and the
-        // occupied slots' payloads.
+        // What `committed_bytes` should report, measured.
         fn committed(heap: &Heap) -> usize {
             heap.region
                 .as_ref()
@@ -4980,14 +4124,6 @@ mod tests {
                 .pool()
                 .committed_blocks() as usize
                 * patina_gc::space::blocks::BLOCK
-                + heap.objects.capacity() * OBJECT_SLOT_BYTES
-                + payloads(heap)
-        }
-        fn payloads(heap: &Heap) -> usize {
-            // A free slot holds a tombstone, whose payload is zero.
-            (heap.objects.iter())
-                .map(HeapObjectData::payload_bytes)
-                .sum::<usize>()
         }
 
         let shared = crate::heap::new_shared_heap();
@@ -5070,7 +4206,7 @@ mod tests {
         assert_eq!(heap.bytes_reclaimed(), 0);
         assert_eq!(heap.committed_bytes(), committed(&heap));
 
-        MarkSweepCollector::new().collect(&mut heap, &[&roots]);
+        MajorGc::new().collect(&mut heap, &[&roots]);
         assert!(heap.bytes_reclaimed() > 0);
         assert_eq!(
             heap.bytes_allocated() - heap.bytes_freed(),
@@ -5118,7 +4254,7 @@ mod tests {
         // holds, so the settlement books nothing as allocated and reclaims
         // nothing of it.
         let allocated = heap.bytes_allocated();
-        MarkSweepCollector::new().collect(&mut heap, &[&roots]);
+        MajorGc::new().collect(&mut heap, &[&roots]);
         assert_eq!(heap.bytes_allocated(), allocated);
         assert_eq!(heap.bytes_reclaimed(), reclaimed);
         assert_eq!(heap.bytes_since_gc(), 0);
@@ -5137,7 +4273,7 @@ mod tests {
         // The table gives its charge back as the sweep frees the set, which
         // is no reclamation: it leaves the external bytes, and L.
         let allocated = heap.bytes_allocated();
-        MarkSweepCollector::new().collect(&mut heap, &[&TestRoots::default()]);
+        MajorGc::new().collect(&mut heap, &[&TestRoots::default()]);
         assert_eq!(heap.bytes_allocated(), allocated);
         assert_eq!(heap.scope_sets.charged(), 0);
         assert_eq!(frames(&heap), 0);
@@ -5299,7 +4435,7 @@ mod tests {
 
     /// External bytes (GC_PRD §15): charged like an allocation, counted in L
     /// at each collection until they are released, and never counted as
-    /// reclaimed. `committed-bytes` is the arenas' alone: GC_PRD's footprint
+    /// reclaimed. `committed-bytes` is the heap's alone: GC_PRD's footprint
     /// adds the external bytes to it, so it must not hold them already.
     #[test]
     fn external_bytes_count_toward_the_trigger_and_l() {
@@ -5311,10 +4447,10 @@ mod tests {
         assert_eq!(heap.external_bytes(), 1 << 20);
         assert_eq!(heap.bytes_allocated(), 1 << 20);
 
-        let mut collector = MarkSweepCollector::new();
+        let mut collector = MajorGc::new();
         collector.collect(&mut heap, &[&TestRoots::default()]);
         assert_eq!(heap.live_bytes(), 1 << 20);
-        assert_eq!(heap.committed_bytes(), 0, "an empty heap's arenas");
+        assert_eq!(heap.committed_bytes(), 0, "an empty heap's blocks");
         assert_eq!(heap.stats().external_bytes, 1 << 20);
 
         heap.release_external_bytes(1 << 20);
@@ -5390,10 +4526,10 @@ mod tests {
     const DEAD: usize = 19 << 20;
     const KEPT: usize = 1 << 20;
 
-    /// A heap paired with a controller in `mode`, holding a vector the
-    /// arenas keep and `DEAD + KEPT` external bytes, just collected and not
+    /// A heap paired with a controller in `mode`, holding a vector its
+    /// roots keep and `DEAD + KEPT` external bytes, just collected and not
     /// yet finished: the roots, the handle the bytes are given back through,
-    /// and what marking found live in the arenas.
+    /// and what marking found live in the heap.
     fn collected_and_unfinished(
         mode: GcMode,
     ) -> (
@@ -5597,7 +4733,7 @@ mod tests {
     fn a_finish_does_not_settle_l_from_an_earlier_sweep_s_record() {
         let (shared, gc, _roots, handle, marked) = collected_and_unfinished(GcMode::On);
         // Nothing rooted, and no record: L is the external bytes alone.
-        MarkSweepCollector::new().collect(&mut shared.borrow_mut(), &[]);
+        MajorGc::new().collect(&mut shared.borrow_mut(), &[]);
         assert_eq!(shared.borrow().live_bytes(), DEAD + KEPT);
         let threshold = shared.borrow().gc_threshold();
         let number = |heap: &Heap| heap.telemetry.unfinished.as_ref().map(|r| r.number);
@@ -5644,7 +4780,7 @@ mod tests {
                 "and counted"
             );
             assert_eq!(heap.gc_collections(), 1, "a teardown is not a collection");
-            assert_eq!(heap.live_bytes(), DEAD + KEPT, "nothing in the arenas");
+            assert_eq!(heap.live_bytes(), DEAD + KEPT, "nothing in the heap");
         }
         handle.release(DEAD);
         assert!(!shared.borrow_mut().settle_live_bytes());
@@ -5657,7 +4793,7 @@ mod tests {
     /// whatever gave bytes back once the sweep had read them. A registered
     /// provider whose token drops while the collection runs lives on in the
     /// collection's copy of the list (`RootSet`'s doc), and is dropped with
-    /// it, after the sweep: what it held outside the arenas comes back
+    /// it, after the sweep: what it held outside the heap comes back
     /// between the sweep's reading and the collection's return. A record
     /// that read the external bytes again there took the lower figure for
     /// the sweep's, so the finish found nothing moved and left L counting
@@ -5748,31 +4884,32 @@ mod tests {
         handle.release(1 << 20);
     }
 
-    /// Teardown frees every slot, which breaks the cycle a heap object's
-    /// environment makes with the heap, forgets the interned symbols, counts
-    /// no collection, and frees nothing a second time (#604).
+    /// Teardown lets go of every payload, which breaks the cycle a heap
+    /// object's environment makes with the heap, forgets the interned
+    /// symbols, counts no collection, and frees nothing a second time (#604).
+    /// The objects' granules, which hold no `Rc`, go with the reservation
+    /// when the heap drops (5b.5, #1054).
     #[test]
-    fn teardown_frees_every_slot_and_the_heap_with_them() {
+    fn teardown_forgets_every_object_and_frees_the_heap() {
         let shared: SharedHeap = crate::new_shared_heap();
         let env = Rc::new(Environment::with_heap(&shared));
-        let kept = {
+        {
             let mut heap = shared.borrow_mut();
             let symbol = heap.intern_symbol("kept");
             let vector = heap.alloc_vector(vec![symbol; 4]);
             // The heap now holds the environment, which holds the heap.
             heap.alloc_environment_specifier(env, false);
             heap.alloc_pair(symbol, vector);
-            heap.alloc_arena_object(vec![symbol])
-        };
+        }
         let heap = shared.downgrade();
         assert_eq!(shared.borrow().namespaces(), 1);
 
         crate::heap::teardown(&shared);
         let stats = shared.borrow().stats();
         assert_eq!(
-            (stats.pairs, stats.vectors, stats.objects, stats.symbols),
-            (stats.free_pairs, stats.free_vectors, stats.free_objects, 0),
-            "a slot outlived teardown: {stats:?}"
+            (stats.pairs, stats.vectors, stats.strings, stats.symbols),
+            (0, 0, 0, 0),
+            "counted after teardown: {stats:?}"
         );
         assert_eq!(stats.gc_collections, 0);
         // The specifier's namespace dropped by teardown's drain (#834,
@@ -5782,21 +4919,9 @@ mod tests {
             0,
             "a namespace outlived teardown"
         );
-        // An arena's value is refused once teardown has freed its slot. An
-        // object of the blocks is not: its granules, which hold no `Rc` to
-        // free, go with the reservation when the heap drops (5b.5, #1054;
-        // 5d.2 and 5d.3, #1056).
-        if GC_CHECK {
-            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                shared.borrow().get_object(kept);
-            }));
-            let message = read.expect_err("a value read after teardown");
-            let message = message.downcast_ref::<String>().expect("a message");
-            assert!(message.contains("use-after-free"), "{message}");
-        }
         crate::heap::teardown(&shared);
         assert_eq!(shared.borrow().stats().gc_last_swept, 0);
-        // A symbol is interned anew rather than at its freed slot.
+        // A symbol is interned anew.
         let again = shared.borrow_mut().intern_symbol("kept");
         assert_eq!(shared.borrow().get_symbol_name(again), Some("kept"));
 
@@ -5852,7 +4977,7 @@ mod tests {
             assert_eq!(external(&heap), kept_charge);
             let slab = heap.host_payload_bytes();
             assert!(heap.live_bytes() >= kept_charge + slab + HANDLE_BYTES);
-            assert!(heap.live_bytes() < kept_charge + slab + 4 * OBJECT_SLOT_BYTES);
+            assert!(heap.live_bytes() < kept_charge + slab + 4 * HANDLE_BYTES);
             assert_eq!(
                 counts(&heap),
                 (1, 0, 0),
@@ -6052,7 +5177,9 @@ mod tests {
     /// that missed what they hold would leave them.
     fn marked_by_hand(heap: &Heap, kept: &[TaggedValue]) -> MarkBits {
         MarkBits {
-            pairs: PairMarks::Reference(kept.iter().map(|&pair| pair_address(pair)).collect()),
+            judge: Judge::Reference(
+                (kept.iter().map(|tv| Address::of_word(tv.to_word()).get())).collect(),
+            ),
             ..MarkBits::for_heap(heap)
         }
     }
@@ -6337,7 +5464,7 @@ mod tests {
         // dominates.
         let mut controller = GcController {
             mode: GcMode::On,
-            collector: MarkSweepCollector::with_min_bytes(1),
+            collector: MajorGc::with_min_bytes(1),
             verify: GcVerify::OFF,
         };
 
@@ -6462,7 +5589,7 @@ mod tests {
         let mutator = Pin::clone(shared.borrow().mutator());
         let gc = RefCell::new(GcController {
             mode: GcMode::Zeal,
-            collector: MarkSweepCollector::new(),
+            collector: MajorGc::new(),
             verify: GcVerify::OFF,
         });
         let no_roots = TestRoots::default();
@@ -6591,10 +5718,10 @@ mod tests {
     // out, so a lane that meant to run the checks and did not is visible.
     // ------------------------------------------------------------------------
 
-    /// Free the slot `make` allocates, then collect again with a root that
-    /// still names it. The slot is on the free list and not reused, so the
-    /// only check that can see it is the sweep's pre-mark (§11 item 5).
-    fn collect_with_a_root_naming_a_free_slot(make: impl FnOnce(&mut Heap) -> TaggedValue) {
+    /// Free the object `make` allocates, then collect again with a root that
+    /// still names it. Nothing has reused its granules, which hold the
+    /// poison the sweep wrote (5b.1): the marker's check refuses it.
+    fn collect_with_a_root_naming_a_freed_object(make: impl FnOnce(&mut Heap) -> TaggedValue) {
         let mut heap = Heap::new();
         let dead = make(&mut heap);
         collect(&mut heap, &TestRoots::default());
@@ -6614,7 +5741,7 @@ mod tests {
     // refuses the poison it reads through a root's word (5b.5, #1054).
     #[should_panic(expected = "a stale reference reached granules the poisoning sweep freed")]
     fn marking_a_free_pair_panics() {
-        collect_with_a_root_naming_a_free_slot(|heap| {
+        collect_with_a_root_naming_a_freed_object(|heap| {
             heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL)
         });
     }
@@ -6627,7 +5754,7 @@ mod tests {
     // As a pair's, in the blocks since 5d.2 (#1056).
     #[should_panic(expected = "a stale reference to granules the poisoning sweep freed")]
     fn marking_a_free_vector_panics() {
-        collect_with_a_root_naming_a_free_slot(|heap| {
+        collect_with_a_root_naming_a_freed_object(|heap| {
             heap.alloc_vector(vec![TaggedValue::fixnum(1)])
         });
     }
@@ -6640,7 +5767,7 @@ mod tests {
     // As a pair's, in the blocks since 5d.3 (#1056).
     #[should_panic(expected = "a stale reference to granules the poisoning sweep freed")]
     fn marking_a_free_string_panics() {
-        collect_with_a_root_naming_a_free_slot(|heap| heap.alloc_str("dead"));
+        collect_with_a_root_naming_a_freed_object(|heap| heap.alloc_str("dead"));
     }
 
     #[test]
@@ -6648,9 +5775,10 @@ mod tests {
         not(any(debug_assertions, feature = "gc-check")),
         ignore = "needs a check build"
     )]
-    #[should_panic(expected = "dangling reference: object slot 0 is free, but marking reached it")]
+    // As a pair's: every other kind's too since 5d.6 (#1056).
+    #[should_panic(expected = "a stale reference to granules the poisoning sweep freed")]
     fn marking_a_free_object_panics() {
-        collect_with_a_root_naming_a_free_slot(|heap| heap.alloc_arena_object(vec![]));
+        collect_with_a_root_naming_a_freed_object(|heap| heap.alloc_real(1.5));
     }
 
     #[test]
