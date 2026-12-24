@@ -135,14 +135,80 @@
 (refused "a number for a level parameter"
          "(kernel) universe parameters must be a list of symbols" (env)
          (add-axiom! env 'a '(5) nat))
-(refused "a symbol for the level parameters" #t (env) (add-axiom! env 'a 'u nat))
-(refused "an improper list of level parameters" #t (env) (add-axiom! env 'a '(u . v) nat))
+(refused "a symbol for the level parameters" "(kernel) not a list" (env) (add-axiom! env 'a 'u nat))
+(refused "an improper list of level parameters" "(kernel) not a list" (env) (add-axiom! env 'a '(u . v) nat))
+
+;; With a variable called 1, "not every number is 1" was printed as
+;; (-> (forall ((1 Nat)) ((@ Eq 1) Nat 1 1)) False), which is false (#1245).  And a list
+;; for a name could be changed after the theorem was printed.
+(test-equal "a variable's name must be a symbol" '("(kernel) a name must be a symbol" 1)
+  (let ((names (list 1 "x" #f '(f x)))
+        (makers (list (lambda (x) (mk-pi x nat nat 'explicit)) (lambda (x) (mk-lam x nat nat 'explicit))
+                      (lambda (x) (mk-let x nat nat nat)) (lambda (x) (fresh-fvar x nat)))))
+    (let loop ((all (apply append (map (lambda (make) (map (lambda (x) (outcome (make x))) names)) makers)))
+               (different '()))
+      (cond ((null? all) (list (car different) (length different)))
+            ((member (car all) different) (loop (cdr all) different))
+            (else (loop (cdr all) (cons (car all) different)))))))
+
+;; These went round for ever (#1244).
+(define (circle x) (let ((l (list x))) (set-cdr! l l) l))
+(define x (fresh-fvar 'x nat))
+(define open-term (mk-app nat (mk-bvar 0)))
+(define list-takers
+  (list (list 'mk-const (lambda (l) (mk-const 'a l)) level-zero)
+        (list 'apply-term (lambda (l) (apply-term nat l)) nat)
+        (list 'instantiate* (lambda (l) (instantiate* open-term l)) nat)
+        (list 'abstract* (lambda (l) (abstract* x l)) x)
+        (list 'lam-over (lambda (l) (lam-over l x)) x)
+        (list 'pi-over (lambda (l) (pi-over l nat)) x)
+        (list 'add-axiom! (lambda (l) (add-axiom! (start) 'a l nat)) 'u)
+        (list 'add-definition! (lambda (l) (add-definition! (start) 'a l nat nat)) 'u)
+        (list 'add-theorem! (lambda (l) (add-theorem! (start) 'a l nat nat)) 'u)
+        (list 'add-inductive! (lambda (l) (add-inductive! (start) 'a l 0 (mk-sort level-zero) '())) 'u)
+        (list 'constructors (lambda (l) (add-inductive! (start) 'a '() 0 (mk-sort level-zero) l)) (cons 'c nat))))
+(test-equal "lists that go round in a circle"
+  (map (lambda (t) (list (car t) "(kernel) not a list")) list-takers)
+  (map (lambda (t) (list (car t) (outcome ((cadr t) (circle (car (cddr t))))))) list-takers))
 
 ;; ---------------------------------------------------------------------------
 ;; Questions that would take hours
 ;; ---------------------------------------------------------------------------
 
 (define gave-up "(kernel) gave up; steps allowed:")
+
+;; A step is one place in a term or one element of a list.  Each of these has a list of 300,
+;; and once counted one step for all of it, or none (#1244).
+(define (numbered s i) (string->symbol (string-append s (number->string i))))
+(define (many n f) (let loop ((i n) (l '())) (if (= i 0) l (loop (- i 1) (cons (f i) l)))))
+(define us (many 300 (lambda (i) (numbered "u" i))))
+(define levels (map level-param us))
+(define zeros (map (lambda (u) level-zero) us))
+(define vars (many 300 (lambda (i) (fresh-fvar 'x nat))))
+(define nats (map (lambda (u) nat) us))
+(define long (apply-term nat nats))
+(define last-var (car (list-tail vars 299)))
+(define wide (let ((env (start))) (add-axiom! env 'wide us nat) env))
+(define long-questions
+  (list (list 'term-head (lambda () (term-head long)))
+        (list 'term-args (lambda () (term-args long)))
+        (list 'apply-term (lambda () (apply-term nat nats)))
+        (list 'instantiate* (lambda () (instantiate* (mk-bvar 299) nats)))
+        (list 'abstract* (lambda () (abstract* (car vars) vars)))
+        (list 'lam-over (lambda () (lam-over vars nat)))
+        (list 'pi-over (lambda () (pi-over vars nat)))
+        (list 'level-substitute (lambda () (level-substitute (level-param 'u300) us zeros)))
+        (list 'instantiate-level-params (lambda () (instantiate-level-params (mk-sort (level-param 'u300)) us zeros)))
+        (list 'circles (lambda () (level-substitute (level-param 'v) (circle 'u) (circle level-zero))))
+        (list 'the-levels-of-a-constant (lambda () (infer wide (mk-const 'wide zeros))))
+        (list 'add-axiom! (lambda () (add-axiom! (start) 'a us nat)))))
+(set-step-limit! 250)
+(test-equal "long lists take many steps" (map (lambda (q) (list (car q) gave-up)) long-questions)
+  (map (lambda (q) (list (car q) (outcome ((cadr q))))) long-questions))
+(set-step-limit! 1000)
+(test-equal "but not too many" '(accepted accepted accepted accepted accepted accepted accepted)
+  (map (lambda (q) (outcome ((cadr q))))
+       (let loop ((i 7) (l long-questions)) (if (= i 0) '() (cons (car l) (loop (- i 1) (cdr l)))))))
 
 ;; Each line uses the one before it twice, so this is a tree with 2^60 leaves.
 (define big

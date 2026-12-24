@@ -129,7 +129,7 @@
 (define (declaration-of env c)
   (let ((d (environment-ref env (const-name c))))
     (if (not d) (refuse "unknown constant" (const-name c)))
-    (if (not (= (length (const-levels c)) (length (declaration-params d))))
+    (if (not (= (size (const-levels c)) (size (declaration-params d))))
         (refuse "wrong number of universe levels" (const-name c)))
     d))
 
