@@ -41,12 +41,11 @@
   ["level<=?", "(level-same? a b)", "#f"],
   ["level=?", "(level-same? a b)", "#f"],
   ["instantiate*", "(null? vals)", "#f"],
-  ["abstract*", "(null? fvars)", "#f"],
+  ["bind", "(null? vars)", "#f"],
   ["instantiate-level-params", "(null? params)", "#f"],
   ["def-eq?", "(quick-eq env a b)", "env"],
   ["def-eq?", "(quick-eq env a b)", "a"],
   ["def-eq?", "(quick-eq env a b)", "b"],
-  ["def-eq?", "(boolean? quick)", "#f"],
   ["quick-eq", "(eq? a b)", "#f"],
   ["quick-eq", "(eqv? (fvar-id a) (fvar-id b))", "#f"],
   ["quick-eq", "(fvar-id a)", "a"],
@@ -55,7 +54,6 @@
   ["check-closed", "(= (term-flags t) 0)", "#f"]]},
 {"why": "Only the number of steps: one more or less before the kernel gives up.",
  "mistakes": [
-  ["step!", "1", "2"],
   ["step!", "<", "<="],
   ["step!", "0", "1"]]},
 {"why": "A walk that need not be counted, as far as we know.  Each round either makes the term smaller or comes past another step!: filling in variables, comparing levels, or the check of the same term before this walk.  Counting it costs little and does not depend on that argument.",
@@ -149,8 +147,8 @@
   ["normal-max", "(remove (cdr a))", "(cdr a)"]]},
 {"why": "Trying a parameter twice, or in another order, still tries each choice (counted for up to eight parameters); and a parameter that occurs only in a need not be tried as zero, since a level only grows with its parameters.",
  "mistakes": [
-  ["level-parameters", "(memq (level-a l) found)", "#f"],
-  ["level-parameters", "(memq (level-a l) found)", "(memq found (level-a l))"],
+  ["level-parameters", "(among? (level-a l) found)", "#f"],
+  ["level-parameters", "(among? (level-a l) found)", "(among? found (level-a l))"],
   ["level-parameters", "(level-a l)", "l"],
   ["level<=?", "(level-parameters a (level-parameters b '()))", "(level-parameters b '())"],
   ["level<=?", "(split (cdr ps) zeros)", "(split zeros (cdr ps))"]]},
@@ -160,9 +158,6 @@
   ["level-same?", "(level-a b)", "b", 3],
   ["level-same?", "(level-b a)", "a"],
   ["level-same?", "(level-b b)", "b"]]},
-{"why": "The list has the constant in front.  assq passes over it in Patina, where these mistakes are tried.",
- "mistakes": [
-  ["normal<=?", "(cdr n)", "n", 2]]},
 {"why": "The flags say more than is true: that a variable or a level parameter may occur.  Then a walk is not cut short.  (Too little would be a mistake, and is noticed.)",
  "mistakes": [
   ["flags-or", "(= a b)", "#f"],
@@ -216,7 +211,7 @@
   ["recursive-field", "(mentions? s name)", "#t"],
   ["recursive-field", "(mentions? s name)", "s"],
   ["recursive-field", "(mentions? s name)", "name"]]},
-{"why": "The second check of a recursor that the kernel made itself.  It guards against mistakes elsewhere in the kernel; alone it refuses nothing.  It catches two of the mistakes in weaken.scm a second time.",
+{"why": "The second check of what the kernel made itself: a recursor, and the types of the quotients.  It guards against mistakes elsewhere in the kernel; alone it refuses nothing.  It catches two of the mistakes in weaken.scm a second time.",
  "mistakes": [
   ["make-recursor", "(check-recursor (with-pending env (list d)) rec type fixed ps cs rules)", "#t"],
   ["make-recursor", "(check-recursor (with-pending env (list d)) rec type fixed ps cs rules)", "(with-pending env (list d))"],
@@ -237,7 +232,13 @@
   ["check-recursor", "(def-eq? env (infer env before #t) (infer env after #t))", "(infer env before #t)"],
   ["check-recursor", "(def-eq? env (infer env before #t) (infer env after #t))", "(infer env after #t)"],
   ["check-recursor", "(declaration-name (car c))", "(car c)", 2],
-  ["check-recursor", "(car c)", "c", 3]]},
+  ["check-recursor", "(car c)", "c", 3],
+  ["add-quotient!", "(for-each (lambda (d) (infer-sort env1 (declaration-type d) #t)) ds)", "#t"],
+  ["add-quotient!", "(for-each (lambda (d) (infer-sort env1 (declaration-type d) #t)) ds)", "(lambda (d) (infer-sort env1 (declaration-type d) #t))"],
+  ["add-quotient!", "(for-each (lambda (d) (infer-sort env1 (declaration-type d) #t)) ds)", "ds"],
+  ["add-quotient!", "(infer-sort env1 (declaration-type d) #t)", "env1"],
+  ["add-quotient!", "(infer-sort env1 (declaration-type d) #t)", "(declaration-type d)"],
+  ["add-quotient!", "(infer-sort env1 (declaration-type d) #t)", "#t"]]},
 {"why": "What is asked for is there: Eq.refl if Eq is an inductive type with a constructor of that name, and each name that a checked declaration mentions.",
  "mistakes": [
   ["standard-equality?", "c", "#t"],
@@ -245,10 +246,21 @@
 {"why": "The order of the answer means nothing.",
  "mistakes": [
   ["axioms-used", "(reverse found)", "found"]]},
-{"why": "Nothing of this list is kept: the kernel makes its own from it before it answers.",
- "mistakes": [
-  ["door:add-inductive!", "(copy-pairs constructors)", "constructors"]]},
 {"why": "A list that is only searched, so its order means nothing.",
  "mistakes": [
-  ["add-inductive!", "(list name (recursor-name name))", "(list (recursor-name name) name)"]]}
+  ["add-inductive!", "(list name (recursor-name name))", "(list (recursor-name name) name)"]]},
+{"why": "This length is only compared with another one that is counted in the same way.",
+ "mistakes": [
+  ["size", "0", "1"],
+  ["size", "1", "2"]]},
+{"why": "These lists are short: as many level parameters as can be decided at all, the constructors of a type while it is checked, or as many rules as the recursor has arguments, and those are counted.",
+ "mistakes": [
+  ["entry", "(step!)", "#t"]]},
+{"why": "The door has already refused what is not a list.",
+ "mistakes": [
+  ["check-header", "(pair? ps)", "#t"],
+  ["check-header", "(pair? ps)", "ps"]]},
+{"why": "With two parameters the types that are compared next differ: they would mention Eq with two levels.",
+ "mistakes": [
+  ["standard-equality?", "=", "<="]]}
 ]

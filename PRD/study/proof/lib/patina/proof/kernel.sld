@@ -9,14 +9,17 @@
    level? level-kind level-a level-b (rename door:level-substitute level-substitute)
    (rename door:level=? level=?) (rename door:level<=? level<=?)
    ;; terms
-   mk-bvar mk-sort mk-app mk-lam mk-pi mk-let (rename door:mk-const mk-const)
+   mk-bvar mk-sort mk-app (rename door:mk-lam mk-lam) (rename door:mk-pi mk-pi)
+   (rename door:mk-let mk-let) (rename door:mk-const mk-const)
    term? bvar? fvar? sort? const? app? lam? pi? let?
    bvar-index fvar-id fvar-name fvar-type sort-level
    const-name (rename door:const-levels const-levels)
    app-fn app-arg
    binder-name binder-type binder-body binder-info
    let-name let-type let-value let-body
-   term-range term-open? fresh-fvar apply-term term-head term-args
+   term-range term-open? (rename door:fresh-fvar fresh-fvar)
+   (rename door:apply-term apply-term) (rename door:term-head term-head)
+   (rename door:term-args term-args)
    (rename door:instantiate instantiate) (rename door:instantiate* instantiate*)
    (rename door:abstract abstract) (rename door:abstract* abstract*)
    (rename door:lam-over lam-over) (rename door:pi-over pi-over)

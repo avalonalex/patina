@@ -21,7 +21,7 @@ first: each chapter explains one part of Lean and then shows the same part in Sc
 | What does the kernel do? | It checks types, and for that it has to run programs that contain unknown values | [3](#3-terms)–[8](#8-quotients-and-axioms) |
 | What does everything else do? | It fills in what you left out, runs tactics, turns recursion into something the kernel knows, and makes machine code | [10](#10-filling-in-what-you-left-out)–[14](#14-a-program-that-is-proved-right) |
 | Can Scheme do that? | Yes. A kernel of 800 lines, 1,900 more for everything around it, and a ladder of 48 theorems from "p implies p" to "p or not p" by way of `reverse` and Cantor | [16](#16-the-ladder) |
-| How sure are we? | Lean's own kernel was given the same declarations. It gives the same verdicts, but for a few that are marked, makes the same recursors, and accepts the whole ladder as this library wrote it. Our kernel refuses 15 complete proofs of `False`, and each of them gets through on a copy that lacks the guard against it. A second kernel, which computes in another way, and a checker in Python agree with it. The tests find all 72 mistakes that we planted in the kernel, and of the 3,800 that a script made by itself they miss only harmless ones | [20](#20-how-it-is-tested) |
+| How sure are we? | Lean's own kernel was given the same declarations. It gives the same verdicts, but for a few that are marked, makes the same recursors, and accepts the whole ladder as this library wrote it. Our kernel refuses 15 complete proofs of `False`, and each of them gets through on a copy that lacks the guard against it. A second kernel, which computes in another way, and a checker in Python agree with it. The tests find all 75 mistakes that we planted in the kernel, and of the 4,000 that a script made by itself they miss only harmless ones | [20](#20-how-it-is-tested) |
 | Is it fast enough? | A theorem takes a few milliseconds, loading the library a third of a second | [21](#21-how-fast-it-is) |
 | Does it need changes to Patina? | No. It is a library in portable Scheme | [19](#19-what-it-asks-of-patina) |
 
@@ -317,13 +317,15 @@ out of can stay as it is ([chapter 21](#what-a-node-remembers)).
 (define (instantiate* t vals)
   (if (null? vals)
       t
-      (let ((n (length vals)))
-        (let walk ((t t) (depth 0))
-          (cond ((<= (term-range t) depth) t)
-                ((bvar? t)
-                 (let ((i (- (bvar-index t) depth)))
-                   (if (< i n) (list-ref vals i) (mk-bvar (- (bvar-index t) n)))))
-                (else (map-parts t depth walk)))))))
+      (let walk ((t t) (depth 0))
+        (cond ((<= (term-range t) depth) t)
+              ((bvar? t)
+               (let loop ((vs vals) (i (- (bvar-index t) depth)))
+                 (step!)
+                 (cond ((null? vs) (mk-bvar (+ depth i)))
+                       ((= i 0) (car vs))
+                       (else (loop (cdr vs) (- i 1))))))
+              (else (map-parts t depth walk))))))
 ```
 
 > **Try it.** Write `(fun (f x) (f (f x)))` with numbers. Then open the outer `fun` by hand: put a free variable g in
@@ -1087,7 +1089,16 @@ fewer. Giving up is an error like the others, and says nothing about the truth. 
 message is `(kernel) deterministic timeout`. It is easy to forget a place where steps have to be counted. Ours did not
 count its walks over universe levels, until somebody wrote forty short definitions, each at a level that holds the one
 before it twice. Nor did it count its search for the new type in a constructor's fields, which was found by reading, long
-after all tests had passed ([#1240](https://github.com/avalonalex/patina/issues/1240)).
+after all tests had passed ([#1240](https://github.com/avalonalex/patina/issues/1240)). And then one step turned out to
+be as long as you like: a function with 1,000 arguments was taken apart and put together again for the price of one. With
+2,000 arguments, `gave up` was still not there after 100 seconds
+([#1244](https://github.com/avalonalex/patina/issues/1244)). A step is now one place in a term or one element of a list.
+
+**What you read.** A name helps only the reader, so the kernel took any value for the name of a variable. Then somebody
+proved that not every number is 1, and called the variable `1`. It was printed as
+`(-> (forall ((1 Nat)) ((@ Eq 1) Nat 1 1)) False)`: if 1 = 1, then `False`. The kernel had proved something true and
+showed something false ([#1245](https://github.com/avalonalex/patina/issues/1245)). A name must be a symbol now, and the
+printer changes one that could be taken for something else.
 
 **What you wrote.** A kernel can be right about the wrong statement. An early version of our front end read
 `(forall ((p : Prop)) True False)` as "for every p, `True`", dropped the second body without a word, and proved it.
@@ -1118,13 +1129,19 @@ of them was to forget the search for free variables in the proof of a theorem. T
 and with it `False` is proved by a variable that nobody introduced. The guard had been there from the start. But if
 somebody had taken it out, no test would have told us.
 
-Now the script makes 3,810 mistakes, and no test notices 198 of them. We have read these one by one, and
+Now the script makes 3,980 mistakes, and no test notices 206 of them. We have read these one by one, and
 [`harmless.json`](../../scripts/proof/harmless.json) says of each why it is harmless. Writing the reason down is the
 point. At first it was 221, and "a shortcut, no doubt" would have passed for all of them. But for some no reason could be
 found, because they did harm: with one, the kernel compared two large types without counting its steps, and might never
 have come back; with another it refused types that are right. So the tests got more rows. Now they find each single slip
 that anybody could name. What they cannot find is a rule that was misunderstood from the start, for
 then the tests are wrong as well. For that one needs another judge ([chapter 20](#20-how-it-is-tested)).
+
+Nor can they find what nobody thought of. So before the rest was built on the kernel, somebody who had not written it
+got the task to break it. They tried lists that change, error handlers that return, variables numbered 1/2 and types
+that hide in themselves behind a `let`, and they built 130,000 terms at random. No proof of `False` came out of it. But
+the two stories above did, the step without a length and the variable called `1`. Neither is a wrong rule, and no test
+had asked about them.
 
 **The program around the kernel.** The kernel hands out records, and `define-record-type` hides their constructor by
 scope. That is a convenience and no wall. In Patina a program can reach into any record. And `(set! error list)` in a
@@ -2057,7 +2074,7 @@ for the plan.
 | Are universe levels compared by what they mean? | [`levels.scm`](../study/proof/tests/levels.scm) makes levels at random and tries numbers for their parameters |
 | Are the kernel's answers right, and not only its verdicts? | [`questions.scm`](../study/proof/tests/questions.scm): what does this compute to, are these two equal, what does it rest on, is a term that was printed read back as the same one |
 | Is what you wrote what was checked? | [`written.scm`](../study/proof/tests/written.scm), 224 texts |
-| Would these tests notice a mistake? | [`weaken.scm`](../../scripts/proof/weaken.scm) makes 84 damaged kernels, 12 without a guard and 72 with a mistake, and each has to behave differently on some test. Ten more, each without one rule of [chapter 6](#6-equal-by-computing), show what the rule is for. [`mutate.py`](../../scripts/proof/mutate.py) makes every simple mistake, 3,810 of them, and lists those that no test notices and nobody has read ([chapter 9](#9-how-a-kernel-goes-wrong)) |
+| Would these tests notice a mistake? | [`weaken.scm`](../../scripts/proof/weaken.scm) makes 87 damaged kernels, 12 without a guard and 75 with a mistake, and each has to behave differently on some test. Ten more, each without one rule of [chapter 6](#6-equal-by-computing), show what the rule is for. [`mutate.py`](../../scripts/proof/mutate.py) makes every simple mistake, 3,980 of them, and lists those that no test notices and nobody has read ([chapter 9](#9-how-a-kernel-goes-wrong)) |
 | Is anything believed that a tactic only claims? | [`lying.scm`](../study/proof/tests/lying.scm) |
 | Does a fresh process agree? | [`forge.scm`](../study/proof/tests/forge.scm) and [`check-file.scm`](../study/proof/tests/check-file.scm) |
 | Do four engines agree? | [`run-all.sh`](../study/proof/run-all.sh) runs the tests on Patina's VM, on its tree-walker, on chibi and on Gauche, and compares what they print. The kernels with a mistake and those without a rule run on the VM only. It takes half a minute |

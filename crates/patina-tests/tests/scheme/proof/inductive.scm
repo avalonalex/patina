@@ -156,14 +156,14 @@
           (-> (forall ((y A) (s (r y x))) (C y (h y s))) (C x ((@ Acc.intro u) A r x h))))
         (forall ((x A) (h ((@ Acc u) A r x))) (C x h)))))
 
-;; A name helps only the reader, but any value may stand where a name does.
+;; `_` is the name of a variable that nobody needs, and _ih would say little.
 (define (hypothesis-name field)
   (let* ((env (make-environment)) (T (mk-const 'T '())) (type (mk-sort (level-succ level-zero))))
     (add-inductive! env 'T '() 0 type (list (cons 'T.mk (mk-pi field T T 'explicit))))
     ;; (forall ((C (-> T (Sort u)))) (-> (forall ((field T)) (-> (C field) ...)) ...))
     (let ((minor (binder-type (binder-body (declaration-type (environment-ref env 'T.rec))))))
       (binder-name (binder-body minor)))))
-(test-equal "names of induction hypotheses" '(n_ih ih ih) (map hypothesis-name '(n _ 5)))
+(test-equal "names of induction hypotheses" '(n_ih ih) (map hypothesis-name '(n _)))
 
 ;; ---------------------------------------------------------------------------
 ;; What the kernel knows about a type

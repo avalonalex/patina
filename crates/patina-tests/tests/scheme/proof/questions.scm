@@ -52,6 +52,33 @@
   (map (lambda (x) (outcome (prop? env (core->term x))))
        '(True (forall ((A Type)) True) Nat Prop 1)))
 
+;; A variable with no binder was caught by the next binder that came along: K of variable 0
+;; computed to the function that gives back its argument (#1246).
+(define K (core->term '(fun ((x Nat) (y Nat)) x)))
+(define loose (mk-app K (mk-bvar 0)))
+(define a-var (fresh-fvar 'x (mk-const 'Nat '())))
+(define askers
+  (list (list 'whnf (lambda () (whnf env loose))) (list 'whnf-core (lambda () (whnf-core env loose)))
+        (list 'def-eq? (lambda () (def-eq? env loose K))) (list 'def-eq? (lambda () (def-eq? env K loose)))
+        (list 'prop? (lambda () (prop? env loose))) (list 'infer (lambda () (infer env loose)))
+        (list 'type-of-checked (lambda () (type-of-checked env loose)))
+        (list 'instantiate (lambda () (instantiate (binder-body K) (mk-bvar 0))))
+        (list 'instantiate* (lambda () (instantiate* (binder-body K) (list K (mk-bvar 0)))))
+        (list 'abstract (lambda () (abstract loose a-var))) (list 'abstract* (lambda () (abstract* loose (list a-var))))
+        (list 'lam-over (lambda () (lam-over (list a-var) loose)))
+        (list 'pi-over (lambda () (pi-over (list a-var) loose)))))
+(test-equal "a variable with no binder" (map (lambda (q) (list (car q) "(kernel) loose bound variable")) askers)
+  (map (lambda (q) (list (car q) (outcome ((cadr q))))) askers))
+;; To these questions a term with too few levels is a term without a type: anything but an
+;; error of the Scheme system will do.
+(test-equal "too few levels, or too many"
+  '("(kernel) wrong number of universe levels" #f "(kernel) wrong number of universe levels")
+  (let ((ax (make-environment)))
+    (run-core ax '(axiom two (u v) Type))
+    (list (outcome (def-eq? ax (core->term '(@ two 1)) (core->term '(@ two 1 1))))
+          (outcome (def-eq? ax (core->term '(@ two 1 1)) (core->term '(@ two 1))))
+          (outcome (whnf env (mk-app (mk-const 'same '()) (mk-const 'Nat '())))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Computing
 ;; ---------------------------------------------------------------------------
@@ -162,7 +189,7 @@
    (theorem a () True (True.intro . True.intro))
    () T 5))
 (refused "unknown declaration" '(data T () Type))
-(refused "(kernel) universe parameters must be a list of symbols" '(axiom a 5 True))
+(refused "(kernel) not a list" '(axiom a 5 True))
 (refused "(kernel) a name must be a symbol" '(axiom 5 () True))
 (refused "(kernel) unknown constant"            ; the last _ is the statement, not what the arrow takes
          '(theorem a () (forall ((_ Prop) (h (-> Prop _))) False)
