@@ -520,6 +520,12 @@ jobs:
     # leaves their empty stand-ins unlinted.
     - name: Clippy, plain release
       run: cargo clippy --release --all-targets -- -D warnings
+    # The collector's tests over the threaded build's bodies (#711), which
+    # only `--all-features` clippy above compiles otherwise: a slot's word, a
+    # metadata byte and a table's lock, and threads that race for a slot
+    # (5d.7, #1056).
+    - name: The collector's threaded bodies
+      run: cargo test -p patina-gc --lib --features threaded
     # The GC census (#651) is compiled only with its feature, which no other
     # job builds: its tests run here, beside the lint that covers it. The
     # census module's own unit tests read the object arena's payloads, and
