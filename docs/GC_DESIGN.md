@@ -92,7 +92,8 @@ blocks are swept lazily, by the allocator (§4.5).
 
 - Beside the spaces the heap keeps:
   - the intern table (`intern_table`, §9.2), the scope-set table (`scope_sets`, §9.9), the document tables
-    (`documents`) and the core-syntax markers (`core_syntax_table`);
+    (`documents`), the core-syntax markers (`core_syntax_table`) and the
+    primitives, each behind a `HeapTable` since 5e.2 (#1057, §4.1);
   - the byte account and the trigger (`account`, `gc_threshold`, §6) and
     the telemetry (§6.2);
   - the carrier (`mutator`, a pinned `Rc` the machines share, §7);
@@ -946,8 +947,7 @@ Notes:
   code, so it holds no provider impl of its own), and is not ready while a
   load holds it, so a collection then waits, as each backend's safe point
   waited for it before #682.
-- Every table the heap keeps in Rust that is reached outside the heap's
-  borrow takes one wrapper, `HeapTable` (#687, addition C3; patina-gc's
+- Every table the heap keeps in Rust takes one wrapper, `HeapTable` (#687, addition C3; patina-gc's
   since 5a.3, which moved it there with the root set, and re-exported at
   core's `heap::table`, where its list of core's tables stays): the handle
   table's entries, its standard port parameters, the root set, the literal
@@ -961,12 +961,22 @@ Notes:
   what an entry held — runs after the access ends. An access inside another
   panics, a read inside a read too, which a lock would deadlock on. Where
   carriers will register entries (`FinalRegistry`, `HostPayloadTable`), they
-  add per-mutator young registration lists: C3's later half. A table
-  reached only under the heap's borrow is a plain field of `Heap`, which
-  that borrow already guards, and which a threaded build synchronizes with
-  the heap itself: `intern_table`, `core_syntax_table`, the scope-set table
-  (§9.9, #788), whose readers borrow a set out of it in the scope-edit
-  walks, and the document tables (§9.1, #791).
+  add per-mutator young registration lists: C3's later half. The tables
+  only the heap itself reaches joined at 5e.2 (#1057): `intern_table`,
+  `core_syntax_table`, the scope-set table (§9.9, #788), the document tables
+  (§9.1, #791) and the primitives. They were plain fields under the heap's
+  borrow, which stopped guarding them once an allocation took the heap
+  shared. The collector, which has the heap whole, reaches them with
+  `HeapTable::get_mut`.
+- **Allocation and the store funnel take a shared heap** (5e.2, #1057):
+  `Heap`'s allocators and mutators are `&self`, the counters an allocation
+  moves are `Cell`s, and `&mut Heap` means "may collect, sweep or tear
+  down". So a reference into the heap (a symbol's name) that a shared borrow
+  lends stays good across an allocation, which moves and frees nothing. Two
+  kinds of store still take `&mut Heap`: into a vector, and into a string or
+  a bytevector, while `Cx::vector_slice` and `Cx::get_string_chars` lend the
+  units as a plain slice. The heap is still behind its `RefCell`, which goes
+  once every crate borrows it shared.
 - Borrow discipline: `collect` needs `&mut Heap`, so the caller must hold the
   single `borrow_mut()` for the whole collection — which is exactly why safe
   points must be borrow-free (§7). But the environment walk
@@ -975,7 +985,7 @@ Notes:
   are *separate* cells from the heap's, so tracing them under the heap
   borrow is fine. A cell's value, a parameter's and a promise's state are
   words of the blocks (5c.5, 5c.10): the mark phase reads them as it reads
-  any field, and the funnel writes them through `&mut Heap`. An ephemeron's
+  any field, and the funnel writes them. An ephemeron's
   key and datum are words of the blocks too (5c.10), which only the marker
   writes, breaking it once the fixpoint is over and before the sweep. A
   record's fields, a plain field from 4g.6 (#1024) and words of the blocks
@@ -1588,8 +1598,8 @@ also refuses a stale stamp and another kind's header
   code (the same test), and a miss makes nothing more. A
   namespace's read takes the heap's shared borrow at its step and follows
   record → cell → value; a frame's own read is one compare with the marker.
-  A record or cell is made under one `&mut Heap`, which a collection needs,
-  and allocation never collects (§6), so the cell held in a local between
+  A record and its cell are made under one borrow of the heap, which a
+  collection needs whole, and allocation never collects (§6), so the cell held in a local between
   the two allocations needs no root.
 - **Trace.** The collector marks record → cell → value, and a read-through
   record's parent, by the two kinds' layouts, with no trace code of its own
@@ -3708,7 +3718,7 @@ beside today's `SharedHeap` surface until they do.
     with nothing that answers a `&[u8]`. Each rule has its compile-fail
     doctest;
   - records, parameters and promises are read and written as values: only
-    core writes one, through `&mut Heap` (#708; an `Interior` held records'
+    core writes one (#708; an `Interior` held records'
     fields until 4g.6, #1024);
   - `string_fill`, `string_copy_chars` and `string_copy_from` write a string
     in place, and `bytevector_copy_from` a bytevector: the heap hands out no
@@ -4626,9 +4636,8 @@ scope edits, template compilation and ellipsis recognition; an expansion's
 identifiers remain distinct from these annotated source names. Ordinary datum
 parsers and Scheme `read` still intern symbols and allocate no source metadata.
 An identifier holds its location (#791, GC stage 4c.5): the id of an
-entry in the heap's document tables (`heap/documents.rs`), a plain `Heap`
-field read under the heap's borrow beside the scope-set table (decision 18
-on #782). An entry holds the identifier's own span, its expansion chain, and
+entry in the heap's document tables (`heap/documents.rs`), behind a
+`HeapTable` as the scope-set table is (5e.2, #1057). An entry holds the identifier's own span, its expansion chain, and
 for an identifier at the head of a list the list's span, its form span
 (decision 16: both spans are kept), each span in a slot that holds its
 document and source name. Entries are interned by their spans and their
@@ -5103,9 +5112,8 @@ more than one carrier, which no lane runs before stage 9:
 - **State implemented in Rust synchronizes itself:** ports, tables,
   registries, promise forcing, the source map. In the default build it is
   plain, behind one wrapper (`HeapTable`, #687), which the threaded build
-  puts its lock in. A table reached only under the heap's borrow, as
-  the intern table and the scope-set table are (§9.9), is a plain field of
-  `Heap` instead, synchronized with the heap itself (§4.1).
+  puts its lock in: the intern table and the scope-set table too since
+  5e.2 (#1057, §4.1).
 - **Structures built in Scheme do not synchronize:** hashtables, records,
   vectors. Their users lock them, as in Chez.
 
@@ -5221,10 +5229,10 @@ id 0 with no lookup.
   nothing collects (#702, #707), so no id it holds is freed while it lives.
   `rename_identifier_tagged` and the desugarer's `rewrite_refs` intern per
   allocation.
-- **A plain field of `Heap`**, beside the intern table, under the heap's
-  borrow (decision 18 on #782; §4.1). Every access holds that borrow already,
-  and `get_identifier_data` lends a set out of the table, which `HeapTable`'s
-  closure could not.
+- **Behind a `HeapTable`** since 5e.2 (#1057, §4.1); a plain field under the
+  heap's borrow until then (decision 18 on #782). `get_identifier_data`
+  answers a clone of the set, and a walk that only looks at one does so
+  inside the access (`Heap::with_identifier_data`), with no clone.
 - **Check builds.** A free entry holds the empty set, which no live entry but
   id 0 holds, so in debug and `gc-check` builds a read of one panics: an
   identifier the sweep freed, or an id kept past a collection, as #621's

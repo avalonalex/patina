@@ -4,8 +4,15 @@
 //! (patina-gc's `MarkRegion<CoreModel>`), laid out as `layouts.rs` declares:
 //! pairs, vectors, strings and VM closures under tags of their own, and every
 //! other kind under `111`, told by its header. Core allocates one, reads it
-//! through typed accessors, and writes it through `&mut Heap`; the collector
-//! traces it from its layout and frees it.
+//! through typed accessors, and writes it through the store funnel, all three
+//! through a shared heap since 5e.2 (#1057): a counter an allocation moves is
+//! a `Cell`, and a table it reads or extends is behind a [`HeapTable`]. The
+//! collector traces an object from its layout and frees it, and that takes
+//! the heap whole (`&mut Heap`), so nothing a shared borrow reaches can be
+//! freed under it. Still exclusive, until stage 5e's next steps: a store
+//! into a vector, a string or a bytevector, since a deprecated reader lends
+//! a vector's or a string's units as a plain slice (`Cx::vector_slice`,
+//! `Cx::get_string_chars`).
 //!
 //! What an object cannot hold is beside the objects: the Rust values it owns
 //! (`host_payloads.rs`, `port_table.rs`, `code_store.rs`) and the tables its
@@ -516,15 +523,11 @@ pub struct Heap {
     intern_table: HeapTable<symbols::InternTable>,
 
     /// Every scope set an identifier carries, once, by the id the identifier
-    /// holds (`heap/scope_sets.rs`, #788). A plain field under the heap's
-    /// borrow, as the intern table is: no id leaves core (decision 18 on #782,
-    /// pending the owner's ruling).
+    /// holds (`heap/scope_sets.rs`, #788). No id leaves core.
     scope_sets: HeapTable<ScopeSetTable>,
 
     /// Where each identifier was read or expanded, once, by the id the
-    /// identifier holds (`heap/documents.rs`, #791). A plain field under
-    /// the heap's borrow, as the scope-set table is (decision 18 on #782,
-    /// ruled 2026-11-26).
+    /// identifier holds (`heap/documents.rs`, #791). No id leaves core.
     documents: HeapTable<DocumentTable>,
 
     /// Syntactic-keyword intern table, keyed by the thing being interned.
@@ -1719,7 +1722,7 @@ impl Heap {
     /// are the three parameters' converters, in [`CurrentPort`]'s order:
     /// registry primitives, which core does not know, so the caller,
     /// `(patina internal io)`'s builder, makes them, and a later call's go
-    /// unused. All of it in one `&mut Heap` call, with the words
+    /// unused. All of it in one borrow of the heap, with the words
     /// rooted before it returns, so no collection meets them unrooted.
     ///
     /// [`CurrentPort`]: crate::CurrentPort

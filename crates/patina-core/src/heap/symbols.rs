@@ -8,7 +8,8 @@
 //! payload instead (E8 on #1055), and its symbol a header, the hash and the
 //! entry's id. Every word is written as the object is made, and never again,
 //! so both kinds are `never_barrier`, and a name can be lent for as long as
-//! the heap is borrowed: only `&mut Heap` allocates, collects or sweeps.
+//! the heap is borrowed: only `&mut Heap` collects or sweeps, and an
+//! allocation moves nothing.
 //!
 //! **The word.** The object's address under the tag `111`, read as `1111` by
 //! its header, as the other headered kinds' (`heap/block_objects.rs`).
@@ -444,6 +445,31 @@ mod tests {
     use crate::heap::sentinels::assert_freed;
     use crate::heap::trace_sentinels::collect_from;
     use crate::{ScopeSet, SharedHeap};
+
+    /// An allocation takes the heap shared (5e.2, #1057), so a name one
+    /// borrow lends, short or long, is still the name after others have
+    /// allocated: into the same table until it has grown, and into the same
+    /// spaces.
+    #[test]
+    fn a_name_lent_stays_good_across_allocations() {
+        let heap = &Heap::new();
+        let long = "l".repeat(INLINE_MAX + 1);
+        let (short, spilled) = (heap.intern_symbol("lent"), heap.intern_symbol(&long));
+        let names = (
+            heap.get_symbol_name(short).unwrap(),
+            heap.get_symbol_name(spilled).unwrap(),
+        );
+        let count = if cfg!(miri) { 100 } else { FIRST };
+        for i in 0..count {
+            let symbol = heap.intern_symbol(&format!("name-{i}"));
+            let pair = heap.alloc_pair(symbol, TaggedValue::NULL);
+            assert_eq!(heap.car(pair), symbol);
+        }
+        assert!(cfg!(miri) || heap.intern_table.with(|table| table.slots.len()) > FIRST);
+        assert_eq!(names, ("lent", &*long));
+        assert_eq!(heap.intern_symbol("lent"), short);
+        assert_eq!(heap.intern_symbol(&long), spilled);
+    }
 
     /// A name of every length about the granule's and the longest one held
     /// in place reads back, from a header's count or a payload, with its

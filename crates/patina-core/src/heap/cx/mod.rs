@@ -882,9 +882,9 @@ impl<'gc> Cx<'gc> {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn unbound_link_for_tests(&mut self) -> crate::Linkable<'gc> {
-        let mut heap = self.heap.borrow_mut();
-        let cell = crate::BindingCell::free(&mut heap, TaggedValue::UNBOUND);
-        let record = crate::binding_record::Record::new(&mut heap, cell);
+        let heap = self.heap.borrow_mut();
+        let cell = crate::BindingCell::free(&heap, TaggedValue::UNBOUND);
+        let record = crate::binding_record::Record::new(&heap, cell);
         crate::Linkable::new(crate::BindingLink::new(record), LinkKind::Early)
     }
 
@@ -974,7 +974,7 @@ impl<'gc> Cx<'gc> {
     #[doc(hidden)]
     #[inline]
     pub fn new_declaration_cell(&mut self) -> crate::BindingCell {
-        crate::BindingCell::free(&mut self.heap.borrow_mut(), TaggedValue::UNSPECIFIED)
+        crate::BindingCell::free(&self.heap.borrow_mut(), TaggedValue::UNSPECIFIED)
     }
 
     /// [`Heap::source`].
@@ -1585,7 +1585,7 @@ fn picks_any_identifier(
             continue;
         }
         if !heap.is_source_identifier(value)
-            && heap.with_identifier_data(value, &picks) == Some(true)
+            && heap.with_identifier_data(value, picks) == Some(true)
         {
             return true;
         }

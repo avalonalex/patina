@@ -46,10 +46,12 @@
 //! the empty set alone charges nothing, so a heap whose identifiers carry
 //! no scopes, or whose last collection freed every set, has no charge.
 //!
-//! A plain field of `Heap`, read and written under the heap's borrow beside
-//! `intern_table` (decision 18 on #782). No code outside `patina-core` names
-//! an id, so every access already holds that borrow, and
-//! `Heap::get_identifier_data` lends a set out of the table.
+//! Behind a [`HeapTable`](super::table::HeapTable) since 5e.2 (#1057), as
+//! every table an allocation reaches is; a plain field under the heap's
+//! borrow until then (decision 18 on #782), which lent a set out. Nothing
+//! leaves an access now but a clone: the walks that only look at a set do so
+//! inside one (`Heap::with_identifier_data`). No code outside `patina-core`
+//! names an id.
 //!
 //! [`MarkBits`]: super::gc::MarkBits
 

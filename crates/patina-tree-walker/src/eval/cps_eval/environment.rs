@@ -161,7 +161,7 @@ impl<'a> CpsEvaluator<'a> {
         link: BindingLink,
         value: TaggedValue,
     ) -> Result<(), EvalError> {
-        if link.assign(&mut self.evaluator.heap.borrow_mut(), value) {
+        if link.assign(&self.evaluator.heap.borrow_mut(), value) {
             Ok(())
         } else {
             Err(EvalError::UndefinedVariable(name.to_string()))

@@ -3090,7 +3090,7 @@ fn dispatch_one_instruction(
             match target {
                 Some((cell, old)) => {
                     mark_if_shadowing_primitive_value(state, old, val);
-                    LinkTable::assign(&mut state.heap.borrow_mut(), cell, val);
+                    LinkTable::assign(&state.heap.borrow_mut(), cell, val);
                 }
                 None => store_global_cold(state, cur.links(), link, val)?,
             }

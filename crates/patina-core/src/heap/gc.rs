@@ -3741,7 +3741,7 @@ mod tests {
             )],
             ..Default::default()
         };
-        let cell = BindingCell::new_own(&mut shared.borrow_mut(), TaggedValue::fixnum(7), 1);
+        let cell = BindingCell::new_own(&shared.borrow_mut(), TaggedValue::fixnum(7), 1);
         let mut grown = Vec::new();
         for i in 0..6 {
             grown.push(charged_as_it_grows(&shared, &frame, || {
@@ -5226,8 +5226,8 @@ mod tests {
     fn a_check_build_refuses_a_kept_placeholder_over_a_freed_cell() {
         let mut heap = Heap::new();
         let handle = listed_store(&heap, StoreKind::Placeholders);
-        let cell = BindingCell::new_own(&mut heap, TaggedValue::UNBOUND, 7);
-        let record = Record::placeholder(&mut heap, cell);
+        let cell = BindingCell::new_own(&heap, TaggedValue::UNBOUND, 7);
+        let record = Record::placeholder(&heap, cell);
         handle.store().insert(Rc::from("later"), record);
         let dead = stale(cell.word());
         heap.regions()
@@ -5250,10 +5250,10 @@ mod tests {
     fn a_check_build_refuses_a_kept_read_through_record_over_a_freed_parent() {
         let mut heap = Heap::new();
         let handle = listed_store(&heap, StoreKind::Children);
-        let parent_cell = BindingCell::new_own(&mut heap, TaggedValue::UNBOUND, 6);
-        let parent = Record::placeholder(&mut heap, parent_cell);
-        let unbound = BindingCell::free(&mut heap, TaggedValue::UNBOUND);
-        let child = Record::read_through(&mut heap, unbound, parent);
+        let parent_cell = BindingCell::new_own(&heap, TaggedValue::UNBOUND, 6);
+        let parent = Record::placeholder(&heap, parent_cell);
+        let unbound = BindingCell::free(&heap, TaggedValue::UNBOUND);
+        let child = Record::read_through(&heap, unbound, parent);
         handle.store().insert(Rc::from("y"), child);
         heap.regions()
             .slot(word_of(child, std::mem::offset_of!(BindingRecord, parent)))

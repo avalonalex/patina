@@ -565,7 +565,10 @@ impl Heap {
     }
 
     /// [`Self::vector_set`], counted in the census at `site`: the funnel's
-    /// vector stores, the VM's inline `vector-set!` apart (#708).
+    /// vector stores, the VM's inline `vector-set!` apart (#708). Every store
+    /// into a vector takes the heap whole, where another object's takes it
+    /// shared (5e.2, #1057), while [`VectorElements::into_slice`] lends the
+    /// elements as a plain slice.
     #[inline(always)]
     #[track_caller]
     pub(crate) fn vector_store(

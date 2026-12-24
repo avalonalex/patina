@@ -831,23 +831,23 @@ mod cycle_tests {
 
     #[test]
     fn a_circular_list_is_labelled() {
-        let mut heap = Heap::new();
-        let xs = circular_list(&mut heap);
+        let heap = Heap::new();
+        let xs = circular_list(&heap);
         assert_eq!(format_tagged(xs, &heap), "#0=(1 2 . #0#)");
     }
 
     #[test]
     fn a_second_reference_to_a_labelled_node_is_its_label() {
-        let mut heap = Heap::new();
-        let xs = circular_list(&mut heap);
+        let heap = Heap::new();
+        let xs = circular_list(&heap);
         let v = heap.alloc_vector(vec![xs, xs]);
         assert_eq!(format_tagged(v, &heap), "#(#0=(1 2 . #0#) #0#)");
     }
 
     #[test]
     fn a_cycle_into_the_middle_of_a_list_breaks_the_spine_there() {
-        let mut heap = Heap::new();
-        let xs = circular_list(&mut heap);
+        let heap = Heap::new();
+        let xs = circular_list(&heap);
         let a = heap.intern_symbol("a");
         let outer = heap.alloc_pair(a, xs);
         assert_eq!(format_tagged(outer, &heap), "(a . #0=(1 2 . #0#))");

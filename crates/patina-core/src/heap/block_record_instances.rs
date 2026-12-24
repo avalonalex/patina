@@ -84,7 +84,7 @@ fn read_poison(record: TaggedValue) -> ! {
 impl Heap {
     /// Allocate a native record instance of the type `record_type`, a
     /// `RecordType` object, its fields copied from `fields`: only the funnel
-    /// writes them afterwards, through `&mut Heap` (#708, #1024).
+    /// writes them afterwards (#708, #1024).
     ///
     /// # Panics
     ///
