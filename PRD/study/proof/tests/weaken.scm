@@ -1,6 +1,8 @@
-;;; weaken.scm GUARD KERNEL OUT: copy kernel.scm with one guard switched off.
+;;; weaken.scm NAME KERNEL OUT: copy kernel.scm with one guard or one rule
+;;; switched off.  Without a guard the kernel accepts something false (see
+;;; corpus-paradox.scm); without a rule it refuses something true (see needs.scm).
 ;;; The text to change must be there exactly once, so this fails when the kernel
-;;; is edited and nobody looked at what that does to the paradoxes.
+;;; is edited and nobody looked at what that does.
 ;;;
 ;;; The kernel also checks the recursors it makes, and that check catches two of
 ;;; these mistakes a second time.  For those two it is switched off as well.
@@ -28,7 +30,14 @@
      ,recursor-check)
     (undeclared-universe ("(refuse \"undeclared universe parameter\" name p)" "#f"))
     (declared-twice ("(if (environment-ref env name) (refuse \"already declared\" name))" "#f"))
-    (standard-equality ("(if (not (standard-equality? env))" "(if #f"))))
+    (standard-equality ("(if (not (standard-equality? env))" "(if #f"))
+    ;; rules
+    (recursors-compute ("((recursor) (reduce-recursor env d head (term-args t)))" "((recursor) #f)"))
+    (quotients-compute ("((quotient) (reduce-quotient env d (term-args t)))" "((quotient) #f)"))
+    (proofs-are-equal ("((proof-eq env a b) => (lambda (r) (eq? r 'yes)))" "(#f #f)"))
+    (K ("(and (recursor-k? r) (nullary-constructor env r major))" "#f"))
+    (eta ("(and (lam? a) (not (lam? b))" "(and #f"))
+    (level-laws ("(or (level-same? a b) (and (level<=? a b) (level<=? b a)))" "(level-same? a b)"))))
 
 (define (read-text file)
   (call-with-input-file file
@@ -45,14 +54,14 @@
             (else (loop (+ i 1)))))))
 (define (change text guard from to)
   (let ((at (find text from 0)))
-    (if (not at) (error "the text of this guard is not in the kernel" guard))
-    (if (find text from (+ at 1)) (error "the text of this guard is in the kernel twice" guard))
+    (if (not at) (error "this text is not in the kernel" guard))
+    (if (find text from (+ at 1)) (error "this text is in the kernel twice" guard))
     (string-append (substring text 0 at) to
                    (substring text (+ at (string-length from)) (string-length text)))))
 
 (define args (command-line))
 (define guard-name (string->symbol (list-ref args 1)))
-(define entry (or (assq guard-name guards) (error "no such guard" guard-name)))
+(define entry (or (assq guard-name guards) (error "no such guard or rule" guard-name)))
 (define weakened
   (let loop ((text (read-text (list-ref args 2))) (changes (cdr entry)))
     (if (null? changes)

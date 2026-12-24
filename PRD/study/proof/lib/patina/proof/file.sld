@@ -3,5 +3,5 @@
 ;; a theorem in a file has to convince the kernel a second time.
 (define-library (patina proof file)
   (import (scheme base) (scheme cxr) (scheme read) (scheme write) (patina proof kernel))
-  (export write-declarations check-declarations)
+  (export write-declarations check-declarations add-datum!)
   (include "file.scm"))
