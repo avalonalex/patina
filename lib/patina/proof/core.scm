@@ -133,3 +133,15 @@
       (let ((n (fresh (let-name t) scope)))
         (list 'let (list (list n (show (let-type t) scope) (show (let-value t) scope)))
               (show (let-body t) (cons n scope))))))))
+
+;; Add one declaration written in core notation:
+;;   (axiom name (u ...) type)          (def name (u ...) type value)
+;;   (theorem name (u ...) type value)
+(define (run-core env d)
+  (case (car (parts d 1 'more))
+    ((axiom) (parts d 4) (add-axiom! env (cadr d) (caddr d) (core->term (cadddr d))))
+    ((def) (parts d 5) (add-definition! env (cadr d) (caddr d) (core->term (cadddr d))
+                            (core->term (car (cddddr d)))))
+    ((theorem) (parts d 5) (add-theorem! env (cadr d) (caddr d) (core->term (cadddr d))
+                             (core->term (car (cddddr d)))))
+    (else (error "unknown declaration" d))))

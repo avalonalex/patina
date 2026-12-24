@@ -1,13 +1,16 @@
 ;; The trusted part of `(patina proof)`: a small proof checker after the kernel
-;; of Lean 4 (#1219).  So far universe levels and terms (#1220); the checker
-;; itself comes with #1221.
+;; of Lean 4 (#1219).  So far universe levels, terms and the checker; data types
+;; come with #1222.
+;;
+;; Nothing outside this library can make a declaration, so a theorem that is in an
+;; environment got there through `add-theorem!`, which checked it.
 ;;
 ;; An experiment: until #1229 is finished, names here may change without notice.
-;; PRD/proof/PROOF_DESIGN.md explains every line, levels in chapter 3 and terms
-;; in chapter 4.  Portable on purpose: R7RS-small and SRFI 69, nothing of
-;; Patina's own, so that chibi and Gauche run the same tests.
+;; PRD/proof/PROOF_DESIGN.md explains every line, in chapters 3 to 6.  Portable
+;; on purpose: R7RS-small and SRFI 69, nothing of Patina's own, so that chibi and
+;; Gauche run the same tests.
 (define-library (patina proof kernel)
-  (import (scheme base))
+  (import (scheme base) (scheme cxr) (srfi 69))
   (export
    ;; levels
    level-zero level-succ level-max level-imax level-param
@@ -26,5 +29,15 @@
    (rename door:abstract abstract) (rename door:abstract* abstract*)
    (rename door:lam-over lam-over) (rename door:pi-over pi-over)
    (rename door:instantiate-level-params instantiate-level-params)
+   ;; environments and declarations
+   make-environment environment? environment-ref environment-declarations
+   declaration? declaration-kind declaration-name
+   (rename door:declaration-params declaration-params)
+   declaration-type declaration-value declaration-height declaration-data
+   (rename door:add-axiom! add-axiom!) (rename door:add-definition! add-definition!)
+   (rename door:add-theorem! add-theorem!)
+   ;; the judgements
+   (rename door:infer infer) type-of-checked (rename door:whnf whnf) (rename door:whnf-core whnf-core)
+   (rename door:def-eq? def-eq?) (rename door:prop? prop?)
    set-step-limit!)
   (include "kernel.scm"))

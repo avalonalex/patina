@@ -1,0 +1,182 @@
+;; The door of `(patina proof)`'s kernel: what other libraries hand over and get back.
+;;
+;; That are pairs, which anybody can change, values that are no terms at all, and
+;; terms that ask for more work than there is time.  Each of the first few tests is
+;; an attempt to prove `False` by changing a list after the kernel has looked at it.
+;; They work on a kernel that keeps such a list or gives its own away.
+
+(import (scheme base) (scheme cxr) (patina proof kernel) (patina proof core) (srfi 64))
+
+(test-begin "proof door")
+
+(define (declare! env . ds) (for-each (lambda (d) (run-core env d)) ds))
+(define-syntax outcome
+  (syntax-rules ()
+    ((_ body ...)
+     (guard (e ((error-object? e) (error-object-message e))) body ... 'accepted))))
+
+(define (start)
+  (let ((env (make-environment)))
+    (declare! env
+      '(axiom True () Prop) '(axiom True.intro () True) '(axiom False () Prop)
+      '(axiom Nat () Type) '(axiom Nat.zero () Nat) '(axiom Nat.succ () (-> Nat Nat))
+      '(axiom Pair () (-> Nat Nat Nat))
+      '(axiom Eq (u) (forall ((A (Sort u))) (-> A A Prop)))
+      '(axiom Eq.refl (u) (forall ((A (Sort u)) (a A)) ((@ Eq u) A a a)))
+      '(axiom zero-ne-one () (-> ((@ Eq 1) Nat 0 1) False))
+      ;; At level 0 this is true, since any two proofs are equal.  At level 1 it is false.
+      '(def AllEqual (u) Prop (forall ((A (Sort u)) (a A) (b A)) ((@ Eq u) A a b))))
+    env))
+
+;; ---------------------------------------------------------------------------
+;; Lists that are changed afterwards
+;; ---------------------------------------------------------------------------
+
+;; Prove AllEqual at level 0, turn the 0 into a 1, and use it on 0 and 1.
+(define proof '(fun ((A Prop) (a A) (b A)) ((@ Eq.refl 0) A a)))
+(define boom '(theorem boom () False (zero-ne-one (all-equal Nat 0 1))))
+(define level-one (level-succ level-zero))
+(define mismatch "(kernel) type mismatch:")
+
+(test-equal "nothing changed" mismatch
+  (let ((env (start)))
+    (declare! env `(theorem all-equal () (@ AllEqual 0) ,proof))
+    (outcome (declare! env boom))))
+(test-equal "the levels given to mk-const" mismatch
+  (let ((env (start)) (levels (list level-zero)))
+    (add-theorem! env 'all-equal '() (mk-const 'AllEqual levels) (core->term proof))
+    (set-car! levels level-one)
+    (outcome (declare! env boom))))
+(test-equal "the levels const-levels answers" mismatch
+  (let ((env (start)))
+    (declare! env `(theorem all-equal () (@ AllEqual 0) ,proof))
+    (set-car! (const-levels (declaration-type (environment-ref env 'all-equal))) level-one)
+    (outcome (declare! env boom))))
+
+;; First u v is AllEqual u.  With the parameters exchanged, First 0 1 is AllEqual 1.
+(test-equal "the parameters given to add-definition!" mismatch
+  (let ((env (start)) (params (list 'u 'v)))
+    (add-definition! env 'First params (core->term 'Prop) (core->term '(@ AllEqual u)))
+    (declare! env `(theorem all-equal () (@ First 0 1) ,proof))
+    (set-car! params 'v) (set-car! (cdr params) 'u)
+    (outcome (declare! env boom))))
+(test-equal "the parameters declaration-params answers" mismatch
+  (let ((env (start)))
+    (declare! env (list 'def 'First (list 'u 'v) 'Prop '(@ AllEqual u))
+              `(theorem all-equal () (@ First 0 1) ,proof))
+    (let ((params (declaration-params (environment-ref env 'First))))
+      (set-car! params 'v) (set-car! (cdr params) 'u))
+    (outcome (declare! env boom))))
+
+;; With these two nothing false could be proved: what the kernel would say of `a`
+;; afterwards is a case of what it said before.  They are copied all the same.
+(test-equal "the parameters given to add-axiom!" '(u v)
+  (let ((env (start)) (params (list 'u 'v)))
+    (add-axiom! env 'a params (core->term '(Sort (max u v))))
+    (set-car! params 'w)
+    (declaration-params (environment-ref env 'a))))
+(test-equal "the parameters given to add-theorem!" '(u v)
+  (let ((env (start)) (params (list 'u 'v)))
+    (add-theorem! env 'a params (core->term 'True) (core->term 'True.intro))
+    (set-car! params 'w)
+    (declaration-params (environment-ref env 'a))))
+(test-equal "the list environment-declarations answers" 'True
+  (let ((env (start)))
+    (set-car! (environment-declarations env) 'nothing)
+    (declaration-name (car (environment-declarations env)))))
+
+;; ---------------------------------------------------------------------------
+;; What is no term, level or name
+;; ---------------------------------------------------------------------------
+
+;; Where the reason is #t, the words are those of the Scheme system: there the
+;; kernel trips over the value, and nothing is declared.
+(define-syntax refused
+  (syntax-rules ()
+    ((_ what reason (env) expression)
+     (test-equal what '(reason #f)
+       (let ((env (start)))
+         (list (guard (e (#t (or (eq? reason #t) (error-object-message e)))) expression 'accepted)
+               (environment-ref env 'a)))))))
+(define nat (mk-const 'Nat '()))
+(refused "a number for a level" #t (env) (add-axiom! env 'a '() (mk-sort 5)))
+(refused "a number inside a level" #t (env)
+         (add-axiom! env 'a '(u) (mk-sort (level-max (level-param 'u) 5))))
+(refused "a number for a term" #t (env) (add-axiom! env 'a '() (mk-app nat 5)))
+(refused "half a variable" #t (env)
+         (add-definition! env 'a '() (core->term '(-> Nat Nat Nat))
+                          (mk-lam 'x nat (mk-lam 'y nat (mk-bvar 1/2) 'explicit) 'explicit)))
+(refused "a string for a name" "(kernel) a name must be a symbol" (env)
+         (add-axiom! env "a" '() nat))
+(refused "a number for a level parameter"
+         "(kernel) universe parameters must be a list of symbols" (env)
+         (add-axiom! env 'a '(5) nat))
+(refused "a symbol for the level parameters" #t (env) (add-axiom! env 'a 'u nat))
+(refused "an improper list of level parameters" #t (env) (add-axiom! env 'a '(u . v) nat))
+
+;; ---------------------------------------------------------------------------
+;; Questions that would take hours
+;; ---------------------------------------------------------------------------
+
+(define gave-up "(kernel) gave up; steps allowed:")
+
+;; Each line uses the one before it twice, so this is a tree with 2^60 leaves.
+(define big
+  `(def big () (-> Nat Nat)
+     (fun ((x Nat))
+       ,(let loop ((i 0) (x 'x))
+          (if (= i 60)
+              x
+              (let ((y (string->symbol (string-append "x" (number->string i)))))
+                `(let ((,y Nat (Pair ,x ,x))) ,(loop (+ i 1) y))))))))
+(set-step-limit! 20000)
+(test-equal "a term that doubles 60 times" (list gave-up #f)
+  (let ((env (start)))
+    (list (outcome (declare! env big)) (environment-ref env 'big))))
+
+;; 26 parameters, each 0 or not: 2^26 cases.
+(define letters '(a b c d e f g h i j k l m n o p q r s t u v w x y z))
+(define (maximum names)
+  (if (null? (cdr names)) (car names) (list 'max (car names) (maximum (cdr names)))))
+(test-equal "a level with 26 parameters" gave-up
+  (outcome (declare! (start) `(def big ,letters (Sort (succ (succ ,(maximum letters))))
+                                (Sort (succ ,(maximum (reverse letters))))))))
+
+;; T0 at u is Sort u, and each of the others is the one before at a level that
+;; holds u twice.
+(define (T i) (string->symbol (string-append "T" (number->string i))))
+(test-equal "a level that doubles 40 times" gave-up
+  (let ((env (start)))
+    (declare! env '(def T0 (u) (Sort (succ u)) (Sort u)))
+    (do ((i 1 (+ i 1))) ((> i 40))
+      (declare! env `(def ,(T i) (u) (Sort (succ u)) (@ ,(T (- i 1)) (max u (imax 1 u))))))
+    (outcome (declare! env '(def big () (@ T40 1) Nat)))))
+
+;; Each question starts with a full supply of steps, also after one that gave up.
+(set-step-limit! 2000)
+(define env (start))
+(define sum (core->term '(Pair 1 2)))
+(define questions
+  (list (list 'level-substitute
+              (lambda () (level-substitute (level-max (level-param 'u) (level-param 'v)) '(u) (list level-one))))
+        (list 'level=? (lambda () (level=? (level-param 'u) (level-param 'u))))
+        (list 'level<=? (lambda () (level<=? (level-param 'u) (level-max (level-param 'v) (level-param 'u)))))
+        (list 'infer (lambda () (infer env sum)))
+        (list 'type-of-checked (lambda () (type-of-checked env sum)))
+        (list 'whnf (lambda () (whnf env sum)))
+        (list 'whnf-core (lambda () (whnf-core env sum)))
+        (list 'def-eq? (lambda () (def-eq? env sum (core->term '(Pair 1 1)))))
+        (list 'prop? (lambda () (prop? env nat)))
+        (list 'add-axiom! (lambda () (add-axiom! env 'a1 '() nat)))
+        (list 'add-definition! (lambda () (add-definition! env 'a2 '() nat sum)))
+        (list 'add-theorem!
+              (lambda () (add-theorem! env 'a3 '() (core->term 'True) (core->term 'True.intro))))))
+(test-equal "after giving up, each question is answered"
+  (map (lambda (q) (list gave-up (car q) 'accepted)) questions)
+  (map (lambda (q)
+         (let ((before (outcome (declare! env big))))
+           (list before (car q) (outcome ((cadr q))))))
+       questions))
+(set-step-limit! 5000000)
+
+(test-end)

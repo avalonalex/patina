@@ -1,0 +1,163 @@
+;; What `(patina proof)`'s kernel answers when it is asked something.  A declaration
+;; shows only whether the last answer was yes.  Here are the others, and the
+;; declarations that are not even written properly.
+
+(import (scheme base) (scheme cxr) (scheme write) (patina proof kernel) (patina proof core) (srfi 64))
+
+(test-begin "proof questions")
+
+(define env (make-environment))
+(for-each
+ (lambda (d) (run-core env d))
+ '((axiom True () Prop) (axiom True.intro () True)
+   (axiom Nat () Type) (axiom Nat.zero () Nat) (axiom Nat.succ () (-> Nat Nat))
+   (axiom f () (-> Nat Nat Nat))
+   (def same (u) (forall ((A (Sort u))) (-> A A)) (fun ((A (Sort u)) (a A)) a))
+   (def id () (-> Nat Nat) (fun ((n Nat)) n))
+   (def one () Nat 1)
+   (def one-too () Nat (id one))
+   (def Number () Type Nat)
+   (def swap () (-> Nat Nat Nat) (fun ((x Nat) (y Nat)) (f y x)))
+   (theorem self () (forall ((p Prop)) (-> p p)) (fun ((p Prop) (h p)) h))))
+(define-syntax outcome
+  (syntax-rules ()
+    ((_ body) (guard (e ((error-object? e) (error-object-message e))) body))))
+(define (type-of x) (outcome (term->core (infer env (core->term x)))))
+(define (believed x) (outcome (term->core (type-of-checked env (core->term x)))))
+(define (same? x y) (outcome (def-eq? env (core->term x) (core->term y))))
+
+;; ---------------------------------------------------------------------------
+;; Which type
+;; ---------------------------------------------------------------------------
+
+(test-equal "types"
+  '(Type (Type 1) Nat (-> Nat Nat) (-> Prop Prop) Type Prop (Sort (imax (succ u) u))
+    (forall ((p Prop)) (-> p p)) Nat ((fun ((A Type)) A) Nat))
+  (map type-of
+       '(Prop Type 2 (f 1) (fun ((p Prop)) (-> p p)) (-> Nat Nat) (-> Nat True) (forall ((A (Sort u))) A)
+         self (let ((x Nat 1)) (f x x)) ((@ same 1) ((fun ((A Type)) A) Nat) 1))))
+(test-equal "without checking, the same types" #t
+  (let ((terms '(Prop 2 (f 1) (fun ((n Nat)) (f n n)) (-> Nat True) (let ((x Nat 1)) (f x x)))))
+    (equal? (map type-of terms) (map believed terms))))
+;; This is why there are two procedures: the second answers for a wrong term too.
+(test-equal "a wrong argument, checked and believed" '("(kernel) type mismatch:" (-> Nat Nat))
+  (list (type-of '(f True.intro)) (believed '(f True.intro))))
+(test-equal "no type"
+  '("(kernel) unknown constant" "(kernel) wrong number of universe levels" "(kernel) applied, but not a function"
+    "(kernel) not a type" "(kernel) not a type")
+  (map type-of '(nobody (@ Nat 1) (1 1) (fun ((x 1)) x) (-> Nat 1))))
+
+;; Three answers, not two.  Lean once took the third for "no" (lean4#14807).
+(test-equal "is it a proposition?" '(#t #t #f #f "(kernel) not a type")
+  (map (lambda (x) (outcome (prop? env (core->term x))))
+       '(True (forall ((A Type)) True) Nat Prop 1)))
+
+;; ---------------------------------------------------------------------------
+;; Computing
+;; ---------------------------------------------------------------------------
+
+(define (normal x) (term->core (whnf env (core->term x))))
+(define (normal-core x) (term->core (whnf-core env (core->term x))))
+(test-equal "to the outermost form, and no further"
+  '((f 2 1) (Nat.succ (id 0)) (fun ((n Nat)) (id n)) (-> Number Nat) Nat (Nat.succ Nat.zero))
+  (map (lambda (x)
+         (let loop ((x (normal x)))                     ; numbers are easier to read
+           (cond ((equal? x 'Nat.zero) x)
+                 ((equal? x '(f (Nat.succ (Nat.succ Nat.zero)) (Nat.succ Nat.zero))) '(f 2 1))
+                 ((equal? x '(Nat.succ (id Nat.zero))) '(Nat.succ (id 0)))
+                 (else x))))
+       '((swap 1 2) (Nat.succ (id 0)) ((@ same 1) (-> Nat Nat) (fun ((n Nat)) (id n)))
+         (-> Number Nat) Number one-too)))
+(test-equal "without definitions" '((swap Nat.zero) one (f one))
+  (map normal-core '(((fun ((g (-> Nat Nat Nat))) (g 0)) swap) (let ((x Nat one)) x)
+                     (let ((x Nat one)) ((fun ((y Nat)) (f y)) x)))))
+(test-equal "a theorem is not unfolded" '(self True) (normal '(self True)))
+(test-equal "a function with one binder, given two arguments" '(f Nat.zero)
+  (normal '((fun ((g (-> Nat Nat Nat))) g) f 0)))
+(test-equal "a let with arguments behind it" '(f Nat.zero one)
+  (normal '((let ((x Nat 0)) (fun ((y Nat)) (f x y))) one)))
+
+;; ---------------------------------------------------------------------------
+;; Equal by computing
+;; ---------------------------------------------------------------------------
+
+(test-equal "equal" '(#t #t #t #t #t #t #t #t)
+  (map (lambda (p) (same? (car p) (cadr p)))
+       '((one 1) (one-too one) (Number Nat) ((-> Number Nat) (-> Nat Number)) ((swap 1 one) (f one 1))
+         (f (fun ((x Nat) (y Nat)) (f x y))) ((Sort (max 1 0)) Type)
+         ((fun ((x Nat)) (id x)) (fun ((y Nat)) y)))))
+(test-equal "not equal" '(#f #f #f #f #f #f #f #f)
+  (map (lambda (p) (same? (car p) (cadr p)))
+       '((one 2) (swap f) (Nat Type) (Nat (-> Nat Nat)) ((f 1) (f 2)) ((f 1) (f 1 1)) (Prop Type)
+         ((fun ((x Nat)) x) (fun ((x Nat)) one)))))
+;; Two proofs are equal if they prove the same, and only then.
+(define self-too '(fun ((p Prop) (h p)) ((fun ((k p)) k) h)))
+(test-equal "two proofs of one statement" '(#t #t)
+  (list (same? 'self self-too) (same? 'True.intro '(self True True.intro))))
+(test-equal "proofs of two statements" #f (same? 'True.intro 'self))
+(test-equal "two statements" #f (same? 'True '(forall ((p Prop)) (-> p p))))
+
+;; Each of these uses the one before twice, so to compute D40 takes 2^40 steps.  But
+;; the same definition with equal arguments gives equal results.
+(define (D i) (string->symbol (string-append "D" (number->string i))))
+(let ((env (make-environment)))
+  (for-each (lambda (d) (run-core env d))
+            '((axiom Nat () Type) (axiom Nat.zero () Nat) (def zero-too () Nat 0) (axiom D0 () (-> Nat Nat))))
+  (do ((i 1 (+ i 1))) ((> i 40))
+    (run-core env `(def ,(D i) () (-> Nat Nat) (fun ((n Nat)) (,(D (- i 1)) (,(D (- i 1)) n))))))
+  (set-step-limit! 20000)
+  (test-equal "arguments are compared before anything is unfolded" #t
+    (outcome (def-eq? env (core->term '(D40 0)) (core->term '(D40 zero-too)))))
+  (test-equal "the higher definition is unfolded first" #t
+    (outcome (def-eq? env (core->term '(D40 0)) (core->term '(D39 (D39 zero-too))))))
+  (set-step-limit! 5000000))
+
+;; ---------------------------------------------------------------------------
+;; Environments
+;; ---------------------------------------------------------------------------
+
+(test-equal "declarations, in their order"
+  '((True axiom) (True.intro axiom) (Nat axiom) (Nat.zero axiom) (Nat.succ axiom) (f axiom)
+    (same definition) (id definition) (one definition) (one-too definition) (Number definition) (swap definition) (self theorem))
+  (map (lambda (d) (list (declaration-name d) (declaration-kind d))) (environment-declarations env)))
+(test-equal "what is kept of a definition" '(definition same (u) (forall ((A (Sort u))) (-> A A)) (fun ((A (Sort u)) (a A)) a))
+  (let ((d (environment-ref env 'same)))
+    (list (declaration-kind d) (declaration-name d) (declaration-params d)
+          (term->core (declaration-type d)) (term->core (declaration-value d)))))
+(test-equal "an axiom has no value, an unknown name no declaration" '(#f #f)
+  (list (declaration-value (environment-ref env 'f)) (environment-ref env 'nobody)))
+;; One more than the highest that a definition mentions, so that the higher of two
+;; can be unfolded first.
+(test-equal "heights" '(0 1 1 2 1 0)
+  (map (lambda (name) (declaration-height (environment-ref env name))) '(f id one one-too swap self)))
+(test-equal "another environment knows nothing of it" #f (environment-ref (make-environment) 'Nat))
+(test-equal "a declaration that was refused is not there" '("(kernel) type mismatch:" #f 13)
+  (let ((said (outcome (run-core env '(def wrong () Nat True.intro)))))
+    (list said (environment-ref env 'wrong) (length (environment-declarations env)))))
+
+;; ---------------------------------------------------------------------------
+;; Declarations that are not written properly
+;; ---------------------------------------------------------------------------
+
+;; Refused, and for this reason: a part too many must not be passed over.
+(define (written x) (let ((p (open-output-string))) (write x p) (get-output-string p)))
+(define (refused message d)
+  (test-equal (written d) message (outcome (begin (run-core env d) 'accepted))))
+(for-each
+ (lambda (d) (refused "malformed" d))
+ '((axiom a () True True) (axiom a ()) (axiom) (axiom . a)
+   (def T () Type) (def T () Type Nat Nat)
+   (theorem a () True) (theorem a () True True.intro True.intro)
+   (axiom a () (forall ((p Prop Prop)) p))
+   (axiom a () (forall ((p Prop)) p True))
+   (axiom a () (let ((x Type Prop) (y Type Prop)) True))
+   (theorem a () True (True.intro . True.intro))
+   () T 5))
+(refused "unknown declaration" '(data T () Type))
+(refused "(kernel) universe parameters must be a list of symbols" '(axiom a 5 True))
+(refused "(kernel) a name must be a symbol" '(axiom 5 () True))
+(refused "(kernel) unknown constant"            ; the last _ is the statement, not what the arrow takes
+         '(theorem a () (forall ((_ Prop) (h (-> Prop _))) False)
+            (fun ((p Prop) (h (forall ((q Prop)) q))) (h False))))
+
+(test-end)
