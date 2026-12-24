@@ -145,7 +145,7 @@
 (test-equal "have" '((fun ((h True)) h) True.intro) (full '(have (h : True) True.intro h)))
 (test-equal "have hides the proof" "type mismatch"
   (full '(have (n : Nat) 1 (the (= n 1) Eq.refl))))
-(test-equal "by needs tactics" "no tactics loaded" (full-as 'True '(by (rfl))))
+(test-equal "by" '((fun ((h True)) h) True.intro) (full-as 'True '(by (have (h : True) True.intro) (exact h))))
 
 (test-equal "match" '(fun ((n Nat)) ((@ Nat.rec 1) (fun ((t Nat)) Nat) Nat.zero (fun ((k Nat) (ih Nat)) k) n))
   (full '(fun ((n : Nat)) (match n (zero 0) ((succ k) k)))))

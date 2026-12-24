@@ -70,8 +70,8 @@
                     (begin (display "--- after ") (display t) (newline) (show-goals))))
               ts)
     (if (pair? goals)
-        (proof-error "unsolved goals"
-                     (map (lambda (g) (list '⊢ (show-term (goal-type g)))) goals)))
+        (apply proof-error "unsolved goals"
+               (apply append (map (lambda (g) (list "⊢" (show-term (goal-type g)))) goals))))
     (set! goals outer)))
 
 (define (run-tactics g ts) (run-block g ts))
