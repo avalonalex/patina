@@ -9,7 +9,7 @@
 //! - **Pairs**: Cons cells `(car . cdr)`
 //! - **Vectors**: Mutable arrays
 //! - **Strings**: Immutable UTF-8 strings
-//! - **Objects**: Other types (BigInt, Rational, Symbol, etc.)
+//! - **Objects**: The kinds not yet in the collector's blocks (#1056)
 //!
 //! ## Memory Management
 //!
@@ -25,6 +25,7 @@
 mod account;
 mod arena_space;
 pub mod attrs;
+mod block_bignums;
 mod block_boxes;
 mod block_bytevectors;
 mod block_closures;
@@ -119,8 +120,6 @@ pub use finalize::teardown;
 use handles::{HandleTable, Owned, OwnedEnvironment};
 pub use host_payloads::HostId;
 pub(crate) use host_payloads::{HostPayload, HostPayloadTable};
-use num_bigint::BigInt;
-use num_rational::BigRational;
 // What a `SlotVisitor` takes (5a.3, #1053).
 pub use patina_gc::{Address, HeapSlot, Word};
 pub use port_table::PortId;
@@ -528,8 +527,6 @@ pub struct IdentifierData {
 /// would name without owning.
 #[derive(Debug)]
 pub enum HeapObjectData {
-    BigInt(BigInt),
-    Rational(BigRational),
     Record {
         /// Its type's word, a `RecordType` object (4g.4, #1022): traced, and
         /// what `%record-type-of` answers, so a type read from a record is
@@ -582,8 +579,6 @@ impl HeapObjectData {
     #[inline]
     pub fn object_type(&self) -> HeapObjectType {
         match self {
-            HeapObjectData::BigInt(_) => HeapObjectType::BigInt,
-            HeapObjectData::Rational(_) => HeapObjectType::Rational,
             HeapObjectData::Record { .. } => HeapObjectType::Record,
             HeapObjectData::Values(_) => HeapObjectType::Values,
             HeapObjectData::VmContinuation { .. } => HeapObjectType::VmContinuation,
@@ -638,7 +633,7 @@ pub enum SpineEnd<V = TaggedValue> {
 /// ```
 #[derive(Debug)]
 pub struct Heap {
-    /// Generic object storage (BigInt, Rational, Symbol, etc.)
+    /// Generic object storage: the kinds #1056 has yet to move
     objects: Vec<HeapObjectData>,
 
     /// The one symbol of each name interned (`heap/symbols.rs`).
@@ -1487,16 +1482,6 @@ impl Heap {
     // Generic Object Operations
     // =========================================================================
 
-    /// Allocate a BigInt
-    pub fn alloc_bigint(&mut self, n: BigInt) -> TaggedValue {
-        self.alloc_object(HeapObjectData::BigInt(n))
-    }
-
-    /// Allocate a Rational
-    pub fn alloc_rational(&mut self, r: BigRational) -> TaggedValue {
-        self.alloc_object(HeapObjectData::Rational(r))
-    }
-
     /// Allocate a native record instance of the type `record_type`, a
     /// `RecordType` object, its fields copied from `fields`: only the funnel
     /// writes them afterwards, through `&mut Heap` (#708, #1024).
@@ -2211,8 +2196,8 @@ impl Heap {
     /// kind laid out in a block has no `HeapObjectData` to lend, so nothing
     /// outside this module matches on one. Code outside asks the kind
     /// ([`Heap::get_object_type`]) and reads through the accessors: a
-    /// payload that changes is answered by value (#708, #930), and a bignum,
-    /// a rational and a descriptor's link table as a copy or a count. A
+    /// payload that changes is answered by value (#708, #930), and a
+    /// descriptor's link table as a count. A
     /// slice or a string that does not change is still lent by its own
     /// accessor (a values object's elements, a symbol's name, a
     /// bytevector's bytes) until its kind moves to a block (stage 5d).
@@ -2285,18 +2270,6 @@ impl Heap {
     //
     // These methods check if a TaggedValue is a specific object type.
     // They provide TaggedValue parity with Value's type checking.
-
-    /// Check if value is a BigInt
-    #[inline]
-    pub fn is_bigint(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::BigInt(_))
-    }
-
-    /// Check if value is a Rational
-    #[inline]
-    pub fn is_rational(&self, tv: TaggedValue) -> bool {
-        tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::Rational(_))
-    }
 
     /// Is this value callable? Covers the closure tag, the native `Procedure`
     /// variant, VM closures, VM continuation refs, and parameter objects —
@@ -2522,13 +2495,13 @@ impl Heap {
                 Some(BlockObject::Port) => "port",
                 Some(BlockObject::Macro) => "macro",
                 Some(BlockObject::Bytevector) => "bytevector",
+                Some(BlockObject::Bignum) => "integer",
+                Some(BlockObject::Ratnum) => "rational",
                 None => "unknown",
             };
         }
         if tv.is_arena_object() {
             match self.get_object(tv) {
-                HeapObjectData::BigInt(_) => "integer",
-                HeapObjectData::Rational(_) => "rational",
                 HeapObjectData::Record { .. } => "record",
                 HeapObjectData::Values(_) => "values",
                 HeapObjectData::VmContinuation { .. } => "continuation",
@@ -2549,23 +2522,17 @@ impl Heap {
     /// Check if value is an integer (fixnum or bigint)
     #[inline]
     pub fn is_integer(&self, tv: TaggedValue) -> bool {
-        tv.is_fixnum()
-            || (tv.is_arena_object() && matches!(self.get_object(tv), HeapObjectData::BigInt(_)))
+        tv.is_fixnum() || self.is_bigint(tv)
     }
 
     /// Check if a number is exact (fixnum, BigInt, or Rational)
     #[inline]
     pub fn is_exact_number(&self, tv: TaggedValue) -> bool {
-        if tv.is_fixnum() {
-            return true;
-        }
-        if !tv.is_arena_object() {
-            return false;
-        }
-        matches!(
-            self.get_object(tv),
-            HeapObjectData::BigInt(_) | HeapObjectData::Rational(_)
-        )
+        tv.is_fixnum()
+            || matches!(
+                self.number(tv),
+                Some(HeapNumber::BigInt(_) | HeapNumber::Rational { .. })
+            )
     }
 
     /// Check if a number is inexact (Real, or Complex with any inexact part)
@@ -2599,11 +2566,8 @@ impl Heap {
             return false;
         };
         match number {
-            HeapNumber::BigInt(n) => n.sign() == num_bigint::Sign::NoSign,
-            HeapNumber::Rational(r) => {
-                use num_traits::Zero;
-                r.is_zero()
-            }
+            HeapNumber::BigInt(n) => n.is_zero(),
+            HeapNumber::Rational { num, .. } => self.is_exact_zero(num),
             _ => false,
         }
     }
@@ -2618,7 +2582,7 @@ impl Heap {
             return false;
         };
         match number {
-            HeapNumber::BigInt(_) | HeapNumber::Rational(_) | HeapNumber::Real(_) => true,
+            HeapNumber::BigInt(_) | HeapNumber::Rational { .. } | HeapNumber::Real(_) => true,
             HeapNumber::Complex { imag, .. } => self.is_exact_zero(imag),
         }
     }
@@ -2634,7 +2598,7 @@ impl Heap {
             return false;
         };
         match number {
-            HeapNumber::BigInt(_) | HeapNumber::Rational(_) => true,
+            HeapNumber::BigInt(_) | HeapNumber::Rational { .. } => true,
             HeapNumber::Real(f) => f.is_finite(),
             HeapNumber::Complex { real, imag } => {
                 self.is_exact_zero(imag) && self.numeric_is_finite(real).unwrap_or(false)
@@ -2654,10 +2618,7 @@ impl Heap {
         };
         match number {
             HeapNumber::BigInt(_) => true,
-            HeapNumber::Rational(r) => {
-                use num_bigint::BigInt;
-                r.denom() == &BigInt::from(1)
-            }
+            HeapNumber::Rational { den, .. } => den == TaggedValue::fixnum(1),
             HeapNumber::Real(f) => f.is_finite() && f.trunc() == f,
             HeapNumber::Complex { real, imag } => {
                 self.is_exact_zero(imag) && self.is_integer_r7rs(real)
@@ -2682,90 +2643,35 @@ impl Heap {
     /// R7RS eqv? - value equality for numbers, pointer equality otherwise
     #[inline]
     pub fn values_eqv(&self, a: TaggedValue, b: TaggedValue) -> bool {
-        use num_bigint::BigInt;
-
         // Fast path: identical raw values
         if a.raw() == b.raw() {
             return true;
         }
 
-        // Check if both are fixnums (already handled by raw comparison above)
-        // If one is fixnum and other isn't, check for BigInt equivalence
-        if a.is_fixnum() {
-            if b.is_arena_object()
-                && let Some(b_big) = self.bigint_ref(b)
-            {
-                return BigInt::from(a.as_fixnum_unchecked()) == *b_big;
-            }
-            return false;
+        // Numbers are compared by value, all of them in the blocks since
+        // 5d.4 (#1056). Any other object is its word (4g.7, #1025), which
+        // the compare above answers, but a relinked name's symbol.
+        if let Some(eqv) = self.numbers_eqv(a, b) {
+            return eqv;
         }
-        if b.is_fixnum() {
-            if a.is_arena_object()
-                && let Some(a_big) = self.bigint_ref(a)
-            {
-                return *a_big == BigInt::from(b.as_fixnum_unchecked());
-            }
-            return false;
-        }
-
-        // Both are heap objects - compare by type and value for numbers
-        if !a.is_arena_object() || !b.is_arena_object() {
-            if let Some(eqv) = self.block_numbers_eqv(a, b) {
-                return eqv;
-            }
-            return a.is_object() && b.is_object() && self.names_eqv(a, b);
-        }
-
-        match (self.get_object(a), self.get_object(b)) {
-            // BigInt comparison
-            (HeapObjectData::BigInt(a_val), HeapObjectData::BigInt(b_val)) => a_val == b_val,
-            // Rational comparison
-            (HeapObjectData::Rational(a_val), HeapObjectData::Rational(b_val)) => a_val == b_val,
-            // A procedure, a record type and a record are their slots
-            // (4g.7, #1025), which the raw compare above answers.
-            _ => false,
-        }
+        a.is_object() && b.is_object() && self.names_eqv(a, b)
     }
 
     /// R7RS equal? - deep structural equality
     /// Compares pairs, vectors, strings, and bytevectors recursively
     pub fn values_equal(&self, a: TaggedValue, b: TaggedValue) -> bool {
-        use num_bigint::BigInt;
-
         // Fast path: identical raw values
         if a.raw() == b.raw() {
             return true;
         }
 
-        // Check immediate values
-        if a.is_fixnum() && b.is_fixnum() {
-            return false; // Already checked by raw comparison
-        }
-
-        // Handle fixnum vs BigInt
-        if a.is_fixnum() {
-            if b.is_arena_object()
-                && let Some(b_big) = self.bigint_ref(b)
-            {
-                return BigInt::from(a.as_fixnum_unchecked()) == *b_big;
-            }
-            return false;
-        }
-        if b.is_fixnum() {
-            if a.is_arena_object()
-                && let Some(a_big) = self.bigint_ref(a)
-            {
-                return *a_big == BigInt::from(b.as_fixnum_unchecked());
-            }
-            return false;
+        // Numbers, by `eqv?`.
+        if let Some(eqv) = self.numbers_eqv(a, b) {
+            return eqv;
         }
 
         // Both are heap objects
         if !a.is_arena_object() || !b.is_arena_object() {
-            // Numbers, by `eqv?`.
-            if let Some(eqv) = self.block_numbers_eqv(a, b) {
-                return eqv;
-            }
             if let Some(equal) = self.bytevectors_equal(a, b) {
                 return equal;
             }
@@ -2773,10 +2679,6 @@ impl Heap {
         }
 
         match (self.get_object(a), self.get_object(b)) {
-            // Numeric types - use eqv? semantics
-            (HeapObjectData::BigInt(a_val), HeapObjectData::BigInt(b_val)) => a_val == b_val,
-            (HeapObjectData::Rational(a_val), HeapObjectData::Rational(b_val)) => a_val == b_val,
-
             // Native Record - deep structural comparison for equal?
             (
                 HeapObjectData::Record {
@@ -3127,8 +3029,8 @@ impl Heap {
         if let Some(hash) = self.bytevector_hash(tv) {
             return hash;
         }
-        // A flonum or a complex number, a block object
-        match self.block_number(tv) {
+        // A number that is no fixnum, a block object
+        match self.number(tv) {
             Some(HeapNumber::Real(f)) if f.is_nan() => return 0x7ff8000000000000,
             Some(HeapNumber::Real(f)) => return f.to_bits(),
             Some(HeapNumber::Complex { real, imag }) => {
@@ -3136,47 +3038,43 @@ impl Heap {
                 let h2 = self.tagged_value_hash_depth(imag, depth);
                 return h1.wrapping_mul(31).wrapping_add(h2);
             }
-            _ => {}
-        }
-        // Heap objects
-        if tv.is_arena_object() {
-            match self.get_object(tv) {
-                HeapObjectData::BigInt(n) => {
-                    use std::hash::{Hash, Hasher};
-                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                    n.hash(&mut hasher);
-                    return hasher.finish();
-                }
-                HeapObjectData::Rational(r) => {
-                    use std::hash::{Hash, Hasher};
-                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                    r.numer().hash(&mut hasher);
-                    r.denom().hash(&mut hasher);
-                    return hasher.finish();
-                }
-                // As `equal?` compares it (#1018): its type, by the
-                // type's name, then its fields, the first eight, as a vector's
-                // elements are hashed.
-                HeapObjectData::Record {
-                    record_type,
-                    fields,
-                } => {
-                    let mut h = self
-                        .record_type_hash(*record_type)
-                        .wrapping_mul(0x9e3779b97f4a7c15);
-                    if depth == 0 {
-                        return h;
-                    }
-                    h = h.wrapping_add(fields.len() as u64);
-                    for &field in fields.iter().take(8) {
-                        h = h
-                            .wrapping_mul(31)
-                            .wrapping_add(self.tagged_value_hash_depth(field, depth - 1));
-                    }
-                    return h;
-                }
-                _ => {}
+            Some(HeapNumber::BigInt(n)) => {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                n.to_bigint().hash(&mut hasher);
+                return hasher.finish();
             }
+            Some(HeapNumber::Rational { num, den }) => {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                let r = self.rational_of(num, den);
+                r.numer().hash(&mut hasher);
+                r.denom().hash(&mut hasher);
+                return hasher.finish();
+            }
+            None => {}
+        }
+        // As `equal?` compares it (#1018): its type, by the type's name, then
+        // its fields, the first eight, as a vector's elements are hashed.
+        if tv.is_arena_object()
+            && let HeapObjectData::Record {
+                record_type,
+                fields,
+            } = self.get_object(tv)
+        {
+            let mut h = self
+                .record_type_hash(*record_type)
+                .wrapping_mul(0x9e3779b97f4a7c15);
+            if depth == 0 {
+                return h;
+            }
+            h = h.wrapping_add(fields.len() as u64);
+            for &field in fields.iter().take(8) {
+                h = h
+                    .wrapping_mul(31)
+                    .wrapping_add(self.tagged_value_hash_depth(field, depth - 1));
+            }
+            return h;
         }
         // Any other object, in the arena or the blocks, is itself alone to
         // `equal?`: a procedure, a promise, a port. Until #1179 only an
@@ -3199,7 +3097,7 @@ impl Heap {
         }
         let number = self.number(tv)?;
         match number {
-            HeapNumber::BigInt(_) | HeapNumber::Rational(_) => Some(true),
+            HeapNumber::BigInt(_) | HeapNumber::Rational { .. } => Some(true),
             HeapNumber::Real(f) => Some(f.is_finite()),
             HeapNumber::Complex { real, imag } => {
                 // Complex is finite if both parts are finite
@@ -3220,7 +3118,7 @@ impl Heap {
         }
         let number = self.number(tv)?;
         match number {
-            HeapNumber::BigInt(_) | HeapNumber::Rational(_) => Some(false),
+            HeapNumber::BigInt(_) | HeapNumber::Rational { .. } => Some(false),
             HeapNumber::Real(f) => Some(f.is_infinite()),
             HeapNumber::Complex { real, imag } => {
                 // Complex is infinite if either part is infinite
@@ -3241,7 +3139,7 @@ impl Heap {
         }
         let number = self.number(tv)?;
         match number {
-            HeapNumber::BigInt(_) | HeapNumber::Rational(_) => Some(false),
+            HeapNumber::BigInt(_) | HeapNumber::Rational { .. } => Some(false),
             HeapNumber::Real(f) => Some(f.is_nan()),
             HeapNumber::Complex { real, imag } => {
                 // Complex is NaN if either part is NaN
@@ -3258,35 +3156,8 @@ impl Heap {
     //
     // These methods extract the underlying data from TaggedValues.
 
-    /// Get BigInt value (if value is a bigint), as a copy: nothing outside
-    /// the heap module is lent the object's payload (5a.0.5, #1053).
-    pub fn get_bigint(&self, tv: TaggedValue) -> Option<BigInt> {
-        self.bigint_ref(tv).cloned()
-    }
-
-    /// A bigint's payload, lent to the heap module's own comparisons.
-    #[inline]
-    fn bigint_ref(&self, tv: TaggedValue) -> Option<&BigInt> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::BigInt(n) => Some(n),
-            _ => None,
-        }
-    }
-
-    /// Get Rational value (if value is a rational), as a copy, as
-    /// [`Heap::get_bigint`] answers.
-    pub fn get_rational(&self, tv: TaggedValue) -> Option<BigRational> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::Rational(r) => Some(r.clone()),
-            _ => None,
-        }
-    }
+    // The bignum's and the ratnum's accessors are in
+    // `heap/block_bignums.rs` (5d.4, #1056).
 
     // The bytevector accessors are in `heap/block_bytevectors.rs` (5d.3,
     // #1056).
@@ -3713,8 +3584,8 @@ mod tests {
         // An object of the blocks hashes by its place in the data
         // (`an_object_of_the_blocks_keeps_one_hash_for_its_life`).
         let values = [
-            heap.alloc_bigint(1.into()),
-            heap.alloc_bigint(1.into()),
+            heap.values_from(vec![TaggedValue::NULL; 2]),
+            heap.values_from(vec![TaggedValue::NULL; 2]),
             heap.values_from(vec![]),
         ];
         let index_mix = |index: u64| {
@@ -4015,7 +3886,7 @@ mod tests {
     #[test]
     fn test_bigint_alloc() {
         let mut heap = Heap::new();
-        let n = heap.alloc_bigint(BigInt::from(12345));
+        let n = heap.alloc_bigint(12345.into());
 
         assert!(n.is_object());
         assert!(heap.is_bigint(n));
@@ -4026,7 +3897,7 @@ mod tests {
     fn test_rational_alloc() {
         use num_rational::Ratio;
         let mut heap = Heap::new();
-        let r = heap.alloc_rational(Ratio::new(BigInt::from(1), BigInt::from(2)));
+        let r = heap.alloc_rational(Ratio::new(1.into(), 2.into()));
 
         assert!(r.is_object());
         assert!(heap.is_rational(r));

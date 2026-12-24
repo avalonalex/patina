@@ -1,0 +1,12 @@
+fibfp     {'gc': 0.0, 'alloc': 0.2, 'prims': 42.7, 'interp': 57.1, 'other': 0.0}
+gcbench   {'gc': 3.1, 'alloc': 13.1, 'prims': 14.6, 'interp': 60.5, 'other': 8.8}
+matrix    {'gc': 0.3, 'alloc': 7.2, 'prims': 2.3, 'interp': 88.8, 'other': 1.4}
+maze      {'gc': 0.0, 'alloc': 2.6, 'prims': 9.2, 'interp': 85.8, 'other': 2.4}
+mazefun   {'gc': 0.0, 'alloc': 4.7, 'prims': 4.5, 'interp': 82.9, 'other': 7.9}
+nqueens   {'gc': 0.0, 'alloc': 1.7, 'prims': 1.8, 'interp': 95.7, 'other': 0.7}
+ntakl     {'gc': 0.0, 'alloc': 0.0, 'prims': 0.0, 'interp': 100.0, 'other': 0.0}
+nucleic   {'gc': 0.8, 'alloc': 3.2, 'prims': 13.2, 'interp': 80.7, 'other': 2.1}
+paraffins {'gc': 0.0, 'alloc': 7.7, 'prims': 9.7, 'interp': 46.0, 'other': 36.6}
+parsing   {'gc': 0.2, 'alloc': 6.8, 'prims': 9.2, 'interp': 78.3, 'other': 5.5}
+peval     {'gc': 0.3, 'alloc': 4.7, 'prims': 6.5, 'interp': 86.9, 'other': 1.6}
+pnpoly    {'gc': 0.0, 'alloc': 6.2, 'prims': 11.9, 'interp': 79.4, 'other': 2.4}

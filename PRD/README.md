@@ -43,7 +43,9 @@ All 5 priorities done. Archived at `PRD/ARCHIVE/phase1_cleanup_2026_03/PHASE1_CL
 
 `patina-vm` compiles `CoreExpr` IR to bytecode and implements the `Backend`
 trait. See the [VM decisions](../docs/VM_DECISIONS.md),
-[Track P](TRACK_P_PERFORMANCE_PRD.md) and the [GC PRD](GC_PRD.md).
+[Track P](TRACK_P_PERFORMANCE_PRD.md) and the [GC PRD](GC_PRD.md). The
+[JIT PRD](JIT_PRD.md), proposed on 2026-12-23, plans what follows the GC redesign:
+a faster interpreter, then compiled code.
 
 ### Phase 3: syntax-case (Procedural Macros)
 **Status**: Designed
@@ -80,6 +82,7 @@ the [design](proof/PROOF_DESIGN.md), which is also a course on how Lean 4 works.
 PRD/
 ├── MILESTONES.md                       # Achievement history
 ├── GC_PRD.md                           # GC redesign: design and plan
+├── JIT_PRD.md                          # Faster interpreter, then a Cranelift JIT (proposed)
 ├── PROOF_PRD.md                        # A small prover that works like Lean 4: plan
 ├── phase2/
 │   └── README.md                      # Phase 2A completion and follow-ons
@@ -87,7 +90,7 @@ PRD/
 │   └── SYNTAX_CASE_DESIGN.md           # Includes deferred mechanization (H5)
 ├── proof/
 │   └── PROOF_DESIGN.md                 # How Lean 4 works, and the prover's design
-└── study/                              # Research records; study/gc/ backs GC_PRD.md,
+└── study/                              # Research records; study/gc/ backs GC_PRD.md, study/jit/ backs JIT_PRD.md,
                                         # study/proof/ is the prover's prototype
 ```
 

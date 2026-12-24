@@ -34,6 +34,8 @@ const CHURN: &str = "(import (scheme base) (scheme lazy) (scheme write))
 (force (delay-force (delay 1)))
 (bytevector 1 2)
 (expt 2 100)
+(define-record-type held (make-held x) held? (x held-x))
+(make-held 1)
 (display \"done\")
 ";
 
@@ -191,9 +193,9 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
             16 * c.list("obj_variant")[2]
         );
         // Each variant's `Drop` flag, from its payload's types (#931): a
-        // bignum holds its limbs in a vector, until stage 5d.4; a flonum, a
-        // symbol (5c.6), a macro (5c.10) and a bytevector (5d.3) are in the
-        // collector's blocks, where nothing needs `Drop`. The bootstrap allocates the symbols
+        // record holds its fields in a box, until stage 5d.5; a flonum, a
+        // symbol (5c.6), a macro (5c.10), a bytevector (5d.3) and a bignum
+        // (5d.4) are in the collector's blocks, where nothing needs `Drop`. The bootstrap allocates the symbols
         // and macros, the program the others; a variant nothing allocated reads 0.
         let drops = c.list("variant_drop");
         assert_eq!(drops.len(), c.list("obj_variant").len(), "{backend:?}");
@@ -208,7 +210,9 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
         assert_eq!(drops[9], 0, "{backend:?}: Macro");
         assert!(c.list("obj_variant")[5] >= 1, "{backend:?}: bytevectors");
         assert_eq!(drops[5], 0, "{backend:?}: Bytevector");
-        assert_eq!(drops[0], 1, "{backend:?}: BigInt");
+        assert!(c.list("obj_variant")[0] >= 1, "{backend:?}: bignums");
+        assert_eq!(drops[0], 0, "{backend:?}: BigInt");
+        assert_eq!(drops[11], 1, "{backend:?}: Record");
         // Nor does a vector's or a string's (5d.2 and 5d.3).
         assert_eq!(c.list("slot_drop"), [0, 0], "{backend:?}");
         for (i, (&flag, &count)) in drops.iter().zip(c.list("obj_variant")).enumerate() {

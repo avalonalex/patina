@@ -921,7 +921,7 @@ mod tests {
             TaggedValue::test_word(TaggedValue::object, 0),
             TaggedValue::test_word(TaggedValue::object, 5),
             TaggedValue::test_word(TaggedValue::object, u32::MAX),
-            heap.alloc_bigint(1.into()),
+            heap.alloc_values(vec![]),
         ] {
             assert!(arena.is_object() && arena.is_arena_object() && !arena.is_block_object());
             assert_eq!(

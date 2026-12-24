@@ -953,6 +953,29 @@ fn complex_parts() {
     assert_eq!(heap.get_complex(complex), Some((real, imag)));
 }
 
+/// A ratnum's parts (5d.4, #1056), with a pair and a vector in them, whose
+/// sweep a sentinel reads; and as they are, two bignums that only it holds.
+#[test]
+fn ratnum_parts() {
+    let mut heap = Heap::new();
+    let mut s = Sentinels::new(&mut heap);
+    let num = s.pair(&mut heap, "Ratnum.num");
+    let den = s.vector(&mut heap, "Ratnum.den");
+    let ratnum = heap.ratnum_of_words(num, den);
+    let number = num_rational::BigRational::new(
+        num_bigint::BigInt::from(3).pow(200),
+        num_bigint::BigInt::from(2).pow(300),
+    );
+    let real = heap.alloc_rational(number.clone());
+    collect_from(&mut heap, &[ratnum, real]);
+    s.assert_survived(&heap);
+    assert_eq!(heap.ratnum_parts(ratnum), Some((num, den)));
+    let (num, den) = heap.ratnum_parts(real).expect("a ratnum");
+    assert!(!heap.was_swept(num) && !heap.was_swept(den));
+    assert!(heap.is_bigint(num) && heap.is_bigint(den));
+    assert_eq!(heap.get_rational(real), Some(number));
+}
+
 /// An error object's three words (5c.10, #1055), a sentinel in each, which
 /// the object's one maker takes as words; and an irritant through the list.
 #[test]
