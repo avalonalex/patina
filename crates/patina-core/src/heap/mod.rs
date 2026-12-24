@@ -2567,7 +2567,9 @@ impl Heap {
     /// coinductive reading every implementation uses. Below that bound the
     /// acyclic case pays nothing beyond the walk itself.
     pub fn tagged_values_equal(&self, a: TaggedValue, b: TaggedValue) -> bool {
-        const RECORD_VISITS_AFTER: usize = 1 << 20;
+        // Under Miri a million steps of a cycle take hours, so it records
+        // from the start of a small one.
+        const RECORD_VISITS_AFTER: usize = if cfg!(miri) { 64 } else { 1 << 20 };
         enum Item {
             Pair(TaggedValue, TaggedValue),
             /// Elements `i..` of two vectors or records, fetched by index so
