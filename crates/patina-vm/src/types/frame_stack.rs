@@ -1113,7 +1113,9 @@ impl<B: Buffer> FrameStack<B> {
     /// what a delimited capture took until its copy went into its object's
     /// words (#945, [`Self::copy_above_into`]), for the tests. Its outermost
     /// frame becomes the copy's bottom one.
-    #[cfg(test)]
+    ///
+    /// One capture takes it still, to write in the copy before the object
+    /// is made (`control::hold_raises_to_region`, #1201).
     pub(crate) fn above(&self, bytes: usize) -> FrameStack {
         let cut = (bytes / WORD_BYTES).min(self.words.len());
         let below = self.frames_from(cut);

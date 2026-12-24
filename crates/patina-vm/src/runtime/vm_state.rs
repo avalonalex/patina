@@ -362,10 +362,6 @@ pub(super) enum CaptureFrames<'a> {
     /// the frames above a prompt's depth for a delimited one. Copied
     /// straight into the payload, with no copy between.
     Live(Depth),
-    /// As `Live`, for a delimited capture made while a raise in its region
-    /// runs a handler installed below this depth: the copy holds the raise
-    /// to the region (`control::hold_raises_to_region`, #1201).
-    LiveInRaise(Depth),
     /// A copy built beside the machine, all of it: an abort's landing,
     /// the stack under its prompt with the handler's stub on top, or a
     /// test's stack.
@@ -376,9 +372,7 @@ impl CaptureFrames<'_> {
     /// How many words the copy takes.
     fn words(&self, execution: &super::execution_state::ExecutionState) -> usize {
         match self {
-            CaptureFrames::Live(depth) | CaptureFrames::LiveInRaise(depth) => {
-                execution.stack().words_above(depth.bytes())
-            }
+            CaptureFrames::Live(depth) => execution.stack().words_above(depth.bytes()),
             CaptureFrames::Copy(stack) => stack.words_above(0),
         }
     }
@@ -391,9 +385,7 @@ impl CaptureFrames<'_> {
         payload: &mut Vec<TaggedValue>,
     ) -> usize {
         match self {
-            CaptureFrames::Live(depth) | CaptureFrames::LiveInRaise(depth) => {
-                execution.stack().copy_above_into(depth.bytes(), payload)
-            }
+            CaptureFrames::Live(depth) => execution.stack().copy_above_into(depth.bytes(), payload),
             CaptureFrames::Copy(stack) => stack.copy_above_into(0, payload),
         }
     }
@@ -1584,9 +1576,6 @@ impl VmState {
         set_payload_base(&mut payload, base);
         let copy = patina_core::ValueSlot::from_mut_slice(&mut payload[at..]);
         gc_roots::retire_snapshot(copy, base, head.deliver_reg, &self.heap.borrow());
-        if matches!(frames, CaptureFrames::LiveInRaise(_)) {
-            super::control::hold_raises_to_region(self, copy, base);
-        }
         let (frames, registers) = copy_census_shape(copy, base);
         patina_core::census::capture_delimited(frames, registers);
         debug_assert_eq!(payload.len(), payload.capacity(), "made at its size");

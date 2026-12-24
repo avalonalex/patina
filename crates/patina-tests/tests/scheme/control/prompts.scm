@@ -1021,8 +1021,9 @@
 ;; The other half of the property. The handler is installed outside the prompt
 ;; and its thunk goes on after the prompt's body has returned, so the next
 ;; raise is its own too. Until 2026-12-23 the VM put it back at the innermost
-;; prompt's depth here as well, and it went with the prompt: each row but the
-;; last answered `lost`. The tree-walker answered them all.
+;; prompt's depth here as well, and it went with the prompt: each row answered
+;; `lost`, but for the last, and for three with a comment of their own. The
+;; tree-walker answered them all.
 ;; `control_flow_matrix.rs` has the plain shape, its `raise-in-prompt` rows.
 ;; Gauche 0.9.15, with `reset` from `(gauche partcont)` for the prompt, gives
 ;; the same answers except where a comment says otherwise.
@@ -1086,6 +1087,50 @@
                  (b (raise-continuable 2)))
             (set! n (+ n 1))
             (if (= n 1) (saved 'again) (list a b (raise-continuable 3)))))))))
+
+;; Where this defect and #1200 met: the body ends in a tail `call/cc`, whose
+;; arrival closes the handlers that are finished. The old VM closed none, so it
+;; answered the first and the third row right by accident, and the cure for
+;; #1200 alone takes this handler there, at the prompt's depth as it was. In the
+;; second row the body has a handler of its own, finished there: it goes, where
+;; the old VM let it answer, and the outer one stays. In the third the outer
+;; one's thunk is left in the same way, and it goes too.
+(test-equal "…where the body then left through a continuation of its own" '((h 1) (h 2))
+  (or-lost (lambda (e) (list 'h e))
+    (lambda ()
+      (let* ((a (call-with-continuation-prompt
+                  (lambda () (let ((x (raise-continuable 1))) (call/cc (lambda (k) (k x)))))
+                  t-1201))
+             (b (raise-continuable 2)))
+        (list a b)))))
+
+(test-equal "…and took a handler of its own along" '(((h 1) (in 2)) (h 3))
+  (or-lost (lambda (e) (list 'h e))
+    (lambda ()
+      (let* ((a (call-with-continuation-prompt
+                  (lambda ()
+                    (let ((x (raise-continuable 1)))
+                      (with-exception-handler (lambda (e) (list 'in e))
+                        (lambda ()
+                          (let ((y (raise-continuable 2))) (call/cc (lambda (k) (k (list x y)))))))))
+                  t-1201))
+             (b (raise-continuable 3)))
+        (list a b)))))
+
+(test-equal "…until its own thunk is left so" '((((h 1) (h 2)) (outer 3)))
+  (with-exception-handler (lambda (e) (list 'outer e))
+    (lambda ()
+      (list
+        (let* ((v (with-exception-handler (lambda (e) (list 'h e))
+                    (lambda ()
+                      (let* ((a (call-with-continuation-prompt
+                                  (lambda ()
+                                    (let ((x (raise-continuable 1))) (call/cc (lambda (k) (k x)))))
+                                  t-1201))
+                             (b (raise-continuable 2)))
+                        (call/cc (lambda (k) (k (list a b))))))))
+               (r (raise-continuable 3)))
+          (list v r))))))
 
 ;; Both halves at once: the handler is inside the region captured to the outer
 ;; prompt and outside the inner prompt that region carries. A replay puts it

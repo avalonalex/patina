@@ -133,14 +133,14 @@ use crate::types::code_object::{Arity, CodeBody, CodeObject, CodeRef, RegisterMa
 use crate::types::continuation::{
     ExceptionHandler, Extent, VmContinuation, VmDelimitedContinuation,
 };
-use crate::types::frame_stack::{Frames, HEADER_WORDS, WORD_BYTES};
+use crate::types::frame_stack::{HEADER_WORDS, WORD_BYTES};
 use crate::types::instruction::{ControlForm, Instruction, PrimitiveFnId};
 use crate::types::{CallFrame, CodeObjectId, Depth, FrameStack};
 use patina_core::continuation::{WindStep, next_wind_step_by_id};
 use patina_core::heap::{PromiseState, SharedHeap};
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{AssertNoGc, CollectKind, GC_CHECK, LinkIdx, LinkTable, ValueSlot};
+use patina_core::{AssertNoGc, CollectKind, GC_CHECK, LinkIdx, LinkTable};
 use patina_primitives::{TaggedBuiltinStep, TaggedCallArgs, TaggedStep};
 use patina_runtime::HasDiagnostic;
 use std::rc::Rc;
@@ -3854,9 +3854,9 @@ fn raise_step_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
     )
 }
 
-/// Hold each raise in `copy`, a delimited capture's copy of the stack whose
-/// top frame's registers start at `base`, to the region it copies: its stub
-/// frame puts the handler back no further down than the copy's bottom.
+/// Hold each raise in `region`, a delimited capture's copy of the frames it
+/// takes, to that region: its stub frame puts the handler back no further
+/// down than the region's bottom.
 ///
 /// A handler installed outside the delimiting prompt sits below the region.
 /// Where the raise happened, that is where a continuable one owes it back: its
@@ -3876,13 +3876,13 @@ fn raise_step_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
 ///
 /// Writes only fixnums, in the copy, before its object is made. Reads one
 /// field of `state`, and changes none.
-pub(super) fn hold_raises_to_region(state: &VmState, copy: &[ValueSlot], base: usize) {
+fn hold_raises_to_region(state: &VmState, region: &FrameStack) {
     let Some(stub) = state.raise_step_code else {
         return;
     };
-    for frame in Frames::of_copy(copy, base).filter(|frame| frame.desc == stub) {
+    for frame in region.frames().filter(|frame| frame.desc == stub) {
         let above_bottom = (frame.register_base - HEADER_WORDS) * WORD_BYTES;
-        let below = &copy[frame.register_base + raise_step::DEPTH_BELOW as usize];
+        let below = &region.words()[frame.register_base + raise_step::DEPTH_BELOW as usize];
         if below
             .get()
             .as_fixnum()
@@ -4154,10 +4154,8 @@ pub(super) fn capture_delimited(state: &mut VmState, prompt_idx: usize, hole: u1
     let handler_depth_at_capture = state.execution.handlers_outside(prompt);
     // Fewer than the prompt recorded: a raise in progress inside the region
     // took a handler installed outside it (`vm_raise_value` has it off the
-    // stack). The copy then needs a walk (`hold_raises_to_region`, #1201),
-    // which every other capture is spared: 9% of the cycles of one 1,000
-    // frames deep. The prompts the region carries are counted from the same
-    // place, so a replay's own captures find its raises as this one does.
+    // stack). The prompts the region carries are counted from the same place,
+    // so a replay's own captures find its raises as this one does.
     let takes_outer = handler_depth_at_capture < prompt.exception_handler_depth;
     let empty = state
         .execution
@@ -4228,12 +4226,15 @@ pub(super) fn capture_delimited(state: &mut VmState, prompt_idx: usize, hole: u1
         prompt_stack,
         exception_handlers,
     };
-    let frames = if takes_outer {
-        CaptureFrames::LiveInRaise(depth_at_capture)
-    } else {
-        CaptureFrames::Live(depth_at_capture)
-    };
-    state.alloc_vm_delimited_continuation(head, frames)
+    if !takes_outer {
+        return state.alloc_vm_delimited_continuation(head, CaptureFrames::Live(depth_at_capture));
+    }
+    // Built beside the machine, as an abort's landing is, to be walked first.
+    // Every other capture is spared the walk: 9% of the cycles of one 1,000
+    // frames deep.
+    let region = state.execution.stack_above(depth_at_capture);
+    hold_raises_to_region(state, &region);
+    state.alloc_vm_delimited_continuation(head, CaptureFrames::Copy(&region))
 }
 
 /// How an invoke of a delimited continuation ended.

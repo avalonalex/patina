@@ -886,6 +886,13 @@ impl ExecutionState {
         self.stack.below(depth.bytes())
     }
 
+    /// A copy of the frames above `depth`, as a stack of its own: the region
+    /// a delimited capture takes, for the one that writes in its copy first
+    /// (`control::hold_raises_to_region`).
+    pub(super) fn stack_above(&self, depth: Depth) -> FrameStack {
+        self.stack.above(depth.bytes())
+    }
+
     /// Enter one loaded code object with its matching window, every register
     /// of it [`FILL`]ed (#714). Caller fills operands before the next safe
     /// point. Dynamic extents are unchanged. Refused, with nothing written,
