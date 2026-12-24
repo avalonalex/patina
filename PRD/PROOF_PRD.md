@@ -3,9 +3,8 @@
 | | |
 |---|---|
 | Date | 2026-12-23, repository `main` at `2f1bf52c` |
-| Status | **Proposed.** The five decisions in [§3](#decisions) are open. A [prototype](study/proof/) does everything up to stage [L1](#l1) |
-| When | Any time. Nothing here waits for the collector or the JIT, and nothing there waits for this |
-| Design | [`PRD/proof/PROOF_DESIGN.md`](proof/PROOF_DESIGN.md) explains how Lean 4 works and how the library does the same. This file says what is to be built, in which order, and what has to be decided |
+| Status | **Built,** up to stage [L1](#l1), on 2026-12-24. The stages after it are [proposals](#stages), and none is begun without the owner |
+| Manual | [`docs/PROOF_LIBRARY.md`](../docs/PROOF_LIBRARY.md) explains how Lean 4 works and how the library does the same. This file says what was to be built, in which order, and what had to be decided |
 | Builds on | R7RS-small and SRFI 69. No Rust |
 | Work items | [#1219](https://github.com/avalonalex/patina/issues/1219) and its sub-issues, one for each stage |
 
@@ -16,19 +15,19 @@ collector and the JIT](#6-beside-the-collector-and-the-jit) · [7. Risks](#7-ris
 
 **Ways to read.** *Owner:* [§1](#1-summary) and [§3](#decisions). *Somebody who builds a stage:* its row in
 [§4](#stages), its issue, and the chapters of the design that the row names. "Chapter 7" always means a chapter of the
-design document.
+manual.
 
 ## 1. Summary
 
 | Question | Answer | More |
 |---|---|---|
 | What is it? | A library, `(patina proof)`. You state a theorem and prove it, with a term or with tactics, and a small program checks the proof by the rules of Lean 4 | chapters 1, 2 |
-| What is it for? | To understand Lean 4 by having one that can be read in an afternoon. The design document is the course and the library its second half | chapters 1–15 |
+| What is it for? | To understand Lean 4 by having one that can be read in an afternoon. The manual is the course and the library its second half | chapters 1–15 |
 | What can it prove? | 48 theorems, from "p implies p" by way of `reverse (reverse xs) = xs` and Cantor's theorem to "p or not p". And a sorting procedure that is proved right and then runs as Scheme | chapters 14, 16 |
-| Is that a plan or does it work? | It works, in a prototype of 3,130 lines of code. Patina's two backends, chibi and Gauche agree on every answer. Lean proves the same theorems, and Lean's own kernel accepts every declaration that our front end wrote for them. A second kernel, which computes in another way, and a checker in Python give the same verdicts, but for a few answers that chapter 20 names | chapter 20 |
+| Does it work? | Yes, in 3,050 lines of code. Patina's two backends, chibi and Gauche agree on every answer. Lean proves the same theorems, and Lean's own kernel accepts every declaration that our front end wrote for them. A second kernel, which computes in another way, and a checker in Python give the same verdicts, but for a few answers that chapter 20 names | chapter 20 |
 | Is it library work? | Yes. It needs no change to the runtime, the compiler or the collector. Outside `lib/` it adds tests, scripts, one CI job and rows in lists | [§6](#6-beside-the-collector-and-the-jit) |
-| What is left to do? | To bring the prototype into `lib/` in parts small enough to be read, each with its tests and its chapter | [§4](#stages) |
-| What must the owner decide? | Which rules, which name, what it may be built on, what "proved" promises, and where it ends | [§3](#decisions) |
+| What is left to do? | Nothing that was planned. Three more stages are proposed | [§4](#stages) |
+| What did the owner have to decide? | Which rules, which name, what it may be built on, what "proved" promises, and where it ends | [§3](#decisions) |
 
 ## 2. Goals and limits
 
@@ -37,7 +36,7 @@ design document.
 1. A reader who knows Scheme and no type theory can say afterwards what Lean's kernel, its elaborator and its tactics
    do, and why one may believe a theorem.
 2. The part that must be right, the *kernel*, stays under 1,000 lines of code and can be read beside Lean's.
-3. Every theorem of the [ladder](proof/PROOF_DESIGN.md#16-the-ladder) is checked on four Scheme systems, and stands
+3. Every theorem of the [ladder](../docs/PROOF_LIBRARY.md#16-the-ladder) is checked on four Scheme systems, and stands
    there in Lean as well.
 4. A mistake in the kernel is noticed by the tests. That is itself tested, with mistakes that somebody thought of and
    with all the simple ones that a script can make.
@@ -52,13 +51,13 @@ design document.
   plan](macro/SYNTAX_CASE_DESIGN.md#deferred-mechanization-at-the-syntax-case-boundary-h5), and stays there.
 - A guard against a program that wants to cheat in the same process ([D4](#d4)).
 
-[Appendix D](proof/PROOF_DESIGN.md#d-what-is-left-out) lists what is missing compared with Lean.
+[Appendix D](../docs/PROOF_LIBRARY.md#d-what-is-left-out) lists what is missing compared with Lean.
 
 <a id="decisions"></a>
 ## 3. Decisions for the owner
 
-Only what is hard to change later. Everything else is decided in
-[chapter 17](proof/PROOF_DESIGN.md#17-decisions-and-their-reasons), with reasons, and may be changed by whoever builds a
+Only what is hard to change later. Everything else is decided in [chapter
+17](../docs/PROOF_LIBRARY.md#17-decisions-and-their-reasons), with reasons, and may be changed by whoever builds a
 stage. To decide, write "Decided YYYY-MM-DD" and the option in place of the recommendation.
 
 On 2026-12-23 the owner decided [D2](#d2) and [D3](#d3) and gave the word to build the stages up to [L1](#l1). The other
@@ -117,10 +116,10 @@ three were not taken up one by one: work goes ahead on what is recommended, and 
   library does not see it, and into the crates that the collector and the JIT are changing.
 
 **Decided 2026-12-23: (a).** It leaves the other two open. A theorem of the ladder costs the kernel three milliseconds
-on average today ([chapter 21](proof/PROOF_DESIGN.md#21-how-fast-it-is)).
+on average today ([chapter 21](../docs/PROOF_LIBRARY.md#21-how-fast-it-is)).
 
 <a id="d4"></a>**D4. What does "proved" promise?** In Patina, as in chibi, Gauche and Lean itself, a program can reach
-around a library and put a false theorem into memory ([chapter 9](proof/PROOF_DESIGN.md#9-how-a-kernel-goes-wrong)).
+around a library and put a false theorem into memory ([chapter 9](../docs/PROOF_LIBRARY.md#9-how-a-kernel-goes-wrong)).
 
 - **(a) A theorem counts when a fresh process has checked its file.** In one process the library protects from mistakes,
   and from programs that keep to the Scheme report. *For:* it is true, it is what Lean's own project says about Lean,
@@ -155,7 +154,7 @@ around a library and put a false theorem into memory ([chapter 9](proof/PROOF_DE
 <a id="stages"></a>
 ## 4. Stages
 
-"Lines" is what the stage takes over from the prototype, without comments and tests. It says how much there is to read.
+"Lines" is what the stage brought, without comments and tests. It says how much there is to read.
 
 | Stage | What | Lines | After | Chapters | Issue |
 |---|---|---|---|---|---|
@@ -168,7 +167,7 @@ around a library and put a false theorem into memory ([chapter 9](proof/PROOF_DE
 | [E1](#e1) ✓ | What you may leave out: the elaborator, `match`, recursion, the commands; the prelude | 1,070 | K3 | 1, 10, 12 | [#1226](https://github.com/avalonalex/patina/issues/1226) |
 | [T1](#t1) ✓ | Tactics | 370 | E1 | 11, 13 | [#1227](https://github.com/avalonalex/patina/issues/1227) |
 | [X1](#x1) ✓ | From a definition to Scheme code | 240 | E1, T1 | 14 | [#1228](https://github.com/avalonalex/patina/issues/1228) |
-| [L1](#l1) | The ladder; the course moves to `docs/` | tests | T1, X1, G1, C1 | 15, 16, 18 | [#1229](https://github.com/avalonalex/patina/issues/1229) |
+| [L1](#l1) ✓ | The ladder; the course moves to `docs/` | tests | T1, X1, G1, C1 | 15, 16, 18 | [#1229](https://github.com/avalonalex/patina/issues/1229) |
 
 **Later, each a proposal of its own:**
 
@@ -182,7 +181,7 @@ K0 to K3 are the trusted part and go one after the other. Then G1, C1 and E1 do 
 gaps in appendix D, such as type classes or nested types, no stage is planned. Each would need a theorem that somebody
 wants to prove.
 
-Each issue says what is taken from the prototype, what one knows about Lean afterwards, and when the stage is done.
+Each issue says what was taken from the prototype, what one knows about Lean afterwards, and when the stage is done.
 
 <a id="k0"></a>**K0. Levels and terms.** The data of the kernel, and the one hard question about universe levels: are
 these two always equal? It also lays the ground for all later stages, so that every test runs on four engines from the
@@ -199,13 +198,12 @@ through without it. **Done:** the tests are 152 declarations to accept, 113 to r
 
 <a id="k3"></a>**K3. Quotients and axioms.** Four constants that Lean's kernel knows, and the report on what a theorem
 rests on. Then the trusted part is complete, and "p or not p" can be proved from Lean's three axioms. **Done:** the
-kernel is the prototype's, line for line, and the tests are complete: 164 declarations to accept, 116 to refuse, and 15
+trusted part is complete, and so are its tests: 164 declarations to accept, 116 to refuse, and 15
 proofs of `False`.
 
 <a id="g1"></a>**G1. Try to break it.** Before anybody relies on the kernel, somebody tries to prove `False` with it:
 with damaged copies, with declarations changed at random, with a checker in another language, with Lean's own kernel as
-the judge, and with a day of attacks. The tools exist in the prototype. Here they become scripts that anybody can run.
-**Done:** the tools are in `scripts/proof/`, and what was tried is in
+the judge, and with a day of attacks. **Done:** the tools are in `scripts/proof/`, and what was tried is in
 [#1224](https://github.com/avalonalex/patina/issues/1224).
 
 <a id="c1"></a>**C1. The second check.** A theorem goes into a file, and a fresh process checks it with the kernel and
@@ -226,15 +224,16 @@ its tests compare the programs with what the kernel computes.
 
 <a id="l1"></a>**L1. The library.** The ladder of theorems, the answers to the exercises, and the examples of the design
 document in CI. The document moves to `docs/` as manual and course, after somebody who had not seen it has read it and
-done the exercises.
+done the exercises. **Done.** The reader was a language model that knew nothing of the work before. It did all the
+exercises, was stopped in nine places, and those are mended. The prototype is gone, since the library has replaced it.
 
 <a id="s1"></a>**S1. Speed, and the inputs that explode.** Two cures for inputs that take twice as long with each step,
 and three changes that together take a third off the time of everything else. They were tried and measured, and would
-add 80 lines to the kernel ([chapter 21](proof/PROOF_DESIGN.md#21-how-fast-it-is)).
+add 80 lines to the kernel ([chapter 21](../docs/PROOF_LIBRARY.md#21-how-fast-it-is)).
 
-<a id="k4"></a>**K4. A second kernel.** It computes with Scheme closures in place of substitution. The prototype has
-one, in [`second/`](study/proof/second/), and it is the second opinion in the tests. This stage gives it a place, and a
-chapter on normalization by evaluation.
+<a id="k4"></a>**K4. A second kernel.** It computes with Scheme closures in place of substitution. There is
+one in [`scripts/proof/second/`](../scripts/proof/second/), and it is the second opinion in the tests. This stage
+gives it a chapter on normalization by evaluation.
 
 <a id="i1"></a>**I1. Real Lean proofs.** The other direction, from our kernel to Lean's, exists already. This stage
 reads what Lean exports, so that `Nat.add_comm` is checked as it stands in Lean, and Lean's own test cases with it. The
@@ -247,9 +246,8 @@ kernel needs three more rules for that.
 2. **A rule that refuses comes with a test that fails when the rule is taken out.** For a guard of the kernel that is a
    complete proof of `False`, where one is known.
 3. **Everything runs on four engines** and prints the same.
-4. **Code and chapter change together.** `check-document.py` runs every example of the text and looks up every excerpt.
-   What has landed in `lib/` is the original. Until L1 a change there is made in the prototype too, because the tools
-   run on that copy.
+4. **Code and chapter change together.** `scripts/proof/check_document.py` runs every example of the text and looks up
+   every excerpt, and CI runs it.
 5. **Lean's names,** so that what is learned here can be typed there.
 6. **The kernel gets a line only for a reason that is written down.** Over 1,000 lines something has to leave.
 7. **A mistake in the kernel is an issue before it is a fix,** and its proof of `False` joins the gallery.
@@ -264,12 +262,11 @@ optimization (measured 2026-12-23, whole process):
 | good corpus, 164 declarations | 0.17 s | 0.37 s | 1.5 s |
 | the whole ladder | 0.84 s | 2.1 s | 9.8 s |
 
-The stress lane runs the suite a second time. Only `check-document.py` needs a job of its own ([L1](#l1)), because no
-job has a release build, chibi and Gauche together. (A plain `cargo build` leaves the VM without optimization. There the
-ladder takes half a minute on each backend, but no lane runs these files with it.) Before a pull request
-that touches the kernel two commands are run by hand, like the collector's own lanes: `scripts/proof/check_kernel.py`,
-half a minute, for the gallery, the planted mistakes and the Python checker, and `scripts/proof/mutate.py --all`, ten
-minutes, for every simple mistake.
+The stress lane runs the suite a second time. The examples of the manual have a job of their own, which has a release
+build, chibi and Gauche together. (A plain `cargo build` leaves the VM without optimization. There the ladder takes half
+a minute on each backend, but no lane runs these files with it.) The same job runs `scripts/proof/check_kernel.py`: the
+gallery, the planted mistakes, the second kernel and the Python checker. Before a pull request that touches the kernel
+one command is run by hand, `scripts/proof/mutate.py --all`, a quarter of an hour, for every simple mistake.
 
 ## 6. Beside the collector and the JIT
 
@@ -282,7 +279,7 @@ minutes, for every simple mistake.
 | `crates/patina-tests/tests/scheme_suite.rs` | a row for each test file | collector, seldom |
 | `crates/patina-tests/tests/upstream_srfi_suites.rs` | a row for each library file | collector, seldom |
 | `scripts/run_suite_oracles.sh` | four lines, once, so that chibi and Gauche find the library | seldom |
-| `scripts/` | in G1 the tools that attack the kernel, in L1 `check-document.py` | nobody |
+| `scripts/` | in G1 the tools that attack the kernel, in L1 `check_document.py` and the second kernel | nobody |
 | `docs/TEST_ORGANIZATION.md`, `AGENTS.md` | a line each | collector, often: keep the change to that line |
 | `README.md`, `docs/` | a sentence in K0 and in L1; in L1 the design document | seldom |
 | `.github/workflows/ci.yml` | one job, in L1 | collector, often: do it last |
@@ -313,7 +310,7 @@ like to be faster. It is offered as a benchmark when the collector's stages no l
 
 ## 8. Not verified
 
-- No person has read the document as a learner yet. L1 asks for one.
+- No person has read the document as a learner yet. The reader of L1 was a language model.
 - The kernel has not run Lean's own test cases. That is I1.
 - Nobody has proved this kernel right. Tests and comparisons are all there is.
 - What `Quot`, `PUnit` and `PProd` look like in the final 4.38.0. The text follows release candidate 2.
@@ -326,7 +323,4 @@ a sentence in `PRD/macro/SYNTAX_CASE_DESIGN.md` that tells the two plans apart.
 
 **When a stage lands:** its row in [§4](#stages) gets the pull request, and its chapter the final names.
 
-**When L1 lands:** the design document moves to `docs/`, and the pointers in the four files above follow it. When its
-tools have moved to `scripts/`, the prototype in `PRD/study/proof/` is deleted, since the library has replaced it. Its
-second kernel stays as long as [K4](#k4) is open. This file goes to `PRD/ARCHIVE/` when the owner has decided about the
-later stages.
+This file goes to `PRD/ARCHIVE/` when the owner has decided about the later stages.

@@ -4,8 +4,9 @@
 ;; Nothing here is trusted.  A mistake here makes a term that the kernel refuses, or
 ;; one that says something else than you meant, which `print` shows.
 ;;
-;; An experiment: until #1229 is finished, names here may change without notice.
-;; PRD/proof/PROOF_DESIGN.md explains it in chapter 10.  Portable like the kernel.
+;; This is the inside of the front end, exported for `(patina proof)`, for tactics and for
+;; tests: unlike those of the other libraries, names here may change.
+;; docs/PROOF_LIBRARY.md explains it in chapter 10.  Portable like the kernel.
 (define-library (patina proof elab)
   (import (scheme base) (scheme cxr) (scheme write) (srfi 69)
           (patina proof kernel))

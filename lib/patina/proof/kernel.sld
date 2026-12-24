@@ -5,8 +5,7 @@
 ;; Nothing outside this library can make a declaration, so a theorem that is in an
 ;; environment got there through `add-theorem!`, which checked it.
 ;;
-;; An experiment: until #1229 is finished, names here may change without notice.
-;; PRD/proof/PROOF_DESIGN.md explains every line, in chapters 3 to 8.  Portable
+;; docs/PROOF_LIBRARY.md explains every line, in chapters 3 to 8.  Portable
 ;; on purpose: R7RS-small and SRFI 69, nothing of Patina's own, so that chibi and
 ;; Gauche run the same tests.
 (define-library (patina proof kernel)

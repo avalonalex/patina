@@ -2,7 +2,7 @@
 ;; The ladder: from "p implies p" to excluded middle, in groups that each need a new idea.
 ;;
 ;; Where Lean's library has the theorem, the name is Lean's.  The same ladder in Lean is
-;; `PRD/study/proof/tests/ladder.lean`, and in groups D to F the steps are the same as there.
+;; `scripts/proof/ladder.lean`, and in groups D to F the steps are the same as there.
 
 (import (scheme base) (patina proof) (patina proof kernel) (srfi 64))
 
