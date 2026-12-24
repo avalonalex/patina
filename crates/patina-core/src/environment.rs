@@ -1158,9 +1158,9 @@ fn fresh_env_id() -> u64 {
 /// A frame's own binding takes no borrow. A frame's import borrows the heap
 /// to read it and to write it, since it reads or writes a cell on the heap:
 /// the library's, or a declaration's free cell that a declaration view
-/// imports through `Cx::import_cell_in_frame`. Installing it takes none. The step is found by the environment's kind where a
-/// binding is hit, never by whether it has a parent, and a miss takes no
-/// borrow.
+/// imports through `Cx::import_cell_in_frame`. Installing it takes none. The
+/// step is found by the environment's kind where a binding is hit, never by
+/// whether it has a parent, and a miss takes no borrow.
 ///
 /// The `_in` cores take the heap already borrowed: `slot_value_in` and
 /// `set_slot_value_in` are the step's own bodies, and `define_in` and the

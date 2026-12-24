@@ -84,7 +84,7 @@ SUBSET=(
     binding_record::tests::
     heap::block_pairs:: # pairs in the blocks: their accessors and funnel slots (5b.2, 5b.5)
     heap::block_vectors:: # vectors, small and large: their initializing stores, views and range stores (5d.2)
-    heap::block_strings:: # strings, small and large: theirs, and the deprecated slice (5d.3)
+    heap::block_strings:: # strings, small and large: theirs (5d.3)
     heap::block_bytevectors:: # bytevectors: theirs (5d.3)
     heap::block_bignums:: # bignums and ratnums: theirs (5d.4)
     heap::block_record_instances:: # a program's records, small and large: theirs (5d.5)
@@ -149,11 +149,11 @@ if [[ $custom -eq 0 ]]; then
     fi
     case "$(uname -s)" in
         Darwin)
-            CORE_PASSED=319 CORE_IGNORED=2
+            CORE_PASSED=320 CORE_IGNORED=2
             GC_PASSED=417 GC_IGNORED=28
             ;;
         Linux)
-            CORE_PASSED=319 CORE_IGNORED=2
+            CORE_PASSED=320 CORE_IGNORED=2
             GC_PASSED=417 GC_IGNORED=29
             ;;
         *)
