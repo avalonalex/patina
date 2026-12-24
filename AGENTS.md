@@ -169,6 +169,8 @@ issues and the archive before filing**, for the same reason.
 - `PRD/study/` — research records; `PRD/study/gc/` is the GC redesign study behind `PRD/GC_PRD.md`
 - `PRD/macro/SYNTAX_CASE_DESIGN.md` — syntax-case design, and the
   resolve-once-before-the-backends decision recorded for that rewrite
+- `PRD/PROOF_PRD.md` — plan for `(patina proof)`, a small prover in portable Scheme that works like Lean 4;
+  `PRD/proof/PROOF_DESIGN.md` is its design and a course on how Lean 4 works, with the prototype in `PRD/study/proof/`
 - `PRD/ARCHIVE/numeric_research/NUMERIC_SUMMARY.md` — canonical numeric tower guide
 
 **Completed compatibility work:**

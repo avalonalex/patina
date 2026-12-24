@@ -67,17 +67,28 @@ Project Reactor-style observable streams with backpressure.
 
 miniKanren embedding.
 
+### Phase 7: A Small Prover
+**Status**: Proposed, with a working prototype
+
+`(patina proof)`: state a theorem in Scheme, prove it with a term or with tactics, and have a small kernel check the
+proof by the rules of Lean 4. It is library work and independent of the other phases. See the [plan](PROOF_PRD.md) and
+the [design](proof/PROOF_DESIGN.md), which is also a course on how Lean 4 works.
+
 ## Active Design Documents
 
 ```
 PRD/
 ├── MILESTONES.md                       # Achievement history
 ├── GC_PRD.md                           # GC redesign: design and plan
+├── PROOF_PRD.md                        # A small prover that works like Lean 4: plan
 ├── phase2/
 │   └── README.md                      # Phase 2A completion and follow-ons
 ├── macro/
 │   └── SYNTAX_CASE_DESIGN.md           # Includes deferred mechanization (H5)
-└── study/                              # Research records; study/gc/ backs GC_PRD.md
+├── proof/
+│   └── PROOF_DESIGN.md                 # How Lean 4 works, and the prover's design
+└── study/                              # Research records; study/gc/ backs GC_PRD.md,
+                                        # study/proof/ is the prover's prototype
 ```
 
 ## Deferred Ideas
