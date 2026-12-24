@@ -162,7 +162,7 @@ around a library and put a false theorem into memory ([chapter 9](proof/PROOF_DE
 | [K0](#k0) ✓ | Universe levels, terms, and a place where four engines run the tests | 360 | [D2](#d2), [D3](#d3) | 3, 4 | [#1220](https://github.com/avalonalex/patina/issues/1220) |
 | [K1](#k1) ✓ | The checker: typing, computing, comparing | 240 | K0, [D1](#d1) | 5, 6 | [#1221](https://github.com/avalonalex/patina/issues/1221) |
 | [K2](#k2) ✓ | Inductive types | 260 | K1 | 7 | [#1222](https://github.com/avalonalex/patina/issues/1222) |
-| [K3](#k3) | Quotients, axioms, and the report on them | 90 | K2 | 8 | [#1223](https://github.com/avalonalex/patina/issues/1223) |
+| [K3](#k3) ✓ | Quotients, axioms, and the report on them | 90 | K2 | 8 | [#1223](https://github.com/avalonalex/patina/issues/1223) |
 | [G1](#g1) | Try to break it | tests | K3 | 9 | [#1224](https://github.com/avalonalex/patina/issues/1224) |
 | [C1](#c1) | The second check, in a fresh process | 100 | K3, [D4](#d4) | 2, 9 | [#1225](https://github.com/avalonalex/patina/issues/1225) |
 | [E1](#e1) | What you may leave out: the elaborator, `match`, recursion, the commands; the prelude | 1,070 | K3 | 1, 10, 12 | [#1226](https://github.com/avalonalex/patina/issues/1226) |
@@ -198,7 +198,9 @@ through without it. **Done:** the tests are 152 declarations to accept, 113 to r
 `False`, and the recursors of ten types.
 
 <a id="k3"></a>**K3. Quotients and axioms.** Four constants that Lean's kernel knows, and the report on what a theorem
-rests on. Then the trusted part is complete, and "p or not p" can be proved from Lean's three axioms.
+rests on. Then the trusted part is complete, and "p or not p" can be proved from Lean's three axioms. **Done:** the
+kernel is the prototype's, line for line, and the tests are complete: 164 declarations to accept, 116 to refuse, and 15
+proofs of `False`.
 
 <a id="g1"></a>**G1. Try to break it.** Before anybody relies on the kernel, somebody tries to prove `False` with it:
 with damaged copies, with declarations changed at random, with a checker in another language, with Lean's own kernel as

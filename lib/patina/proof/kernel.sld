@@ -1,12 +1,12 @@
 ;; The trusted part of `(patina proof)`: a small proof checker after the kernel
-;; of Lean 4 (#1219): universe levels, terms, the checker and inductive types.
-;; Quotients, and the list of axioms that a theorem rests on, come with #1223.
+;; of Lean 4 (#1219): universe levels, terms, the checker, inductive types,
+;; quotients, and the list of axioms that a declaration rests on.
 ;;
 ;; Nothing outside this library can make a declaration, so a theorem that is in an
 ;; environment got there through `add-theorem!`, which checked it.
 ;;
 ;; An experiment: until #1229 is finished, names here may change without notice.
-;; PRD/proof/PROOF_DESIGN.md explains every line, in chapters 3 to 7.  Portable
+;; PRD/proof/PROOF_DESIGN.md explains every line, in chapters 3 to 8.  Portable
 ;; on purpose: R7RS-small and SRFI 69, nothing of Patina's own, so that chibi and
 ;; Gauche run the same tests.
 (define-library (patina proof kernel)
@@ -41,8 +41,9 @@
    constructor-info? constructor-inductive constructor-nparams constructor-nfields
    (rename door:add-axiom! add-axiom!) (rename door:add-definition! add-definition!)
    (rename door:add-theorem! add-theorem!) (rename door:add-inductive! add-inductive!)
+   (rename door:add-quotient! add-quotient!)
    ;; the judgements
    (rename door:infer infer) type-of-checked (rename door:whnf whnf) (rename door:whnf-core whnf-core)
    (rename door:def-eq? def-eq?) (rename door:prop? prop?)
-   set-step-limit!)
+   set-step-limit! axioms-used)
   (include "kernel.scm"))

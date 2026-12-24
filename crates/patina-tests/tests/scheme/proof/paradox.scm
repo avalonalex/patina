@@ -3,10 +3,11 @@
 ;; Each entry is (guard "what goes wrong without it" (name reason) declaration ...)
 ;; and starts from an empty environment.  The kernel refuses the declaration of
 ;; that name for that reason.  With that one guard taken out it accepts all of them,
-;; and the last is a theorem of type `False` that rests on no axiom.  (Two guards
-;; are held up by a second one, the check of the recursor that the kernel has made,
-;; and there that one has to go as well.)  Until #1224 brings a script for it, this
-;; is tried by hand with the prototype's tests/weaken.scm.
+;; and the last is a theorem of type `False` that rests on no axiom, but for the last
+;; entry, which says so.  (Two guards are held up by a second one, the check of the
+;; recursor that the kernel has made, and there that one has to go as well.)  Until
+;; #1224 brings a script for it, this is tried by hand with the prototype's
+;; tests/weaken.scm.
 
 (import (scheme base) (scheme cxr) (patina proof kernel) (patina proof core) (srfi 64))
 
@@ -267,6 +268,31 @@
   (theorem P-holds () P True.intro)
   (def P () Prop False)
   (theorem paradox () False P-holds))
+
+;; 14. Quotients over a relation called `Eq` that is not equality.  `same` is the
+;; real one, and the axiom is Lean's Quot.sound with `same` in the place of Eq:
+;; this entry rests on that axiom, which is true of real quotients.
+(standard-equality "Quot.lift asks for a proof of the wrong equality"
+  (quotient "(kernel) quotients need the standard equality")
+  (inductive False () 0 Prop)
+  (inductive True () 0 Prop (True.intro True))
+  (inductive Eq (u) 2 (forall ((A (Sort u))) (-> A A Prop))
+    (Eq.refl (forall ((A (Sort u)) (a A) (b A)) ((@ Eq u) A a b))))
+  (quotient)
+  (inductive same (u) 2 (forall ((A (Sort u))) (-> A A Prop))
+    (same.refl (forall ((A (Sort u)) (a A)) ((@ same u) A a a))))
+  (axiom Quot.sound (u) (forall ((A (Sort u)) (r (-> A A Prop)) (a A) (b A))
+    (-> (r a b) ((@ same (max 1 u)) ((@ Quot u) A r) ((@ Quot.mk u) A r a) ((@ Quot.mk u) A r b)))))
+  (def anything () (-> Prop Prop Prop) (fun ((p Prop) (q Prop)) True))
+  (def value () (-> ((@ Quot 1) Prop anything) Prop)
+    ((@ Quot.lift 1 1) Prop anything Prop (fun ((p Prop)) p)
+      (fun ((p Prop) (q Prop) (h True)) ((@ Eq.refl 1) Prop p q))))
+  (theorem paradox () False
+    ((@ same.rec 0 1) ((@ Quot 1) Prop anything) ((@ Quot.mk 1) Prop anything True)
+      (fun ((q ((@ Quot 1) Prop anything))
+            (e ((@ same 1) ((@ Quot 1) Prop anything) ((@ Quot.mk 1) Prop anything True) q))) (value q))
+      True.intro ((@ Quot.mk 1) Prop anything False)
+      ((@ Quot.sound 1) Prop anything True False True.intro))))
 ))
 
 ;; What comes after the reason: declarations, or the guard whose entry has them.
@@ -280,7 +306,7 @@
     (let loop ((ds (declarations entry)))
       (if (null? ds)
           'proved
-          (or (guard (e ((error-object? e) (list (cadar ds) (error-object-message e))))
+          (or (guard (e ((error-object? e) (list (if (null? (cdar ds)) (caar ds) (cadar ds)) (error-object-message e))))
                 (run-core env (car ds))
                 #f)
               (loop (cdr ds)))))))
