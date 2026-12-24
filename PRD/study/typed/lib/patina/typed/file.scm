@@ -127,8 +127,7 @@
                            (set! missing
                                  (cons (list outside "is exported and not defined here") missing)))
                        '())
-                      ((and t (or (tagged? t 'lam)
-                                  (and (tagged? t 'both) (tagged? (second t) 'lam))))
+                      ((and t (text-type? t))
                        (set! missing
                              (cons (list outside "is exported, so it needs a type line") missing))
                        '())

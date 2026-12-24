@@ -188,8 +188,9 @@
                               t))))
   (rule-of 2 #f
            (lambda (e rs sc want)
-             (if (and (any? (lambda (r) (eq? 'null (type-now r sc))) (cdr rs))
-                      (good? (car rs) 'procedure sc))
+             (if (and (memq name '(map for-each)) (good? (car rs) 'procedure sc)
+                      (any? (lambda (r) (eq? 'null (type-now r sc))) (cdr rs))
+                      (every? (lambda (r) (good? r any-list sc)) (cdr rs)))
                  (if (eq? name 'map) (constant-result '()) (value 'void)) ; there is nothing to do
                  (apply-type (type-for (- (length rs) 1)) rs e sc want)))))
 (define append-rule                     ; what is known of the elements stays known

@@ -93,11 +93,12 @@
     (else '())))
 (define (keep-old-type x p sc replaceable)     ; what was checked before relies on what x was then
   (let ((old (assq x (scope-names sc))))
-    (define (text? t) (or (tagged? t 'lam) (and (tagged? t 'both) (any? text? (cdr t)))))
+
     (if (and old (not (memq old replaceable))
-             (not (and p (procedure-type p) (eq? (second old) 'procedure) (not (text? (third old)))
+             (not (and p (procedure-type p) (eq? (second old) 'procedure)
+                       (not (text-type? (third old)))
                        (sub (procedure-type p) (third old) empty-scope '() #f))))
-        (wrong x (if (and (eq? (second old) 'procedure) (not (text? (third old))))
+        (wrong x (if (and (eq? (second old) 'procedure) (not (text-type? (third old))))
                      "this was checked before with another type, and other code relies on that"
                      (list "this was checked before, and other code relies on what it was;"
                            "only a procedure with a type line can be defined again"))))))

@@ -6,38 +6,52 @@
 ;;; where that is v itself.  Conditions mention variables, and env has their values: ((number .
 ;;; value) ...).
 ;; Values, by the numbers that things have in types: for a variable and a procedure its value; for a
-;; record type ((name . value) ...), where its test and its readers can be found.
+;; record type ((name value . thunk) ...), where its test and its readers can be found.
 (define numbered-values '())
 (define (run-time-value o)              ; a standard procedure has its name instead of a number
   (let ((b (or (assv o numbered-values) (assq o steady-values) (assq o path-values))))
     (if b (cdr b) (error "typed: this has no value at the border" (spelling o)))))
 (define (record-value type name)
   (let ((b (assq name (run-time-value type))))
-    (if b (cdr b) (error "typed: this has no value at the border" name))))
+    (if b (cadr b) (error "typed: this has no value at the border" name))))
 (define (remember! names+values)        ; of what has just been defined, as it was checked
-  (let ((sc (car running)))
-    (set! running (cdr running))
-    (for-each
-     (lambda (n)
-       (let* ((x (car n)) (belief (belief? (cdr n))) (v (if belief (belief-value (cdr n)) (cdr n)))
-              (b (assq x (scope-names sc))) (kind (and b (second b))))
-         (define (number! o v)
-           (if (integer? o) (set! numbered-values (cons (cons o v) numbered-values))))
-         (case kind
-           ((procedure) (number! (cdddr b) v)) ((variable) (number! (cddr b) v))
-           ((result) (number! (result-object (cddr b)) v))
-           ((type) (if (tagged? (fourth b) 'rec) (number! (second (fourth b)) names+values))))
-         (if (memq kind '(procedure variable result type))
-             (set! known (cons (list v x (cdr b) sc belief) known)))))
-     names+values)))
+  (define (here? n) (or (not (car n)) (assq (car n) (scope-names (car running)))))
+  ;; a continuation can come back into the form later; then all this has been done
+  (if (and (pair? running) (every? here? names+values))
+      (let ((sc (car running))) (set! running (cdr running)) (remember-all! names+values sc))))
+(define (remember-all! names+values sc)
+  (for-each
+   (lambda (n)
+     (let* ((x (car n)) (belief (belief? (cadr n))) (v (if belief (belief-value (cadr n)) (cadr n)))
+            (b (assq x (scope-names sc))) (kind (and b (second b))))
+       (define (number! o v)
+         (if (integer? o) (set! numbered-values (cons (cons o v) numbered-values))))
+       (case kind
+         ((procedure) (number! (cdddr b) v)) ((variable) (number! (cddr b) v))
+         ((result) (number! (result-object (cddr b)) v))
+         ((type) (if (tagged? (fourth b) 'rec) (number! (second (fourth b)) names+values))))
+       (if (memq kind '(procedure variable result type))
+           (begin
+             (for-each (lambda (k) (if (eq? x (second k)) (keep-old-value! k v (cdr b)))) known)
+             (set! known (cons (list v x (cdr b) sc belief (and (not belief) (cddr n))) known))))))
+   names+values))
+;; A typed form can define a variable of the program that an earlier one has defined.  What was
+;; checked with the earlier one now sees the new value, so that needs to have the old type.
+(define (keep-old-value! k v entry)
+  (define (type-in b) (and (eq? (car b) 'procedure) (not (text-type? (second b))) (second b)))
+  (if (and (list-ref k 5) (not (eqv? (first k) ((list-ref k 5)))))
+      (if (and (type-in entry) (type-in (third k))
+               (sub (type-in entry) (type-in (third k)) empty-scope '() #f))
+          (set-car! k v)
+          (error "typed: this was checked before, and other code relies on what it was"
+                 (second k)))))
 
 (define (guard-exports names vs names+values)      ; the values to export
   (let ((sc (car running)))
     (define (guarded x v)
       (let ((b (or (lookup x sc) (error "typed: this is exported and not defined here" x))))
         (define (guard t)
-          (if (or (tagged? t 'lam) (and (tagged? t 'both) (tagged? (second t) 'lam)))
-              (error "typed: this is exported, so it needs a type line" x))
+          (if (text-type? t) (error "typed: this is exported, so it needs a type line" x))
           (pass (guard-for t #f) v '() x))
         (case (car b)
           ((procedure) (guard (second b))) ((variable) (guard (type-of-object (cdr b) sc)))
@@ -47,7 +61,7 @@
           (else (error "typed: this cannot be exported" x)))))
     (remember! names+values)
     (let ((vs (map guarded names vs)))
-      (for-each (lambda (x v) (set! known (cons (list v x (lookup x sc) sc #f) known))) names vs)
+      (for-each (lambda (x v) (set! known (cons (list v x (lookup x sc) sc #f #f) known))) names vs)
       (apply values vs))))
 (define (pass g v env who) (if (cdr g) ((cdr g) v env who) v))
 (define (words . parts)                 ; a message, as a string
@@ -121,11 +135,32 @@
                  (and ((car g) v env) (true? (such-fact t) (cons (cons (such-name t) v) env))))
                (cdr g))))
       ((rule) (go (third t)))
-      ((fn) (cons (lambda (v env) (procedure? v)) (wrapper (list t))))
-      ((both) (cons (lambda (v env) (procedure? v)) (wrapper (cdr t))))
+      ((fn both)
+       (let ((arrows (if (tagged? t 'fn) (list t) (cdr t))))
+         (for-each look-at-variables arrows)
+         (cons (lambda (v env) (procedure? v)) (wrapper arrows))))
       ((procedure) (cons (lambda (v env) (procedure? v)) (and (not in?) sealed)))
       (else (let ((p (assq t atom-tests)))
               (if p (test (cdr p)) (refuse "there is no test for it"))))))
+  ;; Outside nobody keeps the promise of a type variable.  A procedure from there can give anything
+  ;; back.  And of two arguments that have to go together, one can be changed to hold the other.
+  (define (look-at-variables f)
+    (define inputs (append (map second (fn-params f)) (if (fn-rest f) (list (fn-rest f)) '())))
+    (for-each
+     (lambda (a)
+       (define (has? t) (memv a (type-variables t)))
+       (define (can-change? t)
+         (and (pair? t)
+              (or (and (tagged? t 'rec 'own) (has? t) (not (eq? (second t) 'Promiseof))
+                       (or (tagged? t 'own) (any? (lambda (c) c) (record-changes (second t)))))
+                  (any? can-change? (cdr t)))))
+       (cond ((and in? (has? (fn-result f)))
+              (refuse "nobody can see that a procedure works for every type"))
+             ((and (not in?) (any? can-change? inputs)
+                   (or (fn-rest f) (pair? (cdr (filter has? inputs)))))
+              (refuse (words "nobody can see that arguments go together: what "
+                             (spelling a) " is")))))
+     (fn-vars f)))
   (define (once t wrap make)            ; the guard of a type that can mention itself
     (let ((old (assoc t open)))
       (if old (cdr old)
@@ -167,7 +202,7 @@
                          (next (cdr ps) (cdr gs) (cdr xs)
                                (cons (cons (first (car ps)) (car xs)) env)))))))
     (lambda (f env who)
-      (define (call c xs)
+      (define (call c f xs)
         (let next ((ps (fn-params (car c))) (gs (second c)) (rest xs) (env env) (out '()) (i 1))
           (cond ((pair? ps)
                  (if (null? rest) (error (words "typed: " who " wants more arguments than") xs))
@@ -181,8 +216,8 @@
                    (if (not in?) (tested (third c) (fn-rest (car c)) (car rest) env who))
                    (next '() '() (cdr rest) env (cons (pass (third c) (car rest) env who) out)
                          (+ i 1))))
-                (else (finish c (reverse out) env)))))
-      (define (finish c xs env)
+                (else (finish c f (reverse out) env)))))
+      (define (finish c f xs env)
         (let ((gs (fourth c)) (t (fn-result (car c))) (test (and in? (fn-test (car c))))
               (who* (words "the result of " who)))
           (if (and (not test)
@@ -205,10 +240,16 @@
                     (if (and test (not (true? ((if (car rs) first second) test) env)))
                         (error (words "typed: " who " gives a wrong answer:") (car rs)))
                     (apply values (map (lambda (g r) (pass g r env who*)) gs rs))))))))
-      (if (null? (cdr clauses)) (lambda xs (call (car clauses) xs))
+      ;; one from outside has to have all these types; so what it gives is looked at for each type
+      ;; that takes the arguments
+      (define (all-of clauses)
+        (fold (lambda (c f) (lambda xs (if (fits? c xs env) (call c f xs) (apply f xs)))) f
+              clauses))
+      (if (null? (cdr clauses)) (lambda xs (call (car clauses) f xs))
           (lambda xs
             (let ((c (find? (lambda (c) (fits? c xs env)) clauses)))
-              (if c (call c xs) (error (words "typed: " who " does not accept") xs)))))))
+              (cond ((not c) (error (words "typed: " who " does not accept") xs))
+                    (in? (apply (all-of clauses) xs)) (else (call c f xs))))))))
   (go t))
 (define atom-tests
   (let ((exact? (lambda (v) (and (rational? v) (exact? v)))))

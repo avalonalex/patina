@@ -38,19 +38,27 @@
 ;;; Against a type: the question of `sub`, for a text a and a procedure type b.
 (define (text-has-type a b sc s)
   (let* ((text (text-of a)) (b (if (pair? (fn-vars b)) (with-fixed-variables b) b))
-         (rest (fn-rest b))
-         (known (solution (filter (lambda (o) (or (pair? (second o)) (pair? (third o)))) s))))
-    (define (add x t sc k)              ; one parameter: k gets its number, and the scope with it
-      (if (open-in? t s)
-          (wrong x (list "I cannot tell what type this has; say it with" (list ': x 'T))))
-      (let ((id (fresh x)) (o (fresh x)))
-        (k id (with-parameter x id (declared x text t o (assume (list 'is o t) sc))
-                              (text-forms text) sc))))
+         (rest (fn-rest b)))
+    (define (known t s sc)
+      (substitute (solution (filter (lambda (o) (or (pair? (second o)) (pair? (third o)))) s) sc)
+                  t))
+    (define (add x t sc s k)            ; one parameter: k gets its number, and the scope with it
+      (let* ((line (type-line x (text-forms text)))
+             (s (or (and line (open-in? (known t s sc) s)
+                         (sub (parse line (text-scope text)) t sc s #f))
+                    s))
+             (t (known t s sc)))
+        (if (open-in? t s)
+            (wrong x (list "I cannot tell what type this has; say it with" (list ': x 'T))))
+        (let ((id (fresh x)) (o (fresh x)))
+          (k id (with-parameter x id (declared x text t o (assume (list 'is o t) sc))
+                                (text-forms text) sc)
+             s))))
     (define (counts-differ)
       (wrong (text-formals text)
              (list "this is given" (if rest "any number of" (length (fn-params b)))
                    "arguments, and takes" (length (flatten (text-formals text))))))
-    (define (finish sc names)
+    (define (finish sc names s)
       (let* ((out (substitute names (fn-result b))) (open? (open-in? out s))
              (want (cond ((not open?) out)
                          ((and (tagged? out 'var) (pair? (third (assv (second out) s))))
@@ -64,23 +72,24 @@
               (if (not sc) s
                   (or (sub (type-now r sc) out sc s (result-object r))
                       (begin
-                        (mismatch (last (text-forms text)) r (substitute (solution s) out) sc)
+                        (mismatch (last (text-forms text)) r (substitute (solution s sc) out) sc)
                         s)))))))
     (set-text-read?! text #t)
-    (let loop ((formals (text-formals text)) (ps (fn-params b)) (sc (inside text sc)) (names '()))
+    (let loop ((formals (text-formals text)) (ps (fn-params b)) (sc (inside text sc)) (names '())
+               (s s))
       (cond ((not sc) s)
             ((and (pair? formals) (pair? ps))
-             (add (car formals) (substitute known (substitute names (second (car ps)))) sc
-                  (lambda (id sc)
-                    (loop (cdr formals) (cdr ps) sc (cons (cons (first (car ps)) id) names)))))
+             (add (car formals) (substitute names (second (car ps))) sc s
+                  (lambda (id sc s)
+                    (loop (cdr formals) (cdr ps) sc (cons (cons (first (car ps)) id) names) s))))
             ((pair? formals) (counts-differ))
             ((and (null? formals) (or (pair? ps) rest)) (counts-differ))
-            ((null? formals) (finish sc names))
+            ((null? formals) (finish sc names s))
             (else                       ; a rest parameter
-             (add formals (substitute known (fold (lambda (p d) (list 'pair (second p) d))
-                                                  (if rest (list-of rest) 'null) (reverse ps)))
-                  sc
-                  (lambda (id sc) (finish sc names))))))))
+             (add formals (fold (lambda (p d) (list 'pair (second p) d))
+                                (if rest (list-of rest) 'null) (reverse ps))
+                  sc s
+                  (lambda (id sc s) (finish sc names s))))))))
 (define (check-test e r facts sc)       ; a procedure that is declared a test must be one
   (let ((sc (learn r sc)))
     (for-each (lambda (known f)
@@ -202,8 +211,7 @@
     (last-look look
       (lambda (x)
         (set-round-number! round (+ 1 (round-number round)))
-        (if (> (round-number round) 40)
-            (wrong e "I find no type for this loop; say the types of its variables with (: x T)"))
+        (if (> (round-number round) round-limit) (wrong e no-end))
         (round-changed? round)))
     (if (none? (round-out round)) never (result-of-rounds round at-start))))
 (define (result-of-rounds round names)  ; names: what the variables are where the loop is called

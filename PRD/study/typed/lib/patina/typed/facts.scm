@@ -48,7 +48,8 @@
 (define (field-type i t)
   (part-of-each
     (lambda (m)
-      (cond ((tagged? m 'rec) (list-ref (field-types m) i)) ((eq? m 'record) 'any) (else none)))
+      (cond ((tagged? m 'rec) (seen (list-ref (field-types m) i) #t)) ((eq? m 'record) 'any)
+            (else none)))
     t))
 (define (part-of-each f t)              ; of a type that is not known here nobody knows the parts
   (join* (map (lambda (m) (if (tagged? m 'own 'var) 'any (f m))) (members t))))

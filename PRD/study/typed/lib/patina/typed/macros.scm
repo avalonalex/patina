@@ -29,7 +29,9 @@
     (if (not (and (list? spec) (pair? rest) (list? (car rest)) (every? identifier? (car rest))
                   (every? rule? (cdr rest))))
         (wrong spec "this form is not written as it has to be"))
-    (let ((m (make-macro-record (car rest) (cdr rest) (if own? (second spec) '...) sc)))
+    (let* ((dots (if own? (second spec) '...))      ; a literal is no longer what it was
+           (literal? (any? (lambda (x) (same-name? x dots)) (car rest)))
+           (m (make-macro-record (car rest) (cdr rest) (and (not literal?) dots) sc)))
       (for-each (lambda (r)
                   (if (twice? (map car (variables-in (cdar r) m)))
                       (wrong r "a name stands twice in this pattern")))

@@ -15,7 +15,7 @@
 ;;;   (rec name A ...)             a record type, with its parameters
 ;;;   (own name A ...)             a type that somebody else defines, of which nothing is known here
 ;;;   (use name A ...)             a type with a definition, which may mention itself
-;;;   (var a)                      a type variable
+;;;   (var a)                      a type variable; (var 0) is a type that nobody knows, see `seen`
 ;;;   (such x A P)                 the values x in A for which the fact P holds
 ;;;   (many A ...)                 several values at once
 ;;;   (or A ...)                   a union: flat, and no member is plainly inside another
@@ -95,6 +95,31 @@
 (define (record-test name) (fourth (definition name)))   ; what it is called in the program
 ;; the names of the procedures that read the fields
 (define (record-readers name) (list-ref (definition name) 4))
+
+;;; A test like box? finds out that something is a box, and not what may be in it.  The type for
+;;; that is (rec Box (var 0)), some box.  What is read from it has to have a type that is large
+;;; enough for all that it can be; and what may be written into it one that is small enough: usually
+;;; nothing.  (seen t #t) is the first of the two, for the type t of a field, (seen t #f) the
+;;; second.
+(define unknown '(var 0))
+(define (seen t larger?)
+  (define (part t) (seen t larger?))
+  (cond ((not (memv 0 (type-variables t))) t)
+        ((tagged? t 'pair) (pair-type (part (second t)) (part (third t))))
+        ((tagged? t 'or) (join* (map part (cdr t))))
+        ((list-type? t) (list-of (part (third t))))
+        ((and (tagged? t 'fn) (not (fn-test t)))
+         (make-fn (fn-vars t)
+                  (map (lambda (p) (list (first p) (seen (second p) (not larger?)))) (fn-params t))
+                  (and (fn-rest t) (seen (fn-rest t) (not larger?))) (part (fn-result t)) #f))
+        ((not larger?) none)
+        ((tagged? t 'rec 'own) (list (car t) (second t) unknown))
+        ((tagged? t 'vec) 'vector)
+        (else 'any)))
+(define (type-variables t)              ; the numbers of those that stand in it
+  (cond ((or (not (pair? t)) (memq (car t) '(sym text lam quote))) '())
+        ((eq? (car t) 'var) (list (second t)))
+        (else (append (type-variables (car t)) (type-variables (cdr t))))))
 
 ;;; The members of a type: what a union is a union of, with the names on top unfolded.
 (define (members t)

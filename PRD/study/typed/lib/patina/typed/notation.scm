@@ -67,11 +67,15 @@
   (let ((b (or (lookup name sc) (wrong t (append (list "there is no type" name)
                                                  ((hint-for) (strip name)))))))
     (if (not (eq? (car b) 'type)) (wrong t (list name "is not a type")))
-    (if (not (= (length arguments) (length (second b))))
+    (define some?                       ; Box instead of (Box A): some box
+      (and (null? arguments) (pair? (second b)) (tagged? (third b) 'rec 'own)
+           (every? (lambda (kind) (eq? kind 'type)) (second b))))
+    (if (not (or some? (= (length arguments) (length (second b)))))
         (wrong t (list "this type takes" (length (second b))
                        (if (= 1 (length (second b))) "argument, and gets" "arguments, and gets")
                        (length arguments))))
-    (if (null? arguments) (third b)
+    (if (null? arguments)
+        (if some? (append (third b) (map (lambda (kind) unknown) (second b))) (third b))
         (append (third b)
                 (map (lambda (kind a takes)
                        (if (not (eq? kind 'value)) (parse a sc)
@@ -303,7 +307,7 @@
            ((var) (spelling (second t)))
            ((use rec own)
             (let ((name (spelling (second t))))
-              (if (null? (cddr t)) name
+              (if (or (null? (cddr t)) (member unknown (cddr t))) name
                   (cons name (map (lambda (a) (if (sum? a) (show-object (sum->object a)) (show a)))
                                   (cddr t))))))
            ((such)

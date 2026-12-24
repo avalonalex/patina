@@ -13,7 +13,8 @@
 (define nesting-limit 60)
 (define (sub a b sc s o)
   (work!)
-  (cond ((or (eq? b 'any) (none? a) (equal? a b)) s)
+  (cond ((or (none? a) (equal? a b)) s)
+        ((eq? b 'any) (and (not (several? a)) s))      ; several values are not a value
         ((and (open? a s) (open? b s)) (bound a b #f sc s))
         ((open? b s) (bound b a #t sc s))
         ((and (open? a s) (not (and (tagged? b 'or) (open-in? b s)))) (bound a b #f sc s))
@@ -57,10 +58,26 @@
                     (append-map (lambda (x) (map (lambda (y) (list 'pair x y)) cdrs)) cars)))))))
 (define (taken-apart t)
   (let ((ms (if (tagged? t 'or 'use) (members t) '()))) (if (null? ms) (list t) ms)))
+;; Of the texts of a case-lambda the first one runs that takes this number of arguments.  So a
+;; procedure type for any number of them is one question for each number, up to where the rest go
+;; the same way: ((text . type) ...), where the text is #f if none takes so many.
+(define (by-number texts b)
+  (define (fixed t) (length (flatten (text-formals (text-of t)))))
+  (define most (apply max (map fixed texts)))
+  (define (with params rest) (make-fn (fn-vars b) params rest (fn-result b) (fn-test b)))
+  (let next ((params (fn-params b)))
+    (let ((n (length params)))
+      (define (pair rest) (cons (find? (lambda (t) (takes? t n)) texts) (with params rest)))
+      (cond ((not (fn-rest b)) (list (pair #f)))
+            ((> n most) (list (pair (fn-rest b))))
+            (else (cons (pair #f)
+                        (next (append params (list (list (fresh 'more) (fn-rest b)))))))))))
 (define (sub-of-one a b sc s o)
   (define (both-ways x y s) (let ((s (sub x y sc s #f))) (and s (sub y x sc s #f))))
   (define (all-ways as bs s)
-    (if (null? as) s (and s (all-ways (cdr as) (cdr bs) (both-ways (car as) (car bs) s)))))
+    (cond ((or (null? as) (not s)) s)
+          ((equal? (car bs) unknown) (all-ways (cdr as) (cdr bs) s))
+          (else (all-ways (cdr as) (cdr bs) (both-ways (car as) (car bs) s)))))
   (define (part which) (and o (not (sum? o)) (part-of which o)))
   (case (tag a)
     ((sym) (and (eq? b 'symbol) s))
@@ -69,7 +86,10 @@
                  (let ((s (sub (second a) (second b) sc s (part 'car))))
                    (and s (sub (third a) (third b) sc s (part 'cdr))))))
     ((vec) (if (eq? b 'vector) s (and (tagged? b 'vec) (both-ways (second a) (second b) s))))
-    ((own) (and (tagged? b 'own) (eqv? (second a) (second b)) (all-ways (cddr a) (cddr b) s)))
+    ((own) (and (tagged? b 'own) (eqv? (second a) (second b))
+                ;; a promise never changes
+                (if (eq? (second a) 'Promiseof) (sub (third a) (third b) sc s #f)
+                    (all-ways (cddr a) (cddr b) s))))
     ((many) (and (tagged? b 'many) (= (length a) (length b))
                  (fold (lambda (x y o s) (and s (sub x y sc s o))) s (cdr a) (cdr b)
                        (if (tagged? o 'values) (cdr o) (map (lambda (x) #f) (cdr a))))))
@@ -79,7 +99,8 @@
                   (once a b #f s
                         (lambda (o)
                           (fold (lambda (changes? x y s)
-                                  (and s (if changes? (both-ways x y s) (sub x y sc s #f))))
+                                  (let ((s (and s (sub (seen x #t) (seen y #t) sc s #f))))
+                                    (if changes? (and s (sub (seen y #f) (seen x #f) sc s #f)) s)))
                                 s (record-changes (second a)) (field-types a) (field-types b)))))))
     ((fn both lam rule param escape)
      (cond ((eq? b 'procedure) s)
@@ -88,17 +109,12 @@
            ((not (tagged? b 'fn)) #f)
            (else
             (case (car a)
-              ;; for texts, the first one that takes this number of arguments is the one that will
-              ;; run
+
               ((both)
-               (let ((fitting (filter (lambda (a)
-                                        (or (not (tagged? a 'lam))
-                                            (takes? a (length (fn-params b)))))
-                                      (cdr a))))
-                 (if (and (pair? fitting) (tagged? (car fitting) 'lam))
-                     (sub (car fitting) b sc s #f)
-                     (let one-of ((as fitting))
-                       (and (pair? as) (or (sub (car as) b sc s #f) (one-of (cdr as))))))))
+               (if (text-type? a)
+                   (fold (lambda (p s) (and s (car p) (sub (car p) (cdr p) sc s #f))) s
+                     (by-number (cdr a) b))
+                   (any? (lambda (a) (sub a b sc s #f)) (cdr a))))
               ((rule) (sub (third a) b sc s #f))
               ((param) (sub (make-fn '() '() #f (second a) #f) b sc s #f))
               ((escape)
@@ -151,10 +167,17 @@
 ;;; Open variables.  They are found from what is asked of them.
 (define (open? t s) (and (tagged? t 'var) (assv (second t) s) #t))
 (define (open-in? t s)
-  (and (pair? s) (let in ((t t)) (and (pair? t) (or (open? t s) (in (car t)) (in (cdr t)))))))
+  (and (pair? s) (any? (lambda (v) (assv v s)) (type-variables t)) #t))
+
+(define (given-in t)                    ; those in what the procedures in it are given
+  (cond ((or (not (pair? t)) (memq (car t) '(sym text lam quote))) '())
+        ((eq? (car t) 'fn)
+         (append (type-variables (cons (fn-rest t) (map second (fn-params t))))
+                 (given-in (fn-result t))))
+        (else (append (given-in (car t)) (given-in (cdr t))))))
 (define (bound v t below? sc s)      ; one more type that must be inside v, or that v must be inside
   (let* ((b (assv (second v) s)) (lowers (second b)) (uppers (third b))
-         (closed (close-in t (second v) (map car s)))
+         (closed (and (not (several? t)) (close-in t (second v) (map car s))))
          (t (cond (below? closed) ((equal? t closed) t) (else #f))))
     (cond ((not t) #f)
           ((member t (if below? lowers uppers)) s)
@@ -165,14 +188,22 @@
              (if below?
                  (fold (lambda (u s) (and s (sub t u sc s #f))) s uppers)
                  (fold (lambda (l s) (and s (sub l t sc s #f))) s lowers)))))))
-(define (solution s)                    ; the smallest type that will do, for each
+;; For each the smallest type that will do.  This is a guess: where a variable comes back to itself,
+;; for one thing, it is wrong.  So whoever uses it checks it.
+(define (solution s sc)
   (define (solve v path)                ; path: the variables on the way here
     (let ((b (assv v s)))
+      (define (types ts) (map (lambda (t) (solved t (cons v path))) ts))
       (cond ((memv v path) none)
-            ((pair? (second b))
-             (join* (map (lambda (t) (solved t (cons v path))) (reverse (second b)))))
-            ((pair? (third b)) (solved (car (third b)) (cons v path)))
+            ((pair? (second b)) (join* (types (reverse (second b)))))
+            ((pair? (third b)) (smallest (types (third b)) sc))
             (else none))))
   (define (solved t path)
     (if (open-in? t s) (substitute (map (lambda (b) (cons (car b) (solve (car b) path))) s) t) t))
   (map (lambda (b) (cons (car b) (solve (car b) '()))) s))
+(define (smallest ts sc)                ; one that is inside all of them, if I find one
+  (if (null? (cdr ts)) (car ts)
+      (or (find? (lambda (t) (every? (lambda (u) (sub t u sc '() #f)) ts))
+                 (append ts (list (fold meet 'any ts))))
+          (car ts))))
+(define (same-type? a b sc) (and (sub a b sc '() #f) (sub b a sc '() #f) #t))

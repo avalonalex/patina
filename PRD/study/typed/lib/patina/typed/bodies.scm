@@ -386,8 +386,11 @@
                              sc (fn-params arrow))
                        sc 3 8)
           (wrong (procedure-name p) "nothing fits its type line, so nobody could ever call this"))
-      (let ((text (find? (lambda (t) (takes? t (length (fn-params arrow)))) (procedure-texts p))))
-        (text-has-type (or text (car (procedure-texts p))) arrow sc '())))
+      (for-each (lambda (p) (text-has-type (car p) (cdr p) sc '()))
+                (let ((texts (procedure-texts p)))
+                  (if (null? (cdr texts)) (list (cons (car texts) arrow))
+                      (map (lambda (p) (if (car p) p (cons (car texts) (cdr p))))
+                           (by-number texts arrow))))))
     (if (tagged? (procedure-type p) 'both) (cdr (procedure-type p)) (list (procedure-type p)))))
 
 ;;; Types.  They can mention each other, so all names come first.  And a condition in one can need
@@ -518,6 +521,7 @@
                               arrows)))
           (if (null? ts) 'any (join* ts))))
       (define types (map type-of-field numbers))
+      (define some (cons 'rec (cons name (map (lambda (v) unknown) ids))))
       (define always
         (if (or (pair? (cdr arrows))
                 (any? (lambda (p) (tagged? (bare (second p)) 'such)) (fn-params (car arrows))))
@@ -534,13 +538,13 @@
         (lambda (f t i sc)
           (let ((get (make-fn ids (list (list me self)) #f t #f)) (fixed? (not (changes? f))))
             (define (read e sc want)
-              (read-field get (and fixed? (lambda (o) (object i o))) me always e sc want))
+              (read-field some i (and fixed? (lambda (o) (object i o))) me always e sc want))
             (let ((sc (if (null? (cdr f)) sc (add (second f) (make-rule read get (and fixed? i))
                                                   (list-ref readers i) sc))))
               (if fixed? sc (add (third f) (make-fn ids (list (list me self) (list (fresh 'new) t))
                                                     #f 'void #f)
                                  (fresh (third f)) sc)))))
-        (let ((x (fresh 'x)) (is (cons 'rec (cons name (map (lambda (v) 'any) ids)))))
+        (let ((x (fresh 'x)))
           (define (make e sc want)
             (make-record made
               (map (lambda (i) (and (not (changes? (list-ref fields i))) (lambda (o) (object i o))))
@@ -548,7 +552,7 @@
               e sc want))
           (add (car maker) (make-rule make made #f) (fresh (car maker))
                (if test (add test (make-fn '() (list (list x 'any)) #f boolean
-                                           (list (list 'is x is) (list 'isnt x is)))
+                                           (list (list 'is x some) (list 'isnt x some)))
                              (fresh test) sc)
                    sc)))
         fields types numbers))))
@@ -562,11 +566,15 @@
                                         (conj (list 'is o t)
                                               (if (fits? t 'int) (same o (result-object a)) yes)))))
                                 objects rs))))))
-(define (read-field get object me always e sc want)
-  (let* ((rs (type-all (cdr e) sc)) (r (call-with (value get) rs e sc want)))
+;; the i-th field, of `some` record of this type; what is in it depends on what is known of the
+;; record
+(define (read-field some i object me always e sc want)
+  (let* ((rs (type-all (cdr e) sc))
+         (r (call-with (value (make-fn '() (list (list me some)) #f 'any #f)) rs e sc want)))
     (if (never? r) r
-        (let* ((it (result-object (car rs)))
-               (r (also r (substitute-in-fact (list (cons me it)) always))))
+        (let* ((it (result-object (car rs))) (t (field-type i (type-now (car rs) (learn* rs sc))))
+               (r (also (if (none? t) r (value t #f (result-after r)))
+                        (substitute-in-fact (list (cons me it)) always))))
           (if (not object) r
               (let* ((o (object it)) (inside (learn r sc)) (t (if inside (type-of o inside) none)))
                 (make-result (if (none? t) (result-type r) t) (list 'isnt o 'false)

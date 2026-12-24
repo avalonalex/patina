@@ -42,39 +42,43 @@
     ((_ values form ... (define-lemma . x)) (run-all values form ... (define-lemma . x)))
     ((_ values form ... last) (begin form ... (remember! values) last))))
 (define-syntax run-all (syntax-rules () ((_ values form ...) (begin form ... (remember! values)))))
-(define-syntax values-named             ; ((name . value) ...) for what is defined or believed
+(define-syntax value-named              ; the thunk tells later whether it still is what it was
+  (syntax-rules () ((_ name value) (cons 'name (cons value (lambda () name))))))
+(define-syntax values-named             ; ((name value . thunk) ...) for what is defined or believed
   (syntax-rules (begin define define-values define-record-type define-type define-lemma believe)
     ((_ found) (list . found))
     ((_ found (begin form ...) more ...) (values-named found form ... more ...))
     ((_ found (define (name . formals) . body) more ...)
-     (values-named ((cons 'name name) . found) more ...))
-    ((_ found (define name e) more ...) (values-named ((cons 'name name) . found) more ...))
+     (values-named ((value-named name name) . found) more ...))
+    ((_ found (define name e) more ...) (values-named ((value-named name name) . found) more ...))
     ((_ found (define-values (name ...) e) more ...)
-     (values-named ((cons 'name name) ... . found) more ...))
+     (values-named ((value-named name name) ... . found) more ...))
     ((_ found (define-type (name . parameters) . type) more ...)
-     (values-named ((cons 'name name) . found) more ...))
+     (values-named ((value-named name name) . found) more ...))
     ((_ found (define-type name . type) more ...)
-     (values-named ((cons 'name name) . found) more ...))
+     (values-named ((value-named name name) . found) more ...))
     ((_ found (define-lemma name . type) more ...)
-     (values-named ((cons 'name name) . found) more ...))
+     (values-named ((value-named name name) . found) more ...))
     ((_ found (believe name . type) more ...)
-     (values-named ((cons 'name (belief-about (lambda () name))) . found) more ...))
+     (values-named ((value-named name (belief-about (lambda () name))) . found) more ...))
     ((_ found (define-record-type type (maker . x) test field ...) more ...)
-     (values-named ((cons 'maker maker) . found) (define-record-type type #f test field ...)
+     (values-named ((value-named maker maker) . found) (define-record-type type #f test field ...)
                    more ...))
     ((_ found (define-record-type type maker test field ...) more ...)
-     (fields-named ((cons 'type type) (cons 'maker maker) (cons 'test test) . found) (field ...)
+     (fields-named ((value-named type type) (value-named maker maker) (value-named test test) .
+                    found)
+                   (field ...)
                    more ...))
     ((_ found form more ...) (values-named found more ...))))
 (define-syntax fields-named
   (syntax-rules ()
     ((_ found () form ...) (values-named found form ...))
     ((_ found ((field name ...) more ...) form ...)
-     (fields-named ((cons 'name name) ... . found) (more ...) form ...))
+     (fields-named ((value-named name name) ... . found) (more ...) form ...))
     ((_ found (field more ...) form ...) (fields-named found (more ...) form ...))))
 
 ;;; What typed forms have defined, and what they believe about other things.
-(define known '())                     ; ((value name entry scope belief?) ...); entry as in a scope
+(define known '())      ; ((value name entry scope belief? thunk) ...); entry as in a scope
 (define-record-type belief (make-belief value) belief? (value belief-value))
 (define (belief-about thunk)            ; about something that may be defined later
   (make-belief (if (works? thunk) (thunk) (list 'nothing))))

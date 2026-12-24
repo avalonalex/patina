@@ -344,10 +344,12 @@
   (let* ((fitting (filter (lambda (f) (or (not (tagged? f 'fn 'lam)) (takes? f (length rs)))) fs)))
     (if (null? fitting) (wrong e (list "this does not take" (length rs)
                                        (if (= 1 (length rs)) "argument" "arguments"))))
-    (let loop ((left fitting))
+    (let loop ((left (if (tagged? (car fitting) 'lam) '() fitting)))  ; of texts, the first one runs
       (cond ((null? left) (apply-type (car fitting) rs e sc want))
             ((attempt (lambda () (apply-type (car left) rs e sc want))))
             (else (loop (cdr left)))))))
+(define (text-type? t)                  ; of a procedure without a type line
+  (or (tagged? t 'lam) (and (tagged? t 'both) (tagged? (second t) 'lam))))
 (define (takes? f n)
   (define (count formals) (if (pair? formals) (+ 1 (count (cdr formals))) 0))
   (if (tagged? f 'lam)
@@ -372,29 +374,85 @@
       (or (and want (pair? opened)
                (sub (plain (substitute names (fn-result t))) (plain want) sc opened #f))
           opened))
-    ;; first the values, then the procedures without a type: by then more is known
-    (define (fit texts? s)
-      (fold (lambda (i s)
-              (let* ((r (list-ref rs i)) (want (list-ref wants i)) (type (type-now r sc)))
-                (if (eq? texts? (tagged? type 'lam 'both 'rule))
-                    (or (sub type want sc s (result-object r))
-                        (and (not (open-in? want s)) (good-by-cases? r want sc) s)
-                        (let ((t (plain (substitute (solution s) want))))
-                          (and (made-as? r t sc) (sub t want sc s (result-object r))))
-                        (begin
-                          (mismatch (argument e i) r
-                                    (substitute
-                                     (filter (lambda (b) (not (none? (cdr b)))) (solution s)) want)
+    (define kinds
+      (map (lambda (r)
+             (case (tag (type-now r sc))
+               ((lam both rule) 'text) ((fn param escape) 'procedure) (else 'value)))
+           rs))
+    (define (fit kind s)                ; all arguments of one kind
+      (fold (lambda (r want k i s)
+              (cond ((not (eq? k kind)) s)
+                    ((sub (type-now r sc) want sc s (result-object r)))
+                    ((and (not (open-in? want s)) (good-by-cases? r want sc)) s)
+                    ((let ((t (plain (substitute (solution s sc) want))))
+                       (and (made-as? r t sc) (sub t want sc s (result-object r)))))
+                    (else (mismatch (argument e i) r
+                                    (substitute (filter (lambda (b) (not (none? (cdr b))))
+                                                        (solution s sc))
+                                                want)
                                     sc)
-                          s))
-                    s)))
-            s (count-from 0 rs)))
-    (let* ((s (solution (fit #t (fit #f hinted))))
+                          s)))
+            s rs wants kinds (count-from 0 rs)))
+    ;; What the type variables stand for is a guess.  The values come first; the texts come last,
+    ;; because they are read with what is known by then.  A type can grow by what a procedure gives
+    ;; back, and that may be what the procedure is given the next time: then all procedures are
+    ;; looked at again.
+    (define before (complaints-now))
+    (define values-first (fit 'value hinted))
+    (define given
+      (filter (lambda (v) (assv v opened))
+              (append-map (lambda (want k) (if (eq? k 'value) '() (given-in want))) wants kinds)))
+    (define start values-first)
+    (define rounds 0)
+    (define (grown? s)
+      (let* ((old (solution start sc)) (new (solution s sc))
+             (more? (any? (lambda (v) (not (same-type? (cdr (assv v old)) (cdr (assv v new)) sc)))
+                          given)))
+        (if more?
+            (begin
+              (set! rounds (+ rounds 1))
+              (if (> rounds 12) (wrong e no-end))
+              (set! start (fold (lambda (v s) (at-least v (cdr (assv v new)) rounds s sc e))
+                                values-first given))))
+        more?))
+    (define found (solution (last-look (lambda () (fit 'text (fit 'procedure start))) grown?) sc))
+    (define guess
+      (let ((old (solution start sc)))
+        (map (lambda (b) (if (memv (car b) given) (assv (car b) old) b)) found)))
+    ;; and now each argument has to fit; a text has just been read with these types
+    (if (= before (complaints-now))
+        (for-each
+         (lambda (r want i)
+           (if (and (open-in? want opened) (not (text-type? (type-now r sc))))
+               (let ((want (substitute guess want)))
+                 (if (not (good? r want sc)) (mismatch (argument e i) r want sc)))))
+         rs wants (count-from 0 rs)))
+    (let* ((s guess)
            (out (substitute s (substitute names (fn-result t)))) (test (fn-test t)))
+      (if (any? (lambda (v) (let ((b (assv v s))) (and b (none? (cdr b)))))
+                (given-in (fn-result t)))
+          (complain e (list "I cannot tell what type the procedure takes that this gives;"
+                            "say it with a type line, or with ann")))
       (if test
           (let ((facts (map (lambda (f) (substitute-in-fact (append s names) f)) test)))
             (answer (first facts) (second facts)))
           (result-of-type out)))))
+
+(define (at-least v t rounds s sc e)    ; the bounds s, and v is at least t
+  (small-enough! t e)
+  (if (none? t) s
+      (or (and (> rounds 1)
+               (bound (list 'var v) (general-list (if (> rounds 2) (widened t) t)) #t sc s))
+          (bound (list 'var v) t #t sc s) s)))
+(define round-limit 40)
+(define no-end "I find no type for this loop; say the types of its variables with (: x T)")
+(define size-limit 1000)
+(define (small-enough! t e)             ; one that grows and grows would double each time
+  (define (left n t)
+    (if (pair? t) (let ((n (left (- n 1) (car t)))) (if (> n 0) (left n (cdr t)) n)) n))
+  (if (<= (left size-limit t) 0)
+      (wrong e (list "the type of this grows and grows; give it a name with define-type, and say it"
+                     "in a type line"))))
 
 (define (result-of-type t)             ; if its condition says which value it is, that is the object
   (if (not (tagged? (bare t) 'such)) (value t)
@@ -439,6 +497,7 @@
                   (wrong e (list "the type of this mentions something that is not known outside;"
                                  "say its type with ann"))))
          (t (join old new)))
+    (small-enough! t e)
     (if (equal? t old) old (in-each general-list t))))
 (define (in-each f t)                   ; f of the type t, or of each of several values
   (if (several? t) (join* (map (lambda (m) (cons 'many (map f (cdr m)))) (parts t))) (f t)))
