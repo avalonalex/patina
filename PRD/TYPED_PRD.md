@@ -311,8 +311,9 @@ finds on the way: [#1285](https://github.com/avalonalex/patina/issues/1285) and
 
 ## 9. Documents
 
-**Changed together with this file:** `AGENTS.md` (list of plans), `PRD/README.md` (phase 4), `PRD/study/README.md`, and
-[`PROOF_PRD.md`](PROOF_PRD.md), whose bridge this is.
+**Changed together with this file:** `AGENTS.md` (list of plans), `PRD/README.md` (phase 4), `PRD/study/README.md`,
+[`PROOF_PRD.md`](PROOF_PRD.md), whose bridge this is, and
+[`macro/SYNTAX_CASE_DESIGN.md`](macro/SYNTAX_CASE_DESIGN.md#backward-compatibility) (what the checker will need then).
 
 **When a stage lands:** its row in [§4](#stages) gets the pull request, and its chapters the final names. With L1 the
 design moves to `docs/`, and the prototype is removed.

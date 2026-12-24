@@ -6,7 +6,7 @@
 ;;;   (refused name form ...)        refused, and not run here, because it would not end
 (define env
   (environment '(scheme base) '(scheme char) '(scheme cxr) '(scheme lazy) '(scheme case-lambda)
-               '(scheme inexact) '(scheme write) '(patina typed)))
+               '(scheme inexact) '(scheme write) '(scheme eval) '(patina typed)))
 (define wrong 0)
 (define count 0)
 (define (say . l) (for-each display l) (newline))
