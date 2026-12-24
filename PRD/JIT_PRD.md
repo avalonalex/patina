@@ -4,7 +4,7 @@
 |---|---|
 | Date | 2026-12-23, repository `main` at `a8469135`. Line numbers quoted from other files are that revision's |
 | Status | **Proposed.** Every decision in [§2](#2-owner-decisions) is open. What exists is throwaway prototypes of the interpreter changes. No Cranelift code has been compiled: its packages may be fetched only after decision [D4](#d4) |
-| When | The JIT waits for stage 5 of the garbage-collector redesign ([#647]). The first interpreter stage, [V1](#v1), and a one-week probe of Cranelift, [J1](#j1), can start earlier |
+| When | After stage 5 of the garbage-collector redesign ([#647]). Two parts can come earlier: a one-week probe of Cranelift, [J1](#j1), and the bug fixes in the first interpreter stage, [V1](#v1) |
 | Takes over from | [`VM_OPTIMIZATION_ROADMAP.md`](VM_OPTIMIZATION_ROADMAP.md): its §10 (JIT) and §2 (flat encoding), and the parts of §4 and §5 that [V2](#v2) names |
 | Builds on | [`GC_PRD.md`](GC_PRD.md) §11.2, §13, §14 and stage 6, the collector's contract with compiled code. [§7](#7-fit-with-the-gc-plan) says what this plan uses, what it leaves out and what it asks to change |
 | Research record | [`PRD/study/jit/`](study/jit/README.md): measurements, prototypes, nine records on prior art and on Patina, four checks of their claims, and three competing designs with two reviews |
@@ -53,9 +53,9 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | How would the JIT work? | The interpreter counts how often each procedure is entered. A hot one is cut into pieces that end at calls, and Cranelift turns each piece, bytecode by bytecode, into machine code. That code works on the VM's own frames and jumps from procedure to procedure, so the native stack does not grow. It tests everything it relies on; when a test fails, it hands over to the interpreter at that bytecode | [§5](#5-design-of-the-compiled-tier) |
 | Why Cranelift, and what speaks against it? | It is written in Rust and has guaranteed tail calls on both processors. But it compiles slowly: 25–50 µs a bytecode in the project nearest to ours. That project and another Scheme in Rust both left it for templates, in October and December 2026 | [§4](#4-prior-art-and-the-choice-of-cranelift), [§6](#6-using-cranelift) |
 | What does the GC work have to change? | Little. The plan's frames suit compiled code, and this plan needs less than the contract offers. It asks for nine changes, and gives the rest of stage 6 new owners | [§7](#7-fit-with-the-gc-plan) |
-| When can it start? | [V1](#v1) once [D10](#d10) is decided, and the probe [J1](#j1) once its download is approved. The trial after [V2](#v2)–[V4](#v4), which follow GC stage 5 if [D9](#d9) is decided as recommended | [§9](#9-stages) |
+| When can it start? | The probe [J1](#j1) once [D2](#d2) is decided and its download approved. The interpreter's stages after GC stage 5, if [D9](#d9) and [D10](#d10) are decided as recommended, and the trial after them | [§9](#9-stages) |
 | What does it cost? | 11–18 weeks for the interpreter, which stand on their own, then 15–23 for the JIT and about 2–3 a year to keep it [I] | [§9](#9-stages) |
-| What must the owner decide now? | For [V1](#v1): [D10](#d10). For the probe: the first half of [D4](#d4), the download, and [D2](#d2), the mark it is judged by. Before GC 5e.4 starts: [D9](#d9). The rest can wait for the stages that need it | [§2](#2-owner-decisions) |
+| What must the owner decide now? | For the probe: the first half of [D4](#d4), the download, and [D2](#d2), the mark it is judged by. Before GC 5e.4 starts: [D9](#d9) and [D10](#d10). The rest can wait for the stages that need it | [§2](#2-owner-decisions) |
 
 **What each step buys.** Speed relative to today's VM:
 
@@ -73,21 +73,22 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
    `let` makes a closure and calls it.
 2. **Interpreter work reaches more than a JIT does.** It also speeds up cold code, short runs, x86-64 macOS and hosts
    that forbid executable memory. Neither shortens start-up, because that is loading libraries, not running bytecode
-   [P]. Compiled code needs [V1](#v1), [V2](#v2) and [V4](#v4) as well. It does not need [V3](#v3): a faster loop and
-   compiled code save the same time, so whichever comes second looks smaller.
+   [P]. Compiled code gains from [V2](#v2) and [V4](#v4) too, but hardly from [V3](#v3): a faster loop and compiled code
+   save the same time, so whichever comes second looks smaller.
 3. **After [V3](#v3), 29% of an average program's time is outside the bytecode,** in primitives and allocation [P].
    Compiled code cannot make that faster, so it limits what the JIT gains. [V4](#v4) and the GC plan work on it.
 4. **The JIT must earn its place.** A probe of one week shows what code Cranelift makes for us and what compiling costs.
    A trial of three to four weeks then runs the whole suite. The JIT goes on only if it is at least 1.5 times as fast as
-   the interpreter of the day ([D2](#d2)). With [V4](#v4) done we predict 2.05–2.25, and 1.57 if compiled code is twice
-   as dear as we assume [I]. That is more than most others got: of eleven systems on record, six reached 1.5 and three
-   reached 2, two of them Schemes. We put the odds of passing at somewhat better than even [I].
+   the interpreter of the day ([D2](#d2)). With [V4](#v4) done we predict 2.05–2.25 on arm64, and 1.57 if compiled code
+   is twice as dear as we assume [I]. That is more than most others got: of eleven systems on record, seven reached 1.5
+   and three reached 2, two of them Schemes. The trial must pass on x86-64 too ([D7](#d7)), and for that there is no
+   prediction. We put the odds of passing at somewhat better than even [I].
 5. **The design trades a few percent of speed for having little that can go wrong.** Frames are always as the
    interpreter would leave them, compiled code never raises, collects or captures, and nothing it assumes can turn false
    while it runs. So there is no deoptimization, no invalidation, no stack map and no unwinding
    ([§5](#5-design-of-the-compiled-tier)).
-6. **It must be easy to remove.** The tier is one module of `patina-vm` behind a Cargo feature, and a pull request that
-   deletes it leaves the interpreter as it was.
+6. **It must be easy to remove.** The tier is one module of `patina-vm` behind a Cargo feature, with a few changes
+   outside it ([§5.12](#512-module-switches-and-tools)), and one pull request can take it out again.
 7. **No program is known to be too slow today.** The case for a JIT rests on benchmarks and on what the project learns
    from building one. [D2](#d2) asks which of the two counts.
 
@@ -107,7 +108,7 @@ proposed when the stage that needs it starts blocks that stage's issue. All ten 
 | [D7](#d7) | May the tier ship for arm64 alone? | No. The trial must pass on x86-64 Linux too | [J2](#j2) |
 | [D8](#d8) | Is the JIT on by default? | In the `patina` command, after 30 clean nights | [J4](#j4) |
 | [D9](#d9) | Does the GC plan wait for [V2](#v2)? | No: [V2](#v2) follows GC stage 5 | GC 5e.4 |
-| [D10](#d10) | May [V1](#v1) merge before GC stage 5 ends? | Yes, and the readings that judge that stage use a build without it | [V1](#v1) |
+| [D10](#d10) | When may [V1](#v1)'s speed-ups merge? | After GC stage 5's exit, unless that is still over a month away once 5e.3 has landed | GC 5e.4 |
 
 <a id="d1"></a>**D1. What comes first?**
 
@@ -134,7 +135,7 @@ day: the mean of the suite, in runs of 1 s, compile time included.
 - **(b) Speed, with a real bar: 1.5 times, and 1.35 without the call kernels.** *For:* a real test. With [V4](#v4) done
   we predict 2.05–2.25, and 1.79–1.97 without the kernels, on arm64 and over the 28 programs with every input at hand
   [I]. There is no prediction for x86-64. *Against:* a month of work may end with "no". And the number says as much
-  about [V3](#v3) as about the JIT: over [V2](#v2)'s interpreter the same compiled code would gain about 3 times.
+  about [V3](#v3) as about the JIT ([D1](#d1)).
 - **(c) To learn from it and to show it.** No bar for speed, except that no program gets slower. The limit on its size
   then decides what stays. *For:* Patina exists to be read as well as run, and a small JIT on a readable VM is rare.
   *Against:* the upkeep is the same, and it does not end.
@@ -254,26 +255,28 @@ pull requests lower the ones they move, and GC stage 5e.4 measures all of them a
 - **(a) Yes: [V2](#v2) goes between GC 5e.3 and 5e.4.** *For:* the suite is about 1.2 times as fast from then on, though
   about a third of its programs gain nothing. *Against:* the GC plan stands still for 4–7 weeks [I], and the old way
   must stay behind a switch until stage 5's exit has been read ([D10](#d10)).
-- **(b) No: [V2](#v2) follows stage 5.** *For:* the GC plan goes on without a break, and stage 5's exit has only
-  [V1](#v1) to allow for. *Against:* [V3](#v3) and the trial come later.
+- **(b) No: [V2](#v2) follows stage 5.** *For:* the GC plan goes on without a break, and stage 5's exit compares the
+  heap and nothing else. *Against:* [V3](#v3) and the trial come later.
 - **(c) Both at once, in two sessions.** *For:* nobody waits. *Against:* [V2](#v2) and GC 5f.2 edit the same compiler
   pass.
 
 **Recommended: (b).** The GC work is under way, and nothing here is urgent.
 
-<a id="d10"></a>**D10. May [V1](#v1) merge before GC stage 5 ends?** The GC plan's criterion K9 asks that stage to end
-at least 5% faster than the build of stage 4's end, built again (ruling of 2026-11-28, decision 25 on [#782]). Each
-sub-stage's own check reads against the same build. [V1](#v1) alone would pass that, whatever the new heap did.
+<a id="d10"></a>**D10. When may [V1](#v1)'s speed-ups merge?** They are one attribute and two functions. The GC plan's
+criterion K9 asks stage 5 to end at least 5% faster than the build of stage 4's end, built again (ruling of 2026-11-28,
+decision 25 on [#782]). Each sub-stage's own check reads against the same build. The attribute alone would pass that,
+whatever the new heap did. The rest of [V1](#v1), two bug fixes and a benchmark set, waits for nothing.
 
-- **(a) Yes, and those readings use a build without it.** *For:* programs gain now, and the ruling keeps its base and
-  its 5%. It means taking out one attribute and two functions. *Against:* what is compared is then not quite what ships.
-- **(b) Yes, and stage 4's end is built again with it.** *For:* what ships is compared. *Against:* the test becomes
-  easier: [V1](#v1) takes a quarter off both times, so a saving of about 4% of the old time would read as 5% [I]. And
-  nobody has built [V1](#v1) there.
-- **(c) No, it waits for the exit.** *For:* the ruling stands as it is. *Against:* the cheapest gain of this plan waits
-  for the rest of stage 5.
+- **(a) After stage 5's exit.** *For:* the ruling stands, and the GC work is left alone. *Against:* the cheapest gain of
+  this plan waits: 27–40 weeks by the GC plan's estimate, about two at the pace of its stages 5a–5c [I].
+- **(b) Before it, and those readings use a build without them.** *For:* programs gain sooner, and the ruling keeps its
+  base and its 5%. *Against:* it amends the ruling, and what is compared is not quite what ships.
+- **(c) Before it, and stage 4's end is built again with them.** *For:* what ships is compared. *Against:* it amends the
+  ruling too, and it makes the test easier: they take a quarter off both times, so a saving of about 4% of the old time
+  would read as 5% [I].
 
-**Recommended: (a).** It amends the ruling, so [V1](#v1) waits for the answer.
+**Recommended: (a) while the GC work keeps its pace.** If stage 5's exit is still over a month away when 5e.3 has
+landed, then (b).
 
 ## 3. What there is to win
 
@@ -351,9 +354,9 @@ With [V4](#v4) done, the first three rows read 2.25, 2.05 and 1.57 at 1 s.
 | LuaJIT Remake | 1.65 times | A fast interpreter first, then a tier measured against it |
 | CPython | 1.0–1.1 times | Leaves type checks and helper calls in place. Its removal from the main branch was decided on 2026-12-15, because the agreed plan for its upkeep that the project had asked for did not come in six months, not because of its speed |
 
-The median of the eight systems in our record whose first tier paid is about 1.6 times
+The median of the eight systems in our record whose first tier paid is about 1.7 times
 ([`dynamic-jits.md`](study/jit/research/dynamic-jits.md)). Two more gained almost nothing, CPython until 3.15 and PHP on
-WordPress; over all ten it is about 1.5. None of the eight uses a general code generator for its first tier.
+WordPress; over all ten it is about 1.6. None of the eight uses a general code generator for its first tier.
 
 **Our prediction of 2.05–2.25 is well above that,** so it needs a reason. Scheme programs call more often than most, and
 calls are what this tier makes cheapest: the call kernels gain about five times, the other programs 1.8–2.0. Guile
@@ -549,9 +552,9 @@ can express a native return only together with a native frame, and those bring b
 
 A loop in Scheme is a procedure that tail-calls itself. [V2](#v2) removes the box around such a procedure, so that a
 call to it can be seen to reach the frame's own code. In the body's first fragment it compiles to a poll and a jump
-back: 4.8 cycles a turn in the C model, and 2.7 with the callee known. From a later fragment it is a tail call. The
-bytecode needs no backward jump for this. A running loop gets into compiled code at its next turn, because each turn
-passes the procedure's entry.
+back: 2.7 cycles a turn in the C model, against 4.8 when the procedure is still read from its box and tested. From a
+later fragment it is a tail call. The bytecode needs no backward jump for this. A running loop gets into compiled code
+at its next turn, because each turn passes the procedure's entry.
 
 ### 5.6 Globals, primitives and redefinition
 
@@ -618,11 +621,12 @@ passes the procedure's entry.
 - **There are two kinds of exit.** *Go on at this bytecode* is the common one: the interpreter runs the bytecode again
   and raises today's error with today's source location. That is safe because each inline opcode makes all its tests
   before it changes anything. A helper that finds no room for a large object exits this way too, since it has changed
-  nothing: the interpreter collects and tries again (`GC_PRD.md` §8, step 6). *Raise* is for an error from a helper,
-  which may have had effects: the helper leaves the error in the VM's state and the loop raises it. This exit names the
-  bytecode after the failing one. That is where the interpreter's own program counter stands when it raises, and both
-  the source location and the root map are looked up from it. Before it exits, compiled code puts a harmless value in
-  the register of the missing result, because the handler may collect.
+  nothing: the interpreter collects and tries again (`GC_PRD.md` §8, step 6). After a helper that has stored its result,
+  the exit names the next bytecode instead ([§5.4](#54-calls-returns-and-tail-calls)). *Raise* is for an error from a
+  helper, which may have had effects: the helper leaves the error in the VM's state and the loop raises it. This exit
+  names the bytecode after the failing one. That is where the interpreter's own program counter stands when it raises,
+  and both the source location and the root map are looked up from it. Before it exits, compiled code puts a harmless
+  value in the register of the missing result, because the handler may collect.
 - **After an exit the interpreter goes on** until the next call, tail call or return that leads into compiled code.
 - **So no collection, error, capture or nested loop ever finds compiled code on the native stack.** A nested loop may
   itself run compiled code. A collection posted inside one waits until it ends, unless the loop runs a library's load,
@@ -654,9 +658,11 @@ only a real Mac could test it.
   | `translate.rs` | One function for each opcode, in the order of the interpreter's `match`, each naming its exits. The only file that names Cranelift, and without `unsafe` |
   | `code_memory.rs`, `enter.rs`, `helpers.rs` | The `unsafe` code |
 
-- **Outside the module four things change:** the descriptor's two words (`patina-core`), the loop's handling of them and
-  of a nonzero return address, the word for redefined primitives, and the class each primitive states. `unsafe` stays in
-  the four crates that have it today.
+- **Outside the module these things change:** the descriptor's two words (`patina-core`); the loop, which counts entries
+  and handles those words and a nonzero return address; the word for redefined primitives; the class each primitive
+  states; the clear at each collection and the stack limit that follows the granted memory
+  ([§7.3](#73-what-it-asks-to-change), items 1 and 4); and the zero that a capture writes over each return address
+  ([§5.4](#54-calls-returns-and-tail-calls)). `unsafe` stays in the four crates that have it today.
 - **Three ways to switch it off:** build without the feature, `PATINA_JIT=off`, and an interpreter setting for
   embedders.
 - **Platforms.** arm64 on macOS and Linux, and x86-64 Linux. x86-64 macOS stays interpreted, since Apple is retiring it.
@@ -717,11 +723,11 @@ runs on. `cranelift-jit` is not used: it can free only a whole module at once, a
 
 **Upkeep.** Pin the exact version. Once a year, move to the next long-support release: one comparable project changed
 about 250 lines over twelve upgrades [R]. Cranelift calls its interface unstable, and features that Wasmtime does not
-use itself are in its lowest support tier. We need two of them: additions that report signed overflow, and arm64 code
-without a frame. arm64 itself is in the second tier, because it is not fuzzed continuously; x86-64 is in the first. By
-policy only first-tier bugs count as security bugs, though the arm64 ones of 2026 did get advisories. They are filed
-against Wasmtime, not against these packages, so `cargo audit` stays silent; someone has to read [Wasmtime's
-list](https://github.com/bytecodealliance/wasmtime/security/advisories) once a month.
+use itself are in its lowest support tier. We need three of them: additions that report signed overflow, arm64 code
+without a frame, and the eight-byte address of step 3. arm64 itself is in the second tier, because it is not fuzzed
+continuously; x86-64 is in the first. By policy only first-tier bugs count as security bugs, though the arm64 ones of
+2026 did get advisories. They are filed against Wasmtime, not against these packages, so `cargo audit` stays silent;
+someone has to read [Wasmtime's list](https://github.com/bytecodealliance/wasmtime/security/advisories) once a month.
 
 ## 7. Fit with the GC plan
 
@@ -766,24 +772,24 @@ contract stays right for a later tier.
    once the heap is at its limit ([#1205], [§5.4](#54-calls-returns-and-tail-calls)). §12 leaves returns out, and
    `docs/GC_DESIGN.md` §7 says why: a collection that waits until the stack is shallow is shorter. Today the closure
    call of a `let` mostly bounds the wait, and [V2](#v2) removes it.
-6. **Three changes in GC 5e,** listed on [#1057]: the heap reports how to allocate by bumping a pointer, where it now
-   reports `ARENA`; counting by kind leaves the allocation path; and stress counts polls, compiled ones too, without
-   holding the limit at zero. [J2](#j2) needs all three. The second allocation buffer can wait, because closures use
-   helpers at first ([§5.8](#58-allocation-and-stores)). [J2](#j2) adds the descriptor's two words
+6. **Three changes in GC 5e,** listed in a comment on [#1057]: the heap reports how to allocate by bumping a pointer,
+   where it now reports `ARENA`; counting by kind leaves the allocation path; and stress counts polls, compiled ones
+   too, without holding the limit at zero. [J2](#j2) needs all three. The second allocation buffer can wait, because
+   closures use helpers at first ([§5.8](#58-allocation-and-stores)). [J2](#j2) adds the descriptor's two words
    ([§5.3](#53-frames-and-values)). `entry` is written again when a body is compiled or given up, an exception to §6
    that §11.2 already makes, and the planned `resume` word is not needed.
-7. **Code memory becomes smaller** ([§5.11](#511-code-memory)); GC decision 20. [J3](#j3) proposes it. The cap is
-   `PATINA_JIT_CODE_MAX`. Two gates in §19 fall away, in its rows for the JIT, stage 7 and SRFI 18: equal Tick counts,
-   because the deterministic scheduler runs interpreted, and `jit-invalidate`, because nothing is ever invalidated.
-8. **Stage 5's exit, and each sub-stage's own check, need a fair comparison** ([D10](#d10)): the build that is read
-   leaves out every interpreter stage merged before the exit.
+7. **Code memory becomes smaller** ([§5.11](#511-code-memory)); GC decision 20. The trial's report puts it to the owner.
+   The cap is `PATINA_JIT_CODE_MAX`. Two gates in §19 fall away, in its rows for the JIT, stage 7 and SRFI 18: equal
+   Tick counts, because the deterministic scheduler runs interpreted, and `jit-invalidate`, because nothing is ever
+   invalidated.
+8. **Stage 5's exit, and each sub-stage's own check, need a fair comparison:** [D10](#d10).
 9. **Row C must leave the tier its test.** The GC plan puts row C after stage 5 and before the first merged JIT stage
    (its §19), and row C deletes the bits that record which primitives a program has redefined. This plan does not wait
    for row C. Whichever lands second, one bit must remain for each inlined primitive and each of the two control forms,
    set for good when the cell that holds it is given another value. Without it, a fragment would have to test one cell
    for every primitive it uses. That takes back a part of what was decided for row C (GC decision 2): the code that sets
-   the bits stays, and restoring a primitive brings back the interpreter's fast path only, not compiled code. [J3](#j3)
-   proposes it.
+   the bits stays, and restoring a primitive brings back the interpreter's fast path only, not compiled code. The
+   trial's report puts this to the owner too.
 
 One more sentence of the contract does not apply: §11.3 keeps a nested loop in the interpreter so that no body is freed
 while a fragment waits below it. Here no fragment ever waits.
@@ -813,13 +819,13 @@ while a fragment waits below it. Here no fragment ever waits.
 
 | This plan | Waits for | Because | Does not wait for |
 |---|---|---|---|
-| [V1](#v1) | [D10](#d10) | One attribute and two functions. It moves every later baseline, criterion K9's among them | anything else, but [#1052] wants no other work between 5d's end and 5e.3 |
-| [V2](#v2) | [D1](#d1), [D9](#d9) | As [D9](#d9) decides: after stage 5's exit, or between 5e.3 and 5e.4. In the second case its own pull requests still lower the pins they move, and if 5f.2 comes first, it waits for that: both edit the same compiler pass | – |
+| [V1](#v1) | [D10](#d10), for its attribute and two functions | They move every later reading, criterion K9's among them | anything else. But [#1052] wants no other work between 5d's end and 5e.3 |
+| [V2](#v2) | [D1](#d1), [D9](#d9) | As [D9](#d9) decides: after stage 5's exit, or between 5e.3 and 5e.4. In the second case its own pull requests still lower the pins they move, GC 5e.7 adds what its rule 2 says of the heap's limit, and if 5f.2 comes first, it waits for that: both edit the same compiler pass | – |
 | [V3](#v3) | [V2](#v2), [D3](#d3), GC 5e.2 and 5f.2 | They edit the same instructions, and 5e.2 removes the borrow checks inside them. Never beside 5f.3, which must land alone | 5g, row C |
 | [V4](#v4) | [V3](#v3) or its refusal | Profile first. It changes the primitive calls, whose arms [V3](#v3) rewrites and from which GC 5e.2 takes the heap borrows. Allocation belongs to 5e, continuation copies to 5d.6, floats to 5f.2 | – |
 | [J1](#j1) | [D4](#d4), first half; [D2](#d2) | It runs outside the repository. K6 needs its answer before 5f.6 | anything else |
 | [J2](#j2) | [J1](#j1) with [JK1](#jk1) passed, [V2](#v2), [V3](#v3) or its refusal, [V4](#v4), GC 5e and 5f, [D2](#d2), [D5](#d5), [D7](#d7) | Exact root maps; a fair baseline; inline allocation; the float encoding | row C and stages 7–9. Nor 5g by itself, but [#1052] runs 5g before 5f, partly because K6 waits for the spike. With [J1](#j1)'s answer in hand the owner could put 5f first |
-| [J3](#j3) | a passed trial, [D4](#d4), GC decisions 20 and 25 | Code memory; fixed attributes | row C, stages 7–9 |
+| [J3](#j3) | a passed trial, [D4](#d4), GC decisions 20 and 25, the owner's word on item 9 of [§7.3](#73-what-it-asks-to-change) | Code memory; fixed attributes; the test for redefined primitives | row C, stages 7–9 |
 
 **Later GC stages.** Stage 7 (generations) finds stores in helpers, and its mark in the stack needs the rule of
 [§7.3](#73-what-it-asks-to-change), item 3. Stage 8 (moving) needs the tier to load constants that can move from the
@@ -862,7 +868,7 @@ libraries (half a second for eighteen R7RS-large ones [P]) more than 2% slower i
 
 | # | Stage | Weeks | Gate | Waits for |
 |---|---|---|---|---|
-| <a id="v1"></a>**V1** | **Quick wins.** Inline `dispatch_one_instruction`, one attribute ([#1203]). Find cycles in `length` and `list?` without a hash set ([#1204]). Give the benchmark runner a set `r7rs` of the study's 36 programs, those with a figure under "Inlined" in [`measurements.md`](study/jit/measurements.md) §6, so that `run_gc_benchmarks.sh --base` measures the gates. Fix [#1200] and [#1201], because later stages are tested against the interpreter | 0.5–1 | At least 1.3 times today; suites unchanged | [D10](#d10) |
+| <a id="v1"></a>**V1** | **Quick wins.** Inline `dispatch_one_instruction`, one attribute ([#1203]). Find cycles in `length` and `list?` without a hash set ([#1204]). Give the benchmark runner a set `r7rs` of the study's 36 programs, those with a figure under "Inlined" in [`measurements.md`](study/jit/measurements.md) §6, so that `run_gc_benchmarks.sh --base` measures the gates. Fix [#1200] and [#1201], because later stages are tested against the interpreter | 0.5–1 | At least 1.3 times the build it starts from; suites unchanged | [D10](#d10), for the first two |
 | <a id="v2"></a>**V2** | **The bytecode compiler,** by the five rules below this table | 4–7 | At least 1.1 times the build it starts from; stress and zeal lanes green; the capture targets (`docs/TEST_ORGANIZATION.md`) hold, or the owner has their basis taken again, because frames change size; [#1205]'s program waits for little more than 64 MiB | [D1](#d1), [D9](#d9) |
 | <a id="v3"></a>**V3** | **The loop.** Program counter, frame address and code address in local variables, and one way out that writes them back, which a type enforces. Each frequent instruction does its work in its arm, without a call or a `Result`; calls and returns come first. Operands and jump targets are checked once, when code is loaded. The instruction type stays. Check builds run the same loop | 3–5 | At least 1.3 times the build it starts from, which already has GC 5e.2 and 5f.2, and still one readable `match`. Else it is dropped, and [D2](#d2)'s mark goes back to the owner, because a slow loop flatters the JIT | [V2](#v2), [D3](#d3), GC 5e.2, 5f.2 |
 | <a id="v4"></a>**V4** | **Runtime operations,** from profiles. Primitive calls whose argument count is checked once, at load, and whose arguments are read from the frame. Then what the profiles of the slowest programs name. Allocation, continuation copies and floats are the GC plan's own work | 3–5 | A quarter less time outside bytecode in the median program, from the build it starts from. What GC 5e and 5f save does not count | [V3](#v3) or its refusal |
@@ -888,26 +894,26 @@ libraries (half a second for eighteen R7RS-large ones [P]) more than 2% slower i
 
 | # | Stage | Weeks | Gate | Waits for |
 |---|---|---|---|---|
-| <a id="j1"></a>**J1** | **The probe,** outside the repository, in one week; its x86-64 half on an unmerged branch. The C model's kernels built through Cranelift 0.135 and 0.138 on both processors: `fib` and `tak`, each also with the entry one load away (for K7) and with Cranelift's ordinary calls and returns over the same frames (for K11); the loop; 64 return places; and floats in the three forms of [§5.7](#57-arithmetic-and-floats). And the time and memory it takes to compile the suite's hot bodies, which a throwaway script turns from `patina --dump` listings into Cranelift's form: right in size and shape only, because that code never runs. What [JK1](#jk1) reads comes first. On x86-64, a hosted machine, the C model runs beside it and the two are compared by time | 1 | [JK1](#jk1) | [D4](#d4), first half; [D2](#d2) |
+| <a id="j1"></a>**J1** | **The probe,** outside the repository, in one week; its x86-64 half on an unmerged branch. The C model's kernels, with the costs added that [§10](#10-kill-criteria-and-risks) says it leaves out, built through Cranelift 0.135 and 0.138 on both processors: `fib` and `tak`, each also with the entry one load away (for K7) and with Cranelift's ordinary calls and returns over the same frames (for K11); the loop; 64 return places; and floats in the three forms of [§5.7](#57-arithmetic-and-floats). And the time and memory it takes to compile the suite's hot bodies, which a throwaway script turns from `patina --dump` listings into Cranelift's form: right in size and shape only, because that code never runs. What [JK1](#jk1) reads comes first. On x86-64, a hosted machine, the C model runs beside it and the two are compared by time | 1 | [JK1](#jk1) | [D4](#d4), first half; [D2](#d2) |
 | <a id="j2"></a>**J2** | **The trial,** on a branch that is not merged. In order: the cost of entering and leaving; all 33 inline opcodes and the four helpers; captures that write zero return addresses; the suite, on arm64 and x86-64. It compares windows filled or not, and each result stored at once or at calls | 3–4 | [D2](#d2), on both processors ([D7](#d7)), read from the build that [J3](#j3) would merge: every result stored at once, windows as [D5](#d5) decides, compiled on the program's own thread; [JK3](#jk3), [JK4](#jk4) | [J1](#j1) with [JK1](#jk1) passed, [V2](#v2), [V3](#v3) or its refusal, [V4](#v4), GC 5e and 5f, [D2](#d2), [D5](#d5), [D7](#d7) |
-| <a id="j3"></a>**J3** | **The tier, merged and off by default,** behind the feature: code memory, helpers with checked classes, switches, statistics, test lanes, a document for readers | 8–12 | Eager lanes green, with the steady-state rows `eval-lambda` and `eval-redefine` among them; code bytes charged to the heap and shown in `(gc-stats)`; a host's `Leaf` primitive that allocates, called from compiled code, leaves the heap verifier clean; still at [D2](#d2)'s numbers; [JK5](#jk5), [JK6](#jk6) | a passed trial, [D4](#d4), GC decisions 20 and 25 |
+| <a id="j3"></a>**J3** | **The tier, merged and off by default,** behind the feature: code memory, helpers with checked classes, switches, statistics, test lanes, a document for readers | 8–12 | Eager lanes green, with the steady-state rows `eval-lambda` and `eval-redefine` among them; code bytes charged to the heap and shown in `(gc-stats)`; a host's `Leaf` primitive that allocates, called from compiled code, leaves the heap verifier clean; still at [D2](#d2)'s numbers; [JK5](#jk5), [JK6](#jk6) | a passed trial, [D4](#d4), GC decisions 20 and 25, the owner's word on item 9 of [§7.3](#73-what-it-asks-to-change) |
 | <a id="j4"></a>**J4** | **On by default.** A compile thread. Tuning on x86-64 | 3–6 | 30 clean nights, counted from the day the compile thread is in; still at [D2](#d2)'s numbers; no program over 3% slower than interpreted | [D8](#d8) |
 | <a id="j5"></a>**J5** | **Later, each with its own decision:** inlining and loops without calls, in the bytecode compiler, so both tiers gain; an inline barrier. One-load globals come with GC row C, which was decided on 2026-10-01 and waits only for GC decision 3 | not priced | – | measurements from [J4](#j4) |
 
-**Total [I]:** 11–18 weeks for the interpreter and 15–23 for the JIT. Weeks have been a poor guide in this project, so
-the limits in [§10](#10-kill-criteria-and-risks) count lines and results instead.
+**Total [I]:** 11–18 weeks for the interpreter and 15–23 for the JIT, then about 2–3 a year to keep it. Weeks have been
+a poor guide in this project, so the limits in [§10](#10-kill-criteria-and-risks) count lines and results instead.
 
 **If the JIT is refused** at [J1](#j1) or [J2](#j2), the project keeps an interpreter about 2.5 times as fast as
 today's, checked root maps, the benchmark set, and no new dependency.
 
-**What can start now.** [V1](#v1) once [D10](#d10) is decided, and [J1](#j1) once the download is approved. A week spent
-on anything else here is a week the GC plan waits.
+**What can start now.** [V1](#v1)'s bug fixes and benchmark set, and [J1](#j1) once [D2](#d2) is decided and the
+download approved. A week spent on anything else here is a week the GC plan waits.
 
 ## 10. Kill criteria and risks
 
 | # | If | Then |
 |---|---|---|
-| <a id="jk1"></a>JK1 | the probe finds compiled code over 2.15 times as dear as the study assumed, at 25 µs a bytecode; over 2.05 times at 50 µs; or over 1.9 times at 100 µs [I]. There the study's computation ([`measured.py`](study/jit/probes/r7rs/measured.py)), with [V4](#v4) done, falls to one of [D2](#d2)'s numbers. How dear it is: the probe's cycles for `fib`, `tak` and the loop over the assumed 11, 10 and 9.5, as a geometric mean, with every result stored at once and windows not filled. On x86-64, where a hosted machine counts no cycles: the probe's time over the C model's, divided by 1.6. Read after [J1](#j1), and again before [J2](#j2) with the finished interpreter's own profile | no trial with Cranelift. Put templates, or no JIT, to the owner |
+| <a id="jk1"></a>JK1 | the probe, with the Cranelift line of [D4](#d4) and on either processor, finds compiled code over 2.15 times as dear as the study assumed, at 25 µs a bytecode; over 2.05 times at 50 µs; or over 1.9 times at 100 µs [I]. There the study's computation ([`measured.py`](study/jit/probes/r7rs/measured.py)), with [V4](#v4) done, falls to one of the numbers of [D2](#d2) (b); for (a) the limits are 2.7, 2.6 and 2.5. How dear it is: the probe's cycles for `fib`, `tak` and the loop that still reads its procedure from a box, over the assumed 11, 10 and 9.5, as a geometric mean, with every result stored at once and windows not filled. On x86-64, where a hosted machine counts no cycles: the probe's time over the C model's, divided by 1.6. Read after [J1](#j1), and again before [J2](#j2) with the finished interpreter's own profile | no trial with Cranelift. Put templates, or no JIT, to the owner |
 | <a id="jk2"></a>JK2 | the trial misses either of [D2](#d2)'s numbers on either processor, for any reason but compile time | stop. Keep [V1](#v1)–[V4](#v4), and record the result in the tracking issue |
 | <a id="jk3"></a>JK3 | a program stays over 3% slower than interpreted, in runs of 0.1 s or 1 s, after one round of repair. Read in cycles on the arm64 Mac, one binary with the JIT on and off | stop |
 | <a id="jk4"></a>JK4 | the trial misses [D2](#d2)'s numbers but would reach them if compile time were left out, or it adds over a quarter, and over 16 MB, to a program's peak memory | stop, and put the templates of [§4.4](#44-the-alternatives) to the owner as a decision of its own |
@@ -933,8 +939,6 @@ on anything else here is a week the GC plan waits.
   returned wrong values after a collection, because today's maps come from register ranges instead of liveness; keeping
   registers in stack order fixed it. And today's maps list an instruction's result register before the result is there.
   So liveness comes first in [V2](#v2), and the harmless value with it.
-- **Two sessions in one code base,** if [D9](#d9) is decided so. [V2](#v2) and [V3](#v3) touch files that GC 5e and 5f
-  touch. [§7.5](#75-order) gives the order.
 
 ## 11. Not verified
 

@@ -23,8 +23,8 @@ computed here from published figures, or measured in pixels from a published cha
 ## Summary
 
 1. A first tier that keeps the interpreter's frame and mainly removes dispatch and operand decoding gains
-   **1.3x to 2.8x over its own interpreter** on suites, median about 1.6x over eight systems [P, §1]. No
-   source read here supports 10x from such a tier for a dynamic language.
+   **1.3x to 2.8x over its own interpreter** on suites, median about 1.6x over eight systems, or 1.7x with
+   YJIT's later figure [P, §1]. No source read here supports 10x from such a tier for a dynamic language.
 2. CPython is the counterexample: about 1.0x in 3.13 and 3.14, then 7–8% (x86-64 Linux) and 11–12% (AArch64
    macOS) in 3.15 [S P1 P2]. Its Steering Council ordered the JIT out of `main` on 2026-12-15; removal is
    under way [S P3 P4].
@@ -99,8 +99,8 @@ reproducible bugs, some crashes and some wrong results (reported 2026-12-16) [S 
 ## 3. One simple tier first: the evidence
 
 **Where it paid:** Guile 2.84x, JSC over 2x, Hermes 1.76x, LuaJIT Remake 1.65x, BeamAsm about 1.5x, Sparkplug
-1.41–1.45x, YJIT 3.2 1.38x, SpiderMonkey 1.33x. **Where it did not:** CPython 3.13 and 3.14 about 1.0x; PHP on
-WordPress +3.5%.
+1.41–1.45x, YJIT 1.38x in Ruby 3.2 and 1.92x in 3.4, SpiderMonkey 1.33x. **Where it did not:** CPython 3.13
+and 3.14 about 1.0x; PHP on WordPress +3.5%.
 
 **What it cost in people.** Guile's JIT is one file of 6,371 lines; one author made 157 of its 164 commits
 since 2018 [P G1]. BeamAsm went from prototype to merge in about eight months of 2020 with two main developers
