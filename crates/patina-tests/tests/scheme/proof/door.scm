@@ -210,6 +210,26 @@
   (map (lambda (q) (outcome ((cadr q))))
        (let loop ((i 7) (l long-questions)) (if (= i 0) '() (cons (car l) (loop (- i 1) (cdr l)))))))
 
+;; A walk is as long as the term or the level it goes through.  Each of these is allowed about
+;; half the steps it needs, and it is easy to forget a place where they should be counted.
+(define (times n f x) (if (= n 0) x (f (times (- n 1) f x))))
+(define shared (times 10 (lambda (l) (level-max l (level-succ l))) (level-param 'u)))
+(define (tower) (times 100 level-succ (level-max (level-param 'u) (level-max (level-param 'v) (level-param 'w)))))
+(define-syntax gives-up
+  (syntax-rules ()
+    ((_ name limit question)
+     (begin (set-step-limit! limit)
+            (test-equal name (list gave-up 'accepted)
+              (let ((few (outcome question))) (set-step-limit! (* 4 limit)) (list few (outcome question))))))))
+(gives-up "a deep term" 150 (instantiate (times 300 (lambda (t) (mk-app nat t)) (mk-bvar 0)) nat))
+(gives-up "the parameters of a level" 2100 (add-axiom! (start) 'a '(u) (mk-sort shared)))
+(gives-up "filling in a level" 2100 (level-substitute shared '(u) (list level-zero)))
+(gives-up "a high level" 6000 (level=? (tower) (level-max level-zero (tower))))
+(gives-up "comparing each name with all others" 20000 (add-axiom! (start) 'a us nat))
+(set-step-limit! 5000000)
+(test-equal "a name given twice, but not at first" "(kernel) universe parameter given twice"
+  (outcome (add-axiom! (start) 'a '(w u u) nat)))
+
 ;; Each line uses the one before it twice, so this is a tree with 2^60 leaves.
 (define big
   `(def big () (-> Nat Nat)
@@ -258,16 +278,18 @@
 (set-step-limit! 2000)
 (define env (start))
 (define sum (core->term '(Pair 1 2)))
+(define sum2 (core->term '(Pair 1 1)))
 (define questions
   (list (list 'level-substitute
               (lambda () (level-substitute (level-max (level-param 'u) (level-param 'v)) '(u) (list level-one))))
         (list 'level=? (lambda () (level=? (level-param 'u) (level-param 'u))))
         (list 'level<=? (lambda () (level<=? (level-param 'u) (level-max (level-param 'v) (level-param 'u)))))
+        (list 'term-args (lambda () (term-args sum)))
         (list 'infer (lambda () (infer env sum)))
         (list 'type-of-checked (lambda () (type-of-checked env sum)))
         (list 'whnf (lambda () (whnf env sum)))
         (list 'whnf-core (lambda () (whnf-core env sum)))
-        (list 'def-eq? (lambda () (def-eq? env sum (core->term '(Pair 1 1)))))
+        (list 'def-eq? (lambda () (def-eq? env sum sum2)))
         (list 'prop? (lambda () (prop? env nat)))
         (list 'add-axiom! (lambda () (add-axiom! env 'a1 '() nat)))
         (list 'add-definition! (lambda () (add-definition! env 'a2 '() nat sum)))

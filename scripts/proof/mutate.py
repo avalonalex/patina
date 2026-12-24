@@ -7,7 +7,7 @@ test of the suite notices.
 Each condition is replaced by "yes" and by "no", each small number is raised by one, and each step
 that is done only for its effect is left out: some 700 mistakes, two minutes with six jobs.  --all
 also changes each comparison, puts one of its arguments in the place of each call, and exchanges
-the arguments of calls that have two: some 3,800, and about ten minutes.  A mistake that makes a
+the arguments of calls that have two: some 4,000, and about a quarter of an hour.  A mistake that makes a
 test run for ever or fill the memory is stopped after 20 seconds or at one gigabyte, and counts as
 noticed.  PATINA is target/release/patina if not given.
 
