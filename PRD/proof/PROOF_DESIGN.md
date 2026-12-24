@@ -1137,35 +1137,45 @@ spotless report.
 
 The answer is the same for both: do not believe the process in which the proof was made. Write the declarations to a
 file, and check the file in a new one. The test runner does this with what `forge.scm` leaves behind, and the forgery is
-found at once. The new process must also load the right kernel. A directory called `lib` in the place where Patina is
-started comes before the libraries that are built in, so whoever wrote the proof could have put another kernel there.
-The option `--isolated-libraries` prevents that.
+found at once. For the new process two lines are enough, here in a file `check.scm`: `(import (patina proof file))` and
+`(check-file "theorems.txt" 'zero_add)`. It loads the kernel and nothing that was needed to find the proof. If anything
+is refused, or if there is no theorem of that name, it ends with an error.
+
+It must also load the right kernel. A directory called `lib` in the place where Patina is started comes before the
+libraries that are built in, so whoever wrote the proof could have put another kernel there. The option
+`--isolated-libraries` prevents that: `patina --isolated-libraries check.scm`.
+
+This is what it prints. (`check-port` does the same for a port. Here it runs in the old process, so it proves nothing.)
 
 ```scheme
-(import (patina proof file) (patina proof kernel))
+(import (patina proof file))
 (theorem (zero_add (n : Nat)) (= (+ 0 n) n)
   (Nat.rec (fun (n) (= (+ 0 n) n)) Eq.refl (fun (k ih) (congrArg Nat.succ ih)) n))
 (define file (open-output-string))
 (write-declarations (proof-environment) file)
-(define checked-again (check-declarations (open-input-string (get-output-string file))))
-(declaration-kind (environment-ref checked-again 'zero_add))
+(check-port (open-input-string (get-output-string file)) 'zero_add)
 ```
 ```text
-theorem
+Checked: 54 declarations, 14 of them theorems.
+Theorem zero_add
+  (forall ((n Nat)) ((@ Eq 1) Nat (Nat.add Nat.zero n) n))
+  It does not depend on any axioms.
+#t
 ```
 
 | Step | What you know then | In Lean | Here |
 |---|---|---|---|
 | 1 | the front end and the kernel had no objection | no error in the editor | the command returned |
 | 2 | what the proof rests on | `#print axioms` | `(print axioms …)` |
-| 3 | a fresh process agrees | `lake check` | `check-declarations`, in a new process |
+| 3 | a fresh process agrees | `lake check` | `patina --isolated-libraries check.scm`, with `check-file` in it |
 | 4 | another kernel agrees | `lake check --paranoid`, with two more kernels (four in 4.37.1) | a second kernel, and Lean's own ([chapter 20](#20-how-it-is-tested)) |
 | — | the statement says what you meant | only you can tell | only you can tell |
 
 The third step says that the theorems follow from the definitions *in the file*. It does not say that these are the
 definitions you know. A file may declare a `Nat.add` that always answers 5. Then `2 + 2 = 5` is a theorem in it, and
-every kernel accepts that. So if the author may be trying to cheat, compare the statement and every definition that it
-mentions with a version that you wrote yourself. In Lean, `lake comparator` does this.
+every kernel accepts that. So `check-file` compares with the prelude, and says that this `Nat.add` is not the one you
+know. Of the other names in the statement and in the axioms it says which ones you have to read. If the author may be
+trying to cheat, compare those with a version that you wrote yourself. In Lean, `lake comparator` does this.
 
 **What this library promises.** No mistake outside the library `(patina proof kernel)`, which is `kernel.scm` and the
 list of exports in `kernel.sld`, can turn into a false theorem, wherever it is: in a tactic, in the elaborator, or in
@@ -1968,7 +1978,8 @@ parentheses around several tactics.)
 
 The third group is the only way into an environment.
 
-**The file format.** One declaration is one datum, with every term complete:
+**The file format.** The first line is `(patina-proof 1)`, the version of the format. Then one declaration is one datum,
+with every term complete:
 
 ```scheme
 (import (patina proof kernel) (patina proof file))
@@ -1987,7 +1998,9 @@ The third group is the only way into an environment.
 
 `(var 0)` is the variable of the nearest binder, and the names are there for the reader only. Two things are not written
 down: the recursors, since the kernel makes them itself, and which arguments are implicit, since that matters to the
-front end alone.
+front end alone. A declaration of more than 100,000 parts, or one nested more than 5,000 deep, is refused by the writer
+as well as by the reader. (`set-parts-limit!` allows more parts.) Such a file could be a trap: with datum labels a line of forty characters describes a term
+without end.
 
 ## 19. What it asks of Patina
 
@@ -2193,7 +2206,7 @@ should help did not: hash-consing made everything 1.7 times slower, and tables k
 | `addDecl` | `add-definition!`, `add-theorem!` and three more |
 | metavariable `?m`, `MetavarContext` | hole, a free variable with an entry in a table |
 | `isDefEq` in the elaborator | `unify` |
-| `.olean` files, `lake check` | `write-declarations`, `check-declarations` |
+| `.olean` files, `lake check` | `write-declarations`, `check-file` |
 
 ## B. Often said, and not so
 

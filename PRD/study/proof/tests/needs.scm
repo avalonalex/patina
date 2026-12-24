@@ -9,6 +9,7 @@
 (define refused '())
 (call-with-input-file (cadr (command-line))
   (lambda (p)
+    (read p)                            ; the version of the format
     (let loop ((x (read p)))
       (if (not (eof-object? x))
           (begin

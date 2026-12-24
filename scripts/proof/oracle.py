@@ -768,12 +768,18 @@ def corpora():
     return (listed('check.scm', 'good'), [[e[0]] + e[2:] for e in listed('check.scm', 'bad')],
             [[guard, what] + (first[ds[1]] if ds[0] == '.' else ds) for guard, what, _, *ds in paradoxes])
 
+def in_file(file):
+    "The declarations of a file that write-declarations wrote, without its first line."
+    with open(file, encoding='utf-8') as f: header, *declarations = read(f.read())
+    if header != ['patina-proof', 1]: raise ValueError('not a file of declarations, version 1: ' + file)
+    return declarations
+
 def ladder():
     "The declarations of the ladder of theorems."
     with tempfile.TemporaryDirectory() as tmp:
         file, tests = os.path.join(tmp, 'declarations.scm'), os.path.join(PROTOTYPE, 'tests')
         run_scheme(os.path.join(PROTOTYPE, 'lib'), os.path.join(tests, 'write-ladder.scm'), os.path.join(tests, 'ladder.scm'), file)
-        with open(file, encoding='utf-8') as f: return [from_file(d) for d in read(f.read())]
+        return list(map(from_file, in_file(file)))
 
 def main(arguments):
     while arguments[0].startswith('--'):

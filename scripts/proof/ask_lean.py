@@ -206,7 +206,7 @@ def called : Sexp → String
   | _ => "quotient"
 ''')
 if WRITTEN:
-    print(quoted('declarations', in_file(RECURSORS[0])))
+    print(quoted('declarations', oracle.in_file(RECURSORS[0])))
     print('''#eval show IO Unit from do
   let mut st : State := { env := (← mkEmptyEnvironment).toKernelEnv }
   let mut ok := 0
