@@ -449,7 +449,7 @@ mod tests {
             heap.alloc_str("ab"),
             heap.alloc_vector_fill(2, TaggedValue::NULL),
             heap.alloc_real(1.5),
-            heap.alloc_vm_continuation(vec![]),
+            heap.alloc_arena_object(vec![]),
         ];
         for other in others {
             assert!(!heap.is_bytevector(other) && !heap.is_any_bytevector(other));

@@ -936,7 +936,7 @@ mod tests {
             TaggedValue::test_word(TaggedValue::object, 0),
             TaggedValue::test_word(TaggedValue::object, 5),
             TaggedValue::test_word(TaggedValue::object, u32::MAX),
-            heap.alloc_vm_continuation(vec![]),
+            heap.alloc_arena_object(vec![]),
         ] {
             assert!(arena.is_object() && arena.is_arena_object() && !arena.is_block_object());
             // Whatever its fourth bit, an index's lowest: 0, 1 and 1 here.

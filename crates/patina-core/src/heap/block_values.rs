@@ -171,7 +171,7 @@ mod tests {
             fixnum(1),
             heap.alloc_vector_fill(2, pair),
             heap.alloc_bytevector([1; 9]),
-            heap.alloc_vm_continuation(vec![pair]),
+            heap.alloc_arena_object(vec![pair]),
         ];
         for other in others {
             assert!(!heap.is_values(other) && heap.get_values(other).is_none());

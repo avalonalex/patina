@@ -14,7 +14,7 @@ use super::gc::{Collector, DynSlotVisitor, MarkSweepCollector, RootPass, RootPro
 use super::layouts::CoreModel;
 use super::sentinels::Sentinels;
 use super::trace::Trace;
-use super::{Heap, HeapObjectData, PromiseState, SharedHeap, new_shared_heap};
+use super::{Heap, PromiseState, SharedHeap, new_shared_heap};
 use crate::compiled_macro::{CompiledMacro, CompiledRule, LiteralId, Pattern, Template};
 use crate::cont_value::{ContEnv, ContValue, ExceptionHandler, PromptFrame};
 use crate::continuation::{CpsContinuation, WindRecord};
@@ -698,23 +698,6 @@ fn continuation_holding(heap: &SharedHeap, value: TaggedValue) -> Rc<CpsContinua
     })
 }
 
-/// Allocate each object, collect with them as the only roots, and check
-/// every sentinel survived.
-fn objects_keep_their_sentinels(
-    build: impl FnOnce(&SharedHeap, &mut Heap, &mut Sentinels) -> Vec<HeapObjectData>,
-) {
-    let shared = new_shared_heap();
-    let mut heap = shared.borrow_mut();
-    let mut sentinels = Sentinels::new(&mut heap);
-    let objects = build(&shared, &mut heap, &mut sentinels);
-    let roots: Vec<TaggedValue> = objects
-        .into_iter()
-        .map(|data| heap.alloc_object(data))
-        .collect();
-    collect_from(&mut heap, &roots);
-    sentinels.assert_survived(&heap);
-}
-
 /// `CpsContinuation`, every edge, with `resume` holding a value that
 /// `captured_cont_env` does **not** also hold: every reify site stores the
 /// two aliased, which is what hid `resume` untraced for 1.6 days (#47).
@@ -1182,35 +1165,42 @@ fn values_elements() {
     s.assert_survived(&heap);
 }
 
-/// A VM continuation's payload, full and delimited (#945): every word is
-/// visited, a value of each kind among fixnums and a retired register,
-/// which the trace passes over. What the words mean is the VM's, whose
-/// sentinels put a value in each part of the layout
-/// (`patina-vm`'s `trace_sentinel_tests.rs`).
+/// A VM continuation's payload, full and delimited (#945; in the blocks
+/// since 5d.6, #1056): every word is visited, a value of each kind among
+/// fixnums, as a frame's header holds, and a retired register, which the
+/// marker passes over; and so is every word of one over 8 KiB, in the
+/// large-object space. What the words mean is the VM's, whose sentinels put
+/// a value in each part of the layout (`patina-vm`'s
+/// `trace_sentinel_tests.rs`).
 #[test]
 fn vm_continuation_words() {
-    objects_keep_their_sentinels(|_, heap, s| {
-        let words = |heap: &mut Heap, s: &mut Sentinels, field: &'static str| {
-            vec![
-                TaggedValue::fixnum(5),
-                s.pair(heap, field),
+    let shared = new_shared_heap();
+    let mut heap = shared.borrow_mut();
+    let mut s = Sentinels::new(&mut heap);
+    let mut roots = Vec::new();
+    for gap in [0, 1_500] {
+        for field in ["VmContinuation.words", "VmDelimitedContinuation.words"] {
+            let heap = &mut *heap;
+            let mut frames = vec![
                 TaggedValue::DEAD_SLOT,
                 s.vector(heap, field),
-                s.string(heap, field),
                 TaggedValue::fixnum(40),
-                s.object(heap, field),
-            ]
-            .into_boxed_slice()
-        };
-        vec![
-            HeapObjectData::VmContinuation {
-                words: words(heap, s, "HeapObjectData::VmContinuation.words"),
-            },
-            HeapObjectData::VmDelimitedContinuation {
-                words: words(heap, s, "HeapObjectData::VmDelimitedContinuation.words"),
-            },
-        ]
-    });
+                s.string(heap, field),
+            ];
+            frames.extend(std::iter::repeat_n(TaggedValue::DEAD_SLOT, gap));
+            frames.push(s.object(heap, field));
+            let head = [TaggedValue::fixnum(5), s.pair(heap, field)];
+            let stack = crate::ValueSlot::from_mut_slice(&mut frames);
+            roots.push(if field.starts_with("VmDelimited") {
+                heap.alloc_vm_delimited_continuation(head, stack, |_, _| {})
+            } else {
+                let ids = std::iter::once(TaggedValue::fixnum(6));
+                heap.alloc_vm_continuation(head, ids, stack, |_, _| {})
+            });
+        }
+    }
+    collect_from(&mut heap, &roots);
+    s.assert_survived(&heap);
 }
 
 /// An environment specifier's host payload (#992): the environment's
@@ -1502,7 +1492,7 @@ fn a_stale_word_never_reads_as_a_new_descriptor() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
     let dead_code = vm_code(&mut heap, 1, vec![TaggedValue::fixnum(1)]);
-    let object = heap.alloc_vm_continuation(vec![]);
+    let object = heap.alloc_arena_object(vec![]);
     let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
     let regions = heap.regions();
     let block = regions
@@ -1532,7 +1522,7 @@ fn a_stale_word_never_reads_as_a_new_descriptor() {
     }
     assert!(!heap.is_vm_code(object) && heap.vm_code_parts(object).is_none());
     assert!(!heap.is_vm_code(pair) && heap.vm_code_parts(pair).is_none());
-    let next_object = heap.alloc_vm_continuation(vec![]);
+    let next_object = heap.alloc_arena_object(vec![]);
     assert_eq!(
         next_object.heap_index(),
         object.heap_index(),

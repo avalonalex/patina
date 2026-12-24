@@ -393,9 +393,10 @@ records a distance and not a position. Until 4d.7b each frame's
 delimited continuation carries still have their depths moved
 (`Depth::relocate`).
 
-**Storage:** A continuation is one heap object (GC stage 4e.5, #945):
-`HeapObjectData::VmContinuation` or `VmDelimitedContinuation`, whose payload is
-a boxed slice of words, written at the capture and never again
+**Storage:** A continuation is one heap object (GC stage 4e.5, #945), a
+header and a run of words in the collector's blocks or, over 8 KiB, the
+large-object space (5d.6, #1056; `patina-core/src/heap/block_continuations.rs`),
+of one of two kinds, written at the capture and never again
 (`types::continuation`'s layout). Its first eight words are its head: its
 three extents, each a heap vector of its records' words or `()` (#944), the
 copy's base, the hole (`deliver_reg`), and three fixnums of its kind's own —
@@ -403,11 +404,11 @@ a full one's exit status, flags (`abort_landing`, `stack_reserve_open`) and
 count of re-entry boundaries, whose ids follow; a delimited one's three
 capture depths. The rest is the copy of the register stack: all of it for a
 full capture, the words above the prompt's depth for a delimited one, copied
-straight into the payload (`FrameStack::copy_above_into`), the top frame's pc
+straight into the object (`FrameStack::words_to_copy`), the top frame's pc
 spilled into its header, which the copy keeps in place of a field. The
-capture's walk retires the copy's dead registers and its hole in the payload
-before the object is made (`gc_roots::retire_snapshot`). The object is charged
-its slot and 8 bytes a word as heap bytes, so a deep capture costs the
+capture's walk retires the copy's dead registers and its hole in the object
+before any word names it (`gc_roots::retire_snapshot`). The object is charged
+a header and 8 bytes a word, to a granule, as heap bytes, so a deep capture costs the
 collection trigger what it copied (#606, D6 on #782), and the marker counts the
 words into L while it lives. An arrival copies the words back into the
 reservation (`copy_from_words`), a re-entry appends them (`append_words`); a

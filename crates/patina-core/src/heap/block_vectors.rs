@@ -47,6 +47,7 @@ use super::{GC_CHECK, Heap, check_storable};
 use crate::census::Site;
 use crate::tagged_value::TaggedValue;
 use crate::value::Value;
+use crate::value_slot::ValueSlot;
 use patina_gc::{Address, GC_POISON, HeapSlot, Word};
 use std::cell::Ref;
 use std::marker::PhantomData;
@@ -92,7 +93,7 @@ const _: () = {
 #[track_caller]
 fn read_poison() -> ! {
     panic!(
-        "a vector, record or values object holds GC_POISON: a stale reference read granules \
+        "a vector, record, values object or continuation holds GC_POISON: a stale reference read granules \
          the poisoning sweep freed (5b.1)"
     )
 }
@@ -116,8 +117,9 @@ fn read_element(slot: &HeapSlot) -> TaggedValue {
     }
     // SAFETY: an element of a vector the allocation made, which only this
     // module writes, each time with a value of this heap (`to_word`), or a
-    // word `VectorElements::of` was handed, a record's field or one of
-    // several values, which their modules write so.
+    // word `VectorElements::of` was handed, a record's field, one of
+    // several values, a continuation's word or a `ValueSlot`'s, which their
+    // modules write so.
     unsafe { TaggedValue::from_word(word) }
 }
 
@@ -177,6 +179,14 @@ impl<'h> VectorElements<'h> {
         Self { slots }
     }
 
+    /// The values of `run`, a run of slots outside the heap: a copy of a
+    /// stack as a continuation's payload lends one, for the VM's tests of
+    /// what reads it.
+    #[inline(always)]
+    pub fn of_run(run: &'h [ValueSlot]) -> Self {
+        Self::of(ValueSlot::slots(run))
+    }
+
     /// No elements: an empty vector's, for a holder that has none.
     pub const EMPTY: VectorElements<'static> = VectorElements { slots: &[] };
 
@@ -229,6 +239,15 @@ impl<'h> VectorElements<'h> {
         range: Range<usize>,
     ) -> impl DoubleEndedIterator<Item = TaggedValue> + ExactSizeIterator + Clone + 'h {
         self.slots[range].iter().map(read_element)
+    }
+
+    /// The elements from `start` on. Panics past the end.
+    #[inline]
+    #[track_caller]
+    pub fn after(self, start: usize) -> Self {
+        Self {
+            slots: &self.slots[start..],
+        }
     }
 
     /// The elements, copied out.
@@ -428,7 +447,7 @@ impl Heap {
     #[inline(always)]
     fn take_vector(&mut self, len: usize) -> *mut u64 {
         let bytes = vector_bytes(len);
-        self.note_alloc(bytes);
+        self.note_sized_alloc(bytes);
         self.vectors_since_gc += 1;
         self.block_bytes_since_gc += bytes;
         let Some(region) = self.region.as_ref() else {
@@ -826,7 +845,7 @@ mod tests {
             heap.alloc_pair(fixnum(1), fixnum(2)),
             heap.alloc_str("abcd"),
             heap.alloc_bytevector([1; 9]),
-            heap.alloc_vm_continuation(vec![]),
+            heap.alloc_arena_object(vec![]),
         ];
         type Access = fn(&mut Heap, TaggedValue, TaggedValue);
         let accesses: [Access; 9] = [
