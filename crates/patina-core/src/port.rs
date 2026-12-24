@@ -31,14 +31,8 @@ pub struct Port {
     pub direction: PortDirection,
     /// The port's data.
     pub(crate) data: RefCell<PortData>,
-    /// Program text fetched a line at a time, but not yet executed. Runtime
-    /// reads consume it before the source; byte reads move it into raw carry.
-    /// Shared behind `Rc` by every standard input port (see [`Port::stdin`]).
-    pushback: Rc<RefCell<Unread>>,
-    /// Reader directives follow the input, across every standard input port
-    /// too.
-    fold_case: Rc<Cell<bool>>,
-    position: Rc<RefCell<InputPosition>>,
+    /// What reading the port has left behind ([`InputState`]).
+    input: InputCells,
 }
 
 /// Position shared by datum, character and byte reads. UTF-8 decoding carries
@@ -123,6 +117,10 @@ impl Unread {
         &self.text[self.start..]
     }
 
+    fn is_empty(&self) -> bool {
+        self.start == self.text.len()
+    }
+
     fn consume(&mut self, bytes: usize) {
         self.start += bytes;
         debug_assert!(self.text.is_char_boundary(self.start));
@@ -158,15 +156,48 @@ impl Unread {
     }
 }
 
+/// What reading an input leaves behind, for the next read of it. An output
+/// port's stays as it was made.
+#[derive(Debug, Default)]
+struct InputState {
+    /// Program text fetched a line at a time, but not yet executed. Runtime
+    /// reads consume it before the source; byte reads move it into raw carry.
+    unread: RefCell<Unread>,
+    /// Reader directives follow the input.
+    fold_case: Cell<bool>,
+    position: RefCell<InputPosition>,
+}
+
+/// A port's [`InputState`]: in the port, or shared where something else reads
+/// the same input, as every standard input port does ([`Port::stdin`]) and a
+/// file input port's [`WholeCharReader`]. A program can make string ports by
+/// the hundred thousand between two collections, and a collection drops the
+/// dead ones inside its pause, so theirs is no allocation of its own (#1250).
+#[derive(Debug)]
+enum InputCells {
+    Own(InputState),
+    Shared(Rc<InputState>),
+}
+
+impl std::ops::Deref for InputCells {
+    type Target = InputState;
+
+    #[inline]
+    fn deref(&self) -> &InputState {
+        match self {
+            InputCells::Own(state) => state,
+            InputCells::Shared(state) => state,
+        }
+    }
+}
+
 thread_local! {
-    /// The unread text of standard input. There is one standard input however
-    /// many ports read it, so they share this: text one of them reads ahead
-    /// and leaves unconsumed is still there for the next. A program read from
+    /// The state of standard input. There is one standard input however many
+    /// ports read it, so they share this: text one of them reads ahead and
+    /// leaves unconsumed is still there for the next. A program read from
     /// standard input depends on it, because the reader running the program
     /// and the program's own reads take their text from the one stream.
-    static STDIN_UNREAD: Rc<RefCell<Unread>> = Rc::new(RefCell::new(Unread::default()));
-    static STDIN_POSITION: Rc<RefCell<InputPosition>> = Rc::new(RefCell::new(InputPosition::default()));
-    static STDIN_FOLD_CASE: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+    static STDIN_INPUT: Rc<InputState> = Rc::default();
 
     /// Raw lookahead shared by all stdin ports. Keep the consumed offset too,
     /// so reading a long buffered line byte by byte does not copy its tail.
@@ -364,7 +395,8 @@ pub struct WholeCharReader<R = Box<dyn ReadPort>> {
     carry: Vec<u8>,
     /// Bytes of `carry` already consumed.
     carry_pos: usize,
-    position: Rc<RefCell<InputPosition>>,
+    /// The input's state, whose position every read moves.
+    input: Rc<InputState>,
 }
 
 impl<R: BufRead> WholeCharReader<R> {
@@ -373,7 +405,7 @@ impl<R: BufRead> WholeCharReader<R> {
             inner,
             carry: Vec::new(),
             carry_pos: 0,
-            position: Rc::new(RefCell::new(InputPosition::default())),
+            input: Rc::default(),
         }
     }
 
@@ -454,7 +486,7 @@ impl<R: BufRead> Read for WholeCharReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.carried().is_empty() {
             let n = self.inner.read(buf)?;
-            self.position.borrow_mut().consume(&buf[..n]);
+            self.input.position.borrow_mut().consume(&buf[..n]);
             return Ok(n);
         }
         // A short read, which `Read` allows: what is carried comes first, and
@@ -480,14 +512,16 @@ impl<R: BufRead> BufRead for WholeCharReader<R> {
         }
         if self.carried().is_empty() {
             if let Ok(bytes) = self.inner.fill_buf() {
-                self.position
+                self.input
+                    .position
                     .borrow_mut()
                     .consume(&bytes[..amt.min(bytes.len())]);
             }
             self.inner.consume(amt);
             return;
         }
-        self.position
+        self.input
+            .position
             .borrow_mut()
             .consume(&self.carried()[..amt.min(self.carried().len())]);
         self.carry_pos = (self.carry_pos + amt).min(self.carry.len());
@@ -507,7 +541,7 @@ fn with_stdin_reader<T>(f: impl FnOnce(&mut WholeCharReader<io::StdinLock<'_>>) 
             inner: io::stdin().lock(),
             carry: bytes,
             carry_pos: position,
-            position: STDIN_POSITION.with(Rc::clone),
+            input: STDIN_INPUT.with(Rc::clone),
         };
         let result = f(&mut reader);
         *carry.borrow_mut() = (reader.carry, reader.carry_pos);
@@ -602,21 +636,19 @@ pub enum StdioKind {
 
 impl Port {
     fn new_port(kind: PortKind, direction: PortDirection, data: PortData) -> Rc<Port> {
-        let position = match &data {
+        let input = match &data {
             PortData::File(FilePortData {
                 handle: FileHandle::Input(reader),
                 ..
-            }) => reader.position.clone(),
-            _ => Rc::new(RefCell::new(InputPosition::default())),
+            }) => InputCells::Shared(Rc::clone(&reader.input)),
+            _ => InputCells::Own(InputState::default()),
         };
         Rc::new(Port {
             kind,
             supports_binary: !matches!(data, PortData::String(_)),
             direction,
             data: RefCell::new(data),
-            pushback: Rc::new(RefCell::new(Unread::default())),
-            fold_case: Rc::new(Cell::new(false)),
-            position,
+            input,
         })
     }
 
@@ -676,15 +708,13 @@ impl Port {
             supports_binary: true,
             direction: PortDirection::Input,
             data: RefCell::new(PortData::Stdio(StdioKind::Stdin)),
-            pushback: STDIN_UNREAD.with(Rc::clone),
-            fold_case: STDIN_FOLD_CASE.with(Rc::clone),
-            position: STDIN_POSITION.with(Rc::clone),
+            input: InputCells::Shared(STDIN_INPUT.with(Rc::clone)),
         })
     }
 
     /// The consumed position, unaffected by lookahead or peeking.
     pub fn input_position(&self) -> InputPosition {
-        *self.position.borrow()
+        *self.input.position.borrow()
     }
 
     /// Name used in diagnostics about input data, independently of the caller.
@@ -700,12 +730,12 @@ impl Port {
 
     /// Whether a preceding datum read enabled case folding on this input.
     pub fn fold_case(&self) -> bool {
-        self.fold_case.get()
+        self.input.fold_case.get()
     }
 
     /// Save the mode at the consumed boundary, excluding unread lookahead.
     pub fn set_fold_case(&self, fold_case: bool) {
-        self.fold_case.set(fold_case);
+        self.input.fold_case.set(fold_case);
     }
 
     /// Create a stdout port
@@ -754,7 +784,7 @@ impl Port {
                 let text = std::str::from_utf8(&carry.0[carry.1..])
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
                 if !text.is_empty() {
-                    self.pushback.borrow_mut().push_str(text);
+                    self.input.unread.borrow_mut().push_str(text);
                     carry.0.clear();
                     carry.1 = 0;
                 }
@@ -814,32 +844,33 @@ impl Port {
     /// Take the buffered pushback text, leaving the buffer empty.
     /// Used by `read` to resume from text it previously buffered.
     pub fn take_pushback(&self) -> String {
-        self.pushback.borrow_mut().take()
+        self.input.unread.borrow_mut().take()
     }
 
     /// Store text that was read from the underlying source but not
     /// consumed. Textual input operations deliver it before reading
     /// from the source again.
     pub fn set_pushback(&self, text: String) {
-        self.pushback.borrow_mut().replace(text);
+        self.input.unread.borrow_mut().replace(text);
     }
 
     /// A copy of the text read from the source and not yet consumed.
     pub fn unread_text(&self) -> String {
-        self.pushback.borrow().as_str().to_owned()
+        self.input.unread.borrow().as_str().to_owned()
     }
 
     /// The length in bytes of the text read from the source and not yet
     /// consumed.
     pub fn unread_len(&self) -> usize {
-        self.pushback.borrow().as_str().len()
+        self.input.unread.borrow().as_str().len()
     }
 
     /// Consume the first `bytes` bytes of the unread text, which must end on
     /// a character boundary.
     pub fn consume_unread(&self, bytes: usize) {
-        let mut unread = self.pushback.borrow_mut();
-        self.position
+        let mut unread = self.input.unread.borrow_mut();
+        self.input
+            .position
             .borrow_mut()
             .consume(&unread.as_str().as_bytes()[..bytes]);
         unread.consume(bytes);
@@ -848,7 +879,7 @@ impl Port {
     /// A number that changes whenever the unread text does, whichever port
     /// sharing it consumed, replaced or added to it.
     pub fn unread_version(&self) -> u64 {
-        self.pushback.borrow().version
+        self.input.unread.borrow().version
     }
 
     /// Read the next line from the source onto the end of the unread text and
@@ -867,10 +898,10 @@ impl Port {
         // program reader commits a form or the running program consumes it.
         let position = self.input_position();
         let result = self.read_line_from_source();
-        *self.position.borrow_mut() = position;
+        *self.input.position.borrow_mut() = position;
         let line = result?;
         if let Some(line) = &line {
-            self.pushback.borrow_mut().push_str(line);
+            self.input.unread.borrow_mut().push_str(line);
         }
         Ok(line)
     }
@@ -935,7 +966,7 @@ impl Port {
 
     /// Close the port. For file output ports, finalizes (flushes) the writer first.
     pub fn close(&self) {
-        self.pushback.borrow_mut().replace(String::new());
+        self.input.unread.borrow_mut().replace(String::new());
         let mut data = self.data.borrow_mut();
         // Finalize write ports before closing
         if let PortData::File(ref mut fp) = *data
@@ -956,11 +987,14 @@ impl Port {
             ));
         }
 
+        // Found once: a program can read a character at a time.
+        let input: &InputState = &self.input;
         // Deliver buffered pushback text before reading the source
-        {
-            let mut pb = self.pushback.borrow_mut();
+        if !input.unread.borrow().is_empty() {
+            let mut pb = input.unread.borrow_mut();
             if let Some(ch) = pb.as_str().chars().next() {
-                self.position
+                input
+                    .position
                     .borrow_mut()
                     .consume(&pb.as_str().as_bytes()[..ch.len_utf8()]);
                 pb.consume(ch.len_utf8());
@@ -977,7 +1011,8 @@ impl Port {
                 // Get character at position (handle UTF-8)
                 let remaining = &s.content[s.position..];
                 if let Some(ch) = remaining.chars().next() {
-                    self.position
+                    input
+                        .position
                         .borrow_mut()
                         .consume(&remaining.as_bytes()[..ch.len_utf8()]);
                     s.position += ch.len_utf8();
@@ -1027,7 +1062,8 @@ impl Port {
             // `decode_utf8_at` for why this is allowed at all.
             PortData::Bytevector(b) => match decode_utf8_at(&b.content, b.position)? {
                 Some((ch, len)) => {
-                    self.position
+                    input
+                        .position
                         .borrow_mut()
                         .consume(&b.content[b.position..b.position + len]);
                     b.position += len;
@@ -1060,7 +1096,7 @@ impl Port {
                 }
                 let byte = b.content[b.position];
                 b.position += 1;
-                self.position.borrow_mut().consume(&[byte]);
+                self.input.position.borrow_mut().consume(&[byte]);
                 Ok(Some(byte))
             }
             PortData::Stdio(StdioKind::Stdin) => self.with_stdin_reader(|reader| {
@@ -1259,7 +1295,7 @@ impl Port {
             ));
         }
         {
-            let pb = self.pushback.borrow();
+            let pb = self.input.unread.borrow();
             for ch in pb.as_str().chars() {
                 if offset == 0 {
                     return Ok(Some(ch));
@@ -1311,7 +1347,7 @@ impl Port {
             ));
         }
 
-        if !self.pushback.borrow().as_str().is_empty() {
+        if !self.input.unread.borrow().is_empty() {
             return Ok(true);
         }
 
@@ -1511,7 +1547,7 @@ impl Port {
                 let to_read = std::cmp::min(k, available);
                 let result = b.content[b.position..b.position + to_read].to_vec();
                 b.position += to_read;
-                self.position.borrow_mut().consume(&result);
+                self.input.position.borrow_mut().consume(&result);
                 Ok(Some(result))
             }
             PortData::Stdio(StdioKind::Stdin) => self.with_stdin_reader(|reader| {
@@ -1585,7 +1621,7 @@ impl Port {
                 let to_read = std::cmp::min(target.len(), available);
                 target[..to_read].copy_from_slice(&b.content[b.position..b.position + to_read]);
                 b.position += to_read;
-                self.position.borrow_mut().consume(&target[..to_read]);
+                self.input.position.borrow_mut().consume(&target[..to_read]);
                 Ok(Some(to_read))
             }
             PortData::Stdio(StdioKind::Stdin) => {
@@ -1683,16 +1719,16 @@ impl Port {
         // return it; otherwise it is the start of a line whose remainder
         // still has to come from the source.
         {
-            let mut pb = self.pushback.borrow_mut();
+            let mut pb = self.input.unread.borrow_mut();
             if let Some(newline_pos) = pb.as_str().find('\n') {
                 let line = pb.as_str()[..=newline_pos].to_owned();
-                self.position.borrow_mut().consume(line.as_bytes());
+                self.input.position.borrow_mut().consume(line.as_bytes());
                 pb.consume(newline_pos + 1);
                 return Ok(Some(line));
             }
         }
         let mut prefix = self.take_pushback();
-        self.position.borrow_mut().consume(prefix.as_bytes());
+        self.input.position.borrow_mut().consume(prefix.as_bytes());
         match self.read_line_from_source()? {
             Some(line) => {
                 prefix.push_str(&line);
@@ -1714,13 +1750,13 @@ impl Port {
                 let remaining = &s.content[s.position..];
                 if let Some(newline_pos) = remaining.find('\n') {
                     let line = remaining[..=newline_pos].to_string();
-                    self.position.borrow_mut().consume(line.as_bytes());
+                    self.input.position.borrow_mut().consume(line.as_bytes());
                     s.position += line.len();
                     Ok(Some(line))
                 } else {
                     // No newline, return rest of content
                     let line = remaining.to_string();
-                    self.position.borrow_mut().consume(line.as_bytes());
+                    self.input.position.borrow_mut().consume(line.as_bytes());
                     s.position = s.content.len();
                     Ok(Some(line))
                 }
@@ -1765,7 +1801,7 @@ impl Port {
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
                     .to_string();
                 b.position += end;
-                self.position.borrow_mut().consume(line.as_bytes());
+                self.input.position.borrow_mut().consume(line.as_bytes());
                 Ok(Some(line))
             }
             PortData::Closed => Err(io::Error::new(
@@ -1950,6 +1986,49 @@ mod tests {
         assert_eq!(port.take_pushback(), "z".to_string());
         assert_eq!(port.take_pushback(), String::new());
         assert!(port.char_ready().unwrap());
+    }
+
+    /// A port whose input nothing else reads keeps its state in itself, so a
+    /// collection that drops the port frees nothing for it (#1250); a file's
+    /// is its reader's, and standard input's is every such port's.
+    #[test]
+    fn only_a_shared_input_has_a_state_of_its_own() {
+        let fs = crate::vfs::MemoryFs::new();
+        fs.add_file("/in", b"ab".to_vec());
+        for port in [
+            Port::new_input_string("ab".into()),
+            Port::new_output_string(),
+            Port::new_input_bytevector(b"ab".to_vec()),
+            Port::new_output_bytevector(),
+            Port::open_output_file("/out", &fs).unwrap(),
+            Port::stdout(),
+            Port::stderr(),
+        ] {
+            assert!(matches!(port.input, InputCells::Own(_)), "{port}");
+        }
+        let shared = |port: &Port| match &port.input {
+            InputCells::Shared(state) => Rc::as_ptr(state),
+            InputCells::Own(_) => panic!("{port} keeps the state of an input something else reads"),
+        };
+        for file in [
+            Port::open_input_file("/in", &fs).unwrap(),
+            Port::open_binary_input_file("/in", &fs).unwrap(),
+        ] {
+            let data = file.data.borrow();
+            let PortData::File(FilePortData {
+                handle: FileHandle::Input(reader),
+                ..
+            }) = &*data
+            else {
+                panic!("{file} is a file input port");
+            };
+            assert_eq!(shared(&file), Rc::as_ptr(&reader.input));
+        }
+        let stdin = STDIN_INPUT.with(Rc::as_ptr);
+        assert_eq!(
+            [Port::stdin(), Port::stdin()].map(|p| shared(&p)),
+            [stdin; 2]
+        );
     }
 
     /// Every standard input port reads the one stream, so text one of them
@@ -2377,7 +2456,7 @@ mod tests {
                 for (ahead, expected) in text.chars().skip(index).enumerate() {
                     assert_eq!(reader.peek_char_at(ahead).unwrap(), Some(expected));
                 }
-                assert_eq!(reader.position.borrow().offset, index);
+                assert_eq!(reader.input.position.borrow().offset, index);
                 let mut bytes = [0; 4];
                 reader.read_exact(&mut bytes[..ch.len_utf8()]).unwrap();
                 assert_eq!(
