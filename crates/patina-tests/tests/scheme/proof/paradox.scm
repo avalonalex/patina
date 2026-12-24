@@ -5,9 +5,8 @@
 ;; that name for that reason.  With that one guard taken out it accepts all of them,
 ;; and the last is a theorem of type `False` that rests on no axiom, but for the last
 ;; entry, which says so.  (Two guards are held up by a second one, the check of the
-;; recursor that the kernel has made, and there that one has to go as well.)  Until
-;; #1224 brings a script for it, this is tried by hand with the prototype's
-;; tests/weaken.scm.
+;; recursor that the kernel has made, and there that one has to go as well.)
+;; scripts/proof/check_kernel.py tries all of them.
 
 (import (scheme base) (scheme cxr) (patina proof kernel) (patina proof core) (srfi 64))
 

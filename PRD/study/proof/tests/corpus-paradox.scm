@@ -1,7 +1,7 @@
 ;; Why each guard of the kernel is there.  Each entry is
 ;;   (guard "what goes wrong without it" declaration ... last)
 ;; and starts from an empty environment.  With that one guard switched off
-;; (tests/weaken.scm) the kernel accepts every declaration, and the last is a
+;; (scripts/proof/weaken.scm) the kernel accepts every declaration, and the last is a
 ;; theorem of type `False` that rests on no axiom.  The real kernel must refuse
 ;; one of them.
 

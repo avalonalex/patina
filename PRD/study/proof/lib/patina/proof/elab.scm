@@ -94,23 +94,27 @@
 ;; The kernel's `instantiate` wants a value with no loose bound variables.
 ;; `resolve` works under binders, where a value may have some: they must be
 ;; raised by the number of binders they are carried under.
-(define (raise t n)
+(define (raise-indices t n)
   (let walk ((t t) (depth 0))
     (cond ((<= (term-range t) depth) t)
           ((bvar? t) (mk-bvar (+ (bvar-index t) n)))
           (else (rebuild t depth walk)))))
 (define (rebuild t depth f)
+  (define (binder make)
+    (make (binder-name t) (f (binder-type t) depth) (f (binder-body t) (+ depth 1)) (binder-info t)))
   (cond ((app? t) (mk-app (f (app-fn t) depth) (f (app-arg t) depth)))
-        ((lam? t) (mk-lam (binder-name t) (f (binder-type t) depth) (f (binder-body t) (+ depth 1)) (binder-info t)))
-        ((pi? t) (mk-pi (binder-name t) (f (binder-type t) depth) (f (binder-body t) (+ depth 1)) (binder-info t)))
-        ((let? t) (mk-let (let-name t) (f (let-type t) depth) (f (let-value t) depth) (f (let-body t) (+ depth 1))))
+        ((lam? t) (binder mk-lam))
+        ((pi? t) (binder mk-pi))
+        ((let? t) (mk-let (let-name t) (f (let-type t) depth) (f (let-value t) depth)
+                          (f (let-body t) (+ depth 1))))
         (else t)))
 (define (instantiate-open body v)
   (if (= 0 (term-range v))
       (instantiate body v)
       (let walk ((t body) (depth 0))
         (cond ((<= (term-range t) depth) t)
-              ((bvar? t) (if (= (bvar-index t) depth) (raise v depth) (mk-bvar (- (bvar-index t) 1))))
+              ((bvar? t)
+               (if (= (bvar-index t) depth) (raise-indices v depth) (mk-bvar (- (bvar-index t) 1))))
               (else (rebuild t depth walk))))))
 
 (define (beta-apply f args)
@@ -131,15 +135,9 @@
        ((app? t)
         (let* ((head (term-head t)) (f (resolve head)) (args (map resolve (term-args t))))
           (if (eq? f head) (apply-term f args) (beta-apply f args))))
-       ((lam? t) (mk-lam (binder-name t) (resolve (binder-type t)) (resolve (binder-body t))
-                         (binder-info t)))
-       ((pi? t) (mk-pi (binder-name t) (resolve (binder-type t)) (resolve (binder-body t))
-                       (binder-info t)))
-       ((let? t) (mk-let (let-name t) (resolve (let-type t)) (resolve (let-value t))
-                         (resolve (let-body t))))
        ((sort? t) (mk-sort (resolve-level (sort-level t))))
        ((const? t) (mk-const (const-name t) (map resolve-level (const-levels t))))
-       (else t))))
+       (else (rebuild t 0 (lambda (part depth) (resolve part)))))))
 
 ;; The holes still open in t, each once, in order of appearance.
 (define (holes-in t)
@@ -366,8 +364,10 @@
 ;; could ever mention what was declared.
 (define words
   '(Prop Type Sort @ _ : -> → forall ∀ fun λ exists ∃ let the have by match implicit))
+(define (taken? x) (or (memq x words) (assq x notations)))
+(define (numeral-name? x) (and (symbol? x) (string->number (symbol->string x)) #t))     ; |1|
 (define (free-name x)
-  (if (or (memq x words) (assq x notations)) (proof-error "this name means something else" x) x))
+  (if (or (taken? x) (numeral-name? x)) (proof-error "this name means something else" x) x))
 (define (notation-for constant)
   (let loop ((ns (reverse notations)))
     (cond ((null? ns) #f) ((eq? (cdar ns) constant) (caar ns)) (else (loop (cdr ns))))))
@@ -387,10 +387,12 @@
 (define (a-name x) (if (symbol? x) x (proof-error "not a name" x)))
 ;; Forms of the language with a fixed number of parts, their name included.
 (define shapes
-  '((Type 2) (Sort 2) (forall 3) (∀ 3) (fun 3) (λ 3) (exists 3) (∃ 3) (let 3) (the 3) (have 4)))
+  '((Type 2) (Sort 2) (forall 3) (∀ 3) (fun 3) (λ 3) (exists 3) (∃ 3) (let 3) (the 3)
+    (have 4)))
 
 (define (read-level x)
-  (cond ((and (exact-integer? x) (>= x 0)) (if (= x 0) level-zero (level-succ (read-level (- x 1)))))
+  (cond ((and (exact-integer? x) (>= x 0))
+         (if (= x 0) level-zero (level-succ (read-level (- x 1)))))
         ((symbol? x) (level-param x))
         (else
          (case (car (parts x 2 'more))
@@ -438,10 +440,10 @@
          (if (null? bs)
              (elab (caddr x) context expected)
              (elab (let wrap ((bs bs))
-                     (if (null? bs) (caddr x)
-                         (list 'Exists
-                               (list 'fun (list (if (pair? (cdar bs)) (list (caar bs) ': (cadar bs)) (caar bs)))
-                                     (wrap (cdr bs))))))
+                     (if (null? bs)
+                         (caddr x)
+                         (let* ((b (car bs)) (b (if (pair? (cdr b)) (list (car b) ': (cadr b)) (car b))))
+                           (list 'Exists (list 'fun (list b) (wrap (cdr bs)))))))
                    context expected))))
       ((let)
        (let loop ((bs (parts (cadr x) 0 'more)) (context context))
@@ -513,25 +515,46 @@
         (proof-error "argument mismatch" (car p) 'expected (show-term (resolve (cdr p)))))))
 
 ;; In order; but an argument that cannot be read yet waits for the others,
-;; and unification may not guess it meanwhile.
+;; and unification may not guess it meanwhile.  It is tried again when a hole
+;; that it could see has been filled.  Without that the answer would be the same,
+;; and since an argument has arguments, to ask twice at each level takes for ever.
 (define (fill-all ps context)
-  (let loop ((ps ps) (waiting '()) (progress? #f))
+  (define (try p k)                     ; k gets #f, or the error and the holes
+    (let ((h (hole-of (cdr p))) (seen (holes-around p context)) (m (mark)))
+      (set-hole-goal! h #f)
+      (let ((e (guard (e ((and (error-object? e) (not (hopeless? e))) e)) (fill p context) #f)))
+        (if e (begin (undo! m) (set-hole-goal! h #t)))
+        (k (and e (cons e seen))))))
+  ;; waiting: (argument error hole ...), the last one first
+  (let loop ((ps (map list ps)) (waiting '()))
     (cond
      ((pair? ps)
-      (let ((h (hole-of (cdar ps))))
-        (set-hole-goal! h #f)
-        (if (attempt (lambda () (fill (car ps) context) #t))
-            (loop (cdr ps) waiting #t)
-            (begin
-              (set-hole-goal! h #t)
-              (loop (cdr ps) (cons (car ps) waiting) progress?)))))
+      (if (and (pair? (cdar ps)) (not (any-solved? (cddar ps))))
+          (loop (cdr ps) (cons (car ps) waiting))
+          (try (caar ps)
+               (lambda (failed)
+                 (loop (cdr ps) (if failed (cons (cons (caar ps) failed) waiting) waiting))))))
      ((null? waiting) #t)
-     (progress? (loop (reverse waiting) '() #f))
-     (else                              ; stuck: report the first, or force it
-      (let ((ps (reverse waiting)))
-        (set-hole-goal! (hole-of (cdar ps)) #f)
-        (fill (car ps) context)
-        (loop (cdr ps) '() #t))))))
+     ((any-solved? (apply append (map cddr waiting))) (loop (reverse waiting) '()))
+     (else (raise (cadr (car (reverse waiting))))))))
+(define (any-solved? hs) (and (pair? hs) (or (hole-solved? (car hs)) (any-solved? (cdr hs)))))
+;; The open holes that decide how an argument is read: those of the type that is
+;; wanted, of the context, and of terms that stand in it already.
+(define (holes-around p context)
+  (append (holes-in (hole-type (cdr p)))
+          (apply append (map (lambda (e)
+                               (cond ((local? (cdr e)) (holes-in (hole-type (cdr e))))
+                                     ((term? (cdr e)) (holes-in (resolve (cdr e))))
+                                     (else '())))
+                             context))
+          (let walk ((x (car p)))
+            (cond ((term? x) (holes-in (resolve x)))
+                  ((pair? x) (append (walk (car x)) (walk (cdr x))))
+                  (else '())))))
+;; Nothing that another argument says could cure these.
+(define (hopeless? e)
+  (or (handed-on? e)
+      (member (error-object-message e) '("unknown name" "malformed" "not a name" "not a term" "not a universe level"))))
 ;; ((x y : A) z (implicit w : B)) -> ((x A) (y A) (z) (w B implicit))
 (define (expand-binders bs)
   (let loop ((bs (parts bs 0 'more)) (acc '()))
@@ -603,8 +626,8 @@
                              (else (keep (cdr xs)))))))
           (if (null? seen)
               (loop (cdr hs) replaced)
-              (let* ((outer (filter-context context
-                                            (lambda (v) (not (memv (fvar-id v) (map fvar-id seen))))))
+              (let* ((ids (map fvar-id seen))
+                     (outer (filter-context context (lambda (v) (not (memv (fvar-id v) ids)))))
                      (goal? (hole-goal? (hole-of h)))
                      (h2 ((if goal? new-goal new-hole)
                           (pi-over seen (lift-holes (resolve (fvar-type h)) seen)) outer)))
@@ -621,11 +644,7 @@
       (let walk ((t t))
         (cond ((not (term-open? t)) t)
               ((fvar? t) (let ((p (assq t map-))) (if p (cdr p) t)))
-              ((app? t) (mk-app (walk (app-fn t)) (walk (app-arg t))))
-              ((lam? t) (mk-lam (binder-name t) (walk (binder-type t)) (walk (binder-body t)) (binder-info t)))
-              ((pi? t) (mk-pi (binder-name t) (walk (binder-type t)) (walk (binder-body t)) (binder-info t)))
-              ((let? t) (mk-let (let-name t) (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
-              (else t)))))
+              (else (rebuild t 0 (lambda (part depth) (walk part))))))))
 
 ;;;; match: a use of the recursor that ignores the induction hypotheses
 
@@ -650,10 +669,17 @@
          (d (and (const? head) (environment-ref (current-env) (const-name head)))))
     (if (and d (inductive-info? (declaration-data d)))
         (for-each (lambda (c)
-                    (if (names? name c) (proof-error "only a variable can stand here, not a constructor" name)))
+                    (if (names? name c)
+                        (proof-error "only a variable can stand here, not a constructor" name)))
                   (inductive-constructors (declaration-data d))))
     name))
 (define (clause-name clause) (if (pair? (car clause)) (caar clause) (car clause)))
+(define (pattern-variables clause) (if (pair? (car clause)) (cdar clause) '()))
+(define (clause-variables clause fields)
+  (let ((names (pattern-variables clause)))
+    (if (not (= (length names) (length fields)))
+        (proof-error "wrong number of pattern variables" (car clause)))
+    names))
 (define (clause-for cname clauses)
   (let loop ((cs clauses))
     (cond ((null? cs) (proof-error "no clause for" cname))
@@ -670,7 +696,8 @@
     (if (pair? cs)
         (let find ((names free) (others '()))
           (cond ((null? names) (proof-error "a clause too many" (caar cs)))
-                ((names? (clause-name (car cs)) (car names)) (next (cdr cs) (append others (cdr names))))
+                ((names? (clause-name (car cs)) (car names))
+                 (next (cdr cs) (append others (cdr names))))
                 (else (find (cdr names) (cons (car names) others))))))))
 
 (define (elab-match x clauses context expected)
@@ -680,13 +707,12 @@
       (let* ((goal (resolve goal)) (t (resolve t)))
         (eliminate t type d (lambda (indices major) (generalize goal t type d indices major))
                    (type-of goal)
-                   (lambda (cname) (let ((c (clause-for cname clauses))) (if (pair? (car c)) (cdar c) '())))
+                   (lambda (cname) (pattern-variables (clause-for cname clauses)))
                    (lambda (cname fields hyps result)
-                     (let* ((c (clause-for cname clauses))
-                            (names (if (pair? (car c)) (cdar c) '())))
-                       (if (not (= (length names) (length fields)))
-                           (proof-error "wrong number of pattern variables" (car c)))
-                       (elaborate-in (cadr c) (append (map cons names fields) context) result))))))))
+                     (let ((c (clause-for cname clauses)))
+                       (elaborate-in (cadr c)
+                                     (append (map cons (clause-variables c fields) fields) context)
+                                     result))))))))
 
 ;; goal, with t and the indices of its type replaced by new variables.
 (define (generalize goal t type d indices major)
@@ -726,7 +752,8 @@
     (if (not (or large? (unify-level (sort-level s) level-zero)))
         (proof-error "a proof may only be taken apart to make another proof, and this is not one:"
                      (motive-body indices t)))
-    (let loop ((rt (instantiate (binder-body rt) motive)) (cs (inductive-constructors info)) (minors '()))
+    (let loop ((rt (instantiate (binder-body rt) motive)) (cs (inductive-constructors info))
+               (minors '()))
       (if (null? cs)
           (apply-term rec-const (append params (list motive) (reverse minors) indices (list t)))
           (let* ((cd (declaration-data (environment-ref env (car cs))))
@@ -734,7 +761,8 @@
             (let open ((mt (binder-type rt)) (i 0) (fields '()) (hyps '()) (ns (names (car cs))))
               (let ((mt (if (or (pi? mt) (>= i n)) mt (whnf-r mt))))
                 (if (and (pi? mt) (or (< i n) (hypothesis? mt motive)))
-                    (let ((x (fresh-fvar (if (pair? ns) (not-a-constructor (car ns) (binder-type mt))
+                    (let ((x (fresh-fvar (if (pair? ns)
+                                             (not-a-constructor (car ns) (binder-type mt))
                                              (binder-name mt))
                                          (head-beta (binder-type mt)))))
                       (open (instantiate (binder-body mt) x) (+ i 1)
@@ -752,7 +780,8 @@
   (let loop ((t (binder-type mt)))
     (if (pi? t) (loop (binder-body t)) (eq? (term-head t) motive))))
 (define (head-beta t)
-  (cond ((pi? t) (mk-pi (binder-name t) (binder-type t) (head-beta (binder-body t)) (binder-info t)))
+  (cond ((pi? t)
+         (mk-pi (binder-name t) (binder-type t) (head-beta (binder-body t)) (binder-info t)))
         ((lam? (term-head t)) (beta-apply (term-head t) (term-args t)))
         (else t)))
 (define (list-head l n) (if (= n 0) '() (cons (car l) (list-head (cdr l) (- n 1)))))
@@ -765,16 +794,25 @@
 (define (run-deferred!)
   (if (pair? deferred)
       (let ((d (car (reverse deferred))))
-        (set! deferred (let drop ((ds deferred)) (if (eq? (car ds) d) (cdr ds) (cons (car ds) (drop (cdr ds))))))
+        (set! deferred (let drop ((ds deferred))
+                         (if (eq? (car ds) d) (cdr ds) (cons (car ds) (drop (cdr ds))))))
         (deferred-runner (car d) (cdr d))
         (run-deferred!))))
+
+;; What thunk answers, once the `by` blocks that it left are done.  Those that waited
+;; before go on waiting: they may be about something that is being made just now.
+(define (with-own-blocks thunk)
+  (let ((older deferred))
+    (set! deferred '())
+    (let ((t (thunk))) (run-deferred!) (set! deferred older) t)))
 
 (define (finish t what)
   (run-deferred!)
   (settle-levels!)
   (let* ((t (resolve t)) (open (holes-in t)))
     (if (pair? open)
-        (proof-error "cannot work out a part of" what (map (lambda (h) (list (fvar-name h) ': (show-term (hole-type h)))) open)))
+        (proof-error "cannot work out a part of" what
+                     (map (lambda (h) (list (fvar-name h) ': (show-term (hole-type h)))) open)))
     t))
 (define (elaborate x context expected)
   (finish (if expected (elaborate-in x context expected) (elab x context #f)) x))

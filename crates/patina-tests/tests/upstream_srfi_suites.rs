@@ -558,8 +558,28 @@ const NO_SUITE: &[(&str, &str)] = &[
         "Patina's own proof checker (#1219); tests/scheme/proof/ holds its tests, which chibi and Gauche run too",
     ),
     (
+        "patina proof",
+        "Patina's own commands for the proof checker, with a prelude; tests/scheme/proof/front.scm and prelude.scm have the tests",
+    ),
+    (
+        "patina proof elab",
+        "what (patina proof) does with holes and implicit arguments; tests/scheme/proof/elaborate.scm has its tests",
+    ),
+    (
+        "patina proof tactic",
+        "the tactics of (patina proof) and what one needs to write more; tests/scheme/proof/tactics.scm has the tests, tauto.scm a tactic of a user",
+    ),
+    (
+        "patina proof extract",
+        "Scheme programs out of definitions of (patina proof); tests/scheme/proof/extract.scm compares them with the kernel, sort.scm has one that is proved right",
+    ),
+    (
         "patina proof core",
         "the notation of (patina proof kernel), a reader and a printer; tests/scheme/proof/terms.scm covers both",
+    ),
+    (
+        "patina proof file",
+        "declarations of (patina proof kernel) in a file; tests/scheme/proof/file.scm has its tests, and patina-repl's proof_file.rs runs the check in a process of its own",
     ),
     // The four re-export shims of #390. Each names functionality R7RS-small
     // already provides, so what there is to test is that the shim loads and

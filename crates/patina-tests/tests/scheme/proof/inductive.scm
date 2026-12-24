@@ -14,6 +14,26 @@
   (syntax-rules ()
     ((_ body) (guard (e ((error-object? e) (error-object-message e))) body))))
 
+;; Free variables have numbers and so have bound ones, and a kernel that looks only at the
+;; number takes one for the other.  Here T stands at the bound variable i, and one of the
+;; six i is the number that the parameter A has got.  (First in this file, while numbers
+;; are small, since it takes i binders.)
+(define (at-bound-variable i)
+  (let ((T (mk-const 'T '())) (type (core->term 'Type)))
+    (define (binders n body) (if (= n 0) body (mk-pi '_ type (binders (- n 1) body) 'explicit)))
+    (outcome
+     (add-inductive! (make-environment) 'T '() 1 (core->term '(-> Type (Type 1)))
+                     (list (cons 'T.mk
+                                 (mk-pi 'A type
+                                        (mk-pi '_ (binders (+ i 1) (mk-app T (mk-bvar i))) (mk-app T (mk-bvar 1)) 'explicit)
+                                        'explicit)))))))
+(test-equal "a bound variable is not the parameter" '("(kernel) the type occurs at parameters other than its own")
+  (let loop ((n 1) (said '()))
+    (if (> n 6)
+        said
+        (let ((s (at-bound-variable (+ n (fvar-id (fresh-fvar 'x (core->term 'Prop)))))))
+          (loop (+ n 1) (if (member s said) said (cons s said)))))))
+
 (for-each
  (lambda (d) (run-core env d))
  '((inductive True () 0 Prop (True.intro True))
@@ -37,6 +57,15 @@
      (vec.cons (forall ((A Type) (n Nat)) (-> A (vec A n) (vec A (Nat.succ n))))))
    ;; the recursive field is a function
    (inductive tree () 0 Type (leaf tree) (node (-> (-> Nat tree) tree)))
+   ;; the field must be computed before one sees that it makes a W, and for which number
+   (inductive W () 0 (-> Nat Type)
+     (W.mk (-> (forall ((n Nat)) ((fun ((k Nat)) (forall ((m Nat)) (W k))) n)) (W 0))))
+   ;; two recursive fields, and levels that take the first names for a new one
+   (inductive fork (u u_1) 1 (-> (Type u) (Type (max u u_1)))
+     (tip (forall ((A (Type u))) ((@ fork u u_1) A)))
+     (fork.mk (forall ((A (Type u)) (l ((@ fork u u_1) A)) (x A) (r ((@ fork u u_1) A))) ((@ fork u u_1) A))))
+   ;; two constructors without fields, in Prop
+   (inductive either () 0 Prop (this either) (that either))
    (inductive Acc (u) 2 (forall ((A (Sort u))) (-> (-> A A Prop) A Prop))
      (Acc.intro (forall ((A (Sort u)) (r (-> A A Prop)) (x A))
        (-> (forall ((y A)) (-> (r y x) ((@ Acc u) A r y))) ((@ Acc u) A r x)))))
@@ -91,6 +120,18 @@
   (forall ((C (-> tree (Sort u))))
     (-> (C leaf) (forall ((f (-> Nat tree))) (-> (forall ((n Nat)) (C (f n))) (C (node f))))
         (forall ((t tree)) (C t)))))
+(recursor W W.rec (u)
+  (forall ((C (forall ((n Nat)) (-> (W n) (Sort u)))))
+    (-> (forall ((f (forall ((n Nat)) ((fun ((k Nat)) (forall ((m Nat)) (W k))) n))))
+          (-> (forall ((n Nat) (m Nat)) (C n (f n m))) (C 0 (W.mk f))))
+        (forall ((n Nat) (w (W n))) (C n w)))))
+;; One hypothesis for each branch, in the order of the branches.
+(recursor fork fork.rec (u_2 u u_1)
+  (forall ((A (Type u)) (C (-> ((@ fork u u_1) A) (Sort u_2))))
+    (-> (C ((@ tip u u_1) A))
+        (forall ((l ((@ fork u u_1) A)) (x A) (r ((@ fork u u_1) A)))
+          (-> (C l) (C r) (C ((@ fork.mk u u_1) A l x r))))
+        (forall ((t ((@ fork u u_1) A))) (C t)))))
 ;; Data out of a proof: only if there is nothing to be learned from it.
 (recursor False False.rec (u) (forall ((C (-> False (Sort u))) (h False)) (C h)))
 (recursor And And.rec (u)
@@ -115,14 +156,14 @@
           (-> (forall ((y A) (s (r y x))) (C y (h y s))) (C x ((@ Acc.intro u) A r x h))))
         (forall ((x A) (h ((@ Acc u) A r x))) (C x h)))))
 
-;; A name helps only the reader, but any value may stand where a name does.
+;; `_` is the name of a variable that nobody needs, and _ih would say little.
 (define (hypothesis-name field)
   (let* ((env (make-environment)) (T (mk-const 'T '())) (type (mk-sort (level-succ level-zero))))
     (add-inductive! env 'T '() 0 type (list (cons 'T.mk (mk-pi field T T 'explicit))))
     ;; (forall ((C (-> T (Sort u)))) (-> (forall ((field T)) (-> (C field) ...)) ...))
     (let ((minor (binder-type (binder-body (declaration-type (environment-ref env 'T.rec))))))
       (binder-name (binder-body minor)))))
-(test-equal "names of induction hypotheses" '(n_ih ih ih) (map hypothesis-name '(n _ 5)))
+(test-equal "names of induction hypotheses" '(n_ih ih) (map hypothesis-name '(n _)))
 
 ;; ---------------------------------------------------------------------------
 ;; What the kernel knows about a type
@@ -211,6 +252,12 @@
 (test-equal "a cast along 0 = 0 computes, whatever the proof" #t (equal-terms? (cast 0 0 'same-0) 5))
 (test-equal "a cast along 0 = f 0 0 does not" #f (equal-terms? (cast 0 '(f 0 0) 'same-f) 5))
 
+;; Not with two constructors, though neither has a field: it might be the other one.
+(run-core env '(axiom unsure () either))
+(test-equal "a proof of either, with a case for each" '(#f "stays")
+  (let ((x '(either.rec (fun ((e either)) True) True.intro True.intro unsure)))
+    (list (recursor-k? (info 'either.rec)) (if (equal? (normal x) x) "stays" (normal x)))))
+
 ;; To be taken apart a proof must stand there as a pair.  It is not computed: this
 ;; one would never end.
 (define (first-of proof)
@@ -248,6 +295,7 @@
 (refused "(kernel) the type occurs at parameters other than its own"
          '(inductive T () 1 (-> Type Type) (T.mk (forall ((A Type)) (-> (let ((n (Ignore (T Nat)) 0)) Nat) (T A)))))
          '(inductive T () 1 (-> Type Type) (T.mk (forall ((A Type)) (-> (about T) (T A))))))
+(refused "(kernel) constructor does not take the type's parameters" '(inductive T () 1 (-> Type Type) (T.mk Prop)))
 (refused "(kernel) fewer arguments than parameters" '(inductive T () 1 Type))
 (refused "(kernel) not a type" '(inductive T () 0 (-> Nat Nat)))
 (refused "malformed"

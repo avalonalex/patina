@@ -14,6 +14,14 @@
   (set! steps-left (- steps-left 1))
   (if (< steps-left 0) (refuse "gave up; steps allowed:" step-limit)))
 
+;; A list can be long, so walks over lists count too: `length`, `memq` and `assq`.
+(define (size l)
+  (let loop ((l l) (n 0)) (if (null? l) n (begin (step!) (loop (cdr l) (+ n 1))))))
+(define (among? x l)
+  (and (pair? l) (begin (step!) (or (eq? x (car l)) (among? x (cdr l))))))
+(define (entry x l)
+  (and (pair? l) (begin (step!) (if (eq? x (caar l)) (car l) (entry x (cdr l))))))
+
 ;;;; Universe levels
 ;;; A level denotes a natural number that depends on the level parameters.
 ;;; One level can use another twice, that one a third twice, and so on, so a
@@ -55,7 +63,7 @@
   (if (not (level-has-param? l))
       found
       (case (level-kind l)
-        ((param) (if (memq (level-a l) found) found (cons (level-a l) found)))
+        ((param) (if (among? (level-a l) found) found (cons (level-a l) found)))
         ((succ) (level-parameters (level-a l) found))
         (else (level-parameters (level-a l) (level-parameters (level-b l) found))))))
 
@@ -66,11 +74,11 @@
   (step!)
   (case (level-kind l)
     ((zero) '(0))
-    ((param) (if (memq (level-a l) zeros) '(0) (list 0 (cons (level-a l) 0))))
+    ((param) (if (among? (level-a l) zeros) '(0) (list 0 (cons (level-a l) 0))))
     ((succ)
      (let ((n (level-normal (level-a l) zeros)))
        (cons (+ 1 (car n))
-             (map (lambda (t) (cons (car t) (+ 1 (cdr t)))) (cdr n)))))
+             (map (lambda (t) (step!) (cons (car t) (+ 1 (cdr t)))) (cdr n)))))
     ((max) (normal-max (level-normal (level-a l) zeros)
                        (level-normal (level-b l) zeros)))
     ((imax)
@@ -83,7 +91,7 @@
   (let loop ((ts (cdr m)) (acc (cdr n)))
     (if (null? ts)
         (cons (max (car m) (car n)) acc)
-        (let ((old (assq (caar ts) acc)))
+        (let ((old (entry (caar ts) acc)))
           (loop (cdr ts)
                 (cond ((not old) (cons (car ts) acc))
                       ((>= (cdr old) (cdar ts)) acc)
@@ -101,7 +109,7 @@
                   (or (<= (car m) (+ 1 (cdar ts))) (any (cdr ts))))))
        (let every ((ts (cdr m)))
          (or (null? ts)
-             (let ((t (assq (caar ts) (cdr n))))
+             (let ((t (entry (caar ts) (cdr n))))
                (and t (<= (cdar ts) (cdr t)) (every (cdr ts))))))))
 
 ;; Is a <= b whatever the parameters are?  Try each choice of which are zero.
@@ -126,7 +134,9 @@
         (case (level-kind l)
           ((param)
            (let loop ((ps params) (vs values))
+             (step!)
              (cond ((null? ps) l)
+                   ((null? vs) (refuse "wrong number of universe levels"))
                    ((eq? (car ps) (level-a l)) (car vs))
                    (else (loop (cdr ps) (cdr vs))))))
           ((succ) (level-succ (walk (level-a l))))
@@ -214,11 +224,11 @@
   (make-term 'fvar 0 1 (fvar-id v) (fvar-name v) (fvar-type v) 'implicit))
 
 (define (apply-term f args)
-  (if (null? args) f (apply-term (mk-app f (car args)) (cdr args))))
-(define (term-head t) (if (app? t) (term-head (app-fn t)) t))
+  (if (null? args) f (begin (step!) (apply-term (mk-app f (car args)) (cdr args)))))
+(define (term-head t) (if (app? t) (begin (step!) (term-head (app-fn t))) t))
 (define (term-args t)
   (let loop ((t t) (args '()))
-    (if (app? t) (loop (app-fn t) (cons (app-arg t) args)) args)))
+    (if (app? t) (begin (step!) (loop (app-fn t) (cons (app-arg t) args))) args)))
 
 ;; Rebuild t with f applied to its immediate parts.  f takes a part and how
 ;; many binders it is under.
@@ -239,40 +249,43 @@
 (define (instantiate* t vals)
   (if (null? vals)
       t
-      (let ((n (length vals)))
-        (let walk ((t t) (depth 0))
-          (cond ((<= (term-range t) depth) t)
-                ((bvar? t)
-                 (let ((i (- (bvar-index t) depth)))
-                   (if (< i n) (list-ref vals i) (mk-bvar (- (bvar-index t) n)))))
-                (else (map-parts t depth walk)))))))
+      (let walk ((t t) (depth 0))
+        (cond ((<= (term-range t) depth) t)
+              ((bvar? t)
+               (let loop ((vs vals) (i (- (bvar-index t) depth)))
+                 (step!)
+                 (cond ((null? vs) (mk-bvar (+ depth i)))
+                       ((= i 0) (car vs))
+                       (else (loop (cdr vs) (- i 1))))))
+              (else (map-parts t depth walk))))))
 (define (instantiate t val) (instantiate* t (list val)))
 
-;; The reverse: turn free variables into bound ones; the first of fvars gets
-;; the largest index, as the outermost binder would.
-(define (abstract* t fvars)
-  (if (null? fvars)
+;; The reverse: turn free variables into bound ones.  Index 0 is for the first
+;; of vars, which is the innermost.
+(define (bind t vars)
+  (if (null? vars)
       t
-      (let ((n (length fvars)))
-        (let walk ((t t) (depth 0))
-          (cond ((even? (term-flags t)) t)
-                ((fvar? t)
-                 (let loop ((vs fvars) (i (- n 1)))
-                   (cond ((null? vs) t)
-                         ((eqv? (fvar-id (car vs)) (fvar-id t)) (mk-bvar (+ i depth)))
-                         (else (loop (cdr vs) (- i 1))))))
-                (else (map-parts t depth walk)))))))
-(define (abstract t fvar) (abstract* t (list fvar)))
+      (let walk ((t t) (depth 0))
+        (cond ((even? (term-flags t)) t)
+              ((fvar? t)
+               (let loop ((vs vars) (i depth))
+                 (step!)
+                 (cond ((null? vs) t)
+                       ((eqv? (fvar-id (car vs)) (fvar-id t)) (mk-bvar i))
+                       (else (loop (cdr vs) (+ i 1))))))
+              (else (map-parts t depth walk))))))
+(define (abstract t fvar) (bind t (list fvar)))
 
 (define (over kind)
   (lambda (fvars body)
-    (let loop ((vs (reverse fvars)) (body (abstract* body fvars)))
-      (if (null? vs)
-          body
-          (loop (cdr vs)
-                (binder kind (fvar-name (car vs))
-                        (abstract* (fvar-type (car vs)) (reverse (cdr vs)))
-                        body (fvar-info (car vs))))))))
+    (let ((vars (reverse fvars)))
+      (let loop ((vs vars) (body (bind body vars)))
+        (step!)
+        (if (null? vs)
+            body
+            (loop (cdr vs)
+                  (binder kind (fvar-name (car vs)) (bind (fvar-type (car vs)) (cdr vs))
+                          body (fvar-info (car vs)))))))))
 (define lam-over (over 'lam))
 (define pi-over (over 'pi))
 
@@ -326,7 +339,7 @@
 (define (make-environment) (%make-environment (make-hash-table eq?) (list '()) '()))
 
 (define (environment-ref env name)
-  (let ((p (assq name (environment-pending env))))
+  (let ((p (entry name (environment-pending env))))
     (if p (cdr p) (hash-table-ref/default (environment-table env) name #f))))
 (define (environment-declarations env) (reverse (car (environment-log env))))
 
@@ -402,7 +415,7 @@
                              ((and (recursor-proofs? r) (proof? env major)) major)
                              (else (whnf env major))))
                 (c (term-head major))
-                (rule (and (const? c) (assq (const-name c) (recursor-rules r)))))
+                (rule (and (const? c) (entry (const-name c) (recursor-rules r)))))
            (and rule
                 (let* ((fields (list-tail (term-args major) (recursor-nparams r)))
                        (rhs (instantiate-level-params (cdr rule) (declaration-params d)
@@ -442,7 +455,7 @@
     ((const)
      (let ((d (environment-ref env (const-name t))))
        (if (not d) (refuse "unknown constant" (const-name t)))
-       (if (not (= (length (const-levels t)) (length (declaration-params d))))
+       (if (not (= (size (const-levels t)) (size (declaration-params d))))
            (refuse "wrong number of universe levels" (const-name t)))
        (instantiate-level-params (declaration-type d) (declaration-params d)
                                  (const-levels t))))
@@ -516,7 +529,9 @@
 (define (same-constant? a b)
   (and (eq? (const-name a) (const-name b))
        (let loop ((x (const-levels a)) (y (const-levels b)))
-         (or (null? x) (and (level=? (car x) (car y)) (loop (cdr x) (cdr y)))))))
+         (if (or (null? x) (null? y))
+             (and (null? x) (null? y))
+             (and (level=? (car x) (car y)) (loop (cdr x) (cdr y)))))))
 
 (define (binders-eq? env a b)
   (and (def-eq? env (binder-type a) (binder-type b))
@@ -583,7 +598,7 @@
     (cond ((null? ps))
           ((not (and (pair? ps) (symbol? (car ps))))
            (refuse "universe parameters must be a list of symbols" name params))
-          ((memq (car ps) (cdr ps)) (refuse "universe parameter given twice" name (car ps)))
+          ((among? (car ps) (cdr ps)) (refuse "universe parameter given twice" name (car ps)))
           (else (loop (cdr ps)))))
   (check-closed name params type)
   (infer-sort env type #t))
@@ -594,7 +609,7 @@
   (let walk ((t t) (depth 0))
     (define (check-level l)
       (for-each (lambda (p)
-                  (if (not (memq p params))
+                  (if (not (among? p params))
                       (refuse "undeclared universe parameter" name p)))
                 (level-parameters l '())))
     (cond ((= (term-flags t) 0) t)
@@ -663,7 +678,7 @@
                  (if (null? cs)
                      '()
                      (let ((cname (caar cs)))
-                       (if (memq cname seen) (refuse "already declared" cname))
+                       (if (among? cname seen) (refuse "already declared" cname))
                        (cons (check-constructor env1 name self-ps ps level nindices
                                                 cname params (cdar cs))
                              (loop (cdr cs) (cons cname seen)))))))
@@ -800,7 +815,7 @@
 
 (define (fresh-parameter params)
   (let loop ((u 'u) (i 1))
-    (if (memq u params)
+    (if (among? u params)
         (loop (string->symbol (string-append "u_" (number->string i))) (+ i 1))
         u)))
 
@@ -821,7 +836,7 @@
                         (hyps (map (lambda (r)
                                      (fresh-fvar
                                       (let ((x (fvar-name (car r))))
-                                        (if (or (eq? x '_) (not (symbol? x))) 'ih
+                                        (if (eq? x '_) 'ih
                                             (symbol-append x '_ih)))
                                       (pi-over (cadr r)
                                                (mk-app (apply-term motive (caddr r))
@@ -962,16 +977,27 @@
 ;;;; The door: what other libraries get
 ;;; Whoever holds a pair can change it.  So no list of the kernel's own goes
 ;;; out and none from outside comes in: each is copied on the way.  Otherwise a
-;;; theorem could be checked, and its levels changed afterwards.  And every
-;;; question starts with a full supply of steps.
+;;; theorem could be checked, and its levels changed afterwards.  For the same
+;;; reason a name must be a symbol.  And every question starts with a full
+;;; supply of steps.
 ;;; One thing the door cannot see to: threads.  The kernel counts variables and
 ;;; steps, so only one thread may use it at a time.
 
 (define (question f)
   (lambda args (set! steps-left step-limit) (apply f args)))
-(define (copy-pairs l) (map (lambda (p) (cons (car p) (cdr p))) l))
+(define (proper l) (if (list? l) l (refuse "not a list")))      ; it may go round in a circle
+(define (copy l) (list-copy (proper l)))
+(define (copy-pairs l) (map (lambda (p) (cons (car p) (cdr p))) (proper l)))
+(define (closed t) (if (> (term-range t) 0) (refuse "loose bound variable" t) t))
+(define (named make)
+  (lambda (name . parts)
+    (if (symbol? name) (apply make name parts) (refuse "a name must be a symbol" name))))
 
-(define (door:mk-const name levels) (mk-const name (list-copy levels)))
+(define door:mk-lam (named mk-lam))
+(define door:mk-pi (named mk-pi))
+(define door:mk-let (named mk-let))
+(define door:fresh-fvar (named fresh-fvar))
+(define (door:mk-const name levels) (mk-const name (copy levels)))
 (define (door:const-levels t) (list-copy (const-levels t)))
 (define (door:declaration-params d) (list-copy (declaration-params d)))
 (define (door:inductive-constructors i) (list-copy (inductive-constructors i)))
@@ -980,31 +1006,34 @@
 (define door:level-substitute (question level-substitute))
 (define door:level=? (question level=?))
 (define door:level<=? (question level<=?))
-(define door:instantiate (question instantiate))
-(define door:instantiate* (question instantiate*))
-(define door:abstract (question abstract))
-(define door:abstract* (question abstract*))
-(define door:lam-over (question lam-over))
-(define door:pi-over (question pi-over))
+(define door:apply-term (question (lambda (f args) (apply-term f (proper args)))))
+(define door:term-head (question term-head))
+(define door:term-args (question term-args))
+(define door:instantiate* (question (lambda (t vals) (for-each closed (proper vals)) (instantiate* t vals))))
+(define (door:instantiate t val) (door:instantiate* t (list val)))
+(define door:abstract (question (lambda (t fvar) (abstract (closed t) fvar))))
+(define door:abstract* (question (lambda (t fvars) (bind (closed t) (reverse (proper fvars))))))
+(define door:lam-over (question (lambda (fvars body) (lam-over (proper fvars) (closed body)))))
+(define door:pi-over (question (lambda (fvars body) (pi-over (proper fvars) (closed body)))))
 (define door:instantiate-level-params (question instantiate-level-params))
-;; Two questions.  The second believes that t has a type and only looks which:
-;; quick, but its answer proves nothing.
+;; `infer` finds out whether t has a type.  The others believe that it has one:
+;; they are quick, but what they say about a term without a type means nothing.
 (define door:infer (question (lambda (env t) (infer env t #t))))
-(define type-of-checked (question (lambda (env t) (infer env t #f))))
-(define door:whnf (question whnf))
-(define door:whnf-core (question whnf-core))
-(define door:def-eq? (question def-eq?))
-(define door:prop? (question prop?))
+(define type-of-checked (question (lambda (env t) (infer env (closed t) #f))))
+(define door:whnf (question (lambda (env t) (whnf env (closed t)))))
+(define door:whnf-core (question (lambda (env t) (whnf-core env (closed t)))))
+(define door:def-eq? (question (lambda (env a b) (def-eq? env (closed a) (closed b)))))
+(define door:prop? (question (lambda (env type) (prop? env (closed type)))))
 (define door:add-quotient! (question add-quotient!))
 (define door:add-axiom!
-  (question (lambda (env name params type) (add-axiom! env name (list-copy params) type))))
+  (question (lambda (env name params type) (add-axiom! env name (copy params) type))))
 (define door:add-definition!
   (question (lambda (env name params type value)
-              (add-definition! env name (list-copy params) type value))))
+              (add-definition! env name (copy params) type value))))
 (define door:add-theorem!
   (question (lambda (env name params type value)
-              (add-theorem! env name (list-copy params) type value))))
+              (add-theorem! env name (copy params) type value))))
 (define door:add-inductive!
   (question (lambda (env name params nparams type constructors)
-              (add-inductive! env name (list-copy params) nparams type
+              (add-inductive! env name (copy params) nparams type
                               (copy-pairs constructors)))))

@@ -1,6 +1,6 @@
 ;; Each entry: (why  good-declaration ...  bad-declaration).  All but the last
 ;; must be accepted, and the last refused.  Loaded on top of corpus-good.
-;; Lean's kernel gives the same verdicts (ask-lean.py), but for those that begin
+;; Lean's kernel gives the same verdicts (scripts/proof/ask_lean.py), but for those that begin
 ;; with "Lean accepts it".  "Only here" is what cannot be put to Lean.
 ("Type is not a member of itself"
   (def bad-univ () Type Type))
